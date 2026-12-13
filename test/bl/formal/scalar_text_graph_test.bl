@@ -35,7 +35,7 @@
                                   {"text.point" "é"} {}))))))
 (deftest prospective-point-work-has-an-exact-aggregate-boundary
  (let [x (t/variable "text.budget" t/String) term (call :str-len t/Int [x])
-       bytes (erlang/byte_size "é")
+       bytes (ec.str/byte-size "é")
        work (+ (get-in (resource/value-plan bytes {}) [:forecast :work-units])
                (get-in (resource/plan :str-len [bytes] [] {}) [:forecast :work-units]))
        exact (values [term] {"text.budget" "é"} {:request-work-units work})
@@ -48,7 +48,7 @@
   (is (= :request-work-units (get-in short [:resources :refusals 0 :reason :metric])))))
 (deftest coordinate-and-literal-refusal-precede-validation
  (let [x (t/variable "text.before-validation" t/String)
-       module (elem (erlang/fun_info text-value/check-value :module) 1)
+       module (elem (ec.runtime.invoke/function-info text-value/check-value :module) 1)
        pattern (tuple module :check-value 1)
        large (String/duplicate "x" 65537)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
@@ -61,7 +61,7 @@
    (is (> (elem (erlang/trace_info pattern :call_count) 1) 0))
    (finally (erlang/trace_pattern pattern false (list :local :call_count))))))
 (deftest inactive-invalid-text-still-invalidates-original-admission
- (doseq [bad [(erlang/list_to_binary (list 255)) (unicode/characters_to_binary (list 196608))]]
+ (doseq [bad [(ec.data.bytes/from-iolist (list 255)) (unicode/characters_to_binary (list 196608))]]
   (let [term (t/ite (t/bool false) (t/text bad) (t/text "ok"))]
    (is (thrown? (values [term] {} {})))))
  (let [bound (t/bound "text.unused" t/String) term (t/forall [bound] (t/bool true))
@@ -69,8 +69,8 @@
   (is (thrown? (forest/prepare-numeric-word data roots {})))
   (is (= :incomplete (:status (values [term] {} {}))))))
 (deftest huge-index-is-refused-before-the-text-primitive
- (let [term (call :str-at t/String [(t/text "abc") (t/int (erlang/bsl 1 2048))])
-       module (elem (erlang/fun_info e/value :module) 1) pattern (tuple module :codepoints 1)]
+ (let [term (call :str-at t/String [(t/text "abc") (t/int (ec.core.number/shift-left 1 2048))])
+       module (elem (ec.runtime.invoke/function-info e/value :module) 1) pattern (tuple module :codepoints 1)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (values [term] {} {})]

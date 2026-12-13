@@ -2,7 +2,7 @@
   (:require [browser.film :as film] [interop]))
 
 (deftest normal-close-can-leave-the-mosaic-to-its-owning-consumer
-  (let [root (str "/tmp/bl-world-close-deferred-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-world-close-deferred-" (ec.runtime.system/unique-id (list :positive)))
         wrapper (str root "/ffmpeg-wrapper") marker (str root "/composition-called")
         _ (File/mkdir_p! root)
         _ (File/write! wrapper
@@ -42,7 +42,7 @@
           (is (File/regular? (get record "path")))
           (is (= 0 (elem (System/cmd "ffmpeg"
                            (list "-v" "error" "-xerror" "-threads" "2" "-i" (get record "path") "-f" "null" "-")) 1)))))
-      (doseq [[_ p] pages] (is (= :undefined (erlang/port_info (:port p)))))
+      (doseq [[_ p] pages] (is (= :undefined (ec.runtime.process/port-info (:port p)))))
       (finally ((:dispose! world)) (File/rm_rf! root)))))
 
 (deftest deferred-close-is-an-explicit-boolean-before-launch

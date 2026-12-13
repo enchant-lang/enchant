@@ -32,7 +32,7 @@
   "A fresh scratch directory, unique per test: two tests never share a tree."
   [tag]
   (let [root (str (System/tmp_dir!) "/bl_substrate_" tag "_"
-                  (erlang/unique_integer (list :positive)))]
+                  (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     root))
 

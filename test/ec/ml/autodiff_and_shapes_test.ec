@@ -1,5 +1,5 @@
 (ns ec.ml.autodiff-and-shapes-test
-  (:require [ec.ml :as ml]))
+  (:require [ec.compute.ml :as ml]))
 
 ;; 1. Compile-time shape & VRAM proofs
 (let [ok  (ml/check-matmul-vram [32 512] [512 128] 4 (* 64 1024 1024))

@@ -1,11 +1,11 @@
 (ns test.ec.runtime.flagship-control-plane-test
-  (:require [ec.dist           :as dist]
-            [ec.gpu.diff       :as gdiff]
-            [ec.gpu.sidecar    :as sc]
-            [ec.simd           :as simd]
+  (:require [ec.concurrent.distribution           :as dist]
+            [ec.compute.gpu.diff       :as gdiff]
+            [ec.compute.gpu.sidecar    :as sc]
+            [ec.compute.simd           :as simd]
             [ec.ui.gpu-dom     :as gdom]
             [ec.ui.train-board :as tb]
-            [ec.workbench      :as wb]))
+            [ec.dev.test]))
 
 ;; ============================================================================
 ;; PHASE C — GRAND FLAGSHIP END-TO-END SHOWCASE:
@@ -13,14 +13,14 @@
 ;;
 ;;   Validates ALL 5 Architectural Pillars & 12+ Frontiers working together in
 ;;   ONE live, verified application (0 external Cargo crates, 4.9 MB binary!):
-;;     1. Pillar I   (`ec.simd` F30+F31+F32): Proof-gated 256-bit AVX2 feature
+;;     1. Pillar I   (`ec.compute.simd` F30+F31+F32): Proof-gated 256-bit AVX2 feature
 ;;                   normalization (`16,384` telemetry points in ~20-50 us!) +
 ;;                   fused L1-tiled `run-sum!`
-;;     2. Pillar IV  (`ec.gpu.sidecar` F39): Native `io_uring` keep-alive binary
+;;     2. Pillar IV  (`ec.compute.gpu.sidecar` F39): Native `io_uring` keep-alive binary
 ;;                   RPC (`ec.rpc/serve-bin!`) updating live VRAM mirrors
-;;     3. Pillar II  (`ec.gpu.diff` F34+F37): Real 2-layer ReLU MLP (XOR, MSE<0.01)
+;;     3. Pillar II  (`ec.compute.gpu.diff` F34+F37): Real 2-layer ReLU MLP (XOR, MSE<0.01)
 ;;                   + Vulkan 1.1+ `OpGroupNonUniformFAdd` warp-shuffle regressor
-;;     4. Pillar V   (`ec.dist` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
+;;     4. Pillar V   (`ec.concurrent.distribution` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
 ;;                   3-shard TCP 2PC federated GPU learning + 32-event HLC DAG
 ;;     5. Pillar III (`ec.ui.gpu-dom` + `ec.ui.train-board` F24+F35): Live
 ;;                   `io_uring` SSR + `OpAtomicIAdd` HTML patches + validated
@@ -30,7 +30,7 @@
 (defn- approx= [a b eps]
   (< (if (< (- a b) 0.0) (- b a) (- a b)) eps))
 
-(let [t-all (ec.time/monotonic :nanosecond)
+(let [t-all (ec.core.time/monotonic :nanosecond)
 
       ;; ----------------------------------------------------------------------
       ;; STAGE 1 (Pillar I): 256-bit AVX2 Feature Preprocessing (16,384 pts)
@@ -92,22 +92,22 @@
           tb-ok    (tb/steer-lr! tboard 0.22)
           tb-s2    (tb/step-epochs! tboard 30)
           tb-past  (tb/checkpoint-as-of tboard 1)
-          wall-ms  (/ (- (ec.time/monotonic :nanosecond) t-all) 1000000.0)]
+          wall-ms  (/ (- (ec.core.time/monotonic :nanosecond) t-all) 1000000.0)]
 
       ;; Assertions across ALL 5 Pillars!
-      (wb/assert-eq! "Pillar I: AVX2 JIT active" (:avx2? norm-k) true)
-      (wb/assert-eq! "Pillar I: fused run-sum! == buf sum" (approx= (:sum sum-res) (simd/sum out-buf) 0.5) true)
-      (wb/assert-eq! "Pillar IV: F39 uring binary RPC exact (10*2.5+1=26)"
+      (ec.dev.test/assert-eq! "Pillar I: AVX2 JIT active" (:avx2? norm-k) true)
+      (ec.dev.test/assert-eq! "Pillar I: fused run-sum! == buf sum" (approx= (:sum sum-res) (simd/sum out-buf) 0.5) true)
+      (ec.dev.test/assert-eq! "Pillar IV: F39 uring binary RPC exact (10*2.5+1=26)"
                      [(:ok rpc-rep) (approx= (:val rpc-rep) 26.0 0.01)] [true true])
-      (wb/assert-eq! "Pillar II: F34 2-Layer ReLU MLP solved XOR (MSE < 0.01)" (< (:mse mlp-res) 0.01) true)
-      (wb/assert-eq! "Pillar II: F37 warp-shuffle learned w0 ~2.0" (approx= (nth (:weights sg-res) 0) 2.0 0.05) true)
-      (wb/assert-eq! "Pillar V: F36 MPK-sealed federated scale ~3.0" (approx= (:scale fed-res) 3.0 0.04) true)
-      (wb/assert-eq! "federated shard rings match the device's sealed DMA capability"
+      (ec.dev.test/assert-eq! "Pillar II: F34 2-Layer ReLU MLP solved XOR (MSE < 0.01)" (< (:mse mlp-res) 0.01) true)
+      (ec.dev.test/assert-eq! "Pillar II: F37 warp-shuffle learned w0 ~2.0" (approx= (nth (:weights sg-res) 0) 2.0 0.05) true)
+      (ec.dev.test/assert-eq! "Pillar V: F36 MPK-sealed federated scale ~3.0" (approx= (:scale fed-res) 3.0 0.04) true)
+      (ec.dev.test/assert-eq! "federated shard rings match the device's sealed DMA capability"
                      [(count (:mpk-rings fed-res)) (:mpk-isolated? fed-res)]
-                     (if (:mpk-dma? (ec.gpu/info)) [(count fed-ds) true] [0 false]))
-      (wb/assert-eq! "Pillar III: GPU live-dom delta + 422 putback guard"
+                     (if (:mpk-dma? (ec.compute.gpu/info)) [(count fed-ds) true] [0 false]))
+      (ec.dev.test/assert-eq! "Pillar III: GPU live-dom delta + 422 putback guard"
                      [(:status dom-d) (:status dom-rej)] [200 422])
-      (wb/assert-eq! "Pillar III: train-board converged & time-travel tx=1 epoch=0"
+      (ec.dev.test/assert-eq! "Pillar III: train-board converged & time-travel tx=1 epoch=0"
                      [(approx= (:scale tb-s2) 3.0 0.02) (:epoch tb-past) (:status tb-ok)]
                      [true 0 200])
 

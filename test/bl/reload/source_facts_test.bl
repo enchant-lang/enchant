@@ -64,7 +64,7 @@
 
 (deftest project-discovery-does-not-reuse-facts-across-file-edits
  (let [scope (env/fork)
-       root (str (System/get_env "HOME") "/tmp/facts-project-" (erlang/unique_integer (list :positive)))
+       root (str (System/get_env "HOME") "/tmp/facts-project-" (ec.runtime.system/unique-id (list :positive)))
        opts {:entrypoint "factsprobe.entry/run"}]
   (File/mkdir_p! (str root "/factsprobe"))
   (File/write! (str root "/factsprobe/entry.bl")

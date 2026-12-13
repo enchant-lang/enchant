@@ -55,8 +55,8 @@
                                     (not (and (= (:protocol adoption) (get-in handler [:decl :protocol]))
                                               (string? (:digest adoption)) (= 64 (count (:digest adoption)))
                                               (every? (fn [ch] (includes? "0123456789abcdefABCDEF" ch)) (String/graphemes (:digest adoption)))
-                                              (erlang/is_function (:upcast adoption) 1)
-                                              (erlang/is_function (:accept? adoption) 1))))
+                                              (ec.core.type/fn? (:upcast adoption) 1)
+                                              (ec.core.type/fn? (:accept? adoption) 1))))
                           (refuse :invalid-adoption-contract))
                          (when-not (and (string? old) (not= old digest)
                                         (contains? #{old digest} now))
@@ -80,7 +80,7 @@
                                         (= digest (get-in descriptor [:spec :digest])))
                           (refuse :managed-owner-contract-mismatch))
                          (doseq [[key arity] [[:handler 2] [:check-state 1] [:accept? 1] [:migrate-state 1] [:upcast 1]]]
-                          (when-not (erlang/is_function (get-in descriptor [:spec key]) arity)
+                          (when-not (ec.core.type/fn? (get-in descriptor [:spec key]) arity)
                            (refuse :invalid-owner-callback)))
                          [id (assoc (update (update descriptor :queues #(mapv queue/resolve-server %))
                                      :spec evolve/prepare-spec) :grant grant)])) (:owners spec {})))
@@ -99,7 +99,7 @@
  ;; Journal-only writes on a shared store must not invalidate queue pagination.
  (let [attrs (mapv :db/ident queue/SCHEMA)]
   {:inventory-marks (select-keys (ab/committed-marks (:store c)) attrs)
-   :schema-digest (erlang/apply :crypto :hash (list :sha256 (erlang/term_to_binary (select-keys (db/schema-of database) attrs) (list :deterministic))))}))
+   :schema-digest (ec.runtime.invoke/apply :crypto :hash (list :sha256 (ec.data.bytes/term-encode (select-keys (db/schema-of database) attrs) (list :deterministic))))}))
 (defn- same-inventory? [receipt proof]
  (and (= (:inventory-marks receipt) (:inventory-marks proof))
       (= (:schema-digest receipt) (:schema-digest proof))))
@@ -151,25 +151,25 @@
  ([plan] (validate-owned! plan {}))
  ([plan opts]
   (live! plan)
-  (when-not (and (erlang/is_integer (:limit opts 100)) (<= 1 (:limit opts 100) 1000)
-                (erlang/is_integer (:ms opts 250)) (<= 1 (:ms opts 250) 30000))
+  (when-not (and (ec.core.type/integer? (:limit opts 100)) (<= 1 (:limit opts 100) 1000)
+                (ec.core.type/integer? (:ms opts 250)) (<= 1 (:ms opts 250) 30000))
    (refuse :invalid-rehearsal))
   (let [previous (:previous opts)
         _ (when (and previous (not= (:generation plan) (:generation previous))) (refuse :invalid-validation-receipt))
         tasks (vec (concat (map (fn [[id entry]] [:queue id entry]) (sort-by #(str (first %)) (:queues plan)))
                            (map (fn [[id entry]] [:owner id entry]) (sort-by #(str (first %)) (:owners plan)))))
-        n (count tasks) started (erlang/monotonic_time :millisecond)
+        n (count tasks) started (ec.core.time/monotonic-time :millisecond)
         initial-queues (:queues previous (:after opts {})) initial-owners (:owners previous {})]
    (loop [visited 0 cursor (if (zero? n) 0 (mod (:cursor previous 0) n))
           left (:limit opts 100) queues initial-queues owners initial-owners
           turn {:scanned 0 :validated 0 :preserved 0 :owners 0}]
-    (let [remaining (- (:ms opts 250) (- (erlang/monotonic_time :millisecond) started))]
+    (let [remaining (- (:ms opts 250) (- (ec.core.time/monotonic-time :millisecond) started))]
      (if (or (= visited n) (zero? left) (<= remaining 0))
       (let [rows (concat (vals queues) (vals owners)) complete? (= n (+ (count queues) (count owners)))]
        {:status (cond (some #(= :refused (:status %)) rows) :refused
                       (and complete? (every? #(= :valid (:status %)) rows)) :valid :else :more)
         :scope :observed-inventory :generation (:generation plan) :queues queues :owners owners
-        :cursor cursor :turn turn :elapsed-ms (- (erlang/monotonic_time :millisecond) started)})
+        :cursor cursor :turn turn :elapsed-ms (- (ec.core.time/monotonic-time :millisecond) started)})
       (let [[kind id entry] (nth tasks cursor) rows (if (= kind :queue) queues owners)
             prior (get rows id) next-cursor (mod (inc cursor) n)]
        (if (= :valid (:status prior))
@@ -243,7 +243,7 @@
   provider outcome. Running jobs continue under the retained exact handler."
  [plan limit]
  (live! plan)
- (when-not (and (erlang/is_integer limit) (pos? limit) (<= limit 1000)) (refuse :invalid-batch-limit))
+ (when-not (and (ec.core.type/integer? limit) (pos? limit) (<= limit 1000)) (refuse :invalid-batch-limit))
  (loop [entries (vec (:queues plan)) left limit results []]
   (if (or (zero? left) (empty? entries)) {:status :batched :results results}
    (let [[srv entry] (first entries) adoption (:adoption entry)

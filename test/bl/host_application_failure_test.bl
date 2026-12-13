@@ -6,7 +6,7 @@
 (def ^:private supervisor :Elixir.BeamLisp.Supervisor)
 (defn- tmp-dir []
  (str (System/get_env "HOME") "/tmp/bl_host_application_failure_"
-      (erlang/unique_integer (list :positive))))
+      (ec.runtime.system/unique-id (list :positive))))
 (defn- app-source [] (Path/join (BeamLisp/cwd) "priv/host/application.bl"))
 (defn- drop! [module] (code/purge module) (code/delete module) :ok)
 
@@ -37,7 +37,7 @@
    (BeamLisp.AOT/compile_host_file app-file
      (list (tuple :module probe) (tuple :output_dir dir) (tuple :load? true)))
    (doseq [kind [:error :throw :exit]]
-    (let [failure (try (erlang/apply probe :start (list :normal kind)) :unexpected-success
+    (let [failure (try (ec.runtime.invoke/apply probe :start (list :normal kind)) :unexpected-success
                    (catch error {:kind __EXCEPTION_KIND__ :error error :stack __STACKTRACE__}))]
      (is (= kind (:kind failure)))
      (is (= helper (elem (first (:stack failure)) 0)))

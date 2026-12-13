@@ -30,7 +30,7 @@
  (let [store (fj/open-fresh) key (String/duplicate "x" 65535)
        unicode (str (String/duplicate "é" 32767) "x")]
   (try
-   (is (= 65535 (erlang/byte_size unicode)))
+   (is (= 65535 (ec.str/byte-size unicode)))
    (doseq [k [key unicode]]
     (s/-put store k :first)
     (is (= :first (s/-get store k)))

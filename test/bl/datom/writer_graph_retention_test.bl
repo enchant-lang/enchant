@@ -4,7 +4,7 @@
            [reload.execution :as execution] [env]))
 (def SCHEMA [{:db/ident :writer/value :db/valueType :db.type/string}])
 (defn directory []
- (let [path (str (System/get_env "HOME") "/tmp/writer-graph-" (erlang/unique_integer (list :positive)))]
+ (let [path (str (System/get_env "HOME") "/tmp/writer-graph-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! path) path))
 (defn graph [path app revision]
  (let [helper (str path "/writer/helper.bl") entry (str path "/writer/entry.bl")]
@@ -54,17 +54,17 @@
    (if (zero? remaining) :missing
     (do (Process/sleep 5) (recur (dec remaining)))))))
 (defn accepted-case! [mode]
- (let [path (directory) app (str "writer-graph-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "writer-graph-" (ec.runtime.system/unique-id (list :positive)))
        old (graph path app "old") candidate (graph path app "new")
-       connection (d/connect SCHEMA) writer (:writer connection) parent (erlang/self) observed (atom {})
+       connection (d/connect SCHEMA) writer (:writer connection) parent (ec.runtime.process/self) observed (atom {})
        calls (atom 0) before (d/basis-t (d/db connection))
        caller (spawn (fn []
                 (try
                  (g/with! old
                   #(do (Process/put :datom.conn/writer-timeout-ms (if (= mode :timeout) 1000 30000))
                        (g/invoke! old "writer.entry/write" [connection observed calls])))
-                 (erlang/send parent [:full-writer-caller :returned nil])
-                 (catch error (erlang/send parent [:full-writer-caller :failed (str error)])))))
+                 (ec.runtime.process/send parent [:full-writer-caller :returned nil])
+                 (catch error (ec.runtime.process/send parent [:full-writer-caller :failed (str error)])))))
        monitor (Process/monitor caller)]
   (try
    (is (= [true nil]
@@ -85,7 +85,7 @@
    (is (= "new" (g/invoke! candidate "writer.entry/value" [])))
    (is (not= (:mapping old) (:mapping candidate)))
    (is (= before (d/basis-t (d/db connection))))
-   (erlang/send writer :finish-full-writer)
+   (ec.runtime.process/send writer :finish-full-writer)
    (is (= ["old" true]
         (await-observation observed :committed)))
    (is (= :drained (Agent/get writer (fn [_] :drained) 10000)))
@@ -99,7 +99,7 @@
    (finally
     ;; Release only this pure fixture barrier, then await the actual writer turn.
     ;; Never force-stop the accepted writer or replay its transaction.
-    (erlang/send writer :finish-full-writer)
+    (ec.runtime.process/send writer :finish-full-writer)
     (Agent/get writer (fn [_] :drained) 30000)
     (when (Process/alive? caller) (Process/exit caller :kill))
     (Process/demonitor monitor (list :flush))
@@ -110,7 +110,7 @@
  (accepted-case! :death))
 
 (deftest copied-public-generation-cannot-acquire-managed-writer-authority
- (let [path (directory) app (str "writer-copy-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "writer-copy-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph path app "copied") connection (d/connect SCHEMA) calls (atom 0)
        token (g/with! graph env/capture) previous (env/capture)
        before (d/basis-t (d/db connection))]
@@ -131,7 +131,7 @@
    (finally (env/bind previous) (d/close! connection) (g/retire! graph) (File/rm_rf! path)))))
 
 (deftest actual-source-origin-cannot-be-cleared-or-replaced-at-the-writer-boundary
- (let [path (directory) app (str "writer-origin-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "writer-origin-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph path app "origin") connection (d/connect SCHEMA) calls (atom 0)
        before (d/basis-t (d/db connection))]
   (try
@@ -150,7 +150,7 @@
 
 
 (deftest nested-writer-turn-cannot-bind-away-origin-or-poison-its-restoration
- (let [path (directory) app (str "writer-nested-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "writer-nested-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph path app "nested") connection (d/connect SCHEMA) calls (atom 0)
        before (d/basis-t (d/db connection))]
   (try

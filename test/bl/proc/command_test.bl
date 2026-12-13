@@ -77,7 +77,7 @@
   (fn [root]
    (is (= :cancelled
         (try
-         (admission/with-request (admission/token (erlang/self) 0)
+         (admission/with-request (admission/token (ec.runtime.process/self) 0)
           #(command/run! (spec root "touch \"$1/born\"")))
          nil (catch error (:kind (ex-data error))))))
    (is (not (File/exists? (str root "/workspace"))))
@@ -142,13 +142,13 @@
 (deftest private-input-is-binary-and-child-sees-eof
  (fixture
   (fn [root]
-   (doseq [input ["" (erlang/list_to_binary (list 0 1 255 10 13))]]
+   (doseq [input ["" (ec.data.bytes/from-iolist (list 0 1 255 10 13))]]
     (let [out (atom [])
           declaration (assoc (spec root "exec cat") :input input)
           result (command/run! declaration {:on-output #(swap! out conj %)})]
      (is (= :exited (:status result)))
      (is (= 0 (:exit result)))
-     (is (= input (erlang/iolist_to_binary (to-list @out))))
+     (is (= input (ec.data.bytes/from-iolist (to-list @out))))
      (is (= true (:domain-empty result))))))))
 
 (deftest oversized-input-refuses-before-workspace-or-program-birth

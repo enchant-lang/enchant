@@ -27,7 +27,7 @@
   ([selected action]
   (let [sources (if selected (filterv #(contains? selected (nth % 1)) SOURCES) SOURCES)
         root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-        prefix (str "projection-preflight-" (erlang/unique_integer (list :positive)))
+        prefix (str "projection-preflight-" (ec.runtime.system/unique-id (list :positive)))
         dir (Path/join (System/tmp_dir!) prefix) modules (atom []) previous (BeamLisp.Env/capture)
         ;; Replace longer names before their prefixes; replacement names have
         ;; no canonical namespace substring and cannot be rewritten twice.

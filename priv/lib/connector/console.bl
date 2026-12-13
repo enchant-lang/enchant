@@ -38,7 +38,7 @@
 
 (def KEEP "Events kept per feed after a prune." 200)
 
-(defn- now [] (erlang/system_time :millisecond))
+(defn- now [] (ec.core.time/system-time :millisecond))
 
 (defn- compact
   "The part of a report worth keeping: counts and errors, never bytes."
@@ -63,20 +63,20 @@
    elapsed ms, and for a drain the scope key. Prunes every 50th write."
   [conn feed-key kind report ms scope-key]
   (let [at (now)
-        id (str (erlang/phash2 feed-key 100000000) "-" at "-" (erlang/unique_integer (to-list [:positive])))]
+        id (str (ec.io.crypto/term-hash feed-key 100000000) "-" at "-" (ec.runtime.system/unique-id (to-list [:positive])))]
     (datom/transact! conn [(cond-> {:db/id -1 :sync.event/id id :sync.event/feed feed-key
                                     :sync.event/kind kind :sync.event/at at :sync.event/ms ms
                                     :sync.event/result (compact report)}
                              (some? scope-key) (assoc :sync.event/scope (str scope-key)))])
-    (when (= 0 (rem (erlang/unique_integer (to-list [:positive])) 50)) (prune! conn feed-key))
+    (when (= 0 (rem (ec.runtime.system/unique-id (to-list [:positive])) 50)) (prune! conn feed-key))
     id))
 
 (defn timed-step!
   "`connector.keep/step!` that records its own event."
   [conn k]
-  (let [t0 (erlang/monotonic_time :millisecond)
+  (let [t0 (ec.core.time/monotonic-time :millisecond)
         r (keep/step! k)]
-    (record! conn (keep/feed-key (:feed k)) :keep r (- (erlang/monotonic_time :millisecond) t0) nil)
+    (record! conn (keep/feed-key (:feed k)) :keep r (- (ec.core.time/monotonic-time :millisecond) t0) nil)
     r))
 
 (defn timed-drain!

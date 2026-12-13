@@ -8,7 +8,7 @@
       (finally (gen_tcp/close socket)))))
 
 (deftest committed-url-wait-survives-slow-native-form-navigation-without-resubmission
-  (let [root (str "/tmp/bl-navigation-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-navigation-test-" (ec.runtime.system/unique-id (list :positive)))
         posts (atom 0) port (free-port) origin (str "http://127.0.0.1:" port)
         server (elem (web/serve {:port port :ip (tuple 127 0 0 1) :log :off
                     :plug (fn [c]
@@ -26,10 +26,10 @@
     (try
       (page/navigate! p origin) (page/wait! p "!!document.querySelector('#accept')")
       (is (= (str origin "/") (page/current-url p)))
-      (let [started (erlang/monotonic_time :millisecond)]
+      (let [started (ec.core.time/monotonic-time :millisecond)]
         (page/click! p "#accept")
         (is (page/wait-url! p #(= (str origin "/accepted") %) 45000))
-        (is (> (- (erlang/monotonic_time :millisecond) started) 30000))
+        (is (> (- (ec.core.time/monotonic-time :millisecond) started) 30000))
         (page/wait! p "!!document.querySelector('#accepted')")
         (is (= "Accepted" (page/evaluate! p "document.querySelector('#accepted').textContent")))
         (is (= 1 @posts)))
@@ -44,7 +44,7 @@
 
 
 (deftest observed-document-navigation-proves-a-same-url-reload-and-never-retries-a-redirect
- (let [root (str "/tmp/bl-document-navigation-test-" (erlang/unique_integer (list :positive)))
+ (let [root (str "/tmp/bl-document-navigation-test-" (ec.runtime.system/unique-id (list :positive)))
        documents (atom 0) redirects (atom 0) port (free-port) origin (str "http://127.0.0.1:" port)
        target (str origin "/document")
        server (elem (web/serve {:port port :ip (tuple 127 0 0 1) :log :off
@@ -76,7 +76,7 @@
 
 
 (deftest an-explicit-redirect-arrival-still-requires-a-new-document-without-retry
- (let [root (str "/tmp/bl-redirect-arrival-test-" (erlang/unique_integer (list :positive)))
+ (let [root (str "/tmp/bl-redirect-arrival-test-" (ec.runtime.system/unique-id (list :positive)))
        requests (atom {}) port (free-port) origin (str "http://127.0.0.1:" port)
        arrival (str origin "/arrival")
        server (elem (web/serve {:port port :ip (tuple 127 0 0 1) :log :off

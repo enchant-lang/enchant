@@ -200,7 +200,7 @@
 
 (defn- bytes->mb [b]
   (when (number? b)
-    (erlang/round (/ (* 1.0 b) 1048576.0))))
+    (ec.core.number/round (/ (* 1.0 b) 1048576.0))))
 
 (defn- safe-read-file [path]
   (when (File/regular? path)
@@ -210,7 +210,7 @@
   (when (string? s)
     (let [t (String/trim s)]
       (when (and (not= "" t) (not= "max" t) (Regex/match? (Regex/compile! "^[0-9]+$") t))
-        (try (erlang/binary_to_integer t) (catch _e nil))))))
+        (try (ec.data.convert/parse-integer t) (catch _e nil))))))
 
 (defn parse-meminfo
   "Parse Linux `/proc/meminfo` text into `{:total-bytes :available-bytes :free-bytes}`."
@@ -220,7 +220,7 @@
           parsed (reduce
                    (fn [acc line]
                      (if-let [m (Regex/run re line)]
-                       (assoc acc (nth m 1) (* 1024 (erlang/binary_to_integer (nth m 2))))
+                       (assoc acc (nth m 1) (* 1024 (ec.data.convert/parse-integer (nth m 2))))
                        acc))
                    {}
                    (String/split text "\n"))
@@ -258,7 +258,7 @@
   ([] (system-memory {}))
   ([overrides]
    (let [o (or overrides {})
-         beam-bytes (or (:beam-bytes o) (erlang/memory :total))
+         beam-bytes (or (:beam-bytes o) (ec.runtime.system/memory :total))
          meminfo-str (if (contains? o :meminfo) (:meminfo o) (safe-read-file "/proc/meminfo"))
          mi (parse-meminfo meminfo-str)
          cg (cond
@@ -320,12 +320,12 @@
                      (or (file-size-bytes (:model-path s))
                          (file-size-bytes (find-model-file (:dir s)))))
         weights-mb (cond
-                     (number? (:ram-mb s)) (erlang/round (* 1.0 (:ram-mb s)))
-                     (number? disk-bytes) (max 16 (erlang/round (* (/ (* 1.0 disk-bytes) 1048576.0) mult)))
+                     (number? (:ram-mb s)) (ec.core.number/round (* 1.0 (:ram-mb s)))
+                     (number? disk-bytes) (max 16 (ec.core.number/round (* (/ (* 1.0 disk-bytes) 1048576.0) mult)))
                      :else 300)
         overhead-mb (or (:runtime-overhead-mb s) DEFAULT-RUNTIME-OVERHEAD-MB)
         ;; Activation memory scales roughly linearly with batch * seq_len
-        activation-mb (max 24 (erlang/round (* batch max-tok 0.004)))
+        activation-mb (max 24 (ec.core.number/round (* batch max-tok 0.004)))
         required-mb (+ weights-mb overhead-mb activation-mb)]
     {:weights-mb weights-mb
      :runtime-overhead-mb overhead-mb
@@ -369,7 +369,7 @@
          warn-floor (or (:warn-headroom-mb o) (:min-headroom-mb s) DEFAULT-WARN-HEADROOM-MB)
          crit-floor (or (:critical-headroom-mb o)
                         (:critical-headroom-mb s)
-                        (min DEFAULT-CRITICAL-HEADROOM-MB (max 128 (erlang/div warn-floor 2))))
+                        (min DEFAULT-CRITICAL-HEADROOM-MB (max 128 (ec.core.number/quot warn-floor 2))))
          label (or (:label s) (:id s) (:model s) "local ONNX model")]
      (if (nil? avail)
        {:status :unknown
@@ -450,20 +450,20 @@
 (defn decode-f32-le
   "Decode a packed little-endian float32 binary of `n` elements into a vector of floats."
   [bin]
-  (let [total (erlang/byte_size bin)]
+  (let [total (ec.str/byte-size bin)]
     (loop [off 0 acc []]
       (if (> (+ off 4) total)
         acc
-        (let [chunk (erlang/apply :binary :part (list bin off 4))
+        (let [chunk (ec.runtime.invoke/apply :binary :part (list bin off 4))
               ;; Decode IEEE-754 little-endian 32-bit float via pure BEAM binary match fallback
               ;; Use JSON/term or bit extraction for full portability
-              b0 (erlang/apply :binary :at (list chunk 0))
-              b1 (erlang/apply :binary :at (list chunk 1))
-              b2 (erlang/apply :binary :at (list chunk 2))
-              b3 (erlang/apply :binary :at (list chunk 3))
+              b0 (ec.runtime.invoke/apply :binary :at (list chunk 0))
+              b1 (ec.runtime.invoke/apply :binary :at (list chunk 1))
+              b2 (ec.runtime.invoke/apply :binary :at (list chunk 2))
+              b3 (ec.runtime.invoke/apply :binary :at (list chunk 3))
               sign (if (>= b3 128) -1.0 1.0)
-              exp (+ (* (erlang/band b3 127) 2) (erlang/bsr b2 7))
-              frac (+ (* (erlang/band b2 127) 65536) (* b1 256) b0)
+              exp (+ (* (ec.core.number/bit-and b3 127) 2) (ec.core.number/shift-right b2 7))
+              frac (+ (* (ec.core.number/bit-and b2 127) 65536) (* b1 256) b0)
               val (cond
                     (and (= exp 0) (= frac 0)) 0.0
                     (= exp 255) (if (= frac 0) (* sign 1.0e38) 0.0)
@@ -483,7 +483,7 @@
                           :texts (vec texts)
                           :max_tokens max-tokens
                           :threads threads})
-        tmp (str "/tmp/bl-onnx-req-" (erlang/unique_integer (list :positive)) ".json")]
+        tmp (str "/tmp/bl-onnx-req-" (ec.runtime.system/unique-id (list :positive)) ".json")]
     (File/write! tmp req)
     (try
       (let [res (System/cmd bin (list "--request-file" tmp) (list (tuple :stderr_to_stdout true)))
@@ -627,7 +627,7 @@
       (let [sign (if (< v 0.0) 1 0)
             av (if (< v 0.0) (- 0.0 v) v)
             ;; find exponent e such that 1.0 <= av / 2^e < 2.0
-            e0 (erlang/trunc (math/floor (/ (math/log av) (math/log 2.0))))
+            e0 (ec.core.number/truncate (math/floor (/ (math/log av) (math/log 2.0))))
             p2 (math/pow 2.0 e0)
             m0 (/ av p2)
             [e m] (cond
@@ -639,86 +639,86 @@
           (<= biased 0) [0 0 0 (* sign 128)]
           (>= biased 255) [0 0 128 (+ (* sign 128) 127)]
           :else
-          (let [mant (min 8388607 (max 0 (erlang/round (* (- m 1.0) 8388608.0))))
-                b0 (erlang/band mant 255)
-                b1 (erlang/band (erlang/bsr mant 8) 255)
-                b2 (erlang/bor (erlang/bsl (erlang/band biased 1) 7)
-                               (erlang/band (erlang/bsr mant 16) 127))
-                b3 (erlang/bor (erlang/bsl sign 7) (erlang/bsr biased 1))]
+          (let [mant (min 8388607 (max 0 (ec.core.number/round (* (- m 1.0) 8388608.0))))
+                b0 (ec.core.number/bit-and mant 255)
+                b1 (ec.core.number/bit-and (ec.core.number/shift-right mant 8) 255)
+                b2 (ec.core.number/bit-or (ec.core.number/shift-left (ec.core.number/bit-and biased 1) 7)
+                               (ec.core.number/bit-and (ec.core.number/shift-right mant 16) 127))
+                b3 (ec.core.number/bit-or (ec.core.number/shift-left sign 7) (ec.core.number/shift-right biased 1))]
             [b0 b1 b2 b3]))))))
 
 (defn encode-f32-le
   "Pack a sequence of numbers into a little-endian IEEE-754 float32 binary."
   [xs]
-  (erlang/list_to_binary
+  (ec.data.bytes/from-iolist
     (to-list
       (reduce (fn [acc x] (into acc (float->f32-bytes x))) [] (or xs [])))))
 
 (defn encode-i64-le
   "Pack a sequence of integers into a little-endian signed 64-bit integer binary."
   [xs]
-  (erlang/list_to_binary
+  (ec.data.bytes/from-iolist
     (to-list
       (reduce
         (fn [acc x]
-          (let [n (erlang/trunc (or x 0))
+          (let [n (ec.core.number/truncate (or x 0))
                 u (if (< n 0) (+ n 18446744073709551616) n)]
-            (into acc [(erlang/band u 255)
-                       (erlang/band (erlang/bsr u 8) 255)
-                       (erlang/band (erlang/bsr u 16) 255)
-                       (erlang/band (erlang/bsr u 24) 255)
-                       (erlang/band (erlang/bsr u 32) 255)
-                       (erlang/band (erlang/bsr u 40) 255)
-                       (erlang/band (erlang/bsr u 48) 255)
-                       (erlang/band (erlang/bsr u 56) 255)])))
+            (into acc [(ec.core.number/bit-and u 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 8) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 16) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 24) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 32) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 40) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 48) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 56) 255)])))
         []
         (or xs [])))))
 
 (defn decode-i64-le
   "Decode a packed little-endian signed 64-bit integer binary into a vector of ints."
   [bin]
-  (let [total (erlang/byte_size bin)]
+  (let [total (ec.str/byte-size bin)]
     (loop [off 0 acc []]
       (if (> (+ off 8) total)
         acc
-        (let [u (+ (erlang/apply :binary :at (list bin off))
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 1))) 8)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 2))) 16)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 3))) 24)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 4))) 32)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 5))) 40)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 6))) 48)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 7))) 56))
+        (let [u (+ (ec.runtime.invoke/apply :binary :at (list bin off))
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 1))) 8)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 2))) 16)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 3))) 24)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 4))) 32)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 5))) 40)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 6))) 48)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 7))) 56))
               v (if (>= u 9223372036854775808) (- u 18446744073709551616) u)]
           (recur (+ off 8) (conj acc v)))))))
 
 (defn encode-i32-le
   "Pack a sequence of integers into a little-endian signed 32-bit integer binary."
   [xs]
-  (erlang/list_to_binary
+  (ec.data.bytes/from-iolist
     (to-list
       (reduce
         (fn [acc x]
-          (let [n (erlang/trunc (or x 0))
+          (let [n (ec.core.number/truncate (or x 0))
                 u (if (< n 0) (+ n 4294967296) n)]
-            (into acc [(erlang/band u 255)
-                       (erlang/band (erlang/bsr u 8) 255)
-                       (erlang/band (erlang/bsr u 16) 255)
-                       (erlang/band (erlang/bsr u 24) 255)])))
+            (into acc [(ec.core.number/bit-and u 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 8) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 16) 255)
+                       (ec.core.number/bit-and (ec.core.number/shift-right u 24) 255)])))
         []
         (or xs [])))))
 
 (defn decode-i32-le
   "Decode a packed little-endian signed 32-bit integer binary into a vector of ints."
   [bin]
-  (let [total (erlang/byte_size bin)]
+  (let [total (ec.str/byte-size bin)]
     (loop [off 0 acc []]
       (if (> (+ off 4) total)
         acc
-        (let [u (+ (erlang/apply :binary :at (list bin off))
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 1))) 8)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 2))) 16)
-                   (erlang/bsl (erlang/apply :binary :at (list bin (+ off 3))) 24))
+        (let [u (+ (ec.runtime.invoke/apply :binary :at (list bin off))
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 1))) 8)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 2))) 16)
+                   (ec.core.number/shift-left (ec.runtime.invoke/apply :binary :at (list bin (+ off 3))) 24))
               v (if (>= u 2147483648) (- u 4294967296) u)]
           (recur (+ off 4) (conj acc v)))))))
 
@@ -812,12 +812,12 @@
                         ins)
             bins (to-list (mapv :data ins))
             res (nif-graph-run (:handle graph) (json/encode specs) bins)
-            metas (json/decode (erlang/element 1 res) {:keys :keyword})
-            out-bins (vec (erlang/element 2 res))]
+            metas (json/decode (ec.core.tuple/element-at-1 1 res) {:keys :keyword})
+            out-bins (vec (ec.core.tuple/element-at-1 2 res))]
         (mapv (fn [i]
                 (let [m (nth metas i)]
                   {:name (:name m)
-                   :dtype (erlang/binary_to_atom (str (:dtype m)))
+                   :dtype (ec.data.convert/string-to-atom (str (:dtype m)))
                    :shape (vec (:shape m))
                    :data (nth out-bins i)}))
               (range (count metas))))

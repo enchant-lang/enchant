@@ -6,9 +6,9 @@
 (defn- refuse! [message] (throw (ex-info message {:kind :artifact-json})))
 
 (defn- absolute! [path]
-  (when-not (and (string? path) (<= 1 (erlang/byte_size path) 4096)
+  (when-not (and (string? path) (<= 1 (ec.str/byte-size path) 4096)
                  (= :absolute (Path/type path))
-                 (not (String/contains? path (erlang/list_to_binary (list 0))))
+                 (not (String/contains? path (ec.data.bytes/from-iolist (list 0))))
                  (not (String/contains? path "\\")))
     (refuse! "Artifact JSON requires a bounded absolute filename"))
   (Path/expand path))
@@ -38,7 +38,7 @@
                            (IO/iodata_to_binary (to-list (reverse parts))))
                          (do
                            (when-not (string? chunk) (refuse! "Artifact JSON could not be read"))
-                           (let [size (+ size (erlang/byte_size chunk))]
+                           (let [size (+ size (ec.str/byte-size chunk))]
                              (when (> size byte-limit) (refuse! "Artifact JSON exceeds its byte budget"))
                              (recur (conj parts chunk) size))))))]
           (when-not (= (stamp before) (stamp (File/lstat! path)))
@@ -49,7 +49,7 @@
 (defn- nesting! [body]
   ;; Bound structure before decoding, retaining strings/escapes as lexical state.
   (loop [index 0 depth 0 in-string? false escaped? false nodes 0 token? false]
-    (when (< index (erlang/byte_size body))
+    (when (< index (ec.str/byte-size body))
       (let [byte (binary/at body index)
             open? (and (not in-string?) (or (= byte 123) (= byte 91)))
             close? (and (not in-string?) (or (= byte 125) (= byte 93)))
@@ -70,7 +70,7 @@
 (defn- decode-node [value depth remaining]
   (when (or (> depth depth-limit) (<= remaining 0)) (refuse! "Artifact JSON exceeds its structure budget"))
   (cond
-    (and (erlang/is_map value) (= :"Elixir.Jason.OrderedObject" (Map/get value :__struct__)))
+    (and (ec.core.type/map? value) (= :"Elixir.Jason.OrderedObject" (Map/get value :__struct__)))
       (reduce
         (fn [[out budget] pair]
           (let [key (elem pair 0)]
@@ -80,7 +80,7 @@
             (let [[child budget] (decode-node (elem pair 1) (inc depth) (dec budget))]
               [(assoc out key child) budget])))
         [{} (dec remaining)] (Map/fetch! value :values))
-    (erlang/is_list value)
+    (ec.core.type/list? value)
       (let [[items budget] (reduce (fn [[out budget] item]
                                     (let [[child budget] (decode-node item (inc depth) budget)]
                                       [(conj out child) budget])) [[] (dec remaining)] value)]
@@ -106,7 +106,7 @@
                 (when-not (string? key) (refuse! "Artifact JSON output fields must be strings"))
                 (let [[child budget] (encode-node (get value key) (inc depth) (dec budget))]
                   [(assoc out key child) budget])) [{} (dec remaining)] (keys value))
-    (or (vector? value) (erlang/is_list value))
+    (or (vector? value) (ec.core.type/list? value))
       (let [[items budget] (reduce (fn [[out budget] item]
                                     (let [[child budget] (encode-node item (inc depth) budget)]
                                       [(conj out child) budget])) [[] (dec remaining)] value)]
@@ -130,7 +130,7 @@
   (let [destination (assert-new! filename) parent (Path/dirname destination)
         _ (directories! parent)
         data (first (encode-node value 0 node-limit)) body (Jason/encode! data)]
-    (when (> (erlang/byte_size body) byte-limit) (refuse! "Artifact JSON output exceeds its byte budget"))
+    (when (> (ec.str/byte-size body) byte-limit) (refuse! "Artifact JSON output exceeds its byte budget"))
     (claim/with-writer! (claim/artifact-scope destination) "Artifact JSON publication"
       (fn []
         (assert-new! destination)
@@ -140,7 +140,7 @@
             (File/chmod! temporary 384)
             (when-not (= :ok (IO/binwrite file body))
               (refuse! "Artifact JSON temporary write failed"))
-            (when-not (= :ok (erlang/apply :file :sync (list file)))
+            (when-not (= :ok (ec.runtime.invoke/apply :file :sync (list file)))
               (refuse! "Artifact JSON temporary file could not be synchronized"))
             (when-not (= :ok (File/close file))
               (refuse! "Artifact JSON temporary close failed"))

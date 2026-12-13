@@ -26,7 +26,7 @@
     (case (:status result)
      :accepted (:registration result)
      :cancelled :cancelled
-     :busy (erlang/error :code_lease_capacity))))))
+     :busy (ec.core.condition/error :code_lease_capacity))))))
 
 (defn transfer!
  "Compatibility one-step handoff. The native target remains owner-indexed,
@@ -56,7 +56,7 @@
   (case (:status result)
    :completed (:value result)
    :cancelled :cancelled
-   :busy (erlang/error :code_lease_capacity))))
+   :busy (ec.core.condition/error :code_lease_capacity))))
 
 (defn try-invoke!
  "The native envelope distinguishes pre-entry busy/cancelled from a callback's

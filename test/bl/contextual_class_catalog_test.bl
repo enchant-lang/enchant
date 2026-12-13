@@ -7,7 +7,7 @@
 (defn- resolved [catalog unit name phase]
  (b/resolve (:selection catalog) (s/identifier name (:context unit)) phase 1073741823))
 (defn- signed [library]
- (assoc library :digest (crypto/hash :sha256 (erlang/term_to_binary (dissoc library :digest) (list :deterministic)))))
+ (assoc library :digest (crypto/hash :sha256 (ec.data.bytes/term-encode (dissoc library :digest) (list :deterministic)))))
 (defn- portable [world]
  {:version 1 :selection (:selection world) :scopes (Enum/sort_by (Map/values (:scopes world)) #(:id %))
   :declarations (:declarations world)})
@@ -23,7 +23,7 @@
 (deftest class-catalog-derives-every-binding-from-the-original-compiler-owner
  (doseq [[head names kinds] [["defrecord" #{'Packet '->Packet 'map->Packet} #{:value :function}]
                              ["deftype" #{'Packet '->Packet} #{:value :function}]]]
-  (let [namespace (symbol (str "catalog.n" (erlang/unique_integer (list :positive))))
+  (let [namespace (symbol (str "catalog.n" (ec.runtime.system/unique-id (list :positive))))
         text (str "(" head " Packet [payload])")
         source (unit namespace text) catalog (catalog/catalog [source])
         prepared (catalog/unit catalog namespace 'current)
@@ -34,7 +34,7 @@
    (is (= (set (map :name (:bindings expected))) (set (map :name declarations))))
    (is (empty? (:expressions prepared)))
    (is (nil? (BeamLisp.Record/info module)))
-   (is (not (erlang/module_loaded module))))))
+   (is (not (ec.runtime.invoke/loaded? module))))))
 
 (deftest class-public-names-support-import-only-and-namespace-require-views
  (let [provider (unit 'provider "(defrecord Packet [payload])")
@@ -68,7 +68,7 @@
        incomplete (signed (assoc library :units (list missing)))
        forged (signed (assoc library :units (list renamed)))]
   (is (= :phase-library-class-inventory (kind #(expand/encode-phase-library incomplete))))
-  (is (= :phase-library-class-inventory (kind #(expand/decode-phase-library (erlang/term_to_binary incomplete (list :deterministic))))))
+  (is (= :phase-library-class-inventory (kind #(expand/decode-phase-library (ec.data.bytes/term-encode incomplete (list :deterministic))))))
   (is (= :phase-library-recipe (kind #(expand/encode-phase-library forged))))))
 
 (deftest archived-class-privacy-is-derived-from-the-original-header
@@ -79,7 +79,7 @@
   (is (= :phase-library-recipe (kind #(expand/encode-phase-library forged))))))
 
 (deftest runtime-class-links-while-phase-demand-refuses-before-initialization
- (let [namespace (symbol (str "catalog.pending.n" (erlang/unique_integer (list :positive))))
+ (let [namespace (symbol (str "catalog.pending.n" (ec.runtime.system/unique-id (list :positive))))
        provider (unit namespace "(defrecord Packet [payload])")
        descriptor (compiler/class-declaration-source (BeamLisp.Reader/read_one "(defrecord Packet [payload])")
                     (compiler/new-env (str namespace)))
@@ -93,7 +93,7 @@
                       (defsyntax answer [form context] (syntax-literal (->Packet 42))) (answer)"))]
                               ['client 'current]))))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (erlang/module_loaded module)))))
+  (is (not (ec.runtime.invoke/loaded? module)))))
 
 (deftest class-binding-identities-ignore-display-paths-and-track-source-revisions
  (let [provider (unit 'provider "(defrecord Packet [payload])")
@@ -103,11 +103,11 @@
   (is (not= original (ids (unit 'provider "(defrecord Packet [payload extra])"))))))
 
 (deftest class-catalog-capture-never-executes-inline-protocol-bodies
- (erlang/erase :class-catalog-effect)
+ (ec.runtime.process/clear-local :class-catalog-effect)
  (try
   (let [library (expand/phase-library
                  [(unit 'provider "(defrecord Packet [payload] Shape (area [this] (erlang/put :class-catalog-effect :bad)))")])]
    (is (= 3 (count (:recipes (first (:units library))))))
    (is (= library (expand/decode-phase-library (expand/encode-phase-library library))))
-   (is (= :undefined (erlang/get :class-catalog-effect))))
-  (finally (erlang/erase :class-catalog-effect))))
+   (is (= :undefined (ec.runtime.process/pdict-get :class-catalog-effect))))
+  (finally (ec.runtime.process/clear-local :class-catalog-effect))))

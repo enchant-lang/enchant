@@ -7,13 +7,13 @@
 
 (deftest owned-tables-survive-users-and-refuse-lost-lifetimes
  (let [owner (start initializer nil) cell (atom nil) other (atom nil)
-       caller (erlang/self)]
+       caller (ec.runtime.process/self)]
   (try
    ;; The short-lived requesting worker is never the enduring table owner.
    (let [worker (spawn (fn []
                         (let [tid (table/hold-owned! cell owner)]
                          (ets/insert tid (tuple :accepted 7))
-                         (erlang/send caller [:owned-table tid]))))
+                         (ec.runtime.process/send caller [:owned-table tid]))))
          tid (receive [:owned-table tid] tid (after 2000 nil))]
     (is (some? tid))
     (is (= owner (ets/info tid :owner)))
@@ -39,10 +39,10 @@
    (finally (when (Process/alive? owner) (stop owner))))))
 
 (deftest competing-first-users-share-one-owned-table
- (let [owner (start initializer nil) cell (atom nil) caller (erlang/self)]
+ (let [owner (start initializer nil) cell (atom nil) caller (ec.runtime.process/self)]
   (try
    (doseq [_ (range 12)]
-    (spawn (fn [] (erlang/send caller [:table (table/hold-owned! cell owner)]))))
+    (spawn (fn [] (ec.runtime.process/send caller [:table (table/hold-owned! cell owner)]))))
    (let [tables (mapv (fn [_] (receive [:table tid] tid (after 3000 nil))) (range 12))]
     (is (every? some? tables))
     (is (= 1 (count (distinct tables))))

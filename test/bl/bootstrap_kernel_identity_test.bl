@@ -1,8 +1,8 @@
 (ns bootstrap.kernel-identity-test)
 
 (deftest artifact-target-and-executing-kernel-have-separate-authenticated-identities
- (let [scratch (Path/join (System/tmp_dir!) (str "kernel-target-" (erlang/unique_integer (list :positive))))
-       paths (Enum/flat_map (code/get_path) (fn [p] (list "-pa" (erlang/list_to_binary p))))
+ (let [scratch (Path/join (System/tmp_dir!) (str "kernel-target-" (ec.runtime.system/unique-id (list :positive))))
+       paths (Enum/flat_map (code/get_path) (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))))
        script (str
         "Application.load(:beam_lisp)\n"
         "for app <- Application.spec(:beam_lisp, :applications) || [], do: {:ok, _} = Application.ensure_all_started(app)\n"
@@ -45,7 +45,7 @@
         "IO.puts(\"BOOTSTRAP_KERNEL_TARGET_IDENTITY_READY\")\n")]
   (File/mkdir_p! scratch)
   (try
-   (let [[output status] (System/cmd "elixir" (erlang/++ paths (list "-e" script))
+   (let [[output status] (System/cmd "elixir" (ec.core.seq/append paths (list "-e" script))
                          (list (tuple :stderr_to_stdout true)
                                (tuple :env (list (tuple "BL_DAEMON" "off")
                                                  (tuple "BL_KERNEL_TARGET" scratch)

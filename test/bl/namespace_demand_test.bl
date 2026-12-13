@@ -22,10 +22,10 @@
   "A fresh namespace name. A namespace loads once per VM, so reusing a name
    would have the second test assert against the first test's loaded state."
   [prefix]
-  (str prefix (erlang/unique_integer (list :positive))))
+  (str prefix (ec.runtime.system/unique-id (list :positive))))
 
 (defn- tmp-dir [label]
-  (str (System/tmp_dir!) "/" label "_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/" label "_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- write-mod!
   "Write `(ns <ns> <ns-body>)` plus `body` to `dir/<ns>.bl`, answering the path."
@@ -62,16 +62,16 @@
   "Whether the bl-ANF tree `x` contains a node satisfying `pred`."
   [x pred]
   (cond
-    (erlang/is_map x)
+    (ec.core.type/map? x)
       (if (pred x)
         true
-        (some (fn [kv] (anf-has? (erlang/element 2 kv) pred)) (maps/to_list x)))
+        (some (fn [kv] (anf-has? (ec.core.tuple/element-at-1 2 kv) pred)) (maps/to_list x)))
 
-    (erlang/is_list x)
+    (ec.core.type/list? x)
       (some (fn [v] (anf-has? v pred)) x)
 
-    (erlang/is_tuple x)
-      (some (fn [v] (anf-has? v pred)) (erlang/tuple_to_list x))
+    (ec.core.type/tuple? x)
+      (some (fn [v] (anf-has? v pred)) (ec.core.tuple/to-list x))
 
     :else false))
 
@@ -79,16 +79,16 @@
   "The `Loader/ensure_ready(ns)` call the compiler puts ahead of a direct
    cross-namespace call."
   [m]
-  (and (erlang/is_map m)
-       (erlang/== :remote (maps/get :op m nil))
-       (erlang/== :Elixir.BeamLisp.Loader (maps/get :mod m nil))
-       (erlang/== :ensure_ready (maps/get :fun m nil))))
+  (and (ec.core.type/map? m)
+       (ec.core.compare/equivalent? :remote (maps/get :op m nil))
+       (ec.core.compare/equivalent? :Elixir.BeamLisp.Loader (maps/get :mod m nil))
+       (ec.core.compare/equivalent? :ensure_ready (maps/get :fun m nil))))
 
 (defn- compile-anf
   "The bl-ANF tree for one form, compiled as if written in namespace `ns`."
   [ns source]
   (let [forms (Enum/to_list (BeamLisp.Ns.Reader/read_string source "probe"))]
-    (BeamLisp.Compiler/compile (erlang/hd forms) (BeamLisp.Compiler/new_env ns))))
+    (BeamLisp.Compiler/compile (ec.core.seq/first forms) (BeamLisp.Compiler/new_env ns))))
 
 (defn- counter-body
   "A provider body whose `init-count` def appends one byte to `path` every time
@@ -127,7 +127,7 @@
               (is (not (BeamLisp.Env/loaded_ns? prov))
                   "an aliased require alone does not initialize its provider")
               (is (not (BeamLisp.Env/bound? prov "init-count")))
-              (is (erlang/== 0 (String/length (File/read! count)))
+              (is (ec.core.compare/equivalent? 0 (String/length (File/read! count)))
                   "the provider's top-level forms never ran")))
           (finally (File/rm_rf! dir)))))))
 
@@ -152,7 +152,7 @@
               (is (BeamLisp.Env/loaded_ns? prov))
               (is (= 42 (BeamLisp/eval (str "(" caller "/use-it)")))
                   "later uses are ordinary calls")
-              (is (erlang/== 1 (String/length (File/read! count)))
+              (is (ec.core.compare/equivalent? 1 (String/length (File/read! count)))
                   "the provider's init ran exactly once across two uses")))
           (finally (File/rm_rf! dir)))))))
 
@@ -226,8 +226,8 @@
               (write-mod! dir plain "" "(def ^:per-env scratch 1)\n(defn plain [] 1)")
               (BeamLisp.Loader/ensure_loaded plain)
               (let [r (BeamLisp.Env/peek plain "scratch")]
-                (is (= :ok (erlang/element 1 r)))
-                (is (not (erlang/is_integer (erlang/element 2 r)))
+                (is (= :ok (ec.core.tuple/element-at-1 1 r)))
+                (is (not (ec.core.type/integer? (ec.core.tuple/element-at-1 2 r)))
                     "peek returns the descriptor, not a materialized value"))))
           (finally (File/rm_rf! dir)))))))
 
@@ -283,7 +283,7 @@
               (BeamLisp.Loader/ensure_loaded caller)
               (is (BeamLisp.Env/loaded_ns? prov)
                   "a bare (effect-only) require loads now")
-              (is (erlang/== 1 (String/length (File/read! count))))))
+              (is (ec.core.compare/equivalent? 1 (String/length (File/read! count))))))
           (finally (File/rm_rf! dir)))))))
 
 (deftest refer-all-keeps-its-ns-time-snapshot
@@ -378,7 +378,7 @@
               (is (BeamLisp.Env/loaded_ns? prov))
               (is (= :ok (BeamLisp.Loader/ensure_ready prov))
                   "a second guard call is a no-op")
-              (is (erlang/== 1 (String/length (File/read! count)))
+              (is (ec.core.compare/equivalent? 1 (String/length (File/read! count)))
                   "init ran exactly once")))
           (finally (File/rm_rf! dir)))))))
 

@@ -60,7 +60,7 @@
     (let [selected (vec (take n rows)) called (atom false)]
      (is (= :admitted
           (with-application-workspace root {:sources (mapv :file selected) :exclude []}
-           (fn [workspace] (reset! called true) (is (erlang/is_reference workspace)) :admitted))))
+           (fn [workspace] (reset! called true) (is (ec.runtime.process/ref? workspace)) :admitted))))
      (is @called)
      (is (not (File/exists? marker)))))
    ;; The generic API keeps its old default; only explicit finite requests grow.
@@ -97,7 +97,7 @@
  (fixtures 1
   (fn [root rows marker]
    (let [source (first rows) module (BeamLisp.Emit/module_for (str (:namespace source)))
-         loaded (erlang/module_loaded module) before (BeamLisp.Env/capture)]
+         loaded (ec.runtime.invoke/loaded? module) before (BeamLisp.Env/capture)]
     (File/write! (:file source)
      (str "(ns " (:namespace source) " (:require [rt]))\n"
           "(defn value [x] (cond (rt/lazy? x) (vec x) :else x))\n"))
@@ -107,6 +107,6 @@
        (is (= :prepared-artifact-unit (:kind prepared)))
        (is (= :kernel-phase-world (get-in prepared [:phase-world :kind])))
        (is (seq (get-in (BeamLisp.AOT/compile_unit prepared) [:manifest :modules]))))))
-    (is (= loaded (erlang/module_loaded module)))
+    (is (= loaded (ec.runtime.invoke/loaded? module)))
     (is (= before (BeamLisp.Env/capture)))
     (is (not (File/exists? marker)))))))

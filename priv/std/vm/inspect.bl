@@ -48,7 +48,7 @@
   ([] (model {}))
   ([opts]
    (let [root (or (get opts :root) (BeamLisp/cwd))
-         now (erlang/system_time :millisecond)
+         now (ec.core.time/system-time :millisecond)
          rows (schedules-of)]
      {:identity (identity-of opts root)
       :ports (ports-of)
@@ -130,7 +130,7 @@
   [occ]
   (let [parts (split occ "@")]
     (if (> (count parts) 1)
-      (erlang/binary_to_integer (last parts))
+      (ec.data.convert/parse-integer (last parts))
       nil)))
 
 (defn- fail-txs
@@ -287,7 +287,7 @@
                    fired (reduce (fn [acc r]
                                    (let [lo (:last-occ r)
                                          d (if (some? lo) (occurrence-due lo) nil)]
-                                     (if (and (erlang/is_integer d)
+                                     (if (and (ec.core.type/integer? d)
                                               (or (nil? acc) (> d acc)))
                                        d acc)))
                                  nil mine)]
@@ -302,12 +302,12 @@
 
 (defn- identity-of [opts root]
   (let [started (get opts :started-at)
-        now (erlang/system_time :second)]
+        now (ec.core.time/system-time :second)]
     {:root root
-     :name (erlang/apply :filename :basename (list root))
+     :name (ec.runtime.invoke/apply :filename :basename (list root))
      :tree-id (paths/tree-id root)
-     :pid (or (get opts :pid) (erlang/list_to_integer (erlang/apply :os :getpid (list))))
-     :uptime-ms (if (erlang/is_integer started) (* 1000 (- now started)) 0)
+     :pid (or (get opts :pid) (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
+     :uptime-ms (if (ec.core.type/integer? started) (* 1000 (- now started)) 0)
      :build (paths/build-id)
      :compiler-key (compiler-key)
      :started-at started}))
@@ -368,14 +368,14 @@
 
 (defn- jsonable [v]
   (cond
-    (erlang/is_pid v) (pr-str v)
+    (ec.runtime.process/process? v) (pr-str v)
     (and (map? v) (contains? v :__struct__)) (pr-str v)
-    (and (erlang/is_atom v) (or (= v true) (= v false))) v
+    (and (ec.core.type/atom? v) (or (= v true) (= v false))) v
     (nil? v) nil
-    (erlang/is_atom v) (erlang/atom_to_binary v :utf8)
-    (or (erlang/is_list v) (vector? v)) (to-list (map jsonable v))
+    (ec.core.type/atom? v) (ec.data.convert/atom-to-string v :utf8)
+    (or (ec.core.type/list? v) (vector? v)) (to-list (map jsonable v))
     (and (map? v) (not (contains? v :__struct__))) (stringify v)
-    (erlang/is_tuple v) (pr-str v)
+    (ec.core.type/tuple? v) (pr-str v)
     :else v))
 
 (defn- stringify [m]
@@ -396,7 +396,7 @@
   []
   (let [prefix "bl_queue_"]
     (sort (keep (fn [t]
-                  (when (erlang/is_atom t)
+                  (when (ec.core.type/atom? t)
                     (let [s (str t) n (count prefix)]
                       (when (and (>= (count s) n) (= prefix (subs s 0 n)))
                         ;; The KEY is the queue's own name (`larder`), not the
@@ -404,7 +404,7 @@
                         ;; queue they declared, and the table name is how we found
                         ;; it, not what it is.
                         (keyword (subs s n))))))
-                (erlang/apply :ets :all (list))))))
+                (ec.runtime.invoke/apply :ets :all (list))))))
 
 (defn- jobs-of
   "The pane's read model for durable work: one row per queue.
@@ -617,7 +617,7 @@
    resolution. `in-str` reads FORWARD (`in 40s`); this is its mirror for a fact
    in the past, and `—` for a fact that is not there at all."
   [n]
-  (if (and (erlang/is_integer n) (not (neg? n)))
+  (if (and (ec.core.type/integer? n) (not (neg? n)))
     (str (quot n 1000) "." (rem (quot n 100) 10) "s ago")
     "—"))
 
@@ -691,7 +691,7 @@
       (if (nil? (:verify deep)) "" (str "\n  verify        " (:verify deep))))))
 
 (defn- render-schedules [rows]
-  (let [now (erlang/system_time :millisecond)]
+  (let [now (ec.core.time/system-time :millisecond)]
     (cond
       (empty? rows) "\n  schedules     (none declared in this VM)"
       :else
@@ -707,12 +707,12 @@
                            (render-deep (:deep r) now)))
                     rows))))))
 
-(defn- to-int [n] (if (erlang/is_integer n) n 0))
+(defn- to-int [n] (if (ec.core.type/integer? n) n 0))
 (defn- cnt [s k] (to-int (get s k)))
 
 (defn- ms-str [n]
   (cond (nil? n) "—"
-        (erlang/is_integer n) (str (quot n 1000) "." (rem (quot n 100) 10) "s")
+        (ec.core.type/integer? n) (str (quot n 1000) "." (rem (quot n 100) 10) "s")
         :else "—"))
 
 (defn- render-index [p]
@@ -760,7 +760,7 @@
     (str (join "\n"
            (map (fn [p]
                   (str "  port          " (:name p) " = " (:url p) "  → " (:port p)
-                       "  (" (erlang/apply :filename :basename (list (:root p))) ", pid " (:pid p) ")"))
+                       "  (" (ec.runtime.invoke/apply :filename :basename (list (:root p))) ", pid " (:pid p) ")"))
                 ports))
          (ports-urls ports))))
 
@@ -786,7 +786,7 @@
     ""
     (try
       (let [r (BeamLisp.Env/fetch "reload.monitor" "render-text")]
-        (if (and (erlang/is_tuple r) (= :ok (elem r 0)))
+        (if (and (ec.core.type/tuple? r) (= :ok (elem r 0)))
           (str "\n" (BeamLisp.Ns.Rt/invoke (elem r 1) (to-list [image])))
           ""))
       (catch e ""))))

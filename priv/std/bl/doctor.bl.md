@@ -65,7 +65,7 @@ small function of its own. `:required` marks the two that must pass.
 (defn- as-text
   "An Erlang string (a charlist) or a binary as a binary."
   [x]
-  (if (string? x) x (erlang/list_to_binary x)))
+  (if (string? x) x (ec.data.bytes/from-iolist x)))
 
 (defn- native-line
   "The detail for a native tier: loaded, or absent with its reason implied —
@@ -107,7 +107,7 @@ invocation, so it reports `not open` and changes nothing.
          {:ok (= 3 v) :detail (str "(+ 1 2) → " v)})))
 
    (probe "otp" false
-     (fn [] {:ok true :detail (as-text (erlang/system_info :otp_release))}))
+     (fn [] {:ok true :detail (as-text (ec.runtime.system/info :otp_release))}))
 
    (probe "elixir" false
      (fn [] {:ok true :detail (System/version)}))
@@ -252,7 +252,7 @@ verdict is `Bootstrap/key_matches?/1` rather than a second copy of the rule.
    question about a module that may not be there cannot require it to be there."
   []
   (Enum/any? (Application/started_applications)
-             (fn [t] (= :mix (erlang/element 1 t)))))
+             (fn [t] (= :mix (ec.core.tuple/element-at-1 1 t)))))
 
 (defn- residue
   "What is left of Mix in this tree, as named pieces. A directory is named with

@@ -41,7 +41,7 @@
 
 (defserver ^{:invariant (>= done 0)} worker
   (init [i]
-    (do (proc.reg/register :workers (erlang/self) {:id i})
+    (do (proc.reg/register :workers (ec.runtime.process/self) {:id i})
         (ok 0)))
   (handle-cast [:job j] [done]
     (let [outcome (fence 50 (process j))]
@@ -92,9 +92,9 @@
 
 ;; ── listen to the error bus ────────────────────────────────────────────
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 (proc.flow/subscribe (proc.super/child-of s :errors) :log
-                (fn [ev] (erlang/send parent [:err ev]))
+                (fn [ev] (ec.runtime.process/send parent [:err ev]))
                 {:demand 1})
 
 ;; ── work ───────────────────────────────────────────────────────────────

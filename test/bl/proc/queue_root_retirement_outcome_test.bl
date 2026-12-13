@@ -7,10 +7,10 @@
            [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- directory! []
- (let [p (str (System/get_env "HOME") "/tmp/root-native-outcome-" (erlang/unique_integer (list :positive)))]
+ (let [p (str (System/get_env "HOME") "/tmp/root-native-outcome-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! p) p))
 (defn- graph [path]
- (g/prepare! {:application-id (str "root-native-outcome-" (erlang/unique_integer (list :positive)))
+ (g/prepare! {:application-id (str "root-native-outcome-" (ec.runtime.system/unique-id (list :positive)))
   :resources {:data-root path :managed-root-journal "journal.fjall"
               :managed-root-journal-id "journal" :managed-root-store-paths {"journal" "journal.fjall"}}
   :sources {"root.retirement" "(ns root.retirement) (defn value [] 13)"}}))
@@ -25,7 +25,7 @@
    (is (= :ready (enter! a c)))
    (reset! before (g/with! a #(root/evidence! a)))
    (is (nil? (g/native-retirement-outcome a)))
-   (is (every? erlang/module_loaded (:modules a)))
+   (is (every? ec.runtime.invoke/loaded? (:modules a)))
    (swap! (:state a) assoc :retired true)
    (is (= :queue-root-generation-still-active (kind #(root/release-retired! a))))
    (is (nil? (g/native-retirement-outcome a)))
@@ -47,7 +47,7 @@
   (try
    (is (= :ready (enter! a c)))
    (is (= :unattested-prepared-generation
-          (kind #(root/release-retired! (assoc a :scope (erlang/make_ref))))))
+          (kind #(root/release-retired! (assoc a :scope (ec.runtime.process/make-ref))))))
    (is (= :unattested-prepared-generation
           (kind #(root/release-retired! (assoc a :application-id "foreign-root")))))
    (is (= :unattested-prepared-generation
@@ -68,7 +68,7 @@
    (is (= :complete (:phase (g/native-retirement-outcome a))))
    (is (= :absent (root/release-retired! a)))
    (is (= :already-retired (:status (g/retire! a))))
-   (is (every? #(not (erlang/module_loaded %)) (:modules a)))
+   (is (every? #(not (ec.runtime.invoke/loaded? %)) (:modules a)))
    (is (= :open @(:lifetime c)))
    (is (Process/alive? (:writer c)))
    (is (= :open @(:lifetime c)))

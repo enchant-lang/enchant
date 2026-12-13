@@ -28,7 +28,7 @@
             [proc.reg :as reg]))
 
 (def root
-  (str (System/tmp_dir!) "/bl_proc_clause_aot_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_proc_clause_aot_" (ec.runtime.system/unique-id (list :positive))))
 (def out (str root "/ebin"))
 
 (def probe-ns "proc-clause-aot.probe")
@@ -67,7 +67,7 @@
       (reset! ps/registry {})
       (let [mod (BeamLisp.Emit/module_for probe-ns)]
         (code/ensure_loaded mod)
-        (erlang/apply mod :__bl_init__ (list)))
+        (ec.runtime.invoke/apply mod :__bl_init__ (list)))
       (is (some (fn [c] (= "probe-in-aot" c)) (ps/registered-clauses))
           "`__bl_init__/0` replayed the registration, so the clause survives `bl build`")
       (is (fn? (get @ps/registry :probe-in-aot))

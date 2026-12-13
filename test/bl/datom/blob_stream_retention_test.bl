@@ -5,8 +5,8 @@
        empty (file/sha256 "")]
   (try
    (blob/-blob-put bs sha bytes) (blob/-blob-put bs empty "")
-   (is (= bytes (erlang/iolist_to_binary (to-list (blob/stream bs sha)))))
-   (is (= [65536 65536 18928] (mapv erlang/byte_size (blob/stream bs sha))))
-   (is (= "" (erlang/iolist_to_binary (to-list (blob/stream bs empty)))))
+   (is (= bytes (ec.data.bytes/from-iolist (to-list (blob/stream bs sha)))))
+   (is (= [65536 65536 18928] (mapv ec.str/byte-size (blob/stream bs sha))))
+   (is (= "" (ec.data.bytes/from-iolist (to-list (blob/stream bs empty)))))
    (is (nil? (blob/stream bs (file/sha256 "absent"))))
    (finally (store/close bs)))))

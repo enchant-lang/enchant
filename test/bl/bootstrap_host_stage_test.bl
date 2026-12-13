@@ -73,11 +73,11 @@
   "0000000000000000000000000000000000000000000000000000000000000000")
 
 (defn- sha256-hex [bytes]
-  (String/downcase (Base/encode16 (erlang/apply :crypto :hash (list :sha256 bytes)))))
+  (String/downcase (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 bytes)))))
 
 (defn- tmp-root []
   (let [root (str (System/tmp_dir!) "/bl_host_stage_"
-                  (erlang/unique_integer (list :positive)))]
+                  (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     root))
 
@@ -95,7 +95,7 @@
   "An Erlang CONSULT file holding one term: what the stage reads. Data, never
    code — the stage parses it with `file:consult/1`."
   [term]
-  (str (erlang/list_to_binary (erlang/apply :io_lib :format (list "~p" (list term))))
+  (str (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :io_lib :format (list "~p" (list term))))
        ".\n"))
 
 (defn- committed-beams
@@ -108,12 +108,12 @@
    name a leaf outside the `Elixir.BeamLisp.*` prefix); a pre-change floor without
    it falls back to that prefix rule."
   []
-  (let [r (erlang/apply :file :consult
-                        (list (erlang/binary_to_list
+  (let [r (ec.runtime.invoke/apply :file :consult
+                        (list (ec.data.bytes/to-list
                                 (Path/join (committed-seed-dir) "manifest.term"))))
         ; `file:consult/1` answers `{:ok, [Term]}` — the term is the FIRST element
         ; of the returned list, not the list itself.
-        manifest (erlang/hd (erlang/element 2 r))
+        manifest (ec.core.seq/first (ec.core.tuple/element-at-1 2 r))
         modules (get manifest "modules")
         listed (get manifest "hosts")
         names (if (some? listed)

@@ -45,12 +45,12 @@
    (fn [row]
     (let [value (elem row 1)]
      (tuple (elem row 0)
-      (if (and (erlang/is_list value) (= 1 (erlang/length value))) (erlang/hd value) value)))))))
+      (if (and (ec.core.type/list? value) (= 1 (ec.core.seq/count value))) (ec.core.seq/first value) value)))))))
 
 (defn- rewritten [bytes module key value]
  (BeamLisp.Emit/compile_descriptor
   (BeamLisp.Emit/descriptor_for module (list)
-   (erlang/++ (list (tuple key value))
+   (ec.core.seq/append (list (tuple key value))
     (Enum/reject (raw-attributes bytes) (fn [row] (= key (elem row 0))))))))
 
 (deftest actual-macro-class-and-value-companions-all-enter-the-unit-inventory

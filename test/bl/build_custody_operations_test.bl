@@ -1,21 +1,21 @@
 (ns build-custody-operations.test (:require [claim :as c] [store :as store] [build :as build] [selfbuild :as selfbuild]))
 
 (defn- scratch [action]
- (let [root (Path/join (System/tmp_dir!) (str "custody-operations-" (erlang/unique_integer (list :positive))))]
+ (let [root (Path/join (System/tmp_dir!) (str "custody-operations-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! root)
   (try (action root) (finally (c/release! root) (File/rm_rf! root)))))
 (defn- kind [action] (try (action) :accepted (catch error (:kind (ex-data error)))))
 (defn- down! [pid watch]
- (erlang/exit pid :kill)
+ (ec.runtime.process/exit pid :kill)
  (receive [:DOWN ref :process seen _] :when (and (= ref watch) (= seen pid)) :ok
   (after 5000 (throw :custody-worker-not-down))))
 
 (deftest clear-refuses-foreign-custody-before-touching-payload-or-diagnostic
  (scratch
   (fn [root]
-   (let [parent (erlang/self) marker (Path/join root "payload")
+   (let [parent (ec.runtime.process/self) marker (Path/join root "payload")
          [worker watch] (spawn-monitor (fn [] (c/acquire! root "other")
-                                        (erlang/send parent :claimed) (receive :finish :ok)))]
+                                        (ec.runtime.process/send parent :claimed) (receive :finish :ok)))]
     (try
      (receive :claimed :ok (after 5000 (throw :claim-not-ready)))
      (File/write! marker "untouched")
@@ -59,10 +59,10 @@
  (scratch
   (fn [root]
    (c/acquire! root "parent")
-   (let [context (c/follower-context root) parent (erlang/self) marker (Path/join root "payload")
+   (let [context (c/follower-context root) parent (ec.runtime.process/self) marker (Path/join root "payload")
          [worker watch] (spawn-monitor
                         (fn [] (c/with-follower context
-                                 (fn [] (erlang/send parent :reading) (receive :finish :ok)))))]
+                                 (fn [] (ec.runtime.process/send parent :reading) (receive :finish :ok)))))]
     (try
      (receive :reading :ok (after 5000 (throw :reader-not-ready)))
      (File/write! marker "retained")
@@ -72,7 +72,7 @@
      (is (= :ok (c/clear! root)))
      (is (not (File/exists? marker)))
      (is (c/owned? root))
-     (finally (erlang/exit worker :kill)))))))
+     (finally (ec.runtime.process/exit worker :kill)))))))
 
 (deftest clear-preserves-permanent-anchor-inodes-and-unlinks-payload-symlinks
  (scratch
@@ -116,10 +116,10 @@
    (with-store root
     (fn []
      (let [sha (String/duplicate "a" 64) dir (store/dir-for "demo" "1" sha)
-           tmp (str dir ".tmp-123-456") parent (erlang/self)
+           tmp (str dir ".tmp-123-456") parent (ec.runtime.process/self)
            [worker watch] (spawn-monitor
                           (fn [] (c/acquire! (custody dir) "active install")
-                            (erlang/send parent :install-held) (receive :finish :ok)))]
+                            (ec.runtime.process/send parent :install-held) (receive :finish :ok)))]
       (try
        (receive :install-held :ok (after 5000 (throw :installer-not-ready)))
        (File/mkdir_p! tmp) (File/write! (Path/join tmp "payload") "active")
@@ -130,7 +130,7 @@
        (down! worker watch)
        (is (= 1 (store/sweep-temp!)))
        (is (not (File/exists? tmp)))
-       (finally (erlang/exit worker :kill)))))))))
+       (finally (ec.runtime.process/exit worker :kill)))))))))
 
 (deftest published-store-entries-are-immutable-and-sweeping-does-not-touch-them
  (scratch
@@ -155,7 +155,7 @@
   (fn [root]
    (with-store root
     (fn []
-     (let [crate (Path/join root "native/tiny") parent (erlang/self)]
+     (let [crate (Path/join root "native/tiny") parent (ec.runtime.process/self)]
       (File/mkdir_p! (Path/join crate "src"))
       (File/write! (Path/join crate "Cargo.toml") "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\n")
       (File/write! (Path/join crate "src/lib.rs") "compile_error!(\"the mutable cache is not a completed Nix product\");\n")
@@ -164,7 +164,7 @@
        (File/mkdir_p! (Path/dirname artifact)) (File/write! artifact "completed-cache-bytes")
        (let [[worker watch] (spawn-monitor
                              (fn [] (c/acquire! dir "cache producer")
-                              (erlang/send parent :native-held) (receive :finish :ok)))]
+                              (ec.runtime.process/send parent :native-held) (receive :finish :ok)))]
         (try
          (receive :native-held :ok (after 5000 (throw :native-producer-not-ready)))
          (let [record (File/read! (c/path-for dir)) result (build/build-native root nil)]
@@ -184,17 +184,17 @@
           (is (not (File/exists? dest)))
           (is (= "completed-cache-bytes" (File/read! artifact)))
           (is (c/owned? dir) "preparation preserves the caller's independent claim"))
-         (finally (erlang/exit worker :kill) (c/release! dir)))))))))))
+         (finally (ec.runtime.process/exit worker :kill) (c/release! dir)))))))))))
 
 (deftest native-publication-refuses-a-foreign-destination-and-cleans-up-failure
  (scratch
   (fn [root]
-   (let [dest (Path/join root "priv/native/tiny.so") parent (erlang/self)
+   (let [dest (Path/join root "priv/native/tiny.so") parent (ec.runtime.process/self)
          publish (BeamLisp.Env/fetch_exact! "build" "install-artifact!")
          custody ((BeamLisp.Env/fetch_exact! "build" "artifact-custody") dest)
          [worker watch] (spawn-monitor
                         (fn [] (c/acquire! custody "other publication")
-                         (erlang/send parent :destination-held) (receive :finish :ok)))]
+                         (ec.runtime.process/send parent :destination-held) (receive :finish :ok)))]
     (try
      (receive :destination-held :ok (after 5000 (throw :destination-not-ready)))
      (is (= :build-workspace-held (kind #(publish (str root "/missing-source") dest))))
@@ -218,7 +218,7 @@
        (is (= dest (publish source dest)))
        (is (not= inode (:inode (File/stat! dest)))))
       (is (= "different artifact" (File/read! dest))))
-     (finally (erlang/exit worker :kill)))))))
+     (finally (ec.runtime.process/exit worker :kill)))))))
 
 (deftest sdk-staging-requires-its-actual-parent-claim-before-clearing-inputs
  (scratch

@@ -212,7 +212,7 @@
       (is (some? t0) "the wheel appears in the ticker line")
       (is (= true (:alive t0)))
       (is (some? (:pid t0)) "…with the pid the runtime knows it by")
-      (erlang/exit (Process/whereis (sched/op-name "deep-probe")) :kill)
+      (ec.runtime.process/exit (Process/whereis (sched/op-name "deep-probe")) :kill)
       (Process/sleep 60)
       (let [after (inspect/model {})
             t1 (ticker-for after "deep-probe")]
@@ -240,6 +240,6 @@
       (is (some (fn [t] (= "deep-probe" (get t "server"))) (get j "ticker")))
       (is (some? row))
       (is (contains? row "deep") "the deep row rides the row it belongs to")
-      (is (erlang/is_binary (get-in row ["deep" "state"]))
+      (is (ec.core.type/binary? (get-in row ["deep" "state"]))
           "…and is string-keyed like every other JSON map"))
     (stop s)))

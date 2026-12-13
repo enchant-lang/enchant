@@ -33,8 +33,8 @@
          (llm/content-of (body {"message" {"content" nil} "finish_reason" "stop"} {}))))
   ;; and the same body decoded by OTP's json, which reads null as :null
   (is (= {:ok ""}
-         (llm/content-of (erlang/iolist_to_binary
-                          (erlang/apply :json :encode
+         (llm/content-of (ec.data.bytes/from-iolist
+                          (ec.runtime.invoke/apply :json :encode
                                         (list {"choices" (list {"message" {"content" :null}
                                                                 "finish_reason" "stop"})
                                                "usage" {}})))))))

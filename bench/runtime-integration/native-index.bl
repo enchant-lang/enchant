@@ -8,7 +8,7 @@
 (def query '[:find ?e ?at ?name :in $ ?scope :where [?e :item/scope ?scope] [?e :item/order ?at] [?e :item/name ?name]])
 (defn run []
  (doseq [size [100 1000]]
-  (let [root (str (System/tmp_dir!) "/rank-economics-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/rank-economics-" (ec.runtime.system/unique-id (list :positive)))
         s (fjall/open root) conn (d/connect-with s schema)]
    (try
     (d/transact! conn (mapv (fn [i] {:db/id i :item/scope 7 :item/order i :item/name (str i)}) (range 1 (inc size))))
@@ -22,8 +22,8 @@
           built (c/measure (fn []
            (loop [steps 0 max-step 0 turns []]
             (c/need "bounded rank build" (< steps 2000))
-            (let [t (erlang/monotonic_time :microsecond) h (conn/advance-query-rank! conn id)
-                  step (- (erlang/monotonic_time :microsecond) t)]
+            (let [t (ec.core.time/monotonic-time :microsecond) h (conn/advance-query-rank! conn id)
+                  step (- (ec.core.time/monotonic-time :microsecond) t)]
              (if (= :building (:status h)) (recur (inc steps) (max max-step step) (conj turns step))
               (do (c/need "complete index" (= :complete (:status h)))
                {:steps (inc steps) :max-advance-call-us (max step max-step) :members (:members h) :advance-calls-us (conj turns step)}))))))]

@@ -1,4 +1,4 @@
-//! Phase 3 / Wave 8 — Enchant-Native Demand-Paged `mmap` SSTable + WAL KV Store (`ec.store/*`).
+//! Phase 3 / Wave 8 — Enchant-Native Demand-Paged `mmap` SSTable + WAL KV Store (`ec.data.store/*`).
 //!
 //! Zero external crates. Provides crash-safe, ACID-batched, lexicographically
 //! sorted persistent storage with:
@@ -160,7 +160,7 @@ impl MmapSnap {
     fn write_idx(idx_path: &Path, snap_len: usize, snap_crc: u32, count: usize, offsets: &[u64]) -> Result<(), String> {
         let tmp = idx_path.with_extension("idx.tmp");
         {
-            let f = File::create(&tmp).map_err(|e| format!("ec.store write idx: {}", e))?;
+            let f = File::create(&tmp).map_err(|e| format!("ec.data.store write idx: {}", e))?;
             let mut w = BufWriter::with_capacity(64 * 1024, f);
             w.write_all(&IDX_MAGIC).map_err(|e| e.to_string())?;
             w.write_all(&(snap_len as u64).to_le_bytes()).map_err(|e| e.to_string())?;
@@ -203,7 +203,7 @@ impl MmapSnap {
     }
 
     fn open(snap_path: &Path, idx_path: &Path) -> Result<Self, String> {
-        let f = File::open(snap_path).map_err(|e| format!("ec.store open snap: {}", e))?;
+        let f = File::open(snap_path).map_err(|e| format!("ec.data.store open snap: {}", e))?;
         let len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
         if len < 12 {
             return Err("corrupt snapshot header".into());
@@ -219,7 +219,7 @@ impl MmapSnap {
             )
         };
         if ptr == (-1isize as *mut std::ffi::c_void) {
-            return Err("ec.store mmap failed".into());
+            return Err("ec.data.store mmap failed".into());
         }
         let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
         if bytes[0..4] != SNAP_MAGIC {
@@ -662,7 +662,7 @@ pub struct EcStore {
 
 impl EcStore {
     pub fn open(dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(dir).map_err(|e| format!("ec.store/open({}): {}", dir.display(), e))?;
+        fs::create_dir_all(dir).map_err(|e| format!("ec.data.store/open({}): {}", dir.display(), e))?;
         let snap_path = dir.join("ec.snap");
         let idx_path = dir.join("ec.idx");
         let wal_path = dir.join("ec.wal");
@@ -672,8 +672,8 @@ impl EcStore {
             .read(true)
             .write(true)
             .open(&wal_path)
-            .map_err(|e| format!("ec.store/open wal: {}", e))?;
-        wal_file.try_lock().map_err(|e| format!("ec.store/open writer lock: {e}"))?;
+            .map_err(|e| format!("ec.data.store/open wal: {}", e))?;
+        wal_file.try_lock().map_err(|e| format!("ec.data.store/open writer lock: {e}"))?;
 
         // 1. Memory-map atomic snapshot if present (demand-paged, ~1 MB sparse index for 8.7M keys!)
         let snap = if snap_path.is_file() {
@@ -694,11 +694,11 @@ impl EcStore {
         if file_len > valid_bytes {
             wal_file
                 .set_len(valid_bytes)
-                .map_err(|e| format!("ec.store/truncate torn tail: {}", e))?;
+                .map_err(|e| format!("ec.data.store/truncate torn tail: {}", e))?;
         }
         wal_file
             .seek(SeekFrom::End(0))
-            .map_err(|e| format!("ec.store/seek wal: {}", e))?;
+            .map_err(|e| format!("ec.data.store/seek wal: {}", e))?;
 
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -800,9 +800,9 @@ impl EcStore {
         frame.extend_from_slice(&c.to_le_bytes());
 
         let mut wf = self.wal.lock().unwrap();
-        wf.write_all(&frame).map_err(|e| format!("ec.store wal write: {}", e))?;
+        wf.write_all(&frame).map_err(|e| format!("ec.data.store wal write: {}", e))?;
         if sync {
-            wf.sync_data().map_err(|e| format!("ec.store wal sync: {}", e))?;
+            wf.sync_data().map_err(|e| format!("ec.data.store wal sync: {}", e))?;
         }
         self.wal_records.fetch_add(1, Ordering::Relaxed);
         self.wal_bytes.fetch_add(frame.len() as u64, Ordering::Relaxed);
@@ -1002,7 +1002,7 @@ impl EcStore {
             .lock()
             .unwrap()
             .sync_data()
-            .map_err(|e| format!("ec.store/sync: {}", e))
+            .map_err(|e| format!("ec.data.store/sync: {}", e))
     }
 
     pub fn checkpoint(&self) -> Result<(usize, u64), String> {
@@ -1093,11 +1093,11 @@ fn bytes_to_value(b: Vec<u8>) -> Value {
 }
 
 pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
-    if !name.starts_with("ec.store/") && !name.starts_with("ec.datalog/") {
+    if !name.starts_with("ec.data.store/") && !name.starts_with("ec.datalog/") {
         return Ok(None);
     }
     let val = match name {
-        "ec.store/open" => {
+        "ec.data.store/open" => {
             let dir = value_to_string_loose(&args[0]);
             let dp = Path::new(&dir);
             let is_legacy_fjall = dp.is_dir()
@@ -1115,7 +1115,7 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             reg().stores.write().unwrap().insert(id, store);
             Value::reference(id)
         }
-        "ec.store/close" => {
+        "ec.data.store/close" => {
             if let Some(id) = args[0].as_ref_id() {
                 if let Some(s) = reg().stores.write().unwrap().remove(&id) {
                     let _ = s.sync();
@@ -1123,8 +1123,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             }
             Value::keyword("ok")
         }
-        "ec.store/get" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/get expects store handle")?;
+        "ec.data.store/get" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/get expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1138,8 +1138,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 None => args.get(2).cloned().unwrap_or_else(Value::nil),
             }
         }
-        "ec.store/put!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/put! expects store handle")?;
+        "ec.data.store/put!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/put! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1153,8 +1153,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             store.put(k, v, sync)?;
             Value::keyword("ok")
         }
-        "ec.store/delete!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/delete! expects store handle")?;
+        "ec.data.store/delete!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/delete! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1167,8 +1167,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             store.delete(&k, sync)?;
             Value::keyword("ok")
         }
-        "ec.store/cas!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/cas! expects store handle")?;
+        "ec.data.store/cas!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/cas! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1186,8 +1186,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             let ok = store.cas(k, exp.as_deref(), new_v)?;
             Value::bool(ok)
         }
-        "ec.store/commit!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/commit! expects store handle")?;
+        "ec.data.store/commit!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/commit! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1244,8 +1244,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 None => Value::nil(),
             }
         }
-        "ec.store/prefix" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/prefix expects store handle")?;
+        "ec.data.store/prefix" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/prefix expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1262,8 +1262,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 .collect();
             Value::vec(rows)
         }
-        "ec.store/range" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/range expects store handle")?;
+        "ec.data.store/range" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/range expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1289,7 +1289,7 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 .collect();
             Value::vec(rows)
         }
-        "ec.store/keycodec-batch" => {
+        "ec.data.store/keycodec-batch" => {
             // args[0]: list/vec of 5-tuples {e a v tx op}
             // args[1]: list/vec of lists/vecs of index tags (1=EAVT, 2=AEVT, 3=AVET, 4=VAET)
             fn to_items(v: &Value) -> Vec<Value> {
@@ -1352,7 +1352,7 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 Value::nil()
             }
         }
-        "ec.store/decode-slot" => {
+        "ec.data.store/decode-slot" => {
             if args[0].is_nil() {
                 Value::nil()
             } else {
@@ -1360,9 +1360,9 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 decode_datom_slot(&raw)?
             }
         }
-        "ec.store/resolve-chunk" => {
+        "ec.data.store/resolve-chunk" => {
             use std::ops::Bound;
-            let id = args[0].as_ref_id().ok_or("ec.store/resolve-chunk expects store handle")?;
+            let id = args[0].as_ref_id().ok_or("ec.data.store/resolve-chunk expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1439,9 +1439,9 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             m = m.map_assoc(Value::string("opaque-value"), Value::bool(false));
             m
         }
-        "ec.store/resolve-prefixes" => {
+        "ec.data.store/resolve-prefixes" => {
             use std::ops::Bound;
-            let id = args[0].as_ref_id().ok_or("ec.store/resolve-prefixes expects store handle")?;
+            let id = args[0].as_ref_id().ok_or("ec.data.store/resolve-prefixes expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1491,9 +1491,9 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             m = m.map_assoc(Value::string("datoms"), Value::list_from_slice(&decoded));
             m
         }
-        "ec.store/range-page" => {
+        "ec.data.store/range-page" => {
             use std::ops::Bound;
-            let id = args[0].as_ref_id().ok_or("ec.store/range-page expects store handle")?;
+            let id = args[0].as_ref_id().ok_or("ec.data.store/range-page expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1563,8 +1563,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             m = m.map_assoc(Value::keyword("bytes"), Value::int(total_bytes as i64));
             m
         }
-        "ec.store/count-range" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/count-range expects store handle")?;
+        "ec.data.store/count-range" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/count-range expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1585,8 +1585,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             let lim = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as usize);
             Value::int(store.count_range(lo.as_deref(), hi.as_deref(), lim) as i64)
         }
-        "ec.store/count-range-capped" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/count-range-capped expects store handle")?;
+        "ec.data.store/count-range-capped" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/count-range-capped expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1611,15 +1611,15 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             m = m.map_assoc(Value::keyword("capped"), Value::bool(capped));
             m
         }
-        "ec.store/alive?" => {
+        "ec.data.store/alive?" => {
             let alive = args[0]
                 .as_ref_id()
                 .map(|id| reg().stores.read().unwrap().contains_key(&id))
                 .unwrap_or(false);
             Value::bool(alive)
         }
-        "ec.store/sync!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/sync! expects store handle")?;
+        "ec.data.store/sync!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/sync! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1630,8 +1630,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             store.sync()?;
             Value::keyword("ok")
         }
-        "ec.store/checkpoint!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/checkpoint! expects store handle")?;
+        "ec.data.store/checkpoint!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/checkpoint! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1645,8 +1645,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             m = m.map_assoc(Value::keyword("bytes"), Value::int(bytes as i64));
             m
         }
-        "ec.store/import-kv-file!" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/import-kv-file! expects store handle")?;
+        "ec.data.store/import-kv-file!" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/import-kv-file! expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1695,8 +1695,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             m = m.map_assoc(Value::keyword("bytes"), Value::int(total_bytes));
             m
         }
-        "ec.store/kv-digest" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/kv-digest expects store handle")?;
+        "ec.data.store/kv-digest" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/kv-digest expects store handle")?;
             let store = reg()
                 .stores
                 .read()
@@ -1758,8 +1758,8 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
             }
             Value::tuple(vec![Value::int(arity as i64), Value::list_from_slice(&flat)])
         }
-        "ec.store/stats" => {
-            let id = args[0].as_ref_id().ok_or("ec.store/stats expects store handle")?;
+        "ec.data.store/stats" => {
+            let id = args[0].as_ref_id().ok_or("ec.data.store/stats expects store handle")?;
             let store = reg()
                 .stores
                 .read()

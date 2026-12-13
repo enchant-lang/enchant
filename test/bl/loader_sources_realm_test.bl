@@ -7,7 +7,7 @@
   (:require [vm.spec :as spec] [vm.manager :as manager]))
 
 (defn- scratch []
-  (let [dir (str "/tmp/loader-sources-realm-" (erlang/unique_integer (list :positive)))]
+  (let [dir (str "/tmp/loader-sources-realm-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! dir)
     dir))
 

@@ -27,13 +27,13 @@
 
 (defn- tmp-dir []
   (Path/join (System/tmp_dir)
-             (str "bl_debounce_" (erlang/unique_integer (list :positive)))))
+             (str "bl_debounce_" (ec.runtime.system/unique-id (list :positive)))))
 
 (defn- start-watcher [name dir quiet-ms]
   (BeamLisp.ReloadWatcher/start_link
     (u/kw [:dirs (u/to-list [dir])] [:name name] [:quiet_ms quiet-ms])))
 
-(defn- state-of [name] (erlang/apply :sys :get_state (list name)))
+(defn- state-of [name] (ec.runtime.invoke/apply :sys :get_state (list name)))
 
 (defn- save!
   "One save, as the filesystem reports it: a `[:file_event fs [path events]]`
@@ -42,12 +42,12 @@
    is — the multiplicity that makes the debounce load-bearing."
   [name path]
   (let [fs (:fs (state-of name))
-        msg (erlang/list_to_tuple
-              (list :file_event fs (erlang/list_to_tuple (list path (list :modified)))))]
-    (erlang/send name msg)))
+        msg (ec.core.tuple/from-list
+              (list :file_event fs (ec.core.tuple/from-list (list path (list :modified)))))]
+    (ec.runtime.process/send name msg)))
 
 (defn- stop-watcher [name]
-  (erlang/apply :gen_server :stop (list name :normal 1000)))
+  (ec.runtime.invoke/apply :gen_server :stop (list name :normal 1000)))
 
 (defn- applied-count
   "How many commits naming `ns-name` the image has recorded. The journal is
@@ -71,7 +71,7 @@
         before (applied-count "db.one")]
     (File/mkdir_p! dir)
     (File/write! path "(ns db.one)\n(defn v [] 1)\n")
-    (is (= :ok (erlang/element 1 (start-watcher :db-debounce dir 300))))
+    (is (= :ok (ec.core.tuple/element-at-1 1 (start-watcher :db-debounce dir 300))))
     (try
       (doseq [_ (range 8)]
         (save! :db-debounce path)
@@ -99,9 +99,9 @@
         before (applied-count "db.two")]
     (File/mkdir_p! dir)
     (File/write! path "(ns db.two)\n(defn v [] 1)\n")
-    (is (= :ok (erlang/element 1 (start-watcher :db-debounce-dead dir 60))))
+    (is (= :ok (ec.core.tuple/element-at-1 1 (start-watcher :db-debounce-dead dir 60))))
     (try
-      (erlang/exit (:debounce (state-of :db-debounce-dead)) :kill)
+      (ec.runtime.process/exit (:debounce (state-of :db-debounce-dead)) :kill)
       (is (await #(nil? (:debounce (state-of :db-debounce-dead)))))
       (File/write! path "(ns db.two)\n(defn v [] 2)\n")
       (save! :db-debounce-dead path)

@@ -44,7 +44,7 @@
 ; `XDG_CACHE_HOME`; pointing it at a fresh directory keeps this suite off the
 ; developer's real cache and makes every "compiled" a real compile.
 (def cache
-  (str (System/tmp_dir!) "/bl_deps_compile_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_deps_compile_" (ec.runtime.system/unique-id (list :positive))))
 (File/rm_rf! cache)
 (File/mkdir_p! cache)
 (defmacro cache-test [name & body]
@@ -89,10 +89,10 @@
      :by-name (into {} (map (fn [x] [(:name x) x]) results))}))
 
 (defn- consult! [path]
-  (erlang/apply :file :consult (list (erlang/binary_to_list path))))
+  (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list path))))
 
 (defn- prop [props k]
-  (erlang/apply :proplists :get_value (list k props)))
+  (ec.runtime.invoke/apply :proplists :get_value (list k props)))
 
 (defn- has?
   "Whether `coll` holds `x` — collection membership, where `includes?` is
@@ -103,11 +103,11 @@
 ; The `.app` a compile wrote, opened as an Erlang term: `{:application, app, props}`.
 (defn- consulted-app [path]
   (let [r (consult! path)
-        term (first (erlang/element 2 r))]
-    {:ok? (= :ok (erlang/element 1 r))
-     :term (erlang/element 1 term)
-     :app (erlang/element 2 term)
-     :props (erlang/element 3 term)}))
+        term (first (ec.core.tuple/element-at-1 2 r))]
+    {:ok? (= :ok (ec.core.tuple/element-at-1 1 r))
+     :term (ec.core.tuple/element-at-1 1 term)
+     :app (ec.core.tuple/element-at-1 2 term)
+     :props (ec.core.tuple/element-at-1 3 term)}))
 
 (defn- ebin-path [name vsn d]
   (Path/join (Path/join cache "beam_lisp/ebin")
@@ -265,7 +265,7 @@
         (is (= 11 (prop (prop (:props app) :env) :fixture_limit)))
         (is (= [:thing_erl] (vec (prop (:props app) :modules))))
         ; the lock's version wins over the .app.src's, because the lock is the truth
-        (is (= "0.2.0" (erlang/list_to_binary (prop (:props app) :vsn))))))))
+        (is (= "0.2.0" (ec.data.bytes/from-iolist (prop (:props app) :vsn))))))))
 
 (def mixed-pkg
   [["mix.exs" "defmodule DepsCompileMixed.MixProject do\n  use Mix.Project\n  def project, do: [app: :mixed, version: \"0.3.0\"]\nend\n"]
@@ -306,7 +306,7 @@
   (is (:ok? (compile! project)))
   (let [before (File/read! beam)
         old (elem (first (elem (consult! app-path) 1)) 2)]
-   (File/write! app-path (erlang/iolist_to_binary
+   (File/write! app-path (ec.data.bytes/from-iolist
     (io_lib/format "~p.~n" (list (tuple :application :metadata_refresh
       (proplists/delete :env old))))))
    (File/write! marker "0.1.0 app-v2\n")

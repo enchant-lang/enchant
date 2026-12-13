@@ -46,7 +46,7 @@
         usr (:user e)
         grp (:group e)
         sz (pad-left (str (:size e)) 8)
-        ts (ec.time/strftime (nth (ec.time/from-unix (:mtime e)) 1) "%b %e %H:%M")
+        ts (ec.core.time/strftime (nth (ec.core.time/from-unix (:mtime e)) 1) "%b %e %H:%M")
         nm (:name e)
         lt (:link-target e)]
     (if lt
@@ -60,7 +60,7 @@
       (recur (inc i) n (+ acc (:blocks (nth entries i)))))))
 
 (defn run-plain [dir all?]
-  (let [names (ec.fs/ls dir)
+  (let [names (ec.io.fs/ls dir)
         filtered (if all?
                    names
                    (loop [i 0 n (count names) acc []]
@@ -76,7 +76,7 @@
         dir (:dir opts)
         all? (:all? opts)]
     (if (:long? opts)
-      (let [res (ec.fs/ls-stat dir {:all all? :include-dots all? :read-links true :resolve-names true})
+      (let [res (ec.io.fs/ls-stat dir {:all all? :include-dots all? :read-links true :resolve-names true})
             entries (nth res 1)
             ordered (if (:by-size? opts) (sort-by :size > entries) entries)
             total-line ["total " (str (sum-blocks-1k ordered)) "\n"]

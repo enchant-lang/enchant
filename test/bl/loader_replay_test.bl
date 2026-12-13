@@ -8,7 +8,7 @@
                  "(def value 1)" "not valid ["]]
   (is (not (BeamLisp.Loader/replayable_source? source)))))
 (deftest stale-aot-artifact-cannot-hide-source-initializer
- (let [root (str (System/tmp_dir!) "/loader-replay-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/loader-replay-" (ec.runtime.system/unique-id (list :positive)))
        source-root (str root "/src") ebin (str root "/stale")
        file (str source-root "/replay/effect.bl") marker (str root "/marker")
        consumer (str root "/consume.bl")

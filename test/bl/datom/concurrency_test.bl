@@ -78,7 +78,7 @@
                     (Task/async_stream (range 8) (fn [_] (datom/q q db)))))]
     (is (= 8 (count results)))
     (let [answers (into #{} (map (fn [r]
-                                   (let [[_ok v] (to-list (erlang/tuple_to_list r))]
+                                   (let [[_ok v] (to-list (ec.core.tuple/to-list r))]
                                      v))
                                  results))]
       (is (= 1 (count answers)) "eight processes, one answer")
@@ -140,7 +140,7 @@
   ; that nothing ever called, and one `exit` permanently disabled every
   ; future write on a connection whose data was perfectly intact.
   (let [conn (unique-conn)]
-    (erlang/exit (:writer conn) :kill)
+    (ec.runtime.process/exit (:writer conn) :kill)
     (Process/sleep 50)
     (datom/transact! conn [{:db/id -1 :o/id 3}])
     (is (= (set [[3]]) (datom/q '[:find ?v :where [?e :o/id ?v]] (datom/db conn)))

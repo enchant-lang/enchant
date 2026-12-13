@@ -3,7 +3,7 @@
 (defn- existing [text]
  ;; A JSON property must not manufacture a native struct header.
  (if (= "__struct__" text) text
-  (try (erlang/binary_to_existing_atom text :utf8) (catch _ text))))
+  (try (ec.data.convert/string-to-existing-atom text :utf8) (catch _ text))))
 
 (defn keywordize-existing
  "Recursively convert string map keys only when their VM atom already exists.

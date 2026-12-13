@@ -94,8 +94,8 @@
   (is (= evidence/checking-profile (get-in checked [:checking-policy :profile])))))
 (deftest prospective-reservations-avoid-both-kernels-and-native-owners
  (let [r (original :reject false) e (evidence/propose r {:certificate (finite/candidate r) :feasibility {:strategy :finite}})
-       module (elem (erlang/fun_info finite/check :module) 1) pattern (tuple module :check 2)
-       native-module (elem (erlang/fun_info backend/invoke :module) 1) native (tuple native-module :exchange! 4)
+       module (elem (ec.runtime.invoke/function-info finite/check :module) 1) pattern (tuple module :check 2)
+       native-module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) native (tuple native-module :exchange! 4)
        calls (atom 0) deny (fn [& _] (swap! calls inc) (throw :must-not-query))]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (is (= 1 (erlang/trace_pattern native true (list :local :call_count))))

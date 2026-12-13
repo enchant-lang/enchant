@@ -50,10 +50,10 @@
     ;; random descriptors: addresses anywhere, huge lengths, NEXT loops
     (dotimes [i (min num 16)]
       (try (ec.kvm/mem-write! mem (+ desc (* 16 i))
-                              (ec.bytes/pack [:u64 (interesting-value) :u32 (interesting-value)
+                              (ec.data.bytes/pack [:u64 (interesting-value) :u32 (interesting-value)
                                               :u16 (rnd 8) :u16 (rnd (max 1 num))]))
            (catch e nil)))
-    (try (ec.kvm/mem-write! mem avail (ec.bytes/pack [:u16 0 :u16 (rnd 0x10000) :u16 (rnd num) :u16 (rnd num)])) (catch e nil))
+    (try (ec.kvm/mem-write! mem avail (ec.data.bytes/pack [:u16 0 :u16 (rnd 0x10000) :u16 (rnd num) :u16 (rnd num)])) (catch e nil))
     (-> vm
         (assoc-in [:devs idx :t :queues q] {:num num :ready 1 :desc desc :avail avail :used used :last-avail (rnd 0x10000)}))))
 
@@ -61,12 +61,12 @@
   (let [region (v/mmio-region idx)
         op (rnd 10)]
     (cond
-      (< op 4) ((:write region) vm (pick REGS) (ec.bytes/pack [:u32 (interesting-value)]))
+      (< op 4) ((:write region) vm (pick REGS) (ec.data.bytes/pack [:u32 (interesting-value)]))
       (< op 6) (first ((:read region) vm (pick REGS) (pick [1 2 4 8])))
       ;; plant hostile structures on a queue, then notify that same queue
       (< op 9) (let [q (rnd (get-in vm [:devs idx :nqueues]))]
-                 ((:write region) (plant-queue! vm idx q) 0x050 (ec.bytes/pack [:u32 q])))
-      :else (dev/console-send vm 0 (ec.bytes/pack (vec (mapcat (fn [_] [:u8 (rnd 256)]) (range (rnd 64)))))))))
+                 ((:write region) (plant-queue! vm idx q) 0x050 (ec.data.bytes/pack [:u32 q])))
+      :else (dev/console-send vm 0 (ec.data.bytes/pack (vec (mapcat (fn [_] [:u8 (rnd 256)]) (range (rnd 64)))))))))
 
 (defn clean? [e]
   (let [m (str (ex-message e))]

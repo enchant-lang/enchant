@@ -25,12 +25,12 @@
    (finally (BeamLisp.Env/destroy scope) (owner-call "abandon-preparation!" [key])))))
 
 (deftest a-foreign-caller-cannot-consume-or-recover-a-live-preparation
- (let [reservation (reserve "allocation-foreign") key (:key reservation) caller (erlang/self)]
+ (let [reservation (reserve "allocation-foreign") key (:key reservation) caller (ec.runtime.process/self)]
   (try
-   (let [worker (erlang/spawn
+   (let [worker (ec.runtime.process/start
                  (fn []
                   (recover key)
-                  (erlang/send caller [:foreign (reason #(allocate key))])))]
+                  (ec.runtime.process/send caller [:foreign (reason #(allocate key))])))]
     (is (= :unattested-scope-reservation
            (receive [:foreign result] result (after 5000 :missing))))
     (is (registered? (:scope reservation)))
@@ -38,34 +38,34 @@
    (finally (owner-call "abandon-preparation!" [key])))))
 
 (deftest dead-caller-recovery-removes-an-allocated-pre-graph-scope
- (let [before (rows) caller (erlang/self)
-       worker (erlang/spawn (fn [] (erlang/send caller [:reserved (reserve "allocation-dead")])
+ (let [before (rows) caller (ec.runtime.process/self)
+       worker (ec.runtime.process/start (fn [] (ec.runtime.process/send caller [:reserved (reserve "allocation-dead")])
                               (receive :stop nil)))
-       monitor (erlang/monitor :process worker)
+       monitor (ec.runtime.process/watch :process worker)
        reservation (receive [:reserved r] r (after 5000 (throw :reservation-missing)))
        key (:key reservation) scope (:scope reservation)]
   (try
    (is (registered? scope))
-   (erlang/exit worker :kill)
+   (ec.runtime.process/exit worker :kill)
    (receive [:DOWN seen :process _ _] :when (= seen monitor) nil (after 5000 (throw :owner-not-dead)))
    (recover key)
    (is (not (registered? scope)))
    (is (= before (rows)))
    (recover key)
    (is (= before (rows)))
-   (finally (erlang/demonitor monitor (list :flush))
-            (when (Process/alive? worker) (erlang/exit worker :kill))
+   (finally (ec.runtime.process/unwatch monitor (list :flush))
+            (when (Process/alive? worker) (ec.runtime.process/exit worker :kill))
             (recover key)))))
 
 (deftest queued-allocation-cannot-resurrect-a-scope-after-creator-death
  (let [reservations (BeamLisp.Env/fetch_exact! "reload.execution" "prepared")
-       before @reservations caller (erlang/self) env (Process/whereis :Elixir.BeamLisp.Env)
+       before @reservations caller (ec.runtime.process/self) env (Process/whereis :Elixir.BeamLisp.Env)
        worker (atom nil) scope (atom nil) suspended (atom false)]
   (letfn [(queued [operation]
            (loop [remaining 500]
             (let [found (Enum/find (elem (Process/info env :messages) 1)
                          (fn [message]
-                          (and (erlang/is_tuple message) (= 3 (erlang/tuple_size message))
+                          (and (ec.core.type/tuple? message) (= 3 (ec.core.tuple/size message))
                                (= :"$gen_call" (elem message 0))
                                (= @worker (elem (elem message 1) 0))
                                (or (nil? operation) (= operation (elem (elem message 2) 0))))))]
@@ -74,16 +74,16 @@
                (do (receive (after 10 nil)) (recur (dec remaining))))))))]
   (try
    ;; Resolve the real private SDK entry before suspending its metadata owner.
-   (reset! worker (erlang/spawn
+   (reset! worker (ec.runtime.process/start
                    (fn []
                     (let [reserve-entry (BeamLisp.Env/fetch_exact! "reload.execution" "reserve-contextual-preparation!")]
-                     (erlang/send caller :allocation-worker-ready)
+                     (ec.runtime.process/send caller :allocation-worker-ready)
                      (receive :begin nil)
                      (BeamLisp.Ns.Rt/invoke reserve-entry (list "allocation-queued"))))))
    (receive :allocation-worker-ready nil (after 5000 (throw :allocation-worker-not-ready)))
    (sys/suspend env)
    (reset! suspended true)
-   (erlang/send @worker :begin)
+   (ec.runtime.process/send @worker :begin)
    (let [first-message (queued nil)
          added (Map/drop @reservations (maps/keys before)) key (first (maps/keys added))]
     (is (= 1 (count added)))
@@ -102,11 +102,11 @@
           (do (receive (after 10 nil)) (recur (dec remaining))))))
        (sys/suspend env)
        (reset! suspended true))))
-    (let [message (queued :get_and_update) monitor (erlang/monitor :process @worker)]
+    (let [message (queued :get_and_update) monitor (ec.runtime.process/watch :process @worker)]
      (is (= :claimed (get-in @reservations [key :scope-allocation :state])))
-     (erlang/exit @worker :kill)
+     (ec.runtime.process/exit @worker :kill)
      (receive [:DOWN seen :process _ _] :when (= seen monitor) nil (after 5000 (throw :owner-not-dead)))
-     (erlang/demonitor monitor (list :flush))
+     (ec.runtime.process/unwatch monitor (list :flush))
      (sys/resume env)
      (reset! suspended false)
      (is (not (registered? @scope)))
@@ -118,25 +118,25 @@
      (is (= before @reservations))))
    (finally
     (when @suspended (sys/resume env))
-    (when (and @worker (Process/alive? @worker)) (erlang/exit @worker :kill))
+    (when (and @worker (Process/alive? @worker)) (ec.runtime.process/exit @worker :kill))
     (doseq [key (maps/keys (Map/drop @reservations (maps/keys before)))] (recover key))
     (when @scope (BeamLisp.Env/destroy @scope)))))))
 
 (deftest closed-parent-retirement-recovers-a-dead-pre-graph-allocation
- (let [before (rows) parent (BeamLisp.Env/fork) caller (erlang/self)
-       worker (erlang/spawn
-                (fn [] (erlang/send caller [:reserved (BeamLisp.Env/with_env parent #(reserve "allocation-drain"))])
+ (let [before (rows) parent (BeamLisp.Env/fork) caller (ec.runtime.process/self)
+       worker (ec.runtime.process/start
+                (fn [] (ec.runtime.process/send caller [:reserved (BeamLisp.Env/with_env parent #(reserve "allocation-drain"))])
                        (receive :stop nil)))
-       monitor (erlang/monitor :process worker)
+       monitor (ec.runtime.process/watch :process worker)
        reservation (receive [:reserved r] r (after 5000 (throw :reservation-missing)))]
   (try
-   (erlang/exit worker :kill)
+   (ec.runtime.process/exit worker :kill)
    (receive [:DOWN seen :process _ _] :when (= seen monitor) nil (after 5000 (throw :owner-not-dead)))
    (BeamLisp.Env/destroy parent)
    (is (= {:status :retired :pending 0 :retired 1}
           (generation/retire-contextual-children! parent)))
    (is (not (registered? (:scope reservation))))
    (is (= before (rows)))
-   (finally (erlang/demonitor monitor (list :flush))
-            (when (Process/alive? worker) (erlang/exit worker :kill))
+   (finally (ec.runtime.process/unwatch monitor (list :flush))
+            (when (Process/alive? worker) (ec.runtime.process/exit worker :kill))
             (recover (:key reservation)) (BeamLisp.Env/destroy parent)))))

@@ -7,7 +7,7 @@
            :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}
                     {:id "library/one" :path "libraries/a.fjall" :blobs {:kind :fs :path "libraries/a.fjall.blobs"}}]
            :files ["config.json"] :directories ["empty"]})
-(def marker (erlang/term_to_binary {:version 1 :intent (l/digest spec)}))
+(def marker (ec.data.bytes/term-encode {:version 1 :intent (l/digest spec)}))
 (defn close [root] (try (fs/close! root) (catch _ nil)))
 (defn fixture []
  (let [root (s/fresh-path ".offline-worker") source (str root "/source")
@@ -34,7 +34,7 @@
   (let [result (try {:sealed (seal/target! scope spec)} (catch error {:error (:kind (ex-data error))}))]
    (if (:sealed result) (:sealed result)
     (if (pos? left)
-     (do (erlang/garbage_collect) (Process/sleep 10) (recur (dec left)))
+     (do (ec.runtime.system/collect) (Process/sleep 10) (recur (dec left)))
      (throw (ex-info "worker engines did not retire" {:kind (:error result)})))))))
 
 (deftest fixed-worker-returns-only-proofs-and-retires-engines-before-physical-sealing

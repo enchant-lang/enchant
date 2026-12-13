@@ -88,10 +88,10 @@
         ; refuses it ("wrong release for this target?") — a 4-byte ELF magic is
         ; enough for that question, which is all either packer asks.
         (File/write! (Path/join release-dir "lib/thing-0.1.0/priv/native.so")
-                     (erlang/iolist_to_binary (list 127 "ELF" 0 0 0 0)))
+                     (ec.data.bytes/from-iolist (list 127 "ELF" 0 0 0 0)))
 
         (File/write! launcher-path
-                     (erlang/iolist_to_binary (list "LAUNCHER-BYTES-"
+                     (ec.data.bytes/from-iolist (list "LAUNCHER-BYTES-"
                                                     (crypto/strong_rand_bytes 64))))
         (reset! fixture-state true))))
 
@@ -101,17 +101,17 @@
   "The payload slice of a compound, located by its own trailer."
   [compound]
   (let [t (dr/parse-trailer
-            (binary/part compound (- (erlang/byte_size compound) 56) 56))]
+            (binary/part compound (- (ec.str/byte-size compound) 56) 56))]
     (binary/part compound (:offset t) (:len t))))
 
 (defn- first-difference
   "Where two binaries first disagree, or that they agree over the shorter one."
   [a b]
-  (let [n (min (erlang/byte_size a) (erlang/byte_size b))]
+  (let [n (min (ec.str/byte-size a) (ec.str/byte-size b))]
     (loop [i 0]
       (if (>= i n)
         (str "identical over the first " n " bytes; sizes "
-             (erlang/byte_size a) " vs " (erlang/byte_size b))
+             (ec.str/byte-size a) " vs " (ec.str/byte-size b))
         (if (not= (binary/at a i) (binary/at b i))
           (str "first difference at byte " i ": ours " (binary/at a i)
                " vs rust " (binary/at b i))
@@ -156,10 +156,10 @@
               ours-tar (dr/tar release-dir)
               ours-payload (dr/payload release-dir)]
 
-          (println (str "drop_pack_test: rust tar " (erlang/byte_size rust-tar)
-                        " B, ours " (erlang/byte_size ours-tar) " B"))
-          (println (str "drop_pack_test: rust payload " (erlang/byte_size rust-payload)
-                        " B, ours " (erlang/byte_size ours-payload) " B"))
+          (println (str "drop_pack_test: rust tar " (ec.str/byte-size rust-tar)
+                        " B, ours " (ec.str/byte-size ours-tar) " B"))
+          (println (str "drop_pack_test: rust payload " (ec.str/byte-size rust-payload)
+                        " B, ours " (ec.str/byte-size ours-payload) " B"))
           (println (str "drop_pack_test: tar identical?     " (yes (= ours-tar rust-tar))))
           (println (str "drop_pack_test: payload identical? " (yes (= ours-payload rust-payload))))
 
@@ -182,8 +182,8 @@
               ; packer's own trailer decodes as exactly crc32/isize of its
               ; payload's tar, which is the tar we gzipped.
               (is (= (binary/part ours-payload 0 10) (binary/part rust-payload 0 10)))
-              (is (= (binary/part ours-payload (- (erlang/byte_size ours-payload) 8) 8)
-                     (binary/part rust-payload (- (erlang/byte_size rust-payload) 8) 8)))
+              (is (= (binary/part ours-payload (- (ec.str/byte-size ours-payload) 8) 8)
+                     (binary/part rust-payload (- (ec.str/byte-size rust-payload) 8) 8)))
 
               (println "drop_pack_test: deflate streams DIFFER (same tar, same header/trailer)")))))
 
@@ -209,8 +209,8 @@
     (is (= (dr/gunzip (dr/payload release-dir)) (dr/tar release-dir)))
 
     ; It is executable, and the launcher prefix is intact.
-    (is (not= 0 (erlang/band (:mode (File/stat! ours-out)) 73)))  ; 73 = 0o111
-    (is (= (binary/part (File/read! ours-out) 0 (erlang/byte_size (File/read! launcher-path)))
+    (is (not= 0 (ec.core.number/bit-and (:mode (File/stat! ours-out)) 73)))  ; 73 = 0o111
+    (is (= (binary/part (File/read! ours-out) 0 (ec.str/byte-size (File/read! launcher-path)))
            (File/read! launcher-path)))))
 
 (deftest a-drop-we-packed-sealed-with-the-real-launcher-runs

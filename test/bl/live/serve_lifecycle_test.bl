@@ -50,20 +50,20 @@
    (finally (app/stop! started) (datom/close! shared)))))
 
 (deftest listener-follows-its-owner-even-after-startup-handoff
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        owner (spawn (fn []
           (let [result (web/serve {:port 0 :ip (tuple 127 0 0 1) :log :off
                                    :plug (fn [c] (web/text c 200 "owned"))})]
-           (erlang/send parent [:owned-listener (elem result 1)])
+           (ec.runtime.process/send parent [:owned-listener (elem result 1)])
            (receive :finish nil))))
        listener (receive [:owned-listener p] p (after 10000 nil))]
   (try
    (is (some? listener))
    (when listener
-    (let [monitor (erlang/monitor :process listener)]
-     (erlang/exit owner :kill)
+    (let [monitor (ec.runtime.process/watch :process listener)]
+     (ec.runtime.process/exit owner :kill)
      (is (= :down (receive [:DOWN r :process _ _] :when (= r monitor) :down
                           (after 5000 :timeout))))))
    (finally
-    (erlang/exit owner :kill)
+    (ec.runtime.process/exit owner :kill)
     (when (and listener (Process/alive? listener)) (Supervisor/stop listener :normal 30000))))))

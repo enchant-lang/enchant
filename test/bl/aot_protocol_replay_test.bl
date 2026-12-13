@@ -16,8 +16,8 @@
 ; This is the 2026-09-30 `veritas` failure: `Gen` rungs (int/one-of/tuple/coll)
 ; were extended again by the new `GenShrink` rungs beside them, so a second VM
 ; lost `gen-constrain` for exactly those types. The tree already carried a
-; workaround for the same collision — `priv/lib/datom/blob-fs.bl` and
-; `priv/lib/datom/store-fjall.bl` both say "two `extend-type <Type>` blocks
+; workaround for the same collision — `packages/datom/src/datom/blob-fs.bl` and
+; `packages/datom/src/datom/store-fjall.bl` both say "two `extend-type <Type>` blocks
 ; would collide under AOT" and extend from the protocol side instead.
 ;
 ; ── What is asserted, and why it needs a REAL second VM ────────────────────
@@ -77,8 +77,8 @@
   "How many times the fixture's initializer has run in this tree."
   []
   (if (File/exists? mark)
-    (erlang/length (Enum/reject (String/split (File/read! mark) "\n")
-                                (fn [s] (erlang/== s ""))))
+    (ec.core.seq/count (Enum/reject (String/split (File/read! mark) "\n")
+                                (fn [s] (ec.core.compare/equivalent? s ""))))
     0))
 
 ; `mk-*` build one record per extension shape; `call-p`/`call-q` dispatch P and
@@ -195,9 +195,9 @@
    not."
   []
   (let [pa (Enum/flat_map (Enum/reverse (code/get_path))
-             (fn [d] (list "-pa" (erlang/list_to_binary d))))
+             (fn [d] (list "-pa" (ec.data.bytes/from-iolist d))))
         r (System/cmd "elixir"
-              (to-list (erlang/++ pa (list "-e" (child-script))))
+              (to-list (ec.core.seq/append pa (list "-e" (child-script))))
               (to-list [(tuple :stderr_to_stdout true)
                         (tuple :env (to-list [(tuple "PROTO_MARK" mark)]))]))]
     (is (= 0 (elem r 1)) (str "child VM exited " (elem r 1) ":\n" (elem r 0)))

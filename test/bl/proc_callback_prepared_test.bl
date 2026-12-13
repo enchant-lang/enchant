@@ -2,10 +2,10 @@
  (:require [proc.callback :as callback] [reload.generation :as generation]))
 
 (defn- await [pred]
- (let [until (+ (erlang/monotonic_time :millisecond) 5000)]
+ (let [until (+ (ec.core.time/monotonic-time :millisecond) 5000)]
   (loop []
    (cond (pred) true
-         (> (erlang/monotonic_time :millisecond) until) false
+         (> (ec.core.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (deftest prepared-ticket-is-inactive-until-atomic-handoff
@@ -33,7 +33,7 @@
     (Process/exit owner :kill)))))
 
 (defn- source-registration [g owner table handoff?]
- (let [parent (erlang/self)]
+ (let [parent (ec.runtime.process/self)]
   (spawn (fn []
            (generation/with! g
             (fn []
@@ -43,7 +43,7 @@
               ;; changed. Either side of a producer kill is now recoverable.
               (ets/insert table (tuple :pending prepared))
               (when handoff? (callback/commit-transfer! prepared))
-              (erlang/send parent :prepared)
+              (ec.runtime.process/send parent :prepared)
               (receive :never nil))))))))
 
 (defn- ready [] (receive :prepared true (after 5000 false)))
@@ -52,7 +52,7 @@
  (let [g (generation/prepare! {:application-id "handoff-before" :sources
            {"handoff.probe" "(ns handoff.probe) (defn value [] :old)"}})
        table (ets/new :prepared-handoff (list :public))
-       source (source-registration g (erlang/self) table false)]
+       source (source-registration g (ec.runtime.process/self) table false)]
   (try
    (is (ready))
    (Process/exit source :kill)
@@ -69,7 +69,7 @@
  (let [g (generation/prepare! {:application-id "handoff-after" :sources
            {"handoff.probe" "(ns handoff.probe) (defn value [] :old)"}})
        table (ets/new :prepared-handoff (list :public))
-       source (source-registration g (erlang/self) table true)
+       source (source-registration g (ec.runtime.process/self) table true)
        retained (atom nil)]
   (try
    (is (ready))
@@ -94,7 +94,7 @@
        original (callback/register! (fn [] :live))
        prepared (callback/prepare-transfer! original owner)
        accepted (:accepted prepared)
-       forged (assoc prepared :accepted (tuple :bl-execution owner (erlang/make_ref)))]
+       forged (assoc prepared :accepted (tuple :bl-execution owner (ec.runtime.process/make-ref)))]
   (try
    (is (= :cancelled (callback/commit-transfer! forged)))
    (is (= true (callback/active? original)))
@@ -110,12 +110,12 @@
   (try
    (is (= :cancelled
         (callback/commit-transfer! prepared
-         {:owner (erlang/self) :deadline-ms (dec (erlang/monotonic_time :millisecond))})))
+         {:owner (ec.runtime.process/self) :deadline-ms (dec (ec.core.time/monotonic-time :millisecond))})))
    (is (= true (callback/active? original)))
    (is (= false (callback/active? (:accepted prepared))))
    (is (try
         (callback/commit-transfer! prepared
-         {:owner owner :deadline-ms (+ 1000 (erlang/monotonic_time :millisecond))})
+         {:owner owner :deadline-ms (+ 1000 (ec.core.time/monotonic-time :millisecond))})
         false (catch _ true)))
    (is (= true (callback/active? original)))
    (is (= :live (callback/invoke! original [])))

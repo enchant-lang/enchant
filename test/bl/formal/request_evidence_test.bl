@@ -59,7 +59,7 @@
 (deftest reserve-the-whole-checking-strategy-before-invocation
  (entered "reserve-the-whole-checking-strategy-before-invocation")
  (let [r (prepared (q/prove (t/bool true))) e (bundle/propose r {:certificate (proof/candidate r)})
-       module (elem (erlang/fun_info proof/check :module) 1) pattern (tuple module :check 2)
+       module (elem (ec.runtime.invoke/function-info proof/check :module) 1) pattern (tuple module :check 2)
        deny (fn [& _] (throw :evidence-must-not-query))]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try

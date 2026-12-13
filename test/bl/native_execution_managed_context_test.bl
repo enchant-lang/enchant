@@ -28,7 +28,7 @@
     (try
      (is (= (inc baseline) (snapshots)))
      (is (not (contains? (payload registration) :context)))
-     (is (< (erlang/external_size (payload registration)) 2048))
+     (is (< (ec.data.bytes/encoded-size (payload registration)) 2048))
      (is (= graph (:generation (BeamLisp.Env/execution_context_value! context-id))))
      ;; Actual VM pointer identity proves the lookup didn't return a copied
      ;; graph via Agent or ETS, in addition to ordinary value equivalence.

@@ -4,14 +4,14 @@
  (:require [reload.generation :as g] [env] [proc.super :as super]))
 (defn- fixture-observer! []
  (let [module :Elixir.SupervisorObserverFixture]
-  (when-not (erlang/function_exported module :notify 2)
+  (when-not (ec.runtime.invoke/exported? module :notify 2)
    (Code/compile_string
     "defmodule SupervisorObserverFixture do
       def notify(target, message), do: send(target, message)
      end"))
   module))
 (defn- graph []
- (let [root (str (System/get_env "HOME") "/tmp/supervisor-starter-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/get_env "HOME") "/tmp/supervisor-starter-" (ec.runtime.system/unique-id (list :positive)))
        file (str root "/supervisor/starter.bl")
        _ (fixture-observer!)]
   (File/mkdir_p! (Path/dirname file))
@@ -40,19 +40,19 @@
    (finally (File/rm_rf! root)))))
 (defn- stop! [pid] (when (and pid (Process/alive? pid)) (try (Supervisor/stop pid :normal 5000) (catch _ nil))))
 (defn- child [pid] (let [rows (Supervisor/which_children pid)]
-                    (some (fn [row] (when (erlang/is_pid (elem row 1)) (elem row 1))) rows)))
+                    (some (fn [row] (when (ec.runtime.process/process? (elem row 1)) (elem row 1))) rows)))
 (defn- replacement [sup before]
  ;; Probe only native OTP child inventory, never replay construction. Repeated
  ;; yield allows OTP to finish its actual restart; timeout is a test failure.
- (let [deadline (+ (erlang/monotonic_time :millisecond) 5000)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 5000)]
   (loop []
    (let [after (child sup)]
     (cond (and after (not= before after)) after
-          (> (erlang/monotonic_time :millisecond) deadline) nil
+          (> (ec.core.time/monotonic-time :millisecond) deadline) nil
           :else (do (Process/sleep 1) (recur)))))))
 
 (deftest managed-supervisor-owns-its-full-graph-before-initial-children-and-restarts
- (let [graph (graph) parent (erlang/self) tree (g/invoke! graph "supervisor.starter/start-tree" [])]
+ (let [graph (graph) parent (ec.runtime.process/self) tree (g/invoke! graph "supervisor.starter/start-tree" [])]
   (try
    (let [owner (g/owner-evidence tree) first (child tree) initial (g/owner-evidence first)]
     (is (= :supervisor (:kind owner)))
@@ -66,7 +66,7 @@
     (is (= :waiting (:status (g/retire! graph))))
     (Process/exit first :kill)
     (let [next (replacement tree first) evidence (g/owner-evidence next)]
-     (is (erlang/is_pid next)) (is (not= first next))
+     (is (ec.runtime.process/process? next)) (is (not= first next))
      (is (= tree (get-in evidence [:starter :creator])))
      (is (not= (get-in initial [:starter :attempt]) (get-in evidence [:starter :attempt])))
      (is (= {:value {:tree true} :owned true} (call next :read)))))
@@ -81,13 +81,13 @@
     (is (= 3 (count rows)))
     (doseq [row rows]
      (let [pid (elem row 1) evidence (g/owner-evidence pid)]
-      (is (erlang/is_pid pid))
+      (is (ec.runtime.process/process? pid))
       (is (= sub (get-in evidence [:starter :creator])))
       (is (= (:digest graph) (:generation evidence))))))
    (finally (stop! tree) (g/retire! graph)))))
 
 (defserver unmanaged-ignored
- (init [observer] (erlang/send observer [:unmanaged-ignored (erlang/self)]) (ignore)))
+ (init [observer] (ec.runtime.process/send observer [:unmanaged-ignored (ec.runtime.process/self)]) (ignore)))
 (defn- down! [pid]
  (let [ref (Process/monitor pid)]
   (try (receive [:DOWN seen :process dead _] :when (and (= ref seen) (= pid dead)) :down
@@ -95,23 +95,23 @@
    (finally (Process/demonitor ref (list :flush))))))
 (deftest ignored-unmanaged-child-preserves-the-real-otp-ignore-protocol
  (let [spec {:strategy :one-for-one
-             :children [(BeamLisp.Supervisor/server :ignored unmanaged-ignored (erlang/self))]}
+             :children [(BeamLisp.Supervisor/server :ignored unmanaged-ignored (ec.runtime.process/self))]}
        tree (BeamLisp.Supervisor/start_link spec)]
   (try
    (let [pid (receive [:unmanaged-ignored child] child (after 5000 nil))
          rows (Supervisor/which_children tree)]
-    (is (erlang/is_pid pid)) (is (= :down (down! pid)))
+    (is (ec.runtime.process/process? pid)) (is (= :down (down! pid)))
     (is (= 1 (count rows))) (is (= :ignored (elem (first rows) 0)))
     (is (= :undefined (elem (first rows) 1))))
    (finally (stop! tree)))))
 (deftest ignored-managed-child-hands-custody-to-the-native-child-until-down
  (let [graph (graph)
-       _ (g/with! graph #(g/bind-runtime! {:ignored/observer (erlang/self)}))
+       _ (g/with! graph #(g/bind-runtime! {:ignored/observer (ec.runtime.process/self)}))
        tree (g/invoke! graph "supervisor.starter/start-ignored" [])]
   (try
    (let [pid (receive [:managed-ignored child] child (after 5000 nil))
          rows (Supervisor/which_children tree)]
-    (is (erlang/is_pid pid)) (is (= :down (down! pid)))
+    (is (ec.runtime.process/process? pid)) (is (= :down (down! pid)))
     (is (= :supervisor (:kind (g/owner-evidence tree))))
     (is (= 1 (count rows))) (is (= :undefined (elem (first rows) 1)))
     (is (nil? (g/owner-evidence pid)))
@@ -132,7 +132,7 @@
    ;; Calling the init endpoint as ordinary code does not create its OTP frame.
    (is (= :refused
           (try (BeamLisp.Supervisor/init
-                 (tuple :bl_managed_supervisor (tuple :bl_server_start (erlang/self) (erlang/make_ref))
+                 (tuple :bl_managed_supervisor (tuple :bl_server_start (ec.runtime.process/self) (ec.runtime.process/make-ref))
                         :native-context (list) (list (tuple :strategy :one_for_one))))
             :accepted (catch _ :refused))))
    (finally (env/bind before) (g/retire! graph)))))

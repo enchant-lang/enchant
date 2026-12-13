@@ -128,8 +128,8 @@
    — but a path that is going to be printed or joined is a string."
   [x]
   (cond
-    (erlang/is_binary x) x
-    (erlang/is_list x) (erlang/list_to_binary x)
+    (ec.core.type/binary? x) x
+    (ec.core.type/list? x) (ec.data.bytes/from-iolist x)
     :else (str x)))
 
 (defn priv-root
@@ -142,7 +142,7 @@
    `BeamLisp.Tiers.priv_root/0`, the Elixir twin of these four lines, falls back
    to the tree."
   []
-  (or (let [d (to-path (erlang/apply :code :priv_dir (list :beam_lisp)))]
+  (or (let [d (to-path (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp)))]
         (if (File/dir? d) d nil))
       (let [d (Path/join (System/cwd) "priv")]
         (if (File/dir? d) d nil))
@@ -165,7 +165,7 @@
    `vm.paths/cache-root` asks for; read PER CALL, never memoised, because a
    test sets the variable and expects the next call to see it."
   []
-  (to-path (erlang/apply :filename :basedir (list :user_cache (erlang/binary_to_list "beam_lisp")))))
+  (to-path (ec.runtime.invoke/apply :filename :basedir (list :user_cache (ec.data.bytes/to-list "beam_lisp")))))
 
 (defn dir-env
   "The environment variable that overrides the ambient root — SET MEANS ANSWER."
@@ -326,11 +326,11 @@
    wrote in the Mix task, taken from OTP's own clock rather than Elixir's
    calendar."
   []
-  (let [t (erlang/apply :calendar :universal_time (list))
-        date (erlang/element 1 t)
-        time (erlang/element 2 t)]
-    (str (erlang/element 1 date) "-" (pad2 (erlang/element 2 date)) "-" (pad2 (erlang/element 3 date))
-         "T" (pad2 (erlang/element 1 time)) ":" (pad2 (erlang/element 2 time)) ":" (pad2 (erlang/element 3 time))
+  (let [t (ec.runtime.invoke/apply :calendar :universal_time (list))
+        date (ec.core.tuple/element-at-1 1 t)
+        time (ec.core.tuple/element-at-1 2 t)]
+    (str (ec.core.tuple/element-at-1 1 date) "-" (pad2 (ec.core.tuple/element-at-1 2 date)) "-" (pad2 (ec.core.tuple/element-at-1 3 date))
+         "T" (pad2 (ec.core.tuple/element-at-1 1 time)) ":" (pad2 (ec.core.tuple/element-at-1 2 time)) ":" (pad2 (ec.core.tuple/element-at-1 3 time))
          "Z")))
 
 (defn- digest-lines

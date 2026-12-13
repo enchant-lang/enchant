@@ -78,9 +78,9 @@
 ;
 ; ══ SEE ALSO ════════════════════════════════════════════════════════════════
 ;
-; priv/lib/datom/reconcile.bl — the executor and the row primitives this drives
+; packages/datom/src/datom/reconcile.bl — the executor and the row primitives this drives
 ; priv/std/proc/queue.bl      — the retry/lease/unique machinery underneath
-; priv/lib/datom/projection.bl — the generated owed/stale queries
+; packages/datom/src/datom/projection.bl — the generated owed/stale queries
 ; docs/design/vps/the-reconciler.md — the loop this is a client of
 
 (ns proc.reconcile
@@ -147,14 +147,14 @@
   factories receive server,policy,start-opts. Compiler dispatch tuples are
   accepted only through their exact fixed-arity function arms."
  [factory srv policy start-opts]
- (let [fixed (when (and (tuple? factory) (= 3 (erlang/tuple_size factory))
+ (let [fixed (when (and (tuple? factory) (= 3 (ec.core.tuple/size factory))
                         (= :$blfn (elem factory 0)) (map? (elem factory 1)))
                (elem factory 1))
-       three (if (erlang/is_function factory 3) factory (get fixed 3))
-       two (if (erlang/is_function factory 2) factory (get fixed 2))]
+       three (if (ec.core.type/fn? factory 3) factory (get fixed 3))
+       two (if (ec.core.type/fn? factory 2) factory (get fixed 2))]
   (cond
-   (erlang/is_function three 3) (three srv policy start-opts)
-   (erlang/is_function two 2) (two srv policy)
+   (ec.core.type/fn? three 3) (three srv policy start-opts)
+   (ec.core.type/fn? two 2) (two srv policy)
    :else (throw (ex-info "Reconciliation factory takes server,policy,and optionally start-opts"
                         {:kind :invalid-reconcile-factory})))))
 
@@ -203,7 +203,7 @@
 (defn- note-error! [srv e]
   (swap! level-state update (resource-key srv)
          (fn [m] (assoc (or m {}) :error (str e)
-                        :error-at (erlang/system_time :millisecond)))))
+                        :error-at (ec.core.time/system-time :millisecond)))))
 
 ;; ── reading the work: the projection's queries, filtered by PARKED and PAUSED ─
 
@@ -366,7 +366,7 @@
                            (map (fn [r] [:owed r]) owed-live)))
         sel (if (nil? limit) cands (vec (take limit cands)))
         jobs (mapv (fn [c] (enqueue! srv p (nth c 0) (nth c 1))) sel)
-        at (erlang/system_time :millisecond)]
+        at (ec.core.time/system-time :millisecond)]
     (note-level! srv {:at at})
     (ensure-watches! srv cfg db pairs)
     {:scopes (count pairs)
@@ -550,7 +550,7 @@
    bare `(or (erlang/get k) d)` would hand `:undefined` on and die on the next
    comparison."
   [key default]
-  (let [v (erlang/get key)]
+  (let [v (ec.runtime.process/pdict-get key)]
     (if (= :undefined v) default v)))
 
 (defn- period-ms
@@ -575,11 +575,11 @@
         clock (get cfg :clock tick/wall-ms)
         opts {:clock clock :jitter (get cfg :jitter 0)}
         old (pd TIMER-KEY nil)]
-    (when (some? old) (erlang/cancel_timer old))
+    (when (some? old) (ec.runtime.timer/cancel old))
     (when (some? level)
       (let [ms (tick/tick-delay (period-ms level) opts (clock))]
-        (erlang/put TIMER-KEY
-                    (erlang/send_after (if (< ms 1) 1 ms) (erlang/self)
+        (ec.runtime.process/pdict-put TIMER-KEY
+                    (ec.runtime.timer/send-after (if (< ms 1) 1 ms) (ec.runtime.process/self)
                                        (tuple :bl-reconcile/level))))))))
 
 (defn level-tick!
@@ -613,11 +613,11 @@
     (when-not (map? cfg)
      (throw (ex-info "Reconciliation factory must return a map" {:kind :invalid-reconcile-config})))
     (doseq [[key arity] [[:conn-fn 1] [:scope-fn 2] [:apply 2]]]
-     (when-not (erlang/is_function (get cfg key) arity)
+     (when-not (ec.core.type/fn? (get cfg key) arity)
       (throw (ex-info "Reconciliation factory callback has wrong arity"
                       {:kind :invalid-reconcile-config :callback key}))))
     (doseq [[key arity] [[:retire 2] [:paused-fn 2] [:clock 0]]]
-     (when (and (some? (get cfg key)) (not (erlang/is_function (get cfg key) arity)))
+     (when (and (some? (get cfg key)) (not (ec.core.type/fn? (get cfg key) arity)))
       (throw (ex-info "Reconciliation factory callback has wrong arity"
                       {:kind :invalid-reconcile-config :callback key}))))
     (syntax/data-shape! (dissoc cfg :conn-fn :scope-fn :apply :retire :paused-fn :clock))

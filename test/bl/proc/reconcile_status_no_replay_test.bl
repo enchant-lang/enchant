@@ -18,8 +18,8 @@
   (receive [:DOWN seen :process child _] :when (and (= seen ref) (= child pid)) true (after 10000 false))))
 
 (deftest absent-owner-status-never-reexecutes-a-real-effectful-factory
- (let [path (str (System/get_env "HOME") "/tmp/reconcile-status-" (erlang/unique_integer (list :positive)))
-       application (str "reconcile-status-" (erlang/unique_integer (list :positive)))
+ (let [path (str (System/get_env "HOME") "/tmp/reconcile-status-" (ec.runtime.system/unique-id (list :positive)))
+       application (str "reconcile-status-" (ec.runtime.system/unique-id (list :positive)))
        old (graph application path 1) fresh (graph application path 2) mirror (d/connect [])
        owner (g/invoke! old "status.fixture/start!" [{:queue :same :conn mirror}])]
   (try

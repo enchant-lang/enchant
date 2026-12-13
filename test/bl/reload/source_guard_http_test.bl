@@ -13,12 +13,12 @@
              (list (tuple :timeout 10)) (list (tuple :sync true)) :default))))
  (is (= :valid (guard/validate-http!
        (list :get (tuple "http://127.0.0.1/" (list)) (list)
-             (list (tuple :sync false) (tuple :receiver (erlang/self)))))))
+             (list (tuple :sync false) (tuple :receiver (ec.runtime.process/self)))))))
  (is (= :valid (guard/validate-http! (list {:ordinary ["data" 1 true] :set #{1 2}})))))
 (deftest callback-and-native-capability-leaves-refuse-without-invoking-them
  (let [effects (atom 0) callback (fn [& _] (swap! effects inc))
        request (tuple "http://127.0.0.1/" (list))]
-  (doseq [receiver (list callback (tuple :sample :handler (list)) (erlang/make_ref) :self)]
+  (doseq [receiver (list callback (tuple :sample :handler (list)) (ec.runtime.process/make-ref) :self)]
    (is (refused? #(guard/validate-http!
                     (list :get request (list) (list (tuple :receiver receiver)))))))
   (is (refused? #(guard/validate-http!
@@ -34,7 +34,7 @@
  (is (refused? #(guard/validate-http! (list))))
  (is (refused? #(guard/validate-http! (list 1 2 3))))
  (is (refused? #(guard/validate-http! (list 1 2 3 4 5 6))))
- (is (refused? #(guard/validate-http! (erlang/++ (list "url") :improper))))
+ (is (refused? #(guard/validate-http! (ec.core.seq/append (list "url") :improper))))
  (is (refused? #(guard/validate-http! (list (to-list (range 32769))))))
  ;; One binary object repeated twice must still spend its byte quota twice.
  (let [chunk (binary/copy "x" 35000000)]

@@ -40,7 +40,7 @@
 ; A projector returns a vector of fact maps; the caller transacts them. The
 ; :db/id scheme keeps ids disjoint across projectors (hash of a role tag + name).
 
-(defn- pid [role nm i] (- (+ (* 1000000 (erlang/rem (erlang/phash2 (str role nm)) 900)) i 1)))
+(defn- pid [role nm i] (- (+ (* 1000000 (ec.core.number/rem (ec.io.crypto/term-hash (str role nm)) 900)) i 1)))
 
 (defn project-process
   "The process node → its :process/name + :process/invariant fact."

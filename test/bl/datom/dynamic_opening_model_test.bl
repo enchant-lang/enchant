@@ -3,12 +3,12 @@
  (:require [datom.store-opening :as opening] [datom.migration-policy :as policy]))
 (defn kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (deftest indexed-opening-and-phase-permit-prevent-the-preflight-publication-race
- (let [permit (erlang/make_ref) policy-ticket (erlang/make_ref) ticket (erlang/make_ref)
+ (let [permit (ec.runtime.process/make-ref) policy-ticket (ec.runtime.process/make-ref) ticket (ec.runtime.process/make-ref)
        creator {:application-id "model-app" :scope :model-scope :digest "model-digest"}
-       issued {:policy policy-ticket :state :issued :creator creator :owner (erlang/self) :path "/model/root/tenant"}
+       issued {:policy policy-ticket :state :issued :creator creator :owner (ec.runtime.process/self) :path "/model/root/tenant"}
        cells {(policy/table-key) {"model-app" {:application-id "model-app" :root "/model/root"
                      :state :active :ticket policy-ticket :permits {permit issued}}}}
-       row {:ticket ticket :creator creator :owner (erlang/self) :path "/model/root/tenant"
+       row {:ticket ticket :creator creator :owner (ec.runtime.process/self) :path "/model/root/tenant"
             :producer :fjall :phase :pending :migration-permit permit}
        indexed (opening/admit cells row)]
   (is (= :pending (get-in indexed [:datom.conn/store-openings ticket :phase])))
@@ -19,15 +19,15 @@
          (kind #(opening/check-publication! (opening/lose-owner indexed ticket) "model-app" "/model/root"))))
   (is (= :guard-store-admission-reserved
          (kind #(opening/admit (assoc cells :datom.conn/guard-admissions {"model-app" {:application-id "model-app" :root "/model/root"}}) row))))
-  (is (= :migration-managed-open-required (kind #(opening/admit cells (assoc row :migration-permit (erlang/make_ref))))))
+  (is (= :migration-managed-open-required (kind #(opening/admit cells (assoc row :migration-permit (ec.runtime.process/make-ref))))))
   (is (= :migration-managed-open-required
          (kind #(opening/admit (assoc-in cells [(policy/table-key) "model-app" :state] :installing) row))))))
 (deftest claimed-purpose-and-schema-markers-cannot-manufacture-queue-allocation
- (let [row {:ticket (erlang/make_ref) :owner (erlang/self)
+ (let [row {:ticket (ec.runtime.process/make-ref) :owner (ec.runtime.process/self)
             :creator {:application-id "model-app" :scope :copied :digest "copied"}
             :path "/model/root/queues/spoof" :producer :fjall
-            :queue-role {:kind :native-queue-allocation :ticket (erlang/make_ref)
-                         :opening-ticket (erlang/make_ref) :owner (erlang/self)
+            :queue-role {:kind :native-queue-allocation :ticket (ec.runtime.process/make-ref)
+                         :opening-ticket (ec.runtime.process/make-ref) :owner (ec.runtime.process/self)
                          :application-id "model-app" :generation "copied" :scope :copied}}]
   (is (= :queue-family-allocation-ticket-refused (kind #(opening/admit {} row))))
   (is (nil? (get-in {} [:datom.conn/store-openings (:ticket row)])))

@@ -4,8 +4,8 @@
             [live.multiverse :as mv]
             [live.self-evolving :as se]))
 
-(defn now-ms [] (/ (erlang/monotonic_time :microsecond) 1000.0))
-(defn now-us [] (erlang/monotonic_time :microsecond))
+(defn now-ms [] (/ (ec.core.time/monotonic-time :microsecond) 1000.0))
+(defn now-us [] (ec.core.time/monotonic-time :microsecond))
 
 ;; Fast O(N) entity builder (warmed onto Bytecode VM + Op::ConjMove FBIP)
 (defn build-entities [n]

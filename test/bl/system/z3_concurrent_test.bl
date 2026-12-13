@@ -45,12 +45,12 @@
         b buggy
         rs rounds
         nw workers
-        parent (erlang/self)
+        parent (ec.runtime.process/self)
         verdict (fn [src] (get (tools/code-verify-handler {"source" src}) :verdict))
         worker (fn [i]
                  (loop [n 0 bad 0]
                    (if (= n rs)
-                     (erlang/send parent [:done i bad])
+                     (ec.runtime.process/send parent [:done i bad])
                      (let [h (try (verdict g) (catch e (str "ERR " (pr-str e))))
                            v (try (verdict b) (catch e (str "ERR " (pr-str e))))]
                        (recur (inc n)
@@ -61,7 +61,7 @@
                       acc
                       (let [m (receive [:done i bad] [i bad] (after 120000 :timeout))]
                         (if (= m :timeout) acc (recur (conj acc m) (inc k)))))))
-        pids (vec (map (fn [i] (erlang/spawn (env/convey (fn [] (worker i))))) (to-list [0 1 2 3])))
+        pids (vec (map (fn [i] (ec.runtime.process/start (env/convey (fn [] (worker i))))) (to-list [0 1 2 3])))
         got (vec (collect nw))]
     (is (= nw (count pids)) "four workers started")
     (is (= nw (count got))

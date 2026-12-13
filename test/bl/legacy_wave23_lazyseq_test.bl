@@ -93,9 +93,9 @@
   [source]
   (BeamLisp/eval source))
 
-(defn- counter [] (erlang/apply :counters :new (list 1 ())))
-(defn- bump [c] (erlang/apply :counters :add (list c 1 1)))
-(defn- cget [c] (erlang/apply :counters :get (list c 1)))
+(defn- counter [] (ec.runtime.invoke/apply :counters :new (list 1 ())))
+(defn- bump [c] (ec.runtime.invoke/apply :counters :add (list c 1 1)))
+(defn- cget [c] (ec.runtime.invoke/apply :counters :get (list c 1)))
 
 (defn- force-error
   "Force through `f` and return its `LazySeq.ForceError` message — the typed
@@ -124,18 +124,18 @@
     (loop []
       (let [state (BeamLisp.LazySeq/memo_state lazy)]
         (cond
-          (and (erlang/is_tuple state)
-               (erlang/== 5 (erlang/tuple_size state))
-               (erlang/== :running (erlang/element 1 state))
-               (erlang/is_list (erlang/element 5 state))
-               (not (erlang/== () (erlang/element 5 state))))
+          (and (ec.core.type/tuple? state)
+               (ec.core.compare/equivalent? 5 (ec.core.tuple/size state))
+               (ec.core.compare/equivalent? :running (ec.core.tuple/element-at-1 1 state))
+               (ec.core.type/list? (ec.core.tuple/element-at-1 5 state))
+               (not (ec.core.compare/equivalent? () (ec.core.tuple/element-at-1 5 state))))
             true
 
           (>= (System/monotonic_time :millisecond) deadline)
             false
 
           :else
-            (do (erlang/apply :erlang :yield (list)) (recur)))))))
+            (do (ec.runtime.invoke/apply :ec.runtime.system :yield (list)) (recur)))))))
 
 (defn- stats-converge
   "The suite's `assert_stats_converge`: `:erlang.garbage_collect/0`, then read
@@ -143,7 +143,7 @@
    `@converge_ms`. Returns the predicate's truth so the caller asserts it."
   [pred]
   (loop [deadline (+ (System/monotonic_time :millisecond) 5000)]
-    (erlang/apply :erlang :garbage_collect (list))
+    (ec.runtime.invoke/apply :ec.runtime.system :collect (list))
     (let [stats (BeamLisp.LazyMemo/stats)]
       (cond
         (pred stats) true
@@ -156,7 +156,7 @@
   []
   (loop [i 0]
     (cond
-      (erlang/is_pid (Process/whereis :"Elixir.BeamLisp.Loader.Server")) :ok
+      (ec.runtime.process/process? (Process/whereis :"Elixir.BeamLisp.Loader.Server")) :ok
       (> i 2000) :timeout
       :else (do (Process/sleep 1) (recur (+ i 1))))))
 
@@ -182,69 +182,69 @@
           (Application/put_env :beam_lisp :lazy_cache_budget_bytes old-budget))))))
 
 (deftest concurrent-callers-share-one-attempt-while-another-node-progresses
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         counter (counter)
         lazy (BeamLisp.LazySeq/new
                (fn []
                  (bump counter)
-                 (erlang/send parent [:started (erlang/self)])
+                 (ec.runtime.process/send parent [:started (ec.runtime.process/self)])
                  (receive :release :shared)))
         owner (Task/async (fn [] (BeamLisp.LazySeq/force lazy)))
         owner-pid (receive [:started p] p (after 2000 :timed-out))]
-    (is (erlang/is_pid owner-pid) "the owner announces its attempt")
+    (is (ec.runtime.process/process? owner-pid) "the owner announces its attempt")
     (let [waiter (Task/async (fn [] (BeamLisp.LazySeq/force lazy)))]
       (is (await-waiter-registered lazy) "the waiter registers on the running attempt")
       (is (= :unrelated (BeamLisp.LazySeq/force (BeamLisp.LazySeq/new (fn [] :unrelated)))))
-      (erlang/send owner-pid :release)
+      (ec.runtime.process/send owner-pid :release)
       (is (= :shared (Task/await owner)))
       (is (= :shared (Task/await waiter)))
       (is (= 1 (cget counter)) "one attempt, one thunk run"))))
 
 (deftest failed-attempt-reaches-waiters-and-a-later-explicit-force-retries
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         counter (counter)
         lazy (BeamLisp.LazySeq/new
                (fn []
                  (bump counter)
                  (let [attempt (cget counter)]
-                   (erlang/send parent [:attempt_started (erlang/self) attempt])
+                   (ec.runtime.process/send parent [:attempt_started (ec.runtime.process/self) attempt])
                    (receive :release :ok)
-                   (if (erlang/== attempt 1)
-                     (erlang/error (Elixir.RuntimeError/exception "known failure"))
+                   (if (ec.core.compare/equivalent? attempt 1)
+                     (ec.core.condition/error (Elixir.RuntimeError/exception "known failure"))
                      :recovered))))
         owner (Task/async (fn [] (capture-force lazy)))
         m1 (receive [:attempt_started p a] (tuple p a) (after 2000 :timed-out))]
-    (is (= 1 (erlang/element 2 m1)) "the owner is on attempt 1")
+    (is (= 1 (ec.core.tuple/element-at-1 2 m1)) "the owner is on attempt 1")
     (let [waiter (Task/async (fn [] (capture-force lazy)))]
       (is (await-waiter-registered lazy))
-      (erlang/send (erlang/element 1 m1) :release)
+      (ec.runtime.process/send (ec.core.tuple/element-at-1 1 m1) :release)
       (is (= (tuple :error "known failure") (Task/await owner)))
       (is (= (tuple :error "known failure") (Task/await waiter)))
       (let [retry (Task/async (fn [] (capture-force lazy)))
             m2 (receive [:attempt_started p a] (tuple p a) (after 2000 :timed-out))]
-        (is (= 2 (erlang/element 2 m2)) "a later explicit force retries on attempt 2")
-        (erlang/send (erlang/element 1 m2) :release)
+        (is (= 2 (ec.core.tuple/element-at-1 2 m2)) "a later explicit force retries on attempt 2")
+        (ec.runtime.process/send (ec.core.tuple/element-at-1 1 m2) :release)
         (is (= (tuple :ok :recovered) (Task/await retry)))
         (is (= :recovered (BeamLisp.LazySeq/force lazy)))
         (is (= 2 (cget counter)))))))
 
 (deftest recursive-force-fails-immediately
-  (let [holder (erlang/element 2 (Agent/start_link (fn [] nil)))
+  (let [holder (ec.core.tuple/element-at-1 2 (Agent/start_link (fn [] nil)))
         lazy (BeamLisp.LazySeq/new (fn [] (BeamLisp.LazySeq/force (Agent/get holder (fn [x] x)))))]
     (Agent/update holder (fn [_] lazy))
     (is (includes? (force-error (fn [] (BeamLisp.LazySeq/force lazy))) "recursive_force"))))
 
 (deftest owner-death-is-terminal-and-never-replays-the-thunk
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         counter (counter)
         lazy (BeamLisp.LazySeq/new
                (fn []
                  (bump counter)
-                 (erlang/send parent [:owner_started (erlang/self)])
+                 (ec.runtime.process/send parent [:owner_started (ec.runtime.process/self)])
                  (receive :never :value)))
         owner (Task/async (fn [] (BeamLisp.LazySeq/force lazy)))
         owner-pid (:pid owner)]
-    (is (erlang/is_pid (receive [:owner_started p] p (after 2000 :timed-out)))
+    (is (ec.runtime.process/process? (receive [:owner_started p] p (after 2000 :timed-out)))
         "the owner announces its attempt")
     (let [waiter (Task/async (fn [] (try (BeamLisp.LazySeq/force lazy)
                                          (catch BeamLisp.LazySeq.ForceError e (:reason e)))))]
@@ -252,8 +252,8 @@
       (Process/unlink owner-pid)
       (Process/exit owner-pid :kill)
       (let [reason (Task/await waiter)]
-        (is (= :force_owner_lost (erlang/element 1 reason)))
-        (is (erlang/== owner-pid (erlang/element 2 reason))))
+        (is (= :force_owner_lost (ec.core.tuple/element-at-1 1 reason)))
+        (is (ec.core.compare/equivalent? owner-pid (ec.core.tuple/element-at-1 2 reason))))
       (is (includes? (force-error (fn [] (BeamLisp.LazySeq/force lazy))) "force_owner_lost"))
       (is (= 1 (cget counter)) "the thunk was never replayed")
       (is (= :exit (try (do (Task/await owner) :no-exit) (catch e :exit)))))))
@@ -267,7 +267,7 @@
       (Process/unlink loader)
       (Process/exit loader :kill)
       (is (receive [:DOWN m :process p r]
-            (and (erlang/== m monitor) (erlang/== p loader))
+            (and (ec.core.compare/equivalent? m monitor) (ec.core.compare/equivalent? p loader))
             (after 3000 false))
           "the loader server goes down")
       (is (= :value (BeamLisp.LazySeq/force lazy)) "the memo outlives the loader")
@@ -275,48 +275,48 @@
 
 (deftest existing-table-force-progresses-while-loader-server-is-busy
   (wait-for-loader)
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         lazy (BeamLisp.LazySeq/new (fn [] :unrelated_value))
         blocker (Task/async
                   (fn []
                     (BeamLisp.Loader.Server/run
                       (fn []
-                        (erlang/send parent [:loader_busy (erlang/self)])
+                        (ec.runtime.process/send parent [:loader_busy (ec.runtime.process/self)])
                         (receive :release_loader :ok)))))]
     (let [loader-pid (receive [:loader_busy p] p (after 2000 :timed-out))]
-      (is (erlang/is_pid loader-pid) "the loader server is busy")
+      (is (ec.runtime.process/process? loader-pid) "the loader server is busy")
       (let [force (Task/async (fn [] (BeamLisp.LazySeq/force lazy)))]
         (is (= :unrelated_value (Task/await force 1000)))
-        (erlang/send loader-pid :release_loader)
+        (ec.runtime.process/send loader-pid :release_loader)
         (is (= :ok (Task/await blocker)))))))
 
 (deftest loader-server-may-wait-on-a-worker-forcing-an-existing-lazy
   (wait-for-loader)
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         lazy (BeamLisp.LazySeq/new (fn [] :value))
         load (Task/async
                (fn []
                  (BeamLisp.Loader.Server/run
                    (fn []
                      (let [worker (Task/async (fn [] (BeamLisp.LazySeq/force lazy)))]
-                       (erlang/send parent :loader_waiting_on_force)
+                       (ec.runtime.process/send parent :loader_waiting_on_force)
                        (Task/await worker 1000))))))]
-    (is (erlang/== :loader_waiting_on_force
+    (is (ec.core.compare/equivalent? :loader_waiting_on_force
                    (receive :loader_waiting_on_force :loader_waiting_on_force (after 2000 :timed-out)))
         "the loader server reached the worker")
     (is (= :value (Task/await load 1000)))))
 
 (deftest direct-and-indirect-retained-state-cycles-become-terminal
-  (let [direct-holder (erlang/element 2 (Agent/start_link (fn [] nil)))
+  (let [direct-holder (ec.core.tuple/element-at-1 2 (Agent/start_link (fn [] nil)))
         direct (BeamLisp.LazySeq/new (fn [] (Agent/get direct-holder (fn [x] x))))]
     (Agent/update direct-holder (fn [_] direct))
     (is (includes? (force-error (fn [] (BeamLisp.LazySeq/force direct))) "cyclic_memo"))
     (is (= (tuple :terminal :cyclic_memo) (BeamLisp.LazySeq/memo_state direct)))
-    (let [holder (erlang/element 2 (Agent/start_link (fn [] (maps/new))))
+    (let [holder (ec.core.tuple/element-at-1 2 (Agent/start_link (fn [] (maps/new))))
           left (BeamLisp.LazySeq/new (fn [] (Agent/get holder (fn [m] (:right m)))))
           right (BeamLisp.LazySeq/new (fn [] (Agent/get holder (fn [m] (:left m)))))]
       (Agent/update holder (fn [_] (maps/put :left left (maps/put :right right (maps/new)))))
-      (is (erlang/== (BeamLisp.LazySeq/force left) right))
+      (is (ec.core.compare/equivalent? (BeamLisp.LazySeq/force left) right))
       (is (includes? (force-error (fn [] (BeamLisp.LazySeq/force right))) "cyclic_memo"))
       (is (= (tuple :terminal :cyclic_memo) (BeamLisp.LazySeq/memo_state right))))))
 
@@ -327,7 +327,7 @@
                  (Enum/each (range 20000) (fn [_] (BeamLisp.LazySeq/new (fn [] :discarded))))
                  (Enum/reduce (range 1 20001) (BeamLisp.LazySeq/new (fn [] nil))
                    (fn [n tail]
-                     (let [node (BeamLisp.LazySeq/new (fn [] (erlang/++ (list n) tail)))]
+                     (let [node (BeamLisp.LazySeq/new (fn [] (ec.core.seq/append (list n) tail)))]
                        (BeamLisp.LazySeq/force node)
                        node)))
                  :ok))]
@@ -345,27 +345,27 @@
                    {:copy copy
                     :captured captured
                     :tuple (tuple child)
-                    :improper (erlang/++ (list child) :tail)}))
+                    :improper (ec.core.seq/append (list child) :tail)}))
         value (BeamLisp.LazySeq/force parent)]
-    (erlang/apply :erlang :garbage_collect (list))
+    (ec.runtime.invoke/apply :ec.runtime.system :collect (list))
     (is (>= (:live_cells (BeamLisp.LazyMemo/stats)) (+ baseline 2)))
     ; A lexical binding alone does not keep a BEAM resource live after its last
     ; use. Reuse the parent after GC so the count above must include both cells.
-    (is (erlang/== value (BeamLisp.LazySeq/force parent)))
+    (is (ec.core.compare/equivalent? value (BeamLisp.LazySeq/force parent)))
     (is (= :child (BeamLisp.LazySeq/force (:copy value))))
     (is (= :child (BeamLisp.LazySeq/force ((:captured value)))))
-    (is (erlang/== (:tuple value) (tuple child)))
-    (is (erlang/== (:improper value) (erlang/++ (list child) :tail)))))
+    (is (ec.core.compare/equivalent? (:tuple value) (tuple child)))
+    (is (ec.core.compare/equivalent? (:improper value) (ec.core.seq/append (list child) :tail)))))
 
 (deftest force-preserves-its-caller-context-even-when-the-caller-is-loader-server
   (wait-for-loader)
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         loader-pid (Process/whereis :"Elixir.BeamLisp.Loader.Server")
-        lazy (BeamLisp.LazySeq/new (fn [] (erlang/send parent [:thunk_pid (erlang/self)]) :value))
+        lazy (BeamLisp.LazySeq/new (fn [] (ec.runtime.process/send parent [:thunk_pid (ec.runtime.process/self)]) :value))
         force (Task/async (fn [] (BeamLisp.Loader.Server/run (fn [] (BeamLisp.LazySeq/force lazy)))))
         thunk-pid (receive [:thunk_pid p] p (after 2000 :timed-out))]
-    (is (erlang/is_pid thunk-pid) "the thunk announces the process it ran in")
-    (is (erlang/== thunk-pid loader-pid) "force preserves the caller context")
+    (is (ec.runtime.process/process? thunk-pid) "the thunk announces the process it ran in")
+    (is (ec.core.compare/equivalent? thunk-pid loader-pid) "force preserves the caller context")
     (is (= :value (Task/await force 1000)))))
 
 ; ── lazy-seq thunk may return a bare LazySeq (wave 23) ───────────────────

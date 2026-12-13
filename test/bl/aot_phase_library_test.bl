@@ -10,23 +10,23 @@
   :sources (list {:namespace namespace :file file})})
 
 (deftest canonical-phase-library-is-data-from-authenticated-bytes
- (let [before (erlang/apply :Elixir.BeamLisp.Ns.Core :module_info (list :md5))
+ (let [before (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Core :module_info (list :md5))
        library (BeamLisp.AOT/phase_library! 'core)]
   (is (= 2 (:version library)))
   (is (= "core" (:namespace library)))
   (is (contains? (:macros library) "cond"))
   (is (contains? (:initializers library) "*assert*"))
   (is (> (count (:definitions library)) 100))
-  (is (= 32 (erlang/byte_size (:artifact-id library))))
+  (is (= 32 (ec.str/byte-size (:artifact-id library))))
   (is (= library (BeamLisp.AOT/phase_library! 'core)))
-  (is (= before (erlang/apply :Elixir.BeamLisp.Ns.Core :module_info (list :md5)))))
+  (is (= before (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Core :module_info (list :md5)))))
  (is (= :phase-library-not-in-seed
         (try (BeamLisp.AOT/phase_library! 'phase.nonexistent) nil (catch error (:kind (ex-data error)))))))
 
 (defn- prepare-actual-unit [directory namespace]
  (let [name (str namespace) module (BeamLisp.Emit/module_for name)
        file (Path/join (BeamLisp.Tiers/priv_root) (str "boot/" name ".bl"))
-       before (erlang/apply module :module_info (list :md5))
+       before (ec.runtime.invoke/apply module :module_info (list :md5))
        generations (BeamLisp.Env/namespace_generations (list name))
        workspace (BeamLisp.AOT/open_workspace (phase-manifest namespace file) {})]
   (try
@@ -35,11 +35,11 @@
     (is (= name (:namespace manifest)))
     (is (= :kernel-phase-world (get-in prepared [:phase-world :kind])))
     (is (= :source-compilation-world (get-in prepared [:world :kind])))
-    (is (= 32 (erlang/byte_size (get-in prepared [:world :id]))))
+    (is (= 32 (ec.str/byte-size (get-in prepared [:world :id]))))
     (is (= false (:native-admission (BeamLisp.AOT/verify_unit (Path/join directory name))))))
    (finally
     (BeamLisp.AOT/close_workspace! workspace)
-    (is (= before (erlang/apply module :module_info (list :md5))))
+    (is (= before (ec.runtime.invoke/apply module :module_info (list :md5))))
     (is (= generations (BeamLisp.Env/namespace_generations (list name))))))))
 
 (deftest preceding-phase-macros-prepare-the-actual-runtime-and-core
@@ -129,7 +129,7 @@
     (is (= (list "core" "sugar") (get-in both [:phase-world :macro-imports])))))))
 
 (defn- phase-frame-keys []
- (filter (fn [key] (and (erlang/is_tuple key) (= 2 (erlang/tuple_size key))
+ (filter (fn [key] (and (ec.core.type/tuple? key) (= 2 (ec.core.tuple/size key))
                         (= :phase-constructor-frame (elem key 0)))) (Process/get_keys)))
 
 (deftest temporary-phase-frames-preserve-workspace-fuel-and-close-on-refusal

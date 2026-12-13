@@ -23,24 +23,24 @@
   {:mem-per-session 2000000 :mem-per-user 8000000
    :disk-per-session 0 :disk-per-user 0})
 
-(defn- opt [k v] (erlang/list_to_tuple (list k v)))
+(defn- opt [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- ensure-ssh! []
-  (erlang/apply :application :ensure_all_started (list :ssh)))
+  (ec.runtime.invoke/apply :application :ensure_all_started (list :ssh)))
 
 ;; ── fixtures ─────────────────────────────────────────────────────────
 
 (defn- mk-tmp
   "A fresh, empty scratch dir under the system tmp dir."
   [prefix]
-  (let [dir (str (System/tmp_dir!) "/" prefix "_" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir!) "/" prefix "_" (ec.runtime.system/unique-id (list :positive)))]
     (File/rm_rf! dir)
     (File/mkdir_p! dir)
     dir))
 
 (defn- keygen! [args]
   (let [r (System/cmd "ssh-keygen" (to-list args))]
-    (erlang/element 2 r)))
+    (ec.core.tuple/element-at-1 2 r)))
 
 (defn- client-key
   "A fresh ed25519 client identity: its scratch dir and its public line."
@@ -61,7 +61,7 @@
   "Start the warm VM against `store`/`root`. Returns {:ref :port} — the ref
    is the test's to close."
   [root conn host]
-  (let [ref (erlang/element 2 (ex/serve {:port 0 :system-dir host :store conn
+  (let [ref (ec.core.tuple/element-at-1 2 (ex/serve {:port 0 :system-dir host :store conn
                                          :root-pub (auth/public root)
                                          :policy POLICY}))]
     {:ref ref :port (ex/port ref)}))
@@ -88,7 +88,7 @@
                  " -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
                  " -o PasswordAuthentication=no -o BatchMode=yes"
                  " alice@127.0.0.1 2>&1")]
-    (erlang/element 1
+    (ec.core.tuple/element-at-1 1
       (System/cmd "bash" (list "-c" cmd) (list (opt :stderr_to_stdout true))))))
 
 (def ^:private GRANTED-DENIED "(String/upcase \\\"hi\\\")\\n(File/read \\\"/etc/passwd\\\")\\n:quit\\n")

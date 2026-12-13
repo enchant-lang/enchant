@@ -104,7 +104,7 @@
                        (fn [op] (try (BeamLisp.Env/fetch! "core" (name op)) (catch e nil)))
                        {}))
         closure (get (datom.query.rules/materialise db REACH eval-plain) 'reachable)]
-    (is (= (erlang/div (* n (- n 1)) 2) (count closure))
+    (is (= (ec.core.number/quot (* n (- n 1)) 2) (count closure))
         "chain transitive closure has exactly n(n-1)/2 pairs")))
 
 ;; ── 5. a rule joins with ordinary clauses ──────────────────────────

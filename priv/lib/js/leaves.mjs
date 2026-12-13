@@ -93,32 +93,32 @@ function toFloat(cs) {
 
 export const LEAVES = {
   // erlang
-  "erlang/element/2": (i, t) => (t instanceof Tup && i >= 1 && i <= t.items.length ? t.items[i - 1] : badarg("element", t)),
-  "erlang/tuple_size/1": (t) => (t instanceof Tup ? t.items.length : badarg("tuple_size", t)),
-  "erlang/is_tuple/1": (x) => x instanceof Tup,
-  "erlang/is_list/1": (x) => isList(x),
-  "erlang/not/1": (x) => x === true ? false : x === false ? true : badarg("not", x),
-  "erlang/is_atom/1": (x) => x instanceof Kw || x === true || x === false || x === null,
-  "erlang/list_to_tuple/1": (l) => new Tup(arr(l)),
-  "erlang/tuple_to_list/1": (t) => list(t.items),
-  "erlang/hd/1": (l) => (l instanceof Cons ? l.h : badarg("hd", l)),
-  "erlang/tl/1": (l) => (l instanceof Cons ? l.t : badarg("tl", l)),
-  "erlang/binary_to_atom/1": (s) => R.kw(s),
-  "erlang/atom_to_binary/1": (a) => (a === null ? "nil" : a === true ? "true" : a === false ? "false" : atomName(a)),
-  "erlang/binary_to_list/1": (s) => {
+  "ec.core.tuple/element-at-1/2": (i, t) => (t instanceof Tup && i >= 1 && i <= t.items.length ? t.items[i - 1] : badarg("element", t)),
+  "ec.core.tuple/size/1": (t) => (t instanceof Tup ? t.items.length : badarg("tuple_size", t)),
+  "ec.core.type/tuple?/1": (x) => x instanceof Tup,
+  "ec.core.type/list?/1": (x) => isList(x),
+  "ec.core.compare/not/1": (x) => x === true ? false : x === false ? true : badarg("not", x),
+  "ec.core.type/atom?/1": (x) => x instanceof Kw || x === true || x === false || x === null,
+  "ec.core.tuple/from-list/1": (l) => new Tup(arr(l)),
+  "ec.core.tuple/to-list/1": (t) => list(t.items),
+  "ec.core.seq/first/1": (l) => (l instanceof Cons ? l.h : badarg("hd", l)),
+  "ec.core.seq/rest/1": (l) => (l instanceof Cons ? l.t : badarg("tl", l)),
+  "ec.data.convert/string-to-atom/1": (s) => R.kw(s),
+  "ec.data.convert/atom-to-string/1": (a) => (a === null ? "nil" : a === true ? "true" : a === false ? "false" : atomName(a)),
+  "ec.data.bytes/to-list/1": (s) => {
     // BYTES of the UTF-8 binary, as on the BEAM
     const b = new TextEncoder().encode(s); return list(Array.from(b));
   },
-  "erlang/byte_size/1": (s) => new TextEncoder().encode(s).length,
-  "erlang/binary_part/3": (s, start, len) => lateModule("js.binary").d_part(s, start, len),
+  "ec.str/byte-size/1": (s) => new TextEncoder().encode(s).length,
+  "ec.str/binary-part/3": (s, start, len) => lateModule("js.binary").d_part(s, start, len),
   // Algorithms live in BL; these are only canonical leaf dispatch adapters.
   "binary/at/2": (s, offset) => lateModule("js.binary").d_at(s, offset),
   "binary/part/3": (s, start, len) => lateModule("js.binary").d_part(s, start, len),
   "binary/match/2": (s, pattern) => lateModule("js.binary").d_match(s, pattern),
   "binary/matches/2": (s, pattern) => lateModule("js.binary").d_matches(s, pattern),
-  "erlang/map_size/1": (m) => m.cnt,
-  "erlang/trunc/1": (x) => (x instanceof R.Flt ? Math.trunc(x.v) : x),
-  "erlang/length/1": (l) => arr(l).length,
+  "ec.core.map/size/1": (m) => m.cnt,
+  "ec.core.number/truncate/1": (x) => (x instanceof R.Flt ? Math.trunc(x.v) : x),
+  "ec.core.seq/count/1": (l) => arr(l).length,
 
   // lists
   // ONE exact reverse. `/1` is `/2` with the empty tail; either arity takes a
@@ -568,22 +568,21 @@ Object.assign(LEAVES, {
   "persistent_term/get/2": (k, fallback) => PERSISTENT_TERMS.get(k, fallback),
   "persistent_term/put/2": (k, value) => { PERSISTENT_TERMS = PERSISTENT_TERMS.assoc(k, value); return OK; },
   "persistent_term/erase/1": k => { const had = PERSISTENT_TERMS.has(k); PERSISTENT_TERMS = PERSISTENT_TERMS.dissoc(k); return had; },
-  "erlang/get/1": (k) => (PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : UNDEFINED),
-  "erlang/put/2": (k, v) => { const old = PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : UNDEFINED; PDICT.set(pkey(k), v); return old; },
-  "erlang/erase/1": (k) => { const key = pkey(k), old = PDICT.has(key) ? PDICT.get(key) : UNDEFINED; PDICT.delete(key); return old; },
+  "ec.runtime.process/pdict-get/1": (k) => (PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : UNDEFINED),
+  "ec.runtime.process/pdict-put/2": (k, v) => { const old = PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : UNDEFINED; PDICT.set(pkey(k), v); return old; },
+  "ec.runtime.process/clear-local/1": (k) => { const key = pkey(k), old = PDICT.has(key) ? PDICT.get(key) : UNDEFINED; PDICT.delete(key); return old; },
   "Elixir.Process/get/1": (k) => (PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : null),
   "Elixir.Process/get/2": (k, d) => (PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : d),
   "Elixir.Process/put/2": (k, v) => { const old = PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : null; PDICT.set(pkey(k), v); return old; },
   "Elixir.System/unique_integer/1": (() => { let n = 0; return () => ++n; })(),
 
-  "erlang/function_exported/3": () => false,
-  "erlang/is_float/1": (x) => x instanceof R.Flt,
+  "ec.runtime.invoke/exported?/3": () => false,
+  "ec.core.type/float?/1": (x) => x instanceof R.Flt,
   // `float_to_binary(f, [:short])`: the shortest round-tripping digits, always
   // with a `.` (0.1, 100.0, 1.0e21) — JS's shortest digits, Erlang's spelling
-  "erlang/float_to_binary/2": (f) => R.shortestFloatText(f),
+  "ec.data.convert/format-float/2": (f) => R.shortestFloatText(f),
   "Elixir.Integer/to_string/2": (n, base) => n.toString(base).toUpperCase(),
-  "erlang/is_number/1": (x) => R.isNumber(x),
-  "erlang/is_bitstring/1": (x) => typeof x === "string",
+  "ec.core.type/number?/1": (x) => R.isNumber(x),
   "lists/sort/2": (f, l) => list(arr(l).sort((a, b) => (R.truthy(A.invoke(f, a, b)) ? -1 : 1))),
   "maps/filter/2": (f, m) => { let o = R.EMPTY_MAP; for (const [k, v] of m.entries()) if (R.truthy(A.invoke(f, k, v))) o = o.assoc(k, v); return o; },
   "maps/without/2": (ks, m) => { let o = m; for (const k of arr(ks)) o = o.dissoc(k); return o; },
@@ -755,7 +754,7 @@ addLeaves("portable-leaves.mjs", Object.entries(portableLeaves(lateModule)));
 // BL sources call it with
 addLeaves("env.mjs", Object.entries(ENV).map(([name, fn]) => ["Elixir.BeamLisp.Env/" + name + "/" + fn.length, fn]));
 bindTable(LEAVES);
-R.bindApply2(LEAVES["erlang/apply/2"]);
+R.bindApply2(LEAVES["ec.runtime.invoke/apply/2"]);
 
 /** `#tag` → reader symbol node, registered with `registerDataReader`. */
 const DATA_READERS = new Map();

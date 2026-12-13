@@ -7,12 +7,12 @@
 
 (defn- field [node key]
  ;; These are compiler descriptor fields, not user collection operations.
- (when (erlang/is_map node) (maps/get key node nil)))
+ (when (ec.core.type/map? node) (maps/get key node nil)))
 
 (defn- target-key [target]
  ;; Selectors contain only fixed kind/module/name/arity data. Metadata on the
  ;; sequence carrier has no dependency meaning and must not become a hash walk.
- (erlang/list_to_tuple (to-list target)))
+ (ec.core.tuple/from-list (to-list target)))
 
 (defn- descriptor-inputs-current? [inputs]
  ;; An initializer may publish unrelated SDK namespaces during the traversal.
@@ -22,9 +22,9 @@
   (fn [pair]
    (let [namespace (elem pair 0) info (elem pair 1)]
     (or (nil? info)
-     (and (erlang/=:= (field info :generation)
+     (and (ec.core.compare/= (field info :generation)
                      (BeamLisp.Env/sdk_namespace_generations (list namespace)))
-          (erlang/=:= (field info :definitions) (Map/new (BeamLisp.Env/ns_defs namespace)))))))))
+          (ec.core.compare/= (field info :definitions) (Map/new (BeamLisp.Env/ns_defs namespace)))))))))
 
 (defn with-source-snapshot
  "Share exact SDK Source checks within one synchronous metadata validation
@@ -94,7 +94,7 @@
   grants no invocation authority and never evaluates a candidate function."
  [roots]
  (BeamLisp.Env/assert_native_framework_execution!)
- (let [frame (tuple :sdk-readiness (erlang/make_ref))
+ (let [frame (tuple :sdk-readiness (ec.runtime.process/make-ref))
        inventory (BeamLisp.AOT/sdk_inventory_input)
        compiler-key (BeamLisp.AOTCache/compiler_key)
        image-key (when (elem inventory 1) (crypto/hash :sha256 (elem inventory 1)))
@@ -108,7 +108,7 @@
   (letfn [(read [key] (maps/get key (Process/get frame)))
           (write! [key value] (Process/put frame (maps/put key value (Process/get frame))) value)
           (step! []
-            (when (erlang/< (write! :fuel (erlang/- (read :fuel) 1)) 0)
+            (when (ec.core.compare/< (write! :fuel (ec.core.number/- (read :fuel) 1)) 0)
              (throw (ex-info "SDK readiness graph exceeds its finite bound"
                              {:kind :sdk-readiness-budget}))))
           (enqueue! [target]
@@ -121,10 +121,10 @@
             ;; Compiler descriptors are finite data. Visit them eagerly and
             ;; keep literal/annotation/pattern payloads opaque.
             (cond
-             (and (erlang/is_map node)
-                  (erlang/=:= :Elixir.BeamLisp.Vector (maps/get :__struct__ node nil)))
+             (and (ec.core.type/map? node)
+                  (ec.core.compare/= :Elixir.BeamLisp.Vector (maps/get :__struct__ node nil)))
               (do (step!) (Enum/each (BeamLisp.Vector/to_list node) walk))
-             (erlang/is_map node)
+             (ec.core.type/map? node)
               (do (step!) (enqueue! (reference node))
                (when-not (= :lit (maps/get :op node nil))
                 (Enum/each (maps/to_list node)
@@ -132,8 +132,8 @@
                   (case (elem pair 0)
                    :ann nil :meta nil :params nil :pats nil :pat nil :attrs nil :exports nil
                    (walk (elem pair 1)))))))
-             (erlang/is_list node) (do (step!) (Enum/each node walk))
-             (erlang/is_tuple node) (do (step!) (Enum/each (erlang/tuple_to_list node) walk))))
+             (ec.core.type/list? node) (do (step!) (Enum/each node walk))
+             (ec.core.type/tuple? node) (do (step!) (Enum/each (ec.core.tuple/to-list node) walk))))
           (sdk-namespace [namespace]
             (if (maps/is_key namespace (read :namespaces)) (maps/get namespace (read :namespaces))
              (let [source (when (string? namespace) (BeamLisp.Loader/source_path namespace))
@@ -149,7 +149,7 @@
                                 shim (BeamLisp.Emit/module_for namespace)
                                 row (when-not source (BeamLisp.AOT/sdk_compiler_row shim inventory))
                                 requires (if content (second (BeamLisp.SourceGraph/header content)) (:requires row))
-                                _ (when-not (erlang/is_list requires)
+                                _ (when-not (ec.core.type/list? requires)
                                     (throw (ex-info "SDK readiness requires complete unit metadata"
                                              {:kind :sdk-readiness-unit-metadata-required :namespace namespace})))
                                 routes (Enum/reduce definitions {}
@@ -157,7 +157,7 @@
                                   (Enum/reduce (elem pair 1) out
                                    (fn [entry out]
                                     (let [clause (elem entry 3)
-                                          body (when (> (erlang/tuple_size entry) 4) (elem entry 4))]
+                                          body (when (> (ec.core.tuple/size entry) 4) (elem entry 4))]
                                      (Enum/reduce (list shim body) out
                                       (fn [module out]
                                        (if module
@@ -172,7 +172,7 @@
               (write! :namespaces (maps/put namespace info (read :namespaces))) info)))
           (module-namespace [module]
             (if (maps/is_key module (read :modules)) (maps/get module (read :modules))
-             (let [row (when (erlang/is_atom module)
+             (let [row (when (ec.core.type/atom? module)
                          (BeamLisp.AOT/sdk_compiler_row module inventory))
                    source (:source row)
                    path (when source (BeamLisp.AOT/sdk_unit_source_path (elem inventory 0) source))
@@ -209,8 +209,8 @@
    (loop []
     (when (seq (read :pending))
      (step!)
-     (let [target (erlang/hd (read :pending)) key (target-key target)]
-      (write! :pending (erlang/tl (read :pending)))
+     (let [target (ec.core.seq/first (read :pending)) key (target-key target)]
+      (write! :pending (ec.core.seq/rest (read :pending)))
       (write! :queued (maps/remove key (read :queued)))
       (when-not (maps/is_key key (read :seen))
        (write! :seen (maps/put key true (read :seen)))

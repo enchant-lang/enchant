@@ -12,14 +12,14 @@
   (try
    (let [small (observation/snapshot captured 8)
          large (observation/snapshot captured 128)
-         samples (mapv (fn [_] (let [start (erlang/monotonic_time :microsecond)]
+         samples (mapv (fn [_] (let [start (ec.core.time/monotonic-time :microsecond)]
                           (observation/snapshot captured 8)
-                          (- (erlang/monotonic_time :microsecond) start))) (range 50))
+                          (- (ec.core.time/monotonic-time :microsecond) start))) (range 50))
          result {:fixture {:realm-members 256 :foreign-members 512 :reads 50 :units "microseconds"
                            :physical-av "not measured" :query "indexed actual owner registry"}
                  :small small :large large :raw-duration-us samples}]
     (File/write! "docs/proof/runtime-observation/milestone-1/native.json" (json/encode result))
     (println {:small-examined (get-in small [:query :examined]) :large-examined (get-in large [:query :examined])
               :total (:total small) :foreign-visible (some (fn [r] (= foreign (:owner r))) (:resources large))}))
-   (finally (doseq [pid (concat owned others)] (erlang/send pid :stop))))))
+   (finally (doseq [pid (concat owned others)] (ec.runtime.process/send pid :stop))))))
 (main)

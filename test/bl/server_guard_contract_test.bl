@@ -13,7 +13,7 @@
 
 (deftest both-guard-spellings-refuse-before-handler-effects
  (doseq [position [:before :after]]
-  (let [p (core/start (BeamLisp/eval (source position "(and (int? n) (> n 0) (>= state n))")) (erlang/self))]
+  (let [p (core/start (BeamLisp/eval (source position "(and (int? n) (> n 0) (>= state n))")) (ec.runtime.process/self))]
    (try
     (doseq [bad ["wrong" nil 0 -1 11]]
      (is (= :refused (GenServer/call p [:take bad])))
@@ -26,7 +26,7 @@
 
 (deftest explicit-nil-and-false-guards-are-not-unguarded
  (doseq [position [:before :after] guard ["nil" "false"]]
-  (let [p (core/start (BeamLisp/eval (source position guard)) (erlang/self))]
+  (let [p (core/start (BeamLisp/eval (source position guard)) (ec.runtime.process/self))]
    (try
     (is (= :refused (GenServer/call p [:take 1])))
     (is (= 10 (GenServer/call p :read)))

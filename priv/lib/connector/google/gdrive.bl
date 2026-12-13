@@ -1,7 +1,7 @@
 (ns connector.google.gdrive
   (:require [connector :as conn] [connector.http] [credential :as cred] [connector.acl :as acl]))
 
-(def ^:private DT (erlang/binary_to_atom "Elixir.DateTime"))
+(def ^:private DT (ec.data.convert/string-to-atom "Elixir.DateTime"))
 
 (def spec
   "What Drive IS. One `files.list` answers full metadata — no N+1, which is why
@@ -38,9 +38,9 @@
   [s]
   (if (nil? s)
     nil
-    (let [r (erlang/apply DT :from_iso8601 (list s))]
-      (if (= :ok (erlang/element 1 r))
-        (erlang/apply DT :to_unix (list (erlang/element 2 r) :millisecond))
+    (let [r (ec.runtime.invoke/apply DT :from_iso8601 (list s))]
+      (if (= :ok (ec.core.tuple/element-at-1 1 r))
+        (ec.runtime.invoke/apply DT :to_unix (list (ec.core.tuple/element-at-1 2 r) :millisecond))
         nil))))
 
 (defn entity

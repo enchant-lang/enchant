@@ -50,7 +50,7 @@
   "Whether a :map node contains a literal `:key` entry."
   [map-node]
   (reduce (fn [_ pair]
-            (let [k (nform (first (erlang/tuple_to_list pair)))]
+            (let [k (nform (first (ec.core.tuple/to-list pair)))]
               (if (and (= :keyword (typed/node-tag k)) (= "key" (typed/node-name k)))
                 (reduced true) false)))
           false (typed/node-items map-node)))
@@ -60,9 +60,9 @@
    the RAW tuple {:meta inner meta-map}; `nform` would PEEL it and lose the
    meta map, so we read the raw tuple directly."
   [node]
-  (if (and (erlang/is_tuple node)
-           (= :meta (first (erlang/tuple_to_list node))))
-    (let [parts (erlang/tuple_to_list node)]
+  (if (and (ec.core.type/tuple? node)
+           (= :meta (first (ec.core.tuple/to-list node))))
+    (let [parts (ec.core.tuple/to-list node)]
       [(nth parts 1) (if (>= (count parts) 3) (nth parts 2) nil)])
     [node nil]))
 
@@ -132,12 +132,12 @@
       (= :map t)
         (reduce (fn [a pair]
                   ;; a :map item is a {k v} pair tuple; k and v are raw nodes
-                  (let [a2 (walk ns-str (first (erlang/tuple_to_list pair)) a)]
-                    (walk ns-str (second (erlang/tuple_to_list pair)) a2)))
+                  (let [a2 (walk ns-str (first (ec.core.tuple/to-list pair)) a)]
+                    (walk ns-str (second (ec.core.tuple/to-list pair)) a2)))
                 acc (nitems node))
 
       (= :meta t)
-        (walk ns-str (nth (erlang/tuple_to_list (nform node)) 1) acc)
+        (walk ns-str (nth (ec.core.tuple/to-list (nform node)) 1) acc)
 
       (= :list t)
         (let [items (nitems node)
@@ -234,5 +234,5 @@
   [paths]
   (let [warnings (into [] (mapcat lint-file paths))]
     (when (seq warnings)
-      (erlang/apply :io :put_chars (list :standard_error (format-warnings warnings))))
+      (ec.runtime.invoke/apply :io :put_chars (list :standard_error (format-warnings warnings))))
     warnings))

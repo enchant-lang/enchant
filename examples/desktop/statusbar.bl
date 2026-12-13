@@ -26,31 +26,31 @@
 ;; A passive read of the runtime — nothing is disturbed. `erlang/memory` and
 ;; `erlang/system_info` are the BEAM describing itself.
 
-(defn- mb [bytes] (/ (erlang/round (/ bytes 104857.6)) 10.0)) ; bytes → MB, 1dp
+(defn- mb [bytes] (/ (ec.core.number/round (/ bytes 104857.6)) 10.0)) ; bytes → MB, 1dp
 
 (defn- vitals []
   (let [hms (parse-now)
         h (get hms :hour) m (get hms :minute) s (get hms :second)
-        mem (erlang/memory)]
+        mem (ec.runtime.system/memory)]
     {:clock (str (pad2 h) ":" (pad2 m) ":" (pad2 s))
-     :procs (erlang/system_info :process_count)
+     :procs (ec.runtime.system/info :process_count)
      :mem-total (mb (get-mem mem :total))
      :mem-proc  (mb (get-mem mem :processes))
-     :run-queue (erlang/statistics :run_queue)
-     :schedulers (erlang/system_info :schedulers)}))
+     :run-queue (ec.runtime.system/statistics :run_queue)
+     :schedulers (ec.runtime.system/info :schedulers)}))
 
 ;; small helpers kept local so the example is self-contained
 (defn- pad2 [n] (let [s (str n)] (if (= (count s) 1) (str "0" s) s)))
 (defn- get-mem [mem k]
   ;; erlang/memory returns a proplist (list of {k,v} tuples)
-  (let [pair (first (filter (fn [t] (= (erlang/element 1 t) k)) mem))]
-    (if pair (erlang/element 2 pair) 0)))
+  (let [pair (first (filter (fn [t] (= (ec.core.tuple/element-at-1 1 t) k)) mem))]
+    (if pair (ec.core.tuple/element-at-1 2 pair) 0)))
 (defn- parse-now []
-  (let [t (erlang/localtime)               ; {{Y Mo D} {H Mi S}}
-        hms (erlang/element 2 t)]
-    {:hour (erlang/element 1 hms)
-     :minute (erlang/element 2 hms)
-     :second (erlang/element 3 hms)}))
+  (let [t (ec.core.time/local-now)               ; {{Y Mo D} {H Mi S}}
+        hms (ec.core.tuple/element-at-1 2 t)]
+    {:hour (ec.core.tuple/element-at-1 1 hms)
+     :minute (ec.core.tuple/element-at-1 2 hms)
+     :second (ec.core.tuple/element-at-1 3 hms)}))
 
 ;; ── the view: vitals → a loom row of GLASS blocks ─────────────────────
 ;;

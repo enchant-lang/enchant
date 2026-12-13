@@ -28,7 +28,7 @@
   (receive [:DOWN ref :process seen _] :when (and (= m ref) (= seen pid)) true (after 10000 false))))
 (deftest actual-native-queue-allocation-is-bound-once-and-remains-in-policy-inventory
  (let [path (fixture/directory) marker (str path "/factory.log")
-       app (str "queue-bridge-" (erlang/unique_integer (list :positive))) candidate (graph path app marker)
+       app (str "queue-bridge-" (ec.runtime.system/unique-id (list :positive))) candidate (graph path app marker)
        journal (d/connect-with (fjall/open (str path "/journal.fjall")))
        mirror (d/connect-with (fjall/open (str path "/mirror.fjall")))
        stores {"journal" journal "mirror" mirror}]
@@ -56,7 +56,7 @@
    (is (= :migration-queue-role-unconfirmed (fixture/kind #(g/with! candidate migration/expand!)))))))
 (deftest private-selector-copy-has-no-role-or-allocation-authority
  (let [path (fixture/directory) marker (str path "/factory.log")
-       app (str "queue-fake-" (erlang/unique_integer (list :positive))) candidate (graph path app marker)
+       app (str "queue-fake-" (ec.runtime.system/unique-id (list :positive))) candidate (graph path app marker)
        journal (d/connect-with (fjall/open (str path "/journal.fjall")))
        mirror (d/connect-with (fjall/open (str path "/mirror.fjall")))
        fake-path (str path "/queues/fake") previous (Process/get :proc.queue-family/allocation)]
@@ -64,7 +64,7 @@
   (root/enter-initializer! candidate) (g/with! candidate #(g/bind-runtime! {})) (root/ready! candidate)
   (is (= :installed (:status (g/with! candidate migration/install!))))
   (try
-   (Process/put :proc.queue-family/allocation {:key [app "fake"] :ticket (erlang/make_ref)})
+   (Process/put :proc.queue-family/allocation {:key [app "fake"] :ticket (ec.runtime.process/make-ref)})
    (is (= :queue-family-generated-store-owner-required
           (fixture/kind #(g/with! candidate (fn [] (fjall/open fake-path))))))
    (is (not (File/exists? fake-path)))

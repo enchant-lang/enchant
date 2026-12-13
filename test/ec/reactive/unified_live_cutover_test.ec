@@ -1,6 +1,6 @@
 (ns test.ec.reactive.unified-live-cutover-test
-  (:require [ec.ui.app    :as ui-app]
-            [ec.workbench :as wb]))
+  (:require [ec.ui    :as ui-app]
+            [ec.dev.test]))
 
 ;; ============================================================================
 ;; Unified Live Cutover Verification Suite (100% Pure Enchant, 0 `:client-src`!)
@@ -104,30 +104,30 @@
             r-ord   (ec.http/request {:method "GET" :url (str base "/orders/42?tab=risk")})
             r-app   (ec.http/request {:method "GET" :url (str base "/__ec/app.ec")})
             r-orac  (ec.http/request {:method "GET" :url (str base "/__ec/oracle")})
-            orac    (ec.json/decode (:body r-orac))]
-        (wb/assert-eq! "SSR / 200 + WASM root"
+            orac    (ec.data.json/decode (:body r-orac))]
+        (ec.dev.test/assert-eq! "SSR / 200 + WASM root"
                        [(:status r-home) (ec.str/contains? (:body r-home) "enchant-browser.wasm")]
                        [200 true])
-        (wb/assert-eq! "SSR /orders/42?tab=risk renders matched route params & query"
+        (ec.dev.test/assert-eq! "SSR /orders/42?tab=risk renders matched route params & query"
                        [(:status r-ord) (ec.str/contains? (:body r-ord) "id=42 tab=risk path=/orders/42")]
                        [200 true])
-        (wb/assert-eq! "Auto-synthesized /__ec/app.ec includes fmt-badge + br/boot!"
+        (ec.dev.test/assert-eq! "Auto-synthesized /__ec/app.ec includes fmt-badge + br/boot!"
                        [(ec.str/contains? (:body r-app) "(def fmt-badge ")
                         (ec.str/contains? (:body r-app) "(br/boot! ")]
                        [true true])
-        (wb/assert-eq! "GET /__ec/oracle returns real structural Hiccup audit score"
+        (ec.dev.test/assert-eq! "GET /__ec/oracle returns real structural Hiccup audit score"
                        [(:status r-orac) (> (get orac "score") 0.5) (= (get orac "no_xss") true)]
                        [200 true true]))
 
       ;; 2. Verify General [e a v] Entity DBSP + Multi-Tenant Isolation on Server
       (let [s-acme0 (ui-app/snapshot app "acme")
             s-glob0 (ui-app/snapshot app "globex")]
-        (wb/assert-eq! "Tenant acme starts with eu=100"   (get (:totals s-acme0) :eu) 100)
-        (wb/assert-eq! "Tenant globex starts with us=700" (get (:totals s-glob0) :us) 700)
+        (ec.dev.test/assert-eq! "Tenant acme starts with eu=100"   (get (:totals s-acme0) :eu) 100)
+        (ec.dev.test/assert-eq! "Tenant globex starts with us=700" (get (:totals s-glob0) :us) 700)
         (ui-app/transact! app [[:add "order/a1" :amt 350]] "acme")
-        (wb/assert-eq! "Entity DBSP update in acme retracts old 100 -> eu=350"
+        (ec.dev.test/assert-eq! "Entity DBSP update in acme retracts old 100 -> eu=350"
                        (get (:totals (ui-app/snapshot app "acme")) :eu) 350)
-        (wb/assert-eq! "Tenant globex completely untouched by acme commit"
+        (ec.dev.test/assert-eq! "Tenant globex completely untouched by acme commit"
                        [(get (:totals (ui-app/snapshot app "globex")) :eu)
                         (get (:totals (ui-app/snapshot app "globex")) :us)]
                        [nil 700]))
@@ -135,7 +135,7 @@
       ;; 3. Real `enchant-browser.wasm` + Binary ETF WS End-to-End Test in Node!
       (let [node-js
             (str
-              "const base=" (ec.json/encode base) ";\n"
+              "const base=" (ec.data.json/encode base) ";\n"
               "const wsBase=base.replace('http://','ws://');\n"
               "const dec=new TextDecoder(), enc=new TextEncoder();\n"
               "async function fetchBuf(p){const r=await fetch(base+p);return new Uint8Array(await r.arrayBuffer());}\n"
@@ -162,7 +162,7 @@
               "    ws.onopen=()=>{ex.ec_on_ws_state(1);res();};\n"
               "    ws.onclose=()=>{ex.ec_on_ws_state(0);};\n"
               "    ws.onerror=(e)=>rej(e);\n"
-              "    ws.onmessage=(ev)=>{if(ev.data instanceof ArrayBuffer){wb2(new Uint8Array(ev.data),(p,l)=>ex.ec_on_ws_bin(p,l));}};\n"
+              "    ws.onmessage=(ev)=>{if(ev.data instanceof ArrayBuffer){if(wb2(new Uint8Array(ev.data),(p,l)=>ex.ec_on_ws_bin(p,l))!==0){console.log(s(ex.ec_res_ptr(),ex.ec_res_len()));process.exit(1);}}};\n"
               "  });\n"
               "  const close=()=>new Promise((res)=>{if(!ws||ws.readyState===3)return res();ws.onclose=()=>{ex.ec_on_ws_state(0);res();};ws.close();});\n"
               "  const waitUntil=(label,fn,ms=2500)=>new Promise((res,rej)=>{const t0=Date.now();(function tick(){if(fn())return res();if(Date.now()-t0>ms)return rej(new Error('timeout at '+label+' state='+evalEc('(ec.ui.browser/inspect-state)')));setTimeout(tick,15);})();});\n"
@@ -206,18 +206,18 @@
             exit-c (second res)]
         (when (not= exit-c 0)
           (println "NODE OUTPUT:" out "EXIT:" exit-c))
-        (wb/assert-eq! "Node WASM unified cutover script exited 0" exit-c 0)
-        (let [m (ec.json/decode out)]
-          (wb/assert-eq! "Incremental O(|Delta|) WAL keys written"     (get m "hasMeta") true)
-          (wb/assert-eq! "0ms SPA route navigation updated path"       (get m "navPath") "/orders/99?tab=live")
-          (wb/assert-eq! "SPA navigation emitted op 10 pushState"      (get m "pushed") true)
-          (wb/assert-eq! "Approved intent raised cap to 1500, denied kept 1500" (get m "capAfterDeniedIntent") "1500")
-          (wb/assert-eq! "Server :denied rolled back optimistic 99999 -> 1500"  (get m "rollbackStatus") "false")
-          (wb/assert-eq! "Offline entity DBSP commit -> eu=600"        (get m "offEu") "600")
-          (wb/assert-eq! "Full offline WASM reload preserved eu=600"   (get m "reloadedOffEu") "600")
-          (wb/assert-eq! "Full offline WASM reload preserved pending=2" (get m "reloadedPend") "2")
-          (wb/assert-eq! "Reconnected acme converged cleanly eu=600"   (get m "convEu") "600")
-          (wb/assert-eq! "Tenant globex isolated (eu=nil)"             (get m "globEu") "nil")
+        (ec.dev.test/assert-eq! "Node WASM unified cutover script exited 0" exit-c 0)
+        (let [m (ec.data.json/decode out)]
+          (ec.dev.test/assert-eq! "Incremental O(|Delta|) WAL keys written"     (get m "hasMeta") true)
+          (ec.dev.test/assert-eq! "0ms SPA route navigation updated path"       (get m "navPath") "/orders/99?tab=live")
+          (ec.dev.test/assert-eq! "SPA navigation emitted op 10 pushState"      (get m "pushed") true)
+          (ec.dev.test/assert-eq! "Approved intent raised cap to 1500, denied kept 1500" (get m "capAfterDeniedIntent") "1500")
+          (ec.dev.test/assert-eq! "Server :denied rolled back optimistic 99999 -> 1500"  (get m "rollbackStatus") "false")
+          (ec.dev.test/assert-eq! "Offline entity DBSP commit -> eu=600"        (get m "offEu") "600")
+          (ec.dev.test/assert-eq! "Full offline WASM reload preserved eu=600"   (get m "reloadedOffEu") "600")
+          (ec.dev.test/assert-eq! "Full offline WASM reload preserved pending=2" (get m "reloadedPend") "2")
+          (ec.dev.test/assert-eq! "Reconnected acme converged cleanly eu=600"   (get m "convEu") "600")
+          (ec.dev.test/assert-eq! "Tenant globex isolated (eu=nil)"             (get m "globEu") "nil")
           (println "[unified_live_cutover_test] ALL 8 PHASE-1 POWERS PASSED!" out))))
     (finally
       (ui-app/stop! app))))

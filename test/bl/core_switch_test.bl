@@ -5,7 +5,7 @@
 (def ctr (atom 0))
 (defn- compile-anf [src] (c/compile (BeamLisp.Reader/read_one src) kenv))
 (defn- eval-direct [src]
-  (sc/eval-anf (erlang/binary_to_atom (str "bl_csw_" (swap! ctr inc)))
+  (sc/eval-anf (ec.data.convert/string-to-atom (str "bl_csw_" (swap! ctr inc)))
                (compile-anf src)))
 
 (deftest backend-is-ready

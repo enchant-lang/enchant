@@ -40,7 +40,7 @@
   "Format measured media seconds as HH:MM:SS; absent clocks stay absent."
   [seconds]
   (if (nil? seconds) "—"
-    (let [n (erlang/trunc (max 0 seconds))
+    (let [n (ec.core.number/truncate (max 0 seconds))
           pad (fn [i] (if (< i 10) (str "0" i) (str i)))]
       (str (pad (quot n 3600)) ":" (pad (mod (quot n 60) 60)) ":" (pad (mod n 60))))))
 

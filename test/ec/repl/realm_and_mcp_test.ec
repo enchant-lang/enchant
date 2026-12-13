@@ -1,7 +1,7 @@
 (ns test.ec.repl.realm-and-mcp-test
-  (:require [ec.mcp.instructions :as instr]
-            [ec.mcp.server :as mcp]
-            [ec.realm.host :as realm-host]))
+  (:require [ec.dev.mcp.instructions :as instr]
+            [ec.dev.mcp.server :as mcp]
+            [ec.dev.realm.host :as realm-host]))
 
 (defn assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -11,17 +11,17 @@
   (when-not cond
     (throw (str "FAIL [" label "]: expected truthy, got " (pr-str cond)))))
 
-;; ── 1. Living Project Realm Host (`ec.realm.host`) + Unix Socket RPC ────────
+;; ── 1. Living Project Realm Host (`ec.dev.realm.host`) + Unix Socket RPC ────────
 
 (let [realm     (realm-host/boot-project-realm! ".")
       sock-path (str "/tmp/ec_realm_host_test_" (ec.sys/unique-id) ".sock")
-      srv-pid   (ec.proc/spawn (fn [] (realm-host/serve-unix! realm sock-path)))]
+      srv-pid   (ec.runtime.process/spawn (fn [] (realm-host/serve-unix! realm sock-path)))]
   ;; Wait briefly for socket bind
   (loop [i 0]
-    (when (and (< i 50) (not (ec.fs/exists? sock-path)))
-      (ec.proc/sleep 10)
+    (when (and (< i 50) (not (ec.io.fs/exists? sock-path)))
+      (ec.runtime.process/sleep 10)
       (recur (+ i 1))))
-  (assert-true! "unix socket created" (ec.fs/exists? sock-path))
+  (assert-true! "unix socket created" (ec.io.fs/exists? sock-path))
   (try
     (let [st (realm-host/rpc-unix sock-path {"op" "status"})]
       (assert-eq! "realm status ok" (get st "ok") true)
@@ -35,14 +35,14 @@
       (assert-eq! "fork value" (get (get fk "result") "value") 10))
     (finally
       (try (realm-host/rpc-unix sock-path {"op" "stop"}) (catch _ nil))
-      (ec.proc/sleep 20)
-      (when (ec.fs/exists? sock-path) (ec.fs/rm sock-path)))))
+      (ec.runtime.process/sleep 20)
+      (when (ec.io.fs/exists? sock-path) (ec.io.fs/rm sock-path)))))
 
-;; ── 2. Pure-Enchant Stateful MCP Server (`ec.mcp.server`) ───────────────────
+;; ── 2. Pure-Enchant Stateful MCP Server (`ec.dev.mcp.server`) ───────────────────
 
 (defn call-mcp [srv req-map]
-  (let [raw (mcp/handle-jsonrpc! srv (ec.json/encode req-map))]
-    (when raw (ec.json/decode raw))))
+  (let [raw (mcp/handle-jsonrpc! srv (ec.data.json/encode req-map))]
+    (when raw (ec.data.json/decode raw))))
 
 (defn call-mcp-tool [srv id tool-name args]
   (let [resp (call-mcp srv {"jsonrpc" "2.0"
@@ -50,7 +50,7 @@
                             "method"  "tools/call"
                             "params"  {"name" tool-name "arguments" args}})
         text (get (first (get (get resp "result") "content")) "text")]
-    (ec.json/decode text)))
+    (ec.data.json/decode text)))
 
 (let [srv (mcp/new-server "." {:socket "/tmp/nonexistent-ec-realm.sock"})]
   ;; 2a. initialize returns REPL-first instructions automatically!

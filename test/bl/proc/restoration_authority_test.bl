@@ -8,11 +8,11 @@
 (defn result-kind [f] (try (f) (catch e (:kind (ex-data e)))))
 
 (deftest competing-stagers-have-one-authority-and-stale-cleanup-is-harmless
- (let [srv :stage-competing qh (handler srv "stage-v1") parent (erlang/self)
+ (let [srv :stage-competing qh (handler srv "stage-v1") parent (ec.runtime.process/self)
        workers (mapv (fn [_]
-                       (erlang/spawn (fn []
+                       (ec.runtime.process/start (fn []
                          (let [result (result-kind #(runtime/restore! srv "stage-v1" [qh]))]
-                          (erlang/send parent [:stage-result (erlang/self) result])
+                          (ec.runtime.process/send parent [:stage-result (ec.runtime.process/self) result])
                           (receive [:release] :ok))))) (range 2))
        results (mapv (fn [_] (receive [:stage-result pid result] [pid result])) (range 2))
        winner (first (filter #(map? (second %)) results))
@@ -26,11 +26,11 @@
      (runtime/release-restoration! old)
      (is (= :restoration-already-bound (result-kind #(runtime/restore! srv "stage-v1" [qh]))))
      (finally (runtime/release-restoration! new))))
-   (finally (doseq [pid workers] (erlang/send pid [:release]))))))
+   (finally (doseq [pid workers] (ec.runtime.process/send pid [:release]))))))
 
 (deftest dead-stager-can-be-reclaimed-without-erasing-replacement
- (let [srv :stage-dead qh (handler srv "dead-v1") parent (erlang/self)
-       pid (erlang/spawn (fn [] (erlang/send parent [:dead-stage (runtime/restore! srv "dead-v1" [qh])])) )
+ (let [srv :stage-dead qh (handler srv "dead-v1") parent (ec.runtime.process/self)
+       pid (ec.runtime.process/start (fn [] (ec.runtime.process/send parent [:dead-stage (runtime/restore! srv "dead-v1" [qh])])) )
        old (receive [:dead-stage token] token)]
   (loop [] (when (Process/alive? pid) (Process/sleep 1) (recur)))
   (let [replacement (runtime/restore! srv "dead-v1" [qh])]
@@ -77,10 +77,10 @@
              (generation/retire! ga) (generation/retire! gb))))))
 
 (deftest competing-store-attachments-cannot-publish-two-source-authorities
- (let [srv :competing-store-authority parent (erlang/self)
+ (let [srv :competing-store-authority parent (ec.runtime.process/self)
        connections [(dc/connect-with (sm/open) []) (dc/connect-with (sm/open) [])]
-       workers (mapv (fn [c] (erlang/spawn
-                              (fn [] (erlang/send parent [:attach-result (result-kind #(q/attach-store! srv c))])))) connections)
+       workers (mapv (fn [c] (ec.runtime.process/start
+                              (fn [] (ec.runtime.process/send parent [:attach-result (result-kind #(q/attach-store! srv c))])))) connections)
        results (mapv (fn [_] (receive [:attach-result result] result)) workers)]
   (is (= 1 (count (filter map? results))))
   (is (= [:store-already-bound] (vec (remove map? results))))

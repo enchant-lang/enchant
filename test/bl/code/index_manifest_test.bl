@@ -23,7 +23,7 @@
   (:require [code.embed] [code.semantic] [codebase] [datom]))
 
 (def store-root
-  (str (System/tmp_dir!) "/index_manifest_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/index_manifest_" (ec.runtime.system/unique-id (list :positive))))
 (System/put_env "BLANALYSIS_DIR" store-root)
 
 (def src-dir (str store-root "/src"))
@@ -90,7 +90,7 @@
   (is (= {:absent true} (codebase/read-manifest src-dir "no_such_key"))
       "not there yet is the normal cold path")
   (let [p (codebase/manifest-path src-dir "probe_key")]
-    (File/write! p (erlang/term_to_binary {:hello "world"}))
+    (File/write! p (ec.data.bytes/term-encode {:hello "world"}))
     (is (= {:value {:hello "world"}} (codebase/read-manifest src-dir "probe_key")))
     (File/write! p "not a term")
     (is (some? (:corrupt (codebase/read-manifest src-dir "probe_key")))

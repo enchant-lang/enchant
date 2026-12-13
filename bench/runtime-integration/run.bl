@@ -7,8 +7,8 @@
   :revision (String/trim (elem (System/cmd "git" (list "rev-parse" "HEAD")) 0))
   :tracked-dirty? (not= "" (String/trim (elem (System/cmd "git" (list "status" "--porcelain" "--untracked-files=no")) 0)))
   :compiler-key (BeamLisp.AOTCache/compiler_key)
-  :erts (erlang/list_to_binary (erlang/system_info :version))
-  :elixir (System/version) :schedulers (erlang/system_info :schedulers_online)})))
+  :erts (ec.data.bytes/from-iolist (ec.runtime.system/info :version))
+  :elixir (System/version) :schedulers (ec.runtime.system/info :schedulers_online)})))
 (BeamLisp.Loader/with_ambient_dirs (list (BeamLisp/cwd))
  (fn []
   (doseq [namespace ["bench.runtime-integration.query-reuse"

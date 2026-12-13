@@ -1,6 +1,6 @@
 (ns compiler.input-hook-compile-test)
 (defn- compiler-call [name args]
- (erlang/apply :Elixir.BeamLisp.Ns.Compiler name (to-list args)))
+ (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Compiler name (to-list args)))
 (deftest native-pattern-walk-collects-real-bindings-without-wildcards
  (let [pattern {:pop :palias :a {:pop :pvar :name "whole"}
                 :b {:pop :pstruct :mod :Elixir.CompilerPatternFixture
@@ -43,7 +43,7 @@
        wrapper (:body dispatch) action (nth (:args wrapper) 2)
        user (:body (first (:clauses action))) hook (first (:stmts user))]
   (is (= :module (:op descriptor)))
-  (is (= false (erlang/module_loaded (:name descriptor))))
+  (is (= false (ec.runtime.invoke/loaded? (:name descriptor))))
   (is (= :Elixir.BeamLisp.Execution (:mod wrapper)))
   (is (= :invoke-actor! (:fun wrapper)))
   (is (= (:name descriptor) (:val (first (:args wrapper)))))

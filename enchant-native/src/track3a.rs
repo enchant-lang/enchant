@@ -131,7 +131,7 @@ pub fn cmd_track3a(repo_root: &Path) -> Result<(), String> {
     // -------------------------------------------------------------------------
     println!("\n--- [3A.2] Direct `native/datom_vector` rlib on REAL Enchant function embeddings ---");
     let default_idx = Path::new(DEFAULT_ECIDX_PATH);
-    let fallback_paths = vec!["priv/lib/datom".to_string(), "priv/boot".to_string()];
+    let fallback_paths = vec!["packages/datom/src/datom".to_string(), "priv/boot".to_string()];
     let (idx, _) = if default_idx.is_file() {
         build_or_load_for_tool(Some(default_idx), &[], repo_root)?
     } else {

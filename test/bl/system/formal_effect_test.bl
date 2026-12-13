@@ -9,8 +9,8 @@
 (defn ask []
  (try (logic/run unavailable problem) (catch error {:verdict :error :error (ex-message error)})))
 (defn child-answer [start]
- (let [parent (erlang/self) tag (erlang/make_ref)]
-  (start (fn [] (erlang/send parent [:effect-answer tag (ask)])))
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)]
+  (start (fn [] (ec.runtime.process/send parent [:effect-answer tag (ask)])))
   (receive [:effect-answer seen answer] :when (= seen tag) answer
    (after 5000 {:verdict :timeout}))))
 
@@ -28,14 +28,14 @@
   (is (= :valid (get-in answer [:validation :status])))))
 
 (deftest a-submitted-child-keeps-its-snapshot-after-the-parent-scope-ends
- (let [parent (erlang/self) tag (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)
        pid (oracle/with-query-handler handle
              (fn [] (spawn (fn []
                             (receive [:run seen] :when (= seen tag)
-                              (erlang/send parent [:snapshot tag (ask)]))))))]
+                              (ec.runtime.process/send parent [:snapshot tag (ask)]))))))]
   (try
    (is (= false (oracle/query-intercepted?)))
-   (erlang/send pid [:run tag])
+   (ec.runtime.process/send pid [:run tag])
    (let [answer (receive [:snapshot seen answer] :when (= seen tag) answer
                  (after 5000 {:verdict :timeout}))]
     (is (= :sat (:verdict answer)) (pr-str answer)))
@@ -62,9 +62,9 @@
    (finally (BeamLisp.Execution/close! registration)))))
 
 (deftest raw-erlang-spawn-keeps-its-explicit-nonconveying-boundary
- (let [parent (erlang/self) tag (erlang/make_ref)]
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)]
   (oracle/with-query-handler handle
-   (fn [] (erlang/spawn (fn [] (erlang/send parent [:raw tag (oracle/query-intercepted?)])))))
+   (fn [] (ec.runtime.process/start (fn [] (ec.runtime.process/send parent [:raw tag (oracle/query-intercepted?)])))))
   (is (= false (receive [:raw seen value] :when (= seen tag) value (after 5000 :timeout))))))
 
 (deftest conveying-a-handler-does-not-transfer-its-captured-native-session
@@ -82,10 +82,10 @@
 (deftest legacy-fanout-keeps-handler-snapshots-duplicate-labels-and-unrelated-messages
  (let [a (oracle/obligation :same ["(assert true)"])
        b (oracle/obligation :same ["(assert false)"])
-       marker (erlang/make_ref)
+       marker (ec.runtime.process/make-ref)
        handler (fn [text _model?]
                  {:status (if (String/contains? text "false") "unsat" "sat") :model nil :core nil})]
-  (erlang/send (erlang/self) [:verdict marker :unrelated])
+  (ec.runtime.process/send (ec.runtime.process/self) [:verdict marker :unrelated])
   (is (= [:sat :unsat] (mapv :status (oracle/with-oracle handler (fn [] (oracle/ask-all [a b]))))))
   (is (= :unrelated (receive [:verdict seen value] :when (= seen marker) value (after 1000 :missing))))
   (let [result (oracle/with-oracle oracle/deny (fn [] (oracle/ask-all [a])))]

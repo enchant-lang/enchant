@@ -15,20 +15,20 @@
 
 (deftest physical-project-preflight-ignores-missing-or-foreign-cli-cache
  (load-script-functions!)
- (let [previous (erlang/get :bl-cli-project)]
+ (let [previous (ec.runtime.process/pdict-get :bl-cli-project)]
   (try
    (doseq [cached [nil {:app {:name "foreign-project"} :root "/unrelated"}]]
-    (erlang/put :bl-cli-project cached)
+    (ec.runtime.process/pdict-put :bl-cli-project cached)
     (let [app (script-call "bootstrap-project-app!" (list (BeamLisp/cwd)))]
      (is (= true (:ok? app)))
      (is (= "beam_lisp" (:name app)))
-     (is (= cached (erlang/get :bl-cli-project)))))
-   (finally (if (= :undefined previous) (erlang/erase :bl-cli-project)
-               (erlang/put :bl-cli-project previous))))))
+     (is (= cached (ec.runtime.process/pdict-get :bl-cli-project)))))
+   (finally (if (= :undefined previous) (ec.runtime.process/clear-local :bl-cli-project)
+               (ec.runtime.process/pdict-put :bl-cli-project previous))))))
 
 (deftest invalid-physical-project-refuses-before-any-host-or-build-output
  (load-script-functions!)
- (let [base (Path/join (System/tmp_dir) (str "bl-regenerate-project-" (erlang/unique_integer (list :positive))))]
+ (let [base (Path/join (System/tmp_dir) (str "bl-regenerate-project-" (ec.runtime.system/unique-id (list :positive))))]
   (try
    (doseq [[name content] [["missing-app" "{:name \"missing-app\"}"]
                            ["malformed" "["]
@@ -39,7 +39,7 @@
      (File/mkdir_p! root)
      (File/ln_s! (Path/join (BeamLisp/cwd) "priv") (Path/join root "priv"))
      (File/write! (Path/join parent "env.bl") content)
-     (let [previous-root (erlang/apply :Elixir.System :get_env (list "BL_ROOT"))
+     (let [previous-root (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_ROOT"))
            previous-code-path (code/get_path)
            kind (try (script-call "regenerate-source-floor!" (list root output)) :unexpected-success
                   (catch error (:kind (ex-data error)))
@@ -47,8 +47,8 @@
                    (BeamLisp.Env/remove_search_path (Path/join root "priv/build"))
                    (code/set_path previous-code-path)
                    (if previous-root
-                    (erlang/apply :Elixir.System :put_env (list "BL_ROOT" previous-root))
-                    (erlang/apply :Elixir.System :delete_env (list "BL_ROOT")))))]
+                    (ec.runtime.invoke/apply :Elixir.System :put_env (list "BL_ROOT" previous-root))
+                    (ec.runtime.invoke/apply :Elixir.System :delete_env (list "BL_ROOT")))))]
       (is (= :bootstrap-project-invalid kind))
       (is (= false (File/exists? output)))
       (is (= false (File/exists? (Path/join output "fresh-hosts")))))))

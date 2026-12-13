@@ -46,18 +46,18 @@
 (defn handle-put [s v from ref]
   (cond
     (:closed s)
-    (do (erlang/send from [:put-done ref false]) s)
+    (do (ec.runtime.process/send from [:put-done ref false]) s)
 
     ;; a taker is already waiting → hand the value straight across
     (seq (:takes s))
     (let [[tfrom tref] (first (:takes s))]
-      (erlang/send tfrom [:take-done tref v])
-      (erlang/send from [:put-done ref true])
+      (ec.runtime.process/send tfrom [:take-done tref v])
+      (ec.runtime.process/send from [:put-done ref true])
       (assoc s :takes (rest (:takes s))))
 
     ;; room in the buffer → store and let the putter continue
     (< (count (:buf s)) (:cap s))
-    (do (erlang/send from [:put-done ref true])
+    (do (ec.runtime.process/send from [:put-done ref true])
         (assoc s :buf (concat (:buf s) (list v))))
 
     ;; buffer full (or unbuffered) → block this putter
@@ -70,23 +70,23 @@
     (seq (:buf s))
     (let [v  (first (:buf s))
           s1 (assoc s :buf (rest (:buf s)))]
-      (erlang/send from [:take-done ref v])
+      (ec.runtime.process/send from [:take-done ref v])
       (if (seq (:puts s1))
         (let [[pv pfrom pref] (first (:puts s1))]
-          (erlang/send pfrom [:put-done pref true])
+          (ec.runtime.process/send pfrom [:put-done pref true])
           (assoc s1 :puts (rest (:puts s1)) :buf (concat (:buf s1) (list pv))))
         s1))
 
     ;; unbuffered rendezvous: hand a blocked putter's value directly across
     (seq (:puts s))
     (let [[pv pfrom pref] (first (:puts s))]
-      (erlang/send pfrom [:put-done pref true])
-      (erlang/send from [:take-done ref pv])
+      (ec.runtime.process/send pfrom [:put-done pref true])
+      (ec.runtime.process/send from [:take-done ref pv])
       (assoc s :puts (rest (:puts s))))
 
     ;; closed and empty → take returns nil forever
     (:closed s)
-    (do (erlang/send from [:take-done ref nil]) s)
+    (do (ec.runtime.process/send from [:take-done ref nil]) s)
 
     ;; nothing available → block this taker
     :else
@@ -94,9 +94,9 @@
 
 (defn handle-close [s]
   (doseq [t (:takes s)]
-    (let [[tfrom tref] t] (erlang/send tfrom [:take-done tref nil])))
+    (let [[tfrom tref] t] (ec.runtime.process/send tfrom [:take-done tref nil])))
   (doseq [p (:puts s)]
-    (let [[pv pfrom pref] p] (erlang/send pfrom [:put-done pref false])))
+    (let [[pv pfrom pref] p] (ec.runtime.process/send pfrom [:put-done pref false])))
   (assoc s :closed true :takes (list) :puts (list)))
 
 (defn handle-cancel [s ref]
@@ -110,9 +110,9 @@
     [:take from ref]   (chan-loop (handle-take s from ref))
     [:cancel ref]      (chan-loop (handle-cancel s ref))
     [:close from ref]  (let [s2 (handle-close s)]
-                         (erlang/send from [:close-done ref])
+                         (ec.runtime.process/send from [:close-done ref])
                          (chan-loop s2))
-    [:inspect from ref] (do (erlang/send from [:inspect-done ref s]) (chan-loop s))))
+    [:inspect from ref] (do (ec.runtime.process/send from [:inspect-done ref s]) (chan-loop s))))
 
 ;; ─────────────────────────────────────────────────────────────────────
 ;; Native API — 9 functions. This is the whole model.
@@ -129,24 +129,24 @@
    or false if the channel was closed. (On the BEAM 'blocking' means the
    scheduler parks this process — cheap, not a held OS thread.)"
   [ch v]
-  (let [ref (erlang/make_ref) me (erlang/self)]
-    (erlang/send ch [:put v me ref])
+  (let [ref (ec.runtime.process/make-ref) me (ec.runtime.process/self)]
+    (ec.runtime.process/send ch [:put v me ref])
     (receive [:put-done r ok] ok)))
 
 (defn take!
   "Take a value from ch, blocking until one is available. Returns nil when
    the channel is closed and drained."
   [ch]
-  (let [ref (erlang/make_ref) me (erlang/self)]
-    (erlang/send ch [:take me ref])
+  (let [ref (ec.runtime.process/make-ref) me (ec.runtime.process/self)]
+    (ec.runtime.process/send ch [:take me ref])
     (receive [:take-done r v] v)))
 
 (defn close!
   "Close ch. Pending takers get nil; pending putters get false; further
    puts fail and further takes drain the buffer then return nil."
   [ch]
-  (let [ref (erlang/make_ref) me (erlang/self)]
-    (erlang/send ch [:close me ref])
+  (let [ref (ec.runtime.process/make-ref) me (ec.runtime.process/self)]
+    (ec.runtime.process/send ch [:close me ref])
     (receive [:close-done r] true)))
 
 (defn timeout
@@ -168,16 +168,16 @@
    The race-free shape is data-channel vs `timeout` (a timeout only closes,
    consuming nothing)."
   [ops]
-  (let [me (erlang/self)
+  (let [me (ec.runtime.process/self)
         ;; EAGER: `map` is lazy; the (erlang/send …) side effects MUST fire
         ;; before the receive parks us, so force with `vec`.
         entries (vec (map (fn [op]
-                            (let [ref (erlang/make_ref)]
+                            (let [ref (ec.runtime.process/make-ref)]
                               (if (vector? op)
                                 (let [[ch v] op]
-                                  (erlang/send ch [:put v me ref])
+                                  (ec.runtime.process/send ch [:put v me ref])
                                   {:ref ref :ch ch})
-                                (do (erlang/send op [:take me ref])
+                                (do (ec.runtime.process/send op [:take me ref])
                                     {:ref ref :ch op}))))
                           ops))
         result (receive
@@ -186,5 +186,5 @@
         winner (first (filter (fn [e] (= (:ref e) (:r result))) entries))]
     (doseq [e entries]
       (if (not (= (:ref e) (:r result)))
-        (erlang/send (:ch e) [:cancel (:ref e)])))
+        (ec.runtime.process/send (:ch e) [:cancel (:ref e)])))
     [(:val result) (:ch winner)]))

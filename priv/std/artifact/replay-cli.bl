@@ -9,8 +9,8 @@
   (let [context (artifact/framework-context)
         base (or (:cache context) (when (:home context) (Path/join (:home context) ".cache")))
         _ (when-not (and (string? base) (= :absolute (Path/type base))
-                         (<= 1 (erlang/byte_size base) 4000)
-                         (not (String/contains? base (erlang/list_to_binary (list 0))))
+                         (<= 1 (ec.str/byte-size base) 4000)
+                         (not (String/contains? base (ec.data.bytes/from-iolist (list 0))))
                          (not (String/contains? base "\\")))
             (refuse! "Pinned framework cache/home must supply an absolute replay cache"))
         path (Path/join (Path/expand base) "beam_lisp/artifact-replay")]
@@ -25,7 +25,7 @@
           (recur candidate (next parts)))))
     (let [info (File/lstat! path)]
       (when-not (and (= :directory (:type info)) (= (:uid info) (:uid (File/stat! "/proc/self")))
-                     (= 0 (erlang/band (:mode info) 63)))
+                     (= 0 (ec.core.number/bit-and (:mode info) 63)))
         (refuse! "Replay cache must be private to the current operator")))
     path))
 

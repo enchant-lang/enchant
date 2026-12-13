@@ -4,7 +4,7 @@
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
        sdk (System/fetch_env! "BL_SDK_PRODUCT")
        out (Path/join (System/tmp_dir!)
-             (str "sdk-sealed-initialization-" (erlang/unique_integer (list :positive))))]
+             (str "sdk-sealed-initialization-" (ec.runtime.system/unique-id (list :positive))))]
   (try
    (let [[output status] (System/cmd "python3"
                           (Enum/concat (list (Path/join root "test/scripts/check_sdk_sealed_initialization.py")

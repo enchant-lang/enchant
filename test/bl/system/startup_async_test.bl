@@ -1,8 +1,8 @@
 (ns system.startup-async-test (:require [bl.loading :as loading]))
 
 (deftest background-start-is-post-entry-and-concurrent-demand-initializes-once
- (let [root (Path/join (System/tmp_dir) (str "startup-async-" (erlang/unique_integer (list :positive))))
-       ns (str "startup.warm.p" (erlang/unique_integer (list :positive)))
+ (let [root (Path/join (System/tmp_dir) (str "startup-async-" (ec.runtime.system/unique-id (list :positive))))
+       ns (str "startup.warm.p" (ec.runtime.system/unique-id (list :positive)))
        source (Path/join root (str (String/replace ns "." "/") ".bl"))
        entry (Path/join root "entry.bl") marker (Path/join root "initialized")
        prior (System/get_env "STARTUP_ASYNC_ENV")
@@ -18,10 +18,10 @@
      ;; The entry has returned before serve invokes this hook.
      (is (not (File/exists? marker)))
      (let [pid (loading/start-background! policy entry)
-           monitor (erlang/monitor :process pid)
+           monitor (ec.runtime.process/watch :process pid)
            demand (BeamLisp.Env/convey (fn [_] (BeamLisp.Loader/with_ambient_dirs (list root)
                                            (fn [] (BeamLisp.Loader/ensure_loaded ns)))))
-           request (erlang/spawn_monitor (fn [] (demand nil)))]
+           request (ec.runtime.process/start-monitored (fn [] (demand nil)))]
        (receive [:DOWN monitor :process pid reason] (is (= :normal reason))
                 (after 60000 (throw :warm-timeout)))
        (receive [:DOWN _ :process _ reason] (is (= :normal reason))

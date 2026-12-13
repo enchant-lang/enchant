@@ -10,7 +10,7 @@
         demand (:demand sub)
         n (min demand (count queue))]
     (when (> n 0)
-      (erlang/send (:pid sub) [:events (vec (take n queue))]))
+      (ec.runtime.process/send (:pid sub) [:events (vec (take n queue))]))
     (assoc sub :queue (vec (drop n queue)) :demand (- demand n))))
 
 (defn blocked? [st]
@@ -38,7 +38,7 @@
           (fn [acc key sub]
             (let [next-sub (append-one sub ev)]
               (if (= next-sub :detach)
-                (do (erlang/demonitor (:ref sub) (list :flush))
+                (do (ec.runtime.process/unwatch (:ref sub) (list :flush))
                     (assoc acc :subs (dissoc (:subs acc) key)
                                :lagged (conj (:lagged acc) (:id sub))))
                 (assoc acc :subs (assoc (:subs acc) key next-sub)))))
@@ -51,7 +51,7 @@
             (fn [a key sub]
               (let [next-sub (append-one sub notice)]
                 (if (= next-sub :detach)
-                  (do (erlang/demonitor (:ref sub) (list :flush))
+                  (do (ec.runtime.process/unwatch (:ref sub) (list :flush))
                       (assoc a :subs (dissoc (:subs a) key)))
                   (assoc a :subs (assoc (:subs a) key next-sub)))))
             acc (:subs acc))))
@@ -69,7 +69,7 @@
 (defn add-sub [st pid]
   (if (contains? (:subs st) pid)
     st
-    (let [ref (erlang/monitor :process pid)
+    (let [ref (ec.runtime.process/watch :process pid)
           sub {:id pid :pid pid :ref ref :demand 0 :queue []
                :policy :block :max-lag (:max-lag st)}]
       (assoc st :subs (assoc (:subs st) pid sub)))))
@@ -113,7 +113,7 @@
     st))
 
 (defn send-done [st]
-  (vec (map (fn [[_ sub]] (erlang/send (:pid sub) [:done])) (:subs st)))
+  (vec (map (fn [[_ sub]] (ec.runtime.process/send (:pid sub) [:done])) (:subs st)))
   (vec (map (fn [[from _ev]] (GenServer/reply from :done)) (:waiting st)))
   :ok)
 
@@ -199,7 +199,7 @@
   (receive
     [:events events]
     (do (vec (map (fn [ev] (publish b ev)) events))
-        (erlang/send up [:demand batch (erlang/self)])
+        (ec.runtime.process/send up [:demand batch (ec.runtime.process/self)])
         (bridge-loop up b batch))
     [:done]
     (do (stop b) :done)
@@ -209,6 +209,6 @@
   (let [b (start broadcast-bus opts)
         batch (get opts :demand 8)
         bridge (spawn (fn [] (bridge-loop up b batch)))]
-    (erlang/send up [:subscribe bridge])
-    (erlang/send up [:demand batch bridge])
+    (ec.runtime.process/send up [:subscribe bridge])
+    (ec.runtime.process/send up [:demand batch bridge])
     b))

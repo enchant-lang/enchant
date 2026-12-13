@@ -96,8 +96,8 @@
       (fn [acc word]
         ; every word contributes to two hashed dimensions (so vectors are
         ; not one-hot and near-synonyms can partially overlap)…
-        (let [h1 (erlang/phash2 word DIM)
-              h2 (erlang/phash2 (str word "#2") DIM)
+        (let [h1 (ec.io.crypto/term-hash word DIM)
+              h2 (ec.io.crypto/term-hash (str word "#2") DIM)
               acc1 (add-weight (add-weight acc h1 1.0) h2 0.5)
               ; …and, if it names a concept, a strong contribution to that
               ; concept's own dimension, which is what makes topically

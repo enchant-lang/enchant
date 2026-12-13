@@ -1,6 +1,6 @@
 (ns lab
   (:require [clojure.string :as str]
-            [ec.ui.live :as live]
+            [ec.ui.session :as live]
             [ec.code.parts :as ui]
             [ec.code.view :as view]
             [ec.code.history :as hist]
@@ -15,7 +15,7 @@
 
 (def path (or (ec.sys/env "FOLIO_FILE") "prototypes/folio/journey.ec.org"))
 (def filename (last (str/split path #"/")))
-(def sample (ec.fs/read path))
+(def sample (ec.io.fs/read path))
 (ec.sys/load-file "prototypes/folio/lesson.ec.org")
 
 (defn action [label term primary]
@@ -289,7 +289,7 @@
       value)))
 
 (defn navigation [tree]
-  (ec.json/encode
+  (ec.data.json/encode
     (mapv (fn [node]
             [(:start node) (:end node) (or (:parent node) 0) (sx/forms tree (:id node))])
           (mapv #(sx/node tree %) (range (:count tree))))))
@@ -315,7 +315,7 @@
                                                               (fn [] (make-previews s)))) target)]
         (if (and exact (= target :web))
           (assoc body 1 (assoc (second body) :data-ec-lens (:id s) :data-form (:id node) :data-top (or (:top st) 0)
-                              :data-lines (ec.json/encode (:lines tree))
+                              :data-lines (ec.data.json/encode (:lines tree))
                               :data-tree (cached cache [:tree basis] (fn [] (navigation tree)))))
           body)))
     (p/element :workspace {:key :app-root}

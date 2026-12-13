@@ -3,7 +3,7 @@
             [data.projection :as projection] [proc.work :as work] [bl.json :as json]))
 
 (defn- conn [method path me]
-  (web/put-private (erlang/apply :Elixir.Plug.Test :conn (list method path "")) :me me))
+  (web/put-private (ec.runtime.invoke/apply :Elixir.Plug.Test :conn (list method path "")) :me me))
 
 (deftest disabled-mount-is-inert-and-enabled-mount-needs-authorization
   (let [application {:http :untouched}]
@@ -92,10 +92,10 @@
   (let [totals (projection/start-incremental! :observatory/metadata {:source-id "metadata/v1"})]
     (try
       (projection/subscribe! totals)
-      (let [until (+ 5000 (erlang/monotonic_time :millisecond))]
+      (let [until (+ 5000 (ec.core.time/monotonic-time :millisecond))]
         (loop []
           (when-not (= :ready (:status (projection/status totals)))
-            (when (> (erlang/monotonic_time :millisecond) until) (throw "Projection did not settle"))
+            (when (> (ec.core.time/monotonic-time :millisecond) until) (throw "Projection did not settle"))
             (Process/sleep 5) (recur))))
       ;; The retained-result decoder is not entered by metadata reads.
       (erlang/trace_pattern (tuple :erlang :binary_to_term 2) true (list :local :call_count))
@@ -115,7 +115,7 @@
   (let [totals (projection/start-incremental! :observatory/input-work
                  {:source-id "input-work/v1" :group-by [:team]})
         observation (view/open {:projections {:totals totals}})
-        now (erlang/system_time :millisecond)]
+        now (ec.core.time/system-time :millisecond)]
     (try
       (projection/subscribe! totals)
       (projection/delta! totals {:sequence 1 :now now :upsert [{:id 1 :at now :team "private-input"}]})

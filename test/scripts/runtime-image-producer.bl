@@ -11,7 +11,7 @@
                    (tuple :attribute 1 :export (list (tuple :runtime_replacement_probe 0)))
                    (tuple :function 1 :runtime_replacement_probe 0
                     (list (tuple :clause 1 (list) (list) (list (tuple :atom 1 :foreign_runtime_body))))))
-       compiled (erlang/apply :compile :forms (list forms (list :binary :return_errors)))]
+       compiled (ec.runtime.invoke/apply :compile :forms (list forms (list :binary :return_errors)))]
   (assert (= :ok (elem compiled 0)))
   (File/write! (Path/join output "runtime-replacement.beam") (elem compiled 2)))
  (let [fixtures (Path/dirname (Path/dirname (System/fetch_env! "BL_RUNTIME_IMAGE_WORLD")))

@@ -7,12 +7,12 @@
 
 (defn- capture [f]
   (let [prev (Process/group_leader)
-        dev (erlang/element 2 (StringIO/open ""))]
-    (Process/group_leader (erlang/self) dev)
-    (let [r (try (f) (finally (Process/group_leader (erlang/self) prev)))]
-      (list r (erlang/element 2 (StringIO/contents dev))))))
+        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+    (Process/group_leader (ec.runtime.process/self) dev)
+    (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
+      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
 
-(defn- name-for [] (str "t_ports_" (erlang/unique_integer (list :positive))))
+(defn- name-for [] (str "t_ports_" (ec.runtime.system/unique-id (list :positive))))
 
 ; The root claims are made FOR. A claim is read back through the session's own
 ; tree, so the tests claim where they run — /tmp would be a different session and
@@ -27,7 +27,7 @@
         port (:ok r)]
     (try
       (is (contains? r :ok))
-      (is (erlang/is_integer port))
+      (is (ec.core.type/integer? port))
       (is (= port (ports/port-of n)) "the number behind a name is one lookup")
       (is (some (fn [c] (= n (:name c))) (ports/list-ports)))
       (finally (vports/release n)))))
@@ -77,7 +77,7 @@
     (vports/claim n 0 {:root (tree-root)})
     (try
       (is (nil? (ports/url-for n)))
-      (is (erlang/is_integer (ports/port-of n)))
+      (is (ec.core.type/integer? (ports/port-of n)))
       (finally (vports/release n)))))
 
 (deftest a-port-already-held-is-refused-by-name-never-silently-moved

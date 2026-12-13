@@ -102,7 +102,7 @@
 (defn- heads [frames] (map first frames))
 
 (defn- mount* [opts]
-  (let [st (s/mount (merge {:view board :sink (erlang/self) :locals {}} opts))]
+  (let [st (s/mount (merge {:view board :sink (ec.runtime.process/self) :locals {}} opts))]
     (drain 200)   ; mount (+ style)
     st))
 
@@ -264,7 +264,7 @@
 (deftest a-real-socket-survives-a-refusal-and-keeps-serving
   (flush-mailbox)
   (let [conn (fresh-conn)
-        sock (start-link refusal-socket {:shared conn :sink (erlang/self)})]
+        sock (start-link refusal-socket {:shared conn :sink (ec.runtime.process/self)})]
     (drain-all)  ; mount
     (call sock [:event [:intent :refuse {:ev/id "srv1"}]])
     (let [frames (drain-all)]
@@ -283,16 +283,16 @@
 (deftest concurrent-intents-stay-serialized
   (flush-mailbox)
   (let [conn (fresh-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         n 6]
     (loop [i 0]
       (when (< i n)
         (let [k i]
-          (erlang/spawn
+          (ec.runtime.process/start
             (fn []
               (datom/transact! conn [{:db/id -1 :task/slug (str "s" k)
                                       :task/title (str "T" k)}])
-              (erlang/send me [:wrote k]))))
+              (ec.runtime.process/send me [:wrote k]))))
         (recur (+ i 1))))
     (loop [i 0]
       (when (< i n)

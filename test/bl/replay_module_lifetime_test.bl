@@ -12,9 +12,9 @@
 
 (def kenv (assoc (c/new-env "user") :ns "user"))
 (def ctr (atom 0))
-(defn- fresh [] (erlang/binary_to_atom (str "bl_rml_" (System/unique_integer (list :positive)) "_" (swap! ctr inc))))
+(defn- fresh [] (ec.data.convert/string-to-atom (str "bl_rml_" (System/unique_integer (list :positive)) "_" (swap! ctr inc))))
 (defn- compile-anf [src] (c/compile (BeamLisp.Reader/read_one src) kenv))
-(defn- loaded? [m] (erlang/module_loaded m))
+(defn- loaded? [m] (ec.runtime.invoke/loaded? m))
 (defn- retained? [m] (maps/is_key m (:beams (sc/replay-retained))))
 
 (defn- recorded
@@ -31,9 +31,9 @@
     (is (= 42 (sc/run-eval-beam m beam)))
     (is (loaded? m) "the first replay loads it and keeps it")
     (is (retained? m))
-    (let [md5 (erlang/apply m :module_info (list :md5))]
+    (let [md5 (ec.runtime.invoke/apply m :module_info (list :md5))]
       (is (= 42 (sc/run-eval-beam m beam)))
-      (is (= md5 (erlang/apply m :module_info (list :md5))) "the second replay runs the same loaded code"))))
+      (is (= md5 (ec.runtime.invoke/apply m :module_info (list :md5))) "the second replay runs the same loaded code"))))
 
 (deftest a-module-retired-elsewhere-is-loaded-again
   (let [[m beam _] (recorded "(* 6 7)")]
@@ -79,7 +79,7 @@
       (BeamLisp/run_file script)
       (BeamLisp/run_file script)
       (let [r (BeamLisp.Env/lookup (tuple :run_file_cache))
-            table (if (and (erlang/is_tuple r) (= :ok (elem r 0))) (elem r 1) {})
+            table (if (and (ec.core.type/tuple? r) (= :ok (elem r 0))) (elem r 1) {})
             ;; the host's key: the source's lower-case sha-256 (beam_lisp.bl `source-hash`)
             hash (Base/encode16 (crypto/hash :sha256 (File/read! script)) (list (tuple :case :lower)))
             forms (:forms (get table hash))

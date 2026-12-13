@@ -17,7 +17,7 @@
  (loop [left 2000] (cond (predicate) true (zero? left) false
                    :else (do (Process/sleep 5) (recur (dec left))))))
 (defn- owned-tables []
- (let [me (erlang/self)]
+ (let [me (ec.runtime.process/self)]
   (set (filter (fn [table] (= me (ets/info table :owner))) (ets/all)))))
 (defn- await-continue [ticket]
  (receive [:continue seen] :when (= ticket seen) :continue (after 10000 (throw :held-action-lost))))
@@ -25,8 +25,8 @@
 (deftest accepted-activation-freezes-policy-close-and-new-store-admission-with-writes-live
  (let [old (graph "reservation-known" 1) next (graph "reservation-known" 2)
        c (generation/with! old connection) borrowed (ets-store/open)
-       path (str (System/get_env "HOME") "/tmp/reserved-not-opened-" (erlang/unique_integer (list :positive)))
-       parent (erlang/self) ticket (erlang/make_ref)
+       path (str (System/get_env "HOME") "/tmp/reserved-not-opened-" (ec.runtime.system/unique-id (list :positive)))
+       parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        child (atom nil) published (atom 0)]
   (try
    (generation/invoke! old "reservation.app/install!" [c])
@@ -39,7 +39,7 @@
               (await-continue ticket)
               (conn/with-guard-publication-fence! [receipt]
                (fn [] (swap! published inc) :published))))))
-          (erlang/send parent [:activation-returned ticket])))]
+          (ec.runtime.process/send parent [:activation-returned ticket])))]
     (reset! child (:pid started))
     (let [token (async/ready! started 10000)]
      (is (map? token))
@@ -67,7 +67,7 @@
       (try (env/bind token)
        (is (= :managed-guard-execution-required (kind (fn [] (conn/guard-association-inventory! c)))))
        (finally (env/bind previous))))
-     (erlang/send @child [:continue ticket])
+     (ec.runtime.process/send @child [:continue ticket])
      (is (receive [:activation-returned seen] :when (= ticket seen) true (after 10000 false)))
      (is (= 1 @published))
      (is (= {:state :free} (conn/guard-reservation-status c)))
@@ -75,7 +75,7 @@
      (generation/with! old (fn [] (conn/remove-declared-guard! c :reservation/policy guard)))
      (is (nil? (conn/guard-owner c :reservation/policy)))
      (let [fresh (generation/with! old connection)] (is (= :open @(:lifetime fresh))) (conn/release! fresh))))
-   (finally (when @child (erlang/send @child [:continue ticket]) (await (fn [] (not (Process/alive? @child)))))
+   (finally (when @child (ec.runtime.process/send @child [:continue ticket]) (await (fn [] (not (Process/alive? @child)))))
     (conn/release! c) (ets-store/close borrowed)
     (generation/retire! old) (generation/retire! next)))))
 
@@ -114,14 +114,14 @@
 
 (deftest holder-death-does-not-cancel-already-accepted-work-or-release-reservation
  (let [g (graph "reservation-uncertain-death" 1) c (generation/with! g connection)
-       parent (erlang/self) ticket (erlang/make_ref) effect (atom nil)
+       parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref) effect (atom nil)
        started (async/start! (fn [ready]
         (generation/with! g
          (fn [] (conn/with-guard-reservation! [(inventory g c)]
            (fn []
             ;; Separate accepted operation has its own lifetime. Holder death
             ;; is deliberately not proof that this operation has finished.
-            (reset! effect (spawn (fn [] (await-continue ticket) (erlang/send parent [:effect-finished ticket]))))
+            (reset! effect (spawn (fn [] (await-continue ticket) (ec.runtime.process/send parent [:effect-finished ticket]))))
             (ready :accepted)
             (await-continue ticket)))))))
        holder (:pid started)]
@@ -131,7 +131,7 @@
   (is (await (fn [] (= :uncertain (:state (conn/guard-reservation-status c))))))
   (is (Process/alive? @effect))
   (is (= :guard-association-reserved (kind (fn [] (conn/release! c)))))
-  (erlang/send @effect [:continue ticket])
+  (ec.runtime.process/send @effect [:continue ticket])
   (is (receive [:effect-finished seen] :when (= ticket seen) true (after 10000 false)))
   (is (await (fn [] (not (Process/alive? @effect)))))
   ;; Even actual effect completion alone lacks journal/native participant

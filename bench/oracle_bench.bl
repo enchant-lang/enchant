@@ -7,7 +7,7 @@
 
 (ns oracle.bench (:require [oracle] [z3] [z3pool] [smt :as smtlib] [system.decide :as decide]))
 
-(defn now [] (erlang/monotonic_time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defmacro timed [label n & body]
   `(let [t0# (now)] ~@body (println ~label "→" (quot (- (now) t0#) ~n) "us/q")))
 
@@ -25,7 +25,7 @@
    '(assert (not (Inv balance2)))])
 
 (def N 100)
-(defn now [] (erlang/monotonic_time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (def obls (vec (map (fn [i] (oracle/obligation (keyword (str "t" i)) (concat prelude (transition i)))) (range N))))
 
 (z3/pool! 4)

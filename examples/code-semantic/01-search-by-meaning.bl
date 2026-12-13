@@ -49,11 +49,11 @@
 ;; the two namespaces that implement what you are reading.
 
 (def CORPUS
-  [["datom.vector"         "priv/lib/datom/vector.bl"]
-   ["datom.tx"             "priv/lib/datom/tx.bl"]
-   ["datom.conn"           "priv/lib/datom/conn.bl"]
-   ["datom.query.analytic" "priv/lib/datom/query/analytic.bl"]
-   ["datom.query.engine"   "priv/lib/datom/query/engine.bl"]
+  [["datom.vector"         "packages/datom/src/datom/vector.bl"]
+   ["datom.tx"             "packages/datom/src/datom/tx.bl"]
+   ["datom.conn"           "packages/datom/src/datom/conn.bl"]
+   ["datom.query.analytic" "packages/datom/src/datom/query/analytic.bl"]
+   ["datom.query.engine"   "packages/datom/src/datom/query/engine.bl"]
    ["codebase"             "priv/std/codebase.bl"]
    ["code.embed"           "priv/lib/code/embed.bl"]
    ["code.semantic"        "priv/lib/code/semantic.bl"]])

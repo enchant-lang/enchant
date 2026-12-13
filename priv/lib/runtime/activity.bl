@@ -7,14 +7,14 @@
 (def ^:private ^:per-env tapes (atom {}))
 (defn- scope [] (or (Process/get :runtime.activity/scope)
                        (Process/get :bl-vm-scope) (BeamLisp.Env/env_id)))
-(defn- now [] (erlang/monotonic_time :millisecond))
+(defn- now [] (ec.core.time/monotonic-time :millisecond))
 (defn- label [s] (when (string? s) (subs s 0 (min 160 (count s)))))
 
 (defn open
   "Trusted host captures its own scope. At most sixteen scopes and readers each.
    Close the returned reader when its development surface stops."
   []
-  (let [key (scope) lease (erlang/make_ref)]
+  (let [key (scope) lease (ec.runtime.process/make-ref)]
     (swap! tapes (fn [all]
       (let [t (get all key {:readers #{} :active {} :recent [] :dropped 0 :receipt-id 0})]
         (when (or (and (not (contains? all key)) (>= (count all) max-scopes))
@@ -47,7 +47,7 @@
   (let [v (vec rows) n (count v)]
     (if (> n max-recent) (subvec v (- n max-recent)) v)))
 
-(defn- alive? [row] (erlang/is_process_alive (:pid row)))
+(defn- alive? [row] (ec.runtime.process/alive? (:pid row)))
 (defn- public-row [row time]
   (-> row (dissoc :pid :started :source :revision :providers :prior :document-slot)
       (assoc :tool (name (:tool row)) :elapsed-ms (max 0 (- (or (:ended row) time) (:started row))))
@@ -173,11 +173,11 @@
   [tool metadata f]
   (let [key (scope)]
     (if-not (contains? @tapes key) (f)
-      (let [id (erlang/unique_integer (list :positive :monotonic))
+      (let [id (ec.runtime.system/unique-id (list :positive :monotonic))
             tool (if (contains? #{:editor :check :index :render :quick-check :outline :formal-graph} tool) tool :other)
             parent (current-id) started (now)
             subject (or (label (:subject metadata)) "")
-            document-slot (when (erlang/is_reference (:document-slot metadata)) (:document-slot metadata))
+            document-slot (when (ec.runtime.process/ref? (:document-slot metadata)) (:document-slot metadata))
             source (label (:source metadata))
             origin (Process/get :runtime.activity/origin)
             location (location (:path metadata))
@@ -198,7 +198,7 @@
                       :origin origin :location location :prior (select-keys previous [:revision :providers])
                       :source source :cause (cond (nil? previous) "first-use"
                         (nil? source) "requested" (= source (:source previous)) "same-source" :else "source-changed")
-                      :pid (erlang/self) :started started :state "working" :wait-ms 0 :counts {} :items []}))))) all))) [key :active id])]
+                      :pid (ec.runtime.process/self) :started started :state "working" :wait-ms 0 :counts {} :items []}))))) all))) [key :active id])]
         (if-not admitted (f)
           (try
             (Process/put :runtime.activity/current id)

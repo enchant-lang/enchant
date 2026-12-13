@@ -51,19 +51,19 @@
 
 (deftest the-generated-module-declares-the-gen-server-behaviour
   (let [mod (counter-mod "w22decl")
-        attrs (erlang/apply mod :module_info (list :attributes))]
+        attrs (ec.runtime.invoke/apply mod :module_info (list :attributes))]
     (is (= (list :gen_server) (Keyword/get attrs :behaviour)))))
 
 (deftest raw-gen-server-call-and-cast-work-against-it
   (let [mod (counter-mod "w22raw")
         pid (BeamLisp.Server/start_link mod 5)]
    (try
-    (is (= 6 (erlang/apply :gen_server :call (list pid :inc))))
-    (is (= 6 (erlang/apply :gen_server :call (list pid :get))))
-    (is (= :ok (erlang/apply :gen_server :cast (list pid :reset))))
+    (is (= 6 (ec.runtime.invoke/apply :gen_server :call (list pid :inc))))
+    (is (= 6 (ec.runtime.invoke/apply :gen_server :call (list pid :get))))
+    (is (= :ok (ec.runtime.invoke/apply :gen_server :cast (list pid :reset))))
     ; A cast is asynchronous; the following call is the synchronisation point, so
     ; no sleep is needed to observe its effect.
-    (is (= 0 (erlang/apply :gen_server :call (list pid :get))))
+    (is (= 0 (ec.runtime.invoke/apply :gen_server :call (list pid :get))))
     (finally (BeamLisp.Server/stop pid)))))
 
 (deftest sys-get-state-sees-the-servers-state
@@ -73,16 +73,16 @@
   (let [mod (counter-mod "w22sys")
         pid (BeamLisp.Server/start_link mod 41)]
    (try
-    (is (= 41 (erlang/apply :sys :get_state (list pid))))
-    (is (= 42 (erlang/apply :gen_server :call (list pid :inc))))
-    (is (= 42 (erlang/apply :sys :get_state (list pid))))
+    (is (= 41 (ec.runtime.invoke/apply :sys :get_state (list pid))))
+    (is (= 42 (ec.runtime.invoke/apply :gen_server :call (list pid :inc))))
+    (is (= 42 (ec.runtime.invoke/apply :sys :get_state (list pid))))
     (finally (BeamLisp.Server/stop pid)))))
 
 (deftest a-real-supervisor-adopts-it-as-a-child
   (let [mod (counter-mod "w22sup")
         children (list {:id :counter
                         :start (tuple :Elixir.BeamLisp.Supervisor :start_server (list mod 0 nil))})
-        sup (erlang/element 2
+        sup (ec.core.tuple/element-at-1 2
                             (Supervisor/start_link children (list (tuple :strategy :one_for_one))))
         c (Supervisor/count_children sup)]
     (is (= 1 (get c :active)))
@@ -92,9 +92,9 @@
     (let [kids (Enum/to_list (Supervisor/which_children sup))]
       (is (= 1 (count kids)))
       (let [k (first kids)]
-        (is (= :counter (erlang/element 1 k)))
-        (is (erlang/is_pid (erlang/element 2 k)))
-        (is (= :worker (erlang/element 3 k)))))
+        (is (= :counter (ec.core.tuple/element-at-1 1 k)))
+        (is (ec.runtime.process/process? (ec.core.tuple/element-at-1 2 k)))
+        (is (= :worker (ec.core.tuple/element-at-1 3 k)))))
 
     (Supervisor/stop sup)))
 
@@ -112,8 +112,8 @@
                      " holder"))
         pid (BeamLisp.Server/start_link mod (BeamLisp.Vector/new (list 1 2)))]
    (try
-    (let [got (erlang/apply :gen_server :call (list pid :get))
-          pushed (erlang/apply :gen_server :call (list pid :push))]
+    (let [got (ec.runtime.invoke/apply :gen_server :call (list pid :get))
+          pushed (ec.runtime.invoke/apply :gen_server :call (list pid :push))]
     (is (= :vector (type got)))
     (is (= :vector (type pushed)))
     (is (= 3 (BeamLisp.Ns.Rt/count pushed))))

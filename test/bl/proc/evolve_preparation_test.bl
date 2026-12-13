@@ -24,7 +24,7 @@
 (deftest synchronous-managed-request-admission-is-one-fifo-turn-with-native-fences
  (f/with-owner "preparation-fifo" [OLD NEW] 0 {:managed true}
   (fn [[_ fresh] p]
-   (let [parent (erlang/self) request (erlang/alias) fence (erlang/alias)]
+   (let [parent (ec.runtime.process/self) request (ec.runtime.process/create-alias) fence (ec.runtime.process/create-alias)]
     (try
      (is (= 1 (ev/request! p 1 :inc)))
      (is (= 0 (:clients (ev/status p))))
@@ -33,15 +33,15 @@
      ;; an unknown outcome and cannot establish the ordering prerequisite.
      (workflow/status! :applied (commit! fresh p (prepared! fresh p [])))
      (is (= 2 (ev/request! p 1 :inc)))
-     (erlang/send p (tuple :"$gen_call" (tuple parent request) [:proc.evolve/request 1 :inc]))
-     (erlang/send p (tuple :"$gen_call" (tuple parent fence) [:proc.evolve/fence 1]))
+     (ec.runtime.process/send p (tuple :"$gen_call" (tuple parent request) [:proc.evolve/request 1 :inc]))
+     (ec.runtime.process/send p (tuple :"$gen_call" (tuple parent fence) [:proc.evolve/fence 1]))
      (is (= 3 (receive [tag result] :when (= tag request) result (after 5000 :timeout))))
      (is (= :fenced (:status (receive [tag result] :when (= tag fence) result (after 5000 :timeout)))))
      (is (= :version-fenced (:kind (ev/request! p 1 :inc))))
      (is (= 3 (ev/request! p 2 {:amount 0})))
      (is (= :retired (:status (ev/retire! p 2 1))))
      (is (= :unsupported-version (:kind (ev/request! p 1 :inc))))
-     (finally (erlang/unalias request) (erlang/unalias fence)))))))
+     (finally (ec.runtime.process/unalias request) (ec.runtime.process/unalias fence)))))))
 
 (deftest exact-candidate-publication-is-idempotent-and-never-runs-a-handler-in-rehearsal
  (f/with-owner "preparation-exact" [OLD NEW] 4 {:managed true}

@@ -394,7 +394,7 @@
 (deftest require-loads-ns-bl-from-the-load-path-once
   (at-global
     (fn []
-      (let [dir (str (System/tmp_dir!) "/bl_w4_" (erlang/unique_integer (list :positive)))]
+      (let [dir (str (System/tmp_dir!) "/bl_w4_" (ec.runtime.system/unique-id (list :positive)))]
         (File/mkdir_p! dir)
         (try
           (File/write! (Path/join dir "w4disk.bl")
@@ -409,7 +409,7 @@
 (deftest a-required-files-ns-form-does-not-leak-into-the-requiring-ns
   (at-global
     (fn []
-      (let [dir (str (System/tmp_dir!) "/bl_w4_" (erlang/unique_integer (list :positive)))]
+      (let [dir (str (System/tmp_dir!) "/bl_w4_" (ec.runtime.system/unique-id (list :positive)))]
         (File/mkdir_p! dir)
         (try
           (File/write! (Path/join dir "w4leak.bl")

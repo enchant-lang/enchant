@@ -240,7 +240,7 @@
    The answer carries `ref`, so a caller that timed out and asked again can
    never take an old answer for a new question."
   [from tag v]
-  (erlang/send (first from) [tag (second from) v]))
+  (ec.runtime.process/send (first from) [tag (second from) v]))
 
 (defn serve-loop [a opts w]
   (receive
@@ -251,7 +251,7 @@
             ; durable before acknowledged: a log that raises stops the authority
             (when-let [f (:commit! opts)] (f commit))
             (reply from :split/result result)
-            (doseq [s (:subs w2)] (erlang/send s [:split/snapshot snapshot]))
+            (doseq [s (:subs w2)] (ec.runtime.process/send s [:split/snapshot snapshot]))
             (serve-loop a opts w2))
           (do
             (reply from :split/result result)
@@ -269,7 +269,7 @@
       (do (reply from :split/current (current-of a w))
           (serve-loop a opts w))
     [:subscribe pid]
-      (do (erlang/monitor :process pid)
+      (do (ec.runtime.process/watch :process pid)
           (serve-loop a opts (update w :subs conj pid)))
     [:unsubscribe pid]
       (serve-loop a opts (update w :subs disj pid))
@@ -302,9 +302,9 @@
    `tag` carrying that ref. Answers `:timeout` after `ms`, `:down` when the
    authority is gone."
   [pid msg tag ms]
-  (let [ref (erlang/monitor :process pid)]
-    (erlang/send pid (vec (concat [(first msg) [(erlang/self) ref]] (rest msg))))
+  (let [ref (ec.runtime.process/watch :process pid)]
+    (ec.runtime.process/send pid (vec (concat [(first msg) [(ec.runtime.process/self) ref]] (rest msg))))
     (receive
-      [t r v] :when (and (= t tag) (= r ref)) (do (erlang/demonitor ref (list :flush)) v)
+      [t r v] :when (and (= t tag) (= r ref)) (do (ec.runtime.process/unwatch ref (list :flush)) v)
       [:DOWN r _ _ _] :when (= r ref) :down
-      (after ms (do (erlang/demonitor ref (list :flush)) :timeout)))))
+      (after ms (do (ec.runtime.process/unwatch ref (list :flush)) :timeout)))))

@@ -69,7 +69,7 @@
   (let [c (d/connect SCHEMA)
         sid (store/identity-of (:store c))
         calls (atom 0)
-        k [:test-auto-memo (erlang/unique_integer (list :positive))]]
+        k [:test-auto-memo (ec.runtime.system/unique-id (list :positive))]]
     (try
       (d/transact! c [{:db/id -1 :item/kind "doc" :item/title "V1"}])
       (let [compute (fn [db]
@@ -92,7 +92,7 @@
           (is (= 2 @calls)))
         ;; Wildcard/entity reads fail closed (never cached across calls)
         (let [wcalls (atom 0)
-              wk [:test-wild-memo (erlang/unique_integer (list :positive))]
+              wk [:test-wild-memo (ec.runtime.system/unique-id (list :positive))]
               wf (fn [db] (swap! wcalls inc) (d/basis-t db))]
           (d/memo wk (d/db c) wf)
           (d/memo wk (d/db c) wf)

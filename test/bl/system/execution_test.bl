@@ -3,7 +3,7 @@
            [codebase :as codebase] [codebase.boundary :as boundary] [env]))
 
 (defn fixture [definition]
- (let [ns (str "execution.checked.p" (erlang/unique_integer (list :positive)))
+ (let [ns (str "execution.checked.p" (ec.runtime.system/unique-id (list :positive)))
        source (str "(ns " ns ") " definition)]
   (env/eval source)
   (let [snapshot (publication/snapshot ns "choose")

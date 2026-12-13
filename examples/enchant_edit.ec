@@ -17,7 +17,7 @@
 ;; Press `?` for every key.
 (ns enchant-edit
   (:require [clojure.string]
-            [ec.ui.live :as live]
+            [ec.ui.session :as live]
             [ec.ui.portable :as portable]
             [ec.code.editor :as ed]
             [ec.code.view :as view]))
@@ -30,7 +30,7 @@
        (catch e (binding [*out* *err*] (println "enchant-edit: event" (pr-str ev) "failed:" (str e))) st)))
 
 (defn open-state [path]
-  (let [src (if (and path (ec.fs/exists? path)) (ec.fs/read path) "")]
+  (let [src (if (and path (ec.io.fs/exists? path)) (ec.io.fs/read path) "")]
     (ed/init src path)))
 
 (def STATE
@@ -55,7 +55,7 @@
     (if (and (= [:web] (:targets opts)) (not allow) (not (:repl-port opts))
              (not (:repl-socket opts)) (not (ec.sys/env "ENCHANT_EDIT_CLASSIC"))
              (not (ec.sys/env "ENCHANT_EDIT_LIBRARY"))
-             (not (clojure.string/ends-with? path ".org")) (ec.fs/exists? path))
+             (not (clojure.string/ends-with? path ".org")) (ec.io.fs/exists? path))
       (do (require 'ec.code.web) (ec.code.web/file! path (:port opts)))
       (do (reset! STATE (open-state path))
           (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))))

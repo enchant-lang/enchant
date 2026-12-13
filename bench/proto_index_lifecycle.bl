@@ -88,13 +88,13 @@
 (def STORE :datom-proto-index-store)
 
 (defn- store []
-  (let [existing (erlang/whereis STORE)]
+  (let [existing (ec.runtime.process/lookup STORE)]
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
-                                 (to-list [(erlang/list_to_tuple (to-list [:name STORE]))]))]
-        (if (= :ok (erlang/element 1 started))
-          (erlang/element 2 started)
-          (erlang/element 2 (erlang/element 2 started))))
+                                 (to-list [(ec.core.tuple/from-list (to-list [:name STORE]))]))]
+        (if (= :ok (ec.core.tuple/element-at-1 1 started))
+          (ec.core.tuple/element-at-1 2 started)
+          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
       existing)))
 
 (defn- corpus

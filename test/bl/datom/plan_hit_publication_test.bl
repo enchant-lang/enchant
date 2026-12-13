@@ -39,7 +39,7 @@
 
 (deftest a-reader-observes-a-plan-published-by-another-reader
  (let [c (d/connect schema)
-       suffix (str (erlang/unique_integer (list :positive)))
+       suffix (str (ec.runtime.system/unique-id (list :positive)))
        q (fn [name] [:find (symbol (str "?publication-" name suffix))
                       :where ['_ :publication/n (symbol (str "?publication-" name suffix))]])]
   (try

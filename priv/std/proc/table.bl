@@ -97,7 +97,7 @@
 ; ══ SEE ALSO ════════════════════════════════════════════════════════════════
 ;
 ; priv/std/proc/sched.bl      — the store, and the first user of this pattern
-; priv/lib/datom/store-ets.bl — documents the same hazard ("the table belongs to
+; packages/datom/src/datom/store-ets.bl — documents the same hazard ("the table belongs to
 ;   the creating process and dies with that process") and is the next user
 ;
 ; db_connection/holder.ex, under projects/*/*/deps/ — the SAME primitive in
@@ -134,7 +134,7 @@
   [v]
   (or (nil? v) (= :undefined v)))
 
-(defn- tid-of [nm] (erlang/apply :ets :whereis (list nm)))
+(defn- tid-of [nm] (ec.runtime.invoke/apply :ets :whereis (list nm)))
 
 (defn tid
   "The ETS table for `nm`, or nil when it does not exist."
@@ -149,7 +149,7 @@
    invariant nobody can read is a comment."
   [nm]
   (let [t (tid-of nm)]
-    (when (not (missing? t)) (erlang/apply :ets :info (list t :owner)))))
+    (when (not (missing? t)) (ec.runtime.invoke/apply :ets :info (list t :owner)))))
 
 ;; ── the heir ────────────────────────────────────────────────────────────
 ;;
@@ -181,7 +181,7 @@
   (handle-call [:give-to nm pid] [_from st]
     (let [t (get st nm)]
       (if (some? t)
-        (do (erlang/apply :ets :give_away (list t pid nil))
+        (do (ec.runtime.invoke/apply :ets :give_away (list t pid nil))
             (reply :given (assoc st nm nil)))
         (reply :nothing st)))))
 
@@ -194,7 +194,7 @@
         base (or (:options spec) [:public :named_table])
         heir (Process/whereis HEIR)
         opts (concat [type] base (if (some? heir) [(tuple :heir heir nm)] []))]
-    (erlang/apply :ets :new (list nm (to-list opts)))))
+    (ec.runtime.invoke/apply :ets :new (list nm (to-list opts)))))
 
 (defserver table-keeper
   (init [spec]
@@ -204,7 +204,7 @@
       ;; died must resume the table the heir is holding, not make a fresh one.
       ;; This is the line that turns a crash from a data loss into a hiccup.
       (when (some? (Process/whereis HEIR))
-        (call HEIR [:give-to (:table spec) (erlang/self)]))
+        (call HEIR [:give-to (:table spec) (ec.runtime.process/self)]))
       (when (missing? (tid-of (:table spec)))
         (make-table (:table spec) spec))
       (ok {:table (:table spec)}))))
@@ -287,9 +287,9 @@
    The owner must outlive all users; contents remain in memory only."
   ([cell owner] (hold-owned! cell owner {}))
   ([cell owner spec]
-   (when-not (and (erlang/is_map cell)
+   (when-not (and (ec.core.type/map? cell)
                  (= :Elixir.BeamLisp.Atom (maps/get :__struct__ cell nil))
-                 (erlang/is_pid owner) (= (erlang/node owner) (erlang/node))
+                 (ec.runtime.process/process? owner) (= (ec.runtime.system/node owner) (ec.runtime.system/node))
                  (Process/alive? owner))
      (throw (ex-info "Owned table requires a live local initializer and Atom"
               {:kind :invalid-table-owner})))
@@ -307,15 +307,15 @@
        (throw (ex-info "Owned tables cannot override lifetime or global naming"
                 {:kind :invalid-owned-table-options})))
      (if-let [table @cell] (validate table)
-       (global/trans (tuple (tuple :proc.table/owned cell) (erlang/self))
+       (global/trans (tuple (tuple :proc.table/owned cell) (ec.runtime.process/self))
          (fn []
            (if-let [table @cell] (validate table)
              (let [table (ets/new :bl-owned-table
                            (to-list (concat [type] options
-                             (when (not= owner (erlang/self)) [(tuple :heir owner nil)]))))]
+                             (when (not= owner (ec.runtime.process/self)) [(tuple :heir owner nil)]))))]
                ;; Install no work until lifetime transfer is acknowledged.
-               (when (not= owner (erlang/self)) (ets/give_away table owner nil))
+               (when (not= owner (ec.runtime.process/self)) (ets/give_away table owner nil))
                (validate table)
                (reset! cell table)
                table)))
-         (list (erlang/node)))))))
+         (list (ec.runtime.system/node)))))))

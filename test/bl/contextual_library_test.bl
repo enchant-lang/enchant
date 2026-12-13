@@ -3,7 +3,7 @@
 (defn- source [namespace revision text]
  {:namespace namespace :revision revision :source text :file (str namespace ".bl")})
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ContextualLibrary." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ContextualLibrary." (ec.runtime.system/unique-id (list :positive))))
    (:node program)))
 (defn- kind-of [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
@@ -82,4 +82,4 @@
         (kind-of #(x/program [(source 'client 'current
                                "(ns client) ^{:effect (erlang/put :metadata-effect true)} 42")]
                             ['client 'current]))))
- (is (= :undefined (erlang/get :metadata-effect))))
+ (is (= :undefined (ec.runtime.process/pdict-get :metadata-effect))))

@@ -1,7 +1,7 @@
 (ns reload.source-same-scope-context-test (:require [reload.generation :as g] [env]))
 (defn- reason [action]
  (try (action) nil (catch error
-  (if (and (erlang/is_map error) (maps/is_key :original error))
+  (if (and (ec.core.type/map? error) (maps/is_key :original error))
    (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn retain-callback [callback]
  {:callback callback :handle (BeamLisp.Env/retain_code! (BeamLisp.Env/callback_modules callback))})
@@ -15,9 +15,9 @@
    (defn roundtrip [] (let [old (env/capture)] (env/with-env (env/current) (fn [] (env/bind old) :bound))))
    (defn thrown [] (env/with-env (env/current) (fn [] (throw (ex-info \"context test\" {:kind :context-test-fault})))))"}
   :stable-namespaces #{"env" "reload.source-context-fixture"}
-  :application-id (str "context-test-" (erlang/unique_integer (list :positive)))
+  :application-id (str "context-test-" (ec.runtime.system/unique-id (list :positive)))
   :native-modules #{(String/replace_prefix
-                    (Atom/to_string (elem (erlang/fun_info retain-callback :module) 1)) "Elixir." "")}}))
+                    (Atom/to_string (elem (ec.runtime.invoke/function-info retain-callback :module) 1)) "Elixir." "")}}))
 
 (deftest source-context-is-small-nonauthorizing-and-restores-same-scope
  (let [caller (env/current) generation (prepared) token (g/invoke! generation "context.app/capture" [])]
@@ -81,12 +81,12 @@
 
 (deftest context-data-cannot-create-a-worker-domain-but-owned-source-entry-can-bind
  (let [caller (env/current) generation (prepared) token (g/invoke! generation "context.app/capture" [])
-       parent (erlang/self)
-       child (erlang/spawn
+       parent (ec.runtime.process/self)
+       child (ec.runtime.process/start
         (fn []
          (let [unowned (reason #(env/bind token))
                owned (g/invoke! generation "context.app/bind-here" [token])]
-          (erlang/send parent (tuple :context-worker (erlang/self) unowned owned
+          (ec.runtime.process/send parent (tuple :context-worker (ec.runtime.process/self) unowned owned
                                    (BeamLisp.Env/source_execution_active?) (env/current))))))]
   (try
    (let [result (receive [:context-worker pid unowned owned active current] :when (= pid child)
@@ -97,7 +97,7 @@
     (is (= false (nth result 2)))
     (is (= :global (nth result 3))))
    (is (= :unadmitted_source_context (reason #(BeamLisp.Env/bind token))))
-   (finally (when (erlang/is_process_alive child) (erlang/exit child :kill)) (g/retire! generation)))))
+   (finally (when (ec.runtime.process/alive? child) (ec.runtime.process/exit child :kill)) (g/retire! generation)))))
 
 (deftest native-context-capture-bind-and-scope-switch-keep-original-abi
  (let [token (env/capture) child (env/fork)]

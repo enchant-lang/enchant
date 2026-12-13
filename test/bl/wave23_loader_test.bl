@@ -49,7 +49,7 @@
 (defn- eval [source] (BeamLisp/eval source))
 
 (defn- tmpdir [label]
-  (let [path (str (System/tmp_dir!) "/bl_w23_" label "_" (erlang/unique_integer (list :positive)))]
+  (let [path (str (System/tmp_dir!) "/bl_w23_" label "_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! path)
     path))
 

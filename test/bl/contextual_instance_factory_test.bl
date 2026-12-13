@@ -68,7 +68,7 @@
                     (list [:instantiate 0]) (list))
        beam (lower/descriptor->beam descriptor {})]
   (code/load_binary module '() (elem beam 1))
-  (is (= :unadmitted_unit_factory (reason #(erlang/apply module :instantiate (list)))))
+  (is (= :unadmitted_unit_factory (reason #(ec.runtime.invoke/apply module :instantiate (list)))))
   (let [left (generation/prepare! (options 1)) right (generation/prepare! (options 2))]
    (try
     (let [one (create left)
@@ -79,8 +79,8 @@
           bomb (get (:exports one) (reference p 'bomb))
           make (get (:exports one) (reference p 'make))
           flex (get (:exports one) (reference p 'flex))]
-     (is (= (erlang/fun_info f :module) (erlang/fun_info g :module)))
-     (is (= (erlang/fun_info f :new_uniq) (erlang/fun_info g :new_uniq)))
+     (is (= (ec.runtime.invoke/function-info f :module) (ec.runtime.invoke/function-info g :module)))
+     (is (= (ec.runtime.invoke/function-info f :new_uniq) (ec.runtime.invoke/function-info g :new_uniq)))
      (is (not= f g))
      (is (= 42 (invoke left f [2])))
      (is (= 42 (invoke left count-to [0])))

@@ -66,8 +66,8 @@
  ([srv descriptor policy dispatch cleanup]
   (register! srv descriptor policy {} dispatch cleanup))
  ([srv descriptor policy start-context dispatch cleanup]
- (let [srv (queue/resolve-server srv) key (key-of srv) owner (erlang/self)
-       ticket (erlang/make_ref) state (atom {:closed false :owner owner})
+ (let [srv (queue/resolve-server srv) key (key-of srv) owner (ec.runtime.process/self)
+       ticket (ec.runtime.process/make-ref) state (atom {:closed false :owner owner})
        factory (:provider (declaration/lookup :reconcile descriptor))]
   (when-not (and (declaration/managed?) (fn? factory)) (fail! :missing-reconcile-declaration))
   (when-not (queue/application-id srv) (fail! :missing-reconcile-application))
@@ -83,7 +83,7 @@
           _ (dispatch cfg :validate [])
           registration (callback/register!
                         (fn [operation args]
-                         (when (and (= :arm operation) (not= owner (erlang/self)))
+                         (when (and (= :arm operation) (not= owner (ec.runtime.process/self)))
                           (fail! :wrong-reconcile-owner))
                          (in-registration key ticket state #(dispatch cfg operation args))))
           disposal (try
@@ -132,7 +132,7 @@
  "Private per-handler watch/history ticket. Creating it invokes no callback and
   grants no actor/store/transition authority. Close only after work drains."
  [srv]
- (let [key (key-of srv) ticket (erlang/make_ref) owner (erlang/self)
+ (let [key (key-of srv) ticket (ec.runtime.process/make-ref) owner (ec.runtime.process/self)
        state (atom {:closed false :owner owner :installed false :accepted false}) handle {:key key :ticket ticket :state state}]
   (BeamLisp.Env/with_generation_lock :reconcile-handler-resource-capacity
    (fn []
@@ -174,13 +174,13 @@
  (when (or (BeamLisp.Env/assert_execution_context!) (BeamLisp.Env/execution_origin))
   (fail! :reconcile-native-handler-owner-required))
  (handler! handle)
- (let [native (BeamLisp.Env/framework_owner_evidence (erlang/self))
+ (let [native (BeamLisp.Env/framework_owner_evidence (ec.runtime.process/self))
        _ (when-not (and native
                   (= (:module native) (BeamLisp.Env/with_env :global
                      #(BeamLisp.Env/fetch_exact! "proc.queue-runtime" "owner")))
                   (= (tuple "proc.queue-runtime" "owner") (:declaration native)))
             (fail! :reconcile-native-handler-owner-required))
-       key (key-of srv) ticket (:ticket handle) owner (erlang/self)]
+       key (key-of srv) ticket (:ticket handle) owner (ec.runtime.process/self)]
   (when-not (= key (:key handle)) (fail! :reconcile-handler-identity-mismatch))
   (ensure-owner-cleanup! owner cleanup)
   (locked key
@@ -192,7 +192,7 @@
      (let [registration (queue/with-handler-context handler
                           #(callback/register!
                             (fn [operation args]
-                             (when (and (= :arm operation) (not= owner (erlang/self)))
+                             (when (and (= :arm operation) (not= owner (ec.runtime.process/self)))
                               (fail! :wrong-reconcile-owner))
                              (with-handler-resources! handle (fn [] (dispatch operation args))))))
            entry {:ticket ticket :owner owner :state (:state handle) :registration registration :shared true}]
@@ -227,14 +227,14 @@
  (when (or (BeamLisp.Env/assert_execution_context!) (BeamLisp.Env/execution_origin))
   (fail! :reconcile-native-handler-owner-required))
  (handler! handle)
- (let [native (BeamLisp.Env/framework_owner_evidence (erlang/self))]
+ (let [native (BeamLisp.Env/framework_owner_evidence (ec.runtime.process/self))]
   (when-not (and native (= (tuple "proc.queue-runtime" "owner") (:declaration native))
                  (= (:module native) (BeamLisp.Env/with_env :global
                     #(BeamLisp.Env/fetch_exact! "proc.queue-runtime" "owner"))))
    (fail! :reconcile-native-handler-owner-required))
   (locked (:key handle)
    #(do (handler! handle)
-        (swap! (:state handle) assoc :owner (erlang/self) :accepted true)))) :accepted)
+        (swap! (:state handle) assoc :owner (ec.runtime.process/self) :accepted true)))) :accepted)
 
 (defn diagnostic-count
  "Bounded native resource ticket count; does not reconstruct a config/provider

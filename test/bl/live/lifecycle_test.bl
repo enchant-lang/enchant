@@ -3,20 +3,20 @@
            [reload] [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall]
            [web]))
 (defn- root! []
- (let [root (str (System/get_env "HOME") "/tmp/live-lifecycle-" (erlang/unique_integer (list :positive)))]
+ (let [root (str (System/get_env "HOME") "/tmp/live-lifecycle-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! root) root))
 (defn- kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 ; Source observations use an ordinary data cell. Raw erlang/send is a
 ; protected native producer; the trusted test still sends the explicit drain
 ; command and verifies real monitor/termination receipts.
 (defn- observation [events tag timeout-ms]
- (let [deadline (+ (erlang/monotonic_time :millisecond) timeout-ms)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
   (loop []
    (if-let [event (first @events)]
     (do (swap! events (fn [current] (vec (rest current))))
         (if (vector? event) (when (= tag (first event)) (second event))
             (when (= tag event) event)))
-    (when (< (erlang/monotonic_time :millisecond) deadline)
+    (when (< (ec.core.time/monotonic-time :millisecond) deadline)
      (Process/sleep 5) (recur))))))
 
 (defn- prepare-source [application namespace source entry]
@@ -92,19 +92,19 @@
    ;; Copied metadata cannot grant authority to stop an actor. Validate the
    ;; complete inventory before sending a stop that could affect this pass.
    (is (= :background-owner-authority-changed
-          (kind #(lifecycle/stop-background! [(assoc (first records) :ticket (erlang/make_ref))] 10))))
+          (kind #(lifecycle/stop-background! [(assoc (first records) :ticket (ec.runtime.process/make-ref))] 10))))
    (is (Process/alive? pid))
    (is (= :waiting (:status (lifecycle/stop-background! records 10))))
    (is (Process/alive? pid))
    (is (= :waiting (:status (generation/retire! graph))))
-   (erlang/send pid :finish)
+   (ec.runtime.process/send pid :finish)
    (is (= :clock-finished (observation events :clock-finished 5000)))
    (is (= :normal (receive [:DOWN seen :process dead why] :when (and (= seen monitor) (= dead pid)) why
                      (after 5000 :missing))))
    (is (= :drained (:status (lifecycle/stop-background! records 10))))
    (is (= :no-overlap (if (observation events :clock-entered 0) :overlapped :no-overlap)))
    (is (contains? #{:retired :already-retired} (:status (generation/retire! graph))))
-   (finally (when (Process/alive? pid) (erlang/send pid :finish))
+   (finally (when (Process/alive? pid) (ec.runtime.process/send pid :finish))
     (Process/demonitor monitor (list :flush)) (generation/retire! graph)))))
 
 (deftest failed-background-constructor-retains-exact-accepted-child-receipt
@@ -136,13 +136,13 @@
    (is (= :waiting (:status (generation/retire! graph))))
    ;; Drain the already accepted effect; there is no constructor replay and
    ;; no timeout-based inference that provider work has been canceled.
-   (erlang/send pid :finish)
+   (ec.runtime.process/send pid :finish)
    (is (= :partial-finished (observation events :partial-finished 5000)))
    (is (= :normal (receive [:DOWN seen :process dead why] :when (and (= seen monitor) (= dead pid)) why
                      (after 5000 :missing))))
    (is (= :drained (:status (lifecycle/stop-background! records 10))))
    (is (contains? #{:retired :already-retired} (:status (generation/retire! graph))))
-   (finally (when (Process/alive? pid) (erlang/send pid :finish))
+   (finally (when (Process/alive? pid) (ec.runtime.process/send pid :finish))
     (Process/demonitor monitor (list :flush)) (generation/retire! graph)))))
 
 (deftest failed-initializer-reports-uncertainty-without-disposing-borrowed-writer

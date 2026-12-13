@@ -52,10 +52,10 @@
    collection: {:meta, {:list, items}, pos}."
   [n]
   (cond
-    (and (erlang/is_tuple n) (= 3 (erlang/tuple_size n)) (= :meta (erlang/element 1 n)))
-      (list-items (erlang/element 2 n))
-    (and (erlang/is_tuple n) (= 2 (erlang/tuple_size n)) (= :list (erlang/element 1 n)))
-      (erlang/element 2 n)
+    (and (ec.core.type/tuple? n) (= 3 (ec.core.tuple/size n)) (= :meta (ec.core.tuple/element-at-1 1 n)))
+      (list-items (ec.core.tuple/element-at-1 2 n))
+    (and (ec.core.type/tuple? n) (= 2 (ec.core.tuple/size n)) (= :list (ec.core.tuple/element-at-1 1 n)))
+      (ec.core.tuple/element-at-1 2 n)
     :else nil))
 
 ; ── 1. a string is literal ───────────────────────────────────────────────────
@@ -90,9 +90,9 @@
         src (str "(defn f " (quoted doc) " [a] a)")
         items (list-items (read-1 src))
         [_ nm d] items]
-    (is (= 5 (erlang/length items))
+    (is (= 5 (ec.core.seq/count items))
         "a defn is (defn name doc params body) — five elements, never more")
-    (is (= "f" (erlang/element 2 nm))
+    (is (= "f" (ec.core.tuple/element-at-1 2 nm))
         "element 2 is the name symbol")
     (is (= doc d)
         "element 3 is the docstring, whole")))
@@ -103,10 +103,10 @@
   ; rather than a wish — the two shapes differ in a way a checker can see.
   (let [mangled "(defn f \"a \" no source \" b\" [a] a)"
         items (list-items (read-1 mangled))]
-    (is (> (erlang/length items) 5)
+    (is (> (ec.core.seq/count items) 5)
         "the mangled shape is LONGER than a defn — the difference is the tell")))
 
 (deftest a-defn-without-a-docstring-is-still-four-or-more
   (let [items (list-items (read-1 "(defn f [a] a)"))]
-    (is (= 4 (erlang/length items))
+    (is (= 4 (ec.core.seq/count items))
         "(defn name params body) has no docstring element at all")))

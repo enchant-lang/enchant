@@ -54,7 +54,7 @@
                 (= 0 (:recommended-batch chk-crit)) (seq (:recommendations chk-crit))))))
 
 (deftest float-decoding
-  (let [bin (erlang/list_to_binary (to-list [0 0 0 0  0 0 128 63  0 0 32 192]))
+  (let [bin (ec.data.bytes/from-iolist (to-list [0 0 0 0  0 0 128 63  0 0 32 192]))
         vals (onnx/decode-f32-le bin)]
     (check "decode-f32-le count == 3" (= 3 (count vals)))
     (check "decode-f32-le 0.0" (approx= 0.0 (nth vals 0) 1.0e-6))

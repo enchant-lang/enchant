@@ -1,7 +1,7 @@
 (ns application.package-sdk-test (:require [application.package :as package]))
 (defn refused? [action] (try (action) false (catch _ true)))
 (deftest application-packages-keep-sdk-json-at-its-authenticated-provider
- (let [root (str (System/tmp_dir!) "/package-sdk-json-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/package-sdk-json-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") output (str root "/release") entry (str root "/main.bl")
        program "(ns package.sdk-entry (:require [package.sdk-leaf]))"]
   (try

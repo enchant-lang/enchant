@@ -67,8 +67,8 @@
    of each pair. The reader represents each entry as a 2-tuple of nodes."
   [pairs]
   (reduce (fn [m pair]
-            (let [k (realize (erlang/element 1 pair))
-                  v (realize (erlang/element 2 pair))]
+            (let [k (realize (ec.core.tuple/element-at-1 1 pair))
+                  v (realize (ec.core.tuple/element-at-1 2 pair))]
               (assoc m k v)))
           {}
           pairs))

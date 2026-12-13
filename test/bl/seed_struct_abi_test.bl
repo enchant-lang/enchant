@@ -63,7 +63,7 @@
       (let [mod (String/to_atom m)
             beam (Path/join out (str m ".beam"))
             exports (s/beam-exports beam)
-            live (erlang/apply mod :__info__ (list :struct))]
+            live (ec.runtime.invoke/apply mod :__info__ (list :struct))]
         (is (File/exists? beam) (str m " is COMPILED into the floor"))
         (is (s/has? exports (tuple :__struct__ 0)) (str m " exposes __struct__/0"))
         (is (s/has? exports (tuple :__struct__ 1)) (str m " exposes __struct__/1"))
@@ -71,7 +71,7 @@
         (is (s/has? exports (tuple :new 1)) (str m " exposes the shared source's new/1"))
         (is (= live
                (s/with-swapped-module mod beam
-                 (fn [mm] (erlang/apply mm :__info__ (list :struct)))))
+                 (fn [mm] (ec.runtime.invoke/apply mm :__info__ (list :struct)))))
             (str m "'s published __info__(:struct) is the live module's, datum for datum"))))
     (let [refs-beam (Path/join out "Elixir.BeamLisp.Refs.beam")
           exports (s/beam-exports refs-beam)]

@@ -43,7 +43,7 @@
    :with-fixture (fn [f] (File/rm_rf! (out id)) (start-fleet!) (f))})
 
 (defn- quiet [text]
-  (let [secs (max 3.0 (+ 1.4 (* 0.065 (count text)))) f (str root "/.local/demo-audio/" (erlang/phash2 text) ".wav")]
+  (let [secs (max 3.0 (+ 1.4 (* 0.065 (count text)))) f (str root "/.local/demo-audio/" (ec.io.crypto/term-hash text) ".wav")]
     (when-not (File/exists? f)
       (File/mkdir_p! (Path/dirname f))
       (System/cmd "python3" (list "-c" "import wave,sys; w=wave.open(sys.argv[1],'wb'); w.setparams((1,2,48000,0,'NONE','not compressed')); w.writeframes(b'\\0\\0'*int(48000*float(sys.argv[2]))); w.close()" f (str secs))))

@@ -281,10 +281,10 @@
    {:fixed arity name descmap} tuples; each descmap carries the clause's ANF
    under :body. Empty for any other :lit."
   [n]
-  (if (and (= :lit (:op n)) (erlang/is_list (:val n)))
+  (if (and (= :lit (:op n)) (ec.core.type/list? (:val n)))
     (keep (fn [item]
-            (when (erlang/is_tuple item)
-              (let [parts (erlang/tuple_to_list item)
+            (when (ec.core.type/tuple? item)
+              (let [parts (ec.core.tuple/to-list item)
                     desc (last parts)]
                 (when (and (map? desc) (contains? desc :body))
                   [(if (>= (count parts) 3) (fn-name-str (nth parts 2)) "?")

@@ -15,7 +15,7 @@
   "priv/std/proc/queue-family.bl" "priv/std/proc/queue-family-root.bl"
   "priv/std/reload/execution.bl" "priv/std/reload/generation.bl"
   "priv/std/reload/source-producer.bl" "priv/std/reload/server-entry.bl"
-  "priv/lib/datom/conn.bl" "priv/lib/datom/store-ets.bl"
+  "packages/datom/src/datom/conn.bl" "packages/datom/src/datom/store-ets.bl"
   "priv/std/vm/exec.bl" "priv/host/test_rt.bl"])
 (defn native-boundary? [name]
  (or (String/starts_with? name "BeamLisp.Env/")

@@ -12,8 +12,8 @@
  (is (= :tuple (:op (anf "(tuple)")))))
 
 (deftest the-values-are-unchanged
- (is (= (erlang/list_to_tuple (list 1 :a "b")) (tuple 1 :a "b")))
- (is (= (tuple) (erlang/list_to_tuple (list))))
+ (is (= (ec.core.tuple/from-list (list 1 :a "b")) (tuple 1 :a "b")))
+ (is (= (tuple) (ec.core.tuple/from-list (list))))
  (let [order (atom [])]
   (tuple (swap! order conj 1) (swap! order conj 2) (swap! order conj 3))
   (is (= [1 2 3] @order) "elements evaluate left to right")))

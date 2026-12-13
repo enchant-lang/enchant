@@ -8,7 +8,7 @@
 (defn- dispatch [head slot]
  (a/tup (list (a/lit head) (a/mapp (list [(a/lit 2) slot])) (a/lit nil))))
 (defn- native-outcome [node arguments]
- (let [module (erlang/binary_to_atom (str "Elixir.FunctionShapeProbe" (erlang/unique_integer (list :positive))))
+ (let [module (ec.data.convert/string-to-atom (str "Elixir.FunctionShapeProbe" (ec.runtime.system/unique-id (list :positive))))
        packed (Enum/reduce (Enum/reverse arguments) (a/empty-list-node)
                 (fn [value tail] (a/cons-cell (a/lit value) tail)))
        invoked (a/invoke node packed)]

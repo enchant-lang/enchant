@@ -132,7 +132,7 @@
    `#fn`, a macro value `{:$macro …}` is `#macro`, anything else `pr-str`."
   [v]
   (cond (fn? v) "#fn"
-        (and (erlang/is_tuple v) (> (erlang/tuple_size v) 0) (= :$macro (erlang/element 1 v))) "#macro"
+        (and (ec.core.type/tuple? v) (> (ec.core.tuple/size v) 0) (= :$macro (ec.core.tuple/element-at-1 1 v))) "#macro"
         :else (pr-str v)))
 
 (defn- beam-corpus-lines
@@ -205,9 +205,9 @@
               args (concat ["test/js/eval/compiled-side.mjs" out "eval.corpus.all:2"]
                            (map (fn [[k _]] (str "eval.corpus." k ":" (get counts k))) eval-corpora))
               _ (println "js-diff: running compiled cases")
-              [jsout jcode] (u/to-list (erlang/tuple_to_list (System/cmd "node" (u/to-list args))))
+              [jsout jcode] (u/to-list (ec.core.tuple/to-list (System/cmd "node" (u/to-list args))))
               _ (File/write! (str root "/js.out") jsout)
-              [report code] (u/to-list (erlang/tuple_to_list
+              [report code] (u/to-list (ec.core.tuple/to-list
                                          (System/cmd "node" (u/to-list ["test/js/diff/compare.mjs"
                                                                          (str root "/beam.out") (str root "/js.out")]))))]
           (is (contains? (set (:modules r)) "core") "core is compiled from priv/boot")

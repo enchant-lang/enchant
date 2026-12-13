@@ -1,5 +1,5 @@
 (ns ec.runtime.harness-assign-test
-  (:require [ec.harness :as harness]))
+  (:require [ec.dev.harness :as harness]))
 
 ;; assign-thread-async! reports through on-done, never throws, and honours an
 ;; injected provider (an unreachable one here, so the test needs no network).

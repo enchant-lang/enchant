@@ -1,0 +1,340 @@
+#+TITLE: Enchant without BEAM — runtime, module ownership and automatic upgrades
+#+STATE: Implementation in progress. See [[file:../evidence/enchant-native-cutover.org][cutover evidence]].
+#+DATE: 2026-12-12
+
+* Decision
+
+Ship one Enchant runtime and compiler through =ec=. A fresh machine must be
+able to build, edit, test, package, install, upgrade and operate every supported
+product without OTP, Elixir, BEAM bytecode, a seed image, a NIF or a remote
+BEAM service. Remove the BEAM backend too, including optional developer probes.
+Keep JavaScript and other independent targets. Preserve readable legacy source
+and existing data. A filename, a hash algorithm and a VM are different contracts.
+
+Keep =(ns … (:require …))= and =require=. No new import grammar is necessary.
+Most physical moves should produce zero consumer edits. Where public names or
+forms change, ship a versioned Smell migration with the change. Make the
+one user-facing entry point =ec migrate= independent of Smell's location.
+Build and ship that command before the first public move.
+
+* What the checkout establishes
+
+Baseline =5a16ae5df=, checkout =./bin/ec= 0.60.19. The following are direct
+observations and static leads. The work below is proposed.
+
+| Area | Evidence | Consequence |
+|------+----------+-------------|
+| Entry | =bin/ec= can borrow the common checkout binary and exports =ENCHANT_CORE_BL=. =bin/bl= checks for =Elixir.BeamLisp.Launcher.beam= even though the transport is native. | Prove a clean build without another worktree, running daemon or installed SDK. |
+| Boot | =enchant-native/src/macro_eval.rs= embeds =priv/boot/core.bl=, both =ec/compat= layers, =ec.time= and =ec.datom=. The two compatibility files contain 267 lines beginning with =(ns =, including repeated openings. | Extract by exported var and initialization order. Deleting =priv/boot= or splitting on filename breaks native startup. |
+| Compiler | =boot_rt.rs= and =horizons.rs= name absolute Nix paths to erl and exercise emitted code. =main.rs=, =lib.rs= and =native_store.rs::run_incremental_cache_bench= reference Core Erlang emission. | Replace the benchmark payload and dev gates before dropping =lower_core.rs= and =etf_cerl.rs=. Preserve independent reader, ANF, optimizer, JS and native checks. |
+| Native libraries | Of nine Rustler manifests under =native/=, only =datom_datalog= and =datom_vector= make it optional. Enchant disables their defaults. Vector couples HNSW to the nif feature. | Split acceleration from the binding. A passing native build alone says little about optional products. |
+| Persistence | =host_ec.rs= encodes and decodes legacy ETF struct tags. =phash2_ec.rs= exists independently of OTP. | Preserve decoding, ordering, hashes and wire identity under fixtures. Never rewrite persisted identifiers as imports. |
+| Distribution | =.githooks/pre-push= runs native tests and =ci.yml= builds native. =release.yml= calls =build-drop.yml=, which runs =./bin/bl --cold self-build=. =flake.nix= pulls OTP and Elixir. Git tracks 140 seed .beam files. | A green PR can still ship a BEAM product. Change the publication path and validate the installed artifact. |
+
+** Size and collisions
+
+Tracked source paths at the baseline, counted by suffix family including Org
+and Markdown. Signal counts files containing a host marker, including prose,
+comments and working native shims. These numbers size the review queue only.
+
+| Root | ec | bl | Signal |
+|------+----+----+--------|
+| priv/boot | 0 | 17 | 17 |
+| priv/std | 130 | 227 | 202 |
+| priv/lib | 7 | 468 | 287 |
+| priv/enchant | 4 | 0 | 0 |
+| priv/compat | 31 | 18 | 8 |
+| examples | 23 | 310 | 125 |
+| priv/host | 0 | 69 | 69 |
+| test/bl | 0 | 1497 | 1192 |
+| test/ec | 82 | 0 | 1 |
+
+[[file:../evidence/enchant-native-census.py][Reproduce the path census]] from the repo root. Across the first six roots,
+1,225 normalized stems include ten with multiple paths. Five are examples
+sharing a library path (deodorant, rewrite, errors, interop, optics). Four are
+dual providers of babashka.fs and clojure.{edn,string,walk}. The tenth,
+datom.zone, has a companion Markdown document. Check executable declarations
+before calling it a duplicate. The separate declaration heuristic flags 44
+names across files, including deliberate extensions and possible prose hits.
+
+=macro_eval.rs::add_load_path= prepends new paths. =find_ns_source_path=
+checks cached paths, roots, literal and underscored spellings, then extensions
+(.ec, .bl, .ec.org, .bl.org, .bl.md and Clojure variants). Compare
+=literate.rs::SOURCE_EXTENSIONS= and =install.rs= entry selection. Never infer
+the winning provider from extension or manifest order alone.
+
+** Reproducible migration blockers
+
+In =./bin/ec repl= at the root, use separate speculative realms:
+
+#+begin_example
+:fork (require (quote deodorant))
+:fork (require (quote rewrite))
+#+end_example
+
+The inner results fail in =deodorant.example= on =deo/deodorize= and in
+=rewrite.demo= on =rewrite/defrule=. Check the inner status even when the
+outer fork succeeded. In a scratch project with absolute =:paths= for
+=priv/boot=, =priv/std= and =priv/lib= only, run these in fresh forks:
+
+#+begin_example
+:fork (do (require (quote deodorant)) (deodorant/deodorize (quote (if (not p) a b))))
+:fork (do (require (quote deodorant)) (deodorant/fix-source-preserving (deodorant/all-rules) "(if (not p) a b)"))
+:fork (do (require (quote deodorant)) (deodorant/ensure-requires "(ns x (:require [a]))" (quote [[proc.server :as srv]])))
+#+end_example
+
+The first gives =(if-not p a b)=. The second reports zero changes. The third
+refuses because it cannot find the ns form. =priv/std/ec/compat.ec= implements
+=BeamLisp.Reader/read_string= with EDN values. =priv/boot/reader-node.bl=,
+=priv/std/span-rewrite.bl= and the ns search in =priv/std/deodorant.bl=
+expect tagged reader nodes with source positions. Test this boundary directly.
+=priv/std/bl/fix.bl.md= additionally restricts writes to plain .bl files.
+The existing fixer cannot safely drive this migration as shipped.
+
+* Target layout and dependency rules
+
+Use this layout during the transition. The [[file:PLAN-enchant-module-hierarchy.org][final hierarchy and rename map]] specifies the destination after consolidation.
+
+Keep existing roots that have a clear purpose. Each namespace has one provider
+per target profile. A directory is a search root, never an implicit prefix.
+New Enchant files use .ec or .ec.org. Leave compatible source in place until
+a move has a concrete ownership benefit.
+
+| Home | Responsibility | Examples and action |
+|------+----------------+---------------------|
+| enchant-native/src and native/ | Reader, VM, compiler, OS capabilities and reusable Rust engines | Keep ec.fs, ec.proc, ec.store primitives small. Group Rust modules by compiler, runtime, host and CLI behind existing exports in separate mechanical changes. |
+| priv/boot | Minimal native startup dependency closure | Extract essential core forms and macros from core.bl. Generate a deterministic ordered embed list from the same provider manifest as installation. No dependency on tools, apps or compatibility shims at steady state. |
+| priv/std/ec | Portable standard APIs | Group APIs under the nine families in the hierarchy plan. Extract path, collections and process policy from ec/compat.ec into their owning families. |
+| priv/std/ec/code | Source inspection and transformations | Proposed ec.code.smell, ec.code.smell.migrate, ec.code.rewrite and ec.code.syntax. Keep the public migration command stable if these move. |
+| priv/lib | Independent domain libraries | Keep datom.*, loom.*, auth.*, proc.* and other established public families where their contracts survive. Move proc.* together after comparing embedded and file providers. |
+| priv/compat | Explicit source dialects and transitional adapters | Merge priv/enchant here after qualifying each Clojure and Babashka provider. Keep public clojure.* and babashka.* names. Isolate temporary host spellings from core. |
+| examples, apps, projects, test | Consumers | Use explicit task or test roots. Run examples by entry path or qualified example namespace. No example shadows a library. |
+
+Boot feeds standard APIs, which feed libraries and applications. Compatibility
+facades may call canonical implementations. Forbid reverse edges in the final
+graph. Tools may depend on syntax and standard APIs. Keep migration rules
+independent of the libraries they migrate. Separate tool-only code from boot
+and validate the installed CLI includes its own tool dependencies.
+
+Keep =datom= and =ec.datom= distinct until transactions, temporal reads,
+indexes, persistence and error contracts agree. =priv/std/ec/datom.ec= opens
+an ec.store WAL and =priv/lib/datom.bl= exposes a much larger database API.
+Likewise a process registry or supervision tree cannot become an ec.proc
+primitive by name substitution. Give every merge an API comparison, consumer
+list, data fixtures and a tested adapter or explicit breaking-change decision.
+
+* Automatic upgrades through Smell
+
+** User workflow (proposed CLI)
+
+#+begin_example
+ec migrate --to native-v1                   # read-only summary and unified diff
+ec migrate --to native-v1 --json            # per-site reasons and file hashes
+ec migrate --to native-v1 --apply           # repeat checks, then transact
+ec migrate --to native-v1 --check           # CI, including downstream repos
+ec migrate --undo <receipt>                 # refuse if resulting files changed
+#+end_example
+
+Default to the current project and declared editable roots. Accept explicit
+paths for other projects. Exclude dependencies, build outputs, caches and
+vendored fixtures unless targeted. Never follow a symlink outside the project.
+Ship the release mapping with ec so a downstream checkout can upgrade without
+the old runtime, an installed old library or edits to its build scripts.
+
+Keep the existing =:migration= tier separate from style rules. Reuse the
+registry, guards, =:requires-ns=, =skipped-rules= and =:ensure-require=
+contracts. Replace availability probes that load arbitrary project code with
+a read-only target export index. A missing prerequisite blocks an applicable
+migration. Never report a silent zero-change success for unsupported input.
+Load trusted bundled rules by release ID, with explicit opt-in for project code.
+
+One versioned data file owns renames, required exports, minimum versions and
+adapter expiry. Generate diagnostics, compatibility aliases and documentation
+from it. Illustrative entry and consumer diff:
+
+#+begin_example
+{:id :native-v1/smell
+ :kind :move-ns :from deodorant :to ec.code.smell
+ :rename {deodorize fix}
+ :requires-ns ec.code.smell/fix}
+
+-(ns report (:require [deodorant :as deo :refer [scan]]))
++(ns report (:require [ec.code.smell :as deo :refer [scan]]))
+-(deo/deodorize form)
++(deo/fix form)
+-(deodorant/deodorize form)
++(ec.code.smell/fix form)
+ (scan rules form)
+#+end_example
+
+Pin this to the old library provider identity. The example with the same
+stem and a user's unrelated local =deodorant= must never match. Keep the
+local alias, referred names and initialization order. Supply separate guarded
+rules for var moves or changed argument shapes. Preserve evaluation count,
+order, effects and errors. Require review when equivalence is unknown.
+
+** Implementation contract
+
+1. Discover profiles from env.ec, legacy env.bl, aliases, entry points,
+   explicit load paths and installed resources. Record providers, exports,
+   aliases, referred names, macro dependencies and source hashes before
+   moving anything. Compare old and proposed graphs. Reject cycles in the
+   rename map, conflicting destinations and ambiguous provider ownership.
+2. Use =ec.anf/source-view= and the literate extractor for executable regions,
+   =ec.code.syntax/read-tree= for lossless tokens and the compiler reader for
+   validity. Test the syntax tree against the reader before sharing it with
+   span-rewrite. =ec.code.change= uses code points, source-view preserves
+   byte offsets by blanking prose. Convert positions through an explicit
+   UTF-8 index into original bytes. Test accented prose, emoji, CRLF, BOM,
+   multiple cells, fenced examples and ignored cells. Refuse cross-cell edits.
+3. Resolve each reference in its namespace and lexical scope. Handle ns
+   declarations, bare and aliased imports, explicit refers, literal quoted
+   require specs, prefix groups, use and fully qualified calls, value reads,
+   macros and var quotes. Expand a prefix group only if a move splits it and
+   comments can be kept. Check =apply_require_specs= for actual native support.
+   Treat :refer :all, :as-alias, :rename, reload flags, reader conditionals,
+   syntax quotes and auto-resolved keywords as sensitive. Prove equivalent
+   bindings, load effects and keyword values or report a blocker.
+4. Leave comments, strings, discards, shadowed locals, plain quoted data,
+   wire keys and unrelated symbols untouched. Report computed requires,
+   reflective lookup, generated symbols and ambiguous macro output with path,
+   line and remediation. Give known manifest entry symbols and paths their
+   own schema-aware rules. Regenerate generated files from their owners.
+5. Plan smallest nonoverlapping token edits on the original basis. Reuse
+   an existing safe alias or refuse conflicts. Reparse and resolve the whole
+   staged graph, comparing every binding modulo the declared map. Reject
+   oscillation, partial header repairs, new cycles and missing exports.
+   A second pass must be empty. Dry runs never execute project initializers.
+6. Verify staged code in an isolated trusted test project before repository
+   cutover. Use =ec.workbench= basis checks, journal, recovery and rollback
+   for writes. Extend the journal for moves, deletions, modes and case-only
+   renames before permitting path changes. Keep a durable undo receipt after
+   commit. Refuse stale inputs, blockers or overlapping edits before writing.
+   Inject failures between writes and during recovery. Preserve concurrent
+   user edits. Invalidate affected indexes, images and realm resolution caches.
+7. Report changed, already current, blocked and unsupported counts by rule,
+   with original and resulting locations. Check exits 0 only when clean,
+   1 for pending safe edits and 2 for blockers or errors. No partial apply.
+   Test the packaged command on an external project with no repository tree.
+
+* Delivery sequence and stop conditions
+
+** 0. Establish the deletion ledger
+
+Generate a row per provider, executable, test family, build tool and release
+artifact. Record target/profile, owner, reverse consumers, dynamic lookups,
+host calls, effect boundaries, replacement, disposition and evidence. Include
+=priv/codegen.sources=, env files, embed strings, scripts, editors, MCP,
+Android, Nix derivations, CI actions and references in downstream manifests.
+Separate portable code, native adapters, genuine VM dependencies, generated
+outputs and historical examples. Use compiler facts and =ec ask impact=
+plus runtime load traces for dynamic paths. Collapse dependency cycles into
+migration batches. Reject new host edges in CI.
+
+Capture behavioral fixtures on the pinned old release before decommissioning
+it. Compare normalized results, exceptions, side effects and ordering against
+native runs. Bound the reference VM per repository instructions. Freeze
+fixtures for offline replay. Every legacy test gets a native equivalent,
+a shared portable run, or a reviewed retirement tied to removed functionality.
+The 1,497 legacy paths include helpers. A count of passing native tests cannot
+establish equivalence. Unknown consumers block deletion of their provider.
+
+** 1. Make resolution deterministic and ship the upgrader
+
+First PR moves examples behind an explicit profile, updates example tasks
+and tests the five shadowed names in checkout, REPL, installed and bundled
+modes. Record which file actually loaded. Distinguish a missing namespace
+from a file declaring a different namespace. Test failed-load cleanup and
+retry in the same realm, since load_namespace_file registers before reading.
+Compare old and new initialization traces for bare, aliased, referred and
+macro imports. Preserve public loading semantics or document and test the
+specific incompatibility before migrating those consumers.
+
+Second PR fixes the three scratch probes above, ports relevant cases from
+=test/bl/deodorant_test.bl= and =deodorant_advice_test.bl=, and exercises
+no-op byte identity, conflict refusal and literate edits. Third PR ships
+the CLI and a synthetic old/new package pair. Require clean round trips,
+second-run idempotence and crash recovery before using it for real moves.
+Keep the first migration runner independently installable while its own
+sources move. Rebuild it from the migrated tree and compare plans.
+
+** 2. Remove host dependencies from the bottom up
+
+Start native release packaging experiments alongside this work. Port each
+dependency batch in the live realm, capture regressions, then promote verified
+definitions and run focused tests. For each batch, compare the old fixture,
+the native implementation with adapters, and native with adapters disabled.
+
+| Batch | Work | Evidence required |
+|-------+------+-------------------|
+| Core and compiler | Trace actual embedded startup. Replace host calls in core, reader, expansion, binding and diagnostics. Separate native necessities from old compiler and host facades. | Boot with no host path, macro expansion, metadata, source locations, numeric edge cases, protocol dispatch and failed compilation. |
+| Runtime services | Replace process dictionary, ETS, OTP servers, monitors, timers, ports, reload and supervision with native services where needed. | Ordering, cancellation, owner death, restart limits, backpressure, isolation, reload during work and cleanup under failure. |
+| Data engines | Extract Rust libraries from datom_fjall, lazy_memo, bl_json, bl_nix, code_embed, onnx_runtime and wry_webview where still used. Qualify both existing rlibs and HNSW independently. Retire unused bindings with evidence. | Reopen copied old stores, query and transact, verify recovery after interruption, compare index keys and snapshots. Exercise optional features and unavailable-provider errors. |
+| Libraries and products | Migrate domain families in graph order. Cover network, auth, UI, JS split, CLI, LSP, MCP and Android. Trace JNI, Kotlin, =priv/android/erl= and runtime installation separately. | Run real products from packages, including offline startup, reconnect, request cancellation, platform lifecycle, rendering and supported cross-target messages. |
+
+Use a versioned native codec for new data only when needed. Read historical
+formats with native code. For incompatible store changes, provide an offline
+copy-and-verify upgrader with checksums and a retained original. Rehearse
+restore before enabling writes. Never rely on a source codemod for data.
+
+** 3. Consolidate providers in small releases
+
+Migrate Deodorant to Smell using the independently packaged runner. Then reconcile the four compatibility pairs with
+the Clojure and Babashka suites. Split multi-namespace compatibility files
+by symbol owner, preserving registration order. For each family land the
+new provider, map and temporary forwarding layer together. Prefer loader
+aliases sharing a single module instance to wrapper definitions that duplicate
+atoms, macros, protocols or initialization. Migrate repository consumers and
+publish the dry-run report for downstream projects. Test clean installs with
+aliases disabled. Retire aliases only after the supported migration window
+and a reviewed consumer report. Keep the migration map in later releases.
+
+Avoid simultaneous filename, API and behavior changes. Preserve pinned host
+ABIs through the transition. Removing the old host itself is a release
+boundary requiring explicit compatibility sign-off. Document unsupported
+external OTP modules with a diagnostic and native replacement path.
+
+** 4. Switch distribution, then delete the old stack
+
+Build the native CLI, its standard library and optional products from a fresh
+source export. Replace the old self-build, SDK, producer, staging, launcher,
+cache and qualifier inputs in flake.nix, nix/, .envrc, bin/, scripts/ and
+GitHub actions. Update lockfiles, release provenance, PATH, version checks,
+installers, help, README and contributor instructions. Keep =bin/bl= only
+as an ec argument translator for supported commands if consumers need it.
+Unknown legacy commands fail explicitly. No automatic VM fallback.
+
+Exercise the candidate through the existing activation rehearsal and
+exact-runtime qualification with the exact artifact digest. Preserve KVM
+placement checks, deadlines, rollback checks and manual/tag gates. Keep
+automatic rolling releases disabled until qualified. Promote the tested
+artifact without rebuilding. Keep the previous signed release outside the
+new build closure for rollback.
+
+After qualification delete the seed, BEAM host and bootstrap sources,
+obsolete emitters, Erlang probes, VM-only tasks, NIF wrappers and Rustler
+dependencies, OTP/Elixir derivations and executable legacy test harnesses.
+Review research scripts and fixtures separately. Preserve historical prose
+and inert compatibility vectors. Regenerate the census and rerun the whole
+release rehearsal from the deletion commit before publishing.
+
+** Final acceptance
+
+- Clean sandbox with empty HOME and caches, no shared worktree binary,
+  SDK, running realm or network fallback. Inspect build and runtime closure,
+  Cargo feature trees, package contents and subprocess traces, including
+  absolute Nix store paths. Fail on any VM tool, preload, .beam, NIF or
+  legacy runtime service. Scan all supported target and feature profiles.
+- Run Rust tests, =ec verify --deep= on migrated projects, =ec test all
+  --json=, the native gate, legacy fixture replay and downstream smoke tests.
+  Exercise installed eval, REPL, project loading, edit, migration, build,
+  standalone install and upgrade outside the source tree.
+- Zero unclassified providers, unresolved public moves or unexplained
+  behavior differences. One canonical implementation per binding per
+  profile. Zero pending migrations on first-party sources. Demonstrate a
+  downstream upgrade with comments and literate prose preserved.
+- If a batch fails, stop at its provider boundary, revert the batch and
+  restore its mapping and consumers together. If activation fails, restore
+  the previous signed release and verified data copy. Keep rollback outside
+  normal execution. Publish the ledger, fixture results, package inventory
+  and migration report with the release decision.

@@ -49,7 +49,7 @@
 ; one — so no test reads another's installs and a run leaves the developer's
 ; real cache untouched.
 (def base
-  (str (System/tmp_dir!) "/bl_build_deps_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_build_deps_" (ec.runtime.system/unique-id (list :positive))))
 (File/mkdir_p! base)
 
 (defn- fresh-store! [label]
@@ -80,10 +80,10 @@
     ; option (extract does) — so the fixture chdirs, the way the tool expects.
     (File/cd! src
       (fn []
-        (erlang/apply :erl_tar :create
-                      (list (erlang/binary_to_list cgz)
-                            (list (erlang/binary_to_list "lib")
-                                  (erlang/binary_to_list "lib/thing.ex"))
+        (ec.runtime.invoke/apply :erl_tar :create
+                      (list (ec.data.bytes/to-list cgz)
+                            (list (ec.data.bytes/to-list "lib")
+                                  (ec.data.bytes/to-list "lib/thing.ex"))
                             (list :compressed)))))
     (File/read! cgz)))
 
@@ -112,12 +112,12 @@
      (let [out (Path/join dir (str name "-" vsn ".tar"))]
        (File/cd! work
          (fn []
-           (erlang/apply :erl_tar :create
-                         (list (erlang/binary_to_list out)
-                               (list (erlang/binary_to_list "VERSION")
-                                     (erlang/binary_to_list "CHECKSUM")
-                                     (erlang/binary_to_list "metadata.config")
-                                     (erlang/binary_to_list "contents.tar.gz"))
+           (ec.runtime.invoke/apply :erl_tar :create
+                         (list (ec.data.bytes/to-list out)
+                               (list (ec.data.bytes/to-list "VERSION")
+                                     (ec.data.bytes/to-list "CHECKSUM")
+                                     (ec.data.bytes/to-list "metadata.config")
+                                     (ec.data.bytes/to-list "contents.tar.gz"))
                                (list)))))
        (let [bytes (File/read! out)]
          {:path out

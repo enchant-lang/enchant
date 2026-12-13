@@ -64,7 +64,7 @@
       (imports/unlink! "external.catalog"))))
    (finally (env/destroy consumer) (namespace/close! provider)))))
 (deftest exact-source-change-retires-admission
- (let [path (str (System/tmp_dir!) "/auth-provider-" (erlang/unique_integer (list :positive)) ".bl")]
+ (let [path (str (System/tmp_dir!) "/auth-provider-" (ec.runtime.system/unique-id (list :positive)) ".bl")]
   (try
    (File/write! path fixture)
    (let [provider (namespace/open {:file path :world "qa/world" :roles (fn [_ _] #{:viewer})})]

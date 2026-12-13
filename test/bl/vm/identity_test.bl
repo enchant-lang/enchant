@@ -15,7 +15,7 @@
     (is (= "57461829a20cc2af" (paths/tree-id ROOT)))
     (testing "the fingerprint is the full 32-byte sha256"
       (is (= "57461829A20CC2AF4C1F543084363EC1622C8B8D01A076F973496AAC5E9BB5B9"
-             (erlang/apply :binary :encode_hex (list (paths/fingerprint ROOT))))))))
+             (ec.runtime.invoke/apply :binary :encode_hex (list (paths/fingerprint ROOT))))))))
 
 (deftest endpoints-are-under-the-runtime-dir
   (testing "every endpoint path is <runtime>/<tree-id>-<build>.<ext>"

@@ -1,6 +1,6 @@
 (ns runtime.loader-scan-bench)
 (def probe :Elixir.BeamLisp.LoaderScanBench)
-(def scratch (str (System/tmp_dir!) "/loader-scan-bench-" (erlang/unique_integer (list :positive))))
+(def scratch (str (System/tmp_dir!) "/loader-scan-bench-" (ec.runtime.system/unique-id (list :positive))))
 (File/mkdir_p! scratch)
 (def compiled (BeamLisp.Env/with_ns "runtime.loader-scan-bench"
   (fn [] (BeamLisp.AOT/compile_host_file
@@ -23,15 +23,15 @@
   (fn [_] "; An ordinary source line without a namespace declaration.")) "\n")
   "\n(ns benchmark.target)\n(def value 1)\n"))
 (defn sample [which namespace]
-  (let [before (elem (erlang/statistics :reductions) 0)
-        start (erlang/monotonic_time :microsecond)
-        result (erlang/apply (if (= which :old) old-probe probe) :declares? (list content namespace))
-        elapsed (- (erlang/monotonic_time :microsecond) start)
-        reductions (- (elem (erlang/statistics :reductions) 0) before)]
+  (let [before (elem (ec.runtime.system/statistics :reductions) 0)
+        start (ec.core.time/monotonic-time :microsecond)
+        result (ec.runtime.invoke/apply (if (= which :old) old-probe probe) :declares? (list content namespace))
+        elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+        reductions (- (elem (ec.runtime.system/statistics :reductions) 0) before)]
     (when-not (= result (= namespace "benchmark.target"))
       (throw (ex-info "scanner result differs from fixture's declared namespace" {:algorithm which :result result})))
     (println (pr-str {:algorithm which :namespace namespace :result result
-                     :microseconds elapsed :reductions reductions :bytes (erlang/byte_size content)}))))
+                     :microseconds elapsed :reductions reductions :bytes (ec.str/byte-size content)}))))
 (try
   (doseq [namespace ["benchmark.target" "benchmark.absent"]]
     (doseq [which [:old :new :new :old :old :new :new :old]] (sample which namespace)))

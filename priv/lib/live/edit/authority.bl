@@ -34,18 +34,18 @@
   ;; below the substrate key bound; never send a giant JSON value to Fjall.
   ;; Content-addressed parts are immutable and shared by authority/publication.
   (let [source (json/encode state)]
-    (when (> (erlang/byte_size source) 67108864) (r/fail "editor-storage-limit"))
-    (if (<= (erlang/byte_size source) 24000) {:value source :rows []}
+    (when (> (ec.str/byte-size source) 67108864) (r/fail "editor-storage-limit"))
+    (if (<= (ec.str/byte-size source) 24000) {:value source :rows []}
       (let [compressed (zlib/compress source) encoded (Base/encode64 compressed)]
-        (if (<= (erlang/byte_size encoded) 24000) {:value (str "@edit-z/1:" encoded) :rows []}
+        (if (<= (ec.str/byte-size encoded) 24000) {:value (str "@edit-z/1:" encoded) :rows []}
           (let [digest (Base/encode16 (crypto/hash :sha256 compressed) (list (tuple :case :lower)))
-                n (erlang/byte_size encoded)
+                n (ec.str/byte-size encoded)
                 rows (mapv (fn [i]
                   {:db/id (- -1000 i) :editable/chunk-key (str digest "/" i)
-                   :editable/chunk-value (erlang/binary_part encoded (* i 16000) (min 16000 (- n (* i 16000))))})
+                   :editable/chunk-value (ec.str/binary-part encoded (* i 16000) (min 16000 (- n (* i 16000))))})
                   (range (quot (+ n 15999) 16000)))]
             (let [manifest (str "@edit-parts/1:" (json/encode {:digest digest :parts (mapv :editable/chunk-key rows)}))]
-              (when (> (erlang/byte_size manifest) 24000) (r/fail "editor-storage-manifest-limit"))
+              (when (> (ec.str/byte-size manifest) 24000) (r/fail "editor-storage-manifest-limit"))
               {:value manifest :rows rows})))))))
 (defn read-authority [database id] (decoded database (raw-state database id :editable/state)))
 (defn read-state [database id] (decoded database (raw-state database id :editable/published)))

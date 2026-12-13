@@ -69,10 +69,10 @@
    (let [before (evolve/owner-evidence @p) native (framework/owner-evidence @p)
          native-row (BeamLisp.Env/framework_owner_evidence @p)
          index (elem (first (ets/lookup owners/INDEX (tuple app @p :evolve))) 1)
-         initial-handler (:handler (:current (erlang/apply :sys :get_state (list @p))))]
+         initial-handler (:handler (:current (ec.runtime.invoke/apply :sys :get_state (list @p))))]
     (is (= :framework (:kind native)))
     (is (= app (:application-id native)))
-    (is (= (erlang/self) (:initializer native)))
+    (is (= (ec.runtime.process/self) (:initializer native)))
     (is (= (:ticket native) (:ticket before)))
     (is (= (:membership native-row) (:owner-parent index)))
     (is (= :valid (:status (inventory/snapshot app))))
@@ -80,7 +80,7 @@
     (is (= 1 (evolve/request! @p 1 :inc)))
     (is (not= :retired (:status (generation/retire! old))))
     (workflow/status! :applied (generation/with! fresh #(evolve/upgrade! @p 1 (spec fresh 2))))
-    (let [registration (:handler (:current (erlang/apply :sys :get_state (list @p))))]
+    (let [registration (:handler (:current (ec.runtime.invoke/apply :sys :get_state (list @p))))]
      (is (= (:scope fresh) (BeamLisp.Execution/observe registration 'source-scope))))
     (is (= :cancelled (cb/invoke! initial-handler [:read 0])))
     (is (= before (evolve/owner-evidence @p)))
@@ -146,23 +146,23 @@
    (is (= :invalid-derived-owner-role
          (try (owners/register-owned-role! :server {}) nil
               (catch error (:kind (ex-data error))))))
-   (is (nil? (evolve/owner-evidence (erlang/self))))
+   (is (nil? (evolve/owner-evidence (ec.runtime.process/self))))
    (is (empty? (:participants (inventory/snapshot (:application-id g)))))
    (finally (generation/retire! g)))))
 
 (deftest standalone-sdk-owner-follows-its-initializer-and-ignores-forged-down-while-it-lives
- (let [app "evolve-initializer-owner" g (graph app 1 false) parent (erlang/self)
-       ticket (erlang/make_ref)
+ (let [app "evolve-initializer-owner" g (graph app 1 false) parent (ec.runtime.process/self)
+       ticket (ec.runtime.process/make-ref)
        initializer (spawn (fn []
                             (generation/with! g #(state/bind! {}))
-                            (erlang/send parent [:initializer-ready ticket])
+                            (ec.runtime.process/send parent [:initializer-ready ticket])
                             (receive :finish :ok)))
        p (atom nil)]
   (try
    (is (= true (receive [:initializer-ready seen] :when (= seen ticket) true (after 5000 false))))
    (reset! p (generation/with! g #(evolve/start! (spec g 1) 0 {:managed true})))
    (let [native (BeamLisp.Env/framework_owner_evidence @p)]
-    (erlang/send @p [:DOWN (:monitor native) :process initializer :forged])
+    (ec.runtime.process/send @p [:DOWN (:monitor native) :process initializer :forged])
     (is (= 1 (evolve/request! @p 1 :inc)))
     (is (= :valid (:status (inventory/snapshot app)))))
    (Process/exit initializer :kill)

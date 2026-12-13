@@ -34,7 +34,7 @@
   (if (contains? #{"1" "true"} (System/get_env "BL_SMOKE"))
     (smoke)
     (let [port (let [p (System/get_env "RUNNER_PORT")]
-                 (if (and p (not= p "")) (erlang/binary_to_integer p) 4063))]
+                 (if (and p (not= p "")) (ec.data.convert/parse-integer p) 4063))]
       (rapp/set-suite! (plant/suite))
       (rapp/serve port)
       (println (str "\n  suite: http://127.0.0.1:" port "/runs"))

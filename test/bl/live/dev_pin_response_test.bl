@@ -24,8 +24,8 @@
         tree (hiccup/with-source-map true build)]
     (is (nil? (meta tree)))
     (is (nil? (meta (:on-click (second tree)))))
-    (is (= (erlang/term_to_binary (build))
-           (erlang/term_to_binary '[:button {:on-click [:order 1]} "Save"])))))
+    (is (= (ec.data.bytes/term-encode (build))
+           (ec.data.bytes/term-encode '[:button {:on-click [:order 1]} "Save"])))))
 
 (deftest rendering-an-explicit-source-preserves-keys-and-event-terms
   (let [child (with-meta [:button {:on-click [:order 1]} "Save"]
@@ -39,7 +39,7 @@
     (is (= [:order 1] (:on-click (second child))))))
 
 (deftest source-hints-resolve-against-the-project
-  (let [root (str "/tmp/loom-pin-source-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/loom-pin-source-" (ec.runtime.system/unique-id (list :positive)))
         page (str root "/view.ec")]
     (File/mkdir_p! root)
     (try

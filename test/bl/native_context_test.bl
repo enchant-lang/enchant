@@ -4,14 +4,14 @@
 (deftest sdk-contexts-are-opaque-reused-and-owned-by-the-environment
  (let [scope (env/fork) token (env/with-env scope BeamLisp.Env/capture_native_context!)]
   (try
-   (is (tuple? token)) (is (= 3 (erlang/tuple_size token)))
-   (is (erlang/is_reference (elem token 2)))
+   (is (tuple? token)) (is (= 3 (ec.core.tuple/size token)))
+   (is (ec.runtime.process/ref? (elem token 2)))
    (is (= scope (:env (BeamLisp.Env/resolve_native_context! token))))
    (is (= false (Agent/get :Elixir.BeamLisp.Env #(contains? % :native-contexts))))
    (is (= token (env/with-env scope BeamLisp.Env/capture_native_context!)))
    (is (= :retired_native_context
           (refusal #(BeamLisp.Env/resolve_native_context!
-                     (tuple :bl_native_context scope (erlang/make_ref))))))
+                     (tuple :bl_native_context scope (ec.runtime.process/make-ref))))))
    (is (Process/alive? (Process/whereis :Elixir.BeamLisp.Env)))
    (finally (env/destroy scope)))
   (is (= :retired_native_context (refusal #(BeamLisp.Env/resolve_native_context! token))))))

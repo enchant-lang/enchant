@@ -18,8 +18,8 @@
            (catch e (:kind (ex-data e))))))))
 
 (deftest a-worker-cannot-lend-its-budget-to-another-process
-  (let [token (budget/open! 2 64 5000) parent (erlang/self)]
-    (spawn (fn [] (erlang/send parent
+  (let [token (budget/open! 2 64 5000) parent (ec.runtime.process/self)]
+    (spawn (fn [] (ec.runtime.process/send parent
       [:foreign-budget (try (budget/spend! token 1 0) nil (catch e (:kind (ex-data e))))])))
     (is (= :foreign-work-budget (receive [:foreign-budget result] result (after 5000 :missing))))
     (is (= 0 (:steps (budget/snapshot token))))))

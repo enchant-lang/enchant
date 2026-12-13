@@ -8,7 +8,7 @@
   (:require [vm.registry :as registry] [vm.paths :as paths]))
 
 (defn- fresh-runtime []
-  (let [d (str "/tmp/bl-registry-test-" (erlang/apply :erlang :unique_integer (list (to-list [:positive]))))]
+  (let [d (str "/tmp/bl-registry-test-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! d)
     (System/put_env "XDG_RUNTIME_DIR" d)
     d))
@@ -23,7 +23,7 @@
            (if (nil? prev) (System/delete_env "XDG_RUNTIME_DIR") (System/put_env "XDG_RUNTIME_DIR" prev))
            (File/rm_rf! rt)))))
 
-(defn- own-pid [] (erlang/list_to_integer (erlang/apply :os :getpid (list))))
+(defn- own-pid [] (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
 
 (deftest publishing-makes-this-vm-visible
   (testing "one live record, naming this pid, build and role"
@@ -72,7 +72,7 @@
   [rt rec]
   (let [dir (vms-dir rt)]
     (File/mkdir_p! dir)
-    (File/write! (str dir "/" (:id rec) ".rec") (erlang/term_to_binary rec))))
+    (File/write! (str dir "/" (:id rec) ".rec") (ec.data.bytes/term-encode rec))))
 
 (deftest a-dead-pid-is-stale-and-not-listed
   (testing "no process has this pid, so the record is stale — listed only by `stale`"
@@ -116,7 +116,7 @@
       (fn [rt]
         (registry/publish! :warm)
         (File/write! (str (vms-dir rt) "/garbage.rec") "not a term")
-        (File/write! (str (vms-dir rt) "/shape.rec") (erlang/term_to_binary {:hello "world"}))
+        (File/write! (str (vms-dir rt) "/shape.rec") (ec.data.bytes/term-encode {:hello "world"}))
         (is (= 1 (count (registry/all))) "the live record still lists")
         (is (= 2 (count (registry/stale))) "both bad files are stale")
         (is (= 2 (registry/sweep!)))
@@ -146,6 +146,6 @@
       (fn [rt]
         (registry/publish! :warm)
         (let [mode (:mode (File/stat! (vms-dir rt)))]
-          (is (= 0 (erlang/band mode 63)) "no group or world bits"))))))
+          (is (= 0 (ec.core.number/bit-and mode 63)) "no group or world bits"))))))
 
 (run-tests)

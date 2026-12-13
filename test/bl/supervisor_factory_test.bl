@@ -7,19 +7,19 @@
 
 (defserver child
  (init [args]
-  (when-let [observer (:observer args)] (erlang/send observer :child-started))
+  (when-let [observer (:observer args)] (ec.runtime.process/send observer :child-started))
   (ok args))
  (handle-call :args [_from state] (reply state state)))
 
 (defn- await [pred]
- (let [until (+ (erlang/monotonic_time :millisecond) 10000)]
+ (let [until (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop []
    (cond (pred) true
-         (> (erlang/monotonic_time :millisecond) until) false
+         (> (ec.core.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (defn- compile-probe! [directory]
- (let [source (Path/join (erlang/list_to_binary (code/priv_dir :beam_lisp)) "host/supervisor.bl")
+ (let [source (Path/join (ec.data.bytes/from-iolist (code/priv_dir :beam_lisp)) "host/supervisor.bl")
        token (BeamLisp.Env/capture)]
   (File/mkdir_p! directory)
   (try
@@ -27,7 +27,7 @@
                   (list (tuple :module PROBE) (tuple :output_dir directory)
                     (tuple :source_hash (crypto/hash :sha256 (File/read! source))) (tuple :load? false)))
          path (elem result 1)]
-    (code/load_binary PROBE (erlang/binary_to_list path) (File/read! path)))
+    (code/load_binary PROBE (ec.data.bytes/to-list path) (File/read! path)))
    (finally (BeamLisp.Env/bind token)))))
 
 (defn- start-probe [spec]
@@ -41,12 +41,12 @@
 
 (deftest native-factory-refuses-ambiguous-forged-and-invalid-specs-before-children
  (let [directory (str (System/get_env "HOME") "/tmp/bl-supervisor-factory-"
-                     (erlang/unique_integer (list :positive)))
-       invocations (atom 0) parent (erlang/self)]
+                     (ec.runtime.system/unique-id (list :positive)))
+       invocations (atom 0) parent (ec.runtime.process/self)]
   (try
    (compile-probe! directory)
    (is (= :native_original_start_boundary_required
-          (try (erlang/apply PROBE :start_link (list {:strategy :one-for-one :children (list)}))
+          (try (ec.runtime.invoke/apply PROBE :start_link (list {:strategy :one-for-one :children (list)}))
                :accepted (catch error (:original error)))))
    (let [factory (fn [] (swap! invocations inc) (list (probe-child {:observer parent})))
          spec {:__supervisor__ true :strategy :one-for-one :children-factory factory}
@@ -106,7 +106,7 @@
                "(defn spec [] tree)")
        graph (atom nil) supervisor (atom nil)]
   (try
-   (SourceEffectObserverFixture/put :factory-observer (erlang/self))
+   (SourceEffectObserverFixture/put :factory-observer (ec.runtime.process/self))
    (System/put_env "BL_SUPERVISOR_FACTORY_TEST" "prepare")
    (reset! graph (try (generation/prepare! {:application-id "supervisor-factory-app"
                                      :stable-namespaces #{"proc.super"}

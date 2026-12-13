@@ -4,7 +4,7 @@
 
 (deftest sequencer-starts-and-is-idempotent
   (let [p (exec/start)]
-    (is (erlang/is_pid p))
+    (is (ec.runtime.process/process? p))
     (is (= p (exec/start)))
-    (is (= p (exec/run-reload (fn [] (erlang/self)))))
-    (erlang/exit p :kill)))
+    (is (= p (exec/run-reload (fn [] (ec.runtime.process/self)))))
+    (ec.runtime.process/exit p :kill)))

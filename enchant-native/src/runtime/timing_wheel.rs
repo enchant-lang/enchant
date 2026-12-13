@@ -1,4 +1,4 @@
-//! Single-Thread Hierarchical Timer Service for `ec.proc/send-after` & `ec.proc/cancel-timer`.
+//! Single-Thread Hierarchical Timer Service for `ec.runtime.process/send-after` & `ec.runtime.process/cancel-timer`.
 //!
 //! Eliminates the 1:1 OS-thread-per-timer ceiling (and systemd `TasksMax` pressure):
 //! arbitrary concurrent timers share ONE background timer thread using a min-heap

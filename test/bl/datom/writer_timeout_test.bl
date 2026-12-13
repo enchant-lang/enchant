@@ -5,13 +5,13 @@
 
 (defn- release-once [pid message]
  (let [released (atom false)]
-  (fn [] (when (compare-and-set! released false true) (erlang/send pid message)))))
+  (fn [] (when (compare-and-set! released false true) (ec.runtime.process/send pid message)))))
 
 (defn- await [pred]
- (let [until (+ (erlang/monotonic_time :millisecond) 5000)]
+ (let [until (+ (ec.core.time/monotonic-time :millisecond) 5000)]
   (loop []
    (cond (pred) true
-         (> (erlang/monotonic_time :millisecond) until) false
+         (> (ec.core.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (deftest invalid-options-refuse-before-any-transaction-effect
@@ -32,11 +32,11 @@
    (finally (d/close! c)))))
 
 (deftest expired-queued-transaction-never-runs-and-late-reply-does-not-leak
- (let [c (d/connect SCHEMA) writer (:writer c) parent (erlang/self)
+ (let [c (d/connect SCHEMA) writer (:writer c) parent (ec.runtime.process/self)
        before (:basis-t (d/db c)) caller (atom nil)
        release (release-once writer :release)]
   (Agent/cast writer (fn [state]
-                       (erlang/send parent :blocked)
+                       (ec.runtime.process/send parent :blocked)
                        (receive :release state (after 10000 state))))
   (try
    (is (= :blocked (receive :blocked :blocked (after 5000 :timeout))))
@@ -45,17 +45,17 @@
              (let [result (try (d/transact! c [{:db/id 3 :timeout/value "expired"}]
                                 {:timeout-ms 100}) :unexpected
                             (catch _ :timed-out))]
-               (erlang/send parent [:queued-result result])
+               (ec.runtime.process/send parent [:queued-result result])
                (receive :inspect
                  (let [late (receive unexpected unexpected (after 50 :empty))]
-                   (erlang/send parent [:late-reply late])))))))
-   (is (await #(pos? (elem (erlang/process_info writer :message_queue_len) 1))))
+                   (ec.runtime.process/send parent [:late-reply late])))))))
+   (is (await #(pos? (elem (ec.runtime.process/info writer :message_queue_len) 1))))
    (is (= :timed-out (receive [:queued-result result] result (after 5000 :missing))))
    (release)
    (is (= :drained (Agent/get writer (fn [_] :drained) 5000)))
    (is (= before (:basis-t (d/db c))))
    (is (= #{} (d/q '[:find ?e :where [?e :timeout/value "expired"]] (d/db c))))
-   (erlang/send @caller :inspect)
+   (ec.runtime.process/send @caller :inspect)
    (is (= :empty (receive [:late-reply result] result (after 5000 :missing))))
    (finally
     (release)
@@ -64,13 +64,13 @@
     (d/close! c)))))
 
 (deftest admitted-transaction-drains-once-after-waiter-timeout
- (let [c (d/connect SCHEMA) writer (:writer c) parent (erlang/self)
+ (let [c (d/connect SCHEMA) writer (:writer c) parent (ec.runtime.process/self)
        calls (atom 0) before (:basis-t (d/db c)) caller (atom nil)
        finish (release-once writer :finish)]
   (conn/guard! c :timeout-test
    (fn [_]
      (swap! calls inc)
-     (erlang/send parent [:admitted (Process/get :bl_admission)])
+     (ec.runtime.process/send parent [:admitted (Process/get :bl_admission)])
      (receive :finish nil (after 10000 nil))))
   (try
    (reset! caller
@@ -79,7 +79,7 @@
                    result (try (d/transact! c [{:db/id 4 :timeout/value "accepted"}]
                                   {:timeout-ms 150}) :unexpected
                               (catch _ :timed-out))]
-               (erlang/send parent [:accepted-result result
+               (ec.runtime.process/send parent [:accepted-result result
                  (= prior (Process/get :datom.conn/writer-timeout-ms :missing))])))))
    (is (= nil (receive [:admitted admission] admission (after 5000 :missing))))
    (is (= [:timed-out true]

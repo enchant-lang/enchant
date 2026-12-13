@@ -37,7 +37,7 @@
    unit files the loader evaluated; `emitted-on-path` counts emission calls
    made by any process but the VM's realm-unit publisher."
   [action]
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         drain (fn drain [files emitted]
                 (receive
                   [:trace pid :call mfa]
@@ -49,9 +49,9 @@
                            (if (and emits? (not= pid (publisher)))
                              (update emitted f (fnil inc 0))
                              emitted)))
-                  :finish (erlang/send parent [:traced files emitted])
+                  :finish (ec.runtime.process/send parent [:traced files emitted])
                   _ (drain files emitted)))
-        tracer (erlang/spawn (fn [] (drain #{} {})))
+        tracer (ec.runtime.process/start (fn [] (drain #{} {})))
         patterns (distinct (concat (emission) (evaluation)))]
     (doseq [p patterns] (erlang/trace_pattern p true (list :local)))
     (erlang/trace :all true (list :call (tuple :tracer tracer)))
@@ -61,7 +61,7 @@
                     (doseq [p patterns] (erlang/trace_pattern p false (list :local)))
                     (erlang/trace_delivered :all)
                     (receive [:trace_delivered _ _] nil (after 5000 (throw :trace-timeout)))
-                    (erlang/send tracer :finish)))]
+                    (ec.runtime.process/send tracer :finish)))]
       (receive [:traced files emitted] [value files emitted] (after 5000 [value :no-files :no-files])))))
 
 (def ^:private sources
@@ -105,7 +105,7 @@
 (defn- settle!
   "Wait for queued publications; nothing to wait for while they are synchronous."
   []
-  (when (erlang/function_exported :Elixir.BeamLisp.AOT :await_realm_unit_publications 1)
+  (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :await_realm_unit_publications 1)
     (BeamLisp.AOT/await_realm_unit_publications 120000)))
 
 (defn- with-publisher-held
@@ -117,8 +117,8 @@
     (try (action) (finally (when pid (erlang/resume_process pid))))))
 
 (deftest no-request-pays-an-artifact-compile
-  (let [root (Path/join (System/tmp_dir!) (str "realm-pub-" (erlang/unique_integer (list :positive))))
-        key (str "Pub" (erlang/unique_integer (list :positive)))
+  (let [root (Path/join (System/tmp_dir!) (str "realm-pub-" (ec.runtime.system/unique-id (list :positive))))
+        key (str "Pub" (ec.runtime.system/unique-id (list :positive)))
         expected {:sel "P0" :label "D0" :top 1}]
     (doseq [[rel text] sources]
       (File/mkdir_p! (Path/dirname (Path/join root rel)))
@@ -165,8 +165,8 @@
       (finally (BeamLisp.Env/destroy e)))))
 
 (deftest a-layered-project-restores-fully-on-the-next-run
-  (let [root (Path/join (System/tmp_dir!) (str "realm-lay-" (erlang/unique_integer (list :positive))))
-        key (str "Lay" (erlang/unique_integer (list :positive)))]
+  (let [root (Path/join (System/tmp_dir!) (str "realm-lay-" (ec.runtime.system/unique-id (list :positive))))
+        key (str "Lay" (ec.runtime.system/unique-id (list :positive)))]
     (doseq [[rel text] layers]
       (File/mkdir_p! (Path/dirname (Path/join root rel)))
       (File/write! (Path/join root rel) text))

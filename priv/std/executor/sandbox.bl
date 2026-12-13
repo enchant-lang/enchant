@@ -99,7 +99,7 @@
 (defn- with-ambient-time [ctx]
   (if (has-time-fact? ctx)
     ctx
-    (let [now (erlang/apply (erlang/binary_to_atom "Elixir.System") :system_time (list :second))]
+    (let [now (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.System") :system_time (list :second))]
       (assoc ctx :facts (into (or (:facts ctx) []) [["time" {:date now}]])))))
 
 ;; ── admission ────────────────────────────────────────────────────────
@@ -166,19 +166,19 @@
   ; in the body would CONSUME a foreign message, and a caller with residue in
   ; its mailbox (any test run in a shared runner process) would get a bogus
   ; answer instead of its own result.
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         e (:env session)
         words (:mem-per-session (:policy session))
         spawned
-        (erlang/spawn_monitor
+        (ec.runtime.process/start-monitored
           (fn []
-            (erlang/process_flag :max_heap_size
+            (ec.runtime.process/set-flag :max_heap_size
               {:size words :kill true :error_logger false})
             (env/with-env e
               (fn []
                 (let [r (try {:ok (env/eval src)}
                              (catch e {:error {:reason :eval :message (ex-message e)}}))]
-                  (erlang/send parent [(erlang/self) r]))))))
+                  (ec.runtime.process/send parent [(ec.runtime.process/self) r]))))))
         child (elem spawned 0)
         mref (elem spawned 1)]
     (let [result
@@ -190,7 +190,7 @@
               :when (= dref mref)
               {:error {:reason :memory-quota :detail dreason}}
             (after 30000 {:error {:reason :timeout}}))]
-      (erlang/demonitor mref (list :flush))
+      (ec.runtime.process/unwatch mref (list :flush))
       result)))
 
 ;; ── disk accounting ──────────────────────────────────────────────────

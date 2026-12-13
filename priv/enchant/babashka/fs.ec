@@ -1,13 +1,13 @@
-;; babashka.fs drop-in compatibility shim over native Enchant `ec.fs/*` + `ec.fs/ls-stat`.
+;; babashka.fs drop-in compatibility shim over native Enchant `ec.io.fs/*` + `ec.io.fs/ls-stat`.
 (ns babashka.fs
   (:require [clojure.string :as str]))
 
 (defn path [& parts]
   (str/join "/" (remove #(or (nil? %) (= "" (str %))) (map str parts))))
 
-(defn exists? [p] (ec.fs/exists? (str p)))
-(defn directory? [p] (ec.fs/dir? (str p)))
-(defn regular-file? [p] (and (ec.fs/exists? (str p)) (not (ec.fs/dir? (str p)))))
+(defn exists? [p] (ec.io.fs/exists? (str p)))
+(defn directory? [p] (ec.io.fs/dir? (str p)))
+(defn regular-file? [p] (and (ec.io.fs/exists? (str p)) (not (ec.io.fs/dir? (str p)))))
 
 (defn file-name [p]
   (let [s (str p)
@@ -35,7 +35,7 @@
       s)))
 
 (defn- stat-map [p]
-  (let [st (ec.fs/stat (str p))]
+  (let [st (ec.io.fs/stat (str p))]
     (cond
       (and (vector? st) (= :ok (first st)) (map? (second st))) (second st)
       (map? st) st
@@ -49,18 +49,18 @@
 
 (defn list-dir [dir]
   (let [d (str dir)
-        res (ec.fs/ls-stat d)]
+        res (ec.io.fs/ls-stat d)]
     (if (and (vector? res) (= :ok (first res)))
       (mapv #(path d (:name %)) (second res))
       [])))
 
 (defn read-all-lines [p]
-  (ec.fs/read-lines (str p)))
+  (ec.io.fs/read-lines (str p)))
 
 (defn create-dirs [p]
-  (ec.fs/mkdir-p (str p))
+  (ec.io.fs/mkdir-p (str p))
   (str p))
 
 (defn spit-bytes [p content]
-  (ec.fs/write (str p) content)
+  (ec.io.fs/write (str p) content)
   (str p))

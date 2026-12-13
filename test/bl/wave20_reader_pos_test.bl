@@ -67,7 +67,7 @@
 
 (deftest a-nested-list-carries-its-own-position-independent-of-its-parent
   (let [outer (first (BeamLisp.Reader/read_string "(outer\n  (inner 1))" "n.bl"))
-        inner (nth (erlang/element 2 (erlang/element 2 outer)) 1)]
+        inner (nth (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 outer)) 1)]
     (is (= 1 (line outer)))
     ; the inner list opens on line 2 — the parent's line must not leak down.
     (is (= 2 (line inner)))
@@ -93,7 +93,7 @@
     (is (= "src/app.bl" (get (pos a) :file)))
     (is (= "src/app.bl" (get (pos b) :file)))
     (is (= 2 (line b)))
-    (let [nested (nth (erlang/element 2 (erlang/element 2 b)) 1)]
+    (let [nested (nth (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 b)) 1)]
       (is (= "src/app.bl" (get (pos nested) :file))))))
 
 (deftest read-string-1-defaults-the-file-to-nil

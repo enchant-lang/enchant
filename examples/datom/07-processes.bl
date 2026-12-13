@@ -122,7 +122,7 @@
 
 (h "3. A db value as process state")
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 
 (spawn
   (fn []
@@ -130,7 +130,7 @@
     ; answering from that world no matter what anyone else does.
     (let [mine before
           total (datom/q '[:find (sum ?t) :where [?e :order/total ?t]] mine)]
-      (erlang/send parent (tuple :report (datom/basis-t mine) total)))))
+      (ec.runtime.process/send parent (tuple :report (datom/basis-t mine) total)))))
 
 ; A real `receive`, not a sleep. `[:report t total]` matches the tagged
 ; tuple the worker sent AND binds its parts in one form; the `(after …)`

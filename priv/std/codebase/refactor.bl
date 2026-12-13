@@ -20,7 +20,7 @@
  (code/reference-occurrences program))
 
 (defn- anchor [unit origin]
- (when (and unit (erlang/is_integer (:offset origin)) (erlang/is_integer (:end-offset origin)))
+ (when (and unit (ec.core.type/integer? (:offset origin)) (ec.core.type/integer? (:end-offset origin)))
   (list unit (:offset origin) (:end-offset origin))))
 
 (defn- definitions [program]
@@ -56,7 +56,7 @@
 (defn- new-name! [name context]
  (when-not (symbol? name) (refuse! :rename-quoted-symbol {}))
  (let [text (elem name 1)
-       _ (when-not (<= 1 (erlang/byte_size text) 512) (refuse! :rename-identifier {:name name}))
+       _ (when-not (<= 1 (ec.str/byte-size text) 512) (refuse! :rename-identifier {:name name}))
        forms (syntax/read text "<rename>" context)]
   (when-not (and (= 1 (count forms)) (syntax/identifier? (first forms))
                  (= name (:value (first forms)))
@@ -71,14 +71,14 @@
 (defn- edit [sources unit origin expected replacement]
  (let [source (get sources unit) start (:offset origin) end (:end-offset origin)]
   (when-not source (refuse! :rename-source-unavailable {:unit unit}))
-  (when-not (and (erlang/is_integer start) (erlang/is_integer end) (<= 0 start) (< start end)
-                 (<= end (erlang/byte_size (:source source))))
+  (when-not (and (ec.core.type/integer? start) (ec.core.type/integer? end) (<= 0 start) (< start end)
+                 (<= end (ec.str/byte-size (:source source))))
    (refuse! :rename-inexact-token {:unit unit :origin origin :expected expected}))
   {:unit unit :start start :end end :before expected :after replacement}))
 
 (defn- apply-edits [source edits]
- (let [size (Enum/reduce edits (erlang/byte_size (:source source))
-               (fn [entry size] (+ size (- (erlang/byte_size (:after entry)) (erlang/byte_size (:before entry))))))
+ (let [size (Enum/reduce edits (ec.str/byte-size (:source source))
+               (fn [entry size] (+ size (- (ec.str/byte-size (:after entry)) (ec.str/byte-size (:before entry))))))
        _ (when (> size 1048576) (refuse! :rename-source-budget {:unit (unit-key source)}))
        characters (String/codepoints (:source source))
        sorted (Enum/sort_by edits #(:start %))

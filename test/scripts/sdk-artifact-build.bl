@@ -15,22 +15,22 @@
  (let [tracer (Process/get :sdk_artifact_tracer)]
   (erlang/trace :all true (list :call :set_on_spawn (tuple :tracer tracer))))
  (try
-  (let [started (erlang/monotonic_time :millisecond) result (action)
+  (let [started (ec.core.time/monotonic-time :millisecond) result (action)
         counts (into {} (map (fn [[name pattern]] [name (elem (erlang/trace_info pattern :call_count) 1)]) patterns))]
    (println "SDK-ARTIFACT-OBSERVED" (pr-str counts) (pr-str (:errors result)))
    (assert (= 0 (:legacy-compile counts)))
    (assert (= 0 (:source-init counts)))
-   (let [barrier (erlang/trace_delivered :all) ticket (erlang/make_ref)
+   (let [barrier (erlang/trace_delivered :all) ticket (ec.runtime.process/make-ref)
          targets (to-list (mapcat :modules (vals (:manifest result))))]
     (receive [:trace_delivered :all seen] :when (= seen barrier) :ready (after 5000 (throw :trace-timeout)))
-    (erlang/send (Process/get :sdk_artifact_tracer) (tuple :finish (erlang/self) ticket targets))
+    (ec.runtime.process/send (Process/get :sdk_artifact_tracer) (tuple :finish (ec.runtime.process/self) ticket targets))
     (let [publications (receive [:sdk_artifact_publications seen report] :when (= seen ticket) report
                          (after 5000 (throw :trace-timeout)))]
      (println "SDK-ARTIFACT-PUBLICATIONS"
        (pr-str {:targets (:targets publications) :infrastructure-modules (count (:all publications))}))
      (assert (= {} (:targets publications)))
      [result (assoc counts :target-publications (count (:targets publications)))
-      (- (erlang/monotonic_time :millisecond) started)])))
+      (- (ec.core.time/monotonic-time :millisecond) started)])))
   (finally
    (erlang/trace :all false (list :call :set_on_spawn))
    (doseq [pattern (vals patterns)] (erlang/trace_pattern pattern false (list :local :call_count))))))

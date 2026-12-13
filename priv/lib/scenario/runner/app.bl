@@ -40,8 +40,8 @@
 ;; process reads the same value — the printflow.live lesson.
 
 (def ^:private SUITE-KEY :scenario.runner/suite)
-(defn- the-suite [] (try (erlang/apply :persistent_term :get (list SUITE-KEY)) (catch _e nil)))
-(defn set-suite! [sui] (erlang/apply :persistent_term :put (list SUITE-KEY sui)) sui)
+(defn- the-suite [] (try (ec.runtime.invoke/apply :persistent_term :get (list SUITE-KEY)) (catch _e nil)))
+(defn set-suite! [sui] (ec.runtime.invoke/apply :persistent_term :put (list SUITE-KEY sui)) sui)
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 2. WORLDS / PRINCIPAL — the suite is the world; :at is a local

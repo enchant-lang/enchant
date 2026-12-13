@@ -38,11 +38,11 @@
 (defn timed
   "Log producer wall time without putting volatile measurements in artifacts."
   [stage run]
-  (let [started (erlang/monotonic_time :microsecond)]
+  (let [started (ec.core.time/monotonic-time :microsecond)]
     (try (run)
       (finally
         (println (str "SDK-PHASE " (Jason/encode!
-          {:stage stage :elapsed-us (- (erlang/monotonic_time :microsecond) started)})))))))
+          {:stage stage :elapsed-us (- (ec.core.time/monotonic-time :microsecond) started)})))))))
 
 (defn staging-root
   "Where a self-build stages the sources it is about to compile.
@@ -61,7 +61,7 @@
    app's lib dir, so the root is two levels up. Reported, so a self-build says
    WHICH image it reproduced."
   []
-  (Path/dirname (Path/dirname (rel/text (erlang/apply :code :lib_dir (list :beam_lisp))))))
+  (Path/dirname (Path/dirname (rel/text (ec.runtime.invoke/apply :code :lib_dir (list :beam_lisp))))))
 
 (defn- under?
   "Whether `path` lies inside `dir`. Both are made absolute first; a trailing
@@ -126,10 +126,10 @@
    0 linux, 1 macos, 2 windows. Used when there is no compound to read a tag
    from — see `launcher-file` for why that case exists."
   []
-  (let [t (erlang/apply :os :type (list))]
+  (let [t (ec.runtime.invoke/apply :os :type (list))]
     (cond
-      (= :win32 (erlang/element 1 t)) 2
-      (= :darwin (erlang/element 2 t)) 1
+      (= :win32 (ec.core.tuple/element-at-1 1 t)) 2
+      (= :darwin (ec.core.tuple/element-at-1 2 t)) 1
       :else 0)))
 
 (defn- failed? [acc] (not (:ok? acc)))
@@ -191,7 +191,7 @@
 (defn- path-string
   "A code-path entry as a string. `:code.get_path/0` answers charlists."
   [p]
-  (if (erlang/is_binary p) p (List/to_string p)))
+  (if (ec.core.type/binary? p) p (List/to_string p)))
 
 (defn- copy-entry!
   "Copy a priv entry, directory or file."
@@ -301,18 +301,18 @@
                    (File/cp_r! (Path/join root "ebin") (Path/join dir "ebin"))
                    (File/ln_s! (Path/join root "priv") (Path/join dir "priv"))
                    (Path/join dir "ebin")))
-        pa (erlang/++ (Enum/flat_map (Enum/reverse (code/get_path))
+        pa (ec.core.seq/append (Enum/flat_map (Enum/reverse (code/get_path))
                         (fn [p] (list "-pa" (path-string p))))
                       (list "-pa" shadow))
-        args (erlang/++ (list "-e" (library-program) "--")
+        args (ec.core.seq/append (list "-e" (library-program) "--")
                       (list (Path/join root "priv") ebin manifest logpath (Integer/to_string jobs) shadow result (:token custody)))
         _ (File/rm result)
-        r (c/command! root exe (erlang/++ pa args)
+        r (c/command! root exe (ec.core.seq/append pa args)
              {:cd root :into (IO/stream :stdio :line) :env env :follower (:follower custody)
               :read-locks [(BeamLisp.AOTCache/generation_lock_path
                             (Path/expand (BeamLisp.AOTCache/dir)) (BeamLisp.AOTCache/compiler_key))]})]
     (if (File/exists? result)
-      (let [built (erlang/binary_to_term (File/read! result))]
+      (let [built (ec.data.bytes/term-decode (File/read! result))]
         (if (pos? (count (:errors built)))
           {:ok? false :errors (:errors built)}
           {:ok? true :manifest (:manifest built) :built (:built built)
@@ -421,7 +421,7 @@
         ;; children follow here, before any shard task runs in another process.
         follower (c/follower-context root)
         custody {:follower follower
-                 :token (Base/encode64 (erlang/term_to_binary
+                 :token (Base/encode64 (ec.data.bytes/term-encode
                           (tuple (BeamLisp.AOTCache/generation_lock_path (Path/expand (BeamLisp.AOTCache/dir))
                                    (BeamLisp.AOTCache/compiler_key)) follower)))}]
     (if (= 1 k)
@@ -462,8 +462,8 @@
             bytes (File/read! path)
             attrs (Keyword/get (elem (elem (beam_lib/chunks bytes (list :attributes)) 1) 1) :attributes)
             members (BeamLisp.AOT/normalized_attribute attrs :bl_aot_unit_members)]
-        (when-not (and (tuple? members) (= 2 (erlang/tuple_size members))
-                       (= :members (elem members 0)) (erlang/is_list (elem members 1)))
+        (when-not (and (tuple? members) (= 2 (ec.core.tuple/size members))
+                       (= :members (elem members 0)) (ec.core.type/list? (elem members 1)))
           (throw (ex-info "SDK floor library has no complete emitting unit" {:source source})))
         (assoc out source {:modules (vec (cons shim (elem members 1)))})))
     manifest
@@ -559,7 +559,7 @@
           ;; for `sdk-code.term`). Guarded: a floor without the producer
           ;; function seals nothing and every reader decodes as before.
           images (timed "prime-image-metadata"
-                   (fn [] (when (erlang/function_exported :Elixir.BeamLisp.AOT :prime_image_metadata! 1)
+                   (fn [] (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :prime_image_metadata! 1)
                             (when (File/regular? (Path/join priv "sdk-code.term"))
                               (BeamLisp.AOT/prime_image_metadata! priv)))))]
       (assoc acc :stages (assoc (:stages acc) :primed n :primed-native-declarations native

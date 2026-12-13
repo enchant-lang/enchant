@@ -70,17 +70,17 @@
               (to-list ["-C" root "rev-parse" "--abbrev-ref" "HEAD"])
               (to-list [(->tuple-2 :stderr_to_stdout false)]))
           out (elem r 0)]
-      (erlang/apply :string :trim (list out)))
+      (ec.runtime.invoke/apply :string :trim (list out)))
     (catch _ nil)))
 
 (defn- path-hash
   "A short, stable id derived from the absolute root path — the disambiguator
    when two worktrees share a name on a default branch."
   [root]
-  (let [full (erlang/apply :crypto :hash (list :sha256 (Path/expand root)))
-        hx (erlang/apply :binary :encode_hex (list full))]
-    (erlang/apply :string :lowercase
-      (list (erlang/apply :binary :part (list hx 0 6))))))
+  (let [full (ec.runtime.invoke/apply :crypto :hash (list :sha256 (Path/expand root)))
+        hx (ec.runtime.invoke/apply :binary :encode_hex (list full))]
+    (ec.runtime.invoke/apply :string :lowercase
+      (list (ec.runtime.invoke/apply :binary :part (list hx 0 6))))))
 
 (defn- instance-of
   "The instance qualifier: an explicit `:instance`, else a non-default git
@@ -105,9 +105,9 @@
    Stable across restarts and BOUNDED — it becomes part of module-name atoms, which
    are never collected, so reopening a project must reuse them, never mint new ones."
   [root]
-  (erlang/apply :string :lowercase
-    (list (erlang/apply :binary :part
-            (list (erlang/apply :binary :encode_hex (list (paths/fingerprint root)))
+  (ec.runtime.invoke/apply :string :lowercase
+    (list (ec.runtime.invoke/apply :binary :part
+            (list (ec.runtime.invoke/apply :binary :encode_hex (list (paths/fingerprint root)))
                   0 REALM-KEY-LEN)))))
 
 (defn realm-alias

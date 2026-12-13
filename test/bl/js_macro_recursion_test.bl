@@ -2,7 +2,7 @@
 
 (deftest staged-defn-helpers-dispatch-recursion-across-fixed-and-variadic-arities
  (let [root (Path/join (System/tmp_dir!)
-              (str "bl-js-macro-dispatch-" (erlang/unique_integer (list :positive))))
+              (str "bl-js-macro-dispatch-" (ec.runtime.system/unique-id (list :positive))))
        source (Path/join root "src") output (Path/join root "out")]
   (try
    (File/mkdir_p! (Path/join source "dispatch"))

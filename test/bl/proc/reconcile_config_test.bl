@@ -21,7 +21,7 @@
 
 (defn- owner! [graph srv]
  (phase! :owner-start [(:application-id graph) srv])
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        pid (g/with! graph
              (fn [] (spawn
                 (fn []
@@ -31,18 +31,18 @@
                     (case operation
                      :validate :valid
                      :status (:marker cfg)
-                     :wait (do (erlang/send parent [:accepted (erlang/self)])
+                     :wait (do (ec.runtime.process/send parent [:accepted (ec.runtime.process/self)])
                                (receive :finish (:marker cfg)))
                      :wait-resources
-                      (do (erlang/send parent [:accepted (erlang/self)])
+                      (do (ec.runtime.process/send parent [:accepted (ec.runtime.process/self)])
                           (receive :finish
                             (owned/with-resources! srv
-                             #(erlang/send parent [:orphan-resource]))))
+                             #(ec.runtime.process/send parent [:orphan-resource]))))
                      :marker (:marker cfg)))
                    (fn [_] nil))
-                  (erlang/send parent [:ready (erlang/self)])
+                  (ec.runtime.process/send parent [:ready (ec.runtime.process/self)])
                   (receive :stop nil)
-                  (catch error (erlang/send parent [:failed (erlang/self) error])))))))]
+                  (catch error (ec.runtime.process/send parent [:failed (ec.runtime.process/self) error])))))))]
   (receive
    [:ready seen] :when (= seen pid) (do (phase! :owner-ready [srv pid]) pid)
    [:failed seen error] :when (= seen pid) (throw error)
@@ -50,7 +50,7 @@
 
 (defn- stopped! [pid srv]
  (phase! :stop-start [srv pid])
- (erlang/send pid :stop)
+ (ec.runtime.process/send pid :stop)
  (loop [left 1000]
   (if (and (not (Process/alive? pid)) (not (owned/registered? srv))) (do (phase! :stop-done [srv pid]) :stopped)
    (if (zero? left) (throw "reconciliation fixture did not release")
@@ -115,11 +115,11 @@
 (deftest admitted-work-drains-after-owner-death-under-its-exact-config
  (let [graph (prepared! "reconcile-drain" :admitted)
        srv (queue/scoped-server "reconcile-drain" :same)
-       parent (erlang/self) pid (owner! graph :same)
+       parent (ec.runtime.process/self) pid (owner! graph :same)
        registration (owned/capture srv)
        worker (spawn (fn []
                        (let [out (owned/invoke-registration! registration :wait [])]
-                        (erlang/send parent [:done (erlang/self) out]))))]
+                        (ec.runtime.process/send parent [:done (ec.runtime.process/self) out]))))]
   (try
    (receive [:accepted seen] :when (= seen worker) (is true)
      (after 5000 (throw "reconciliation fixture work was not admitted")))
@@ -127,34 +127,34 @@
    (is (= :released-reconcile-owner
           (kind #(owned/invoke-registration! registration :marker []))))
    (is (= :waiting (:status (g/retire! graph))))
-   (erlang/send worker :finish)
+   (ec.runtime.process/send worker :finish)
    (receive [:done seen value] :when (= seen worker) (is (= :admitted value))
      (after 5000 (throw "accepted reconciliation work did not finish")))
    (loop [left 1000]
     (when (and (Process/alive? worker) (pos? left)) (Process/sleep 5) (recur (dec left))))
    (is (= :retired (:status (retired! graph))))
    (finally
-    (erlang/send worker :finish)
+    (ec.runtime.process/send worker :finish)
     (when (Process/alive? pid) (stopped! pid srv))
     (g/retire! graph)))))
 
 (deftest an-admitted-old-operation-cannot-create-resources-after-owner-cleanup
  (let [graph (prepared! "reconcile-resource-fence" :old)
        srv (queue/scoped-server "reconcile-resource-fence" :same)
-       parent (erlang/self) pid (owner! graph :same)
+       parent (ec.runtime.process/self) pid (owner! graph :same)
        registration (owned/capture srv)
        worker (spawn (fn []
                        (let [result (kind #(owned/invoke-registration! registration :wait-resources []))]
-                        (erlang/send parent [:done (erlang/self) result]))))]
+                        (ec.runtime.process/send parent [:done (ec.runtime.process/self) result]))))]
   (try
    (receive [:accepted seen] :when (= seen worker) (is true)
      (after 5000 (throw "resource fixture was not admitted")))
    (stopped! pid srv)
-   (erlang/send worker :finish)
+   (ec.runtime.process/send worker :finish)
    (receive [:done seen value] :when (= seen worker) (is (= :released-reconcile-owner value))
      (after 5000 (throw "resource fixture did not finish")))
    (receive [:orphan-resource] (is false) (after 0 (is true)))
    (finally
-    (erlang/send worker :finish)
+    (ec.runtime.process/send worker :finish)
     (when (Process/alive? pid) (stopped! pid srv))
     (retired! graph)))))

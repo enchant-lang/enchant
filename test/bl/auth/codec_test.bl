@@ -37,7 +37,7 @@
   (let [raw (sample "test001_basic.bc")
         tok (codec/decode raw)]
     ;; structure decoded as expected
-    (is (= 61 (erlang/byte_size (:data (:authority tok)))))
+    (is (= 61 (ec.str/byte-size (:data (:authority tok)))))
     (is (= 1 (count (:blocks tok))))
     (is (contains? (:proof tok) :secret))
     ;; byte-identical re-encoding
@@ -83,7 +83,7 @@
   (let [tok (codec/decode (sample "test001_basic.bc"))
         ids (codec/revocation-ids tok)]
     (is (= 2 (count ids)))
-    (is (every? (fn [id] (= 64 (erlang/byte_size id))) ids))
+    (is (every? (fn [id] (= 64 (ec.str/byte-size id))) ids))
     ;; the first revocation id, from samples.json test001:
     (is (= (hex->bytes
              (str "7595a112a1eb5b81a6e398852e6118b7f5b8cbbff452778e655100e5fb4faa8d"

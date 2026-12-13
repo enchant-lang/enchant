@@ -9,7 +9,7 @@
 ; (the two spellings evaluate identically on real maps).
 
 (ns deodorant.test
-  (:require [deodorant :as d] [bl.lint :as lint]))
+  (:require [ec.code.smell :as d] [bl.lint :as lint]))
 
 (defn- smell-named [n]
   (first (filter (fn [s] (= (:name s) n)) (d/all-smells))))
@@ -67,22 +67,22 @@
 ; ── rewrites (structural) ─────────────────────────────────────────────
 
 (deftest map-get-rewrites-to-idiomatic-forms
-  (is (= (d/deodorize '(Map/get req :opts))
+  (is (= (d/fix '(Map/get req :opts))
          '(:opts req)))
-  (is (= (d/deodorize '(Map/get req :opts {}))
+  (is (= (d/fix '(Map/get req :opts {}))
          '(get req :opts {})))
   ; fixed-point: inner rewrites first, the get-in rules collapse on
   ; the next pass
-  (is (= (d/deodorize '(Map/get (Map/get req :opts {}) :cache?))
+  (is (= (d/fix '(Map/get (Map/get req :opts {}) :cache?))
          '(get-in req [:opts :cache?])))
-  (is (= (d/deodorize '(:cache? (:opts req)))
+  (is (= (d/fix '(:cache? (:opts req)))
          '(get-in req [:opts :cache?]))))
 
 (deftest non-keyword-keys-are-untouched
-  (is (= (d/deodorize '(Map/get m k)) '(Map/get m k)))
-  (is (= (d/deodorize '(Map/get headers "authorization"))
+  (is (= (d/fix '(Map/get m k)) '(Map/get m k)))
+  (is (= (d/fix '(Map/get headers "authorization"))
          '(Map/get headers "authorization")))
-  (is (= (d/deodorize '(Map/get m (name k))) '(Map/get m (name k)))))
+  (is (= (d/fix '(Map/get m (name k))) '(Map/get m (name k)))))
 
 ; ── rewrites (by value) ───────────────────────────────────────────────
 
@@ -114,7 +114,7 @@
 
 (deftest fixer-splices-and-preserves-comments
   (let [src "(defn f [req]\n  ; this comment survives\n  (Map/get req :opts {}))\n\n; trailing note\n"
-        res (d/fix-source (d/all-rules) src)
+        res (d/fix-forms-source (d/all-rules) src)
         out (:source res)]
     (is (= (:changed res) 1))
     (is (String/contains? out "; this comment survives"))
@@ -124,7 +124,7 @@
 
 (deftest fixer-touches-only-smelled-spans
   (let [src "(defn a [m] (Map/get m :x))\n(defn b [m] (Map/get m k))\n"
-        res (d/fix-source (d/all-rules) src)]
+        res (d/fix-forms-source (d/all-rules) src)]
     ; the variable-key sibling is not a smell — byte-for-byte untouched
     (is (= (:changed res) 1))
     (is (String/contains? (:source res) "(:x m)"))
@@ -133,15 +133,15 @@
 (deftest fixer-ignores-delimiters-inside-strings
   ; the span scanner must not count parens inside a string literal
   (let [src "(defn h [m] (str (Map/get m :k) \"))))\"))\n"
-        res (d/fix-source (d/all-rules) src)]
+        res (d/fix-forms-source (d/all-rules) src)]
     (is (= (:changed res) 1))
     (is (String/contains? (:source res) "(:k m)"))
     (is (String/contains? (:source res) "\"))))\""))))
 
 (deftest fixer-is-idempotent
   (let [src   "(defn g [m] (:b (:a m)))\n"
-        once  (d/fix-source (d/all-rules) src)
-        twice (d/fix-source (d/all-rules) (:source once))]
+        once  (d/fix-forms-source (d/all-rules) src)
+        twice (d/fix-forms-source (d/all-rules) (:source once))]
     (is (= (:changed once) 1))
     (is (String/contains? (:source once) "(get-in m [:a :b])"))
     (is (= (:changed twice) 0))))
@@ -171,7 +171,7 @@
   (let [before (count (d/all-smells))]
     (d/defsmell inc-inc->plus-two :idiomatic (inc (inc ?x)) => (+ ?x 2))
     (is (= (count (d/all-smells)) (+ before 1)))
-    (is (= (d/deodorize '(inc (inc 5))) '(+ 5 2)))))
+    (is (= (d/fix '(inc (inc 5))) '(+ 5 2)))))
 
 ; ── MIGRATION: a smell whose target may not exist, and its second edit ──
 ;
@@ -200,8 +200,8 @@
     (is (some? (d/smell-match live '(old 1))))
     (is (nil? (d/smell-match dead '(old 1)))
         "an unmet prerequisite makes the rule inert")
-    (is (= '(new 1) (d/deodorize-with (list live) '(old 1))))
-    (is (= '(old 1) (d/deodorize-with (list dead) '(old 1)))
+    (is (= '(new 1) (d/fix-with (list live) '(old 1))))
+    (is (= '(old 1) (d/fix-with (list dead) '(old 1)))
         "and the fixer is a no-op, never a rewrite to an unresolvable word")))
 
 (deftest an-inert-migration-is-reported-skipped
@@ -270,11 +270,11 @@
   (let [s (smell-named 'drop-server-qualifier)]
     (is (some? s) "the shape migration registered through its own rule")
     (is (= '(defserver beat)
-           (d/deodorize-with (list s) '(srv/defserver beat))))
+           (d/fix-with (list s) '(srv/defserver beat))))
     (is (= '(defserver beat (tick 5))
-           (d/deodorize-with (list s) '(srv/defserver beat (tick 5)))))
+           (d/fix-with (list s) '(srv/defserver beat (tick 5)))))
     (is (= '(defserver beat (a 1) (b 2) (c 3) (d 4) (e 5) (f 6) (g 7))
-           (d/deodorize-with (list s)
+           (d/fix-with (list s)
                              '(srv/defserver beat (a 1) (b 2) (c 3) (d 4) (e 5) (f 6) (g 7))))))
   ; end-to-end through the trivia-preserving fixer, the one `bl fix` uses
   (let [res (d/fix-source-preserving

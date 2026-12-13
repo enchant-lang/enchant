@@ -10,20 +10,20 @@
  (let [raw (l/bytes [131 116 0 0 0 2 109 0 0 0 1 122 97 1 109 0 0 0 1 97 97 2])
        value {"a" 2 "z" 1} st (fj/open-fresh)]
   (try
-   (is (not= raw (erlang/term_to_binary value)))
+   (is (not= raw (ec.data.bytes/term-encode value)))
    (is (= value (l/checked-slot raw)))
    (fj/commit-raw! st [[:put "payload" raw]])
    (is (= raw (fj/raw-get st "payload")))
    (is (= value (l/checked-slot (fj/raw-get st "payload"))))
    (is (fails? #(l/checked-slot (codec/concat-bins [raw (l/bytes [106])]))))
-   (is (fails? #(l/checked-slot (erlang/term_to_binary
+   (is (fails? #(l/checked-slot (ec.data.bytes/term-encode
                                 {"large" (String/duplicate "x" 4096)} (list :compressed)))))
-   (is (fails? #(l/checked-slot (erlang/term_to_binary (erlang/self)))))
+   (is (fails? #(l/checked-slot (ec.data.bytes/term-encode (ec.runtime.process/self)))))
    (finally (s/close st)))))
 
 (deftest raw-pages-preserve-mixed-slot-bytes-and-resume-at-exact-keys
  (let [st (fj/open-fresh)
-       legacy (erlang/term_to_binary [42 :x/value (list 1 [2]) 1000000 false])
+       legacy (ec.data.bytes/term-encode [42 :x/value (list 1 [2]) 1000000 false])
        packed (slot/encode-slot [43 :x/value [1 (list 2)] 1000001 true])]
   (try
    (fj/commit-raw! st [[:put "a" legacy] [:put "b" packed] [:put "c" "opaque-slot"]])

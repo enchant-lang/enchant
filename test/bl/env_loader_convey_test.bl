@@ -1,7 +1,7 @@
 (ns env.loader-convey-test)
 
 (deftest source-resolution-rides-with-a-conveyed-worker-and-is-restored
- (let [root (str (System/tmp_dir!) "/convey-roots-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/convey-roots-" (ec.runtime.system/unique-id (list :positive)))
        file (str root "/convey/fixture.bl")
        agent (elem (Agent/start (fn [] :state)) 1)]
   (File/mkdir_p! (Path/dirname file))
@@ -24,14 +24,14 @@
              (doseq [k keys] (assert (= (list "caller") (Process/get k))))
              (throw "fixture failure")))]
     (doseq [k keys] (Process/put k (list "worker")))
-    (try (erlang/apply f (list nil)) (catch _ nil))
+    (try (ec.runtime.invoke/apply f (list nil)) (catch _ nil))
     (doseq [k keys] (is (= (list "worker") (Process/get k)))))
    (BeamLisp.Env/bind (dissoc before :loader-resolution :loader-ambient))
    (doseq [k keys] (is (nil? (Process/get k))))
    (finally (BeamLisp.Env/bind before)))))
 
 (deftest ambient-source-roots-cross-agent-boundaries-without-leaking
- (let [root (str (System/tmp_dir!) "/convey-ambient-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/convey-ambient-" (ec.runtime.system/unique-id (list :positive)))
        file (str root "/convey/ambient.bl")
        agent (elem (Agent/start (fn [] (Process/put :bl_ambient_dirs (list "worker-root")) :state)) 1)]
   (File/mkdir_p! (Path/dirname file))

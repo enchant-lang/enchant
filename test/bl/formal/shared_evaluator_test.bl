@@ -5,7 +5,7 @@
 
 (def events (atom []))
 (defn- counted [label action]
- (let [module (elem (erlang/fun_info t/rational :module) 1) pattern (tuple module :rational 2)]
+ (let [module (elem (ec.runtime.invoke/function-info t/rational :module) 1) pattern (tuple module :rational 2)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [value (action) calls (elem (erlang/trace_info pattern :call_count) 1)]
@@ -20,7 +20,7 @@
  (let [[data roots] (packet terms)] (e/graph-values data roots bindings options)))
 
 (defn- dispatch-count [label action]
- (let [module (elem (erlang/fun_info e/value :module) 1) pattern (tuple module :primitive-value 2)]
+ (let [module (elem (ec.runtime.invoke/function-info e/value :module) 1) pattern (tuple module :primitive-value 2)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [value (action) calls (elem (erlang/trace_info pattern :call_count) 1)]
@@ -57,7 +57,7 @@
               (t/uf "shared.unknown" [] t/Int []) (t/forall [binder] (t/eq binder (t/int 0)))]]
   (doseq [options [{} {:profile e/graph-profile}]]
    (let [result (evaluate terms {} options)]
-    (is (erlang/=:= (mapv #(e/value % {}) terms) (:values result)))
+    (is (ec.core.compare/= (mapv #(e/value % {}) terms) (:values result)))
     (is (= false (:compiler-proof-authority result)))
     (doseq [i (range (count terms))]
      (let [value (nth (:values result) i)]
@@ -74,7 +74,7 @@
                (t/all [a b]) (t/any [a b]) (t/all [a no b]) (t/any [a yes b])
                (t/implies no a) (t/implies a yes) (t/implies a b)]]
    (doseq [options [{} {:profile e/direct-numeric-graph-profile}]]
-    (is (erlang/=:= [(e/value term {})] (:values (evaluate [term] {} options))))))
+    (is (ec.core.compare/= [(e/value term {})] (:values (evaluate [term] {} options))))))
   (is (= [(e/unavailable {:unassigned "shared.b"})] (:values (evaluate [(t/all [a b])] {} {}))))))
 
 (deftest actual-normalizer-calls-show-shared-primitive-and-literal-reuse
@@ -144,7 +144,7 @@
   (is (= 1 (get-in admitted [:value :resources :rational-value-check-calls])))
   (doseq [bindings [{} {"shared.rational" {:formal/real [2 4]}} {"shared.rational" {:formal/real [1 0]}}
                     {"shared.rational" {:formal/real (list 1 3)}}]]
-   (is (erlang/=:= [(e/value x bindings) (e/value x bindings)]
+   (is (ec.core.compare/= [(e/value x bindings) (e/value x bindings)]
                   (:values (e/graph-values data roots bindings {:profile e/direct-numeric-graph-profile})))))))
 
 (deftest caller-views-and-flags-cannot-enter-the-private-primitive-path
@@ -168,7 +168,7 @@
    (doseq [message messages]
     (is (and (string? message) (String/contains? message "is not public"))))
    (swap! events conj {:label "language-privacy" :sdk-declaration :private :qualified-refusals (count messages)
-                       :native-bridge-exported (erlang/function_exported (BeamLisp.Emit/module_for "formal.evaluate") :primitive-value 2)})
+                       :native-bridge-exported (ec.runtime.invoke/exported? (BeamLisp.Emit/module_for "formal.evaluate") :primitive-value 2)})
    (when-let [path (System/get_env "ENCHANT_SHARED_PRIMITIVE_TRACE")]
     (File/write! path (json/encode {:events @events :compiler-proof-authority false} {:pretty 2}))))
   (let [noncanonical (graph/encode {:formal/term 1 :op :real :sort t/Real :args [] :data [2 4]})]
@@ -179,14 +179,14 @@
                [:resources :refusals 0 :reason :kind])))))
 
 (deftest scoped-sdk-callbacks-are-process-owned-and-retire
- (let [[data roots] (packet [(t/real 1 3)]) root (first roots) held (atom nil) parent (erlang/self)]
+ (let [[data roots] (packet [(t/real 1 3)]) root (first roots) held (atom nil) parent (ec.runtime.process/self)]
   (e/with-graph-point data roots {} {:profile e/direct-numeric-graph-profile}
    (fn [point]
     (reset! held point)
-    (erlang/spawn (fn [] (erlang/send parent [:foreign (try ((:resolve point) root) :unexpected (catch _ :refused))])))
+    (ec.runtime.process/start (fn [] (ec.runtime.process/send parent [:foreign (try ((:resolve point) root) :unexpected (catch _ :refused))])))
     (receive [:foreign reply] (is (= :refused reply)) (after 3000 (is false "foreign point did not reply")))
     (is (= (e/real 1 3) ((:resolve point) root)))
-    (is (thrown? ((:resolve point) (erlang/float root))))))
+    (is (thrown? ((:resolve point) (ec.core.number/float root))))))
   (is (thrown? ((:resolve @held) root)))
   (is (thrown? ((:resources @held))))
   (is (thrown? (e/with-graph-point data roots {} {} (fn [point] (reset! held point) (throw :consumer-failed)))))

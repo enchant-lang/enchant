@@ -44,7 +44,7 @@
           clause {:op :defn-clause :fname :answer :params (list) :guard nil :body node :ann {}}
           descriptor (anf/module :sys_ir_probe (list clause) [[:answer 0]] (list) {:file "irtest.bl"})
           mb (lower/descriptor->beam descriptor)]
-      (code/load_binary (elem mb 0) (erlang/binary_to_list "irtest.bl") (elem mb 1))
+      (code/load_binary (elem mb 0) (ec.data.bytes/to-list "irtest.bl") (elem mb 1))
       (is (= 42 (sys_ir_probe/answer)))
       (is (= :touched (ir/ann-get node :probe))))))
 

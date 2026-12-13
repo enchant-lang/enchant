@@ -35,7 +35,7 @@
       (is (= false (:compiled again)))
       (is (= (:key first) (:key again)))
       (is (= (get-in first [:verified :beams]) (get-in again [:verified :beams])))
-      (is (= false (erlang/module_loaded module)))
+      (is (= false (ec.runtime.invoke/loaded? module)))
       (is (= false (get-in again [:verified :native-admission])))
       ;; A real independent compilation remains available to the reproduction
       ;; stage; it must not consult the preceding stage's new cache entries.
@@ -47,7 +47,7 @@
     (fn [prepared]
      (let [changed (artifact! prepared d a)]
       (is (= true (:compiled changed)))
-      (is (= false (erlang/module_loaded module))))))
+      (is (= false (ec.runtime.invoke/loaded? module))))))
    (prepare file :Elixir.BeamLisp.CompilerCacheOtherFixture
     (fn [prepared]
      (is (= true (:compiled (artifact! prepared (Path/join root "other") d))))))
@@ -183,7 +183,7 @@
        source-b "(ns compiler.cache.fixture) (defn answer [] 42)"]
   (File/mkdir_p! root)
   (try
-   (is (= (erlang/byte_size source-a) (erlang/byte_size source-b)))
+   (is (= (ec.str/byte-size source-a) (ec.str/byte-size source-b)))
    (File/write! file source-a)
    (prepare file module
     (fn [prepared]
@@ -195,7 +195,7 @@
       (is (= :artifact-source-changed
              (try (artifact! prepared b a) nil (catch error (:kind (ex-data error))))))
       (is (= false (File/exists? b)))
-      (is (= false (erlang/module_loaded module))))))
+      (is (= false (ec.runtime.invoke/loaded? module))))))
    (finally (File/rm_rf! root)))))
 
 ; Existing unit-store owner tests. The target below writes inert fixture DATA;
@@ -213,7 +213,7 @@
  (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- inert-target [calls identity]
  (let [bytes-for (fn [selection]
-                  (erlang/term_to_binary [:unit-store-policy-fixture selection] (list :deterministic)))
+                  (ec.data.bytes/term-encode [:unit-store-policy-fixture selection] (list :deterministic)))
        product-name "owned-product.data"]
   {:identity identity
    :emit! (fn [_ directory selection]

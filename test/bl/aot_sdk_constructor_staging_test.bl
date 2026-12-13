@@ -1,6 +1,6 @@
 (ns aot-sdk-constructor-staging-test)
 
-(defmacro inspection-only [] (erlang/error :macro-kind-inspection-executed-body))
+(defmacro inspection-only [] (ec.core.condition/error :macro-kind-inspection-executed-body))
 
 (defn- fixture [action]
  (let [dir (str (System/get_env "HOME") "/tmp/sdk-constructor-"
@@ -17,8 +17,8 @@
 
 (defn- own-code-lease-count []
  (if (= :undefined (ets/whereis :beam_lisp_code_leases)) 0
-  (erlang/length (ets/match_object :beam_lisp_code_leases
-            (tuple (tuple :_ (erlang/self) :_) true)))))
+  (ec.core.seq/count (ets/match_object :beam_lisp_code_leases
+            (tuple (tuple :_ (ec.runtime.process/self) :_) true)))))
 
 (deftest ordinary-compilation-does-not-have-sdk-constructor-authority
  (is (= :inactive (BeamLisp.AOT/staged_macro_lookup "user" "when")))
@@ -27,9 +27,9 @@
 
 (deftest ordinary-macro-kind-inspection-never-invokes-the-expander
  (let [env (BeamLisp.Compiler/new_env "aot-sdk-constructor-staging-test")]
-  (is (= true (erlang/apply :Elixir.BeamLisp.Ns.Compiler :macro?
+  (is (= true (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Compiler :macro?
                 (list env "inspection-only"))))
-  (is (= false (erlang/apply :Elixir.BeamLisp.Ns.Compiler :macro?
+  (is (= false (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Compiler :macro?
                  (list env "not-a-declaration"))))))
 
 (deftest source-declaration-fold-uses-native-element-then-accumulator-order

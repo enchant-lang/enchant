@@ -14,8 +14,8 @@
 
 (def GS 29)
 (def RS 30)
-(def GS-STR (ec.bytes/to-string (ec.bytes/pack [:u8 GS])))
-(def RS-STR (ec.bytes/to-string (ec.bytes/pack [:u8 RS])))
+(def GS-STR (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 GS])))
+(def RS-STR (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 RS])))
 
 (def config (atom {}))
 (def inbox (atom []))      ; commands from HTTP handlers
@@ -39,7 +39,7 @@
                                  f {:tx tx :ts (quot (ec.kvm/now-ns) 1000000) :e e :a a :v v}]
                              (assoc j :tx tx :last f :facts (vec (take-last 500 (conj (:facts j) f)))))))]
     (when-let [dir (:state-dir @config)]
-      (try (ec.fs/append (str dir "/journal.edn") (str (pr-str (:last j)) "\n")) (catch e nil)))
+      (try (ec.io.fs/append (str dir "/journal.edn") (str (pr-str (:last j)) "\n")) (catch e nil)))
     (:last j)))
 
 (defn next-id! []
@@ -76,7 +76,7 @@
     id))
 
 (defn send! [vm text]
-  (ec.kvm/write (:in vm) (ec.bytes/pack [:bytes text])))
+  (ec.kvm/write (:in vm) (ec.data.bytes/pack [:bytes text])))
 
 (defn control! [vm line] (send! vm (str GS-STR line "\n")))
 
@@ -232,12 +232,12 @@
 
 (defn load-templates! []
   (let [dir (str (:state-dir @config) "/templates")
-        [ok entries] (ec.fs/ls-stat dir)]
+        [ok entries] (ec.io.fs/ls-stat dir)]
     (when (= ok :ok)
       (doseq [e entries]
         (let [meta (str dir "/" (:name e) "/meta.edn")]
-          (when (ec.fs/exists? meta)
-            (let [m (read-string (ec.fs/read meta))]
+          (when (ec.io.fs/exists? meta)
+            (let [m (read-string (ec.io.fs/read meta))]
               (swap! fleet assoc-in [:templates (:name m)] m))))))))
 
 ;; Build a template from Nix store paths in a child process.
@@ -254,7 +254,7 @@
                    {:template-name name
                     :fork-waiting (fn [snap ms]
                                     (let [m {:name name :snap snap :paths paths :warm warm :created (ec.kvm/now-ns)}]
-                                      (ec.fs/write (str out "/meta.edn") (pr-str m))
+                                      (ec.io.fs/write (str out "/meta.edn") (pr-str m))
                                       (swap! fleet assoc-in [:templates name] m)
                                       (fact! name :template/ready snap)
                                       (log! "template" name "ready")))})))
@@ -404,7 +404,7 @@
         (swap! px (fn [p] (proxy/on-readable p fd policy-of on-net-fact)))
         (let [b (ec.kvm/read-nb fd 65536)]
           (when (and (not= b :eof) (pos? (count b)))
-            (consume (get by-fd fd) (ec.bytes/to-string b))))))))
+            (consume (get by-fd fd) (ec.data.bytes/to-string b))))))))
 
 (def last-publish (atom 0))
 (def last-housekeeping (atom 0))
@@ -423,7 +423,7 @@
 
 (defn start! [opts]
   (reset! config opts)
-  (doseq [d ["forks" "kept" "jobs" "templates"]] (ec.fs/mkdir-p (str (:state-dir opts) "/" d)))
+  (doseq [d ["forks" "kept" "jobs" "templates"]] (ec.io.fs/mkdir-p (str (:state-dir opts) "/" d)))
   (load-templates!)
   (swap! fleet assoc :template (or (template-snap (:template-name opts)) (:template opts))
          :template-name (:template-name opts))

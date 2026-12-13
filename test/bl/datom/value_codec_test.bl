@@ -20,7 +20,7 @@
   (= v (datom.value-codec/decode (datom.value-codec/encode v))))
 
 (defn- lane-of [v]
-  (erlang/hd (erlang/binary_to_list (datom.value-codec/encode v))))
+  (ec.core.seq/first (ec.data.bytes/to-list (datom.value-codec/encode v))))
 
 ;; ── the fixed-width integer lanes ───────────────────────────────────
 
@@ -136,7 +136,7 @@
   ; composite value is no different from an integer here.
   (is (datom-roundtrips? [1 :doc/body {:blocks [{:type :h1 :text "T"}]} 3 true]))
   (is (datom-roundtrips? [1 :tag #{:a :b} 3 true]))
-  (is (datom-roundtrips? [1 :blob (erlang/list_to_binary (to-list [16 0])) 3 true]))
+  (is (datom-roundtrips? [1 :blob (ec.data.bytes/from-iolist (to-list [16 0])) 3 true]))
   (is (datom-roundtrips? [1 :kw :db.type/ref 3 true])))
 
 (deftest a-user-value-shaped-like-a-datom-still-round-trips
@@ -156,14 +156,14 @@
   ; Totality: the lane has two failure shapes (an attribute name past 255
   ; bytes, an e/tx past i64) and both must degrade to ESC rather than
   ; truncate. A truncated entity id is silent corruption.
-  (let [long-a (keyword (erlang/list_to_binary
+  (let [long-a (keyword (ec.data.bytes/from-iolist
                            (to-list (mapcat (fn [_] [240 159 152 128]) (range 100)))))
-        big (erlang/bsl 1 70)]
+        big (ec.core.number/shift-left 1 70)]
     ; 100 emoji: 100 CHARACTERS (an Erlang atom allows 255) but 400 BYTES, which
     ; is what the lane's one-byte length field cannot hold. This is the only way
     ; the guard is reachable — a keyword is at most 255 characters, so an
     ; attribute name can exceed 255 bytes only by being multi-byte.
-    (is (> (erlang/byte_size (str long-a)) 255))
+    (is (> (ec.str/byte-size (str long-a)) 255))
     (is (= datom.value-codec/LANE-ESC
            (datom.value-codec/byte-at
              (datom.value-codec/encode-datom [1 long-a "v" 1 true]) 0)))
@@ -181,9 +181,9 @@
   ; 131 every legacy row would decode as garbage.
   (is (= [1 :a "x" 2 true]
          (datom.value-codec/decode-slot
-           (erlang/term_to_binary [1 :a "x" 2 true]))))
-  (is (= 42 (datom.value-codec/decode-slot (erlang/term_to_binary 42))))
-  (is (= :kw (datom.value-codec/decode-slot (erlang/term_to_binary :kw))))
+           (ec.data.bytes/term-encode [1 :a "x" 2 true]))))
+  (is (= 42 (datom.value-codec/decode-slot (ec.data.bytes/term-encode 42))))
+  (is (= :kw (datom.value-codec/decode-slot (ec.data.bytes/term-encode :kw))))
   (is (nil? (datom.value-codec/decode-slot nil)))
   (is (not= datom.value-codec/LEGACY-ETF datom.value-codec/LANE-DATOM)))
 

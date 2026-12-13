@@ -4,11 +4,11 @@
 (defn- worker-loop [lease handle]
  (receive
   [:execute from ref f]
-   (do (erlang/send from (tuple ref (try (f lease handle) (catch e {:error (:kind (ex-data e))}))))
+   (do (ec.runtime.process/send from (tuple ref (try (f lease handle) (catch e {:error (:kind (ex-data e))}))))
        (worker-loop lease handle))
   :stop (do (owners/unregister! handle) (BeamLisp.Env/release_code! lease) :ok)))
 (defn- start-owner [app]
- (let [parent (erlang/self) ref (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) ref (ec.runtime.process/make-ref)
        graph (generation/prepare! {:application-id app
                :sources {"registry.owner.fixture" "(ns registry.owner.fixture) (defn value [] :retained)"}})
        module (first (:modules graph))
@@ -20,8 +20,8 @@
                (spawn
                 (fn []
                  (let [lease (BeamLisp.Env/retain_generation_code! graph)
-                       handle (owners/register! (erlang/self) :server lease {:module module} (elem lease 2))]
-                  (erlang/send parent (tuple ref handle))
+                       handle (owners/register! (ec.runtime.process/self) :server lease {:module module} (elem lease 2))]
+                  (ec.runtime.process/send parent (tuple ref handle))
                   (worker-loop lease handle))))))
        monitor (Process/monitor pid)]
   (try
@@ -33,12 +33,12 @@
              (after 5000 (Process/exit pid :kill) (throw (ex-info "Test owner did not start" {}))))}
    (finally (Process/demonitor monitor (list :flush))))))
 (defn- execute [owner f]
- (let [ref (erlang/make_ref)]
-  (erlang/send (:pid owner) [:execute (erlang/self) ref f])
+ (let [ref (ec.runtime.process/make-ref)]
+  (ec.runtime.process/send (:pid owner) [:execute (ec.runtime.process/self) ref f])
   (receive [r result] :when (= r ref) result (after 5000 :timeout))))
 (defn- stop-owner [owner]
  (let [pid (:pid owner) ref (Process/monitor pid)]
-  (erlang/send pid :stop)
+  (ec.runtime.process/send pid :stop)
   (receive [:DOWN r :process _ _] :when (= r ref) :ok (after 5000 :timeout))
   ;; prepare! reuses one real graph for the cohort; retire after its last role.
   (let [page (owners/page (get-in owner [:graph :application-id]) nil 1000)]
@@ -91,7 +91,7 @@
     (is (= :current (:status (owners/recheck! receipt))))
     (is (= :stale (:status (owners/recheck! (update receipt :registrations pop)))))
     (is (= :stale (:status (owners/recheck! (assoc receipt :registrations (vec (repeat 5 (first (:registrations receipt)))))))))
-    (is (= :stale (:status (owners/recheck! (assoc-in receipt [:registrations 0 :proof-id] (erlang/make_ref))))))
+    (is (= :stale (:status (owners/recheck! (assoc-in receipt [:registrations 0 :proof-id] (ec.runtime.process/make-ref))))))
     (is (= :stale (:status (owners/page "registry-unrelated" (:cursor first-page) 2))))
     (is (= :invalid-inventory-page (try (owners/page app nil 0) nil (catch e (:kind (ex-data e))))))
     (is (= :invalid-inventory-page (try (owners/page app nil 1001) nil (catch e (:kind (ex-data e))))))
@@ -110,37 +110,37 @@
                :sources {"registry.wrong.fixture" "(ns registry.wrong.fixture) (defn value [] :other)"}})]
   (try
    (is (= old (execute owner (fn [lease _]
-                              (owners/register! (erlang/self) :server lease {:module (:module owner)} (elem lease 2))))))
+                              (owners/register! (ec.runtime.process/self) :server lease {:module (:module owner)} (elem lease 2))))))
    (is (= :wrong-owner (try (owners/unregister! old) nil (catch e (:kind (ex-data e))))))
    (is (= :wrong-owner (:kind (GenServer/call owners/NAME [:unregister old]))))
    (doseq [bad [nil {} {:pid :not-a-pid} {:pid (:pid owner) :kind :server}]]
     (is (= :invalid-owner-registration (:kind (GenServer/call owners/NAME [:register bad])))))
    (is (= :unknown-owner-registry-message (:kind (GenServer/call owners/NAME [:wrong-shape]))))
    (is (= :invalid-owner-handle (:error (execute owner (fn [_ handle] (owners/unregister! (dissoc handle :proof-id)))))))
-   (is (= :invalid-owner-handle (:error (execute owner (fn [_ handle] (owners/unregister! (assoc handle :proof-id (erlang/make_ref))))))))
+   (is (= :invalid-owner-handle (:error (execute owner (fn [_ handle] (owners/unregister! (assoc handle :proof-id (ec.runtime.process/make-ref))))))))
    (is (= :current (:status (owners/recheck! (:receipt (owners/page app nil 1))))))
    (is (= :expired-owner-code-lease
           (:error (execute owner (fn [lease _]
-                                   (owners/register! (erlang/self) :server
-                                     (tuple (elem lease 0) (erlang/self) (erlang/make_ref)) {} (elem lease 2)))))))
+                                   (owners/register! (ec.runtime.process/self) :server
+                                     (tuple (elem lease 0) (ec.runtime.process/self) (ec.runtime.process/make-ref)) {} (elem lease 2)))))))
    (is (= :owner-application-conflict
           (:error (execute owner (fn [lease _]
                                    (generation/with! wrong
                                     (fn []
                                      (let [other (BeamLisp.Env/retain_generation_code! wrong)]
                                       (try
-                                       (owners/register! (erlang/self) :server other {} (elem other 2))
+                                       (owners/register! (ec.runtime.process/self) :server other {} (elem other 2))
                                        (finally (BeamLisp.Env/release_code! other)))))))))))
-   (let [collector (Process/whereis owners/NAME) state (erlang/apply :sys :get_state (list collector))
+   (let [collector (Process/whereis owners/NAME) state (ec.runtime.invoke/apply :sys :get_state (list collector))
          ref (get-in state [:pids (:pid owner) :ref])]
-    (is (erlang/is_reference ref))
-    (erlang/send collector (tuple :DOWN ref :process (:pid owner) :spoofed))
-    (erlang/apply :sys :get_state (list collector))
+    (is (ec.runtime.process/ref? ref))
+    (ec.runtime.process/send collector (tuple :DOWN ref :process (:pid owner) :spoofed))
+    (ec.runtime.invoke/apply :sys :get_state (list collector))
     (is (= 1 (get-in (owners/page app nil 1) [:receipt :total]))))
    (let [receipt (:receipt (owners/page app nil 1))
          replacement (execute owner (fn [lease handle]
                                       (owners/unregister! handle)
-                                      (owners/register! (erlang/self) :server lease {:module (:module owner)} (elem lease 2))))]
+                                      (owners/register! (ec.runtime.process/self) :server lease {:module (:module owner)} (elem lease 2))))]
     (is (not= (:ticket old) (:ticket replacement)))
     (is (= :absent (:status (execute owner (fn [_ handle] (owners/unregister! handle))))))
     (is (= :stale (:status (owners/recheck! receipt))))
@@ -151,7 +151,7 @@
  (let [app "registry-close-recovery" owner (start-owner app)
        before (:receipt (owners/page app nil 1)) collector (Process/whereis owners/NAME)]
   (try
-   (erlang/apply :sys :suspend (list collector))
+   (ec.runtime.invoke/apply :sys :suspend (list collector))
    (is (= :pending (:status (execute owner (fn [_ handle] (owners/unregister! handle))))))
    (is (Process/alive? (:pid owner)))
    (is (= :stale (:status (owners/recheck! before))))
@@ -163,5 +163,5 @@
     (is (= :current (:status (owners/recheck! (:receipt after)))))
     (is (Process/alive? (:pid owner))))
    (finally
-    (when (Process/alive? collector) (erlang/apply :sys :resume (list collector)))
+    (when (Process/alive? collector) (ec.runtime.invoke/apply :sys :resume (list collector)))
     (stop-owner owner)))))

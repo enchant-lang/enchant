@@ -169,7 +169,7 @@
 (defn cmd-nix [args]
   (let [[file sub k] args]
     (when-not file (println "usage: ecctl nix <file.nix> [get a.b | emit]") (ec.sys/exit 2))
-    (let [data (nix/parse (ec.fs/read file))]
+    (let [data (nix/parse (ec.io.fs/read file))]
       (case sub
         "get" (println (nix/emit (get-in data (str/split (or k "") #"\."))))
         "emit" (println (nix/emit data))
@@ -194,7 +194,7 @@
         (let [nix-out (comp/emit-nixos-module spec src)]
           (if out-path
             (do
-              (ec.fs/write out-path nix-out)
+              (ec.io.fs/write out-path nix-out)
               (println-loom [:row {:look [:row :gap :none]}
                              [:span {:look {:tone :success}} "✓ Verified & compiled "]
                              [:span {:look {:type :heading :tone :success}} src]
@@ -232,7 +232,7 @@
                     " | " running "/" (count svcs) " active"
                     " | tx=#" (or (:tx d) 0)
                     " | up=" (quot (or (:uptime-ms d) 0) 1000) "s"))
-      (ec.proc/sleep 2000)
+      (ec.runtime.process/sleep 2000)
       (recur))))
 
 (defn main []
@@ -268,8 +268,8 @@
       (= op "facts") (cmd-facts (first rest-args))
       (= op "logs") (if-let [n (first rest-args)]
                       (let [p (str (log-dir) "/" n ".log")]
-                        (if (ec.fs/exists? p)
-                          (print (ec.fs/read p))
+                        (if (ec.io.fs/exists? p)
+                          (print (ec.io.fs/read p))
                           (println "no log file:" p)))
                       (do (println "usage: ecctl logs NAME") (ec.sys/exit 2)))
       (= op "nix") (cmd-nix rest-args)

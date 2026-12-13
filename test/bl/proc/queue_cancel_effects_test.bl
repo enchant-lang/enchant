@@ -31,10 +31,10 @@
 (defn refusal [f job]
  (try (q/cancel! (:server f) (:db/id job)) nil (catch e (:kind (ex-data e)))))
 (defn await-settlement [f jobs]
- (let [deadline (+ (erlang/monotonic_time :millisecond) 10000)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop []
    (cond (every? (fn [[mode job]] (= (if (= mode :complete) :failed :held) (:job/state (row f job)))) jobs) true
-         (>= (erlang/monotonic_time :millisecond) deadline) (throw "Native cancellation fixtures did not settle")
+         (>= (ec.core.time/monotonic-time :millisecond) deadline) (throw "Native cancellation fixtures did not settle")
          :else (do (Process/sleep 1) (recur))))))
 
 (deftest cancellation-refuses-held-and-queued-unresolved-provider-effects
@@ -62,7 +62,7 @@
       (is (nil? (:job/ticket cancelled)))))
     (let [job (enqueue f :unsubmitted nil) cancelled (q/cancel! (:server f) (:db/id job))]
      (is (= :cancelled (:job/state cancelled))) (is (empty? (:job/effects cancelled))))
-    (let [job (enqueue f :running nil) claimed (q/claim! (:conn f) job (erlang/system_time :millisecond) 60000)]
+    (let [job (enqueue f :running nil) claimed (q/claim! (:conn f) job (ec.core.time/system-time :millisecond) 60000)]
      (is claimed)
      (is (try (q/cancel! (:server f) (:db/id job)) false (catch _ true)))
      (is (= claimed (row f job)))))

@@ -5,7 +5,7 @@
  (compiler/compile (BeamLisp.Reader/read_one source) (compiler/new-env "user")))
 (defn- interpret [source] (BeamLisp.AOT/interpret_constructor! (node source) {} {}))
 (defn- native [source]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ConstructorException." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ConstructorException." (ec.runtime.system/unique-id (list :positive))))
    (node source)))
 (defn- failure [source]
  (try (interpret source) nil (catch error (ex-data error))))
@@ -51,15 +51,15 @@
    (let [error (failure source)]
     (is (= :constructor-machine-refused (:kind error)))
     (is (= {:remote [:erlang :put 2]} (:detail error)))))
-  (is (= :undefined (erlang/get :constructor-exception-effect)))
-  (is (= :undefined (erlang/get :constructor-exception-cleanup)))
+  (is (= :undefined (ec.runtime.process/pdict-get :constructor-exception-effect)))
+  (is (= :undefined (ec.runtime.process/pdict-get :constructor-exception-cleanup)))
   (is (= false (File/exists? path)))))
 
 (deftest a-machine-failure-in-a-native-helper-callback-is-terminal
  (let [error (failure "(try (mapv (fn [x] (erlang/put :constructor-exception-callback x)) [1]) (catch error 42) (finally (erlang/throw :masked)))")]
   (is (= :constructor-machine-refused (:kind error)))
   (is (= {:remote [:erlang :put 2]} (:detail error)))
-  (is (= :undefined (erlang/get :constructor-exception-callback)))))
+  (is (= :undefined (ec.runtime.process/pdict-get :constructor-exception-callback)))))
 
 (deftest recursive-budget-failure-cannot-turn-into-a-successful-source-value
  (let [call {:op :remote :mod :constructor_exception_budget :fun :loop :args (list)}
@@ -129,13 +129,13 @@
        expression (assoc (node "(try 0 (catch ArgumentError error 42))") :body
                     (a/remote :erlang :raise (list (literal :error) (literal :badarg) frames)))]
   (try
-   (erlang/put :constructor_exception_format_calls 0)
+   (ec.runtime.process/pdict-put :constructor_exception_format_calls 0)
    (is (= 42 (lower/eval-anf :Elixir.ConstructorNativeFormatControl expression)))
-   (is (= 1 (erlang/get :constructor_exception_format_calls)))
-   (erlang/put :constructor_exception_format_calls 0)
+   (is (= 1 (ec.runtime.process/pdict-get :constructor_exception_format_calls)))
+   (ec.runtime.process/pdict-put :constructor_exception_format_calls 0)
    (is (= 42 (BeamLisp.AOT/interpret_constructor! expression {} {})))
-   (is (= 0 (erlang/get :constructor_exception_format_calls)))
-   (finally (erlang/erase :constructor_exception_format_calls)
+   (is (= 0 (ec.runtime.process/pdict-get :constructor_exception_format_calls)))
+   (finally (ec.runtime.process/clear-local :constructor_exception_format_calls)
             (code/purge module) (code/delete module)))))
 
 (deftest exception-witnesses-validate-raw-fields-without-changing-public-data
@@ -149,11 +149,11 @@
   (is (= :unsafe-first-order-data
          (try (BeamLisp.AOT/interpret_constructor! (a/lit exception) {} {:exceptions {exception true}}) nil
            (catch error (:kind (ex-data error)))))))
- (let [callback (fn [] (erlang/put :constructor-exception-forged-callback true))
+ (let [callback (fn [] (ec.runtime.process/pdict-put :constructor-exception-forged-callback true))
        forged (maps/put :__struct__ :ConstructorForeignException {:__exception__ true :callback callback})
        proof {:callables {} :recipes {} :recipe-frame nil :exceptions {forged true}}]
-  (is (erlang/is_function (maps/get :callback forged)))
+  (is (ec.core.type/fn? (maps/get :callback forged)))
   (is (= :unsafe-first-order-data
          (try (BeamLisp.CompilerData/constructor_data_cost! forged proof) nil
            (catch error (:kind (ex-data error))))))
-  (is (= :undefined (erlang/get :constructor-exception-forged-callback)))))
+  (is (= :undefined (ec.runtime.process/pdict-get :constructor-exception-forged-callback)))))

@@ -82,12 +82,12 @@
 (deftest accepted-native-finalization-outlives-submitter-and-uses-exact-reply-tag
  (let [source (fj/open-fresh) destination (s/fresh-path ".checkpoint-thread")
        cursor (s/capture-checkpoint! source) artifact (s/begin-checkpoint! cursor destination)
-       parent (erlang/self) tag (erlang/make_ref) unrelated (erlang/make_ref)]
+       parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref) unrelated (ec.runtime.process/make-ref)]
   (try
    (drain artifact {})
-   (erlang/send parent [unrelated :unrelated-message])
-   (let [p (erlang/spawn (fn []
-                         (erlang/send parent [:submitted (fj/fjall-checkpoint-finish (:handle artifact) parent tag)])))]
+   (ec.runtime.process/send parent [unrelated :unrelated-message])
+   (let [p (ec.runtime.process/start (fn []
+                         (ec.runtime.process/send parent [:submitted (fj/fjall-checkpoint-finish (:handle artifact) parent tag)])))]
     (receive [:submitted accepted] (is (= :accepted accepted)) (after 5000 (is false)))
     (receive [reply-tag value] :when (= reply-tag tag)
              (is (= destination (elem value 0))) (after 10000 (is false)))

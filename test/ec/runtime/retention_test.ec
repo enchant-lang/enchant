@@ -1,7 +1,7 @@
 (ns ec.runtime.retention-test
-  (:require [ec.mem.scope :as scope]
-            [ec.logic.evidence :as evidence]
-            [ec.logic.version-space :as space]))
+  (:require [ec.runtime.memory.scope :as scope]
+            [ec.code.logic.evidence :as evidence]
+            [ec.code.logic.version-space :as space]))
 
 (let [before (:live-atoms (ec.mem/stats))
       fact (letfn [(f [n] (if (zero? n) 1 (* n (f (dec n)))))] f)]

@@ -29,7 +29,7 @@
 
 (heading "── the store is a parameter ──")
 
-(def db-path (str "/tmp/example-datom-" (erlang/unique_integer (to-list [:positive])) ".fjall"))
+(def db-path (str "/tmp/example-datom-" (ec.runtime.system/unique-id (to-list [:positive])) ".fjall"))
 
 (def conn
   (datom/connect-with
@@ -110,7 +110,7 @@
 (defn- byte-order
   [a b]
   (let [x (datom.codec/encode-value a) y (datom.codec/encode-value b)]
-    (cond (erlang/< x y) "<" (erlang/> x y) ">" :else "=")))
+    (cond (ec.core.compare/< x y) "<" (ec.core.compare/> x y) ">" :else "=")))
 
 (defn- compare-row
   [a b]
@@ -155,7 +155,7 @@
 
 (heading "── the whole stack ──")
 
-(println "  priv/lib/datom/*.bl            17 files   the database")
+(println "  packages/datom/src/datom/*.bl            17 files   the database")
 (println "  native/datom_fjall/src     1 crate    transactions, durability")
 (println "  Elixir modules for datom   0")
 (println "")

@@ -1,7 +1,7 @@
 (ns system.publication-result-test
  (:require [system.publication :as publication] [proc.message-domain :as domain] [env]))
 (defn- fixture []
- (let [namespace (str "publication.result.p" (erlang/unique_integer (list :positive)))]
+ (let [namespace (str "publication.result.p" (ec.runtime.system/unique-id (list :positive)))]
   (env/eval (str "(ns " namespace ") (defn identity-value [x] x)")) namespace))
 
 (deftest actual-declarations-produce-a-qualified-read-with-no-admission
@@ -28,7 +28,7 @@
        first-entry (first entries)
        callback (BeamLisp.Env/fetch_exact! namespace name)
        environment (BeamLisp.Env/with_ns namespace #(BeamLisp.Env/capture_native_context!))
-       altered (erlang/setelement 4 first-entry
+       altered (ec.core.tuple/replace-at-1 4 first-entry
                  (assoc (elem first-entry 3) :body {:op :unsupported-publication-expression}))]
   (try
    (BeamLisp.Env/put_ns_definition namespace name (list altered))

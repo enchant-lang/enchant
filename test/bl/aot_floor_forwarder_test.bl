@@ -7,6 +7,6 @@
     (is (= :mutable-forwarder (:role metadata)))
     (is (= "multi" (:forwarder-namespace metadata)))
     (is (= :Elixir.BeamLisp.Ns.Body.Multi
-           (get (:forwarder-routes metadata) (erlang/list_to_tuple (list :derive 2)))))
+           (get (:forwarder-routes metadata) (ec.core.tuple/from-list (list :derive 2)))))
     (is (some? (:declarations metadata)))
     (is (some? (:callable-kinds metadata)))))

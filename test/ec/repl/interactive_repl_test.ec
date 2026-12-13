@@ -1,7 +1,7 @@
 (ns test.ec.repl.interactive-repl-test
-  (:require [ec.repl.core :as repl]
-            [ec.repl.debugger :as dbg]
-            [ec.repl.inspector :as insp]))
+  (:require [ec.dev.repl.core :as repl]
+            [ec.dev.repl.debugger :as dbg]
+            [ec.dev.repl.inspector :as insp]))
 
 (defn assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -35,11 +35,11 @@
 
 (assert-true! "dir finds double-inc"
               (boolean (some (fn [s] (= s "double-inc")) (repl/dir "test.ec.repl.interactive-repl-test"))))
-(assert-true! "dir on native prefix ec.net"
-              (boolean (some (fn [s] (= s "listen-unix")) (repl/dir "ec.net"))))
+(assert-true! "dir on native prefix ec.io.net"
+              (boolean (some (fn [s] (= s "listen-unix")) (repl/dir "ec.io.net"))))
 (assert-true! "apropos finds builtins and vars"
               (and (boolean (some (fn [h] (= (:name h) "double-inc")) (repl/apropos "double-inc")))
-                   (boolean (some (fn [h] (= (:qname h) "ec.net/listen-unix")) (repl/apropos "listen-unix")))))
+                   (boolean (some (fn [h] (= (:qname h) "ec.io.net/listen-unix")) (repl/apropos "listen-unix")))))
 (assert-true! "find-doc searches docstrings"
               (boolean (some (fn [h] (= (:qname h) "test.ec.repl.interactive-repl-test/double-inc"))
                              (repl/find-doc "Double x"))))
@@ -128,8 +128,8 @@
                   :frame-id fid
                   :code     "(defn buggy-pick [items idx] (let [offset 10] (+ offset (if (< idx (count items)) (nth items idx) 0))))"})]
     (assert-eq! "eval-in-frame sees let-bound offset + idx" (:value probe) 19)
-    (assert-true! "capture-example synthesized wb/defexample"
-                  (ec.str/contains? (:form cap) "wb/defexample"))
+    (assert-true! "capture-example synthesized ec.dev.test/defexample"
+                  (ec.str/contains? (:form cap) "ec.dev.test/defexample"))
     (assert-eq! "restarted frame completed" (:status fixed) :ok)
     (assert-eq! "buggy-pick([1 2], 9) now returns 10" (:value fixed) 10)))
 
@@ -137,15 +137,15 @@
 
 (let [tmp-file (str "/tmp/ec_repl_save_test_" (ec.sys/unique-id) ".ec")]
   (try
-    (ec.fs/write tmp-file "(ns demo.saved)\n\n(defn calc [x] (+ x 1))\n")
+    (ec.io.fs/write tmp-file "(ns demo.saved)\n\n(defn calc [x] (+ x 1))\n")
     (ec.eval/eval-captured "demo.saved" "(defn calc [x] (* x 10))")
     (let [saved (repl/save-def! "demo.saved/calc" {:file tmp-file})
-          disk  (ec.fs/read tmp-file)]
+          disk  (ec.io.fs/read tmp-file)]
       (assert-eq! "save-def ok" (:ok saved) true)
       (assert-eq! "save-def action replace" (:action saved) :replace)
       (assert-true! "disk file updated with new defn" (ec.str/contains? disk "(* x 10)")))
     (finally
-      (when (ec.fs/exists? tmp-file) (ec.fs/rm tmp-file)))))
+      (when (ec.io.fs/exists? tmp-file) (ec.io.fs/rm tmp-file)))))
 
 (let [fk (repl/fork! "(def only-in-fork 999) (+ only-in-fork 1)")]
   (assert-eq! "fork result ok" (:ok (:result fk)) true)
@@ -158,43 +158,43 @@
       original "(ns guarded)\n(defn charge [n] (+ n 1))\n"
       safe "(defn charge [n] (+ n 2))"]
   (try
-    (ec.fs/write path original)
+    (ec.io.fs/write path original)
     (let [trial (repl/save-def! "guarded/charge" {:file path :code safe :dry-run true})
           refused (repl/save-def! "guarded/charge" {:file path :code "(defn charge [n] (/ 15 n))"})]
       (assert (:ok trial))
       (assert (= :rejected (:error refused)))
-      (assert (= original (ec.fs/read path)))
-      (ec.fs/write path (str original "; concurrent edit\n"))
+      (assert (= original (ec.io.fs/read path)))
+      (ec.io.fs/write path (str original "; concurrent edit\n"))
       (assert (= :stale-source (:error (repl/save-def! "guarded/charge"
                                           {:file path :code safe :basis (:basis trial)}))))
-      (assert (= (str original "; concurrent edit\n") (ec.fs/read path))))
-    (finally (ec.fs/rm path))))
+      (assert (= (str original "; concurrent edit\n") (ec.io.fs/read path))))
+    (finally (ec.io.fs/rm path))))
 
-(require '[ec.repl.reload :as reload])
-(let [dir (str "/tmp/ec-reload-" (ec.time/mono :nanosecond))
+(require '[ec.dev.repl.reload :as reload])
+(let [dir (str "/tmp/ec-reload-" (ec.core.time/mono :nanosecond))
       a (str dir "/a.ec.org") b (str dir "/b.ec")
       doc (fn [n] (str "* Résumé\n#+begin_src enchant\n(ns ^:native reload.a)\n"
                        "(def cache (atom 14))\n(defn amount [x] (+ x " n "))\n#+end_src\n"))
       src (fn [expr] (str "(ns reload.b)\n(defn total [x] " expr ")\n"))
       call (fn [] (:value (ec.eval/eval-captured "reload.b" "(total 2)")))]
   (try
-    (ec.fs/mkdir-p dir)
-    (ec.fs/write a (doc 1))
-    (ec.fs/write b (src "(reload.a/amount x)"))
+    (ec.io.fs/mkdir-p dir)
+    (ec.io.fs/write a (doc 1))
+    (ec.io.fs/write b (src "(reload.a/amount x)"))
     (ec.sys/load-file a)
     (ec.sys/load-file b)
     (assert (= 3 (call)))
     (ec.eval/eval-captured "reload.a" "(reset! cache 55)")
     (assert (= 0 (:definitions (reload/reload-files! [a b]))))
-    (ec.fs/write a (doc 5))
-    (ec.fs/write b (src "(/ 15 x)"))
+    (ec.io.fs/write a (doc 5))
+    (ec.io.fs/write b (src "(/ 15 x)"))
     (assert (= :refused (try (reload/reload-files! [a b]) :accepted (catch _ :refused))))
     (assert (= 3 (call)))
-    (ec.fs/write b (src "(inc (reload.a/amount x))"))
+    (ec.io.fs/write b (src "(inc (reload.a/amount x))"))
     (assert (= 2 (:definitions (reload/reload-files! [a b]))))
     (assert (= 8 (call)))
     (assert (= 55 (:value (ec.eval/eval-captured "reload.a" "@cache"))))
     (let [save (repl/save-def! "reload.a/amount" {:file a :code "(defn amount [x] (+ x 6))"})]
       (assert (:ok save))
-      (assert (= (doc 6) (ec.fs/read a))))
-    (finally (ec.fs/rm-rf dir))))
+      (assert (= (doc 6) (ec.io.fs/read a))))
+    (finally (ec.io.fs/rm-rf dir))))

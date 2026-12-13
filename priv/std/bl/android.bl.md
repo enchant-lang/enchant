@@ -90,7 +90,7 @@ because nothing else needs to be.
 (defn priv
   "beam-lisp's own priv/, where the Android layer (Kotlin, NIF, manifest) ships."
   []
-  (erlang/list_to_binary (code/priv_dir :beam_lisp)))
+  (ec.data.bytes/from-iolist (code/priv_dir :beam_lisp)))
 
 (defn sdk [] (env-or "ANDROID_HOME" (Path/join (home) "Android/Sdk")))
 (defn ndk [] (Path/join (list (sdk) "ndk" ndk-version)))
@@ -170,9 +170,9 @@ naming the step and the tail of its output — never a stack trace through here.
                      (list (tuple :env (apply list (map (fn [[k v]] (tuple k v)) (:env opts)))))
                      (list)))
          r (System/cmd cmd (apply list args) (apply list o))]
-     {:ok? (= 0 (erlang/element 2 r))
-      :status (erlang/element 2 r)
-      :out (erlang/element 1 r)
+     {:ok? (= 0 (ec.core.tuple/element-at-1 2 r))
+      :status (ec.core.tuple/element-at-1 2 r)
+      :out (ec.core.tuple/element-at-1 1 r)
       :cmd (join " " (vec (cons cmd args)))})))
 
 (defn- tail [s n]
@@ -195,18 +195,18 @@ naming the step and the tail of its output — never a stack trace through here.
   (let [beam (Path/join outdir (str (Path/basename (Path/rootname src)) ".beam"))
         stamp (str beam ".input")
         identity (crypto/hash :sha256
-                   (erlang/term_to_binary [(File/read! src) (erlang/system_info :version)]))]
+                   (ec.data.bytes/term-encode [(File/read! src) (ec.runtime.system/info :version)]))]
     (File/mkdir_p! outdir)
     (when-not (and (File/regular? beam) (File/regular? stamp)
-                   (= (erlang/term_to_binary [identity (crypto/hash :sha256 (File/read! beam))])
+                   (= (ec.data.bytes/term-encode [identity (crypto/hash :sha256 (File/read! beam))])
                       (File/read! stamp)))
       (println (str "  · " label))
-      (let [result (erlang/apply :compile :file
-                     (list (erlang/binary_to_list src)
-                       (list (tuple :outdir (erlang/binary_to_list outdir)) :return_errors :return_warnings)))]
+      (let [result (ec.runtime.invoke/apply :compile :file
+                     (list (ec.data.bytes/to-list src)
+                       (list (tuple :outdir (ec.data.bytes/to-list outdir)) :return_errors :return_warnings)))]
         (when-not (and (tuple? result) (= :ok (elem result 0)))
           (throw (ex-info (str label ": " (pr-str result)) {:step label})))
-        (File/write! stamp (erlang/term_to_binary [identity (crypto/hash :sha256 (File/read! beam))]))))
+        (File/write! stamp (ec.data.bytes/term-encode [identity (crypto/hash :sha256 (File/read! beam))]))))
     beam))
 
 (defn adb!
@@ -437,7 +437,7 @@ not an app that silently lacks its bridge.
 (defn- version-key [v]
   (vec (map (fn [part]
               (if (Regex/match? #"^[0-9]+$" part)
-                (erlang/binary_to_integer part)
+                (ec.data.convert/parse-integer part)
                 0))
             (String/split v "."))))
 
@@ -661,7 +661,7 @@ neither ships nor needs, and OTP refuses to start an application whose
 dependencies are missing.
 
 ```beam-lisp
-(defn- lib-dir [app] (erlang/list_to_binary (code/lib_dir app)))
+(defn- lib-dir [app] (ec.data.bytes/from-iolist (code/lib_dir app)))
 
 (defn- tree-files
   "Materialize a source tree as destination-relative regular files, following library links."
@@ -675,12 +675,12 @@ dependencies are missing.
 
 (defn- file-size [path]
   (let [r (File/stat path)]
-    (when (and (erlang/is_tuple r) (= :ok (erlang/element 1 r)))
-      (:size (erlang/element 2 r)))))
+    (when (and (ec.core.type/tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
+      (:size (ec.core.tuple/element-at-1 2 r)))))
 
 (defn- copy-file-if-changed! [source destination]
   (let [bytes (File/read! source)
-        src-size (erlang/byte_size bytes)
+        src-size (ec.str/byte-size bytes)
         dst-size (when (File/regular? destination) (file-size destination))]
     (when-not (and (= src-size dst-size) (= bytes (File/read! destination)))
       (File/mkdir_p! (Path/dirname destination))
@@ -694,7 +694,7 @@ dependencies are missing.
   [destination files manifest]
   (File/mkdir_p! destination)
   (let [old (if (File/regular? manifest)
-              (erlang/binary_to_term (File/read! manifest) (list :safe)) [])
+              (ec.data.bytes/term-decode (File/read! manifest) (list :safe)) [])
         names (vec (sort (keys files)))]
     (doseq [name old]
       (when-not (and (string? name) (not= :absolute (Path/type name))
@@ -711,7 +711,7 @@ dependencies are missing.
                             (let [bytes (copy-file-if-changed! source (Path/join destination name))]
                               (assoc acc name (String/downcase (Base/encode16 (crypto/hash :sha256 bytes))))))
                           {} files)
-          bytes (erlang/term_to_binary names)]
+          bytes (ec.data.bytes/term-encode names)]
       (when-not (and (File/regular? manifest) (= bytes (File/read! manifest)))
         (File/write! manifest bytes))
       digests)))
@@ -741,7 +741,7 @@ dependencies are missing.
   (BeamLisp.Loader/ensure_loaded "artifact")
   (let [sdk (:sdk ((BeamLisp.Env/fetch! "artifact" "framework-context")))
         _ (when-not sdk (throw (ex-info "Android needs the selected managed SDK" {:kind :android-sdk-required})))
-        metadata (erlang/apply :json :decode (list (File/read! (Path/join sdk "artifact.json"))))
+        metadata (ec.runtime.invoke/apply :json :decode (list (File/read! (Path/join sdk "artifact.json"))))
         executable (BeamLisp.AOT/physical_sdk_path (Path/join (get metadata "platform") "bin/elixir"))
         distribution (Path/join (Path/dirname (Path/dirname executable)) "lib/elixir/lib")]
   (reduce (fn [files app]
@@ -756,18 +756,18 @@ dependencies are missing.
    mtimes. `libraries` names the actual projected library directories."
   [src dst libraries]
   (let [present (set (map app-name-of libraries))
-        r (erlang/apply :file :consult (list (erlang/binary_to_list src)))
-        term (erlang/hd (erlang/element 2 r))
-        nm (erlang/element 2 term)
-        props (erlang/element 3 term)
+        r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list src)))
+        term (ec.core.seq/first (ec.core.tuple/element-at-1 2 r))
+        nm (ec.core.tuple/element-at-1 2 term)
+        props (ec.core.tuple/element-at-1 3 term)
         keep (fn [k] (apply list (filter (fn [a] (contains? present (name a)))
                                          (proplists/get_value k props (list)))))
-        rest- (filter (fn [p] (not (contains? #{:applications :optional_applications} (erlang/element 1 p))))
+        rest- (filter (fn [p] (not (contains? #{:applications :optional_applications} (ec.core.tuple/element-at-1 1 p))))
                       props)
         props (apply list (concat [(tuple :applications (keep :applications))
                                    (tuple :optional_applications (keep :optional_applications))]
                                   rest-))
-        bytes (erlang/iolist_to_binary (io_lib/format "~tp.~n" (list (tuple :application nm props))))]
+        bytes (ec.data.bytes/from-iolist (io_lib/format "~tp.~n" (list (tuple :application nm props))))]
     (when-not (and (File/regular? dst) (= bytes (File/read! dst)))
       (File/mkdir_p! (Path/dirname dst))
       (when (File/exists? dst) (File/chmod! dst 420))
@@ -781,8 +781,8 @@ dependencies are missing.
   ([t dir target] (boot-module! t dir target nil))
   ([t dir target cache-tag]
    (let [src (Path/join dir (str (:app t) ".erl"))
-         binary-literal (fn [bytes] (str "<<" (Enum/map_join (erlang/binary_to_list bytes) "," (fn [byte] (str byte))) ">>"))
-         expected-bin (erlang/term_to_binary target)
+         binary-literal (fn [bytes] (str "<<" (Enum/map_join (ec.data.bytes/to-list bytes) "," (fn [byte] (str byte))) ">>"))
+         expected-bin (ec.data.bytes/term-encode target)
          expected (binary-literal expected-bin)
          tag (subs (String/downcase (Base/encode16
                      (crypto/hash :sha256 (str expected-bin (or cache-tag ""))))) 0 32)
@@ -831,7 +831,7 @@ dependencies are missing.
 (defn validate-native!
   "Verify the selected SDK's native Source/API contract against one Android product."
   [abi bundle contract-file]
-  (let [read-json (fn [file] (erlang/apply :json :decode (list (File/read! file))))
+  (let [read-json (fn [file] (ec.runtime.invoke/apply :json :decode (list (File/read! file))))
         contract (read-json contract-file)
         directory (Path/join bundle abi) library (Path/join directory "liblazy_memo.so")
         artifact (read-json (Path/join directory "artifact.json"))
@@ -843,7 +843,7 @@ dependencies are missing.
                    (string? (get contract "source_sha256"))
                    (Regex/match? #"^[0-9a-f]{64}$" (get contract "source_sha256"))
                    (map? (get contract "source_files")) (seq (get contract "source_files"))
-                   (erlang/is_list (get contract "nifs")) (seq (get contract "nifs"))
+                   (ec.core.type/list? (get contract "nifs")) (seq (get contract "nifs"))
                    (= abi (get artifact "abi")) (= target (get artifact "target"))
                    (= "liblazy_memo.so" (get artifact "library")) (= sha (get artifact "sha256"))
                    (= (get contract "source_sha256") (get artifact "source_sha256"))
@@ -1042,7 +1042,7 @@ messages the app sends itself, across a cable.
 (defn connect!
   "Join distribution and connect to the phone's node. true when connected."
   [t]
-  (when (= :nonode@nohost (erlang/node))
+  (when (= :nonode@nohost (ec.runtime.system/node))
     (net_kernel/start (keyword (str "bl_android_" (System/pid) "@127.0.0.1")) {:name_domain :longnames}))
   (erlang/set_cookie (keyword cookie))
   (loop [n 20]
@@ -1091,8 +1091,8 @@ messages the app sends itself, across a cable.
   (if (not (connect! t))
     (do (u/io-err (str "bl android: cannot reach " (node-name t) " — run bl android up")) 1)
     (let [r (rpc t :Elixir.BeamLisp :eval [(join " " (vec exprs))])]
-      (if (and (erlang/is_tuple r) (= :badrpc (erlang/element 1 r)))
-        (do (u/io-err (str "on the phone: " (pr-str (erlang/element 2 r)))) 1)
+      (if (and (ec.core.type/tuple? r) (= :badrpc (ec.core.tuple/element-at-1 1 r)))
+        (do (u/io-err (str "on the phone: " (pr-str (ec.core.tuple/element-at-1 2 r)))) 1)
         (do (u/emit st r pr-str) 0)))))
 ```
 
@@ -1113,9 +1113,9 @@ shell can make them directly, so a test never taps through Settings.
     0))
 
 (defn shot [t args _st]
-  (let [out (u/resolve (or (first args) (str (:app t) "-" (erlang/system_time :second) ".png")))
+  (let [out (u/resolve (or (first args) (str (:app t) "-" (ec.core.time/system-time :second) ".png")))
         r (System/cmd (adb) (list "exec-out" "screencap" "-p"))]
-    (File/write! out (erlang/element 1 r))
+    (File/write! out (ec.core.tuple/element-at-1 1 r))
     (println out)
     0))
 
@@ -1152,7 +1152,7 @@ whole first frame as `data:`, so it is shown cut short.
         (throw (ex-info (str "no DevTools answer on port " port " — is a WebView open in " (:id t) "?") {}))))))
 
 (defn devtools [t args st]
-  (let [port (if (seq args) (erlang/binary_to_integer (first args)) devtools-port)
+  (let [port (if (seq args) (ec.data.convert/parse-integer (first args)) devtools-port)
         pages (devtools-pages t port)
         short (fn [u] (if (> (count u) 60) (str (subs u 0 60) "…") u))]
     (u/emit st pages

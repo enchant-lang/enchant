@@ -103,7 +103,7 @@
 ; priv/std/proc/sched.bl — the sibling clause this is modelled on: the same
 ;   announcement name, the same public ETS table with an heir, the same "the
 ;   pane reads the store, never the process".
-; priv/lib/datom/tx.bl — `cas-ops`, the compare-and-swap this claim is built on.
+; packages/datom/src/datom/tx.bl — `cas-ops`, the compare-and-swap this claim is built on.
 
 (ns proc.queue
   (:require [datom :as datom]
@@ -134,7 +134,7 @@
 
 (defn- known? [k ks] (some (fn [x] (= x k)) ks))
 
-(defn- positive-int? [v] (and (erlang/is_integer v) (> v 0)))
+(defn- positive-int? [v] (and (ec.core.type/integer? v) (> v 0)))
 
 (defn- positive-number? [v] (and (number? v) (> v 0)))
 
@@ -287,13 +287,13 @@
         base (get r :base 1000)
         raw (if (= :constant (get r :backoff))
               base
-              (erlang/round (* base (erlang/apply :math :pow (list 2 (- n 1))))))
+              (ec.core.number/round (* base (ec.runtime.invoke/apply :math :pow (list 2 (- n 1))))))
         capped (min raw (get r :max-delay 60000))
         j (get r :jitter 0)]
     (if (or (nil? j) (not (> j 0)))
       capped
-      (let [u (- (erlang/apply :rand :uniform (list)) 0.5)
-            v (erlang/round (* capped (+ 1 (* 2 j u))))]
+      (let [u (- (ec.runtime.invoke/apply :rand :uniform (list)) 0.5)
+            v (ec.core.number/round (* capped (+ 1 (* 2 j u))))]
         (if (< v 1) 1 v)))))
 
 ;; ── the store ───────────────────────────────────────────────────────────
@@ -439,17 +439,17 @@
    answers the same value from every process — a pane that has never started a
    queue can still read it."
   [srv]
-  (or (erlang/apply :persistent_term :get (list (conn-key srv) nil))
+  (or (ec.runtime.invoke/apply :persistent_term :get (list (conn-key srv) nil))
       (when-let [g (Process/get :bl_generation)]
        (when-let [connection (family/existing-store g (server-name srv))]
         (attach-store! srv connection)))
       (BeamLisp.Env/with_generation_lock (tuple :queue-store (server-name srv))
        (fn []
-        (or (erlang/apply :persistent_term :get (list (conn-key srv) nil))
+        (or (ec.runtime.invoke/apply :persistent_term :get (list (conn-key srv) nil))
             (let [store (if (Process/get :bl_generation) (scoped-store! srv)
                           (store-ets/adopt (ensure-store! srv)))
                   c (datom/connect-with store SCHEMA)]
-              (erlang/apply :persistent_term :put (list (conn-key srv) c))
+              (ec.runtime.invoke/apply :persistent_term :put (list (conn-key srv) c))
               c))))))
 
 (defn ensure-family-store!
@@ -461,7 +461,7 @@
        member (when g (family/member-evidence (:application-id g) physical))
        managed? (and member (get-in g [:resources :data-root]))]
   (when managed?
-   (when-let [cached (erlang/apply :persistent_term :get (list (conn-key srv) nil))]
+   (when-let [cached (ec.runtime.invoke/apply :persistent_term :get (list (conn-key srv) nil))]
     (when-not (= (family/storage-path g (:family member) physical) (get-in cached [:store :path]))
      (throw (ex-info "Queue store requires an explicit identity migration"
                      {:kind :queue-family-store-authority-required}))))
@@ -502,13 +502,13 @@
     (throw (ex-info "Invalid queue store relocation options" {:kind :invalid-store-relocation})))
   (BeamLisp.Env/with_generation_lock (tuple :queue-store (server-name srv))
    (fn []
-    (let [existing (erlang/apply :persistent_term :get (list (conn-key srv) nil))]
+    (let [existing (ec.runtime.invoke/apply :persistent_term :get (list (conn-key srv) nil))]
     (when (and existing (not= existing c) (not (closed-file-rebind? srv existing c opts)))
       (throw (ex-info "Queue connection already bound" {:kind :store-already-bound :server srv})))
     (dc/serialized! c
       (fn []
         ;; Recheck inside the replacement writer, after any competing attach.
-        (let [bound (erlang/apply :persistent_term :get (list (conn-key srv) nil))]
+        (let [bound (ec.runtime.invoke/apply :persistent_term :get (list (conn-key srv) nil))]
           (when (and bound (not= bound c) (not (closed-file-rebind? srv bound c opts)))
             (throw (ex-info "Queue connection already bound" {:kind :store-already-bound :server srv}))))
         (when (some (fn [row] (not= (server-name srv) (first row)))
@@ -516,11 +516,11 @@
           (throw (ex-info "Queue requires its own connection/store" {:kind :shared-queue-store})))
         (datom/install-schema! c SCHEMA)
         (datom/transact! c [{:db/id -1 :queue/key (server-name srv)}])
-        (erlang/apply :persistent_term :put (list (conn-key srv) c))))
+        (ec.runtime.invoke/apply :persistent_term :put (list (conn-key srv) c))))
     c)))))
 
 (defn- identity-token []
-  (Base/encode16 (erlang/apply :crypto :strong_rand_bytes (list 24))))
+  (Base/encode16 (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 24))))
 
 (defn- sync-checkpoint!
   "Critical decisions require stable-storage sync before authorizing an external
@@ -534,7 +534,7 @@
 
 (defn- raw-queue-binding [srv]
   ;; Deliberately bypass generation name resolution: legacy means EXACTLY legacy.
-  (erlang/apply :persistent_term :get (list (tuple :bl-queue-conn srv) nil)))
+  (ec.runtime.invoke/apply :persistent_term :get (list (tuple :bl-queue-conn srv) nil)))
 
 (defn- identity-owner-stopped! [srv]
   (when (Process/whereis (keyword "bl-queue" srv))
@@ -562,7 +562,7 @@
     (BeamLisp.Env/with_generation_lock (tuple :queue-restoration (last names))
      (fn []
       (doseq [srv names]
-        (when (erlang/apply :persistent_term :get (list (tuple :bl-queue-restoration srv) nil))
+        (when (ec.runtime.invoke/apply :persistent_term :get (list (tuple :bl-queue-restoration srv) nil))
           (identity-refuse :restoration-already-bound)))
       (action))))))
 
@@ -584,16 +584,16 @@
                   (string? legacy) (Regex/match? #"^[a-z][a-z0-9._-]{0,63}$" legacy)
                   (not (String/starts_with? legacy "blq."))
                   (string? generation) (Regex/match? #"^[a-f0-9]{64}$" generation)
-                  (string? path) (<= (erlang/byte_size path) 1024)
+                  (string? path) (<= (ec.str/byte-size path) 1024)
                   (String/starts_with? path "/") (= path (Path/expand path))
-                  (erlang/is_integer limit) (<= 1 limit 1024))
+                  (ec.core.type/integer? limit) (<= 1 limit 1024))
       (identity-refuse :invalid-queue-identity-conversion))
     (let [target (name (scoped-server app legacy))
           names (sort [legacy target])
           contract {:version 1 :from legacy :to target :application-id app
                     :generation generation :store path}
-          migration-id (Base/encode16 (erlang/apply :crypto :hash
-                         (list :sha256 (erlang/term_to_binary contract (list :deterministic)))))]
+          migration-id (Base/encode16 (ec.runtime.invoke/apply :crypto :hash
+                         (list :sha256 (ec.data.bytes/term-encode contract (list :deterministic)))))]
       (when (and context (or (not= app (:application-id context))
                              (not= generation (:digest context))))
         (identity-refuse :queue-generation-mismatch))
@@ -626,8 +626,8 @@
               (if (= target (:queue/key row))
                 (when-not (and receipt (= contract (select-keys receipt (keys contract)))
                               (= (set (keys receipt)) (into (set (keys contract)) [:migration-id :jobs :basis-before]))
-                              (erlang/is_integer (:jobs receipt)) (<= 0 (:jobs receipt) 1024)
-                              (erlang/is_integer (:basis-before receipt))
+                              (ec.core.type/integer? (:jobs receipt)) (<= 0 (:jobs receipt) 1024)
+                              (ec.core.type/integer? (:basis-before receipt))
                               (= migration-id (:migration-id receipt))
                               (or (raw-queue-binding legacy) (= c (raw-queue-binding target))))
                   (identity-refuse :queue-identity-receipt-mismatch))
@@ -653,7 +653,7 @@
                                    (= entities (set (map datom/datom-e ids)))
                                    (or (nil? declaration) (and (map? declaration)
                                      (= legacy (:server declaration))
-                                     (<= (erlang/byte_size (erlang/term_to_binary declaration)) 16384))))
+                                     (<= (ec.str/byte-size (ec.data.bytes/term-encode declaration)) 16384))))
                       (identity-refuse :shared-queue-store))
                     ;; All expected refusals precede even the optional schema add.
                     (let [accepted (assoc contract :migration-id migration-id
@@ -661,7 +661,7 @@
                           tx (into [[:db/add (:db/id row) :queue/key target]
                                     [:db/add (:db/id row) :queue/identity-receipt accepted]]
                                (map (fn [e] [:db/add e :job/server target]) entities))]
-                      (when (> (erlang/byte_size (erlang/term_to_binary accepted)) 4096)
+                      (when (> (ec.str/byte-size (ec.data.bytes/term-encode accepted)) 4096)
                         (identity-refuse :queue-identity-receipt-too-large))
                       (datom/install-schema! c SCHEMA)
                       (datom/transact! c (if declaration
@@ -671,9 +671,9 @@
                 (sync-checkpoint! c)
                 ;; Parent holds both registration locks. Calling attach-store!
                 ;; here would acquire them from the different writer PID.
-                (erlang/apply :persistent_term :put (list (tuple :bl-queue-conn target) c))
+                (ec.runtime.invoke/apply :persistent_term :put (list (tuple :bl-queue-conn target) c))
                 (when-let [old (raw-queue-binding legacy)]
-                  (erlang/apply :persistent_term :put
+                  (ec.runtime.invoke/apply :persistent_term :put
                     (list (tuple :bl-queue-conn legacy) (assoc old :queue/retired-identity accepted))))
                 (assoc accepted :durability :stable))))))))))))))
 
@@ -783,7 +783,7 @@
   []
   (vec (keep (fn [entry]
          (let [key (elem entry 0)]
-           (when (and (erlang/is_tuple key) (= 2 (erlang/tuple_size key))
+           (when (and (ec.core.type/tuple? key) (= 2 (ec.core.tuple/size key))
                       (= :bl-queue-conn (elem key 0))
                       (not (retired-identity-binding? (elem key 1) (elem entry 1))))
              (let [srv (keyword (elem key 1))
@@ -799,7 +799,7 @@
                              (if (:path store) {:kind :file :identity (:path store)}
                                {:kind :memory :identity (server-name srv)}))})
                  (catch _ {:server srv :status :unavailable})))))))
-        (erlang/apply :persistent_term :get (list)))))
+        (ec.runtime.invoke/apply :persistent_term :get (list)))))
 
 (defn declarations
   "Read native queue producer contracts for sealed release inventory. A failed
@@ -817,7 +817,7 @@
   "Whether this queue's store exists right now. Public for the same reason
    `proc.table/owner` is: a test and a pane both want to ask."
   [srv]
-  (if-let [c (erlang/apply :persistent_term :get (list (conn-key srv) nil))]
+  (if-let [c (ec.runtime.invoke/apply :persistent_term :get (list (conn-key srv) nil))]
     (ds/alive? (:store c)) (table/live? (store-name srv))))
 
 (defn store-owner
@@ -895,7 +895,7 @@
                            " store under the same leases.")
                       {:server srv :name nm :holder holder})))
     (try
-      (erlang/register nm (erlang/self))
+      (ec.runtime.process/register nm (ec.runtime.process/self))
       (catch e
         (throw (ex-info (str "proc.queue: the name " nm " for " srv " is taken ("
                              (Process/whereis nm) ") — the register refused it;"
@@ -965,7 +965,7 @@
       (and (some? at) (some? in))
         (throw (ex-info "queue: :in and :at are two ways to say when — give one"
                         {:opts opts}))
-      (some? at) (if (erlang/is_integer at)
+      (some? at) (if (ec.core.type/integer? at)
                    at
                    (throw (ex-info (str "queue: :at is epoch milliseconds — got " (str at))
                                    {:at at})))
@@ -985,7 +985,7 @@
 (defn- admission-scope [payload keys]
   (let [value (mapv #(get payload %) keys)]
     (when-not (and (every? some? value)
-                  (<= (erlang/byte_size (erlang/term_to_binary value)) 4096))
+                  (<= (ec.str/byte-size (ec.data.bytes/term-encode value)) 4096))
       (throw (ex-info "Admission scope is missing or oversized" {:kind :invalid-admission-payload})))
     value))
 
@@ -1013,7 +1013,7 @@
                         {:kind :queue-capacity :state :deferred :reason :queue-capacity}))))))
 
 (defn- dispatch-group [policy payload]
-  (Base/encode16 (erlang/term_to_binary (admission-scope payload (:group policy)))))
+  (Base/encode16 (ec.data.bytes/term-encode (admission-scope payload (:group policy)))))
 
 (defn- require-dispatch-room! [database srv policy payload]
   (when policy
@@ -1103,7 +1103,7 @@
                          {:server srv})))
        (when (contains? opts :capacity-proof)
          (when-not (and (contains? opts :enrollment-key) (map? (:capacity-proof opts))
-                       (<= (erlang/byte_size (erlang/term_to_binary (:capacity-proof opts))) 8192))
+                       (<= (ec.str/byte-size (ec.data.bytes/term-encode (:capacity-proof opts))) 8192))
            (throw (ex-info "Native capacity proof needs a bounded enrolled identity" {:kind :invalid-capacity-proof}))))
        (validate-payload! d job)
        (dc/serialized! c (fn []
@@ -1139,7 +1139,7 @@
                                  {:kind :generation-fenced :generation generation})))
              enrollment (when (contains? opts :enrollment-key)
                           (let [key (:enrollment-key opts)]
-                            (when (or (nil? key) (> (erlang/byte_size (erlang/term_to_binary key)) 4096))
+                            (when (or (nil? key) (> (ec.str/byte-size (ec.data.bytes/term-encode key)) 4096))
                               (throw (ex-info "Enrollment key must be nonnil and bounded" {:kind :invalid-enrollment-key})))
                             [(server-name srv) key]))
              existing (when enrollment (datom/entity (datom/db c) [:job/enrollment enrollment]))
@@ -1245,7 +1245,7 @@
    to reclaim, and the ones an operator wants to see BEFORE it happens."
   ([srv] (stats srv (tick/wall-ms)))
   ([srv now]
-  (when-not (erlang/is_integer now)
+  (when-not (ec.core.type/integer? now)
     (throw (ex-info "Queue stats needs an explicit millisecond instant" {:kind :invalid-clock})))
   (let [d (datom/db (conn srv))
         rows (job-rows d)
@@ -1389,11 +1389,11 @@
    must inspect the retained job instead of inventing another enrollment."
   [srv claimed opts]
   (when-not (and (map? opts) (= #{:at :reason :basis} (set (keys opts)))
-                (erlang/is_integer (:at opts)) (<= 0 (:at opts) 9223372036854775807)
+                (ec.core.type/integer? (:at opts)) (<= 0 (:at opts) 9223372036854775807)
                 (keyword? (:reason opts))
-                (<= (erlang/byte_size (erlang/term_to_binary (:reason opts))) 256)
+                (<= (ec.str/byte-size (ec.data.bytes/term-encode (:reason opts))) 256)
                 (some? (:basis opts))
-                (<= (erlang/byte_size (erlang/term_to_binary (:basis opts))) 16384))
+                (<= (ec.str/byte-size (ec.data.bytes/term-encode (:basis opts))) 16384))
     (throw (ex-info "Deferral needs a future instant and bounded original basis" {:kind :invalid-deferral})))
   (let [c (conn srv) clock (attempt-clock srv)]
     (dc/serialized! c (fn []
@@ -1441,8 +1441,8 @@
   (effect-transition! srv claimed step
     (fn [prior job]
       (let [id (or (:effect-id prior)
-                   (Base/encode16 (erlang/apply :crypto :hash
-                     (list :sha256 (erlang/term_to_binary [(:job/id job) step])))))]
+                   (Base/encode16 (ec.runtime.invoke/apply :crypto :hash
+                     (list :sha256 (ec.data.bytes/term-encode [(:job/id job) step])))))]
         (cond
           (= :complete (:state prior)) [{:status :complete :effect prior} nil]
           (or (nil? prior) (= :absent (:state prior)))
@@ -1456,7 +1456,7 @@
    the checkpoint. Receipts are bounded durable data, not emitted as UI/logs."
   [srv claimed step state receipt]
   (when-not (and (contains? #{:submitted :uncertain :complete} state) (map? receipt)
-                (<= (erlang/byte_size (erlang/term_to_binary receipt)) 65536))
+                (<= (ec.str/byte-size (ec.data.bytes/term-encode receipt)) 65536))
     (throw (ex-info "Invalid bounded provider receipt" {:kind :invalid-effect})))
   (effect-transition! srv claimed step
     (fn [prior _]
@@ -1473,7 +1473,7 @@
    never infer absence merely from a timeout or deployment revision."
   [srv claimed step outcome receipt]
   (when-not (and (contains? #{:absent :submitted :complete} outcome) (map? receipt)
-                (<= (erlang/byte_size (erlang/term_to_binary receipt)) 65536))
+                (<= (ec.str/byte-size (ec.data.bytes/term-encode receipt)) 65536))
     (throw (ex-info "Invalid provider reconciliation" {:kind :invalid-effect})))
   (effect-transition! srv claimed step
     (fn [prior _]
@@ -1506,7 +1506,7 @@
                 (not (empty? target-generation)) (positive-int? (:protocol spec))
                 (string? (:digest spec)) (= 64 (count (:digest spec)))
                 (every? (fn [ch] (includes? "0123456789abcdefABCDEF" ch)) (String/graphemes (:digest spec)))
-                (erlang/is_function (:upcast spec) 1) (erlang/is_function (:accept? spec) 1))
+                (ec.core.type/fn? (:upcast spec) 1) (ec.core.type/fn? (:accept? spec) 1))
     (throw (ex-info "Generation adoption requires sealed identity and payload contract" {:kind :invalid-adoption})))
   (let [c (conn srv) before (datom/entity (datom/db c) id)
         prior (:job/adoption before)
@@ -1558,7 +1558,7 @@
   ([srv id] (retry! srv id {}))
   ([srv id opts]
   (when-not (and (map? opts) (every? #{:at} (keys opts))
-                (or (not (contains? opts :at)) (erlang/is_integer (:at opts))))
+                (or (not (contains? opts :at)) (ec.core.type/integer? (:at opts))))
     (throw (ex-info "Invalid explicit retry time" {:kind :invalid-retry-clock})))
   (let [c (conn srv) at (:at opts (tick/wall-ms))]
     (dc/serialized! c
@@ -1611,13 +1611,13 @@
   ([srv key basis] (fence-enrollment! srv key basis nil))
   ([srv key basis expected]
   (when-not (and (some? key) (some? basis)
-                (<= (erlang/byte_size (erlang/term_to_binary [key basis])) 8192))
+                (<= (ec.str/byte-size (ec.data.bytes/term-encode [key basis])) 8192))
     (throw (ex-info "Enrollment fence needs a bounded original identity" {:kind :invalid-enrollment-fence})))
   (when (and expected
              (not (and (map? expected)
                        (= #{:payload-hash :protocol :generation :capacity-proof :job-id} (set (keys expected)))
                        (string? (:payload-hash expected))
-                       (<= (erlang/byte_size (erlang/term_to_binary expected)) 8192))))
+                       (<= (ec.str/byte-size (ec.data.bytes/term-encode expected)) 8192))))
     (throw (ex-info "Enrollment fence needs a complete bounded job descriptor" {:kind :invalid-enrollment-fence})))
   (let [c (conn srv) enrollment [(server-name srv) key]]
     (dc/serialized! c (fn []
@@ -1629,7 +1629,7 @@
           ;; terminal enrollment, even if its producer lost an enqueue race.
           (and job expected
                (not (and (= (:payload-hash expected)
-                            (Base/encode16 (crypto/hash :sha256 (erlang/term_to_binary (:job/payload job)))))
+                            (Base/encode16 (crypto/hash :sha256 (ec.data.bytes/term-encode (:job/payload job)))))
                          (= (:protocol expected) (:job/protocol job))
                          (= (:generation expected) (:job/generation job))
                          (= (:capacity-proof expected) (:job/capacity job))
@@ -1788,7 +1788,7 @@
    long a finished job is worth keeping, only that a live one is never worth
    deleting."
   [srv cutoff]
-  (when-not (erlang/is_integer cutoff)
+  (when-not (ec.core.type/integer? cutoff)
     (throw (ex-info (str "queue: prune! takes an epoch-ms cutoff — got " (str cutoff))
                     {:server srv :cutoff cutoff})))
   (let [c (conn srv)]
@@ -1827,7 +1827,7 @@
    answers the ATOM `:undefined` on a miss, and an atom is truthy here — so
    `(or (erlang/get k) …)` hands `:undefined` on and the next arithmetic dies."
   [key default]
-  (let [v (erlang/get key)]
+  (let [v (ec.runtime.process/pdict-get key)]
     (if (= :undefined v) default v)))
 
 (defn- arm-ms!
@@ -1839,10 +1839,10 @@
    NOW is delivered as a message, never as a re-entrant call."
   [delay]
   (let [old (pd TIMER-KEY nil)]
-    (when (some? old) (erlang/cancel_timer old))
-    (erlang/put TIMER-KEY
-                (erlang/send_after (if (< delay 1) 1 delay)
-                                   (erlang/self)
+    (when (some? old) (ec.runtime.timer/cancel old))
+    (ec.runtime.process/pdict-put TIMER-KEY
+                (ec.runtime.timer/send-after (if (< delay 1) 1 delay)
+                                   (ec.runtime.process/self)
                                    (tuple :bl-queue/wake)))))
 
 (defn- wake-time
@@ -1906,7 +1906,7 @@
   [state]
   (vec (filter (fn [entry]
          (let [pid (:pid entry)]
-           (or (not (erlang/is_pid pid)) (not= (erlang/node) (erlang/node pid)) (Process/alive? pid))))
+           (or (not (ec.runtime.process/process? pid)) (not= (ec.runtime.system/node) (ec.runtime.system/node pid)) (Process/alive? pid))))
     (mapcat (fn [inventory] (if inventory (vals @inventory) [])) (worker-inventories state)))))
 (defn watch-workers!
   "Native tagged death wake. It does not consume the server's unrelated DOWN
@@ -1915,8 +1915,8 @@
   (if-not (get-in state [:queue :decl :max-live-workers]) state
    (reduce (fn [st entry]
      (let [pid (:pid entry)]
-       (if (or (not (erlang/is_pid pid)) (get-in st [:queue :body-watches pid])) st
-        (let [ref (erlang/apply :erlang :monitor
+       (if (or (not (ec.runtime.process/process? pid)) (get-in st [:queue :body-watches pid])) st
+        (let [ref (ec.runtime.invoke/apply :ec.runtime.process :watch
                     (list :process pid (list (tuple :tag :bl-queue/body-down))))]
           (assoc-in st [:queue :body-watches pid] ref)))))
     state (physical-workers state))))
@@ -1972,7 +1972,7 @@
  ;; durable linkage, preserving this claim's trace/attempt IDs, into the
  ;; executing environment's own diagnostics scope. The strict capture guard
  ;; stays unchanged for all ordinary same-environment scopes.
- (if (= (:environment captured) (erlang/get :bl_env))
+ (if (= (:environment captured) (ec.runtime.process/pdict-get :bl_env))
   (diag/with-captured-fn captured f)
   (diag/with-linkage-fn (:context captured)
    #(diag/with-context-fn (select-keys (:context captured) [:diagnostics/trace-id :diagnostics/attempt-id]) f))))
@@ -2058,11 +2058,11 @@
                    (let [r (fence/fence-fn 250 (fn [] (prepare-payload q job)))] (:ok r))))
         claimed (when prepared (claim! c job now (* 1000 (:lease decl)) claim-opts))]
     (when (some? claimed)
-      (let [ref (erlang/make_ref)
+      (let [ref (ec.runtime.process/make-ref)
             e (:db/id claimed)
             token (:job/owner claimed)
             body (:perform q)
-            me (erlang/self)
+            me (ec.runtime.process/self)
             captured (diag/with-linkage-fn (:job/diagnostic-context claimed {}) diag/capture)
             inventory (:workers q)
             pid (BeamLisp.Refs/spawn_owned (fn []
@@ -2080,13 +2080,13 @@
                                                    :job/execution-protocol (:protocol prepared)
                                                    :job/execution-generation (:generation decl))))}
                              (catch err {:error (error-text err) :failure (diag/safe-error err)}))]
-                   (erlang/send me (tuple :bl-queue/finished ref out))))
+                   (ec.runtime.process/send me (tuple :bl-queue/finished ref out))))
                    (tuple :DOWN _ :process _ _) nil)))
           :plain (to-list (concat (:modules q []) (BeamLisp.Env/callback_modules body)
                                   (BeamLisp.Env/callback_modules (:clock q)))))]
         (swap! inventory assoc ref {:pid pid :server (server-name (:server q)) :generation (:generation decl)
                                    :job-id (:job/id claimed) :e (:db/id claimed) :partition (:job/partition claimed) :attempt-id (:job/attempt-id claimed)})
-        (erlang/send pid [:bl-queue/start])
+        (ec.runtime.process/send pid [:bl-queue/start])
         (emit-entry! {:diagnostics captured} :proc.queue/claimed {:proc.queue/attempt (:job/attempts claimed)})
         {:ref ref :pid pid :diagnostics captured
          :e e
@@ -2114,8 +2114,8 @@
       (swap! inventory (fn [entries]
         (into {} (filter (fn [[_ entry]]
                            (let [pid (:pid entry)]
-                            (or (not (erlang/is_pid pid))
-                                (not= (erlang/node) (erlang/node pid))
+                            (or (not (ec.runtime.process/process? pid))
+                                (not= (ec.runtime.system/node) (ec.runtime.system/node pid))
                                 (Process/alive? pid)))) entries))))))
   state)
 
@@ -2126,26 +2126,26 @@
    In-flight provider effects retain their native uncertain checkpoints."
   [state timeout-ms]
   (let [q (:queue state) owner (:worker-owner q) inventories (worker-inventories state)
-        authorized? (and (= 1 (:worker-inventory-version q)) (= true (:worker-inventory-complete? q)) (erlang/is_pid owner)
-                         (or (= owner (erlang/self)) (not (Process/alive? owner))))]
+        authorized? (and (= 1 (:worker-inventory-version q)) (= true (:worker-inventory-complete? q)) (ec.runtime.process/process? owner)
+                         (or (= owner (ec.runtime.process/self)) (not (Process/alive? owner))))]
     (if-not authorized? {:status :refused :kind :worker-lifetime-authority-required}
       (try
         (let [entries (mapcat (fn [inventory] (vals @inventory)) inventories)
               valid? (every? (fn [entry]
                       (let [pid (:pid entry)]
-                        (and (erlang/is_pid pid) (= (erlang/node) (erlang/node pid))
-                             (not= pid (erlang/self)) (= (server-name (:server q)) (:server entry))))) entries)]
+                        (and (ec.runtime.process/process? pid) (= (ec.runtime.system/node) (ec.runtime.system/node pid))
+                             (not= pid (ec.runtime.process/self)) (= (server-name (:server q)) (:server entry))))) entries)]
           (if-not valid? {:status :refused :kind :invalid-worker-inventory}
             (let [pids (vec (distinct (map :pid entries)))
                   live (filter Process/alive? pids)
-                  deadline (+ (erlang/monotonic_time :millisecond) timeout-ms)]
-              (doseq [pid live] (erlang/exit pid :kill))
+                  deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+              (doseq [pid live] (ec.runtime.process/exit pid :kill))
               (loop []
                 (cond
                   (not-any? Process/alive? pids)
                     (do (doseq [inventory inventories] (reset! inventory {}))
                         {:status :stopped :workers (count live)})
-                  (>= (erlang/monotonic_time :millisecond) deadline)
+                  (>= (ec.core.time/monotonic-time :millisecond) deadline)
                     {:status :refused :kind :worker-stop-timeout}
                   :else (do (Process/sleep 1) (recur)))))))
         (catch _ {:status :refused :kind :invalid-worker-inventory})))))
@@ -2284,12 +2284,12 @@
 (defn- validate-contract! [contract]
   (when-not (and (map? contract)
                 (every? (fn [k] (contains? #{:accept? :adapters} k)) (keys contract))
-                (or (nil? (:accept? contract)) (erlang/is_function (:accept? contract) 1))
+                (or (nil? (:accept? contract)) (ec.core.type/fn? (:accept? contract) 1))
                 (or (nil? (:adapters contract)) (map? (:adapters contract))))
     (throw (ex-info "Invalid queue protocol contract" {:kind :invalid-protocol})))
   (doseq [[from edge] (:adapters contract)]
     (when-not (and (positive-int? from) (positive-int? (:to edge)) (> (:to edge) from)
-                  (erlang/is_function (:upcast edge) 1) (erlang/is_function (:accept? edge) 1))
+                  (ec.core.type/fn? (:upcast edge) 1) (ec.core.type/fn? (:accept? edge) 1))
       (throw (ex-info "Adapters require increasing versions and unary upcast/accept callbacks" {:kind :invalid-adapter}))))
   contract)
 
@@ -2366,7 +2366,7 @@
                :perform-lease lease
                ;; This inventory outlives claim expiry. It is process lifetime
                ;; evidence, not durable job state or an additional worker pool.
-               :workers (atom {}) :worker-owner (erlang/self) :worker-inventory-version 1
+               :workers (atom {}) :worker-owner (ec.runtime.process/self) :worker-inventory-version 1
                :worker-inventory-complete? true
                :running {}}}
       (catch e (do (BeamLisp.Env/release_code! lease) (throw e)))))))

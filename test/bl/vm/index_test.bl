@@ -12,7 +12,7 @@
 
 (defn- tmp-root []
   (str "/tmp/bl-index-test-"
-       (erlang/apply :erlang :unique_integer (list (to-list [:positive])))))
+       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
 
 (defn- fresh-owner
   "A private owner for one assertion, for a scratch root with no tree to index
@@ -27,8 +27,8 @@
     (let [o (fresh-owner)
           root (get o :root)
           pid (get o :pid)
-          ran-on (index/run root (fn [] (erlang/self)))]
-      (is (erlang/is_pid pid))
+          ran-on (index/run root (fn [] (ec.runtime.process/self)))]
+      (is (ec.runtime.process/process? pid))
       (is (= pid ran-on))
       (index/stop-for root))))
 
@@ -37,12 +37,12 @@
     (let [o (fresh-owner)
           root (get o :root)]
       (index/run root (fn []
-                        (when (= :undefined (erlang/apply :ets :whereis (list :vm_index_probe)))
-                          (erlang/apply :ets :new
+                        (when (= :undefined (ec.runtime.invoke/apply :ets :whereis (list :vm_index_probe)))
+                          (ec.runtime.invoke/apply :ets :new
                             (list :vm_index_probe (to-list [:set :public :named_table]))))
                         :ok))
       ;; the calling (test) process has returned from run; the table is the owner's
-      (is (not= :undefined (erlang/apply :ets :whereis (list :vm_index_probe))))
+      (is (not= :undefined (ec.runtime.invoke/apply :ets :whereis (list :vm_index_probe))))
       (index/stop-for root))))
 
 (deftest progress-reads-without-a-call
@@ -94,7 +94,7 @@
               (let [row (index/progress root)]
                 (if (or (= :error (:phase row)) (>= n 2400))
                   row
-                  (do (erlang/apply :timer :sleep (list 25))
+                  (do (ec.runtime.invoke/apply :timer :sleep (list 25))
                       (recur (inc n))))))]
       (is (= :error (:phase p)) "the failed build is recorded, not swallowed")
       (is (= "code.index/ensure-tree" (:op p)) "the operation is on the frame")

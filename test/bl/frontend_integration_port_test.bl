@@ -91,10 +91,10 @@
    as a string — the port of ExUnit's `capture_io/1`."
   [f]
   (let [prev (Process/group_leader)
-        dev (erlang/element 2 (StringIO/open ""))]
-    (Process/group_leader (erlang/self) dev)
-    (try (f) (finally (Process/group_leader (erlang/self) prev)))
-    (erlang/element 2 (StringIO/contents dev))))
+        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+    (Process/group_leader (ec.runtime.process/self) dev)
+    (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))
+    (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))
 
 (defn- ev
   "The compiler suite's `eval/1`: `BeamLisp.Compiler.eval_string/1` — the same
@@ -151,7 +151,7 @@
 
 (deftest c-fn-values-are-real-elixir-fns
   (let [f (ev "(fn [x] (* x x))")]
-    (is (erlang/is_function f 1))
+    (is (ec.core.type/fn? f 1))
     (is (= 49 (f 7)))
     (is (= 11 (ev "((fn [x] (+ x 1)) 10)")))))
 

@@ -14,7 +14,7 @@
     (if (contains? units n) (recur (rest pending) units bytes)
      (let [source (BeamLisp.Loader/source_content n)
            header (when source (plan/header-for n source))
-           size (+ bytes (if source (erlang/byte_size source) 0))]
+           size (+ bytes (if source (ec.str/byte-size source) 0))]
       (when-not (= n (first header)) (fail :missing-source n))
       (when (or (>= (count units) MAX-NAMESPACES) (> size MAX-BYTES)) (fail :closure-bound n))
       (recur (concat (second header) (rest pending))
@@ -44,15 +44,15 @@
  ;; host call compiled under one realm's caps must not bypass another's caps.
  (cond
   (tuple? node)
-   (or (and (>= (erlang/tuple_size node) 2) (= :symbol (elem node 0))
+   (or (and (>= (ec.core.tuple/size node) 2) (= :symbol (elem node 0))
             (string? (elem node 1))
             (or (and (not= "/" (elem node 1)) (String/contains? (elem node 1) "/"))
                 (String/contains? (elem node 1) "BeamLisp.Ns.")))
-       (some qualified-reference? (erlang/tuple_to_list node)))
+       (some qualified-reference? (ec.core.tuple/to-list node)))
   (list? node) (some qualified-reference? node)
   :else false))
 (defn- tagged? [node tag]
- (and (tuple? node) (= 2 (erlang/tuple_size node)) (= tag (elem node 0))))
+ (and (tuple? node) (= 2 (ec.core.tuple/size node)) (= tag (elem node 0))))
 (defn- symbol-name [node] (when (tagged? node :symbol) (elem node 1)))
 (def SAFE-OPS #{"+" "-" "*" "/" "=" "<" ">" "<=" ">="})
 (def RESERVED (into SAFE-OPS ["ns" "def" "defn" "defn-" "fn" "let" "if" "do" "quote" "&"]))

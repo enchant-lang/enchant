@@ -15,7 +15,7 @@
   "Run `f` with a fresh current namespace, so each test owns its alias table."
   [f]
   (let [prev (BeamLisp.Env/current_ns)
-        n (str "require-test.scratch" (erlang/unique_integer (list :positive)))]
+        n (str "require-test.scratch" (ec.runtime.system/unique-id (list :positive)))]
     (BeamLisp.Env/declare_ns n)
     (BeamLisp.Env/in_ns n)
     (try (f n) (finally (BeamLisp.Env/in_ns prev)))))
@@ -74,7 +74,7 @@
       (is (= "X" (BeamLisp.Compiler/eval_string "(upper-case \"x\")"))))))
 
 (deftest a-literate-module-is-a-namespace
-  (let [dir (str (System/tmp_dir!) "/require-test-" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/require-test-" (ec.runtime.system/unique-id (list :positive)))
         file (str dir "/require_lit/notes.bl.org")]
     (File/mkdir_p! (str dir "/require_lit"))
     (File/write! file (str "#+title: notes\n"

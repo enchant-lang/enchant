@@ -7,7 +7,7 @@
  (when-not (and (map? values) (<= (count values) 4096))
   (throw (ex-info "Formal expression inputs require a bounded map" {})))
  (doseq [name (keys values)]
-  (when-not (and (string? name) (<= 1 (erlang/byte_size name) 512) (not (String/contains? name "/")))
+  (when-not (and (string? name) (<= 1 (ec.str/byte-size name) 512) (not (String/contains? name "/")))
    (throw (ex-info "Formal expression inputs need unqualified source names" {})))
   (let [forms (BeamLisp.Reader/read_string name) node (reader/node-form (first forms))]
    (when-not (and (= 1 (count forms)) (= :symbol (reader/node-tag node))

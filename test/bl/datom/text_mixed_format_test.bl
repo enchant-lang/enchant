@@ -6,12 +6,12 @@
   (let [raw (fjall/open-fresh) path (:path raw) c (datom/connect-with raw schema)
         tx (datom/transact! c [{:db/id -1 :note/text "Liberté freedom"}])
         e (get (:tempids tx) -1) old (datom/db c) t (db/basis-t old)
-        prefix (erlang/list_to_binary (list 0 120))]
+        prefix (ec.data.bytes/from-iolist (list 0 120))]
     (try
       ;; Recreate the exact legacy private payload, while retaining its unchanged key.
       (store/-commit raw
         (mapv (fn [term] (let [d [e :note/text term t true]]
-                          [:put (erlang/iolist_to_binary (list prefix (index/key-for :avet d))) d]))
+                          [:put (ec.data.bytes/from-iolist (list prefix (index/key-for :avet d))) d]))
               (text/index-terms-original "Liberté freedom")))
       (is (= #{e} (:eids (text/candidates (datom/db c) :note/text "liberte" {}))))
       (datom/transact! c [[:db/add e :note/text "LIBERTE freedom"]])

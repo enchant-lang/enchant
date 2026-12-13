@@ -6,10 +6,10 @@
       (apply str (mapv (fn [i]
         (str "(defn f" i " [x] " (if (zero? i) "(+ x 1)" (str "(f" (dec i) " x)")) ")\n")) (range n)))))
 (defn sample [f]
- (let [before (elem (Process/info (erlang/self) :reductions) 1)
-       started (erlang/monotonic_time :microsecond) answer (f)]
-  {:microseconds (- (erlang/monotonic_time :microsecond) started)
-   :reductions (- (elem (Process/info (erlang/self) :reductions) 1) before)
+ (let [before (elem (Process/info (ec.runtime.process/self) :reductions) 1)
+       started (ec.core.time/monotonic-time :microsecond) answer (f)]
+  {:microseconds (- (ec.core.time/monotonic-time :microsecond) started)
+   :reductions (- (elem (Process/info (ec.runtime.process/self) :reductions) 1) before)
    :answer answer}))
 (defn observation [n]
  (let [src (source n)

@@ -837,7 +837,7 @@ fn file_needs_serial(path: &Path) -> bool {
         return true;
     }
     if let Ok(head) = fs::read_to_string(path) {
-        if head.contains(";; @serial") || head.contains("ec.gpu/") || head.contains("ec.vulkan/") {
+        if head.contains(";; @serial") || head.contains("ec.compute.gpu/") || head.contains("ec.vulkan/") {
             return true;
         }
     }

@@ -58,11 +58,11 @@
    (finally (erlang/trace_pattern pattern false (list :local :call_count)))))
  (let [file (Path/join root "sdk-code.term") bytes (File/read! file)
        before (BeamLisp.AOT/sdk_pipeline_identity! "compile.world")
-       inventory (erlang/binary_to_term bytes (list :safe))]
+       inventory (ec.data.bytes/term-decode bytes (list :safe))]
   (try
    ;; Removing unrelated membership is a denial control, never a new grant.
    ;; Pipeline identity depends on its own complete units, not VM-wide state.
-   (File/write! file (erlang/term_to_binary
+   (File/write! file (ec.data.bytes/term-encode
     (update inventory :modules dissoc "Elixir.BeamLisp.Ns.Sdk.Artifact.Consumer")))
    (assert (= before (BeamLisp.AOT/sdk_pipeline_identity! "compile.world")))
    (finally (File/write! file bytes))))
@@ -91,11 +91,11 @@
    (assert (= [] (:errors restored))) (assert (= 1 (:cached restored)))
    (assert (= 0 restored-calls)))
   (let [inventory-file (Path/join root "sdk-code.term") original (File/read! inventory-file)
-        inventory (erlang/binary_to_term original (list :safe))
+        inventory (ec.data.bytes/term-decode original (list :safe))
         identity (Atom/to_string (BeamLisp.Emit/base_module_for "system.phase"))]
    ;; Denial only: remove real membership, retaining loaded and on-disk code.
    (try
-    (File/write! inventory-file (erlang/term_to_binary (update inventory :modules dissoc identity)))
+    (File/write! inventory-file (ec.data.bytes/term-encode (update inventory :modules dissoc identity)))
     (assert (not= :accepted (refused #(BeamLisp.AOT/sdk_pipeline_identity! "compile.world"))))
     (assert (seq (:errors (build/produce! opts))))
     (finally (File/write! inventory-file original))))

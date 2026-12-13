@@ -93,7 +93,7 @@
  (let [callback (fn [] (effect/perform :example nil (fn [] :default)))
        wrapped (effect/with-handler :example (answer :captured)
                  (fn [] (BeamLisp.Env/convey callback)))]
-  (is (erlang/is_function wrapped 0))
+  (is (ec.core.type/fn? wrapped 0))
   (effect/with-handler :example (answer :worker)
    (fn []
     (is (= :captured (wrapped)))
@@ -114,16 +114,16 @@
    (finally (GenServer/stop actor)))))
 
 (deftest managed-spawn-conveys-registered-effects-and-no-arbitrary-dictionary-keys
- (let [parent (erlang/self) tag (erlang/make_ref) key (tuple :not-conveyed tag)]
-  (erlang/put key :private)
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref) key (tuple :not-conveyed tag)]
+  (ec.runtime.process/pdict-put key :private)
   (try
    (effect/with-handler :example (answer :child)
-    (fn [] (spawn (fn [] (erlang/send parent [:registered tag
-                                (effect/perform :example nil (fn [] :default)) (erlang/get key)])))))
+    (fn [] (spawn (fn [] (ec.runtime.process/send parent [:registered tag
+                                (effect/perform :example nil (fn [] :default)) (ec.runtime.process/pdict-get key)])))))
    (let [result (receive [:registered seen value unrelated] :when (= seen tag) [value unrelated]
                   (after 5000 :timeout))]
     (is (= [:child :undefined] result)))
-   (finally (erlang/erase key)))))
+   (finally (ec.runtime.process/clear-local key)))))
 
 (deftest a-legacy-context-token-clears-a-reused-workers-handler-table
  (effect/with-handler :example (answer :current)
@@ -143,16 +143,16 @@
 (deftest a-child-retains-a-declared-handler-from-another-physical-module
  (let [handler (BeamLisp/eval "(fn [_request _default] :held)")
        modules (BeamLisp.Env/callback_modules handler)
-       parent (erlang/self) tag (erlang/make_ref)
+       parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)
        child (effect/with-handler :example handler
               (fn [] (spawn (fn []
                              (receive [:run seen] :when (= seen tag)
-                              (erlang/send parent [:held tag (effect/perform :example nil (fn [] :default))]))))))]
+                              (ec.runtime.process/send parent [:held tag (effect/perform :example nil (fn [] :default))]))))))]
   (try
    (doseq [module modules] (is (= true (BeamLisp.Env/live_code_leases? module))))
    (doseq [module modules]
     (is (seq (ets/match_object :beam_lisp_code_leases (tuple (tuple module child :_) true)))))
-   (erlang/send child [:run tag])
+   (ec.runtime.process/send child [:run tag])
    (is (= :held (receive [:held seen value] :when (= seen tag) value (after 5000 :timeout))))
    (is (wait-until #(not (Process/alive? child))))
    (finally (when (Process/alive? child) (Process/exit child :kill))))))

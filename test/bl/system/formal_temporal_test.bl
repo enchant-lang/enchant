@@ -47,7 +47,7 @@
    (is (= question (q/validate! question)))
    (is (= :sat (:mode question)))
    (is (not (contains? question :text)))
-   (is (erlang/is_binary (identity/bytes question))))
+   (is (ec.core.type/binary? (identity/bytes question))))
   (is (= 1 (replay/value (v/term (temporal/duration moved))
                         {"temporal.test.start" 3 "temporal.offset" -100})))
   (is (= :invalid (:status (replay/validate (:assertions (q/sat {:inputs [moved]}))

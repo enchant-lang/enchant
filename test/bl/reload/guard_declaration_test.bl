@@ -26,7 +26,7 @@
   (try
    (g/invoke! old "owned.guard/install!" [c])
    (g/invoke! other "owned.guard/install!" [b])
-   (reset! registry-pid (erlang/whereis :datom-guard-registry))
+   (reset! registry-pid (ec.runtime.process/lookup :datom-guard-registry))
    (let [before (conn/guard-owner c :test/policy)]
     (is (g/runtime-value? before))
     (g/invoke! next "owned.guard/install!" [c])
@@ -53,7 +53,7 @@
    (is (= :immutable-declaration-required (kind #(g/with! old (fn [] (conn/unguard! c :test/policy))))))
    (is (= :managed-guard-context-required
           (kind #(conn/register-store-guard! (:store c) :replacement (fn [_] nil)))))
-   (is (= @registry-pid (erlang/whereis :datom-guard-registry)))
+   (is (= @registry-pid (ec.runtime.process/lookup :datom-guard-registry)))
    (is (some? (conn/guard-owner c :test/policy)))
    (is (some? (conn/guard-owner b :test/policy)))
    (is (thrown? (g/invoke! old "owned.guard/bulk!" [c 80])))
@@ -108,9 +108,9 @@
        c (g/with! old #(connection))]
   (try
    (g/invoke! old "guard.previous/write!" [c 1])
-   (let [before (erlang/whereis :datom-guard-registry)]
+   (let [before (ec.runtime.process/lookup :datom-guard-registry)]
     (is (= :guard-resource-adoption-required (kind #(g/invoke! next "owned.guard/install!" [c]))))
-    (is (= before (erlang/whereis :datom-guard-registry))))
+    (is (= before (ec.runtime.process/lookup :datom-guard-registry))))
    (is (nil? (conn/guard-owner c :test/policy)))
    (g/invoke! old "guard.previous/write!" [c 2])
    (is (= 2 (value-at c)))

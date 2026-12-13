@@ -28,7 +28,7 @@
      (finally (File/rm_rf! root)))))))
 (deftest scoped-core-overrides-do-not-become-portable-compiler-authority
  (let [baseline (BeamLisp.Env/with_env :global #(BeamLisp.AOT/local_package_authority))
-       called (atom 0) token (erlang/make_ref)]
+       called (atom 0) token (ec.runtime.process/make-ref)]
   (is (string? baseline))
   (BeamLisp.Env/isolated :global
    (fn []

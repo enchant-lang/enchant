@@ -9,9 +9,9 @@
      (handle-call [:reset] [_ balance] (reply :ok 0)))")
 
 (defn run-once [label f]
-  (let [t0 (erlang/monotonic_time :microsecond)
+  (let [t0 (ec.core.time/monotonic-time :microsecond)
         r (f)
-        t1 (erlang/monotonic_time :microsecond)]
+        t1 (ec.core.time/monotonic-time :microsecond)]
     (println label "verdict:" (:verdict r) "z3-calls:" (count (decide/here)) "wall-us:" (- t1 t0))))
 
 (z3/pool! 4)

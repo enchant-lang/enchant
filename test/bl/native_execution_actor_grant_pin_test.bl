@@ -23,7 +23,7 @@
    (is (= :refused
           (try (BeamLisp.Env/publish_binaries! (list replacement) "actor-native-grant-replacement")
                :published (catch _ :refused))))
-   (is (= 1 (erlang/apply module :value (list))))
+   (is (= 1 (ec.runtime.invoke/apply module :value (list))))
    (is (= 1 (try (call pid :value) (catch _ :late-refusal))))
    (finally
     (when (Process/alive? pid) (stop pid))

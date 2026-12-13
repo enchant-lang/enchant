@@ -689,7 +689,7 @@
                       (< (:upper-key g) float-sign-key) (:upper-key g)
                       :else (:lower-key g))
          distance (abs (- key target))
-         candidates [target (+ target (erlang/div (- key target) 2))
+         candidates [target (+ target (ec.core.number/quot (- key target) 2))
                      (+ key (if (< key target) 1 -1))]
          keys (distinct (filter #(and (float-key-in? g %) (< (abs (- % target)) distance)) candidates))]
     (mapv key-float keys)))))

@@ -40,7 +40,7 @@
         done (atom false)
         src (flow/from-seq (range 30))]
     (flow/distribute src
-      (fn [e] (swap! recs conj [(erlang/self) e]))
+      (fn [e] (swap! recs conj [(ec.runtime.process/self) e]))
       {:concurrency 3 :batch 2 :on-done (fn [] (reset! done true))})
     (is (await (fn [] @done) 5000) "the fan-out completed")
     (let [events (map second @recs)]
@@ -119,20 +119,20 @@
 
 (deftest a-short-batch-emits-on-the-timeout
   (let [b (flow/batch (flow/from-seq (range 3)) 5 120)]
-    (erlang/send b [:subscribe (erlang/self)])
-    (erlang/send b [:demand 3 (erlang/self)])
+    (ec.runtime.process/send b [:subscribe (ec.runtime.process/self)])
+    (ec.runtime.process/send b [:demand 3 (ec.runtime.process/self)])
     (let [t0 (proc/wall-ms)
           got (recv-events 3000)
           elapsed (- (proc/wall-ms) t0)]
       (is (= [[0 1 2]] got) "the short batch came out whole")
       (is (>= elapsed 100) "…only once the timeout passed, never reaching five"))
-    (erlang/send b [:cancel])))
+    (ec.runtime.process/send b [:cancel])))
 
 (deftest one-event-batches-leave-no-timer-armed
   (let [b (flow/batch (flow/from-seq (range 100)) 1 1000)]
-    (erlang/send b [:subscribe (erlang/self)])
-    (erlang/send b [:demand 3 (erlang/self)])
+    (ec.runtime.process/send b [:subscribe (ec.runtime.process/self)])
+    (ec.runtime.process/send b [:demand 3 (ec.runtime.process/self)])
     (is (= [[0] [1] [2]] (recv-events 3000)) "each event is its own batch")
     (is (nil? (:timer (flow/batch-state b)))
         "n = 1 is exactly no batching: no timer is left armed")
-    (erlang/send b [:cancel])))
+    (ec.runtime.process/send b [:cancel])))

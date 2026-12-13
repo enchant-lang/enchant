@@ -11,10 +11,10 @@
   (diag/with-options {:sink (fn [_] nil)}
    (diag/with-context {:diagnostics/operation-id "worker-scope"}
     (let [before (env/capture)]
-     (is (= :value (erlang/apply ok (list :value))))
+     (is (= :value (ec.runtime.invoke/apply ok (list :value))))
      (is (= "worker-scope" (:diagnostics/operation-id (diag/context))))
      (is (= before (env/capture)))
-     (try (erlang/apply bad (list :value)) (catch _ nil))
+     (try (ec.runtime.invoke/apply bad (list :value)) (catch _ nil))
      (is (= "worker-scope" (:diagnostics/operation-id (diag/context))))
      (is (= before (env/capture))))))))
 
@@ -22,5 +22,5 @@
  (let [agent (elem (Agent/start (fn [] :state)) 1) f (action false)]
   (try
    (is (= :state (Agent/get agent f)))
-   (is (= :undefined (Agent/get agent (fn [_] (erlang/get :bl_diagnostics)))))
+   (is (= :undefined (Agent/get agent (fn [_] (ec.runtime.process/pdict-get :bl_diagnostics)))))
    (finally (Agent/stop agent :normal 30000)))))

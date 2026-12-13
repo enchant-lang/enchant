@@ -1,10 +1,10 @@
 (ns test.ec.runtime.distributed-cluster-test
-  (:require [ec.cluster :as cl]))
+  (:require [ec.concurrent.cluster :as cl]))
 
 ;; ============================================================================
 ;; Frontier 4 Production Test (100% Pure Enchant):
 ;;   Multi-node live TCP cluster + projected 2PC (both atomic commit AND
-;;   validator-veto abort rollback) + 100-seed `ec.sim` partition chaos fuzzing
+;;   validator-veto abort rollback) + 100-seed `ec.dev.simulation` partition chaos fuzzing
 ;; ============================================================================
 
 ;; 1. Verify deadlock-free Endpoint Projection for 3-node 2PC

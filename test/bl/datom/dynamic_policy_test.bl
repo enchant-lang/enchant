@@ -26,7 +26,7 @@
   (is (not (policy/under-root? "/fixture/root" "/fixture/root-other")))))
 
 (deftest actual-late-native-lifetime-catches-frontier-before-return-and-repeat-is-observation
- (let [path (directory) app (str "dynamic-late-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "dynamic-late-" (ec.runtime.system/unique-id (list :positive)))
        graph (prepared path app (policy-plan)) journal (d/connect-with (fjall/open (str path "/journal.fjall")))
        first-conn (atom nil) late-conn (atom nil)]
   (is (= :ready (ready! graph journal)))
@@ -63,7 +63,7 @@
 (deftest no-policy-development-and-active-policy-raw-refusals-before-allocation
  (let [normal (d/connect)]
   (is (some? normal)) (is (= :ok (conn/release! normal))))
- (let [path (directory) app (str "dynamic-refuse-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "dynamic-refuse-" (ec.runtime.system/unique-id (list :positive)))
        graph (prepared path app (policy-plan)) journal (d/connect-with (fjall/open (str path "/journal.fjall")))
        raw-path (str path "/raw") unknown-path (str path "/unknown")]
   (is (= :ready (ready! graph journal)))
@@ -82,7 +82,7 @@
   (is (= :migration-managed-open-required (kind #(fjall/open path))))
   (let [before (Process/get :datom.conn/migration-connect)]
    (try
-    (Process/put :datom.conn/migration-connect (erlang/make_ref))
+    (Process/put :datom.conn/migration-connect (ec.runtime.process/make-ref))
     (is (= :migration-managed-open-required (kind #(g/invoke! graph "phase.fixture/raw!" [(str path "/forged")]))))
     (is (not (File/exists? (str path "/forged"))))
     (finally (if before (Process/put :datom.conn/migration-connect before)

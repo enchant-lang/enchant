@@ -2,7 +2,7 @@
   (:require [optimize :as o] [anf :as a] [compiler :as c] [lower :as l]))
 
 (defn- fresh [stem]
-  (erlang/binary_to_atom (str "Elixir.OptimizeTest." stem "." (erlang/unique_integer (list :positive)))))
+  (ec.data.convert/string-to-atom (str "Elixir.OptimizeTest." stem "." (ec.runtime.system/unique-id (list :positive)))))
 
 (defn- descriptor [source]
   (c/reset-fresh!)
@@ -16,18 +16,18 @@
     (is (= (tuple :module (elem pair 0)) (code/load_binary (elem pair 0) '() (elem pair 1))))
     pair))
 (defn- execute [source enabled]
-  (let [pair (emit (descriptor source) enabled)] (erlang/apply (elem pair 0) :run '())))
+  (let [pair (emit (descriptor source) enabled)] (ec.runtime.invoke/apply (elem pair 0) :run '())))
 (defn- report [source] (o/explain (descriptor source)))
 (defn- rules-used [r] (set (map :rule (:evidence r))))
 (defn- outcome [f args]
-  (try [:ok (erlang/apply f args)] (catch-raw [kind reason stack] [kind reason])))
+  (try [:ok (ec.runtime.invoke/apply f args)] (catch-raw [kind reason stack] [kind reason])))
 
 (defn- instructions [beam]
   (let [image (beam_disasm/file beam)]
-    (mapcat (fn [f] (nth (erlang/tuple_to_list f) 4)) (nth (erlang/tuple_to_list image) 5))))
+    (mapcat (fn [f] (nth (ec.core.tuple/to-list f) 4)) (nth (ec.core.tuple/to-list image) 5))))
 (defn- references? [beam module fun]
-  (some (fn [ins] (and (erlang/is_tuple ins)
-                      (some (fn [v] (= v (tuple :extfunc module fun 2))) (erlang/tuple_to_list ins))))
+  (some (fn [ins] (and (ec.core.type/tuple? ins)
+                      (some (fn [v] (= v (tuple :extfunc module fun 2))) (ec.core.tuple/to-list ins))))
         (instructions beam)))
 
 (deftest one-cohesive-api-and-bounded-pass
@@ -48,7 +48,7 @@
   (let [src "(fn [f a x] (if (erlang/is_function f 2) (f a x) (f a x)))"
         baseline (execute src false) optimized (execute src true)
         f (fn [a x] (+ a x)) wrong-arity (fn [x] x)]
-    (is (= 9 (erlang/apply optimized (list f 4 5))))
+    (is (= 9 (ec.runtime.invoke/apply optimized (list f 4 5))))
     (is (= (outcome baseline (list :answer {:answer 9} 0))
            (outcome optimized (list :answer {:answer 9} 0))))
     (is (= (outcome baseline (list wrong-arity 4 5))
@@ -56,16 +56,16 @@
     (is (contains? (rules-used (report src)) :native-call)))
   (let [m (descriptor "(fn [f a x] (when (erlang/is_function f 2) (f a x)))")
         beam (elem (emit m true) 1)]
-    (is (some (fn [ins] (and (erlang/is_tuple ins) (contains? #{:call_fun :call_fun2} (elem ins 0))))
+    (is (some (fn [ins] (and (ec.core.type/tuple? ins) (contains? #{:call_fun :call_fun2} (elem ins 0))))
               (instructions beam)))))
 
 (deftest callback-effects-and-failure-kind-remain-ordered
   (let [src "(fn [f a x] (if (erlang/is_function f 2) (f a x) (f a x)))"
         baseline (execute src false) optimized (execute src true) seen (atom [])
         callback (fn [a x] (swap! seen conj [a x]) (+ a x))]
-    (is (= 7 (erlang/apply optimized (list callback 3 4))))
+    (is (= 7 (ec.runtime.invoke/apply optimized (list callback 3 4))))
     (is (= [[3 4]] @seen))
-    (doseq [f [(fn [a x] (throw :sentinel)) (fn [a x] (erlang/error :sentinel))]]
+    (doseq [f [(fn [a x] (throw :sentinel)) (fn [a x] (ec.core.condition/error :sentinel))]]
       (is (= (outcome baseline (list f 3 4)) (outcome optimized (list f 3 4)))))))
 
 (deftest metadata-and-global-names-are-not-proof-authority
@@ -111,7 +111,7 @@
   (let [src "(lists/foldl (fn [x a] (+ a x)) 0 (lists/map (fn [x] (* x x)) (lists/seq 0 64)))"
         m (descriptor src) beam (elem (emit m true) 1)]
     (is (not (references? beam :lists :map)))
-    (is (= 89440 (erlang/apply (elem (emit m true) 0) :run '())))))
+    (is (= 89440 (ec.runtime.invoke/apply (elem (emit m true) 0) :run '())))))
 
 (deftest fusion-is-alpha-safe-and-keeps-inner-let-evaluation-once
   (let [source "(lists/foldl (fn [x a] (+ a x)) 0 (lists/map (fn [x] (let [a (+ x 1)] (+ a x))) (lists/seq 0 31)))"]
@@ -151,8 +151,8 @@
               (list {:op :defn-clause :fname :run :params '() :guard nil :body captured :ann {}})
               (list [:run 0]) '())]
       ; Simple native-fun parameters bind "_" in the backend shortcut.
-      (is (= 10 (erlang/apply (elem (emit m false) 0) :run '())))
-      (is (= 10 (erlang/apply (elem (emit m true) 0) :run '()))))))
+      (is (= 10 (ec.runtime.invoke/apply (elem (emit m false) 0) :run '())))
+      (is (= 10 (ec.runtime.invoke/apply (elem (emit m true) 0) :run '()))))))
 
 
 (deftest simple-fun-wildcard-shadows-outer-domain-facts
@@ -166,10 +166,10 @@
   (let [src "(fn [mark] ((fn [a b] [a b]) (mark :a) (mark :b)))"
         baseline (execute src false) optimized (execute src true)
         seen (atom []) mark (fn [x] (swap! seen conj x) x)]
-    (is (= [:a :b] (erlang/apply baseline (list mark))))
+    (is (= [:a :b] (ec.runtime.invoke/apply baseline (list mark))))
     (is (= [:a :b] @seen))
     (reset! seen [])
-    (is (= [:a :b] (erlang/apply optimized (list mark))))
+    (is (= [:a :b] (ec.runtime.invoke/apply optimized (list mark))))
     (is (= [:a :b] @seen))
     (let [stop (fn [x] (swap! seen conj x) (throw x))]
       (reset! seen [])

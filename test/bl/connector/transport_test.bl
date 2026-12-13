@@ -2,11 +2,11 @@
   (:require [connector.transport :as transport] [veritas.model :as vm]))
 
 (defn await-completion! [predicate]
-  (let [deadline (+ (erlang/monotonic_time :millisecond) 3000)]
+  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 3000)]
     (loop []
       (if (predicate) true
         (do
-          (when (>= (erlang/monotonic_time :millisecond) deadline)
+          (when (>= (ec.core.time/monotonic-time :millisecond) deadline)
             (throw (ex-info "Owned delayed HTTP handler did not settle" {})))
           (Process/sleep 2)
           (recur))))))
@@ -20,14 +20,14 @@
 
 (deftest an-expired-budget-cannot-accept-an-already-queued-response
  (Application/ensure_all_started :inets)
- (let [id (erlang/make_ref)
+ (let [id (ec.runtime.process/make-ref)
        receive-response (BeamLisp.Env/fetch! "connector.transport" "receive-response")]
   ;; Exercise the HTTP receive protocol directly: a queued terminal message
   ;; used to beat the timeout branch even after the absolute budget expired.
-  (erlang/send (erlang/self) (tuple :http (tuple id :stream_end (list))))
+  (ec.runtime.process/send (ec.runtime.process/self) (tuple :http (tuple id :stream_end (list))))
   (try
    (let [result (BeamLisp.Ns.Rt/invoke receive-response
-                  (list id 1024 :bytes (- (erlang/monotonic_time :millisecond) 1)
+                  (list id 1024 :bytes (- (ec.core.time/monotonic-time :millisecond) 1)
                         [] 0 {} nil))]
     (is (= 0 (:status result)))
     (is (= :timeout (:error result)))

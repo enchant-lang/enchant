@@ -81,13 +81,13 @@
 
 (defn- ref-take [n c]
   (loop [i 0 xs (to-list c) acc ()]
-    (if (or (erlang/== i n) (empty? xs))
+    (if (or (ec.core.compare/equivalent? i n) (empty? xs))
       (vec (reverse acc))
       (recur (inc i) (rest xs) (cons (first xs) acc)))))
 
 (defn- ref-drop [n c]
   (loop [i 0 xs (to-list c)]
-    (if (or (erlang/== i n) (empty? xs))
+    (if (or (ec.core.compare/equivalent? i n) (empty? xs))
       (vec xs)
       (recur (inc i) (rest xs)))))
 
@@ -117,7 +117,7 @@
 
 (defn- ref-cycle-take [n pat]
   (loop [i 0 acc ()]
-    (if (erlang/== i n)
+    (if (ec.core.compare/equivalent? i n)
       (vec (reverse acc))
       (recur (inc i) (cons (nth pat (mod i (count pat))) acc)))))
 
@@ -288,10 +288,10 @@
           (is (= 8000 r2))
           (is (= (ref-map inc vv) r3))
           (is (= (ref-map inc vv) r4))
-          (is (<= d1 (inc (* 2 (erlang/div (+ 8000 31) 32))))
+          (is (<= d1 (inc (* 2 (ec.core.number/quot (+ 8000 31) 32))))
               (str "reduce keeps bounded chunks; cell delta=" d1))
           (is (<= d2 2) (str "count cell delta=" d2))
-          (is (<= d3 (inc (* 2 (erlang/div (+ 8000 31) 32))))
+          (is (<= d3 (inc (* 2 (ec.core.number/quot (+ 8000 31) 32))))
               (str "into keeps bounded chunks; cell delta=" d3))
           (is (<= d4 2) (str "mapv cell delta=" d4)))))))
 
@@ -380,7 +380,7 @@
   [f]
   (try
     (do (f) :no-raise)
-    (catch e (cond (erlang/is_map e) (maps/get :__struct__ e nil) :else :raw-term))))
+    (catch e (cond (ec.core.type/map? e) (maps/get :__struct__ e nil) :else :raw-term))))
 
 (defn- race
   "Start a `count` and `op` concurrently over ONE producer, then consume it a
@@ -437,36 +437,36 @@
       ; class the lowering never produces.
       (let [state (BeamLisp.LazySeq/memo_state s)
             direct-state (BeamLisp.LazySeq/memo_state direct)]
-        (is (erlang/== :failed (erlang/element 1 state)))
-        (is (erlang/== (erlang/element 3 direct-state) (erlang/element 3 state))
+        (is (ec.core.compare/equivalent? :failed (ec.core.tuple/element-at-1 1 state)))
+        (is (ec.core.compare/equivalent? (ec.core.tuple/element-at-1 3 direct-state) (ec.core.tuple/element-at-1 3 state))
             "the class is preserved")
-        (is (erlang/== (erlang/element 4 direct-state) (erlang/element 4 state))
+        (is (ec.core.compare/equivalent? (ec.core.tuple/element-at-1 4 direct-state) (ec.core.tuple/element-at-1 4 state))
             "the reason is UNNORMALIZED")
-        (is (erlang/== (ex-message (erlang/element 4 state))
-                       (ex-message (erlang/element 4 direct-state))))
-        (is (erlang/is_list (erlang/element 5 state)) "the raw frames are stable data")
-        (is (erlang/is_function (erlang/element 2 state))
+        (is (ec.core.compare/equivalent? (ex-message (ec.core.tuple/element-at-1 4 state))
+                       (ex-message (ec.core.tuple/element-at-1 4 direct-state))))
+        (is (ec.core.type/list? (ec.core.tuple/element-at-1 5 state)) "the raw frames are stable data")
+        (is (ec.core.type/fn? (ec.core.tuple/element-at-1 2 state))
             "the recorded thunk is what a retry re-runs"))))
   (testing "an :error term and an exit keep their kind"
-    (let [s (map (fn [x] (if (>= x 3) (erlang/error :raw_term) x)) (v 10))]
+    (let [s (map (fn [x] (if (>= x 3) (ec.core.condition/error :raw_term) x)) (v 10))]
       (is (= (raised-class (fn [] (BeamLisp.LazySeq/force
-                                    (BeamLisp.LazySeq/new (fn [] (erlang/error :raw_term))))))
+                                    (BeamLisp.LazySeq/new (fn [] (ec.core.condition/error :raw_term))))))
              (raised-class (fn [] (count s)))))
-      (is (erlang/== [:error :raw_term]
+      (is (ec.core.compare/equivalent? [:error :raw_term]
                      (let [st (BeamLisp.LazySeq/memo_state s)]
-                       [(erlang/element 3 st) (erlang/element 4 st)]))))
-    (let [s (map (fn [x] (if (>= x 3) (erlang/exit "bye") x)) (v 10))]
+                       [(ec.core.tuple/element-at-1 3 st) (ec.core.tuple/element-at-1 4 st)]))))
+    (let [s (map (fn [x] (if (>= x 3) (ec.runtime.process/exit "bye") x)) (v 10))]
       (is (= (raised-class (fn [] (BeamLisp.LazySeq/force
-                                    (BeamLisp.LazySeq/new (fn [] (erlang/exit "bye"))))))
+                                    (BeamLisp.LazySeq/new (fn [] (ec.runtime.process/exit "bye"))))))
              (raised-class (fn [] (count s))))
           "the fold reports the exit the equivalent force reports")
-      (is (erlang/== [:exit "bye"]
+      (is (ec.core.compare/equivalent? [:exit "bye"]
                      (let [st (BeamLisp.LazySeq/memo_state s)]
-                       [(erlang/element 3 st) (erlang/element 4 st)])))))
+                       [(ec.core.tuple/element-at-1 3 st) (ec.core.tuple/element-at-1 4 st)])))))
   (testing "a later consumer replays the recorded failure"
     (let [s (map (fn [x] (if (>= x 3) (throw "boom") x)) (v 10))
           first-class (raised-class (fn [] (count s)))]
-      (is (erlang/== :failed (erlang/element 1 (BeamLisp.LazySeq/memo_state s))))
+      (is (ec.core.compare/equivalent? :failed (ec.core.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state s))))
       (is (= first-class (raised-class (fn [] (count s))))
           "the retry re-runs the producer and reports the same class")
       (is (= first-class (raised-class (fn [] (first s))))))))
@@ -476,38 +476,38 @@
 (defn- await-waiter
   "Poll until the running cell has a registered waiter; bounded by wall clock."
   [s]
-  (let [deadline (erlang/+ (System/monotonic_time :millisecond) 5000)]
+  (let [deadline (ec.core.number/+ (System/monotonic_time :millisecond) 5000)]
     (loop []
       (let [state (BeamLisp.LazySeq/memo_state s)]
         (cond
-          (and (erlang/is_tuple state)
-               (erlang/== 5 (erlang/tuple_size state))
-               (erlang/== :running (erlang/element 1 state))
-               (erlang/is_list (erlang/element 5 state))
-               (not (erlang/== () (erlang/element 5 state))))
+          (and (ec.core.type/tuple? state)
+               (ec.core.compare/equivalent? 5 (ec.core.tuple/size state))
+               (ec.core.compare/equivalent? :running (ec.core.tuple/element-at-1 1 state))
+               (ec.core.type/list? (ec.core.tuple/element-at-1 5 state))
+               (not (ec.core.compare/equivalent? () (ec.core.tuple/element-at-1 5 state))))
           true
-          (erlang/>= (System/monotonic_time :millisecond) deadline) false
+          (ec.core.compare/>= (System/monotonic_time :millisecond) deadline) false
           :else (do (Process/sleep 1) (recur)))))))
 
 (deftest a-fold-failure-releases-its-waiters-with-the-same-failure
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         s (map (fn [x]
-                 (erlang/send parent [:holding x (erlang/self)])
+                 (ec.runtime.process/send parent [:holding x (ec.runtime.process/self)])
                  (receive :boom (throw "boom")))
                [0 1 2 3])
         folder (Task/async (fn [] (raised-class (fn [] (count s)))))
         folder-pid (receive [:holding _x p] p (after 5000 :timeout))]
-    (is (erlang/is_pid folder-pid) "the folding consumer holds the claim")
+    (is (ec.runtime.process/process? folder-pid) "the folding consumer holds the claim")
     (let [waiter (Task/async (fn [] (raised-class (fn [] (first s)))))]
       (is (await-waiter s) "the second consumer registered on the running attempt")
-      (erlang/send folder-pid :boom)
+      (ec.runtime.process/send folder-pid :boom)
       (let [owner-class (Task/await folder 10000)
             waiter-class (Task/await waiter 10000)]
         (is (= owner-class waiter-class)
             "the waiter replays the owner's own failure")
-        (is (not (erlang/== :Elixir.BeamLisp.LazySeq.ForceError owner-class))
+        (is (not (ec.core.compare/equivalent? :Elixir.BeamLisp.LazySeq.ForceError owner-class))
             "released with the producer's failure, not a terminal verdict")
-        (is (erlang/== :failed (erlang/element 1 (BeamLisp.LazySeq/memo_state s))))))))
+        (is (ec.core.compare/equivalent? :failed (ec.core.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state s))))))))
 
 
 ; ── 9. CHUNK REVERSAL: one cons per emitted element, no empty filter cell ──

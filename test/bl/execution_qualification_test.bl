@@ -23,7 +23,7 @@
  (let [keys ["BL_CUSTODY_IMAGE" "BL_CUSTODY_EBINS" "BL_CUSTODY_COMPILER_KEY" "BL_CUSTODY_NATIVE_IDENTITY"]
        previous (mapv #(System/get_env %) keys)
        values [(Path/dirname (BeamLisp.AOT/physical_sdk_path (BeamLisp.Tiers/priv_root)))
-               (Jason/encode! (Enum/map (code/get_path) #(erlang/list_to_binary %)))
+               (Jason/encode! (Enum/map (code/get_path) #(ec.data.bytes/from-iolist %)))
                (BeamLisp.AOTCache/current_compiler_key)
                (BeamLisp.LazyMemo/runtime_identity!)]]
   (try
@@ -51,8 +51,8 @@
  (let [previous (System/get_env "BL_COLLECTOR_HOSTS")]
   (try
    (System/put_env "BL_COLLECTOR_HOSTS"
-    (Jason/encode! {:memo (erlang/list_to_binary (code/which :Elixir.BeamLisp.LazyMemo))
-                    :tiers (erlang/list_to_binary (code/which :Elixir.BeamLisp.Tiers))
+    (Jason/encode! {:memo (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp.LazyMemo))
+                    :tiers (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp.Tiers))
                     :app (Application/app_dir :beam_lisp "ebin/beam_lisp.app")}))
    (python-controls "test/scripts/test_execution_collector_tail.py"
     ["CollectorTailControls.test_E50_last_producer_requires_the_actual_delayed_native_followup"])

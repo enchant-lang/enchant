@@ -12,7 +12,7 @@
    (reduce (fn [out [key value]]
              (if (= key :val) out (assoc out key (strip-ann value))))
            (dissoc node :ann) (Map/to_list (dissoc node :ann)))
-  (erlang/is_list node) (apply list (map strip-ann node))
+  (ec.core.type/list? node) (apply list (map strip-ann node))
   (vector? node) (mapv strip-ann node)
   :else node))
 
@@ -21,7 +21,7 @@
  (let [[out next] (reduce (fn [[out next] item]
                           (let [[value next] (canonical item env next)] [(conj out value) next]))
                         [[] next] items)]
-  [(if (erlang/is_list items) (apply list out) out) next]))
+  [(if (ec.core.type/list? items) (apply list out) out) next]))
 (defn- fields [node env next]
  (reduce (fn [[out next] [key value]]
            (if (= key :val) [out next]
@@ -49,14 +49,14 @@
           (reduce (fn [[out next] pair]
                     (let [[key next] (canonical (first pair) outer next)
                           [value next] (pattern (second pair) outer scope next)]
-                     [(conj out (if (erlang/is_list pair) (list key value) [key value])) next]))
+                     [(conj out (if (ec.core.type/list? pair) (list key value) [key value])) next]))
                   [[] next] (get node field))]
-     [(assoc initial field (if (erlang/is_list (get node field)) (apply list pairs) pairs)) next])
+     [(assoc initial field (if (ec.core.type/list? (get node field)) (apply list pairs) pairs)) next])
    (= :ptuple op)
     (let [[items next] (reduce (fn [[out next] p]
                                 (let [[p next] (pattern p outer scope next)] [(conj out p) next]))
                               [[] next] (:elems node))]
-     [(assoc initial :elems (if (erlang/is_list (:elems node)) (apply list items) items)) next])
+     [(assoc initial :elems (if (ec.core.type/list? (:elems node)) (apply list items) items)) next])
    (contains? #{:pcons :palias} op)
     (let [[left right] (if (= :pcons op) [:head :tail] [:a :b])
           [a next] (pattern (get node left) outer scope next)
@@ -71,7 +71,7 @@
                           [[] next] (:pats node))
        [guard next] (canonical (:guard node) scope next)
        [body next] (canonical (:body node) scope next)]
-  [(assoc (dissoc node :ann) :pats (if (erlang/is_list (:pats node)) (apply list pats) pats)
+  [(assoc (dissoc node :ann) :pats (if (ec.core.type/list? (:pats node)) (apply list pats) pats)
                             :guard guard :body body) next]))
 
 (defn- canonical [node env next]
@@ -92,7 +92,7 @@
   (and (map? node) (contains? node :pop)) (pattern node env env next)
   (walkable? node)
    (do (when (contains? node :op) (ir/child-nodes node)) (fields node env next))
-  (or (erlang/is_list node) (vector? node)) (sequence node env next)
+  (or (ec.core.type/list? node) (vector? node)) (sequence node env next)
   :else [node next]))
 
 (defn body-identity
@@ -108,4 +108,4 @@
   (let [env (Map/new (Enum/map (Map/to_list bindings) (fn [pair] (tuple (elem pair 0) [:seed (elem pair 1)]))))]
    (first (canonical body env 0)))))
 
-(defn body-hash [body] (erlang/phash2 (body-identity body)))
+(defn body-hash [body] (ec.io.crypto/term-hash (body-identity body)))

@@ -1,14 +1,14 @@
 (ns bench.checkpoints
  (:require [datom.store :as s] [datom.store-fjall :as fj] [datom.conn :as dc]))
-(defn micros [] (erlang/monotonic_time :microsecond))
+(defn micros [] (ec.core.time/monotonic-time :microsecond))
 (defn percentile [samples fraction]
- (let [ordered (vec (sort samples))] (nth ordered (min (dec (count ordered)) (erlang/trunc (* fraction (count ordered)))))))
+ (let [ordered (vec (sort samples))] (nth ordered (min (dec (count ordered)) (ec.core.number/truncate (* fraction (count ordered)))))))
 (defn summary [samples]
  {:n (count samples) :p50-us (percentile samples 0.5) :p95-us (percentile samples 0.95) :max-us (apply max samples)})
 (defn scenario [source c mode]
- (let [destination (s/fresh-path ".checkpoint-bench") parent (erlang/self)
+ (let [destination (s/fresh-path ".checkpoint-bench") parent (ec.runtime.process/self)
        gate (atom false) samples (atom []) capture-time (atom nil) chunks (atom []) finish-time (atom nil)
-       writer (erlang/spawn
+       writer (ec.runtime.process/start
                 (fn []
                  (loop [] (when-not @gate (Process/sleep 1) (recur)))
                  (doseq [i (range 120)]
@@ -16,7 +16,7 @@
                    (dc/serialized! c #(s/-put source (str "later-" i) i))
                    (swap! samples conj (- (micros) before)))
                   (Process/sleep 1))
-                 (erlang/send parent [:checkpoint-writer-done (erlang/self)])))
+                 (ec.runtime.process/send parent [:checkpoint-writer-done (ec.runtime.process/self)])))
        begun (micros)
        run-export (fn []
                     (let [before (micros) cursor (s/capture-checkpoint! source)]

@@ -41,12 +41,12 @@
    (finally (env/destroy scope)))))
 
 (deftest whole-graph-checks-reuse-stable-inventory-without-retaining-phantom-code
- (let [start (erlang/monotonic_time :microsecond)
+ (let [start (ec.core.time/monotonic-time :microsecond)
        graph (g/prepare! {:sources {"inventory.cache.graph"
                   "(ns inventory.cache.graph) (defn early [] 41) (defn later [] (+ 1 (early))) (def answer (later))"}})]
   (try
    (is (= 42 (g/invoke! graph "inventory.cache.graph/later" [])))
    (is (pos? (:hits (:preparation-metrics graph))))
    (println "module-inventory-cache-metrics"
-            (assoc (:preparation-metrics graph) :microseconds (- (erlang/monotonic_time :microsecond) start)))
+            (assoc (:preparation-metrics graph) :microseconds (- (ec.core.time/monotonic-time :microsecond) start)))
    (finally (g/retire! graph)))))

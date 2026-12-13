@@ -3,7 +3,7 @@
             [credential.store :as store]
             [connector.http :as http]))
 
-(def ^:private URI (erlang/binary_to_atom "Elixir.URI"))
+(def ^:private URI (ec.data.convert/string-to-atom "Elixir.URI"))
 
 ;; ── the provisioned set, process-wide ────────────────────────────────
 
@@ -14,13 +14,13 @@
    Registered BY NAME, so two processes racing to create it reach the same one
    — the same pattern the relation registry uses."
   []
-  (let [existing (erlang/whereis PROVISIONED)]
+  (let [existing (ec.runtime.process/lookup PROVISIONED)]
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
-                                 (to-list [(erlang/list_to_tuple (to-list [:name PROVISIONED]))]))]
-        (if (= :ok (erlang/element 1 started))
-          (erlang/element 2 started)
-          (erlang/element 2 (erlang/element 2 started))))
+                                 (to-list [(ec.core.tuple/from-list (to-list [:name PROVISIONED]))]))]
+        (if (= :ok (ec.core.tuple/element-at-1 1 started))
+          (ec.core.tuple/element-at-1 2 started)
+          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
       existing)))
 
 ;; ── opening ──────────────────────────────────────────────────────────
@@ -81,7 +81,7 @@
 
 ;; ── requests ─────────────────────────────────────────────────────────
 
-(defn- enc [s] (erlang/apply URI :encode_www_form (list (str s))))
+(defn- enc [s] (ec.runtime.invoke/apply URI :encode_www_form (list (str s))))
 
 (defn with-query
   "`url` with `params` appended as a query string. Params whose value is nil

@@ -1,15 +1,15 @@
 (ns examples.enchant-control-plane-app
-  (:require [ec.cluster          :as cl]
-            [ec.cluster-debug    :as cdbg]
-            [ec.dist             :as dist]
-            [ec.gpu.place        :as place]
-            [ec.immune           :as immune]
-            [ec.living-workspace :as lw]
-            [ec.simd             :as simd]
-            [ec.spirv            :as spirv]
-            [ec.spirv.nn         :as nn]
-            [ec.ui.app           :as ui-app]
-            [ec.workbench        :as wb]))
+  (:require [ec.concurrent.cluster          :as cl]
+            [ec.concurrent.cluster.trace    :as cdbg]
+            [ec.concurrent.distribution             :as dist]
+            [ec.compute.gpu.place        :as place]
+            [ec.concurrent.cluster.recovery           :as immune]
+            [ec.dev.workspace :as lw]
+            [ec.compute.simd             :as simd]
+            [ec.compute.spirv            :as spirv]
+            [ec.compute.spirv.nn         :as nn]
+            [ec.ui           :as ui-app]
+            [ec.core.condition]))
 
 ;; ============================================================================
 ;; Enchant Native · The Living Silicon Canvas
@@ -420,11 +420,11 @@
          [:span {:class "pill"} (if fed (str "FedAvg (" (:scale fed) ", " (:bias fed) ") · 0 raw rows shared") "ready")]]]]]]))
 
 ;; Pure-Enchant isomorphic event handler — auto-serialized into `enchant-browser.wasm`
-;; by `ec.ui.app` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
+;; by `ec.ui` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
 (defn- handle-canvas-event [_kind term raw-val st]
   (let [id    (+ (or (get-in st [:locals :seq]) 100) 1)
         brush (or (get-in st [:locals :brush]) 1)
-        w     (ec.image/current-world (:image st))
+        w     (ec.data.history/current-world (:image st))
         cur-k (keys (or (get w :canvas/pts) {}))]
     (cond
       (= term "jump-live")
@@ -605,7 +605,7 @@
           :reject
           120000
           (fn []
-            (wb/signal-condition {:type :agent/canvas-repair
+            (ec.core.condition/signal-condition {:type :agent/canvas-repair
                                   :id   "card-canvas-1"
                                   :arg  {:patch (:id win) :pkey (:mpk-pkey win)}}))))
 
@@ -666,13 +666,13 @@
     (println (str "[enchant-living-canvas] LIVE on " (:url app)
                   " | reactor=" (:reactor app) " | store=" store-dir))
     ;; Async warm-up: train Rings decision boundary + benchmark dual-silicon + MPK FedAvg!
-    (ec.proc/spawn-fiber
+    (ec.runtime.process/spawn-fiber
       (fn []
         (run-cmd! app {:op :train :epochs 600})
         (run-cmd! app {:op :eval-formula})
         (run-cmd! app {:op :mpk-fed})))
     (loop []
-      (ec.proc/sleep 1000)
+      (ec.runtime.process/sleep 1000)
       (recur))))
 
 (start-living-canvas!)

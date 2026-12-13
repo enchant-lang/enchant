@@ -5,25 +5,25 @@
  (let [times (vec (sort xs)) n (count times) q (fn [p] (get times (min (dec n) (quot (* p n) 100))))]
   {:n n :p50-ms (q 50) :p95-ms (q 95) :max-ms (last times)}))
 (defn measure [h mode round]
- (let [parent (erlang/self) gate (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) gate (ec.runtime.process/make-ref)
        workers (mapv (fn [worker]
           (spawn (fn []
-           (erlang/send parent [:ready gate (erlang/self)])
+           (ec.runtime.process/send parent [:ready gate (ec.runtime.process/self)])
            (receive [:go tag] :when (= tag gate) nil)
            (let [samples (mapv (fn [n]
                (let [t (System/monotonic_time :microsecond)
                      call (fn [token] (evolve/call-client! (:owner h) token :inc))
                      result (case mode
-                              :distributed-lock (global/trans (tuple (tuple :continuity-bench (:owner h)) (erlang/self))
+                              :distributed-lock (global/trans (tuple (tuple :continuity-bench (:owner h)) (ec.runtime.process/self))
                                                   #(call (:token @(:client h))))
                               :client-lease (evolve/with-client! (:owner h) 1 call)
                               :native-request (evolve/request! (:owner h) 1 :inc))]
                 (when-not (int? result) (throw (ex-info "Benchmark request refused" {:result result})))
                 (/ (- (System/monotonic_time :microsecond) t) 1000.0))) (range 12))]
-            (erlang/send parent [:measured gate samples]))))) (range 3))]
+            (ec.runtime.process/send parent [:measured gate samples]))))) (range 3))]
   (doseq [_ workers] (receive [:ready tag _] :when (= tag gate) nil (after 30000 (throw (ex-info "Ready timeout" {})))))
   (let [start (System/monotonic_time :microsecond)
-        _ (doseq [p workers] (erlang/send p [:go gate]))
+        _ (doseq [p workers] (ec.runtime.process/send p [:go gate]))
         samples (reduce (fn [all _]
                    (into all (receive [:measured tag xs] :when (= tag gate) xs
                               (after 60000 (throw (ex-info "Measurement timeout" {})))))) [] workers)]

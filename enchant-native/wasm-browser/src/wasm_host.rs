@@ -218,7 +218,7 @@ pub fn value_to_string_loose(v: &Value) -> String {
     format!("{}", v)
 }
 
-// ── 3. Bit-Exact ETF (`ec.bytes/term-encode` & `term-decode`) ───────────────
+// ── 3. Bit-Exact ETF (`ec.data.bytes/term-encode` & `term-decode`) ───────────────
 
 pub fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
     if v.is_nil() {
@@ -617,7 +617,7 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// ── 4b. Minimal JSON Encoder (used by html_ec & ec.json/encode) ─────────────
+// ── 4b. Minimal JSON Encoder (used by html_ec & ec.data.json/encode) ─────────────
 
 pub fn json_encode(v: &Value) -> Result<String, String> {
     let mut out = String::new();
@@ -709,7 +709,7 @@ fn json_encode_into(v: &Value, out: &mut String) {
     }
 }
 
-// ── 5. Native Primitive Dispatch (`ec.str/*`, `ec.bytes/*`, `ec.dom/*`, etc.) ─
+// ── 5. Native Primitive Dispatch (`ec.str/*`, `ec.data.bytes/*`, `ec.dom/*`, etc.) ─
 
 pub fn dispatch_ec_native(
     name: &str,
@@ -791,28 +791,28 @@ pub fn dispatch_ec_native(
         }
         "ec.html/realize-tree" => crate::html_ec::realize_tree(rt, &args[0])?,
         "ec.html/escape" => Value::string(&crate::html_ec::escape_html(&value_to_string_loose(&args[0]))),
-        "ec.json/encode" => Value::string(&json_encode(&args[0])?),
+        "ec.data.json/encode" => Value::string(&json_encode(&args[0])?),
         // ── Binary ETF & Bytes ──────────────────────────────────────────────
-        "ec.bytes/term-encode" => {
+        "ec.data.bytes/term-encode" => {
             let mut out = vec![131u8];
             etf_encode_term(&args[0], &mut out);
             Value::bytes(&out)
         }
-        "ec.bytes/term-decode" => {
+        "ec.data.bytes/term-decode" => {
             let raw = value_bytes(&args[0]);
             if raw.first() == Some(&131u8) {
                 let mut pos = 1usize;
                 etf_decode_term(&raw, &mut pos)?
             } else {
-                return Err(format!("ec.bytes/term-decode: invalid ETF header (len={})", raw.len()));
+                return Err(format!("ec.data.bytes/term-decode: invalid ETF header (len={})", raw.len()));
             }
         }
-        "ec.bytes/valid-utf8?" => Value::bool(std::str::from_utf8(&value_bytes(&args[0])).is_ok()),
-        "ec.bytes/len" => Value::int(value_bytes(&args[0]).len() as i64),
-        "ec.crypto/sha256" => Value::bytes(&crate::digest::Sha256::digest(&value_bytes(&args[0]))),
-        "ec.crypto/hex-encode" => Value::string(&crate::digest::hex_encode(&value_bytes(&args[0]), true)),
-        "ec.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
-        "ec.crypto/b64-decode" => Value::bytes(&b64_decode(&value_to_string_loose(&args[0]))?),
+        "ec.data.bytes/valid-utf8?" => Value::bool(std::str::from_utf8(&value_bytes(&args[0])).is_ok()),
+        "ec.data.bytes/len" => Value::int(value_bytes(&args[0]).len() as i64),
+        "ec.io.crypto/sha256" => Value::bytes(&crate::digest::Sha256::digest(&value_bytes(&args[0]))),
+        "ec.io.crypto/hex-encode" => Value::string(&crate::digest::hex_encode(&value_bytes(&args[0]), true)),
+        "ec.io.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
+        "ec.io.crypto/b64-decode" => Value::bytes(&b64_decode(&value_to_string_loose(&args[0]))?),
         // ── String Primitives (`ec.str/*`) ──────────────────────────────────
         "ec.str/split" => {
             let s = value_to_string_loose(&args[0]);
@@ -904,7 +904,7 @@ pub fn dispatch_ec_native(
             }
         }
         // ── Time ────────────────────────────────────────────────────────────
-        "ec.time/monotonic" => {
+        "ec.core.time/monotonic" => {
             let ms = unsafe { ec_now_ms() };
             let unit = args.get(0).and_then(|v| v.as_atom()).map(atom_name);
             let out = match unit.as_deref() {
@@ -914,9 +914,12 @@ pub fn dispatch_ec_native(
             };
             Value::int(out)
         }
-        "ec.time/now-ms" => Value::int(unsafe { ec_now_ms() } as i64),
+        "ec.core.time/now-ms" => Value::int(unsafe { ec_now_ms() } as i64),
         "ec.sys/platform" => Value::keyword("wasm32-browser"),
-        "ec.proc/self" => Value::pid(1),
+        "ec.runtime.process/self" => Value::pid(1),
+        "ec.runtime.process/make-ref" => Value::reference(procs().make_ref()),
+        "ec.runtime.process/ref?" => Value::bool(args.first().and_then(Value::as_ref_id).is_some()),
+        "ec.runtime.process/pid?" => Value::bool(args.first().and_then(Value::as_pid).is_some()),
         _ => return Ok(None),
     };
     Ok(Some(v))

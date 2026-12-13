@@ -19,7 +19,7 @@
   (s/-put st l/TX-KEY (+ l/FIRST-TX 19))
   (s/-put st l/ENTITY-KEY 700)
   (doseq [dt ds]
-   (fj/commit-raw! st (mapv (fn [idx] [:put (l/key-for 1 idx dt) (erlang/term_to_binary dt)])
+   (fj/commit-raw! st (mapv (fn [idx] [:put (l/key-for 1 idx dt) (ec.data.bytes/term-encode dt)])
                             (index/indexes-for sch (get dt 1)))))
   st))
 (defn drain-to [job phase]
@@ -71,7 +71,7 @@
      ;; Same decoded value, different persisted slot: byte conservation matters.
      :reencoded (s/-put target (l/key-for 2 :eavt fact) fact)
      :extra (let [extra [43 :fixture/key [9] l/FIRST-TX true]]
-             (fj/commit-raw! target [[:put (l/key-for 2 :eavt extra) (erlang/term_to_binary extra)]]))
+             (fj/commit-raw! target [[:put (l/key-for 2 :eavt extra) (ec.data.bytes/term-encode extra)]]))
      :stale-cache (s/-put target (l/derived-key [:datom.current/pair 42 :fixture/key]) {:values [[1 2]]})
      :counter (s/-put target l/TX-KEY (+ l/FIRST-TX 20)))
     (let [before (rows target) source-before (rows source)

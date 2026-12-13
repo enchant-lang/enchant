@@ -8,18 +8,18 @@
   (do
    (let [reply (try
                 (let [accepted (if (or (nil? request) (admission/live? request))
-                                 (BeamLisp.Env/transfer_code! registration (erlang/self)) :cancelled)]
+                                 (BeamLisp.Env/transfer_code! registration (ec.runtime.process/self)) :cancelled)]
                  (if (= :cancelled accepted) {:error (ex-info "Queued service operation was cancelled" {})}
                   (try {:ok (admission/with-request nil (fn [] (action value)))} (finally (BeamLisp.Env/release_code! accepted)))))
                 (catch error {:error error}))]
-    (erlang/send from [:applied ref reply]))
+    (ec.runtime.process/send from [:applied ref reply]))
    (running value stop))
   [:ready from ref]
-  (do (erlang/send from [:ready ref value]) (running value stop))
+  (do (ec.runtime.process/send from [:ready ref value]) (running value stop))
   [:stop from ref]
-  (do (stop value) (erlang/send from [:stopped ref]))
+  (do (stop value) (ec.runtime.process/send from [:stopped ref]))
   [:vm-service-stop from ref]
-  (do (stop value) (erlang/send from [:vm-service-stopped ref]))))
+  (do (stop value) (ec.runtime.process/send from [:vm-service-stopped ref]))))
 
 (defn start
  "Internal owner entrypoint. Initialization failure exits the member; waiters
@@ -28,11 +28,11 @@
  (running (init) stop))
 
 (defn- readiness [pid]
- (let [ref (erlang/monitor :process pid)]
-  (erlang/send pid [:ready (erlang/self) ref])
+ (let [ref (ec.runtime.process/watch :process pid)]
+  (ec.runtime.process/send pid [:ready (ec.runtime.process/self) ref])
   (receive
    [:ready seen initialized] :when (= ref seen)
-    (do (erlang/demonitor ref (list :flush)) {:ok {:pid pid :value initialized}})
+    (do (ec.runtime.process/unwatch ref (list :flush)) {:ok {:pid pid :value initialized}})
    [:DOWN seen :process _ reason] :when (= ref seen) {:error reason})))
 (defn value
  "Read an initialized service through its native actor handshake."
@@ -50,13 +50,13 @@
  "Execute an operation in the initialized service owner, serialized with stop.
   The owner's environment and ownership remain authoritative."
  [pid action]
- (let [ref (erlang/monitor :process pid)
+ (let [ref (ec.runtime.process/watch :process pid)
        registration (BeamLisp.Env/retain_code! (BeamLisp.Env/callback_modules action))]
   (try
-   (erlang/send pid [:apply (erlang/self) ref action registration (Process/get :bl_admission)])
+   (ec.runtime.process/send pid [:apply (ec.runtime.process/self) ref action registration (Process/get :bl_admission)])
    (receive
    [:applied seen result] :when (= ref seen)
-    (do (erlang/demonitor ref (list :flush))
+    (do (ec.runtime.process/unwatch ref (list :flush))
         (if (contains? result :error) (throw (:error result)) (:ok result)))
    [:DOWN seen :process _ reason] :when (= ref seen)
     (throw (ex-info "Service operation interrupted" {:reason reason})))
@@ -75,11 +75,11 @@
                   ;; replace its service's caps/vars with the caller's Env.
                   (env/with-env target
                     (fn [] (scope/with-vm realm (fn [] (start init stop)))))))
-       modules (list (elem (erlang/fun_info init :module) 1)
-                     (elem (erlang/fun_info stop :module) 1)
-                     (elem (erlang/fun_info action :module) 1))
+       modules (list (elem (ec.runtime.invoke/function-info init :module) 1)
+                     (elem (ec.runtime.invoke/function-info stop :module) 1)
+                     (elem (ec.runtime.invoke/function-info action :module) 1))
        result (call manager/MANAGER
-                [:service realm slot identity (fn [target] (erlang/apply action (list target))) modules] :infinity)]
+                [:service realm slot identity (fn [target] (ec.runtime.invoke/apply action (list target))) modules] :infinity)]
   (when (:error result) (throw (ex-info "service acquisition rejected" result)))
   (value (:pid result))))
 
@@ -87,8 +87,8 @@
  "Graceful stop, waiting for the owner to exit. Startup may finish first.
   A stop callback failure is reported, not mistaken for a completed flush."
  [pid]
- (let [ref (erlang/monitor :process pid)]
-  (erlang/send pid [:stop (erlang/self) ref])
+ (let [ref (ec.runtime.process/watch :process pid)]
+  (ec.runtime.process/send pid [:stop (ec.runtime.process/self) ref])
   (receive
    [:stopped seen] :when (= ref seen)
    (receive [:DOWN seen :process observed reason] :when (and (= ref seen) (= pid observed)) :ok)

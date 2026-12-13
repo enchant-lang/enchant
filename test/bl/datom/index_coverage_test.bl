@@ -76,18 +76,18 @@
   (let [inner (fjall/open-fresh) path (:path inner) observe (atom nil)
         wrapped (->InterruptedStore inner observe)
         c (conn/connect-with wrapped [{:db/ident :p/at :db/valueType :db.type/long}])
-        parent (erlang/self) attempts (atom 0)]
+        parent (ec.runtime.process/self) attempts (atom 0)]
     (datom/transact! c (mapv (fn [i] {:db/id (- -1 i) :p/at i}) (range 1100)))
     ;; Durable migration schema exists before its live-map sync.
     (datom/transact! c [{:db/id -2000 :db/ident :p/at :db/valueType :db.type/long :db/index true}])
     (reset! observe (fn [_]
                       (when (= 2 (swap! attempts inc))
-                        (erlang/send parent [:coverage-interrupted (erlang/self)])
+                        (ec.runtime.process/send parent [:coverage-interrupted (ec.runtime.process/self)])
                         (receive :continue :ok (after 10000 (throw "interruption timed out"))))))
     (let [worker (spawn (fn []
                          (try (conn/sync-schema! c [(second components)]) (catch _ :interrupted))))]
       (receive [:coverage-interrupted writer]
-        (erlang/exit writer :kill)
+        (ec.runtime.process/exit writer :kill)
         (after 10000 (assert false "did not reach second coverage batch")))
       (reset! observe nil)
       (is (= :building (:status (coverage/certificate inner :p/at))))
@@ -102,7 +102,7 @@
 (deftest restarted-writer-can-perform-nested-schema-transaction
   (let [c (datom/connect components)]
     (datom/transact! c [{:db/id -1 :p/firm 7 :p/at 11}])
-    (erlang/exit (:writer c) :kill)
+    (ec.runtime.process/exit (:writer c) :kill)
     (conn/install-schema! c [composite])
     (is (= #{[[7 11]]} (datom/q '[:find ?v :where [?e :p/order ?v]] (conn/db c))))))
 

@@ -7,21 +7,21 @@
 (defn- env [] (assoc (BeamLisp.Compiler/new_env "declaration.header") :file "declaration-header.bl"))
 (defn- kind [action] (try (action) nil (catch error (or (:kind (ex-data error)) (:__struct__ error)))))
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.DeclarationHeader." (erlang/unique_integer (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.DeclarationHeader." (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 
 (deftest compiler-header-projection-is-inert-and-agrees-with-canonical-declaration-metadata
- (erlang/erase :declaration-header-effect)
+ (ec.runtime.process/clear-local :declaration-header-effect)
  (try
   (let [reader (form "(defn ^:private identity \"documented\" {:audit (erlang/put :declaration-header-effect :bad)} [value] value)")
         source (BeamLisp.Ns.Compiler/declaration-source reader (env))
         declaration (BeamLisp.Compiler/prepare_function_declaration reader (assoc (env) :contextual-bindings {}))]
-   (is (= :undefined (erlang/get :declaration-header-effect)))
+   (is (= :undefined (ec.runtime.process/pdict-get :declaration-header-effect)))
    (is (= (:metadata declaration) (:metadata source)))
    (is (= true (get-in source [:metadata :private])))
    (is (= "documented" (get-in source [:metadata :doc])))
    (is (= :error (BeamLisp.Env/lookup (tuple :link "declaration.header" "identity"))))
    (is (= 42 (BeamLisp.Ns.Rt/invoke (BeamLisp.Compiler/eval_form (:value-form source) (env)) (list 42)))))
-  (finally (erlang/erase :declaration-header-effect))))
+  (finally (ec.runtime.process/clear-local :declaration-header-effect))))
 
 (deftest metadata-private-functions-values-and-transformers-refuse-import-before-expansion
  (doseq [definition ["(defn hidden {:private true} [value] value)"
@@ -79,21 +79,21 @@
                           :scopes (Enum/sort_by (Map/values (:scopes public-world)) #(:id %))
                           :declarations (:declarations public-world)} :recipes recipes)))
        changed (assoc changed :digest (crypto/hash :sha256
-                              (erlang/term_to_binary (dissoc changed :digest) (list :deterministic))))]
+                              (ec.data.bytes/term-encode (dissoc changed :digest) (list :deterministic))))]
   (is (= :public (:visibility (first (:declarations public-world)))))
   (is (= :phase-library-recipe (kind #(x/encode-phase-library changed))))))
 
 (deftest declaration-metadata-consumption-does-not-admit-runtime-metadata-effects
- (erlang/erase :declaration-header-effect)
+ (ec.runtime.process/clear-local :declaration-header-effect)
  (try
   (is (= :syntax-profile-metadata
          (kind #(x/program [(unit 'bad
                   "(ns bad) (defn ^:private hidden [] ^{:audit (erlang/put :declaration-header-effect :bad)} 42) (hidden)")]
                            ['bad 'current]))))
-  (is (= :undefined (erlang/get :declaration-header-effect)))
+  (is (= :undefined (ec.runtime.process/pdict-get :declaration-header-effect)))
   (let [provider (unit 'provider "(ns provider) (defn ^:private public {:private false} [value] value) (def public-value {:private true}) (defn numeric {:private 1} [value] value) (def ^{:per-env 0} ordinary 42)")
         client (unit 'client "(ns client) (import-world 'provider 'current :only [public public-value]) [(public 42) public-value]")]
    (is (= [42 {:private true}] (execute (x/program [provider client] ['client 'current]))))
    (is (= [42 42] (execute (x/program [provider (unit 'client "(ns client) (import-world 'provider 'current :only [numeric ordinary]) [(numeric 42) ordinary]")]
                                     ['client 'current])))))
-  (finally (erlang/erase :declaration-header-effect))))
+  (finally (ec.runtime.process/clear-local :declaration-header-effect))))

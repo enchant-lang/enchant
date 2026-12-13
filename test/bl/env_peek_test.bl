@@ -5,17 +5,17 @@
 (def PROBE :Elixir.BeamLisp.PeekInitializedProbe)
 (deftest installed-host-exports-initialized-observation
   ;; Source-probe parity alone cannot establish the shipped host ABI.
-  (is (erlang/function_exported :Elixir.BeamLisp.Env :peek_initialized 2))
+  (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :peek_initialized 2))
   (is (= :error (BeamLisp.Env/peek_initialized "peek.missing" "value"))))
 
 (defn peek [ns name]
-  (when-not (erlang/function_exported PROBE :peek_initialized 2)
-    (let [dir (str (System/tmp_dir!) "/bl-peek-" (erlang/unique_integer (list :positive)))
+  (when-not (ec.runtime.invoke/exported? PROBE :peek_initialized 2)
+    (let [dir (str (System/tmp_dir!) "/bl-peek-" (ec.runtime.system/unique-id (list :positive)))
           result (BeamLisp.AOT/compile_host_file (Path/join (BeamLisp/cwd) "priv/host/env.bl")
                    (list (tuple :module PROBE) (tuple :output_dir dir) (tuple :load? false)))
           path (elem result 1)]
-      (code/load_binary PROBE (erlang/binary_to_list path) (File/read! path))))
-  (erlang/apply PROBE :peek_initialized (list ns name)))
+      (code/load_binary PROBE (ec.data.bytes/to-list path) (File/read! path))))
+  (ec.runtime.invoke/apply PROBE :peek_initialized (list ns name)))
 
 
 (deftest observation-does-not-initialize-or-follow-a-fallback
@@ -50,7 +50,7 @@
           (is (= (tuple :ok nil) (peek "peek.fixture" "nil")))
           (is (= (tuple :ok false) (peek "peek.fixture" "false")))
           (is (= :error (peek "peek.fixture" "absent")))
-          (BeamLisp.Env/define_per_env "peek.fixture" "owned" (fn [] (erlang/make_ref)))
+          (BeamLisp.Env/define_per_env "peek.fixture" "owned" (fn [] (ec.runtime.process/make-ref)))
           (let [parent (BeamLisp.Env/fetch! "peek.fixture" "owned") child (env/fork)]
             (try
               (env/with-env child

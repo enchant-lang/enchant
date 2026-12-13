@@ -5,7 +5,7 @@
 (def spec {:version 1 :application "fixture.app" :key-format 1 :data-version 1
            :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}]
            :files ["config.json"] :directories []})
-(def marker (erlang/term_to_binary {:version 1 :job (l/digest :source-claim-fixture)}))
+(def marker (ec.data.bytes/term-encode {:version 1 :job (l/digest :source-claim-fixture)}))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn close [root] (when root (try (fs/close! root) (catch _ nil))))
 (defn release [scope] (when scope (try (engine/release-source! scope) (catch _ nil))))
@@ -96,13 +96,13 @@
 
 (deftest accepted-engine-retains-original-after-coordinator-detaches
  (let [{:keys [source-path job scope]} (fixture) original (fs/claim! source-path {:readonly true})
-       owner (erlang/self) tag (erlang/make_ref)]
+       owner (ec.runtime.process/self) tag (ec.runtime.process/make-ref)]
   (try
    (engine/bind-source! scope original spec)
-   (let [monitored (erlang/spawn_monitor
+   (let [monitored (ec.runtime.process/start-monitored
           (fn []
            (let [store (engine/open! scope "scratch/accepted" {:create true})]
-            (erlang/send owner [tag :opened])
+            (ec.runtime.process/send owner [tag :opened])
             (receive [reply :finish] :when (= tag reply) nil)
             ;; Keep the actual accepted engine live across the parent's checks.
             (s/-put store "still-owned" true))))
@@ -114,7 +114,7 @@
      (is (= :offline-filesystem-refused (kind #(fs/close! original))))
      (is (try (fj/open (str source-path "/control.fjall")) false (catch _ true)))
      (finally
-      (erlang/send pid [tag :finish])
+      (ec.runtime.process/send pid [tag :finish])
       (receive [:DOWN ref :process worker reason] :when (and (= ref monitor) (= worker pid)) nil
        (after 30000 (throw (ex-info "engine did not exit" {})))))))
    (finally (release scope) (close original) (close job)))))

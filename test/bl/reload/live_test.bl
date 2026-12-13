@@ -46,7 +46,7 @@
  (fixture "live-admission-refusals"
   (fn [pid old fresh]
    (let [candidate (spec fresh 2) calls (atom 0)
-         ns (str "live.refused.g" (erlang/unique_integer (list :positive)))
+         ns (str "live.refused.g" (ec.runtime.system/unique-id (list :positive)))
          legacy {:digest (:digest fresh)
                  :sources {ns (str "(ns " ns ") (defn answer [] 42)")}
                  :resolve (fn [] (swap! calls inc) candidate)}]
@@ -66,7 +66,7 @@
  (try
   (reload/set-enabled! true)
   (reload/abort)
-  (reload/stage (str "(ns live.preview.g" (erlang/unique_integer (list :positive)) ") (defn answer [] 1)"))
+  (reload/stage (str "(ns live.preview.g" (ec.runtime.system/unique-id (list :positive)) ") (defn answer [] 1)"))
   (reload/attach {:strategy :quiesce :modules ["busy"] :mailbox-count (fn [_] 10)})
   (is (= :held (:status (reload/commit))))
   (is (some (fn [e] (= :message-migration (:kind e))) (:errors (reload/status))))
@@ -82,4 +82,4 @@
     (is (= :refused (:status (generation/with! fresh #(reload/activate! pid 1 bad)))))
     (is (= 1 (:version (ev/status pid))))
     (is (= 1 (ev/request! pid 1 :inc)))
-    (is (erlang/== fresh (generation/attested-prepared! fresh)))))))
+    (is (ec.core.compare/equivalent? fresh (generation/attested-prepared! fresh)))))))

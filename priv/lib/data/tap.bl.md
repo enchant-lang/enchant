@@ -59,7 +59,7 @@ Subscribers are pruned lazily on `unsubscribe!`.
                (reset! stamped f)
                (assoc s :t t :frames fs))))
     (doseq [pid (:subs @(:cell tap))]
-      (erlang/send pid [:tap/frame @stamped]))
+      (ec.runtime.process/send pid [:tap/frame @stamped]))
     @stamped))
 ```
 
@@ -103,13 +103,13 @@ Subscribers are pruned lazily on `unsubscribe!`.
 ```beam-lisp
 (defn subscribe!
   "Deliver every future frame to `pid` (default: the caller) as [:tap/frame f]."
-  ([tap] (subscribe! tap (erlang/self)))
+  ([tap] (subscribe! tap (ec.runtime.process/self)))
   ([tap pid]
    (swap! (:cell tap) (fn [s] (assoc s :subs (conj (:subs s) pid))))
    tap))
 
 (defn unsubscribe!
-  ([tap] (unsubscribe! tap (erlang/self)))
+  ([tap] (unsubscribe! tap (ec.runtime.process/self)))
   ([tap pid]
    (swap! (:cell tap) (fn [s] (assoc s :subs (disj (:subs s) pid))))
    tap))

@@ -3,11 +3,11 @@
 (defn- with-exhausted-frame [action]
  ;; Privileged native negative component only. This is a fuel counter, never
  ;; an execution ticket, SDK owner receipt or actor admission capability.
- (let [key (tuple :constructor-machine-frame (erlang/make_ref))
+ (let [key (tuple :constructor-machine-frame (ec.runtime.process/make-ref))
        state {:counter-frame key :max-collection 16384}]
-  (erlang/put key {:remaining 0 :depth 0 :allocation-nodes 1000000 :allocation-bytes 16777216
+  (ec.runtime.process/pdict-put key {:remaining 0 :depth 0 :allocation-nodes 1000000 :allocation-bytes 16777216
                    :new-atoms 64 :recipes {} :callables {}})
-  (try (action state) (finally (erlang/erase key)))))
+  (try (action state) (finally (ec.runtime.process/clear-local key)))))
 
 (deftest exhausted-input-cost-reports-fixed-operation-without-payload
  (let [marker "CONSTRUCTOR_ARGUMENT_MUST_NOT_APPEAR_IN_DIAGNOSTIC"
@@ -33,7 +33,7 @@
 
 (deftest unrelated-native-errors-and-private-value-fields-are-not-reformatted
  (let [native (Elixir.ArgumentError/exception "original-native-error")]
-  (is (erlang/=:= native (BeamLisp.AOT/constructor_diagnostic_error native [:erlang :length 1]))))
+  (is (ec.core.compare/= native (BeamLisp.AOT/constructor_diagnostic_error native [:erlang :length 1]))))
  (let [marker "PRIVATE_CAPTURE_MUST_NOT_APPEAR_IN_DIAGNOSTIC"
        error (ex-info "original" {:kind :constructor-machine-refused
                                   :detail {:unrecognized marker} :arguments (list marker)})

@@ -59,10 +59,10 @@
   (is (= :reader-dispatch (:kind (closed/check source))))))
 
 (defn- existing-token [name]
- (try (erlang/binary_to_existing_atom name :utf8) (catch _ :missing)))
+ (try (ec.data.convert/string-to-existing-atom name :utf8) (catch _ :missing)))
 
 (deftest metadata-cannot-intern-untrusted-keywords-before-preflight
- (let [prefix (str "closed-metadata-boundary-" (erlang/unique_integer (list :positive)))
+ (let [prefix (str "closed-metadata-boundary-" (ec.runtime.system/unique-id (list :positive)))
        positive (str prefix "-ordinary-reader")]
   ;; Genuine positive control for the native atom frontier: the ordinary reader
   ;; interns author metadata keys, independently of compilation/evaluation.
@@ -70,7 +70,7 @@
   (reader/read-string (str "^:" positive " []") nil)
   (is (not= :missing (existing-token positive)))
   (closed/check "^:closed-metadata-warm []")
-  (let [atoms (erlang/system_info :atom_count) modules (count (code/all_loaded))]
+  (let [atoms (ec.runtime.system/info :atom_count) modules (count (code/all_loaded))]
    (doseq [index (range 30)]
     (let [name (str prefix "-refused-" index)]
      (is (= :missing (existing-token name)))
@@ -80,7 +80,7 @@
       (is (= :reader-prefix (:kind (closed/check source))))
       (is (= :refused (:status (closed/run source)))))
      (is (= :missing (existing-token name)))))
-   (is (= atoms (erlang/system_info :atom_count)))
+   (is (= atoms (ec.runtime.system/info :atom_count)))
    (is (= modules (count (code/all_loaded))))))
  (is (= 94 (:value (closed/run "\\^"))))
  (is (= (tuple :symbol "name^suffix") (:value (closed/run "'name^suffix"))))

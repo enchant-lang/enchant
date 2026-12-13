@@ -21,7 +21,7 @@
 (defn- show [label v] (println (str "  " label "  " (pr-str v))))
 (defn- caps-list []
   (let [c (env/caps)]
-    (if (= c :all) :all (sort (Enum/map c (fn [m] (erlang/atom_to_binary m)))))))
+    (if (= c :all) :all (sort (Enum/map c (fn [m] (ec.data.convert/atom-to-string m)))))))
 
 ;; ── A parent that may touch String and Enum ─────────────────────────
 

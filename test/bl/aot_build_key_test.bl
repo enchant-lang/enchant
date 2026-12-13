@@ -44,7 +44,7 @@
 ; killed run cannot be adopted, and two suites never share it.
 (def fixture-dir "test/fixtures/aot")
 (def out (str (System/tmp_dir!) "/bl_aot_build_key_"
-              (erlang/unique_integer (list :positive))))
+              (ec.runtime.system/unique-id (list :positive))))
 (def manifest (Path/join out "compile.beam_lisp"))
 
 (defn- clean! [] (File/rm_rf! out))

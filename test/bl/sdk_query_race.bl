@@ -7,7 +7,7 @@
 
 (defn with-engine [action]
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-       id (str "query-race-" (erlang/unique_integer (list :positive)))
+       id (str "query-race-" (ec.runtime.system/unique-id (list :positive)))
        dir (Path/join (System/tmp_dir!) id)
        cache-ns (str id ".cache") agg-ns (str id ".agg") engine-ns (str id ".engine")
        cache-name (keyword id "results") modules (atom []) previous (BeamLisp.Env/capture)
@@ -28,8 +28,8 @@
           "(defn put! [name key revision value] (sdk-cache/put! name key revision value))\n"))
     (let [beams (BeamLisp.AOT/compile_file path (list (tuple :output_dir dir) (tuple :mark_loaded? true)))]
      (swap! modules into (mapv #(elem % 0) beams))))
-   (doseq [[file suffix] [["priv/lib/datom/query/agg.bl" "agg"]
-                          ["priv/lib/datom/query/engine.bl" "engine"]]]
+   (doseq [[file suffix] [["packages/datom/src/datom/query/agg.bl" "agg"]
+                          ["packages/datom/src/datom/query/engine.bl" "engine"]]]
     (let [path (Path/join dir (str suffix ".bl"))]
      (File/write! path (rename (File/read! (Path/join root file))))
      (let [beams (BeamLisp.AOT/compile_file path (list (tuple :output_dir dir) (tuple :mark_loaded? true)))]

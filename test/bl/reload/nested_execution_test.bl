@@ -50,11 +50,11 @@
 
 (deftest execution-ownership-does-not-cross-an-env-token
  (let [generation (graph) token (g/with! generation #(env/capture))
-       parent (erlang/self)]
+       parent (ec.runtime.process/self)]
   (is (= :retired (:status (g/retire! generation))))
-  (let [worker (erlang/spawn (fn []
+  (let [worker (ec.runtime.process/start (fn []
                  (env/bind token)
-                 (erlang/send parent [:nested-result
+                 (ec.runtime.process/send parent [:nested-result
                    (try (g/invoke! generation "nested.target/observe" []) :unsafe
                         (catch e (:kind (ex-data e))))])))]
    (try

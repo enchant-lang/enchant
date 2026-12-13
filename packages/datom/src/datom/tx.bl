@@ -1,0 +1,932 @@
+; datom/tx.bl — turning transaction data into datoms.
+;
+; ── What a transaction is ─────────────────────────────────────────────
+;
+; A request to record facts. The caller writes DATA — maps and vectors —
+; and this layer resolves it into datoms, which are then written to every
+; index in one atomic commit.
+;
+;   [{:db/id -1 :person/name "Ada" :person/age 36}]   a map form
+;   [[:db/add 1 :person/age 37]]                       an explicit assert
+;   [[:db/retract 1 :person/age 36]]                   an explicit retract
+;
+; Map form is sugar: it expands to one `:db/add` per attribute-value pair,
+; all sharing the entity id. `:db/id` names the entity; a NEGATIVE id is a
+; tempid, resolved here to a real one.
+;
+; ── The three jobs, in order ──────────────────────────────────────────
+;
+; 1. EXPAND    map forms into individual assertions
+; 2. RESOLVE   tempids to real entity ids (and upsert onto existing
+;              entities when a `:db.unique/identity` value already exists)
+; 3. REALIZE   assertions into datoms, adding retractions where
+;              cardinality-one demands them
+;
+; Step 3 is the one that surprises people. Asserting `:person/age 37` on
+; an entity that already has `:person/age 36` produces TWO datoms: a
+; retraction of 36 and an assertion of 37. The old value is not deleted —
+; nothing is ever deleted — it is superseded, with both facts remaining in
+; the log at different transaction ids. That is precisely why `as-of` can
+; show the database as it was: the past is still there.
+;
+; ── Tempids ───────────────────────────────────────────────────────────
+;
+; A tempid is a negative integer, meaningful only WITHIN one transaction.
+; The same tempid used twice refers to the same new entity, which is how
+; a transaction builds a graph:
+;
+;   [{:db/id -1 :person/name "Ada"}
+;    {:db/id -2 :person/name "Grace" :person/friend -1}]
+;
+; Both entities are created and -2's `:person/friend` points at whatever
+; real id -1 became.
+
+(ns datom.tx
+  (:require [datom.current] [datom.file] [datom.index] [datom.schema] [datom.store]
+            [reload.declaration :as declaration]))
+
+;; ── expansion ───────────────────────────────────────────────────────
+
+(defn- map-form->ops
+  "Expand `{:db/id e :attr v …}` into `[:db/add e :attr v]` operations.
+
+   A cardinality-many attribute may carry a VECTOR of values, each
+   becoming its own assertion — `{:person/friend [-1 -2]}` asserts two
+   facts rather than one fact whose value is a vector."
+  [schema m]
+  (let [e (get m :db/id)]
+    (if (nil? e)
+      (throw (ex-info "a transaction map needs a :db/id" {:map m}))
+      (reduce (fn [acc entry]
+                (let [a (key entry)
+                      v (val entry)]
+                  (if (= a :db/id)
+                    acc
+                    (if (and (datom.schema/many? schema a) (vector? v))
+                      (into acc (mapv (fn [each] [:db/add e a each]) v))
+                      (conj acc [:db/add e a v])))))
+              []
+              (seq m)))))
+
+(def TX-SELF
+  "The tempid a transaction uses to refer to ITSELF.
+
+   `{:db/id :db/current-tx :audit/by \"ada\"}` annotates the transaction
+   rather than any entity in it \u2014 who made this change, from which
+   request, under what authorization. That is the metadata an audit log
+   is made of, and it belongs ON the transaction because it describes the
+   change rather than the data.
+
+   A keyword rather than a negative integer, because it is not a tempid
+   to be allocated: it resolves to the transaction's own id, which the
+   transaction already knows."
+  :db/current-tx)
+
+(defn expand
+  "Normalize transaction data into a flat vector of `[:db/add e a v]` and
+   `[:db/retract e a v]` operations."
+  [schema tx-data]
+  (reduce (fn [acc form]
+            (cond
+              (map? form) (into acc (map-form->ops schema form))
+              (vector? form) (conj acc form)
+              :else (throw (ex-info "unrecognised transaction form" {:form form}))))
+          []
+          tx-data))
+
+;; ── transaction functions (:db/fn) ──────────────────────────────────
+;;
+;; A transaction function is a function of the current database that
+;; returns MORE transaction data, named inside the transaction itself:
+;;
+;;   [[:db/fn f :person/email]]
+;;
+;; At transact time it RUNS — against the database value as of the
+;; transaction — and its output is SPLICED into the same transaction,
+;; which then goes through the identical resolve / validate / realize /
+;; commit path as hand-written ops. That last part is the whole point: a
+;; tx-fn is a MACRO over transaction data, not a second write path. Its
+;; datoms are validated like any others, and they commit ATOMICALLY with
+;; the rest of the transaction — which is what lets a migration remediate
+;; data and record that it did so in one indivisible step, closing the
+;; "data fixed, schema not" window a multi-transaction migration leaves.
+;;
+;; `f` is either a function value directly, or a name looked up in a
+;; registry. Datomic stores tx-fns as :db/fn entities in the database; a
+;; process registry is the same idea without the schema bootstrap, and it
+;; keeps a tx-fn an ordinary beam-lisp function — testable in isolation,
+;; with no install step.
+
+(def TX-FN-REGISTRY :datom-tx-fn-registry)
+
+(defn- tx-fn-registry
+  "The process-wide name -> function map, created on first use.
+
+   Registered by name (like the connection registry in conn.bl) so two
+   processes registering at once both reach the same Agent rather than
+   racing to create two."
+  []
+  (let [existing (ec.runtime.process/lookup TX-FN-REGISTRY)]
+    (if (= :undefined existing)
+      (let [started (Agent/start (fn [] {})
+                                 (to-list [(ec.core.tuple/from-list
+                                             (to-list [:name TX-FN-REGISTRY]))]))]
+        (if (= :ok (ec.core.tuple/element-at-1 1 started))
+          (ec.core.tuple/element-at-1 2 started)
+          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
+      existing)))
+
+(defn register-fn!
+  "Register a transaction function under `name` (any value; a keyword or
+   symbol reads best). Idempotent in development: re-registering replaces.
+   Managed literal named registrations are automatically compiler-owned;
+   dynamic runtime registration is refused before it can change a catalogue."
+  [name f]
+  (declaration/require-development!)
+  (Agent/update (tx-fn-registry) (fn [m] (assoc m name f)) 30000)
+  name)
+
+(defn registered-fn
+  "The function registered under `name`,or nil. Managed execution resolves
+   its immutable exact-generation declaration,never the development Agent."
+  [name]
+  (if (declaration/managed?)
+    (:provider (declaration/lookup :tx name))
+    (Agent/get (tx-fn-registry) (fn [m] (get m name)) 30000)))
+
+(defn- tx-fn-form?
+  "Whether `form` is a `[:db/fn f & args]` operation."
+  [form]
+  (and (vector? form) (= (get form 0) :db/fn)))
+
+(defn- resolve-tx-fn
+  "The callable for `[:db/fn f & args]`: `f` itself when it is already a
+   function, otherwise its registry entry. Raises naming the missing fn
+   rather than failing obscurely deep in `apply`."
+  [f]
+  (if (fn? f) f
+    (or (registered-fn f)
+        (throw (ex-info "unknown transaction function" {:name f})))))
+
+(defn assert-eager-closed-input!
+ "Denial-only finite input check for a native closed-policy Store. Functions
+  remain permitted only in explicit :db/fn target position; no lazy/custom
+  collection is realized, and no Source-shaped row grants Native authority."
+ [forms]
+ (let [items (cond (nil? forms) (list)
+                  (ec.core.type/list? forms) (do (ec.core.seq/count forms) forms)
+                  (and (ec.core.type/map? forms)
+                       (= :Elixir.BeamLisp.Vector (maps/get :__struct__ forms nil)))
+                    (BeamLisp.Vector/to_list forms)
+                  :else (throw (ex-info "Closed policy requires eager transaction data"
+                                {:kind :native-command-eager-transaction-required})))
+       _ (when (> (ec.core.seq/count items) 1000000)
+           (throw (ex-info "Closed transaction input limit" {:kind :native-command-transaction-capacity})))
+       sanitized (Enum/map items
+        (fn [form]
+         (if (and (ec.core.type/map? form)
+                  (= :Elixir.BeamLisp.Vector (maps/get :__struct__ form nil)))
+          (let [values (BeamLisp.Vector/to_list form)]
+           (if (and (not (= values (list))) (= :db/fn (ec.core.seq/first values)))
+            (do (when (< (ec.core.seq/count values) 2)
+                  (throw (ex-info "Missing transaction function" {:kind :invalid-tx-function-result})))
+                (BeamLisp.Vector/new (cons :db/fn (cons nil (ec.core.seq/rest (ec.core.seq/rest values))))))
+            form)) form)))]
+  (BeamLisp.CompilerData/check_first_order! (BeamLisp.Vector/new sanitized)
+    {:max-nodes 131072 :max-depth 32 :max-bytes 16777216}) :validated))
+(defn expand-tx-fns
+ "Expand against one before-snapshot,with bounded nested function composition.
+  Ordinary nonfunction input forms retain their existing size semantics. Each
+  transaction may invoke4096functions,nest64levels and produce1000000forms;
+  exhaustion refuses before any of its sibling datoms can commit. These are
+  composition bounds,not a timeout or proof about arbitrary callback bodies."
+ ([db tx-data] (expand-tx-fns db tx-data false))
+ ([db tx-data closed?]
+ (when closed? (assert-eager-closed-input! tx-data))
+ (loop [todo (list [tx-data 0 false]) result [] calls-left 4096 produced-left 1000000]
+  (if (empty? todo) result
+   (let [[forms depth produced?] (first todo) forms (seq forms)]
+    (if (nil? forms) (recur (rest todo) result calls-left produced-left)
+     (let [form (first forms)
+           remaining (cons [(rest forms) depth produced?] (rest todo))
+           next-produced (if produced? (dec produced-left) produced-left)]
+      (when (neg? next-produced)
+       (throw (ex-info "Transaction function expansion budget exhausted"
+                       {:kind :tx-function-expansion-limit :limit :produced-forms})))
+      (if (tx-fn-form? form)
+       (do
+        (when (or (zero? calls-left) (>= depth 64))
+         (throw (ex-info "Transaction function expansion budget exhausted"
+                         {:kind :tx-function-expansion-limit
+                          :limit (if (zero? calls-left) :calls :depth)})))
+        (let [action (fn []
+                       (let [f (resolve-tx-fn (get form 1)) args (into [] (rest (rest form)))
+                             produced (apply f db args)]
+                        (when closed? (assert-eager-closed-input! produced)) produced))
+              produced (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
+                         (BeamLisp.Env/with_native_command_callback! action) (action))]
+         (when-not (or (nil? produced) (sequential? produced))
+          (throw (ex-info "Transaction function must return transaction data"
+                          {:kind :invalid-tx-function-result})))
+         (recur (cons [produced (inc depth) true] remaining) result (dec calls-left) next-produced)))
+       (recur remaining (conj result form) calls-left next-produced)))))))))
+
+(defn- entity-retraction-ops
+  "`[:db/retractEntity e]` as the retractions it stands for.
+
+   Every datom the entity currently holds, PLUS every reference TO it.
+   The incoming refs are the half that is easy to forget and impossible
+   to repair later: retracting a person but leaving `:person/friend`
+   pointing at them leaves dangling references that every reader has to
+   defend against, and `pull` would happily follow one into an entity
+   with no datoms.
+
+   Values are read from the CURRENT database, so retracting an entity
+   twice is a no-op the second time rather than a pile of retractions of
+   facts that already stopped being true."
+  [store schema e pending]
+  (let [own (mapv (fn [d] [:db/retract (datom.index/-e d) (datom.index/-a d) (datom.index/-v d)])
+                  (filterv datom.index/assertion? (datom.index/scan store :eavt e)))
+        incoming (mapv (fn [d] [:db/retract (datom.index/-e d) (datom.index/-a d) (datom.index/-v d)])
+                       (filterv datom.index/assertion? (datom.index/scan store :vaet e)))
+        ; References created EARLIER IN THIS TRANSACTION are not in the
+        ; store yet, so scanning VAET alone missed them: a transaction
+        ; that created a reference and then retracted its target left the
+        ; reference dangling \u2014 pointing at an entity that, by the time
+        ; the transaction committed, had never existed. The one case
+        ; where a dangling ref is guaranteed rather than merely possible.
+        same-tx (filterv some?
+                         (mapv (fn [op]
+                                 (if (and (= (get op 0) :db/add)
+                                          (datom.schema/ref? schema (get op 2))
+                                          (= (get op 3) e))
+                                   [:db/retract (get op 1) (get op 2) (get op 3)]
+                                   nil))
+                               pending))]
+    (into (into own incoming) same-tx)))
+
+(defn- cas-ops
+  "`[:db/cas e a old new]` as the assertion it authorizes, or a failure.
+
+   Compare-and-swap is the primitive that makes a read-modify-write SAFE
+   without holding a lock: the caller states the value they read, and the
+   transaction refuses if the world moved underneath them. Without it,
+   `(transact! conn [[:db/add e :count (inc current)]])` silently loses
+   the other writer's increment.
+
+   `old` of nil asserts the attribute is currently EMPTY, which is how
+   you say `create this exactly once`. When both values are nil, it is
+   an absence guard: compare atomically without asserting a nil value."
+  [store schema e a old new]
+  (let [held (current-values store e a [])
+        matches? (if (nil? old) (empty? held)
+                   (contains? (set (mapv datom.index/value-key held)) (datom.index/value-key old)))]
+    (if matches?
+      (if (and (nil? old) (nil? new))
+        (do (when-not (datom.schema/known? schema a)
+              (throw (ex-info "absence guard needs a declared attribute"
+                              {:entity e :attr a :error :unknown-attribute})))
+            [])
+        [[:db/add e a new]])
+      (throw (ex-info "compare-and-swap failed: the value changed"
+                      {:entity e :attr a :expected old :actual held})))))
+
+(defn expand-store-ops
+  "Expand operations that need to READ the database to know what they
+   mean: `:db/retractEntity` and `:db/cas`.
+
+   Kept separate from `expand` because `expand` is a pure syntactic
+   normalization over transaction data, while these two are questions
+   about current state. Running them here \u2014 after tempid resolution, so
+   `e` is a real id \u2014 means they compose with everything else: a
+   retracted entity's datoms go through the same validation, uniqueness
+   and net-effect passes as any other retraction."
+  [store schema ops]
+  (reduce (fn [acc op]
+            (let [kind (get op 0)]
+              (cond
+                (= kind :db/retractEntity)
+                  ; `acc` is what this transaction has produced so far,
+                  ; which is where a same-transaction reference lives.
+                  (into acc (entity-retraction-ops store schema (get op 1) acc))
+
+                (= kind :db/cas)
+                  (into acc (cas-ops store schema (get op 1) (get op 2) (get op 3) (get op 4)))
+
+                :else (conj acc op))))
+          []
+          ops))
+
+;; ── tempid resolution ───────────────────────────────────────────────
+
+(defn tempid?
+  "Whether `e` is a tempid: a negative integer, scoped to one transaction."
+  [e]
+  (and (int? e) (< e 0)))
+
+(defn current-holder
+  "The entity that currently holds `[a v]`, or nil.
+
+   Goes through `current-values` rather than a raw AVET scan, so a
+   RETRACTED value is not treated as still held. The raw scan version
+   silently upserted new data onto an entity whose identity had been
+   retracted long ago.
+
+   The final check is `=`, NOT hashed set membership. `(= 0 0.0)` is
+   true in this language and the codec gives them one encoding, so the
+   AVET scan finds the existing datom — but `(contains? #{0} 0.0)` is
+   false, because a hash set asks a different question. The upsert
+   therefore missed the holder it had just found and created a SECOND
+   entity for one identity, which is precisely what a unique attribute
+   exists to prevent.
+ 
+   Only reachable through `:db.type/term`, where a value can be any BEAM
+   term and two `=` values need not hash alike. `=` is the language's
+   own answer, and it is the one a caller reasons with."
+  [store a v]
+  (let [hits (datom.index/scan store :avet a v)]
+    (reduce (fn [found d]
+              (if (some? found)
+                found
+                (let [e (datom.index/-e d)]
+                  (if (some (fn [cur] (= cur v)) (current-values store e a []))
+                    e
+                    nil))))
+            nil
+            hits)))
+
+(defn- identity-claims
+  "The `[attr value]` pairs by which `tempid` claims an identity."
+  [schema ops tempid]
+  (filterv some?
+           (mapv (fn [op]
+                   (let [e (get op 1) a (get op 2) v (get op 3)]
+                     (if (and (= e tempid)
+                              (= (get op 0) :db/add)
+                              (datom.schema/identity-attr? schema a))
+                       [a v]
+                       nil)))
+                 ops)))
+
+(defn- claims-index
+  "Every tempid's identity claims, built in ONE pass over `ops`.
+
+   `identity-claims` walks all of `ops` for ONE tempid, so calling it per
+   tempid is O(ops x tempids) \u2014 and `resolve-tempids` called it inside a
+   nested loop, making it worse still. A bulk transaction is exactly the
+   case where that bites: 400 entities took over two minutes, and the
+   cost is quadratic in the size of the transaction rather than in the
+   database.
+
+   This is a map from tempid to its `[attr value]` claims, so the callers
+   below index instead of scanning."
+  [schema ops]
+  (reduce (fn [acc op]
+            (let [e (get op 1) a (get op 2) v (get op 3)]
+              (if (and (tempid? e)
+                       (= (get op 0) :db/add)
+                       (datom.schema/identity-attr? schema a))
+                (assoc acc e (conj (or (get acc e) []) [a v]))
+                acc)))
+          {}
+          ops))
+
+(defn- upsert-target
+  "The existing entity a tempid's `:db.unique/identity` values resolve to,
+   or nil.
+
+   This is what makes a transaction IDEMPOTENT: asserting a person's
+   unique email twice updates one entity rather than creating a second.
+
+   Raises when one tempid claims identities belonging to DIFFERENT
+   existing entities — that transaction has no correct outcome, and
+   silently picking the first would merge two people."
+  [store claims]
+  (let [targets (into [] (distinct (filterv some?
+                                            (mapv (fn [claim]
+                                                    (current-holder store (get claim 0) (get claim 1)))
+                                                  claims))))]
+    (cond
+      (empty? targets) nil
+      (= 1 (count targets)) (first targets)
+      :else (throw (ex-info "one tempid claims identities held by different entities"
+                            {:tempid tempid :entities targets})))))
+
+(defn- claim-key [claim]
+ [(get claim 0) (datom.index/value-key (get claim 1))])
+
+;; ── realization ─────────────────────────────────────────────────────
+
+(defn resolve-tempids
+  "Map every tempid in `ops` to a real entity id.
+
+   Returns `[resolved-ops tempid->id]`. The mapping is returned because
+   the CALLER needs it: after transacting, `{-1 4711}` is how you learn
+   which entity your tempid became — the `:tempids` a Datomic transaction
+   report carries.
+
+   Two tempids claiming the SAME identity resolve to the SAME id, even
+   when neither exists yet. Without that, transacting
+
+     [{:db/id -1 :person/email \"a@b.c\"}
+      {:db/id -2 :person/email \"a@b.c\" :person/age 5}]
+
+   created two entities sharing a value declared unique — a database that
+   violates its own schema, with no error."
+  [store schema ops next-id-fn]
+  (let [; Tempids come from the entity slot AND from the value slot of a
+        ; ref attribute. A tempid appearing ONLY as a ref value is how you
+        ; say `link to the entity this transaction is about to create`
+        ; without giving it a map of its own. Collecting from the entity
+        ; slot alone left such a tempid unmapped, so the resolver passed
+        ; it through and the raw NEGATIVE id was persisted as the ref
+        ; value: a transaction-scoped placeholder leaked into durable
+        ; data, pointing at an entity that never existed.
+        tempids (into [] (distinct
+                           (filterv tempid?
+                                    (into (mapv (fn [op] (get op 1)) ops)
+                                          (mapv (fn [op]
+                                                  (if (datom.schema/ref? schema (get op 2))
+                                                    (get op 3)
+                                                    nil))
+                                                ops)))))]
+    ; FAST PATH: no tempids to resolve (a bulk load of entities that already
+    ; carry real :db/ids) — return the ops untouched. The full path below
+    ; rebuilds EVERY op (a nested per-op loop) even when the mapping is empty,
+    ; so short-circuiting here removes that whole allocation pass for the common
+    ; already-resolved case.
+    (if (empty? tempids)
+      [(into [] ops) {}]
+      (let [
+        ; Every tempid's identity claims, in one pass rather than one
+        ; pass PER TEMPID.
+        claims-by-tempid (claims-index schema ops)
+        ; First pass: existing entities an identity claim points at.
+        existing (reduce (fn [acc t]
+                           (let [target (upsert-target store (or (get claims-by-tempid t) []))]
+                             (if (some? target) (assoc acc t target) acc)))
+                         {}
+                         tempids)
+        ; Second pass: tempids with no existing target get a fresh id —
+        ; but tempids sharing an identity claim share that id. Indexing
+        ; claim -> tempid makes finding a twin a LOOKUP; scanning every
+        ; other tempid (and recomputing its claims) was the third nested
+        ; walk over the transaction.
+        mapping (reduce (fn [acc t]
+                          (if (contains? acc t)
+                            acc
+                            (let [claims (or (get claims-by-tempid t) [])
+                                  twin (reduce (fn [found c]
+                                                 (if (some? found)
+                                                   found
+                                                   (get (get acc :by-claim) (claim-key c))))
+                                               nil
+                                               claims)
+                                  id (or twin (next-id-fn))]
+                              (assoc (reduce (fn [a c]
+                                               (assoc a :by-claim
+                                                      (assoc (or (get a :by-claim) {}) (claim-key c) id)))
+                                             acc
+                                             claims)
+                                     t id))))
+                        (assoc existing :by-claim
+                               (reduce (fn [a t]
+                                         (reduce (fn [b c] (assoc b (claim-key c) (get existing t)))
+                                                 a
+                                                 (or (get claims-by-tempid t) [])))
+                                       {}
+                                       (filterv (fn [t] (contains? existing t)) tempids)))
+                        tempids)
+        ; the claim index is scaffolding, not part of the answer
+        mapping (dissoc mapping :by-claim)
+        resolve (fn [x] (if (and (tempid? x) (contains? mapping x)) (get mapping x) x))]
+    [(mapv (fn [op]
+             ; Resolve the entity position AND the value position: a ref
+             ; attribute's value may itself be a tempid, which is what
+             ; lets one transaction build a graph of new entities.
+             ;
+             ; Rebuilds the op IN PLACE rather than to a fixed shape.
+             ; Emitting exactly four elements silently truncated the
+             ; five-element `[:db/cas e a old new]`, so the new value
+             ; vanished and the op then failed validation complaining
+             ; about a nil it had itself created \u2014 an error message
+             ; pointing at the wrong thing entirely.
+             (let [a (get op 2)
+                   resolved-e (resolve (get op 1))
+                   resolve-value (fn [x] (if (datom.schema/ref? schema a) (resolve x) x))]
+               (into [(get op 0) resolved-e]
+                     (mapv (fn [i] (resolve-value (get op i)))
+                           (loop [i 2 acc []]
+                             (if (>= i (count op)) acc (recur (+ i 1) (conj acc i))))))))
+           ops)
+       mapping]))))
+
+(defn current-values
+  "The values `[e a]` currently holds — values, not datoms.
+
+   CURRENT means asserted and NOT retracted since, which is exactly what
+   `datom.db` computes for reads. An earlier version filtered a raw index
+   scan by `assertion?` alone, which answers a different question: it
+   treats every historical assertion as if it still held. Two silent bugs
+   followed — a superseded value could not be restored (re-asserting it
+   looked like a no-op), and identity upsert matched values retracted
+   long ago.
+
+   `pending` is the transaction's own datoms so far. Realization must see
+   them, or two assertions of one cardinality-one attribute in a SINGLE
+   transaction both read the pre-transaction store and both assert,
+   leaving the entity with two current values for an attribute declared
+   to hold one."
+  [store e a pending]
+  (let [pend (if (map? pending)
+               (or (get pending [e a]) [])
+               (filterv (fn [d] (and (= (get d 0) e) (= (get d 1) a))) pending))]
+    (datom.current/apply-pending (datom.current/values store e a) pend)))
+
+(defn- realize-op
+  "One operation as the datoms it implies, given the transaction's datoms
+   so far.
+
+   An assertion on a cardinality-ONE attribute first RETRACTS whatever
+   that attribute currently holds. Without that retraction the entity
+   ends up with two values for an attribute declared to have one, and
+   every read has to guess which is current."
+  [store schema tx op pending]
+  (let [kind (get op 0)
+        e (get op 1)
+        a (get op 2)
+        v (get op 3)
+        held (current-values store e a pending)
+        ; `(set held)` allocates; skip it when `held` is empty (the fresh-load
+        ; case current-values fast-paths to `[]`), where holds-v? is trivially
+        ; false. Only build the set when there is something to check.
+        holds-v? (if (empty? held) false
+                   (contains? (set (mapv datom.index/value-key held)) (datom.index/value-key v)))]
+    (cond
+      ; Retracting a value the entity does not hold is a NO-OP, as in
+      ; Datomic. Recording it anyway wrote a datom for a fact that never
+      ; existed, polluting history and the transaction report.
+      (= kind :db/retract)
+        (if holds-v? [(datom.index/datom e a v tx false)] [])
+
+      (= kind :db/add)
+        (cond
+          ; A datom is a FACT: asserting one that already HOLDS is a
+          ; no-op at every cardinality. `holds-v?` asks about the CURRENT
+          ; value, not about history — re-asserting a value that was
+          ; superseded must genuinely restore it.
+          holds-v?
+            []
+
+          ; Cardinality-many accumulates: no supersession.
+          (datom.schema/many? schema a)
+            [(datom.index/datom e a v tx true)]
+
+          ; Cardinality-one holds ONE value, so asserting a new one
+          ; retracts what is currently there. Both datoms carry the same
+          ; tx, which makes the change atomic and keeps the superseded
+          ; value readable through `history`.
+          :else
+            (conj (mapv (fn [old] (datom.index/datom e a old tx false)) held)
+                  (datom.index/datom e a v tx true)))
+
+      :else (throw (ex-info (str "unknown operation: " kind) {:op op})))))
+
+(defn- fact-key
+  "The identity of the FACT a datom is about: `[e a v]`.
+
+   Assertion and retraction of one fact share this key; `op` is what
+   distinguishes them."
+  [d]
+  [(datom.index/-e d) (datom.index/-a d) (datom.index/value-key (datom.index/-v d))])
+
+(defn- net-datoms
+  "Reduce a transaction's datoms to its NET effect.
+
+   A transaction is ATOMIC, so its intermediate states never existed to
+   any observer. Recording them is not merely wasteful, it is false: it
+   writes history describing moments that never happened, and it leaves
+   contradictory datoms that a reader then has to adjudicate.
+
+   Two operations on one fact within a transaction collapse to whichever
+   came LAST, and that survivor is dropped when it agrees with the state
+   before the transaction. So:
+
+     [[:db/add e :age 37] [:db/add e :age 38]]
+       naively: assert 37, retract 36, retract 37, assert 38
+       net:     retract 36, assert 38        (37 never existed)
+
+     [[:db/retract e :n 7] [:db/add e :n 7]]
+       naively: retract 7, assert 7
+       net:     nothing                      (nothing changed)
+
+   ONE PASS, indexed. The first version walked the datoms three times
+   with `map-indexed` over lazy seqs and consulted the store per fact;
+   at 400 entities that was 1.6 seconds \u2014 more than the rest of the
+   transaction combined, and superlinear at ~4x per doubling. The work
+   is the same; doing it once with a plain `reduce` over an indexed
+   vector is what makes it linear."
+  [store datoms]
+  (let [n (count datoms)
+        ; Pass 1: the LAST position each fact appears at, and the set of
+        ; `[e a]` pairs whose pre-transaction state we will need.
+        scan (loop [i 0 last-at {} eas {}]
+               (if (>= i n)
+                 [last-at eas]
+                 (let [d (get datoms i)
+                       e (datom.index/-e d)
+                       a (datom.index/-a d)]
+                   (recur (+ i 1)
+                          (assoc last-at (fact-key d) i)
+                          (assoc eas [e a] true)))))
+        last-at (get scan 0)
+        ; Pass 2: the pre-transaction values, ONE store scan per touched
+        ; `[e a]` rather than one per datom.
+        held (reduce (fn [acc k]
+                       (assoc acc k (set (mapv datom.index/value-key
+                                               (current-values store (get k 0) (get k 1) [])))))
+                     {}
+                     (into [] (keys (get scan 1))))]
+    ; Pass 3: keep a datom only if it is the last word on its fact AND
+    ; it disagrees with the state before the transaction.
+    (loop [i 0 out []]
+      (if (>= i n)
+        out
+        (let [d (get datoms i)
+              e (datom.index/-e d)
+              a (datom.index/-a d)
+              v (datom.index/-v d)]
+          (recur (+ i 1)
+                 (if (and (= i (get last-at (fact-key d)))
+                          (not (= (datom.index/assertion? d)
+                                  (contains? (get held [e a]) (datom.index/value-key v)))))
+                   (conj out d)
+                   out)))))))
+
+(defn realize
+  "Every datom implied by `ops`, in order.
+
+   Threads the datoms produced so far into each step, so an operation
+   sees the transaction's own earlier effects, then reduces the result to
+   the transaction's NET effect (see `net-datoms`)."
+  [store schema tx ops]
+  (let [result (reduce
+                 (fn [acc op]
+                   (let [produced (realize-op store schema tx op (get acc :index))]
+                     ; `conj` each datom rather than `into`-ing the batch.
+                     ; `into` COPIES the accumulator, so calling it once
+                     ; per operation is quadratic in the transaction's
+                     ; size — the same defect BUG-008 fixed inside core's
+                     ; `into`, surviving here as a CALLER of it.
+                     ;
+                     ; Measured on a 400-entity transaction: realization
+                     ; was 860ms of a 1.5s write, and this was almost all
+                     ; of it.
+                     {:datoms (reduce conj (get acc :datoms) produced)
+                      ; Pending datoms indexed by [e a] as we go, so each
+                      ; operation looks up only the facts it is about
+                      ; rather than re-scanning everything produced so
+                      ; far.
+                      :index (reduce (fn [idx d]
+                                       (let [k [(datom.index/-e d) (datom.index/-a d)]]
+                                         (assoc idx k (conj (or (get idx k) []) d))))
+                                     (get acc :index)
+                                     produced)}))
+                 {:datoms [] :index {}}
+                 ops)]
+    (net-datoms store (get result :datoms))))
+
+(defn realize-fresh
+  "The datoms of a BULK FACT LOAD — `ops` whose entities are NEW in this
+   conn, realized without reading the store.
+
+   `realize` above answers a question about the database: what does this
+   `[e a]` already hold, and therefore what must be SUPERSEDED? Asking it
+   once per operation — an EAVT scan each — is what makes loading an
+   already-analyzed corpus cost milliseconds per fact. Under the warrant
+   `datom/load-facts!` documents there is nothing to ask: an `[e a]` with no
+   existing datom holds nothing, so every `:db/add` is exactly ONE assertion
+   datom and no index is read.
+
+   No SCHEMA, because the warrant removes the only reason realization
+   consults one — cardinality-one supersession. Many and one realize
+   identically when the entity is new.
+
+   Duplicate `[e a v]` in one batch collapse to a single datom, at its LAST
+   position — the same answer `net-datoms` gives the general pipeline, where
+   two assertions of one fact ARE one fact. Dropping them matters for more
+   than tidiness: the keys are equal, so the store would keep the second put
+   while `:tx-datoms` disagreed about how many datoms the transaction
+   recorded.
+
+   The warrant's violations that are CHEAP to see RAISE rather than commit a
+   wrong datom: a tempid, a non-integer entity id, an operation that is not
+   an assertion, a staged file value (whose bytes only `stage-files!`
+   uploads). The rest — an id that already holds datoms, a fact that is
+   already true — is the caller's warrant and is not checked, because
+   checking it IS the per-operation store scan this path exists to avoid."
+  [tx ops]
+  (let [n (count ops)
+        parsed (loop [i 0 datoms [] last-at {}]
+                 (if (>= i n)
+                   [datoms last-at]
+                   (let [op (get ops i)
+                         kind (get op 0)
+                         e (get op 1)
+                         a (get op 2)
+                         v (get op 3)]
+                     (cond
+                       (not= kind :db/add)
+                         (throw (ex-info "load-facts!: only assertions can be bulk-loaded; :db/retract, :db/retractEntity and :db/cas need the general pipeline"
+                                         {:op op}))
+                       (tempid? e)
+                         (throw (ex-info "load-facts!: tempid in a bulk load — ids must be real and already allocated (transact! allocates them)"
+                                         {:op op :tempid e}))
+                       (not (or (int? e) (= e TX-SELF)))
+                         (throw (ex-info "load-facts!: entity id must be an integer"
+                                         {:op op :entity e}))
+                       (datom.file/file? v)
+                         (throw (ex-info "load-facts!: a file value needs its bytes staged, which only transact! does"
+                                         {:op op}))
+                       :else
+                         (let [e (if (= e TX-SELF) tx e)
+                               k [e a (datom.index/value-key v)]]
+                           (recur (+ i 1)
+                                  (conj datoms (datom.index/datom e a v tx true))
+                                  (assoc last-at k i)))))))
+        datoms (get parsed 0)
+        last-at (get parsed 1)]
+    ; Second pass because the survivor of a repeated fact is its LAST
+    ; occurrence, and which position that is is only known once the batch has
+    ; been read. Keeping the FIRST would be one pass and a different order in
+    ; `:tx-datoms` than the general path's.
+    (loop [i 0 out []]
+      (if (>= i n)
+        out
+        (let [d (get datoms i)
+              k (fact-key d)]
+          (recur (+ i 1)
+                 (if (= i (get last-at k)) (conj out d) out)))))))
+
+;; ── validation ──────────────────────────────────────────────────────
+
+(defn- uniqueness-violation
+  "A `:db.unique/value` conflict for `op`, or nil.
+
+   `:db.unique/value` promises the value appears at most once in the
+   database, and asserting a duplicate is an ERROR — that is the whole
+   difference from `:db.unique/identity`, which UPSERTS instead. The
+   schema declared the distinction from the start but nothing enforced
+   it, so two entities could hold the same unique value with no
+   complaint: a database violating its own schema, silently."
+  [store schema ops op]
+  (let [e (get op 1)
+        a (get op 2)
+        v (get op 3)]
+    (if (and (= (get op 0) :db/add)
+             ; :db.unique/value always conflicts on a duplicate. A plain
+             ; :db.unique/identity attribute UPSERTS at tempid resolution, so it
+             ; is NOT re-checked here (that would reject the idempotent schema
+             ; re-install, where `:db/ident` is identity and the op's entity is
+             ; the existing holder). The exception is a DERIVED TUPLE identity
+             ; (`:db/tupleAttrs`): its value is computed AFTER resolution, so two
+             ; distinct already-resolved entities can carry the same tuple with
+             ; no chance to merge — that IS a conflict, caught here.
+             (or (= :db.unique/value (datom.schema/unique schema a))
+                 (and (datom.schema/identity-attr? schema a)
+                      (some? (datom.schema/tuple-attrs schema a)))))
+      (let [holder (current-holder store a v)
+            ; The OTHER entities claiming this same value in THIS
+            ; transaction. Checking the store alone let two new entities
+            ; in one transaction both claim it: neither existed yet, so
+            ; neither saw a conflict, and the database ended up holding
+            ; a duplicate of a value declared unique. A schema violated
+            ; by the very transaction that was validated against it.
+            claimants (into [] (distinct
+                                 (filterv some?
+                                          (mapv (fn [o]
+                                                  (if (and (= (get o 0) :db/add)
+                                                           (= (get o 2) a)
+                                                           (= (get o 3) v))
+                                                    (get o 1)
+                                                    nil))
+                                                ops))))
+            others (filterv (fn [x] (not (= x e))) claimants)]
+        (cond
+          ; A tempid has no id yet, so any existing holder is a conflict.
+          ; For a real id, re-asserting the entity's OWN value is fine.
+          (and (some? holder) (not (= holder e)))
+            {:error :unique-value-conflict :attr a :value v :held-by holder}
+          (seq others)
+            {:error :unique-value-conflict-within-transaction
+             :attr a :value v :claimed-by (into [e] others)}
+          :else nil))
+      nil)))
+
+(defn- entity-id-problem
+  "An unusable entity id in `op`, or nil.
+
+   An entity id is an INTEGER \u2014 that is what `:db.type/ref` values are,
+   and it is what the codec encodes. Nothing checked the entity slot, so
+   `{:db/id \u0022abc\u0022 ...}` and `{:db/id :named ...}` were accepted and became
+   readable entities that no ref could ever point at: the database
+   happily stored a graph node unreachable by its own reference type.
+
+   Tempids (negative integers) are legal here; they are resolved to real
+   ids before this runs. A lookup ref is not accepted in the entity slot
+   yet, so it is named explicitly rather than falling into the generic
+   message."
+  [op]
+  (let [e (get op 1)]
+    (cond
+      (int? e) nil
+      ; `:db/current-tx` is resolved to the transaction's own id before
+      ; the datoms are written, so it is a legal entity position here.
+      (= e TX-SELF) nil
+      (vector? e) {:error :lookup-ref-in-entity-position :entity e}
+      :else {:error :invalid-entity-id :entity e})))
+
+(defn derive-tuple-ops
+  "The derived-value ops for every `:db.type/tuple` attribute a transaction
+   touches. A tuple attribute's value is a VECTOR of its `:db/tupleAttrs`
+   component values (Datomic's semantics: nil for a missing component), and it
+   is DERIVED — the caller never asserts it directly. When a transaction changes
+   any component of an entity, the tuple is recomputed from that entity's full
+   post-op state (this tx's ops win over what the store holds) and asserted, so
+   composite `:db.unique/identity` is enforced on the tuple like any other
+   unique value.
+
+   Returns extra `[:db/add e tuple-attr [v …]]` ops to APPEND to `ops` before
+   validation and realization. Empty when the schema declares no tuple
+   attributes or the transaction touches none of their components."
+  [store schema ops]
+  (let [comp->tuples (datom.schema/tuple-attrs-index schema)]
+    (if (empty? comp->tuples)
+      []
+      (let [affected
+            (reduce (fn [m op]
+                      (let [kind (get op 0) e (get op 1) a (get op 2)
+                            tuples (or (get comp->tuples a)
+                                       (when (seq (datom.schema/tuple-attrs schema a)) [a]))]
+                        (if (and tuples (contains? #{:db/add :db/retract} kind))
+                          (assoc m e (into (or (get m e) #{}) tuples)) m))) {} ops)
+            ;; One current-state read per distinct component, never raw historical
+            ;; assertions. The pure overlay follows the transaction's op order.
+            before
+            (reduce (fn [m kv]
+                      (let [e (key kv)
+                            components (distinct (mapcat (fn [a] (datom.schema/tuple-attrs schema a))
+                                                         (val kv)))]
+                        (reduce (fn [m a] (assoc m [e a] (first (current-values store e a []))))
+                                m components))) {} affected)
+            after
+            (reduce (fn [m op]
+                      (let [ea [(get op 1) (get op 2)] kind (get op 0) value (get op 3)]
+                        (if (contains? m ea)
+                          (cond
+                            (= kind :db/add) (assoc m ea value)
+                            (and (= kind :db/retract) (= value (get m ea))) (assoc m ea nil)
+                            :else m) m))) before ops)]
+        (reduce
+          (fn [acc kv]
+            (let [e (key kv)]
+              (reduce
+                (fn [acc tuple-attr]
+                  (let [components (datom.schema/tuple-attrs schema tuple-attr)
+                        value (mapv (fn [a] (get after [e a])) components)]
+                    ;; No components means no composite fact. In particular,
+                    ;; retractEntity cannot create an all-nil unique identity.
+                    (if (every? nil? value)
+                      (into acc (mapv (fn [held] [:db/retract e tuple-attr held])
+                                      (current-values store e tuple-attr [])))
+                      (conj acc [:db/add e tuple-attr value]))))
+                acc (val kv)))) [] affected)))))
+
+(defn validate
+  "Every schema violation in `ops`, as data.
+
+   Collected rather than thrown one at a time so a caller learns about
+   all four bad fields at once instead of fixing them one round trip
+   apiece.
+
+   Takes the store because uniqueness is not a property of a value in
+   isolation — it is a question about the rest of the database."
+  [store schema ops]
+  ; ONE pass, one accumulator. The previous form built THREE full vectors
+  ; (`mapv` value-checks, `mapv` id-checks, `mapv` uniqueness-checks) then
+  ; `into`+`filterv`'d them — 4 allocations of an ops-sized collection and 3N
+  ; lambda calls to usually produce `[]`. On the compiler's 11k ops that was
+  ; ~2s of pure allocation. Folding the three checks into a single reduce that
+  ; conj's only the actual problems keeps the same semantics (all violations
+  ; collected, not thrown one at a time) at one pass and one allocation.
+  (reduce
+    (fn [problems op]
+      (let [vp (datom.schema/validate-value schema (get op 2) (get op 3))
+            ip (entity-id-problem op)
+            up (uniqueness-violation store schema ops op)]
+        (cond-> problems
+          (some? vp) (conj vp)
+          (some? ip) (conj ip)
+          (some? up) (conj up))))
+    []
+    ops))

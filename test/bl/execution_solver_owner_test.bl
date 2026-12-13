@@ -35,7 +35,7 @@
        (let [result (try (gen_server/call victim [:command "(record-effect)"] 2000)
                       (catch-raw [kind reason stack] {:kind kind :reason reason}))
              replaced (wait-for #(let [current (super/child-of supervisor :solver)]
-                                  (and (erlang/is_pid current) (not= victim current))))
+                                  (and (ec.runtime.process/process? current) (not= victim current))))
              now (super/child-of supervisor :solver)
              next (if replaced (gen_server/call now [:command "(reset)"] 2000)
                     {:ok (gen_server/call now [:alive?] 2000)})]
@@ -50,7 +50,7 @@
  (let [source (File/read! (Path/join (BeamLisp.Tiers/priv_root) "std/z3pool.bl"))
        before "(when-not (BeamLisp.Z3Port/alive? port)"
        after "(when (and false (BeamLisp.Z3Port/alive? port))"
-       root (Path/join (System/tmp_dir!) (str "solver-owner-" (erlang/unique_integer (list :positive))))
+       root (Path/join (System/tmp_dir!) (str "solver-owner-" (ec.runtime.system/unique-id (list :positive))))
        old-solver (System/get_env "BEAM_LISP_Z3") old-budget (System/get_env "BL_Z3_READ_TIMEOUT")]
   (try
    (is (= 2 (count (String/split source before))))

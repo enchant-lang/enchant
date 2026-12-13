@@ -9,7 +9,7 @@
 (fixtures/effects!)
 (fixtures/origin-fault!)
 (defn- graph []
- (let [root (str (System/get_env "HOME") "/tmp/execution-origin-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/get_env "HOME") "/tmp/execution-origin-" (ec.runtime.system/unique-id (list :positive)))
        file (str root "/origin/fixture.bl")]
   (File/mkdir_p! (Path/dirname file))
   (File/write! file
@@ -59,13 +59,13 @@
    (finally (Process/demonitor ref (list :flush))))))
 (defn- no-effects! [invoke]
  (doseq [mode [:nil :foreign :subset] op [:ets :conn :fjall :server :task :callback]]
-  (let [root (str (System/get_env "HOME") "/tmp/origin-fjall-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/get_env "HOME") "/tmp/origin-fjall-" (ec.runtime.system/unique-id (list :positive)))
         effect (atom false) payload (if (= :fjall op) root effect)
-        before (count (erlang/apply :ets :all (list))) result (invoke op mode payload)]
+        before (count (ec.runtime.invoke/apply :ets :all (list))) result (invoke op mode payload)]
    (is (= :refused (:status result)))
    (is (String/contains? (:error result) "source_execution_context_mismatch") (pr-str result))
    (is (= false @effect)) (is (not (File/exists? root)))
-   (is (= before (count (erlang/apply :ets :all (list))))))))
+   (is (= before (count (ec.runtime.invoke/apply :ets :all (list))))))))
 
 (deftest actual-source-actor-task-and-retained-callback-cannot-bind-away-native-origin
  (let [graph (graph) actor (g/invoke! graph "origin.fixture/start-owner" [{}])
@@ -88,7 +88,7 @@
 (deftest permanent-public-nil-binding-cannot-disable-next-callback-or-owned-cleanup
  (let [graph (graph) touched (atom false)
        actor (g/invoke! graph "origin.fixture/start-owner"
-                [{:initial-store true :observer (erlang/self) :touched touched}])]
+                [{:initial-store true :observer (ec.runtime.process/self) :touched touched}])]
   (try
    (is (= :poisoned (call actor :poison)))
    (is (= :refused (try (call actor :touch) :accepted (catch _ :refused))))
@@ -99,7 +99,7 @@
 (deftest actual-sdk-framework-adoption-clears-source-creator-snapshot-only-after-proof
  (let [graph (graph) actor (atom nil)]
   (try
-   (g/with! graph #(state/bind! {:origin/owner (atom (erlang/self)) :origin/table (atom nil)}))
+   (g/with! graph #(state/bind! {:origin/owner (atom (ec.runtime.process/self)) :origin/table (atom nil)}))
    (reset! actor (g/with! graph #(start dispatch/dispatcher
                     {:limit 1 :owner-key :origin/owner :table-key :origin/table})))
    (is (= :framework (:kind (framework/owner-evidence @actor))))

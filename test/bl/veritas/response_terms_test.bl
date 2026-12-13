@@ -86,7 +86,7 @@
     (is (mock/check {} contract (:value answer)))))))
 
 (deftest literal-response-pins-do-not-become-source-code
- (let [actual (str "quote\" slash\\ newline\n" (erlang/list_to_binary (list 0)))
+ (let [actual (str "quote\" slash\\ newline\n" (ec.data.bytes/from-iolist (list 0)))
        contract (mock/contract-from [["text" "String"]] [(list '= 'text actual)])
        answer (mock/synth {:backend :z3} contract {:pins {:text actual}})]
   (is (= :witnessed (:modality answer)) (brief answer))
@@ -180,7 +180,7 @@
                              #(logic/run {:backend backend} question))))))))
 
 (deftest quoted-predicates-targets-and-guards-preserve-native-literal-data
- (let [actual (str "quote\" slash\\ newline\n" (erlang/list_to_binary (list 0)))
+ (let [actual (str "quote\" slash\\ newline\n" (ec.data.bytes/from-iolist (list 0)))
        generator (v/one-of actual)
        found (v/exists {:backend :z3 :engine :terms} "text" generator (list '= 'text actual))
        failed (property/prove {:backend :z3} '(defn echo [text] text) (list 'not (list '= 'result actual)) generator)

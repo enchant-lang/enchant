@@ -371,7 +371,7 @@
                        (String/split raw "\n")))))
 
 (defn- sha256-hex [bytes]
-  (String/downcase (Base/encode16 (erlang/apply :crypto :hash (list :sha256 bytes)))))
+  (String/downcase (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 bytes)))))
 
 (defn- load-slice [fixture ns-str]
   (BeamLisp.Compiler/eval_string (str "(ns " ns-str ")\n" (fixture-code fixture))

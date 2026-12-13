@@ -11,7 +11,7 @@
  (:require [vm.realm :as realm] [vm.manager :as mgr] [vm.index :as index]))
 
 (defn- fixture [label]
-  (let [root (str (System/tmp_dir!) "/realm-reopen-" label "-" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir!) "/realm-reopen-" label "-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     (File/write! (str root "/env.bl") (str "{:name \"reopen-" label "\" :paths []}"))
     (mgr/start)
@@ -66,11 +66,11 @@
     (try
       (realm/open root "g1")
       (let [owner (index/owner-pid root)]
-        (is (erlang/is_pid owner))
+        (is (ec.runtime.process/process? owner))
         (index/stop-for root)
         (is (nil? (index/owner-pid root)))
         (realm/open root "g1")
-        (is (erlang/is_pid (index/owner-pid root)) "the fast path starts a missing owner, as the locked path does"))
+        (is (ec.runtime.process/process? (index/owner-pid root)) "the fast path starts a missing owner, as the locked path does"))
       (finally (realm/close root) (File/rm_rf! root)))))
 
 (deftest no-generation-always-takes-the-locked-path

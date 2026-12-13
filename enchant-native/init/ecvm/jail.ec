@@ -39,7 +39,7 @@
 (defn program [allowed]
   (let [nrs (vec (sort (vals allowed)))
         n (count nrs)]
-    (ec.bytes/pack
+    (ec.data.bytes/pack
      (vec (concat
            (insn BPF-LD-W-ABS 0 0 4)                        ; A = arch
            (insn BPF-JEQ-K 1 0 AUDIT-ARCH-X86-64)

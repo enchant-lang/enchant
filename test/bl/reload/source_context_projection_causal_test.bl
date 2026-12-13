@@ -30,7 +30,7 @@
        (list (tuple :module module) (tuple :output_dir directory) (tuple :load? true))))))))
 
 (deftest raw-context-cannot-roundtrip-through-the-source-binding-boundary
- (let [directory (Path/join (System/tmp_dir!) (str "source-projection-control-" (erlang/unique_integer (list :positive))))
+ (let [directory (Path/join (System/tmp_dir!) (str "source-projection-control-" (ec.runtime.system/unique-id (list :positive))))
        graph (atom nil) previous (BeamLisp.Env/capture)
        live (BeamLisp.Env/module_info :md5)]
   (try

@@ -113,7 +113,7 @@
 ; that require, not through a refer that would have to transit.
 (defn- sp [body]
   (BeamLisp.Compiler/eval_string
-    (str "(ns w28x." (erlang/unique_integer (list :positive))
+    (str "(ns w28x." (ec.runtime.system/unique-id (list :positive))
          " (:require [specter.navs :refer :all] "
          "[specter.engine :refer :all] [specter.exec :refer :all]))\n" body)
     (BeamLisp.Compiler/new_env "user")))

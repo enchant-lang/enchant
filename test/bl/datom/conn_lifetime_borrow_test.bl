@@ -53,14 +53,14 @@
    (is (= :connection-borrow-unavailable
           (kind #(conn/retain-lifetime! (maps/put :basis (atom 0) c)))))
    (is (= :stale-connection-borrow
-          (kind #(conn/release-lifetime! (erlang/setelement 5 ticket (erlang/make_ref))))))
+          (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 5 ticket (ec.runtime.process/make-ref))))))
    (is (= :stale-connection-borrow
-          (kind #(conn/release-lifetime! (erlang/setelement 4 ticket (erlang/make_ref))))))
+          (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 4 ticket (ec.runtime.process/make-ref))))))
    (is (= :stale-connection-borrow
-          (kind #(conn/release-lifetime! (erlang/setelement 3 ticket (atom :open))))))
+          (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 3 ticket (atom :open))))))
    (let [other (spawn (fn [] nil))]
     (is (= :stale-connection-borrow
-           (kind #(conn/release-lifetime! (erlang/setelement 6 ticket other))))))
+           (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 6 ticket other))))))
    (is (conn/lifetime-borrow-active? ticket))
    (is (= :released (conn/release-lifetime! ticket)))
    (is (= :stale-connection-borrow (kind #(conn/release-lifetime! ticket))))
@@ -69,16 +69,16 @@
    (finally (return-active! ticket) (conn/close! c)))))
 
 (deftest accepted-holder-finishes-once-before-close-can-release-the-writer
- (let [c (connection) parent (erlang/self) effects (atom 0)
+ (let [c (connection) parent (ec.runtime.process/self) effects (atom 0)
        worker (spawn
         (fn []
          (let [ticket (conn/retain-lifetime! c)]
-          (erlang/send parent [:borrow-held (erlang/self) ticket])
+          (ec.runtime.process/send parent [:borrow-held (ec.runtime.process/self) ticket])
           (receive :finish
            (do (d/transact! c [[:db/add 1 :borrow/value 42]])
                (swap! effects inc)
                (conn/release-lifetime! ticket)
-               (erlang/send parent [:borrow-finished (erlang/self)]))))))
+               (ec.runtime.process/send parent [:borrow-finished (ec.runtime.process/self)]))))))
        watch (Process/monitor worker) held (atom nil) completed (atom false)]
   (try
    (receive [:borrow-held seen ticket] :when (= seen worker) (reset! held ticket)
@@ -88,7 +88,7 @@
    (is (Process/alive? (:writer c)))
    (is (= 0 @effects))
    (is (nil? (:borrow/value (d/entity (d/db c) 1))))
-   (erlang/send worker :finish)
+   (ec.runtime.process/send worker :finish)
    (receive [:borrow-finished seen] :when (= seen worker) :finished
     (after 5000 (throw (ex-info "Borrow holder did not complete" {:kind :fixture-timeout}))))
    (await-down! worker watch)
@@ -102,14 +102,14 @@
     ;; Never free accepted custody merely because a fixture assertion failed.
     ;; Request the same already-accepted body to finish, then require its DOWN.
     (when-not @completed
-     (erlang/send worker :finish)
+     (ec.runtime.process/send worker :finish)
      (await-down! worker watch))
     (Process/demonitor watch (list :flush)) (conn/close! c)))))
 
 (deftest holder-down-is-not-completion-and-never-auto-releases-native-custody
- (let [c (connection) parent (erlang/self)
+ (let [c (connection) parent (ec.runtime.process/self)
        worker (spawn (fn [] (let [ticket (conn/retain-lifetime! c)]
-                            (erlang/send parent [:borrow-held (erlang/self) ticket]))))
+                            (ec.runtime.process/send parent [:borrow-held (ec.runtime.process/self) ticket]))))
        watch (Process/monitor worker) held (atom nil)]
   (try
    (receive [:borrow-held seen ticket] :when (= seen worker) (reset! held ticket)
@@ -128,10 +128,10 @@
     (Process/demonitor watch (list :flush)) (conn/close! c)))))
 
 (deftest close-winning-before-admission-refuses-retain-without-reopening
- (let [s (store/open) c (d/connect-with s) parent (erlang/self)
-       worker (spawn (fn [] (erlang/send parent [:borrow-ready (erlang/self)])
+ (let [s (store/open) c (d/connect-with s) parent (ec.runtime.process/self)
+       worker (spawn (fn [] (ec.runtime.process/send parent [:borrow-ready (ec.runtime.process/self)])
                        (receive :retain
-                        (erlang/send parent [:borrow-result (erlang/self)
+                        (ec.runtime.process/send parent [:borrow-result (ec.runtime.process/self)
                           (kind #(conn/retain-lifetime! c))]))))
        watch (Process/monitor worker)]
   (try
@@ -139,7 +139,7 @@
     (after 5000 (throw (ex-info "Borrow race did not arm" {:kind :fixture-timeout}))))
    (is (= :ok (conn/release! c)))
    (is (= :closed @(:lifetime c)))
-   (erlang/send worker :retain)
+   (ec.runtime.process/send worker :retain)
    (receive [:borrow-result seen reason] :when (= seen worker)
     (is (= :connection-borrow-unavailable reason))
     (after 5000 (throw (ex-info "Borrow race did not finish" {:kind :fixture-timeout}))))
@@ -157,12 +157,12 @@
    (finally (conn/release! c) (store/close s)))))
 
 (deftest retain-and-borrower-refusal-do-not-wait-on-a-busy-writer
- (let [c (connection) expected-writer (:writer c) parent (erlang/self) held (atom nil) completed (atom false)
+ (let [c (connection) expected-writer (:writer c) parent (ec.runtime.process/self) held (atom nil) completed (atom false)
        worker (spawn (fn []
                 (conn/serialized! c
-                 (fn [] (erlang/send parent [:writer-held (erlang/self)])
+                 (fn [] (ec.runtime.process/send parent [:writer-held (ec.runtime.process/self)])
                    (receive :finish :finished)))
-                (erlang/send parent [:writer-finished (erlang/self)])))
+                (ec.runtime.process/send parent [:writer-finished (ec.runtime.process/self)])))
        watch (Process/monitor worker)]
   (try
    ;; The message comes from the actual serialized writer, not the helper PID.
@@ -174,7 +174,7 @@
    (is (= :open @(:lifetime c)))
    (is (Process/alive? (:writer c)))
    (is (Process/alive? worker))
-   (erlang/send (:writer c) :finish)
+   (ec.runtime.process/send (:writer c) :finish)
    (receive [:writer-finished seen] :when (= seen worker) :finished
     (after 5000 (throw (ex-info "Writer turn did not finish" {:kind :fixture-timeout}))))
    (await-down! worker watch)
@@ -182,7 +182,7 @@
    (is (= :released (conn/release-lifetime! @held)))
    (is (= :ok (conn/release! c)))
    (finally
-    (when-not @completed (erlang/send (:writer c) :finish) (await-down! worker watch))
+    (when-not @completed (ec.runtime.process/send (:writer c) :finish) (await-down! worker watch))
     (when @held (return-active! @held))
     (Process/demonitor watch (list :flush)) (conn/close! c)))))
 
@@ -191,7 +191,7 @@
        executable (fn [& _] (swap! effects inc))]
   (try
    (is (= :connection-borrow-unavailable
-          (kind #(conn/retain-lifetime! (maps/put :writer (erlang/self) c)))))
+          (kind #(conn/retain-lifetime! (maps/put :writer (ec.runtime.process/self) c)))))
    (is (= :connection-borrow-unavailable
           (kind #(conn/retain-lifetime! (maps/put :snapshot (atom nil) c)))))
    (is (= :connection-borrow-unavailable
@@ -251,7 +251,7 @@
    (is (= :invalid-connection-custody
           (kind #(conn/creation-evidence! (maps/put :executable executable c)))))
    (is (= :connection-custody-unavailable
-          (kind #(conn/creation-evidence! (maps/put :writer (erlang/self) c)))))
+          (kind #(conn/creation-evidence! (maps/put :writer (ec.runtime.process/self) c)))))
    (is (= :connection-custody-unavailable
           (kind #(conn/creation-evidence! (maps/put :snapshot (atom nil) c)))))
    (is (= :connection-custody-unavailable
@@ -291,9 +291,9 @@
    (is (= :absent (conn/lifetime-borrow-state (:receipt private-issued))))
    (is (= :stale-connection-borrow (kind #(conn/release-lifetime! ticket))))
    (is (= :unknown (conn/lifetime-borrow-state
-                    (erlang/setelement 3 ticket (atom :open)))))
+                    (ec.core.tuple/replace-at-1 3 ticket (atom :open)))))
    (is (= :unknown (conn/lifetime-borrow-state
-                    (erlang/setelement 4 ticket (erlang/make_ref)))))
+                    (ec.core.tuple/replace-at-1 4 ticket (ec.runtime.process/make-ref)))))
    (is (= :ok (conn/release! c)))
    (finally (when (= :held (conn/lifetime-borrow-state ticket))
               (conn/release-lifetime! ticket))

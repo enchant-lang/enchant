@@ -4,7 +4,7 @@
  (:require [binding :as binding] [expand :as expand]))
 
 (defn- reader [source] (first (BeamLisp.Reader/read_string source "function-declaration.bl")))
-(defn- namespace [] (str "function.declaration." (erlang/unique_integer (list :positive))))
+(defn- namespace [] (str "function.declaration." (ec.runtime.system/unique-id (list :positive))))
 (defn- environment [namespace]
  (assoc (BeamLisp.Compiler/new_env namespace) :file "function-declaration.bl"))
 (defn- prepared [source env]
@@ -26,7 +26,7 @@
   (is (empty? (BeamLisp.Env/ns_definition ns "work")))
   (is (= :error (BeamLisp.Env/meta ns "work")))
   ;; Deterministic prelinking is compile-time name planning, not publication.
-  (is (not (erlang/module_loaded (BeamLisp.Link/module_for ns))))))
+  (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for ns))))))
 
 (deftest publication-preserves-clauses-guards-metadata-and-nested-closures
  (let [ns (namespace) env (environment ns)
@@ -70,7 +70,7 @@
   (is (= (BeamLisp.Emit/attach_body_module (:entries declaration) (BeamLisp.Link/module_for ns))
          (BeamLisp.Env/ns_definition ns "f")))
   (is (= (tuple :ok (:metadata declaration)) (BeamLisp.Env/meta ns "f")))
-  (is (not (erlang/module_loaded (BeamLisp.Link/module_for ns))))))
+  (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for ns))))))
 
 (deftest actual-contextual-reference-identity-survives-function-declaration-preparation
  (let [source "(fn [x] x)" ns 'contextual-function-declaration

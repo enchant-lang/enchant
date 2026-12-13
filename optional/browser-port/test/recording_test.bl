@@ -2,7 +2,7 @@
   (:require [browser.page :as page] [interop]))
 
 (deftest native-frames-continue-between-scenario-reference-points
-  (let [root (str "/tmp/bl-stream-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-stream-test-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width 800 :height 600
              :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                       "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")
@@ -45,7 +45,7 @@
       (finally (page/close! p) (File/rm_rf! root)))))
 
 (deftest the-owned-software-display-produces-native-frames-and-a-decodable-film
-  (let [root (str "/tmp/bl-native-frame-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-native-frame-" (ec.runtime.system/unique-id (list :positive)))
         film (str root "/frames.mp4")
         p (page/open! {:width 800 :height 480
                        :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
@@ -68,7 +68,7 @@
       (finally (page/close! p) (File/rm_rf! root)))))
 
 (deftest invalid-encoder-preset-refuses-before-creating-media
-  (let [root (str "/tmp/bl-preset-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-preset-test-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width 640 :height 480
                        :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                                 "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")
@@ -84,7 +84,7 @@
 
 
 (deftest low-frame-rate-film-preserves-the-independent-recording-clock
-  (let [root (str "/tmp/bl-low-rate-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-low-rate-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width 640 :height 480 :launch
              {"profile" (str root "/profile") "runtime" (str root "/runtime")
               "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")

@@ -1,5 +1,5 @@
 (ns studio.app
-  (:require [clojure.string :as str] [ec.ui.portable :as portable] [ec.ui.live :as live] [ec.ui.keymap :as km]
+  (:require [clojure.string :as str] [ec.ui.portable :as portable] [ec.ui.session :as live] [ec.ui.keyboard :as km]
             [loom.parts :as p] [loom.motif :as m] [studio.document :as d]
             [ec.code.history :as hist] [ec.code.notebook :as book] [ec.code.editor :as ed]
             [ec.code.view :as screen] [ec.code.syntax :as sx] [ec.code.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
@@ -264,9 +264,9 @@
 (defn start! [opts]
   (bindings!)
   (let [path (or (:file opts) ".local/studio/practice.ec.org")]
-    (when (and (nil? (:file opts)) (not (ec.fs/exists? path)))
-      (ec.fs/write path (ec.fs/read "examples/studio/garden.ec.org")))
-    (reset! state (d/initial path (ec.fs/read path)))
+    (when (and (nil? (:file opts)) (not (ec.io.fs/exists? path)))
+      (ec.io.fs/write path (ec.io.fs/read "examples/studio/garden.ec.org")))
+    (reset! state (d/initial path (ec.io.fs/read path)))
     (portable/run! {:id :studio :ns 'studio.app :title "Enchant · Document Studio" :state-atom state
                     :view (fn [s] (view s)) :on-event (fn [s ev] (handle s ev))} opts)))
 (when-not (or (live/current-session) (ec.sys/env "STUDIO_LIBRARY"))

@@ -52,9 +52,9 @@
 
 (ns canonical.record.interop.port.test)
 
-(defn- unique [] (erlang/unique_integer (list :positive)))
+(defn- unique [] (ec.runtime.system/unique-id (list :positive)))
 
-(defn- mod-atom [s] (erlang/binary_to_atom s :utf8))
+(defn- mod-atom [s] (ec.data.convert/string-to-atom s :utf8))
 
 (defn- raised-argument-error
   "The `ArgumentError` `thunk` raises, or nil — what an `assert_raise` bound."
@@ -70,36 +70,36 @@
            "  def create, do: %" (Atom/to_string record) "{x: 3}\n"
            "  def read(%" (Atom/to_string record) "{x: value}), do: value\n"
            "end\n"))
-    (let [created (erlang/apply consumer :create (list))]
-      (is (= record (erlang/map_get :__struct__ created))
+    (let [created (ec.runtime.invoke/apply consumer :create (list))]
+      (is (= record (ec.core.map/lookup :__struct__ created))
           "a struct LITERAL tags the value with the record module")
-      (is (erlang/is_map_key :x created) "the literal's field is present")
-      (is (erlang/is_map_key :y created) "the omitted field is present")
-      (is (= 3 (erlang/map_get :x created)) "the literal set x")
-      (is (= nil (erlang/map_get :y created)) "the omitted field defaults to nil")
-      (is (= 3 (erlang/apply consumer :read (list created)))
+      (is (ec.core.map/has-key? :x created) "the literal's field is present")
+      (is (ec.core.map/has-key? :y created) "the omitted field is present")
+      (is (= 3 (ec.core.map/lookup :x created)) "the literal set x")
+      (is (= nil (ec.core.map/lookup :y created)) "the omitted field defaults to nil")
+      (is (= 3 (ec.runtime.invoke/apply consumer :read (list created)))
           "a struct PATTERN destructures the record"))
-    (let [old-hash (erlang/apply record :__info__ (list :exports_md5))
+    (let [old-hash (ec.runtime.invoke/apply record :__info__ (list :exports_md5))
           again (BeamLisp.Record/define "canonicalinterop" "Point" (list "x" "z"))]
       (is (= record again) "redefinition answers the SAME module atom")
-      (is (not= old-hash (erlang/apply record :__info__ (list :exports_md5)))
+      (is (not= old-hash (ec.runtime.invoke/apply record :__info__ (list :exports_md5)))
           "redefinition moves the struct's exports hash")
       (let [next (mod-atom (str consumer "Next"))]
         (Code/compile_string
           (str "defmodule " next " do def create, do: %" (Atom/to_string record) "{z: 7}\nend\n"))
-        (let [made (erlang/apply next :create (list))]
-          (is (= record (erlang/map_get :__struct__ made))
+        (let [made (ec.runtime.invoke/apply next :create (list))]
+          (is (= record (ec.core.map/lookup :__struct__ made))
               "a consumer compiled after the redefine sees the record module")
-          (is (= 7 (erlang/map_get :z made)) "the new field set is in effect")
-          (is (= nil (erlang/map_get :x made)) "the retained field defaults to nil")
-          (is (not (erlang/is_map_key :y made)) "the old field is gone, not merely nil")))
+          (is (= 7 (ec.core.map/lookup :z made)) "the new field set is in effect")
+          (is (= nil (ec.core.map/lookup :x made)) "the retained field defaults to nil")
+          (is (not (ec.core.map/has-key? :y made)) "the old field is gone, not merely nil")))
       (let [err (raised-argument-error
                   (fn [] (BeamLisp.Record/define "canonicalinterop" "Point" (list "__struct__"))))]
         (is (some? err) "the reserved __struct__ field is refused")
         (is (and err (String/contains? (ex-message err) "cannot set :__struct__"))
             "the refusal names the reserved key"))
-      (let [zero (erlang/apply record :__struct__ (list))]
-        (is (= record (erlang/map_get :__struct__ zero)))
-        (is (= nil (erlang/map_get :x zero)))
-        (is (= nil (erlang/map_get :z zero)))
-        (is (not (erlang/is_map_key :y zero)) "the old field is gone from __struct__/0")))))
+      (let [zero (ec.runtime.invoke/apply record :__struct__ (list))]
+        (is (= record (ec.core.map/lookup :__struct__ zero)))
+        (is (= nil (ec.core.map/lookup :x zero)))
+        (is (= nil (ec.core.map/lookup :z zero)))
+        (is (not (ec.core.map/has-key? :y zero)) "the old field is gone from __struct__/0")))))

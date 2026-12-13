@@ -3,7 +3,7 @@
 (defn- source [namespace revision file text]
  {:namespace namespace :revision revision :file file :source text})
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.RevisionIdentity.R" (erlang/unique_integer (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.RevisionIdentity.R" (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 (defn- twin-sources [text]
  [(source 'provider 'a "a.bl" text) (source 'provider 'z "z.bl" text)])
 (defn- client [body]
@@ -53,7 +53,7 @@
 
 (defn- resign [library]
  (let [data (dissoc library :digest)]
-  (assoc data :digest (crypto/hash :sha256 (erlang/term_to_binary data (list :deterministic))))))
+  (assoc data :digest (crypto/hash :sha256 (ec.data.bytes/term-encode data (list :deterministic))))))
 (defn- refused? [action] (try (action) false (catch _ true)))
 (deftest qualified-source-coordinates-are-validated-before-use
  (let [base {:version 1 :profile 'syntax-v1 :target 'beam-v1
@@ -76,7 +76,7 @@
                       (update unit :recipes
                        #(Map/new (Enum/map (Map/to_list %) (fn [pair]
                          (tuple (elem pair 0) (assoc-in (elem pair 1) [:declaration :name] 'foreign))))))))
-       current (x/decode-phase-library (erlang/term_to_binary legacy (list :deterministic)))
+       current (x/decode-phase-library (ec.data.bytes/term-encode legacy (list :deterministic)))
        wrong-revision (mutate-unit current #(assoc % :revision 'foreign))]
   (doseq [library [wrong-module wrong-context wrong-recipe wrong-revision]]
-   (is (refused? #(x/decode-phase-library (erlang/term_to_binary library (list :deterministic))))))))
+   (is (refused? #(x/decode-phase-library (ec.data.bytes/term-encode library (list :deterministic))))))))

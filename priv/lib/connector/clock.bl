@@ -1,18 +1,18 @@
 (ns connector.clock)
 
-(defn system [] {:now (fn [] (erlang/system_time :millisecond)) :realtime? true})
+(defn system [] {:now (fn [] (ec.core.time/system-time :millisecond)) :realtime? true})
 (defn- changed! [observers token]
   ;; A clock change is a hint to read the current clock. Sending a sampled time
   ;; would let concurrent advance/restore messages invent an ordering contract.
   (doseq [pid (keys @observers)]
     (if (Process/alive? pid)
-      (erlang/send pid [:connector.clock/changed token])
+      (ec.runtime.process/send pid [:connector.clock/changed token])
       (swap! observers dissoc pid))))
 (defn virtual [at]
-  (let [held (atom at) observers (atom {}) token (erlang/make_ref)]
+  (let [held (atom at) observers (atom {}) token (ec.runtime.process/make-ref)]
     {:now (fn [] @held) :realtime? false
-     :listen! (fn [] (swap! observers assoc (erlang/self) true) token)
-     :unlisten! (fn [] (swap! observers dissoc (erlang/self)) :ok)
+     :listen! (fn [] (swap! observers assoc (ec.runtime.process/self) true) token)
+     :unlisten! (fn [] (swap! observers dissoc (ec.runtime.process/self)) :ok)
      :advance! (fn [ms]
                  (when (or (not (number? ms)) (< ms 0))
                    (throw (ex-info "Clock advances must be nonnegative milliseconds" {:code :clock})))

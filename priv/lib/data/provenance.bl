@@ -6,7 +6,7 @@
   ;; native data directly: no recursive public key normalization, footprint
   ;; walk, duplicated namespace tree, or retained native scope reference.
   (when native-counters
-    (crypto/hash :sha256 (erlang/term_to_binary native-counters (list :deterministic)))))
+    (crypto/hash :sha256 (ec.data.bytes/term-encode native-counters (list :deterministic)))))
 
 (defn definition-revision
   "32-byte receipt over live definition/code publication counters. Work

@@ -18,7 +18,7 @@
 (defn- read-cgroup-path [pid]
   (when (and pid (> pid 0))
     (try
-      (let [txt (ec.fs/read (str "/proc/" pid "/cgroup"))
+      (let [txt (ec.io.fs/read (str "/proc/" pid "/cgroup"))
             line (first (str/split txt "\n"))
             parts (str/split (or line "") ":")
             rel (last parts)]
@@ -29,9 +29,9 @@
 (defn read-window-cgroup [win]
   (let [cg (or (:cgroup win) (read-cgroup-path (:pid win)))]
     (if (and cg (not= cg "/sys/fs/cgroup/"))
-      (let [mem (try (to-int (ec.fs/read (str cg "/memory.current")) 0) (catch _ 0))
-            pids (try (to-int (ec.fs/read (str cg "/pids.current")) 1) (catch _ 1))
-            frz (try (= 1 (to-int (ec.fs/read (str cg "/cgroup.freeze")) 0)) (catch _ false))]
+      (let [mem (try (to-int (ec.io.fs/read (str cg "/memory.current")) 0) (catch _ 0))
+            pids (try (to-int (ec.io.fs/read (str cg "/pids.current")) 1) (catch _ 1))
+            frz (try (= 1 (to-int (ec.io.fs/read (str cg "/cgroup.freeze")) 0)) (catch _ false))]
         {:cgroup cg :mem-mb (int (/ mem 1048576)) :pids pids :frozen? frz})
       {:cgroup nil :mem-mb 0 :pids 1 :frozen? false})))
 
@@ -271,7 +271,7 @@
         (and cg (not= cg "/sys/fs/cgroup/"))
         (let [new-frz (not (:frozen? w))]
           (try
-            (ec.fs/write (str cg "/cgroup.freeze") (if new-frz "1\n" "0\n"))
+            (ec.io.fs/write (str cg "/cgroup.freeze") (if new-frz "1\n" "0\n"))
             (swap! state-atom update-in [:windows wid] assoc :frozen? new-frz :cgroup cg)
             (swap! state-atom assoc :dirty? true)
             (str (if new-frz "FROZEN " "THAWED ") (or (:app-id w) (:title w)) " (" cg ")")
@@ -285,7 +285,7 @@
   (when-let [w (get-in @state-atom [:windows wid])]
     ;; Thaw first if frozen so the Wayland client can exit cleanly
     (when (and (:frozen? w) (:cgroup w))
-      (try (ec.fs/write (str (:cgroup w) "/cgroup.freeze") "0\n") (catch _ nil))
+      (try (ec.io.fs/write (str (:cgroup w) "/cgroup.freeze") "0\n") (catch _ nil))
       (swap! state-atom assoc-in [:windows wid :frozen?] false))
     ;; Tell PID 1 (ecinit) this app-* unit is intentionally stopping (0 forks, 0 false alerts!)
     (when-let [cg (:cgroup w)]
@@ -301,7 +301,7 @@
     (str "Closed " (or (:title w) (:app-id w)))))
 
 (defn- launch-ecinit-app! [name-slug argv mem-max]
-  (let [unit (str "app-" name-slug "-" (mod (ec.time/monotonic) 100000))
+  (let [unit (str "app-" name-slug "-" (mod (ec.core.time/monotonic) 100000))
         cmd (vec (concat ["/run/current-system/sw/bin/ecctl" "run"
                           "--name" unit
                           "--mem" (or mem-max "1G")

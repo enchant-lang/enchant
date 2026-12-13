@@ -35,12 +35,12 @@
 
 ;; ── timing: median of trials after warmup ───────────────────────────
 
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 (defn- median [xs]
   (let [s (into [] (sort (into [] xs))) n (count s)]
     (if (= 0 (rem n 2))
-      (erlang/div (+ (get s (- (erlang/div n 2) 1)) (get s (erlang/div n 2))) 2)
-      (get s (erlang/div n 2)))))
+      (ec.core.number/quot (+ (get s (- (ec.core.number/quot n 2) 1)) (get s (ec.core.number/quot n 2))) 2)
+      (get s (ec.core.number/quot n 2)))))
 (defn- time-us [trials f]
   (let [_warm (f)
         samples (mapv (fn [_] (let [t0 (now-us) _ (f) t1 (now-us)] (- t1 t0)))
@@ -95,7 +95,7 @@
                  (datom.db/attr-datoms db attr))))
 
 (defn- pack-corpus [pairs]
-  (erlang/iolist_to_binary (to-list (mapv (fn [p] (:body (get p 1))) pairs))))
+  (ec.data.bytes/from-iolist (to-list (mapv (fn [p] (:body (get p 1))) pairs))))
 
 ;; ── the measurement ─────────────────────────────────────────────────
 
@@ -132,7 +132,7 @@
           search-quant-us (time-us 5 (fn []
                                        (v/vec-search (to-list qf) (to-list ids) body DIM K
                                                      (v/default-rerank K))))
-          pct (erlang/div (* corpus-us 100) (max 1 total-us))]
+          pct (ec.core.number/quot (* corpus-us 100) (max 1 total-us))]
       (row n (us total-us) (us corpus-us) (us pack-us)
            (us search-exact-us) (us search-quant-us) (str pct "%")))))
 

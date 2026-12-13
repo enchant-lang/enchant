@@ -1,11 +1,11 @@
 (ns execution.history-boundary-test (:require [reload.sdk-readiness :as readiness]))
 
 (defn- scratch [prefix]
- (Path/join (System/tmp_dir!) (str prefix (erlang/unique_integer (list :positive)))))
+ (Path/join (System/tmp_dir!) (str prefix (ec.runtime.system/unique-id (list :positive)))))
 
 (deftest E55-failed-loader-attribution-never-replays-initializer-effects
  (let [root (scratch "history-load-error-")
-       namespace (str "historyloaderror" (erlang/unique_integer (list :positive)))
+       namespace (str "historyloaderror" (ec.runtime.system/unique-id (list :positive)))
        path (Path/join root (str namespace ".bl")) marker (Path/join root "effects")]
   (try
    (File/mkdir_p! root)
@@ -24,7 +24,7 @@
 
 (deftest E39-temporary-library-lifetime-never-enters-the-sdk-inventory
  (let [root (scratch "history-library-")
-       namespace (str "historylibrary" (erlang/unique_integer (list :positive)))
+       namespace (str "historylibrary" (ec.runtime.system/unique-id (list :positive)))
        path (Path/join root (str namespace ".bl"))
        before (BeamLisp.Env/sdk_receipt_rows)]
   (try

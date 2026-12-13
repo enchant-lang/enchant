@@ -21,9 +21,9 @@
   (require! (and (contains? f "label") (contains? f "term")) "assertion label and term required")
   {:label-source (get f "label") :term-source (get f "term")}))
 (defn- original-data! [context]
- (require! (and (= :map (rt/kind-kind context)) (= 3 (erlang/map_size context))
-                (erlang/is_map_key :formal/question-graph context)
-                (erlang/is_map_key :profile context) (erlang/is_map_key :graph context)
+ (require! (and (= :map (rt/kind-kind context)) (= 3 (ec.core.map/size context))
+                (ec.core.map/has-key? :formal/question-graph context)
+                (ec.core.map/has-key? :profile context) (ec.core.map/has-key? :graph context)
                 (or (nil? (meta context)) (= {} (meta context)))
                 (int? (:formal/question-graph context)) (= 1 (:formal/question-graph context))
                 (= question/profile (:profile context))) "original closed question graph required")

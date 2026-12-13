@@ -111,7 +111,7 @@
   "A tempid unique across every transaction builder in this VM, far below the
    keep's own allocator (-1, -2, …) and its cursor tempids (≈ -1e9)."
   []
-  (- 0 (+ 2000000000 (erlang/unique_integer (list :positive)))))
+  (- 0 (+ 2000000000 (ec.runtime.system/unique-id (list :positive)))))
 
 (defn identity-tx
   "The map that asserts (upserts by :ident/key) identity `g`
@@ -332,7 +332,7 @@
 
 ;; ── the check ───────────────────────────────────────────────────────────────
 
-(defn- now-ms [] (erlang/system_time :millisecond))
+(defn- now-ms [] (ec.core.time/system-time :millisecond))
 
 (defn reads-verdict
   "May identity `identity-key` read item `item-key`, per the mirrored source ACL?

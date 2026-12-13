@@ -2,7 +2,7 @@
 (defn refused? [f]
  (try (f) false (catch _ true)))
 (deftest display-id-never-authorizes-cross-project-or-changed-capability-reuse
- (let [id (str "identity-" (erlang/unique_integer (list :positive)))
+ (let [id (str "identity-" (ec.runtime.system/unique-id (list :positive)))
        a {:id id :root (str (System/tmp_dir!) "/identity-a") :caps []}
        b (assoc a :root (str (System/tmp_dir!) "/identity-b"))]
   (mgr/start)
@@ -21,7 +21,7 @@
     (is (= :ok (mgr/validate-spec! a))))
    (finally (mgr/drain id)))))
 (deftest truncated-module-key-collision-declines-before-environment-creation
- (let [id (str "key-collision-" (erlang/unique_integer (list :positive)))
+ (let [id (str "key-collision-" (ec.runtime.system/unique-id (list :positive)))
        other (str id "-other") key "forced-collision"
        a {:id id :root (str (System/tmp_dir!) "/key-a") :key key :caps []}
        b {:id other :root (str (System/tmp_dir!) "/key-b") :key key :caps []}]
@@ -41,7 +41,7 @@
        root-b (str (System/tmp_dir!) "/history-realm-b")
        model (vm/model "display collision cannot transfer realm ownership"
         {:state {:root nil}
-         :init (fn [] (str "realm-history-" (erlang/unique_integer (list :positive))))
+         :init (fn [] (str "realm-history-" (ec.runtime.system/unique-id (list :positive))))
          :cleanup (fn [id] (mgr/drain id))
          :commands
          (into {} (map (fn [[op root]]

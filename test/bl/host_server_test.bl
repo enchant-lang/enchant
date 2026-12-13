@@ -66,10 +66,10 @@
 
 (ns host.server.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_server_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_server_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- src [] (Path/join (BeamLisp/cwd) "priv/host/server.bl"))
 
@@ -95,7 +95,7 @@
   (handle-call :value [_from s] (reply (:n s) s))
   (handle-call :bump [_from s] (reply (:n s) (assoc s :n (+ 1 (:n s)))))
   (handle-call :boom [_from s]
-    (erlang/error (Elixir.RuntimeError/exception "kaboom")))
+    (ec.core.condition/error (Elixir.RuntimeError/exception "kaboom")))
   (handle-call :slow [_from s] (do (Process/sleep 250) (reply :slow-done s)))
   (handle-cast :bump [s] (noreply (assoc s :n (+ 1 (:n s)))))
   (handle-cast :bump2 [s] (noreply (assoc s :n (+ 2 (:n s)))))
@@ -110,7 +110,7 @@
   (handle-call [:whereis k] [_from s] (reply (get s k) s)))
 
 (defserver host-server-refused
-  (init [_arg] (erlang/error :host-server-init-refused)))
+  (init [_arg] (ec.core.condition/error :host-server-init-refused)))
 
 ; ── compile and publish the pinned beam ─────────────────────────────────────
 
@@ -135,19 +135,19 @@
   (let [res (BeamLisp.AOT/compile_host_file (src) (seed-opts mod dir))
         path (elem res 1)]
     (drop! mod)
-    (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+    (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
     (drop! shim)
     mod))
 
 (defn- exports [mod]
-  (Enum/sort (erlang/apply mod :module_info (list :exports))))
+  (Enum/sort (ec.runtime.invoke/apply mod :module_info (list :exports))))
 
 (defn- functional-exports
   "What a pinned beam's surface is measured against: `__info__/1` is generated
    by the Elixir compiler for every Elixir module and is NOT part of the ABI a
    pinned (functions-only) port carries."
   [mod]
-  (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (elem e 0)))) (exports mod))))
+  (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) (exports mod))))
 
 ; ── normalization ─────────────────────────────────────────────────────────
 
@@ -155,7 +155,7 @@
   "A registered name THIS corpus minted — `bl_host_server_*`. The name belongs
    to the suite, not to the run, so it is normalized rather than compared."
   [v]
-  (and (erlang/is_atom v)
+  (and (ec.core.type/atom? v)
        (String/starts_with? (Atom/to_string v) "bl_host_server_")))
 
 (defn- norm-str
@@ -172,25 +172,25 @@
    rather than `Enum`, which refuses a struct."
   [v]
   (cond
-    (erlang/is_map v)
+    (ec.core.type/map? v)
     (maps/from_list
       (Enum/map (maps/to_list v)
         (fn [pair] (tuple (scrub (elem pair 0)) (scrub (elem pair 1))))))
 
-    (erlang/is_tuple v)
-    (erlang/list_to_tuple (Enum/map (erlang/tuple_to_list v) (fn [x] (scrub x))))
+    (ec.core.type/tuple? v)
+    (ec.core.tuple/from-list (Enum/map (ec.core.tuple/to-list v) (fn [x] (scrub x))))
 
-    (erlang/is_list v) (Enum/map v (fn [x] (scrub x)))
+    (ec.core.type/list? v) (Enum/map v (fn [x] (scrub x)))
 
-    (erlang/== v :"Elixir.BeamLisp.HostServerProbe") :"Elixir.BeamLisp.Server"
+    (ec.core.compare/equivalent? v :"Elixir.BeamLisp.HostServerProbe") :"Elixir.BeamLisp.Server"
 
     (name-atom? v) :bl_host_server_name
 
-    (erlang/is_pid v) :pid
+    (ec.runtime.process/process? v) :pid
 
-    (erlang/is_reference v) :ref
+    (ec.runtime.process/ref? v) :ref
 
-    (erlang/is_binary v) (norm-str v)
+    (ec.core.type/binary? v) (norm-str v)
 
     :else v))
 
@@ -210,53 +210,53 @@
    calls would evaluate right-to-left)."
   [mod]
   (list
-    (fn [] (erlang/apply mod :module_for (list "user" "counter")))
-    (fn [] (erlang/apply mod :module_for (list "a.b" "c-d")))
-    (fn [] (erlang/apply mod :module_for (list "" "")))
-    (fn [] (erlang/apply mod :module_for (list "." ".")))
-    (fn [] (erlang/apply mod :module_for (list "a..b" "c")))
-    (fn [] (erlang/apply mod :module_for (list "user" "")))
-    (fn [] (erlang/apply mod :module_for (list "" "x")))
-    (fn [] (erlang/apply mod :module_for (list "x" "y.z")))
-    (fn [] (erlang/apply mod :module_for (list "host.server" "probe-child")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "user" "counter")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "a.b" "c-d")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "" "")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "." ".")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "a..b" "c")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "user" "")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "" "x")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "x" "y.z")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "host.server" "probe-child")))
     ; NON-BINARY operands: the live `<>` builds a bitstring, so the refusal is
     ; an ArgumentError naming the SEGMENT (1 for `ns`, 3 for `name`, the "."
     ; being segment 2) and the offending value — never the iolist refusal a
     ; shortcut would give, and never a silently different name.
-    (fn [] (erlang/apply mod :module_for (list nil "x")))
-    (fn [] (erlang/apply mod :module_for (list "x" nil)))
-    (fn [] (erlang/apply mod :module_for (list 5 "x")))
-    (fn [] (erlang/apply mod :module_for (list "x" (maps/new))))
-    (fn [] (erlang/apply mod :module_for (list (BeamLisp.Vector/new (list 1 2)) "x")))))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list nil "x")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "x" nil)))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list 5 "x")))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list "x" (maps/new))))
+    (fn [] (ec.runtime.invoke/apply mod :module_for (list (BeamLisp.Vector/new (list 1 2)) "x")))))
 
 (defn- cb-cases
   [mod]
   (list
-    (fn [] (erlang/apply mod :callback (list "init")))
-    (fn [] (erlang/apply mod :callback (list "handle-call")))
-    (fn [] (erlang/apply mod :callback (list "handle-cast")))
-    (fn [] (erlang/apply mod :callback (list "handle-info")))
-    (fn [] (erlang/apply mod :callback (list "handle-continue")))
-    (fn [] (erlang/apply mod :callback (list "terminate")))
-    (fn [] (erlang/apply mod :callback (list "code_change")))
-    (fn [] (erlang/apply mod :callback (list "handle_call")))
-    (fn [] (erlang/apply mod :callback (list "HANDLE-CALL")))
-    (fn [] (erlang/apply mod :callback (list "invariant")))
-    (fn [] (erlang/apply mod :callback (list "")))
-    (fn [] (erlang/apply mod :callback (list :init)))
-    (fn [] (erlang/apply mod :callback (list nil)))
-    (fn [] (erlang/apply mod :callback (list 7)))
-    (fn [] (erlang/apply mod :callback_order (list)))))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "init")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "handle-call")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "handle-cast")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "handle-info")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "handle-continue")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "terminate")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "code_change")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "handle_call")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "HANDLE-CALL")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "invariant")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list "")))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list :init)))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list nil)))
+    (fn [] (ec.runtime.invoke/apply mod :callback (list 7)))
+    (fn [] (ec.runtime.invoke/apply mod :callback_order (list)))))
 
 (defn- fixed-map
   "The arity→fn map of a `$blfn` value, checked to be the one the runtime
    dispatches on: `{:\"$blfn\", fixed, variadic}`."
   [value]
-  (if (and (erlang/is_tuple value)
-           (erlang/== 3 (erlang/tuple_size value))
-           (erlang/== :"$blfn" (erlang/element 1 value)))
-    (erlang/element 2 value)
-    (erlang/error (Elixir.RuntimeError/exception "not a $blfn"))))
+  (if (and (ec.core.type/tuple? value)
+           (ec.core.compare/equivalent? 3 (ec.core.tuple/size value))
+           (ec.core.compare/equivalent? :"$blfn" (ec.core.tuple/element-at-1 1 value)))
+    (ec.core.tuple/element-at-1 2 value)
+    (ec.core.condition/error (Elixir.RuntimeError/exception "not a $blfn"))))
 
 (defn- ctor-shape
   "One constructor's OBSERVABLE shape: its variadic slot, its sorted arities,
@@ -266,37 +266,37 @@
   [value]
   (let [fixed (fixed-map value)
         arities (Enum/sort (maps/keys fixed))]
-    (list (erlang/element 3 value)
+    (list (ec.core.tuple/element-at-1 3 value)
           arities
           (Enum/map arities
             (fn [n]
-              (let [args (if (erlang/== 0 n)
+              (let [args (if (ec.core.compare/equivalent? 0 n)
                            (list)
                            (Enum/map (range n) (fn [i] (tuple :arg i))))]
-                (erlang/apply (maps/get fixed n) args)))))))
+                (ec.runtime.invoke/apply (maps/get fixed n) args)))))))
 
 (defn- ctor-cases
   [mod]
   (Enum/map
     (list "ok" "reply" "noreply" "stop" "ignore" "hibernate" "continue")
     (fn [name]
-      (fn [] (ctor-shape (Map/fetch! (erlang/apply mod :return_constructors (list)) name))))))
+      (fn [] (ctor-shape (Map/fetch! (ec.runtime.invoke/apply mod :return_constructors (list)) name))))))
 
 (defn- bind-cases
   [mod]
   (list
-    (fn [] (erlang/apply mod :bind_init (list :plain)))
-    (fn [] (erlang/apply mod :bind_init (list nil)))
-    (fn [] (erlang/apply mod :bind_init (list (maps/new))))
-    (fn [] (erlang/apply mod :bind_init (list (erlang/list_to_tuple (list :other 1 2)))))
-    (fn [] (erlang/apply mod :bind_init (list (erlang/list_to_tuple (list :"$bl_conveyed_env" 1 2 3)))))
+    (fn [] (ec.runtime.invoke/apply mod :bind_init (list :plain)))
+    (fn [] (ec.runtime.invoke/apply mod :bind_init (list nil)))
+    (fn [] (ec.runtime.invoke/apply mod :bind_init (list (maps/new))))
+    (fn [] (ec.runtime.invoke/apply mod :bind_init (list (ec.core.tuple/from-list (list :other 1 2)))))
+    (fn [] (ec.runtime.invoke/apply mod :bind_init (list (ec.core.tuple/from-list (list :"$bl_conveyed_env" 1 2 3)))))
     ; A real captured context is still data, not a native starter.
-    (fn [] (erlang/apply mod :bind_init
-              (list (erlang/list_to_tuple
+    (fn [] (ec.runtime.invoke/apply mod :bind_init
+              (list (ec.core.tuple/from-list
                       (list :"$bl_conveyed_env" (BeamLisp.Env/capture) :user-arg)))))
     ; Invalid context data refuses at the same entry, before Env.bind.
-    (fn [] (erlang/apply mod :bind_init
-              (list (erlang/list_to_tuple (list :"$bl_conveyed_env" :not-a-token :user-arg)))))))
+    (fn [] (ec.runtime.invoke/apply mod :bind_init
+              (list (ec.core.tuple/from-list (list :"$bl_conveyed_env" :not-a-token :user-arg)))))))
 
 (defn- pure-cases [mod]
   (concat (mf-cases mod) (cb-cases mod) (ctor-cases mod) (bind-cases mod)))
@@ -329,17 +329,17 @@
     (let [r (f)]
       (cond
         (some? r) r
-        (erlang/> n 300) nil
-        :else (do (Process/sleep 10) (recur (erlang/+ n 1)))))))
+        (ec.core.compare/> n 300) nil
+        :else (do (Process/sleep 10) (recur (ec.core.number/+ n 1)))))))
 
 (defn- wait-n
   "Poll a live server's `:n` until it reaches `expected`, or nil."
   [name expected]
   (wait-for
     (fn []
-      (if (erlang/is_pid (Process/whereis name))
-        (let [s (erlang/apply :sys :get_state (list name))]
-          (if (erlang/>= (get s :n) expected) (get s :n) nil))
+      (if (ec.runtime.process/process? (Process/whereis name))
+        (let [s (ec.runtime.invoke/apply :sys :get_state (list name))]
+          (if (ec.core.compare/>= (get s :n) expected) (get s :n) nil))
         nil))))
 
 (defn- kill!
@@ -348,7 +348,7 @@
    the reason every case below can start the next one from a clean name."
   [name]
   (let [p (Process/whereis name)]
-    (if (erlang/is_pid p)
+    (if (ec.runtime.process/process? p)
       (do (Process/unlink p) (Process/exit p :kill) (Process/sleep 20) :ok)
       :ok)))
 
@@ -372,18 +372,18 @@
   [mod name reg child registry refused]
   (let [sync
         (fn []
-          (let [pid (erlang/apply mod :start_link (list child 7 (opts-for name)))]
+          (let [pid (ec.runtime.invoke/apply mod :start_link (list child 7 (opts-for name)))]
             (try
-              (let [v0 (erlang/apply mod :call (list name :value))
-                    b (erlang/apply mod :call (list name :bump))
-                    c (erlang/apply mod :cast (list name :bump))
+              (let [v0 (ec.runtime.invoke/apply mod :call (list name :value))
+                    b (ec.runtime.invoke/apply mod :call (list name :bump))
+                    c (ec.runtime.invoke/apply mod :cast (list name :bump))
                     n1 (wait-n name 1)
-                    v1 (erlang/apply mod :call (list name :value))
-                    c2 (erlang/apply mod :cast (list name :bump2))
+                    v1 (ec.runtime.invoke/apply mod :call (list name :value))
+                    c2 (ec.runtime.invoke/apply mod :cast (list name :bump2))
                     n3 (wait-n name 3)
-                    st (erlang/apply :sys :get_state (list name))
-                    stop (erlang/apply mod :stop (list name))]
-                (list (erlang/is_pid pid) v0 b c n1 v1 c2 n3 st stop
+                    st (ec.runtime.invoke/apply :sys :get_state (list name))
+                    stop (ec.runtime.invoke/apply mod :stop (list name))]
+                (list (ec.runtime.process/process? pid) v0 b c n1 v1 c2 n3 st stop
                       (Process/whereis name)))
               (finally (kill! name)))))
 
@@ -393,7 +393,7 @@
         (fn []
           (let [m refused]
             (try
-              (list :started (erlang/apply mod :start_link (list m 1 (opts-for name))))
+              (list :started (ec.runtime.invoke/apply mod :start_link (list m 1 (opts-for name))))
               (catch e (list :caught e))
               (finally (kill! name)))))
 
@@ -401,46 +401,46 @@
         ; CALLER sees an exit — not a raise, and not a reply.
         crash
         (fn []
-          (let [pid (erlang/apply mod :start_link (list child 1 (opts-for name)))
-                caught (caught-of (fn [] (erlang/apply mod :call (list name :boom))))]
+          (let [pid (ec.runtime.invoke/apply mod :start_link (list child 1 (opts-for name)))
+                caught (caught-of (fn [] (ec.runtime.invoke/apply mod :call (list name :boom))))]
             (Process/sleep 30)
             (let [gone (Process/whereis name)]
               (kill! name)
-              (list (erlang/is_pid pid) caught (nil? gone)))))
+              (list (ec.runtime.process/process? pid) caught (nil? gone)))))
 
         ; `call/3` forwards the caller's timeout: a handler that outlives it
         ; makes the CALLER exit with `{:timeout, {:gen_server, :call, …}}`, and
         ; the server itself survives it.
         timed
         (fn []
-          (let [pid (erlang/apply mod :start_link (list child 1 (opts-for name)))
-                caught (caught-of (fn [] (erlang/apply mod :call (list name :slow 10))))]
+          (let [pid (ec.runtime.invoke/apply mod :start_link (list child 1 (opts-for name)))
+                caught (caught-of (fn [] (ec.runtime.invoke/apply mod :call (list name :slow 10))))]
             (Process/sleep 320)
-            (let [alive (erlang/is_pid (Process/whereis name))
-                  stop (erlang/apply mod :stop (list name))]
-              (list (erlang/is_pid pid) caught alive stop))))
+            (let [alive (ec.runtime.process/process? (Process/whereis name))
+                  stop (ec.runtime.invoke/apply mod :stop (list name))]
+              (list (ec.runtime.process/process? pid) caught alive stop))))
 
         ; ANONYMOUS: no name in the options, so the only handle is the pid
         ; `start/2` hands back — and `stop/2` takes it.
         anon
         (fn []
-          (let [pid (erlang/apply mod :start (list child :anon))]
+          (let [pid (ec.runtime.invoke/apply mod :start (list child :anon))]
             (try
-              (let [v (erlang/apply mod :call (list pid :value))
-                    stopped (erlang/apply mod :stop (list pid :shutdown))]
-                (list (erlang/is_pid pid) v stopped))
+              (let [v (ec.runtime.invoke/apply mod :call (list pid :value))
+                    stopped (ec.runtime.invoke/apply mod :stop (list pid :shutdown))]
+                (list (ec.runtime.process/process? pid) v stopped))
               (finally
-                (if (erlang/is_pid pid) (Process/exit pid :kill) :ok)))))
+                (if (ec.runtime.process/process? pid) (Process/exit pid :kill) :ok)))))
 
         ; A NON-MAP opts is the live `server_name/1`/`gen_opts/1` catch-all: the
         ; server still starts, anonymously — the options are simply ignored.
         non-map-opts
         (fn []
-          (let [pid (erlang/apply mod :start_link (list child 1 (list 1 2 3)))]
+          (let [pid (ec.runtime.invoke/apply mod :start_link (list child 1 (list 1 2 3)))]
             (try
-              (list (erlang/is_pid pid) (erlang/apply mod :call (list pid :value)))
+              (list (ec.runtime.process/process? pid) (ec.runtime.invoke/apply mod :call (list pid :value)))
               (finally
-                (if (erlang/is_pid pid) (Process/exit pid :kill) :ok)))))
+                (if (ec.runtime.process/process? pid) (Process/exit pid :kill) :ok)))))
 
         ; A `:name` whose value is NOT an atom is the live `case`'s
         ; CaseClauseError — a `case` with no catch-all, refused BEFORE any
@@ -448,7 +448,7 @@
         bad-name
         (fn []
           (let [o (maps/put :name "a-string" (maps/new))]
-            (caught-of (fn [] (list :started (erlang/apply mod :start_link (list child 1 o)))))))
+            (caught-of (fn [] (list :started (ec.runtime.invoke/apply mod :start_link (list child 1 o)))))))
 
         ; `%{__supervisor__: true}` is a TREE: delegated to
         ; `BeamLisp.Supervisor.start_link/1` and answered UNWRAPPED.
@@ -457,14 +457,14 @@
                     :strategy :one-for-one
                     :children (list (BeamLisp.Supervisor/worker :a (sleeper)))}]
           (fn []
-            (let [pid (erlang/apply mod :start_link (list spec))]
+            (let [pid (ec.runtime.invoke/apply mod :start_link (list spec))]
               (try
                 (Process/sleep 40)
                 (let [kids (Enum/sort
                              (Enum/map (Supervisor/which_children pid) (fn [t] (elem t 0))))]
-                  (list (erlang/is_pid pid) kids (Supervisor/stop pid)))
+                  (list (ec.runtime.process/process? pid) kids (Supervisor/stop pid)))
                 (finally
-                  (if (and (erlang/is_pid pid) (Process/alive? pid)) (Supervisor/stop pid) :ok))))))
+                  (if (and (ec.runtime.process/process? pid) (Process/alive? pid)) (Supervisor/stop pid) :ok))))))
 
         ; The SAME spec with an init arg is NOT the tree clause: it falls
         ; through to the general one and fails at the OTP boundary.
@@ -472,7 +472,7 @@
         (let [spec {:"__supervisor__" true :strategy :one-for-one :children (list)}]
           (fn []
             (try
-              (list :started (erlang/apply mod :start_link (list spec 7)))
+              (list :started (ec.runtime.invoke/apply mod :start_link (list spec 7)))
               (catch e (list :caught e))
               (finally (kill! name)))))
 
@@ -488,9 +488,9 @@
               (let [sup (elem started 1)
                     kids (Enum/sort
                            (Enum/map (Supervisor/which_children sup) (fn [t] (elem t 0))))
-                    v (erlang/apply mod :call (list name :value))
+                    v (ec.runtime.invoke/apply mod :call (list name :value))
                     stopped (Supervisor/stop sup)]
-                (list (elem started 0) (erlang/is_pid sup) kids v stopped))
+                (list (elem started 0) (ec.runtime.process/process? sup) kids v stopped))
               (finally (kill! name)))))
 
         ; A NAME IS A VALUE: a two-element `BeamLisp.Vector` naming a RUNNING
@@ -498,30 +498,30 @@
         ; verbs then act on that pid.
         registry-call
         (fn []
-          (let [r (erlang/apply mod :start_link (list registry nil (opts-for reg)))
-                c (erlang/apply mod :start_link (list child 7 (opts-for name)))]
+          (let [r (ec.runtime.invoke/apply mod :start_link (list registry nil (opts-for reg)))
+                c (ec.runtime.invoke/apply mod :start_link (list child 7 (opts-for name)))]
             (try
-              (erlang/apply mod :call (list reg (BeamLisp.Vector/new (list :put :p c))))
-              (let [v (erlang/apply mod :call (list (BeamLisp.Vector/new (list reg :p)) :value))
-                    direct (erlang/apply mod :call (list c :value))
-                    casted (erlang/apply mod :cast (list (BeamLisp.Vector/new (list reg :p)) :bump))
+              (ec.runtime.invoke/apply mod :call (list reg (BeamLisp.Vector/new (list :put :p c))))
+              (let [v (ec.runtime.invoke/apply mod :call (list (BeamLisp.Vector/new (list reg :p)) :value))
+                    direct (ec.runtime.invoke/apply mod :call (list c :value))
+                    casted (ec.runtime.invoke/apply mod :cast (list (BeamLisp.Vector/new (list reg :p)) :bump))
                     n1 (wait-n name 1)
-                    stopped (erlang/apply mod :stop (list (BeamLisp.Vector/new (list reg :p))))
+                    stopped (ec.runtime.invoke/apply mod :stop (list (BeamLisp.Vector/new (list reg :p))))
                     ; A registered key with NO pid under it: the live
                     ; ArgumentError naming the [registry key] pair.
                     missing (caught-of
                               (fn []
-                                (erlang/apply mod :call
+                                (ec.runtime.invoke/apply mod :call
                                   (list (BeamLisp.Vector/new (list reg :absent)) :value))))
                     ; A registry that is not running at all: the OTHER live
                     ; ArgumentError, naming the registry.
                     unstarted (caught-of
                                 (fn []
-                                  (erlang/apply mod :call
+                                  (ec.runtime.invoke/apply mod :call
                                     (list (BeamLisp.Vector/new
                                             (list :bl_host_server_no_registry :k))
                                           :value))))]
-                (list (erlang/is_pid r) v direct casted n1 stopped missing unstarted))
+                (list (ec.runtime.process/process? r) v direct casted n1 stopped missing unstarted))
               (finally
                 (kill! name)
                 (kill! reg)))))
@@ -534,17 +534,17 @@
           (caught-of
             (fn []
               (list :called
-                    (erlang/apply mod :call (list (BeamLisp.Vector/new (list "nope" :k)) :value))))))
+                    (ec.runtime.invoke/apply mod :call (list (BeamLisp.Vector/new (list "nope" :k)) :value))))))
 
         ; `cast/2` always answers nil, `stop/2` carries its reason to OTP, and
         ; the name is released.
         stop-reason
         (fn []
-          (let [pid (erlang/apply mod :start_link (list child 1 (opts-for name)))
-                casted (erlang/apply mod :cast (list name :bump2))
-                stopped (erlang/apply mod :stop (list name :shutdown))]
+          (let [pid (ec.runtime.invoke/apply mod :start_link (list child 1 (opts-for name)))
+                casted (ec.runtime.invoke/apply mod :cast (list name :bump2))
+                stopped (ec.runtime.invoke/apply mod :stop (list name :shutdown))]
             (Process/sleep 30)
-            (list (erlang/is_pid pid) casted stopped (Process/whereis name))))]
+            (list (ec.runtime.process/process? pid) casted stopped (Process/whereis name))))]
 
     (let [o0 (obs sync)
           o1 (obs bad-init)
@@ -568,57 +568,57 @@
     (let [dir (tmp-dir)]
       (compile-at probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (erlang/apply :code :which (list shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
 
-      (is (erlang/function_exported live :start_link 3) "the production module is loaded")
+      (is (ec.runtime.invoke/exported? live :start_link 3) "the production module is loaded")
 
       ; Every production function remains present at the probe atom, and the
       ; probe exports NOTHING the live module does not (minus the Elixir-
       ; generated `__info__/1`, which a pinned functions-only beam never has).
-      (is (= () (filter (fn [e] (not (erlang/function_exported probe (elem e 0) (elem e 1))))
+      (is (= () (filter (fn [e] (not (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1))))
                         (functional-exports live)))
           "the pinned beam reproduces every production function")
       (is (= (functional-exports live) (exports probe))
           "the pinned export surface equals the live module's minus __info__/1")
 
       ; The sixteen public functions, by name and arity.
-      (is (erlang/function_exported probe :module_for 2))
-      (is (erlang/function_exported probe :return_constructors 0))
-      (is (erlang/function_exported probe :callback 1))
-      (is (erlang/function_exported probe :callback_order 0))
-      (is (erlang/function_exported probe :bind_init 1))
-      (is (erlang/function_exported probe :start_link 1))
-      (is (erlang/function_exported probe :start_link 2))
-      (is (erlang/function_exported probe :start_link 3))
-      (is (erlang/function_exported probe :start 1))
-      (is (erlang/function_exported probe :start 2))
-      (is (erlang/function_exported probe :start 3))
-      (is (erlang/function_exported probe :call 2))
-      (is (erlang/function_exported probe :call 3))
-      (is (erlang/function_exported probe :cast 2))
-      (is (erlang/function_exported probe :stop 1))
-      (is (erlang/function_exported probe :stop 2))
+      (is (ec.runtime.invoke/exported? probe :module_for 2))
+      (is (ec.runtime.invoke/exported? probe :return_constructors 0))
+      (is (ec.runtime.invoke/exported? probe :callback 1))
+      (is (ec.runtime.invoke/exported? probe :callback_order 0))
+      (is (ec.runtime.invoke/exported? probe :bind_init 1))
+      (is (ec.runtime.invoke/exported? probe :start_link 1))
+      (is (ec.runtime.invoke/exported? probe :start_link 2))
+      (is (ec.runtime.invoke/exported? probe :start_link 3))
+      (is (ec.runtime.invoke/exported? probe :start 1))
+      (is (ec.runtime.invoke/exported? probe :start 2))
+      (is (ec.runtime.invoke/exported? probe :start 3))
+      (is (ec.runtime.invoke/exported? probe :call 2))
+      (is (ec.runtime.invoke/exported? probe :call 3))
+      (is (ec.runtime.invoke/exported? probe :cast 2))
+      (is (ec.runtime.invoke/exported? probe :stop 1))
+      (is (ec.runtime.invoke/exported? probe :stop 2))
 
       ; THE LIVE MODULE'S PRIVATE HELPERS ARE NOT EXPORTS, and a pinned module
       ; exports exactly its file's top-level defns — so none of them may appear.
-      (is (not (erlang/function_exported probe :convey_arg 1)))
-      (is (not (erlang/function_exported probe :unwrap 1)))
-      (is (not (erlang/function_exported probe :server_name 1)))
-      (is (not (erlang/function_exported probe :gen_opts 1)))
-      (is (not (erlang/function_exported probe :resolve 1)))
+      (is (not (ec.runtime.invoke/exported? probe :convey_arg 1)))
+      (is (not (ec.runtime.invoke/exported? probe :unwrap 1)))
+      (is (not (ec.runtime.invoke/exported? probe :server_name 1)))
+      (is (not (ec.runtime.invoke/exported? probe :gen_opts 1)))
+      (is (not (ec.runtime.invoke/exported? probe :resolve 1)))
 
       ; FUNCTIONS-ONLY: no `:struct_fields`, so no struct surface; no
       ; `:behaviour`, so this is not a callback module.
-      (is (not (erlang/function_exported probe :__struct__ 0)))
-      (is (not (erlang/function_exported probe :__struct__ 1)))
-      (is (not (erlang/function_exported probe :__info__ 1)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 1)))
+      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
 
       ; The explicit seed option contract.
       (let [opts (seed-opts probe dir)]
         (is (= probe (Keyword/fetch! opts :module)))
         (is (= (src) (Keyword/fetch! opts :file)))
         (is (= false (Keyword/fetch! opts :load?)))
-        (is (erlang/is_binary (Keyword/fetch! opts :source_hash))))
+        (is (ec.core.type/binary? (Keyword/fetch! opts :source_hash))))
 
       ; REPRODUCIBLE: the same source compiled again is the same bytes. The
       ; seed records a sha256 per host beam and `seed/check` re-derives it, so
@@ -649,35 +649,35 @@
       ; The module names are pinned EXACTLY, not merely matched: the
       ; `defserver` scheme, and the degenerate separators.
       (is (= :"Elixir.BeamLisp.Server.User.Counter"
-             (erlang/apply probe :module_for (list "user" "counter"))))
+             (ec.runtime.invoke/apply probe :module_for (list "user" "counter"))))
       (is (= :"Elixir.BeamLisp.Server.A.B.C-d"
-             (erlang/apply probe :module_for (list "a.b" "c-d"))))
+             (ec.runtime.invoke/apply probe :module_for (list "a.b" "c-d"))))
       (is (= :"Elixir.BeamLisp.Server.."
-             (erlang/apply probe :module_for (list "" ""))))
+             (ec.runtime.invoke/apply probe :module_for (list "" ""))))
 
       ; The non-binary refusals carry the live SEGMENT numbers and the live
       ; value rendering.
       (is (= "construction of binary failed: segment 1 of type 'binary': expected a binary but got: nil"
-             (ex-message (nth (obs (fn [] (erlang/apply probe :module_for (list nil "x")))) 1))))
+             (ex-message (nth (obs (fn [] (ec.runtime.invoke/apply probe :module_for (list nil "x")))) 1))))
       (is (= "construction of binary failed: segment 3 of type 'binary': expected a binary but got: nil"
-             (ex-message (nth (obs (fn [] (erlang/apply probe :module_for (list "x" nil)))) 1))))
+             (ex-message (nth (obs (fn [] (ec.runtime.invoke/apply probe :module_for (list "x" nil)))) 1))))
 
       ; The callback vocabulary, by name.
-      (is (= (tuple :init 1 :vector) (erlang/apply probe :callback (list "init"))))
-      (is (= (tuple :handle_call 3 :pattern) (erlang/apply probe :callback (list "handle-call"))))
-      (is (= (tuple :handle_cast 2 :pattern) (erlang/apply probe :callback (list "handle-cast"))))
-      (is (= (tuple :handle_info 2 :pattern) (erlang/apply probe :callback (list "handle-info"))))
-      (is (= (tuple :handle_continue 2 :vector) (erlang/apply probe :callback (list "handle-continue"))))
-      (is (= (tuple :terminate 2 :vector) (erlang/apply probe :callback (list "terminate"))))
-      (is (= nil (erlang/apply probe :callback (list "code_change"))))
+      (is (= (tuple :init 1 :vector) (ec.runtime.invoke/apply probe :callback (list "init"))))
+      (is (= (tuple :handle_call 3 :pattern) (ec.runtime.invoke/apply probe :callback (list "handle-call"))))
+      (is (= (tuple :handle_cast 2 :pattern) (ec.runtime.invoke/apply probe :callback (list "handle-cast"))))
+      (is (= (tuple :handle_info 2 :pattern) (ec.runtime.invoke/apply probe :callback (list "handle-info"))))
+      (is (= (tuple :handle_continue 2 :vector) (ec.runtime.invoke/apply probe :callback (list "handle-continue"))))
+      (is (= (tuple :terminate 2 :vector) (ec.runtime.invoke/apply probe :callback (list "terminate"))))
+      (is (= nil (ec.runtime.invoke/apply probe :callback (list "code_change"))))
       (is (= (list :init :handle_call :handle_cast :handle_info :handle_continue :terminate
                    :code_change)
-             (erlang/apply probe :callback_order (list))))
+             (ec.runtime.invoke/apply probe :callback_order (list))))
 
       ; THE CONSTRUCTORS, at every arity, INVOKED through the runtime's own
       ; dispatch: `ignore`/`hibernate` fill the timeout slot and `continue` is
       ; its `{:continue, term}`.
-      (let [ctors (erlang/apply probe :return_constructors (list))
+      (let [ctors (ec.runtime.invoke/apply probe :return_constructors (list))
             call (fn [name args] (BeamLisp.Ns.Rt/invoke (Map/fetch! ctors name) args))]
         (is (= (list "continue" "hibernate" "ignore" "noreply" "ok" "reply" "stop")
                (Enum/sort (maps/keys ctors))))
@@ -697,7 +697,7 @@
       ; No raw datum or copied context may enter generated init.
       (doseq [argument [:plain nil (tuple :"$bl_conveyed_env" (BeamLisp.Env/capture) :user-arg)]]
        (is (= :unadmitted_server_starter
-              (try (erlang/apply probe :bind_init (list argument)) :unexpected-success
+              (try (ec.runtime.invoke/apply probe :bind_init (list argument)) :unexpected-success
                    (catch error (:original error))))))
 
       (File/rm_rf! dir))))
@@ -709,7 +709,7 @@
     (let [dir (tmp-dir)]
       (compile-at probe dir)
       (is (= :native_original_start_boundary_required
-             (try (erlang/apply probe :start (list host-server-child 7))
+             (try (ec.runtime.invoke/apply probe :start (list host-server-child 7))
                   :unexpected-success
                   (catch error (:original error)))))
       ;; The exact-production-atom stand-in below checks implementation parity.
@@ -724,10 +724,10 @@
 
         ; an admitted class whose init fails is the live unwrap RuntimeError
         (let [bad (nth (nth run 1) 1)]
-          (is (erlang/== :ok (nth (nth run 1) 0)))
-          (is (erlang/== :caught (nth bad 0)))
-          (is (erlang/== :"Elixir.RuntimeError" (maps/get :__struct__ (nth bad 1) nil)) (pr-str bad))
-          (is (erlang/== true
+          (is (ec.core.compare/equivalent? :ok (nth (nth run 1) 0)))
+          (is (ec.core.compare/equivalent? :caught (nth bad 0)))
+          (is (ec.core.compare/equivalent? :"Elixir.RuntimeError" (maps/get :__struct__ (nth bad 1) nil)) (pr-str bad))
+          (is (ec.core.compare/equivalent? true
                 (String/starts_with? (maps/get :message (nth bad 1) "") "server failed to start: ")) (pr-str bad)))
 
         ; CRASH: the caller exits, the server is gone
@@ -736,38 +736,38 @@
               caught (nth body 1)
               folded (nth caught 1)
               reason (elem folded 1)]
-          (is (erlang/== :ok (nth crash 0)))
-          (is (erlang/== true (nth body 0)))
-          (is (erlang/== :caught (nth caught 0)))
-          (is (erlang/== :exit (elem folded 0)))
-          (is (erlang/== :"Elixir.RuntimeError" (maps/get :__struct__ (elem (elem reason 0) 0) nil)))
-          (is (erlang/== :gen_server (elem (elem reason 1) 0)))
-          (is (erlang/== true (nth body 2)) "the crashed server is gone"))
+          (is (ec.core.compare/equivalent? :ok (nth crash 0)))
+          (is (ec.core.compare/equivalent? true (nth body 0)))
+          (is (ec.core.compare/equivalent? :caught (nth caught 0)))
+          (is (ec.core.compare/equivalent? :exit (elem folded 0)))
+          (is (ec.core.compare/equivalent? :"Elixir.RuntimeError" (maps/get :__struct__ (elem (elem reason 0) 0) nil)))
+          (is (ec.core.compare/equivalent? :gen_server (elem (elem reason 1) 0)))
+          (is (ec.core.compare/equivalent? true (nth body 2)) "the crashed server is gone"))
 
         ; TIMEOUT: call/3 forwards the caller's timeout, the server survives
         (let [timed (nth run 3)
               body (nth timed 1)
               caught (nth body 1)
               folded (nth caught 1)]
-          (is (erlang/== :ok (nth timed 0)))
-          (is (erlang/== true (nth body 0)))
-          (is (erlang/== :caught (nth caught 0)))
-          (is (erlang/== :exit (elem folded 0)))
-          (is (erlang/== :timeout (elem (elem folded 1) 0)))
-          (is (erlang/== true (nth body 2)))
+          (is (ec.core.compare/equivalent? :ok (nth timed 0)))
+          (is (ec.core.compare/equivalent? true (nth body 0)))
+          (is (ec.core.compare/equivalent? :caught (nth caught 0)))
+          (is (ec.core.compare/equivalent? :exit (elem folded 0)))
+          (is (ec.core.compare/equivalent? :timeout (elem (elem folded 1) 0)))
+          (is (ec.core.compare/equivalent? true (nth body 2)))
           (is (nil? (nth body 3))))
 
         ; ANONYMOUS + NON-MAP OPTS + the CaseClauseError
         (is (= (list :ok (list true 0 nil)) (nth run 4)) "an anonymous server is addressed by its pid")
         (is (= (list :ok (list true 0)) (nth run 5)) "a non-map opts starts anonymously")
-        (is (erlang/== :"Elixir.CaseClauseError"
+        (is (ec.core.compare/equivalent? :"Elixir.CaseClauseError"
                        (maps/get :__struct__ (nth (nth (nth run 6) 1) 1) nil))
             "a non-atom :name is the live CaseClauseError")
 
         ; CHILD SPECS
         (is (= (list :ok (list true (list :a) :ok)) (nth run 7))
             "the `__supervisor__` spec is delegated to BeamLisp.Supervisor and answered unwrapped")
-        (is (erlang/== :caught (nth (nth (nth run 8) 1) 0))
+        (is (ec.core.compare/equivalent? :caught (nth (nth (nth run 8) 1) 0))
             "the same spec WITH an init arg is not the tree clause")
         (is (= (list :ok (list :ok true (list :w) 0 :ok)) (nth run 9))
             "a defserver started as a supervised child, addressable by name")
@@ -775,19 +775,19 @@
         ; NAMES AS VALUES
         (let [reg-obs (nth run 10)
               body (nth reg-obs 1)]
-          (is (erlang/== :ok (nth reg-obs 0)))
-          (is (erlang/== true (nth body 0)))
-          (is (erlang/== 0 (nth body 1)) "a [registry key] vector resolves to the registered pid")
-          (is (erlang/== 0 (nth body 2)) "a bare pid is called directly")
-          (is (erlang/== nil (nth body 3)))
-          (is (erlang/== 1 (nth body 4)))
-          (is (erlang/== nil (nth body 5)))
-          (is (erlang/== :caught (nth (nth body 6) 0)))
-          (is (erlang/== :"Elixir.ArgumentError" (maps/get :__struct__ (nth (nth body 6) 1) nil)))
-          (is (erlang/== :caught (nth (nth body 7) 0)))
-          (is (erlang/== :"Elixir.ArgumentError" (maps/get :__struct__ (nth (nth body 7) 1) nil))))
+          (is (ec.core.compare/equivalent? :ok (nth reg-obs 0)))
+          (is (ec.core.compare/equivalent? true (nth body 0)))
+          (is (ec.core.compare/equivalent? 0 (nth body 1)) "a [registry key] vector resolves to the registered pid")
+          (is (ec.core.compare/equivalent? 0 (nth body 2)) "a bare pid is called directly")
+          (is (ec.core.compare/equivalent? nil (nth body 3)))
+          (is (ec.core.compare/equivalent? 1 (nth body 4)))
+          (is (ec.core.compare/equivalent? nil (nth body 5)))
+          (is (ec.core.compare/equivalent? :caught (nth (nth body 6) 0)))
+          (is (ec.core.compare/equivalent? :"Elixir.ArgumentError" (maps/get :__struct__ (nth (nth body 6) 1) nil)))
+          (is (ec.core.compare/equivalent? :caught (nth (nth body 7) 0)))
+          (is (ec.core.compare/equivalent? :"Elixir.ArgumentError" (maps/get :__struct__ (nth (nth body 7) 1) nil))))
 
-        (is (erlang/== :caught (nth (nth (nth run 11) 1) 0))
+        (is (ec.core.compare/equivalent? :caught (nth (nth (nth run 11) 1) 0))
             "a non-atom registry name passes through to :gen_server")
 
         (is (= (list :ok (list true nil nil nil)) (nth run 12))
@@ -807,8 +807,8 @@
     (let [dir (tmp-dir)
           out (str dir "/prod")
           beam (Path/join out (str live ".beam"))
-          orig-path (erlang/apply :code :which (list live))
-          orig-bin (File/read! (erlang/list_to_binary orig-path))
+          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))
           before-pure (pure-corpus live)]
       (is (not= :non_existing orig-path) "precondition: the live beam is a readable file")
 
@@ -816,15 +816,15 @@
       ; substituting the live module mid-flight.
       (BeamLisp.AOT/compile_host_file (src) (seed-opts live out))
       (is (File/exists? beam))
-      (is (= orig-path (erlang/apply :code :which (list live)))
+      (is (= orig-path (ec.runtime.invoke/apply :code :which (list live)))
           "the compile never substituted the production module")
 
       (try
         (drop! live)
-        (code/load_binary live (erlang/binary_to_list beam) (File/read! beam))
-        (is (= (erlang/binary_to_list beam) (erlang/apply :code :which (list live)))
+        (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
+        (is (= (ec.data.bytes/to-list beam) (ec.runtime.invoke/apply :code :which (list live)))
             "the test beam now owns the production atom")
-        (is (erlang/function_exported live :module_for 2))
+        (is (ec.runtime.invoke/exported? live :module_for 2))
 
         ; The pinned beam answers EXACTLY as the live one did at this atom.
         (is (= before-pure (pure-corpus live)))
@@ -844,16 +844,16 @@
               o (maps/put :name gen-reg (maps/new))]
           (is (String/starts_with? (Atom/to_string gen-mod) "Elixir.BeamLisp.Server."))
           (is (String/ends_with? (Atom/to_string gen-mod) "Bl-host-server-gen"))
-          (is (erlang/function_exported gen-mod :init 1))
-          (is (erlang/function_exported gen-mod :handle_call 3))
+          (is (ec.runtime.invoke/exported? gen-mod :init 1))
+          (is (ec.runtime.invoke/exported? gen-mod :handle_call 3))
           (is (= (list (tuple :behaviour (list :gen_server)))
-                 (filter (fn [a] (erlang/== :behaviour (elem a 0)))
-                         (erlang/apply gen-mod :module_info (list :attributes)))))
-          (let [pid (erlang/apply live :start_link (list gen-mod 7 o))]
+                 (filter (fn [a] (ec.core.compare/equivalent? :behaviour (elem a 0)))
+                         (ec.runtime.invoke/apply gen-mod :module_info (list :attributes)))))
+          (let [pid (ec.runtime.invoke/apply live :start_link (list gen-mod 7 o))]
             (try
-              (is (erlang/is_pid pid))
-              (is (= 0 (erlang/apply live :call (list gen-reg :v))))
-              (is (nil? (erlang/apply live :stop (list gen-reg))))
+              (is (ec.runtime.process/process? pid))
+              (is (= 0 (ec.runtime.invoke/apply live :call (list gen-reg :v))))
+              (is (nil? (ec.runtime.invoke/apply live :stop (list gen-reg))))
               (is (nil? (Process/whereis gen-reg)))
               (finally (kill! gen-reg))))
           (drop! gen-mod))
@@ -874,7 +874,7 @@
           (code/load_binary live orig-path orig-bin)))
 
       ; RESTORED: the live beam owns the atom and answers again.
-      (is (= orig-path (erlang/apply :code :which (list live))))
+      (is (= orig-path (ec.runtime.invoke/apply :code :which (list live))))
       (is (= before-pure (pure-corpus live)) "the restored live beam answers as before")
       (is (nil? (Process/whereis child-name)))
       (File/rm_rf! dir))))

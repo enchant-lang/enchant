@@ -62,10 +62,10 @@
       (Application/put_env :beam_lisp :atom_check_interval interval)
       (thunk)
       (finally
-        (if (erlang/== :error had-f)
+        (if (ec.core.compare/equivalent? :error had-f)
           (Application/delete_env :beam_lisp :atom_high_water_fraction)
           (Application/put_env :beam_lisp :atom_high_water_fraction old-f))
-        (if (erlang/== :error had-i)
+        (if (ec.core.compare/equivalent? :error had-i)
           (Application/delete_env :beam_lisp :atom_check_interval)
           (Application/put_env :beam_lisp :atom_check_interval old-i))))))
 
@@ -79,10 +79,10 @@
   "True when `thunk` raises the TYPED `BeamLisp.AtomGuard.LimitError`."
   [thunk]
   (let [e (raised thunk)]
-    (erlang/== :Elixir.BeamLisp.AtomGuard.LimitError (:__struct__ e))))
+    (ec.core.compare/equivalent? :Elixir.BeamLisp.AtomGuard.LimitError (:__struct__ e))))
 
 (defn- unique-tag []
-  (erlang/unique_integer (list :positive)))
+  (ec.runtime.system/unique-id (list :positive)))
 
 ; ══ describe "the shared guard" ═════════════════════════════════════════════
 
@@ -115,8 +115,8 @@
     (fn []
       (BeamLisp.AtomGuard/reset)
       (let [tag (unique-tag)]
-        (is (erlang/is_atom (BeamLisp.AtomGuard/to_atom (str "wave26_a_" tag))))
-        (is (erlang/is_atom (BeamLisp.AtomGuard/to_atom (str "wave26_b_" tag))))
+        (is (ec.core.type/atom? (BeamLisp.AtomGuard/to_atom (str "wave26_a_" tag))))
+        (is (ec.core.type/atom? (BeamLisp.AtomGuard/to_atom (str "wave26_b_" tag))))
         (is (limit-error? (fn [] (BeamLisp.AtomGuard/to_atom (str "wave26_c_" tag)))))))))
 
 (deftest a-sane-ceiling-lets-ordinary-interning-proceed

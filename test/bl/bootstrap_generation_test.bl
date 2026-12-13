@@ -24,20 +24,20 @@
 ; Generation-ladder probe modules: `Elixir.BeamLisp.Ns.<Name>` is a namespace
 ; shim and `Elixir.BeamLisp.Ns.Body.<Name>` its body beam — one generation unit.
 ; No other suite loads these names.
-(def ^:private shim (erlang/binary_to_atom "Elixir.BeamLisp.Ns.GenerationProbe" :utf8))
-(def ^:private body (erlang/binary_to_atom "Elixir.BeamLisp.Ns.Body.GenerationProbe" :utf8))
+(def ^:private shim (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.GenerationProbe" :utf8))
+(def ^:private body (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Body.GenerationProbe" :utf8))
 
-(defn- t [k v] (erlang/list_to_tuple (list k v)))
+(defn- t [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-root []
   (Path/join (System/tmp_dir!)
-             (str "bl_seed_gate_" (erlang/unique_integer (list :positive)))))
+             (str "bl_seed_gate_" (ec.runtime.system/unique-id (list :positive)))))
 
 (defn- beam-path [root mod]
-  (Path/join root (str (erlang/atom_to_binary mod :utf8) ".beam")))
+  (Path/join root (str (ec.data.convert/atom-to-string mod :utf8) ".beam")))
 
 (defn- sha-of [bytes]
-  (String/downcase (Base/encode16 (erlang/apply :crypto :hash (list :sha256 bytes)))))
+  (String/downcase (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 bytes)))))
 
 (defn- term-text
   "Erlang CONSULT text for one term — the format the seed writer publishes and
@@ -46,7 +46,7 @@
    reader's `(Map/get manifest \"modules\")` answers nil; the writer's `~p` of a
    binary-keyed map is the shape a fixture must reproduce."
   [term]
-  (str (erlang/list_to_binary (erlang/apply :io_lib :format (list "~p" (list term))))
+  (str (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :io_lib :format (list "~p" (list term))))
        ".\n"))
 
 (defn- with-scratch
@@ -57,7 +57,7 @@
   (let [root (tmp-root)
         seed (Path/join root "seed")
         ebin (Path/join root "ebin")
-        staging (erlang/apply :application :get_env (list :beam_lisp :bootstrap_staging))]
+        staging (ec.runtime.invoke/apply :application :get_env (list :beam_lisp :bootstrap_staging))]
     (File/mkdir_p! seed)
     (File/mkdir_p! ebin)
     (try
@@ -67,8 +67,8 @@
           (code/purge mod)
           (code/delete mod))
         (if (= staging :undefined)
-          (erlang/apply :application :unset_env (list :beam_lisp :bootstrap_staging))
-          (erlang/apply :application :set_env
+          (ec.runtime.invoke/apply :application :unset_env (list :beam_lisp :bootstrap_staging))
+          (ec.runtime.invoke/apply :application :set_env
                         (list :beam_lisp :bootstrap_staging (elem staging 1))))
         (File/rm_rf! root)))))
 
@@ -99,7 +99,7 @@
                       stamp
                       (list value-fn)
                       provenance)]
-    (elem (erlang/apply :compile :forms (list (to-list forms) (list :binary))) 2))))
+    (elem (ec.runtime.invoke/apply :compile :forms (list (to-list forms) (list :binary))) 2))))
 
 (defn- write-seed!
   "The committed floor: a shim stamped `previous-generation` and a STAMPLESS
@@ -108,8 +108,8 @@
   [seed]
   (let [shim-bytes (beam shim :seed "previous-generation")
         body-bytes (beam body :seed nil)
-        shim-name (str (erlang/atom_to_binary shim :utf8) ".beam")
-        body-name (str (erlang/atom_to_binary body :utf8) ".beam")]
+        shim-name (str (ec.data.convert/atom-to-string shim :utf8) ".beam")
+        body-name (str (ec.data.convert/atom-to-string body :utf8) ".beam")]
     (File/write! (beam-path seed shim) shim-bytes)
     (File/write! (beam-path seed body) body-bytes)
     (File/write! (Path/join seed "manifest.term")
@@ -134,8 +134,8 @@
                (BeamLisp.Bootstrap/install! ebin (list (tuple :seed_dir seed)))))
         (is (= fresh-shim (File/read! (beam-path ebin shim))))
         (is (= fresh-body (File/read! (beam-path ebin body))))
-        (is (= :fresh (erlang/apply shim :value (list))))
-        (is (= :fresh (erlang/apply body :value (list))))))))
+        (is (= :fresh (ec.runtime.invoke/apply shim :value (list))))
+        (is (= :fresh (ec.runtime.invoke/apply body :value (list))))))))
 
 (deftest an-incomplete-generation-cannot-protect-an-older-companion
   (with-scratch
@@ -151,7 +151,7 @@
       (File/touch! (beam-path ebin body) (tuple (tuple 2026 1 1) (tuple 0 0 0)))
 
       (BeamLisp.Bootstrap/install! ebin (list (tuple :seed_dir seed)))
-      (is (= :seed (erlang/apply body :value (list))))
+      (is (= :seed (ec.runtime.invoke/apply body :value (list))))
       (is (= (File/read! (beam-path seed body))
              (File/read! (beam-path ebin body)))))))
 
@@ -171,8 +171,8 @@
           (BeamLisp.Bootstrap/install! ebin (list (tuple :seed_dir seed)))
           (is (= (File/read! (beam-path seed shim)) (File/read! (beam-path ebin shim))))
           (is (= (File/read! (beam-path seed body)) (File/read! (beam-path ebin body))))
-          (is (= :seed (erlang/apply shim :value (list))))
-          (is (= :seed (erlang/apply body :value (list)))))))))
+          (is (= :seed (ec.runtime.invoke/apply shim :value (list))))
+          (is (= :seed (ec.runtime.invoke/apply body :value (list)))))))))
 
 (deftest corrupt-seed-bytes-refuse-installation
   (with-scratch

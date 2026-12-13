@@ -69,7 +69,7 @@
   (fn [out [namespace definition arity operation]]
    (reduce (fn [m entry]
              (let [clause (elem entry 3) fname (elem entry 2)
-                   body (when (> (erlang/tuple_size entry) 4) (elem entry 4))]
+                   body (when (> (ec.core.tuple/size entry) 4) (elem entry 4))]
               (if (and (= :fixed (elem entry 0)) (= :defn-clause (:op clause))
                        (= arity (count (:params clause))))
                (reduce (fn [table module] (assoc table [module fname arity] operation)) m
@@ -113,28 +113,28 @@
           (raw [value depth]
            (spend! depth)
            (cond
-            (erlang/== nil value) (nil-shape)
-            (erlang/is_list value)
+            (ec.core.compare/equivalent? nil value) (nil-shape)
+            (ec.core.type/list? value)
              (seq-shape :list (loop [xs value out []]
-                               (if (erlang/== (list) xs) out
-                                (recur (erlang/tl xs) (conj out (raw (erlang/hd xs) (inc depth)))))))
-            (erlang/is_map value)
-             (if (erlang/is_map_key :__struct__ value)
-              (case (erlang/map_get :__struct__ value)
+                               (if (ec.core.compare/equivalent? (list) xs) out
+                                (recur (ec.core.seq/rest xs) (conj out (raw (ec.core.seq/first xs) (inc depth)))))))
+            (ec.core.type/map? value)
+             (if (ec.core.map/has-key? :__struct__ value)
+              (case (ec.core.map/lookup :__struct__ value)
                :Elixir.BeamLisp.Vector
                 (seq-shape :vector (mapv #(raw % (inc depth)) (BeamLisp.Vector/to_list value)))
                :Elixir.BeamLisp.Set
-                (let [entries (erlang/map_get :map (erlang/map_get :members value))]
+                (let [entries (ec.core.map/lookup :map (ec.core.map/lookup :members value))]
                  (seq-shape :set (mapv #(raw % (inc depth)) (maps/keys entries))))
                (refuse! :foreign-struct))
               (map-shape (loop [it (maps/iterator value) out []]
                           (let [entry (maps/next it)]
-                           (if (erlang/== :none entry) out
-                            (recur (erlang/element 3 entry)
-                                   (conj out [(raw (erlang/element 1 entry) (inc depth))
-                                              (raw (erlang/element 2 entry) (inc depth))])))))))
-            (erlang/is_tuple value) (bounded :symbol 2 (erlang/external_size value))
-            :else (assoc (bounded :scalar 1 (erlang/external_size value)) :exact value)))
+                           (if (ec.core.compare/equivalent? :none entry) out
+                            (recur (ec.core.tuple/element-at-1 3 entry)
+                                   (conj out [(raw (ec.core.tuple/element-at-1 1 entry) (inc depth))
+                                              (raw (ec.core.tuple/element-at-1 2 entry) (inc depth))])))))))
+            (ec.core.type/tuple? value) (bounded :symbol 2 (ec.data.bytes/encoded-size value))
+            :else (assoc (bounded :scalar 1 (ec.data.bytes/encoded-size value)) :exact value)))
           (literal [value depth]
            (data/check! value (or (:literal-budget context)
                                   {:max-nodes 32768 :max-depth 64 :max-bytes 1048576}))
@@ -204,7 +204,7 @@
               (when-not target (refuse! :unproved-call-arity))
               (factory! target arguments active depth))
             (and (= :scalar (:kind callee)) (contains? callee :exact)
-                 (erlang/is_atom (:exact callee)) (not (contains? #{nil true false} (:exact callee))))
+                 (ec.core.type/atom? (:exact callee)) (not (contains? #{nil true false} (:exact callee))))
              (do (when-not (<= 1 (count arguments) 2) (refuse! :keyword-arity))
                  (lookup-shape (first arguments) callee (second arguments)))
             :else (refuse! :dynamic-callback)))
@@ -278,7 +278,7 @@
              (refuse! :unknown-operation))))
           (walk [node locals active depth]
            (spend! depth)
-           (when-not (erlang/is_map node) (refuse! :invalid-ir))
+           (when-not (ec.core.type/map? node) (refuse! :invalid-ir))
            (let [node (producer/analysis-node node)]
            (if (or (= :fn (:op node)) (ir/self-scaffold? node)) (closure node locals)
             (let [call (ir/call-site node)]
@@ -294,7 +294,7 @@
                  (if-let [arities (get factory-globals [(:ns node) (:name node)])]
                   {:kind :factory :arities arities}
                   (let [found (BeamLisp.Env/fetch_exact (:ns node) (:name node))]
-                   (when-not (and (erlang/is_tuple found) (= :ok (elem found 0))) (refuse! :missing-global))
+                   (when-not (and (ec.core.type/tuple? found) (= :ok (elem found 0))) (refuse! :missing-global))
                    (literal (elem found 1) (inc depth)))))
                :var (or (get locals (:name node)) (refuse! :unbound-local))
                :let (walk (:body node) (assoc locals (:name node) (walk (:init node) locals active (inc depth))) active (inc depth))

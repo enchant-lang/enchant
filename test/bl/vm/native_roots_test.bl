@@ -5,7 +5,7 @@
                             (list project platform))))
 
 (deftest consumer-and-platform-native-roots-are-both-considered
-  (let [root (str (System/tmp_dir!) "/native-roots-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/native-roots-" (ec.runtime.system/unique-id (list :positive)))
         project (str root "/project") platform (str root "/language")]
     (try
       (doseq [source [project platform]]

@@ -6,7 +6,7 @@
  ;; its original kernel proof. It grants no application or SDK emission origin.
  (let [previous (BeamLisp.Env/capture) prior (Process/get :bl_sdk_constructor_context)
        _ (when (or (:generation previous) (:application-identity previous))
-           (erlang/error :requires-native-compiler-scope))
+           (ec.core.condition/error :requires-native-compiler-scope))
        path (BeamLisp.Loader/source_path "core")
        input (BeamLisp.AOT/constructor_source_input! "core" path (BeamLisp.Loader/read_source path))
        scope (BeamLisp.Env/fork :global)]

@@ -11,7 +11,7 @@
     (is (= (tuple 1 "world.logical" "Packet" kind (list "payload")) (BeamLisp.Record/declaration_metadata descriptor)))
     (is (= kind (BeamLisp.Record/declaration_kind descriptor "world.logical" "Packet")))
     (is (nil? (BeamLisp.Record/info module)))
-    (is (not (erlang/module_loaded module)))))))
+    (is (not (ec.runtime.invoke/loaded? module)))))))
 
 (deftest same-logical-name-can-publish-two-physical-schemas-through-original-owner
  (let [a :Elixir.PhysicalSchemaA b :Elixir.PhysicalSchemaB
@@ -36,7 +36,7 @@
    (let [lease (BeamLisp.Env/retain_code! (list module))]
     (try
      (is (nil? (BeamLisp.Record/info module)))
-     (is (= module (BeamLisp.Record/replay_declaration! descriptor (erlang/apply module :module_info (list :md5)))))
+     (is (= module (BeamLisp.Record/replay_declaration! descriptor (ec.runtime.invoke/apply module :module_info (list :md5)))))
      (is (= (tuple :bl_deftype module (tuple 42)) (BeamLisp.Ns.Rt/invoke (BeamLisp.Record/positional_ctor module) (list 42))))
      (is (refused? #(BeamLisp.Record/publish_declaration!
                      (BeamLisp.Record/declaration_descriptor "world.replay" "Packet" :deftype (list "changed") module))))
@@ -53,5 +53,5 @@
   (is (nil? (BeamLisp.Record/declaration_kind descriptor "foreign" "Packet")))
   (doseq [target [nil true false "Module" 42]]
    (is (refused? #(BeamLisp.Record/declaration_descriptor "world.canonical" "Packet" :record (list "payload") target))))
-  (is (not (erlang/module_loaded a)))
-  (is (not (erlang/module_loaded b)))))
+  (is (not (ec.runtime.invoke/loaded? a)))
+  (is (not (ec.runtime.invoke/loaded? b)))))

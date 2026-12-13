@@ -36,7 +36,7 @@
     src))
 
 (defn load-host-spec [path]
-  (let [raw (ec.fs/read path)
+  (let [raw (ec.io.fs/read path)
         code (extract-enchant-blocks raw)
         form (read-string (str "[" code "]"))]
     ;; Last map in the file is the host specification.

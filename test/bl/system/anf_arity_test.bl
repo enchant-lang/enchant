@@ -16,7 +16,7 @@
   (is (= [:refused] (statuses report)))
   (is (= 1 (get-in report [:coverage :sites])))))
 (defn- native [source]
- (let [module (erlang/binary_to_atom (str "Elixir.AnfArityControl" (erlang/unique_integer (list :positive))))]
+ (let [module (ec.data.convert/string-to-atom (str "Elixir.AnfArityControl" (ec.runtime.system/unique-id (list :positive))))]
   (try (lower/eval-anf module (compiled source))
    (catch error (:__struct__ error))
    (finally (code/delete module) (code/soft_purge module)))))

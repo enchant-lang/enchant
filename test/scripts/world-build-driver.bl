@@ -1,13 +1,13 @@
 ;; Compiler control: exercise the internal producer; normal build/run uses Nix.
 (ns world.build.driver (:require [build :as build]))
 (defn- observe [action]
- (let [parent (erlang/self) ticket (erlang/make_ref)
-       tracer (erlang/spawn (fn []
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
+       tracer (ec.runtime.process/start (fn []
                  (loop [calls {:macro 0 :reader 0}]
                   (receive
                    [:trace _ :call [:Elixir.BeamLisp.AOT :eval_constructor_session! _]] (recur (update calls :macro inc))
                    [:trace _ :call [:Elixir.BeamLisp.Reader :read_syntax _]] (recur (update calls :reader inc))
-                   [:finish seen] :when (= seen ticket) (erlang/send parent [:macro-calls ticket calls])
+                   [:finish seen] :when (= seen ticket) (ec.runtime.process/send parent [:macro-calls ticket calls])
                    _ (recur calls)))))]
   (erlang/trace_pattern (tuple :Elixir.BeamLisp.AOT :eval_constructor_session! 4) true (list :local))
   (erlang/trace_pattern (tuple :Elixir.BeamLisp.Reader :read_syntax 2) true (list :local))
@@ -15,7 +15,7 @@
   (try
    (let [value (action) barrier (erlang/trace_delivered :all)]
     (receive [:trace_delivered :all seen] :when (= seen barrier) :ready (after 5000 (throw :trace-timeout)))
-    (erlang/send tracer [:finish ticket])
+    (ec.runtime.process/send tracer [:finish ticket])
     [value (receive [:macro-calls seen calls] :when (= seen ticket) calls (after 5000 (throw :trace-timeout)))])
    (finally
     (erlang/trace parent false (list :call))
@@ -40,7 +40,7 @@
                            (do
                             (assert (= (tuple :module module) (code/load_binary module '()
                                       (File/read! (Path/join runtime (str (Atom/to_string module) ".beam"))))))
-                            [(erlang/apply module :run (list)) {:macro 0 :reader 0}]))]
+                            [(ec.runtime.invoke/apply module :run (list)) {:macro 0 :reader 0}]))]
     (when packaged? (assert (= 0 (:reader counters))) (assert (= 0 (:macro counters))))
     (assert (= [42 99 42] value))
     (assert (not (phase-loaded?)))

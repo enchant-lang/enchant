@@ -41,7 +41,7 @@ pub fn dot_f64(a: &[f64], b: &[f64]) -> f64 {
 pub fn matmul_f64(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> Result<Vec<f64>, String> {
     if a.len() != m * k || b.len() != k * n {
         return Err(format!(
-            "ec.ml/matmul shape mismatch: A={} (expected {}x{}), B={} (expected {}x{})",
+            "ec.compute.ml/matmul shape mismatch: A={} (expected {}x{}), B={} (expected {}x{})",
             a.len(), m, k, b.len(), k, n
         ));
     }
@@ -79,7 +79,7 @@ pub fn linear_backward_f64(
     n: usize,
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
     if x.len() != m * k || w.len() != k * n || dy.len() != m * n {
-        return Err("ec.ml/linear-backward-native shape mismatch".into());
+        return Err("ec.compute.ml/linear-backward-native shape mismatch".into());
     }
     let mut wt = vec![0.0f64; n * k];
     for r in 0..k {

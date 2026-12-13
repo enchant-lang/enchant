@@ -417,7 +417,7 @@
   ([n] (workers-for n {}))
   ([n opts]
    (let [asked (:workers opts)
-         asked (if (erlang/is_integer asked) asked DEFAULT-WORKERS)]
+         asked (if (ec.core.type/integer? asked) asked DEFAULT-WORKERS)]
      (max 1 (min asked n MAX-WORKERS)))))
 
 (defn- source-of
@@ -623,7 +623,7 @@
 (defn- stop-workers! [outstanding]
   (doseq [[pid entry] outstanding]
     (Process/exit pid :kill)
-    (erlang/demonitor (:monitor entry) (list :flush))))
+    (ec.runtime.process/unwatch (:monitor entry) (list :flush))))
 
 (defn- fan-out-collect
   "Dispatch as workers finish. A monitored worker reports either a result or
@@ -641,7 +641,7 @@
         [:semantic-result observed pid res] :when (= observed token)
         (if-let [entry (get outstanding pid)]
          (do
-          (erlang/demonitor (:monitor entry) (list :flush))
+          (ec.runtime.process/unwatch (:monitor entry) (list :flush))
           (Process/put token (dissoc outstanding pid))
           (fan-out-collect w n v me token run started (dissoc outstanding pid)
                            (assoc acc (:index entry) res)))
@@ -678,9 +678,9 @@
         n (count v)]
     (if (<= w 1)
       (mapv f v)
-      (let [me (erlang/self)
-            token (erlang/make_ref)
-            run (env/convey (fn [i] (erlang/send me [:semantic-result token (erlang/self) (f (get v i))])))]
+      (let [me (ec.runtime.process/self)
+            token (ec.runtime.process/make-ref)
+            run (env/convey (fn [i] (ec.runtime.process/send me [:semantic-result token (ec.runtime.process/self) (f (get v i))])))]
         (Process/put token {})
         (try
          (let [acc (fan-out-collect w n v me token run 0 {} {})]
@@ -757,7 +757,7 @@
   (let [src (second (File/read path))]
     ; `second` of `{:error, :enoent}` is the ATOM `:enoent`, not nil — so the
     ; question is whether what came back is a binary, not whether it is absent.
-    (if (erlang/is_binary src)
+    (if (ec.core.type/binary? src)
       (let [m (Regex/run (Regex/compile! "\\(ns\\s+([^\\s\\)\\]]+)") src)]
         (if (some? m) (second m) (last (re/split path "/"))))
       (last (re/split path "/")))))

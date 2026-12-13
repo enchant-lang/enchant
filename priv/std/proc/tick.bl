@@ -103,7 +103,7 @@
    between two readings is meaningful — `:anchor :wall` needs an absolute axis,
    a duration never does."
   []
-  (erlang/system_time :millisecond))
+  (ec.core.time/system-time :millisecond))
 
 ;; ── the policies ────────────────────────────────────────────────────────
 
@@ -130,8 +130,8 @@
   [base f]
   (if (or (nil? f) (not (> f 0)))
     base
-    (let [u (- (erlang/apply :rand :uniform (list)) 0.5)
-          ms (erlang/round (* base (+ 1 (* 2 f u))))]
+    (let [u (- (ec.runtime.invoke/apply :rand :uniform (list)) 0.5)
+          ms (ec.core.number/round (* base (+ 1 (* 2 f u))))]
       (if (< ms 1) 1 ms))))
 
 (defn tick-delay
@@ -152,7 +152,7 @@
    Pure, so a test answers 'when does the next tick land?' without waiting."
   [period opts now]
   (check-opts! opts)
-  (when (not (and (erlang/is_integer period) (> period 0)))
+  (when (not (and (ec.core.type/integer? period) (> period 0)))
     (throw (ex-info (str "tick: period must be a positive integer of ms, got " period)
                     {:period period})))
   (let [anchor (get opts :anchor :self)
@@ -186,7 +186,7 @@
    arithmetic dies with a badarith. Every read of the dictionary goes through
    this."
   [key default]
-  (let [v (erlang/get key)]
+  (let [v (ec.runtime.process/pdict-get key)]
     (if (= :undefined v) default v)))
 
 (defn tick-gen
@@ -215,9 +215,9 @@
          now (clock)
          ms (tick-delay period opts now)
          n (inc (tick-gen name))]
-     (erlang/put (gen-key name) n)
-     (let [r (erlang/send_after ms (erlang/self) (tuple :bl/tick n))]
-       (erlang/put (ref-key name) r)
+     (ec.runtime.process/pdict-put (gen-key name) n)
+     (let [r (ec.runtime.timer/send-after ms (ec.runtime.process/self) (tuple :bl/tick n))]
+       (ec.runtime.process/pdict-put (ref-key name) r)
        r))))
 
 (defn tick-cancel
@@ -230,11 +230,11 @@
    runs after a cancel would re-arm the beat. A DEBOUNCE is this plus a fresh
    arm — `tick-reset`."
   [name]
-  (erlang/put (gen-key name) (inc (tick-gen name)))
+  (ec.runtime.process/pdict-put (gen-key name) (inc (tick-gen name)))
   (let [k (ref-key name) r (pd k nil)]
     (if (nil? r)
       nil
-      (do (erlang/erase k) (erlang/cancel_timer r)))))
+      (do (ec.runtime.process/clear-local k) (ec.runtime.timer/cancel r)))))
 
 (defn tick-reset
   "The debounce: cancel whatever is pending and arm a fresh period. A tick
@@ -259,9 +259,9 @@
   [name e]
   (let [n (inc (pd (fails-key name) 0))
         m (when (map? e) (get e :message))]
-    (erlang/put (fails-key name) n)
-    (erlang/put (err-key name) (if (nil? m) (str e) (str m)))
-    (erlang/put (tuple :bl/tick-safe-error name) (diag/safe-error e))
+    (ec.runtime.process/pdict-put (fails-key name) n)
+    (ec.runtime.process/pdict-put (err-key name) (if (nil? m) (str e) (str m)))
+    (ec.runtime.process/pdict-put (tuple :bl/tick-safe-error name) (diag/safe-error e))
     (diag/emit! :proc.tick/failed (merge (diag/safe-error e) {:proc.tick/failure-count n}))
     n))
 

@@ -16,10 +16,10 @@
 (defn benchmark-growing [reducer n]
  (let [input (lists/seq 0 (dec n))
        domain (BeamLisp.Env/source_execution_active?)
-       before (elem (erlang/process_info (erlang/self) :reductions) 1)
-       start (erlang/monotonic_time :microsecond)
+       before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
+       start (ec.core.time/monotonic-time :microsecond)
        result (reduce reducer [] input)
-       elapsed (- (erlang/monotonic_time :microsecond) start)
-       after (elem (erlang/process_info (erlang/self) :reductions) 1)]
+       elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+       after (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
   (assoc (summarize result) :size n :source-active domain
     :elapsed-us elapsed :reductions (- after before))))

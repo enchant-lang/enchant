@@ -1,7 +1,7 @@
 name: release
 
 # Only x86_64-linux has a qualified production path. The inventory and
-# publication gates consume the producer's exact SDK/drop, never a new build.
+# publication gates consume the successful main run's exact native archive, never a new build.
 
 on:
   push:
@@ -49,145 +49,60 @@ jobs:
           ref: ${{ env.RELEASE_REVISION }}
       - name: Resolve fully successful main CI for this exact commit
         id: qualified
-        if: github.event_name != 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/resolve-ci-runtime.py --revision "$RELEASE_REVISION" --github-output "$GITHUB_OUTPUT"
 
-  # One stable production SDK and one portable candidate for all consumers.
-  linux:
+  qualify:
     needs: resolve-runtime
-    uses: ./.github/workflows/build-drop.yml
-    secrets:
-      NIXBUILD_TOKEN: ${{ secrets.NIXBUILD_TOKEN }}
-    with:
-      artifact: linux-x86_64
-      version: ${{ inputs.version || '' }}
-      revision: ${{ github.event.workflow_run.head_sha || github.sha }}
-      runtime_run: ${{ needs.resolve-runtime.outputs.runtime_run }}
-
-  linux-inventory:
-    # Only a fully successful exact main CI run permits inventory reuse.
-    if: needs.resolve-runtime.outputs.runtime_run == ''
-    needs: [resolve-runtime, linux]
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 100
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUNTIME_RUN: ${{ needs.resolve-runtime.outputs.runtime_run }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_REVISION }}
-      - uses: ./.github/actions/nix-worker
-        with:
-          description: ${{ vars.CI_BUILD_DESCRIPTION || 'tooling/build-backends/local.bl' }}
-          nixbuild-token: ${{ secrets.NIXBUILD_TOKEN }}
-      - name: Restore the producer's exact registered SDK
-        uses: ./.github/actions/nix-sdk-cache
-        with:
-          key: ${{ needs.linux.outputs.cache-key }}
-          required: 'true'
-          sdk: ${{ needs.linux.outputs.sdk }}
-      # The bounded worker supplies the pinned FHS loader/libraries and derives
-      # the candidate from this SDK. Host Ubuntu's libc is never substituted.
-      - name: Run the complete inventory partition without SDK production
-        env:
-          QUALIFIED_SDK: ${{ needs.linux.outputs.sdk }}
+      - name: Require successful trusted main CI for these exact bytes
         run: |
-          scripts/ci-check --sdk "$QUALIFIED_SDK" \
-            --models "$HOME/.cache/enchant-ci/models-root" \
-            --shard ${{ matrix.shard }} --shards 4 \
-            --out "$RUNNER_TEMP/release-results-${{ matrix.shard }}"
-      - name: Retain exact per-file receipts
-        if: always()
-        uses: actions/upload-artifact@v4
+          test -n "$RUNTIME_RUN"
+          python3 scripts/resolve-ci-runtime.py --revision "$RELEASE_REVISION" --run-id "$RUNTIME_RUN"
+      - uses: actions/download-artifact@v4
         with:
-          name: release-linux-results-${{ matrix.shard }}
-          path: ${{ runner.temp }}/release-results-${{ matrix.shard }}/
-          if-no-files-found: error
-          retention-days: 7
-
-  linux-native-inventory:
-    if: needs.resolve-runtime.outputs.runtime_run == ''
-    needs: [resolve-runtime, linux]
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_REVISION }}
-      - uses: ./.github/actions/nix-worker
-        with:
-          description: ${{ vars.CI_BUILD_DESCRIPTION || 'tooling/build-backends/local.bl' }}
-          nixbuild-token: ${{ secrets.NIXBUILD_TOKEN }}
-      - name: Restore the same SDK for real Nix producer tests
-        id: sdk-cache
-        uses: ./.github/actions/nix-sdk-cache
-        with:
-          key: ${{ needs.linux.outputs.cache-key }}
-          sdk: ${{ needs.linux.outputs.sdk }}
-          required: 'true'
-      - name: Prepare the pinned host qualifier adapter
-        run: nix-build nix/ci-release-runtime.nix --out-link .bl/ci-release-runtime
-      - name: Run declared real Nix consumers serially under their host cap
-        run: |
-          scripts/ci-host-nix-check --local --sdk '${{ steps.sdk-cache.outputs.sdk }}' \
-            --models "$HOME/.cache/enchant-ci/models-root" --out "$RUNNER_TEMP/release-host-nix"
-      - name: Retain host qualification receipts even on failure
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-results-host-nix
-          path: ${{ runner.temp }}/release-host-nix/
-          if-no-files-found: error
-          retention-days: 7
-
-  publish-latest:
-    name: publish latest (rolling)
-    if: always() && github.event_name == 'workflow_run' && needs.resolve-runtime.result == 'success' && needs.linux.result == 'success' && needs.linux-inventory.result == 'success' && needs.linux-native-inventory.result == 'success'
-    needs: [resolve-runtime, linux, linux-inventory, linux-native-inventory]
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
-    # One `latest` at a time: a newer push supersedes an older one mid-upload.
-    concurrency:
-      group: publish-latest
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_REVISION }}
+          name: enchant-linux-x86_64-${{ env.RELEASE_REVISION }}
+          github-token: ${{ github.token }}
+          run-id: ${{ env.RUNTIME_RUN }}
+          path: dist
       - uses: ./.github/actions/nix-backend
         with:
           description: ${{ vars.CI_BUILD_DESCRIPTION || 'tooling/build-backends/local.bl' }}
           nixbuild-token: ${{ secrets.NIXBUILD_TOKEN }}
       - uses: ./.github/actions/qualifier-runtime
-      - name: Prepare the pinned FHS publication check adapter
-        run: nix-build nix/ci-release-runtime.nix --out-link .bl/ci-release-runtime
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-          pattern: bl-*
-
-      - name: Verify the exact Linux drop under its qualified pinned runtime
-        shell: bash
+      - name: Verify the unmodified archive under the pinned runtime
         run: |
-          ./scripts/with-release-runtime -- bash --noprofile --norc -e -o pipefail <<'BL_PINNED_RELEASE_CHECK'
-          set -eu
-          (cd dist && sha256sum -c bl-linux-x86_64.sha256)
-          python3 scripts/release-requirements.py verify \
-            --candidate dist/bl-linux-x86_64 --receipt dist/bl-linux-x86_64.requirements.json \
-            --revision "$RELEASE_REVISION"
-          chmod +x dist/bl-linux-x86_64
-          ./dist/bl-linux-x86_64 --cold version
-
-          BL_PINNED_RELEASE_CHECK
-      # The tag `latest` MOVES to this commit and the release's assets are
-      # replaced. `bl self-update latest` reads it by tag, verifies each asset
-      # against its `.sha256`, and stores it once per digest.
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          test "$(cat dist/revision)" = "$RELEASE_REVISION"
+          tar -xzf dist/enchant-linux-x86_64.tar.gz
+          floor=$(readelf --version-info enchant/bin/ec | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          test -n "$floor"
+          test "$(printf '%s\n' GLIBC_2.44 "$floor" | sort -V | tail -1)" = GLIBC_2.44
+          nix-build nix/ci-release-runtime.nix --out-link .bl/ci-release-runtime
+          ./scripts/with-release-runtime -- bash scripts/qualify-enchant "$PWD/enchant"
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Require the tagged release changelog
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: test -s "docs/changelog/$RELEASE_TAG.md"
+      - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag'
+        with:
+          files: dist/*
+          body_path: docs/changelog/${{ github.ref_name }}.md
       - name: Move the latest tag and replace its assets
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -199,60 +114,10 @@ jobs:
           fi
           gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/latest" -f sha="$RELEASE_REVISION" -F force=false \
             || gh api -X POST "repos/${{ github.repository }}/git/refs" -f ref=refs/tags/latest -f sha="$RELEASE_REVISION"
-          notes="Rolling build of main at ${RELEASE_REVISION:0:8}. Linux x86_64 only; glibc >= $(python3 -c 'import json; print(json.load(open("dist/bl-linux-x86_64.requirements.json"))["minimum_glibc"])'). Application version stays stable to reuse compiled SDK units; the requirements receipt identifies this commit and exact binary. Replaced on every push to main; for a fixed version use a vX.Y release."
+          notes="Enchant for Linux x86_64, main revision $RELEASE_REVISION. Verify the archive against SHA256SUMS."
           if gh release view latest -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release edit latest -R "${{ github.repository }}" --prerelease --title "latest (main ${RELEASE_REVISION:0:8})" --notes "$notes"
           else
             gh release create latest -R "${{ github.repository }}" --prerelease --title "latest (main ${RELEASE_REVISION:0:8})" --notes "$notes"
           fi
           gh release upload latest dist/* -R "${{ github.repository }}" --clobber
-
-  publish:
-    name: publish release
-    if: >-
-      always() && github.ref_type == 'tag' && needs.resolve-runtime.result == 'success' && needs.linux.result == 'success' &&
-      ((needs.resolve-runtime.outputs.runtime_run != '' && needs.linux-inventory.result == 'skipped' && needs.linux-native-inventory.result == 'skipped') ||
-      (needs.resolve-runtime.outputs.runtime_run == '' && needs.linux-inventory.result == 'success' && needs.linux-native-inventory.result == 'success'))
-    needs: [resolve-runtime, linux, linux-inventory, linux-native-inventory]
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_REVISION }}
-      - uses: ./.github/actions/nix-backend
-        with:
-          description: ${{ vars.CI_BUILD_DESCRIPTION || 'tooling/build-backends/local.bl' }}
-          nixbuild-token: ${{ secrets.NIXBUILD_TOKEN }}
-      - uses: ./.github/actions/qualifier-runtime
-      - name: Prepare the pinned FHS publication check adapter
-        run: nix-build nix/ci-release-runtime.nix --out-link .bl/ci-release-runtime
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-          pattern: bl-*
-
-      - name: Verify the exact Linux drop under its qualified pinned runtime
-        shell: bash
-        run: |
-          ./scripts/with-release-runtime -- bash --noprofile --norc -e -o pipefail <<'BL_PINNED_RELEASE_CHECK'
-          set -eu
-          ls -la dist
-          (cd dist && sha256sum -c bl-linux-x86_64.sha256)
-          python3 scripts/release-requirements.py verify \
-            --candidate dist/bl-linux-x86_64 --receipt dist/bl-linux-x86_64.requirements.json \
-            --revision "$RELEASE_REVISION"
-          chmod +x dist/bl-linux-x86_64
-          ./dist/bl-linux-x86_64 --cold version
-          ./dist/bl-linux-x86_64 --cold eval '(+ 1 2)'
-
-          BL_PINNED_RELEASE_CHECK
-      - name: Require the tagged release changelog
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: test -s "docs/changelog/$RELEASE_TAG.md"
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          body_path: docs/changelog/${{ github.ref_name }}.md

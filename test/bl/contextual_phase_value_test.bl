@@ -4,8 +4,8 @@
 (defn- unit [namespace revision source]
  {:namespace namespace :revision revision :file (str namespace ".bl") :source source})
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom
-                  (str "Elixir.ContextualPhaseValue." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom
+                  (str "Elixir.ContextualPhaseValue." (ec.runtime.system/unique-id (list :positive))))
                 (:node program)))
 (defn- provider [revision offset]
  (unit 'forms revision

@@ -1,0 +1,287 @@
+#+TITLE: Enchant module hierarchy and rename plan
+#+STATE: Implementation in progress. See [[file:../evidence/enchant-native-cutover.org][cutover evidence]].
+
+* What should I import?
+
+Nine platform families are enough for this inventory. Pick the family by
+the object you work on. Use a short local alias for a specific API. Each
+group is a discovery path. Only create a namespace at that path when it
+owns operations. Avoid a root file that imports every child.
+
+#+begin_example
+ec
+├── core                            language and everyday values
+│   └── time   condition
+├── io                              interacting with the outside world
+│   └── fs   path   net   crypto
+├── data                            representation, storage and change
+│   └── bytes   json   store   cache   lens   views   history
+├── concurrent                      coordinating work
+│   ├── actor   supervisor   registry   events   queue
+│   ├── task   schedule
+│   └── cluster
+│       └── routing   sync   recovery   trace   gpu
+├── ui                              application lifecycle and rendering
+│   ├── components   patterns   layout   theme   keyboard   text
+│   ├── session   scene   desktop   terminal   android
+│   └── web
+│       └── dom   diff   reactive
+├── code                            working on source
+│   ├── syntax   document   index   search   edit   rewrite   transaction
+│   ├── smell                        scan, fix and migrate source
+│   └── verify                      rules, findings and proof
+├── dev                             working on projects
+│   ├── project   build   test   benchmark
+│   ├── realm   repl
+│   └── cli   mcp   lsp
+├── runtime                         execution and host services
+│   └── process   service   memory   compiler
+└── compute                         optional numerical acceleration
+    └── gpu   ml
+
+datom                               database, query and transactions
+├── schema   query   transaction   connection   history   migration
+├── storage                         native, memory, overlay and optional backends
+├── blob                            files, object stores and retention
+└── replication   search   time
+
+auth                                identity, sessions and authorization
+└── identity   session   policy   token   audit
+
+loom                                design system and reusable visual designs
+└── tokens   themes   icons   patterns
+
+enchant                             applications built using the platform
+└── editor   notebook   dashboard   agent
+
+clojure.*   babashka.*              source compatibility with external ecosystems
+#+end_example
+
+Other independent packages keep their own root if they have their own
+contract, users and release boundary. The tree shows the default browsing
+surface. It does not list every backend, optional package or private helper.
+For instance, ec.ui.web.dom is a child of ec.ui.web only.
+
+* Where files go
+
+Consolidate platform code under one source root, keep packages independently
+loadable and make the manifest select them. New source paths follow the
+namespace exactly. The final project layout supersedes the interim priv/
+layout in the [[file:PLAN-enchant-native-only.org][runtime cutover plan]].
+
+#+begin_example
+src/ec/concurrent/actor.ec            ec.concurrent.actor
+src/ec/concurrent/supervisor.ec       ec.concurrent.supervisor
+src/ec/code/smell.ec                   ec.code.smell
+src/ec/code/smell/migrate.ec           ec.code.smell.migrate
+src/ec/ui/web/reactive.ec             ec.ui.web.reactive
+packages/datom/src/datom.ec           datom
+packages/datom/src/datom/storage.ec   datom.storage
+packages/auth/src/auth/policy.ec      auth.policy
+packages/loom/src/loom/themes.ec      loom.themes
+apps/editor/src/enchant/editor.ec     enchant.editor
+compat/clojure/src/clojure/string.ec  clojure.string
+test/                                 mirrors the modules under test
+examples/                             runnable entries outside library lookup
+enchant-native/src/                    Rust host, organized by responsibility
+native/                               independently reusable Rust engines
+#+end_example
+
+Use a generated boot list pointing at the small subset of src/ec needed
+before ordinary loading. Preserve pinned boot paths until the embed list,
+install, Nix, realm, editor, CLI and standalone bundle agree. Move a portable
+.bl file with its extension intact when possible. A syntax migration is a
+separate change. Keep .ec.org documents intact. Keep benchmark and demo
+entry points out of the library graph.
+
+Rust groups mirror the language where useful. Put reader and literate source
+handling in compiler/source, ANF and facts in compiler/analysis, executable
+targets in compiler/targets, execution and values in runtime, OS bindings in
+host, and argument parsing and installation in cli. Split host_ec.rs by
+capability behind one dispatch table. Inspect vm.rs and ec_vm.rs callers
+before assigning responsibility. A shared stem alone proves no overlap.
+
+* Concrete consolidation decisions
+
+A public module can have private implementation files. Merge when the same
+operation, state and lifecycle have two owners. Split when a caller would
+otherwise need an unrelated runtime, privilege, platform or dependency.
+A module that only forwards names should disappear after migration.
+
+** Source tools and development
+
+| Current names | Destination | Decision |
+|---------------+-------------+----------|
+| ec.code.change, ec.code.ops, ec.edit | ec.code.edit | One API for changes, inversion, structural edits and definition replacement. Keep cursor selection separate. Keep disk writes in transaction. |
+| ec.code.syntax, reader-node | ec.code.syntax | Expose spans and trivia once. Adapt the native reader to this contract. Require reader agreement for writes. |
+| rewrite, span-rewrite | ec.code.rewrite | One matcher with form and source modes. Keep source spans throughout a source rewrite. |
+| deodorant, deodorant.advice, bl.lint, bl.fix | ec.code.smell | Smell owns the registry, advice, fixes and migration rules. Command handlers only parse arguments and display results. |
+| code.index, codebase, ec.code.views | ec.code.index | One source identity and definition/reference index. Keep unsaved editor deltas as an overlay and retain richer facts where needed. |
+| code.semantic, code.embed, bl.ask, bl.search | ec.code.search | Share query and result contracts. Load optional embeddings on demand. |
+| ec.verify, ec.verify-rules, ec.incremental-verify | ec.code.verify | One rule set and finding format. Full and incremental runs must agree. Move presentation out of the verifier. |
+| system.*, formal.*, ec.smt | ec.runtime.compiler.analysis, ec.code.verify, ec.code.verify.solver | Classify by output. Compiler facts, verification decisions and solver sessions have distinct owners. Preserve certificates and replay. |
+| ec.workbench | ec.dev.test, ec.dev.benchmark, ec.core.condition, ec.code.transaction, ec.data.views | Split the mixed file. Move examples and assertions, timing, restarts, durable edits and DBSP patches by var. |
+| ec.code.view, ec.code.desk, ec.code.surface | enchant.editor | Keep screen rendering and window behavior in the editor. ec.code.views computes facts and belongs with the index. |
+| ec.code.notebook, ec.code.workspace | ec.code.document, enchant.notebook | Share cell and source addressing. Keep interactive orchestration in the application. |
+| ec.agent-loop, ec.tui.dashboard, ec.ui.train-board | enchant.agent, enchant.dashboard, examples | Applications and demonstrations leave standard library lookup. |
+
+** Concurrency, data and runtime
+
+| Current names | Destination | Decision |
+|---------------+-------------+----------|
+| ec.fs, ec.path, ec.net, ec.crypto | ec.io.fs, ec.io.path, ec.io.net, ec.io.crypto | Group APIs without widening the capabilities a caller imports. |
+| ec.time, ec.bytes, ec.json, ec.store, ec.lens | ec.core.time, ec.data.bytes, ec.data.json, ec.data.store, ec.data.lens | Migrate host dispatch and embedded declarations together. Keep stored tags unchanged. |
+| ec.gpu, ec.ml | ec.compute.gpu, ec.compute.ml | Keep device kernels separate from cluster placement. |
+| ec.repl, ec.realm, lsp | ec.dev.repl, ec.dev.realm, ec.dev.lsp | Keep protocol names and command spellings stable. |
+| ec.proc, ec.actor, proc.server | ec.runtime.process, ec.concurrent.actor | Low-level process handles belong in process. Unify request/reply, callbacks and lifecycle under actor after mailbox and failure tests. |
+| proc.super, ec.actor supervisor functions | ec.concurrent.supervisor | One child specification and restart model. |
+| proc.reg, proc.bus, proc.sched | ec.concurrent.registry, ec.concurrent.events, ec.concurrent.schedule | Use full names. Preserve the registry and subscription identities. |
+| proc.queue, proc.queue-runtime, proc.queue-family*, proc.work* | ec.concurrent.queue | One entry for producers and consumers. Storage, admission and budgets stay private unless directly consumed. |
+| proc.task, ec.tasks | ec.concurrent.task, ec.dev.project.tasks | Concurrent work and manifest commands have distinct lifetimes. |
+| ec.dist, ec.cluster, ec.cluster-debug, ec.immune, ec.mesh | ec.concurrent.cluster and its children | Remove the umbrella forwarding layer. Put routing, trace and recovery under the cluster. |
+| ec.dbsp, ec.dbsp-graph, ec.live-reactive | ec.data.views | Use compile, update and update-batch for incremental views. Keep actor-backed subscriptions in ec.data.views.service. Preserve the separate aggregate update shape. |
+| ec.image, ec.image-owner | ec.data.history | Snapshot, as-of and ownership of reactive state. A single writer remains explicit. |
+| ec.image-build, ec.auto-tier, ec.pgo | ec.dev.build.image, ec.runtime.compiler.optimize | Separate executable images from data history and optimization policy. |
+| ec.realm-policy, ec.revision, ec.live-service | ec.dev.realm.policy, ec.dev.realm.revision, ec.runtime.service | Isolation budgets, code revisions and live request lifetimes remain independent. |
+| ec.datom, datom, datom.conn, datom.tx | datom, datom.connection, datom.transaction | Aim for a single database entry. First compare transaction, history and persistence contracts. Keep ec.datom available until an adapter passes. |
+| datom.store, datom.store-ec, datom.store-map, datom.store-overlay, datom.store-fjall | datom.storage with native, memory, overlay and fjall children | Keep ec.data.store as the lower-level key/value engine. Retire ETS only after replacement tests. |
+| datom.blob-fs, datom.blob-s3, datom.blob-retention | datom.blob.files, datom.blob.s3, datom.blob.retention | Group by the resource being stored. |
+| datom.migrate, datom.migration-policy, datom.migration-admission | datom.migration | One database upgrade workflow with independent internal checks. |
+
+** UI and tools
+
+| Current names | Destination | Decision |
+|---------------+-------------+----------|
+| ec.ui.app, ec.ui.live, ec.ui.gui | ec.ui, ec.ui.session, ec.ui.desktop | Route mount/update/stop, shared live state and desktop-only behavior separately. Preserve the live reload entry through migration. |
+| ec.ui.parts, loom.part, loom.parts, loom.ui | ec.ui.components | Single standard catalog and registration API. Move portable base widgets down. Loom supplies optional visual designs with no reverse import. |
+| ec.ui.motifs, loom.motif | ec.ui.patterns, loom.patterns | Promote reusable interactions into the platform. Retain specialized compositions in Loom. Preserve injected keyboard hints. |
+| ec.live-dom, ec.ui.live-dom | ec.ui.web.reactive | Move the implementation to the owning namespace and discard the forwarding file. |
+| live.diff, ec.ui.diff, ec.ui.dom | ec.ui.web.diff, ec.ui.web.dom | Share tree comparison. Keep batch moves and sequential DOM application distinct and test both. |
+| ec.ui.gui, ec.ui.tui, ec.ui.wayland-client | ec.ui.desktop, ec.ui.terminal, ec.ui.desktop.wayland | Name the surface first and isolate platform bindings. |
+| ec.cli, ec.app-cli, bl.cli, bl.* commands | ec.dev.cli | One command catalog and dispatcher. Put behavior in its owner. Retire commands whose sole purpose is operating the old VM. |
+| ec.repl.mcp, ec.mcp.server, harness.mcp | ec.dev.mcp | One protocol server and capability registry. REPL and harness register tools through it. |
+| vm.*, bl.realm-lifecycle, ec.realm.host | ec.dev.realm and ec.runtime | Retain supported session and observation behavior. Eliminate VM management tied to OTP instead of mechanically renaming it. |
+
+* A migration that demonstrates the design
+
+Migrate the two live DOM entry points first. Both share an implementation.
+The wrapper chooses different public names. This is a small real test for
+the rule engine before attempting stateful families.
+
+#+begin_example
+;; before
+(ns demo (:require [ec.live-dom :as page] [ec.ui.live-dom :as ui]))
+(let [session (page/mount-app! options)]
+  (ui/stop! session))
+
+;; after
+(ns demo (:require [ec.ui.web.reactive :as page]))
+(let [session (page/mount! options)]
+  (page/stop! session))
+#+end_example
+
+The example illustrates binding edits. Preserve the actual argument list
+of each call. Map mount-app! and mount! to mount!, stop-app! and stop! to
+stop!, and render-editable-span and render-editable to render-editable.
+Keep render-group-row, render-patches-html and render-page. Select the first
+safe existing alias. Remove a duplicate import only when all its uses,
+comments, load effects and keyword resolution are accounted for. Refuse
+unknown data uses of aliases. Test the old and new consumer in separate
+realms against the same fixtures.
+
+Then migrate ec.dbsp-graph. Its step-delta points directly to
+ec.dbsp/step-pipeline. ec.dbsp/step-delta also accepts a legacy aggregate
+shape. Map by resolved var and contract. Never rename every step-delta
+token to the same target. Use ec.workbench next to exercise splitting a
+single import into several owners. Leave the database and process moves
+until persistence and failure tests exist.
+
+* Smell and the existing CLI
+
+Use =ec.code.smell= with alias =smell=. One public import provides =scan=,
+=fix= for an in-memory form, =fix-source= for lossless text and =migrate=
+for a versioned plan. =ec.code.smell.migrate= is an implementation detail.
+Keep the current native lint checks running alongside Smell diagnostics.
+A lint warning may have no safe automatic fix. Only explicit migration
+selects release rules. Normal fixes must never move providers.
+
+#+begin_example
+(ns editor.tools
+  (:require [ec.code.smell :as smell]
+            [ec.code.search :as search]
+            [ec.concurrent.actor :as actor]
+            [ec.io.fs :as fs]))
+#+end_example
+
+** Use the discovery interfaces already shipped
+
+Checked =./bin/ec --help=, =help --json=, =help ask=, an actual =ask --json
+symbols= query and the smart REPL's =:help= on 0.60.19. The JSON schema
+lists 32 commands. Free-text ask and search both dispatch to cmd_search in
+=enchant-native/src/main.rs=. Keep search as a literal-query escape hatch
+for terms such as "impact" which ask parses as graph operations.
+
+| Need | Current interface | Proposed change |
+|------+-------------------+-----------------|
+| Discover commands | ec --help, ec help ask, ec help --json, ec man | Keep. Put discovery and repairs together in the quick start. |
+| Browse modules | REPL :browse, ec ask symbols [paths...] | Add ec ask modules [prefix] using the provider index. Include modules without indexed functions. |
+| Find by intent | ec ask "query", ec search "query", REPL :spotter | Lead with ask. Include previous names and recommended imports in matches. |
+| Inspect one symbol | REPL :doc and :source | Add ec ask doc <qualified-symbol> for indexed docs outside the realm. |
+| Trace use | ec ask callers, impact, reachable, dead-code and REPL :senders | Keep. Mark indexed and live results so unsaved definitions are visible. |
+| Inspect behavior | REPL :implementors, :what-can, :inspect, :proof | Keep live inspection in the realm. |
+
+Avoid parallel top-level modules, find and describe commands. A future ask
+subcommand must preserve literal searches via search. Check old free-text
+queries for collisions and document the escape hatch. Never load arbitrary
+project code to answer static catalog requests.
+
+** Proposed help vocabulary
+
+Keep short everyday verbs. Use aliases for renamed commands, with the old
+spelling and JSON output covered by compatibility tests. These are proposed
+help changes, not commands available in the baseline binary.
+
+#+begin_example
+RUN         run  eval  repl  serve  watch  task list  task <name>
+DISCOVER    ask  index  similar  clones  overlap  drift
+CHECK       check  lint  fix  migrate  verify  gate  test
+INSPECT     probe  memory  bench
+PACKAGE     image  install
+CONNECT     repl --socket  nrepl  lsp  mcp  daemon  realm
+REFERENCE   help  man  dev
+#+end_example
+
+| Current | Preferred | Compatibility detail |
+|---------+-----------+----------------------|
+| tasks | task list | Preserve tasks. Provide task run <name> for tasks named list or run. Resolve task-name conflicts before reserving verbs. |
+| search | ask "query" | Keep search accepting literal query text. |
+| radar | overlap | Show that it compares a file against a corpus. Keep similar for a function and clones for pairs. |
+| mem | memory | Keep mem and all existing flags. |
+| socket-repl | repl --socket | Test listening, connection, defaults and Unix/TCP behavior first. Keep distinct commands if behavior differs. |
+| nrepl-server | nrepl | Preserve protocol and client startup scripts. |
+| lint | lint | Read-only diagnostics. Add fix for Smell preview and optional --apply. Add migrate for explicit version upgrades. |
+
+Check built-ins against manifest task shortcuts before adding any new names.
+Update =priv/std/ec/cli.ec= first. It feeds the embedded help, JSON schema,
+suggestions and manual via =enchant-native/src/cli.rs=. Update dispatch in
+=main.rs= and test human help, JSON, shell aliases, MCP and the installed
+binary together. Keep CLI syntax independent of library paths. Preserve
+legacy REPL helpers such as =(ec/ask …)= and =(ec/vars …)=.
+
+* Keep the hierarchy discoverable
+
+Generate the browser tree, CLI search, REPL discovery, MCP metadata and
+migration diagnostics from the same export inventory. For each exported
+var include namespace, short action description, signature, example,
+effects, provider, supported targets, old names and a canonical require
+snippet. Index human vocabulary alongside implementation terms such as
+DBSP, OTP, HNSW and WAL. Searching for an old name points at the new one
+without loading the old provider.
+
+CI checks one provider per public binding per profile, no cycles between
+layers, no accidental new alias-only files, no UI dependencies in source
+analysis, no application dependencies in libraries, and one working example
+per public entry. Compare the public inventory before and after each wave.
+An export needs a tested destination, an explicit compatibility commitment
+or a reviewed removal. A name in this proposal alone never authorizes an
+automatic rewrite.

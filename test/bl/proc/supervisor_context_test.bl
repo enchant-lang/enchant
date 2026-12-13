@@ -2,7 +2,7 @@
 
 (defserver context-child
  (init [observer]
-  (erlang/send observer [:context-child-started (erlang/self) (BeamLisp.Env/env_id)])
+  (ec.runtime.process/send observer [:context-child-started (ec.runtime.process/self) (BeamLisp.Env/env_id)])
   (ok nil)))
 
 (defn- context-of [spec]
@@ -18,16 +18,16 @@
 (deftest constructor-context-is-opaque-deduplicated-and-raw-context-is-refused
  (let [scope (BeamLisp.Env/fork) before (BeamLisp.Env/capture)]
   (try
-   (let [spec (BeamLisp.Env/with_env scope #(BeamLisp.Supervisor/server :child context-child (erlang/self)))
+   (let [spec (BeamLisp.Env/with_env scope #(BeamLisp.Supervisor/server :child context-child (ec.runtime.process/self)))
          context (context-of spec)
-         again (BeamLisp.Env/with_env scope #(BeamLisp.Supervisor/server :child context-child (erlang/self)))]
+         again (BeamLisp.Env/with_env scope #(BeamLisp.Supervisor/server :child context-child (ec.runtime.process/self)))]
     (is (= :bl_native_context (elem context 0)))
     (is (= scope (elem context 1)))
-    (is (erlang/is_reference (elem context 2)))
+    (is (ec.runtime.process/ref? (elem context 2)))
     (is (= context (context-of again)))
     (is (= scope (:env (BeamLisp.Env/resolve_native_context! context))))
     (is (= :invalid_native_context
-           (reason #(BeamLisp.Supervisor/start_server context-child (erlang/self)
+           (reason #(BeamLisp.Supervisor/start_server context-child (ec.runtime.process/self)
                       (tuple :"$bl_supervised_context" before nil)))))
     (is (= before (BeamLisp.Env/capture)))
     (is (= false (receive [:context-child-started _ _] true (after 0 false)))))
@@ -36,7 +36,7 @@
 (deftest opaque-child-context-survives-ordinary-otp-initial-start-and-restart
  (let [scope (BeamLisp.Env/fork) before (BeamLisp.Env/capture) tree (atom nil)]
   (try
-   (let [observer (erlang/self)
+   (let [observer (ec.runtime.process/self)
          spec (BeamLisp.Env/with_env scope #(BeamLisp.Supervisor/server :child context-child observer))
          normalized (elem (BeamLisp.Supervisor/native_children (list spec) :native-context
                             (elem (:start spec) 0) 0 4096) 0)
@@ -57,7 +57,7 @@
 (deftest native-tree-preserves-constructor-selected-fork-through-restart
  (let [scope (BeamLisp.Env/fork) before (BeamLisp.Env/capture) tree (atom nil)]
   (try
-   (let [observer (erlang/self)
+   (let [observer (ec.runtime.process/self)
          spec (BeamLisp.Env/with_env scope #(BeamLisp.Supervisor/server :child context-child observer))]
     (reset! tree (BeamLisp.Supervisor/start_link {:strategy :one-for-one :children (list spec)}))
     (let [first (started-in scope)]
@@ -72,9 +72,9 @@
 
 (deftest invalid-later-context-refuses-before-native-tree-birth
  (let [before (BeamLisp.Env/capture)
-       valid (BeamLisp.Supervisor/server :first context-child (erlang/self))
+       valid (BeamLisp.Supervisor/server :first context-child (ec.runtime.process/self))
        invalid {:id :invalid :start (tuple :Elixir.BeamLisp.Supervisor :start_server
-                 (list context-child (erlang/self) (tuple :"$bl_supervised_context" before nil)))}]
+                 (list context-child (ec.runtime.process/self) (tuple :"$bl_supervised_context" before nil)))}]
   (is (= :invalid_native_context
        (reason #(BeamLisp.Supervisor/start_link
           {:strategy :one-for-one :children (list valid invalid)}))))

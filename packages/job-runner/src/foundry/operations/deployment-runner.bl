@@ -73,10 +73,10 @@
 
 ;; ── Small helpers ───────────────────────────────────────────────────────────
 
-(defn- tuple [& xs] (erlang/list_to_tuple (to-list xs)))
-(defn- chars [s] (erlang/binary_to_list (str s)))
-(defn- hex [b] (str (erlang/apply :binary :encode_hex (list b :lowercase))))
-(defn- rand-hex [n] (hex (erlang/apply :crypto :strong_rand_bytes (list n))))
+(defn- tuple [& xs] (ec.core.tuple/from-list (to-list xs)))
+(defn- chars [s] (ec.data.bytes/to-list (str s)))
+(defn- hex [b] (str (ec.runtime.invoke/apply :binary :encode_hex (list b :lowercase))))
+(defn- rand-hex [n] (hex (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list n))))
 (defn- now-ms [] (System/monotonic_time :millisecond))
 (defn- member? [v coll] (some (fn [c] (= c v)) coll))
 (defn- terminal? [s] (member? s terminal-statuses))
@@ -90,14 +90,14 @@
 (defn- rx? [pat s] (and (string? s) (Regex/match? (Regex/compile! pat) s)))
 
 (defn iso-now []
-  (str (erlang/list_to_binary
-         (erlang/apply :calendar :system_time_to_rfc3339
+  (str (ec.data.bytes/from-iolist
+         (ec.runtime.invoke/apply :calendar :system_time_to_rfc3339
                        (list (System/system_time :millisecond)
                              (list (tuple :unit :millisecond)
                                    (tuple :offset (chars "Z"))))))))
 
 (defn- os-pid []
-  (erlang/binary_to_integer (erlang/list_to_binary (erlang/apply :os :getpid (list)))))
+  (ec.data.convert/parse-integer (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :os :getpid (list)))))
 
 (defn plain
   "Make a value JSON-encodable: vectors/seqs → lists, keywords → names."
@@ -183,19 +183,19 @@
   "The lock file names an os pid that no longer exists."
   [path]
   (let [txt (try (String/trim (File/read! path)) (catch e ""))
-        pid (try (erlang/binary_to_integer txt) (catch e nil))]
+        pid (try (ec.data.convert/parse-integer txt) (catch e nil))]
     (and (int? pid) (not (pid-alive? pid)) pid)))
 
 (defn- acquire! [d]
   (let [path (mutex-path d)
         deadline (+ (now-ms) mutex-wait-ms)]
     (loop []
-      (let [r (erlang/apply :file :open (list path (to-list [:write :exclusive :raw :binary])))]
+      (let [r (ec.runtime.invoke/apply :file :open (list path (to-list [:write :exclusive :raw :binary])))]
         (cond
-          (= :ok (erlang/element 1 r))
-          (let [fh (erlang/element 2 r)]
-            (erlang/apply :file :write (list fh (str (os-pid))))
-            (erlang/apply :file :close (list fh))
+          (= :ok (ec.core.tuple/element-at-1 1 r))
+          (let [fh (ec.core.tuple/element-at-1 2 r)]
+            (ec.runtime.invoke/apply :file :write (list fh (str (os-pid))))
+            (ec.runtime.invoke/apply :file :close (list fh))
             (try (File/chmod! path 384) (catch e nil))
             nil)
           (> (now-ms) deadline) (throw (ex-info "ledger is busy (mutex wait timed out)" {}))
@@ -223,12 +223,12 @@
     (let [raw (File/read! (str "/proc/" pid "/stat"))
           tail (last (String/split raw ")"))
           fs (vec (words (String/trim tail)))]
-      (when (>= (count fs) 20) (erlang/binary_to_integer (nth fs 19))))
+      (when (>= (count fs) 20) (ec.data.convert/parse-integer (nth fs 19))))
     (catch e nil)))
 
 (defn proc-cmdline [pid]
   (try (String/trim (String/replace (File/read! (str "/proc/" pid "/cmdline"))
-                                    (erlang/list_to_binary (list 0)) " "))
+                                    (ec.data.bytes/from-iolist (list 0)) " "))
        (catch e nil)))
 
 (defn worker-alive?
@@ -292,10 +292,10 @@
           (doseq [item argv]
             (when (or (not (string? item)) (> (count item) max-arg-len))
               (refuse (str where ".argv entries must be strings of at most " max-arg-len " characters")))
-            (when (String/contains? item (erlang/list_to_binary (list 0)))
+            (when (String/contains? item (ec.data.bytes/from-iolist (list 0)))
               (refuse (str where ".argv contains a NUL byte"))))
           (abs-path (first argv) (str where ".argv[0]"))
-          (when (> (erlang/byte_size (Jason/encode! (to-list argv))) (* 32 1024))
+          (when (> (ec.str/byte-size (Jason/encode! (to-list argv))) (* 32 1024))
             (refuse (str where ".argv exceeds 32 KiB")))
           (let [cwd (abs-path (get step "cwd") (str where ".cwd"))
                 env (get step "env" {})]
@@ -308,7 +308,7 @@
                   (refuse (str where ".env has an invalid variable name: " (pyrepr name))))
                 (when (or (not (string? value)) (> (count value) max-env-value))
                   (refuse (str where ".env[" name "] must be a string of at most " max-env-value " characters")))
-                (when (String/contains? value (erlang/list_to_binary (list 0)))
+                (when (String/contains? value (ec.data.bytes/from-iolist (list 0)))
                   (refuse (str where ".env[" name "] contains a NUL byte")))))
             (let [env-file (get step "envFile")]
               (when (some? env-file) (abs-path env-file (str where ".envFile")))
@@ -478,8 +478,8 @@
           (reverse (sort-by count (vec secrets)))))
 
 (defn- clean-line [raw]
-  (let [s (let [r (erlang/apply :unicode :characters_to_binary (list raw :utf8 :utf8))]
-            (if (erlang/is_binary r) r (String/replace_invalid raw)))]
+  (let [s (let [r (ec.runtime.invoke/apply :unicode :characters_to_binary (list raw :utf8 :utf8))]
+            (if (ec.core.type/binary? r) r (String/replace_invalid raw)))]
     (if (String/ends_with? s "\r") (String/slice s 0 (dec (count s))) s)))
 
 (defn- make-capture
@@ -511,7 +511,7 @@
             c (if (> (count c) (:line-limit cap))
                 (str (String/slice c 0 (:line-limit cap)) "…[line truncated]")
                 c)
-            size (erlang/byte_size c)]
+            size (ec.str/byte-size c)]
         ((:sink cap) {:time (iso-now) :step step-id :stream "stdout" :text c})
         (swap! st assoc
                :job-bytes (+ (:job-bytes s) size)
@@ -526,9 +526,9 @@
 
 (defn- executable-file? [p]
   (and (File/regular? p)
-       (let [st (erlang/apply :file :read_file_info (list p))]
-         (and (= :ok (erlang/element 1 st))
-              (not= 0 (erlang/band (erlang/element 8 (erlang/element 2 st)) 73))))))
+       (let [st (ec.runtime.invoke/apply :file :read_file_info (list p))]
+         (and (= :ok (ec.core.tuple/element-at-1 1 st))
+              (not= 0 (ec.core.number/bit-and (ec.core.tuple/element-at-1 8 (ec.core.tuple/element-at-1 2 st)) 73))))))
 
 (defn- step-env [d job-id spec secrets]
   "→ {:ok env} | {:error msg}. Nothing is inherited from this process."
@@ -588,10 +588,10 @@
 
 (defn- open-events [d id]
   (let [p (events-path d id)
-        r (erlang/apply :file :open (list p (to-list [:append :raw :binary])))]
-    (when-not (= :ok (erlang/element 1 r)) (throw (ex-info (str "cannot open events: " p) {})))
+        r (ec.runtime.invoke/apply :file :open (list p (to-list [:append :raw :binary])))]
+    (when-not (= :ok (ec.core.tuple/element-at-1 1 r)) (throw (ex-info (str "cannot open events: " p) {})))
     (File/chmod! p 384)
-    (erlang/element 2 r)))
+    (ec.core.tuple/element-at-1 2 r)))
 
 (defn run-job [d id]
   (let [job (read-job d id)]
@@ -602,7 +602,7 @@
             counter (atom 0)
             sink (fn [row]
                    (let [n (swap! counter inc)]
-                     (erlang/apply :file :write
+                     (ec.runtime.invoke/apply :file :write
                                    (list fh (str (json {:seq n :time (:time row) :step (:step row)
                                                         :stream (:stream row) :text (:text row)})
                                                  "\n")))))
@@ -636,7 +636,7 @@
               (if (and (= status "succeeded") (cancel-requested? d id))
                 ["cancelled" "cancelled at completion boundary" nil]
                 [status error exit-code])]
-          (try (erlang/apply :file :close (list fh)) (catch e nil))
+          (try (ec.runtime.invoke/apply :file :close (list fh)) (catch e nil))
           (settle! d id status error exit-code (boolean (cap-any-trunc? cap))))))))
 
 ;; ── Worker spawn / entry ────────────────────────────────────────────────────
@@ -652,7 +652,7 @@
   (loop [acc ""]
     (let [i (index-of acc "\n")]
       (if (and (some? i) (>= i 0))
-        (try (erlang/binary_to_integer (String/trim (subs acc 0 i)))
+        (try (ec.data.convert/parse-integer (String/trim (subs acc 0 i)))
              (catch e (throw (ex-info "worker pid unreadable" {}))))
         (receive
           [p [:data dd]] :when (== p port) (recur (str acc dd))
@@ -687,12 +687,12 @@
     (when (nil? setsid) (throw (ex-info "setsid (util-linux) is not installed" {})))
     (File/mkdir_p! (str d "/logs"))
     (when-not (File/exists? log) (File/write! log "") (File/chmod! log 384))
-    (let [port (erlang/open_port
+    (let [port (ec.runtime.process/open-port
                  (tuple :spawn_executable (chars "/bin/sh"))
                  (to-list [:binary :exit_status :use_stdio
                            (tuple :args (to-list (map chars (concat ["-c" spawn-script log setsid] argv))))]))]
       (try (read-spawned-pid port)
-           (finally (try (erlang/port_close port) (catch e nil)))))))
+           (finally (try (ec.runtime.process/port-close port) (catch e nil)))))))
 
 (defn- record-spawn! [d id pid]
   (update-job! d id
@@ -987,7 +987,7 @@
                     (when (contains? args k) (usage (str f " given twice")))
                     (when (and (= ty :i) (not (rx? "^-?[0-9]+\\z" raw)))
                       (usage (str f ": invalid int value: " (pyrepr raw))))
-                    (recur (+ j 2) (assoc args k (if (= ty :i) (erlang/binary_to_integer raw) raw))))))))
+                    (recur (+ j 2) (assoc args k (if (= ty :i) (ec.data.convert/parse-integer raw) raw))))))))
           :else (usage (str "unrecognized argument " a)))))))
 
 (defn- fail-line [msg code]

@@ -12,4 +12,4 @@
    (is (= restored (x/decode-phase-library (x/encode-phase-library restored))))
    (is (every? #(every? (fn [row] (contains? row :only-origins)) (:imports %)) (:units restored)))
    (is (every? #(= (:revision %) (:revision (first (get-in % [:world :selection :sources])))) (:units restored)))
-   (is (= 42 (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ConvertedVersion." version)) (:node program)))))))
+   (is (= 42 (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ConvertedVersion." version)) (:node program)))))))

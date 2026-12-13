@@ -1,21 +1,20 @@
 (ns test.ec.reactive.unified-image-dbsp-lens-test
-  (:require [ec.dbsp      :as dbsp]
-            [ec.dbsp-graph :as dg]
-            [ec.image     :as img]
-            [ec.lens      :as lens]
-            [ec.workbench :as wb]))
+  (:require [ec.data.views      :as dbsp]
+            [ec.data.history     :as img]
+            [ec.data.lens      :as lens]
+            [ec.dev.test]))
 
 ;; ============================================================================
 ;; Phase 2 Verification:
-;;   1. `ec.image` O(1) current-head + durable `ec.store` persistence across reopen
+;;   1. `ec.data.history` O(1) current-head + durable `ec.data.store` persistence across reopen
 ;;      + exact `as-of` time-travel + binary ETF `encode-deltas-since` / `apply-encoded-deltas`
-;;   2. Unified `ec.dbsp` algebraic fusion + `:join` + `:count` + `:group-sum` + `:top-k`
-;;      (plus 100% backwards compat with `ec.dbsp-graph`)
-;;   3. Unified `ec.lens` UI putback + Cambria bidirectional schema migration verification
+;;   2. Unified `ec.data.views` algebraic fusion + `:join` + `:count` + `:group-sum` + `:top-k`
+;;      (plus 100% backwards compat with `ec.data.views`)
+;;   3. Unified `ec.data.lens` UI putback + Cambria bidirectional schema migration verification
 ;; ============================================================================
 
-;; 1. Persistent `ec.store`-backed bitemporal `ec.image` across reopen!
-(let [dir (str "/tmp/ec_phase2_img_" (ec.time/monotonic :nanosecond))]
+;; 1. Persistent `ec.data.store`-backed bitemporal `ec.data.history` across reopen!
+(let [dir (str "/tmp/ec_phase2_img_" (ec.core.time/monotonic :nanosecond))]
   (let [i0  (img/open-store-image dir)
         t1  (img/transact i0 [[:add :ord/1 :amt 100] [:add :ord/1 :region :eu]])
         t2  (img/transact (:image t1) [[:add :ord/1 :amt 450] [:add :ord/2 :amt 300]])
@@ -25,15 +24,15 @@
         etf (img/encode-deltas-since re 1)
         m2  (img/apply-encoded-deltas (img/branch-from re 1) etf)]
     (try
-      (wb/assert-eq! "reopened latest-tx == 2" (img/latest-tx re) 2)
-      (wb/assert-eq! "O(1) current-world ord/1 amt == 450" (get-in (img/current-world re) [:ord/1 :amt]) 450)
-      (wb/assert-eq! "as-of tx 1 ord/1 amt == 100" (get-in (img/as-of re 1) [:ord/1 :amt]) 100)
-      (wb/assert-eq! "as-of tx 1 ord/2 absent" (get (img/as-of re 1) :ord/2) nil)
-      (wb/assert-eq! "ETF delta sync transferred tx 2 ord/2" (get-in (img/current-world (:image m2)) [:ord/2 :amt]) 300)
+      (ec.dev.test/assert-eq! "reopened latest-tx == 2" (img/latest-tx re) 2)
+      (ec.dev.test/assert-eq! "O(1) current-world ord/1 amt == 450" (get-in (img/current-world re) [:ord/1 :amt]) 450)
+      (ec.dev.test/assert-eq! "as-of tx 1 ord/1 amt == 100" (get-in (img/as-of re 1) [:ord/1 :amt]) 100)
+      (ec.dev.test/assert-eq! "as-of tx 1 ord/2 absent" (get (img/as-of re 1) :ord/2) nil)
+      (ec.dev.test/assert-eq! "ETF delta sync transferred tx 2 ord/2" (get-in (img/current-world (:image m2)) [:ord/2 :amt]) 300)
       (finally
         (img/close-image! re)))))
 
-;; 2. Unified `ec.dbsp` with algebraic fusion + `:join` + `:group-sum` + `:top-k`!
+;; 2. Unified `ec.data.views` with algebraic fusion + `:join` + `:group-sum` + `:top-k`!
 (let [v0 (-> (dbsp/compile-view
                [{:op :filter :pred (fn [r] (> (:amt r) 0))}
                 {:op :filter :pred (fn [r] (not (:void? r)))}
@@ -46,15 +45,15 @@
                                   [{:cust :c2 :amt 900 :void? false} 1]
                                   [{:cust :c1 :amt 200 :void? true}  1]
                                   [{:cust :c2 :amt 300 :void? false} -1]])]
-  (wb/assert-eq! "adjacent filters fused" (:fusions v0) 1)
-  (wb/assert-eq! "DBSP joined EU total == 500" (get (:group-totals v1) :eu) 500)
-  (wb/assert-eq! "DBSP joined US total after retraction == 600" (get (:group-totals v1) :us) 600)
-  ;; Backwards compat via `ec.dbsp-graph`
-  (let [gv0 (dg/compile-view [{:op :group-sum :group-fn :region :val-fn :amt}])
-        [gv1 _] (dg/step-delta gv0 {:region :apac :amt 77} 1)]
-    (wb/assert-eq! "ec.dbsp-graph facade works" (get (:group-totals gv1) :apac) 77)))
+  (ec.dev.test/assert-eq! "adjacent filters fused" (:fusions v0) 1)
+  (ec.dev.test/assert-eq! "DBSP joined EU total == 500" (get (:group-totals v1) :eu) 500)
+  (ec.dev.test/assert-eq! "DBSP joined US total after retraction == 600" (get (:group-totals v1) :us) 600)
+  ;; Single operator pipeline
+  (let [gv0 (dbsp/compile-view [{:op :group-sum :group-fn :region :val-fn :amt}])
+        [gv1 _] (dbsp/step-pipeline gv0 {:region :apac :amt 77} 1)]
+    (ec.dev.test/assert-eq! "group-sum pipeline works" (get (:group-totals gv1) :apac) 77)))
 
-;; 3. Unified `ec.lens` (editable putback + Cambria migration round-trip law!)
+;; 3. Unified `ec.data.lens` (editable putback + Cambria migration round-trip law!)
 (let [spec {:entity :cfg/tax :attr :bps :default 500 :valid? (fn [v] (and (>= v 0) (<= v 5000)))}
       bad  (lens/apply-lens-spec spec {} 99999)
       good (lens/apply-lens-spec spec {} 750)
@@ -63,10 +62,10 @@
              (fn [s] {:price-eur (quot (:price-cents s) 100)})
              (fn [s] (and (>= (:price-cents s) 0) (= (:currency s) :eur))))
       chk  (lens/verify-roundtrip mig [{:price-eur 0} {:price-eur 15} {:price-eur 240}])]
-  (wb/assert-eq! "lens rejects invalid edit" (:ok bad) false)
-  (wb/assert-eq! "lens commits valid edit" (:tx good) [[:add :cfg/tax :bps 750]])
-  (wb/assert-eq! "Cambria migration round-trip law holds" (:ok chk) true)
-  (wb/assert-eq! "Cambria checked 3 samples" (:passed chk) 3))
+  (ec.dev.test/assert-eq! "lens rejects invalid edit" (:ok bad) false)
+  (ec.dev.test/assert-eq! "lens commits valid edit" (:tx good) [[:add :cfg/tax :bps 750]])
+  (ec.dev.test/assert-eq! "Cambria migration round-trip law holds" (:ok chk) true)
+  (ec.dev.test/assert-eq! "Cambria checked 3 samples" (:passed chk) 3))
 
 (println "[unified_image_dbsp_lens_test] ALL PHASE 2 CHECKS PASSED!")
 
@@ -91,14 +90,14 @@
 
 ;; Native temporal connections share the durable writer cursor, including under
 ;; racing calls. A later effective correction leaves the original basis intact.
-(let [dir (str "/tmp/ec-temporal-writers-" (ec.time/mono :nanosecond))
+(let [dir (str "/tmp/ec-temporal-writers-" (ec.core.time/mono :nanosecond))
       conn (ec.datom/open dir)
-      parent (ec.proc/self)]
+      parent (ec.runtime.process/self)]
   (try
     (assert (= :busy (try (ec.datom/open dir) :opened (catch _ :busy))))
     (doseq [writer [1 2 3]]
-      (ec.proc/spawn (fn []
-                       (ec.proc/send parent [:committed
+      (ec.runtime.process/spawn (fn []
+                       (ec.runtime.process/send parent [:committed
                          (mapv (fn [n] (:t (ec.datom/transact! conn [[:db/add [writer n] :value n]]))) [1 2 3])]))))
     (let [positions (vec (mapcat identity
                          (mapv (fn [_] (receive [:committed ts] ts (after 5000 []))) [1 2 3])))]
@@ -111,4 +110,4 @@
         amount (fn [tx day] (:amount (ec.datom/entity (ec.datom/valid-at (ec.datom/as-of db tx) day) :price)))]
     (try
       (assert (= [10 15 10] [(amount 10 12) (amount 11 12) (amount 11 20)]))
-      (finally (ec.datom/close again) (ec.fs/rm-rf dir)))))
+      (finally (ec.datom/close again) (ec.io.fs/rm-rf dir)))))

@@ -38,20 +38,20 @@
    (is (= [[0]] (into [] (d/q '[:find ?n :where [_ :item/n ?n]] (d/db conn))))))))
 
 (deftest writer-turn-keeps-reads-serving-and-orders-competing-writes
- (let [conn (d/connect schema) parent (erlang/self)
+ (let [conn (d/connect schema) parent (ec.runtime.process/self)
        migration (assoc (spec :online/race) :migration/fn
                    (fn [db]
-                    (erlang/send parent [:inside (erlang/self)])
+                    (ec.runtime.process/send parent [:inside (ec.runtime.process/self)])
                     (receive :continue nil (after 5000 (throw (ex-info "test barrier" {}))))
                     [{:db/id -1 :item/id "migrated" :item/n 1}]))
-       runner (spawn (fn [] (erlang/send parent [:migration (m/apply! conn migration)])))]
+       runner (spawn (fn [] (ec.runtime.process/send parent [:migration (m/apply! conn migration)])))]
   (let [writer (receive [:inside pid] pid (after 5000 nil))]
-   (is (erlang/is_pid writer))
+   (is (ec.runtime.process/process? writer))
    (is (= [] (into [] (d/q '[:find ?id :where [_ :item/id ?id]] (d/db conn)))))
    (spawn (fn [] (d/transact! conn [{:db/id -1 :item/id "traffic" :item/n 2}])
-                    (erlang/send parent :traffic-completed)))
+                    (ec.runtime.process/send parent :traffic-completed)))
    (is (= :queued (receive :traffic-completed :premature (after 20 :queued))))
-   (erlang/send writer :continue)
+   (ec.runtime.process/send writer :continue)
    (is (= :applied (:status (receive [:migration r] r (after 5000 nil)))))
    (is (= :done (receive :traffic-completed :done (after 5000 nil))))
    (is (= #{"migrated" "traffic"}

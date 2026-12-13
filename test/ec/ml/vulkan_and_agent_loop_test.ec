@@ -1,13 +1,13 @@
 (ns test.ec.ml.vulkan-and-agent-loop-test
-  (:require [ec.agent-loop :as agent]
-            [ec.spirv :as spirv]
-            [ec.verify-rules :as rules]))
+  (:require [ec.dev.agent :as agent]
+            [ec.compute.spirv :as spirv]
+            [ec.code.verify.rules :as rules]))
 
 ;; ============================================================================
 ;; Frontier 5 Production Test:
-;;   1) Pure-Enchant SPIR-V 1.3 binary -> Lazy Vulkan 1.4 `ec.gpu/compile-spirv`
+;;   1) Pure-Enchant SPIR-V 1.3 binary -> Lazy Vulkan 1.4 `ec.compute.gpu/compile-spirv`
 ;;      (real `vkCreateShaderModule` on available GPU, graceful skip otherwise)
-;;   2) Autonomous verifier-gated repair loop (`ec.agent-loop/run-repair-loop!`)
+;;   2) Autonomous verifier-gated repair loop (`ec.dev.agent/run-repair-loop!`)
 ;;      with syntax rejection, witness rejection + byte-identical rollback,
 ;;      and certified formal commit!
 ;; ============================================================================
@@ -15,7 +15,7 @@
 ;; 1) Emit pure-Enchant SPIR-V 1.3 compute shader and compile via lazy Vulkan runner
 (let [k   (spirv/emit-compute-kernel {:name "main" :local-size [64 1 1] :op :fmul})
       val (spirv/validate-words (:words k))
-      rep (ec.gpu/compile-spirv (:bytes k))]
+      rep (ec.compute.gpu/compile-spirv (:bytes k))]
   (assert (= (:ok val) true) "SPIR-V offline validation must pass")
   (assert (= (:valid-spirv rep) true))
   (assert (= (:byte-len rep) (* 4 (:word-count k))))
@@ -27,9 +27,9 @@
   (let [dir   (str (ec.sys/tmp-dir) "/ec_agent_loop_test_" (ec.sys/unique-id))
         f     (str dir "/billing.ec")
         buggy "(ns app.billing)\n(defn safe-unit-price [total qty] (/ total qty))\n"]
-    (ec.fs/mkdir-p dir)
+    (ec.io.fs/mkdir-p dir)
     (try
-      (ec.fs/write f buggy)
+      (ec.io.fs/write f buggy)
       ;; Step A: Diagnose bug + synthesize concrete repro form
       (let [diag (agent/diagnose-source buggy)]
         (assert (= (:ok diag) false))
@@ -45,7 +45,7 @@
                    "(defn safe-unit-price [total qty] (if (> qty 0) (/ total qty) 0))"]
                   {:rules [(rules/require-pure-prefix "safe-")
                            (rules/require-zero-witnesses)]})
-            final-diag (agent/diagnose-source (ec.fs/read f))]
+            final-diag (agent/diagnose-source (ec.io.fs/read f))]
         (assert (= (:status res) :repaired))
         (assert (= (:attempts res) 3))
         (assert (= (:status (nth (:history res) 0)) :rejected-syntax))
@@ -60,4 +60,4 @@
                 :rss-before-mb    (:rss-before-mb rep)
                 :rss-after-mb     (:rss-after-mb rep)})
       (finally
-        (ec.fs/rm-rf dir)))))
+        (ec.io.fs/rm-rf dir)))))

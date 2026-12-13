@@ -205,7 +205,7 @@
 (defn mount-for-test []
   (live.socket/mount {:view counter-view
                       :shared (datom/connect [])
-                      :sink (erlang/self)
+                      :sink (ec.runtime.process/self)
                       :locals {:n 0 :label "a"}}))
 
 (deftest scenario-lifts-frames-into-steps-and-replays-them

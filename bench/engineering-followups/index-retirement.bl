@@ -15,7 +15,7 @@
   (doseq [i (range 1 11)]
    (d/transact! connection [{:db/id i :item/name (str label i)}])) 10)))
 (defn run []
- (let [root (str (System/tmp_dir!) "/index-retirement-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/index-retirement-" (ec.runtime.system/unique-id (list :positive)))
        s (fjall/open root) connection (d/connect-with s schema)]
   (try
    (d/transact! connection

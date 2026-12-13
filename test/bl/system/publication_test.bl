@@ -1,6 +1,6 @@
 (ns system.publication-test (:require [system.publication :as publication] [env]))
 (defn fixture []
- (let [ns (str "publication.actual.p" (erlang/unique_integer (list :positive)))]
+ (let [ns (str "publication.actual.p" (ec.runtime.system/unique-id (list :positive)))]
   (env/eval (str "(ns " ns ") (defn choose [a b] a)")) ns))
 (deftest successful-emitted-binding-and-reload
  (let [ns (fixture) a (publication/snapshot ns "choose")]
@@ -15,7 +15,7 @@
   (BeamLisp.Env/intern ns "choose" (fn [a b] a))
   (is (nil? (publication/snapshot ns "choose")))))
 (deftest closure-and-unpublished-function-decline
- (let [ns (str "publication.captured.p" (erlang/unique_integer (list :positive)))]
+ (let [ns (str "publication.captured.p" (ec.runtime.system/unique-id (list :positive)))]
   (env/eval (str "(ns " ns ") (let [captured 7] (defn closed [x] captured))"))
   (is (nil? (publication/snapshot ns "closed")))
   (is (nil? (publication/snapshot ns "missing")))))
@@ -36,7 +36,7 @@
   (try
    (let [forged (assoc-in (BeamLisp.Env/emitted_definition_data row) [:execution :entries]
                           (list (assoc descriptor :kind :sdk)))]
-    (BeamLisp.Env/put_key key {:version 3 :data (erlang/term_to_binary forged (list (tuple :compressed 1)))}))
+    (BeamLisp.Env/put_key key {:version 3 :data (ec.data.bytes/term-encode forged (list (tuple :compressed 1)))}))
    (is (nil? (:execution (publication/snapshot ns "choose"))))
    (is (not (publication/valid? before)))
    (finally (BeamLisp.Env/put_key key row)))))
@@ -64,7 +64,7 @@
   (is (some? (publication/snapshot ns "choose")))))
 
 (deftest settled-forwarding-shims-retain-valid-evidence
- (let [ns (str "publication.settled.p" (erlang/unique_integer (list :positive)))
+ (let [ns (str "publication.settled.p" (ec.runtime.system/unique-id (list :positive)))
        forms ["(defn first-one [x] x)" "(defn second-one [x] x)" "(defn third-one [x] x)"]]
   (BeamLisp.Env/in_ns ns)
   (doseq [src forms]
@@ -80,16 +80,16 @@
     (is (= 9 (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! ns "third-one") (list 9))))))))
 
 (deftest concurrent-publisher-refuses-read-evidence
- (let [ns (fixture) parent (erlang/self) token (env/capture)
-       child (erlang/spawn
+ (let [ns (fixture) parent (ec.runtime.process/self) token (env/capture)
+       child (ec.runtime.process/start
         (fn [] (env/bind token) (BeamLisp.Env/with_publication ns
-                 (fn [] (erlang/send parent [:publication-inflight])
+                 (fn [] (ec.runtime.process/send parent [:publication-inflight])
                    (receive [:publication-release] :ok (after 5000 :timeout))))
-               (erlang/send parent [:publication-finished])))]
+               (ec.runtime.process/send parent [:publication-finished])))]
   (try
    (is (= :ready (receive [:publication-inflight] :ready (after 5000 :timeout))))
    (is (nil? (publication/snapshot ns "choose")))
-   (erlang/send child [:publication-release])
+   (ec.runtime.process/send child [:publication-release])
    (is (= :done (receive [:publication-finished] :done (after 5000 :timeout))))
    (is (some? (publication/snapshot ns "choose")))
    (finally (when (Process/alive? child) (Process/exit child :kill))))))
@@ -114,13 +114,13 @@
    (is (= 29 (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! ns "choose") (list 1 2)))))))
 
 (deftest aot-publication-names-the-loaded-stabilized-bodies
- (let [ns (str "publication.aot.p" (erlang/unique_integer (list :positive)))
-       dir (str (System/tmp_dir!) "/publication-aot-" (erlang/unique_integer (list :positive)))]
+ (let [ns (str "publication.aot.p" (ec.runtime.system/unique-id (list :positive)))
+       dir (str (System/tmp_dir!) "/publication-aot-" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (BeamLisp.AOT/compile_source (str "(ns " ns ") (defn choose [a b] b)")
        (list (tuple :output_dir dir)))
    (let [snapshot (publication/snapshot ns "choose")
-         actual (erlang/apply (BeamLisp.Emit/module_for ns) :__bl_ns_defs__ (list))]
+         actual (ec.runtime.invoke/apply (BeamLisp.Emit/module_for ns) :__bl_ns_defs__ (list))]
     (is (some? snapshot))
     (is (= :bound (get-in snapshot [:execution :status])))
     (is (= {:kind :fixed :count 2} (:arity (first (get-in snapshot [:execution :entries])))))
@@ -132,7 +132,7 @@
 (deftest metadata-cannot-borrow-valid-body-bytes-for-fictional-ir
  (let [ns (fixture) original (BeamLisp.Env/ns_defs ns)
        entry (first (get original "choose"))
-       fake (erlang/setelement 4 entry (assoc (elem entry 3) :body (BeamLisp.Emit/lit 99)))]
+       fake (ec.core.tuple/replace-at-1 4 entry (assoc (elem entry 3) :body (BeamLisp.Emit/lit 99)))]
   (try
    (BeamLisp.Env/put_ns_defs ns (assoc original "choose" (list fake)))
    (is (= 1 (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! ns "choose") (list 1 2))))
@@ -141,13 +141,13 @@
 
 
 (deftest publication-roots-stay-small-and-retire-definition-owned-evidence
- (let [ns (str "publication.rows.p" (erlang/unique_integer (list :positive)))
+ (let [ns (str "publication.rows.p" (ec.runtime.system/unique-id (list :positive)))
        payload (apply str (repeat 512 "x")) sizes (atom [])]
   (doseq [n (range 32)]
    (env/eval (str "(ns " ns ") (defn f" n " [x] [x \"" payload "\"])"))
    (let [root (elem (BeamLisp.Env/lookup (tuple :emitted_publication ns)) 1)]
     (is (= #{:version :module :md5} (set (keys root))))
-    (swap! sizes conj (erlang/external_size root))))
+    (swap! sizes conj (ec.data.bytes/encoded-size root))))
   (is (= (first @sizes) (last @sizes)))
   (is (< (last @sizes) 1024))
   (is (= 32 (count (BeamLisp.Env/match_own
@@ -172,29 +172,29 @@
             :last-root-bytes (last @sizes) :remaining-definition-rows 31})))
 
 (deftest cold-receipts-are-compact-without-compressing-hot-registry-values
- (let [ns (str "publication.storage.p" (erlang/unique_integer (list :positive)))
+ (let [ns (str "publication.storage.p" (ec.runtime.system/unique-id (list :positive)))
        _ (env/eval (str "(ns " ns ") (defn fixture [x] [" (String/duplicate "x " 1024) "])"))
        key (tuple :emitted_definition ns "fixture") stored (elem (BeamLisp.Env/lookup key) 1)
        data (BeamLisp.Env/emitted_definition_data stored)]
   (is (= false (ets/info :beam_lisp_vars :compressed)))
   (is (= 3 (:version stored)))
   (is (= 2 (:version data)))
-  (let [retained (+ (* 8 (erts_debug/flat_size stored)) (erlang/byte_size (:data stored)))
+  (let [retained (+ (* 8 (erts_debug/flat_size stored)) (ec.str/byte-size (:data stored)))
         expanded (* 8 (erts_debug/flat_size data))]
    (is (< retained (quot expanded 4)))
    (println "cold-definition-storage-bytes" {:expanded expanded :retained retained}))
   (is (some? (publication/snapshot ns "fixture")))
-  (is (erlang/=:= stored (:receipt (publication/snapshot ns "fixture"))))
+  (is (ec.core.compare/= stored (:receipt (publication/snapshot ns "fixture"))))
   (let [before (publication/snapshot ns "fixture")]
    (try
-    (BeamLisp.Env/put_key key (assoc stored :data (erlang/list_to_binary (list 131 80 255 255 255 255))))
+    (BeamLisp.Env/put_key key (assoc stored :data (ec.data.bytes/from-iolist (list 131 80 255 255 255 255))))
     (is (nil? (publication/snapshot ns "fixture")))
     (is (not (publication/valid? before)))
     (finally (BeamLisp.Env/put_key key stored))))
   (is (some? (publication/snapshot ns "fixture")))))
 
 (deftest invalid-compact-storage-refuses-before-unbounded-materialization
- (doseq [data [nil "" (erlang/list_to_binary (list 131 80))
-               (erlang/list_to_binary (list 131 80 255 255 255 255))]]
+ (doseq [data [nil "" (ec.data.bytes/from-iolist (list 131 80))
+               (ec.data.bytes/from-iolist (list 131 80 255 255 255 255))]]
   (is (thrown? (BeamLisp.Env/emitted_definition_data {:version 3 :data data}))))
- (is (thrown? (BeamLisp.Env/emitted_definition_data {:version 3 :data (erlang/term_to_binary {}) :extra true}))))
+ (is (thrown? (BeamLisp.Env/emitted_definition_data {:version 3 :data (ec.data.bytes/term-encode {}) :extra true}))))

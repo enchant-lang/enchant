@@ -40,10 +40,10 @@
 (deftest concurrent-requests-never-lose-a-count
   (testing "200 processes begin at once; a read-then-write counter would drop some"
     (let [base (idle/running)
-          me (erlang/self)
+          me (ec.runtime.process/self)
           n 200]
       (doseq [_ (range n)]
-        (spawn (fn [] (idle/begin!) (erlang/send me :began))))
+        (spawn (fn [] (idle/begin!) (ec.runtime.process/send me :began))))
       (doseq [_ (range n)] (receive :began :ok (after 10000 :timeout)))
       (is (= (+ base n) (idle/running)) "every begin was counted")
       (doseq [_ (range n)] (idle/end!))
@@ -104,7 +104,7 @@
 ;; ── what keeps a VM alive: work, not furniture ──────────────────────────────
 
 (defn- project [name]
-  (let [root (str "/tmp/bl-idle-" name "-" (erlang/apply :erlang :unique_integer (list (to-list [:positive]))))]
+  (let [root (str "/tmp/bl-idle-" name "-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! (str root "/priv/boot"))
     (File/write! (str root "/priv/boot/core.bl") "")
     (File/write! (str root "/env.bl") (str "{:name \"" name "\"}"))
@@ -128,7 +128,7 @@
           p (owner/spawn (:id vm) :serve (fn [] (Process/sleep 5000)))]
       (try
         (is (= 1 (count (idle/active-members (:id vm)))) "the serve counts, the index does not")
-        (finally (erlang/exit p :kill) (vmr/close root))))))
+        (finally (ec.runtime.process/exit p :kill) (vmr/close root))))))
 
 (deftest the-furniture-roles-are-a-named-table
   (is (contains? idle/FURNITURE-ROLES :index))
@@ -137,7 +137,7 @@
 
 (deftest racing-first-requests-all-land-in-one-counter
   (testing "the cell is created once however many requests arrive first together"
-    (erlang/apply :persistent_term :erase (list idle/PT-IN-FLIGHT))
+    (ec.runtime.invoke/apply :persistent_term :erase (list idle/PT-IN-FLIGHT))
     (let [n 64
           fs (doall (map (fn [_] (future (idle/begin!))) (range n)))]
       (doseq [f fs] (deref f))

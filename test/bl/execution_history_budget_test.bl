@@ -17,7 +17,7 @@
      ;; computes its ceiling. Its replacement models unrelated reclamation;
      ;; no counter or native admission result is mocked.
      (Process/put :history-budget-occupancy
-      (BeamLisp.LazyMemo/create_ref (erlang/make_tuple 262144 7)))
+      (BeamLisp.LazyMemo/create_ref (ec.core.tuple/filled 262144 7)))
      (BeamLisp.TestRT/clear_registry)
      (BeamLisp.TestRT/declarations
       #(BeamLisp.Compiler/eval_string

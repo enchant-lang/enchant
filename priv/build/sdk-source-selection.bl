@@ -14,7 +14,7 @@
             metadata (or (rn/node-pos binding) {})
             interop (:interop metadata)
             javascript? (or (= true (:js metadata)) (= :javascript interop)
-                            (and (erlang/is_tuple interop)
+                            (and (ec.core.type/tuple? interop)
                                  (= :keyword (rn/node-tag (rn/node-form interop)))
                                  (= "javascript" (rn/node-name (rn/node-form interop)))))]
         {:namespace namespace :target (cond javascript? :javascript (= true (:native metadata)) :native :else :beam)

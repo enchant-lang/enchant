@@ -21,7 +21,7 @@
 
 (defn- in-tmp [name source fun]
   (let [path (Path/join (System/tmp_dir!)
-                        (str "bl_loc_" (erlang/unique_integer (list :positive)) "_" name))]
+                        (str "bl_loc_" (ec.runtime.system/unique-id (list :positive)) "_" name))]
     (File/write! path source)
     (try (fun path)
          (finally (File/rm path)))))
@@ -31,12 +31,12 @@
 ; namespace module — that is the user's code.
 (defn- user-frame [stack]
   (first (filter (fn [fr]
-                   (and (erlang/is_tuple fr)
-                        (= 4 (erlang/tuple_size fr))
-                        (let [mod (erlang/element 1 fr)]
-                          (and (erlang/is_atom mod)
+                   (and (ec.core.type/tuple? fr)
+                        (= 4 (ec.core.tuple/size fr))
+                        (let [mod (ec.core.tuple/element-at-1 1 fr)]
+                          (and (ec.core.type/atom? mod)
                                (starts-with? (Atom/to_string mod) "Elixir.BeamLisp.Ns.")
-                               (some? (Keyword/get (erlang/element 4 fr) :file nil))))))
+                               (some? (Keyword/get (ec.core.tuple/element-at-1 4 fr) :file nil))))))
                  stack)))
 
 (defn- run-forms [path]
@@ -56,7 +56,7 @@
         (let [stack (try (do (run-forms path) nil) (catch _e __STACKTRACE__))
               frame (user-frame stack)]
           (is (some? frame) (str "no generated-namespace frame in: " (pr-str stack)))
-          (let [loc (erlang/element 4 frame)]
+          (let [loc (ec.core.tuple/element-at-1 4 frame)]
             (is (= path (String.Chars/to_string (Keyword/get loc :file nil))))
             ; `(+ y nil)` is on line 4 — not line 2 where the defn opens, and
             ; not line 1. Per-expression accuracy is the whole point.
@@ -88,7 +88,7 @@
         (let [stack (try (do (run-forms path) nil) (catch _e __STACKTRACE__))
               frame (user-frame stack)]
           (is (some? frame))
-          (is (= 4 (Keyword/get (erlang/element 4 frame) :line nil))))))))
+          (is (= 4 (Keyword/get (ec.core.tuple/element-at-1 4 frame) :line nil))))))))
 
 (deftest a-form-with-no-position-metadata-still-compiles
   ; Forms built at runtime by a macro carry no wrapper. Position is
@@ -107,7 +107,7 @@
     (in-tmp "aotloc.bl" source
       (fn [path]
         (let [out (Path/join (System/tmp_dir!)
-                             (str "bl_aot_" (erlang/unique_integer (list :positive))))]
+                             (str "bl_aot_" (ec.runtime.system/unique-id (list :positive))))]
           (File/mkdir_p! out)
           (try
             (BeamLisp.AOT/compile_file path (list (tuple :output_dir out)))
@@ -117,9 +117,9 @@
               ; artifact rather than trusting the in-memory module. Release
               ; beams carry no abstract code, so use the compile-info chunk,
               ; which records the source path the compiler was given.
-              (let [r (erlang/apply :beam_lib :chunks
-                                    (list (erlang/binary_to_list beam) (list :compile_info)))
-                    info (Keyword/get (erlang/element 2 (erlang/element 2 r)) :compile_info)
+              (let [r (ec.runtime.invoke/apply :beam_lib :chunks
+                                    (list (ec.data.bytes/to-list beam) (list :compile_info)))
+                    info (Keyword/get (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 r)) :compile_info)
                     source-attr (String.Chars/to_string (Keyword/get info :source nil))]
                 (is (= path source-attr)
                     (str "expected the .beam to name " path ", got: " source-attr))))

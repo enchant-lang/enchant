@@ -1,11 +1,11 @@
 (ns bl.native-declarations)
 
 (defn- matches? [pattern value limit]
-  (and (string? value) (<= (erlang/byte_size value) limit)
+  (and (string? value) (<= (ec.str/byte-size value) limit)
        (Regex/match? (Regex/compile! pattern) value)))
 
 (defn- member? [value]
-  (and (string? value) (<= (erlang/byte_size value) 4096)
+  (and (string? value) (<= (ec.str/byte-size value) 4096)
        (or (= "." value)
            (and (not= "" value)
                 (every? (fn [part]
@@ -19,8 +19,8 @@
       (map (fn [key] (str "native declaration unknown key " key))
            (remove (fn [key] (contains? required key)) (keys value)))
       (when-not (and (string? (:source value)) (not= "" (:source value))
-                     (<= (erlang/byte_size (:source value)) 4096)
-                     (not (String/contains? (:source value) (erlang/list_to_binary (list 0)))))
+                     (<= (ec.str/byte-size (:source value)) 4096)
+                     (not (String/contains? (:source value) (ec.data.bytes/from-iolist (list 0)))))
         ["native declaration :source must be a nonempty path"])
       (when-not (member? (:member value))
         ["native declaration :member must be . or a bounded normalized relative package directory"])
@@ -29,8 +29,8 @@
       (when-not (matches? "^[A-Za-z_][A-Za-z0-9_]*\\z" (:crate value) 128)
         ["native declaration :crate must be a bounded Rust identifier"])
       (when-not (and (string? (:abi value)) (not= "" (:abi value))
-                     (<= (erlang/byte_size (:abi value)) 128)
-                     (not (String/contains? (:abi value) (erlang/list_to_binary (list 0)))))
+                     (<= (ec.str/byte-size (:abi value)) 128)
+                     (not (String/contains? (:abi value) (ec.data.bytes/from-iolist (list 0)))))
         ["native declaration :abi must be a nonempty bounded ABI label"])))))
 
 (defn normalize

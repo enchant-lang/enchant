@@ -31,14 +31,14 @@
   (let [workers (for [_ (range 3)]
                   (Task/async
                     (fn []
-                      (let [t0 (erlang/monotonic_time :microsecond)
+                      (let [t0 (ec.core.time/monotonic-time :microsecond)
                             count (BeamLisp.LazySeq/count
                                     (BeamLisp.Ns.Rt/map inc
                                                         (to-list (range 1 (inc size)))))]
                         (when (not= count size)
                           (throw (ex-info "incorrect traversal count"
                                           {:elements size :count count})))
-                        (- (erlang/monotonic_time :microsecond) t0)))))]
+                        (- (ec.core.time/monotonic-time :microsecond) t0)))))]
     (let [samples (vec (map (fn [t] (Task/await t 60000)) workers))]
       (println (assoc {:elements size :samples_us samples}
                       :median_us (median3 samples))))))

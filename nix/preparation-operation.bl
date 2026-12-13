@@ -26,7 +26,7 @@
 (defn- encode-json! [value] (Jason/encode! (json-native value)))
 
 (defn- refuse! [message] (throw (ex-info message {:kind :artifact-job-refused})))
-(defn- raw-env [key] (erlang/apply :Elixir.System :get_env (list key)))
+(defn- raw-env [key] (ec.runtime.invoke/apply :Elixir.System :get_env (list key)))
 (defn- sha [bytes] (String/downcase (Base/encode16 (crypto/hash :sha256 bytes))))
 (defn- store? [path]
   (and (string? path) (Regex/match? #"^/nix/store/[0-9a-z]{32}-[^/]+$" path)))
@@ -37,7 +37,7 @@
     (refuse! "Unknown or missing preparation fields")) value)
 (defn- relative? [path]
   (and (string? path) (< 0 (count path) 4097) (not= :absolute (Path/type path))
-       (not (String/contains? path (erlang/list_to_binary (list 0))))
+       (not (String/contains? path (ec.data.bytes/from-iolist (list 0))))
        (not (some #(contains? #{"" "." ".."} %) (String/split path "/")))))
 (defn- application-relative? [path] (or (= path ".") (relative? path)))
 (defn- identity [path]
@@ -60,8 +60,8 @@
                 (not (some #(= ".." %) (String/split directory "/"))))
     (refuse! "Private absolute preparation directory required"))
   (let [path (Path/expand directory) info (File/lstat! path)]
-    (when-not (and (= :directory (:type info)) (= (:uid (File/stat! "/proc/self")) (:uid info)) (= 0 (erlang/band (:mode info) 63))
-                  (not= 0 (erlang/band (:mode info) 128)))
+    (when-not (and (= :directory (:type info)) (= (:uid (File/stat! "/proc/self")) (:uid info)) (= 0 (ec.core.number/bit-and (:mode info) 63))
+                  (not= 0 (ec.core.number/bit-and (:mode info) 128)))
       (refuse! "Preparation directory must be private and owner-writable")) path))
 (defn- bounded! [path limit]
   (let [info (File/lstat! path)]
@@ -72,7 +72,7 @@
 (defn- owned! [path limit]
   (let [info (File/lstat! path) stamp (identity path)]
     (when-not (and (= :regular (:type info)) (= (:uid (File/stat! "/proc/self")) (:uid info))
-                  (= 0 (erlang/band (:mode info) 63)))
+                  (= 0 (ec.core.number/bit-and (:mode info) 63)))
       (refuse! "Preparation file is not private to the current operator"))
     (let [body (bounded! path limit)]
       (when-not (= stamp (identity path)) (refuse! "Preparation file changed during read")) body)))
@@ -113,7 +113,7 @@
                    (failure-causes (File/read! path)) [])
           text (Enum/join causes "\n  ")]
       (if (empty? causes) ""
-        (str "\n  " (if (< failure-cap (erlang/byte_size text)) (erlang/binary_part text 0 failure-cap) text))))
+        (str "\n  " (if (< failure-cap (ec.str/byte-size text)) (ec.str/binary-part text 0 failure-cap) text))))
     (catch error "")))
 (defn- ended-message [directory status]
   (str "Preparation ended " (get status "status") ": " (get status "error")
@@ -284,7 +284,7 @@
   (validate-record! loaded ctx id
     (owned-json! (Path/join (state-path (:directory loaded)) (str "ledger/jobs/" id ".json")) operation-limit)))
 (defn- tokens [pid]
-  (try (String/split (bounded! (str "/proc/" pid "/cmdline") 65536) (erlang/list_to_binary (list 0)))
+  (try (String/split (bounded! (str "/proc/" pid "/cmdline") 65536) (ec.data.bytes/from-iolist (list 0)))
        (catch error nil)))
 (defn- sequence? [argv expected]
   (and argv (boolean (some #(= (vec expected) (vec (take (count expected) (drop % argv))))

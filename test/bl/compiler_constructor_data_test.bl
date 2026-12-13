@@ -24,12 +24,12 @@
   (is (= 0 @calls))))
 
 (deftest private-capsules-require-exact-frame-and-existing-index-before-storage-traversal
- (let [frame (tuple :constructor-machine-frame (erlang/make_ref))
+ (let [frame (tuple :constructor-machine-frame (ec.runtime.process/make-ref))
        capsule (maps/from_list (list (tuple :__struct__ :Elixir.BeamLisp.LazySeq)
                      (tuple :constructor-frame frame) (tuple :constructor-id 1)))
        witness {:callables {} :recipe-frame frame :recipes {1 {:kind :thunk}}}]
   (is (pos? (:nodes (cost [capsule] witness))))
-  (is (= :foreign-struct (reason #(cost [(Map/put capsule :constructor-frame (erlang/make_ref))] witness))))
+  (is (= :foreign-struct (reason #(cost [(Map/put capsule :constructor-frame (ec.runtime.process/make-ref))] witness))))
   (is (= :foreign-struct (reason #(cost [(Map/put capsule :constructor-id 2)] witness))))
   (is (= :foreign-struct (reason #(cost [(Map/put capsule :extra :field)] witness))))
   (is (= :foreign-struct (reason #(BeamLisp.CompilerData/check_first_order! [capsule]))))))
@@ -37,24 +37,24 @@
 (deftest internal-tuples-still-refuse-resources-and-foreign-protocol-objects
  (let [witness (proof {}) calls (atom 0)
        foreign (lazy-seq (swap! calls inc) (list 1))]
-  (doseq [value [[(tuple :chunk (erlang/make_ref))]
-                 [(tuple :chunk (erlang/self))]
+  (doseq [value [[(tuple :chunk (ec.runtime.process/make-ref))]
+                 [(tuple :chunk (ec.runtime.process/self))]
                  [foreign]
                  [(maps/put :__struct__ :Elixir.File.Stream {:path "unused"})]]]
    (is (some? (reason #(cost value witness)))))
   (is (= 0 @calls))))
 
 (deftest same-canonical-storage-checks-protect-internal-vector-and-set-data
- (let [witness (proof {}) value (vec (range 33)) items (erlang/map_get :items value)
+ (let [witness (proof {}) value (vec (range 33)) items (ec.core.map/lookup :items value)
        root (elem items 3) leaf (elem root 0)
-       bad-root (erlang/setelement 2 (erlang/setelement 1 root nil) leaf)
-       bad (maps/put :items (erlang/setelement 4 items bad-root) value)]
+       bad-root (ec.core.tuple/replace-at-1 2 (ec.core.tuple/replace-at-1 1 root nil) leaf)
+       bad (maps/put :items (ec.core.tuple/replace-at-1 4 items bad-root) value)]
   (is (= :vector-placement (reason #(cost bad witness)))))
  (doseq [value [(maps/put :items (fn [] nil) [])
                 (maps/put :extra :bad [])
                 (maps/put :__struct__ :Elixir.BeamLisp.Set {:members (fn [] nil)})
                 (maps/put :__struct__ :Elixir.BeamLisp.Set
-                 {:members (maps/put :__struct__ :Elixir.MapSet {:map {(erlang/make_ref) []}})})]]
+                 {:members (maps/put :__struct__ :Elixir.MapSet {:map {(ec.runtime.process/make-ref) []}})})]]
   (is (some? (reason #(cost value (proof {})))))))
 
 (deftest internal-domain-budgets-and-witness-shape-are-bounded-before-work
@@ -70,8 +70,8 @@
  (let [before (BeamLisp.LazyMemo/stats)
        result (action)
        after (BeamLisp.LazyMemo/stats)]
-  (tuple (erlang/- (maps/get :op_new after) (maps/get :op_new before))
-         (erlang/- (maps/get :op_new_fast after) (maps/get :op_new_fast before))
+  (tuple (ec.core.number/- (maps/get :op_new after) (maps/get :op_new before))
+         (ec.core.number/- (maps/get :op_new_fast after) (maps/get :op_new_fast before))
          result)))
 
 (deftest raw-public-validation-allocates-no-native-memo-resource
@@ -101,7 +101,7 @@
 (deftest rejected-storage-and-opaque-leaves-allocate-no-native-memo-resource
  (let [witness (proof {})
        values (list (maps/put :items (fn [] :never) [])
-                    (tuple :opaque (erlang/make_ref))
+                    (tuple :opaque (ec.runtime.process/make-ref))
                     (maps/put :__struct__ :Elixir.File.Stream {:path "unused"}))
        validate (fn []
                   (Enum/map values (fn [value] (reason #(cost value witness)))))

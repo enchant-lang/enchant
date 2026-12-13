@@ -30,20 +30,20 @@
 ;; a T1 watch that forwards its change vector to `me`
 (defn- watch-t1 [conn pattern me]
   (datom.watch/watch conn pattern
-    (fn [changes] (erlang/send me [:cb changes]))))
+    (fn [changes] (ec.runtime.process/send me [:cb changes]))))
 
 ;; a T2a watch that forwards its diff to `me`
 (defn- watch-t2a
   ([conn query me] (watch-t2a conn query [] me))
   ([conn query inputs me]
    (datom.watch/watch conn query inputs
-     (fn [d] (erlang/send me [:cb d])))))
+     (fn [d] (ec.runtime.process/send me [:cb d])))))
 
 ;; ── invariant 1: filter soundness (no false positives) ──────────────
 
 (deftest a-pattern-watch-fires-only-on-a-match
   (let [conn (order-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         w (watch-t1 conn '[?e :order/status :shipped] me)]
     (Process/sleep 30)
     ; a non-matching status must NOT fire
@@ -61,7 +61,7 @@
 
 (deftest a-watch-sees-retractions-not-only-assertions
   (let [conn (order-conn)
-        me (erlang/self)]
+        me (ec.runtime.process/self)]
     ; establish a :shipped fact
     (datom/transact! conn [{:db/id -1 :order/id 1 :order/status :shipped}])
     (def o1 (datom/lookup-ref (datom/db conn) [:order/id 1]))
@@ -81,7 +81,7 @@
 
 (deftest a-query-watch-diff-agrees-with-the-engine
   (let [conn (order-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         q '[:find ?id :where [?e :order/status :shipped] [?e :order/id ?id]]
         w (watch-t2a conn q me)]
     (Process/sleep 30)
@@ -104,7 +104,7 @@
 
 (deftest a-query-watch-ignores-an-unrelated-commit
   (let [conn (order-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         ; interest reads only :order/status and :order/id
         q '[:find ?id :where [?e :order/status :shipped] [?e :order/id ?id]]
         w (watch-t2a conn q me)]
@@ -125,7 +125,7 @@
                [{:db/ident :doc/id :db/valueType :db.type/long
                  :db/unique :db.unique/identity}
                 {:db/ident :doc/embedding :db/valueType :db.type/vector}])
-        me (erlang/self)
+        me (ec.runtime.process/self)
         ; a corpus already present, far from the query vector
         _ (datom/transact! conn [{:db/id -1 :doc/id 1
                                   :doc/embedding (datom.vector/embedding [0.0 0.0 1.0])}])
@@ -154,7 +154,7 @@
 
 (deftest unwatch-stops-a-watch
   (let [conn (order-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         w (watch-t1 conn '[?e :order/status :shipped] me)]
     (Process/sleep 30)
     (datom/transact! conn [{:db/id -1 :order/id 1 :order/status :shipped}])
@@ -207,7 +207,7 @@
 
 (deftest a-watch-over-a-rule-and-a-not-join-reads-the-whole-query
   (let [conn (mount-conn)
-        me (erlang/self)]
+        me (ec.runtime.process/self)]
     ; root ← sub ← a(r1, with a job recorded for r1); b(r2) under nothing
     (datom/transact! conn [{:db/id -1 :f/key "root"} {:db/id -2 :m/root -1}
                            {:db/id -3 :f/key "sub" :f/parent -1}])
@@ -236,7 +236,7 @@
 
 (deftest an-attribute-read-only-inside-not-fires
   (let [conn (mount-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         q '[:find ?e :where [?e :w/topic :x] [:not [?e :w/label "done"]]]]
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
     (let [e1 (ent conn :w/topic :x)
@@ -250,7 +250,7 @@
 
 (deftest an-attribute-read-only-inside-or-fires
   (let [conn (mount-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         q '[:find ?e :where [?e :w/topic :x]
                          [:or [?e :w/label "hot"] [?e :w/flag true]]]]
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
@@ -265,7 +265,7 @@
 
 (deftest an-attribute-read-only-inside-a-rule-body-fires
   (let [conn (mount-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         rules '[[(flagged ?e) [?e :w/flag true]]]
         q '[:find ?e :in $ % :where [?e :w/topic :x] (flagged ?e)]]
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
@@ -300,7 +300,7 @@
 (deftest a-computed-relations-declared-reads-reach-the-prefilter
   (register-label-relations!)
   (let [conn (mount-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         q '[:find ?e :where [?e :w/topic :x] [?e :~labelled ?v]]]
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
     (let [e1 (ent conn :w/topic :x)
@@ -316,7 +316,7 @@
 (deftest a-computed-relation-without-reads-is-always-relevant
   (register-label-relations!)
   (let [conn (mount-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         q '[:find ?e :where [?e :w/topic :x] [?e :~unread ?v]]]
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
     (let [e1 (ent conn :w/topic :x)
@@ -332,7 +332,7 @@
 
 (deftest a-variable-attribute-is-always-relevant
   (let [conn (mount-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         w (watch-t2a conn '[:find ?e :where [?e ?a :x]] me)]
     (Process/sleep 30)
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
@@ -342,7 +342,7 @@
 
 (deftest the-prefilter-still-prefilters
   (let [conn (mount-conn)
-        me (erlang/self)]
+        me (ec.runtime.process/self)]
     (datom/transact! conn [{:db/id -1 :f/key "root"} {:db/id -2 :m/root -1}])
     (let [root (ent conn :f/key "root")
           m (ent conn :m/root root)

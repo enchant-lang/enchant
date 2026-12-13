@@ -42,7 +42,7 @@
          live (BeamLisp.AOT/decode_sdk_image_metadata! identity row bytes)]
     (is (= (:sha256 row) (:sha256 entry)) identity)
     (is (= (crypto/hash :sha256 bytes) (:sha256 entry)) identity)
-    (is (= live (erlang/binary_to_term (:decoded entry))) identity)))
+    (is (= live (ec.data.bytes/term-decode (:decoded entry))) identity)))
   ;; At least one forwarder (the disassembly-derived routes) is in the sample set.
   (is (some (fn [identity] (= :mutable-forwarder (:role (get inv identity)))) (keys rows)))))
 
@@ -64,7 +64,7 @@
 
 (deftest a-table-written-by-other-code-is-refused
  (let [table {:version 1 :compiler-key (BeamLisp.AOTCache/compiler_key)
-              :decoder (erlang/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) :rows {}}]
+              :decoder (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) :rows {}}]
   (is (BeamLisp.AOT/valid_image_table? table))
   (is (not (BeamLisp.AOT/valid_image_table? (assoc table :version 2))))
   (is (not (BeamLisp.AOT/valid_image_table? (assoc table :compiler-key "stale"))))
@@ -73,12 +73,12 @@
   (is (not (BeamLisp.AOT/valid_image_table? :not-a-table)))))
 
 (deftest a-writable-path-is-never-read
- (let [dir (Path/join (System/tmp_dir!) (str "bl-image-metadata-" (erlang/unique_integer (list :positive))))
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-image-metadata-" (ec.runtime.system/unique-id (list :positive))))
        path (Path/join dir "image-metadata.term")]
   (try
    (File/mkdir_p! dir)
-   (File/write! path (erlang/term_to_binary {:version 1 :compiler-key (BeamLisp.AOTCache/compiler_key)
-                                            :decoder (erlang/apply :Elixir.BeamLisp.AOT :module_info (list :md5))
+   (File/write! path (ec.data.bytes/term-encode {:version 1 :compiler-key (BeamLisp.AOTCache/compiler_key)
+                                            :decoder (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5))
                                             :rows {}}))
    (is (nil? (BeamLisp.AOT/sealed_image_table_at path)))
    (finally (File/rm_rf! dir)))))

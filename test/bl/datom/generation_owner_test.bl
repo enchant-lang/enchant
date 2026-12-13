@@ -10,7 +10,7 @@
            :files ["config.json"] :directories ["empty"]})
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn native-refused? [value]
- (and (erlang/is_tuple value) (= 2 (erlang/tuple_size value)) (= :error (elem value 0))))
+ (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :error (elem value 0))))
 (defn close [directory] (try (fs/close! directory) (catch _ nil)))
 (defn fixture-at [parent populate]
  (let [original (str parent "/original")
@@ -32,7 +32,7 @@
   (let [error (kind #(generation/release! owner))]
    (when error
     (when (= 0 left) (throw (ex-info "generation engine did not retire" {:kind error})))
-    (erlang/garbage_collect) (Process/sleep 10) (recur (dec left))))))
+    (ec.runtime.system/collect) (Process/sleep 10) (recur (dec left))))))
 
 (defn activation [app root]
  (let [ready (Jason/decode! (journal/read-file root "READY.json" journal/LIMIT))
@@ -162,9 +162,9 @@
    (let [f (blob/-blob-import bs input {:media-type "text/plain"}) pin (blob/retain! bs)]
     (try
      (is (= (file/sha256 bytes) (:sha f)))
-     (is (= (erlang/byte_size bytes) (:size f)))
+     (is (= (ec.str/byte-size bytes) (:size f)))
      (is (= "text/plain" (:media-type f)))
-     (is (= bytes (erlang/iolist_to_binary (to-list (blob/stream bs (:sha f))))))
+     (is (= bytes (ec.data.bytes/from-iolist (to-list (blob/stream bs (:sha f))))))
      (is (= :blob-retention-active (kind #(blob/-blob-delete bs sha))))
      (finally (blob/release! bs pin)))
     (is (= f (blob/-blob-import bs input {:media-type "text/plain"})))
@@ -245,13 +245,13 @@
 
 (deftest application-and-every-closed-store-remain-owned-through-native-worker-retirement
  (let [{:keys [app root]} (fixture) owner (generation/claim! app root spec)
-       parent (erlang/self) tag (erlang/make_ref) path (str (:path root) "/control.fjall")
-       monitored (erlang/spawn_monitor
+       parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref) path (str (:path root) "/control.fjall")
+       monitored (ec.runtime.process/start-monitored
         (fn []
          (let [store (fj/open path) before (fj/raw-get store l/TX-KEY)]
-          (erlang/send parent [tag :opened (s/-get store l/TX-KEY)])
+          (ec.runtime.process/send parent [tag :opened (s/-get store l/TX-KEY)])
           (receive [reply :finish] :when (= reply tag) nil)
-          (erlang/send parent [tag :readonly
+          (ec.runtime.process/send parent [tag :readonly
            [(kind #(s/-put store l/TX-KEY 2000000))
             (kind #(s/-delete store l/TX-KEY))
             (native-refused? (BeamLisp.Native.Datom.StoreFjall/fjall_put (:handle store) l/TX-KEY before))
@@ -270,7 +270,7 @@
    (is (= :offline-filesystem-refused
           (kind #(fs/child! (fs/child! root "libraries") "a.fjall" {:lock true}))))
    (is (= :offline-filesystem-refused (kind #(fs/put! root "readonly" nil "changed"))))
-   (erlang/send pid [tag :finish])
+   (ec.runtime.process/send pid [tag :finish])
    (receive [reply :readonly values] :when (= reply tag)
     (is (= [:native-store-operation-failed :native-store-operation-failed true true true true 1000031] values))
     (after 30000 (throw (ex-info "generation worker did not report" {}))))
@@ -279,7 +279,7 @@
    (release-closed! owner)
    (is (try (fj/open path) false (catch _ true)))
    (is (fs/close! root)) (is (fs/close! app))
-   (finally (erlang/send pid [tag :finish]) (try (generation/release! owner) (catch _ nil)) (close root) (close app)))))
+   (finally (ec.runtime.process/send pid [tag :finish]) (try (generation/release! owner) (catch _ nil)) (close root) (close app)))))
 
 (deftest copied-flags-or-derived-capabilities-cannot-substitute-for-independent-root-claims
  (let [{:keys [app root]} (fixture)
@@ -301,10 +301,10 @@
 
 (deftest a-checkpoint-retains-generation-custody-after-the-opening-worker-exits
  (let [{:keys [app root]} (fixture) owner (generation/claim! app root spec)
-       parent (erlang/self) tag (erlang/make_ref) path (str (:path root) "/control.fjall")
-       monitored (erlang/spawn_monitor
+       parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref) path (str (:path root) "/control.fjall")
+       monitored (ec.runtime.process/start-monitored
         (fn [] (let [store (fj/open path)]
-                 (erlang/send parent [tag (s/capture-checkpoint! store)]))))
+                 (ec.runtime.process/send parent [tag (s/capture-checkpoint! store)]))))
        pid (elem monitored 0) monitor (elem monitored 1)]
   (try
    (receive [reply cursor] :when (= reply tag)
@@ -335,7 +335,7 @@
      (is (blob/-blob-has? bs sha))
      (is (= #{(file/sha256 "current attachment") (file/sha256 "historical attachment")}
             (set (blob/-blob-shas bs))))
-     (is (= "current attachment" (erlang/iolist_to_binary (to-list (blob/stream same sha)))))
+     (is (= "current attachment" (ec.data.bytes/from-iolist (to-list (blob/stream same sha)))))
      (is (nil? (blob/-blob-get bs missing)))
      (is (nil? (blob/stream bs missing)))
      (is (not (blob/-blob-has? empty missing)))
@@ -372,8 +372,8 @@
   (try
    (s/close bs)
    (is (= :generation-ownership-refused (kind #(generation/release! owner))))
-   (is (= [65536 65536 18928] (mapv erlang/byte_size stream)))
-   (is (= bytes (erlang/iolist_to_binary (to-list stream))))
+   (is (= [65536 65536 18928] (mapv ec.str/byte-size stream)))
+   (is (= bytes (ec.data.bytes/from-iolist (to-list stream))))
    (is (= [] (into [] empty)))
    ;; Even retained memo cells and the closed BlobFs no longer own the root.
    (is (generation/release! owner))
@@ -513,7 +513,7 @@
    ((fn []
     (let [store (fj/open path) again (fj/open path) bs (blob-fs/open (str path ".blobs")) sha (file/sha256 "dynamic")]
      (try
-      (is (= {:version 2} (s/-get store (erlang/list_to_binary (list 0 107)))))
+      (is (= {:version 2} (s/-get store (ec.data.bytes/from-iolist (list 0 107)))))
       (is (= true (s/write-admitted? store)))
       (s/-put store "owned" "new generation data")
       (is (= "new generation data" (s/-get again "owned")))
@@ -536,7 +536,7 @@
        (try
         (is (= "new generation data" (s/-get store "owned")))
         (is (= "dynamic" (blob/-blob-get bs (file/sha256 "dynamic"))))
-        (is (= {:version 2} (s/-get store (erlang/list_to_binary (list 0 107)))))
+        (is (= {:version 2} (s/-get store (ec.data.bytes/from-iolist (list 0 107)))))
         (finally (s/close bs) (s/close store))))))
      (finally (release-closed! reopened) (close (:root reopened)) (close (:app reopened)))))
    (finally (try (generation/release! owner) (catch _ nil)) (close root) (close app) (File/rm_rf! parent)))))
@@ -554,14 +554,14 @@
    (File/write! (str path "/.bl-datom-create") pending)
    ((fn [] (let [store (fj/open path)]
     (try
-     (is (= {:version 2} (s/-get store (erlang/list_to_binary (list 0 107)))))
+     (is (= {:version 2} (s/-get store (ec.data.bytes/from-iolist (list 0 107)))))
      (is (not (File/exists? (str path "/.bl-datom-create"))))
      (s/-put store "acknowledged" "retained")
      ;; A pending marker is never permission to stamp nonempty unversioned data.
-     (s/-delete store (erlang/list_to_binary (list 0 107)))
+     (s/-delete store (ec.data.bytes/from-iolist (list 0 107)))
      (s/sync! store)
      (finally (s/close store))))))
-   (erlang/garbage_collect)
+   (ec.runtime.system/collect)
    (doseq [marker [nil pending "unknown creation protocol"]]
     (when marker (File/write! (str path "/.bl-datom-create") marker))
     (let [before (File/read! (str path "/version"))]
@@ -574,7 +574,7 @@
      (File/chmod! (str fresh "/.bl-datom-create.pending") 384)
      ((fn [] (let [store (fj/open fresh)]
       (try
-       (is (= {:version 2} (s/-get store (erlang/list_to_binary (list 0 107)))))
+       (is (= {:version 2} (s/-get store (ec.data.bytes/from-iolist (list 0 107)))))
        (is (not (File/exists? (str fresh "/.bl-datom-create.pending"))))
        (is (not (File/exists? (str fresh "/.bl-datom-create"))))
        (s/-put store "after" :recovered)

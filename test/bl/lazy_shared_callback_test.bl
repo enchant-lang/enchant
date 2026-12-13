@@ -19,8 +19,8 @@
        f (fn [x] (contains? ctx x))
        small (fn [x] (inc x))
        shared (BeamLisp.LazySeq/share_callback f)]
-  (is (erlang/> (BeamLisp.LazyMemo/estimate_bytes f) 100000))
-  (is (erlang/< (BeamLisp.LazyMemo/estimate_bytes shared) 1024))
+  (is (ec.core.compare/> (BeamLisp.LazyMemo/estimate_bytes f) 100000))
+  (is (ec.core.compare/< (BeamLisp.LazyMemo/estimate_bytes shared) 1024))
   (is (identical? small (BeamLisp.LazySeq/share_callback small)))
   (is (identical? inc (BeamLisp.LazySeq/share_callback inc)))
   (is (= :k (BeamLisp.LazySeq/share_callback :k)))
@@ -51,10 +51,10 @@
 (deftest the-per-process-cache-is-bounded-and-eviction-stays-correct
  (let [ctx (big-map 5000)
        fs (mapv (fn [i] (BeamLisp.LazySeq/share_callback (fn [x] (if (contains? ctx 1) (+ x i) x)))) (range 20))]
-  (is (erlang/=< (count (erlang/get :bl_lazy_shared_keys)) 8))
+  (is (ec.core.compare/<= (count (ec.runtime.process/pdict-get :bl_lazy_shared_keys)) 8))
   (is (= (vec (range 20)) (mapv (fn [f] (f 0)) fs)))
   (is (= (vec (range 20)) @(future (mapv (fn [f] (f 0)) fs))))
-  (is (erlang/=< (count (erlang/get :bl_lazy_shared_keys)) 8))))
+  (is (ec.core.compare/<= (count (ec.runtime.process/pdict-get :bl_lazy_shared_keys)) 8))))
 
 (defn- ms [f]
  (let [t (System/monotonic_time :microsecond) _ (f)]
@@ -82,7 +82,7 @@
            "short-small" short-small "short-large" short-large
            "long-small" long-small "long-large" long-large "eager-large" eager-large)
   ;; ~63 cells: before, the large capture made this ~60 copies of a 30k map.
-  (is (erlang/< long-large (erlang/+ (erlang/+ (erlang/* 3 share) (erlang/* 3 long-small)) 5.0)))))
+  (is (ec.core.compare/< long-large (ec.core.number/+ (ec.core.number/+ (ec.core.number/* 3 share) (ec.core.number/* 3 long-small)) 5.0)))))
 
 ;; ── the same review's other reducible costs (2026-11-26) ──────────────────
 

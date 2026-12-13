@@ -33,7 +33,7 @@
 
 ; ── isolated scratch ────────────────────────────────────────────────────────
 
-(def root (str (System/tmp_dir!) "/bl_aot_repro_" (erlang/unique_integer (list :positive))))
+(def root (str (System/tmp_dir!) "/bl_aot_repro_" (ec.runtime.system/unique-id (list :positive))))
 (def src (str root "/src"))
 (def out (str root "/ebin"))
 (def manifest (str out "/compile.beam_lisp"))
@@ -82,7 +82,7 @@
 ; unique_integer, atom creation order, gensym baking.
 (defn- perturb! []
   (doseq [i (range 1 51)]
-    (String/to_atom (str "repro_perturb_atom_" i "_" (erlang/unique_integer (list :positive)))))
+    (String/to_atom (str "repro_perturb_atom_" i "_" (ec.runtime.system/unique-id (list :positive)))))
   (c/eval-string "(defmacro perturb-or [a b] `(let [t# ~a] (if t# t# ~b))) (perturb-or 1 2)"
                  (c/new-env "repro.perturb") nil)
   :ok)

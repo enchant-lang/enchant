@@ -35,7 +35,7 @@
        before "(control-spec grant spec)" after "spec"
        parameters "[pid prefix spec suffix timeout]"
        injected "[control-spec public-owner-call pid prefix spec suffix timeout]"
-       suffix (str (erlang/unique_integer (list :positive)))]
+       suffix (str (ec.runtime.system/unique-id (list :positive)))]
   (assert (= 1 (count forms)))
   (let [position (BeamLisp.FormMeta/meta (first forms))
         text (String/slice source (:offset position) (- (:end-offset position) (:offset position)))]
@@ -80,10 +80,10 @@
     (is (= 1 (:version (ev/status @p))))
     (reset! grant (g/with! fresh #(BeamLisp.Env/begin_owner_transition! @p)))
     (doseq [callback (mapv #(get candidate %) [:handler :accept? :check-state :migrate-state :upcast])]
-     (is (= :external (elem (erlang/fun_info callback :type) 1)))
-     (let [mfa (tuple (elem (erlang/fun_info callback :module) 1)
-                      (elem (erlang/fun_info callback :name) 1)
-                      (elem (erlang/fun_info callback :arity) 1))]
+     (is (= :external (elem (ec.runtime.invoke/function-info callback :type) 1)))
+     (let [mfa (tuple (elem (ec.runtime.invoke/function-info callback :module) 1)
+                      (elem (ec.runtime.invoke/function-info callback :name) 1)
+                      (elem (ec.runtime.invoke/function-info callback :arity) 1))]
       (is (= 1 (erlang/trace_pattern mfa true (list :call_count))))
       (swap! tracked conj mfa)))
     (let [raw (outcome #(call-probe historical))

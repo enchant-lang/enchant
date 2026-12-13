@@ -21,7 +21,7 @@
    (is (nil? (g/native-retirement-outcome a)))
    (swap! (:state a) assoc :retired true)
    (is (nil? (g/native-retirement-outcome a)))
-   (is (every? erlang/module_loaded (:modules a)))
+   (is (every? ec.runtime.invoke/loaded? (:modules a)))
    (is (= :retired (:status (g/retire! a))))
    (is (= :native-retired (:status (g/native-retirement-outcome a))))
    (is (= :complete (:phase (g/native-retirement-outcome a))))
@@ -30,7 +30,7 @@
 
 (deftest accepted-plain-child-keeps-conn-retirement-proof-unissued-until-native-drain
  (let [a (graph "retirement-outcome-child")
-       child (g/invoke! a "retirement.native/start" [(erlang/self)])
+       child (g/invoke! a "retirement.native/start" [(ec.runtime.process/self)])
        watch (Process/monitor child) completed (atom false)]
   (try
    (receive [:retirement-child seen] :when (= seen child) :ready
@@ -40,13 +40,13 @@
     (is (= :waiting (:status r)))
     (is (= :executing-code (:reason r))))
    (is (nil? (g/native-retirement-outcome a)))
-   (erlang/send child :finish)
+   (ec.runtime.process/send child :finish)
    (await-down! child watch) (reset! completed true)
    (is (= :retired (:status (g/retire! a))))
    (is (= :native-retired (:status (g/native-retirement-outcome a))))
    (is (= [] (:pending (g/native-retirement-outcome a))))
    (finally
-    (when-not @completed (erlang/send child :finish) (await-down! child watch))
+    (when-not @completed (ec.runtime.process/send child :finish) (await-down! child watch))
     (Process/demonitor watch (list :flush)) (g/retire! a)))))
 
 (deftest completed-private-outcome-is-bound-to-original-scope-and-native-module-set
@@ -54,7 +54,7 @@
   (try
    (is (= :retired (:status (g/retire! a))))
    (is (= :unattested-retirement-outcome
-          (kind #(g/native-retirement-outcome (assoc a :scope (erlang/make_ref))))))
+          (kind #(g/native-retirement-outcome (assoc a :scope (ec.runtime.process/make-ref))))))
    (is (= :unattested-retirement-outcome
           (kind #(g/native-retirement-outcome (assoc a :modules [])))))
    (is (= :unattested-retirement-outcome
@@ -73,15 +73,15 @@
    (finally (g/retire! a)))))
 
 (deftest concurrent-repeated-retire-calls-observe-one-native-completion-and-exact-private-outcome
- (let [a (graph "retirement-outcome-concurrent") sink (erlang/self)
+ (let [a (graph "retirement-outcome-concurrent") sink (ec.runtime.process/self)
        workers (mapv (fn [_]
                   (spawn-monitor
                    (fn []
                     (receive :retire
-                     (erlang/send sink [:retire-result (erlang/self) (g/retire! a)])))))
+                     (ec.runtime.process/send sink [:retire-result (ec.runtime.process/self) (g/retire! a)])))))
                  (range 8))]
   (try
-   (doseq [w workers] (erlang/send (elem w 0) :retire))
+   (doseq [w workers] (ec.runtime.process/send (elem w 0) :retire))
    (let [answers (mapv
          (fn [_]
           (receive [:retire-result pid result] [pid result]
@@ -93,7 +93,7 @@
     (is (= :native-retired (:status (g/native-retirement-outcome a))))
     (is (= :complete (:phase (g/native-retirement-outcome a))))
     (is (= [] (:pending (g/native-retirement-outcome a))))
-    (is (every? #(not (erlang/module_loaded %)) (:modules a)))
+    (is (every? #(not (ec.runtime.invoke/loaded? %)) (:modules a)))
     (is (= :already-retired (:status (g/retire! a)))))
    (finally
     (doseq [w workers] (await-down! (elem w 0) (elem w 1))
@@ -113,7 +113,7 @@
    (is (= :native-retired (:status (g/native-retirement-outcome old))))
    (is (nil? (g/native-retirement-outcome @fresh)))
    (is (= :already-retired (:status (g/retire! old))))
-   (is (erlang/== @fresh (g/prepare! proposal)))
+   (is (ec.core.compare/equivalent? @fresh (g/prepare! proposal)))
    (is (= 41 (g/invoke! @fresh "retirement.reprepare/value" [])))
    (is (= :retired (:status (g/retire! @fresh))))
    (is (= :complete (:phase (g/native-retirement-outcome old))))

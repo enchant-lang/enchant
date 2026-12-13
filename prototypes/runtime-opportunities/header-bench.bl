@@ -11,13 +11,13 @@
   ;; Common input reading and table clearing are outside both measurements.
   (plan/clear-memo)
   (let [f (if (= variant :parsed) parsed-header loading/header-for)
-        start (erlang/monotonic_time :microsecond)
-        before (elem (erlang/process_info (erlang/self) :reductions) 1)
+        start (ec.core.time/monotonic-time :microsecond)
+        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         headers (mapv (fn [[n source]] (f n source)) corpus)
-        checksum (Base/encode16 (crypto/hash :sha256 (erlang/term_to_binary headers)))]
+        checksum (Base/encode16 (crypto/hash :sha256 (ec.data.bytes/term-encode headers)))]
     {:variant variant :sources (count corpus) :checksum checksum
-     :us (- (erlang/monotonic_time :microsecond) start)
-     :reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) before)}))
+     :us (- (ec.core.time/monotonic-time :microsecond) start)
+     :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)}))
 
 (let [root (or (System/get_env "KNOWLEDGER_BENCH_ROOT")
                "/home/user/code/products/knowledger--runtime-opportunities")
@@ -32,7 +32,7 @@
       corpus (mapv (fn [n] [n (BeamLisp.Loader/source_content n)]) names)
       expected (mapv (fn [[n source]] (parsed-header n source)) corpus)]
   (assert (= expected (mapv (fn [[n source]] (loading/header-for n source)) corpus)))
-  (println (pr-str {:corpus (count corpus) :bytes (reduce + (map (fn [[_ s]] (erlang/byte_size s)) corpus))
+  (println (pr-str {:corpus (count corpus) :bytes (reduce + (map (fn [[_ s]] (ec.str/byte-size s)) corpus))
                     :cache :warm-disk-cold-memo :schedule :abba-abba}))
   (doseq [variant [:parsed :parts :parts :parsed :parsed :parts :parts :parsed]]
     (println (pr-str (measured variant corpus)))))

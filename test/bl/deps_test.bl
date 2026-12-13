@@ -139,7 +139,7 @@
     (is (includes? (:why r) "nope"))))
 
 (deftest lock-writes-the-resolution-and-keeps-path-entries
-  (let [dir (str (System/tmp_dir) "/bl-lock-" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir) "/bl-lock-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! dir)
     (deps/write-lock! dir [{:name "mine" :vsn "0.1.0" :sha "cc" :source :path}])
     (deps/lock! dir [{:name "app" :vsn "0.9.3"}] (registry-transport reg))

@@ -3,7 +3,7 @@
 //!
 //! Proves all four pillars of the proposed native architecture end-to-end:
 //!   1. 64-bit NaN-boxed Value + ShapeMap + 32-way CHAMP + Perceus FBIP reuse
-//!   2. Zero-copy UTF-8 Reader + Flat SoA bl-ANF Arena + Lazy Canonical Map View + Core Erlang emitter
+//!   2. Zero-copy UTF-8 Reader + Flat SoA bl-ANF Arena + Lazy Canonical Map View + JavaScript emitter
 //!   3. Proof-directed Fact Pass + Map/Fold Fusion + Tier-0 Bytecode VM + Tier-1 x86_64 Native JIT
 //!      with Work-Stealing Fork/Join on unmodified `research/checked-tiles/speed/kernels.bl`
 //!   4. Pre-linked demand-paged `.blimg` mmap snapshot + 64-byte Stackless Actors with Live Reload
@@ -22,7 +22,6 @@ mod cli;
 mod daemon;
 mod dispatch;
 mod ecidx;
-mod etf_cerl;
 mod facts;
 mod frontiers;
 mod gpu_ptx;
@@ -38,7 +37,6 @@ mod jit_cnp;
 mod jit_cnp_arm64;
 mod jit_x64;
 mod literate;
-mod lower_core;
 mod lower_js;
 mod lsp;
 mod ed25519_ec;
@@ -63,6 +61,8 @@ mod mem;
 mod mem_cli;
 mod native_store;
 mod digest;
+mod smell;
+mod source_tools;
 mod byte_buf;
 mod civil_time;
 mod numeric;
@@ -86,7 +86,6 @@ use anf::{materialize_anf_map, AnfArena, AnfShapes, Compiler};
 use facts::FactTable;
 use image::{write_image, MappedImage};
 use jit_x64::jit_compile_fn;
-use lower_core::CoreEmitter;
 use mem::MemStats;
 use reader::{LineIndex, Reader, ReaderArena};
 use std::env;
@@ -199,7 +198,6 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
     let src = literate::load_source_bytes(path)?;
     let mut r_arena = ReaderArena::new();
     let mut a_arena = AnfArena::new();
-    let mut core = CoreEmitter::new();
 
     // Warmup
     for _ in 0..5 {
@@ -208,7 +206,7 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
         let forms = Reader::read_all(&src, &mut r_arena).map_err(|e| e.msg)?;
         let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
         let _facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
-        let _ = core.emit_unit(&a_arena, &unit);
+        let _ = lower_js::JsEmitter::emit_unit(&a_arena, &unit).len();
     }
 
     let rounds = 32;
@@ -219,7 +217,7 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
     let mut last_forms = 0;
     let mut last_nodes = 0;
     let mut last_defs = 0;
-    let mut last_core_bytes = 0;
+    let mut last_js_bytes = 0;
 
     for _ in 0..rounds {
         r_arena.reset();
@@ -231,7 +229,7 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
         let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
         let _facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
         let t2 = Instant::now();
-        let bytes = core.emit_unit(&a_arena, &unit);
+        let bytes = lower_js::JsEmitter::emit_unit(&a_arena, &unit).len();
         let t3 = Instant::now();
 
         read_ms.push((t1 - t0).as_secs_f64() * 1000.0);
@@ -242,7 +240,7 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
         last_forms = unit.forms_read;
         last_nodes = unit.nodes_emitted;
         last_defs = unit.defs.len();
-        last_core_bytes = bytes;
+        last_js_bytes = bytes;
     }
 
     let median = |v: &mut Vec<f64>| {
@@ -256,9 +254,9 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
     let mem = MemStats::read_self();
 
     println!("=== Matched Reader Benchmark ({}, {} bytes, {} defs) ===", path.display(), src.len(), last_defs);
-    println!("Forms read: {} | Flat ANF nodes: {} ({} B/node) | Core Erlang emitted: {} bytes",
-        last_forms, last_nodes, std::mem::size_of::<anf::AnfNode>(), last_core_bytes);
-    println!("Median over {} rounds: read={:.3} ms | compile+facts={:.3} ms | emit_core={:.3} ms | TOTAL={:.3} ms",
+    println!("Forms read: {} | Flat ANF nodes: {} ({} B/node) | JavaScript emitted: {} bytes",
+        last_forms, last_nodes, std::mem::size_of::<anf::AnfNode>(), last_js_bytes);
+    println!("Median over {} rounds: read={:.3} ms | compile+facts={:.3} ms | emit_js={:.3} ms | TOTAL={:.3} ms",
         rounds, mr, mc, me, mt);
     println!("Speedup vs recorded baselines on priv/boot/reader.bl:");
     println!("  vs Gambit (833.8 ms):     {:.1}x faster", 833.8 / mt);
@@ -284,7 +282,6 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
     // Pre-read file contents into memory (or read on the fly—let's measure BOTH disk+compile!)
     let mut r_arena = ReaderArena::new();
     let mut a_arena = AnfArena::new();
-    let mut core = CoreEmitter::new();
 
     let t_wall = Instant::now();
     let mut ok_count = 0usize;
@@ -293,7 +290,7 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
     let mut total_forms = 0usize;
     let mut total_nodes = 0usize;
     let mut total_defs = 0usize;
-    let mut total_core_bytes = 0usize;
+    let mut total_js_bytes = 0usize;
     let mut per_unit_ms = Vec::with_capacity(files.len());
     let mut read_total_ms = 0.0f64;
     let mut compile_total_ms = 0.0f64;
@@ -325,7 +322,7 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
         let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
         let _facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
         let u2 = Instant::now();
-        let cbytes = core.emit_unit(&a_arena, &unit);
+        let cbytes = lower_js::JsEmitter::emit_unit(&a_arena, &unit).len();
         let u3 = Instant::now();
 
         let rms = (u1 - u0).as_secs_f64() * 1000.0;
@@ -339,7 +336,7 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
         total_forms += unit.forms_read;
         total_nodes += unit.nodes_emitted;
         total_defs += unit.defs.len();
-        total_core_bytes += cbytes;
+        total_js_bytes += cbytes;
         ok_count += 1;
     }
 
@@ -353,16 +350,16 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
     let max_ms = per_unit_ms.last().copied().unwrap_or(0.0);
     let mem = MemStats::read_self();
 
-    println!("=== Real Enchant Corpus Front-to-Core Benchmark ({}) ===", root.display());
+    println!("=== Real Enchant Corpus Front-to-JS Benchmark ({}) ===", root.display());
     println!(
-        "Files parsed & lowered: {}/{} ({:.2} MB source, {} forms, {} ANF nodes, {} defs, {:.2} MB Core Erlang)",
+        "Files parsed & lowered: {}/{} ({:.2} MB source, {} forms, {} ANF nodes, {} defs, {:.2} MB JavaScript)",
         ok_count,
         files.len(),
         total_src_bytes as f64 / (1024.0 * 1024.0),
         total_forms,
         total_nodes,
         total_defs,
-        total_core_bytes as f64 / (1024.0 * 1024.0),
+        total_js_bytes as f64 / (1024.0 * 1024.0),
     );
     if !err_files.is_empty() {
         println!("Parse errors ({}):", err_files.len());
@@ -377,20 +374,13 @@ fn cmd_bench_corpus(root: &Path) -> Result<(), String> {
         (total_src_bytes as f64 / (1024.0 * 1024.0)) / (wall_ms / 1000.0)
     );
     println!(
-        "Phase breakdown: read={:.1} ms | compile+facts={:.1} ms | emit_core={:.1} ms",
+        "Phase breakdown: read={:.1} ms | compile+facts={:.1} ms | emit_js={:.1} ms",
         read_total_ms, compile_total_ms, emit_total_ms
     );
     println!(
         "Per-unit latency: median={:.3} ms | p90={:.3} ms | max={:.3} ms",
         med_ms, p90_ms, max_ms
     );
-    println!("Reference N0 comparison (note: N0 also runs full SDK staging/macro closure; this measures pure front-to-Core):");
-    println!("  N0 BEAM lower alone (module->core, 667 units): 14,500 ms -> native emit_core: {:.1} ms ({:.1}x faster)",
-        emit_total_ms, 14500.0 / emit_total_ms.max(0.001));
-    println!("  N0 Chez lower alone (module->core, 667 units): 18,400 ms -> native emit_core: {:.1} ms ({:.1}x faster)",
-        emit_total_ms, 18400.0 / emit_total_ms.max(0.001));
-    println!("  N0 BEAM total front-to-Core (667 units): 256,400 ms (median 184.5 ms/unit)");
-    println!("  N0 Chez total front-to-Core (667 units): 349,800 ms (median 316.8 ms/unit)");
     println!(
         "Memory (ALL {} files reused ONE arena!): VmHWM={:.2} MB | VmRSS={:.2} MB (anon={:.2} MB)",
         ok_count,
@@ -908,7 +898,6 @@ fn cmd_run_source(
     let mut rt = macro_eval::EvalRuntime::new(false);
     if let Some(priv_dir) = core_p.parent().and_then(|p| p.parent()) {
         rt.add_builtin_paths(priv_dir, true);
-        rt.add_load_path(priv_dir.join("boot"));
     }
     rt.boot_standard_env(&core_p)?;
     let env_bl_found = std::env::current_dir()
@@ -1505,18 +1494,18 @@ fn main() {
             let use_classic = raw_sub_args.iter().any(|a| {
                 matches!(a.as_str(), "--classic" | "--socket" | "--image" | "--init" | "-i")
             });
-            let has_smart = Path::new("priv/std/ec/repl/terminal.ec").is_file()
+            let has_smart = Path::new("src/ec/dev/repl/terminal.ec").is_file()
                 || core_p
                     .parent()
                     .and_then(|p| p.parent())
-                    .map(|p| p.join("std/ec/repl/terminal.ec").is_file())
+                    .map(|p| p.join("../src/ec/dev/repl/terminal.ec").is_file())
                     .unwrap_or(false);
             if !use_classic && has_smart {
                 daemon::run_pure_enchant_entry(
                     Path::new("."),
                     &core_p,
                     &extra_paths,
-                    "(require [ec.repl.terminal :as term]) (term/run-repl! \".\")",
+                    "(require [ec.dev.repl.terminal :as term]) (term/run-repl! \".\")",
                 )
             } else {
                 repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
@@ -1531,9 +1520,14 @@ fn main() {
             repl::cmd_nrepl_server(raw_sub_args, &extra_paths, &core_p)
         }
         "tasks" => tasks::cmd_tasks(&sub_args),
+        "task" if raw_sub_args.first().is_some_and(|arg| arg == "list") =>
+            tasks::cmd_tasks(&with_global_json(&raw_sub_args[1..], global_json)),
         "task" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            tasks::cmd_task(&sub_args, &extra_aliases, &extra_paths, &core_p)
+            let task_args = if raw_sub_args.len() > 1 && raw_sub_args[0] == "run" {
+                with_global_json(&raw_sub_args[1..], global_json)
+            } else { sub_args };
+            tasks::cmd_task(&task_args, &extra_aliases, &extra_paths, &core_p)
         }
         "test" => {
             let core_p = discover_core_bl(core_override.as_deref());
@@ -1579,7 +1573,7 @@ fn main() {
                 Err(format!("usage: {} serve [--port N] [-p <dir>]... <app.ec|app.bl> [-- args...]", cli_name))
             }
         }
-        "mem" => mem_cli::run(&sub_args, &discover_core_bl(core_override.as_deref()), &extra_paths),
+        "memory" | "mem" => mem_cli::run(&sub_args, &discover_core_bl(core_override.as_deref()), &extra_paths),
         "watch" => {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_watch(raw_sub_args, Path::new("."), &core_p)
@@ -1609,6 +1603,11 @@ fn main() {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_gate(&sub_args, Path::new("."), &core_p)
         }
+        "fix" | "migrate" => match source_tools::change(cmd, &sub_args) {
+            Ok(true) => std::process::exit(1),
+            Ok(false) => Ok(()),
+            Err(e) => { is_usage_err = true; Err(e) }
+        },
         "ask" => {
             let (idx_p, pure_only, json_mode, top_k, rest_all) = parse_intel_flags(&sub_args, 8);
             if rest_all.is_empty() {
@@ -1619,7 +1618,9 @@ fn main() {
                 ))
             } else {
                 let q = rest_all[0].as_str();
-                if matches!(q, "callers" | "impact" | "reachable" | "symbols" | "dead-code") {
+                if matches!(q, "modules" | "doc") {
+                    source_tools::discover(q, &rest_all[1..], json_mode)
+                } else if matches!(q, "callers" | "impact" | "reachable" | "symbols" | "dead-code") {
                     let needs_target = matches!(q, "callers" | "impact" | "reachable");
                     if needs_target && rest_all.len() < 2 {
                         is_usage_err = true;
@@ -1660,7 +1661,7 @@ fn main() {
             tools::cmd_clones(&rest, Path::new("."), top_k, idx_p.as_deref(), json_mode)
         }
         "index" => ecidx::cmd_index(&sub_args, Path::new(".")),
-        "radar" => ecidx::cmd_radar(&sub_args, Path::new(".")),
+        "overlap" | "radar" => ecidx::cmd_radar(&sub_args, Path::new(".")),
         "drift" => ecidx::cmd_drift(&sub_args, Path::new(".")),
         "image" => cmd_image_group(&cli_name, raw_sub_args),
         "install" => install::cmd_install(&sub_args, &extra_paths, core_override.as_deref(), any_json),
@@ -1690,7 +1691,7 @@ fn main() {
                         }
                     }
                     let code = format!(
-                        "(require [ec.realm.host :as rh]) (ec.fs/mkdir-p {:?}) (let [r (rh/boot-project-realm! {:?})] (println (str \"[ec realm] living project realm listening on unix://\" {:?} \" (project=\" (:project r) \", ns=\" (:init-ns r) \")\")) (rh/serve-unix! r {:?}))",
+                        "(require [ec.dev.realm.host :as rh]) (ec.io.fs/mkdir-p {:?}) (let [r (rh/boot-project-realm! {:?})] (println (str \"[ec realm] living project realm listening on unix://\" {:?} \" (project=\" (:project r) \", ns=\" (:init-ns r) \")\")) (rh/serve-unix! r {:?}))",
                         Path::new(&sock).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".into()),
                         root,
                         sock,
@@ -1701,7 +1702,7 @@ fn main() {
                 Some("repl") => {
                     let root = raw_sub_args.get(1).cloned().unwrap_or_else(|| ".".into());
                     let code = format!(
-                        "(require [ec.repl.terminal :as term]) (term/run-repl! {:?})",
+                        "(require [ec.dev.repl.terminal :as term]) (term/run-repl! {:?})",
                         root
                     );
                     daemon::run_pure_enchant_entry(Path::new(&root), &core_p, &extra_paths, &code)

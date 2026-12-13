@@ -5,7 +5,7 @@
  (doseq [engine [:z3 :oxiz]]
   (backend/with-session {:backend engine :solver-ms 500 :hard-ms 2000}
    (fn [session]
-    (let [module (elem (erlang/fun_info backend/invoke :module) 1)
+    (let [module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1)
           pattern (tuple module :exchange! 4)
           before (backend/context session)
           corrupted (assoc session :identity {:backend :fabricated} :solver-ms -3 :hard-ms :invalid)]

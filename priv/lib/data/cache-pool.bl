@@ -10,7 +10,7 @@
 
 (defn- ledger []
   (or (persistent_term/get KEY nil)
-      (global/trans (tuple KEY (erlang/self))
+      (global/trans (tuple KEY (ec.runtime.process/self))
         (fn [] (or (persistent_term/get KEY nil)
                    (let [cell (atom {:bytes 0 :owners {} :tickets {}})]
                      (persistent_term/put KEY cell) cell))))))
@@ -37,16 +37,16 @@
 (defserver collector
   (init []
     (framework/adopt-runtime!)
-    (erlang/send_after 100 (erlang/self) :collect)
+    (ec.runtime.timer/send-after 100 (ec.runtime.process/self) :collect)
     (ok {:monitors {}}))
   (handle-cast [:watch owner] [st]
     (if (contains? (:monitors st) owner) (noreply st)
       (if (Process/alive? owner)
-        (noreply (assoc-in st [:monitors owner] (erlang/monitor :process owner)))
+        (noreply (assoc-in st [:monitors owner] (ec.runtime.process/watch :process owner)))
         (do (swap! (ledger) drop-owner owner) (noreply st)))))
   (handle-info :collect [st]
     (reap!)
-    (erlang/send_after 100 (erlang/self) :collect)
+    (ec.runtime.timer/send-after 100 (ec.runtime.process/self) :collect)
     (noreply st))
   (handle-info [:DOWN ref :process owner reason] [st]
     (if (= ref (get-in st [:monitors owner]))
@@ -66,7 +66,7 @@
     (some? pid)))
 
 (defn register! [owner]
-  (when (and (erlang/is_pid owner) (= (erlang/node owner) (erlang/node)) (Process/alive? owner))
+  (when (and (ec.runtime.process/process? owner) (= (ec.runtime.system/node owner) (ec.runtime.system/node)) (Process/alive? owner))
     (ready!)
     (let [s (swap! (ledger)
               (fn [s] (if (or (contains? (:owners s) owner)
@@ -80,7 +80,7 @@
 
 (defn reserve! [owner token weight]
   (when-not (Process/whereis NAME) (ready!))
-  (when (and (erlang/is_integer weight) (> weight 0) (erlang/is_reference token))
+  (when (and (ec.core.type/integer? weight) (> weight 0) (ec.runtime.process/ref? token))
     (let [s (swap! (ledger)
               (fn [s] (if (and (contains? (:owners s) owner) (nil? (get-in s [:owners owner :pending]))
                                (not (contains? (:tickets s) token))

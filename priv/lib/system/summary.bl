@@ -80,13 +80,13 @@
 
 (defn- lit-tag [v]
   (cond
-    (erlang/is_integer v) :int
-    (erlang/is_float v) :float
-    (erlang/is_binary v) :string
+    (ec.core.type/integer? v) :int
+    (ec.core.type/float? v) :float
+    (ec.core.type/binary? v) :string
     (or (= v true) (= v false)) :bool
     (nil? v) :nil
     (keyword? v) :kw
-    (erlang/is_atom v) :sym
+    (ec.core.type/atom? v) :sym
     (map? v) :map
     (BeamLisp.Ns.Rt/vector? v) :vec
     :else nil))

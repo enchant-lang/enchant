@@ -1,5 +1,5 @@
 ;; examples/coreutils/ecjq.ec — Pure-Enchant + Loom JSON/EDN query & projection CLI.
-;; Built on `cheshire.core` (`ec.json/*`) + Loom rendering.
+;; Built on `cheshire.core` (`ec.data.json/*`) + Loom rendering.
 ;; Install to ~/.local/bin/ecjq in one command:
 ;;   ec install --verify examples/coreutils/ecjq.ec
 (ns coreutils.ecjq
@@ -35,8 +35,8 @@
         file-or-json (second argv)]
     (if (nil? q)
       (println "usage: ecjq <dot.path|.> <file.json|inline-json>")
-      (let [raw (if (and file-or-json (ec.fs/exists? file-or-json))
-                  (ec.fs/read file-or-json)
+      (let [raw (if (and file-or-json (ec.io.fs/exists? file-or-json))
+                  (ec.io.fs/read file-or-json)
                   (or file-or-json "{}"))
             res (query-json-str raw q)]
         (tui/print-tui! (result-view res) {:palette :workstation})))))

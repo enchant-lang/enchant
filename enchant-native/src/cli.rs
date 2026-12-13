@@ -1,7 +1,7 @@
-//! Thin Rust bridge to the pure-Enchant, Loom-formatted `ec.cli` module.
+//! Thin Rust bridge to the pure-Enchant, Loom-formatted `ec.dev.cli` module.
 //!
 //! Embeds `priv/lib/ec/surface.bl`, `priv/lib/ec/surface/targets.bl`, and
-//! `priv/std/ec/cli.ec` so help, JSON schema, typo suggestions, and `ec(1)`
+//! `src/ec/dev/cli.ec` so help, JSON schema, typo suggestions, and `ec(1)`
 //! man-page generation all run in Enchant via Loom (`ec.surface.targets/render-tui`)
 //! with zero repo checkout required.
 
@@ -14,7 +14,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const EMBEDDED_CLOJURE_STRING: &str = include_str!("../../priv/enchant/clojure/string.ec");
 const EMBEDDED_SURFACE_BL: &str = include_str!("../../priv/lib/ec/surface.bl");
 const EMBEDDED_TARGETS_BL: &str = include_str!("../../priv/lib/ec/surface/targets.bl");
-const EMBEDDED_CLI_EC: &str = include_str!("../../priv/std/ec/cli.ec");
+const EMBEDDED_CLI_EC: &str = include_str!("../../src/ec/dev/cli.ec");
 
 /// Shared JSON string escaper used across CLI, tools, ecidx, verify, and workbench.
 pub fn json_escape(s: &str) -> String {
@@ -40,8 +40,8 @@ fn cli_cache_key() -> u64 {
         crate::ecimg::MAGIC.as_slice(),
         crate::macro_eval::EMBEDDED_CORE_BL,
         compat_override.as_deref().unwrap_or(crate::macro_eval::EMBEDDED_COMPAT_EC.as_bytes()),
-        include_bytes!("../../priv/std/ec/time.ec").as_slice(),
-        include_bytes!("../../priv/std/ec/datom.ec").as_slice(),
+        include_bytes!("../../src/ec/core/time.ec").as_slice(),
+        include_bytes!("../../src/ec/datom.ec").as_slice(),
         EMBEDDED_CLOJURE_STRING.as_bytes(),
         EMBEDDED_SURFACE_BL.as_bytes(),
         EMBEDDED_TARGETS_BL.as_bytes(),
@@ -92,14 +92,14 @@ fn compile_cli_rt(cache_path: &Path) -> Result<EvalRuntime, String> {
     let opts = crate::ecimg::ImageOptions {
         shake: true,
         roots: vec![
-            "ec.cli/render-root-help".into(),
-            "ec.cli/print-root-help!".into(),
-            "ec.cli/render-command-help".into(),
-            "ec.cli/print-command-help!".into(),
-            "ec.cli/render-help-json".into(),
-            "ec.cli/render-version".into(),
-            "ec.cli/render-man-page".into(),
-            "ec.cli/format-unknown-command".into(),
+            "ec.dev.cli/render-root-help".into(),
+            "ec.dev.cli/print-root-help!".into(),
+            "ec.dev.cli/render-command-help".into(),
+            "ec.dev.cli/print-command-help!".into(),
+            "ec.dev.cli/render-help-json".into(),
+            "ec.dev.cli/render-version".into(),
+            "ec.dev.cli/render-man-page".into(),
+            "ec.dev.cli/format-unknown-command".into(),
         ],
         ..crate::ecimg::ImageOptions::default()
     };
@@ -121,7 +121,7 @@ fn call_cli_fn(sym: &str, args: &[crate::value::Value]) -> Result<crate::value::
     let mut rt = boot_cli_rt()?;
     let f = rt
         .resolve_symbol(crate::value::intern_atom(sym))
-        .ok_or_else(|| format!("ec.cli symbol not found: {}", sym))?;
+        .ok_or_else(|| format!("ec.dev.cli symbol not found: {}", sym))?;
     rt.apply_value(&f, args)
 }
 
@@ -202,7 +202,7 @@ pub fn stdout_is_tty() -> bool {
 pub fn print_version(cli: &str, json_mode: bool) {
     use crate::value::Value;
     match call_cli_str(
-        "ec.cli/render-version",
+        "ec.dev.cli/render-version",
         &[Value::string(cli), Value::string(VERSION), Value::bool(json_mode)],
     ) {
         Ok(s) => println!("{}", s),
@@ -222,7 +222,7 @@ pub fn print_version(cli: &str, json_mode: bool) {
 
 pub fn print_root_help(cli: &str) {
     use crate::value::Value;
-    if let Err(e) = call_cli_fn("ec.cli/print-root-help!", &[Value::string(cli)]) {
+    if let Err(e) = call_cli_fn("ec.dev.cli/print-root-help!", &[Value::string(cli)]) {
         eprintln!("error rendering help: {}", e);
     }
 }
@@ -230,7 +230,7 @@ pub fn print_root_help(cli: &str) {
 pub fn print_command_help(cli: &str, cmd_name: &str) -> Result<(), String> {
     use crate::value::Value;
     let _ = call_cli_result(
-        "ec.cli/print-command-help!",
+        "ec.dev.cli/print-command-help!",
         &[Value::string(cli), Value::string(cmd_name)],
     )?;
     Ok(())
@@ -243,7 +243,7 @@ pub fn print_help_json(cli: &str, target: Option<&str>) -> Result<(), String> {
         None => Value::nil(),
     };
     let text = call_cli_result(
-        "ec.cli/render-help-json",
+        "ec.dev.cli/render-help-json",
         &[Value::string(cli), Value::string(VERSION), tgt],
     )?;
     println!("{}", text);
@@ -253,7 +253,7 @@ pub fn print_help_json(cli: &str, target: Option<&str>) -> Result<(), String> {
 pub fn render_man_page(cli: &str) -> String {
     use crate::value::Value;
     call_cli_str(
-        "ec.cli/render-man-page",
+        "ec.dev.cli/render-man-page",
         &[Value::string(cli), Value::string(VERSION)],
     )
     .unwrap_or_else(|e| format!(".\\\" error: {}\n", e))
@@ -262,7 +262,7 @@ pub fn render_man_page(cli: &str) -> String {
 pub fn format_unknown_command(cli: &str, unknown: &str) -> String {
     use crate::value::Value;
     call_cli_str(
-        "ec.cli/format-unknown-command",
+        "ec.dev.cli/format-unknown-command",
         &[Value::string(cli), Value::string(unknown)],
     )
     .unwrap_or_else(|_| {

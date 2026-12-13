@@ -22,36 +22,36 @@
     (after 10000 (throw (ex-info "Task did not start" {:value value})))))
 
 (deftest refill-on-completion-is-bounded-and-results-retain-input-order
-  (let [parent (erlang/self) env (BeamLisp.Env/env_id)
+  (let [parent (ec.runtime.process/self) env (BeamLisp.Env/env_id)
         runner (BeamLisp.Refs/task_exec
                  (fn [] (execute 2 (fn [n]
                    (assert (= env (BeamLisp.Env/env_id)))
-                   (erlang/send parent [:started n (erlang/self)])
+                   (ec.runtime.process/send parent [:started n (ec.runtime.process/self)])
                    (receive :release n)) [0 1 2 3])) :link)]
     (try
       (let [a (started 0) b (started 1)]
         (is (= :bounded (receive [:started _ _] :unbounded (after 0 :bounded))))
-        (erlang/send b :release)
+        (ec.runtime.process/send b :release)
         ;; Third task starts while the first is deliberately blocked.
         (let [c (started 2)]
           (is (Process/alive? a))
-          (erlang/send c :release)
-          (let [d (started 3)] (erlang/send d :release)))
-        (erlang/send a :release)
+          (ec.runtime.process/send c :release)
+          (let [d (started 3)] (ec.runtime.process/send d :release)))
+        (ec.runtime.process/send a :release)
         (is (= [0 1 2 3] (Task/await runner 10000))))
       (finally (Task/shutdown runner :brutal_kill)))))
 
 (deftest failure-drains-owned-workers-before-returning
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         runner (BeamLisp.Refs/task_exec
                  (fn [] (try
                    (execute 2 (fn [n]
-                     (erlang/send parent [:started n (erlang/self)])
+                     (ec.runtime.process/send parent [:started n (ec.runtime.process/self)])
                      (receive :release (if (= n 1) (throw (ex-info "expected failure" {})) n))) [0 1 2])
                    (catch error (ex-message error)))) :link)]
     (try
-      (let [a (started 0) b (started 1) ref (erlang/monitor :process a)]
-        (erlang/send b :release)
+      (let [a (started 0) b (started 1) ref (ec.runtime.process/watch :process a)]
+        (ec.runtime.process/send b :release)
         (is (= "expected failure" (Task/await runner 10000)))
         (is (= :down (receive [:DOWN r :process _ _] :when (= ref r) :down (after 1000 :leaked))))
         (is (= :bounded (receive [:started 2 _] :unbounded (after 0 :bounded)))))
@@ -83,14 +83,14 @@
   (is (= :refused (try (execute 0 identity [1]) :accepted (catch _ :refused)))))
 
 (deftest ordered-publication-retains-a-bounded-ready-window
-  (let [parent (erlang/self) events (atom [])
+  (let [parent (ec.runtime.process/self) events (atom [])
         runner (BeamLisp.Refs/task_exec
                  (fn [] (BeamLisp.Ns.Rt/invoke
                    (BeamLisp.Env/fetch_exact! "pipeline-execution-under-test" "ordered-reduce!")
                    (list 2
                      (fn [n]
                        (swap! events conj [:start n])
-                       (erlang/send parent [:started n (erlang/self)])
+                       (ec.runtime.process/send parent [:started n (ec.runtime.process/self)])
                        (when (= n 0) (receive :release :ok)) n)
                      (fn [out index value]
                        (swap! events conj [:publish index])
@@ -99,7 +99,7 @@
       (let [first-worker (started 0)]
         (started 1) (started 2) (started 3)
         ;; Preparation can run past the first two tasks while zero is held.
-        (erlang/send first-worker :release)
+        (ec.runtime.process/send first-worker :release)
         (is (= [0 1 2 3 4 5] (Task/await runner 10000)))
         (let [positions (into {} (map-indexed (fn [i event] [event i]) @events))]
           (is (< (get positions [:start 3]) (get positions [:publish 0])))

@@ -4,10 +4,10 @@
 (defn- inputs-in [parent root namespaces]
  (env/isolated parent (fn [] (BeamLisp.Env/add_search_path root) (app/source-inputs namespaces))))
 (deftest editor-cache-inputs-follow-helper-content-edges-and-current-source-origins
- (let [root (str (System/tmp_dir!) "/editor-inputs-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/editor-inputs-" (ec.runtime.system/unique-id (list :positive)))
        first-root (str root "/first") second-root (str root "/second")
        parent (env/current) parent-paths (BeamLisp.Loader/search_dirs)
-       suffix (str (erlang/unique_integer (list :positive)))
+       suffix (str (ec.runtime.system/unique-id (list :positive)))
        entry (str "cache_entry_" suffix) helper (str "cache_helper_" suffix) extra (str "cache_extra_" suffix)
        sentinel (str root "/must-not-execute")
        entry-source (str "(ns " entry " (:require [" helper "]))\n(File/write! " (pr-str sentinel) " \"no\")\n")

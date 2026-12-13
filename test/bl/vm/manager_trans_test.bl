@@ -5,21 +5,21 @@
 (ns vm.manager-trans-test
   (:require [vm.manager :as mgr]))
 
-(defn- now [] (erlang/monotonic_time :millisecond))
+(defn- now [] (ec.core.time/monotonic-time :millisecond))
 
 (defn- contend
   "A holder keeps the lock 200 ms; a second requester asks 20 ms in. How long
    after the release the second got it, and whether the two ever overlapped."
   [locker]
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         inside (atom 0) overlap (atom false)
         body (fn [ms] (when (> (swap! inside inc) 1) (reset! overlap true))
                (Process/sleep ms) (swap! inside dec))]
-    (spawn (fn [] (locker (tuple ::lock (erlang/self))
-                          (fn [] (body 200) (erlang/send parent [:released (now)])))))
+    (spawn (fn [] (locker (tuple ::lock (ec.runtime.process/self))
+                          (fn [] (body 200) (ec.runtime.process/send parent [:released (now)])))))
     (Process/sleep 20)
-    (spawn (fn [] (locker (tuple ::lock (erlang/self))
-                          (fn [] (erlang/send parent [:got (now)]) (body 1)))))
+    (spawn (fn [] (locker (tuple ::lock (ec.runtime.process/self))
+                          (fn [] (ec.runtime.process/send parent [:got (now)]) (body 1)))))
     (let [released (receive [:released t] t (after 5000 nil))
           got (receive [:got t] t (after 10000 nil))]
       {:after-release (when (and released got) (- got released)) :overlap @overlap})))
@@ -33,10 +33,10 @@
     (is (< (apply max waits) 60) (pr-str waits))))
 
 (deftest it-is-reentrant-and-a-raise-releases-it
-  (is (= :inner (mgr/trans (tuple ::nested (erlang/self))
-                  (fn [] (mgr/trans (tuple ::nested (erlang/self)) (fn [] :inner))))))
-  (is (= "boom" (try (mgr/trans (tuple ::raised (erlang/self)) (fn [] (throw (ex-info "boom" {}))))
+  (is (= :inner (mgr/trans (tuple ::nested (ec.runtime.process/self))
+                  (fn [] (mgr/trans (tuple ::nested (ec.runtime.process/self)) (fn [] :inner))))))
+  (is (= "boom" (try (mgr/trans (tuple ::raised (ec.runtime.process/self)) (fn [] (throw (ex-info "boom" {}))))
                      (catch e (ex-message e)))))
-  (let [parent (erlang/self)]
-    (spawn (fn [] (mgr/trans (tuple ::raised (erlang/self)) (fn [] (erlang/send parent :took)))))
+  (let [parent (ec.runtime.process/self)]
+    (spawn (fn [] (mgr/trans (tuple ::raised (ec.runtime.process/self)) (fn [] (ec.runtime.process/send parent :took)))))
     (is (= :took (receive :took :took (after 1000 :timeout))))))

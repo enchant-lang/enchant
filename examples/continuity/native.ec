@@ -1,6 +1,6 @@
 (ns continuity.native
-  (:require [clojure.string :as str] [ec.image :as img] [ec.image-owner :as owner] [ec.revision :as rev]
-            [ec.live-service :as service] [ec.sync :as sync] [ec.ui.portable :as portable]
+  (:require [clojure.string :as str] [ec.data.history :as img] [ec.data.history.owner :as owner] [ec.dev.realm.revision :as rev]
+            [ec.runtime.service :as service] [ec.concurrent.cluster.sync :as sync] [ec.ui.portable :as portable]
             [loom.parts :as p] [loom.motif.time :as time] [loom.motif.review :as review] [continuity.studio :as studio]))
 
 (def correct-price "(defn price [cents] cents)")
@@ -193,7 +193,7 @@
       (let [candidate (repair svc state)
             res (publish-repair! svc (:expected state) candidate)]
         (assoc state :published (:ok res) :message (if (:ok res) "Revision published. New orders now use this pricing rule." (str "Publication refused " (:error res)))))
-      :desk/order (let [id (ec.crypto/hex-encode (ec.crypto/rand-bytes 8))
+      :desk/order (let [id (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 8))
                         res (service/request! svc :desk id {:cents 1500})]
                     (assoc state :message (if (:ok res) (str "Test order charged " (money (cents (:reply res))) ". Its receipt is in the journal.") (str "Order failed — " (:error res)))))
       :desk/retire

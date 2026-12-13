@@ -30,7 +30,7 @@
   (is (nil? (:witness result)))))
 (deftest empty-environments-and-budget-refusal-remain-distinct
  (let [r (prepared (q/prove (t/bool true)))
-       module (elem (erlang/fun_info policy/with-question :module) 1) pattern (tuple module :with-question 3)]
+       module (elem (ec.runtime.invoke/function-info policy/with-question :module) 1) pattern (tuple module :with-question 3)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [limited (feasibility/assess r {:work-units (dec feasibility/allowance)})]
@@ -66,7 +66,7 @@
   (is (= (graph/bytes shared)
           (graph/bytes (qg/field-graph (get-in result [:checking-request :subject]) :origin))))))
 (deftest feasibility-needs-no-native-or-oracle-execution
- (let [module (elem (erlang/fun_info backend/invoke :module) 1) pattern (tuple module :exchange! 4)
+ (let [module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)
        calls (atom 0) deny (fn [& _] (swap! calls inc) (throw :feasibility-must-not-query))]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try

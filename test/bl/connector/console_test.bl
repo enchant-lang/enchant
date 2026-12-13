@@ -72,7 +72,7 @@
     (is (= console/KEEP (count (console/events (datom/db c) fk 100000))))))
 
 (deftest any-store-summarises-itself-without-the-app
-  (let [path (str "/tmp/bl-console-" (erlang/unique_integer (to-list [:positive])) ".fjall")
+  (let [path (str "/tmp/bl-console-" (ec.runtime.system/unique-id (to-list [:positive])) ".fjall")
         c (datom/connect-with (datom.store-fjall/open path) SCHEMA)]
     (setup c)
     (datom/close! c)

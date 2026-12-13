@@ -37,10 +37,10 @@
   cannot acquire native execution authority, and a caller-simulated callback
   establishes no native execution. Results remain unchecked portable data."
  [original snapshot overrides scope]
- (let [configuration (settings overrides) started (erlang/monotonic_time :millisecond)
+ (let [configuration (settings overrides) started (ec.core.time/monotonic-time :millisecond)
        deadline (+ started (:owner-ms configuration)) attempts (atom 0) last-native (atom nil)
        check! (fn [phase reserve]
-                (when (> (+ (erlang/monotonic_time :millisecond) reserve) deadline)
+                (when (> (+ (ec.core.time/monotonic-time :millisecond) reserve) deadline)
                  (throw (ex-info "formal graph owner operation deadline exceeded"
                                  {:kind :owner-deadline :phase phase :owner-ms (:owner-ms configuration)}))))
        effective (effective-question original snapshot)

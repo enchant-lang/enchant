@@ -3,7 +3,7 @@
 (def S [{:db/ident :vec :db/valueType :db.type/vector}])
 (defn call-corpus [name args]
  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "datom.query.corpus" name) args))
-(defn serialized-bytes [value] (erlang/byte_size (erlang/term_to_binary value)))
+(defn serialized-bytes [value] (ec.str/byte-size (ec.data.bytes/term-encode value)))
 
 (deftest actual-emitted-metadata-and-resident-reads-exclude-unrequested-payloads
  (corpus/forget!)
@@ -13,7 +13,7 @@
    (d/transact! c (mapv (fn [n] {:db/id (- -1 n) :vec (v/embedding (vec (repeat 64 1.0)))}) (range 256)))
    (let [db (d/db c)]
     (corpus/resident db :vec)
-    (let [full (filterv (fn [r] (= 9 (erlang/tuple_size r))) (ets/tab2list corpus/TABLE))
+    (let [full (filterv (fn [r] (= 9 (ec.core.tuple/size r))) (ets/tab2list corpus/TABLE))
           metadata (call-corpus "entry-rows" (list))
           resident (call-corpus "slot" (list db :vec :resident))
           old-bytes (serialized-bytes full) metadata-bytes (serialized-bytes metadata)]

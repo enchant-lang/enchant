@@ -29,7 +29,7 @@
 
 (deftest native-enum-reducer-causal-control-keeps-application-callback-admission
  (let [directory (Path/join (System/tmp_dir!)
-                   (str "enumerable-reducer-control-" (erlang/unique_integer (list :positive))))
+                   (str "enumerable-reducer-control-" (ec.runtime.system/unique-id (list :positive))))
        fixture :Elixir.ExecutionHistory.EnumerableReducerFixture
        target :Elixir.ExecutionHistory.EnumerableUnplannedCallback
        lanes [{:kind :cursor :file "seq_cursor_enumerable.bl"
@@ -42,7 +42,7 @@
                :good :Elixir.ExecutionHistory.LazyReducerGood
                :bad :Elixir.ExecutionHistory.LazyReducerLanguageCall
                :live :Elixir.Enumerable.BeamLisp.LazySeq}]
-       live-md5 (into {} (map (fn [lane] [(:live lane) (erlang/apply (:live lane) :module_info (list :md5))]) lanes))
+       live-md5 (into {} (map (fn [lane] [(:live lane) (ec.runtime.invoke/apply (:live lane) :module_info (list :md5))]) lanes))
        before "(erlang/apply fun (list (erlang/hd c) (erlang/element 2 acc)))"
        after "(BeamLisp.Ns.Rt/invoke fun (list (erlang/hd c) (erlang/element 2 acc)))"
        graph (atom nil)]
@@ -107,7 +107,7 @@
           (catch error (BeamLisp.ExInfo/ex_original error))))
         "an unplanned application callback still uses ordinary SDK admission")
     (is (= 0 (drain-enumerable-effects)))
-    (is (= (get live-md5 (:live lane)) (erlang/apply (:live lane) :module_info (list :md5)))
+    (is (= (get live-md5 (:live lane)) (ec.runtime.invoke/apply (:live lane) :module_info (list :md5)))
         "the real SDK protocol implementation was never replaced"))
    (finally
     (when @graph (g/retire! @graph))

@@ -1,11 +1,11 @@
 (ns aot.source-parts-frame-test)
 
 (deftest planner-frames-bind-content-and-decline-corrupt-or-incomplete-data
- (let [path (str (System/tmp_dir!) "/planner-frame-" (erlang/unique_integer (list :positive)))
+ (let [path (str (System/tmp_dir!) "/planner-frame-" (ec.runtime.system/unique-id (list :positive)))
        content "(ns frame.fixture) (defn value [] 1)"
        hash (crypto/hash :sha256 content)
        parts (BeamLisp.BuildPlan/build-content-parts content)
-       frame (fn [value] (let [payload (erlang/term_to_binary value (list :deterministic))]
+       frame (fn [value] (let [payload (ec.data.bytes/term-encode value (list :deterministic))]
                           (IO/iodata_to_binary (list (crypto/hash :sha256 payload) payload))))]
   (try
    (File/write! path (frame parts))
@@ -15,6 +15,6 @@
    (is (nil? (BeamLisp.AOTCache/read_source_parts path hash)))
    (File/write! path "truncated")
    (is (nil? (BeamLisp.AOTCache/read_source_parts path hash)))
-   (File/write! path (IO/iodata_to_binary (list (String/duplicate "x" 32) (erlang/term_to_binary parts))))
+   (File/write! path (IO/iodata_to_binary (list (String/duplicate "x" 32) (ec.data.bytes/term-encode parts))))
    (is (nil? (BeamLisp.AOTCache/read_source_parts path hash)))
    (finally (File/rm path)))))

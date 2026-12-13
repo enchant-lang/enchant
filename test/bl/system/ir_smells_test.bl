@@ -1,11 +1,11 @@
 ; test/bl/system/ir_smells_test.bl — the ANF-access house smells detect and fix.
 (ns system.ir-smells-test
-  (:require [deodorant :as deo] [system.ir-smells]))
+  (:require [ec.code.smell :as deo] [system.ir-smells]))
 
 ; deodorant matches PEELED data (native forms), not reader nodes — the same
 ; input deo/fix-source reads. read_all_data is that reader.
 (defn- rd [s] (first (BeamLisp.Compiler/read_all_data s)))
-(defn- fix [s] (deo/deodorize-with (deo/all-rules) (rd s)))
+(defn- fix [s] (deo/fix-with (deo/all-rules) (rd s)))
 
 (deftest ann-get-detected-and-fixed
   (testing "raw :ann reads rewrite to system.ir/ann-get"

@@ -1,11 +1,11 @@
 (ns test.ec.runtime.mpk-gpu-zero-copy-test
-  (:require [ec.mesh :as mesh]))
+  (:require [ec.concurrent.cluster.routing :as mesh]))
 
 ;; ============================================================================
 ;; Frontier 13 Production Test:
 ;;   1) Hardware MPK LRU Multiplexer managing 64 logical realms over hw pkeys
 ;;   2) QTT-linear CPU-PKRU-SEALED host page -> Vulkan `VK_EXT_external_memory_host`
-;;      zero-copy GPU DMA (`ec.mesh/send-mpk-gpu!`)!
+;;      zero-copy GPU DMA (`ec.concurrent.cluster.routing/send-mpk-gpu!`)!
 ;; ============================================================================
 
 ;; 1. Exercise hardware MPK LRU multiplexer across 64 logical realms (hot locality)
@@ -30,7 +30,7 @@
   (assert (= (:ok rej) false) "aliased producer must be rejected before zero-copy MPK-GPU DMA")
   (assert (= (:reason rej) :not-qtt-linear))
   (assert (= (:ok ok-dma) true))
-  (assert (= (:available ok-dma) (:mpk-dma? (ec.gpu/info))) "sealed DMA agrees with the active device capability")
+  (assert (= (:available ok-dma) (:mpk-dma? (ec.compute.gpu/info))) "sealed DMA agrees with the active device capability")
   (when (:available ok-dma)
     (assert (= (:exact-match ok-dma) true) "GPU DMA from CPU-PKRU-sealed host page must be 100% bit-exact")
     (when (:mpk (ec.sys/hw-caps))

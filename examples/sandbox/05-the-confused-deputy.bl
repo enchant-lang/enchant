@@ -45,10 +45,10 @@
 ;; who asked. We message it from a capped client and get the secret back.
 
 (defn- naive-deputy []
-  (erlang/spawn
+  (ec.runtime.process/start
     (fn []
       (receive
-        [:read path from] (erlang/send from [:served (File/read path)])))))
+        [:read path from] (ec.runtime.process/send from [:served (File/read path)])))))
 
 (heading "── a naive :global deputy leaks its authority ──")
 (def client1 (client-env))
@@ -56,7 +56,7 @@
   (fn []
     (show "client may read files?" (env/allowed? "Elixir.File"))
     (let [srv (naive-deputy)]
-      (erlang/send srv [:read secret-path (erlang/self)])
+      (ec.runtime.process/send srv [:read secret-path (ec.runtime.process/self)])
       (receive
         [:served data] (show "deputy handed back:" (elem data 1))))))
 (env/destroy client1)
@@ -72,7 +72,7 @@
 (def file-read (BeamLisp.Ns.Rt/remote_fun :Elixir.File :read))
 
 (defn- conveying-deputy []
-  (erlang/spawn
+  (ec.runtime.process/start
     (fn []
       (receive
         [:read path caller-token from]
@@ -80,14 +80,14 @@
                          (do (env/bind caller-token)
                              [:served (BeamLisp.Ns.Rt/invoke file-read (list path))])
                          (catch _ [:denied :file-not-in-callers-caps]))]
-            (erlang/send from result))))))
+            (ec.runtime.process/send from result))))))
 
 (heading "── a conveying deputy is bound by the caller's ceiling ──")
 (def client2 (client-env))
 (env/with-env client2
   (fn []
     (let [srv (conveying-deputy)]
-      (erlang/send srv [:read secret-path (env/capture) (erlang/self)])
+      (ec.runtime.process/send srv [:read secret-path (env/capture) (ec.runtime.process/self)])
       (receive
         [tag payload] (do (show "outcome:" tag)
                           (show "detail: " payload))))))

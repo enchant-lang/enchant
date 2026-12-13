@@ -36,7 +36,7 @@
   (same! [(t/bool false)] (:constraints (text/concat c "x"))))
  (is (thrown? (text/length (t/int 1))))
  (is (thrown? (text/at "abc" (t/text "index"))))
- (is (thrown? (text/literal (erlang/list_to_binary (list 255)))))
+ (is (thrown? (text/literal (ec.data.bytes/from-iolist (list 255)))))
  (is (thrown? (text/literal (unicode/characters_to_binary (list 196608)))))
 )
 (deftest compare-one-symbolic-codepoint-contract-on-both-real-owners

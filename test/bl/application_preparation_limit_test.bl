@@ -20,7 +20,7 @@
 (deftest actual-hera-size-and-the-finite-bound-are-admitted
  (doseq [n [0 256 265 512]]
   (let [r (request n)] (is (= r (admit r)))
-   (is (< (erlang/byte_size (encode-json! r)) operation-limit))))
+   (is (< (ec.str/byte-size (encode-json! r)) operation-limit))))
  (is (refused? (request 513))))
 (deftest increased-count-retains-path-shape-and-execution-admission
  (let [r (request 265)]

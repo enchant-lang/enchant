@@ -1,10 +1,10 @@
 (ns native-execution-test)
 
 (deftest native-registration-retains-private-callable-and-context-with-an-opaque-ticket
- (let [registration (BeamLisp.Execution/register! (fn [x] (erlang/+ x 40)))]
+ (let [registration (BeamLisp.Execution/register! (fn [x] (ec.core.number/+ x 40)))]
   (try
    (is (= :bl-execution (elem registration 0)))
-   (is (erlang/is_reference (elem registration 2)))
+   (is (ec.runtime.process/ref? (elem registration 2)))
    (is (= {:version 1 :kind :execution-registration :status :active}
           (BeamLisp.Execution/observe registration)))
    (is (= {:status :completed :value 42} (BeamLisp.Execution/invoke! registration [2])))
@@ -15,7 +15,7 @@
    (finally (BeamLisp.Execution/close! registration)))))
 
 (deftest fabricated-and-legacy-tickets-cannot-create-native-registrations
- (let [fake (tuple :bl-execution (erlang/self) (erlang/make_ref))
+ (let [fake (tuple :bl-execution (ec.runtime.process/self) (ec.runtime.process/make-ref))
        lease (BeamLisp.Env/retain_code! (list :Elixir.BeamLisp.Env))
        legacy (BeamLisp.Env/register_code_callback! lease (fn [] :should-not-enter))
        fabricated (tuple :bl-execution (elem lease 1) (elem lease 2))]
@@ -60,37 +60,37 @@
    (finally (BeamLisp.Execution/close! registration)))))
 
 (deftest accepted-native-invocations-drain-after-close
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        registration (BeamLisp.Execution/register!
                       (fn []
-                       (erlang/send parent [:native-execution-entered (erlang/self)])
+                       (ec.runtime.process/send parent [:native-execution-entered (ec.runtime.process/self)])
                        (receive :finish 42 (after 10000 (throw :native-execution-deadline)))))
-       worker (spawn #(erlang/send parent [:native-execution-completed
+       worker (spawn #(ec.runtime.process/send parent [:native-execution-completed
                                            (BeamLisp.Execution/invoke! registration [])]))]
   (try
    (is (= worker (receive [:native-execution-entered pid] pid (after 10000 (throw :missing-entry)))))
    (BeamLisp.Execution/close! registration)
    (is (= {:status :cancelled} (BeamLisp.Execution/invoke! registration [])))
-   (erlang/send worker :finish)
+   (ec.runtime.process/send worker :finish)
    (is (= {:status :completed :value 42}
           (receive [:native-execution-completed value] value (after 10000 (throw :missing-completion)))))
-   (finally (erlang/send worker :finish) (BeamLisp.Execution/close! registration)))))
+   (finally (ec.runtime.process/send worker :finish) (BeamLisp.Execution/close! registration)))))
 
 (deftest registration-owner-death-cancels-future-entry
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        owner (spawn (fn []
                 (let [registration (BeamLisp.Execution/register! (fn [] 42))]
-                 (erlang/send parent [:native-registration registration])
+                 (ec.runtime.process/send parent [:native-registration registration])
                  (receive :finish nil (after 10000 nil)))))
        monitor (Process/monitor owner)]
   (try
    (let [registration (receive [:native-registration value] value (after 10000 (throw :missing-registration)))]
     (is (= {:status :completed :value 42} (BeamLisp.Execution/invoke! registration [])))
-    (erlang/send owner :finish)
+    (ec.runtime.process/send owner :finish)
     (is (receive [:DOWN ref :process pid _] :when (and (= ref monitor) (= pid owner)) true (after 10000 false)))
     (is (= :cancelled (:status (BeamLisp.Execution/observe registration))))
     (is (= {:status :cancelled} (BeamLisp.Execution/invoke! registration []))))
-   (finally (erlang/send owner :finish) (Process/demonitor monitor (list :flush))))))
+   (finally (ec.runtime.process/send owner :finish) (Process/demonitor monitor (list :flush))))))
 
 (deftest callback-values-and-callback-errors-are-not-admission-statuses
  (let [value (BeamLisp.Execution/register! (fn [] :cancelled))

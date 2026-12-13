@@ -1,7 +1,7 @@
 (ns bootstrap-manifest-cache-test)
 
 (deftest manifest-parsing-is-reused-only-for-identical-current-bytes
-  (let [path (str (System/tmp_dir!) "/bl-manifest-cache-" (erlang/unique_integer (list :positive)))
+  (let [path (str (System/tmp_dir!) "/bl-manifest-cache-" (ec.runtime.system/unique-id (list :positive)))
         trace (tuple :Elixir.BeamLisp.Bootstrap :read_manifest_uncached! 2)]
     (try
       (File/write! path "#{version => 1}.")

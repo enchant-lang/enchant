@@ -5,7 +5,7 @@
 (defn- unit [namespace text]
  {:namespace namespace :revision 'current :file (str namespace ".bl") :source (str "(ns " namespace ") " text)})
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.DatumMacro" (erlang/unique_integer (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.DatumMacro" (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 
 (deftest authored-datum-macros-use-the-original-function-abi-and-first-order-facts
@@ -55,24 +55,24 @@
   (is (every? #(not (contains? % :source)) (:units library)))))
 
 (deftest declaration-order-private-imports-and-effects-refuse-before-execution
- (erlang/erase :datum-macro-effect)
+ (ec.runtime.process/clear-local :datum-macro-effect)
  (try
   (let [source (unit 'provider "(defmacro unsafe [] (erlang/put :datum-macro-effect :bad))")]
    (is (= :phase-catalog (:kind (catalog/catalog [source]))))
-   (is (= :undefined (erlang/get :datum-macro-effect)))
+   (is (= :undefined (ec.runtime.process/pdict-get :datum-macro-effect)))
    (is (= :constructor-machine-refused
           (kind #(expand/program [source (unit 'client "(import-world 'provider 'current :only [unsafe]) (unsafe)")]
                                   ['client 'current]))))
-   (is (= :undefined (erlang/get :datum-macro-effect))))
+   (is (= :undefined (ec.runtime.process/pdict-get :datum-macro-effect))))
   (is (= :binding-not-yet-available
          (kind #(expand/program [(unit 'client "(answer) (defmacro answer [] 42)")] ['client 'current]))))
   (is (= :binding-import-private
          (kind #(catalog/catalog [(unit 'provider "(defmacro ^:private answer [] 42)")
                                   (unit 'client "(import-world 'provider 'current :only [answer]) 0")]))))
-  (finally (erlang/erase :datum-macro-effect))))
+  (finally (ec.runtime.process/clear-local :datum-macro-effect))))
 
 (deftest datum-macro-source-world-uses-the-original-runtime-unit-admission
- (let [dir (Path/join (System/tmp_dir!) (str "datum-macro-world-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "datum-macro-world-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "provider.bl")
@@ -190,8 +190,8 @@
                   (names)")]
        first (execute (expand/program sources ['client 'current]))
        second (execute (expand/program sources ['client 'current]))
-       nested-a (nth (erlang/hd (erlang/tl (nth first 2))) 0)
-       nested-b (nth (erlang/hd (erlang/tl (nth first 3))) 0)]
+       nested-a (nth (ec.core.seq/first (ec.core.seq/rest (nth first 2))) 0)
+       nested-b (nth (ec.core.seq/first (ec.core.seq/rest (nth first 3))) 0)]
   (is (= first second))
   (is (= (nth first 0) (nth first 1)))
   (is (not= (nth first 0) nested-a))

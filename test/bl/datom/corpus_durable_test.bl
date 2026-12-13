@@ -68,11 +68,11 @@
   (let [[c store] (new-vec-conn)
         db (with-embeddings c 5)]
     (is (nil? (derived/load db [:test :missing])) "an absent artifact is a miss, not an error")
-    (let [p (derived/save! db [:test :thing] {:bytes (erlang/list_to_binary (to-list [1 2 3]))}
+    (let [p (derived/save! db [:test :thing] {:bytes (ec.data.bytes/from-iolist (to-list [1 2 3]))}
                            {:basis (datom.db/basis-t db) :meta {:n 1}})]
       (is (some? p) "a save returns its pointer")
       (let [hit (derived/load db [:test :thing])]
-        (is (= (erlang/list_to_binary (to-list [1 2 3])) (get (get hit :parts) :bytes))
+        (is (= (ec.data.bytes/from-iolist (to-list [1 2 3])) (get (get hit :parts) :bytes))
             "the payload round-trips byte for byte")
         (is (= (datom.db/basis-t db) (get (get hit :pointer) :basis-t))
             "and the basis it was derived at")
@@ -91,7 +91,7 @@
                               (datom.db/schema-of (d/db c))
                               (datom.db/basis-t (d/db c))
                               nil)]
-    (is (nil? (derived/save! db [:test :thing] {:bytes (erlang/list_to_binary (to-list [1]))}))
+    (is (nil? (derived/save! db [:test :thing] {:bytes (ec.data.bytes/from-iolist (to-list [1]))}))
         "a save without a blob tier is a no-op")
     (is (nil? (derived/load db [:test :thing])) "and a load is a miss")))
 

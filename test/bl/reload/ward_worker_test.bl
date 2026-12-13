@@ -9,7 +9,7 @@
 (deftest fatal-worker-exit-is-reported-and-next-file-runs
  (with-short-bound
   (fn []
-   (let [parent (erlang/list_to_binary (erlang/pid_to_list (erlang/self)))
+   (let [parent (ec.data.bytes/from-iolist (ec.runtime.process/id-chars (ec.runtime.process/self)))
          fatal (str "(ns ward.worker.fatal (:require [env])) "
                     "(erlang/send (erlang/list_to_pid (erlang/binary_to_list " (pr-str parent) ")) "
                     "[:ward-worker-scope (env/current) (env/allowed? \"Elixir.File\")]) "
@@ -40,10 +40,10 @@
     (is (includes? (:msg error) "initializer-failed"))))))
 
 (deftest foreign-results-and-monitors-cannot-be-mistaken-for-this-worker
- (let [me (erlang/self) unrelated (erlang/make_ref)
+ (let [me (ec.runtime.process/self) unrelated (ec.runtime.process/make-ref)
        foreign [:ward-result me {:ns "foreign" :status :passed}]]
-  (erlang/send me foreign)
-  (erlang/send me (tuple :DOWN unrelated :process me :foreign))
+  (ec.runtime.process/send me foreign)
+  (ec.runtime.process/send me (tuple :DOWN unrelated :process me :foreign))
   (let [result (ward/run (list "(ns ward.worker.genuine) (deftest healthy (is true))"))]
    (is (= "ward.worker.genuine" (:ns (first (:files result)))))
    (is (= 1 (:passed result)))
@@ -53,7 +53,7 @@
 (deftest timeout-returns-only-after-worker-termination
  (with-short-bound
   (fn []
-   (let [parent (erlang/list_to_binary (erlang/pid_to_list (erlang/self)))
+   (let [parent (ec.data.bytes/from-iolist (ec.runtime.process/id-chars (ec.runtime.process/self)))
          source (str "(ns ward.worker.timeout) "
                      "(erlang/send (erlang/list_to_pid (erlang/binary_to_list " (pr-str parent) ")) "
                      "[:ward-timeout-worker (erlang/self)]) (receive (after 30000 nil))")
@@ -70,7 +70,7 @@
     (is (= false (Process/alive? pid)))))))
 
 (defn fork-count []
- (Agent/get :Elixir.BeamLisp.Env (fn [state] (erlang/map_size (get state :envs {})))))
+ (Agent/get :Elixir.BeamLisp.Env (fn [state] (ec.core.map/size (get state :envs {})))))
 
 (deftest host-handover-stops-only-between-complete-files-and-closes-the-base
  (let [before (fork-count) completed (atom 0)

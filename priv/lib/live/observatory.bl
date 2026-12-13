@@ -17,7 +17,7 @@
 (defn- state-label [value] (label (if (keyword? value) (name value) value)))
 
 (defn- sdk-id []
-  (let [selected (erlang/apply :Elixir.System :get_env (list "BL_SDK_PRODUCT"))
+  (let [selected (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_SDK_PRODUCT"))
         path (if (and (string? selected) (String/starts_with? selected "/nix/store/"))
                selected (BeamLisp.Tiers/priv_root))
         hash (when (and (string? path) (String/starts_with? path "/nix/store/"))
@@ -39,7 +39,7 @@
       :receipt-origin (Base/encode16 (crypto/strong_rand_bytes 8) (list (tuple :case :lower)))
       :source-link (:source-link options)
       :versions {:bl (util/version) :sdk (sdk-id)
-                 :otp (erlang/list_to_binary (erlang/system_info :otp_release))}
+                 :otp (ec.data.bytes/from-iolist (ec.runtime.system/info :otp_release))}
       :projections (into {} (map (fn [[name reader]] [name (projection/reader reader)]) results))})))
 
 (defn- job-view [row]
@@ -90,7 +90,7 @@
    Reductions are cumulative; this sample does not estimate CPU percentage."
   ([observatory] (snapshot observatory nil))
   ([observatory principal]
-  {:schema schema :sampled-at (erlang/system_time :millisecond)
+  {:schema schema :sampled-at (ec.core.time/system-time :millisecond)
    :versions (:versions observatory)
    :runtime (runtime/query (:scope observatory) max-rows)
    :activity (activity-links (activity/snapshot (:activity observatory)) (:receipt-origin observatory)
@@ -239,11 +239,11 @@
 
 (defn- receipt-number [text]
   (let [parsed (Integer/parse text)]
-    (when (and (erlang/is_tuple parsed) (= "" (elem parsed 1)))
+    (when (and (ec.core.type/tuple? parsed) (= "" (elem parsed 1)))
       (let [n (elem parsed 0)] (when (<= 0 n 9223372036854775807) n)))))
 
 (defn- receipt-route [requested-path]
-  (when (and (string? requested-path) (<= (erlang/byte_size requested-path) 96)
+  (when (and (string? requested-path) (<= (ec.str/byte-size requested-path) 96)
              (String/starts_with? requested-path receipt-path))
     (let [parts (vec (String/split (subs requested-path (count receipt-path)) "/"))]
       (when (= 3 (count parts))

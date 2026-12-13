@@ -65,7 +65,7 @@
 
 (defn- sha256-hex [bytes]
   (String/downcase
-    (Base/encode16 (erlang/apply :crypto :hash (list :sha256 bytes)))))
+    (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 bytes)))))
 
 (defn- term-manifest
   "The seed manifest as DATA, read the way the pre-`elixirc` stage reads it:
@@ -73,16 +73,16 @@
    is data, and the moment it stops being readable as data the stage has nothing
    to read before the runtime exists."
   [path]
-  (let [r (erlang/apply :file :consult (list (erlang/binary_to_list path)))]
-    (when-not (= :ok (erlang/element 1 r))
+  (let [r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list path)))]
+    (when-not (= :ok (ec.core.tuple/element-at-1 1 r))
       (throw (str "the manifest at " path " is not consultable: " (pr-str r))))
-    (erlang/hd (erlang/element 2 r))))
+    (ec.core.seq/first (ec.core.tuple/element-at-1 2 r))))
 
 (defn- exports [mod]
-  (erlang/apply mod :module_info (list :exports)))
+  (ec.runtime.invoke/apply mod :module_info (list :exports)))
 
 (defn- exported? [es name]
-  (some? (some (fn [pair] (= name (erlang/element 1 pair))) es)))
+  (some? (some (fn [pair] (= name (ec.core.tuple/element-at-1 1 pair))) es)))
 
 (defn- check! [opts]
   ;; Provenance inspection reads beam chunks; it never installs old code.
@@ -131,7 +131,7 @@
           (str "the selected SDK floor is current: " (pr-str (take 3 (:moved verdict)))))
       (is (empty? (:moved verdict)) "no namespace or host leaf has moved")
       (is (empty? (:unjudged verdict)) "every stamped shim was judged")
-      (is (erlang/> (:namespaces verdict) 0) "the floor names namespaces"))))
+      (is (ec.core.compare/> (:namespaces verdict) 0) "the floor names namespaces"))))
 
 ; ── 2. canonical compiler ───────────────────────────────────────────────────
 
@@ -148,9 +148,9 @@
     (BeamLisp.Loader/ensure_loaded ns)
     (let [defs (BeamLisp.Env/ns_defs ns)
           entries (mapcat (fn [name] (get defs name)) (keys defs))
-          legacy (vec (filter (fn [e] (not= :"defn-clause" (get (erlang/element 4 e) :op)))
+          legacy (vec (filter (fn [e] (not= :"defn-clause" (get (ec.core.tuple/element-at-1 4 e) :op)))
                               entries))]
-      (is (erlang/> (count entries) 0) (str ns " has interned definitions"))
+      (is (ec.core.compare/> (count entries) 0) (str ns " has interned definitions"))
       (is (empty? legacy)
           (str ns " stores only canonical :defn-clause definitions; found "
                (pr-str (take 3 legacy))))))
@@ -179,7 +179,7 @@
     ; gates printed this tie between the running code and the committed floor.
     (is (= (sha256-hex (File/read! shipped)) (:manifest_sha256 (:seed r)))
         "the receipt's seed digest is the selected SDK manifest's sha256")
-    (is (= 64 (erlang/byte_size (:manifest_sha256 (:seed r)))))
+    (is (= 64 (ec.str/byte-size (:manifest_sha256 (:seed r)))))
 
     ; The LOADED identity fingerprints the live codegen shims by their running
     ; md5 — the code this VM is actually executing, not the file on disk.
@@ -188,5 +188,5 @@
                  "Elixir.BeamLisp.Ns.Anf"]]
       (let [identity (get (:modules (:loaded r)) mod)]
         (is (some? identity) (str mod " is fingerprinted by the receipt"))
-        (is (= 32 (erlang/byte_size (:loaded_md5 identity)))
+        (is (= 32 (ec.str/byte-size (:loaded_md5 identity)))
             (str mod " reports a live module md5 (hex md5, 32 chars)"))))))

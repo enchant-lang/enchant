@@ -3,18 +3,18 @@
 (ns proc.evolve
  (:require [proc.server :as ps] [proc.callback :as cb] [proc.fence :as fence] [proc.queue :as queue] [proc.owner-registry :as owners] [proc.framework :as framework] [proc.task :as task] [reload.execution :as execution] [data.first-order :as first-order] [datom.conn :as dc] [core]))
 
-(defn- valid-version? [v] (and (erlang/is_integer v) (> v 0)))
+(defn- valid-version? [v] (and (ec.core.type/integer? v) (> v 0)))
 (defn- validate! [spec]
  (when-not (and (valid-version? (:version spec)) (string? (:digest spec))
                 (not (empty? (:digest spec))) (:handler spec) (:check-state spec) (:accept? spec))
   (throw (ex-info "Evolution requires version, digest, handler and state/message predicates" {:kind :invalid-evolution})))
  (doseq [k [:check-reply :downcast]]
-  (when (and (some? (get spec k)) (not (or (erlang/is_function (get spec k) 1) (erlang/is_function (get spec k) 2))))
+  (when (and (some? (get spec k)) (not (or (ec.core.type/fn? (get spec k) 1) (ec.core.type/fn? (get spec k) 2))))
    (throw (ex-info "Reply contracts and migrations take reply, optionally original request" {:kind :invalid-evolution :callback k})))))
 
 (defn- validate-migrations! [current spec]
  (validate! spec)
- (when-not (and (erlang/is_function (:upcast spec) 1) (erlang/is_function (:migrate-state spec) 1))
+ (when-not (and (ec.core.type/fn? (:upcast spec) 1) (ec.core.type/fn? (:migrate-state spec) 1))
   (throw (ex-info "Upgrade requires state and message migrations of arity one" {:kind :missing-migration})))
  (when (and (:check-reply current) (nil? (:downcast spec)))
   (throw (ex-info "Checked old clients require an explicit reply migration" {:kind :missing-reply-migration}))))
@@ -34,7 +34,7 @@
 (defn- proof-record [held key]
  (when-let [registration (get held key)]
   (let [record (get (:callbacks (registration-meta (:handler held))) key)]
-   (when-not (and record (erlang/is_function (:function record)))
+   (when-not (and record (ec.core.type/fn? (:function record)))
     (throw (ex-info "Retained evolution callback has no function" {:kind :invalid-evolution :callback key})))
    (assoc record :registration registration))))
 (defn- put-registration-meta! [registration value]
@@ -57,8 +57,8 @@
                      (assoc m k r)) m))
                  (assoc (select-keys spec [:version :digest])
                         :identity-modules (:modules spec [])
-                        :reply-arity (if (erlang/is_function (:check-reply spec) 2) 2 1)
-                        :downcast-arity (if (erlang/is_function (:downcast spec) 2) 2 1))
+                        :reply-arity (if (ec.core.type/fn? (:check-reply spec) 2) 2 1)
+                        :downcast-arity (if (ec.core.type/fn? (:downcast spec) 2) 2 1))
                  [:handler :check-state :accept? :migrate-state :upcast :check-reply :downcast])]
     (put-registration-meta! (:handler registrations)
      {:callbacks (into {} (map (fn [key]
@@ -88,9 +88,9 @@
    (throw (ex-info "Evolution context is outside the current Source graph"
                    {:kind :owner-transition-authority-required})))
   (if (and graph (not (BeamLisp.Env/executing_generation? graph)))
-   (erlang/apply (BeamLisp.Env/sdk_callable! "reload.execution" "with!" 2)
+   (ec.runtime.invoke/apply (BeamLisp.Env/sdk_callable! "reload.execution" "with!" 2)
                  (list graph enter))
-   (erlang/apply enter (list)))))
+   (ec.runtime.invoke/apply enter (list)))))
 
 (defn- release! [held]
  (doseq [k [:handler :check-state :accept? :migrate-state :upcast :check-reply :downcast]]
@@ -107,7 +107,7 @@
    ;; A composed application's visible slice can be edited by its containing
    ;; Source. Only this fixed SDK actor owns a private immutable initial data
    ;; contract. Declaration spelling alone is never native custody evidence.
-   (let [native (BeamLisp.Env/framework_owner_evidence (erlang/self))]
+   (let [native (BeamLisp.Env/framework_owner_evidence (ec.runtime.process/self))]
     (when-not (and native (= (tuple "proc.evolve" "owner") (:declaration native)))
      (throw (ex-info "Bounded data evolution requires the fixed standalone SDK owner"
                      {:kind :unsupported-message-domain-owner})))))
@@ -214,7 +214,7 @@
 (defn- message-proof-api [operation args]
  ;; Ordinary SDK actors do not statically import analysis/prover dependencies.
  (BeamLisp.Loader/ensure_loaded "proc.message-domain")
- (erlang/apply (BeamLisp.Emit/module_for "proc.message-domain") operation (to-list args)))
+ (ec.runtime.invoke/apply (BeamLisp.Emit/module_for "proc.message-domain") operation (to-list args)))
 (defn- automatic-proof! [st spec held]
  (let [environment (spec-environment spec) graph (Process/get :bl_generation)]
   (when-not (and graph (BeamLisp.Env/executing_generation? graph)
@@ -267,16 +267,16 @@
     {:domain (merge proof bounds {:evidence (vec (distinct (concat (:evidence proof) (:evidence reply-proof))))})
      :state (first (:evidence state-proof)) :check (second (:evidence state-proof))}))))
 (defn- queued-samples! [st]
- (let [size (elem (Process/info (erlang/self) :message_queue_len) 1)]
+ (let [size (elem (Process/info (ec.runtime.process/self) :message_queue_len) 1)]
   (when (> size 256) (throw (ex-info "Owner queue exceeds proof budget" {:kind :message-inventory-budget})))
-  (let [messages (elem (Process/info (erlang/self) :messages) 1)]
+  (let [messages (elem (Process/info (ec.runtime.process/self) :messages) 1)]
    (when (> (count messages) 256) (throw (ex-info "Owner queue changed beyond budget" {:kind :message-inventory-budget})))
    (vec (keep (fn [envelope]
-    (when-not (and (tuple? envelope) (= 3 (erlang/tuple_size envelope)) (= :"$gen_call" (elem envelope 0)))
+    (when-not (and (tuple? envelope) (= 3 (ec.core.tuple/size envelope)) (= :"$gen_call" (elem envelope 0)))
      (throw (ex-info "Unknown mailbox work must drain" {:kind :unsupported-owner-mailbox})))
     (let [message (elem envelope 2)]
      (first-order/check! message {:max-nodes 16384 :max-bytes 65536 :max-depth 64})
-     (when-not (or (erlang/is_list message) (vector? message))
+     (when-not (or (ec.core.type/list? message) (vector? message))
       (throw (ex-info "Mailbox request is not an eager SDK message" {:kind :unsupported-owner-mailbox})))
      (case [(first message) (count message)]
       [:proc.evolve/status 1] nil
@@ -322,7 +322,7 @@
       (if-not (contains? result :ok)
        (do (when-not selected (release! @held))
            [{:status :refused :kind (if (:timeout result) :rehearsal-deadline :candidate-refused)} st])
-       (let [ticket (erlang/make_ref)
+       (let [ticket (ec.runtime.process/make-ref)
              _ (when (:automatic spec)
                  (let [observed (execution/runtime-inspection (Process/get :bl_generation) (:ok result))]
                   (when-not (= :valid (:status observed))
@@ -387,7 +387,7 @@
  ;; may a Source callback running inside the SDK actor request this private job.
  (and (not (BeamLisp.Env/source_data_decode_required?))
       (= (tuple "proc.evolve" "owner")
-         (:declaration (BeamLisp.Env/framework_owner_evidence (erlang/self))))))
+         (:declaration (BeamLisp.Env/framework_owner_evidence (ec.runtime.process/self))))))
 (defn- analysis-registrations [st held]
  (vec (distinct
   (remove nil?
@@ -416,7 +416,7 @@
  (Process/flag :trap_exit true)
  (let [owner-ref (Process/monitor owner)
        child (task/async (fn [] (warm-analysis! registrations cell)))
-       child-pid (task/pid child) child-ref (erlang/map_get :ref child)]
+       child-pid (task/pid child) child-ref (ec.core.map/lookup :ref child)]
   (try
    (loop []
     (receive
@@ -461,7 +461,7 @@
      ;; This pending-only native entry owns the actual candidate context even
      ;; if fresh admission has closed. It supplies no completion capability.
      (reset! held (retain! spec))
-     (let [cell (atom nil) registrations (analysis-registrations st @held) owner (erlang/self)
+     (let [cell (atom nil) registrations (analysis-registrations st @held) owner (ec.runtime.process/self)
            worker (task/async-nolink (fn [] (guard-analysis! registrations cell owner)))]
       [{:status :analyzing}
        (assoc st :analysis {:grant grant :expected expected :spec spec :samples samples
@@ -483,7 +483,7 @@
   (begin-automatic-analysis st grant expected spec samples)
   :else (complete-automatic-prepare st grant expected spec samples nil)))
 (defn- detach-analysis-monitors! [job]
- (when-let [child (:task job)] (Process/demonitor (erlang/map_get :ref child) (list :flush)))
+ (when-let [child (:task job)] (Process/demonitor (ec.core.map/lookup :ref child) (list :flush)))
  (when-let [ref (:caller-monitor job)] (Process/demonitor ref (list :flush)))
  :ok)
 (defn- discard-analysis! [job]
@@ -521,7 +521,7 @@
    :else nil)))
 (defn- analysis-ready [st ref]
  (let [job (:analysis st)]
-  (if-not (and job (= ref (erlang/map_get :ref (:task job)))) st
+  (if-not (and job (= ref (ec.core.map/lookup :ref (:task job)))) st
    (if-let [result @(:cell job)]
     (if-let [refusal (if (= :ready (:status result))
                        (unproved-analysis-kind st job (:unproved result []))
@@ -545,7 +545,7 @@
 (defn- analysis-down [st ref pid]
  (let [job (:analysis st)]
   (if (and job (not (Process/alive? pid))
-           (or (and (= ref (erlang/map_get :ref (:task job))) (= pid (task/pid (:task job))))
+           (or (and (= ref (ec.core.map/lookup :ref (:task job))) (= pid (task/pid (:task job))))
                (and (= ref (:caller-monitor job)) (= pid (:caller job)))))
    (refuse-analysis st job :owner-analysis-cancelled) st)))
 (defn- automatic-prepare [st grant expected payload samples]
@@ -567,15 +567,15 @@
  ;; A completed native grant authenticates the target/candidate, not any new
  ;; callback set. Never bind the supplied environment or invoke its functions.
  (try
-  (when-not (and (erlang/=:= grant (get-in st [:publication :automatic-grant]))
+  (when-not (and (ec.core.compare/= grant (get-in st [:publication :automatic-grant]))
                 (= :completed (BeamLisp.Env/owner_transition_status grant)))
    (throw (ex-info "Unknown completed owner preparation" {:kind :unknown-preparation})))
   (let [current (:current st)]
    (when-not
-    (and (erlang/is_map spec) (not (maps/is_key :__struct__ spec))
-         (erlang/=:= (maps/get :version spec nil) (:version current))
-         (erlang/=:= (maps/get :digest spec nil) (:digest current))
-         (erlang/=:= (maps/get :modules spec []) (:identity-modules current))
+    (and (ec.core.type/map? spec) (not (maps/is_key :__struct__ spec))
+         (ec.core.compare/= (maps/get :version spec nil) (:version current))
+         (ec.core.compare/= (maps/get :digest spec nil) (:digest current))
+         (ec.core.compare/= (maps/get :modules spec []) (:identity-modules current))
          (every? (fn [key]
                    ;; The full saved spec also contains migrations whose
                    ;; registrations transferred out of the installed head.
@@ -583,8 +583,8 @@
                    ;; proof registration for an absent optional callback.
                    (let [saved (get (:callbacks (registration-meta (:handler current))) key)]
                     (and saved
-                         (erlang/=:= (maps/get key spec nil) (:function saved))
-                         (erlang/=:= (maps/get :environment spec nil) (:environment saved)))))
+                         (ec.core.compare/= (maps/get key spec nil) (:function saved))
+                         (ec.core.compare/= (maps/get :environment spec nil) (:environment saved)))))
                  [:handler :check-state :accept? :migrate-state :upcast :check-reply :downcast])
          ;; Only callbacks still installed in the current head are invoked by
          ;; requests. Migration/upcast/downcast identities remain in the exact
@@ -647,7 +647,7 @@
     (not (:managed st)) [{:status :refused :kind :unmanaged-owner} st]
     (not (valid-client-version? st version)) [{:status :refused :kind :unsupported-version} st]
     (or (contains? (:fenced st) version) (<= version (:fenced-through st 0))) [{:status :refused :kind :version-fenced} st]
-    :else (let [token (erlang/make_ref)]
+    :else (let [token (ec.runtime.process/make-ref)]
             [{:status :acquired :token token :version version}
              (assoc-in st [:clients token] version)])))
 
@@ -704,15 +704,15 @@
   (when-not (contains? #{nil :unrestricted :bounded-first-order} (:message-domain opts))
    (throw (ex-info "Unknown initial owner message domain" {:kind :invalid-evolution})))
   (let [limit (:history-limit opts 32) budget (:upgrade-ms opts 250)]
-   (when-not (and (erlang/is_integer budget) (> budget 0) (<= budget 30000))
+   (when-not (and (ec.core.type/integer? budget) (> budget 0) (<= budget 30000))
     (throw (ex-info "Evolution migration budget must be 1..30000ms" {:kind :invalid-evolution})))
-   (when-not (and (erlang/is_integer limit) (> limit 0) (<= limit 1024))
+   (when-not (and (ec.core.type/integer? limit) (> limit 0) (<= limit 1024))
     (throw (ex-info "Evolution history must be bounded" {:kind :invalid-evolution})))
    (let [spec (prepare-spec (:spec opts)) held (retain! spec)
          adopted (atom nil) registered (atom nil)]
     (try
      (valid-state! held (:state opts))
-     (when (ets/member :beam_lisp_vars (tuple :bl-evolve-owner (erlang/self)))
+     (when (ets/member :beam_lisp_vars (tuple :bl-evolve-owner (ec.runtime.process/self)))
       (throw (ex-info "Owner already has an evolution slice" {:kind :duplicate-evolution})))
      ;; Only the standalone SDK engine requests framework adoption. Composed
      ;; app declarations retain their ordinary containing actor's entire graph.
@@ -722,10 +722,10 @@
      (initial-message-domain {:message-domain (:message-domain opts :unrestricted)})
      (reset! registered (owners/register-owned-role! :evolve {:managed (:managed opts false)}))
      (let [capability (owners/current-owner-capability) inventory @registered
-           evidence {:pid (erlang/self) :ticket (or (:proof-id inventory) (erlang/make_ref))
+           evidence {:pid (ec.runtime.process/self) :ticket (or (:proof-id inventory) (ec.runtime.process/make-ref))
                      :application-id (:application-id inventory) :inventory inventory
                      :lease (:lease capability) :managed (:managed opts false) :kind :proc.evolve}]
-      (ets/insert :beam_lisp_vars (tuple (tuple :bl-evolve-owner (erlang/self)) evidence))
+      (ets/insert :beam_lisp_vars (tuple (tuple :bl-evolve-owner (ec.runtime.process/self)) evidence))
       {:current held :value (:state opts) :adapters {} :history-limit limit :upgrade-ms budget
        :owner-evidence evidence :inventory inventory :framework @adopted :revision 0
        :managed (:managed opts false) :message-domain (:message-domain opts :unrestricted)
@@ -740,19 +740,19 @@
  ;; Control arity is at most five. Read canonical small-vector storage directly;
  ;; never dispatch first/count/nth on an unclassified caller-controlled object.
  (cond
-  (erlang/is_list value)
+  (ec.core.type/list? value)
    (loop [tail value left 6 out (list)]
-    (cond (erlang/== tail (list)) (when (seq out) (erlang/apply :lists :reverse (list out)))
+    (cond (ec.core.compare/equivalent? tail (list)) (when (seq out) (ec.runtime.invoke/apply :lists :reverse (list out)))
           (zero? left) nil
-          :else (recur (erlang/tl tail) (dec left) (cons (erlang/hd tail) out))))
-  (and (erlang/is_map value) (= :Elixir.BeamLisp.Vector (maps/get :__struct__ value nil)))
+          :else (recur (ec.core.seq/rest tail) (dec left) (cons (ec.core.seq/first tail) out))))
+  (and (ec.core.type/map? value) (= :Elixir.BeamLisp.Vector (maps/get :__struct__ value nil)))
    (let [items (maps/get :items value nil)]
-    (when (and (erlang/is_tuple items) (<= 1 (erlang/tuple_size items) 6))
-     (erlang/tuple_to_list items)))
+    (when (and (ec.core.type/tuple? items) (<= 1 (ec.core.tuple/size items) 6))
+     (ec.core.tuple/to-list items)))
   :else nil))
 (defn- owner-control-arity? [message]
  (and message
-  (= (erlang/length message)
+  (= (ec.core.seq/count message)
    (case (first message)
     :proc.evolve/status 1
     :proc.evolve/automatic-commit 2
@@ -828,7 +828,7 @@
      :prepared? (some? (:preparation st))
      :managed (:managed st) :clients (count (:clients st))
      :queues (vec (:queues st)) :fenced-versions (vec (sort (:fenced st)))
-     :fenced-through (:fenced-through st) :pid (erlang/self)} st]
+     :fenced-through (:fenced-through st) :pid (ec.runtime.process/self)} st]
   [{:status :refused :kind :unknown-evolution-message} st])))))
 
 (defn close-state! [st]
@@ -924,7 +924,7 @@
 (defn- public-refusal [error]
  ;; Caller-context/native authority errors never expose a captured graph/token.
  (let [native (:original error)
-       role-error? (and (tuple? native) (= 2 (erlang/tuple_size native))
+       role-error? (and (tuple? native) (= 2 (ec.core.tuple/size native))
                         (= :invalid_execution_bundle_role (elem native 0)))
        kind (or (:kind (ex-data error))
                 (when role-error? :invalid-evolution)
@@ -955,7 +955,7 @@
   (try (public-owner-call pid (into (conj prefix payload) suffix) timeout)
    (finally (BeamLisp.Execution/close! payload)))))
 (defn- public-grant! [pid ticket]
- (when-not (erlang/is_reference ticket)
+ (when-not (ec.runtime.process/ref? ticket)
   (throw (ex-info "Unknown owner preparation" {:kind :unknown-preparation})))
  (let [grant (BeamLisp.Env/begin_owner_transition! pid)]
   (when-not (= ticket (elem grant 2))

@@ -11,7 +11,7 @@
 (defn- native-reason [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error)) (maps/get :original error) error))))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error)) (maps/get :original error) error))))
 (defn- down! [pid]
  (let [monitor (Process/monitor pid)]
   (try (receive [:DOWN seen :process dead _] :when (and (= seen monitor) (= dead pid)) true
@@ -23,8 +23,8 @@
    (if (contains? #{:retired :already-retired} (:status r)) r
     (if (zero? remaining) r (do (Process/sleep 5) (recur (dec remaining))))))))
 (deftest independent-accepted-worker-keeps-resource-after-creator-down-until-native-graph-retirement
- (let [graph (graph (str "conn-graph-drain-" (erlang/unique_integer (list :positive))))
-       c (g/with! graph #(d/connect [])) sink (erlang/self)
+ (let [graph (graph (str "conn-graph-drain-" (ec.runtime.system/unique-id (list :positive))))
+       c (g/with! graph #(d/connect [])) sink (ec.runtime.process/self)
        _ (g/with! graph #(custody/retain! graph c))
        creator (spawn
         (fn []
@@ -32,27 +32,27 @@
           (fn []
            (let [work (task/async-nolink
                 (fn []
-                 (erlang/send sink [:worker-live (erlang/self)])
+                 (ec.runtime.process/send sink [:worker-live (ec.runtime.process/self)])
                  (receive :finish
-                  (erlang/send sink [:worker-value (g/invoke! graph "retention.fixture/value" [])]))))]
-            (erlang/send sink [:worker-pid (task/pid work)])
+                  (ec.runtime.process/send sink [:worker-value (g/invoke! graph "retention.fixture/value" [])]))))]
+            (ec.runtime.process/send sink [:worker-pid (task/pid work)])
             (receive :never nil))))))
        worker (receive [:worker-pid pid] pid (after 5000 nil))]
   (try
-   (is (erlang/is_pid worker))
+   (is (ec.runtime.process/process? worker))
    (is (= worker (receive [:worker-live pid] pid (after 5000 nil))))
    (is (= {:retained 1 :uncertain 0} (custody/diagnostic-counts graph)))
    (is (= :already-retained (g/with! graph #(custody/retain! graph c))))
    (is (= :connection-borrowers-draining (kind #(d/close! c))))
    (is (= :open @(:lifetime c)))
-   (erlang/exit creator :kill)
+   (ec.runtime.process/exit creator :kill)
    (is (down! creator))
    (is (Process/alive? worker))
    (is (= :waiting (:status (g/retire! graph))))
    (is (nil? (g/native-retirement-outcome graph)))
    (is (= :connection-borrowers-draining (kind #(d/close! c))))
    (is (= :open @(:lifetime c)))
-   (erlang/send worker :finish)
+   (ec.runtime.process/send worker :finish)
    (is (= 42 (receive [:worker-value value] value (after 5000 nil))))
    (is (down! worker))
    (is (contains? #{:retired :already-retired} (:status (retire! graph))))
@@ -61,15 +61,15 @@
    (is (= :closed @(:lifetime c)))
    (finally
     ;; Test-owned idle/control tasks only; accepted worker is released normally.
-    (when (and worker (Process/alive? worker)) (erlang/send worker :finish) (down! worker))
-    (when (Process/alive? creator) (erlang/exit creator :kill) (down! creator))
+    (when (and worker (Process/alive? worker)) (ec.runtime.process/send worker :finish) (down! worker))
+    (when (Process/alive? creator) (ec.runtime.process/exit creator :kill) (down! creator))
     (retire! graph) (d/close! c)))))
 (deftest source-context-cannot-return-borrow-or-forge-native-retirement
- (let [graph (graph (str "conn-retire-source-" (erlang/unique_integer (list :positive))))
+ (let [graph (graph (str "conn-retire-source-" (ec.runtime.system/unique-id (list :positive))))
        c (g/with! graph #(d/connect []))]
   (try
    (is (= :retained (g/with! graph #(custody/retain! graph c))))
-   (is (erlang/function_exported :Elixir.BeamLisp.Env :assert_native_framework_execution! 0))
+   (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0))
    (is (nil? (native-reason #(g/with! graph (fn [] (BeamLisp.Env/assert_native_framework_execution!))))))
    (is (= :native_framework_execution_required (native-reason #(g/invoke! graph "retention.fixture/source-release" []))))
    (is (= :native_framework_execution_required (native-reason #(g/invoke! graph "retention.fixture/source-retain" [c]))))
@@ -81,8 +81,8 @@
    (is (= :closed @(:lifetime c)))
    (finally (retire! graph) (d/close! c)))))
 (deftest foreign-creator-and-undeclared-native-handle-refuse-before-borrow
- (let [a (graph (str "conn-authority-a-" (erlang/unique_integer (list :positive))))
-       b (graph (str "conn-authority-b-" (erlang/unique_integer (list :positive))))
+ (let [a (graph (str "conn-authority-a-" (ec.runtime.system/unique-id (list :positive))))
+       b (graph (str "conn-authority-b-" (ec.runtime.system/unique-id (list :positive))))
        owned (g/with! a #(d/connect [])) native (d/connect [])]
   (try
    (is (= :typed-connection-authority-required (kind #(g/with! b (fn [] (custody/retain! b owned))))))
@@ -96,9 +96,9 @@
 
 (deftest actual-native-root-declared-conn-stays-open-through-two-source-generations
  (let [path (str (System/get_env "HOME") "/tmp/conn-shared-root-"
-                 (erlang/unique_integer (list :positive)))
+                 (ec.runtime.system/unique-id (list :positive)))
        _ (File/mkdir_p! path)
-       app (str "conn-shared-root-" (erlang/unique_integer (list :positive)))
+       app (str "conn-shared-root-" (ec.runtime.system/unique-id (list :positive)))
        resources {:data-root path :managed-root-journal "journal.fjall"
                   :managed-root-journal-id "journal"
                   :managed-root-store-paths {"journal" "journal.fjall" "ctrl" "ctrl.fjall"}
@@ -143,7 +143,7 @@
 
 (deftest actual-source-created-same-app-domain-conn-can-be-borrowed-without-root-promotion
  (let [graph (g/prepare!
-              {:application-id (str "conn-source-created-" (erlang/unique_integer (list :positive)))
+              {:application-id (str "conn-source-created-" (ec.runtime.system/unique-id (list :positive)))
                :stable-namespaces #{"datom"}
                :sources {"retention.source"
                 "(ns retention.source (:require [datom :as d])) (defn make! [] (d/connect []))"}})

@@ -19,14 +19,14 @@
 (defn- digest-without
   "A BEAM's digest with the named attributes' values removed from `Attr`."
   [bytes names]
-  (let [chunks (beam_lib/all_chunks bytes) attr (erlang/binary_to_list "Attr")]
-    (hex (erlang/term_to_binary
+  (let [chunks (beam_lib/all_chunks bytes) attr (ec.data.bytes/to-list "Attr")]
+    (hex (ec.data.bytes/term-encode
            (mapv (fn [chunk]
                    (let [id (elem chunk 0) data (elem chunk 1)]
                      (if (= id attr)
-                       [id (to-list (remove #(and (erlang/is_tuple %) (= 2 (erlang/tuple_size %))
+                       [id (to-list (remove #(and (ec.core.type/tuple? %) (= 2 (ec.core.tuple/size %))
                                                   (contains? names (elem % 0)))
-                                            (erlang/binary_to_term data)))]
+                                            (ec.data.bytes/term-decode data)))]
                        [id data])))
                  (elem chunks 2))
            (list :deterministic)))))
@@ -39,7 +39,7 @@
   [bytes]
   (let [attrs (Keyword/get (elem (elem (beam_lib/chunks bytes (list :attributes)) 1) 1) :attributes)
         value (Keyword/get attrs :bl_source_hash)]
-    (if (erlang/is_list value) (erlang/hd value) value)))
+    (if (ec.core.type/list? value) (ec.core.seq/first value) value)))
 
 (defn- relabel
   "The base beam carrying `source-hash` as its `-bl_source_hash`, when the
@@ -53,7 +53,7 @@
   [fresh base source-hash]
   (let [labels #{:bl_source_hash :bl_execution_clauses}
         old (source-label base)]
-    (when (and (erlang/is_binary old) (= 64 (erlang/byte_size old))
+    (when (and (ec.core.type/binary? old) (= 64 (ec.str/byte-size old))
                (= (digest-without fresh labels) (digest-without base labels))
                (= 1 (count (binary/matches base old))))
       (let [patched (binary/replace base old source-hash)]
@@ -61,12 +61,12 @@
 
 (defn- host-opts [entry out leaf source-hash]
   ;; seed/host-opts, with the floor's root-relative source label.
-  (erlang/++
+  (ec.core.seq/append
     (list (tuple :module (:module entry)) (tuple :output_dir out)
           (tuple :file (str "priv/host/" leaf)) (tuple :source_hash source-hash)
           (tuple :load? false))
-    (erlang/++ (if (some? (:struct-fields entry)) (list (tuple :struct_fields (:struct-fields entry))) (list))
-      (erlang/++ (if (some? (:behaviour entry)) (list (tuple :behaviour (:behaviour entry))) (list))
+    (ec.core.seq/append (if (some? (:struct-fields entry)) (list (tuple :struct_fields (:struct-fields entry))) (list))
+      (ec.core.seq/append (if (some? (:behaviour entry)) (list (tuple :behaviour (:behaviour entry))) (list))
                  (if (some? (:macro-exports entry)) (list (tuple :macro_exports (:macro-exports entry))) (list))))))
 
 (let [request (Jason/decode! (File/read! (System/fetch_env! "DEV_SDK_REQUEST")))
@@ -79,14 +79,14 @@
       _ (when-not (= leaves (set (map (fn [e] (Path/basename (:source e))) table)))
           (throw (ex-info "edited host source is not in the pinned host table" {:leaves leaves})))
       manifest-text (File/read! (Path/join seed-dir "manifest.term"))
-      started (erlang/monotonic_time :millisecond)
+      started (ec.core.time/monotonic-time :millisecond)
       _ (File/mkdir_p! out)
       compiled
       (mapv (fn [entry]
               (let [leaf (Path/basename (:source entry))
                     bytes (File/read! (:source entry))
                     name (str (Atom/to_string (:module entry)) ".beam")
-                    t0 (erlang/monotonic_time :millisecond)
+                    t0 (ec.core.time/monotonic-time :millisecond)
                     _ (BeamLisp.AOT/compile_host_file (:source entry) (host-opts entry out leaf (hex bytes)))
                     fresh (File/read! (Path/join out name))
                     old (File/read! (Path/join seed-dir name))
@@ -126,7 +126,7 @@
                  ;; the one a release build makes (it runs the edited code).
                  "reproducible" (or (some? direct) (some? (relabel reference old (source-label old))))
                  "identical" (= beam old) "code-identical" (= (code-digest beam) (code-digest old))
-                 "milliseconds" (- (erlang/monotonic_time :millisecond) t0)}))
+                 "milliseconds" (- (ec.core.time/monotonic-time :millisecond) t0)}))
             table)
       manifest (reduce (fn [text row]
                          (let [old (get row "base-sha256")]
@@ -141,10 +141,10 @@
       (File/cp! (Path/join out (get row "module")) target)))
   (File/rm (Path/join seed-out "manifest.term"))
   (File/write! (Path/join seed-out "manifest.term") manifest)
-  (let [t0 (erlang/monotonic_time :millisecond)
+  (let [t0 (ec.core.time/monotonic-time :millisecond)
         rows (BeamLisp.AOT/prime_seed_metadata! stage)]
     (println (str "DEV-SDK-RESULT "
                   (Jason/encode! {"units" (to-list compiled) "manifest-sha256" (hex manifest)
                                   "seed-metadata-rows" rows
-                                  "seed-metadata-ms" (- (erlang/monotonic_time :millisecond) t0)
-                                  "milliseconds" (- (erlang/monotonic_time :millisecond) started)})))))
+                                  "seed-metadata-ms" (- (ec.core.time/monotonic-time :millisecond) t0)
+                                  "milliseconds" (- (ec.core.time/monotonic-time :millisecond) started)})))))

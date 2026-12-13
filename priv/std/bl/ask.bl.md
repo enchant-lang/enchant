@@ -196,7 +196,7 @@ index, and a changed byte changes the hash, so a stale entry is unreachable.
   [kind sha value root]
   (try
     (File/mkdir_p (codebase/blanalysis-dir root))
-    (File/write! (cache-path kind sha root) (erlang/term_to_binary value))
+    (File/write! (cache-path kind sha root) (ec.data.bytes/term-encode value))
     (catch _ nil)))
 
 (defn source-facts
@@ -405,7 +405,7 @@ definition is not self-recursive.
       (contains? #{:list :vector :set} tag) (mapcat node-refs (typed/node-items n))
       (= tag :map)
         (mapcat (fn [pair]
-                  (let [[k v] (erlang/tuple_to_list pair)]
+                  (let [[k v] (ec.core.tuple/to-list pair)]
                     (concat (node-refs k) (node-refs v))))
                 (typed/node-items n))
       :else [])))

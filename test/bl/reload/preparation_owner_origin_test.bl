@@ -1,7 +1,7 @@
 (ns reload.preparation-owner-origin-test
  (:require [reload.execution :as execution] [reload.generation :as generation]))
 
-(when-not (erlang/function_exported :Elixir.PreparationOwnerFixture :call! 2)
+(when-not (ec.runtime.invoke/exported? :Elixir.PreparationOwnerFixture :call! 2)
  (let [before (BeamLisp.Env/capture)]
   (try
    (BeamLisp.AOT/compile_host_file
@@ -16,7 +16,7 @@
   (catch error (or (BeamLisp.ExInfo/ex_original error) (:kind (ex-data error))))))
 
 (deftest an-explicit-native-grant-cannot-write-the-private-preparation-owner-from-source
- (let [key [:owner-source-test (erlang/make_ref)] original (fixture key "original")
+ (let [key [:owner-source-test (ec.runtime.process/make-ref)] original (fixture key "original")
        graph (generation/prepare!
               {:application-id "preparation-origin"
                :native-modules #{"PreparationOwnerFixture"}
@@ -27,7 +27,7 @@
    (execution/begin-preparation! key)
    (execution/record-prepared! key original)
    (execution/complete-preparation! key original)
-   (doseq [[name args] [["begin-preparation!" [[:new-owner-key (erlang/make_ref)]]]
+   (doseq [[name args] [["begin-preparation!" [[:new-owner-key (ec.runtime.process/make-ref)]]]
                         ["record-prepared!" [key (fixture key "replacement")]]
                         ["complete-preparation!" [key original]]
                         ["abandon-preparation!" [key]] ["forget-preparation!" [original]]
@@ -38,21 +38,21 @@
                         ["invoke-instance-entry!" [original]]
                         ["invoke-instance-binding!" [original nil []]]]]
     (let [target (BeamLisp.Env/fetch_exact! "reload.execution" name)]
-     (assert (erlang/is_function target))
+     (assert (ec.core.type/fn? target))
      (is (= :native_framework_execution_required
             (reason #(generation/invoke! graph "preparation.origin/attempt" [target args])))))
-    (is (erlang/== original (execution/cached-preparation key))))
+    (is (ec.core.compare/equivalent? original (execution/cached-preparation key))))
    (finally (execution/forget-preparation! original) (generation/retire! graph)))))
 
 (deftest stale-cleanup-cannot-erase-a-later-original-under-the-same-plan-key
- (let [key [:owner-reuse-test (erlang/make_ref)] old (fixture key "old") fresh (fixture key "fresh")]
+ (let [key [:owner-reuse-test (ec.runtime.process/make-ref)] old (fixture key "old") fresh (fixture key "fresh")]
   (try
    (execution/begin-preparation! key) (execution/record-prepared! key old) (execution/complete-preparation! key old)
    (execution/forget-preparation! old)
    (execution/begin-preparation! key) (execution/record-prepared! key fresh) (execution/complete-preparation! key fresh)
    (is (= :ok (execution/forget-preparation! old)))
-   (is (erlang/== fresh (execution/cached-preparation key)))
-   (is (erlang/== fresh (execution/attested-prepared! fresh)))
+   (is (ec.core.compare/equivalent? fresh (execution/cached-preparation key)))
+   (is (ec.core.compare/equivalent? fresh (execution/attested-prepared! fresh)))
    (is (= :unattested-prepared-generation (reason #(execution/attested-prepared! old))))
    (is (= :unattested-prepared-generation (reason #(execution/attested-prepared! (assoc fresh :digest "edited")))))
    (finally (execution/forget-preparation! fresh)))))

@@ -14,7 +14,7 @@
 
 (defn- tmp-root [tag]
   (str (str (or (System/get_env "TMPDIR") (str (System/user_home!) "/tmp")) "/bl-realm-") tag "-"
-       (erlang/apply :erlang :unique_integer (list (to-list [:positive])))))
+       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
 
 (defn- wait-until [f n]
   "Poll `f` until it answers truthy, or give up after `n` tries. A fixed sleep
@@ -25,7 +25,7 @@
       (cond
         v v
         (>= i n) false
-        :else (do (erlang/apply :timer :sleep (list 25)) (recur (inc i)))))))
+        :else (do (ec.runtime.invoke/apply :timer :sleep (list 25)) (recur (inc i)))))))
 
 (deftest two-roots-own-two-indexes
   (testing "each root gets its own owner and its own progress row"
@@ -33,8 +33,8 @@
           b (tmp-root "b")
           pa (index/start-for a "realm-a@test" {:build false})
           pb (index/start-for b "realm-b@test" {:build false})]
-      (is (erlang/is_pid pa))
-      (is (erlang/is_pid pb))
+      (is (ec.runtime.process/process? pa))
+      (is (ec.runtime.process/process? pb))
       (is (not= pa pb) "two roots are two owners")
       (is (= pa (index/owner-pid a)))
       (is (= pb (index/owner-pid b)))
@@ -54,8 +54,8 @@
           b (tmp-root "b")
           pa (index/start-for a "realm-a@test" {:build false})
           pb (index/start-for b "realm-b@test" {:build false})]
-      (is (= pa (index/run a (fn [] (erlang/self)))) "A's thunk ran on A")
-      (is (= pb (index/run b (fn [] (erlang/self)))) "B's thunk ran on B")
+      (is (= pa (index/run a (fn [] (ec.runtime.process/self)))) "A's thunk ran on A")
+      (is (= pb (index/run b (fn [] (ec.runtime.process/self)))) "B's thunk ran on B")
       (is (not= pa pb))
       (index/stop-for a)
       (index/stop-for b))))
@@ -71,13 +71,13 @@
 (deftest start-for-is-race-safe
   (testing "eight concurrent starts for one root leave exactly one owner"
     (let [a (tmp-root "a")
-          parent (erlang/self)
+          parent (ec.runtime.process/self)
           _ (doseq [_ (range 8)]
-              (spawn (fn [] (erlang/send parent [:started (index/start-for a "realm-a@test" {:build false})]))))
+              (spawn (fn [] (ec.runtime.process/send parent [:started (index/start-for a "realm-a@test" {:build false})]))))
           pids (map (fn [_] (receive [:started p] p (after 10000 :timeout))) (range 8))
           distinct (vec (distinct pids))]
       (is (= 1 (count distinct)) "all eight callers got the one owner")
-      (is (erlang/is_pid (first distinct)))
+      (is (ec.runtime.process/process? (first distinct)))
       (is (= (first distinct) (index/owner-pid a)))
       ;; if a second owner had leaked, stopping the known one would leave the
       ;; other registered; it must not.
@@ -105,7 +105,7 @@
       (index/start-for a "realm-a@test" {:build false})
       (index/progress! a {:phase :building :done 4 :total 9 :file "a.bl"})
       (is (= :building (:phase (index/progress a))))
-      (erlang/apply :erlang :exit (list (index/owner-pid a) :kill))
+      (ec.runtime.invoke/apply :ec.runtime.process :exit (list (index/owner-pid a) :kill))
       (is (wait-until (fn [] (= :cold (:phase (index/progress a)))) 200)
           "the progress row is cleared when the owner dies")
       (is (wait-until (fn [] (nil? (index/owner-pid a))) 200)

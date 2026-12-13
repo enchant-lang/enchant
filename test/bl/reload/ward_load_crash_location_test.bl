@@ -18,7 +18,7 @@
 (defn- fixture!
   "Write `src` as `name` in a fresh temp dir. → its path."
   [name src]
-  (let [dir (str (System/tmp_dir!) "/ward-load-crash-" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/ward-load-crash-" (ec.runtime.system/unique-id (list :positive)))
         path (str dir "/" name)]
     (File/mkdir_p! dir)
     (File/write! path src)

@@ -2,7 +2,7 @@
  (:require [reload.generation :as g] [reload.preinit-counter :as counter]))
 (defn- reason [action]
  (try (action) nil (catch error
-  (if (and (erlang/is_map error) (maps/is_key :original error))
+  (if (and (ec.core.type/map? error) (maps/is_key :original error))
    (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn- binding [name] (BeamLisp.Env/fetch_exact! "reload.macro-origin-fixture" name))
 
@@ -13,10 +13,10 @@
   (BeamLisp.Loader/ensure_loaded namespace)
   (let [public (binding "public-local") private ((binding "callback"))
         macro (elem (binding "saved-macro") 1)]
-   (is (= :local (elem (erlang/fun_info public :type) 1)))
-   (is (= (BeamLisp.AOT/init_module_for namespace) (elem (erlang/fun_info public :module) 1)))
-   (is (= (BeamLisp.AOT/init_module_for namespace) (elem (erlang/fun_info private :module) 1)))
-   (is (= (BeamLisp.AOT/macro_value_module_for namespace) (elem (erlang/fun_info macro :module) 1)))
+   (is (= :local (elem (ec.runtime.invoke/function-info public :type) 1)))
+   (is (= (BeamLisp.AOT/init_module_for namespace) (elem (ec.runtime.invoke/function-info public :module) 1)))
+   (is (= (BeamLisp.AOT/init_module_for namespace) (elem (ec.runtime.invoke/function-info private :module) 1)))
+   (is (= (BeamLisp.AOT/macro_value_module_for namespace) (elem (ec.runtime.invoke/function-info macro :module) 1)))
    (is (= 7 (public 4)))
    (is (= 8 (private 4)))
    (is (= 1 ((binding "init-count"))))

@@ -59,7 +59,7 @@
     {:code (get args "code") :path (get args "path")
      :format (get args "format") :session (get args "session")
      ;; under the 60 s the written client config allows a request
-     :timeout-ms (when (erlang/is_integer t) (max 1 (min t 55000)))}))
+     :timeout-ms (when (ec.core.type/integer? t) (max 1 (min t 55000)))}))
 
 (defn- footer [r]
   (str "\n\n— session `" (:session r) "` · " (:doc r)
@@ -120,7 +120,7 @@
     (trim (File/read! path))))
 
 (defn- headers-of [conn]
-  (into {} (map (fn [t] [(elem t 0) (elem t 1)]) (erlang/map_get :req_headers conn))))
+  (into {} (map (fn [t] [(elem t 0) (elem t 1)]) (ec.core.map/lookup :req_headers conn))))
 
 (defn- router [vm token]
   (fn [conn]
@@ -136,12 +136,12 @@
               :state (fn [_principal] (registry vm))})
           conn (reduce (fn [c k] (web/resp-header c k (get (:headers r) k)))
                        conn (keys (:headers r)))]
-      (erlang/apply (erlang/binary_to_atom "Elixir.Plug.Conn") :send_resp
+      (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.Plug.Conn") :send_resp
                     (list conn (:status r) (:body r))))))
 
 (defn- wanted-port [vm]
   (let [p (get-in (bl.env/project (:root vm)) [:ports "harness" :port])]
-    (if (erlang/is_integer p) p PORT)))
+    (if (ec.core.type/integer? p) p PORT)))
 
 (defn- claim
   "The preferred port, waited for briefly — a daemon restarting releases it a
@@ -186,7 +186,7 @@
                 started (web/serve {:port port :ip (tuple 127 0 0 1) :log :off
                                     :plug (router vm token)})
                 pid (elem started 1)]
-            (erlang/unlink pid)
+            (ec.runtime.process/unlink pid)
             (when (some? vm) (owner/adopt (:id vm) :harness-http pid))
             (reset! served {:url (write-config root port token)
                             :config (str root "/.local/harness/mcp.json")

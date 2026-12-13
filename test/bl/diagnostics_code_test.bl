@@ -17,13 +17,13 @@
   (is (nil? (code/snapshot "local_fixture"))))
 (deftest independent-health-does-not-need-a-sink
   (is (= 1 (:version (health/sample))))
-  (is (erlang/is_integer (:sampled-at (health/sample)))))
+  (is (ec.core.type/integer? (:sampled-at (health/sample)))))
 
 (deftest blocked-writer-has-independent-private-health
   (let [path (str (System/tmp_dir) "/diagnostic-health-" (d/new-id))
         primary (logger/get_primary_config)
-        parent (erlang/self)
-        channel (otp/install! {:capacity 1 :writer (fn [_] (erlang/send parent :writing) (Process/sleep 60000))})]
+        parent (ec.runtime.process/self)
+        channel (otp/install! {:capacity 1 :writer (fn [_] (ec.runtime.process/send parent :writing) (Process/sleep 60000))})]
     (try
       (d/emit! :diagnostics.span/started {})
       (receive :writing nil (after 2000 (is false)))
@@ -33,7 +33,7 @@
         (is (= 1 (get value "capacity")))
         (is (= 1 (get value "pending")))
         (is (= 1 (get value "dropped")))
-        (is (= 0 (erlang/band (:mode (File/stat! path)) 63)))
+        (is (= 0 (ec.core.number/bit-and (:mode (File/stat! path)) 63)))
         (is (<= (:size (File/stat! path)) 4096))
         (is (some? (get-in value ["identity" "diagnostics/boot-id"]))))
       (delivery/close! channel 0)
@@ -51,10 +51,10 @@
     (otp/install! {:writer (fn [_] nil)})
     (let [supervisor (health/start! path)]
       (try
-        (is (erlang/is_pid supervisor))
-        (let [children (fn [] (erlang/apply :"Elixir.Supervisor" :which_children (list supervisor)))
+        (is (ec.runtime.process/process? supervisor))
+        (let [children (fn [] (ec.runtime.invoke/apply :"Elixir.Supervisor" :which_children (list supervisor)))
               original (elem (first (children)) 1)]
-          (erlang/exit original :kill)
+          (ec.runtime.process/exit original :kill)
           (loop [left 100]
             (when (and (> left 0) (= original (elem (first (children)) 1)))
               (Process/sleep 10) (recur (dec left))))

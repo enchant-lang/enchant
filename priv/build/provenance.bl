@@ -48,8 +48,8 @@
     (catch e nil)))
 
 (defn- sha256-hex [bin]
-  (erlang/apply :string :lowercase
-    (list (erlang/apply :binary :encode_hex (list (erlang/apply :crypto :hash (list :sha256 bin)))))))
+  (ec.runtime.invoke/apply :string :lowercase
+    (list (ec.runtime.invoke/apply :binary :encode_hex (list (ec.runtime.invoke/apply :crypto :hash (list :sha256 bin)))))))
 
 (defn- untracked
   "Every untracked, non-ignored file under `dir`, sorted, as relative paths."
@@ -74,7 +74,7 @@
              (apply str (map (fn [rel]
                                (let [p (Path/join dir rel)
                                      body (if (File/regular? p) (File/read! p) "")]
-                                 (str "\u0000untracked\u0000" rel "\u0000" (erlang/byte_size body) "\u0000" body)))
+                                 (str "\u0000untracked\u0000" rel "\u0000" (ec.str/byte-size body) "\u0000" body)))
                              extra)))))))
 
 (defn source-key
@@ -88,17 +88,17 @@
       :else c)))
 
 (defn- host []
-  (let [r (erlang/apply :inet :gethostname (list))]
-    (if (= :ok (elem r 0)) (erlang/list_to_binary (elem r 1)) nil)))
+  (let [r (ec.runtime.invoke/apply :inet :gethostname (list))]
+    (if (= :ok (elem r 0)) (ec.data.bytes/from-iolist (elem r 1)) nil)))
 
 (defn- now-iso []
-  (DateTime/to_iso8601 (DateTime/from_unix! (erlang/system_time :second))))
+  (DateTime/to_iso8601 (DateTime/from_unix! (ec.core.time/system-time :second))))
 
 (defn- app-vsn []
   (try
     (let [_ (application/load :beam_lisp)
           r (application/get_key :beam_lisp :vsn)]
-      (if (and (tuple? r) (= :ok (elem r 0))) (erlang/list_to_binary (elem r 1)) nil))
+      (if (and (tuple? r) (= :ok (elem r 0))) (ec.data.bytes/from-iolist (elem r 1)) nil))
     (catch e nil)))
 
 (defn- compiler-key []
@@ -127,7 +127,7 @@
               :built-at (now-iso)
               :built-by (host)
               :compiler-key (compiler-key)
-              :otp (erlang/list_to_binary (erlang/system_info :otp_release))
+              :otp (ec.data.bytes/from-iolist (ec.runtime.system/info :otp_release))
               :elixir (System/version)}]
     (assoc info :source-key (source-key info))))
 
@@ -161,7 +161,7 @@
    returned reproduces the same bytes."
   [dir info]
   (let [path (Path/join dir FILE)
-        tmp (str path ".tmp." (erlang/apply :os :getpid (list)))]
+        tmp (str path ".tmp." (ec.runtime.invoke/apply :os :getpid (list)))]
     (File/write! tmp (str ";; BUILD_INFO.bl — where this build came from (provenance). Data, never evaluated.\n"
                           (canon info) "\n"))
     (File/rename! tmp path)
@@ -182,9 +182,9 @@
 (defn running-root
   "The root of the image this VM runs from: `<root>/lib/beam_lisp-<vsn>`, two up."
   []
-  (let [d (erlang/apply :code :lib_dir (list :beam_lisp))]
-    (if (erlang/is_list d)
-      (Path/dirname (Path/dirname (erlang/list_to_binary d)))
+  (let [d (ec.runtime.invoke/apply :code :lib_dir (list :beam_lisp))]
+    (if (ec.core.type/list? d)
+      (Path/dirname (Path/dirname (ec.data.bytes/from-iolist d)))
       nil)))
 
 (defn running

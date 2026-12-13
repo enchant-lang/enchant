@@ -65,8 +65,8 @@
 (def XBERG-MODULE "Elixir.Xberg")
 
 (defn- system-arch []
-  (erlang/list_to_binary
-    (erlang/apply :erlang :system_info (list :system_architecture))))
+  (ec.data.bytes/from-iolist
+    (ec.runtime.invoke/apply :ec.runtime.system :info (list :system_architecture))))
 
 (defn- app-vsn
   "The LOADED app's version if the application resource is reachable, else nil.
@@ -74,10 +74,10 @@
    nothing loaded the app."
   []
   (try
-    (do (erlang/apply :application :load (list :xberg))
-        (let [r (erlang/apply :application :get_key (list :xberg :vsn))]
-          (if (and (erlang/is_tuple r) (erlang/== :ok (erlang/element 1 r)))
-            (erlang/list_to_binary (erlang/element 2 r))
+    (do (ec.runtime.invoke/apply :application :load (list :xberg))
+        (let [r (ec.runtime.invoke/apply :application :get_key (list :xberg :vsn))]
+          (if (and (ec.core.type/tuple? r) (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r)))
+            (ec.data.bytes/from-iolist (ec.core.tuple/element-at-1 2 r))
             nil)))
     (catch _ nil)))
 
@@ -91,17 +91,17 @@
    layout does not answer: an absent identity is reported absent, never
    invented."
   []
-  (let [cached (erlang/apply :persistent_term :get (list :document-xberg-nif ::none))]
-    (if-not (erlang/== cached ::none)
+  (let [cached (ec.runtime.invoke/apply :persistent_term :get (list :document-xberg-nif ::none))]
+    (if-not (ec.core.compare/equivalent? cached ::none)
       cached
       (let [v (try
-                (let [w (erlang/apply :code :which
-                                      (list (erlang/binary_to_atom "Elixir.Xberg.Native")))
+                (let [w (ec.runtime.invoke/apply :code :which
+                                      (list (ec.data.convert/string-to-atom "Elixir.Xberg.Native")))
                       ;; `:code.which/1` answers in ERLANG STRING (a charlist);
                       ;; treating that as a binary made the whole lookup
                       ;; silently `:unresolved`, which is at least honest.
                       beam (cond (string? w) w
-                                 (list? w) (erlang/list_to_binary w)
+                                 (list? w) (ec.data.bytes/from-iolist w)
                                  :else nil)]
                   (if (and (some? beam) (String/ends_with? beam ".beam"))
                     (let [priv (Path/join (list (Path/dirname (Path/dirname beam)) "priv" "native"))
@@ -117,7 +117,7 @@
                           (sha-hex (File/read! (Path/join (list priv so))))))
                     :unresolved))
                 (catch _ :unresolved))]
-        (erlang/apply :persistent_term :put (list :document-xberg-nif v))
+        (ec.runtime.invoke/apply :persistent_term :put (list :document-xberg-nif v))
         v))))
 
 (defn engine-id
@@ -140,7 +140,7 @@
 ; answer counts.
 
 (defn- xberg-loaded? []
-  (Code/ensure_loaded? (erlang/binary_to_atom XBERG-MODULE)))
+  (Code/ensure_loaded? (ec.data.convert/string-to-atom XBERG-MODULE)))
 
 (defn available?
   "Whether the pinned binding is actually CALLABLE in this VM. Never raises — a
@@ -148,13 +148,13 @@
    persistent_term (a NIF cannot become unloaded in a VM); an absent answer is
    re-asked, so installing the artifact under a running daemon is noticed."
   []
-  (if (erlang/apply :persistent_term :get (list :document-xberg-available false))
+  (if (ec.runtime.invoke/apply :persistent_term :get (list :document-xberg-available false))
     true
     (let [now (and (xberg-loaded?)
                    (try (do (Xberg/list_supported_formats) true)
                         (catch _ false)))]
       (when now
-        (erlang/apply :persistent_term :put (list :document-xberg-available true)))
+        (ec.runtime.invoke/apply :persistent_term :put (list :document-xberg-available true)))
       now)))
 
 (defn enabled?
@@ -187,12 +187,12 @@
    (if (nil? m)
      default
      (let [v (get m k ::missing)]
-       (if-not (erlang/== v ::missing)
+       (if-not (ec.core.compare/equivalent? v ::missing)
          v
          (let [alt (if (keyword? k) (name k) k)
-               a (try (erlang/binary_to_existing_atom alt) (catch _ ::missing))
-               v2 (if (erlang/== a ::missing) ::missing (get m a ::missing))]
-           (if (erlang/== v2 ::missing) (get m alt default) v2)))))))
+               a (try (ec.data.convert/string-to-existing-atom alt) (catch _ ::missing))
+               v2 (if (ec.core.compare/equivalent? a ::missing) ::missing (get m a ::missing))]
+           (if (ec.core.compare/equivalent? v2 ::missing) (get m alt default) v2)))))))
 
 (defn- kw-of
   "A tag from the wire as a KEYWORD, whatever the wire spelled it. The JSON
@@ -202,7 +202,7 @@
   [x]
   (cond
     (keyword? x) x
-    (string? x) (try (erlang/binary_to_atom x) (catch _ x))
+    (string? x) (try (ec.data.convert/string-to-atom x) (catch _ x))
     :else x))
 
 (defn- enum-wire
@@ -210,7 +210,7 @@
    Only the `__enum__` object — a map that already holds `:format_type` is a
    DIFFERENT wire shape and keeps its old reading."
   [v]
-  (if (erlang/is_map v)
+  (if (ec.core.type/map? v)
     (let [e (or (get v :__enum__ nil) (get v "__enum__" nil))]
       (if (and (sequential? e) (>= (count (to-list e)) 1))
         (to-list e)
@@ -227,8 +227,8 @@
   [v]
   (cond
     (nil? v) nil
-    (erlang/is_tuple v) (erlang/element 1 v)
-    (erlang/is_map v) (let [e (enum-wire v)]
+    (ec.core.type/tuple? v) (ec.core.tuple/element-at-1 1 v)
+    (ec.core.type/map? v) (let [e (enum-wire v)]
                         (if (some? e)
                           (kw-of (first e))
                           (or (get v :__enum__ nil) (get v :format_type nil) (get v :type nil))))
@@ -241,8 +241,8 @@
   [v]
   (cond
     (nil? v) nil
-    (erlang/is_tuple v) (erlang/element 2 v)
-    (erlang/is_map v) (let [e (enum-wire v)]
+    (ec.core.type/tuple? v) (ec.core.tuple/element-at-1 2 v)
+    (ec.core.type/map? v) (let [e (enum-wire v)]
                         (if (some? e)
                           (second e)
                           (or (get v :custom nil) (get v :__enum__ nil) v)))
@@ -253,19 +253,19 @@
    for a binary is not this contract. An offset computed in the wrong unit is
    precisely the bug this boundary exists to avoid, so bytes are asked for by
    name."
-  [s] (erlang/apply :erlang :byte_size (list s)))
+  [s] (ec.runtime.invoke/apply :ec.str :byte-size (list s)))
 
 (defn- bpart [s a b]
-  (erlang/apply :binary :part (list s a (erlang/- b a))))
+  (ec.runtime.invoke/apply :binary :part (list s a (ec.core.number/- b a))))
 
 (defn dequote  "Strip ONE layer of surrounding double quotes. `metadata.additional` arrives
    with its strings already quoted (`\"src\" => \"\\\"native\\\"\"`), because
    the engine serialises an inner JSON document into a string field."
   [s]
   (if (and (string? s) (>= (bsize s) 2)
-           (erlang/== 34 (binary/at s 0))
-           (erlang/== 34 (binary/at s (erlang/- (bsize s) 1))))
-    (bpart s 1 (erlang/- (bsize s) 1))
+           (ec.core.compare/equivalent? 34 (binary/at s 0))
+           (ec.core.compare/equivalent? 34 (binary/at s (ec.core.number/- (bsize s) 1))))
+    (bpart s 1 (ec.core.number/- (bsize s) 1))
     s))
 
 (defn dequote-map
@@ -407,7 +407,7 @@
 (defn- run-cmd [cmd args]
   (try
     (let [r (System/cmd cmd (to-list args) (to-list [(tuple :stderr_to_stdout true)]))]
-      {:ok (erlang/element 1 r) :status (erlang/element 2 r)})
+      {:ok (ec.core.tuple/element-at-1 1 r) :status (ec.core.tuple/element-at-1 2 r)})
     (catch _ {:error :not-found})))
 
 (defn- lang-lines [out]
@@ -455,7 +455,7 @@
    only the tesseract backend reads tesseract language data, and only when OCR
    runs."
   [cfg]
-  (and (ocr-runs? cfg) (erlang/== "tesseract" (ocr-backend cfg))))
+  (and (ocr-runs? cfg) (ec.core.compare/equivalent? "tesseract" (ocr-backend cfg))))
 
 (defn missing-languages
   "Which of `langs` the installed OCR data cannot read. Empty means the profile
@@ -652,7 +652,7 @@
                   at (str "ocr.pipeline[" i "]")]
               (if-not (map? st)
                 []
-                (let [remote? (erlang/== "vlm" (kw-name (or (get st :backend) "")))
+                (let [remote? (ec.core.compare/equivalent? "vlm" (kw-name (or (get st :backend) "")))
                       cfg? (or (present? st :vlm_config) (present? st :vlm_prompt))]
                   (cond
                     (and remote? cfg?)
@@ -689,8 +689,8 @@
 (defn- type-ok? [t v]
   (cond
     (= t :any) true
-    (= t :bool) (or (erlang/== true v) (erlang/== false v))
-    (= t :int) (and (number? v) (erlang/== v (erlang/trunc v)))
+    (= t :bool) (or (ec.core.compare/equivalent? true v) (ec.core.compare/equivalent? false v))
+    (= t :int) (and (number? v) (ec.core.compare/equivalent? v (ec.core.number/truncate v)))
     (= t :number) (number? v)
     (= t :string) (string? v)
     (= t [:string]) (and (sequential? v)
@@ -725,7 +725,7 @@
 
         (not (or (nil? (get st :priority))
                  (and (number? (get st :priority))
-                      (erlang/== (get st :priority) (erlang/trunc (get st :priority))))))
+                      (ec.core.compare/equivalent? (get st :priority) (ec.core.number/truncate (get st :priority))))))
         {:path (str path ".priority") :message "expected :int"}
 
         (not (or (nil? (get st :language))
@@ -785,7 +785,7 @@
                       :message (str "unknown key; allowed: "
                                     (join ", " (sort (map kw-name (keys spec)))))}
             (nil? v) nil
-            (erlang/== s :pipeline) (validate-pipeline p v)
+            (ec.core.compare/equivalent? s :pipeline) (validate-pipeline p v)
             (map? s) (if-not (map? v)
                        {:path p :message "expected an object"}
                        (validate-section p s v))
@@ -868,8 +868,8 @@
   [v]
   (cond
     (nil? v) "z:"
-    (erlang/== true v) "b:1"
-    (erlang/== false v) "b:0"
+    (ec.core.compare/equivalent? true v) "b:1"
+    (ec.core.compare/equivalent? false v) "b:0"
     (string? v) (str "s:" (lp v))
     (number? v) (str "n:" (str v))
     (keyword? v) (str "k:" (lp (name v)))
@@ -911,8 +911,8 @@
 ;; ═══ capabilities ══════════════════════════════════════════════════════════
 
 (defn- ok-list [r]
-  (if (and (erlang/is_tuple r) (erlang/== :ok (erlang/element 1 r)))
-    (into [] (to-list (erlang/element 2 r)))
+  (if (and (ec.core.type/tuple? r) (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r)))
+    (into [] (to-list (ec.core.tuple/element-at-1 2 r)))
     []))
 
 (defn- format-rows []
@@ -992,11 +992,11 @@
   ([opts]
    (let [c (get opts :config)
          tessdata (get-in (or c {}) [:ocr :tessdata_path])
-         now (erlang/apply :erlang :monotonic_time (list :millisecond))
-         hit (erlang/apply :persistent_term :get (list :document-xberg-caps nil))]
+         now (ec.runtime.invoke/apply :ec.core.time :monotonic-time (list :millisecond))
+         hit (ec.runtime.invoke/apply :persistent_term :get (list :document-xberg-caps nil))]
      (if (and (not (get opts :refresh false))
               (some? hit)
-              (erlang/== (get hit :tessdata nil) tessdata)
+              (ec.core.compare/equivalent? (get hit :tessdata nil) tessdata)
               (< (- now (get hit :at 0)) 60000))
        (get hit :value)
          (let [v (cond
@@ -1019,7 +1019,7 @@
                                                  " callable (set LIBRARIUM_XBERG=1 and put the carrier on the code"
                                                  " path or in ERL_LIBS), and no OS worker is configured: "
                                                  (worker-absence))})})]
-         (erlang/apply :persistent_term :put (list :document-xberg-caps {:at now :value v :tessdata tessdata}))
+         (ec.runtime.invoke/apply :persistent_term :put (list :document-xberg-caps {:at now :value v :tessdata tessdata}))
          v)))))
 
 (defn language-capability
@@ -1058,9 +1058,9 @@
 (defn- bump [t k n]
   ;; Native four-argument update_counter inserts a missing row and increments
   ;; atomically. A catch->insert0 fallback loses concurrent first admissions.
-  (erlang/apply :ets :update_counter (list (ets-table t) k (tuple 2 n) (tuple k 0))))
+  (ec.runtime.invoke/apply :ets :update_counter (list (ets-table t) k (tuple 2 n) (tuple k 0))))
 
-(defn- now-ms [] (erlang/apply :erlang :monotonic_time (list :millisecond)))
+(defn- now-ms [] (ec.runtime.invoke/apply :ec.core.time :monotonic-time (list :millisecond)))
 
 (defn inflight
   "How many extractions this VM has admitted right now."
@@ -1088,7 +1088,7 @@
         true
         (do (bump TABLE :inflight -1)
             (if (< (now-ms) deadline)
-              (do (erlang/apply :timer :sleep (list 20)) (recur))
+              (do (ec.runtime.invoke/apply :timer :sleep (list 20)) (recur))
               (do (try (bump TABLE :saturated 1) (catch _ :ok)) false)))))))
 
 (defn- release! []
@@ -1105,8 +1105,8 @@
   [bytes suffix]
   (let [p (str (System/tmp_dir!) "/xberg-"
                (subs (sha256-hex bytes) 0 12) "-"
-               (erlang/list_to_binary (erlang/apply :os :getpid (list))) "-"
-               (erlang/apply :erlang :unique_integer (list (list :positive)))
+               (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :os :getpid (list))) "-"
+               (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive)))
                suffix)]
     (File/write! p bytes)
     p))
@@ -1168,15 +1168,15 @@
                 :native-stopped? false
                 :note "a BEAM-side timeout does not interrupt a NIF running on a dirty scheduler"})})
 
-          (erlang/== :exit (erlang/element 1 r))
-          {:error (merge {:xberg :call} {:message (str "extraction process exited: " (erlang/element 2 r))})}
+          (ec.core.compare/equivalent? :exit (ec.core.tuple/element-at-1 1 r))
+          {:error (merge {:xberg :call} {:message (str "extraction process exited: " (ec.core.tuple/element-at-1 2 r))})}
 
           :else
-          (let [res (erlang/element 2 r)]
-            (if (and (erlang/is_tuple res) (erlang/== :ok (erlang/element 1 res)))
-              {:ok {:raw (erlang/element 2 res)}}
-              {:error (merge {:xberg :call} {:message (if (and (erlang/is_tuple res) (> (erlang/tuple_size res) 1))
-                           (str (erlang/element 2 res))
+          (let [res (ec.core.tuple/element-at-1 2 r)]
+            (if (and (ec.core.type/tuple? res) (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 res)))
+              {:ok {:raw (ec.core.tuple/element-at-1 2 res)}}
+              {:error (merge {:xberg :call} {:message (if (and (ec.core.type/tuple? res) (> (ec.core.tuple/size res) 1))
+                           (str (ec.core.tuple/element-at-1 2 res))
                            "extraction failed")})})))))))
 
 ; ── the OS worker ──
@@ -1215,13 +1215,13 @@
 (defn- worker-child?
   "Whether this VM IS the OS worker's own process."
   []
-  (erlang/== "1" (System/get_env WORKER-CHILD-ENV)))
+  (ec.core.compare/equivalent? "1" (System/get_env WORKER-CHILD-ENV)))
 
 (defn- priv-dir []
   (try
-    (let [p (erlang/apply :code :priv_dir (list (erlang/binary_to_atom "beam_lisp")))]
+    (let [p (ec.runtime.invoke/apply :code :priv_dir (list (ec.data.convert/string-to-atom "beam_lisp")))]
       (cond (string? p) p
-            (list? p) (erlang/list_to_binary p)
+            (list? p) (ec.data.bytes/from-iolist p)
             :else nil))
     (catch _ nil)))
 
@@ -1305,7 +1305,7 @@
 
 (defn- temp-out-path []
   (str (System/tmp_dir!) "/xberg-worker-"
-       (erlang/apply :erlang :unique_integer (list (list :positive)))
+       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive)))
        ".out"))
 
 (defn- worker-request
@@ -1364,7 +1364,7 @@
         found (os/find_executable (String/to_charlist "timeout")
                                  (String/to_charlist (or (System/get_env "PATH") "")))
         wrapper (when-not (= false found) (List/to_string found))
-        secs (let [q (erlang/div (+ timeout-ms 999) 1000)] (if (> q 1) q 1))
+        secs (let [q (ec.core.number/quot (+ timeout-ms 999) 1000)] (if (> q 1) q 1))
         max-out (get budget :max-output-bytes)
         max-req (get budget :max-request-bytes)
         body (json/encode request)
@@ -1409,7 +1409,7 @@
             {:error (merge {:xberg :worker} {:message (str "worker could not start: " (get r :message))})}
 
             ;; timeout(1): 124 = its own deadline, 137 = the SIGKILL it sent
-            (some (fn [c] (= c (erlang/element 2 r))) (list 124 137))
+            (some (fn [c] (= c (ec.core.tuple/element-at-1 2 r))) (list 124 137))
             (do (try (bump TABLE :timeouts 1) (catch _ :ok))
                 {:error (merge {:xberg :timeout}
                                {:message (str "os worker exceeded " secs
@@ -1425,7 +1425,7 @@
 
                 (= 0 (bsize (String/trim (get got :ok))))
                 {:error (merge {:xberg :worker}
-                               {:message (str "worker exited " (erlang/element 2 r)
+                               {:message (str "worker exited " (ec.core.tuple/element-at-1 2 r)
                                               " with no response")})}
 
                 :else
@@ -1488,7 +1488,7 @@
             {:error (merge {:xberg :budget} {:message (str "input " size " bytes exceeds the " max-bytes " byte budget")})}
             (let [fd (File/open! p (to-list [:read :binary :raw]))
                   sha (try (loop [h (crypto/hash_init :sha256)]
-                             (let [r (erlang/apply :file :read (list fd 65536))]
+                             (let [r (ec.runtime.invoke/apply :file :read (list fd 65536))]
                                (cond (= r :eof) (String/downcase (Base/encode16 (crypto/hash_final h)))
                                      (= :ok (elem r 0)) (recur (crypto/hash_update h (elem r 1)))
                                      :else (throw (ex-info "Input file read failed" {})))))
@@ -1507,7 +1507,7 @@
   [ni cfg started isolation r]
   (if (contains? r :ok)
     (let [ok (get r :ok)
-          os? (erlang/== :os_worker isolation)]
+          os? (ec.core.compare/equivalent? :os_worker isolation)]
       {:ok {:raw (get ok :raw)
             :transport (if os? :json :native)
             ;; THE IDENTITY OF THE ENGINE THAT READ. In-process that is this
@@ -1573,8 +1573,8 @@
                     {:message (str "no OS worker is configured: " (worker-absence))})}
      (let [k [:document-xberg-worker-caps (get worker :cmd)
               (into [] (to-list (get worker :args [])))]
-           hit (erlang/apply :persistent_term :get (list k ::none))]
-       (if-not (erlang/== hit ::none)
+           hit (ec.runtime.invoke/apply :persistent_term :get (list k ::none))]
+       (if-not (ec.core.compare/equivalent? hit ::none)
          hit
          (let [r (try
                    (let [q (os-worker-call worker {:kind :caps} (get DEFAULTS :timeout-ms) DEFAULTS)]
@@ -1589,7 +1589,7 @@
                    (catch e {:error (merge {:xberg :worker-capability}
                                            {:message (str "the capability handshake failed: "
                                                           (try (get e :message) (catch _ "unknown")))})}))]
-           (erlang/apply :persistent_term :put (list k r))
+           (ec.runtime.invoke/apply :persistent_term :put (list k r))
            r))))))
 
 (defn- call-with
@@ -1607,7 +1607,7 @@
       :max-concurrent (get budget :max-concurrent)})}
     (let [cfg (get opts :config)
           started (now-ms)
-          os? (erlang/== :os_worker isolation)
+          os? (ec.core.compare/equivalent? :os_worker isolation)
           worker (or (get opts :worker) (default-worker))
           path (try
                  (cond (some? (get ni :pending-bytes))
@@ -1619,7 +1619,7 @@
                  (catch _ ::none))
           ni (assoc ni :temp? (or (get ni :temp?) (not= path (get ni :path))))]
       (cond
-        (erlang/== path ::none)
+        (ec.core.compare/equivalent? path ::none)
         (do (release!)
             {:error (merge {:xberg :budget}
                            {:message "the input could not be materialised for extraction"})})
@@ -1690,14 +1690,14 @@
 
       ;; A nested OS worker is refused before anything is written: this process
       ;; IS the worker, and `:os_worker` here would recurse.
-      (and (erlang/== :os_worker isolation) (worker-child?))
+      (and (ec.core.compare/equivalent? :os_worker isolation) (worker-child?))
       {:error (merge {:xberg :worker}
                      {:message "refusing to spawn a nested OS worker: this process IS the worker"})}
 
       ;; A caller that REQUIRES a hard bound must get one. `:in_process` cannot
       ;; stop a dirty-scheduler NIF, so its timeout is honest but is NOT a
       ;; bound; say so instead of silently downgrading.
-      (and hard? (erlang/== :in_process isolation))
+      (and hard? (ec.core.compare/equivalent? :in_process isolation))
       {:error (merge {:xberg :worker}
                      {:message (str "a hard bound was required but there is no OS worker: "
                                     (worker-absence))

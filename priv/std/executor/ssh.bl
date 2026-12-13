@@ -40,8 +40,8 @@
 (ns executor.ssh
   (:require [executor.sandbox :as sb] [executor.store :as store] [auth]))
 
-(def ^:private IOM (erlang/binary_to_atom "Elixir.IO"))
-(def ^:private KernelM (erlang/binary_to_atom "Elixir.Kernel"))
+(def ^:private IOM (ec.data.convert/string-to-atom "Elixir.IO"))
+(def ^:private KernelM (ec.data.convert/string-to-atom "Elixir.Kernel"))
 
 ;; This ns's own BEAM module atom (BeamLisp.Ns.Executor.Ssh) — the module OTP
 ;; will call host_key/2 + is_auth_key/3 on. Derived from the ns name the same
@@ -49,7 +49,7 @@
 (defn- cap-seg [s]
   (str (String/upcase (String/slice s 0 1)) (String/slice s 1 (count s))))
 (def ^:private SELF-MODULE
-  (erlang/binary_to_atom
+  (ec.data.convert/string-to-atom
     (str "Elixir.BeamLisp.Ns."
          (join "." (map cap-seg (String/split "executor.ssh" "."))))))
 
@@ -58,14 +58,14 @@
 ;; var would not resolve there. A def'd module atom is captured by the closure.
 ;; Same reason `show` uses Elixir's Kernel.inspect rather than bl `inspect`
 ;; (a core var that would not resolve in the env-less shell process).
-(defn- puts! [s] (erlang/apply IOM :puts (list s)))
-(defn- gets! [prompt] (erlang/apply IOM :gets (list prompt)))
-(defn- show [v] (erlang/apply KernelM :inspect (list v)))
+(defn- puts! [s] (ec.runtime.invoke/apply IOM :puts (list s)))
+(defn- gets! [prompt] (ec.runtime.invoke/apply IOM :gets (list prompt)))
+(defn- show [v] (ec.runtime.invoke/apply KernelM :inspect (list v)))
 
 ;; ── option plumbing (erlang proplists are tuples in a list) ──────────
 
-(defn- opt [k v] (erlang/list_to_tuple (list k v)))
-(defn- charlist [s] (erlang/binary_to_list s))
+(defn- opt [k v] (ec.core.tuple/from-list (list k v)))
+(defn- charlist [s] (ec.data.bytes/to-list s))
 
 ;; ── the REPL: reads a line, hands it to a HANDLER, prints ────────────
 ;;
@@ -97,7 +97,7 @@
   (let [line (gets! prompt)]
     (cond
       (= line :eof) :eof
-      (erlang/is_list line) (erlang/list_to_binary line)
+      (ec.core.type/list? line) (ec.data.bytes/from-iolist line)
       (string? line) line
       :else :eof)))
 
@@ -152,7 +152,7 @@
 
 (defn- shell-fn [state]
   (fn [user]
-    (erlang/spawn (fn [] (start-session (erlang/list_to_binary user) state)))))
+    (ec.runtime.process/start (fn [] (start-session (ec.data.bytes/from-iolist user) state)))))
 
 ;; ── :ssh_server_key_api callbacks (this ns IS the key_cb module) ───────
 ;;
@@ -174,17 +174,17 @@
 ;; :ssh_file.encode wants an erlang list of {Key, Attrs} tuples and returns a
 ;; binary; a bl vector is NOT an erlang list, so build the list + tuple by hand.
 (defn- encode-key-line [key]
-  (let [entry (erlang/list_to_tuple (list key (list)))]
-    (normalize-line (erlang/apply :ssh_file :encode (list (list entry) :auth_keys)))))
+  (let [entry (ec.core.tuple/from-list (list key (list)))]
+    (normalize-line (ec.runtime.invoke/apply :ssh_file :encode (list (list entry) :auth_keys)))))
 
 (defn- opts-get [opts k]
-  (erlang/apply :proplists :get_value (list k opts)))
+  (ec.runtime.invoke/apply :proplists :get_value (list k opts)))
 
 (defn host_key
   "Host-key callback — delegates to the stock file backend (host key read from
    system_dir). We override only authorization, never host-key handling."
   [algorithm daemon-opts]
-  (erlang/apply :ssh_file :host_key (list algorithm daemon-opts)))
+  (ec.runtime.invoke/apply :ssh_file :host_key (list algorithm daemon-opts)))
 
 (defn is_auth_key
   "Authorize a presented public key for `user`. OTP passes our key_cb opts under
@@ -196,7 +196,7 @@
         line (encode-key-line key)
         owner (store/user-for store line)]
     (and (not (nil? owner))
-         (= owner (erlang/list_to_binary user)))))
+         (= owner (ec.data.bytes/from-iolist user)))))
 
 ;; ── the daemon ───────────────────────────────────────────────────────
 
@@ -216,7 +216,7 @@
    Returns {:ok daemon-ref}."
   [opts]
   (let [port (get opts :port 0)
-        ip (get opts :ip (erlang/list_to_tuple (list 127 0 0 1)))
+        ip (get opts :ip (ec.core.tuple/from-list (list 127 0 0 1)))
         system-dir (charlist (:system-dir opts))
         store (:store opts)
         registry (or (:registry opts) (sb/registry))
@@ -244,16 +244,16 @@
               (opt :ip ip)
               (opt :shell (shell-fn state))
               (opt :auth_methods (charlist "publickey"))
-              (opt :key_cb (erlang/list_to_tuple (list SELF-MODULE key-cb-opts))))]
-    (erlang/apply :ssh :daemon (list port daemon-opts))))
+              (opt :key_cb (ec.core.tuple/from-list (list SELF-MODULE key-cb-opts))))]
+    (ec.runtime.invoke/apply :ssh :daemon (list port daemon-opts))))
 
 (defn stop
   "Stop a running daemon."
   [ref]
-  (erlang/apply :ssh :stop_daemon (list ref)))
+  (ec.runtime.invoke/apply :ssh :stop_daemon (list ref)))
 
 (defn port
   "The bound port of a running daemon."
   [ref]
-  (let [info (elem (erlang/apply :ssh :daemon_info (list ref)) 1)]
-    (erlang/apply :proplists :get_value (list :port info))))
+  (let [info (elem (ec.runtime.invoke/apply :ssh :daemon_info (list ref)) 1)]
+    (ec.runtime.invoke/apply :proplists :get_value (list :port info))))

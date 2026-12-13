@@ -6,7 +6,7 @@
 (defn- owner-call [name args]
  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! "reload.execution" name) (to-list args)))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
-(defn- key [] [:preparation-state-test (erlang/make_ref)])
+(defn- key [] [:preparation-state-test (ec.runtime.process/make-ref)])
 (defn- graph [key] {:cache-key key :digest "fixture" :scope :fixture :state (atom {:retired false})})
 
 (deftest prepared-code-identity-is-not-ready-publication-or-cache-reuse
@@ -34,18 +34,18 @@
     (swap! (BeamLisp.Env/fetch_exact! "reload.execution" "prepared") dissoc key)))))
 
 (deftest reentrant-and-foreign-completion-cannot-replace-the-preparation-owner
- (let [key (key) graph (graph key) parent (erlang/self)]
+ (let [key (key) graph (graph key) parent (ec.runtime.process/self)]
   (try
    (owner-call "begin-preparation!" [key])
    (is (= :preparation-in-progress (kind #(owner-call "begin-preparation!" [key]))))
    (is (= :preparation-owner-changed (kind #(owner-call "record-prepared!" [key (assoc graph :cache-key :wrong)]))))
    (owner-call "record-prepared!" [key graph])
    (is (= :preparation-owner-changed (kind #(owner-call "complete-preparation!" [key (assoc graph :scope :other)]))))
-   (let [pid (erlang/spawn
+   (let [pid (ec.runtime.process/start
                (fn []
                 (let [result (kind #(owner-call "complete-preparation!" [key graph]))]
                  (owner-call "abandon-preparation!" [key])
-                 (erlang/send parent [:foreign-result key result]))))]
+                 (ec.runtime.process/send parent [:foreign-result key result]))))]
     (is (= :preparation-owner-changed
            (receive [:foreign-result seen result] :when (= key seen) result (after 5000 :missing))))
     (is (= graph (generation/attested-prepared! graph))))
@@ -53,9 +53,9 @@
   (is (nil? (owner-call "cached-preparation" [key])))))
 
 (deftest dead-owner-reservation-is-not-evidence-of-resource-retirement
- (let [key (key) parent (erlang/self)
-       pid (erlang/spawn (fn [] (owner-call "begin-preparation!" [key]) (erlang/send parent [:reserved key])))
-       monitor (erlang/monitor :process pid)]
+ (let [key (key) parent (ec.runtime.process/self)
+       pid (ec.runtime.process/start (fn [] (owner-call "begin-preparation!" [key]) (ec.runtime.process/send parent [:reserved key])))
+       monitor (ec.runtime.process/watch :process pid)]
   (try
    (is (= :reserved (receive [:reserved seen] :when (= key seen) :reserved (after 5000 :missing))))
    (receive [:DOWN seen :process _ _] :when (= monitor seen) nil (after 5000 (throw :owner-not-dead)))
@@ -63,7 +63,7 @@
    (owner-call "abandon-preparation!" [key])
    (is (= :runtime-handover-required (kind #(owner-call "cached-preparation" [key]))))
    (finally
-    (erlang/demonitor monitor (list :flush))
+    (ec.runtime.process/unwatch monitor (list :flush))
     (swap! (BeamLisp.Env/fetch_exact! "reload.execution" "prepared") dissoc key)))))
 
 

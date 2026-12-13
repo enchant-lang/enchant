@@ -61,8 +61,8 @@
       (is (= (ports/port-of "tport" ROOT) (get c :port)))
       (is (= false (get c :pinned)))
       (is (= (paths/tree-id ROOT) (get c :tree_id)))
-      (is (erlang/is_integer (get c :pid)))
-      (is (erlang/is_integer (get c :claimed_at))))
+      (is (ec.core.type/integer? (get c :pid)))
+      (is (ec.core.type/integer? (get c :claimed_at))))
     (cleanup)))
 
 (deftest shared-os-pid-does-not-authorize-another-roots-pinned-claim
@@ -93,19 +93,19 @@
    (finally (ports/release "host-a" {:root a}) (ports/release "host-b" {:root b})))))
 
 (deftest service-death-retracts-routes-with-the-os-vm-still-live
- (let [parent (erlang/self) root (str ROOT "/service-owner")
+ (let [parent (ec.runtime.process/self) root (str ROOT "/service-owner")
        child (spawn (fn []
         (let [r (ports/claim "owned" 0 {:root root :service true :hosts ["owned.test"]})]
-         (erlang/send parent [:claim r])
+         (ec.runtime.process/send parent [:claim r])
          (receive :stop nil))))]
   (receive [:claim r]
-   (let [ref (erlang/monitor :process child)]
+   (let [ref (ec.runtime.process/watch :process child)]
     (is (:ok r))
     (is (string? (:generation r)))
     (is (some? (ports/holder-of-host "owned.test")))
     (ports/release "owned" {:root root :generation "obsolete"})
     (is (some? (ports/holder-of-host "owned.test")))
-    (erlang/exit child :kill)
+    (ec.runtime.process/exit child :kill)
     (receive [:DOWN seen :process _ _] :when (= ref seen) :ok)
     ;; EOF reaches the helper asynchronously after owner death.
     (loop [left 100]
@@ -141,15 +141,15 @@
    (finally (gen_tcp/close accepted) (gen_tcp/close client) (gen_tcp/close listener)))))
 
 (deftest a-claim-follows-the-realm-through-request-exit-and-reopen
- (let [root (str (System/tmp_dir!) "/port-realm-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/port-realm-" (ec.runtime.system/unique-id (list :positive)))
        name (Path/basename root) opts {:root root}
        spec {:id name :key name :root root}
-       parent (erlang/self)]
+       parent (ec.runtime.process/self)]
   (File/mkdir_p! root)
   (try
    (let [vm (realm/spawn-vm spec)
-         child (erlang/spawn_monitor
-                  (fn [] (erlang/send parent [:claimed (realm/run vm #(ports/claim name 0 opts))])))
+         child (ec.runtime.process/start-monitored
+                  (fn [] (ec.runtime.process/send parent [:claimed (realm/run vm #(ports/claim name 0 opts))])))
          monitor (elem child 1)
          first (receive [:claimed claim] claim (after 5000 nil))]
     (try

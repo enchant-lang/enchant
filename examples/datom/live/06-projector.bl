@@ -42,12 +42,12 @@
 ;; config change, not a code change: the projector only knows "broadcast
 ;; to a topic."
 
-(def PubSub (erlang/binary_to_atom "Elixir.Phoenix.PubSub"))
+(def PubSub (ec.data.convert/string-to-atom "Elixir.Phoenix.PubSub"))
 
 (Supervisor/start_link
-  (list (erlang/list_to_tuple
-          (list PubSub (list (erlang/list_to_tuple (list :name :demo-pubsub))))))
-  (list (erlang/list_to_tuple (list :strategy :one_for_one))))
+  (list (ec.core.tuple/from-list
+          (list PubSub (list (ec.core.tuple/from-list (list :name :demo-pubsub))))))
+  (list (ec.core.tuple/from-list (list :strategy :one_for_one))))
 
 (def conn
   (datom/connect
@@ -80,16 +80,16 @@
 
 ; each "viewer" is a process that subscribes to the leaderboard topic and
 ; prints whatever finished board arrives — it does no querying itself.
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 (defn- viewer [id]
   (spawn
     (fn []
       (Phoenix.PubSub/subscribe :demo-pubsub "leaderboard")
-      (erlang/send parent [:ready id])
+      (ec.runtime.process/send parent [:ready id])
       (receive
         [:board ranked]
-          (erlang/send parent [:saw id ranked])
-        (after 3000 (erlang/send parent [:saw id :timeout]))))))
+          (ec.runtime.process/send parent [:saw id ranked])
+        (after 3000 (ec.runtime.process/send parent [:saw id :timeout]))))))
 
 (def viewers (to-list (map viewer [1 2 3])))
 ; wait for all three to be subscribed before we transact

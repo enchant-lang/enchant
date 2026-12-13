@@ -2,7 +2,7 @@
 (ns reload.state (:require [reload.execution :as generation] [env]))
 
 (defn- cell? [value]
- (and (erlang/is_map value)
+ (and (ec.core.type/map? value)
       (= :Elixir.BeamLisp.Atom (maps/get :__struct__ value nil))))
 
 (defn- managed-cell [key]
@@ -76,7 +76,7 @@
  (let [cell (cell! key initial)]
   (loop []
    (let [before @cell outcome (action before)]
-    (when-not (and (tuple? outcome) (= 2 (erlang/tuple_size outcome)))
+    (when-not (and (tuple? outcome) (= 2 (ec.core.tuple/size outcome)))
      (throw (ex-info "State update requires a result/value pair" {:kind :invalid-runtime-update})))
     (let [after (elem outcome 1)]
      (when-not (generation/runtime-value? after)
@@ -95,7 +95,7 @@
   Development bindings are local to their environment."
  ([key] (local key nil))
  ([key default]
-  (let [entry (erlang/get (local-key key))]
+  (let [entry (ec.runtime.process/pdict-get (local-key key))]
    (if (= :undefined entry) default (elem entry 0)))))
 
 (defn with-local
@@ -104,7 +104,7 @@
   caller's binding, and the value is never inherited by a new process."
  [key value action]
  (let [address (local-key key)
-       prior (erlang/put address (tuple value))]
+       prior (ec.runtime.process/pdict-put address (tuple value))]
   (try (action)
    (finally
-    (if (= :undefined prior) (erlang/erase address) (erlang/put address prior))))))
+    (if (= :undefined prior) (ec.runtime.process/clear-local address) (ec.runtime.process/pdict-put address prior))))))

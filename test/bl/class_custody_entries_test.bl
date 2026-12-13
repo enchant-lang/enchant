@@ -9,7 +9,7 @@
  (try (action) :unexpected-success
   (catch error (or (BeamLisp.ExInfo/ex_original error) (:kind (ex-data error))))))
 (defn- fixture [action]
- (let [g (generation/prepare! {:application-id (str "class-entries-" (erlang/unique_integer (list :positive)))
+ (let [g (generation/prepare! {:application-id (str "class-entries-" (ec.runtime.system/unique-id (list :positive)))
           :native-modules #{"ClassCustodyComponent"}
           :sources {"schema.entries"
            "(ns schema.entries) (deftype Handle [payload]) (defrecord Packet [payload])
@@ -26,7 +26,7 @@
   (is (= (tuple :bl_deftype module (tuple 42)) (generation/invoke! g "schema.entries/make" [42])))
   (let [packet (generation/invoke! g "schema.entries/packet" [7])]
    (is (= 7 (:payload packet)))
-   (is (contains? (:classes g) (erlang/map_get :__struct__ packet))))
+   (is (contains? (:classes g) (ec.core.map/lookup :__struct__ packet))))
   (is (= :source_native_target_refused (reason #(generation/invoke! g "schema.entries/wrong" [:map_ctor]))))
   (is (= :source_native_target_refused (reason #(generation/invoke! g "schema.entries/wrong" [:unknown]))))
   (is (= :source_native_target_refused (reason #(generation/invoke! g "schema.entries/foreign" [:Elixir.BeamLisp.Env]))))
@@ -53,7 +53,7 @@
   (is (nil? (BeamLisp.Record/info module)))))
 
 (deftest first-registration-under-a-real-native-lease-requires-exact-loaded-schema
- (let [ns (str "entries.fresh.n" (erlang/unique_integer (list :positive)))
+ (let [ns (str "entries.fresh.n" (ec.runtime.system/unique-id (list :positive)))
        descriptor (BeamLisp.Record/declaration_descriptor ns "Handle" :deftype (list "payload"))
        module (:name descriptor)
        lease (BeamLisp.Env/retain_exact_binary! (BeamLisp.Emit/compile_descriptor descriptor) "class-entry-initial")]

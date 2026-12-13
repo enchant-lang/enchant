@@ -2,20 +2,20 @@
  (:require [bl.world :as world] [expand :as expand] [lower :as lower] [system.phase :as phase]))
 
 (defn- fixture [action]
- (let [dir (Path/join (System/tmp_dir!) (str "contextual-unit-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "contextual-unit-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try (action dir) (finally (File/rm_rf! dir)))))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- source [namespace text] {:namespace namespace :revision 'current :file (str namespace ".bl") :source text})
 
 (defn- observe-reader [action]
- (let [parent (erlang/self) ticket (erlang/make_ref)
-       tracer (erlang/spawn
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
+       tracer (ec.runtime.process/start
                 (fn []
                  (loop [calls 0]
                   (receive
                    [:trace _ :call [:Elixir.BeamLisp.Reader :read_syntax _]] (recur (inc calls))
-                   [:finish seen] :when (= seen ticket) (erlang/send parent [:reader-calls ticket calls])
+                   [:finish seen] :when (= seen ticket) (ec.runtime.process/send parent [:reader-calls ticket calls])
                    _ (recur calls)))))]
   (erlang/trace_pattern (tuple :Elixir.BeamLisp.Reader :read_syntax 2) true (list :local))
   (erlang/trace parent true (list :call (tuple :tracer tracer)))
@@ -23,7 +23,7 @@
    (let [value (action) delivered (erlang/trace_delivered :all)]
     (receive [:trace_delivered :all seen] :when (= delivered seen) :ready
              (after 5000 (throw :reader-trace-timeout)))
-    (erlang/send tracer [:finish ticket])
+    (ec.runtime.process/send tracer [:finish ticket])
     [value (receive [:reader-calls seen count] :when (= seen ticket) count
                     (after 5000 (throw :reader-trace-timeout)))])
    (finally
@@ -70,8 +70,8 @@
     (is (= 3 (count (File/ls! output))))
     (is (= 1 (count (:runtime-beams verified))))
     (is (= false (:native-admission verified)))
-    (is (= false (erlang/module_loaded module)))
-    (is (= false (erlang/module_loaded :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
+    (is (= false (ec.runtime.invoke/loaded? module)))
+    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
     (is (= [42 99] (lower/eval-anf :Elixir.ContextualUnitPhaseConsumer (:node imported))))
     (is (= module (elem runtime 0)))
     ;; Runtime packaging carries only this captured BEAM. No phase module is
@@ -79,7 +79,7 @@
     (is (= (tuple :module module) (code/load_binary module '() (elem runtime 1))))
     (try (is (= [42 99 42] (world/run-unit output [])))
      (finally (code/delete module) (code/purge module)))
-    (is (= false (erlang/module_loaded :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
+    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
     (File/write! (Path/join output "unexpected.evidence") "extra")
     (is (= :artifact-membership-changed (kind #(world/read-unit output))))))))
 
@@ -144,7 +144,7 @@
   (is (= "run" (:name declaration)))
   (is (= (get-in prepared [:program :node]) (:body (elem entry 3))))
   (is (some #(= (tuple :__bl_unit__ 0) %) (Keyword/get (elem (elem parsed 1) 1) :exports)))
-  (is (not (erlang/module_loaded module)))
+  (is (not (ec.runtime.invoke/loaded? module)))
   (is (= (tuple :module module) (code/load_binary module '() (elem beam 1))))
   (try (is (= [42 99 42] (BeamLisp.Loader/run_prepared_artifact_unit (world/prepare-unit prepared module) (list))))
    (finally (code/delete module) (code/purge module)))

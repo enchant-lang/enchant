@@ -22,7 +22,7 @@
    (is (= (:binding captured)
           (BeamLisp.AOT/sdk_macro_declaration_binding! (:claim captured) (:declaration captured))))
    (let [identity (BeamLisp.AOT/bind_sdk_macro_constructor_session! session (:claim captured) (:declaration captured))]
-    (is (erlang/is_reference identity))
+    (is (ec.runtime.process/ref? identity))
     (is (= 42 (invoke session identity '(cond :else 42) [:else 42])))
     (is (= nil (invoke session identity '(cond) [])))
     (is (= '(if true 42 (cond :else 0))
@@ -91,8 +91,8 @@
   (try
    (let [identity (BeamLisp.AOT/bind_sdk_macro_constructor_session! session (:claim captured) (:declaration captured))
          form '(ite true (erlang/put :sdk-macro-effect :bad) 0)]
-    (erlang/erase :sdk-macro-effect)
+    (ec.runtime.process/clear-local :sdk-macro-effect)
     (is (= '(if true (erlang/put :sdk-macro-effect :bad) 0)
            (invoke session identity form [true '(erlang/put :sdk-macro-effect :bad) 0])))
-    (is (= :undefined (erlang/get :sdk-macro-effect))))
-   (finally (erlang/erase :sdk-macro-effect) (BeamLisp.AOT/close_constructor_session! session)))))
+    (is (= :undefined (ec.runtime.process/pdict-get :sdk-macro-effect))))
+   (finally (ec.runtime.process/clear-local :sdk-macro-effect) (BeamLisp.AOT/close_constructor_session! session)))))

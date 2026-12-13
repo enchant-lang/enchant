@@ -43,6 +43,6 @@
           d (anf/module :prove_probe (list clause) [[:sum 0]] (list) {:file "prove.bl"})
           annotated (prove/annotate-descriptor d)
           mb (lower/descriptor->beam annotated)]
-      (code/load_binary (elem mb 0) (erlang/binary_to_list "prove.bl") (elem mb 1))
+      (code/load_binary (elem mb 0) (ec.data.bytes/to-list "prove.bl") (elem mb 1))
       (is (= 45 (prove_probe/sum)) "sum 0..9 = 45, with proofs in :ann")
       (is (= true (ir/ann-get (:body (first (:clauses annotated))) :terminates))))))

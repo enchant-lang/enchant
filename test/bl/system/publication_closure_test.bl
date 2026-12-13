@@ -1,7 +1,7 @@
 (ns system.publication-closure-test
  (:require [system.publication-closure :as closure] [env]))
 (defn fixture [source]
- (let [ns (str "closure.actual.p" (erlang/unique_integer (list :positive)))]
+ (let [ns (str "closure.actual.p" (ec.runtime.system/unique-id (list :positive)))]
   (env/eval (str "(ns " ns ") " source)) ns))
 (deftest actual-helper-and-global-value-closure
  (let [ns (fixture "(def answer 7) (defn helper [x] answer) (defn root [x] (helper x))")

@@ -64,7 +64,7 @@
 (z3/with-solver
   (fn []
     (println "   solver held inside: " (pr-str (z3pool/current))
-             " (leased to me:" (pr-str (erlang/self)) ")")
+             " (leased to me:" (pr-str (ec.runtime.process/self)) ")")
     (println "   and inside the lease the same verb runs:"
              (pr-str (z3/command "(push 1)")))))
 (println "   solver held after release:" (pr-str (z3pool/current)))

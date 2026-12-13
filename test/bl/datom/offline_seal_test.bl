@@ -5,7 +5,7 @@
 (def spec {:version 1 :application "fixture.app" :key-format 1 :data-version 1
            :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}]
            :files ["config.json"] :directories []})
-(def marker (erlang/term_to_binary {:version 1 :job (l/digest :seal-fixture)}))
+(def marker (ec.data.bytes/term-encode {:version 1 :job (l/digest :seal-fixture)}))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn close [root] (try (fs/close! root) (catch _ nil)))
 (defn release [value] (when value (try (seal/release! value) (catch _ nil))))
@@ -105,13 +105,13 @@
 
 (deftest accepted-publisher-outlives-its-submitter-and-keeps-exact-reply-tags
  (let [{:keys [root target scope destination]} (fixture) sealed (seal/target! scope spec)
-       parent (erlang/self) tag (erlang/make_ref) unrelated (erlang/make_ref)]
+       parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref) unrelated (ec.runtime.process/make-ref)]
   (try
    (let [before (fs/tree-digest target)
-         submitted (erlang/spawn (fn []
-                     (erlang/send parent [:accepted
+         submitted (ec.runtime.process/start (fn []
+                     (ec.runtime.process/send parent [:accepted
                        (BeamLisp.Native.Datom.StoreFjall/fjall_offline_publish sealed destination parent tag)])))]
-    (erlang/send parent [unrelated :unrelated-message])
+    (ec.runtime.process/send parent [unrelated :unrelated-message])
     (receive [:accepted value] (is (= :accepted value)) (after 10000 (is false)))
     (receive [reply-tag value] :when (= reply-tag tag)
      (is (= destination value)) (after 30000 (is false)))

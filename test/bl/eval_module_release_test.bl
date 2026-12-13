@@ -10,9 +10,9 @@
 
 (def kenv (assoc (c/new-env "user") :ns "user"))
 (def ctr (atom 0))
-(defn- fresh [] (erlang/binary_to_atom (str "bl_emr_" (swap! ctr inc))))
+(defn- fresh [] (ec.data.convert/string-to-atom (str "bl_emr_" (swap! ctr inc))))
 (defn- compile-anf [src] (c/compile (BeamLisp.Reader/read_one src) kenv))
-(defn- loaded? [m] (erlang/module_loaded m))
+(defn- loaded? [m] (ec.runtime.invoke/loaded? m))
 (defn- run [src] (let [m (fresh)] [m (sc/eval-anf m (compile-anf src))]))
 
 (deftest closure-free-form-is-unloaded
@@ -44,7 +44,7 @@
                        (list {:op :defn-clause :fname :run :params (list) :guard nil
                               :body (compile-anf src) :ann {}})
                        (list [:run 0]) (list)))]
-          (code/load_binary (elem pair 0) (erlang/binary_to_list "x.beam") (elem pair 1))))
+          (code/load_binary (elem pair 0) (ec.data.bytes/to-list "x.beam") (elem pair 1))))
       (is (sc/closure-free? plain))
       (is (not (sc/closure-free? lam)))
       (code/delete plain) (code/soft_purge plain)

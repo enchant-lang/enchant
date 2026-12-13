@@ -6,7 +6,7 @@
 (defn- owned-keys []
  (set (Enum/filter (erlang/get_keys)
         #(or (= :bl_contextual_constructor_sessions %)
-             (and (erlang/is_tuple %) (> (erlang/tuple_size %) 0)
+             (and (ec.core.type/tuple? %) (> (ec.core.tuple/size %) 0)
                   (= :contextual-constructor-frame (elem % 0)))))))
 
 (deftest requests-share-fuel-and-release-temporary-ownership
@@ -32,7 +32,7 @@
           (detail #(BeamLisp.AOT/eval_constructor_session! session
                     {:op :remote :mod :erlang :fun :put
                      :args [{:op :lit :val :session-effect} {:op :lit :val true}]} {}))))
-   (is (= :undefined (erlang/get :session-effect)))
+   (is (= :undefined (ec.runtime.process/pdict-get :session-effect)))
    (is (= :failed (:status (BeamLisp.AOT/constructor_session_status session))))
    (is (= :constructor-session-not-open
           (detail #(BeamLisp.AOT/eval_constructor_session! session {:op :lit :val 42} {}))))
@@ -70,7 +70,7 @@
   (try
    (let [identity (BeamLisp.AOT/bind_constructor_session! session closure {} {})
          bound (BeamLisp.AOT/constructor_session_status session)]
-    (is (erlang/is_reference identity))
+    (is (ec.runtime.process/ref? identity))
     (is (= 1 (:values bound)))
     (is (= 42 (BeamLisp.AOT/eval_constructor_session! session call {} {"specialise" identity})))
     (is (= 42 (BeamLisp.AOT/eval_constructor_session! session call {} {"specialise" identity})))
@@ -124,7 +124,7 @@
     (is (= {:remote [:erlang :put 2]}
            (detail #(BeamLisp.AOT/eval_constructor_session! session
                      {:op :apply :fn {:op :var :name "effect"} :args []} {} {"effect" identity}))))
-    (is (= :undefined (erlang/get :stored-phase-effect)))
+    (is (= :undefined (ec.runtime.process/pdict-get :stored-phase-effect)))
     (is (= :failed (:status (BeamLisp.AOT/constructor_session_status session)))))
    (finally (BeamLisp.AOT/close_constructor_session! session)))))
 
@@ -176,5 +176,5 @@
            (detail #(BeamLisp.AOT/eval_constructor_session! session
                       (join {:op :remote :mod :erlang :fun :put
                              :args [{:op :lit :val :finite-join-effect} {:op :lit :val true}]}) {}))))
-    (is (= :undefined (erlang/get :finite-join-effect)))
+    (is (= :undefined (ec.runtime.process/pdict-get :finite-join-effect)))
     (finally (BeamLisp.AOT/close_constructor_session! session))))))

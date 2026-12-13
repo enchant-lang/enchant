@@ -105,7 +105,7 @@
 ; version fails is a CONFLICT, reported with both sides — not backtracked over.
 ; A resolver that silently searches is how two machines lock differently.
 
-(defn- exact? [req] (erlang/is_tuple (Version/parse req)))
+(defn- exact? [req] (ec.core.type/tuple? (Version/parse req)))
 
 (defn- meets? [vsn req]
   (if (exact? req)

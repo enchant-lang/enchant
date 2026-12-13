@@ -26,7 +26,7 @@
  (let [f (fixture :identity-preserve-q) old (:old f)
        queued (q/enqueue! (:srv f) {:test/value 1 :test/group "g"} {:source-id [:document 1]})
        second (q/enqueue! (:srv f) {:test/value 2 :test/group "g"} {:source-id [:document 2]})
-       claimed (q/claim! old second (erlang/system_time :millisecond) 60000)]
+       claimed (q/claim! old second (ec.core.time/system-time :millisecond) 60000)]
   (q/begin-effect! (:srv f) claimed :provider)
   (q/record-effect! (:srv f) claimed :provider :submitted {:remote-id "accepted-2"})
   (q/fence-generation! (:srv f) other-digest)
@@ -59,7 +59,7 @@
     (is (= :released-connection
            (try (q/enqueue! (:srv f) {:test/value 3 :test/group "g"}) nil (catch e (:reason (ex-data e))))))
     (is (= (name (:srv f)) (:job/server (d/entity old-db (:db/id queued)))))
-    (is (nil? (q/claim! c (d/entity old-db (:db/id queued)) (erlang/system_time :millisecond) 60000)))
+    (is (nil? (q/claim! c (d/entity old-db (:db/id queued)) (ec.core.time/system-time :millisecond) 60000)))
     (is (= :stale-attempt (:kind (q/commit-attempt! target claimed
                          [[:db/add (:db/id second) :job/result :wrong]]))))
     (is (= :stale-attempt (:kind (q/record-effect! target claimed :provider :submitted {:remote-id "wrong"}))))
@@ -87,9 +87,9 @@
                        #(q/migrate-identity! c (assoc (options f) :store-path (:path (:store other)))))
     (unchanged-refusal c :queue-store-authority-required
                        #(q/migrate-identity! other (options f)))
-    (erlang/register (keyword "bl-queue" (name (:srv f))) (erlang/self))
+    (ec.runtime.process/register (keyword "bl-queue" (name (:srv f))) (ec.runtime.process/self))
     (try (unchanged-refusal c :queue-owner-running #(q/migrate-identity! c (options f)))
-     (finally (erlang/unregister (keyword "bl-queue" (name (:srv f))))))
+     (finally (ec.runtime.process/unregister (keyword "bl-queue" (name (:srv f))))))
     (let [previous (Process/put :bl_generation {:application-id "other-app" :digest digest})]
      (try (unchanged-refusal c :queue-generation-mismatch #(q/migrate-identity! c (options f)))
       (finally (if previous (Process/put :bl_generation previous) (Process/delete :bl_generation)))))

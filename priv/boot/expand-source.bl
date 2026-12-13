@@ -34,7 +34,7 @@
         only (:only opts) alias (:as opts) shift (:shift opts)]
    (when-not (and (= :vector (:tag only)) (every? (fn [node] (s/identifier? node)) (:children only))
                   (or (nil? alias) (s/identifier? alias))
-                  (or (nil? shift) (and (= :scalar (:tag shift)) (erlang/is_integer (:value shift)))))
+                  (or (nil? shift) (and (= :scalar (:tag shift)) (ec.core.type/integer? (:value shift)))))
     (refuse! :phase-import node))
    {:provider (quoted-symbol (first args)) :revision (quoted-symbol (second args))
     :phase (:phase entry) :shift (+ (:phase entry) (if shift (:value shift) 0))
@@ -78,10 +78,10 @@
                  (declaration-source node namespace file))))
 
 (defn- read-source [descriptor]
- (when-not (and (erlang/is_map descriptor)
+ (when-not (and (ec.core.type/map? descriptor)
                 (= #{:namespace :revision :source :file} (set (keys descriptor)))
                 (symbol? (:namespace descriptor)) (symbol? (:revision descriptor))
-                (erlang/is_binary (:source descriptor)) (erlang/is_binary (:file descriptor)))
+                (ec.core.type/binary? (:source descriptor)) (ec.core.type/binary? (:file descriptor)))
   (refuse! :phase-source-descriptor nil))
  (let [selection {:version 1 :profile 'syntax-v1 :target 'beam-v1
                   :sources [{:namespace (:namespace descriptor)
@@ -252,11 +252,11 @@
 (defn- canonical-library [library]
  (BeamLisp.CompilerData/check_first_order! library
   {:max-nodes 262144 :max-bytes 16777216 :max-depth 128})
- (when-not (and (erlang/is_map library) (not (contains? library :__struct__))
+ (when-not (and (ec.core.type/map? library) (not (contains? library :__struct__))
                 (= #{:version :kind :profile :units :digest} (set (keys library)))
                 (contains? #{1 2 3} (:version library)) (= :contextual-phase-library (:kind library))
-                (= 'syntax-v1 (:profile library)) (erlang/is_list (:units library))
-                (= (:digest library) (crypto/hash :sha256 (erlang/term_to_binary (dissoc library :digest) (list :deterministic)))))
+                (= 'syntax-v1 (:profile library)) (ec.core.type/list? (:units library))
+                (= (:digest library) (crypto/hash :sha256 (ec.data.bytes/term-encode (dissoc library :digest) (list :deterministic)))))
   (refuse! :phase-library-integrity nil))
  (when (> (count (:units library)) 128) (refuse! :phase-source-bound nil))
  (if (< (:version library) 3)
@@ -264,7 +264,7 @@
   ;; original digest above, then normalize once with explicitly unknown origins.
   (let [units (Enum/map (:units library)
                (fn [unit]
-                (when-not (and (erlang/is_map unit) (erlang/is_list (:imports unit)))
+                (when-not (and (ec.core.type/map? unit) (ec.core.type/list? (:imports unit)))
                  (refuse! :phase-library-unit nil))
                 (update unit :imports
                  (fn [requests]
@@ -272,7 +272,7 @@
                    (fn [request]
                     (if (= 1 (:version library))
                      (do
-                      (when-not (and (erlang/is_map request) (not (contains? request :__struct__))
+                      (when-not (and (ec.core.type/map? request) (not (contains? request :__struct__))
                                      (= #{:provider :revision :phase :shift :only :alias :path}
                                         (set (keys request))))
                        (refuse! :phase-library-import nil))
@@ -281,27 +281,27 @@
         current (assoc (dissoc library :digest) :version 3 :units (Enum/map units (fn [unit] (qualify-library-unit unit))))
         _ (BeamLisp.CompilerData/check_first_order! current
             {:max-nodes 262144 :max-bytes 16777216 :max-depth 128})]
-   (assoc current :digest (crypto/hash :sha256 (erlang/term_to_binary current (list :deterministic)))))
+   (assoc current :digest (crypto/hash :sha256 (ec.data.bytes/term-encode current (list :deterministic)))))
   library))
 
 (defn- check-library-import! [unit world request scope]
  (let [required #{:provider :revision :phase :shift :only :only-origins :alias :path}
        allowed (conj required :scope-path)]
-  (when-not (and (erlang/is_map request) (not (contains? request :__struct__))
+  (when-not (and (ec.core.type/map? request) (not (contains? request :__struct__))
                  (every? #(contains? request %) required)
                  (every? #(contains? allowed %) (keys request))
                  (symbol? (:provider request)) (symbol? (:revision request))
-                 (erlang/is_integer (:phase request)) (<= 0 (:phase request) 32)
+                 (ec.core.type/integer? (:phase request)) (<= 0 (:phase request) 32)
                  (contains? (get-in unit [:context :scopes]) (:phase request))
-                 (erlang/is_integer (:shift request)) (<= -4096 (:shift request) 4096)
+                 (ec.core.type/integer? (:shift request)) (<= -4096 (:shift request) 4096)
                  (or (nil? (:alias request)) (symbol? (:alias request)))
-                 (erlang/is_list (:only request)) (<= 1 (count (:only request)) 256)
+                 (ec.core.type/list? (:only request)) (<= 1 (count (:only request)) 256)
                  (every? #(symbol? %) (:only request))
                  (= (:only request) (Enum/uniq (:only request)))
-                 (erlang/is_list (:path request))
-                 (erlang/is_map (:only-origins request)) (not (contains? (:only-origins request) :__struct__))
+                 (ec.core.type/list? (:path request))
+                 (ec.core.type/map? (:only-origins request)) (not (contains? (:only-origins request) :__struct__))
                  (every? #(Enum/member? (:only request) %) (keys (:only-origins request)))
-                 (every? #(or (nil? %) (and (erlang/is_map %) (not (contains? % :__struct__))))
+                 (every? #(or (nil? %) (and (ec.core.type/map? %) (not (contains? % :__struct__))))
                           (Map/values (:only-origins request))))
    (refuse! :phase-library-import nil))
   (doseq [name (Enum/concat (cons (:provider request) (:only request))
@@ -325,7 +325,7 @@
        slots (definition-slots entry (:namespace unit) (:file unit))]
   (if (class-form? node)
    (let [index (last (:path recipe))]
-    (when-not (and (erlang/is_integer index) (<= 0 index) (< index (count slots)))
+    (when-not (and (ec.core.type/integer? index) (<= 0 index) (< index (count slots)))
      (refuse! :phase-library-recipe node))
     (Enum/at slots index))
    (first slots))))
@@ -352,14 +352,14 @@
          context (unit-context world unit)]
     (when-not (and (= #{:namespace :revision :file :world :module :imports :import-scopes
                        :recipes :expressions :context} (set (keys unit)))
-                   (symbol? (:revision unit)) (erlang/is_binary (:file unit))
+                   (symbol? (:revision unit)) (ec.core.type/binary? (:file unit))
                    (= (:module unit) module) (= (s/context context) (s/context (:context unit)))
                    (= (set (keys (:recipes unit))) (set (keys (:by-id world))))
                    (= (count (:imports unit)) (count (:import-scopes unit)))
                    (empty? (:expressions unit)))
      (refuse! :phase-library-unit nil))
     (s/identifier (:revision unit) context)
-    (when-not (and (erlang/is_list (:imports unit)) (erlang/is_list (:import-scopes unit))
+    (when-not (and (ec.core.type/list? (:imports unit)) (ec.core.type/list? (:import-scopes unit))
                    (contains? (get-in unit [:context :scopes]) 0)
                    (= 'syntax-v1 (get-in world [:selection :profile]))
                    (= 'beam-v1 (get-in world [:selection :target]))
@@ -377,12 +377,12 @@
      (fn [pair]
       (let [id (elem pair 0) recipe (elem pair 1) d (Map/fetch! (:by-id world) id)
             node (s/validate (:node recipe))
-            _ (when-not (and (definition-form? node) (erlang/is_list (:path recipe)))
+            _ (when-not (and (definition-form? node) (ec.core.type/list? (:path recipe)))
                 (refuse! :phase-library-recipe node))
             kind (head node) slot (recipe-slot (assoc recipe :node node) unit)]
        (when-not (and (= (:world recipe) (:key world)) (= (:declaration recipe) d)
                       (= (:phase recipe) (:phase d)) (= (cons 0 (:path recipe)) (:path d))
-                      (erlang/is_integer (:position recipe)) (<= 1 (:position recipe) 131072)
+                      (ec.core.type/integer? (:position recipe)) (<= 1 (:position recipe) 131072)
                       (= (:name d) (:name slot)) (= (:path recipe) (get-in slot [:entry :path]))
                       (= (:kind d) (:kind slot))
                       (= (:visibility d) (visibility node (:namespace unit) (:file unit)))
@@ -404,8 +404,8 @@
   no Env links, file search, executable callbacks or fabricated fixture rows."
  ([sources] (catalog sources []))
  ([sources libraries]
- (when-not (or (vector? sources) (erlang/is_list sources)) (refuse! :phase-source-collection nil))
- (when-not (or (vector? libraries) (erlang/is_list libraries)) (refuse! :phase-library-collection nil))
+ (when-not (or (vector? sources) (ec.core.type/list? sources)) (refuse! :phase-source-collection nil))
+ (when-not (or (vector? libraries) (ec.core.type/list? libraries)) (refuse! :phase-library-collection nil))
  (BeamLisp.CompilerData/check_first_order! libraries
   {:max-nodes 262144 :max-bytes 16777216 :max-depth 128})
  (let [sources (BeamLisp.CompilerData/eager_to_list sources)
@@ -450,7 +450,7 @@
                              definitions-only? (assoc :expressions (list))))
                           #(tuple (:namespace %) (:revision %)))
        library {:version 3 :kind :contextual-phase-library :profile 'syntax-v1 :units units}
-       library (assoc library :digest (crypto/hash :sha256 (erlang/term_to_binary library (list :deterministic))))]
+       library (assoc library :digest (crypto/hash :sha256 (ec.data.bytes/term-encode library (list :deterministic))))]
   (library-units library) library))
 
 (defn library
@@ -484,12 +484,12 @@
 
 (defn- library-atoms! [value vocabulary]
  (cond
-  (erlang/is_atom value)
+  (ec.core.type/atom? value)
    (when-not (or (nil? value) (boolean? value) (MapSet/member? vocabulary value))
     (refuse! :phase-library-vocabulary nil))
-  (erlang/is_tuple value) (Enum/each (erlang/tuple_to_list value) #(library-atoms! % vocabulary))
-  (erlang/is_list value) (Enum/each value #(library-atoms! % vocabulary))
-  (erlang/is_map value)
+  (ec.core.type/tuple? value) (Enum/each (ec.core.tuple/to-list value) #(library-atoms! % vocabulary))
+  (ec.core.type/list? value) (Enum/each value #(library-atoms! % vocabulary))
+  (ec.core.type/map? value)
    (Enum/each (Map/to_list value)
      (fn [pair] (library-atoms! (elem pair 0) vocabulary) (library-atoms! (elem pair 1) vocabulary)))
   :else nil))
@@ -497,7 +497,7 @@
 (defn encode-library [input]
  (let [library (elem (checked-library input) 0)]
   (library-atoms! library (library-vocabulary))
-  (erlang/term_to_binary library (list :deterministic))))
+  (ec.data.bytes/term-encode library (list :deterministic))))
 
 (defn decode-library [bytes]
  (let [vocabulary (library-vocabulary)

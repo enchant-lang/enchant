@@ -1,12 +1,12 @@
 ; Controlled algorithm-boundary benchmarks, ABBA order in one VM. Not a page ratio.
 (ns startup-six.bench (:require [bl.loading :as loading] [env] [system.publication-closure :as closure]))
 (defn measure [label action]
- (let [before (elem (erlang/process_info (erlang/self) :reductions) 1)
-       start (erlang/monotonic_time :microsecond) result (action)]
-  (println (pr-str {:label label :elapsed-us (- (erlang/monotonic_time :microsecond) start)
-                    :reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) before)
+ (let [before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
+       start (ec.core.time/monotonic-time :microsecond) result (action)]
+  (println (pr-str {:label label :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+                    :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)
                     :result result}))))
-(def root (Path/join (System/tmp_dir) (str "startup-bench-" (erlang/unique_integer (list :positive)))))
+(def root (Path/join (System/tmp_dir) (str "startup-bench-" (ec.runtime.system/unique-id (list :positive)))))
 (File/mkdir_p! (Path/join root "bench"))
 (doseq [i (range 40)]
  (File/write! (Path/join root (str "bench/n" i ".bl"))

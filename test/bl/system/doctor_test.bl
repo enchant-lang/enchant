@@ -130,7 +130,7 @@
     (is (some? mix) "the toolchain report always names Mix")
     (is (:required mix) "and its answer is the point of --deep: absent is a PASS")
     (is (= (not (Enum/any? (Application/started_applications)
-                           (fn [t] (= :mix (erlang/element 1 t)))))
+                           (fn [t] (= :mix (ec.core.tuple/element-at-1 1 t)))))
            (:ok mix))
         "a PASS means Mix is absent, and the detail says which it found")))
 
@@ -163,7 +163,7 @@
   (let [st (cli/parse-argv (list "doctor" "--deep"))
         code (v/run (list) st)
         started? (Enum/any? (Application/started_applications)
-                            (fn [t] (= :mix (erlang/element 1 t))))]
+                            (fn [t] (= :mix (ec.core.tuple/element-at-1 1 t))))]
     (is (= (if started? 1 0) code))))
 
 (deftest render-names-the-question-that-was-asked

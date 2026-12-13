@@ -26,7 +26,7 @@
        pb (generation/invoke! b "instance.probe/start-owner" [:b])]
   (try
    (let [module (generation/invoke! a "instance.probe/owner-class" [])
-         exports (erlang/apply module :module_info (list :exports))]
+         exports (ec.runtime.invoke/apply module :module_info (list :exports))]
     (is (some #(= (tuple :start 1) %) exports))
     (is (not-any? #(contains? #{:call :cast :stop} (elem % 0)) exports)))
    (is (not= pa pb))
@@ -125,7 +125,7 @@
    (is (= :instance-name-conflict
          (try (env/with-env a #(instance/register! logical pb)) nil
               (catch e (:kind (ex-data e))))))
-   (finally (erlang/exit pa :kill) (erlang/exit pb :kill)
+   (finally (ec.runtime.process/exit pa :kill) (ec.runtime.process/exit pb :kill)
     (env/destroy a) (env/destroy b)))))
 
 (deftest unbound-global-context-retains-the-ordinary-name-contract

@@ -11,7 +11,7 @@
 (def registry {:edit {:target :session :perform edit} :shared-edit edit})
 (defn drain [] (receive _ (drain) (after 0 nil)))
 (defn state [shared private auth]
-  (socket/mount {:shared shared :session private :sink (erlang/self) :auth auth
+  (socket/mount {:shared shared :session private :sink (ec.runtime.process/self) :auth auth
                  :intents registry :view (fn [_ db _]
                                           [:main (if db (str (datom/q '[:find ?v :where [_ :draft/value ?v]] db)) "no private world")])}))
 
@@ -45,7 +45,7 @@
 
 (defn socket-pid [shared private]
   (let [started (start app/app-socket {:view (fn [_ db _] [:main (when db (str (datom/q '[:find ?v :where [_ :draft/value ?v]] db)))])
-                                      :shared shared :session private :sink (erlang/self)
+                                      :shared shared :session private :sink (ec.runtime.process/self)
                                       :listen {:payload :basis} :locals {}})]
     (if (map? started) (:pid started) started)))
 
@@ -76,7 +76,7 @@
                      :session-for (fn [me request]
                                     (swap! calls conj [me (:request_path request)]) alice)
                      :routes [["/" (fn [ctx] [:main (str (datom/q '[:find ?v :where [_ :draft/value ?v]] (:session ctx)))])]]}
-        request (fn [] (erlang/apply :Elixir.Plug.Test :conn (list "GET" "/" "")))]
+        request (fn [] (ec.runtime.invoke/apply :Elixir.Plug.Test :conn (list "GET" "/" "")))]
     (try
       (datom/transact! alice (edit alice {:value "Restored draft"} nil))
       (let [response (app/router application (request))]

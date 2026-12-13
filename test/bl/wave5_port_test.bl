@@ -48,7 +48,7 @@
       (BeamLisp.Env/in_ns "user")
       (BeamLisp/eval src))))
 
-(defn- self-send [msg] (erlang/send (erlang/self) msg))
+(defn- self-send [msg] (ec.runtime.process/send (ec.runtime.process/self) msg))
 
 ; ── var linking ─────────────────────────────────────────────────────────────
 
@@ -115,11 +115,11 @@
 
 (deftest receive-vector-matches-erlang-tuple
   ; ExUnit sent {:greet, "tuple"}; list_to_tuple builds that same Erlang tuple.
-  (self-send (erlang/list_to_tuple (list :greet "tuple")))
+  (self-send (ec.core.tuple/from-list (list :greet "tuple")))
   (is (= "hi tuple" (receive [:greet who] (str "hi " who)))))
 
 (deftest receive-vector-matches-bl-vector
-  (erlang/send (erlang/self) [:greet "vector"])
+  (ec.runtime.process/send (ec.runtime.process/self) [:greet "vector"])
   (is (= "hi vector" (receive [:greet who] (str "hi " who)))))
 
 (deftest receive-map-pattern-binds

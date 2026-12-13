@@ -203,7 +203,7 @@
     (str/join ";" @d)))
 
 (defn stable-class-name [ir]
-  (str "ls-" (erlang/phash2 (pr-str (dissoc ir :_stepped-down)))))
+  (str "ls-" (ec.io.crypto/term-hash (pr-str (dissoc ir :_stepped-down)))))
 
 (defn compile-ir-css [cls ir]
   (let [base-d (ir->decls ir)

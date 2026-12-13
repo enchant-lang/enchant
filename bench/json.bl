@@ -38,9 +38,9 @@
 
 (defn- median [ts]
   (let [s (sort ts)]
-    (nth s (erlang/div (count s) 2))))
+    (nth s (ec.core.number/quot (count s) 2))))
 
-(defn- round2 [x] (/ (erlang/round (* 100.0 x)) 100.0))
+(defn- round2 [x] (/ (ec.core.number/round (* 100.0 x)) 100.0))
 
 (defn- stat
   "The three numbers worth reporting: the floor, the typical, and the ceiling."
@@ -80,10 +80,10 @@
 (println "native loaded?" (n/loaded?))
 (println "samples" samples "per measurement; min is the floor, med is the truth, max is the noise")
 (println)
-(println "corpus bytes: frame" (erlang/byte_size j-frame)
-         " ints" (erlang/byte_size j-ints)
-         " flat" (erlang/byte_size j-flat)
-         " mixed" (erlang/byte_size j-mixed))
+(println "corpus bytes: frame" (ec.str/byte-size j-frame)
+         " ints" (ec.str/byte-size j-ints)
+         " flat" (ec.str/byte-size j-flat)
+         " mixed" (ec.str/byte-size j-mixed))
 (println)
 
 (println "── ENCODE ────────────────────────────────────────────────────────────────")
@@ -110,7 +110,7 @@
 (println "  every layer decodes the SAME bytes; otp-default returns lists where bl")
 (println "  promises vectors, so it is a floor and not a rival")
 (println)
-(defn- otp [s] (erlang/apply :json :decode (list s)))
+(defn- otp [s] (ec.runtime.invoke/apply :json :decode (list s)))
 ;; The four layers are measured INSIDE one sample, in rotated order — NOT 51 samples of
 ;; one layer and then 51 of the next. Sequential is what this host punishes: each layer
 ;; then lands in the noise regime of its own second, and the same call measured 0.97, 1.46
@@ -125,7 +125,7 @@
     (reduce
       (fn [acc i]
         (reduce (fn [a j]
-                  (let [k (erlang/rem (+ i j) nf)
+                  (let [k (ec.core.number/rem (+ i j) nf)
                         t (ms (fn [] ((nth fns k))))]
                     (assoc a k (cons t (get a k (list))))))
                 acc

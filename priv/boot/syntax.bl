@@ -5,33 +5,33 @@
  (throw (ex-info (str "Syntax contract: " kind) {:kind kind})))
 
 (defn- finite! [value maximum]
- (when-not (or (vector? value) (erlang/is_list value)) (refuse! :syntax-collection))
+ (when-not (or (vector? value) (ec.core.type/list? value)) (refuse! :syntax-collection))
  (let [items (try (BeamLisp.CompilerData/eager_to_list value)
               (catch Elixir.ArgumentError _ (refuse! :syntax-collection)))]
   (when (> (count items) maximum) (refuse! :syntax-bound)) items))
 
 (defn- digest! [value]
- (when-not (and (erlang/is_binary value) (= 32 (erlang/byte_size value)))
+ (when-not (and (ec.core.type/binary? value) (= 32 (ec.str/byte-size value)))
   (refuse! :syntax-scope)) value)
 
 (defn- symbol! [value]
- (when-not (and (erlang/is_tuple value) (= 2 (erlang/tuple_size value))
-                (= :symbol (elem value 0)) (erlang/is_binary (elem value 1))
-                (<= 1 (erlang/byte_size (elem value 1)) 512))
+ (when-not (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value))
+                (= :symbol (elem value 0)) (ec.core.type/binary? (elem value 1))
+                (<= 1 (ec.str/byte-size (elem value 1)) 512))
   (refuse! :syntax-symbol)) value)
 
 (defn- phase! [value]
- (when-not (or (= :all value) (and (erlang/is_integer value) (<= -4096 value 4096)))
+ (when-not (or (= :all value) (and (ec.core.type/integer? value) (<= -4096 value 4096)))
   (refuse! :syntax-phase)) value)
 
 (defn context
  "Explicit lexical context. :scopes maps phases (or :all) to finite scope IDs.
   Locations live on syntax nodes, independently of semantic context."
  [value]
- (when-not (and (erlang/is_map value)
+ (when-not (and (ec.core.type/map? value)
                 (= #{:world :namespace :space :scopes} (set (keys value)))
-                (erlang/is_map (:scopes value)) (not (contains? (:scopes value) :__struct__))
-                (<= (erlang/map_size (:scopes value)) 64))
+                (ec.core.type/map? (:scopes value)) (not (contains? (:scopes value) :__struct__))
+                (<= (ec.core.map/size (:scopes value)) 64))
   (refuse! :syntax-context))
  (digest! (:world value)) (symbol! (:namespace value)) (symbol! (:space value))
  (assoc value :scopes
@@ -41,7 +41,7 @@
                      (Enum/sort (Enum/uniq (Enum/map (finite! (elem pair 1) 128) (fn [id] (digest! id)))))))))))
 
 (defn identifier? [value]
- (and (erlang/is_map value) (erlang/=:= 1 (:version value)) (= :syntax (:kind value)) (= :symbol (:tag value))))
+ (and (ec.core.type/map? value) (ec.core.compare/= 1 (:version value)) (= :syntax (:kind value)) (= :symbol (:tag value))))
 
 (defn- charge! [remaining depth]
  (when (or (<= remaining 0) (> depth 128)) (refuse! :syntax-bound))
@@ -49,20 +49,20 @@
 
 (defn- scalar? [value]
  (or (nil? value) (boolean? value) (number? value)
-     (and (string? value) (<= (erlang/byte_size value) 1048576))))
+     (and (string? value) (<= (ec.str/byte-size value) 1048576))))
 
 (defn- origin-budget! [value remaining depth]
  (let [remaining (charge! remaining depth)]
   (cond
-   (or (erlang/is_atom value) (scalar? value)) remaining
-   (erlang/is_tuple value)
-    (do (when (> (erlang/tuple_size value) remaining) (refuse! :syntax-bound))
-        (Enum/reduce (erlang/tuple_to_list value) remaining
+   (or (ec.core.type/atom? value) (scalar? value)) remaining
+   (ec.core.type/tuple? value)
+    (do (when (> (ec.core.tuple/size value) remaining) (refuse! :syntax-bound))
+        (Enum/reduce (ec.core.tuple/to-list value) remaining
           #(origin-budget! %1 %2 (+ depth 1))))
-   (erlang/is_list value)
+   (ec.core.type/list? value)
     (Enum/reduce (finite! value remaining) remaining #(origin-budget! %1 %2 (+ depth 1)))
-   (and (erlang/is_map value) (not (contains? value :__struct__)))
-    (do (when (> (* 2 (erlang/map_size value)) remaining) (refuse! :syntax-bound))
+   (and (ec.core.type/map? value) (not (contains? value :__struct__)))
+    (do (when (> (* 2 (ec.core.map/size value)) remaining) (refuse! :syntax-bound))
         (Enum/reduce (Map/to_list value) remaining
           (fn [pair budget]
            (origin-budget! (elem pair 1) (origin-budget! (elem pair 0) budget (+ depth 1)) (+ depth 1)))))
@@ -72,7 +72,7 @@
  (let [cost (Enum/reduce (Map/values (:scopes ctx)) 0 (fn [ids total] (+ total (count ids))))
        remaining (- remaining cost)]
   (when (< remaining 0) (refuse! :syntax-bound))
-  (when-not (or (nil? origin) (and (erlang/is_map origin) (not (contains? origin :__struct__))))
+  (when-not (or (nil? origin) (and (ec.core.type/map? origin) (not (contains? origin :__struct__))))
    (refuse! :syntax-origin))
   (if origin (origin-budget! origin remaining depth) remaining)))
 
@@ -90,7 +90,7 @@
     (let [items (if (= :map tag) (rn/node-items form) (elem form 2))
           r (Enum/map_reduce (finite! items 50000) remaining
              (fn [pair budget]
-              (when-not (and (erlang/is_tuple pair) (= 2 (erlang/tuple_size pair)))
+              (when-not (and (ec.core.type/tuple? pair) (= 2 (ec.core.tuple/size pair)))
                (refuse! :syntax-reader-node))
               (let [left (recur-node (elem pair 0) budget)
                     right (recur-node (elem pair 1) (elem left 1))]
@@ -99,7 +99,7 @@
    (= :symbol tag)
     (tuple (assoc base :value (symbol! form)) remaining)
    (= :keyword tag)
-    (do (when-not (and (= 2 (erlang/tuple_size form)) (erlang/is_binary (elem form 1)))
+    (do (when-not (and (= 2 (ec.core.tuple/size form)) (ec.core.type/binary? (elem form 1)))
           (refuse! :syntax-reader-node))
         (tuple (assoc base :value (elem form 1)) remaining))
    (= :scalar tag)
@@ -117,8 +117,8 @@
 (defn read
  "Wrap the actual Reader result. file is attribution, not a file to read."
  [source file explicit-context]
- (when-not (and (erlang/is_binary source) (<= (erlang/byte_size source) 1048576)
-                (or (nil? file) (erlang/is_binary file)))
+ (when-not (and (ec.core.type/binary? source) (<= (ec.str/byte-size source) 1048576)
+                (or (nil? file) (ec.core.type/binary? file)))
   (refuse! :syntax-source))
  (let [ctx (context explicit-context)]
   (elem (Enum/map_reduce (BeamLisp.Reader/read_syntax source file) 100000
@@ -134,7 +134,7 @@
 
 (defn- visit [node action remaining depth]
  (let [remaining (charge! remaining depth)]
-  (when-not (and (erlang/is_map node) (erlang/=:= 1 (:version node)) (= :syntax (:kind node)))
+  (when-not (and (ec.core.type/map? node) (ec.core.compare/= 1 (:version node)) (= :syntax (:kind node)))
    (refuse! :syntax-node))
   (let [ctx (context (:context node)) tag (:tag node)
         expected (cond-> #{:version :kind :context :origin :tag}
@@ -143,7 +143,7 @@
         _ (when-not (= expected (set (keys node))) (refuse! :syntax-node))
         _ (when (and (= :scalar tag) (not (scalar? (:value node)))) (refuse! :syntax-datum))
         _ (when (and (contains? #{:keyword :record} tag)
-                      (not (and (erlang/is_binary (:value node)) (<= (erlang/byte_size (:value node)) 512))))
+                      (not (and (ec.core.type/binary? (:value node)) (<= (ec.str/byte-size (:value node)) 512))))
             (refuse! :syntax-node))
         remaining (context-budget! ctx (:origin node) remaining depth)
         r (cond
@@ -153,7 +153,7 @@
            (contains? #{:map :record} tag)
             (Enum/map_reduce (finite! (:children node) 50000) remaining
              (fn [pair budget]
-              (when-not (and (erlang/is_list pair) (= 2 (erlang/length pair)))
+              (when-not (and (ec.core.type/list? pair) (= 2 (ec.core.seq/count pair)))
                (refuse! :syntax-node))
               (let [left (visit (first pair) action budget (+ depth 1))
                     right (visit (second pair) action (elem left 1) (+ depth 1))]
@@ -209,8 +209,8 @@
 (defn- datum-node [value remaining depth]
  (let [remaining (charge! remaining depth)
        tag (cond (symbol? value) :symbol (vector? value) :vector (set? value) :set
-                 (erlang/is_list value) :list
-                 (and (erlang/is_map value) (not (contains? value :__struct__))) :map
+                 (ec.core.type/list? value) :list
+                 (and (ec.core.type/map? value) (not (contains? value :__struct__))) :map
                  (keyword? value) :keyword :else :scalar)]
   (cond
    (contains? #{:list :vector :set} tag)
@@ -244,7 +244,7 @@
                               (Map/put (:scopes ctx) phase (cons scope-id ids))))))) 100000 0) 0))
 
 (defn- template-hole [value budget]
- (let [splice? (and (erlang/is_map value) (= :contextual-splice (:kind value)))
+ (let [splice? (and (ec.core.type/map? value) (= :contextual-splice (:kind value)))
        start budget
        r (if splice?
           (do
@@ -289,7 +289,7 @@
   the introduction scope. Splices cannot replace the root or map/record slots."
  [node holes introduction-scope]
  (digest! introduction-scope)
- (when-not (and (erlang/is_map holes) (not (contains? holes :__struct__)) (<= (erlang/map_size holes) 256))
+ (when-not (and (ec.core.type/map? holes) (not (contains? holes :__struct__)) (<= (ec.core.map/size holes) 256))
   (refuse! :syntax-template))
  (let [holes (Map/new
               (elem (Enum/map_reduce (Map/to_list holes) 100000
@@ -318,7 +318,7 @@
   without its own span inherits the enclosing span, as Compiler's pos-env does.
   Author metadata is never inherited. Entirely generated trees stay unlocated."
  [node file]
- (when-not (and (erlang/is_binary file) (<= (erlang/byte_size file) 4096))
+ (when-not (and (ec.core.type/binary? file) (<= (ec.str/byte-size file) 4096))
   (refuse! :syntax-source))
  (attribute-node (validate node) file nil))
 
@@ -336,7 +336,7 @@
  "Shift phase-specific module scopes. Lexical/introduction scopes in :all
   remain shared. This is representation, not module instantiation or lookup."
  [explicit-context delta]
- (when-not (and (erlang/is_integer delta) (<= -4096 delta 4096)) (refuse! :syntax-phase))
+ (when-not (and (ec.core.type/integer? delta) (<= -4096 delta 4096)) (refuse! :syntax-phase))
  (let [ctx (context explicit-context)]
   (context (assoc ctx :scopes
              (Map/new (Enum/map (Map/to_list (:scopes ctx))

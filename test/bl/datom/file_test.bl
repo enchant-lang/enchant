@@ -17,7 +17,7 @@
   [{:db/ident :doc/title :db/valueType :db.type/string}
    {:db/ident :doc/attachment :db/valueType :db.type/file}])
 
-(defn- bytes-of [n] (erlang/list_to_binary (to-list (mapv (fn [i] (rem (* i 13) 256)) (range 0 n)))))
+(defn- bytes-of [n] (ec.data.bytes/from-iolist (to-list (mapv (fn [i] (rem (* i 13) 256)) (range 0 n)))))
 
 (defn- attachment [db e] (:doc/attachment (datom/entity db e)))
 
@@ -125,8 +125,8 @@
   (let [conn (datom/connect SCHEMA {:blobs :tmp})
         f (datom/put-file! conn "on disk")]
     (is (instance? datom.blob-fs/BlobFs (:blobs conn)))
-    (is (= true (File/exists? (erlang/binary_part (datom/file-url (datom/db conn) f) 7
-                                                  (- (erlang/byte_size (datom/file-url (datom/db conn) f)) 7)))))
+    (is (= true (File/exists? (ec.str/binary-part (datom/file-url (datom/db conn) f) 7
+                                                  (- (ec.str/byte-size (datom/file-url (datom/db conn) f)) 7)))))
     (is (= "on disk" (datom/file-bytes (datom/db conn) f)))))
 
 (deftest fjall-store-defaults-to-a-sibling-blob-dir
@@ -156,10 +156,10 @@
         mem-chunks (datom/file-stream (datom/db mem) fm)
         disk-chunks (datom/file-stream (datom/db disk) fd)]
     (is (= 3 (count mem-chunks)))
-    (is (every? #(<= (erlang/byte_size %) 65536) mem-chunks))
+    (is (every? #(<= (ec.str/byte-size %) 65536) mem-chunks))
     (is (= 3 (count disk-chunks)))                       ; 65536 + 65536 + 18928
-    (is (= data (erlang/iolist_to_binary (to-list mem-chunks))))
-    (is (= data (erlang/iolist_to_binary (to-list disk-chunks))))
+    (is (= data (ec.data.bytes/from-iolist (to-list mem-chunks))))
+    (is (= data (ec.data.bytes/from-iolist (to-list disk-chunks))))
     (is (nil? (datom/file-stream (datom/db mem) (datom.file/at-rest (datom.file/file "absent")))))
     (datom/close! mem)
     (datom/close! disk)))
@@ -168,7 +168,7 @@
   (let [conn (datom/connect SCHEMA)
         spec (datom/with conn [{:db/id -1 :doc/title "s" :doc/attachment (datom/file "draft")}])
         f (attachment (:db-after spec) (get (:tempids spec) -1))]
-    (is (= "draft" (erlang/iolist_to_binary (to-list (datom/file-stream (:db-after spec) f)))))))
+    (is (= "draft" (ec.data.bytes/from-iolist (to-list (datom/file-stream (:db-after spec) f)))))))
 
 ;; ── close!: the resource leak's other half ───────────────────────────
 
@@ -185,7 +185,7 @@
     (is (= :undefined (ets/info table)))))
 
 (deftest close-keeps-a-named-blob-dir
-  (let [dir (str (System/tmp_dir!) "/bl_named_blobs_" (erlang/unique_integer (to-list [:positive])))
+  (let [dir (str (System/tmp_dir!) "/bl_named_blobs_" (ec.runtime.system/unique-id (to-list [:positive])))
         conn (datom/connect SCHEMA {:blobs (datom.blob-fs/open dir)})]
     (datom/put-file! conn "kept")
     (datom/close! conn)

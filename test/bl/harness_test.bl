@@ -14,7 +14,7 @@
             [mcp.server :as server]))
 
 (defn- scratch []
-  (let [root (str (System/tmp_dir) "/bl-harness-test-" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir) "/bl-harness-test-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     root))
 
@@ -210,7 +210,7 @@
         (is (includes? (doc-of "t5") "## model · t1 failed"))))))
 
 (deftest a-crashed-turn-is-closed-and-said
-  (with-keeper (fn [_ _ _] (erlang/exit :boom))
+  (with-keeper (fn [_ _ _] (ec.runtime.process/exit :boom))
     (fn [_root]
       (h/start-turn {:session "t6" :code "go"})
       (let [s (h/await-turn "t6" 5000)]

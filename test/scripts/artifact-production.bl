@@ -18,7 +18,7 @@
    (let [namespace "artifact.demo.consumer" module (BeamLisp.Emit/module_for namespace)
          binding (BeamLisp.Env/lookup (tuple namespace "answer"))
          generation (BeamLisp.Env/namespace_generations (list namespace))
-         identity (erlang/apply module :module_info (list :md5))
+         identity (ec.runtime.invoke/apply module :module_info (list :md5))
          provider (BeamLisp.AOT/prepare_unit workspace 'artifact.demo.values)
          consumer (BeamLisp.AOT/prepare_unit workspace 'artifact.demo.consumer)
          _ (BeamLisp.AOT/emit_unit provider (str output "/values"))
@@ -26,7 +26,7 @@
          repeated (BeamLisp.AOT/emit_unit consumer (str output "/repeat"))]
     (assert (= binding (BeamLisp.Env/lookup (tuple namespace "answer"))))
     (assert (= generation (BeamLisp.Env/namespace_generations (list namespace))))
-    (assert (= identity (erlang/apply module :module_info (list :md5))))
+    (assert (= identity (ec.runtime.invoke/apply module :module_info (list :md5))))
     (assert (= 7 (invoke namespace "answer" (list))))
     (assert (nil? (Process/get :artifact-demo-initialized)))
     (assert (= artifact repeated))
@@ -51,7 +51,7 @@
     (assert (= :artifact-bytes-changed
               (try (BeamLisp.AOT/verify_unit directory) nil
                    (catch error (:kind (ex-data error))))))
-    (assert (= false (erlang/module_loaded (BeamLisp.Emit/module_for "artifact.demo.consumer"))))
+    (assert (= false (ec.runtime.invoke/loaded? (BeamLisp.Emit/module_for "artifact.demo.consumer"))))
     (println "TAMPER CHECK: altered bytes refused before target code was loaded")
     (finally (File/write! file bytes))))
   ;; Validate every unit before the first publication. The fresh consumer owns
@@ -87,18 +87,18 @@
 
 (defn- bootstrap-probe []
  (let [namespace "rt" module (BeamLisp.Emit/module_for namespace)
-       before (erlang/apply module :module_info (list :md5))
+       before (ec.runtime.invoke/apply module :module_info (list :md5))
        generations (BeamLisp.Env/namespace_generations (list namespace))
        file (Path/join (BeamLisp.Tiers/priv_root) "boot/rt.bl")
        workspace (BeamLisp.AOT/open_workspace
                    {:version 2 :phase-imports (list 'core 'sugar)
                     :sources (list {:namespace 'rt :file file})} {})
-       started (erlang/monotonic_time :millisecond)]
+       started (ec.core.time/monotonic-time :millisecond)]
   (try
    (let [prepared (BeamLisp.AOT/prepare_unit workspace 'rt)
          manifest (BeamLisp.AOT/emit_unit prepared (str (System/get_env "BL_ARTIFACT_OUTPUT") "/rt"))
-         elapsed (- (erlang/monotonic_time :millisecond) started)]
-    (assert (= before (erlang/apply module :module_info (list :md5))))
+         elapsed (- (ec.core.time/monotonic-time :millisecond) started)]
+    (assert (= before (ec.runtime.invoke/apply module :module_info (list :md5))))
     (assert (= generations (BeamLisp.Env/namespace_generations (list namespace))))
     (assert (= :kernel-phase-world (get-in prepared [:phase-world :kind])))
     (println (str "BOOTSTRAP PROBE: preceding-phase macros prepare/emit actual rt.bl in " elapsed
@@ -111,7 +111,7 @@
                      :full-self-reproduction false})))
    (finally
     (try
-     (assert (= before (erlang/apply module :module_info (list :md5))))
+     (assert (= before (ec.runtime.invoke/apply module :module_info (list :md5))))
      (assert (= generations (BeamLisp.Env/namespace_generations (list namespace))))
      (File/write! (str (System/get_env "BL_ARTIFACT_OUTPUT") "/bootstrap-state.json")
        (Jason/encode! {:running-runtime-unchanged true}))
@@ -124,4 +124,4 @@
   "bootstrap" (bootstrap-probe))
  (catch error
   (println "DEMO REFUSAL:" (pr-str (ex-data error)))
-  (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__)))
+  (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))

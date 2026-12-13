@@ -1,7 +1,7 @@
 (ns browser.port.owner-close-test (:require [browser.port :as port]))
 
 (deftest close-explicitly-acknowledges-a-profile-save
-  (let [root (str (System/tmp_dir!) "/bl-native-close-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/bl-native-close-" (ec.runtime.system/unique-id (list :positive)))
         p (port/open)]
     (try
       (port/request p {"op" "launch" "profile" (str root "/profile") "runtime" (str root "/runtime")

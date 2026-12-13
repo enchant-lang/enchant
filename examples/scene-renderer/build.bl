@@ -2,9 +2,9 @@
 (defn digest [bytes] (String/downcase (binary/encode_hex (crypto/hash :sha256 bytes))))
 (defn command! [program args]
   (let [result (System/cmd program (to-list args))]
-    (when (not= 0 (erlang/element 2 result))
-      (s/fail "Scene worker failed" {:program program :output (erlang/element 1 result)}))
-    (erlang/element 1 result)))
+    (when (not= 0 (ec.core.tuple/element-at-1 2 result))
+      (s/fail "Scene worker failed" {:program program :output (ec.core.tuple/element-at-1 1 result)}))
+    (ec.core.tuple/element-at-1 1 result)))
 (def sources ["examples/scene-renderer/scene_demo/film.bl" "priv/lib/scene/core.bl"
               "priv/lib/scene/material.bl" "priv/lib/live/hiccup.bl" "examples/scene-renderer/build.bl"
               "examples/scene-renderer/raster.py" "examples/scene-renderer/preview.html"])

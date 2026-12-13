@@ -1,7 +1,7 @@
 (ns browser.film-visibility-test (:require [browser.page :as page] [browser.film :as film]))
 
 (deftest visible-only-references-follow-real-tab-visibility-without-reusing-old-frames
- (let [root (str "/tmp/bl-film-visibility-" (erlang/unique_integer (list :positive)))
+ (let [root (str "/tmp/bl-film-visibility-" (ec.runtime.system/unique-id (list :positive)))
        options {:width 800 :height 480
                 :launch {"chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")
                          "vnc" (System/get_env "WAYVNC") "width" 800 "height" 580}}

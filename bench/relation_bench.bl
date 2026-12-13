@@ -40,12 +40,12 @@
 
 ;; ── timing (median of trials after warmup) — same harness as the others ──
 
-(defn- now [] (erlang/monotonic_time :millisecond))
+(defn- now [] (ec.core.time/monotonic-time :millisecond))
 (defn- median [xs]
   (let [s (into [] (sort (into [] xs))) n (count s)]
     (if (= 0 (rem n 2))
-      (erlang/div (+ (get s (- (erlang/div n 2) 1)) (get s (erlang/div n 2))) 2)
-      (get s (erlang/div n 2)))))
+      (ec.core.number/quot (+ (get s (- (ec.core.number/quot n 2) 1)) (get s (ec.core.number/quot n 2))) 2)
+      (get s (ec.core.number/quot n 2)))))
 (defn- time-ms [trials f]
   (let [warm (f)
         samples (mapv (fn [k] (let [t0 (now) res (f) t1 (now)] (- t1 t0))) (range trials))]
@@ -54,9 +54,9 @@
   ; microsecond resolution for the sub-ms registry probe
   (let [warm (f)
         samples (mapv (fn [k]
-                        (let [t0 (erlang/monotonic_time :microsecond)
+                        (let [t0 (ec.core.time/monotonic-time :microsecond)
                               res (f)
-                              t1 (erlang/monotonic_time :microsecond)]
+                              t1 (ec.core.time/monotonic-time :microsecond)]
                           (- t1 t0)))
                       (range trials))]
     (median samples)))
@@ -129,7 +129,7 @@
   (let [db (corpus-db n 4)
         ms (time-ms 3 (fn [] (rel/eval-relation db :~sim [] nil (rel/mode-of [false false]))))
         edges (count (into [] (rel/eval-relation db :~sim [] nil (rel/mode-of [false false]))))]
-    (row n edges ms (if (> edges 0) (erlang/div (* ms 1000) edges) "-"))))
+    (row n edges ms (if (> edges 0) (ec.core.number/quot (* ms 1000) edges) "-"))))
 (println "  → k=4 caps out-degree, so edges ≈ 4N and the curve is the O(N) corpus")
 (println "    scan per source × N sources. This is the cost of the WHOLE graph;")
 (println "    a recursion pays it ONCE (§5), a bound query never pays it (§3).")
@@ -169,7 +169,7 @@
                                             (into [] approx)))))
              (max 1 (count exact)))]
     (row n ms-exact ms-cold ms-warm
-         (str (/ (erlang/float ms-exact) (max 1 ms-warm)) "x")
+         (str (/ (ec.core.number/float ms-exact) (max 1 ms-warm)) "x")
          r)))
 (println "  → exact is native-batched O(N²), ONE NIF call — its constant is so")
 (println "    small that it wins below the measured crossover (~N=1500). Past it,")
@@ -197,7 +197,7 @@
         bf-out (set (into [] (rel/eval-relation db :~sim [] #{src} (rel/mode-of [true false]))))
         ok (= ff-src bf-out)]
     (row n ff-ms bf-ms
-         (str (if (> bf-ms 0) (erlang/div ff-ms bf-ms) ">") "x")
+         (str (if (> bf-ms 0) (ec.core.number/quot ff-ms bf-ms) ">") "x")
          (str (count bf-out) (if ok " ✓" " ✗MISMATCH")))))
 (println "  → binding ?a turns generate into a single search. The adornment is")
 (println "    not a nicety — it is the difference between O(N²) and O(N).")
@@ -233,7 +233,7 @@
                                         nil))))
         ok (= ans-first ans-after)]
     (row n m first-ms after-ms
-         (str (if (> first-ms 0) (erlang/div after-ms first-ms) "-") "x")
+         (str (if (> first-ms 0) (ec.core.number/quot after-ms first-ms) "-") "x")
          (if ok "✓ identical" "✗ DIFFERS"))))
 (println "  → same answer either way (correctness is order-independent), but the")
 (println "    cost is not. Lesson: a free-mode computed relation belongs FIRST;")

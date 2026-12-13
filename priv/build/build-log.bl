@@ -133,14 +133,14 @@
    comparison uses. A caller that holds a fresh compile's module ATOMS and a
    log entry's module STRINGS has to compare them in one domain; this is it."
   [mods]
-  (mapv (fn [m] (if (string? m) m (str (erlang/atom_to_binary m)))) mods))
+  (mapv (fn [m] (if (string? m) m (str (ec.data.convert/atom-to-string m)))) mods))
 
 (defn beam-path
   "Where a module's beam lives under `out`. One definition, because the log's
    freshness check, the build's cleanup after a recompile, and `clean` all ask
    the same question and must answer it identically."
   [out mod]
-  (Path/join out (str (if (string? mod) mod (erlang/atom_to_binary mod)) ".beam")))
+  (Path/join out (str (if (string? mod) mod (ec.data.convert/atom-to-string mod)) ".beam")))
 
 (defn fact->line [f] (str "[" (join " " (mapv write-form f)) "]"))
 
@@ -159,7 +159,7 @@
    work anyway. Checked before the payload is touched, so a string child (where
    `count` would answer its length) can never be mistaken for a node."
   [x tag]
-  (and (erlang/is_tuple x) (= 2 (count x)) (= tag (first x))))
+  (and (ec.core.type/tuple? x) (= 2 (count x)) (= tag (first x))))
 
 (defn- node->data
   "A reader NODE as data: `[:vector [elem …]]` is the only shape a fact uses.
@@ -290,7 +290,7 @@
               (if (some? (:key e))
                 (assoc m path (cond-> {:hash (:key e) :key (:tier e)
                                :digests (:digests e)
-                               :modules (mapv (fn [mod] (if (string? mod) (erlang/binary_to_atom mod) mod)) (:modules e))}
+                               :modules (mapv (fn [mod] (if (string? mod) (ec.data.convert/string-to-atom mod) mod)) (:modules e))}
                                (:preparation-key e) (assoc :preparation-key (:preparation-key e))))
                 m)))
           {}
@@ -334,15 +334,15 @@
  ;; Bootstrap recovery may restore the floor after that write. Inspect disk
  ;; without loading/purging modules executing in this build process.
  (try
-  (let [r (beam_lib/chunks (erlang/binary_to_list (beam-path out mod)) (list :attributes))]
+  (let [r (beam_lib/chunks (ec.data.bytes/to-list (beam-path out mod)) (list :attributes))]
    (when (= :ok (elem r 0))
-    (let [payload (elem r 1) actual (erlang/atom_to_binary (elem payload 0))
+    (let [payload (elem r 1) actual (ec.data.convert/atom-to-string (elem payload 0))
           attrs (elem (first (elem payload 1)) 1)
           stamp (Keyword/get attrs :bl_compiler_key)
           key (if (and (list? stamp) (= 1 (count stamp))) (first stamp) stamp)]
      ;; A keyless FLOOR beam has no stamp to compare; the fact that names it
      ;; under this key (the caller's `fresh?`) is its claim.
-     (and (= actual (if (string? mod) mod (erlang/atom_to_binary mod)))
+     (and (= actual (if (string? mod) mod (ec.data.convert/atom-to-string mod)))
           (or (nil? key) (= tier key))))))
   (catch _ false)))
 

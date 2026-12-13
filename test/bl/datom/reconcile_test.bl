@@ -43,7 +43,7 @@
       (cond
         (ends-with? (or (:name it) "") ".xlsb") {:skip :unsupported-type}
         :else
-          (let [h (str "h-" (erlang/phash2 (:content it) 100000000))]
+          (let [h (str "h-" (ec.io.crypto/term-hash (:content it) 100000000))]
             (swap! lib (fn [l] (-> l (update-in [:sources h :origins] (fnil conj #{}) (:src-key row))
                                      (update :applies inc))))
             (when (and (some? prev) (not= prev h))
@@ -85,7 +85,7 @@
                              (if (or (starts-with? (or (:mime it) "") "application/vnd.google-apps.folder")
                                      (ends-with? (or (:name it) "") ".xlsb"))
                                nil
-                               (str "h-" (erlang/phash2 (:content it) 100000000)))))
+                               (str "h-" (ec.io.crypto/term-hash (:content it) 100000000)))))
                   (fd/visible-under (:drive w) "r"))))
 
 ;; ── fixed cases ─────────────────────────────────────────────────────────────

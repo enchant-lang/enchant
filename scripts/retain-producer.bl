@@ -30,9 +30,9 @@
         (let [name (Path/basename path)]
           (File/cp! (Path/join image (str "ebin/" name)) (Path/join ebin name))
           (swap! names conj (String/replace_suffix name ".beam" "")))))
-    (let [compiled (erlang/binary_to_term (File/read! (Path/join image "priv/precompiled.term")))
+    (let [compiled (ec.data.bytes/term-decode (File/read! (Path/join image "priv/precompiled.term")))
           entries (into {} (filter (fn [[_ row]] (every? #(contains? @names %) (:modules row))) (:entries compiled)))]
       (File/write! (Path/join destination "precompiled.term")
-        (erlang/term_to_binary (assoc compiled :entries entries) (list :deterministic))))
+        (ec.data.bytes/term-encode (assoc compiled :entries entries) (list :deterministic))))
     (File/write! (Path/join destination "unit-index.json") (Jason/encode! (assoc index "units" selected)))
     (println (str "SDK-PRODUCER-CACHE " (Jason/encode! {:units (count selected) :modules (count @names)})))))

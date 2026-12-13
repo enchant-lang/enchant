@@ -1,5 +1,5 @@
 (ns test.ec.compiler.auto-tier-jit-test
-  (:require [ec.auto-tier :as tier]))
+  (:require [ec.runtime.compiler.tiering :as tier]))
 
 ;; ============================================================================
 ;; Frontier 1 Production Test: Live 3-Tier Adaptive JIT
@@ -24,7 +24,7 @@
   (+ (* a b) 1))
 
 ;; 1) Warm up sum-weighted across call #1..#100 (promotes to Tier-0 @ #4, Tier-1 JIT @ #64)
-(ec.jit/reset-tier-stats!)
+(ec.runtime.compiler.jit/reset-tier-stats!)
 (let [results  (mapv (fn [k] (sum-weighted 20 k)) (range 100))
       expected (mapv (fn [k] (* 190 k)) (range 100))
       st       (tier/live-stats)]
@@ -59,7 +59,7 @@
 ;; 5) Mixed-type call (float arg) transparently falls back to Tier-0
 (assert (= 30.0 (sum-weighted 4 5.0)))
 
-;; 6) Self-hosted static audit via `ec.auto-tier/audit-source`
+;; 6) Self-hosted static audit via `ec.runtime.compiler.tiering/audit-source`
 (let [src     "(ns demo)\n(defn fast-add [x y] (+ x y))\n(defn bad-div [x] (/ 100 x))\n"
       audit   (tier/audit-source src)
       by-name (into {} (map (fn [e] [(:name e) e]) audit))]

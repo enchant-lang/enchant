@@ -2893,7 +2893,7 @@ fn exec_bc_loop(
                     _ if va.is_number() && vb.is_number() => {
                         crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Less)
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Less,
+                    _ => crate::value::compare_terms(va, vb) == std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -2909,7 +2909,7 @@ fn exec_bc_loop(
                             Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
                         )
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater,
+                    _ => crate::value::compare_terms(va, vb) != std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -2922,7 +2922,7 @@ fn exec_bc_loop(
                     _ if va.is_number() && vb.is_number() => {
                         crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Greater)
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Greater,
+                    _ => crate::value::compare_terms(va, vb) == std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -2938,7 +2938,7 @@ fn exec_bc_loop(
                             Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
                         )
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less,
+                    _ => crate::value::compare_terms(va, vb) != std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -4183,13 +4183,10 @@ mod fbip_liveness_tests {
 
 /// Returns true for known eager native builtins and `ec.*` host primitives
 /// that can be safely dispatched via `Op::CallBuiltin` (never special forms,
-/// macros, or control-flow throwers like `erlang/throw` / `erlang/error`).
+/// macros, or control-flow throwers like `ec.core.condition/throw` / `ec.core.condition/error`).
 fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
     if full_name.starts_with("ec.") {
-        return true;
-    }
-    if full_name.starts_with("erlang/") {
-        return !matches!(full_name, "erlang/error" | "erlang/throw" | "erlang/raise");
+        return !matches!(full_name, "ec.core.condition/error" | "ec.core.condition/throw" | "ec.core.condition/raise");
     }
     if full_name.starts_with("lists/")
         || full_name.starts_with("File/")
@@ -4676,17 +4673,17 @@ mod call_builtin_tests {
         rt.eval_source(br#"
             (ns vm.strbytes)
             (defn unpack [x]
-              [(str (ec.bytes/part x 1 2))
-               (str "[" (ec.bytes/part x 1 1) nil (ec.bytes/part x 2 1) "]")
-               (str (ec.bytes/part x 2 1))
-               (str 7 (ec.bytes/part x 2 1))])
+              [(str (ec.data.bytes/part x 1 2))
+               (str "[" (ec.data.bytes/part x 1 1) nil (ec.data.bytes/part x 2 1) "]")
+               (str (ec.data.bytes/part x 2 1))
+               (str 7 (ec.data.bytes/part x 2 1))])
         "#).unwrap();
         let expected = Value::vec(vec![
             Value::string("é"), Value::string("[é]"),
             Value::bytes(&[0xa9]), Value::bytes(&[b'7', 0xa9]),
         ]);
         for _ in 0..8 {
-            let got = rt.eval_source(br#"(vm.strbytes/unpack (ec.bytes/hex-decode "00c3a9"))"#).unwrap();
+            let got = rt.eval_source(br#"(vm.strbytes/unpack (ec.data.bytes/hex-decode "00c3a9"))"#).unwrap();
             assert_eq!(got, expected);
         }
     }

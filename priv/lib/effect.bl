@@ -21,7 +21,7 @@
                 (every? fn? (vals methods)) (fn? action) (BeamLisp.Ns.Rt/invocable? action 0))
   (throw (ex-info "effect: named callable methods and an action are required" {})))
  (when-not (and (or (vector? dependencies) (list? dependencies)) (<= (count dependencies) 4096)
-                (every? erlang/is_atom dependencies))
+                (every? ec.core.type/atom? dependencies))
   (throw (ex-info "effect: eager native module dependencies required" {})))
  (BeamLisp.Env/with_callable_scope identity methods (to-list dependencies) action)))
 

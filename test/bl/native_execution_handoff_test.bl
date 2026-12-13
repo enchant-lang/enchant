@@ -1,7 +1,7 @@
 (ns native-execution-handoff-test)
 
 (defn- owner [] (spawn (fn [] (receive :stop nil (after 30000 nil)))))
-(defn- stop! [pid] (erlang/send pid :stop))
+(defn- stop! [pid] (ec.runtime.process/send pid :stop))
 (defn- wait-down! [pid monitor]
  (receive [:DOWN ref :process process _] :when (and (= ref monitor) (= pid process)) true
   (after 10000 (throw :missing-owner-death))))
@@ -73,10 +73,10 @@
     (Process/demonitor monitor (list :flush)) (stop! receiver)))))
 
 (deftest source-death-before-acceptance-cancels-the-indexed-target
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        sender (spawn (fn []
                 (let [source (BeamLisp.Execution/register! (fn [] 42))]
-                 (erlang/send parent [:prepared (BeamLisp.Execution/prepare-handoff! source parent)])
+                 (ec.runtime.process/send parent [:prepared (BeamLisp.Execution/prepare-handoff! source parent)])
                  (receive :stop nil (after 10000 nil)))))
        monitor (Process/monitor sender)
        prepared (receive [:prepared value] value (after 10000 (throw :missing-preparation)))]
@@ -90,16 +90,16 @@
     (Process/demonitor monitor (list :flush))))))
 
 (deftest accepted-target-survives-sender-death-without-an-acknowledgement
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        sender (spawn (fn []
                 (let [source (BeamLisp.Execution/register! (fn [] 42))
                       prepared (BeamLisp.Execution/prepare-handoff! source parent)]
-                 (erlang/send parent [:lost-ack-prepared prepared])
+                 (ec.runtime.process/send parent [:lost-ack-prepared prepared])
                  (receive :accept (BeamLisp.Execution/accept-handoff! prepared) (after 10000 nil)))))
        monitor (Process/monitor sender)
        prepared (receive [:lost-ack-prepared value] value (after 10000 (throw :missing-preparation)))]
   (try
-   (erlang/send sender :accept)
+   (ec.runtime.process/send sender :accept)
    (is (wait-down! sender monitor))
    (is (= {:status :accepted :registration (:accepted prepared)} (BeamLisp.Execution/handoff-status prepared)))
    (is (= {:status :accepted :registration (:accepted prepared)} (BeamLisp.Execution/accept-handoff! prepared)))
@@ -108,10 +108,10 @@
     (Process/demonitor monitor (list :flush))))))
 
 (deftest only-a-prepared-participant-can-accept-the-transfer
- (let [receiver (owner) parent (erlang/self) source (BeamLisp.Execution/register! (fn [] 42))
+ (let [receiver (owner) parent (ec.runtime.process/self) source (BeamLisp.Execution/register! (fn [] 42))
        prepared (BeamLisp.Execution/prepare-handoff! source receiver)]
   (try
-   (spawn #(erlang/send parent [:outsider-result
+   (spawn #(ec.runtime.process/send parent [:outsider-result
                 (try (BeamLisp.Execution/accept-handoff! prepared) :unexpected
                   (catch e (:original e)))]))
    (is (= :execution_handoff_participant_required
@@ -120,16 +120,16 @@
    (finally (BeamLisp.Execution/close! source) (BeamLisp.Execution/close! (:accepted prepared)) (stop! receiver)))))
 
 (deftest the-indexed-receiver-can-accept-without-a-sender-round-trip
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        receiver (spawn (fn []
                   (receive [:accept prepared]
-                   (do (erlang/send parent [:receiver-accepted (BeamLisp.Execution/accept-handoff! prepared)])
+                   (do (ec.runtime.process/send parent [:receiver-accepted (BeamLisp.Execution/accept-handoff! prepared)])
                        (receive :stop nil (after 10000 nil)))
                    (after 10000 nil))))
        source (BeamLisp.Execution/register! (fn [] 42))
        prepared (BeamLisp.Execution/prepare-handoff! source receiver)]
   (try
-   (erlang/send receiver [:accept prepared])
+   (ec.runtime.process/send receiver [:accept prepared])
    (is (= {:status :accepted :registration (:accepted prepared)}
           (receive [:receiver-accepted value] value (after 10000 (throw :missing-acceptance)))))
    (is (= {:status :completed :value 42} (BeamLisp.Execution/invoke! (:accepted prepared) [])))

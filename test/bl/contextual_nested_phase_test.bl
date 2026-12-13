@@ -93,7 +93,7 @@
   (is (= [2 3] (lower/eval-anf :Elixir.TwoContextualPhases (:node program))))
   (is (= '(1 2) (Enum/sort (Enum/map leaves #(get-in % [:transformer :phase])))))
   (is (= 2 (count (Enum/uniq (Enum/map leaves #(get-in % [:transformer :id]))))))
-  (is (= 4 (erlang/map_size (:transformers program))))
+  (is (= 4 (ec.core.map/size (:transformers program))))
   (is (= :proved (:status (phase/check program))))))
 
 (deftest a-negative-import-shift-preserves-the-providers-original-helper-lookup

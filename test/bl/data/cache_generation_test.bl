@@ -15,7 +15,7 @@
  (let [name :bounded_cache_generation_lifetime old (graph 1)]
   (try
    (is (= :ready (g/with! old #(cache/value name :key :revision (factory :ready)))))
-   (is (erlang/is_pid (Process/whereis name)))
+   (is (ec.runtime.process/process? (Process/whereis name)))
    (is (nil? (g/owner-evidence (Process/whereis name))))
    (is (= :retired (:status (g/retire! old))))
    (finally (cleanup name [old])))))
@@ -23,7 +23,7 @@
 (defn- ambient-context [pid]
  ;; Sample between OTP turns, rather than during a legitimate temporary
  ;; callback context. Only read registered context fields, not arbitrary data.
- (let [dictionary (first (elem (erlang/apply :sys :get_status (list pid)) 3))]
+ (let [dictionary (first (elem (ec.runtime.invoke/apply :sys :get_status (list pid)) 3))]
   {:generation (Keyword/get dictionary :bl_generation)
    :env (Keyword/get dictionary :bl_env)}))
 
@@ -46,7 +46,7 @@
     (reset! owned (vec (concat [keeper cache-owner]
                         (when-not prior-heir [heir]) (when-not prior-pool [collector]))))
     (doseq [pid owners]
-     (is (erlang/is_pid pid))
+     (is (ec.runtime.process/process? pid))
      (is (= {:generation nil :env :global} (ambient-context pid)))
      (is (nil? (g/owner-evidence pid))))
     (is (= :retired (:status (g/retire! old))))
@@ -73,8 +73,8 @@
  (let [name :bounded_cache_generation_values old (graph 1) next (graph 2)
        a (factory :old) b (factory :new)]
   (try
-   (is (= (erlang/fun_info a :module) (erlang/fun_info b :module)))
-   (is (= (erlang/fun_info a :new_uniq) (erlang/fun_info b :new_uniq)))
+   (is (= (ec.runtime.invoke/function-info a :module) (ec.runtime.invoke/function-info b :module)))
+   (is (= (ec.runtime.invoke/function-info a :new_uniq) (ec.runtime.invoke/function-info b :new_uniq)))
    (is (= :old (g/with! old #(cache/value name :key :revision a))))
    (is (= :new (g/with! next #(cache/value name :key :revision b))))
    (is (= false (:hit? (cache/lookup name :key :revision))))

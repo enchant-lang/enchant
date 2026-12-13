@@ -48,7 +48,7 @@
          binding (BeamLisp.Env/lookup (tuple namespace "answer"))
          generations (BeamLisp.Env/namespace_generations (list namespace))
          module (BeamLisp.Emit/module_for namespace)
-         identity (erlang/apply module :module_info (list :md5))
+         identity (ec.runtime.invoke/apply module :module_info (list :md5))
          provider-before (BeamLisp.Env/loaded_ns? "artifact.demo.values")
          workspace (BeamLisp.AOT/open_workspace (inputs) {})]
     (try
@@ -60,7 +60,7 @@
       (is (= 7 (BeamLisp.Ns.Rt/invoke (second binding) (list))))
       (is (= binding (BeamLisp.Env/lookup (tuple namespace "answer"))))
       (is (= generations (BeamLisp.Env/namespace_generations (list namespace))))
-      (is (= identity (erlang/apply module :module_info (list :md5))))
+      (is (= identity (ec.runtime.invoke/apply module :module_info (list :md5))))
       (is (= provider-before (BeamLisp.Env/loaded_ns? "artifact.demo.values")))
       (is (nil? (Process/get :artifact-demo-initialized)))
       (is (= :inactive (BeamLisp.AOT/staged_macro_kind "user" "when")))
@@ -203,16 +203,16 @@
      (finally (BeamLisp.AOT/close_workspace! workspace)))))))
 
 (deftest compiler-scope-is-reclaimed-after-untrappable-owner-death
- (let [owner (erlang/self)
-       worker (erlang/spawn
+ (let [owner (ec.runtime.process/self)
+       worker (ec.runtime.process/start
                 (fn []
                  (let [scope (BeamLisp.AOT/artifact_open_scope)]
-                  (erlang/send owner (tuple :compiler-scope (:view scope) (:reaper scope)))
+                  (ec.runtime.process/send owner (tuple :compiler-scope (:view scope) (:reaper scope)))
                   (receive :never :ok))))]
   (try
    (let [ready (receive [:compiler-scope view reaper] (tuple view reaper) (after 5000 :timeout))]
     (is (not= :timeout ready))
-    (when (erlang/is_tuple ready)
+    (when (ec.core.type/tuple? ready)
      (let [view (elem ready 0) reaper (elem ready 1) monitor (Process/monitor reaper)]
       (is (= 0 (BeamLisp.Env/definition_revision view)))
       (Process/exit worker :kill)
@@ -220,4 +220,4 @@
             (receive [:DOWN seen :process pid reason] :when (and (= seen monitor) (= pid reaper))
               reason (after 5000 :timeout))))
       (is (nil? (BeamLisp.Env/definition_revision view))))))
-   (finally (when (erlang/is_process_alive worker) (Process/exit worker :kill))))))
+   (finally (when (ec.runtime.process/alive? worker) (Process/exit worker :kill))))))

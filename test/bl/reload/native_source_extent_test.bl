@@ -5,11 +5,11 @@
 (defn reason [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error))
     (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn framework-probe [] (BeamLisp.Env/assert_native_framework_execution!) :native)
 (defn source-probe [] (BeamLisp.Env/source_execution_active?))
-(defn runtime-stack-probe [] (elem (erlang/process_info (erlang/self) :stack_size) 1))
+(defn runtime-stack-probe [] (elem (ec.runtime.process/info (ec.runtime.process/self) :stack_size) 1))
 (defn cleared-source-probe []
  (let [prior (Process/get :bl_generation)]
   (try (Process/delete :bl_generation) (BeamLisp.Env/source_execution_active?)
@@ -37,7 +37,7 @@
        "(defn tail-observe [n probe] (if (zero? n) (probe) (recur (dec n) probe))) "
        "(defn guarded ([x] :when (number? x) (+ x 1)) ([_] :other))")}
   :native-modules (set (map (fn [f]
-    (String/replace_prefix (Atom/to_string (elem (erlang/fun_info f :module) 1)) "Elixir." ""))
+    (String/replace_prefix (Atom/to_string (elem (ec.runtime.invoke/function-info f :module) 1)) "Elixir." ""))
     (cons source-probe callbacks)))})))
 
 (defn checked-write! [cell data]
@@ -46,7 +46,7 @@
  (swap! cell conj data))
 (defn retain-current! []
  (let [generation (BeamLisp.Env/execution_origin)
-       module (elem (erlang/fun_info (fn [] nil) :module) 1)]
+       module (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1)]
   {:generation generation :context (env/capture)
    :handle (BeamLisp.Env/retain_code! (to-list (conj (:modules generation) module)))}))
 (defn retain-probe [] (retain-current!))
@@ -85,12 +85,12 @@
    (finally (g/retire! generation)))))
 
 (deftest source-exception-restores-domain-and-preserves-the-original-value
- (let [original (ex-info "original" {:identity (erlang/make_ref)})
+ (let [original (ex-info "original" {:identity (ec.runtime.process/make-ref)})
        fail (fn [] (throw original)) generation (fixture [fail])
        seen (try (g/invoke! generation "extent.fixture/run" [fail])
               nil (catch error error))]
   (try
-   (is (erlang/== original seen))
+   (is (ec.core.compare/equivalent? original seen))
    (is (= false (BeamLisp.Env/source_execution_active?)))
    (is (= :native (g/with! generation framework-probe)))
    (finally (g/retire! generation)))))
@@ -139,8 +139,8 @@
 
 (deftest actual-remote-native-multifunction-and-prepared-arms-share-refusal
  (let [generation (fixture)
-       read-only (erlang/make_fun :Elixir.BeamLisp.Env :source_execution_active? 0)
-       binary-read (erlang/make_fun :Elixir.BeamLisp.Env :source_critical_target? 2)
+       read-only (ec.runtime.invoke/capture :Elixir.BeamLisp.Env :source_execution_active? 0)
+       binary-read (ec.runtime.invoke/capture :Elixir.BeamLisp.Env :source_critical_target? 2)
        remote (tuple :$remote :Elixir.BeamLisp.Env :source_execution_active?)
        multi (tuple :$blfn {0 read-only} nil)
        unary (partial binary-read :erlang)]
@@ -165,10 +165,10 @@
   (doseq [table [:beam_lisp_source_extents :beam_lisp_source_lease_domains]]
    (is (= :private (ets/info table :protection)))
    (is (= owner (ets/info table :owner)))
-   (is (some? (reason #(ets/lookup table (erlang/self))))))
+   (is (some? (reason #(ets/lookup table (ec.runtime.process/self))))))
   (is (= :protected (ets/info :beam_lisp_source_extent_heads :protection)))
   (is (= owner (ets/info :beam_lisp_source_extent_heads :owner)))
-  (is (some? (reason #(ets/insert :beam_lisp_source_extent_heads (tuple (erlang/self) :forged :forged)))))
+  (is (some? (reason #(ets/insert :beam_lisp_source_extent_heads (tuple (ec.runtime.process/self) :forged :forged)))))
   (is (= false (BeamLisp.Env/source_execution_active?)))))
 
 (deftest released-physical-ticket-and-retired-graph-cannot-admit-new-source-body
@@ -189,29 +189,29 @@
   (if (zero? remaining) false
    (do (Process/sleep 1) (recur pid (dec remaining)))) true))
 (deftest actual-owner-down-reclaims-private-domain-state
- (let [generation (fixture) parent (erlang/self)
-       child (erlang/spawn
+ (let [generation (fixture) parent (ec.runtime.process/self)
+       child (ec.runtime.process/start
               (BeamLisp.Env/convey (fn []
                (let [value (g/invoke! generation "extent.fixture/run" [source-probe])]
-                (erlang/send parent (tuple :extent-child-ready (erlang/self) value))
+                (ec.runtime.process/send parent (tuple :extent-child-ready (ec.runtime.process/self) value))
                 (receive :finish :ok)))))
-       monitor (erlang/monitor :process child)]
+       monitor (ec.runtime.process/watch :process child)]
   (try
    (is (= true (receive [:extent-child-ready seen value] :when (= seen child) value (after 5000 :timeout))))
    (is (owner-row? child))
-   (erlang/send child :finish)
+   (ec.runtime.process/send child :finish)
    (is (= :normal (receive [:DOWN seen :process owner why] :when (and (= seen monitor) (= owner child)) why
                   (after 5000 :timeout))))
    (is (await-owner-gone child 128))
    (is (= (list) (ets/lookup :beam_lisp_source_extent_heads child)))
    (finally
-    (when (erlang/is_process_alive child) (erlang/exit child :kill))
+    (when (ec.runtime.process/alive? child) (ec.runtime.process/exit child :kill))
     (g/retire! generation)))))
 
 (defn generic-thunk [] :generic)
 (deftest public-action-apis-preserve-native-multi-and-remote-invocable-abi
- (let [module (elem (erlang/fun_info generic-thunk :module) 1)
-       function (elem (erlang/fun_info generic-thunk :name) 1)
+ (let [module (elem (ec.runtime.invoke/function-info generic-thunk :module) 1)
+       function (elem (ec.runtime.invoke/function-info generic-thunk :name) 1)
        targets [generic-thunk (tuple :$blfn {0 generic-thunk} nil)
                 (tuple :$remote module function)]]
   (doseq [action targets]

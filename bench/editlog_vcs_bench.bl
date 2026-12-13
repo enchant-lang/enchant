@@ -9,7 +9,7 @@
 ; store AUTO-RETRACTS the old value and asserts the new, both stamped with
 ; the transaction id. That `tx` is the revision id. Nothing is overwritten,
 ; so `history` / `as-of` / `since` are the VCS's log / checkout / diff — for
-; free (priv/lib/datom/time.bl).
+; free (packages/datom/src/datom/time.bl).
 ;
 ; This measures the FOUR operations that decide whether it is usable as the
 ; recorder behind a shared folder ("every write becomes a tracked edit"),
@@ -29,13 +29,13 @@
 
 ;; ── timing (median + p99 of trials after warmup) ─────────────────────
 
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 (defn- sort-nums [xs] (into [] (sort (into [] xs))))
 (defn- percentile [xs p]
   (let [s (sort-nums xs) n (count s)]
-    (if (= n 0) 0 (get s (min (- n 1) (erlang/trunc (* p n)))))))
+    (if (= n 0) 0 (get s (min (- n 1) (ec.core.number/truncate (* p n)))))))
 (defn- median [xs] (percentile xs 0.5))
-(defn- mean [xs] (if (empty? xs) 0 (erlang/div (reduce + 0 xs) (count xs))))
+(defn- mean [xs] (if (empty? xs) 0 (ec.core.number/quot (reduce + 0 xs) (count xs))))
 (defn- header [t] (println (str "\n" t)))
 (defn- row [& parts] (println (str "  " (join "  |  " (to-list (mapv (fn [p] (str p)) parts))))))
 
@@ -86,7 +86,7 @@
    {:db/ident :file/size    :db/valueType :db.type/long}])
 
 (defn- db-path []
-  (str "/tmp/relay-editlog-bench-" (erlang/system_time :millisecond) ".redb"))
+  (str "/tmp/relay-editlog-bench-" (ec.core.time/system-time :millisecond) ".redb"))
 
 (println "════════ EDIT-LOG VCS — BENCHMARK ON THE DURABLE PATH (redb) ════════")
 (println (str "redb NIF available? " (redb/available?)))
@@ -122,8 +122,8 @@
       t1 (now-us)]
   (row "files" NFILES)
   (row "initial tx id" (datom/basis-t (datom/db conn)))
-  (row "seed commit ms" (erlang/div (- t1 t0) 1000))
-  (row "≈ bytes/file" (erlang/div (* LINES (+ WIDTH 1)) 1)))
+  (row "seed commit ms" (ec.core.number/quot (- t1 t0) 1000))
+  (row "≈ bytes/file" (ec.core.number/quot (* LINES (+ WIDTH 1)) 1)))
 
 ;; the current paths, so edits target real files
 (def all-paths
@@ -160,7 +160,7 @@
   (row "p50 µs/edit" (median samples))
   (row "p99 µs/edit" (percentile samples 0.99))
   (row "mean µs/edit" (mean samples))
-  (row "edits/sec (p50)" (if (> (median samples) 0) (erlang/div 1000000 (median samples)) "∞"))
+  (row "edits/sec (p50)" (if (> (median samples) 0) (ec.core.number/quot 1000000 (median samples)) "∞"))
   (row "basis tx after" (datom/basis-t (datom/db conn))))
 
 ;; ── 2. LOG: every revision of one file ───────────────────────────────
@@ -200,7 +200,7 @@
 (let [p (get all-paths 0)
       e (entity-of p)
       head (datom/basis-t (datom/db conn))
-      mid (erlang/div head 2)
+      mid (ec.core.number/quot head 2)
       samples (mapv (fn [k]
                       (let [t0 (now-us)
                             v (datom/value-at (datom/db conn) mid e :file/content)
@@ -256,7 +256,7 @@
                                        hist))
       total-snapshot-bytes (reduce (fn [acc r] (+ acc (String/length (get r 0)))) 0 content-datoms)
       revisions (count content-datoms)
-      avg-file (if (> revisions 0) (erlang/div total-snapshot-bytes revisions) 0)
+      avg-file (if (> revisions 0) (ec.core.number/quot total-snapshot-bytes revisions) 0)
       ; a line-diff of a 3-line edit is ~3 lines added + 3 removed ≈ 6×WIDTH
       est-patch-per-edit (* 6 (+ WIDTH 1))
       est-patch-total (* revisions est-patch-per-edit)]
@@ -266,7 +266,7 @@
   (row "est. diff-model bytes total" est-patch-total)
   (row "snapshot / diff ratio"
        (if (> est-patch-total 0)
-         (str (erlang/div total-snapshot-bytes est-patch-total) "×")
+         (str (ec.core.number/quot total-snapshot-bytes est-patch-total) "×")
          "-"))
   (println "  → snapshots are simplest and what datom gives natively; a diff")
   (println "    model trades CPU (apply patches to checkout) for disk. At this")

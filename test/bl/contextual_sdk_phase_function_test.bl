@@ -11,7 +11,7 @@
               "(defsyntax label [form ctx] (syntax-literal (name 'ns/answer))) "
               "[(inc 41) (answer 41) (answer 42) (label)]")))
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.SDKPhaseFunction" (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.SDKPhaseFunction" (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 (defn- refused? [action] (try (action) false (catch _ true)))
 
@@ -54,7 +54,7 @@
        changed (Enum/reduce (:bindings captured) original
                  (fn [binding text]
                   (String/replace text
-                   (Base/encode16 (crypto/hash :sha256 (erlang/term_to_binary binding (list :deterministic)))
+                   (Base/encode16 (crypto/hash :sha256 (ec.data.bytes/term-encode binding (list :deterministic)))
                                   (list (tuple :case :lower)))
                    (String/duplicate "0" 64))))]
   (is (not= original changed))
@@ -77,17 +77,17 @@
   (is (= {:op :remote :mod :erlang :fun :put
           :args [{:op :lit :val :sdk-phase-lookalike} {:op :lit :val true}]}
          (execute (expand/program [provider source] ['phase.client 'current]))))
-  (is (= :undefined (erlang/get :sdk-phase-lookalike)))))
+  (is (= :undefined (ec.runtime.process/pdict-get :sdk-phase-lookalike)))))
 
 (deftest runtime-and-phase-sdk-instances-use-original-unit-admission
- (let [dir (Path/join (System/tmp_dir!) (str "sdk-phase-function-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "sdk-phase-function-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "main.bl") (:source (example)))
    (File/write! (Path/join dir "world.bl")
     "{:version 1 :profile 'syntax-v1 :entry ['phase.client 'current] :sources [{:namespace 'phase.client :revision 'current :file \"main.bl\"}] :libraries [{:sdk 'core :revision 'selected :only ['identity 'inc 'name]}]}")
    (is (= [42 42 43 "answer"] (world/execute (world/prepare (Path/join dir "world.bl")) [])))
-   (is (= :undefined (erlang/get :bl_contextual_constructor_sessions)))
+   (is (= :undefined (ec.runtime.process/pdict-get :bl_contextual_constructor_sessions)))
    (finally (File/rm_rf! dir)))))
 
 (deftest std-sdk-phase-functions-use-original-provider-recipes
@@ -119,7 +119,7 @@
        binding (first (:bindings captured))
        claim {:namespace (:namespace binding) :name (:name binding)
               :digest (Base/encode16
-                       (crypto/hash :sha256 (erlang/term_to_binary binding (list :deterministic)))
+                       (crypto/hash :sha256 (ec.data.bytes/term-encode binding (list :deterministic)))
                        (list (tuple :case :lower)))}
        forged (assoc provider :source
                 (str "(ns core) (defn inc " (pr-str {:sdk-phase claim}) " [x] 0)"))

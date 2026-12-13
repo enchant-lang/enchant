@@ -10,7 +10,7 @@
 (def original (request/prepare subject))
 
 (defn- counted [function name arity action]
- (let [module (elem (erlang/fun_info function :module) 1) pattern (tuple module name arity)]
+ (let [module (elem (ec.runtime.invoke/function-info function :module) 1) pattern (tuple module name arity)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (action) calls (elem (erlang/trace_info pattern :call_count) 1)] {:result result :calls calls})
@@ -32,7 +32,7 @@
   (is (thrown? (request/check! (update original :policy dissoc :owner-ms))))
   (is (thrown? (request/prepare subject {:adapter {:solver-ms 500.0}})))
   (is (thrown? (request/prepare subject {:adapter {:backend :other}})))
-  (is (thrown? (request/prepare subject {:owner (erlang/self)})))))
+  (is (thrown? (request/prepare subject {:owner (ec.runtime.process/self)})))))
 
 (deftest request-preparation-does-not-decode-history-or-normalize-rational-terms
  (let [fraction (qg/prepare (q/sat {:assumptions [(t/eq (t/real 1 3) (t/real 1 3))]}))
@@ -104,8 +104,8 @@
    (is (thrown? (oracle/with-oracle {:query (fn [& _] nil)} #(run/execute original))))
    (run/with-handler
     (fn [r fallback]
-     (let [parent (erlang/self)]
-      (erlang/spawn (fn [] (erlang/send parent
+     (let [parent (ec.runtime.process/self)]
+      (ec.runtime.process/start (fn [] (ec.runtime.process/send parent
                             [:request-foreign (try (fallback) :accepted (catch error (:kind (ex-data error))))])))
       (receive [:request-foreign status] (is (= :fallback-lease status))
                (after 3000 (is false "foreign fallback did not return"))))

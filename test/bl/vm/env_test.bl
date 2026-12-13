@@ -32,7 +32,7 @@
     ;; This is the guarantee the node-global System.put_env could not give.
     ;; 50 processes, each with its own FOO, all reading concurrently: every
     ;; one must observe its own value, never a neighbour's.
-    (let [parent (erlang/self)
+    (let [parent (ec.runtime.process/self)
           n 50]
       (doseq [i (range n)]
         (spawn (fn []
@@ -41,9 +41,9 @@
                        ;; then read back — a shared table would show another's
                        got (osenv/with-env {"FOO" want}
                              (fn []
-                               (erlang/apply :timer :sleep (list 1))
+                               (ec.runtime.invoke/apply :timer :sleep (list 1))
                                (osenv/get "FOO")))]
-                   (erlang/send parent [:result i want got])))))
+                   (ec.runtime.process/send parent [:result i want got])))))
       (let [ok (loop [seen 0 good 0]
                  (if (= seen n)
                    good

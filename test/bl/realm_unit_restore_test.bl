@@ -8,7 +8,7 @@
    through any evaluating entry (`AOT/load_unit`, `AOT/compile_source` or
    `Compiler/eval_string`)."
   [action]
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         drain (fn drain [files]
                 (receive
                   [:trace _ :call mfa]
@@ -17,9 +17,9 @@
                                (nth args 2)
                                (Keyword/get (second args) :file))]
                     (drain (if (and (string? file) (String/contains? file "/m2/")) (conj files (Path/basename file)) files)))
-                  :finish (erlang/send parent [:compiled files])
+                  :finish (ec.runtime.process/send parent [:compiled files])
                   _ (drain files)))
-        tracer (erlang/spawn (fn [] (drain #{})))
+        tracer (ec.runtime.process/start (fn [] (drain #{})))
         pid (Process/whereis :Elixir.BeamLisp.Loader.Server)
         patterns [(tuple :Elixir.BeamLisp.AOT :compile_source 2)
                   (tuple :Elixir.BeamLisp.AOT :load_unit 2)
@@ -32,7 +32,7 @@
                     (doseq [p patterns] (erlang/trace_pattern p false (list :local)))
                     (erlang/trace_delivered :all)
                     (receive [:trace_delivered _ _] nil (after 5000 (throw :trace-timeout)))
-                    (erlang/send tracer :finish)))]
+                    (ec.runtime.process/send tracer :finish)))]
       [value (receive [:compiled files] files (after 5000 :no-files))])))
 
 (def ^:private sources
@@ -89,7 +89,7 @@
                  [results compiled ms])))))
        (catch error
          (println :M2-LOAD-ERROR names (pr-str error) (pr-str __STACKTRACE__))
-         (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__))
+         (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))
        (finally (BeamLisp.Env/destroy e))))))
 
 (defn- settle!
@@ -106,8 +106,8 @@
 (def ^:private every-ns ["m2.plan" "m2.film" "m2.impl" "m2.use" "m2.top"])
 
 (deftest unchanged-units-restore-and-edits-recompile-exactly-their-dependents
-  (let [root (Path/join (System/tmp_dir!) (str "realm-unit-" (erlang/unique_integer (list :positive))))
-        key (str "Unit" (erlang/unique_integer (list :positive)))
+  (let [root (Path/join (System/tmp_dir!) (str "realm-unit-" (ec.runtime.system/unique-id (list :positive))))
+        key (str "Unit" (ec.runtime.system/unique-id (list :positive)))
         every #{"guard.bl" "util.bl" "plan.bl" "film.bl" "impl.bl" "deep.bl" "mid.bl" "gen.bl" "use.bl" "top.bl"}]
     (doseq [[rel text] sources]
       (File/mkdir_p! (Path/dirname (Path/join root rel)))

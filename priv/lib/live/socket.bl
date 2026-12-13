@@ -240,7 +240,7 @@
     (measure/phase :realize (t/realize tree))))
 
 (defn- push! [state msg]
-  (erlang/send (:sink state) msg)
+  (ec.runtime.process/send (:sink state) msg)
   state)
 
 ;; ── the stylesheet keeps up with the tree ───────────────────────────
@@ -291,7 +291,7 @@
 ;; caused it (nil for an observed commit). The socket never knows who reads
 ;; the tap — a dashboard, a timeline, a test recorder. Without :tap this is a
 ;; no-op, so a production socket pays nothing.
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 
 (defn- basis-of [state]
   (try (datom.db/basis-t (datom/db (:shared state))) (catch _ nil)))
@@ -387,7 +387,7 @@
                                                                    (> (datom.attr-basis/basis-t-for s a bt1) bt0)))
                                                             desired)))]
                                       (when missed?
-                                        (erlang/send (erlang/self) [:datom/changed bt1 #{}])))))))))
+                                        (ec.runtime.process/send (ec.runtime.process/self) [:datom/changed bt1 #{}])))))))))
                         (assoc subs sid desired)))))
                 {}
                 conns)]
@@ -445,7 +445,7 @@
                       :shipped (or (:shipped handoff) #{})
                       :base (:base handoff)}
                      (when (some? sink)
-                       {:sink-mon (erlang/monitor :process sink)}))
+                       {:sink-mon (ec.runtime.process/watch :process sink)}))
         state2 (apply-read-subs state (:reads handoff) (:bases handoff))
         state3 (push! state2 (hydrate-frame (:text-layout handoff)))]
     (tap! state3 {:kind :mount :ops [] :tree tree
@@ -460,7 +460,7 @@
   (let [sink (:sink opts)
         state (merge {:locals {} :attached? true} opts
                      (when (some? sink)
-                       {:sink-mon (erlang/monitor :process sink)}))
+                       {:sink-mon (ec.runtime.process/watch :process sink)}))
         t0 (now-us)
         [tree state1] (render-tracked state)
         state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))]
@@ -495,7 +495,7 @@
     (let [ms (or (:resume-ms state) DEFAULT-RESUME-MS)]
       (assoc state
              :attached? false :sink nil :sink-mon nil
-             :grace (erlang/send_after ms (erlang/self) (tuple :live/expire))))
+             :grace (ec.runtime.timer/send-after ms (ec.runtime.process/self) (tuple :live/expire))))
     state))
 
 (defn attach
@@ -511,10 +511,10 @@
   [state sink me & [mounted?]]
   (if (not= me (:me state))
     [:denied state]
-    (let [state (if-let [ref (:sink-mon state)] (do (erlang/demonitor ref) state) state)
-          state (if-let [g (:grace state)] (do (erlang/cancel_timer g) state) state)
+    (let [state (if-let [ref (:sink-mon state)] (do (ec.runtime.process/unwatch ref) state) state)
+          state (if-let [g (:grace state)] (do (ec.runtime.timer/cancel g) state) state)
           state (assoc state :attached? true :sink sink :grace nil
-                             :sink-mon (erlang/monitor :process sink))
+                             :sink-mon (ec.runtime.process/watch :process sink))
           [next state1] (render-tracked state)
           ops (measure/phase :diff (diff/diff (:tree state1) next))
           ;; No initial delivery is known: do not reuse the old transport's
@@ -532,9 +532,9 @@
   "This process's messages as a list. `erlang/process_info` answers the raw
    Erlang 2-tuple `{:messages, [...]}`, so the list is its SECOND element."
   []
-  (let [r (erlang/process_info (erlang/self) :messages)]
-    (if (and (erlang/is_tuple r) (= :messages (erlang/element 1 r)))
-      (erlang/element 2 r)
+  (let [r (ec.runtime.process/info (ec.runtime.process/self) :messages)]
+    (if (and (ec.core.type/tuple? r) (= :messages (ec.core.tuple/element-at-1 1 r)))
+      (ec.core.tuple/element-at-1 2 r)
       [])))
 
 (defn- msg-head
@@ -543,7 +543,7 @@
    in-process callers may hand over a vector — accept both."
   [m]
   (cond
-    (erlang/is_tuple m) (erlang/element 1 m)
+    (ec.core.type/tuple? m) (ec.core.tuple/element-at-1 1 m)
     (seqish? m) (first m)
     :else nil))
 
@@ -556,8 +556,8 @@
    unwrap too — a peek that reads the raw message finds no event, so every
    keystroke renders, which is exactly the bug this helper exists to prevent."
   [m]
-  (if (and (erlang/is_tuple m) (= :"$gen_cast" (erlang/element 1 m)))
-    (erlang/element 2 m)
+  (if (and (ec.core.type/tuple? m) (= :"$gen_cast" (ec.core.tuple/element-at-1 1 m)))
+    (ec.core.tuple/element-at-1 2 m)
     m))
 
 (defn- projection-message [m]
@@ -567,7 +567,7 @@
       (= head :"$gen_cast")
         (let [body (cast-body m)]
           (if (= :event (msg-head body))
-            (let [ev (normalize-event (erlang/element 2 body))]
+            (let [ev (normalize-event (ec.core.tuple/element-at-1 2 body))]
               ;; Compound gestures may write, refuse, or read locals. Treat the
               ;; whole gesture as a barrier instead of peeking into its steps.
               (if (event-term? ev) ev [:barrier]))
@@ -661,7 +661,7 @@
       (auth/authorize (:root auth-info) (:token auth-info)
                       (auth/context
                         {:facts (into [["operation" (name op)]
-                                       ["time" {:date (erlang/system_time :second)}]]
+                                       ["time" {:date (ec.core.time/system-time :second)}]]
                                       (or (:facts auth-info) []))
                          :checks (or (:checks auth-info) [])
                          :policies (or (:policies auth-info) [(auth/allow [])])}))))
@@ -762,7 +762,7 @@
                   (nil? out) {:ok state :committed false}
                   ;; Direct writers already applied their action or verified its
                   ;; receipt. JSON cannot forge a tuple for this selected world.
-                  (and (erlang/is_tuple out) (= 2 (erlang/tuple_size out))
+                  (and (ec.core.type/tuple? out) (= 2 (ec.core.tuple/size out))
                        (= :live.socket/completed (elem out 0)))
                   (do
                     (when-not (= conn (elem out 1))

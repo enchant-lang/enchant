@@ -1,14 +1,14 @@
 (ns test.ec.runtime.self-healing-immune-test
-  (:require [ec.cluster          :as cl]
-            [ec.cluster-debug    :as cdbg]
-            [ec.gpu-image        :as gi]
-            [ec.immune           :as imm]
-            [ec.living-workspace :as lw]
-            [ec.verify-rules     :as rules]))
+  (:require [ec.concurrent.cluster          :as cl]
+            [ec.concurrent.cluster.trace    :as cdbg]
+            [ec.compute.gpu.mirror        :as gi]
+            [ec.concurrent.cluster.recovery           :as imm]
+            [ec.dev.workspace :as lw]
+            [ec.code.verify.rules     :as rules]))
 
 ;; ============================================================================
 ;; Frontier 15 Production Test (100% Pure Enchant):
-;;   `ec.immune` — Closed-Loop Self-Healing Autonomous Distributed Cluster:
+;;   `ec.concurrent.cluster.recovery` — Closed-Loop Self-Healing Autonomous Distributed Cluster:
 ;;     1) HLC causal DAG + deterministic schedule shrink (`diagnose-and-shrink`)
 ;;     2) Hardware-MPK sandboxed speculative repair filtering (`verify-candidates-mpk!`)
 ;;     3) Live GPU speculative policy rollout (`select-policy-on-gpu!`)
@@ -49,7 +49,7 @@
                    (let [d (- (first vals) 30.0)]
                      (if (< d 0.0) (- 0.0 d) d))))
           done (atom nil)
-          _    (ec.proc/spawn
+          _    (ec.runtime.process/spawn
                  (fn []
                    (reset! done
                            (imm/propose-human-gated-patch!
@@ -61,14 +61,14 @@
       ;; Wait for pending card & approve via live HTTP POST /restart
       (loop [i 0]
         (when (and (nil? (get @(:pending ws) "immune-1")) (< i 200))
-          (ec.proc/sleep 2)
+          (ec.runtime.process/sleep 2)
           (recur (+ i 1))))
       (let [resp (ec.http/request {:method "POST"
                                    :url    (str (:url ws) "/restart")
-                                   :body   (ec.json/encode {:id "immune-1" :choice "approve-patch"})})]
+                                   :body   (ec.data.json/encode {:id "immune-1" :choice "approve-patch"})})]
         (loop [i 0]
           (when (and (nil? @done) (< i 200))
-            (ec.proc/sleep 2)
+            (ec.runtime.process/sleep 2)
             (recur (+ i 1))))
         (let [snaps (cdbg/snapshot-cluster nodes)]
           (assert (= (:ancestry diag) [:deploy-v1 :div0-alert]))

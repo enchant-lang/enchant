@@ -2,13 +2,13 @@
 ;; lower in the boot dependency graph: lower is itself used during its build.
 (ns lower-core)
 
-(defn reset-fresh! [] (erlang/put :bl_core_fresh_seq 0) nil)
+(defn reset-fresh! [] (ec.runtime.process/pdict-put :bl_core_fresh_seq 0) nil)
 
 (defn fresh [prefix]
- (let [current (erlang/get :bl_core_fresh_seq)
-       next (erlang/+ (if (erlang/=:= current :undefined) 0 current) 1)]
-  (erlang/put :bl_core_fresh_seq next)
-  (cerl/c_var (erlang/binary_to_atom (str prefix "_ce" next)))))
+ (let [current (ec.runtime.process/pdict-get :bl_core_fresh_seq)
+       next (ec.core.number/+ (if (ec.core.compare/= current :undefined) 0 current) 1)]
+  (ec.runtime.process/pdict-put :bl_core_fresh_seq next)
+  (cerl/c_var (ec.data.convert/string-to-atom (str prefix "_ce" next)))))
 
 (defn- operands
  "Bind compound call operands in source order within their current region.

@@ -43,7 +43,7 @@
    opts are browser.page/open! options; directory receives actual PNGs.
    Missing profile/runtime paths use owned short temporary directories."
   [actor opts directory]
-  (let [scratch (str "/tmp/bl-demo-page-" (erlang/unique_integer (list :positive)))
+  (let [scratch (str "/tmp/bl-demo-page-" (ec.runtime.system/unique-id (list :positive)))
         opts (assoc opts :launch (merge {"profile" (str scratch "/profile")
                                         "runtime" (str scratch "/runtime")} (:launch opts)))
         owned (atom nil)
@@ -96,10 +96,10 @@
     (throw (ex-info "Recorded actors require unique names and equal viewport heights" {})))
   (let [owned (atom {}) starts (atom {}) epoch (atom nil) active (atom (first (first actors)))
         index (atom 0) last-basis (atom {}) finished (atom false)
-        scratch (str "/tmp/bl-multiscreen-" (erlang/unique_integer (list :positive)))
+        scratch (str "/tmp/bl-multiscreen-" (ec.runtime.system/unique-id (list :positive)))
         root (Path/expand directory)
         movie (str root "/continuous.mp4")
-        clock (fn [] (erlang/monotonic_time :millisecond))
+        clock (fn [] (ec.core.time/monotonic-time :millisecond))
         ffmpeg (or (:ffmpeg opts) (System/find_executable "ffmpeg"))
         release (fn []
                   (doseq [[_ p] @owned] (try (page/close! p) (catch _ nil)))

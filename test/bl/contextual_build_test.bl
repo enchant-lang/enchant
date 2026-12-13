@@ -6,7 +6,7 @@
 (defn- restore [name value]
  (if (nil? value) (System/delete_env name) (System/put_env name value)))
 (defn- fixture [action]
- (let [root (Path/join (System/tmp_dir!) (str "contextual-build-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "contextual-build-" (ec.runtime.system/unique-id (list :positive))))
        old-cache (System/get_env "BEAM_LISP_AOT_CACHE_DIR") old-on (System/get_env "BEAM_LISP_AOT_CACHE")]
   (File/mkdir! root)
   (System/put_env "BEAM_LISP_AOT_CACHE_DIR" (Path/join root "cache"))
@@ -21,20 +21,20 @@
             (File/rm_rf! root)))))
 
 (defn- observe-macros [action]
- (let [parent (erlang/self) ticket (erlang/make_ref)
-       tracer (erlang/spawn
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
+       tracer (ec.runtime.process/start
                 (fn []
                  (loop [calls 0]
                   (receive
                    [:trace _ :call [:Elixir.BeamLisp.AOT :eval_constructor_session! _]] (recur (inc calls))
-                   [:finish seen] :when (= seen ticket) (erlang/send parent [:macro-calls ticket calls])
+                   [:finish seen] :when (= seen ticket) (ec.runtime.process/send parent [:macro-calls ticket calls])
                    _ (recur calls)))))]
   (erlang/trace_pattern (tuple :Elixir.BeamLisp.AOT :eval_constructor_session! 4) true (list :local))
   (erlang/trace parent true (list :call (tuple :tracer tracer)))
   (try
    (let [value (action) barrier (erlang/trace_delivered :all)]
     (receive [:trace_delivered :all seen] :when (= seen barrier) :ready (after 5000 (throw :macro-trace-timeout)))
-    (erlang/send tracer [:finish ticket])
+    (ec.runtime.process/send tracer [:finish ticket])
     [value (receive [:macro-calls seen count] :when (= seen ticket) count (after 5000 (throw :macro-trace-timeout)))])
    (finally
     (erlang/trace parent false (list :call))
@@ -93,12 +93,12 @@
 (deftest world-builds-do-not-run-application-entries-or-ignore-mixed-options
  (fixture
   (fn [root opts]
-   (erlang/erase :world-build-effect)
+   (ec.runtime.process/clear-local :world-build-effect)
    (try
     (File/write! (Path/join root "main.bl") "(ns main) (erlang/put :world-build-effect :ran)")
     (is (= [] (:errors (build/produce! opts))))
-    (is (= :undefined (erlang/get :world-build-effect)))
-    (finally (erlang/erase :world-build-effect)))
+    (is (= :undefined (ec.runtime.process/pdict-get :world-build-effect)))
+    (finally (ec.runtime.process/clear-local :world-build-effect)))
    (is (= 1 (count (:errors (build/produce! (assoc opts :sources [(Path/join root "main.bl")])))))))))
 
 (deftest env-world-declaration-uses-the-ordinary-build-command-and-runtime-app-directory
@@ -227,8 +227,8 @@
          (is (= 42 (callback/invoke! old-closure [2])))
          (with-retained-entry old-package
           (fn [reopened _ _] (is (= 42 (callback/invoke! reopened [2])))))
-         (is (erlang/module_loaded old-module))
-         (is (erlang/module_loaded new-module))
+         (is (ec.runtime.invoke/loaded? old-module))
+         (is (ec.runtime.invoke/loaded? new-module))
          (is (= 0 (:built (build/produce! opts))))
          (File/write! (Path/join root "main.bl") "(ns main) (fn [x] (erlang/+ x 40))")
          (let [restored (build/produce! opts)]

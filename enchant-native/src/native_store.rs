@@ -4,7 +4,6 @@
 
 use crate::anf::{AnfArena, Compiler};
 use crate::facts::FactTable;
-use crate::lower_core::CoreEmitter;
 use crate::reader::{Reader, ReaderArena};
 use crate::value::{intern_atom, AtomId, Value};
 use std::collections::HashMap;
@@ -231,7 +230,6 @@ pub fn run_incremental_cache_bench(sources: &[(String, Vec<u8>)]) -> Incremental
     let mut cache: HashMap<[u8; 32], Vec<u8>> = HashMap::with_capacity(sources.len());
     let mut r_arena = ReaderArena::new();
     let mut a_arena = AnfArena::new();
-    let mut core = CoreEmitter::new();
 
     let mut run_pass = |srcs: &[(String, Vec<u8>)], cache: &mut HashMap<[u8; 32], Vec<u8>>| -> (usize, f64) {
         let t0 = Instant::now();
@@ -246,8 +244,7 @@ pub fn run_incremental_cache_bench(sources: &[(String, Vec<u8>)]) -> Incremental
             if let Ok(forms) = Reader::read_all(bytes, &mut r_arena) {
                 let unit = Compiler::compile_unit(bytes, &r_arena, &forms, &mut a_arena);
                 let _ = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
-                let _ = core.emit_unit(&a_arena, &unit);
-                cache.insert(key, core.buf.clone());
+                cache.insert(key, crate::lower_js::JsEmitter::emit_unit(&a_arena, &unit).into_bytes());
                 compiled += 1;
             }
         }

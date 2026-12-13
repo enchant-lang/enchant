@@ -24,31 +24,31 @@
 (deftest queued-old-requests-get-old-replies-after-fifo-publication
  (f/with-owner "reply-fifo" [:integer :map]
   (fn [[_ fresh] p]
-   (let [parent (erlang/self) request (erlang/alias)
+   (let [parent (ec.runtime.process/self) request (ec.runtime.process/create-alias)
          prepared (g/with! fresh #(ev/prepare-upgrade! p 1 (f/spec fresh 2)))
          publisher (atom nil)]
     (try
      (is (= :prepared (:status prepared)))
-     (erlang/apply :sys :suspend (list p))
-     (reset! publisher (spawn-monitor #(erlang/send parent [:published
+     (ec.runtime.invoke/apply :sys :suspend (list p))
+     (reset! publisher (spawn-monitor #(ec.runtime.process/send parent [:published
                         (g/with! fresh (fn [] (ev/commit-upgrade! p (:ticket prepared))))])))
      ;; Observe the genuine public wrapper's opaque control in the paused
      ;; mailbox, then queue old work behind it. No test creates native grants.
      (let [queued (loop [left 1000]
                     (let [messages (elem (Process/info p :messages) 1)]
-                     (if (some #(and (tuple? %) (= 3 (erlang/tuple_size %))
+                     (if (some #(and (tuple? %) (= 3 (ec.core.tuple/size %))
                                      (= :"$gen_call" (elem % 0))
                                      (= :proc.evolve/automatic-commit (first (elem % 2)))) messages) true
                       (if (pos? left) (do (Process/sleep 1) (recur (dec left))) false))))]
       (is queued))
-     (erlang/send p (tuple :"$gen_call" (tuple parent request) [:proc.evolve/request 1 6]))
-     (erlang/apply :sys :resume (list p))
+     (ec.runtime.process/send p (tuple :"$gen_call" (tuple parent request) [:proc.evolve/request 1 6]))
+     (ec.runtime.invoke/apply :sys :resume (list p))
      (is (= :applied (:status (receive [:published r] r (after 5000 nil)))))
      (is (= 6 (receive [tag r] :when (= tag request) r (after 5000 nil))))
      (is (= p (:pid (ev/status p))))
      (finally
-      (try (erlang/apply :sys :resume (list p)) (catch _ nil))
-      (erlang/unalias request)
+      (try (ec.runtime.invoke/apply :sys :resume (list p)) (catch _ nil))
+      (ec.runtime.process/unalias request)
       (when @publisher
        (let [[pid monitor] @publisher]
         (receive [:DOWN ref :process seen _] :when (and (= monitor ref) (= pid seen)) true (after 5000 false))))))))))
@@ -161,7 +161,7 @@
 (deftest initial-data-domain-does-not-change-legacy-capabilities-or-follow-candidate-markers
  (f/with-owner "reply-legacy-capability" [:capability :map] {:message-domain :unrestricted}
   (fn [[_ fresh] p]
-   (let [capability (erlang/make_ref) before (ev/status p)
+   (let [capability (ec.runtime.process/make-ref) before (ev/status p)
          candidate (assoc (f/spec fresh 2) :message-domain :bounded-first-order)]
     (is (= :unrestricted (:message-domain before)))
     (is (= capability (ev/request! p 1 capability)))
@@ -176,7 +176,7 @@
     (fn [calls]
      (let [forged (maps/put :__struct__ :Elixir.BeamLisp.Vector {:items :not-native-vector-storage})
            before (ev/status p)]
-      (doseq [value [forged (fn [] :unproved) (erlang/make_ref)]]
+      (doseq [value [forged (fn [] :unproved) (ec.runtime.process/make-ref)]]
        (is (= :message-domain-refused (:kind (ev/request! p 1 value)))))
       (is (= before (ev/status p)))
       (is (= 0 (calls)))))))))

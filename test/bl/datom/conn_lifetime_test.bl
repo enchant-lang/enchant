@@ -32,23 +32,23 @@
    (finally (d/release! c) (ets-store/close s)))))
 
 (deftest release-drains-an-already-running-source-commit
- (let [s (ets-store/open) c (d/connect-with s) parent (erlang/self) token (env/capture)
-       guard (fn [_] (erlang/send parent [:write-entered])
+ (let [s (ets-store/open) c (d/connect-with s) parent (ec.runtime.process/self) token (env/capture)
+       guard (fn [_] (ec.runtime.process/send parent [:write-entered])
                        (receive [:allow-commit] nil (after 5000 [{:timeout true}])))
        _ (conn/guard! c :drain-test guard)
        writer (:writer c)
-       tx-worker (erlang/spawn (fn [] (env/bind token)
-                    (erlang/send parent [:write-result (d/transact! c [{:db/id 1 :db/doc "committed"}])])))]
+       tx-worker (ec.runtime.process/start (fn [] (env/bind token)
+                    (ec.runtime.process/send parent [:write-result (d/transact! c [{:db/id 1 :db/doc "committed"}])])))]
   (try
    (is (= :entered (receive [:write-entered] :entered (after 5000 :timeout))))
-   (let [release-worker (erlang/spawn (fn [] (env/bind token) (d/release! c)
-                                       (erlang/send parent [:released])))]
+   (let [release-worker (ec.runtime.process/start (fn [] (env/bind token) (d/release! c)
+                                       (ec.runtime.process/send parent [:released])))]
     (try
      (loop [n 0] (when (and (< n 1000) (= :open @(:lifetime c))) (Process/sleep 1) (recur (inc n))))
      (is (= :closing @(:lifetime c)))
      (is (Process/alive? writer))
      (is (Process/alive? release-worker))
-     (erlang/send writer [:allow-commit])
+     (ec.runtime.process/send writer [:allow-commit])
      (is (some? (receive [:write-result r] (:tx r) (after 5000 nil))))
      (is (= :released (receive [:released] :released (after 5000 :timeout))))
      (is (not (Process/alive? writer)))
@@ -65,7 +65,7 @@
        legacy (dissoc current :lifetime)]
   (try
    ;; Simulate the registry row and immutable handle from the old runtime.
-   (Agent/update (erlang/whereis conn/REGISTRY)
+   (Agent/update (ec.runtime.process/lookup conn/REGISTRY)
      (fn [reg] (assoc reg s (dissoc (get reg s) :lifetime))))
    (is (some? (:tx (d/transact! legacy [{:db/id 1 :db/doc "upgraded"}]))))
    (let [adopted (conn/conn-of (d/db legacy))]

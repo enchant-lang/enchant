@@ -53,8 +53,8 @@
     (try
       ; residue that a bare receive would have matched, in both the shapes a
       ; caller's own traffic takes: a two-element frame and a three-element one
-      (erlang/send (erlang/self) [:mount "<div></div>"])
-      (erlang/send (erlang/self) [:patch "k" "v"])
+      (ec.runtime.process/send (ec.runtime.process/self) [:mount "<div></div>"])
+      (ec.runtime.process/send (ec.runtime.process/self) [:patch "k" "v"])
       (is (= {:ok "HI"} (ex/run s "(String/upcase \"hi\")"))
           "the child's answer is the answer, foreign tuples and all")
       (receive [:mount _] :mount-still-there (after 200 :consumed))

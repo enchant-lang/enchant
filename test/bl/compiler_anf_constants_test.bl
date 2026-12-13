@@ -38,16 +38,16 @@
  ([node aliases call-position?] (anf-value-symbols node aliases call-position? 0))
  ([node aliases call-position? quote-depth]
  (let [node (BeamLisp.AOT/stage-unmeta node)]
-  (if-not (erlang/is_tuple node) (list)
-   (let [tag (erlang/element 1 node)]
+  (if-not (ec.core.type/tuple? node) (list)
+   (let [tag (ec.core.tuple/element-at-1 1 node)]
     (cond
      (= :symbol tag)
-      (let [symbol (erlang/element 2 node) parts (String/split symbol "/")]
+      (let [symbol (ec.core.tuple/element-at-1 2 node) parts (String/split symbol "/")]
        (if (and (= 0 quote-depth) (not call-position?) (= 2 (count parts)) (contains? aliases (first parts)))
         (list symbol) (list)))
      (= :list tag)
-      (let [items (erlang/element 2 node) head (when (seq items) (BeamLisp.AOT/stage-unmeta (first items)))
-            name (when (and (erlang/is_tuple head) (= :symbol (erlang/element 1 head))) (erlang/element 2 head))]
+      (let [items (ec.core.tuple/element-at-1 2 node) head (when (seq items) (BeamLisp.AOT/stage-unmeta (first items)))
+            name (when (and (ec.core.type/tuple? head) (= :symbol (ec.core.tuple/element-at-1 1 head))) (ec.core.tuple/element-at-1 2 head))]
        (cond
         (and (= 0 quote-depth) (= "quote" name)) (list)
         (= "syntax-quote" name)
@@ -55,14 +55,14 @@
         (and (> quote-depth 0) (contains? #{"unquote" "unquote-splicing"} name))
          (Enum/flat_map (rest items) (fn [item] (anf-value-symbols item aliases false (dec quote-depth))))
         :else
-         (erlang/++ (if (seq items) (anf-value-symbols (first items) aliases true quote-depth) (list))
+         (ec.core.seq/append (if (seq items) (anf-value-symbols (first items) aliases true quote-depth) (list))
           (Enum/flat_map (rest items) (fn [item] (anf-value-symbols item aliases false quote-depth))))))
      (contains? #{:vector :set} tag)
-      (Enum/flat_map (erlang/element 2 node) (fn [item] (anf-value-symbols item aliases false quote-depth)))
+      (Enum/flat_map (ec.core.tuple/element-at-1 2 node) (fn [item] (anf-value-symbols item aliases false quote-depth)))
      (= :map tag)
-      (Enum/flat_map (erlang/element 2 node)
-       (fn [pair] (erlang/++ (anf-value-symbols (erlang/element 1 pair) aliases false quote-depth)
-                            (anf-value-symbols (erlang/element 2 pair) aliases false quote-depth))))
+      (Enum/flat_map (ec.core.tuple/element-at-1 2 node)
+       (fn [pair] (ec.core.seq/append (anf-value-symbols (ec.core.tuple/element-at-1 1 pair) aliases false quote-depth)
+                            (anf-value-symbols (ec.core.tuple/element-at-1 2 pair) aliases false quote-depth))))
      :else (list)))))))
 
 (defn- compile-refusal [text]
@@ -91,7 +91,7 @@
        forms (BeamLisp.Reader/read_string (File/read! path) path)
        header (BeamLisp.AOT/stage-requires (first forms))
        aliases (conj (set (Enum/map (Enum/filter (:aliases (:metadata header))
-                                    (fn [pair] (contains? #{"anf" "reader-node"} (erlang/element 2 pair))))
-                                   (fn [pair] (erlang/element 1 pair)))) "anf")]
+                                    (fn [pair] (contains? #{"anf" "reader-node"} (ec.core.tuple/element-at-1 2 pair))))
+                                   (fn [pair] (ec.core.tuple/element-at-1 1 pair)))) "anf")]
   (is (= (list) (Enum/flat_map (rest forms)
                   (fn [form] (anf-value-symbols form aliases false)))))))

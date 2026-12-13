@@ -57,11 +57,11 @@
 
 (ns host.refs.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_refs_" (System/system_time :millisecond)
-       "_" (erlang/unique_integer (list :positive))))
+       "_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- refs-source [] (Path/join (BeamLisp/cwd) "priv/host/refs.bl"))
 
@@ -81,7 +81,7 @@
 
 (defn- load-pinned [mod path]
   (do (drop! mod)
-      (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+      (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       mod))
 
 ; Compile `src` at `mod` and publish ONLY the pinned beam: the compile's own
@@ -104,12 +104,12 @@
   (try (list :value (f))
        (catch e (list :raise (:__struct__ e) (ex-message e)))))
 
-(defn- o [mod name args] (answer (fn [] (erlang/apply mod name args))))
+(defn- o [mod name args] (answer (fn [] (ec.runtime.invoke/apply mod name args))))
 
 ; The same answer, with a value reduced to `[:value]` — for observations whose
 ; value holds run-unique cells (a self-referential atom does).
 (defn- flat [r]
-  (if (erlang/== :value (first r)) (list :value) r))
+  (if (ec.core.compare/equivalent? :value (first r)) (list :value) r))
 
 ; The KEY SET of a value — the structural half of a struct whose content (cells,
 ; pids) cannot be compared run to run.
@@ -117,10 +117,10 @@
   (vec (sort (map (fn [k] (Atom/to_string k)) (maps/keys x)))))
 
 (defn- tag-of [x]
-  (if (erlang/is_map x) (maps/get :__struct__ x nil) nil))
+  (if (ec.core.type/map? x) (maps/get :__struct__ x nil) nil))
 
 (defn- push [log entry]
-  (swap! log (fn [l] (erlang/++ l (list entry)))))
+  (swap! log (fn [l] (ec.core.seq/append l (list entry)))))
 
 ; ── the export surface ────────────────────────────────────────────────────
 
@@ -129,57 +129,57 @@
     (let [dir (tmp-dir)]
       (compile-refs dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (erlang/apply :code :which (list shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
       ; Every export the live module serves, the pinned beam serves. The live
       ; Elixir module also carries the compiler-generated `__info__/1`; a pinned
       ; beam has no such clause (the documented family shape).
-      (is (every? (fn [e] (erlang/function_exported probe (elem e 0) (elem e 1)))
-                  (filter (fn [e] (not (erlang/== :__info__ (elem e 0))))
-                          (erlang/apply live :module_info (list :exports)))))
-      (is (not (erlang/function_exported probe :__info__ 1)))
+      (is (every? (fn [e] (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1)))
+                  (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0))))
+                          (ec.runtime.invoke/apply live :module_info (list :exports)))))
+      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
       ; the pinned emitter has no private surface: the shared internals ride
       ; along as exports. Named individually so a helper added tomorrow must be
       ; named tomorrow.
       (doseq [e (list (t2 :tag 1) (t2 :update_watches 2) (t2 :notify_watches 3)
                       (t2 :apply_heap_bound 0) (t2 :promise_wait 2)
                       (t2 :rethrow 1) (t2 :timeout-exit? 1))]
-        (is (erlang/function_exported probe (elem e 0) (elem e 1))
+        (is (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1))
             (str "the pinned helper " (elem e 0) "/" (elem e 1) " is exported")))
       (File/rm_rf! dir))))
 
 ; ── atoms ─────────────────────────────────────────────────────────────────
 
 (defn- atom-corpus [mod other]
-  (let [a (erlang/apply mod :atom (list 0))
+  (let [a (ec.runtime.invoke/apply mod :atom (list 0))
         shape (list (tag-of a) (keys-of a))
-        swapped (erlang/apply mod :swap! (list a (fn [o] (+ o 1))))
-        d1 (erlang/apply mod :deref (list a))
+        swapped (ec.runtime.invoke/apply mod :swap! (list a (fn [o] (+ o 1))))
+        d1 (ec.runtime.invoke/apply mod :deref (list a))
         ; swap!/3 passes the extra args after the old value
-        d2 (erlang/apply mod :swap! (list a (fn [o i] (+ o i)) (list 10)))
-        reset-ret (erlang/apply mod :reset! (list a 20))
-        d3 (erlang/apply mod :deref (list a))
-        cas-hit (erlang/apply mod :compare_and_set! (list a 20 21))
-        d4 (erlang/apply mod :deref (list a))
-        cas-miss (erlang/apply mod :compare_and_set! (list a 20 22))
-        d5 (erlang/apply mod :deref (list a))
+        d2 (ec.runtime.invoke/apply mod :swap! (list a (fn [o i] (+ o i)) (list 10)))
+        reset-ret (ec.runtime.invoke/apply mod :reset! (list a 20))
+        d3 (ec.runtime.invoke/apply mod :deref (list a))
+        cas-hit (ec.runtime.invoke/apply mod :compare_and_set! (list a 20 21))
+        d4 (ec.runtime.invoke/apply mod :deref (list a))
+        cas-miss (ec.runtime.invoke/apply mod :compare_and_set! (list a 20 22))
+        d5 (ec.runtime.invoke/apply mod :deref (list a))
         ; Clojure `=` is beam-lisp `==`: 1 and 1.0 are the SAME value
-        b (erlang/apply mod :atom (list 1))
-        loose (erlang/apply mod :compare_and_set! (list b 1.0 5))
-        d6 (erlang/apply mod :deref (list b))
+        b (ec.runtime.invoke/apply mod :atom (list 1))
+        loose (ec.runtime.invoke/apply mod :compare_and_set! (list b 1.0 5))
+        d6 (ec.runtime.invoke/apply mod :deref (list b))
         ; the OTHER module reads a value THIS one built — one tag, one shape
-        cross (erlang/apply other :deref (list a))
+        cross (ec.runtime.invoke/apply other :deref (list a))
         ; a value the OTHER module built, read back here
-        foreign (erlang/apply mod :deref
-                  (list (erlang/apply other :atom (list :foreign))))
+        foreign (ec.runtime.invoke/apply mod :deref
+                  (list (ec.runtime.invoke/apply other :atom (list :foreign))))
         ; the step fn runs IN THE CALLER's process (and this is the LAST
         ; observation to touch `a`: it overwrites the value with a pid)
-        who (erlang/apply mod :swap! (list a (fn [o] (erlang/self))))
-        caller (erlang/== (erlang/self) who)
+        who (ec.runtime.invoke/apply mod :swap! (list a (fn [o] (ec.runtime.process/self))))
+        caller (ec.core.compare/equivalent? (ec.runtime.process/self) who)
         ; a SELF-REFERENTIAL value is accepted, not refused: the `:cycle` answer
         ; is unreachable from the public ops, in both modules
-        cyc (let [c (erlang/apply mod :atom (list 1))]
+        cyc (let [c (ec.runtime.invoke/apply mod :atom (list 1))]
               (flat (o mod :swap! (list c (fn [old] c)))))
-        cyc2 (let [c (erlang/apply mod :atom (list 1))]
+        cyc2 (let [c (ec.runtime.invoke/apply mod :atom (list 1))]
                (flat (o mod :reset! (list c c))))]
     (list shape swapped d1 d2 reset-ret d3 cas-hit d4 cas-miss d5 loose d6
           cross foreign caller cyc cyc2)))
@@ -201,58 +201,58 @@
 ; with WHICH arguments (`key ref old new`), that a no-op change still notifies,
 ; and that `remove_watch!` stops them.
 (defn- watch-corpus [mod]
-  (let [a (erlang/apply mod :atom (list :zero))
+  (let [a (ec.runtime.invoke/apply mod :atom (list :zero))
         log (atom (list))
-        me (erlang/self)
-        w1 (fn [k r o n] (push log (list k (erlang/== r a) (erlang/== me (erlang/self)) o n)))
-        added (erlang/apply mod :add_watch! (list a :w1 w1))
+        me (ec.runtime.process/self)
+        w1 (fn [k r o n] (push log (list k (ec.core.compare/equivalent? r a) (ec.core.compare/equivalent? me (ec.runtime.process/self)) o n)))
+        added (ec.runtime.invoke/apply mod :add_watch! (list a :w1 w1))
         ; the atom back, not a copy: same cells
-        same (and (erlang/== added a)
-                  (erlang/== (erlang/map_get :cell added) (erlang/map_get :cell a)))
-        _ (erlang/apply mod :swap! (list a (fn [o] :one)))
-        _ (erlang/apply mod :swap! (list a (fn [o] o)))
-        _ (erlang/apply mod :reset! (list a :two))
-        _ (erlang/apply mod :compare_and_set! (list a :two :three))
-        _ (erlang/apply mod :compare_and_set! (list a :nope :nope))
+        same (and (ec.core.compare/equivalent? added a)
+                  (ec.core.compare/equivalent? (ec.core.map/lookup :cell added) (ec.core.map/lookup :cell a)))
+        _ (ec.runtime.invoke/apply mod :swap! (list a (fn [o] :one)))
+        _ (ec.runtime.invoke/apply mod :swap! (list a (fn [o] o)))
+        _ (ec.runtime.invoke/apply mod :reset! (list a :two))
+        _ (ec.runtime.invoke/apply mod :compare_and_set! (list a :two :three))
+        _ (ec.runtime.invoke/apply mod :compare_and_set! (list a :nope :nope))
         after-run @log
-        removed (erlang/apply mod :remove_watch! (list a :w1))
-        _ (erlang/apply mod :reset! (list a :four))
+        removed (ec.runtime.invoke/apply mod :remove_watch! (list a :w1))
+        _ (ec.runtime.invoke/apply mod :reset! (list a :four))
         after-remove @log
         ; two watches, both fire; registration order is not promised
-        a2 (erlang/apply mod :atom (list 0))
+        a2 (ec.runtime.invoke/apply mod :atom (list 0))
         log2 (atom (list))
         w2 (fn [k r o n] (push log2 (list k o n)))
         w3 (fn [k r o n] (push log2 (list k o n)))
-        _ (erlang/apply mod :add_watch! (list a2 :b w2))
-        _ (erlang/apply mod :add_watch! (list a2 :a w3))
-        _ (erlang/apply mod :reset! (list a2 9))
+        _ (ec.runtime.invoke/apply mod :add_watch! (list a2 :b w2))
+        _ (ec.runtime.invoke/apply mod :add_watch! (list a2 :a w3))
+        _ (ec.runtime.invoke/apply mod :reset! (list a2 9))
         both (vec (sort (map (fn [x] (Atom/to_string (first x))) @log2)))]
     (list same after-run after-remove both
-          (and (erlang/== removed a)
-               (erlang/== (erlang/map_get :cell removed) (erlang/map_get :cell a))))))
+          (and (ec.core.compare/equivalent? removed a)
+               (ec.core.compare/equivalent? (ec.core.map/lookup :cell removed) (ec.core.map/lookup :cell a))))))
 
 ; ── volatiles ─────────────────────────────────────────────────────────────
 
 (defn- volatile-corpus [mod]
-  (let [v (erlang/apply mod :volatile (list 1))
-        me (erlang/self)
+  (let [v (ec.runtime.invoke/apply mod :volatile (list 1))
+        me (ec.runtime.process/self)
         shape (list (tag-of v) (keys-of v))
-        d1 (erlang/apply mod :deref (list v))
-        r1 (erlang/apply mod :vreset! (list v 2))
-        d2 (erlang/apply mod :deref (list v))
-        r2 (erlang/apply mod :vswap! (list v (fn [o] (+ o 10))))
-        d3 (erlang/apply mod :deref (list v))
-        r3 (erlang/apply mod :vswap! (list v (fn [o i] (+ o i)) (list 5)))
-        d4 (erlang/apply mod :deref (list v))
-        p1 (erlang/apply mod :volatile? (list v))
-        p2 (erlang/apply mod :volatile? (list 5))
+        d1 (ec.runtime.invoke/apply mod :deref (list v))
+        r1 (ec.runtime.invoke/apply mod :vreset! (list v 2))
+        d2 (ec.runtime.invoke/apply mod :deref (list v))
+        r2 (ec.runtime.invoke/apply mod :vswap! (list v (fn [o] (+ o 10))))
+        d3 (ec.runtime.invoke/apply mod :deref (list v))
+        r3 (ec.runtime.invoke/apply mod :vswap! (list v (fn [o i] (+ o i)) (list 5)))
+        d4 (ec.runtime.invoke/apply mod :deref (list v))
+        p1 (ec.runtime.invoke/apply mod :volatile? (list v))
+        p2 (ec.runtime.invoke/apply mod :volatile? (list 5))
         ; the box is SHARED: another process reads the same cell. Only its
         ; WRITES are unsynchronized — it used to be a pdict key that no other
         ; process could see.
-        child (let [p (erlang/spawn
+        child (let [p (ec.runtime.process/start
                         (fn []
-                          (erlang/send me
-                            (tuple :v (erlang/apply mod :deref (list v))))))]
+                          (ec.runtime.process/send me
+                            (tuple :v (ec.runtime.invoke/apply mod :deref (list v))))))]
                 (receive [:v x] x (after 2000 :no-answer)))]
     (list shape d1 r1 d2 r2 d3 r3 d4 p1 p2 child)))
 
@@ -270,33 +270,33 @@
 (defn- birth-module [_] :Elixir.BeamLisp.Refs)
 
 (defn- future-corpus [mod]
-  (let [me (erlang/self)
-        f (erlang/apply (birth-module mod) :future_exec (list (fn [] 42)))
+  (let [me (ec.runtime.process/self)
+        f (ec.runtime.invoke/apply (birth-module mod) :future_exec (list (fn [] 42)))
         shape (list (tag-of f) (keys-of f))
-        f? (erlang/apply mod :future? (list f))
-        not-f? (erlang/apply mod :future? (list 5))
-        d (erlang/apply mod :deref (list f))
+        f? (ec.runtime.invoke/apply mod :future? (list f))
+        not-f? (ec.runtime.invoke/apply mod :future? (list 5))
+        d (ec.runtime.invoke/apply mod :deref (list f))
         ; the thunk runs in a DIFFERENT process than the caller
-        other-pid (erlang/apply mod :deref
-                    (list (erlang/apply (birth-module mod) :future_exec (list (fn [] (erlang/self))))))
-        elsewhere (not (erlang/== me other-pid))
+        other-pid (ec.runtime.invoke/apply mod :deref
+                    (list (ec.runtime.invoke/apply (birth-module mod) :future_exec (list (fn [] (ec.runtime.process/self))))))
+        elsewhere (not (ec.core.compare/equivalent? me other-pid))
         ; deref/3 bounds a still-running future
-        slow (erlang/apply (birth-module mod) :future_exec
-               (list (fn [] (erlang/apply :timer :sleep (list 400)) :late)))
-        timed-out (erlang/apply mod :deref (list slow 10 :timed-out))
+        slow (ec.runtime.invoke/apply (birth-module mod) :future_exec
+               (list (fn [] (ec.runtime.invoke/apply :timer :sleep (list 400)) :late)))
+        timed-out (ec.runtime.invoke/apply mod :deref (list slow 10 :timed-out))
         ; ... and a finished one answers, not the default
-        quick (erlang/apply (birth-module mod) :future_exec (list (fn [] :quick)))
-        finished (erlang/apply mod :deref (list quick 5000 :timed-out))
+        quick (ec.runtime.invoke/apply (birth-module mod) :future_exec (list (fn [] :quick)))
+        finished (ec.runtime.invoke/apply mod :deref (list quick 5000 :timed-out))
         ; cancel: true only while it is still running
-        long (erlang/apply (birth-module mod) :future_exec
-               (list (fn [] (erlang/apply :timer :sleep (list 5000)) :never)))
-        cancel-running (erlang/apply mod :future_cancel (list long))
-        cancel-done (erlang/apply mod :future_cancel (list quick))
+        long (ec.runtime.invoke/apply (birth-module mod) :future_exec
+               (list (fn [] (ec.runtime.invoke/apply :timer :sleep (list 5000)) :never)))
+        cancel-running (ec.runtime.invoke/apply mod :future_cancel (list long))
+        cancel-done (ec.runtime.invoke/apply mod :future_cancel (list quick))
         ; A timed Task.await has already abandoned the reply alias, so its
         ; Future must not be deref'd a second time. Drain actual process DOWN
         ; before a later corpus replaces its physically retained module.
         _ (doseq [work [f quick slow long]]
-            (await-process-exit! (erlang/map_get :pid (erlang/map_get :task work))))]
+            (await-process-exit! (ec.core.map/lookup :pid (ec.core.map/lookup :task work))))]
     (list shape f? not-f? d elsewhere timed-out finished cancel-running cancel-done)))
 
 (defn- future-error-corpus [mod]
@@ -307,29 +307,29 @@
 ; ── promises ──────────────────────────────────────────────────────────────
 
 (defn- promise-corpus [mod]
-  (let [p (erlang/apply mod :promise (list))
-        me (erlang/self)
+  (let [p (ec.runtime.invoke/apply mod :promise (list))
+        me (ec.runtime.process/self)
         shape (list (tag-of p) (keys-of p))
         ; before delivery: a timed deref answers the default
-        early (erlang/apply mod :deref (list p 10 :not-yet))
+        early (ec.runtime.invoke/apply mod :deref (list p 10 :not-yet))
         ; a waiter (another process) parks; the delivery answers it
-        p2 (erlang/apply mod :promise (list))
-        _ (erlang/spawn
+        p2 (ec.runtime.invoke/apply mod :promise (list))
+        _ (ec.runtime.process/start
             (fn []
-              (erlang/send me
-                (tuple :waiter (erlang/apply mod :deref (list p2 2000 :no-answer))))))
-        _ (erlang/apply :timer :sleep (list 20))
-        first-ret (erlang/apply mod :deliver (list p2 :first))
+              (ec.runtime.process/send me
+                (tuple :waiter (ec.runtime.invoke/apply mod :deref (list p2 2000 :no-answer))))))
+        _ (ec.runtime.invoke/apply :timer :sleep (list 20))
+        first-ret (ec.runtime.invoke/apply mod :deliver (list p2 :first))
         waiter-answer (receive [:waiter x] x (after 3000 :missing))
         ; single assignment: the promise back on the FIRST delivery, nil after
-        second-ret (erlang/apply mod :deliver (list p2 :second))
-        delivered (erlang/apply mod :deliver (list p 7))
-        d1 (erlang/apply mod :deref (list p))
-        d2 (erlang/apply mod :deref (list p2))
+        second-ret (ec.runtime.invoke/apply mod :deliver (list p2 :second))
+        delivered (ec.runtime.invoke/apply mod :deliver (list p 7))
+        d1 (ec.runtime.invoke/apply mod :deref (list p))
+        d2 (ec.runtime.invoke/apply mod :deref (list p2))
         ; deref/3 after delivery answers the value, never the default
-        late (erlang/apply mod :deref (list p 10 :not-yet))]
-    (list shape early (erlang/== first-ret p2) waiter-answer
-          (nil? second-ret) (erlang/== delivered p) d1 d2 late)))
+        late (ec.runtime.invoke/apply mod :deref (list p 10 :not-yet))]
+    (list shape early (ec.core.compare/equivalent? first-ret p2) waiter-answer
+          (nil? second-ret) (ec.core.compare/equivalent? delivered p) d1 d2 late)))
 
 (defn- promise-error-corpus [mod]
   (list (o mod :deliver (list 5 1))
@@ -343,15 +343,15 @@
 ; delay would render a different cell.
 (defn- native-corpus [mod d dr]
   (list
-    (erlang/apply mod :deref (list d))
-    (erlang/apply mod :deref (list dr))
+    (ec.runtime.invoke/apply mod :deref (list d))
+    (ec.runtime.invoke/apply mod :deref (list dr))
     ; deref/3 has NO Delay/Derived clause in either module: it is refused
     (o mod :deref (list d 10 :tv))
     (o mod :deref (list dr 10 :tv))
     ; a hand-built Reduced peels to its value through the public tag
-    (erlang/apply mod :deref
+    (ec.runtime.invoke/apply mod :deref
       (list {:__struct__ :"Elixir.BeamLisp.Reduced" :value 99}))
-    (erlang/apply mod :deref
+    (ec.runtime.invoke/apply mod :deref
       (list {:__struct__ :"Elixir.BeamLisp.Reduced" :value 99} 10 :tv))))
 
 (deftest deref-reads-the-seeded-native-pair-and-refuses-non-references
@@ -401,7 +401,7 @@
              (list [:"Elixir.BeamLisp.Volatile" ["__struct__" "key"]]
                    1 2 2 12 12 17 17 true false 17)))
       (is (thrown-with-msg? "native_original_start_boundary_required"
-            (erlang/apply probe :future_exec (list (fn [] :unreachable)))))
+            (ec.runtime.invoke/apply probe :future_exec (list (fn [] :unreachable)))))
       (is (= (future-corpus probe)
              (list [:"Elixir.BeamLisp.Future" ["__struct__" "task"]]
                    true false 42 true :timed-out :quick true false)))
@@ -422,23 +422,23 @@
   (testing "plain/link/monitor, and the child is a real process"
     (let [dir (tmp-dir)]
       (compile-refs dir)
-      (let [me (erlang/self)
+      (let [me (ec.runtime.process/self)
             obs (fn [mod]
-                  (let [p (erlang/apply (birth-module mod) :spawn_exec
-                            (list (fn [] (erlang/send me (tuple :plain (erlang/self))))))
+                  (let [p (ec.runtime.invoke/apply (birth-module mod) :spawn_exec
+                            (list (fn [] (ec.runtime.process/send me (tuple :plain (ec.runtime.process/self))))))
                         got (receive [:plain child] child (after 2000 :missing))
-                        pm (erlang/apply (birth-module mod) :spawn_exec
-                             (list (fn [] (erlang/send me (tuple :mon (erlang/self)))) :monitor))
+                        pm (ec.runtime.invoke/apply (birth-module mod) :spawn_exec
+                             (list (fn [] (ec.runtime.process/send me (tuple :mon (ec.runtime.process/self)))) :monitor))
                         mgot (receive [:mon child2] child2 (after 2000 :missing))
-                        pl (erlang/apply (birth-module mod) :spawn_exec
-                             (list (fn [] (erlang/send me (tuple :link (erlang/self)))) :link))
+                        pl (ec.runtime.invoke/apply (birth-module mod) :spawn_exec
+                             (list (fn [] (ec.runtime.process/send me (tuple :link (ec.runtime.process/self)))) :link))
                         lgot (receive [:link child3] child3 (after 2000 :missing))
                         _ (doseq [pid [p (first pm) pl]] (await-process-exit! pid))]
-                    (list (erlang/is_pid p) (erlang/== p got)
-                          (erlang/is_pid (first pm)) (erlang/is_reference (nth pm 1))
-                          (erlang/== (first pm) mgot)
-                          (erlang/is_pid pl) (erlang/== pl lgot)
-                          (not (erlang/== me p)) (not (erlang/== me pl)))))]
+                    (list (ec.runtime.process/process? p) (ec.core.compare/equivalent? p got)
+                          (ec.runtime.process/process? (first pm)) (ec.runtime.process/ref? (nth pm 1))
+                          (ec.core.compare/equivalent? (first pm) mgot)
+                          (ec.runtime.process/process? pl) (ec.core.compare/equivalent? pl lgot)
+                          (not (ec.core.compare/equivalent? me p)) (not (ec.core.compare/equivalent? me pl)))))]
         (is (= (obs live) (obs probe)))
         (is (= (list true true true true true true true true true) (obs probe))))
       (File/rm_rf! dir))))
@@ -452,17 +452,17 @@
     (let [dir (tmp-dir)
           ns (maps/get :ns (BeamLisp.Env/capture) nil)]
       (compile-refs dir)
-      (let [me (erlang/self)
+      (let [me (ec.runtime.process/self)
             future-ns (maps/get :ns
-                        (erlang/apply probe :deref
-                          (list (erlang/apply (birth-module probe) :future_exec
+                        (ec.runtime.invoke/apply probe :deref
+                          (list (ec.runtime.invoke/apply (birth-module probe) :future_exec
                                   (list (fn [] (BeamLisp.Env/capture)))))) nil)]
-        (erlang/apply (birth-module probe) :spawn_exec
-          (list (fn [] (erlang/send me (tuple :ns (maps/get :ns (BeamLisp.Env/capture) nil))))))
+        (ec.runtime.invoke/apply (birth-module probe) :spawn_exec
+          (list (fn [] (ec.runtime.process/send me (tuple :ns (maps/get :ns (BeamLisp.Env/capture) nil))))))
         (let [spawn-ns (receive [:ns x] x (after 2000 :missing))]
           ; a raw spawn: no token bound, so it resolves in NO namespace
-          (erlang/spawn
-            (fn [] (erlang/send me (tuple :raw (maps/get :ns (BeamLisp.Env/capture) nil)))))
+          (ec.runtime.process/start
+            (fn [] (ec.runtime.process/send me (tuple :raw (maps/get :ns (BeamLisp.Env/capture) nil)))))
           (let [raw-ns (receive [:raw x] x (after 2000 :missing))]
             (is (some? ns) "precondition: the test process runs in a namespace")
             (is (= ns future-ns))
@@ -502,14 +502,14 @@
 (defn production-stand-in!
   "Destructive ABI control for an isolated cold VM, never an owned ward worker."
   []
-  (let [stack (elem (Process/info (erlang/self) :current_stacktrace) 1)]
+  (let [stack (elem (Process/info (ec.runtime.process/self) :current_stacktrace) 1)]
     (when (some (fn [frame] (= live (elem frame 0))) stack)
       (throw (ex-info "Production Refs replacement requires an unowned cold entry" {}))))
   (let [dir (tmp-dir)
-        orig-path (erlang/apply :code :which (list live))
-        orig-bin (File/read! (erlang/list_to_binary orig-path))
+        orig-path (ec.runtime.invoke/apply :code :which (list live))
+        orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))
         beam (Path/join dir "Elixir.BeamLisp.Refs.beam")
-        original-md5 (erlang/apply live :module_info (list :md5))
+        original-md5 (ec.runtime.invoke/apply live :module_info (list :md5))
         d (BeamLisp.Deferred/delay (fn [] 41))
         dr (BeamLisp.Reactive/derive (list) (fn [] 7))
         corpus (fn [] (list (atom-corpus live live) (watch-corpus live)
@@ -534,10 +534,10 @@
           (File/write! beam (elem (first (:beams verified)) 1))))
         (finally (BeamLisp.AOT/close_workspace! workspace))))
       (drop! live)
-      (code/load_binary live (erlang/binary_to_list beam) (File/read! beam))
+      (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
       (when (not= before (corpus))
         (throw (ex-info "Pinned production Refs ABI changed" {})))
-      (if (= original-md5 (erlang/apply live :module_info (list :md5)))
+      (if (= original-md5 (ec.runtime.invoke/apply live :module_info (list :md5)))
        (when-not (= futures-before (future-corpus live))
         (throw (ex-info "Qualified Refs startup ABI changed" {})))
        ;; Emission is not runtime admission. A different executable needs its
@@ -583,16 +583,16 @@
       ; `update_watches` is not a `core` name, so `bound?`'s core fallback
       ; cannot mask the deletion (it would for `atom`).
       (is (BeamLisp.Env/bound? "host.refs" "update_watches"))
-      (doseq [e (erlang/apply probe :module_info (list :exports))]
+      (doseq [e (ec.runtime.invoke/apply probe :module_info (list :exports))]
         (BeamLisp.Env/delete_key (tuple "host.refs" (Atom/to_string (elem e 0)))))
       (is (not (BeamLisp.Env/bound? "host.refs" "update_watches")))
       ; the beam is self-contained: every call is a remote call to another
       ; module, never a namespace var
-      (let [a (erlang/apply probe :atom (list 0))]
-        (is (= 1 (erlang/apply probe :swap! (list a inc))))
-        (is (= 1 (erlang/apply probe :deref (list a)))))
-      (is (= true (erlang/apply probe :volatile?
-                     (list (erlang/apply probe :volatile (list 1))))))
+      (let [a (ec.runtime.invoke/apply probe :atom (list 0))]
+        (is (= 1 (ec.runtime.invoke/apply probe :swap! (list a inc))))
+        (is (= 1 (ec.runtime.invoke/apply probe :deref (list a)))))
+      (is (= true (ec.runtime.invoke/apply probe :volatile?
+                     (list (ec.runtime.invoke/apply probe :volatile (list 1))))))
       (File/rm_rf! dir))))
 
 ; ── the five bare struct TYPES: ONE shared source, FIVE exact atoms ───────
@@ -648,43 +648,43 @@
               probe-mod (nth row 1)
               fields (nth row 2)
               rendered (nth row 3)
-              assigns (Enum/map fields (fn [f] (t2 (erlang/element 1 f) :v)))]
+              assigns (Enum/map fields (fn [f] (t2 (ec.core.tuple/element-at-1 1 f) :v)))]
           (compile-type probe-mod fields dir)
-          (is (= :non_existing (erlang/apply :code :which (list structs-shim))))
+          (is (= :non_existing (ec.runtime.invoke/apply :code :which (list structs-shim))))
           ; the synthesized surface, and NOTHING else but the one constructor
-          (is (erlang/function_exported probe-mod :__struct__ 0))
-          (is (erlang/function_exported probe-mod :__struct__ 1))
-          (is (erlang/function_exported probe-mod :__info__ 1))
-          (is (erlang/function_exported probe-mod :new 1))
+          (is (ec.runtime.invoke/exported? probe-mod :__struct__ 0))
+          (is (ec.runtime.invoke/exported? probe-mod :__struct__ 1))
+          (is (ec.runtime.invoke/exported? probe-mod :__info__ 1))
+          (is (ec.runtime.invoke/exported? probe-mod :new 1))
           (is (= (Enum/sort (list (t2 :new 1) (t2 :module_info 0) (t2 :module_info 1)))
                  (Enum/sort
-                   (filter (fn [e] (and (not (erlang/== :__struct__ (elem e 0)))
-                                        (not (erlang/== :__info__ (elem e 0)))))
-                           (erlang/apply probe-mod :module_info (list :exports)))))
+                   (filter (fn [e] (and (not (ec.core.compare/equivalent? :__struct__ (elem e 0)))
+                                        (not (ec.core.compare/equivalent? :__info__ (elem e 0)))))
+                           (ec.runtime.invoke/apply probe-mod :module_info (list :exports)))))
               "the pinned extras are exactly new/1")
           ; __info__(:struct) is the live module's, datum for datum — order AND
           ; defaults — and that is what `Inspect.Any` reads to render a struct.
-          (is (= (erlang/apply live-mod :__info__ (list :struct))
-                 (erlang/apply probe-mod :__info__ (list :struct))))
+          (is (= (ec.runtime.invoke/apply live-mod :__info__ (list :struct))
+                 (ec.runtime.invoke/apply probe-mod :__info__ (list :struct))))
           ; the tag is THIS beam's atom, and the defaults are the live ones
-          (let [s0 (erlang/apply probe-mod :__struct__ (list))]
+          (let [s0 (ec.runtime.invoke/apply probe-mod :__struct__ (list))]
             (is (= probe-mod (maps/get :__struct__ s0 nil)))
-            (is (= (maps/remove :__struct__ (erlang/apply live-mod :__struct__ (list)))
+            (is (= (maps/remove :__struct__ (ec.runtime.invoke/apply live-mod :__struct__ (list)))
                    (maps/remove :__struct__ s0))))
           ; __struct__/1 folds a keyword list over the defaults
-          (is (= (erlang/apply probe-mod :__struct__ (list assigns))
-                 (erlang/apply probe-mod :new
+          (is (= (ec.runtime.invoke/apply probe-mod :__struct__ (list assigns))
+                 (ec.runtime.invoke/apply probe-mod :new
                    (list (Enum/map fields (fn [f] :v))))))
           ; Kernel.struct!/2 lands on the same constructor
-          (is (= (erlang/apply :Elixir.Kernel :struct! (list probe-mod assigns))
-                 (erlang/apply probe-mod :__struct__ (list assigns))))
+          (is (= (ec.runtime.invoke/apply :Elixir.Kernel :struct! (list probe-mod assigns))
+                 (ec.runtime.invoke/apply probe-mod :__struct__ (list assigns))))
           ; an unknown key is refused as the live module refuses it
           (is (= :Elixir.KeyError
-                 (try (erlang/apply probe-mod :__struct__ (list (list (t2 :zz 1))))
+                 (try (ec.runtime.invoke/apply probe-mod :__struct__ (list (list (t2 :zz 1))))
                       :no-raise
                       (catch e (:__struct__ e)))))
           ; the rendering names the pinned atom and the live field list
-          (is (= rendered (Kernel/inspect (erlang/apply probe-mod :__struct__ (list)))))))
+          (is (= rendered (Kernel/inspect (ec.runtime.invoke/apply probe-mod :__struct__ (list)))))))
       (File/rm_rf! dir))))
 
 ; A REFERENCE is recognized by its PUBLIC tag, never by which beam built the
@@ -703,13 +703,13 @@
       (compile-type reduced-mod (list (t2 :value nil)) dir)
       (let [cell (BeamLisp.LazyMemo/create_ref :cell-value)
             watches (BeamLisp.LazyMemo/create_ref (maps/new))
-            a (erlang/apply atom-mod :new (list (list cell watches)))
-            r (erlang/apply reduced-mod :new (list (list 99)))]
+            a (ec.runtime.invoke/apply atom-mod :new (list (list cell watches)))
+            r (ec.runtime.invoke/apply reduced-mod :new (list (list 99)))]
         (is (= :Elixir.BeamLisp.HostAtomTypeProbe (maps/get :__struct__ a nil)))
         (is (= :Elixir.BeamLisp.HostReducedTypeProbe (maps/get :__struct__ r nil)))
-        (is (= false (erlang/apply probe :future? (list r))))
+        (is (= false (ec.runtime.invoke/apply probe :future? (list r))))
         (is (= true (includes?
-                      (ex-message (try (erlang/apply probe :deref (list r))
+                      (ex-message (try (ec.runtime.invoke/apply probe :deref (list r))
                                        (catch e e)))
                       "HostReducedTypeProbe"))
             "a probe-tagged reduced is refused, and the refusal names it")
@@ -724,11 +724,11 @@
           rows (types)
           saved (vec (map (fn [row]
                             (let [m (first row)
-                                  path (erlang/apply :code :which (list m))]
-                              (list m path (File/read! (erlang/list_to_binary path))
-                                    (erlang/apply m :__info__ (list :struct)))))
+                                  path (ec.runtime.invoke/apply :code :which (list m))]
+                              (list m path (File/read! (ec.data.bytes/from-iolist path))
+                                    (ec.runtime.invoke/apply m :__info__ (list :struct)))))
                           rows))
-          live-inspects (vec (map (fn [row] (Kernel/inspect (erlang/apply (first row) :__struct__ (list)))) rows))]
+          live-inspects (vec (map (fn [row] (Kernel/inspect (ec.runtime.invoke/apply (first row) :__struct__ (list)))) rows))]
       ; every live beam is a readable file — the precondition for restoring
       (is (every? (fn [s] (not= :non_existing (nth s 1))) saved))
       (try
@@ -737,22 +737,22 @@
                 bp (Path/join dir (str (Atom/to_string live-mod) ".beam"))]
             (compile-type live-mod (nth row 2) dir)
             (drop! live-mod)
-            (code/load_binary live-mod (erlang/binary_to_list bp) (File/read! bp))))
+            (code/load_binary live-mod (ec.data.bytes/to-list bp) (File/read! bp))))
         ; the pinned modules answer the live metadata, and render EXACTLY as
         ; the live ones did — the atom is the same one, so the `%BeamLisp.Atom{}`
         ; form `Inspect.Any` builds must be unchanged too
         (doseq [i (range (count rows))]
           (let [live-mod (first (nth rows i))]
-            (is (= (nth (nth saved i) 3) (erlang/apply live-mod :__info__ (list :struct))))
+            (is (= (nth (nth saved i) 3) (ec.runtime.invoke/apply live-mod :__info__ (list :struct))))
             (is (= (nth live-inspects i)
-                   (Kernel/inspect (erlang/apply live-mod :__struct__ (list)))))))
+                   (Kernel/inspect (ec.runtime.invoke/apply live-mod :__struct__ (list)))))))
         ; ... and the two halves now COMPOSE at production atoms: a value the
         ; PINNED type built (its `new/1`) is read by the live `Refs`, because
         ; the tag it carries is the one `Refs` dispatches on
         (let [cell (BeamLisp.LazyMemo/create_ref :live-value)
               watches (BeamLisp.LazyMemo/create_ref (maps/new))
-              a (erlang/apply :Elixir.BeamLisp.Atom :new (list (list cell watches)))
-              r (erlang/apply :Elixir.BeamLisp.Reduced :new (list (list 5)))]
+              a (ec.runtime.invoke/apply :Elixir.BeamLisp.Atom :new (list (list cell watches)))
+              r (ec.runtime.invoke/apply :Elixir.BeamLisp.Reduced :new (list (list 5)))]
           (is (= :Elixir.BeamLisp.Atom (maps/get :__struct__ a nil)))
           (is (= :live-value (BeamLisp.Refs/deref a)))
           (is (= 5 (BeamLisp.Refs/deref r)))
@@ -767,9 +767,9 @@
       ; RESTORED: the live type modules answer again, and render as before
       (doseq [i (range (count rows))]
         (is (= (nth (nth saved i) 3)
-               (erlang/apply (first (nth rows i)) :__info__ (list :struct))))
+               (ec.runtime.invoke/apply (first (nth rows i)) :__info__ (list :struct))))
         (is (= (nth live-inspects i)
-               (Kernel/inspect (erlang/apply (first (nth rows i)) :__struct__ (list))))))
+               (Kernel/inspect (ec.runtime.invoke/apply (first (nth rows i)) :__struct__ (list))))))
       (File/rm_rf! dir))))
 
 
@@ -782,20 +782,20 @@
 ; module, and the pinned beam is held to the same mark. A cell that dropped the
 ; `:retry` arm, or published without re-reading, would miss it.
 (defn- swap-storm [mod]
-  (let [a (erlang/apply mod :atom (list 0))
-        me (erlang/self)
+  (let [a (ec.runtime.invoke/apply mod :atom (list 0))
+        me (ec.runtime.process/self)
         pids (vec (map (fn [_]
-                         (erlang/apply (birth-module mod) :spawn_exec
+                         (ec.runtime.invoke/apply (birth-module mod) :spawn_exec
                            (list (fn []
                                    (loop [i 0]
-                                     (when (erlang/< i 1000)
-                                       (erlang/apply mod :swap!
-                                         (list a (fn [v] (erlang/+ v 1))))
-                                       (recur (erlang/+ i 1))))
-                                   (erlang/send me :done)))))
+                                     (when (ec.core.compare/< i 1000)
+                                       (ec.runtime.invoke/apply mod :swap!
+                                         (list a (fn [v] (ec.core.number/+ v 1))))
+                                       (recur (ec.core.number/+ i 1))))
+                                   (ec.runtime.process/send me :done)))))
                        (range 8)))]
     (doseq [_ pids] (receive :done :ok (after 30000 :timeout)))
-    (erlang/apply mod :deref (list a))))
+    (ec.runtime.invoke/apply mod :deref (list a))))
 
 (deftest refs-concurrent-swap-loses-no-increment
   (testing "8 processes × 1000 swap! inc lands exactly on 8000, pinned and live"

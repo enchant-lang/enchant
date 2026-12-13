@@ -6,9 +6,9 @@
 (defn- require! [ok why]
  (when-not ok (throw (ex-info (str "formal.question-graph: " why) {:kind :question-graph :profile profile}))))
 (defn- data! [context]
- (require! (and (= :map (rt/kind-kind context)) (= 3 (erlang/map_size context))
-                (erlang/is_map_key :formal/question-graph context) (erlang/is_map_key :profile context)
-                (erlang/is_map_key :graph context)
+ (require! (and (= :map (rt/kind-kind context)) (= 3 (ec.core.map/size context))
+                (ec.core.map/has-key? :formal/question-graph context) (ec.core.map/has-key? :profile context)
+                (ec.core.map/has-key? :graph context)
                 (or (nil? (meta context)) (= {} (meta context)))
                 (int? (:formal/question-graph context)) (= 1 (:formal/question-graph context))
                 (= profile (:profile context))) "closed graph question required; cached views are not accepted")
@@ -80,7 +80,7 @@
  [context field]
  (require! (keyword? field) "keyword field selector required")
  (let [data (data! context) _ (graph/check! data) rows (:nodes data)
-       id (get (fields rows (:root data)) (erlang/atom_to_binary field :utf8))]
+       id (get (fields rows (:root data)) (ec.data.convert/atom-to-string field :utf8))]
   (when (some? id) (graph/subgraph data id))))
 (defn field-data!
  "Explicitly materialize one public field. Missing and explicit nil both

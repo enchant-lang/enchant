@@ -60,11 +60,11 @@
                        (assoc out key
                          (cond (contains? #{:ann :meta :params :pats :pat :attrs :exports} key) value
                                (ir/node? value) (walk value environment)
-                               (or (vector? value) (erlang/is_list value))
+                               (or (vector? value) (ec.core.type/list? value))
                                 (letfn [(parts [v]
                                           (cond (ir/node? v) (walk v environment)
                                                 (vector? v) (mapv parts v)
-                                                (erlang/is_list v) (to-list (map parts v))
+                                                (ec.core.type/list? v) (to-list (map parts v))
                                                 :else v))]
                                  (parts value))
                                :else value))) {} n))))]

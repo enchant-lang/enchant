@@ -28,4 +28,4 @@
    (is (= :retired (:status (generation/retire! graph))))
    (is (not (execution/owned?)))
    (finally (BeamLisp.Execution/close! registration) (BeamLisp.Execution/close! (:accepted prepared))
-    (erlang/send receiver :stop) (generation/retire! graph)))))
+    (ec.runtime.process/send receiver :stop) (generation/retire! graph)))))

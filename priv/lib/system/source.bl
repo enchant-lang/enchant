@@ -6,7 +6,7 @@
   "`{:loops :reads :callee-name}` from `datalog-shape`, loaded if this Env has
    not initialised it."
   []
-  (let [hit (erlang/get :datalog-shape-vocab)]
+  (let [hit (ec.runtime.process/pdict-get :datalog-shape-vocab)]
     ; `erlang/get` answers :undefined for an unset key, NOT nil — so `some?`
     ; here would treat "no memo yet" as a hit and hand back :undefined, which
     ; `get` then reads as a vocabulary of nil: the lint stops firing and
@@ -20,7 +20,7 @@
                    :auth datalog-shape/EXPENSIVE-AUTH-NAMES
                    :wildcards datalog-shape/WILDCARD-READ-NAMES
                    :callee-name datalog-shape/callee-name})]
-        (erlang/put :datalog-shape-vocab v)
+        (ec.runtime.process/pdict-put :datalog-shape-vocab v)
         v))))
 
 (def special-heads
@@ -70,7 +70,7 @@
   (let [tag (node-tag node)]
     (cond
       (= tag :meta)
-        (walk-calls-at caller ns-str (second (erlang/tuple_to_list node))
+        (walk-calls-at caller ns-str (second (ec.core.tuple/to-list node))
                        acc next-id (node-pos node) depth bound)
 
       (contains? #{:vector :set} tag)
@@ -80,9 +80,9 @@
       (= tag :map)
         (reduce (fn [[a i] pair]
                   (let [[a2 i2] (walk-calls-at caller ns-str
-                                            (first (erlang/tuple_to_list pair)) a i hint depth bound)]
+                                            (first (ec.core.tuple/to-list pair)) a i hint depth bound)]
                     (walk-calls-at caller ns-str
-                                (second (erlang/tuple_to_list pair)) a2 i2 hint depth bound)))
+                                (second (ec.core.tuple/to-list pair)) a2 i2 hint depth bound)))
                 [acc next-id] (node-items node))
 
       (= tag :list)
@@ -319,8 +319,8 @@
         (reduce (fn [s x] (into s (form-bound-names x))) #{} (node-items f))
       (= :map t)
         (reduce (fn [s pair]
-                  (into (into s (form-bound-names (first (erlang/tuple_to_list pair))))
-                        (form-bound-names (second (erlang/tuple_to_list pair)))))
+                  (into (into s (form-bound-names (first (ec.core.tuple/to-list pair))))
+                        (form-bound-names (second (ec.core.tuple/to-list pair)))))
                 #{} (node-items f))
       :else #{})))
 

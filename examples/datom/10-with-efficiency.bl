@@ -84,8 +84,8 @@
           buf (deref (:buffer s))
           in-bounds (filterv (fn [e]
                                (let [k (get e 0)]
-                                 (and (or (nil? lo) (not (erlang/< k lo)))
-                                      (or (nil? hi) (not (erlang/> k hi))))))
+                                 (and (or (nil? lo) (not (ec.core.compare/< k lo)))
+                                      (or (nil? hi) (not (ec.core.compare/> k hi))))))
                              (into [] (seq buf)))
           merged (reduce (fn [m e] (assoc m (get e 0) (get e 1)))
                          (reduce (fn [m e] (assoc m (get e 0) (get e 1)))
@@ -137,8 +137,8 @@
 ;; returns a db VALUE over that store. No basis atom, no writer — a `with`
 ;; is a pure function of (store, schema, tx-data).
 
-(def ENTITY-COUNTER (erlang/list_to_binary (to-list [0 101])))
-(def TX-COUNTER (erlang/list_to_binary (to-list [0 116])))
+(def ENTITY-COUNTER (ec.data.bytes/from-iolist (to-list [0 101])))
+(def TX-COUNTER (ec.data.bytes/from-iolist (to-list [0 116])))
 (def FIRST-TX 1000000)
 
 (defn- next-eid [store]
@@ -160,7 +160,7 @@
     (if (seq problems)
       (throw (ex-info "speculative tx rejected" {:problems problems}))
       (let [tx (next-tx store)
-            instant [:db/add tx :db/txInstant (erlang/system_time :millisecond)]
+            instant [:db/add tx :db/txInstant (ec.core.time/system-time :millisecond)]
             with-self (mapv (fn [op] (if (= (get op 1) datom.tx/TX-SELF)
                                        (assoc op 1 tx) op))
                             expanded)

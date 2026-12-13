@@ -209,7 +209,7 @@
         (host/critical-leave)
         (cond
           (nil? pid) (host/raise "browser input registration requires a BL actor")
-          supervised (erlang/raise :error :supervised-input-sink-unsupported nil)
+          supervised (ec.core.condition/raise :error :supervised-input-sink-unsupported nil)
           :else nil)))))
 
 (defn rt-deliver-inputs [sink batch i]
@@ -324,7 +324,7 @@
         (host/critical-leave)
         (if alive
           pid
-          (erlang/raise :error :noproc nil))))))
+          (ec.core.condition/raise :error :noproc nil))))))
 
 (defn rt-unlink
   "Remove the link in both directions. `:erlang.unlink/1` answers true even
@@ -554,10 +554,10 @@
   [from reason]
   (let [proc (rt-proc-of (host/state) (rt-self))]
     (cond
-      (host/eq reason :kill) (erlang/exit :killed)
+      (host/eq reason :kill) (ec.runtime.process/exit :killed)
       (and (not (host/is-nil proc)) (host/truthy (:trap-exit proc)))
         (rt-send (rt-self) [:exit from reason])
-      :else (erlang/exit reason))))
+      :else (ec.runtime.process/exit reason))))
 
 (defn rt-exit
   "Send `reason` as an exit signal from the running process to `pid`. A pending
@@ -574,7 +574,7 @@
       (host/critical-leave)
       (if (host/is-nil pending)
         nil
-        (erlang/exit (nth pending 0))))))
+        (ec.runtime.process/exit (nth pending 0))))))
 
 (defn rt-trap-exit!
   "Set the running process's trap_exit flag, answering its previous value —
@@ -1278,7 +1278,7 @@
           (host/set-state (assoc st :names (assoc (:names st) name pid)))
           nil)
         (host/critical-leave)
-        (if (host/is-nil bad) true (erlang/raise :error bad nil))))))
+        (if (host/is-nil bad) true (ec.core.condition/raise :error bad nil))))))
 
 (defn rt-unregister-name
   "Release `name`. Answers true when a registration was removed and false when
@@ -1404,11 +1404,11 @@
   [to msg timeout-ms]
   (let [out (rt-call-send to msg)]
     (if (host/eq (nth out 0) :noproc)
-      (erlang/exit [:noproc to])
+      (ec.runtime.process/exit [:noproc to])
       (let [r (rt-call-recv (nth out 1) timeout-ms to msg)]
         (if (host/eq (nth r 0) :reply)
           (nth r 1)
-          (erlang/exit r))))))
+          (ec.runtime.process/exit r))))))
 
 (defn rt-call
   "A synchronous request over the mailbox: post a tagged request, then wait for
@@ -1600,7 +1600,7 @@
    but far from where it was made: enter, do the work and leave in ONE frame,
    and raise here, after the leave."
   [bad value]
-  (if (host/is-nil bad) value (erlang/raise :error bad nil)))
+  (if (host/is-nil bad) value (ec.core.condition/raise :error bad nil)))
 
 (defn rt-table-free!
   "Free ONE table's host storage and forget its metadata and its name. The
@@ -1857,7 +1857,7 @@
 
 (defn rt-table-pattern-el! [x]
   (if (rt-table-match-var? x)
-    (erlang/raise :error [:unsupported-match-spec x] nil)
+    (ec.core.condition/raise :error [:unsupported-match-spec x] nil)
     x))
 
 (defn rt-table-pattern!
@@ -1870,7 +1870,7 @@
       (rt-table-pattern-el! (host/vec-el clause 0))
       (rt-table-pattern-el! (host/vec-el clause 1))
       clause)
-    (erlang/raise :error [:unsupported-match-spec clause] nil)))
+    (ec.core.condition/raise :error [:unsupported-match-spec clause] nil)))
 
 (defn rt-table-pattern-of!
   "Validate a whole match spec and answer its single clause's pattern. The spec
@@ -1880,18 +1880,18 @@
    else is refused as a match spec this target does not have."
   [spec]
   (cond
-    (host/is-tup spec) (erlang/raise :error [:unsupported-continuation spec] nil)
+    (host/is-tup spec) (ec.core.condition/raise :error [:unsupported-continuation spec] nil)
     (host/is-list spec)
       (cond
-        (host/is-enil spec) (erlang/raise :error [:unsupported-match-spec spec] nil)
+        (host/is-enil spec) (ec.core.condition/raise :error [:unsupported-match-spec spec] nil)
         (host/is-enil (host/cons-tail spec))
           (rt-table-pattern! (host/cons-head spec))
-        :else (erlang/raise :error [:unsupported-match-spec spec] nil))
+        :else (ec.core.condition/raise :error [:unsupported-match-spec spec] nil))
     (host/is-vec spec)
       (if (host/eq 1 (host/vec-size spec))
         (rt-table-pattern! (host/vec-el spec 0))
-        (erlang/raise :error [:unsupported-match-spec spec] nil))
-    :else (erlang/raise :error [:unsupported-match-spec spec] nil)))
+        (ec.core.condition/raise :error [:unsupported-match-spec spec] nil))
+    :else (ec.core.condition/raise :error [:unsupported-match-spec spec] nil)))
 
 (defn rt-table-reverse [xs acc]
   (if (empty? xs) acc (rt-table-reverse (rest xs) (cons (first xs) acc))))
@@ -2381,11 +2381,11 @@
    survives and end with `reason`. `wait` is the bounded re-check period."
   [children deadline wait reason]
   (if (rt-sup-all-down? children)
-    (erlang/exit reason)
+    (ec.runtime.process/exit reason)
     (if (not (host/lt (host/now) deadline))
       (do
         (rt-sup-force-kill children)
-        (erlang/exit reason))
+        (ec.runtime.process/exit reason))
       (receive
         [:down _ :process _pid _reason] (rt-sup-await children deadline wait reason)
         [:exit _pid _reason] (rt-sup-await children deadline wait reason)
@@ -2419,7 +2419,7 @@
   (let [children (rt-sup-stop-all (:children state))]
     (do
       (rt-sup-force-kill children)
-      (erlang/exit [:max-restarts-exceeded (:strategy (:spec state)) max window]))))
+      (ec.runtime.process/exit [:max-restarts-exceeded (:strategy (:spec state)) max window]))))
 
 ; ── visibility ──────────────────────────────────────────────────────────────
 

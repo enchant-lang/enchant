@@ -151,27 +151,27 @@
   ; that subscribes and then sleeps forever, and assert the writer still
   ; commits promptly.
   (let [conn (order-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         ; a process that subscribes on the conn's behalf, then goes silent
-        stalled (erlang/spawn
+        stalled (ec.runtime.process/start
                   (fn []
                     (datom/listen! conn)
-                    (erlang/send me :subscribed)
+                    (ec.runtime.process/send me :subscribed)
                     (Process/sleep 60000)))]
     ; wait until it has actually subscribed
     (receive :subscribed :ok (after 2000 :ok))
-    (let [t0 (erlang/system_time :millisecond)]
+    (let [t0 (ec.core.time/system-time :millisecond)]
       (to-list (map (fn [t] (Task/await t))
                     (to-list (map (fn [i]
                                     (Task/async
                                       (fn [] (datom/transact! conn [{:db/id -1 :order/id (+ 200 i)}]))))
                                   (range 50)))))
-      (let [elapsed (- (erlang/system_time :millisecond) t0)]
+      (let [elapsed (- (ec.core.time/system-time :millisecond) t0)]
         (is (= 50 (count (datom/q '[:find ?e :where [?e :order/id _]] (datom/db conn))))
             "every write committed despite a stalled subscriber")
         (is (< elapsed 5000)
             "and the writer was not blocked by the full mailbox")))
-    (erlang/exit stalled :kill)))
+    (ec.runtime.process/exit stalled :kill)))
 
 ;; ── §7 invariant 5: T0 attribute filter is sound ───────────────────
 
@@ -205,7 +205,7 @@
     (is (= 0 (count (datom/subscribers conn))) "none at first")
     (datom/listen! conn)
     (is (= 1 (count (datom/subscribers conn))) "one after listen!")
-    (is (some (fn [p] (= p (erlang/self))) (datom/subscribers conn))
+    (is (some (fn [p] (= p (ec.runtime.process/self))) (datom/subscribers conn))
         "and it is this process")
     (datom/unlisten! conn)
     (is (= 0 (count (datom/subscribers conn))) "none after unlisten!")))

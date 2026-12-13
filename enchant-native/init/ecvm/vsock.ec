@@ -44,7 +44,7 @@
       (k/check! what r))))
 
 (defn host-features [vhost]
-  (ec.bytes/u64 (call vhost GET-FEATURES (ec.bytes/pack [:u64 0]) "VHOST_GET_FEATURES") 0))
+  (ec.data.bytes/u64 (call vhost GET-FEATURES (ec.data.bytes/pack [:u64 0]) "VHOST_GET_FEATURES") 0))
 
 ;; Wire vhost to this VM: memory table, rx/tx rings, kick and call eventfds.
 (defn start! [vm idx]
@@ -55,46 +55,46 @@
         mmio (+ v/MMIO-BASE (* idx v/MMIO-SIZE))
         gsi (+ v/IRQ-BASE idx)
         bases (or (:vring-bases dev) [0 0])]
-    (call vhost SET-FEATURES (ec.bytes/pack [:u64 (bit-and (get-in dev [:t :gfeat]) (:host-features dev))]) "VHOST_SET_FEATURES")
-    (call vhost SET-MEM-TABLE (ec.bytes/pack [:u32 1 :u32 0 :u64 0 :u64 (:mem-size vm) :u64 base :u64 0]) "VHOST_SET_MEM_TABLE")
+    (call vhost SET-FEATURES (ec.data.bytes/pack [:u64 (bit-and (get-in dev [:t :gfeat]) (:host-features dev))]) "VHOST_SET_FEATURES")
+    (call vhost SET-MEM-TABLE (ec.data.bytes/pack [:u32 1 :u32 0 :u64 0 :u64 (:mem-size vm) :u64 base :u64 0]) "VHOST_SET_MEM_TABLE")
     (let [fds (vec (for [q [0 1]]
                      (let [qs (get-in dev [:t :queues q])
                            kick (ec.kvm/eventfd)
                            callfd (ec.kvm/eventfd)]
-                       (call vhost SET-VRING-NUM (ec.bytes/pack [:u32 q :u32 (:num qs)]) "VHOST_SET_VRING_NUM")
-                       (call vhost SET-VRING-BASE (ec.bytes/pack [:u32 q :u32 (nth bases q)]) "VHOST_SET_VRING_BASE")
-                       (call vhost SET-VRING-ADDR (ec.bytes/pack [:u32 q :u32 0
+                       (call vhost SET-VRING-NUM (ec.data.bytes/pack [:u32 q :u32 (:num qs)]) "VHOST_SET_VRING_NUM")
+                       (call vhost SET-VRING-BASE (ec.data.bytes/pack [:u32 q :u32 (nth bases q)]) "VHOST_SET_VRING_BASE")
+                       (call vhost SET-VRING-ADDR (ec.data.bytes/pack [:u32 q :u32 0
                                                                   :u64 (+ base (:desc qs))
                                                                   :u64 (+ base (:used qs))
                                                                   :u64 (+ base (:avail qs))
                                                                   :u64 0]) "VHOST_SET_VRING_ADDR")
-                       (call vhost SET-VRING-KICK (ec.bytes/pack [:u32 q :i32 kick]) "VHOST_SET_VRING_KICK")
-                       (call vhost SET-VRING-CALL (ec.bytes/pack [:u32 q :i32 callfd]) "VHOST_SET_VRING_CALL")
+                       (call vhost SET-VRING-KICK (ec.data.bytes/pack [:u32 q :i32 kick]) "VHOST_SET_VRING_KICK")
+                       (call vhost SET-VRING-CALL (ec.data.bytes/pack [:u32 q :i32 callfd]) "VHOST_SET_VRING_CALL")
                        ;; guest writes q to QueueNotify -> kernel signals `kick`
                        (k/call-struct! (:vm vm) KVM-IOEVENTFD
-                                       (ec.bytes/pack [:u64 q :u64 (+ mmio 0x050) :u32 4 :i32 kick :u32 IOEVENTFD-DATAMATCH :zero 36])
+                                       (ec.data.bytes/pack [:u64 q :u64 (+ mmio 0x050) :u32 4 :i32 kick :u32 IOEVENTFD-DATAMATCH :zero 36])
                                        "KVM_IOEVENTFD")
                        [kick callfd])))]
       ;; one irqfd per device line is enough: both rings share the interrupt
       (doseq [[_ callfd] fds]
-        (k/call-struct! (:vm vm) KVM-IRQFD (ec.bytes/pack [:u32 callfd :u32 gsi :u32 0 :u32 0 :zero 16]) "KVM_IRQFD"))
-      (call vhost SET-GUEST-CID (ec.bytes/pack [:u64 (:cid dev)]) "VHOST_VSOCK_SET_GUEST_CID")
-      (call vhost SET-RUNNING (ec.bytes/pack [:i32 1]) "VHOST_VSOCK_SET_RUNNING")
+        (k/call-struct! (:vm vm) KVM-IRQFD (ec.data.bytes/pack [:u32 callfd :u32 gsi :u32 0 :u32 0 :zero 16]) "KVM_IRQFD"))
+      (call vhost SET-GUEST-CID (ec.data.bytes/pack [:u64 (:cid dev)]) "VHOST_VSOCK_SET_GUEST_CID")
+      (call vhost SET-RUNNING (ec.data.bytes/pack [:i32 1]) "VHOST_VSOCK_SET_RUNNING")
       (assoc-in vm [:devs idx :running] true))))
 
 ;; Ring positions vhost has consumed, for a snapshot. Stops the device.
 (defn vring-bases [dev]
   (when (:running dev)
-    (call (:vhost dev) SET-RUNNING (ec.bytes/pack [:i32 0]) "VHOST_VSOCK_SET_RUNNING")
+    (call (:vhost dev) SET-RUNNING (ec.data.bytes/pack [:i32 0]) "VHOST_VSOCK_SET_RUNNING")
     (vec (for [q [0 1]]
-           (ec.bytes/u32 (call (:vhost dev) GET-VRING-BASE (ec.bytes/pack [:u32 q :u32 0]) "VHOST_GET_VRING_BASE") 4)))))
+           (ec.data.bytes/u32 (call (:vhost dev) GET-VRING-BASE (ec.data.bytes/pack [:u32 q :u32 0]) "VHOST_GET_VRING_BASE") 4)))))
 
 ;; After a restore: tell the guest its transport reset, so it re-reads its CID.
 (defn post-reset! [vm idx]
   (let [[vm n] (v/drain vm idx 2
                         (fn [vm descs]
                           (let [d (first descs)]
-                            (ec.kvm/mem-write! (:mem vm) (:addr d) (ec.bytes/pack [:u32 EVENT-TRANSPORT-RESET]))
+                            (ec.kvm/mem-write! (:mem vm) (:addr d) (ec.data.bytes/pack [:u32 EVENT-TRANSPORT-RESET]))
                             [vm 4])))]
     (if (pos? n) (v/interrupt! vm idx (:irq! vm)) vm)))
 
@@ -110,7 +110,7 @@
         :features (bit-and hf v/F-VERSION-1)
         ;; ISR must say "vring" so the guest looks at the rings vhost filled
         :isr-always 1
-        :config (fn [dev] (ec.bytes/pack [:u64 (:cid dev)]))
+        :config (fn [dev] (ec.data.bytes/pack [:u64 (:cid dev)]))
         :on-status (fn [vm idx status]
                      (if (and (pos? (bit-and status STATUS-DRIVER-OK))
                               (not (get-in vm [:devs idx :running])))

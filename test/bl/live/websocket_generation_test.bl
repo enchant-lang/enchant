@@ -8,7 +8,7 @@
         :else (do (Process/sleep 10) (recur (inc n))))))
 (deftest real-websocket-callback-retains-native-generation-entry-authority
  (let [graph (g/prepare!
-              {:application-id (str "websocket-origin-" (erlang/unique_integer (list :positive)))
+              {:application-id (str "websocket-origin-" (ec.runtime.system/unique-id (list :positive)))
                :stable-namespaces #{"reload.generation"}
                :sources {"websocket.origin"
                 "(ns websocket.origin (:require [reload.generation :as g])) (defn app [] {:principal (fn [_] \"fixture\") :worlds (fn [_ _] {}) :shared-conn (g/runtime-resource :store) :routes [[\"/\" (fn [_] [:main \"native-generation\"])]]})"}})

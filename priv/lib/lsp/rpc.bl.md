@@ -78,23 +78,23 @@ and only claims a message when the whole body has arrived.
   (let [i (index-of bytes "\r\n\r\n")]
     (if (nil? i)
       {:need nil}
-      (let [head (erlang/binary_part bytes 0 i)
-            bstart (+ (erlang/byte_size head) 4)
-            end (erlang/byte_size bytes)
+      (let [head (ec.str/binary-part bytes 0 i)
+            bstart (+ (ec.str/byte-size head) 4)
+            end (ec.str/byte-size bytes)
             n (header-value head)]
         (cond
-          (nil? n) {:error :bad-header :rest (erlang/binary_part bytes bstart (- end bstart))}
+          (nil? n) {:error :bad-header :rest (ec.str/binary-part bytes bstart (- end bstart))}
           (< end (+ bstart n)) {:need (+ bstart n)}
           :else
-          (let [body (erlang/binary_part bytes bstart n)
-                rest (erlang/binary_part bytes (+ bstart n) (- end (+ bstart n)))]
+          (let [body (ec.str/binary-part bytes bstart n)
+                rest (ec.str/binary-part bytes (+ bstart n) (- end (+ bstart n)))]
             {:msg (bl.json/decode body) :rest rest}))))))
 
 (defn encode-frame
   "A message map → the bytes of one LSP frame."
   [msg]
   (let [json (bl.json/encode msg)]
-    (str "Content-Length: " (erlang/byte_size json) "\r\n\r\n" json)))
+    (str "Content-Length: " (ec.str/byte-size json) "\r\n\r\n" json)))
 ```
 
 ## JSON-safe values
@@ -712,7 +712,7 @@ request before `initialize` is refused with -32002, an unknown request with
             _ (lsp/release-document-memo! (get-in state [:docs uri :memo-slot]))
             state' (assoc-in state [:docs uri]
                              {:text text :version (get td "version") :ns (ns-of text)
-                              :memo-slot (erlang/make_ref)
+                              :memo-slot (ec.runtime.process/make-ref)
                               :parseable (parseable? text)})]
         [state' [(publish-diagnostics state' uri)]])
 
@@ -723,7 +723,7 @@ request before `initialize` is refused with -32002, an unknown request with
             state' (assoc-in state [:docs uri]
                              {:text text
                               :version (get-in params ["textDocument" "version"])
-                              :memo-slot (or (get-in state [:docs uri :memo-slot]) (erlang/make_ref))
+                              :memo-slot (or (get-in state [:docs uri :memo-slot]) (ec.runtime.process/make-ref))
                               :ns (ns-of text)
                               :parseable (parseable? text)})]
         [state' [(publish-diagnostics state' uri)]])

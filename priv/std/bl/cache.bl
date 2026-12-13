@@ -103,7 +103,7 @@
 
    `keep` names entries that count toward the total and are never chosen: what the
    CURRENT run wrote. Without it a corpus large enough to pass the cap evicted
-   the analyses it had just paid for — measured on `priv/lib/datom` (38 files),
+   the analyses it had just paid for — measured on `packages/datom/src/datom` (38 files),
    `bl cache: pruned 23 entries, freed 103 MB`, and the next run still re-derived
    most of them (`cached 15/38`). An eviction that the next run immediately
    undoes is not a cache policy, it is a bill."

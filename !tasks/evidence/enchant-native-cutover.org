@@ -1,0 +1,101 @@
+#+TITLE: Native Enchant cutover evidence
+#+DATE: 2026-12-13
+
+* Scope
+
+The starting revision is =5a16ae5df=. The native Linux x86_64 build,
+checkout command, installed package and CI artifact use Rust and the
+Enchant source libraries. The bootstrap seeds and host, the Rust Core
+Erlang emitter and the linked Rustler bindings have been removed.
+=bin/bl= forwards supported source operations to the native CLI.
+There is no compiler fallback to a different checkout.
+
+The namespace map lives in =enchant-native/src/smell.rs=. The CLI and
+=ec.code.smell/migrate= use the same reader transformations. Use
+=ec ask modules= to see what is actually available in a project. The
+planning documents describe the target and contain pre-cutover counts.
+
+* Reproduction
+
+#+begin_src sh
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo test --locked --release --manifest-path enchant-native/Cargo.toml --bin enchant-native --test cli
+./bin/ec test all --json
+./bin/ec gate --json src/ec
+./bin/ec verify --deep src/ec
+./bin/ec mcp --self-test
+./bin/ec migrate --to native-v1 --check --json
+./bin/ec migrate --to native-v1 --check --json examples test/ec test/bl
+./bin/ec run examples/smell/demo.ec
+python3 '!tasks/evidence/enchant-native-census.py'
+out=$(nix build --no-link --print-out-paths .#enchant)
+nix-store -qR "$out"
+scripts/qualify-enchant "$out"
+bash test/scripts/smell_migration.sh "$out"
+rustc --edition 2021 scripts/check-native-calls.rs -o /tmp/check-native-calls
+/tmp/check-native-calls "$out/share/enchant-native" test/ec examples
+#+end_src
+
+The native suite passed all 77 files with =--jobs 1=. Concurrent runs
+had lock and timing failures on this host. The installed package passed
+the call audit, all 20 boot checks and downstream migration with exact
+undo. The Rust compiler suite passed 113 unit tests and five CLI tests.
+All seven Smell cases passed after the literal dispatch change.
+
+The native suite uses working TrueType fonts and Vulkan. See the CI
+environment for the font variable names. The gate covered 149 platform
+files. It reported one loop allocation finding in =ec.core/selector=
+and 98 verifier warnings, including 44 arity warnings, 31 dynamic atom
+warnings, 12 growth warnings and 11 lock reentry warnings. Review these
+before treating verification as proof of runtime behavior.
+
+* Enchant runtime calls
+
+Smell's native-v1 migration rewrote 22,963 qualified references across
+1,635 files, counting each file once across the qualified-name passes. A further
+53 files had dispatch calls with a literal module and function keyword.
+The migration now handles both spellings. The native
+reader identifies executable symbols in plain source and literate cells.
+The migration preserves ordinary quoted data. The separate call audit
+checks for unresolved =erlang/= symbols and fails if it finds any.
+It cannot validate names assembled from strings at run time.
+
+| Original operation | Enchant call |
+|--------------------+--------------|
+| erlang/self | ec.runtime.process/self |
+| erlang/apply | ec.runtime.invoke/apply |
+| erlang/element | ec.core.tuple/element-at-1 |
+| erlang/map_get | ec.core.map/lookup |
+| erlang/hd | ec.core.seq/first |
+| erlang/monotonic_time | ec.core.time/monotonic-time |
+| erlang/term_to_binary | ec.data.bytes/term-encode |
+| erlang/== | ec.core.compare/equivalent? |
+| erlang/=:= | ec.core.compare/= |
+
+The Android distribution command needs OTP node authentication and the
+NIF recorder uses VM tracing. Both are excluded from the native package. VM trace and suspension tests, old
+SDK sources, historical evidence and archived research still refer to
+VM operations. They should stay identifiable until there is a native
+test for the same behavior. Process metadata queries have a smaller
+native field set. Unsupported fields return =:undefined=. IO leader
+tracking records process identity and does not implement the OTP
+group leader IO protocol.
+
+* Open boundaries
+
+- Seven separate Rustler manifests remain under =native/= for JSON, Nix,
+  code embeddings, Fjall, lazy memoization, ONNX and Wry. The native
+  executable links only the Datom vector and Datalog Rust kernels.
+  Android bindings, old build descriptions and legacy test harnesses
+  still contain VM-specific code. They have no coverage claim here.
+- The census includes prose, compatibility definitions and alternate
+  profiles. Repeated namespace declarations still require provider
+  review. In particular =ec.datom= and =datom= have distinct storage
+  contracts. Cross-backend persistence and historical replay are open.
+- The migration covers static imports and qualified symbols from the
+  declared map. Ambiguous splits, binding changes and some grouped
+  imports require review. Quoted data and dynamically generated code
+  are outside the automatic rewrite. A clean check establishes only
+  that the selected rules propose no changes on the selected paths.
+- The release workflow has not been exercised on GitHub. Activation,
+  upgrade, rollback and downstream application parity remain unqualified.
+  Rolling publication stays opt-in.

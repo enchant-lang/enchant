@@ -28,7 +28,7 @@
  (let [generation (prepared) key "source-row"
        row [41 :storage/check {:answer [7 8 9]} 1 true]]
   (try
-   (doseq [bytes [(codec/encode-slot row) (erlang/term_to_binary row)]]
+   (doseq [bytes [(codec/encode-slot row) (ec.data.bytes/term-encode row)]]
     (let [s (fjall/open-fresh)]
      (fjall/fjall-put (:handle s) key bytes)
      (doseq [kind [:point :range :scan :prefixes :page :asc :desc]]
@@ -40,7 +40,7 @@
 (deftest native-batch-decoders-admit-bounded-compression-without-rewriting-storage
  (let [generation (prepared) key "source-compressed"
        row [42 :storage/check {:payload (binary/copy "x" 4096)} 1 true]
-       bytes (erlang/term_to_binary row (list :compressed)) s (fjall/open-fresh)]
+       bytes (ec.data.bytes/term-encode row (list :compressed)) s (fjall/open-fresh)]
   (try
    (is (= 80 (binary/at bytes 1)))
    (fjall/fjall-put (:handle s) key bytes)
@@ -54,12 +54,12 @@
 (deftest runtime-capabilities-refuse-before-source-read-results-are-created
  (let [generation (prepared) key "source-opaque"]
   (try
-   (doseq [value [(fn [] :native-only) (erlang/make_ref) (erlang/self)]
+   (doseq [value [(fn [] :native-only) (ec.runtime.process/make-ref) (ec.runtime.process/self)]
            encoding [:packed :legacy :compressed]]
     (let [row [43 :storage/check value 1 true]
           bytes (case encoding :packed (codec/encode-slot row)
-                               :legacy (erlang/term_to_binary row)
-                               :compressed (erlang/term_to_binary row (list :compressed)))
+                               :legacy (ec.data.bytes/term-encode row)
+                               :compressed (ec.data.bytes/term-encode row (list :compressed)))
           s (fjall/open-fresh)]
      (fjall/fjall-put (:handle s) key bytes)
      ;; Genuine native readers preserve the established any-term ABI.
@@ -73,7 +73,7 @@
 
 (deftest caller-cannot-select-trusted-native-decode-mode-under-source
  (let [generation (prepared) s (fjall/open-fresh)
-       raw (erlang/make_fun :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall-resolve-chunk 6)]
+       raw (ec.runtime.invoke/capture :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall-resolve-chunk 6)]
   (try
    (is (refused? #(g/invoke! generation "storage.source/call-raw"
        [raw [(:handle s) nil nil nil 1 :datoms]])))

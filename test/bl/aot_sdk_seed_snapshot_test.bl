@@ -3,7 +3,7 @@
 (defn- native-error [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error))
     (maps/get :original error) error))))
 
 (deftest actual-native-import-walk-parses-one-bootstrap-snapshot-and-rechecks-it
@@ -22,7 +22,7 @@
     (is (= (get seeds root) (get actual root)))
     (is (= (tuple :call_count 2) observed))
     (is (every? (fn [[module row]]
-                  (or (= (:md5 row) (erlang/apply module :module_info (list :md5)))
+                  (or (= (:md5 row) (ec.runtime.invoke/apply module :module_info (list :md5)))
                       (and (= :mutable-forwarder (:role row))
                            (BeamLisp.Env/sdk_forwarder_current? module (:forwarder-routes row))))) actual))
     (is (= before (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease))))
@@ -48,7 +48,7 @@
        corrupted (assoc-in manifest ["modules" "Elixir.BeamLisp.Env.beam"]
                     "0000000000000000000000000000000000000000000000000000000000000000")]
   (is (= valid (BeamLisp.AOT/seed_dependency_from_manifest! root manifest)))
-  (is (= (erlang/apply root :module_info (list :md5)) (:md5 valid)))
+  (is (= (ec.runtime.invoke/apply root :module_info (list :md5)) (:md5 valid)))
   (is (= :sdk_bootstrap_artifact_changed
          (native-error #(BeamLisp.AOT/seed_dependency_from_manifest! root corrupted))))
   (is (= nil (BeamLisp.AOT/seed_dependency_from_manifest! :lists manifest)))
@@ -71,8 +71,8 @@
 (deftest native-declaration-memo-checks-current-bytes-and-reuses-parsed-data
  (let [;; A private namespace keeps prior runs' disk parse cache out of this probe.
        ns (str "host.native-metadata-cache-" (System/pid) "-"
-               (erlang/unique_integer (list :positive)))
-       source (str (System/tmp_dir!) "/bl-native-metadata-" (erlang/unique_integer (list :positive)) ".bl")
+               (ec.runtime.system/unique-id (list :positive)))
+       source (str (System/tmp_dir!) "/bl-native-metadata-" (ec.runtime.system/unique-id (list :positive)) ".bl")
        parse (tuple :Elixir.BeamLisp.AOT :sdk_native_source_declaration_content 3)]
   (try
    (File/write! source (str "(ns " ns ")\n(defnative \"first\" (call 0))"))
@@ -125,5 +125,5 @@
     (is (not (File/exists? positive)))
     (is (= :none (BeamLisp.AOT/read_native_declaration negative digest ns)))
     (is (= (tuple 1 (list (str "std/" ns ".bl")))
-           (erlang/binary_to_term (File/read! (Path/join dir "declaring.term"))))))
+           (ec.data.bytes/term-decode (File/read! (Path/join dir "declaring.term"))))))
    (finally (File/rm_rf! root)))))

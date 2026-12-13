@@ -36,7 +36,7 @@
                       result)))
          ticket (:ticket prepared)]
     (is (= :prepared (:status prepared)))
-    (is (erlang/is_reference ticket))
+    (is (ec.runtime.process/ref? ticket))
     (is (= 1 (:version (ev/status pid))))
     (is (= :owner-transition-authority-required (:kind (GenServer/call pid [:proc.evolve/commit ticket]))))
     (is (= :owner-transition-authority-required (:kind (ev/commit-upgrade! pid ticket))))
@@ -85,6 +85,6 @@
     (is (= false (:prepared? (ev/status pid))))
     (let [good (g/with! fresh #(ev/prepare-upgrade! pid 1 value [{:version 1 :message "explicit"}]))]
      (is (= :prepared (:status good)))
-     (is (erlang/is_reference (:ticket good)))
+     (is (ec.runtime.process/ref? (:ticket good)))
      (is (= :cancelled (:status (g/with! fresh #(ev/cancel-upgrade! pid (:ticket good)))))))
     (is (= 1 (:version (ev/status pid))))))))

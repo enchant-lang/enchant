@@ -13,7 +13,7 @@
        b (clause :choose param nil (anf/remote :erlang :tuple_size (list (anf/var "x"))))
        result (descriptors (list (entry :fixed 1 :choose a) (entry :fixed 1 :choose b)))
        descriptor (first result)]
-  (is (erlang/is_list result))
+  (is (ec.core.type/list? result))
   (is (= 1 (count result)))
   (is (= (tuple :mfa :Elixir.ExecutionProducer.Body :choose 1) (:id descriptor)))
   (is (= (tuple :Elixir.ExecutionProducer.Body (get (hashes) :Elixir.ExecutionProducer.Body))
@@ -53,7 +53,7 @@
 
 (deftest literals-are-inert-but-resource-captures-and-backend-calls-are-not-hidden
  (let [data {:op :remote :mod :erlang :fun :error :args (list)}
-       roots (list (anf/lit data) (anf/lit (erlang/self))
+       roots (list (anf/lit data) (anf/lit (ec.runtime.process/self))
                     (anf/arith :add :+ (list (anf/lit 1) (anf/lit 2))))
        result (anf/execution-dependencies roots)]
   (is (= 2 (count (:edges result))))

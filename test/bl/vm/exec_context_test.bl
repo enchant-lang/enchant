@@ -13,12 +13,12 @@
 (deftest capture-closes-its-io-process-and-restores-the-sequencer
  (let [p (exec/start)]
   (try
-   (let [leader (exec/run-reload (fn [] (erlang/group_leader)))
-         capture (exec/run-capture (fn [] (println "capture fixture") (erlang/group_leader)))
+   (let [leader (exec/run-reload (fn [] (ec.runtime.process/io-leader)))
+         capture (exec/run-capture (fn [] (println "capture fixture") (ec.runtime.process/io-leader)))
          io (:result capture)]
     (is (= "capture fixture\n" (:output capture)))
-    (is (= false (erlang/is_process_alive io)))
-    (is (= leader (exec/run-reload (fn [] (erlang/group_leader)))))
+    (is (= false (ec.runtime.process/alive? io)))
+    (is (= leader (exec/run-reload (fn [] (ec.runtime.process/io-leader)))))
     (is (map? (:result (exec/run-capture (fn [] (throw "capture failure"))))))
-    (is (= leader (exec/run-reload (fn [] (erlang/group_leader))))))
+    (is (= leader (exec/run-reload (fn [] (ec.runtime.process/io-leader))))))
    (finally (GenServer/stop p :normal 30000)))))

@@ -17,21 +17,21 @@
 (defn- conf [env file]
   (or (ec.sys/env env)
       (let [p (str (home) "/.config/ecvm/" file)]
-        (when (ec.fs/exists? p) (str/trim (ec.fs/read p))))))
+        (when (ec.io.fs/exists? p) (str/trim (ec.io.fs/read p))))))
 
 (defn url [] (or (conf "ECVM_URL" "url") "http://100.66.112.86:8790"))
 (defn the-key []
-  (or (when-let [f (ec.sys/env "ECVM_KEY_FILE")] (when (ec.fs/exists? f) (str/trim (ec.fs/read f))))
+  (or (when-let [f (ec.sys/env "ECVM_KEY_FILE")] (when (ec.io.fs/exists? f) (str/trim (ec.io.fs/read f))))
       (conf "ECVM_KEY" "key")))
 
 (defn call [method path & [body]]
   (let [r (ec.http/request {:method method :url (str (url) path) :timeout-ms 30000
                             :headers {"x-ecvm-key" (or (the-key) "") "content-type" "application/json"}
-                            :body (if body (ec.json/encode body) "")})]
+                            :body (if body (ec.data.json/encode body) "")})]
     (when-not (= 200 (:status r))
       (println (str "ecctl vm: " (:status r) " " (:body r)))
       (ec.sys/exit 1))
-    (ec.json/decode (:body r))))
+    (ec.data.json/decode (:body r))))
 
 (defn- ms [phases label]
   (some (fn [[l t]] (when (= l label) t)) phases))

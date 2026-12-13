@@ -229,9 +229,9 @@ fn handle_meta_command(
     match trimmed {
         ":q" | ":quit" | ":exit" | ":repl/quit" => return Some(true),
         ":help" | ":h" => {
-            // Hard cutover: render REPL :help via pure-Enchant Loom `ec.repl/help-view`
+            // Hard cutover: render REPL :help via pure-Enchant Loom `ec.dev.repl/help-view`
             let rendered = st.rt.eval_source(
-                br#"(do (require '[ec.repl :as _r]) (require '[ec.surface.targets :as _t]) (_t/render-tui (_r/help-view) {:color? false :palette :workstation}))"#
+                br#"(do (require '[ec.dev.repl :as _r]) (require '[ec.surface.targets :as _t]) (_t/render-tui (_r/help-view) {:color? false :palette :workstation}))"#
             );
             if let Ok(v) = rendered {
                 let mut scratch = [0u8; 5];
@@ -358,7 +358,7 @@ pub fn cmd_repl(
     let mut st = ReplState::boot(&cfg, false)?;
     if interactive {
         let ec_banner_cmd = format!(
-            r#"(do (require '[ec.repl :as _r]) (_r/print-banner! "{}" "{}" {{:palette :workstation}}))"#,
+            r#"(do (require '[ec.dev.repl :as _r]) (_r/print-banner! "{}" "{}" {{:palette :workstation}}))"#,
             crate::cli::VERSION,
             st.rt.current_ns
         );

@@ -87,7 +87,7 @@
   ;; prelude is 13 waves deep with Σ|closure| ≈ 9·V.)
   (let [star (fn [n] (cons (node "root" "root" (vec (map str (range 1 n))) "hr")
                            (Enum/to_list (map (fn [i] (node (str i) (str i) [] (str "h" i))) (range 1 n)))))
-        t (fn [f] (let [a (erlang/monotonic_time :microsecond)] (f) (- (erlang/monotonic_time :microsecond) a)))
+        t (fn [f] (let [a (ec.core.time/monotonic-time :microsecond)] (f) (- (ec.core.time/monotonic-time :microsecond) a)))
         small (t (fn [] (bp/plan (star 400))))
         big (t (fn [] (bp/plan (star 4000))))]
     (is (< big (* 30 (max small 2000))) (str "400→" small "µs, 4000→" big "µs"))))
@@ -177,7 +177,7 @@
 (defn- with-parts-root
   "Run `f` with a FRESH cache root and an empty VM memo, restoring both."
   [f]
-  (let [root (str (System/tmp_dir!) "/bl_parts_" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/bl_parts_" (ec.runtime.system/unique-id (list :positive)))
         prev (System/get_env "BEAM_LISP_AOT_CACHE_DIR")
         prev-on (System/get_env "BEAM_LISP_AOT_CACHE")]
     (System/put_env "BEAM_LISP_AOT_CACHE_DIR" root)
@@ -235,7 +235,7 @@
             f (first (part-files root))]
         (doseq [damage [(fn [_] "")                       ; truncated to nothing
                         (fn [b] (binary/part b 0 20))     ; shorter than the digest
-                        (fn [b] (str "x" (binary/part b 1 (- (erlang/byte_size b) 1)))) ; digest broken
+                        (fn [b] (str "x" (binary/part b 1 (- (ec.str/byte-size b) 1)))) ; digest broken
                         (fn [_] (str (crypto/hash :sha256 "junk") "junk"))] ; valid digest, not a term
                 ]
           (File/write! f (damage (File/read! f)))
@@ -299,7 +299,7 @@
             planted {:javascript? false :macros (:macros real) :hash (:hash real) :iface (:iface real)
                      :inames ["planted-marker"] :refs (:refs real)
                      :headers (list (list "disk.a" (:reqs real)))}
-            payload (erlang/term_to_binary planted)]
+            payload (ec.data.bytes/term-encode planted)]
         (File/write! f (str (crypto/hash :sha256 payload) payload))
         (bp/clear-memo)
         (is (= ["planted-marker"] (vec (:inames (bp/memo-node "disk.a" SRC))))
@@ -318,7 +318,7 @@
 (defn- with-priv
   "Run `f` with a fresh `priv`-shaped directory holding two real sources."
   [f]
-  (let [priv (str (System/tmp_dir!) "/bl_priv_" (erlang/unique_integer (list :positive)))
+  (let [priv (str (System/tmp_dir!) "/bl_priv_" (ec.runtime.system/unique-id (list :positive)))
         a (Path/join priv "lib/prime/a.bl")
         b (Path/join priv "lib/prime/b.bl")]
     (File/mkdir_p! (Path/dirname a))

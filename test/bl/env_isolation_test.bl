@@ -102,21 +102,21 @@
     (fn []
       (let [a (BeamLisp.Env/fork)
             b (BeamLisp.Env/fork)
-            parent (erlang/self)
+            parent (ec.runtime.process/self)
             ta (Task/async
                  (fn []
                    (BeamLisp.Env/with_env a
                      (fn []
                        (BeamLisp.Env/intern "iso.c" "v" :a)
                        (Process/sleep 30)
-                       (erlang/send parent [:a (BeamLisp.Env/fetch "iso.c" "v")])))))
+                       (ec.runtime.process/send parent [:a (BeamLisp.Env/fetch "iso.c" "v")])))))
             tb (Task/async
                  (fn []
                    (BeamLisp.Env/with_env b
                      (fn []
                        (BeamLisp.Env/intern "iso.c" "v" :b)
                        (Process/sleep 30)
-                       (erlang/send parent [:b (BeamLisp.Env/fetch "iso.c" "v")])))))]
+                       (ec.runtime.process/send parent [:b (BeamLisp.Env/fetch "iso.c" "v")])))))]
         (Task/await ta 5000)
         (Task/await tb 5000)
         (is (= (tuple :ok :a) (receive [:a v] v (after 2000 :timeout)))
@@ -187,7 +187,7 @@
   (at-global
     (fn []
       (let [env (BeamLisp.Env/fork)
-            parent (erlang/self)]
+            parent (ec.runtime.process/self)]
         (BeamLisp.Env/with_env env
           (fn []
             (is (= "user" (BeamLisp.Env/current_ns))
@@ -198,7 +198,7 @@
                 (fn []
                   (BeamLisp.Env/with_env env
                     (fn []
-                      (erlang/send
+                      (ec.runtime.process/send
                         parent
                         [:child_ns (BeamLisp.Env/current_ns)])))))
               5000)
@@ -257,7 +257,7 @@
                        (let [f (BeamLisp.Refs/future_exec
                                  (fn []
                                    (BeamLisp.Env/fetch "iso.fut" "answer")))]
-                         (Task/await (erlang/map_get :task f) 5000))))]
+                         (Task/await (ec.core.map/lookup :task f) 5000))))]
         (is (= (tuple :ok 42) result)
             "a future inherits the spawning env")
         (BeamLisp.Env/destroy env)))))
@@ -266,15 +266,15 @@
   (at-global
     (fn []
       (let [env (BeamLisp.Env/fork)
-            parent (erlang/self)]
+            parent (ec.runtime.process/self)]
         (BeamLisp.Env/with_env env
           (fn []
             (BeamLisp.Env/intern "iso.cap" "v" :carried)
             (let [token (BeamLisp.Env/capture)]
-              (erlang/spawn
+              (ec.runtime.process/start
                 (fn []
                   (BeamLisp.Env/bind token)
-                  (erlang/send
+                  (ec.runtime.process/send
                     parent
                     [:spawned (BeamLisp.Env/fetch "iso.cap" "v")]))))))
         (is (= (tuple :ok :carried)
@@ -286,13 +286,13 @@
   (at-global
     (fn []
       (let [env (BeamLisp.Env/fork)
-            parent (erlang/self)]
+            parent (ec.runtime.process/self)]
         (BeamLisp.Env/with_env env
           (fn []
             (BeamLisp.Env/intern "iso.nobind" "v" 1)
-            (erlang/spawn
+            (ec.runtime.process/start
               (fn []
-                (erlang/send
+                (ec.runtime.process/send
                   parent
                   [:bare (BeamLisp.Env/fetch "iso.nobind" "v")])))))
         (is (= :error (receive [:bare v] v (after 2000 :timeout)))

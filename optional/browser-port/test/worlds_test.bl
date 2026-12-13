@@ -2,7 +2,7 @@
   (:require [browser.film :as film] [interop]))
 
 (deftest a-composition-failure-retains-track-clocks-and-releases-every-browser
-  (let [root (str "/tmp/bl-world-failure-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-world-failure-" (ec.runtime.system/unique-id (list :positive)))
         wrapper (str root "/ffmpeg-wrapper")
         _ (File/mkdir_p! root)
         _ (File/write! wrapper (str "#!/bin/sh\nfor item do\n  if [ \"$item\" = \"-filter_complex\" ]; then exit 23; fi\ndone\nexec '"
@@ -26,11 +26,11 @@
           (is (File/regular? (get record "path")))
           (is (= 0 (elem (System/cmd (System/find_executable "ffmpeg")
                            (list "-v" "error" "-i" (get record "path") "-f" "null" "-")) 1)))))
-      (doseq [[_ p] pages] (is (= :undefined (erlang/port_info (:port p)))))
+      (doseq [[_ p] pages] (is (= :undefined (ec.runtime.process/port-info (:port p)))))
       (finally ((:dispose! world)) (File/rm_rf! root)))))
 
 (deftest aborted-worlds-can-defer-composition-without-losing-raw-tracks
-  (let [root (str "/tmp/bl-world-deferred-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-world-deferred-" (ec.runtime.system/unique-id (list :positive)))
         wrapper (str root "/ffmpeg-wrapper")
         marker (str root "/composition-called")
         _ (File/mkdir_p! root)
@@ -62,5 +62,5 @@
           (is (> (get record "encodedFrames") 10))
           (is (= 0 (elem (System/cmd "ffmpeg"
                            (list "-v" "error" "-xerror" "-threads" "2" "-i" (get record "path") "-f" "null" "-")) 1)))))
-      (doseq [[_ p] pages] (is (= :undefined (erlang/port_info (:port p)))))
+      (doseq [[_ p] pages] (is (= :undefined (ec.runtime.process/port-info (:port p)))))
       (finally ((:dispose! world)) (File/rm_rf! root)))))

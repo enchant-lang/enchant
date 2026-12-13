@@ -21,7 +21,7 @@
 ; Keep every tier/absence rule from the actual selected implementation, while
 ; providing a writable bundle root. This creates ordinary test code at a fresh
 ; namespace; it neither replaces model's SDK code nor grants SDK authority.
-(let [namespace (str "fixture.model-test-" (erlang/unique_integer (list :positive)))
+(let [namespace (str "fixture.model-test-" (ec.runtime.system/unique-id (list :positive)))
       current (BeamLisp.Env/current_ns)
       source (BeamLisp.Loader/read_source (Path/join (BeamLisp.Tiers/priv_root) "lib/model.bl"))
       provider "(Path/join (BeamLisp.Tiers/priv_root) \"embed\")"]
@@ -56,7 +56,7 @@
    bundled/ambient roots this test may fill. Resolve them only after clearing
    the pin; the caller may have retained models in a read-only Nix store input."
   [f]
-  (let [name (str "model-test-" (erlang/unique_integer (list :positive)))
+  (let [name (str "model-test-" (ec.runtime.system/unique-id (list :positive)))
         directory (Path/join (System/tmp_dir!) name)
         env (model/dir-env)
         saved (System/get_env env)

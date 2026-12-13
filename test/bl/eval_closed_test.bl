@@ -11,7 +11,7 @@
        raw (when global? (BeamLisp.Env/lookup (tuple (:ns expression) (:name expression))))
        resolved? (when global?
                    (if (= :exact (:lookup expression))
-                    (and (erlang/is_tuple raw) (erlang/== :ok (elem raw 0)))
+                    (and (ec.core.type/tuple? raw) (ec.core.compare/equivalent? :ok (elem raw 0)))
                     (BeamLisp.Env/bound? (:ns expression) (:name expression))))]
   (concat (when (and global? (not resolved?)) [expression])
           (mapcat unresolved-globals
@@ -81,7 +81,7 @@
 
 (deftest opaque-host-results-and-arguments-refuse-before-protocol-dispatch
  (let [calls (atom 0)]
-  (doseq [value [(fn [] (swap! calls inc)) (erlang/self) (erlang/make_ref)
+  (doseq [value [(fn [] (swap! calls inc)) (ec.runtime.process/self) (ec.runtime.process/make-ref)
                  (tuple :$transient :map :synthetic-key) (tuple :$remote :Elixir.File :read!)
                  (maps/put :__struct__ :Elixir.File.Stream {:path "synthetic-unused"})]]
    (let [r (closed/run "(count (host/value))"
@@ -95,7 +95,7 @@
 (deftest deadline-step-output-heap-and-regex-bounds-are-independent
  (is (= :step-limit (:kind (closed/run "(loop [] (recur))" {:max-steps 20}))))
  (let [r (closed/run "(loop [n 0] (println \"12345\") (recur (inc n)))" {:max-output-bytes 32})]
-  (is (= :output-limit (:kind r))) (is (<= (erlang/byte_size (:stdout r)) 32)))
+  (is (= :output-limit (:kind r))) (is (<= (ec.str/byte-size (:stdout r)) 32)))
  (is (= :timeout (:status (closed/run "(host/wait)"
                                     {:timeout-ms 20 :operations {"host/wait" {:effect :read :fn #(Process/sleep 200)}}}))))
  (is (= :operation-uncertain (:status (closed/run "(host/wait)"
@@ -106,7 +106,7 @@
   (is (contains? #{:error :timeout} (:status r))))
  (let [r (closed/run "(host/binary)" {:max-heap-words 32768 :max-data-bytes 4194304
                   :operations {"host/binary" {:effect :read :fn
-                    (fn [] (let [value (binary/copy "x" 2097152)] (erlang/garbage_collect) value))}}})]
+                    (fn [] (let [value (binary/copy "x" 2097152)] (ec.runtime.system/collect) value))}}})]
   (is (= :error (:status r))) (is (= :worker-exit (:kind r))))
  (is (= 42 (:value (result "(+ 20 22)")))))
 
@@ -114,7 +114,7 @@
  (let [writes (atom 0)]
   (doseq [f [(fn [] (swap! writes inc) (throw "synthetic failure after effect"))
              (fn [] (swap! writes inc) (fn [] :opaque))
-             (fn [] (swap! writes inc) (Process/exit (erlang/self) :kill))]]
+             (fn [] (swap! writes inc) (Process/exit (ec.runtime.process/self) :kill))]]
    (let [r (closed/run "(host/write)" {:operations {"host/write" f}})]
     (is (= :operation-uncertain (:status r)))
     (is (= "host/write" (:operation r)))))
@@ -130,22 +130,22 @@
 
 (deftest repeated-expressions-do-not-create-code-or-intern-source-names
  (result "(+ 20 22)")
- (let [atoms (erlang/system_info :atom_count) modules (count (code/all_loaded))]
+ (let [atoms (ec.runtime.system/info :atom_count) modules (count (code/all_loaded))]
   (doseq [index (range 30)]
    (is (= :refused (:status (closed/check (str ":closed-new-unknown-keyword-" index)))))
    (let [r (closed/run "(host/binary)" {:max-heap-words 32768 :max-data-bytes 4194304
                   :operations {"host/binary" {:effect :read :fn
-                    (fn [] (let [value (binary/copy "x" 2097152)] (erlang/garbage_collect) value))}}})]
+                    (fn [] (let [value (binary/copy "x" 2097152)] (ec.runtime.system/collect) value))}}})]
   (is (= :error (:status r))) (is (= :worker-exit (:kind r))))
  (is (= 42 (:value (result "(+ 20 22)")))))
-  (is (= atoms (erlang/system_info :atom_count)))
+  (is (= atoms (ec.runtime.system/info :atom_count)))
   (is (= modules (count (code/all_loaded))))))
 
 (deftest partial-language-and-error-data-have-explicit-safe-boundaries
  (is (= :refused (:status (closed/check "((fn [& xs] (recur xs)) 1)"))))
  (let [calls (atom 0)
        hostile (maps/put :__struct__ :Elixir.File.Stream {:path "synthetic-unused"})]
-  (doseq [detail [(fn [] (swap! calls inc)) hostile (erlang/self)]]
+  (doseq [detail [(fn [] (swap! calls inc)) hostile (ec.runtime.process/self)]]
    (let [r (closed/run "(host/throw)"
             {:operations {"host/throw" {:effect :read :fn #(throw (ex-info "safe failure" {:kind (fn [] nil) :detail detail}))}}})]
     (is (= :error (:status r))) (is (= :evaluation-error (:kind r)))
@@ -167,7 +167,7 @@
                    :owned (let [marker (BeamLisp.Env/selected_execution_graph_id)]
                             (and marker (BeamLisp.Env/executing_generation? graph)
                               (boolean (seq (ets/match_object :beam_lisp_code_leases
-                                (tuple (tuple marker (erlang/self) :_) true))))))
+                                (tuple (tuple marker (ec.runtime.process/self) :_) true))))))
                    :retirement (:status (generation/retire! graph))
                    :answer (generation/invoke! graph "closed.retention/answer" [])})}}}))]
     (is (= :ok (:status r)) (pr-str r))

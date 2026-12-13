@@ -16,32 +16,32 @@
    defaults true."
   [opts f]
   (let [{:keys [ms kill?]} (norm-opts opts)
-        _ (when (or (not (erlang/is_integer ms)) (< ms 0)
+        _ (when (or (not (ec.core.type/integer? ms)) (< ms 0)
                     (not (contains? #{true false} kill?)))
             (throw (ex-info "fence: invalid deadline or kill option" {:kind :invalid-config})))
-        start (erlang/monotonic_time :millisecond)
-        reply (erlang/alias)
+        start (ec.core.time/monotonic-time :millisecond)
+        reply (ec.runtime.process/create-alias)
         [pid ref]
           (spawn-monitor
             (fn []
-              (erlang/send reply [:fence-ok (erlang/self) (f)])))
+              (ec.runtime.process/send reply [:fence-ok (ec.runtime.process/self) (f)])))
         outcome
           (try (receive
             [:fence-ok reply-pid value]
               :when (= reply-pid pid)
-              (do (erlang/demonitor ref (list :flush))
+              (do (ec.runtime.process/unwatch ref (list :flush))
                   {:ok value})
             [:DOWN down-ref :process _down-pid reason]
               :when (= down-ref ref)
-              (do (erlang/demonitor ref (list :flush))
+              (do (ec.runtime.process/unwatch ref (list :flush))
                   {:crash reason})
             (after ms
-              (do (when kill? (erlang/exit pid :kill))
-                  (erlang/demonitor ref (list :flush))
+              (do (when kill? (ec.runtime.process/exit pid :kill))
+                  (ec.runtime.process/unwatch ref (list :flush))
                   {:timeout true})))
             (finally
-              (erlang/unalias reply)
-              (erlang/demonitor ref (list :flush))
+              (ec.runtime.process/unalias reply)
+              (ec.runtime.process/unwatch ref (list :flush))
               ; Unalias drops future signals; flush the one reply that may have
               ; reached the mailbox between the timeout and deactivation.
               (receive [:fence-ok reply-pid _] :when (= reply-pid pid) nil
@@ -49,7 +49,7 @@
     (diag/emit! :proc.fence/completed
       (merge {:proc.fence/outcome (cond (contains? outcome :ok) :returned
                                        (contains? outcome :crash) :crashed :else :timed-out)
-              :proc.fence/duration-ms (- (erlang/monotonic_time :millisecond) start)
+              :proc.fence/duration-ms (- (ec.core.time/monotonic-time :millisecond) start)
               :proc.fence/kill-requested? (and kill? (contains? outcome :timeout))}
              (when (contains? outcome :crash) (diag/safe-error (:crash outcome)))))
     outcome))

@@ -118,8 +118,8 @@
   (try
    (let [nodes (get options :node-limit 100000) depth (get options :depth-limit 256)
          _ (when-not (and (= #{} (set (remove #{:node-limit :depth-limit} (keys options))))
-                          (erlang/is_integer nodes) (<= 1 nodes 100000)
-                          (erlang/is_integer depth) (<= 1 depth 256))
+                          (ec.core.type/integer? nodes) (<= 1 nodes 100000)
+                          (ec.core.type/integer? depth) (<= 1 depth 256))
              (throw (ex-info "Invalid call-shape budget" {:kind :call-shape-options})))
          [_ state] (visit node {} {:remaining nodes :visited 0 :constructors 0 :obligations []} depth)
          obligations (:obligations state) counts (frequencies (map :status obligations))

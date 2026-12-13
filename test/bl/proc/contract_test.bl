@@ -4,12 +4,12 @@
 (defserver guarded
  (init [observer] (Process/put :contract-observer observer) (ok 3))
  (handle-call [:take n] [_ balance] :when (and (int? n) (> n 0) (<= n balance))
-  (erlang/send (Process/get :contract-observer) :entered)
+  (ec.runtime.process/send (Process/get :contract-observer) :entered)
   (reply :taken (- balance n)))
  (handle-cast {:amount n} [balance] :when (and (int? n) (> n 0))
-  (erlang/send (Process/get :contract-observer) :entered) (noreply (+ balance n)))
+  (ec.runtime.process/send (Process/get :contract-observer) :entered) (noreply (+ balance n)))
  (handle-info [:notice value] [balance] :when (string? value)
-  (erlang/send (Process/get :contract-observer) :entered) (noreply balance)))
+  (ec.runtime.process/send (Process/get :contract-observer) :entered) (noreply balance)))
 
 (ps/extend-clause! :contract-probe
  (fn [_ _] {:clauses '[(handle-call [:contributed n] [_ state] :when (int? n) (reply n state))]}))
@@ -92,8 +92,8 @@
                   (let [balance (:balance @sys)
                         predicted (contract/admit? c :call [:take n] balance)
                         actual (try
-                                 (Process/put :contract-observer (erlang/self))
-                                 (let [result (erlang/apply guarded :handle_call (list [:take n] nil balance))]
+                                 (Process/put :contract-observer (ec.runtime.process/self))
+                                 (let [result (ec.runtime.invoke/apply guarded :handle_call (list [:take n] nil balance))]
                                   {:accepted true :balance (elem result 2)})
                                  (catch _ {:accepted false :balance balance})
                                  (finally (Process/delete :contract-observer)))

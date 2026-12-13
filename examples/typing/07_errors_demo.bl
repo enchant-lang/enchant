@@ -6,7 +6,7 @@
 
 (ns typing-demo-07
   (:require [typed] [errors] [deferred] [termination] [promote]
-            [deodorant]))
+            [ec.code.smell]))
 
 (println "── P11: five error archetypes, one rendering ──")
 
@@ -50,7 +50,7 @@
 (println (errors/render "t.bl" src4 w4))
 
 ; ── 5. smell promotion report (promote) ───────────────────────────────
-(deodorant/defsmell eq-zero→zero? :idiomatic (= ?x 0) => (zero? ?x)
+(ec.code.smell/defsmell eq-zero→zero? :idiomatic (= ?x 0) => (zero? ?x)
                     :needs '{?x int})
 (def src5 "(ns s)\n(defn g [x] (= x 0))")
 (def r5 (promote/report src5))

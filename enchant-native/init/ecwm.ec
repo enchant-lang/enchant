@@ -35,7 +35,7 @@
 (defn- read-sys-telemetry []
   (let [ram-pct
         (try
-          (let [txt (ec.fs/read "/proc/meminfo")
+          (let [txt (ec.io.fs/read "/proc/meminfo")
                 lines (str/split txt "\n")
                 get-kb (fn [prefix]
                          (let [l (first (filter (fn [x] (str/starts-with? x prefix)) lines))]
@@ -49,7 +49,7 @@
           (catch _ 15))
         cpu-pct
         (try
-          (let [la (ec.fs/read "/proc/loadavg")
+          (let [la (ec.io.fs/read "/proc/loadavg")
                 tok (first (remove str/blank? (str/split la " ")))
                 v (try (read-string tok) (catch _ 0.1))]
             (min 100 (int (* v 40))))
@@ -432,7 +432,7 @@
         (blit-surface-tree! state-atom fb fd c child-id dx dy clip-x clip-y clip-w clip-h now-ms)))))
 
 (defn- render-frame! [state-atom fb now-ms]
-  (let [t0 (ec.time/monotonic)
+  (let [t0 (ec.core.time/monotonic)
         st @state-atom
         vw (:width st)
         vh (:height st)
@@ -502,7 +502,7 @@
 
     ;; 5. Record frame & shader benchmarks
     (let [stats (ec.gfx/stats fb)
-          dt-us (* (max 1 (- (ec.time/monotonic) t0)) 1000)]
+          dt-us (* (max 1 (- (ec.core.time/monotonic) t0)) 1000)]
       (swap! state-atom assoc
         :last-shader-us (:shader-us stats)
         :last-blit-us   (:blit-us stats)
@@ -563,13 +563,13 @@
           (doseq [[cid _] clients] (ec.ws/send-text cid scene)))
         (when (not= shell (:last-shell-frame st))
           (swap! state-atom assoc :last-shell-frame shell)
-          (let [packet (ec.json/encode shell)]
+          (let [packet (ec.data.json/encode shell)]
             (doseq [[cid _] clients] (ec.ws/send-text cid packet))))))))
 
 (defn- send-full-textures! [state-atom cid]
   (let [st @state-atom]
     (ec.ws/send-text cid (scene-json st))
-    (ec.ws/send-text cid (ec.json/encode (shell/web-frame st)))
+    (ec.ws/send-text cid (ec.data.json/encode (shell/web-frame st)))
     (doseq [[wid w] (:windows st)]
       (let [c (get-in st [:clients (:fd w)])
             surf (get-in c [:surfaces (:surf-id w)])
@@ -675,7 +675,7 @@
   (let [fb (ec.gfx/create 1440 900)
         cfg sh/default-shader-cfg
         iters 60
-        t0 (ec.time/monotonic)]
+        t0 (ec.core.time/monotonic)]
     (dotimes [i iters]
       (let [tm (* i 0.05)]
         (sh/render-backdrop! fb 1440 900 tm :dusk cfg)
@@ -686,7 +686,7 @@
         (sh/render-glass-pill! fb 1022 8 406 38 14 :dusk cfg false)
         (ec.gfx/shader fb :radial-gauge 1032 15 24 24 {:pct 0.42 :fg 0xff38bdf8 :track 0x33ffffff :thick 3.0})
         (sh/render-post-process! fb 1440 900 :dusk cfg)))
-    (let [dt (max 1 (- (ec.time/monotonic) t0))
+    (let [dt (max 1 (- (ec.core.time/monotonic) t0))
           stats (ec.gfx/stats fb)
           ms-per-frame (/ (* dt 1.0) iters)
           fps (int (/ 1000.0 ms-per-frame))]
@@ -696,7 +696,7 @@
     ;; Interactive cached-backdrop benchmark (typical input/scroll/window frame)
     (sh/render-backdrop! fb 1440 900 0.5 :night cfg)
     (ec.gfx/save-backdrop fb)
-    (let [t1 (ec.time/monotonic)]
+    (let [t1 (ec.core.time/monotonic)]
       (dotimes [_ iters]
         (ec.gfx/restore-backdrop fb)
         (sh/render-focus-aura! fb 20 64 900 816 :night cfg)
@@ -704,7 +704,7 @@
         (sh/render-glass-pill! fb 534 8 372 38 14 :night cfg false)
         (sh/render-glass-pill! fb 1022 8 406 38 14 :night cfg false)
         (ec.gfx/shader fb :radial-gauge 1032 15 24 24 {:pct 0.42 :fg 0xff38bdf8 :track 0x33ffffff :thick 3.0}))
-      (let [dt2 (max 1 (- (ec.time/monotonic) t1))
+      (let [dt2 (max 1 (- (ec.core.time/monotonic) t1))
             stats2 (ec.gfx/stats fb)
             ms2 (/ (* dt2 1.0) iters)
             fps2 (int (/ 1000.0 ms2))]
@@ -809,7 +809,7 @@
           rfb-fd (if-let [p (vnc-port)] (ec.rfb/listen p) -1)
           ws-fd  (if-let [p (ws-port)] (ec.ws/listen p) -1)
           rpc-fd (try (ec.unix/listen (wm-rpc-path)) (catch _ -1))
-          now0 (ec.time/monotonic)
+          now0 (ec.core.time/monotonic)
           state-atom (atom {:width w :height h
                             :start-ms now0
                             :theme :night
@@ -842,12 +842,12 @@
                             :loom (loom/init)
                             :work-x 0
                             :dirty? true})
-          host-input {:pointer (fn [ev] (handle-pointer! state-atom ev (ec.time/monotonic)))
+          host-input {:pointer (fn [ev] (handle-pointer! state-atom ev (ec.core.time/monotonic)))
                       :pointer-leave (fn []
                                        (send-leave-ptr-win! state-atom)
                                        (swap! state-atom assoc :ptr-in? false :cursor-dirty? true
                                               :hover nil :dirty? (or (some? (:hover @state-atom)) (:dirty? @state-atom))))
-                      :key (fn [ev] (handle-key! state-atom ev (ec.time/monotonic)))
+                      :key (fn [ev] (handle-key! state-atom ev (ec.core.time/monotonic)))
                       :leave-keys (fn [] (release-keys! state-atom))
                       :keymap (fn [ev] (wl/set-keymap! state-atom (:fd ev) (:size ev)))
                       :mods (fn [ev] (host-mods! state-atom ev))
@@ -875,7 +875,7 @@
                                (keys (:clients st))
                                (map :fd (vals (:rfb-clients st)))
                                (map :fd (vals (:ws-clients st)))))
-              now-a (ec.time/monotonic)
+              now-a (ec.core.time/monotonic)
               timeout (cond
                         (not (or (viewers? st) (seq (:ws-clients st)))) 250
                         (:rfb-pending? st) 2
@@ -885,7 +885,7 @@
                         :else (min 60 (or (host/wait-ms st now-a) 60)))
               ready (ec.os/poll fds timeout)
               ready? (fn [f] (some (fn [x] (= x f)) ready))
-              now (ec.time/monotonic)]
+              now (ec.core.time/monotonic)]
           ;; 0. Host display: input, resize, close
           (when (and hfd (ready? hfd))
             (host/pump! state-atom host-input))

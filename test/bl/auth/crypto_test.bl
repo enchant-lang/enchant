@@ -121,4 +121,4 @@
            (c/public-of (hex->bytes
              "99e87b0e9158531eeeb503ff15266e2b23c2a2507b138c9d1b1f2ab458df2d61"))))
     ;; and that a byte we read from the corpus is the expected length
-    (is (= 358 (erlang/byte_size raw)))))
+    (is (= 358 (ec.str/byte-size raw)))))

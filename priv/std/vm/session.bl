@@ -69,23 +69,23 @@
 ;; set by `bl.daemon/handle-in-vm` in the command's process: the realm it ran in
 (def REQUEST-REALM :vm_request_realm)
 
-(defn- live [] (erlang/apply :persistent_term :get (list PT-LIVE {})))
+(defn- live [] (ec.runtime.invoke/apply :persistent_term :get (list PT-LIVE {})))
 
 (defn- update-live!
   "Replace the live table with `(f table)` under one lock. Rare: a start, a stop,
    or a session's first request in a realm it had not used."
   [f]
-  (let [lock (tuple LIVE-LOCK (erlang/self)) nodes (to-list [(erlang/node)])]
-    (erlang/apply :global :set_lock (list lock nodes))
-    (try (erlang/apply :persistent_term :put (list PT-LIVE (f (live))))
-      (finally (erlang/apply :global :del_lock (list lock nodes))))))
+  (let [lock (tuple LIVE-LOCK (ec.runtime.process/self)) nodes (to-list [(ec.runtime.system/node)])]
+    (ec.runtime.invoke/apply :global :set_lock (list lock nodes))
+    (try (ec.runtime.invoke/apply :persistent_term :put (list PT-LIVE (f (live))))
+      (finally (ec.runtime.invoke/apply :global :del_lock (list lock nodes))))))
 
 (defn- session-key
   "The session this process serves: the one its connection bound, else the one
    started last."
   []
-  (let [k (erlang/get PD-SESSION)]
-    (if (= k :undefined) (erlang/apply :persistent_term :get (list PT-CURRENT nil)) k)))
+  (let [k (ec.runtime.process/pdict-get PD-SESSION)]
+    (if (= k :undefined) (ec.runtime.invoke/apply :persistent_term :get (list PT-CURRENT nil)) k)))
 
 (defn- cell [k] (:cell (get (live) k)))
 
@@ -95,23 +95,23 @@
    all does not."
   [k]
   (let [c (cell k)]
-    (if (some? c) (= 1 (erlang/apply :atomics :get (list c 2))) (some? k))))
+    (if (some? c) (= 1 (ec.runtime.invoke/apply :atomics :get (list c 2))) (some? k))))
 
 (defn- set-draining! [k on]
-  (when-let [c (cell k)] (erlang/apply :atomics :put (list c 2 (if on 1 0)))))
+  (when-let [c (cell k)] (ec.runtime.invoke/apply :atomics :put (list c 2 (if on 1 0)))))
 
 (defn- pending-requests
   "Requests in flight that session `k` must wait for: every request the VM counts
    (`idle/running`) except those another live session accepted."
   [k]
-  (let [others (reduce + 0 (map (fn [e] (erlang/apply :atomics :get (list (:cell e) 1)))
+  (let [others (reduce + 0 (map (fn [e] (ec.runtime.invoke/apply :atomics :get (list (:cell e) 1)))
                                 (vals (dissoc (live) k))))]
     (max 0 (- (idle/running) others))))
 
 (defn- note-realm!
   "Remember that a request of session `k` ran in the realm at `root`."
   [k root]
-  (when (and (some? k) (erlang/is_binary root))
+  (when (and (some? k) (ec.core.type/binary? root))
     (let [e (get (live) k)]
       (when (and (some? e) (not (contains? (:realms e) root)))
         (update-live! (fn [m] (if (contains? m k) (update-in m [k :realms] conj root) m)))))))
@@ -129,17 +129,17 @@
 (defn- register-session! [k root]
   ;; cell slots: 1 the requests it accepted, 2 its draining flag, 3 booting
   ;; (`await-boot!`): set until `boot-realm-services!` has returned
-  (let [c (erlang/apply :atomics :new (list 3 (to-list [(tuple :signed false)])))]
-    (erlang/apply :atomics :put (list c 3 1))
+  (let [c (ec.runtime.invoke/apply :atomics :new (list 3 (to-list [(tuple :signed false)])))]
+    (ec.runtime.invoke/apply :atomics :put (list c 3 1))
     (update-live! (fn [m] (assoc m k {:cell c
-                                      :root root :started-at (erlang/system_time :second)
+                                      :root root :started-at (ec.core.time/system-time :second)
                                       :realms #{} :primary (empty? m)})))))
 
 (def ^:private BOOT-POLL-MS 2)
 (def ^:private BOOT-WAIT-MS 360000)
 
 (defn- boot-done! [k]
-  (when-let [c (cell k)] (erlang/apply :atomics :put (list c 3 0))))
+  (when-let [c (cell k)] (ec.runtime.invoke/apply :atomics :put (list c 3 0))))
 
 (defn- await-boot!
   "Hold a command that arrived while session `k` was still starting its services
@@ -156,7 +156,7 @@
   [k]
   (when-let [c (cell k)]
     (loop [waited 0]
-      (when (and (= 1 (erlang/apply :atomics :get (list c 3))) (< waited BOOT-WAIT-MS))
+      (when (and (= 1 (ec.runtime.invoke/apply :atomics :get (list c 3))) (< waited BOOT-WAIT-MS))
         (Process/sleep BOOT-POLL-MS)
         (recur (+ waited BOOT-POLL-MS))))))
 
@@ -171,9 +171,9 @@
 (defn- put-if-absent!
   "Put `v` at `key` unless another session already holds it. Returns whether it did."
   [key v]
-  (if (some? (erlang/apply :persistent_term :get (list key nil)))
+  (if (some? (ec.runtime.invoke/apply :persistent_term :get (list key nil)))
     false
-    (do (erlang/apply :persistent_term :put (list key v)) true)))
+    (do (ec.runtime.invoke/apply :persistent_term :put (list key v)) true)))
 
 (defn- stop-flag
   "The flag a stop of session `k` raises. The foreground loop (`vm.client`) waits on
@@ -182,11 +182,11 @@
   [k]
   (if (primary? k) (tuple :vm_session :stop) (tuple :vm_session :stop k)))
 
-(defn- request-stop! [k] (erlang/apply :persistent_term :put (list (stop-flag k) true)))
+(defn- request-stop! [k] (ec.runtime.invoke/apply :persistent_term :put (list (stop-flag k) true)))
 
 (defn- erase-if-mine! [key v]
-  (when (and (some? v) (= v (erlang/apply :persistent_term :get (list key nil))))
-    (erlang/apply :persistent_term :erase (list key))))
+  (when (and (some? v) (= v (ec.runtime.invoke/apply :persistent_term :get (list key nil))))
+    (ec.runtime.invoke/apply :persistent_term :erase (list key))))
 (defn- pending! [conn-send id]
  (conn-send (wire/stderr id 0 "bl realm: retirement pending; release consumers and retry\n"))
  (conn-send (wire/exit id 1)))
@@ -217,8 +217,8 @@
    parses it, so a member list is the same bytes whoever asks."
   [root]
   (let [id (:id (vm.spec/read root))
-        now (erlang/system_time :second)]
-    (apply str (map (fn [m] (str (erlang/list_to_binary (erlang/pid_to_list (:pid m))) " " (name (or (:role m) :unknown))
+        now (ec.core.time/system-time :second)]
+    (apply str (map (fn [m] (str (ec.data.bytes/from-iolist (ec.runtime.process/id-chars (:pid m))) " " (name (or (:role m) :unknown))
                                  " " (max 0 (- now (or (:since m) now))) "\n"))
                     (owner/members id)))))
 
@@ -249,14 +249,14 @@
 
 (defn- status-text [k]
   (let [e (get (live) k)
-        root (if e (:root e) (erlang/apply :persistent_term :get (list PT-ROOT nil)))]
+        root (if e (:root e) (ec.runtime.invoke/apply :persistent_term :get (list PT-ROOT nil)))]
     (if (nil? root)
       (shared-status-text k)
       (sdk-call "vm.inspect" "render-text"
         (list (sdk-call "vm.inspect" "model"
                 (list {:root root
                        :started-at (if e (:started-at e)
-                                       (erlang/apply :persistent_term :get (list PT-STARTED nil)))})))))))
+                                       (ec.runtime.invoke/apply :persistent_term :get (list PT-STARTED nil)))})))))))
 
 (defn- control-handler [frame conn-send]
   ;; frame = {:control id op} where op ∈ #{:status :stop} or {:close root}
@@ -272,18 +272,18 @@
       (= op :realms)
       (do (conn-send (wire/stdout id 0 (str (join "\n" (session-realms k)) "\n")))
           (conn-send (wire/exit id 0)))
-      (and (erlang/is_tuple op) (= :close (elem op 0)))
+      (and (ec.core.type/tuple? op) (= :close (elem op 0)))
       (let [root (elem op 1) result (realm/close root)]
        (if (= :waiting (:status result)) (pending! conn-send id)
         (do (conn-send (wire/stdout id 0 (str "bl realm: closed " root "\n")))
             (conn-send (wire/exit id 0)))))
-      (and (erlang/is_tuple op) (= :members (elem op 0)))
+      (and (ec.core.type/tuple? op) (= :members (elem op 0)))
       (do (conn-send (wire/stdout id 0 (members-text (elem op 1))))
           (conn-send (wire/exit id 0)))
-      (and (erlang/is_tuple op) (= :show (elem op 0)))
+      (and (ec.core.type/tuple? op) (= :show (elem op 0)))
       (do (conn-send (wire/stdout id 0 (show-text (elem op 1))))
           (conn-send (wire/exit id 0)))
-      (and (erlang/is_tuple op) (= :restart (elem op 0)))
+      (and (ec.core.type/tuple? op) (= :restart (elem op 0)))
       (if (draining? k) (pending! conn-send id)
        (let [root (elem op 1) result (realm/close root)]
         (if (= :waiting (:status result)) (pending! conn-send id)
@@ -315,12 +315,12 @@
       ;; this accepted request or it observes draining before any command effect.
       (idle/begin!)
       (let [c (cell k)
-            _ (when c (erlang/apply :atomics :add (list c 1 1)))
+            _ (when c (ec.runtime.invoke/apply :atomics :add (list c 1 1)))
             ;; The request's custody is released once: here, or by the connection's
             ;; watcher when it had to end this process (vm.net `arm-cancel!`).
             claim (net/new-claim)
             release (fn []
-                      (when c (erlang/apply :atomics :sub (list c 1 1)))
+                      (when c (ec.runtime.invoke/apply :atomics :sub (list c 1 1)))
                       (idle/end!))
             result (try
                     (if (draining? k) :retirement-pending (dispatch-command frame conn-send claim release))
@@ -329,7 +329,7 @@
                         (release)
                         ;; the watcher holds the claim: it is ending this process
                         ;; and releases the request itself
-                        (erlang/apply :timer :sleep (list :infinity)))))]
+                        (ec.runtime.invoke/apply :timer :sleep (list :infinity)))))]
        ;; The terminal frame commits after releasing request custody. A client
        ;; that immediately stops after receiving it must not see stale in-flight
        ;; work from this already-completed request.
@@ -350,7 +350,7 @@
                  (do (conn-send (wire/heartbeat id)) (recur))))))))
 
 (defn stop-heartbeat [pid]
-  (erlang/send pid :stop)
+  (ec.runtime.process/send pid :stop)
   :ok)
 
 (defn await-command
@@ -361,12 +361,12 @@
    own: the command runs in `child`, so nothing it does can starve this receive,
    and a request no longer pays a process start for its liveness frames."
   [child conn-send id interval-ms]
-  (let [mref (erlang/apply :erlang :monitor (list :process child))]
+  (let [mref (ec.runtime.invoke/apply :ec.runtime.process :watch (list :process child))]
     (loop []
       (receive
-        [:command-done code] (do (erlang/apply :erlang :demonitor (list mref (list :flush))) code)
-        :client_gone (do (erlang/apply :erlang :demonitor (list mref (list :flush)))
-                         (erlang/exit child :client_gone)
+        [:command-done code] (do (ec.runtime.invoke/apply :ec.runtime.process :unwatch (list mref (list :flush))) code)
+        :client_gone (do (ec.runtime.invoke/apply :ec.runtime.process :unwatch (list mref (list :flush)))
+                         (ec.runtime.process/exit child :client_gone)
                          :cancelled)
         ; the command's process ended without answering (an exit the try did not see)
         [:DOWN _r :process _p reason]
@@ -391,12 +391,12 @@
             (let [_loaded (BeamLisp.Loader/ensure_loaded "bl.daemon")
                   handler (BeamLisp.Env/fetch! "bl.daemon" "handle-in-vm")
                   r (handler argv cwd env)]
-              (if (erlang/is_integer r) r 0))
+              (if (ec.core.type/integer? r) r 0))
             (catch e
               (do (conn-send (wire/stderr id 999999 (str "bl: " (ex-message e) "\n"))) 1)))]
     ;; before the answer, so a client that has it can ask which realms this
     ;; session has open
-    (try (note-realm! k (erlang/get REQUEST-REALM)) (catch e nil))
+    (try (note-realm! k (ec.runtime.process/pdict-get REQUEST-REALM)) (catch e nil))
     r))
 
 (defn- dispatch-command [frame conn-send claim release]
@@ -407,10 +407,10 @@
         cwd (:cwd m)
         env (or (:env m) {})]
     ;; the command's stdout becomes :stdout frames on conn, through a group leader
-    (let [worker (erlang/self)
+    (let [worker (ec.runtime.process/self)
           proxy (io/start-with-send conn-send id)
-          prev-gl (erlang/group_leader)]
-      (erlang/group_leader proxy worker)
+          prev-gl (ec.runtime.process/io-leader)]
+      (ec.runtime.process/io-leader proxy worker)
       (net/arm-cancel!
         {:claim claim
          ;; after the watcher ended this process: what its finally would have done
@@ -424,7 +424,7 @@
       (let [code (try
                    (run-command argv cwd env conn-send id)
                    (finally
-                     (erlang/group_leader prev-gl worker)))]
+                     (ec.runtime.process/io-leader prev-gl worker)))]
         (io/finish proxy)
         code))))
 
@@ -446,8 +446,8 @@
   (let [primary (primary? k)]
     (when (some? root)
       (note-realm! k (:root (realm/open root)))
-      (when primary (erlang/apply :persistent_term :put (list PT-ROOT root))))
-    (when primary (erlang/apply :persistent_term :put (list PT-STARTED (erlang/system_time :second))))))
+      (when primary (ec.runtime.invoke/apply :persistent_term :put (list PT-ROOT root))))
+    (when primary (ec.runtime.invoke/apply :persistent_term :put (list PT-STARTED (ec.core.time/system-time :second))))))
 
 (defn- busy?
   "Whether anything besides a running request is using this VM: a route a project
@@ -456,7 +456,7 @@
    `idle/FURNITURE-ROLES`). Either keeps it alive: a VM that serves a name or runs
    a job is not idle however quiet your terminal is."
   [k]
-  (let [pid (erlang/list_to_integer (erlang/apply :os :getpid (list)))
+  (let [pid (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list)))
         mine (idle/serving-claims (ports/list-claims) pid)
         vms (mgr/list-vms)]
     (or (draining? k) (> (count mine) 0)
@@ -502,8 +502,8 @@
    ;; scheduler it will never serve. The listener accepts at once, but a request
    ;; that arrives before the services are up waits on the manager like any other.
    (let [shared (= true (get opts :shared))
-         k (erlang/make_ref)
-         handler (fn [frame conn-send] (erlang/put PD-SESSION k) (request-handler frame conn-send))
+         k (ec.runtime.process/make-ref)
+         handler (fn [frame conn-send] (ec.runtime.process/pdict-put PD-SESSION k) (request-handler frame conn-send))
          r (cond
              (and shared (= (paths/build-id) paths/SRC-BUILD))
              {:error :shared-needs-a-build}
@@ -515,7 +515,7 @@
                          (when-not (contains? l :ok) (unregister-session! k))
                          l)))]
      (if (contains? r :ok)
-       (do (erlang/apply :persistent_term :put (list PT-CURRENT k))
+       (do (ec.runtime.invoke/apply :persistent_term :put (list PT-CURRENT k))
            ;; a command's stderr is the client's stderr, as it is in a cold run
            (io/install-stderr-router!)
            ;; the flag is the VM's (the manager reads it); a session that did not set
@@ -546,8 +546,8 @@
   [root]
   (let [pd (:ports (spec/read root))
         ui (if (map? pd) (get pd :ui) nil)]
-    (cond (erlang/is_integer ui) ui
-          (and (map? ui) (erlang/is_integer (get ui :port))) (get ui :port)
+    (cond (ec.core.type/integer? ui) ui
+          (and (map? ui) (ec.core.type/integer? (get ui :port))) (get ui :port)
           :else nil)))
 
 (defn- start-ui
@@ -568,7 +568,7 @@
               token (if (and ep (File/exists? (:token ep))) (File/read! (:token ep)) nil)]
           (sdk-call "vm.http" "serve"
             (list port {:root root :tree-id (paths/tree-id root)
-                        :token token :started-at (erlang/system_time :second)})))))
+                        :token token :started-at (ec.core.time/system-time :second)})))))
     (catch e nil))))
 
 (defn- publish-self!
@@ -599,7 +599,7 @@
      (erase-if-mine! PT-IDLE (:idle e))
      (when (:record e) (registry/retract! (:record e)))
      (erase-if-mine! PT-RECORD (:record e))
-     (when (:commands-only e) (erlang/apply :persistent_term :erase (list (tuple :vm_session :commands-only))))
-     (erlang/apply :persistent_term :erase (list (tuple :vm_session :stop k)))
+     (when (:commands-only e) (ec.runtime.invoke/apply :persistent_term :erase (list (tuple :vm_session :commands-only))))
+     (ec.runtime.invoke/apply :persistent_term :erase (list (tuple :vm_session :stop k)))
      (when (some? e) (unregister-session! k))
      (net/stop listener)))))

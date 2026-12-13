@@ -16,7 +16,7 @@
   (defn vector-box [m] [m])
   (defn vector-integer [m] (and (vector? m) (= 1 (count m)) (erlang/is_integer (first m))))")
 (defn- with-proof [action]
- (let [graph (g/prepare! {:application-id (str "source-budget-proof-" (erlang/unique_integer (list :positive)))
+ (let [graph (g/prepare! {:application-id (str "source-budget-proof-" (ec.runtime.system/unique-id (list :positive)))
                          :native-modules #{"erlang" "maps"} :sources {"guard.budget" SOURCE}})
        callback (fn [name] (g/with! graph
                    #(let [namespace (get (:mapping graph) "guard.budget")]

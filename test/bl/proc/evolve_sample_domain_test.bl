@@ -43,7 +43,7 @@
          (is (= 0 (old-calls)))
          (is (= 0 (new-calls))))
         (let [before (evolve/status owner)]
-         (doseq [value [(erlang/make_ref) (fn [] :not-data)]]
+         (doseq [value [(ec.runtime.process/make-ref) (fn [] :not-data)]]
           (is (= :message-domain-refused (:kind (evolve/request! owner 1 value)))))
          (is (= before (evolve/status owner)))
          (is (= 0 (old-calls)))

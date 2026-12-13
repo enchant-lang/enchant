@@ -3,7 +3,7 @@
  (:require [reload.generation :as g] [reload.public-binding-fixture :as sdk] [reload.public-binding-counter :as counter]))
 (defn- reason [action]
  (try (action) nil (catch error
-  (if (and (erlang/is_map error) (maps/is_key :original error))
+  (if (and (ec.core.type/map? error) (maps/is_key :original error))
    (maps/get :original error) (:kind (ex-data error))))))
 (defn- prepared []
  (g/prepare!

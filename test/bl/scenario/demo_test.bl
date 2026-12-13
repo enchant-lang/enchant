@@ -2,7 +2,7 @@
   (:require [scenario :as s] [scenario.demo :as demo] [scenario.runner.adapt :as adapt]
             [clojure.edn :as edn] [interop]))
 
-(def root (str "/tmp/bl-demo-" (erlang/unique_integer (list :positive))))
+(def root (str "/tmp/bl-demo-" (ec.runtime.system/unique-id (list :positive))))
 (defn fake-world [disposed]
   (let [n (atom 0)]
     {:kind :browser :open (fn [_] nil)

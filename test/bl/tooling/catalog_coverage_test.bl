@@ -120,7 +120,7 @@
 
 (deftest coverage-pct-matches-the-ratio
   (let [cov (c/coverage db)
-        expected (erlang/round (* 100.0 (/ (:shown cov) (:total cov))))]
+        expected (ec.core.number/round (* 100.0 (/ (:shown cov) (:total cov))))]
     (is (= (:pct cov) expected))))
 
 ;; ── per-module breakdown ────────────────────────────────────────────

@@ -1,12 +1,12 @@
 ;; test/ec/grand_unified_test.ec — End-to-end tests for the Grand Unified Suite:
-;; reducers/fold-avx2, ec.repl.core/install!, and Loom coreutils (ecgrep, ecjq, ecdiff, ecwatch).
+;; reducers/fold-avx2, ec.dev.repl.core/install!, and Loom coreutils (ecgrep, ecjq, ecdiff, ecwatch).
 (ns test.ec.grand-unified
   (:require [clojure.core.reducers :as r]
             [clojure.data :as data]
             [clojure.edn :as edn]
             [cheshire.core :as json]
-            [ec.watch :as watch]
-            [ec.repl.core :as repl-core]))
+            [ec.dev.watch :as watch]
+            [ec.dev.repl.core :as repl-core]))
 
 (defn assert-eq [label expected actual]
   (when (not= expected actual)
@@ -17,14 +17,14 @@
     (throw (str "FAIL [" label "]: expected truthy, got " (pr-str v)))))
 
 ;; 1. Phase 1: clojure.core.reducers/fold-avx2 -> 8-core L1-tiled AVX2 auto-dispatch
-(let [buf (ec.simd/alloc-ramp 100000 0.0 1.0 0)
+(let [buf (ec.compute.simd/alloc-ramp 100000 0.0 1.0 0)
       res (r/fold-avx2 buf '(-> x (* 2.0) (+ 3.0) (* 0.5) (+ 1.0) (clamp 0.0 50000.0)))]
-  (ec.simd/free buf)
+  (ec.compute.simd/free buf)
   (assert-true "reducers/fold-avx2 runs AVX2" (:avx2? res))
   (assert-true "reducers/fold-avx2 positive sum" (> (:sum res) 1.0e8)))
 
-;; 2. Phase 2: ec.repl.core/install! symbol exists and is callable
-(assert-true "ec.repl.core/install! is defined" (fn? repl-core/install!))
+;; 2. Phase 2: ec.dev.repl.core/install! symbol exists and is callable
+(assert-true "ec.dev.repl.core/install! is defined" (fn? repl-core/install!))
 
 ;; 3. Phase 3: Structural diff (ecdiff core logic via clojure.data/diff + clojure.edn)
 (let [a (edn/read-string "{:name \"enchant\" :v 1 :tags [:fast :lisp]}")

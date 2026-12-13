@@ -19,12 +19,12 @@
 ; [1 | :tail] — the one shape `is_list/1` accepts and `length/1` refuses. Built
 ; from its external term format because the reader has no improper-cons literal.
 (defn- improper-list []
-  (erlang/binary_to_term
-    (erlang/list_to_binary (list 131 108 0 0 0 1 97 1 119 4 116 97 105 108))))
+  (ec.data.bytes/term-decode
+    (ec.data.bytes/from-iolist (list 131 108 0 0 0 1 97 1 119 4 116 97 105 108))))
 
 (defn- attr [mod key]
-  (some (fn [a] (when (= key (erlang/element 1 a)) (erlang/element 2 a)))
-        (erlang/apply mod :module_info (list :attributes))))
+  (some (fn [a] (when (= key (ec.core.tuple/element-at-1 1 a)) (ec.core.tuple/element-at-1 2 a)))
+        (ec.runtime.invoke/apply mod :module_info (list :attributes))))
 
 ; ── the ported suite ────────────────────────────────────────────────────────
 
@@ -39,9 +39,9 @@
   (is (= (list (BeamLisp.Vector/new (list :a 1)))
          (BeamLisp.CompilerData/eager_to_list {:a 1}))
       "a raw map becomes [key value] vectors, so a compiler dict is finite data")
-  (is (= (list (erlang/list_to_tuple (list 0 :a)) (erlang/list_to_tuple (list 1 :b)))
+  (is (= (list (ec.core.tuple/from-list (list 0 :a)) (ec.core.tuple/from-list (list 1 :b)))
          (BeamLisp.CompilerData/eager_map_indexed
-           (fn [i x] (erlang/list_to_tuple (list i x))) (list :a :b)))
+           (fn [i x] (ec.core.tuple/from-list (list i x))) (list :a :b)))
       "eager_map_indexed passes the INDEX first"))
 
 (deftest mapping-and-grouping-invoke-callbacks-once-in-source-order
@@ -78,7 +78,7 @@
          (BeamLisp.CompilerData/eager_mapcat (fn [x] (list x (+ x 1))) (list 1 3)))))
 
 (deftest improper-inputs-are-refused-before-invoking-callbacks
-  (is (erlang/is_list (improper-list))
+  (is (ec.core.type/list? (improper-list))
       "an improper cons is a valid list-shaped term — constructible before it is refused")
   (Process/put :compiler_effect false)
   (is (thrown-with-msg? "finite data"
@@ -102,7 +102,7 @@
          (try (BeamLisp.CompilerData/eager_map
                 (fn [x]
                   (Process/put :compiler_order (cons x (Process/get :compiler_order)))
-                  (if (= x 2) (erlang/apply :lists :nth (list 0 (list))) x))
+                  (if (= x 2) (ec.runtime.invoke/apply :lists :nth (list 0 (list))) x))
                 (list 1 2 3))
               :returned
               (catch FunctionClauseError e :function-clause)
@@ -111,7 +111,7 @@
   (is (= (list 2 1) (Process/get :compiler_order))
       "traversal stops at the raising element — 3 is never visited")
   (is (= :erlang-error
-         (try (BeamLisp.CompilerData/eager_map (fn [x] (erlang/error :boom)) (list 1))
+         (try (BeamLisp.CompilerData/eager_map (fn [x] (ec.core.condition/error :boom)) (list 1))
               :returned
               (catch ErlangError e :erlang-error)
               (catch e :other-class)))
@@ -125,7 +125,7 @@
 
 (deftest every-eager-entry-point-has-the-arity-the-compiler-calls
   (let [m :Elixir.BeamLisp.CompilerData
-        exported? (fn [f a] (erlang/apply :erlang :function_exported (list m f a)))]
+        exported? (fn [f a] (ec.runtime.invoke/apply :ec.runtime.invoke :exported? (list m f a)))]
     (is (exported? :binding_reference? 1))
     (is (exported? :simple_function_clause 1))
     (is (exported? :catch_stack_bindings 0))
@@ -158,7 +158,7 @@
     (is (some? installed) "the module is loaded from a beam")
     (is (= (File/read! seed) (File/read! installed))
         "the live module matches its immutable SDK floor")
-    (is (= 64 (erlang/byte_size hash))
+    (is (= 64 (ec.str/byte-size hash))
         "the beam carries a pinned source digest (an elixirc build has none)")
     (is (nil? (attr :Elixir.BeamLisp.CompilerData :bl_compiler_key))
         "a floor beam carries no generation key: the seed manifest claims it")
@@ -169,7 +169,7 @@
 (deftest a-fresh-exact-sdk-tool-loads-the-same-floor-beam
   (let [root (BeamLisp/cwd)
         probe (Path/join (System/tmp_dir!)
-                (str "bl_seed_probe_" (erlang/unique_integer (list :positive)) ".bl"))
+                (str "bl_seed_probe_" (ec.runtime.system/unique-id (list :positive)) ".bl"))
         installed (unicode/characters_to_binary (code/which :Elixir.BeamLisp.CompilerData))
         hash (attr :Elixir.BeamLisp.CompilerData :bl_source_hash)]
     (File/write! probe
@@ -193,8 +193,8 @@
                        (Path/join sdk "bin/bl")))
             r (System/cmd tool
                 (to-list (list "--cold" "run" probe))
-                (to-list (list (erlang/list_to_tuple (list :cd root))
-                               (erlang/list_to_tuple (list :stderr_to_stdout true)))))
+                (to-list (list (ec.core.tuple/from-list (list :cd root))
+                               (ec.core.tuple/from-list (list :stderr_to_stdout true)))))
             out (elem r 0)
             code (elem r 1)]
         (is (= 0 code) (str "a fresh bin/bl boots and answers:\n" out))

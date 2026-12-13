@@ -32,21 +32,21 @@
   "The raw `ns_defs` row of the CURRENT env. Ward runs a file in a fork, so the row
    is under that fork's id, never `:global`."
   [ns]
-  (let [r (erlang/apply :ets :lookup (list :beam_lisp_vars (tuple (BeamLisp.Env/env_id) :ns_defs ns)))]
-    (if (empty? r) nil (erlang/element 2 (first r)))))
+  (let [r (ec.runtime.invoke/apply :ets :lookup (list :beam_lisp_vars (tuple (BeamLisp.Env/env_id) :ns_defs ns)))]
+    (if (empty? r) nil (ec.core.tuple/element-at-1 2 (first r)))))
 
 (defn- incremental-row? [ns]
   (let [row (ets-row ns)]
-    (and (tuple? row) (= 4 (erlang/tuple_size row))
+    (and (tuple? row) (= 4 (ec.core.tuple/size row))
          (= :"$definitions" (elem row 0))
          (= (count (BeamLisp.Env/ns_defs ns)) (elem row 2)))))
 
-(defn- flat-bytes [x] (* 8 (erlang/apply :erts_debug :flat_size (list x))))
+(defn- flat-bytes [x] (* 8 (ec.runtime.invoke/apply :erts_debug :flat_size (list x))))
 
 (defn- with-fixture
   "Compile the fixture to a temp dir, init it, run `f`, and remove every trace."
   [f]
-  (let [dir (str (System/tmp_dir!) "/bl_ns_defs_beam_" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/bl_ns_defs_beam_" (ec.runtime.system/unique-id (list :positive)))
         source #|(ns ns_defs_beam_fixture)
 (defn alpha [x] (+ x 1))
 (defn beta ([a] a) ([a b] (+ a b)))
@@ -54,7 +54,7 @@
 |]
     (try
       (BeamLisp.AOT/compile_source source (list (tuple :output_dir dir)))
-      (erlang/apply SHIM :__bl_init__ (list))
+      (ec.runtime.invoke/apply SHIM :__bl_init__ (list))
       (f dir)
       (finally
         (purge! SHIM)
@@ -65,8 +65,8 @@
 (deftest the-shim-carries-its-def-table
   (with-fixture
     (fn [_]
-      (is (erlang/function_exported SHIM :__bl_ns_defs__ 0) "the shim exports the table")
-      (let [t (erlang/apply SHIM :__bl_ns_defs__ (list))]
+      (is (ec.runtime.invoke/exported? SHIM :__bl_ns_defs__ 0) "the shim exports the table")
+      (let [t (ec.runtime.invoke/apply SHIM :__bl_ns_defs__ (list))]
         (is (map? t))
         (is (= #{"alpha" "beta" "gamma"} (set (keys t))))
         (is (= 2 (count (get t "beta"))) "a two-clause defn keeps both clauses")))))
@@ -81,7 +81,7 @@
 (deftest ns-defs-reads-through-the-reference
   (with-fixture
     (fn [_]
-      (is (= (erlang/apply SHIM :__bl_ns_defs__ (list)) (BeamLisp.Env/ns_defs NS)))
+      (is (= (ec.runtime.invoke/apply SHIM :__bl_ns_defs__ (list)) (BeamLisp.Env/ns_defs NS)))
       (is (some #(= NS %) (BeamLisp.Env/namespaces)) "namespaces/0 still finds it by key")
       (is (= {} (BeamLisp.Env/ns_defs "ns_defs_beam_never_defined"))
           "an unknown namespace is still the empty map"))))
@@ -98,8 +98,8 @@
           (is (= #{"alpha" "beta" "gamma" "delta"} (set (keys after)))
               "every earlier def survived the shim being replaced")
           (is (= (get before "beta") (get after "beta")) "and unchanged")
-          (is (= 7 (erlang/apply SHIM :delta (list 7))) "the new def answers through the shim")
-          (is (= 3 (erlang/apply SHIM :beta (list 1 2))) "so does an old one"))))))
+          (is (= 7 (ec.runtime.invoke/apply SHIM :delta (list 7))) "the new def answers through the shim")
+          (is (= 3 (ec.runtime.invoke/apply SHIM :beta (list 1 2))) "so does an old one"))))))
 
 (deftest undefine-removes-one-def-from-a-referenced-table
   (with-fixture
@@ -150,9 +150,9 @@
               (is (= base (BeamLisp.Env/ns_defs NS)))
               (add-identity! NS :delta)
               (is (= #{"alpha" "beta" "gamma" "delta"} (set (keys (BeamLisp.Env/ns_defs NS)))))
-              (is (= 7 (erlang/apply SHIM :delta (list 7))))
-              (is (= 3 (erlang/apply SHIM :beta (list 1 2))))
-              (is (not (erlang/function_exported SHIM :__bl_ns_defs__ 0)))))
+              (is (= 7 (ec.runtime.invoke/apply SHIM :delta (list 7))))
+              (is (= 3 (ec.runtime.invoke/apply SHIM :beta (list 1 2))))
+              (is (not (ec.runtime.invoke/exported? SHIM :__bl_ns_defs__ 0)))))
           (is (= (tuple :"$beam" PROVIDER) (ets-row NS))
               "immutable parent metadata stays shared when only the callable shim changes")
           (is (= base (BeamLisp.Env/ns_defs NS)))
@@ -202,12 +202,12 @@
     (fn [_]
       (let [ns "ns_defs_beam_caller"
             mod (BeamLisp.Emit/module_for ns)
-            dir (str (System/tmp_dir!) "/bl_ns_defs_caller_" (erlang/unique_integer (list :positive)))
+            dir (str (System/tmp_dir!) "/bl_ns_defs_caller_" (ec.runtime.system/unique-id (list :positive)))
             source "(ns ns_defs_beam_caller) (defn target [] (ns_defs_beam_fixture/alpha 5)) (defn unrelated [] (erlang/length '(1 2)))"
             expected (tuple ns "target")]
         (try
           (BeamLisp.AOT/compile_source source (list (tuple :output_dir dir)))
-          (erlang/apply mod :__bl_init__ (list))
+          (ec.runtime.invoke/apply mod :__bl_init__ (list))
           (let [before (BeamLisp.Env/callers_of NS "alpha")]
             (is (some (fn [x] (= expected x)) before))
             (is (not (some (fn [x] (= (tuple ns "unrelated") x)) before)))
@@ -245,7 +245,7 @@
 (deftest cold-initializer-self-defvar-keeps-declarations-and-live-overlay
   (let [ns "ns_defs_beam_cold"
         mod (BeamLisp.Emit/module_for ns)
-        dir (str (System/tmp_dir!) "/bl_ns_defs_cold_" (erlang/unique_integer (list :positive)))
+        dir (str (System/tmp_dir!) "/bl_ns_defs_cold_" (ec.runtime.system/unique-id (list :positive)))
         seen (atom 0)
         source "(ns ns_defs_beam_cold) (defn alpha [x] (+ x 1)) (def boot (do (swap! (BeamLisp.Env/fetch! \"ns_defs_beam_probe\" \"seen\") (fn [n] (+ n 1))) (BeamLisp/eval \"(ns ns_defs_beam_cold) (defn late [x] (+ x 10))\") :ready))"]
     (try
@@ -263,14 +263,14 @@
           (is (= (tuple :module (elem image 0))
                  (code/load_binary (elem image 0) (String/to_charlist (elem image 1)) (elem image 2)))))
         (reset! seen 0)
-        (erlang/apply mod :__bl_init__ (list))
+        (ec.runtime.invoke/apply mod :__bl_init__ (list))
         (is (= 1 @seen) "one initializer execution during this cold replay")
         (is (= :ready (BeamLisp.Env/fetch! ns "boot")))
         (is (contains? (BeamLisp.Env/ns_defs ns) "alpha"))
         (is (contains? (BeamLisp.Env/ns_defs ns) "late"))
         (is (incremental-row? ns) "self-defvar preserves the counted live table")
-        (is (= 4 (erlang/apply mod :alpha (list 3))))
-        (is (= 13 (erlang/apply mod :late (list 3))))
+        (is (= 4 (ec.runtime.invoke/apply mod :alpha (list 3))))
+        (is (= 13 (ec.runtime.invoke/apply mod :late (list 3))))
         (doseq [image images] (purge! (elem image 0))))
       (finally
         (doseq [name ["alpha" "late" "boot"]] (BeamLisp.Env/undefine_var ns name))

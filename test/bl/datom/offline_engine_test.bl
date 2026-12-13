@@ -1,10 +1,10 @@
 (ns datom.offline-engine-test
  (:require [datom.offline.engine :as engine] [datom.offline.fs :as fs]
            [datom.offline.layout :as l] [datom.store-fjall :as fj] [datom.store :as s]))
-(def marker (erlang/term_to_binary {:version 1 :job (l/digest :fixture-job)}))
+(def marker (ec.data.bytes/term-encode {:version 1 :job (l/digest :fixture-job)}))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn native-refused? [value]
- (and (erlang/is_tuple value) (= 2 (erlang/tuple_size value)) (= :error (elem value 0))))
+ (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :error (elem value 0))))
 (defn fixture []
  (let [source (fj/open-fresh) root (fs/claim! (s/fresh-path ".offline-engine") {:create true})]
   (try

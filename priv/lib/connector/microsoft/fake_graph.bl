@@ -46,7 +46,7 @@
 (def BLOB-TTL-MS 60000)
 (def ^:private SCOPE "https://graph.microsoft.com/.default")
 
-(defn- now [] (erlang/system_time :millisecond))
+(defn- now [] (ec.core.time/system-time :millisecond))
 (defn- err [code msg] {:error {:code code :message msg}})
 
 ;; ── pure state transitions (shared by commands and the seed) ────────────────
@@ -106,7 +106,7 @@
 
 (defn- item-json [did id it root-id]
   (let [content (or (:content it) "")]
-    (cond-> {"id" id "name" (:name it) "size" (erlang/byte_size content)
+    (cond-> {"id" id "name" (:name it) "size" (ec.str/byte-size content)
              "lastModifiedDateTime" (iso (:mt it))
              "eTag" (str "\"{" id "},v" (:version it) "\"")}
       (= id root-id) (assoc "root" {})

@@ -51,7 +51,7 @@
   ([] (full-schema nil))
   ([opts] (into (into (into [] files/schema) schema) (if (= true (:acl? opts)) acl/schema []))))
 
-(defn- now [] (erlang/system_time :millisecond))
+(defn- now [] (ec.core.time/system-time :millisecond))
 (defn feed-key [feed] [(:provider feed) (:namespace feed)])
 
 (defn- eid [db k]

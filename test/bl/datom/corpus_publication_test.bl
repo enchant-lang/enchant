@@ -4,7 +4,7 @@
 (def S [{:db/ident :vec :db/valueType :db.type/vector}
         {:db/ident :tag :db/valueType :db.type/string}])
 (defn rows []
- (filterv (fn [r] (and (= 9 (erlang/tuple_size r)) (tuple? (elem r 0))))
+ (filterv (fn [r] (and (= 9 (ec.core.tuple/size r)) (tuple? (elem r 0))))
           (ets/tab2list :datom_corpus_cache)))
 (defn assert-accounting []
  (let [entries (rows) stats (corpus/stats)]
@@ -12,17 +12,17 @@
   (is (= (reduce (fn [n r] (+ n (elem r 2))) 0 entries) (:bytes stats)))
   (is (>= (:bytes stats) 0))))
 (defn parallel [n f]
- (let [parent (erlang/self) token (env/capture)
+ (let [parent (ec.runtime.process/self) token (env/capture)
        children (mapv (fn [i]
-                   (let [pid (erlang/spawn
+                   (let [pid (ec.runtime.process/start
                               (fn []
                                (env/bind token)
                                (receive [:corpus-go] :ok)
-                               (try (f i) (erlang/send parent [:corpus-result :ok])
-                                    (catch e (erlang/send parent [:corpus-result [:error e]])))))]
-                    [pid (erlang/monitor :process pid)])) (range n))]
+                               (try (f i) (ec.runtime.process/send parent [:corpus-result :ok])
+                                    (catch e (ec.runtime.process/send parent [:corpus-result [:error e]])))))]
+                    [pid (ec.runtime.process/watch :process pid)])) (range n))]
   (try
-   (doseq [c children] (erlang/send (first c) [:corpus-go]))
+   (doseq [c children] (ec.runtime.process/send (first c) [:corpus-go]))
    (doseq [_ children]
     (is (= :ok (receive [:corpus-result result] result (after 30000 :timeout)))))
    (doseq [_ children]
@@ -30,7 +30,7 @@
    (finally
     (doseq [c children]
      (when (Process/alive? (first c)) (Process/exit (first c) :kill))
-     (erlang/demonitor (second c) (list :flush)))))))
+     (ec.runtime.process/unwatch (second c) (list :flush)))))))
 
 (deftest artifact-promotion-accounts-for-all-retained-artifacts
  (corpus/forget!)
@@ -81,14 +81,14 @@
  (let [c (d/connect S)]
   (try
    (d/transact! c [{:db/id -1 :vec (v/embedding [1.0 0.0])}])
-   (let [owner (erlang/whereis :datom-corpus-cache-owner)]
+   (let [owner (ec.runtime.process/lookup :datom-corpus-cache-owner)]
     (when (not= :undefined owner) (Agent/stop owner :normal 30000)))
    (let [db (d/db c)]
     (parallel 1 (fn [_] (corpus/column db :vec)))
     (let [owner (ets/info :datom_corpus_cache :owner)]
      (is (Process/alive? owner))
-     (is (= owner (erlang/whereis :datom-corpus-cache-owner)))
-     (is (not= (erlang/self) owner))
+     (is (= owner (ec.runtime.process/lookup :datom-corpus-cache-owner)))
+     (is (not= (ec.runtime.process/self) owner))
      (is (= 1 (count (corpus/column db :vec))))))
    (finally (d/close! c)))))
 

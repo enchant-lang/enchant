@@ -76,7 +76,7 @@
             ["authorization_servers" "scopes_supported"])))
 
 (defn- quoted-header [value]
-  (when (or (not (string? value)) (> (erlang/byte_size value) 2048)
+  (when (or (not (string? value)) (> (ec.str/byte-size value) 2048)
             (Regex/match? (Regex/compile! "[\\x00-\\x1f\\x7f]") value))
     (throw (ex-info "mcp: invalid challenge parameter" {:kind :invalid-config})))
   (str "\"" (-> value (String/replace "\\" "\\\\") (String/replace "\"" "\\\"")) "\""))

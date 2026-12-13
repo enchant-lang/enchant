@@ -4,7 +4,7 @@
  {:namespace namespace :revision revision :source text :file (str namespace ".bl")})
 (defn- provider [] (source 'provider 'v1 "(ns provider) (defn answer [x] (erlang/+ x 40)) (defn- secret [] 9)"))
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.HeaderImports." (erlang/unique_integer (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.HeaderImports." (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 (defn- kind-of [action] (try (action) nil (catch error (:kind (ex-data error)))))
 
 (deftest namespace-views-converge-on-selected-provider-identities

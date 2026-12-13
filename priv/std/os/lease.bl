@@ -8,60 +8,60 @@
  (receive
   [seen request caller :release] :when (= seen token)
    (do (BeamLisp.LazyMemo/nif_file_unlock resource)
-       (erlang/unlink owner) (erlang/demonitor watch (list :flush))
-       (erlang/send caller [request :ok]))
+       (ec.runtime.process/unlink owner) (ec.runtime.process/unwatch watch (list :flush))
+       (ec.runtime.process/send caller [request :ok]))
   [seen request caller [:transfer next]] :when (= seen token)
-   (if (and (erlang/is_pid next) (= (erlang/node next) (erlang/node)) (Process/alive? next))
-    (let [next-watch (erlang/monitor :process next)]
-     (when-not (= next owner) (erlang/link next) (erlang/unlink owner))
-     (erlang/demonitor watch (list :flush))
-     (erlang/send caller [request :ok])
+   (if (and (ec.runtime.process/process? next) (= (ec.runtime.system/node next) (ec.runtime.system/node)) (Process/alive? next))
+    (let [next-watch (ec.runtime.process/watch :process next)]
+     (when-not (= next owner) (ec.runtime.process/link next) (ec.runtime.process/unlink owner))
+     (ec.runtime.process/unwatch watch (list :flush))
+     (ec.runtime.process/send caller [request :ok])
      (recur resource next next-watch token))
-    (do (erlang/send caller [request {:error :invalid-lease-owner}])
+    (do (ec.runtime.process/send caller [request {:error :invalid-lease-owner}])
         (recur resource owner watch token)))
   [:DOWN ref _ _ _] :when (= ref watch) :ok
   [:EXIT _ _] (recur resource owner watch token)))
 
 (defn- keeper! [path owner token]
  (Process/flag :trap_exit true)
- (erlang/link owner)
- (let [watch (erlang/monitor :process owner)
+ (ec.runtime.process/link owner)
+ (let [watch (ec.runtime.process/watch :process owner)
        r (try (BeamLisp.LazyMemo/nif_file_lock path false true)
           (catch _ (tuple :error nil)))]
   (if (= :ok (elem r 0))
    (let [resource (elem r 1)]
     (try
-     (erlang/send owner [token {:ok {:keeper (erlang/self) :token token :path path}}])
+     (ec.runtime.process/send owner [token {:ok {:keeper (ec.runtime.process/self) :token token :path path}}])
      (hold! resource owner watch token)
      (finally (BeamLisp.LazyMemo/nif_file_unlock resource))))
-   (erlang/send owner [token {:error (if (= :busy (elem r 0)) :busy :lease-unavailable)}]))))
+   (ec.runtime.process/send owner [token {:error (if (= :busy (elem r 0)) :busy :lease-unavailable)}]))))
 
 (defn acquire!
  "Take a nonblocking local filesystem lease. Owner or VM death releases it;
   a paused owner retains it. Works with the shipped native runtime on Unix."
  [path]
  (BeamLisp.LazyMemo/ensure_loaded!)
- (let [path (Path/expand path (BeamLisp/cwd)) token (erlang/make_ref)
-       owner (erlang/self)
-       child (erlang/spawn_monitor (fn [] (keeper! path owner token)))
+ (let [path (Path/expand path (BeamLisp/cwd)) token (ec.runtime.process/make-ref)
+       owner (ec.runtime.process/self)
+       child (ec.runtime.process/start-monitored (fn [] (keeper! path owner token)))
        keeper (elem child 0) watch (elem child 1)]
   (try
    (receive
     [seen result] :when (= seen token) result
     [:DOWN ref _ _ _] :when (= ref watch) {:error :lease-unavailable}
-    (after 5000 (do (erlang/unlink keeper) (erlang/exit keeper :kill) {:error :lease-timeout})))
-   (finally (erlang/demonitor watch (list :flush))))))
+    (after 5000 (do (ec.runtime.process/unlink keeper) (ec.runtime.process/exit keeper :kill) {:error :lease-timeout})))
+   (finally (ec.runtime.process/unwatch watch (list :flush))))))
 
 (defn- control! [lease operation]
- (let [keeper (:keeper lease) request (erlang/make_ref)
-       watch (erlang/monitor :process keeper)]
+ (let [keeper (:keeper lease) request (ec.runtime.process/make-ref)
+       watch (ec.runtime.process/watch :process keeper)]
   (try
-   (erlang/send keeper [(:token lease) request (erlang/self) operation])
+   (ec.runtime.process/send keeper [(:token lease) request (ec.runtime.process/self) operation])
    (receive
     [ref result] :when (= ref request) result
     [:DOWN ref _ _ _] :when (= ref watch) :closed
     (after 5000 {:error :lease-timeout}))
-   (finally (erlang/demonitor watch (list :flush))))))
+   (finally (ec.runtime.process/unwatch watch (list :flush))))))
 
 (defn release! [lease]
  (when (:keeper lease)

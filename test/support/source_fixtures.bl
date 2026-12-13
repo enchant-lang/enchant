@@ -1,6 +1,6 @@
 (ns test.support.source-fixtures)
 (defn- fixture! [module filename function arity]
-  (when-not (erlang/function_exported module function arity)
+  (when-not (ec.runtime.invoke/exported? module function arity)
    (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (File/cwd!))
          before (BeamLisp.Env/capture)]
     (try
@@ -29,16 +29,16 @@
   using the selected artifact's complete library tree. No lease is removed."
  [filename]
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (File/cwd!))
-       app (Path/dirname (Path/dirname (erlang/list_to_binary (code/which :Elixir.BeamLisp))))
+       app (Path/dirname (Path/dirname (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp))))
        ;; A private candidate may obtain dependencies from external code paths;
        ;; siblings of its one application link are not a complete library tree.
-       paths (Enum/map (code/get_path) (fn [path] (erlang/list_to_binary path)))
+       paths (Enum/map (code/get_path) (fn [path] (ec.data.bytes/from-iolist path)))
        args (to-list (concat (mapcat (fn [path] ["-pa" path]) paths)
                      ["-e" (str "Application.load(:beam_lisp)\n"
                            "for app <- Application.spec(:beam_lisp, :applications) || [], do: {:ok, _} = Application.ensure_all_started(app)\n"
                            "BeamLisp.AOT.boot()\nBeamLisp.run_file(hd(System.argv()))\n")
                       "--" (Path/join root filename)]))
-       scratch (Path/join (System/tmp_dir!) (str "bl-cold-component-" (erlang/unique_integer (list :positive))))]
+       scratch (Path/join (System/tmp_dir!) (str "bl-cold-component-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! scratch)
   (try
    (System/cmd "elixir" args (list (tuple :stderr_to_stdout true) (tuple :cd scratch)

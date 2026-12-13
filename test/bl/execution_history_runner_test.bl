@@ -36,7 +36,7 @@
        test-source (File/read! (Path/join root "test/bl/test_suite_lifetime_test.bl"))
        before "(finally (BeamLisp.Env/destroy base)))))]"
        after "(finally nil))))]"
-       directory (Path/join (System/tmp_dir!) (str "history-runner-" (erlang/unique_integer (list :positive))))
+       directory (Path/join (System/tmp_dir!) (str "history-runner-" (ec.runtime.system/unique-id (list :positive))))
        initial (environments)
        good :Elixir.ExecutionHistory.TestRunnerGood bad :Elixir.ExecutionHistory.TestRunnerLeak]
   (try

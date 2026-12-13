@@ -52,7 +52,7 @@
                          :job/state :queued :job/attempts 0})
                 (range 5))))
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 
 ; A worker that claims a job, records that it started, and then dies.
 ; The entity is resolved up front: a lookup ref reads fine but is not
@@ -63,7 +63,7 @@
   (spawn
     (fn []
       (datom/transact! conn [[:db/add job2 :job/state :running]])
-      (erlang/exit :boom))))
+      (ec.runtime.process/exit :boom))))
 
 (Process/sleep 200)
 (println "  the worker:" (Process/alive? crasher))

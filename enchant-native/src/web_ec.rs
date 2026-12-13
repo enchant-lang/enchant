@@ -1,7 +1,7 @@
 //! Phase 3 — Enchant-Native HTTP/1.1 + RFC 6455 WebSocket + SSE + PubSub +
 //! Multi-Tenant Realm Engine (`ec.http/*`, `ec.ws/*`, `ec.sse/*`, `ec.pubsub/*`).
 //!
-//! Zero external crates. Integrates directly with `EvalRuntime` + `ec.proc` actors
+//! Zero external crates. Integrates directly with `EvalRuntime` + `ec.runtime.process` actors
 //! so Enchant web handlers (`priv/lib/web.bl`), LiveView apps (`priv/lib/live/app.bl`),
 //! WebSocket closures, and SSE streams run natively in-process.
 

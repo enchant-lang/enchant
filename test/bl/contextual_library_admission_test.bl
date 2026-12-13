@@ -6,11 +6,11 @@
                    (source 'library "(ns library) (import-world 'base 'v1 :only [answer]) (defn result [] (answer))")]))
 (defn- resign [value]
  (let [data (dissoc value :digest)]
-  (assoc data :digest (crypto/hash :sha256 (erlang/term_to_binary data (list :deterministic))))))
+  (assoc data :digest (crypto/hash :sha256 (ec.data.bytes/term-encode data (list :deterministic))))))
 (defn- edit-unit [library action]
  (update library :units #(Enum/map % (fn [unit] (if (= 'library (:namespace unit)) (action unit) unit)))))
 (defn- refused? [action] (try (action) false (catch _ true)))
-(defn- raw [value] (erlang/term_to_binary value (list :deterministic)))
+(defn- raw [value] (ec.data.bytes/term-encode value (list :deterministic)))
 
 (deftest import-requests-refuse-before-encoding-and-before-decoded-data-escapes
  (let [original (library)

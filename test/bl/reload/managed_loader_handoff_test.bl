@@ -2,12 +2,12 @@
  (:require [reload.generation :as g] [reload.execution :as execution]))
 (deftest loader-mailbox-retains-original-native-admission-and-restores-caller
  (let [graph (g/prepare! {:sources {"loader.handoff" "(ns loader.handoff) (defn value [] 23)"}})
-       caller (erlang/self)]
+       caller (ec.runtime.process/self)]
   (try
    (g/with! graph
     (fn []
      (let [result (BeamLisp.Loader.Server/run
-                   (fn [] [(:digest (g/current)) (execution/owned?) (erlang/self)]))]
+                   (fn [] [(:digest (g/current)) (execution/owned?) (ec.runtime.process/self)]))]
       (is (= (:digest graph) (nth result 0)))
       (is (= true (nth result 1)))
       (is (not= caller (nth result 2))))

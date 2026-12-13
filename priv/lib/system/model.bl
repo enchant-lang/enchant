@@ -277,7 +277,7 @@
   (let [g (graph clauses)
         labels (map (fn [p] (nm-of (first p))) g)
         joined (join "|" labels)
-        h (erlang/phash2 g)]
+        h (ec.io.crypto/term-hash g)]
     (str "↻⟨" joined "⟩·" (subs (str h) 0 (min 4 (count (str h)))))))
 
 (defn- nm-of [label]
@@ -326,9 +326,9 @@
   [node]
   (let [its (typed/node-items (form node))
         name-node (second its)]
-    (if (and (erlang/is_tuple name-node)
-             (= :meta (first (erlang/tuple_to_list name-node))))
-      (let [meta (nth (erlang/tuple_to_list name-node) 2)]
+    (if (and (ec.core.type/tuple? name-node)
+             (= :meta (first (ec.core.tuple/to-list name-node))))
+      (let [meta (nth (ec.core.tuple/to-list name-node) 2)]
         (if (and (map? meta) (contains? meta :invariant))
           (errors/delaborate (:invariant meta))
           nil))

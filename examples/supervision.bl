@@ -16,7 +16,7 @@
 
 ; which_children returns Erlang 4-tuples: {id, pid, type, modules}.
 (defn child-pid [s]
-  (erlang/element 2 (erlang/hd (Supervisor/which_children s))))
+  (ec.core.tuple/element-at-1 2 (ec.core.seq/first (Supervisor/which_children s))))
 
 (def before (child-pid sup))
 (println (str "child running: " (pr-str before)))
@@ -25,7 +25,7 @@
 (println "")
 (println "== kill it, and watch OTP put it back ==")
 
-(erlang/exit before :kill)
+(ec.runtime.process/exit before :kill)
 
 ; Poll for the replacement rather than sleeping a hopeful interval:
 ; the restart is asynchronous, so the only honest wait is one that

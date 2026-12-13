@@ -13,7 +13,7 @@
 (ns bench.corpus-cache
   (:require [datom :as d] [datom.vector :as v] [datom.query.corpus :as corpus]))
 
-(defn- now-ms [] (erlang/monotonic_time :millisecond))
+(defn- now-ms [] (ec.core.time/monotonic-time :millisecond))
 
 (def DIM 768)
 (def N 8000)    ; rows (scaled for a tractable synthetic build; ratio is N-independent)
@@ -21,13 +21,13 @@
 (defn- rand-embedding []
   ; a deterministic-enough pseudo-random unit vector; the values do not matter,
   ; only that there are N of them at DIM width.
-  (v/embedding (mapv (fn [_] (- (erlang/apply :rand :uniform (list)) 0.5)) (range DIM))))
+  (v/embedding (mapv (fn [_] (- (ec.runtime.invoke/apply :rand :uniform (list)) 0.5)) (range DIM))))
 
 (println "building a" N "-row ×" DIM "-dim embedding column …")
 (def conn (d/connect [{:db/ident :vec :db/valueType :db.type/vector}]))
 (def build-t0 (now-ms))
 ; transact in batches so one tx does not hold a giant list
-(doseq [off (map (fn [b] (* b 2000)) (range (erlang/div (+ N 1999) 2000)))]
+(doseq [off (map (fn [b] (* b 2000)) (range (ec.core.number/quot (+ N 1999) 2000)))]
   (d/transact! conn (mapv (fn [i] {:db/id (- (+ i 1)) :vec (rand-embedding)})
                           (range off (min N (+ off 2000))))))
 (println "  loaded in" (- (now-ms) build-t0) "ms")

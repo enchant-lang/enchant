@@ -11,7 +11,7 @@
    :previous-owner, which the caller may explicitly drain/cancel. IDs are
    instance-local data, never process names or dynamically allocated atoms."
   [key value]
-  (let [id (str "attempt:" (erlang/unique_integer (list :positive :monotonic)))]
+  (let [id (str "attempt:" (ec.runtime.system/unique-id (list :positive :monotonic)))]
     (state/get-and-update! key nil
       (fn [before]
         (tuple {:id id :previous-owner (:owner before)}
@@ -22,7 +22,7 @@
    the caller must then cancel its unpublished process. No other owner is
    replaced, and a completed or already-attached attempt refuses."
   [key id owner]
-  (when-not (and (erlang/is_pid owner) (= (erlang/node owner) (erlang/node))
+  (when-not (and (ec.runtime.process/process? owner) (= (ec.runtime.system/node owner) (ec.runtime.system/node))
                 (Process/alive? owner))
     (throw (ex-info "Attempt requires a live local owner" {:kind :invalid-attempt-owner})))
   (state/get-and-update! key nil

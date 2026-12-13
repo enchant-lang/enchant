@@ -37,26 +37,26 @@
 ;; ── MSRs ────────────────────────────────────────────────────────────────
 
 (defn msr-index-list [kvm]
-  (let [[r b] (ec.kvm/ioctl kvm k/GET-MSR-INDEX-LIST (ec.bytes/pack [:u32 1024 :zero 4096]))]
+  (let [[r b] (ec.kvm/ioctl kvm k/GET-MSR-INDEX-LIST (ec.data.bytes/pack [:u32 1024 :zero 4096]))]
     (k/check! "GET_MSR_INDEX_LIST" r)
-    (let [n (ec.bytes/u32 b 0)]
-      (vec (ec.bytes/unpack b 4 (vec (repeat n :u32)))))))
+    (let [n (ec.data.bytes/u32 b 0)]
+      (vec (ec.data.bytes/unpack b 4 (vec (repeat n :u32)))))))
 
 (defn msrs-struct [pairs]
-  (ec.bytes/pack (into [:u32 (count pairs) :u32 0]
+  (ec.data.bytes/pack (into [:u32 (count pairs) :u32 0]
                        (mapcat (fn [[i v]] [:u32 i :u32 0 :u64 v]) pairs))))
 
 ;; Read MSRs one at a time and keep only those this vCPU can read.
 (defn read-msrs [kvm vcpu]
   (vec (keep (fn [idx]
                (let [[r b] (ec.kvm/ioctl vcpu k/GET-MSRS (msrs-struct [[idx 0]]))]
-                 (when (= r 1) [idx (ec.bytes/u64 b 16)])))
+                 (when (= r 1) [idx (ec.data.bytes/u64 b 16)])))
              (msr-index-list kvm))))
 
 ;; ── VM-level interrupt state ────────────────────────────────────────────
 
 (defn get-irqchip [vmfd chip]
-  (k/call-struct! vmfd k/GET-IRQCHIP (ec.bytes/pack [:u32 chip :zero (- k/SZ-IRQCHIP 4)]) "GET_IRQCHIP"))
+  (k/call-struct! vmfd k/GET-IRQCHIP (ec.data.bytes/pack [:u32 chip :zero (- k/SZ-IRQCHIP 4)]) "GET_IRQCHIP"))
 
 ;; ── Capture ─────────────────────────────────────────────────────────────
 
@@ -70,7 +70,7 @@
 
 (defn save! [vm dir extra]
   (let [t0 (ec.kvm/mono-ns)
-        _ (ec.fs/mkdir-p dir)
+        _ (ec.io.fs/mkdir-p dir)
         vcpu (:vcpu vm)
         [mem-bytes extents] (ec.kvm/mem-save (:mem vm) (str dir "/mem.bin"))
         _ (doseq [[nm getter _ size] VCPU-BLOBS]
@@ -90,7 +90,7 @@
                :parent (:snapshot-of vm)
                :taken-ns (ec.kvm/now-ns)
                :extra extra}]
-    (write-file! (str dir "/state.edn") (ec.bytes/pack [:bytes (pr-str state)]))
+    (write-file! (str dir "/state.edn") (ec.data.bytes/pack [:bytes (pr-str state)]))
     {:dir dir :mem-bytes mem-bytes :ms (/ (- (ec.kvm/mono-ns) t0) 1e6)}))
 
 ;; ── Restore ─────────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@
     (ec.kvm/mem-open (str dir "/mem.bin") (:mem-size state))))
 
 (defn load-state [dir]
-  (read-string (ec.bytes/to-string (cpio/file-bytes (str dir "/state.edn")))))
+  (read-string (ec.data.bytes/to-string (cpio/file-bytes (str dir "/state.edn")))))
 
 (defn blob [dir nm] (cpio/file-bytes (str dir "/" (name nm) ".bin")))
 

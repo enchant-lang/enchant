@@ -12,24 +12,24 @@
 
 (defn- owned-declarations [namespace]
  (let [module (BeamLisp.Emit/module_for namespace)
-       definitions (erlang/apply module :__bl_ns_defs__ (list))
+       definitions (ec.runtime.invoke/apply module :__bl_ns_defs__ (list))
        forms (BeamLisp.Reader/read_string (File/read! (kernel-source namespace)))
        values (Enum/flat_map forms
                 (fn [form]
-                 (if (and (erlang/is_tuple (BeamLisp.AOT/stage-unmeta form))
-                          (= :list (erlang/element 1 (BeamLisp.AOT/stage-unmeta form)))
+                 (if (and (ec.core.type/tuple? (BeamLisp.AOT/stage-unmeta form))
+                          (= :list (ec.core.tuple/element-at-1 1 (BeamLisp.AOT/stage-unmeta form)))
                           (= "def" (BeamLisp.AOT/stage-head form)))
                   (list (BeamLisp.AOT/stage-symbol
                          (second (BeamLisp.AOT/stage-items form :list))))
                   (list))))]
-  (set (erlang/++ (Map/keys definitions) values))))
+  (set (ec.core.seq/append (Map/keys definitions) values))))
 
 (defn- owned-inventory []
  (Map/new (Enum/map (kernel-names) (fn [namespace] (tuple namespace (owned-declarations namespace))))))
 
 (defn- executable-owned-globals [node inventory]
  (cond
-  (erlang/is_map node)
+  (ec.core.type/map? node)
    (let [op (Map/get node :op)]
     (cond
      (or (contains? #{:lit :plit} op) (= :plit (Map/get node :pop))) (list)
@@ -38,10 +38,10 @@
        (list [(Map/get node :ns) (Map/get node :name)]) (list))
      :else (Enum/flat_map (Map/values (Map/delete node :ann))
               (fn [value] (executable-owned-globals value inventory)))))
-  (erlang/is_list node)
+  (ec.core.type/list? node)
    (Enum/flat_map node (fn [value] (executable-owned-globals value inventory)))
-  (erlang/is_tuple node)
-   (Enum/flat_map (erlang/tuple_to_list node) (fn [value] (executable-owned-globals value inventory)))
+  (ec.core.type/tuple? node)
+   (Enum/flat_map (ec.core.tuple/to-list node) (fn [value] (executable-owned-globals value inventory)))
   :else (list)))
 
 (deftest semantic-global-guard-preserves-literals-and-lexical-callbacks
@@ -59,10 +59,10 @@
 (deftest compiled-boot-kernel-never-borrows-its-source-function-or-data-values
  (let [inventory (owned-inventory)]
   (doseq [namespace (kernel-names)]
-   (let [definitions (erlang/apply (BeamLisp.Emit/module_for namespace) :__bl_ns_defs__ (list))
+   (let [definitions (ec.runtime.invoke/apply (BeamLisp.Emit/module_for namespace) :__bl_ns_defs__ (list))
          reads (Enum/flat_map (Map/values definitions)
                  (fn [entries] (Enum/flat_map entries
-                   (fn [entry] (executable-owned-globals (erlang/element 4 entry) inventory)))))]
+                   (fn [entry] (executable-owned-globals (ec.core.tuple/element-at-1 4 entry) inventory)))))]
     (is (= (list) reads))))))
 
 (defn- compile-probe [text]
@@ -78,8 +78,8 @@
     (fn []
      (Enum/each (Map/to_list inventory)
       (fn [entry]
-       (let [namespace (erlang/element 1 entry)]
-        (Enum/each (BeamLisp.Set/to_list (erlang/element 2 entry))
+       (let [namespace (ec.core.tuple/element-at-1 1 entry)]
+        (Enum/each (BeamLisp.Set/to_list (ec.core.tuple/element-at-1 2 entry))
          (fn [binding] (BeamLisp.Env/intern namespace binding poison))))))
      (action)))
    (finally (BeamLisp.Env/destroy scope) (BeamLisp.Env/bind previous)))))
@@ -134,9 +134,9 @@
  (doseq [[namespace binding getter] (kernel-data-bindings)]
   (let [module (BeamLisp.Emit/module_for namespace)
         expected (BeamLisp.Env/fetch_exact! namespace binding)
-        literal (erlang/apply module (erlang/binary_to_atom getter) (list))
-        entries (Map/get (erlang/apply module :__bl_ns_defs__ (list)) getter)
-        body (:body (erlang/element 4 (first entries)))]
+        literal (ec.runtime.invoke/apply module (ec.data.convert/string-to-atom getter) (list))
+        entries (Map/get (ec.runtime.invoke/apply module :__bl_ns_defs__ (list)) getter)
+        body (:body (ec.core.tuple/element-at-1 4 (first entries)))]
    (is (= expected literal))
    (is (= :lit (:op body)))
    (is (= literal (:val body))))))

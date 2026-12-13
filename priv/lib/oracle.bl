@@ -221,7 +221,7 @@
    and the native rung read."
   [label cmds]
   (let [text (if (string? cmds) cmds (smtlib/script (script-lines cmds)))]
-    {:label label :cmds cmds :text text :frag (decide/classify cmds) :key (erlang/phash2 text)}))
+    {:label label :cmds cmds :text text :frag (decide/classify cmds) :key (ec.io.crypto/term-hash text)}))
 
 (def ^:private memo-tab :oracle-memo)
 
@@ -230,7 +230,7 @@
     (ets/new memo-tab (to-list [:set :public :named_table])))
   memo-tab)
 
-(defn- ->tuple [k v] (erlang/list_to_tuple (to-list [k v])))
+(defn- ->tuple [k v] (ec.core.tuple/from-list (to-list [k v])))
 
 (def ^:private memo-key :oracle-memo-on)
 
@@ -242,20 +242,20 @@
    which always sends a COMPLETE script (declarations + assertions + check): the
    same bytes have the same answer. A conversation (`scoped`) is never memoised —
    its meaning depends on the state the caller built."
-  [] (erlang/put memo-key true) :on)
+  [] (ec.runtime.process/pdict-put memo-key true) :on)
 
-(defn memo-off! [] (erlang/put memo-key false) :off)
+(defn memo-off! [] (ec.runtime.process/pdict-put memo-key false) :off)
 
 ;; UNset means ON: the memo is sound for `ask` (a complete script has one answer),
 ;; so the default is to use it and `memo-off!` is the deliberate exception.
-(defn memo-on? [] (let [v (erlang/get memo-key)] (if (or (nil? v) (= :undefined v)) true (if (= v false) false true))))
+(defn memo-on? [] (let [v (ec.runtime.process/pdict-get memo-key)] (if (or (nil? v) (= :undefined v)) true (if (= v false) false true))))
 
 (defn with-memo
   "Run `f` with the memo on or off, restoring the previous setting."
   [on? f]
-  (let [prev (erlang/get memo-key)]
-    (erlang/put memo-key on?)
-    (try (f) (finally (erlang/put memo-key prev)))))
+  (let [prev (ec.runtime.process/pdict-get memo-key)]
+    (ec.runtime.process/pdict-put memo-key on?)
+    (try (f) (finally (ec.runtime.process/pdict-put memo-key prev)))))
 
 (defn memo-stats [] {:entries (memo-size) :on (memo-on?)})
 
@@ -346,7 +346,7 @@
    execute supplies the owned native path when the effect is unhandled."
   [question execute]
   (query/validate! question)
-  (let [h (installed-handler) started (erlang/monotonic_time :microsecond)
+  (let [h (installed-handler) started (ec.core.time/monotonic-time :microsecond)
         answer (if h
                  (if-let [method (when (map? h) (:query h))]
                    (let [executed (atom nil)
@@ -355,7 +355,7 @@
                     (answer/check question response @executed))
                    (throw (ex-info "oracle: installed handler has no typed query method" {})))
                  (execute))
-        elapsed (- (erlang/monotonic_time :microsecond) started)
+        elapsed (- (ec.core.time/monotonic-time :microsecond) started)
         fragment (query-fragment question)]
     (ledger/record fragment :oracle (name (:solver-status answer)) elapsed (:why answer))
     (assoc answer :oracle-effect
@@ -373,7 +373,7 @@
   supplies the actual fallback; only a matching response retains its provenance."
  [context execute]
  (let [opened (question-graph/open! context) h (installed-handler)
-       started (erlang/monotonic_time :microsecond) executed (atom nil)
+       started (ec.core.time/monotonic-time :microsecond) executed (atom nil)
        fallback (fn [] (let [result (execute)] (reset! executed result) (query-graph-answer context result)))
        response (if h
                   (if-let [method (when (map? h) (:query-graph h))]
@@ -381,7 +381,7 @@
                     (throw (ex-info "oracle: installed handler has no graph query method" {})))
                   (fallback))
        result (answer/check-graph context response @executed)
-       elapsed (- (erlang/monotonic_time :microsecond) started)
+       elapsed (- (ec.core.time/monotonic-time :microsecond) started)
        fragment (query-fragment (:view opened))]
   (ledger/record fragment :oracle (name (:solver-status result)) elapsed (:why result))
   (assoc result :execution {:scope :provided-fallback :status (if @executed :returned :not-invoked)}
@@ -389,9 +389,9 @@
    (if h {:kind :handler :fragment fragment :us elapsed :delegation (:delegation result)}
          {:kind :native :fragment fragment :us elapsed}))))
 
-(defn- prelude-text [] (let [p (erlang/get session-prelude-key)] (if (= :undefined p) "" (or p ""))))
+(defn- prelude-text [] (let [p (ec.runtime.process/pdict-get session-prelude-key)] (if (= :undefined p) "" (or p ""))))
 
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 
 (defn ask
   "The ONE way to ask. obligation → verdict. Memo first, then the handler in
@@ -403,7 +403,7 @@
          memo? (and (memo-on?) (not (custom-handler?)))
          hit (if memo? (ets/lookup (memo!) k) (to-list []))]
      (if (and (seq hit) (not model?))
-       (let [v (erlang/element 2 (first hit))]
+       (let [v (ec.core.tuple/element-at-1 2 (first hit))]
          (ledger/record (:frag obl) :memo (name (:status v)) 0 (:why v))
          (assoc v :tier :memo :us 0))
        (let [t0 (now-us)
@@ -435,8 +435,8 @@
    answers the engine's questions exactly as it answers a bare `ask`."
   [prelude f]
   (let [text (smtlib/script prelude)
-        prev (erlang/get session-prelude-key)]
-    (erlang/put session-prelude-key text)
+        prev (ec.runtime.process/pdict-get session-prelude-key)]
+    (ec.runtime.process/pdict-put session-prelude-key text)
     (try
       (if (custom-handler?)
         (f)
@@ -444,7 +444,7 @@
           (fn []
             (z3pool/command text)
             (f))))
-      (finally (if (= :undefined prev) (erlang/erase session-prelude-key) (erlang/put session-prelude-key prev))))))
+      (finally (if (= :undefined prev) (ec.runtime.process/clear-local session-prelude-key) (ec.runtime.process/pdict-put session-prelude-key prev))))))
 
 (defn scoped
   "One question inside a session: push, assert `cmds`, check, pop → verdict."
@@ -488,7 +488,7 @@
   "Legacy obligations to verdicts in input order. Managed children inherit the
    handler table; correlation is per submission, independently of labels."
   [obls]
-  (let [obls (vec obls) tag (erlang/make_ref) parent (erlang/self)
+  (let [obls (vec obls) tag (ec.runtime.process/make-ref) parent (ec.runtime.process/self)
         n (count obls)]
     (doseq [i (range n)]
      (let [o (nth obls i)]
@@ -496,7 +496,7 @@
                (let [result (try (ask o)
                               (catch error {:status :error :model {} :core [] :tier :oracle :us 0
                                             :why (ex-message error)}))]
-                (erlang/send parent [:oracle-verdict tag i result]))))))
+                (ec.runtime.process/send parent [:oracle-verdict tag i result]))))))
     (let [got (reduce (fn [acc _]
                         (let [m (receive [:oracle-verdict seen i v] :when (= seen tag) [i v]
                                   (after 60000 :timeout))]

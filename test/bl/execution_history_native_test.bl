@@ -5,9 +5,9 @@
 (defn- compile-probe! [source module out]
  (let [result (BeamLisp.AOT/compile_host_file source
                 (list (tuple :module module) (tuple :output_dir out) (tuple :load? false)))
-       path (erlang/element 2 result)
+       path (ec.core.tuple/element-at-1 2 result)
        loaded (code/load_binary module (String/to_charlist path) (File/read! path))]
-  (when-not (= :module (erlang/element 1 loaded))
+  (when-not (= :module (ec.core.tuple/element-at-1 1 loaded))
    (throw (ex-info "Historical host probe did not load" {:module module})))
   module))
 
@@ -24,11 +24,11 @@
      (BeamLisp.TestRT/clear_registry)
      (BeamLisp.TestRT/declarations #(BeamLisp.Compiler/eval_string rewritten))
      (let [found (Enum/filter (BeamLisp.TestRT/registered_tests ns-name)
-                   #(= name (erlang/element 1 %)))]
+                   #(= name (ec.core.tuple/element-at-1 1 %)))]
       (when-not (= 1 (count found))
        (throw (ex-info "Original throttle regression selector changed" {})))
       (BeamLisp.TestRT/clear_registry)
-      (BeamLisp.TestRT/register_test ns-name name (erlang/element 2 (first found)))
+      (BeamLisp.TestRT/register_test ns-name name (ec.core.tuple/element-at-1 2 (first found)))
       (select-keys (BeamLisp.TestRT/run_ns ns-name) [:tests :pass :fail :error]))))
    (finally
     (if (nil? previous-context) (Process/delete :test_ctx)
@@ -36,7 +36,7 @@
     (BeamLisp.Env/destroy scope)))))
 
 (deftest E02-original-root-switch-regression-detects-singleton-throttle-publication
- (let [root (str (System/tmp_dir!) "/history-throttle-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/history-throttle-" (ec.runtime.system/unique-id (list :positive)))
        host (File/read! (Path/join (BeamLisp.Tiers/priv_root) "host/aot_cache.bl"))
        before "(Map/put slots root now)" after "(Map/put (Map/new) root now)"
        original (File/read! "test/bl/aot_cache_gc_test.bl")
@@ -70,7 +70,7 @@
 (defn- registry-reader [source ns-name]
  ;; Select real forms with the language reader. No alternate Source parser and
  ;; no copied implementation of the registry decision protocol.
- (let [forms (Enum/filter (BeamLisp.Reader/read_string source "priv/lib/datom/conn.bl")
+ (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/datom/src/datom/conn.bl")
                 #(and (= "defn-" (BeamLisp.AOT/stage-head %))
                       (contains? #{"agent-get-and-update" "agent-get"}
                                  (BeamLisp.AOT/stage-symbol (second (BeamLisp.AOT/stage-items % :list))))))]

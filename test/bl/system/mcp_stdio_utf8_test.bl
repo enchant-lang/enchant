@@ -17,11 +17,11 @@
                                 (reset! observed (get args "text"))
                                 {"text" "réponse · ثابت🙂"})]]})
           device (elem (StringIO/open (str (bl.json/encode request) "\n")) 1)
-          original (erlang/group_leader)
+          original (ec.runtime.process/io-leader)
           srv (start-link server/mcp-server registry)]
      (try
       (is (= :ok (io/setopts device (list (tuple :encoding encoding)))))
-      (erlang/group_leader device (erlang/self))
+      (ec.runtime.process/io-leader device (ec.runtime.process/self))
       (is (= :done (stdio/run srv)))
       (is (= "طلب—é🙂" @observed))
       (let [output (elem (StringIO/contents device) 1)
@@ -30,6 +30,6 @@
        (is (= (get request "id") (get response "id")))
        (is (= "réponse · ثابت🙂" (get-in response ["result" "text"]))))
       (finally
-       (erlang/group_leader original (erlang/self))
+       (ec.runtime.process/io-leader original (ec.runtime.process/self))
        (server/stop srv)
        (StringIO/close device))))))))

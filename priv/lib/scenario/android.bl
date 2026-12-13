@@ -54,7 +54,7 @@
   (into {} (map (fn [m] [(nth m 1) (unescape (nth m 2))])
                 (Regex/scan (Regex/compile! "([a-zA-Z][a-zA-Z-]*)=\"([^\"]*)\"") tag))))
 
-(defn- ints [s] (vec (map (fn [m] (erlang/binary_to_integer (first m))) (Regex/scan (Regex/compile! "-?[0-9]+") (str s)))))
+(defn- ints [s] (vec (map (fn [m] (ec.data.convert/parse-integer (first m))) (Regex/scan (Regex/compile! "-?[0-9]+") (str s)))))
 
 (defn parse-dump
   "A UIAutomator dump (XML) → {:nodes [{:text :desc :id :class :bounds [x1 y1 x2 y2]
@@ -135,7 +135,7 @@
 
 ;; ── the device (effects) ────────────────────────────────────────────
 
-(defn- now [] (erlang/monotonic_time :millisecond))
+(defn- now [] (ec.core.time/monotonic-time :millisecond))
 
 (defn adb!
   "Run adb with `args` against the world's device: {:out bytes :code n}.

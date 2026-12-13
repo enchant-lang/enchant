@@ -166,7 +166,7 @@ server; a program that starts its server and returns parks here forever.
               (when (nil? policy)
                 (throw (ex-info "Invalid loading configuration" {:errors (:errors project)})))
               (let [mode (devtools-mode project (:dev st)
-                                        (= "release" (erlang/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
+                                        (= "release" (ec.runtime.invoke/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
                                         (System/get_env (:environment-env policy)))]
                 (loading/prepare! project entry)
                 (run-entry! entry mode)
@@ -174,7 +174,7 @@ server; a program that starts its server and returns parks here forever.
         ;; The program has returned and its reader/compiler frames can unwind.
         ;; Collect this caller's transient initialization heap once before the
         ;; long idle wait; serving processes retain their own managed custody.
-        (erlang/garbage_collect)
+        (ec.runtime.system/collect)
         (println (str "bl serve: " target " running — Ctrl+C to stop"))
         ;; where the access log goes, said out loud: a server that logs every
         ;; request must not leave you guessing where the log went (and in

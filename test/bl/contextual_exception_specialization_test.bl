@@ -10,7 +10,7 @@
   :source (File/read! "test/fixtures/contextual-validation/main.bl")})
 (defn- nodes [node] (cons node (Enum/flat_map (anf/executable-children node) nodes)))
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ExceptionSpecialization." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ExceptionSpecialization." (ec.runtime.system/unique-id (list :positive))))
   (:node program)))
 
 (deftest archived-private-values-and-handlers-specialize-bracket-literals

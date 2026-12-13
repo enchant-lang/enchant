@@ -22,7 +22,7 @@
   (is (String/contains? message "Cached build failure"))
   (is (String/contains? message "beam-lisp-sdk-unit-archive.drv"))
   (is (not (String/contains? message "progress machine: ")))
-  (is (<= (erlang/byte_size (failure-note fixture-directory (get failed "id"))) (+ 3 failure-cap)))))
+  (is (<= (ec.str/byte-size (failure-note fixture-directory (get failed "id"))) (+ 3 failure-cap)))))
 
 (deftest causes-are-distinct-error-lines-at-most-three
  (let [body (File/read! (Path/join fixture-directory "foundry-state/ledger/events/job_11d6be0c790d04bf.jsonl"))

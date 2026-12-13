@@ -8,7 +8,7 @@
 (ns loader-sources-test)
 
 (defn- scratch []
-  (let [dir (str "/tmp/loader-sources-test-" (erlang/unique_integer (list :positive)))]
+  (let [dir (str "/tmp/loader-sources-test-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! dir)
     dir))
 
@@ -24,7 +24,7 @@
   (let [kind (fn [n] (let [p (str dir "/" n)]
                        (cond (File/regular? p) "f" (File/dir? p) "d" :else "o")))]
     (Base/encode16 (crypto/hash :sha256
-                     (erlang/iolist_to_binary
+                     (ec.data.bytes/from-iolist
                        (Enum/map (Enum/sort (File/ls! dir)) (fn [n] (list n 0 (kind n))))))
                    (list (tuple :case :lower)))))
 
@@ -84,7 +84,7 @@
         record (fn [path raw] (BeamLisp.Loader/source_record_candidate manifest root path raw))]
     (record (str root "/a.bl") "abc")
     ;; forget this VM's memory of the manifest, as a restart does
-    (erlang/apply :ets :match_delete (list :bl_realm_sources_seen (tuple :_ :_)))
+    (ec.runtime.invoke/apply :ets :match_delete (list :bl_realm_sources_seen (tuple :_ :_)))
     (record (str root "/a.bl") "abc")
     (record (str root "/b.bl") "abc")
     (is (= 3 (count (lines manifest))))

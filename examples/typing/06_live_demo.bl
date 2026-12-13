@@ -18,12 +18,12 @@
              {:db/ident :order/total :db/valueType :db.type/long}]))
 
 ; a forwarding callback: delivery is a :process effect by nature
-(def inbox (atom (erlang/self)))
+(def inbox (atom (ec.runtime.process/self)))
 
-(defn forward [d] (erlang/send (deref inbox) [:cb d]))
+(defn forward [d] (ec.runtime.process/send (deref inbox) [:cb d]))
 
 ; a callback CLAIMING purity — the claim is checked file-wide below
-(defn ^:pure pure-forward [d] (erlang/send (deref inbox) [:cb d]))
+(defn ^:pure pure-forward [d] (ec.runtime.process/send (deref inbox) [:cb d]))
 
 ; ── 1. monotonicity gate ──────────────────────────────────────────────
 (def shipped-q '[:find ?e :where [?e :order/status :shipped]])
@@ -58,7 +58,7 @@
 ; ── 4. the purity claim, proven file-wide ─────────────────────────────
 ; pure-forward CLAIMS ^:pure but calls erlang/send → :process.
 ; effects/check-purity-claims over this file must REJECT the claim.
-(def own-src (second (erlang/tuple_to_list
+(def own-src (second (ec.core.tuple/to-list
                         (File/read "examples/typing/06_live_demo.bl"))))
 (def liars (effects/check-purity-claims own-src))
 (doall (map (fn [w] (println (str "  ✗ " (:name w)

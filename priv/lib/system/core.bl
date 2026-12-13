@@ -167,7 +167,7 @@
   [x]
   (cond (number? x) x
         (symbol? x) x
-        (string? x) (try (erlang/binary_to_integer x)
+        (string? x) (try (ec.data.convert/parse-integer x)
                          (catch _ (symbol x)))
         :else x))
 
@@ -426,9 +426,9 @@
   [node]
   (let [its (typed/node-items (typed/node-form node))
         name-node (second its)]
-    (if (and (erlang/is_tuple name-node)
-             (= :meta (first (erlang/tuple_to_list name-node))))
-      (let [meta (nth (erlang/tuple_to_list name-node) 2)]
+    (if (and (ec.core.type/tuple? name-node)
+             (= :meta (first (ec.core.tuple/to-list name-node))))
+      (let [meta (nth (ec.core.tuple/to-list name-node) 2)]
         (if (map? meta) meta nil))
       nil)))
 
@@ -504,8 +504,8 @@
                           {:sorts (:sorts m)}))
           (into {}
             (map (fn [pair]
-                   (let [k (first (erlang/tuple_to_list pair))
-                         v (second (erlang/tuple_to_list pair))
+                   (let [k (first (ec.core.tuple/to-list pair))
+                         v (second (ec.core.tuple/to-list pair))
                          field (typed/node-name (typed/node-form k))
                          srt (declared-sort-name v)]
                      (if (or (nil? srt) (not (contains? scalar-sorts srt)))
@@ -699,8 +699,8 @@
     (let [f (typed/node-form next-node)]
       (if (= :map (typed/node-tag f))
         (some (fn [pair]
-                (let [k (first (erlang/tuple_to_list pair))
-                      v (second (erlang/tuple_to_list pair))]
+                (let [k (first (ec.core.tuple/to-list pair))
+                      v (second (ec.core.tuple/to-list pair))]
                   (if (and (= field (typed/node-name (typed/node-form k))) (kw-node? v))
                     (kw-name v) nil)))
               (typed/node-items f))
@@ -713,8 +713,8 @@
     (let [f (typed/node-form next-node)]
       (if (= :map (typed/node-tag f))
         (some (fn [pair]
-                (let [k (first (erlang/tuple_to_list pair))
-                      v (second (erlang/tuple_to_list pair))]
+                (let [k (first (ec.core.tuple/to-list pair))
+                      v (second (ec.core.tuple/to-list pair))]
                   (if (= field (typed/node-name (typed/node-form k))) v nil)))
               (typed/node-items f))
         nil))))
@@ -734,8 +734,8 @@
             (let [items (typed/node-items vf)]
               (if (= 1 (count items))
                 (let [pair (first items)
-                      k (typed/node-name (typed/node-form (first (erlang/tuple_to_list pair))))
-                      pv (second (erlang/tuple_to_list pair))
+                      k (typed/node-name (typed/node-form (first (ec.core.tuple/to-list pair))))
+                      pv (second (ec.core.tuple/to-list pair))
                       ps (smt/sort-of-value pv)]
                   [k (if (= ps :unknown) "Int" ps)])
                 nil))
@@ -762,8 +762,8 @@
           (mapcat (fn [it] (keywords-near field it)) (typed/node-items f))
         (= tg :map)
           (mapcat (fn [pair]
-                    (concat (keywords-near field (first (erlang/tuple_to_list pair)))
-                            (keywords-near field (second (erlang/tuple_to_list pair)))))
+                    (concat (keywords-near field (first (ec.core.tuple/to-list pair)))
+                            (keywords-near field (second (ec.core.tuple/to-list pair)))))
                   (typed/node-items f))
         :else []))))
 
@@ -862,8 +862,8 @@
                  :sorts (into {} (map (fn [v] [v (field-sort v :unknown declared)]) names))}))
           (= tg :map)
             (let [pairs (map (fn [pair]
-                               (let [k (first (erlang/tuple_to_list pair))
-                                     v (second (erlang/tuple_to_list pair))
+                               (let [k (first (ec.core.tuple/to-list pair))
+                                     v (second (ec.core.tuple/to-list pair))
                                      field (typed/node-name (typed/node-form k))]
                                  ; a variant init value (keyword or single-key map)
                                  ; ⇒ a sum-type field: sort = E_<field>, arms gathered
@@ -921,8 +921,8 @@
             (build (map (fn [v e] [v e]) svars elems))))
       (= tg :map)
         (let [fm (into {} (map (fn [pair]
-                                 (let [k (first (erlang/tuple_to_list pair))
-                                       v (second (erlang/tuple_to_list pair))]
+                                 (let [k (first (ec.core.tuple/to-list pair))
+                                       v (second (ec.core.tuple/to-list pair))]
                                    [(typed/node-name (typed/node-form k)) v]))
                                (typed/node-items f)))]
           (build (map (fn [v] [v (get fm v (typed/sym-node v))]) svars)))
@@ -1614,10 +1614,10 @@
 (defn- contains-runtime-float? [x]
  (cond
   (float? x) true
-  (erlang/is_tuple x) (some contains-runtime-float? (erlang/tuple_to_list x))
+  (ec.core.type/tuple? x) (some contains-runtime-float? (ec.core.tuple/to-list x))
   (map? x) (some contains-runtime-float? (vals x))
-  (erlang/is_map x) (some #(contains-runtime-float? (elem % 1)) (maps/to_list x))
-  (or (list? x) (vector? x) (erlang/is_list x)) (some contains-runtime-float? x)
+  (ec.core.type/map? x) (some #(contains-runtime-float? (elem % 1)) (maps/to_list x))
+  (or (list? x) (vector? x) (ec.core.type/list? x)) (some contains-runtime-float? x)
   :else false))
 (defn- real-source-model? [node opts]
  (or (contains-runtime-float? node)
@@ -2217,8 +2217,8 @@
                     (let [f (typed/node-form n)]
                       (if (= :map (typed/node-tag f))
                         (keep (fn [pair]
-                                (let [k (typed/node-name (typed/node-form (first (erlang/tuple_to_list pair))))
-                                      v (second (erlang/tuple_to_list pair))
+                                (let [k (typed/node-name (typed/node-form (first (ec.core.tuple/to-list pair))))
+                                      v (second (ec.core.tuple/to-list pair))
                                       vf (typed/node-form v)]
                                   ; a field whose next is (conj field _)/(rest field) is a collection
                                   (if (and (= :list (typed/node-tag vf))
@@ -2397,9 +2397,9 @@
       ; is the backpressure. Measured: the pool's high-water mark was 1 for its
       ; whole life because every consumer asked serially; this is the first
       ; caller that uses the width the bundle already had.
-      (let [parent (erlang/self)
+      (let [parent (ec.runtime.process/self)
             idxs (vec (range (count forms)))]
-        (vec (map (fn [i] (erlang/spawn (fn [] (erlang/send parent [:vf i (verify-process-report port file src (get forms i))]))))
+        (vec (map (fn [i] (ec.runtime.process/start (fn [] (ec.runtime.process/send parent [:vf i (verify-process-report port file src (get forms i))]))))
                   idxs))
         (let [got (reduce (fn [acc _]
                             (let [m (receive [:vf i r] [i r] (after 300000 :timeout))]

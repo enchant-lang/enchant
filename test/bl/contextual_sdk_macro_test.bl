@@ -7,7 +7,7 @@
  {:namespace 'macro.client :revision 'current :file "macro-client.bl"
   :source (str "(ns macro.client) " text)})
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.SDKMacro" (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.SDKMacro" (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 (defn- refused? [action] (try (action) false (catch _ true)))
 (defn- example []
@@ -46,7 +46,7 @@
   (is (= 2 (count (:expansions program))))))
 
 (deftest sdk-datum-macro-needs-no-runtime-provider-initializer
- (let [dir (Path/join (System/tmp_dir!) (str "sdk-macro-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "sdk-macro-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "main.bl") (:source (example)))
@@ -87,14 +87,14 @@
        changed (update (:source captured) :source
                   #(String/replace % " (throw :sdk-macro-binding-required))" " (erlang/put :forged-sdk-macro :bad))"))
        source (client "(import-world 'core 'selected :only [cond]) (cond :else 42)")]
-  (erlang/erase :forged-sdk-macro)
+  (ec.runtime.process/clear-local :forged-sdk-macro)
   (try
    (is (not= changed (:source captured)))
    (is (refused? #(expand/program [changed source] ['macro.client 'current])))
    (let [library (expand/decode-phase-library (expand/encode-phase-library (expand/phase-library [changed])))]
     (is (refused? #(expand/program [source] ['macro.client 'current] [library]))))
-   (is (= :undefined (erlang/get :forged-sdk-macro)))
-   (finally (erlang/erase :forged-sdk-macro)))))
+   (is (= :undefined (ec.runtime.process/pdict-get :forged-sdk-macro)))
+   (finally (ec.runtime.process/clear-local :forged-sdk-macro)))))
 
 (deftest variadic-sdk-datum-macros-preserve-callsite-locals
  (let [captured (sdk/capture {:sdk 'core :revision 'selected :only ['when 'when-not]})
@@ -128,7 +128,7 @@
    (finally (BeamLisp.Env/destroy scope)))))
 
 (deftest variadic-sdk-datum-macro-executes-through-original-unit-admission
- (let [dir (Path/join (System/tmp_dir!) (str "sdk-variadic-macro-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "sdk-variadic-macro-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "main.bl")
@@ -172,13 +172,13 @@
                            "[(cond :else {:kind :contextual-literal :value 42}) "
                            "(cond :else '{:op :remote :mod :erlang :fun :put :args [:sdk-datum-effect :bad]})]"))
        program (expand/program [(:source captured) source] ['macro.client 'current])]
-  (erlang/erase :sdk-datum-effect)
+  (ec.runtime.process/clear-local :sdk-datum-effect)
   (try
    (is (= [{:kind :contextual-literal :value 42}
            {:op :remote :mod :erlang :fun :put :args [:sdk-datum-effect :bad]}]
           (execute program)))
-   (is (= :undefined (erlang/get :sdk-datum-effect)))
-   (finally (erlang/erase :sdk-datum-effect)))))
+   (is (= :undefined (ec.runtime.process/pdict-get :sdk-datum-effect)))
+   (finally (ec.runtime.process/clear-local :sdk-datum-effect)))))
 
 
 (deftest a-consumer-that-misses-the-sdk-macro-protocol-cannot-run-a-placeholder

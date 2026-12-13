@@ -2,7 +2,7 @@
  (:require [compiler :as compiler] [lower :as lower] [reload.generated-class :as boundary]))
 (defn- form [source] (first (BeamLisp.Reader/read_string source "class-preparation.bl")))
 (defn- refused? [f] (try (f) false (catch _ true)))
-(defn- namespace! [] (str "class.prepared.n" (erlang/unique_integer (list :positive))))
+(defn- namespace! [] (str "class.prepared.n" (ec.runtime.system/unique-id (list :positive))))
 (defn- execute [prepared] (lower/eval-anf :Elixir.ClassPreparedInitializer (:node prepared)))
 
 (deftest prepared-class-and-ordinary-compilation-share-one-canonical-scaffold
@@ -19,7 +19,7 @@
    (is (= prepared native))
    (is (= (dissoc (:node prepared) :ann) (dissoc (BeamLisp.Compiler/compile reader env) :ann)))
    (is (= kind (BeamLisp.Record/declaration_kind (:descriptor prepared) namespace "Packet")))
-   (is (not (erlang/module_loaded (:module prepared))))
+   (is (not (ec.runtime.invoke/loaded? (:module prepared))))
    (is (nil? (BeamLisp.Record/info (:module prepared)))))
  ))
 
@@ -34,7 +34,7 @@
   (is (= module (:module (boundary/class! (:node prepared) namespace "Packet" :record #{} (fn [_] nil)))))
   (is (= :error (BeamLisp.Env/lookup (tuple namespace "Packet"))))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (erlang/module_loaded module)))))
+  (is (not (ec.runtime.invoke/loaded? module)))))
 
 (deftest validated-physical-scaffold-publishes-constructors-through-original-runtime
  (let [scope (BeamLisp.Env/fork)]
@@ -71,11 +71,11 @@
                       (cons (assoc-in (first stmts) [:args] (list {:op :lit :val "foreign"} {:op :lit :val "Packet"} {:op :var :name "mod"}))
                             (rest stmts))))))
   (is (refused? #(check {:op :lit :val descriptor})))
-  (is (not (erlang/module_loaded module)))
+  (is (not (ec.runtime.invoke/loaded? module)))
   (is (nil? (BeamLisp.Record/info module)))))
 
 (deftest inline-methods-retain-the-original-delayed-body-check
- (erlang/erase :class-prepared-method)
+ (ec.runtime.process/clear-local :class-prepared-method)
  (let [namespace (namespace!) module :Elixir.PreparedMethods
        prepared (compiler/prepare-class-declaration
                   (form "(deftype Packet [payload] Proto (read [this] (erlang/put :class-prepared-method true)))")
@@ -90,6 +90,6 @@
   (is (= ["read"] (get-in class [:extensions 0 :methods])))
   (is (refused? #(boundary/class! (:node prepared) namespace "Packet" :deftype #{namespace}
                                  (fn [_] (throw :delayed-body-refused)))))
-  (is (= :undefined (erlang/get :class-prepared-method)))
-  (is (not (erlang/module_loaded module)))
+  (is (= :undefined (ec.runtime.process/pdict-get :class-prepared-method)))
+  (is (not (ec.runtime.invoke/loaded? module)))
   (is (nil? (BeamLisp.Record/info module)))))

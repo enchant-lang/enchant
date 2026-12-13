@@ -2,7 +2,7 @@
   "Frontier 4 Process B: Separate OS process attaching a shared mmap columnar slab
    with 0 bytes copied and 0 us JSON/EDN parsing.")
 
-(let [now-us (fn [] (erlang/monotonic_time :microsecond))
+(let [now-us (fn [] (ec.core.time/monotonic-time :microsecond))
       t0 (now-us)
       sid (ec.slab/attach "/tmp/ec_frontier4_test.slab")
       t-attach (- (now-us) t0)

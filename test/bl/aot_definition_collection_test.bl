@@ -1,9 +1,9 @@
 (ns aot.definition-collection-test)
 (defn compiled-definitions [source]
- (let [out (str (System/tmp_dir!) "/aot-collected-" (erlang/unique_integer (list :positive)))]
+ (let [out (str (System/tmp_dir!) "/aot-collected-" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (BeamLisp.AOT/compile_source source (list (tuple :output_dir out)))
-   (erlang/apply (BeamLisp.Emit/module_for "collected.fixture") :__bl_ns_defs__ (list))
+   (ec.runtime.invoke/apply (BeamLisp.Emit/module_for "collected.fixture") :__bl_ns_defs__ (list))
    (finally (File/rm_rf! out)))))
 
 (deftest generated-definitions-are-emitted-without-inherited-asts
@@ -23,7 +23,7 @@
 (deftest failed-and-nested-collection-restores-parent-bookkeeping
  (let [prior (Process/get :bl_definition_collector)
        parent {:env (BeamLisp.Env/env_id) :names {"parent" #{"kept"}}}
-       out (str (System/tmp_dir!) "/aot-failure-" (erlang/unique_integer (list :positive)))]
+       out (str (System/tmp_dir!) "/aot-failure-" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (Process/put :bl_definition_collector parent)
    (compiled-definitions "(ns collected.fixture) (defn ok [] 1)")
@@ -37,7 +37,7 @@
 
 
 (deftest defining-macro-sequences-retain-value-initializers-in-fresh-replay
- (let [ns (str "macrosequence" (erlang/unique_integer (list :positive)))
+ (let [ns (str "macrosequence" (ec.runtime.system/unique-id (list :positive)))
        dir (str (System/tmp_dir!) "/" ns)
        source (str "(ns " ns " (:require [proc.super :as super])) "
                    "(defserver worker (init [_] (ok {}))) "
@@ -50,7 +50,7 @@
    (BeamLisp.Env/with_env replay-env
     (fn []
      (is (= :error (BeamLisp.Env/fetch_exact ns "tree")))
-     (erlang/apply (BeamLisp.Link/module_for ns) :__bl_init__ (list))
+     (ec.runtime.invoke/apply (BeamLisp.Link/module_for ns) :__bl_init__ (list))
      (let [descriptor (BeamLisp.Env/fetch_exact! ns "tree")]
       (is (= true (:__supervisor__ descriptor)))
       (is (some? (:children-factory descriptor))))))

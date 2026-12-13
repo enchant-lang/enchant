@@ -41,8 +41,8 @@
         (if (contains? seen n) (recur (rest pending) seen)
           (recur (concat (dependencies n) (rest pending)) (conj seen n)))))))
 
-(defn- reductions [] (elem (erlang/process_info (erlang/self) :reductions) 1))
-(defn- now [] (erlang/monotonic_time :microsecond))
+(defn- reductions [] (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1))
+(defn- now [] (ec.core.time/monotonic-time :microsecond))
 
 (defn- admitted! [namespace result]
   (when (= :cancelled result)
@@ -130,7 +130,7 @@
   (let [policy (validate (:loading project))
         environment (System/get_env (:environment-env policy))]
     (when (= :async (mode policy environment))
-      (let [owner (erlang/self)
+      (let [owner (ec.runtime.process/self)
             request (admission/token owner 300000)
             dirs (or (Process/get :bl_fixed_dirs) (Process/get :bl_search_dirs)
                      (Process/get :bl_ambient_dirs) (list (BeamLisp/cwd)))
@@ -148,4 +148,4 @@
                            (println (str "Development warm-up complete: " (:namespaces result) " namespaces")))
                          (catch e
                            (println (str "Development warm-up failed: " (ex-message e)))))))]
-        (erlang/spawn_link (fn [] (action nil)))))))
+        (ec.runtime.process/start-linked (fn [] (action nil)))))))

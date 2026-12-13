@@ -28,13 +28,13 @@
 ))
 
 (deftest context-views-are-rebuilt-and-unknown-provenance-is-not-materialized
- (let [ctx (opaque-context) _ (point/prepare-context ctx {"graph.x" 7}) before (erlang/system_info :atom_count)
+ (let [ctx (opaque-context) _ (point/prepare-context ctx {"graph.x" 7}) before (ec.runtime.system/info :atom_count)
        opened (qg/open! ctx) prepared (point/prepare-context ctx {"graph.x" 7})]
   (is (= :sat (get-in opened [:view :mode])))
   (is (= :ready (:status prepared)))
   (is (= :checked-data-connection (:status (point/check-context ctx (:packet prepared)))))
   (is (= (:reference opened) (get-in prepared [:packet :question])))
-  (is (= before (erlang/system_info :atom_count)))
+  (is (= before (ec.runtime.system/info :atom_count)))
   (is (refused? #(qg/materialize! ctx)))
   (is (some? (qg/field-graph ctx :origin)))
   (is (nil? (qg/field-graph ctx :absent)))

@@ -15,7 +15,7 @@
  (let [calls (atom 0) callback (fn [] (swap! calls inc))
        marked #(tuple :meta % {:line 1})]
   (doseq [value [(marked 7) (marked (tuple :native 1)) (marked (list callback))
-                (marked {:hidden (erlang/make_ref)})
+                (marked {:hidden (ec.runtime.process/make-ref)})
                 (marked (maps/put :__struct__ :foreign {}))
                 (tuple :meta 'x {:hidden callback})]]
    (is (some? (refused value {}))))

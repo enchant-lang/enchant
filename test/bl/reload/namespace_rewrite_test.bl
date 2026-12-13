@@ -57,8 +57,8 @@
        a (next (stream source "positions.bl")) b (next (nth a 3))]
   (is (= "(one)" (nth a 2))) (is (= "(two)" (nth b 2)))
   (is (= 2 (elem (:pos (nth a 3)) 0)))
-  (is (= (+ (erlang/length (unicode/characters_to_list prefix)) 5) (elem (:pos (nth a 3)) 3)))
-  (is (= (erlang/length (unicode/characters_to_list source)) (elem (:pos (nth b 3)) 3)))
+  (is (= (+ (ec.core.seq/count (unicode/characters_to_list prefix)) 5) (elem (:pos (nth a 3)) 3)))
+  (is (= (ec.core.seq/count (unicode/characters_to_list source)) (elem (:pos (nth b 3)) 3)))
   (is (= :eof (first (next (nth b 3)))))))
 
 (deftest source-admission-still-refuses-reflection-effects-and-undeclared-dependencies
@@ -82,7 +82,7 @@
         source (input "" body)
         next (reader/read-next-string (reader/stream source nil))
         after (nth next 3) text (nth next 2)
-        old-start (- (String/length source) (erlang/length (:chars after)) (String/length text))]
+        old-start (- (String/length source) (ec.core.seq/count (:chars after)) (String/length text))]
    ;; The former formula mixes graphemes and codepoints:even the first form
    ;; starts negative when a later string contains a decomposed grapheme.
    (is (neg? old-start))

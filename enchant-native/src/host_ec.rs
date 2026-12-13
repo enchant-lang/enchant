@@ -1,12 +1,12 @@
 //! Enchant-Native Host Kernel (`ec.*`) — Zero External Crates.
 //!
 //! Provides the minimal, capability-shaped native OS/syscall/byte primitives for
-//! Enchant (`ec.sys`, `ec.fs`, `ec.str`, `ec.re`, `ec.json`, `ec.crypto`,
-//! `ec.time`, `ec.table`, `ec.proc`, `ec.net`).
+//! Enchant (`ec.sys`, `ec.io.fs`, `ec.str`, `ec.re`, `ec.data.json`, `ec.io.crypto`,
+//! `ec.core.time`, `ec.table`, `ec.runtime.process`, `ec.io.net`).
 //!
 //! Higher-level path manipulation, `proc.server`/`proc.bus`/`proc.reg`, and
 //! legacy BEAM/Elixir compatibility (`File/*`, `Path/*`, `String/*`, `Regex/*`,
-//! `System/*`, `Process/*`, `erlang/*`, `ets/*`, `gen_tcp/*`, `bl.json/*`) are
+//! `System/*`, `Process/*`, `ec.core.*`, `ets/*`, `gen_tcp/*`, `bl.json/*`) are
 //! layered on top in pure Enchant (`priv/std/ec/*.ec`).
 
 pub use crate::civil_time::{datetime_map_from_unix, datetime_to_unix, parse_iso8601, strftime};
@@ -345,7 +345,7 @@ pub fn value_to_string_loose(v: &Value) -> String {
 }
 
 // ============================================================================
-// 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.json/*`)
+// 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.data.json/*`)
 // ============================================================================
 
 fn escape_json_str(s: &str, out: &mut String) {
@@ -2131,6 +2131,8 @@ impl IndexedMailboxQueue {
 }
 
 pub struct Mailbox {
+    io_leader: AtomicU64,
+    last_wall_ms: AtomicI64,
     pub queue: Mutex<IndexedMailboxQueue>,
     pub cv: Condvar,
     pub alive: AtomicBool,
@@ -2145,6 +2147,8 @@ pub struct Mailbox {
 impl Mailbox {
     fn new(realm_id: u64) -> Self {
         Self {
+            io_leader: AtomicU64::new(0),
+            last_wall_ms: AtomicI64::new(0),
             queue: Mutex::new(IndexedMailboxQueue::new()),
             cv: Condvar::new(),
             alive: AtomicBool::new(true),
@@ -2182,6 +2186,7 @@ pub struct SocketHandle {
 }
 
 pub struct PortHandle {
+    owner_pid: u64,
     pub stdin: Mutex<Option<std::process::ChildStdin>>,
     pub child: Mutex<Option<Child>>,
     pub packet: PacketMode,
@@ -2547,7 +2552,7 @@ impl ProcHub {
         crate::runtime::timing_wheel::timer_service().cancel(ref_id)
     }
 
-    // ── Sockets (`ec.net/*`) ─────────────────────────────────────────
+    // ── Sockets (`ec.io.net/*`) ─────────────────────────────────────────
 
     pub fn insert_socket(&self, handle: SocketHandle) -> u64 {
         let id = self.next_sock.fetch_add(1, Ordering::Relaxed);
@@ -2563,7 +2568,7 @@ impl ProcHub {
         self.sockets.write().unwrap().remove(&id);
     }
 
-    // ── OS Ports (`ec.proc/port-*`) ──────────────────────────────────
+    // ── OS Ports (`ec.runtime.process/port-*`) ──────────────────────────────────
 
     pub fn open_port(
         &self,
@@ -2583,6 +2588,7 @@ impl ProcHub {
         let stdout = child.stdout.take();
         let port_id = self.next_port.fetch_add(1, Ordering::Relaxed);
         let handle = Arc::new(PortHandle {
+            owner_pid,
             stdin: Mutex::new(stdin),
             child: Mutex::new(Some(child)),
             packet,
@@ -2736,7 +2742,7 @@ pub fn maybe_trim_heap() {
 }
 
 // ============================================================================
-// 8. AF_UNIX, TCP & Server-TLS Socket Operations (`ec.net/*`, `ec.tls/*`)
+// 8. AF_UNIX, TCP & Server-TLS Socket Operations (`ec.io.net/*`, `ec.tls/*`)
 // ============================================================================
 
 unsafe extern "C" {
@@ -3347,7 +3353,7 @@ pub fn net_close(sock_id: u64) -> Value {
 }
 
 // ============================================================================
-// 9. Glob / Wildcard Matching (`ec.fs/glob`)
+// 9. Glob / Wildcard Matching (`ec.io.fs/glob`)
 // ============================================================================
 
 fn glob_match_seg(pat: &str, text: &str) -> bool {
@@ -3721,8 +3727,8 @@ fn f64_vec_to_value(xs: Vec<f64>) -> Value {
 
 
 /// Format any Enchant `Value` back into canonical readable EDN/Enchant source
-/// so live `defn` closures can be passed directly to `ec.anf/inspect`, `ec.simd`,
-/// `ec.spirv`, and `ec.gpu.place` without duplicating source strings!
+/// so live `defn` closures can be passed directly to `ec.anf/inspect`, `ec.compute.simd`,
+/// `ec.compute.spirv`, and `ec.gpu.place` without duplicating source strings!
 fn value_to_edn(v: &Value, out: &mut String) {
     if v.is_nil() {
         out.push_str("nil");
@@ -4034,7 +4040,7 @@ pub fn dispatch_ec_native(
         }
         return crate::kvm_ec::dispatch(name, args);
     }
-    if name.starts_with("ec.bytes/") {
+    if name.starts_with("ec.data.bytes/") {
         if let Some(value) = crate::struct_pack::dispatch(name, args)? {
             return Ok(Some(value));
         }
@@ -4059,7 +4065,7 @@ pub fn dispatch_ec_native(
     let realm_id = rt.realm_id;
 
     // Fail-closed RI-5 TenantCaps chokepoint for cmd & net/tls primitives.
-    if name == "ec.sys/cmd" || name == "ec.sys/shell" || name.starts_with("ec.net/") || name.starts_with("ec.tls/") {
+    if name == "ec.sys/cmd" || name == "ec.sys/shell" || name.starts_with("ec.io.net/") || name.starts_with("ec.tls/") {
         if let Some(ref caps) = rt.world.read().unwrap().caps {
             if name == "ec.sys/cmd" || name == "ec.sys/shell" {
                 caps.check_cmd(name)?;
@@ -4691,35 +4697,35 @@ pub fn dispatch_ec_native(
             let _ = write_iolist_bytes(a0, std::io::stderr().lock());
             Value::keyword("ok")
         }
-        "ec.jit/pre-jit-stats" => {
+        "ec.runtime.compiler.jit/pre-jit-stats" => {
             let st = crate::ec_vm::last_pre_jit_stats();
             Value::empty_map()
                 .map_assoc(Value::keyword("compiled-arities"), Value::int(st.compiled_arities as i64))
                 .map_assoc(Value::keyword("code-bytes"), Value::int(st.total_code_bytes as i64))
                 .map_assoc(Value::keyword("compile-us"), Value::int(st.compile_us as i64))
         }
-        "ec.simd/alloc-ramp" => {
+        "ec.compute.simd/alloc-ramp" => {
             let n = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             let start = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
             let step = args.get(2).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
             let wrap = args.get(3).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             Value::int(crate::runtime::typed_buf::alloc_f32_ramp(n, start, step, wrap) as i64)
         }
-        "ec.simd/alloc-fill" => {
+        "ec.compute.simd/alloc-fill" => {
             let n = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             let fill = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(0.0) as f32;
             Value::int(crate::runtime::typed_buf::alloc_f32_fill(n, fill) as i64)
         }
-        "ec.simd/sum" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/sum requires buf-id")? as u64;
+        "ec.compute.simd/sum" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.simd/sum requires buf-id")? as u64;
             Value::float(crate::runtime::typed_buf::f32_sum(id)?)
         }
-        "ec.simd/dot" => {
-            let a = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/dot requires (a b)")? as u64;
-            let b = args.get(1).and_then(|v| v.as_int()).ok_or("ec.simd/dot requires (a b)")? as u64;
+        "ec.compute.simd/dot" => {
+            let a = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.simd/dot requires (a b)")? as u64;
+            let b = args.get(1).and_then(|v| v.as_int()).ok_or("ec.compute.simd/dot requires (a b)")? as u64;
             Value::float(crate::runtime::typed_buf::f32_dot(a, b)?)
         }
-        "ec.simd/fused-affine-clamp-sum" => {
+        "ec.compute.simd/fused-affine-clamp-sum" => {
             // Egglog-fused single-pass AVX2 JIT kernel: sum(clamp(scale * x + bias, lo, hi))
             // Runs 8-wide AVX2 FMA + VMAXPS/VMINPS with zero intermediate buffer allocation!
             use crate::runtime::typed_buf::{F32Op, compile_f32_kernel, run_f32_kernel_sum};
@@ -4746,7 +4752,7 @@ pub fn dispatch_ec_native(
                 .map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64))
                 .map_assoc(Value::keyword("run-us"), Value::float(run_us))
         }
-        "ec.simd/fused-affine-clamp-sum-auto" => {
+        "ec.compute.simd/fused-affine-clamp-sum-auto" => {
             use crate::runtime::typed_buf::{F32Op, compile_f32_kernel, f32_len, run_f32_kernel_sum_par};
             let in_id = args.first().and_then(|v| v.as_int()).ok_or("requires (buf scale bias lo hi)")? as u64;
             let scale = args.get(1).and_then(|v| v.as_float().or_else(|| v.as_int().map(|i| i as f64))).unwrap_or(1.0) as f32;
@@ -4780,7 +4786,7 @@ pub fn dispatch_ec_native(
                 .map_assoc(Value::keyword("code-bytes"), Value::int(code_bytes as i64))
                 .map_assoc(Value::keyword("run-us"), Value::float(run_us))
         }
-        "ec.fs/watch-open" => {
+        "ec.io.fs/watch-open" => {
             #[cfg(target_os = "linux")]
             {
                 unsafe extern "C" {
@@ -4800,15 +4806,15 @@ pub fn dispatch_ec_native(
                 Value::vec(vec![Value::keyword("error"), Value::string("inotify only supported on linux")])
             }
         }
-        "ec.fs/watch-add" => {
+        "ec.io.fs/watch-add" => {
             #[cfg(target_os = "linux")]
             {
                 unsafe extern "C" {
                     fn inotify_add_watch(fd: i32, pathname: *const i8, mask: u32) -> i32;
                 }
                 const IN_MODIFY_CREATE_DELETE_MOVE: u32 = 0x0000_0002 | 0x0000_0100 | 0x0000_0200 | 0x0000_0040 | 0x0000_0080 | 0x0000_0008;
-                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.fs/watch-add requires (fd path)")? as i32;
-                let path_s = value_to_string_loose(args.get(1).ok_or("ec.fs/watch-add requires (fd path)")?);
+                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.io.fs/watch-add requires (fd path)")? as i32;
+                let path_s = value_to_string_loose(args.get(1).ok_or("ec.io.fs/watch-add requires (fd path)")?);
                 let cpath = std::ffi::CString::new(path_s).map_err(|_| "invalid path")?;
                 let wd = unsafe { inotify_add_watch(fd, cpath.as_ptr(), IN_MODIFY_CREATE_DELETE_MOVE) };
                 if wd < 0 {
@@ -4822,13 +4828,13 @@ pub fn dispatch_ec_native(
                 Value::vec(vec![Value::keyword("error"), Value::string("inotify only supported on linux")])
             }
         }
-        "ec.fs/watch-poll" => {
+        "ec.io.fs/watch-poll" => {
             #[cfg(target_os = "linux")]
             {
                 unsafe extern "C" {
                     fn read(fd: i32, buf: *mut core::ffi::c_void, count: usize) -> isize;
                 }
-                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.fs/watch-poll requires (fd)")? as i32;
+                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.io.fs/watch-poll requires (fd)")? as i32;
                 let mut buf = [0u8; 4096];
                 let n = unsafe { read(fd, buf.as_mut_ptr() as *mut core::ffi::c_void, buf.len()) };
                 let mut events = Vec::new();
@@ -4862,13 +4868,13 @@ pub fn dispatch_ec_native(
                 Value::vec(vec![])
             }
         }
-        "ec.fs/watch-close" => {
+        "ec.io.fs/watch-close" => {
             #[cfg(target_os = "linux")]
             {
                 unsafe extern "C" {
                     fn close(fd: i32) -> i32;
                 }
-                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.fs/watch-close requires (fd)")? as i32;
+                let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.io.fs/watch-close requires (fd)")? as i32;
                 unsafe { close(fd); }
                 Value::keyword("ok")
             }
@@ -4877,16 +4883,16 @@ pub fn dispatch_ec_native(
                 Value::keyword("ok")
             }
         }
-        "ec.simd/free" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.simd/free requires buf-id")? as u64;
+        "ec.compute.simd/free" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.simd/free requires buf-id")? as u64;
             crate::runtime::typed_buf::free_buf(id);
             Value::keyword("ok")
         }
-        "ec.verify/check-source" => {
+        "ec.code.verify/check-source" => {
             let (label, src) = match args.len() {
                 1 => ("<eval>".to_string(), value_to_string_loose(&args[0])),
                 2 => (value_to_string_loose(&args[0]), value_to_string_loose(&args[1])),
-                _ => return Err("ec.verify/check-source requires (src) or (label src)".to_string()),
+                _ => return Err("ec.code.verify/check-source requires (src) or (label src)".to_string()),
             };
             let rep = crate::analysis::verify::verify_source_bytes(&label, src.as_bytes())?;
             let findings: Vec<Value> = rep.findings.into_iter().map(|f| {
@@ -4927,49 +4933,49 @@ pub fn dispatch_ec_native(
             Value::keyword("ok")
         }
 
-        // ── ec.fs/* (realm cwd-resolved + RI-5 TenantCaps checked) ───
-        "ec.fs/read" => {
+        // ── ec.io.fs/* (realm cwd-resolved + RI-5 TenantCaps checked) ───
+        "ec.io.fs/read" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let bytes = fs::read(&p).map_err(|e| format!("ec.fs/read({}): {}", p, e))?;
+            let bytes = fs::read(&p).map_err(|e| format!("ec.io.fs/read({}): {}", p, e))?;
             match String::from_utf8(bytes) {
                 Ok(s) => Value::string(&s),
                 Err(e) => Value::bytes(&e.into_bytes()),
             }
         }
-        "ec.fs/write" => {
+        "ec.io.fs/write" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             with_value_bytes(&args[1], |data| fs::write(&p, data))
-                .map_err(|e| format!("ec.fs/write({}): {}", p, e))?;
+                .map_err(|e| format!("ec.io.fs/write({}): {}", p, e))?;
             Value::keyword("ok")
         }
-        "ec.fs/append" => {
+        "ec.io.fs/append" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let mut f = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&p)
-                .map_err(|e| format!("ec.fs/append({}): {}", p, e))?;
+                .map_err(|e| format!("ec.io.fs/append({}): {}", p, e))?;
             with_value_bytes(&args[1], |data| f.write_all(data)).map_err(|e| e.to_string())?;
             Value::keyword("ok")
         }
-        "ec.fs/exists?" => {
+        "ec.io.fs/exists?" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             Value::bool(Path::new(&p).exists())
         }
-        "ec.fs/dir?" => {
+        "ec.io.fs/dir?" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             Value::bool(Path::new(&p).is_dir())
         }
-        "ec.fs/file?" => {
+        "ec.io.fs/file?" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             Value::bool(Path::new(&p).is_file())
         }
-        "ec.fs/ls" => {
+        "ec.io.fs/ls" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let names = fast_ls_names(&p).map_err(|e| format!("ec.fs/ls({}): {}", p, e))?;
+            let names = fast_ls_names(&p).map_err(|e| format!("ec.io.fs/ls({}): {}", p, e))?;
             Value::vec(names.into_iter().map(|s| Value::string(&s)).collect())
         }
-        "ec.fs/ls-stat" => {
+        "ec.io.fs/ls-stat" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let opts = args.get(1);
             let follow = opts
@@ -5001,24 +5007,24 @@ pub fn dispatch_ec_native(
                 .unwrap_or(true);
             fs_ls_stat(&p, follow, read_links, check_links, all, include_dots, resolve_names)
         }
-        "ec.fs/mkdir" => {
+        "ec.io.fs/mkdir" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            fs::create_dir(&p).map_err(|e| format!("ec.fs/mkdir({}): {}", p, e))?;
+            fs::create_dir(&p).map_err(|e| format!("ec.io.fs/mkdir({}): {}", p, e))?;
             Value::keyword("ok")
         }
-        "ec.fs/mkdir-p" => {
+        "ec.io.fs/mkdir-p" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            fs::create_dir_all(&p).map_err(|e| format!("ec.fs/mkdir-p({}): {}", p, e))?;
+            fs::create_dir_all(&p).map_err(|e| format!("ec.io.fs/mkdir-p({}): {}", p, e))?;
             Value::keyword("ok")
         }
-        "ec.fs/rm" => {
+        "ec.io.fs/rm" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::remove_file(&p) {
                 Ok(()) => Value::keyword("ok"),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
-        "ec.fs/rm-rf" => {
+        "ec.io.fs/rm-rf" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let path = Path::new(&p);
             if !path.exists() {
@@ -5035,7 +5041,7 @@ pub fn dispatch_ec_native(
                 }
             }
         }
-        "ec.fs/rename" => {
+        "ec.io.fs/rename" => {
             let src = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let dst = resolve_realm_fs_path(rt, &value_to_string_loose(&args[1]), name)?;
             match fs::rename(&src, &dst) {
@@ -5043,28 +5049,28 @@ pub fn dispatch_ec_native(
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
-        "ec.fs/stat" => {
+        "ec.io.fs/stat" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::metadata(&p) {
                 Ok(m) => Value::vec(vec![Value::keyword("ok"), stat_to_map(&m)]),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
-        "ec.fs/lstat" => {
+        "ec.io.fs/lstat" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::symlink_metadata(&p) {
                 Ok(m) => Value::vec(vec![Value::keyword("ok"), stat_to_map(&m)]),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
-        "ec.fs/read-link" => {
+        "ec.io.fs/read-link" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             match fs::read_link(&p) {
                 Ok(t) => Value::vec(vec![Value::keyword("ok"), Value::string(&t.to_string_lossy())]),
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
-        "ec.fs/symlink" => {
+        "ec.io.fs/symlink" => {
             let target = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let link = resolve_realm_fs_path(rt, &value_to_string_loose(&args[1]), name)?;
             match std::os::unix::fs::symlink(&target, &link) {
@@ -5072,30 +5078,30 @@ pub fn dispatch_ec_native(
                 Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e.to_string())]),
             }
         }
-        "ec.fs/sync" => {
+        "ec.io.fs/sync" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let f = fs::File::open(&p).map_err(|e| format!("ec.fs/sync({}): {}", p, e))?;
-            f.sync_all().map_err(|e| format!("ec.fs/sync({}): {}", p, e))?;
+            let f = fs::File::open(&p).map_err(|e| format!("ec.io.fs/sync({}): {}", p, e))?;
+            f.sync_all().map_err(|e| format!("ec.io.fs/sync({}): {}", p, e))?;
             Value::keyword("ok")
         }
-        "ec.fs/chmod" => {
+        "ec.io.fs/chmod" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
             let mode = args[1].as_int().unwrap_or(0o644) as u32;
             fs::set_permissions(&p, fs::Permissions::from_mode(mode))
-                .map_err(|e| format!("ec.fs/chmod({}): {}", p, e))?;
+                .map_err(|e| format!("ec.io.fs/chmod({}): {}", p, e))?;
             Value::keyword("ok")
         }
-        "ec.fs/read-lines" => {
+        "ec.io.fs/read-lines" => {
             let p = resolve_realm_fs_path(rt, &value_to_string_loose(&args[0]), name)?;
-            let text = fs::read_to_string(&p).map_err(|e| format!("ec.fs/read-lines({}): {}", p, e))?;
+            let text = fs::read_to_string(&p).map_err(|e| format!("ec.io.fs/read-lines({}): {}", p, e))?;
             let lines: Vec<Value> = text.split_inclusive('\n').map(Value::string).collect();
             Value::vec(lines)
         }
-        "ec.fs/glob" => {
+        "ec.io.fs/glob" => {
             let pat = value_to_string_loose(&args[0]);
             Value::vec(fs_glob(&pat).into_iter().map(|s| Value::string(&s)).collect())
         }
-        "ec.fs/expand-path" => {
+        "ec.io.fs/expand-path" => {
             let p = value_to_string_loose(&args[0]);
             let base = args.get(1).map(value_to_string_loose);
             let expanded = expand_path_native(&p, base.as_deref());
@@ -5368,7 +5374,7 @@ pub fn dispatch_ec_native(
             push_uni(&args[0], &mut out);
             Value::string(&out)
         }
-        "ec.bytes/from-iolist" => {
+        "ec.data.bytes/from-iolist" => {
             // Lazy sequences (map/concat/for results) are realized first;
             // otherwise they would be flattened as their printed form.
             let input = realize_iolist(rt, &args[0])?;
@@ -5376,27 +5382,27 @@ pub fn dispatch_ec_native(
             flatten_iolist(&input, &mut out);
             raw_bytes_to_value(out)
         }
-        "ec.bytes/to-list" => {
+        "ec.data.bytes/to-list" => {
             let raw = value_bytes(&args[0]);
             let items: Vec<Value> = raw.into_iter().map(|b| Value::int(b as i64)).collect();
             Value::list_from_slice(&items)
         }
-        "ec.bytes/at" => {
+        "ec.data.bytes/at" => {
             let pos = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize;
             with_value_bytes(&args[0], |raw| {
                 raw.get(pos).map(|&byte| Value::int(byte as i64)).ok_or_else(|| {
-                    format!("ec.bytes/at: index {} out of bounds (len={})", pos, raw.len())
+                    format!("ec.data.bytes/at: index {} out of bounds (len={})", pos, raw.len())
                 })
             })?
         }
-        "ec.bytes/copy" => {
+        "ec.data.bytes/copy" => {
             let raw = value_bytes(&args[0]);
             let n = args.get(1).and_then(|v| v.as_int()).unwrap_or(1).max(0) as usize;
             let mut out = Vec::with_capacity(raw.len() * n);
             for _ in 0..n { out.extend_from_slice(&raw); }
             Value::bytes(&out)
         }
-        "ec.bytes/part" => {
+        "ec.data.bytes/part" => {
             let start = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
             let len = args.get(2).and_then(|v| v.as_int()).unwrap_or(0);
             let end = start.saturating_add(len);
@@ -5406,7 +5412,7 @@ pub fn dispatch_ec_native(
                 Value::bytes(&raw[begin..limit])
             })
         }
-        "ec.bytes/encode-unsigned" => {
+        "ec.data.bytes/encode-unsigned" => {
             let n = args[0].as_int().unwrap_or(0).max(0) as u64;
             let little = args.get(1).and_then(|v| v.as_atom()).map(|a| atom_name(a) == "little").unwrap_or(false);
             if n == 0 {
@@ -5422,7 +5428,7 @@ pub fn dispatch_ec_native(
                 Value::bytes(&buf)
             }
         }
-        "ec.bytes/decode-unsigned" => {
+        "ec.data.bytes/decode-unsigned" => {
             let raw = value_bytes(&args[0]);
             let little = args.get(1).and_then(|v| v.as_atom()).map(|a| atom_name(a) == "little").unwrap_or(false);
             let mut acc: u64 = 0;
@@ -5437,7 +5443,7 @@ pub fn dispatch_ec_native(
             }
             Value::int(acc as i64)
         }
-        "ec.bytes/hex-decode" => {
+        "ec.data.bytes/hex-decode" => {
             let s = value_to_string_loose(&args[0]);
             let bytes = s.as_bytes();
             let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -5450,11 +5456,11 @@ pub fn dispatch_ec_native(
             }
             Value::bytes(&out)
         }
-        "ec.bytes/zlib-compress" => {
+        "ec.data.bytes/zlib-compress" => {
             let raw = value_bytes(&args[0]);
             Value::bytes(&crate::zlib_ec::zlib_compress(&raw))
         }
-        "ec.bytes/zlib-uncompress" => {
+        "ec.data.bytes/zlib-uncompress" => {
             let raw = value_bytes(&args[0]);
             let out = crate::zlib_ec::zlib_uncompress(&raw)?;
             match std::str::from_utf8(&out) {
@@ -5462,11 +5468,11 @@ pub fn dispatch_ec_native(
                 Err(_) => Value::bytes(&out),
             }
         }
-        "ec.bytes/gzip" => {
+        "ec.data.bytes/gzip" => {
             let raw = value_bytes(&args[0]);
             Value::bytes(&crate::zlib_ec::gzip_compress(&raw))
         }
-        "ec.bytes/gunzip" => {
+        "ec.data.bytes/gunzip" => {
             let raw = value_bytes(&args[0]);
             let out = crate::zlib_ec::gzip_uncompress(&raw)?;
             match std::str::from_utf8(&out) {
@@ -5474,21 +5480,21 @@ pub fn dispatch_ec_native(
                 Err(_) => Value::bytes(&out),
             }
         }
-        "ec.bytes/term-encode" => {
+        "ec.data.bytes/term-encode" => {
             let mut out = vec![131u8];
             etf_encode_term(&args[0], &mut out);
             Value::bytes(&out)
         }
-        "ec.bytes/term-decode" => {
+        "ec.data.bytes/term-decode" => {
             let raw = value_bytes(&args[0]);
             if raw.first() == Some(&131u8) {
                 let mut pos = 1usize;
                 etf_decode_term(&raw, &mut pos)?
             } else {
-                return Err(format!("ec.bytes/term-decode: invalid ETF header (len={})", raw.len()));
+                return Err(format!("ec.data.bytes/term-decode: invalid ETF header (len={})", raw.len()));
             }
         }
-        "ec.bytes/valid-utf8?" => {
+        "ec.data.bytes/valid-utf8?" => {
             let raw = value_bytes(&args[0]);
             Value::bool(std::str::from_utf8(&raw).is_ok())
         }
@@ -5641,20 +5647,20 @@ pub fn dispatch_ec_native(
             )
         }
 
-        // ── ec.json/* ────────────────────────────────────────────────
-        "ec.json/encode" => Value::string(&json_encode(&args[0])?),
-        "ec.json/decode" => json_decode(&value_to_string_loose(&args[0]))?,
+        // ── ec.data.json/* ────────────────────────────────────────────────
+        "ec.data.json/encode" => Value::string(&json_encode(&args[0])?),
+        "ec.data.json/decode" => json_decode(&value_to_string_loose(&args[0]))?,
 
-        // ── ec.crypto/* ──────────────────────────────────────────────
-        "ec.erlang/phash2" => {
+        // ── ec.io.crypto/* ──────────────────────────────────────────────
+        "ec.io.crypto/term-hash" => {
             let range = args.get(1).and_then(|v| v.as_int());
             Value::int(crate::phash2_ec::phash2(&args[0], range))
         }
-        "ec.crypto/sha256" => {
+        "ec.io.crypto/sha256" => {
             let digest = Sha256::digest(&value_bytes(&args[0]));
             Value::bytes(&digest)
         }
-        "ec.crypto/hash-init" => {
+        "ec.io.crypto/hash-init" => {
             let id = NEXT_HASH_ID.fetch_add(1, Ordering::Relaxed);
             HASH_STATES
                 .get_or_init(|| Mutex::new(HashMap::new()))
@@ -5663,16 +5669,16 @@ pub fn dispatch_ec_native(
                 .insert(id, Sha256::new());
             Value::reference(id)
         }
-        "ec.crypto/hash-update" => {
-            let id = args[0].as_ref_id().ok_or("ec.crypto/hash-update expects hash state ref")?;
+        "ec.io.crypto/hash-update" => {
+            let id = args[0].as_ref_id().ok_or("ec.io.crypto/hash-update expects hash state ref")?;
             let bytes = value_bytes(&args[1]);
             let mut map = HASH_STATES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
             let st = map.get_mut(&id).ok_or("unknown hash state")?;
             st.update(&bytes);
             args[0].clone()
         }
-        "ec.crypto/hash-final" => {
-            let id = args[0].as_ref_id().ok_or("ec.crypto/hash-final expects hash state ref")?;
+        "ec.io.crypto/hash-final" => {
+            let id = args[0].as_ref_id().ok_or("ec.io.crypto/hash-final expects hash state ref")?;
             let st = HASH_STATES
                 .get_or_init(|| Mutex::new(HashMap::new()))
                 .lock()
@@ -5681,7 +5687,7 @@ pub fn dispatch_ec_native(
                 .ok_or("unknown hash state")?;
             Value::bytes(&st.finalize())
         }
-        "ec.crypto/hex-encode" => {
+        "ec.io.crypto/hex-encode" => {
             let lower = args
                 .get(1)
                 .and_then(|v| v.as_atom())
@@ -5689,8 +5695,8 @@ pub fn dispatch_ec_native(
                 .unwrap_or(true);
             Value::string(&hex_encode(&value_bytes(&args[0]), lower))
         }
-        "ec.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
-        "ec.crypto/b64url-encode" => {
+        "ec.io.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
+        "ec.io.crypto/b64url-encode" => {
             let pad = args.get(1).map(|v| v.is_truthy()).unwrap_or(true);
             let mut enc = b64_encode(&value_bytes(&args[0]))
                 .replace('+', "-")
@@ -5700,16 +5706,16 @@ pub fn dispatch_ec_native(
             }
             Value::string(&enc)
         }
-        "ec.crypto/rand-bytes" => {
+        "ec.io.crypto/rand-bytes" => {
             let n = args.first().and_then(|v| v.as_int()).unwrap_or(32).clamp(0, 1024 * 1024) as usize;
             let mut buf = vec![0u8; n];
             if n > 0 {
-                let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("ec.crypto/rand-bytes: {}", e))?;
-                f.read_exact(&mut buf).map_err(|e| format!("ec.crypto/rand-bytes: {}", e))?;
+                let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("ec.io.crypto/rand-bytes: {}", e))?;
+                f.read_exact(&mut buf).map_err(|e| format!("ec.io.crypto/rand-bytes: {}", e))?;
             }
             Value::bytes(&buf)
         }
-        "ec.crypto/b64url-decode" => {
+        "ec.io.crypto/b64url-decode" => {
             let mut s = value_to_string_loose(&args[0])
                 .replace('-', "+")
                 .replace('_', "/");
@@ -5719,14 +5725,14 @@ pub fn dispatch_ec_native(
             let raw = b64_decode(&s)?;
             Value::bytes(&raw)
         }
-        "ec.crypto/b64-decode" => {
+        "ec.io.crypto/b64-decode" => {
             let bytes = b64_decode(&value_to_string_loose(&args[0]))?;
             match String::from_utf8(bytes) {
                 Ok(s) => Value::string(&s),
                 Err(e) => Value::bytes(&e.into_bytes()),
             }
         }
-        "ec.crypto/pbkdf2-hmac" => {
+        "ec.io.crypto/pbkdf2-hmac" => {
             let pw = value_bytes(&args[0]);
             let salt = value_bytes(&args[1]);
             let iters = args.get(2).and_then(|v| v.as_int()).unwrap_or(1000).max(1) as u32;
@@ -5734,17 +5740,17 @@ pub fn dispatch_ec_native(
             let dk = crate::ed25519_ec::pbkdf2_hmac_sha256(&pw, &salt, iters, dk_len);
             Value::bytes(&dk)
         }
-        "ec.crypto/hmac-sha256" => {
+        "ec.io.crypto/hmac-sha256" => {
             let key = value_bytes(&args[0]);
             let data = value_bytes(&args[1]);
             Value::bytes(&crate::ed25519_ec::hmac_sha256(&key, &data))
         }
-        "ec.crypto/ct-eq" => {
+        "ec.io.crypto/ct-eq" => {
             let a = value_bytes(&args[0]);
             let b = value_bytes(&args[1]);
             Value::bool(crate::ed25519_ec::ct_eq(&a, &b))
         }
-        "ec.crypto/ed25519-keypair" => {
+        "ec.io.crypto/ed25519-keypair" => {
             let seed_raw = if let Some(s) = args.first().filter(|v| !v.is_nil()) {
                 value_bytes(s)
             } else {
@@ -5754,22 +5760,22 @@ pub fn dispatch_ec_native(
                 buf.to_vec()
             };
             if seed_raw.len() != 32 {
-                return Err(format!("ec.crypto/ed25519-keypair: expected 32-byte seed, got {}", seed_raw.len()));
+                return Err(format!("ec.io.crypto/ed25519-keypair: expected 32-byte seed, got {}", seed_raw.len()));
             }
             let seed: [u8; 32] = seed_raw.try_into().unwrap();
             let pk = crate::ed25519_ec::public_from_seed(&seed);
             Value::tuple(vec![Value::bytes(&pk), Value::bytes(&seed)])
         }
-        "ec.crypto/ed25519-sign" => {
+        "ec.io.crypto/ed25519-sign" => {
             let msg = value_bytes(&args[0]);
             let seed_raw = value_bytes(&args[1]);
             if seed_raw.len() < 32 {
-                return Err(format!("ec.crypto/ed25519-sign: expected 32-byte seed, got {}", seed_raw.len()));
+                return Err(format!("ec.io.crypto/ed25519-sign: expected 32-byte seed, got {}", seed_raw.len()));
             }
             let seed: [u8; 32] = seed_raw[..32].try_into().unwrap();
             Value::bytes(&crate::ed25519_ec::sign(&seed, &msg))
         }
-        "ec.crypto/ed25519-verify" => {
+        "ec.io.crypto/ed25519-verify" => {
             let msg = value_bytes(&args[0]);
             let sig_raw = value_bytes(&args[1]);
             let pk_raw = value_bytes(&args[2]);
@@ -5781,7 +5787,7 @@ pub fn dispatch_ec_native(
                 Value::bool(crate::ed25519_ec::verify(&pk, &msg, &sig))
             }
         }
-        "ec.crypto/x25519-keypair" => {
+        "ec.io.crypto/x25519-keypair" => {
             let priv_raw = if let Some(s) = args.first().filter(|v| !v.is_nil()) {
                 value_bytes(s)
             } else {
@@ -5791,52 +5797,52 @@ pub fn dispatch_ec_native(
                 buf.to_vec()
             };
             if priv_raw.len() != 32 {
-                return Err(format!("ec.crypto/x25519-keypair: expected 32-byte key, got {}", priv_raw.len()));
+                return Err(format!("ec.io.crypto/x25519-keypair: expected 32-byte key, got {}", priv_raw.len()));
             }
             let sk: [u8; 32] = priv_raw.try_into().unwrap();
             let pk = crate::ed25519_ec::x25519_basepoint(&sk);
             Value::tuple(vec![Value::bytes(&pk), Value::bytes(&sk)])
         }
-        "ec.crypto/x25519-shared" => {
+        "ec.io.crypto/x25519-shared" => {
             let sk_raw = value_bytes(&args[0]);
             let pk_raw = value_bytes(&args[1]);
             if sk_raw.len() != 32 || pk_raw.len() != 32 {
-                return Err(format!("ec.crypto/x25519-shared: expected 32-byte keys, got {} and {}", sk_raw.len(), pk_raw.len()));
+                return Err(format!("ec.io.crypto/x25519-shared: expected 32-byte keys, got {} and {}", sk_raw.len(), pk_raw.len()));
             }
             let sk: [u8; 32] = sk_raw.try_into().unwrap();
             let pk: [u8; 32] = pk_raw.try_into().unwrap();
             Value::bytes(&crate::ed25519_ec::x25519(&sk, &pk))
         }
-        "ec.crypto/openssh-aead-encrypt" => {
+        "ec.io.crypto/openssh-aead-encrypt" => {
             let key_raw = value_bytes(&args[0]);
             let seqno = args[1].as_int().unwrap_or(0) as u32;
             let pkt_raw = value_bytes(&args[2]);
             if key_raw.len() != 64 {
-                return Err(format!("ec.crypto/openssh-aead-encrypt: expected 64-byte key, got {}", key_raw.len()));
+                return Err(format!("ec.io.crypto/openssh-aead-encrypt: expected 64-byte key, got {}", key_raw.len()));
             }
             let key: [u8; 64] = key_raw.try_into().unwrap();
             let wire = crate::ed25519_ec::openssh_aead_encrypt(&key, seqno, &pkt_raw)?;
             Value::bytes(&wire)
         }
-        "ec.crypto/openssh-aead-decrypt-len" => {
+        "ec.io.crypto/openssh-aead-decrypt-len" => {
             let key_raw = value_bytes(&args[0]);
             let seqno = args[1].as_int().unwrap_or(0) as u32;
             let len_raw = value_bytes(&args[2]);
             if key_raw.len() != 64 || len_raw.len() != 4 {
-                return Err("ec.crypto/openssh-aead-decrypt-len: bad key/len size".into());
+                return Err("ec.io.crypto/openssh-aead-decrypt-len: bad key/len size".into());
             }
             let key: [u8; 64] = key_raw.try_into().unwrap();
             let enc_len: [u8; 4] = len_raw.try_into().unwrap();
             Value::int(crate::ed25519_ec::openssh_aead_decrypt_len(&key, seqno, &enc_len) as i64)
         }
-        "ec.crypto/openssh-aead-decrypt" => {
+        "ec.io.crypto/openssh-aead-decrypt" => {
             let key_raw = value_bytes(&args[0]);
             let seqno = args[1].as_int().unwrap_or(0) as u32;
             let len_raw = value_bytes(&args[2]);
             let body_raw = value_bytes(&args[3]);
             let tag_raw = value_bytes(&args[4]);
             if key_raw.len() != 64 || len_raw.len() != 4 || tag_raw.len() != 16 {
-                return Err("ec.crypto/openssh-aead-decrypt: bad input sizes".into());
+                return Err("ec.io.crypto/openssh-aead-decrypt: bad input sizes".into());
             }
             let key: [u8; 64] = key_raw.try_into().unwrap();
             let enc_len: [u8; 4] = len_raw.try_into().unwrap();
@@ -5910,7 +5916,7 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("bridge-call-count"), Value::int(cap.bridge_calls.len() as i64));
             m
         }
-        "ec.crypto/phash" => {
+        "ec.io.crypto/phash" => {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             args[0].hash(&mut hasher);
@@ -5919,42 +5925,42 @@ pub fn dispatch_ec_native(
             Value::int((h % range.max(1)) as i64)
         }
 
-        // ── ec.time/* ────────────────────────────────────────────────
-        "ec.time/unix-now" => {
+        // ── ec.core.time/* ────────────────────────────────────────────────
+        "ec.core.time/unix-now" => {
             let unit_owned = args.first().and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("second");
             Value::int(scale_ns(system_ns(), unit))
         }
-        "ec.time/monotonic" => {
+        "ec.core.time/monotonic" => {
             let unit_owned = args.first().and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("millisecond");
             Value::int(scale_ns(monotonic_ns(), unit))
         }
-        "ec.time/from-unix" => {
+        "ec.core.time/from-unix" => {
             let n = args[0].as_int().unwrap_or(0);
             let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("second");
             Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(n, unit)])
         }
-        "ec.time/to-unix" => {
+        "ec.core.time/to-unix" => {
             let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("second");
             Value::int(datetime_to_unix(&args[0], unit))
         }
-        "ec.time/from-iso8601" => match parse_iso8601(&value_to_string_loose(&args[0])) {
+        "ec.core.time/from-iso8601" => match parse_iso8601(&value_to_string_loose(&args[0])) {
             Ok((dt, off)) => {
                 Value::vec(vec![Value::keyword("ok"), dt, Value::int(off)])
             }
             Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e)]),
         },
-        "ec.time/strftime" => {
+        "ec.core.time/strftime" => {
             let is_map = matches!(
                 args.first().and_then(|v| v.as_heap()).map(|h| &h.payload),
                 Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
             );
             if !is_map {
                 return Err(
-                    "ec.time/strftime: expected a datetime map as first argument (hint: ec.time/from-unix returns [:ok map])"
+                    "ec.core.time/strftime: expected a datetime map as first argument (hint: ec.core.time/from-unix returns [:ok map])"
                         .to_string(),
                 );
             }
@@ -6039,24 +6045,105 @@ pub fn dispatch_ec_native(
             Value::vec(rows)
         }
 
-        // ── ec.proc/* (non-spawn primitives; `ec.proc/spawn` handled in EvalRuntime) ─
-        "ec.proc/self" => Value::pid(self_pid),
-        "ec.proc/pid?" => Value::bool(args[0].as_pid().is_some()),
-        "ec.proc/ref?" => Value::bool(args[0].as_ref_id().is_some()),
-        "ec.proc/make-ref" => Value::reference(procs().make_ref()),
-        "ec.proc/alias" => Value::reference(procs().make_alias(self_pid)),
-        "ec.proc/unalias" => {
+        // ── ec.runtime.process/* (non-spawn primitives; `ec.runtime.process/spawn` handled in EvalRuntime) ─
+        "ec.runtime.system/info" => {
+            let key = value_to_string_loose(args.first().ok_or("expected system field")?);
+            match key.as_str() {
+                "schedulers_online" | "schedulers" | "logical_processors" | "logical_processors_online" =>
+                    Value::int(std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1)),
+                "wordsize" => Value::int(std::mem::size_of::<usize>() as i64),
+                "system_architecture" => Value::string(&format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)),
+                "process_count" => Value::int(procs().live_count_in_realm(realm_id) as i64),
+                "port_count" => Value::int(procs().ports.read().unwrap().len() as i64),
+                "atom_count" => Value::int(crate::value::atom_count() as i64),
+                _ => Value::keyword("undefined"),
+            }
+        }
+        "ec.runtime.system/statistics" => {
+            if args.first().map(value_to_string_loose).as_deref() != Some("wall_clock") {
+                return Err("expected :wall_clock".into());
+            }
+            let mb = procs().mailbox(self_pid).ok_or("unknown process")?;
+            let now = monotonic_ns() / 1_000_000;
+            let last = mb.last_wall_ms.swap(now, Ordering::Relaxed);
+            Value::tuple(vec![Value::int(now), Value::int(now - last)])
+        }
+        "ec.runtime.system/yield" => { std::thread::yield_now(); Value::bool(true) }
+        "ec.runtime.system/collect" => {
+            // Reference-counted values are released on drop. There is no forced heap sweep.
+            Value::bool(false)
+        }
+        "ec.runtime.process/info" => {
+            let [pid, item] = args else { return Err("expected process and field".into()) };
+            let Some(mb) = pid.as_pid().and_then(|id| procs().mailbox(id))
+                .filter(|mb| mb.realm_id.load(Ordering::Acquire) == realm_id) else {
+                return Ok(Some(Value::keyword("undefined")));
+            };
+            let value = match value_to_string_loose(item).as_str() {
+                "message_queue_len" => Value::int(mb.queue.lock().unwrap().len() as i64),
+                "status" => Value::keyword(if mb.alive.load(Ordering::Acquire) { "running" } else { "exited" }),
+                _ => return Ok(Some(Value::keyword("undefined"))),
+            };
+            Value::tuple(vec![item.clone(), value])
+        }
+        "ec.runtime.process/list-active" => {
+            let mut ids: Vec<_> = procs().procs.read().unwrap().iter()
+                .filter(|(_, mb)| mb.alive.load(Ordering::Acquire) && mb.realm_id.load(Ordering::Acquire) == realm_id)
+                .map(|(&id, _)| id).collect();
+            ids.sort_unstable();
+            Value::list_from_slice(&ids.into_iter().map(Value::pid).collect::<Vec<_>>())
+        }
+        "ec.runtime.process/io-leader" => {
+            match args {
+                [] => {
+                    let mb = procs().mailbox(self_pid).ok_or("unknown process")?;
+                    let leader = mb.io_leader.load(Ordering::Acquire);
+                    Value::pid(if leader == 0 { self_pid } else { leader })
+                }
+                [leader, pid] => {
+                    let leader = leader.as_pid().ok_or("expected leader pid")?;
+                    let mb = pid.as_pid().and_then(|id| procs().mailbox(id)).ok_or("unknown process")?;
+                    if mb.realm_id.load(Ordering::Acquire) != realm_id ||
+                        !procs().mailbox(leader).is_some_and(|m| m.realm_id.load(Ordering::Acquire) == realm_id) {
+                        return Err("expected processes in the current realm".into());
+                    }
+                    mb.io_leader.store(leader, Ordering::Release);
+                    Value::bool(true)
+                }
+                _ => return Err("expected no arguments or leader and process".into()),
+            }
+        }
+        "ec.runtime.process/port-info" => {
+            let [port, item] = args else { return Err("expected port and field".into()) };
+            let id = port.as_port().ok_or("expected port")?;
+            match procs().ports.read().unwrap().get(&id) {
+                Some(handle) if value_to_string_loose(item) == "connected" =>
+                    Value::tuple(vec![item.clone(), Value::pid(handle.owner_pid)]),
+                _ => Value::keyword("undefined"),
+            }
+        }
+        "ec.runtime.process/unregister" => {
+            let name = args.first().ok_or("expected process name")?;
+            let key = name.as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(name)));
+            Value::bool(procs().names.write().unwrap().remove(&(realm_id, key)).is_some())
+        }
+        "ec.runtime.process/self" => Value::pid(self_pid),
+        "ec.runtime.process/pid?" => Value::bool(args[0].as_pid().is_some()),
+        "ec.runtime.process/ref?" => Value::bool(args[0].as_ref_id().is_some()),
+        "ec.runtime.process/make-ref" => Value::reference(procs().make_ref()),
+        "ec.runtime.process/alias" => Value::reference(procs().make_alias(self_pid)),
+        "ec.runtime.process/unalias" => {
             let ok = args[0].as_ref_id().map(|rid| procs().remove_alias(rid)).unwrap_or(false);
             Value::bool(ok)
         }
-        "ec.proc/send" => procs().send_in_realm(realm_id, &args[0], args[1].clone()),
-        "ec.proc/send-after" => {
+        "ec.runtime.process/send" => procs().send_in_realm(realm_id, &args[0], args[1].clone()),
+        "ec.runtime.process/send-after" => {
             let target = args[0].clone();
             let msg = args[1].clone();
             let ms = args[2].as_int().unwrap_or(0).max(0) as u64;
             Value::reference(procs().send_after(target, msg, ms))
         }
-        "ec.proc/cancel-timer" => {
+        "ec.runtime.process/cancel-timer" => {
             let ok = args.first().and_then(|v| v.as_ref_id()).map(|r| procs().cancel_timer(r)).unwrap_or(false);
             Value::bool(ok)
         }
@@ -6110,12 +6197,12 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("live-procs"), Value::int(procs().live_count() as i64));
             m
         }
-        "ec.ml/dot" => {
+        "ec.compute.ml/dot" => {
             let a = value_to_f64_vec(&args[0])?;
             let b = value_to_f64_vec(&args[1])?;
             Value::float(crate::runtime::tensor_simd::dot_f64(&a, &b))
         }
-        "ec.ml/matmul" => {
+        "ec.compute.ml/matmul" => {
             let a = value_to_f64_vec(&args[0])?;
             let b = value_to_f64_vec(&args[1])?;
             let m = args[2].as_int().unwrap_or(0).max(0) as usize;
@@ -6124,11 +6211,11 @@ pub fn dispatch_ec_native(
             let c = crate::runtime::tensor_simd::matmul_f64(&a, &b, m, k, n)?;
             f64_vec_to_value(c)
         }
-        "ec.ml/relu" => {
+        "ec.compute.ml/relu" => {
             let a = value_to_f64_vec(&args[0])?;
             f64_vec_to_value(crate::runtime::tensor_simd::relu_f64(&a))
         }
-        "ec.ml/linear-backward-native" => {
+        "ec.compute.ml/linear-backward-native" => {
             let x = value_to_f64_vec(&args[0])?;
             let w = value_to_f64_vec(&args[1])?;
             let dy = value_to_f64_vec(&args[2])?;
@@ -6140,6 +6227,12 @@ pub fn dispatch_ec_native(
             out = out.map_assoc(Value::keyword("dx"), f64_vec_to_value(dx));
             out = out.map_assoc(Value::keyword("dw"), f64_vec_to_value(dw));
             out
+        }
+        "ec.code.smell/transform-source" => {
+            let path = args.first().and_then(Value::as_str_owned).ok_or("expected source path")?;
+            let src = args.get(1).and_then(Value::as_str_owned).ok_or("expected source text")?;
+            let migrate = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+            Value::string(&crate::smell::transform(std::path::Path::new(&path), &src, migrate)?)
         }
         "ec.anf/source-view" => {
             let path = args.first().and_then(Value::as_str_owned).ok_or("expected source path")?;
@@ -6353,8 +6446,8 @@ pub fn dispatch_ec_native(
                 }
             }
         }
-        "ec.gpu/compile-spirv" => {
-            let raw = args.first().ok_or("ec.gpu/compile-spirv expects bytes")?;
+        "ec.compute.gpu/compile-spirv" => {
+            let raw = args.first().ok_or("ec.compute.gpu/compile-spirv expects bytes")?;
             let bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Bytes { buf, start, len }) => {
                     buf[(*start as usize)..((*start + *len) as usize)].to_vec()
@@ -6362,7 +6455,7 @@ pub fn dispatch_ec_native(
                 Some(HeapPayload::Str { buf, start, len }) => {
                     buf[(*start as usize)..((*start + *len) as usize)].to_vec()
                 }
-                _ => return Err("ec.gpu/compile-spirv expects a byte buffer".into()),
+                _ => return Err("ec.compute.gpu/compile-spirv expects a byte buffer".into()),
             };
             let rep = crate::runtime::vulkan_compute::compile_spirv_shader(&bytes)?;
             let mut m = Value::empty_map();
@@ -6445,14 +6538,14 @@ pub fn dispatch_ec_native(
                 }
                 _ => None,
             };
-            // (ec.llm/load! path {:engine :gpu :spv <ec.spirv.gemm kernel bytes> :local-x 64})
+            // (ec.llm/load! path {:engine :gpu :spv <ec.compute.spirv.gemm kernel bytes> :local-x 64})
             let gpu = match args.get(1) {
                 Some(o) if value_to_string_loose(&o.map_get(&Value::keyword("engine"))).trim_start_matches(':') == "gpu" => {
                     let raw = o.map_get(&Value::keyword("spv"));
                     let spv: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
                         Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
                         Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
-                        _ => return Err("ec.llm/load! :engine :gpu expects :spv SPIR-V bytes (see ec.spirv.gemm)".into()),
+                        _ => return Err("ec.llm/load! :engine :gpu expects :spv SPIR-V bytes (see ec.compute.spirv.gemm)".into()),
                     };
                     Some(crate::llm_gguf::GpuOpts {
                         spv,
@@ -6606,7 +6699,7 @@ pub fn dispatch_ec_native(
             out = out.map_assoc(Value::keyword("lr"), Value::float(lr as f64));
             out
         }
-        "ec.gpu/info" => {
+        "ec.compute.gpu/info" => {
             let (gpus, mpk_dma) = crate::runtime::vulkan_compute::gpu_info();
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("available"), Value::bool(!gpus.is_empty()));
@@ -6617,11 +6710,11 @@ pub fn dispatch_ec_native(
             );
             m
         }
-        "ec.gpu/alloc-ssbo" => {
-            let v = args.first().ok_or("ec.gpu/alloc-ssbo expects a numeric vector")?;
+        "ec.compute.gpu/alloc-ssbo" => {
+            let v = args.first().ok_or("ec.compute.gpu/alloc-ssbo expects a numeric vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/alloc-ssbo expects a vector".into()),
+                _ => return Err("ec.compute.gpu/alloc-ssbo expects a vector".into()),
             };
             let mut floats = Vec::with_capacity(items.len());
             for x in items {
@@ -6631,13 +6724,13 @@ pub fn dispatch_ec_native(
             let id = crate::runtime::vulkan_compute::alloc_ssbo(&floats)?;
             Value::int(id as i64)
         }
-        "ec.gpu/patch-ssbo!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo! expects handle")? as u64;
-            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo! expects offset")? as usize;
-            let v = args.get(2).ok_or("ec.gpu/patch-ssbo! expects numeric vector")?;
+        "ec.compute.gpu/patch-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-ssbo! expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-ssbo! expects offset")? as usize;
+            let v = args.get(2).ok_or("ec.compute.gpu/patch-ssbo! expects numeric vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/patch-ssbo! expects a vector".into()),
+                _ => return Err("ec.compute.gpu/patch-ssbo! expects a vector".into()),
             };
             let mut floats = Vec::with_capacity(items.len());
             for x in items {
@@ -6647,42 +6740,42 @@ pub fn dispatch_ec_native(
             let us = crate::runtime::vulkan_compute::patch_ssbo(id, off, &floats)?;
             Value::float(us)
         }
-        "ec.gpu/dispatch!" => {
-            let raw = args.first().ok_or("ec.gpu/dispatch! expects SPIR-V bytes")?;
+        "ec.compute.gpu/dispatch!" => {
+            let raw = args.first().ok_or("ec.compute.gpu/dispatch! expects SPIR-V bytes")?;
             let spv_bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
                 Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
-                _ => return Err("ec.gpu/dispatch! expects SPIR-V byte buffer".into()),
+                _ => return Err("ec.compute.gpu/dispatch! expects SPIR-V byte buffer".into()),
             };
-            let binds_v = args.get(1).ok_or("ec.gpu/dispatch! expects bindings vector")?;
+            let binds_v = args.get(1).ok_or("ec.compute.gpu/dispatch! expects bindings vector")?;
             let binds_items = match binds_v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/dispatch! bindings must be a vector".into()),
+                _ => return Err("ec.compute.gpu/dispatch! bindings must be a vector".into()),
             };
             let mut binds = Vec::with_capacity(binds_items.len());
             for b in binds_items {
-                binds.push(b.as_int().ok_or("ec.gpu/dispatch! binding must be int handle")? as u64);
+                binds.push(b.as_int().ok_or("ec.compute.gpu/dispatch! binding must be int handle")? as u64);
             }
             let gx = args.get(2).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
             let us = crate::runtime::vulkan_compute::dispatch_compute(&spv_bytes, &binds, gx)?;
             Value::float(us)
         }
-        "ec.gpu/read-ssbo" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo expects handle")? as u64;
+        "ec.compute.gpu/read-ssbo" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-ssbo expects handle")? as u64;
             let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
-            let cnt = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo expects count")?.max(0) as usize;
+            let cnt = args.get(2).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-ssbo expects count")?.max(0) as usize;
             let fs = crate::runtime::vulkan_compute::read_ssbo(id, off, cnt)?;
             Value::vec(fs.into_iter().map(|f| Value::float(f as f64)).collect())
         }
-        "ec.gpu/alloc-u32-ssbo" => {
-            let v = args.first().ok_or("ec.gpu/alloc-u32-ssbo expects int count or int vector")?;
+        "ec.compute.gpu/alloc-u32-ssbo" => {
+            let v = args.first().ok_or("ec.compute.gpu/alloc-u32-ssbo expects int count or int vector")?;
             if let Some(n) = v.as_int() {
                 let vals = vec![0u32; n.max(0) as usize];
                 Value::int(crate::runtime::vulkan_compute::alloc_u32_ssbo(&vals)? as i64)
             } else {
                 let items = match v.as_heap().map(|h| &h.payload) {
                     Some(HeapPayload::Vec(xs)) => xs,
-                    _ => return Err("ec.gpu/alloc-u32-ssbo expects an int count or vector".into()),
+                    _ => return Err("ec.compute.gpu/alloc-u32-ssbo expects an int count or vector".into()),
                 };
                 let mut vals = Vec::with_capacity(items.len());
                 for x in items {
@@ -6691,13 +6784,13 @@ pub fn dispatch_ec_native(
                 Value::int(crate::runtime::vulkan_compute::alloc_u32_ssbo(&vals)? as i64)
             }
         }
-        "ec.gpu/patch-u32-ssbo!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-u32-ssbo! expects handle")? as u64;
-            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-u32-ssbo! expects offset")? as usize;
-            let v = args.get(2).ok_or("ec.gpu/patch-u32-ssbo! expects int vector")?;
+        "ec.compute.gpu/patch-u32-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-u32-ssbo! expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-u32-ssbo! expects offset")? as usize;
+            let v = args.get(2).ok_or("ec.compute.gpu/patch-u32-ssbo! expects int vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/patch-u32-ssbo! expects a vector".into()),
+                _ => return Err("ec.compute.gpu/patch-u32-ssbo! expects a vector".into()),
             };
             let mut vals = Vec::with_capacity(items.len());
             for x in items {
@@ -6705,12 +6798,12 @@ pub fn dispatch_ec_native(
             }
             Value::float(crate::runtime::vulkan_compute::patch_u32_ssbo(id, off, &vals)?)
         }
-        "ec.gpu/patch-scattered!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-scattered! expects handle")? as u64;
-            let v = args.get(1).ok_or("ec.gpu/patch-scattered! expects vector of [idx val] pairs")?;
+        "ec.compute.gpu/patch-scattered!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-scattered! expects handle")? as u64;
+            let v = args.get(1).ok_or("ec.compute.gpu/patch-scattered! expects vector of [idx val] pairs")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/patch-scattered! expects a vector".into()),
+                _ => return Err("ec.compute.gpu/patch-scattered! expects a vector".into()),
             };
             let mut pairs = Vec::with_capacity(items.len());
             for pval in items {
@@ -6724,30 +6817,30 @@ pub fn dispatch_ec_native(
             }
             Value::float(crate::runtime::vulkan_compute::patch_scattered_ssbo(id, &pairs)?)
         }
-        "ec.gpu/dispatch-indirect!" => {
-            let raw = args.first().ok_or("ec.gpu/dispatch-indirect! expects SPIR-V bytes")?;
+        "ec.compute.gpu/dispatch-indirect!" => {
+            let raw = args.first().ok_or("ec.compute.gpu/dispatch-indirect! expects SPIR-V bytes")?;
             let spv_bytes: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
                 Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
-                _ => return Err("ec.gpu/dispatch-indirect! expects SPIR-V byte buffer".into()),
+                _ => return Err("ec.compute.gpu/dispatch-indirect! expects SPIR-V byte buffer".into()),
             };
-            let binds_v = args.get(1).ok_or("ec.gpu/dispatch-indirect! expects bindings vector")?;
+            let binds_v = args.get(1).ok_or("ec.compute.gpu/dispatch-indirect! expects bindings vector")?;
             let binds_items = match binds_v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/dispatch-indirect! bindings must be a vector".into()),
+                _ => return Err("ec.compute.gpu/dispatch-indirect! bindings must be a vector".into()),
             };
             let mut binds = Vec::with_capacity(binds_items.len());
             for b in binds_items {
-                binds.push(b.as_int().ok_or("ec.gpu/dispatch-indirect! binding must be int")? as u64);
+                binds.push(b.as_int().ok_or("ec.compute.gpu/dispatch-indirect! binding must be int")? as u64);
             }
             let gx = args.get(2).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
             Value::float(crate::runtime::vulkan_compute::dispatch_indirect(&spv_bytes, &binds, gx)?)
         }
-        "ec.gpu/mpk-zero-copy-dma" => {
-            let v = args.first().ok_or("ec.gpu/mpk-zero-copy-dma expects numeric vector")?;
+        "ec.compute.gpu/mpk-zero-copy-dma" => {
+            let v = args.first().ok_or("ec.compute.gpu/mpk-zero-copy-dma expects numeric vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/mpk-zero-copy-dma expects a vector".into()),
+                _ => return Err("ec.compute.gpu/mpk-zero-copy-dma expects a vector".into()),
             };
             let mut floats = Vec::with_capacity(items.len());
             for x in items {
@@ -6785,34 +6878,34 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("evictions"), Value::int(evictions as i64));
             m
         }
-        "ec.gpu/alloc-i32-ssbo" => {
-            let v = args.first().ok_or("ec.gpu/alloc-i32-ssbo expects int vector")?;
+        "ec.compute.gpu/alloc-i32-ssbo" => {
+            let v = args.first().ok_or("ec.compute.gpu/alloc-i32-ssbo expects int vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/alloc-i32-ssbo expects a vector".into()),
+                _ => return Err("ec.compute.gpu/alloc-i32-ssbo expects a vector".into()),
             };
             let vals: Vec<i32> = items.iter().map(|x| x.as_int().unwrap_or(0) as i32).collect();
             Value::int(crate::runtime::vulkan_compute::alloc_i32_ssbo(&vals)? as i64)
         }
-        "ec.gpu/patch-i32-ssbo!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-i32-ssbo! expects handle")? as u64;
-            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-i32-ssbo! expects offset")? as usize;
-            let v = args.get(2).ok_or("ec.gpu/patch-i32-ssbo! expects int vector")?;
+        "ec.compute.gpu/patch-i32-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-i32-ssbo! expects handle")? as u64;
+            let off = args.get(1).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-i32-ssbo! expects offset")? as usize;
+            let v = args.get(2).ok_or("ec.compute.gpu/patch-i32-ssbo! expects int vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/patch-i32-ssbo! expects a vector".into()),
+                _ => return Err("ec.compute.gpu/patch-i32-ssbo! expects a vector".into()),
             };
             let vals: Vec<i32> = items.iter().map(|x| x.as_int().unwrap_or(0) as i32).collect();
             Value::float(crate::runtime::vulkan_compute::patch_i32_ssbo(id, off, &vals)?)
         }
-        "ec.gpu/read-i32-ssbo" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/read-i32-ssbo expects handle")? as u64;
+        "ec.compute.gpu/read-i32-ssbo" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-i32-ssbo expects handle")? as u64;
             let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
-            let cnt = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/read-i32-ssbo expects count")?.max(0) as usize;
+            let cnt = args.get(2).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-i32-ssbo expects count")?.max(0) as usize;
             let vals = crate::runtime::vulkan_compute::read_i32_ssbo(id, off, cnt)?;
             Value::vec(vals.into_iter().map(|v| Value::int(v as i64)).collect())
         }
-        "ec.gpu/alloc-mpk-ring" => {
+        "ec.compute.gpu/alloc-mpk-ring" => {
             let cap = args.first().and_then(|v| v.as_int()).unwrap_or(1024).max(1) as usize;
             let (id, pkey, hw_mpk) = crate::runtime::vulkan_compute::alloc_mpk_ring(cap)?;
             let mut m = Value::empty_map();
@@ -6821,12 +6914,12 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("hw-mpk"), Value::bool(hw_mpk));
             m
         }
-        "ec.gpu/write-mpk-ring!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/write-mpk-ring! expects ring id")? as u64;
-            let v = args.get(1).ok_or("ec.gpu/write-mpk-ring! expects numeric vector")?;
+        "ec.compute.gpu/write-mpk-ring!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/write-mpk-ring! expects ring id")? as u64;
+            let v = args.get(1).ok_or("ec.compute.gpu/write-mpk-ring! expects numeric vector")?;
             let items = match v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/write-mpk-ring! expects a vector".into()),
+                _ => return Err("ec.compute.gpu/write-mpk-ring! expects a vector".into()),
             };
             let floats: Vec<f32> = items.iter().map(|x| x.as_float().or_else(|| x.as_int().map(|i| i as f64)).unwrap_or(0.0) as f32).collect();
             let (dma_us, exact) = crate::runtime::vulkan_compute::write_and_dma_mpk_ring(id, &floats)?;
@@ -6835,33 +6928,33 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("exact-match"), Value::bool(exact));
             m
         }
-        "ec.gpu/free-mpk-ring!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-mpk-ring! expects ring id")? as u64;
+        "ec.compute.gpu/free-mpk-ring!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/free-mpk-ring! expects ring id")? as u64;
             crate::runtime::vulkan_compute::free_mpk_ring(id)?;
             Value::keyword("ok")
         }
-        "ec.gpu/dispatch-graph!" => {
-            let steps_v = args.first().ok_or("ec.gpu/dispatch-graph! expects steps vector")?;
+        "ec.compute.gpu/dispatch-graph!" => {
+            let steps_v = args.first().ok_or("ec.compute.gpu/dispatch-graph! expects steps vector")?;
             let repeats = args.get(1).and_then(|v| v.as_int()).unwrap_or(1).max(1) as u32;
             let step_items = match steps_v.as_heap().map(|h| &h.payload) {
                 Some(HeapPayload::Vec(xs)) => xs,
-                _ => return Err("ec.gpu/dispatch-graph! steps must be a vector".into()),
+                _ => return Err("ec.compute.gpu/dispatch-graph! steps must be a vector".into()),
             };
             let mut steps: Vec<(Vec<u8>, Vec<u64>, u32)> = Vec::with_capacity(step_items.len());
             for st in step_items {
                 let bytes_val = st.map_get(&Value::keyword("bytes"));
                 let bytes = match bytes_val.as_heap().map(|h| &h.payload) {
                     Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
-                    _ => return Err("ec.gpu/dispatch-graph! :bytes must be byte buffer".into()),
+                    _ => return Err("ec.compute.gpu/dispatch-graph! :bytes must be byte buffer".into()),
                 };
                 let binds_val = st.map_get(&Value::keyword("bindings"));
                 let bind_items = match binds_val.as_heap().map(|h| &h.payload) {
                     Some(HeapPayload::Vec(xs)) => xs,
-                    _ => return Err("ec.gpu/dispatch-graph! :bindings must be vector".into()),
+                    _ => return Err("ec.compute.gpu/dispatch-graph! :bindings must be vector".into()),
                 };
                 let mut binds = Vec::with_capacity(bind_items.len());
                 for b in bind_items {
-                    binds.push(b.as_int().ok_or("ec.gpu/dispatch-graph! binding must be int")? as u64);
+                    binds.push(b.as_int().ok_or("ec.compute.gpu/dispatch-graph! binding must be int")? as u64);
                 }
                 let groups = st.map_get(&Value::keyword("groups"))
                     .as_int()
@@ -6871,21 +6964,21 @@ pub fn dispatch_ec_native(
             }
             Value::float(crate::runtime::vulkan_compute::dispatch_graph(&steps, repeats)?)
         }
-        "ec.gpu/alloc-ssbo-buf" => {
-            let bid = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/alloc-ssbo-buf expects buf id")? as u64;
+        "ec.compute.gpu/alloc-ssbo-buf" => {
+            let bid = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/alloc-ssbo-buf expects buf id")? as u64;
             Value::int(crate::runtime::vulkan_compute::alloc_ssbo_from_buf(bid)? as i64)
         }
-        "ec.gpu/patch-ssbo-buf!" => {
-            let sid = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo-buf! expects ssbo id")? as u64;
+        "ec.compute.gpu/patch-ssbo-buf!" => {
+            let sid = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-ssbo-buf! expects ssbo id")? as u64;
             let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
-            let bid = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/patch-ssbo-buf! expects buf id")? as u64;
+            let bid = args.get(2).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/patch-ssbo-buf! expects buf id")? as u64;
             Value::float(crate::runtime::vulkan_compute::patch_ssbo_from_buf(sid, off, bid)?)
         }
-        "ec.gpu/read-ssbo-buf!" => {
-            let sid = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo-buf! expects ssbo id")? as u64;
+        "ec.compute.gpu/read-ssbo-buf!" => {
+            let sid = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-ssbo-buf! expects ssbo id")? as u64;
             let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
-            let bid = args.get(2).and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo-buf! expects buf id")? as u64;
-            let cnt = args.get(3).and_then(|v| v.as_int()).ok_or("ec.gpu/read-ssbo-buf! expects count")?.max(0) as usize;
+            let bid = args.get(2).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-ssbo-buf! expects buf id")? as u64;
+            let cnt = args.get(3).and_then(|v| v.as_int()).ok_or("ec.compute.gpu/read-ssbo-buf! expects count")?.max(0) as usize;
             Value::float(crate::runtime::vulkan_compute::read_ssbo_to_buf(sid, off, bid, cnt)?)
         }
         "ec.buf/f32-fill" => {
@@ -7023,12 +7116,12 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("threads"), Value::int(used as i64));
             m
         }
-        "ec.gpu/free-ssbo!" => {
-            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.gpu/free-ssbo! expects handle")? as u64;
+        "ec.compute.gpu/free-ssbo!" => {
+            let id = args.first().and_then(|v| v.as_int()).ok_or("ec.compute.gpu/free-ssbo! expects handle")? as u64;
             crate::runtime::vulkan_compute::free_ssbo(id)?;
             Value::keyword("ok")
         }
-        "ec.jit/tier-stats" => {
+        "ec.runtime.compiler.jit/tier-stats" => {
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("compiled-fns"), Value::int(crate::jit_cnp::AUTO_TIER_COMPILED.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("jit-calls"), Value::int(crate::jit_cnp::AUTO_TIER_CALLS.load(Ordering::Relaxed) as i64));
@@ -7036,23 +7129,23 @@ pub fn dispatch_ec_native(
             m = m.map_assoc(Value::keyword("inlined-fns"), Value::int(crate::jit_cnp::AUTO_TIER_INLINED.load(Ordering::Relaxed) as i64));
             m
         }
-        "ec.jit/reset-tier-stats!" => {
+        "ec.runtime.compiler.jit/reset-tier-stats!" => {
             crate::jit_cnp::AUTO_TIER_COMPILED.store(0, Ordering::Relaxed);
             crate::jit_cnp::AUTO_TIER_CALLS.store(0, Ordering::Relaxed);
             crate::jit_cnp::AUTO_TIER_DEOPTS.store(0, Ordering::Relaxed);
             crate::jit_cnp::AUTO_TIER_INLINED.store(0, Ordering::Relaxed);
             Value::keyword("ok")
         }
-        "ec.jit/specialize-const" => {
+        "ec.runtime.compiler.jit/specialize-const" => {
             let init = args[0].as_int().unwrap_or(0);
             let id = jit_const_hub().create(realm_id, init);
             Value::int(id as i64)
         }
-        "ec.jit/call-const" => {
+        "ec.runtime.compiler.jit/call-const" => {
             let id = args[0].as_int().unwrap_or(0) as u64;
             let cell = jit_const_hub()
                 .get(realm_id, id)
-                .ok_or_else(|| format!("ec.jit/call-const: unknown handle {}", id))?;
+                .ok_or_else(|| format!("ec.runtime.compiler.jit/call-const: unknown handle {}", id))?;
             #[cfg(target_arch = "x86_64")]
             {
                 let st = cell.get_or_specialize()?;
@@ -7063,22 +7156,22 @@ pub fn dispatch_ec_native(
                 Value::int(cell.generation() as i64)
             }
         }
-        "ec.jit/update-const!" => {
+        "ec.runtime.compiler.jit/update-const!" => {
             let id = args[0].as_int().unwrap_or(0) as u64;
             let new_val = args[1].as_int().unwrap_or(0);
             let cell = jit_const_hub()
                 .get(realm_id, id)
-                .ok_or_else(|| format!("ec.jit/update-const!: unknown handle {}", id))?;
+                .ok_or_else(|| format!("ec.runtime.compiler.jit/update-const!: unknown handle {}", id))?;
             Value::int(cell.update(new_val) as i64)
         }
-        "ec.dbsp/new" => {
+        "ec.data.views/new" => {
             Value::int(dbsp_hub().create(realm_id) as i64)
         }
-        "ec.dbsp/drop!" => {
+        "ec.data.views/drop!" => {
             let vid = args[0].as_int().unwrap_or(0) as u64;
             Value::bool(dbsp_hub().drop_view(realm_id, vid))
         }
-        "ec.dbsp/set-group!" => {
+        "ec.data.views/set-group!" => {
             let vid = args[0].as_int().unwrap_or(0) as u64;
             let jkey = args[1].as_int().unwrap_or(0) as u32;
             let grp = args[2].as_int().unwrap_or(0) as u16;
@@ -7087,10 +7180,10 @@ pub fn dispatch_ec_native(
                 m.lock().unwrap().set_group(jkey, grp);
                 Value::keyword("ok")
             } else {
-                return Err(format!("ec.dbsp/set-group!: unknown view {}", vid));
+                return Err(format!("ec.data.views/set-group!: unknown view {}", vid));
             }
         }
-        "ec.dbsp/delta!" => {
+        "ec.data.views/delta!" => {
             let vid = args[0].as_int().unwrap_or(0) as u64;
             let row_id = args[1].as_int().unwrap_or(0) as u32;
             let jkey = args[2].as_int().unwrap_or(0) as u32;
@@ -7109,20 +7202,20 @@ pub fn dispatch_ec_native(
                     None => Value::nil(),
                 }
             } else {
-                return Err(format!("ec.dbsp/delta!: unknown view {}", vid));
+                return Err(format!("ec.data.views/delta!: unknown view {}", vid));
             }
         }
-        "ec.dbsp/total" => {
+        "ec.data.views/total" => {
             let vid = args[0].as_int().unwrap_or(0) as u64;
             let grp = args[1].as_int().unwrap_or(0) as u16;
             let hub = dbsp_hub().views.read().unwrap();
             if let Some(m) = hub.get(&(realm_id, vid)) {
                 Value::int(m.lock().unwrap().group_total(grp))
             } else {
-                return Err(format!("ec.dbsp/total: unknown view {}", vid));
+                return Err(format!("ec.data.views/total: unknown view {}", vid));
             }
         }
-        "ec.dbsp/totals" => {
+        "ec.data.views/totals" => {
             let vid = args[0].as_int().unwrap_or(0) as u64;
             let hub = dbsp_hub().views.read().unwrap();
             if let Some(m) = hub.get(&(realm_id, vid)) {
@@ -7132,7 +7225,7 @@ pub fn dispatch_ec_native(
                 }
                 out
             } else {
-                return Err(format!("ec.dbsp/totals: unknown view {}", vid));
+                return Err(format!("ec.data.views/totals: unknown view {}", vid));
             }
         }
         "ec.packed/encode-expr" => {
@@ -7145,7 +7238,7 @@ pub fn dispatch_ec_native(
             let v = crate::reactive::packed_tree::eval_bytes(&raw).map_err(|e| e.to_string())?;
             Value::int(v)
         }
-        "ec.proc/sched-stats" => {
+        "ec.runtime.process/sched-stats" => {
             let st = crate::runtime::fiber_sched::fiber_scheduler().stats();
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("workers"), Value::int(st.workers as i64));
@@ -7191,7 +7284,7 @@ pub fn dispatch_ec_native(
             }
             Value::vec(out)
         }
-        "ec.proc/sleep" => {
+        "ec.runtime.process/sleep" => {
             if args[0].as_atom().map(|a| atom_name(a) == "infinity").unwrap_or(false) {
                 loop {
                     std::thread::sleep(Duration::from_secs(3600));
@@ -7203,33 +7296,33 @@ pub fn dispatch_ec_native(
             }
             Value::keyword("ok")
         }
-        "ec.proc/register" => {
+        "ec.runtime.process/register" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             let pid = args[1].as_pid().unwrap_or(self_pid);
             Value::bool(procs().register_in_realm(realm_id, name, pid))
         }
-        "ec.proc/whereis" => {
+        "ec.runtime.process/whereis" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             match procs().whereis_in_realm(realm_id, name) {
                 Some(p) => Value::pid(p),
                 None => Value::nil(),
             }
         }
-        "ec.proc/alive?" => {
+        "ec.runtime.process/alive?" => {
             let alive = args[0].as_pid().map(|p| procs().is_alive(p)).unwrap_or(false);
             Value::bool(alive)
         }
-        "ec.proc/monitor" => {
+        "ec.runtime.process/monitor" => {
             let target = args[0].as_pid().or_else(|| args[0].as_atom().and_then(|a| procs().whereis_in_realm(realm_id, a))).unwrap_or(0);
             Value::reference(procs().monitor(self_pid, target))
         }
-        "ec.proc/demonitor" => {
+        "ec.runtime.process/demonitor" => {
             if let Some(r) = args[0].as_ref_id() {
                 procs().demonitor(r);
             }
             Value::bool(true)
         }
-        "ec.proc/exit" => {
+        "ec.runtime.process/exit" => {
             if let Some(pid) = args[0].as_pid() {
                 let reason = args.get(1).cloned().unwrap_or_else(|| Value::keyword("normal"));
                 let is_kill = reason.as_atom().map(atom_name).as_deref() == Some("kill");
@@ -7250,22 +7343,22 @@ pub fn dispatch_ec_native(
             }
             Value::bool(true)
         }
-        "ec.proc/link" => {
+        "ec.runtime.process/link" => {
             let ok = args.first().and_then(|v| v.as_pid()).map(|t| procs().link(self_pid, t)).unwrap_or(false);
             Value::bool(ok)
         }
-        "ec.proc/unlink" => {
+        "ec.runtime.process/unlink" => {
             if let Some(t) = args.first().and_then(|v| v.as_pid()) {
                 procs().unlink(self_pid, t);
             }
             Value::bool(true)
         }
-        "ec.proc/trap-exit" => {
+        "ec.runtime.process/trap-exit" => {
             let flag = args.first().map(|v| v.is_truthy()).unwrap_or(false);
             Value::bool(procs().set_trap_exit(self_pid, flag))
         }
-        "ec.proc/live-count" => Value::int(procs().live_count() as i64),
-        "ec.proc/reap-realm" => {
+        "ec.runtime.process/live-count" => Value::int(procs().live_count() as i64),
+        "ec.runtime.process/reap-realm" => {
             let rid = args.first().and_then(|v| v.as_int()).unwrap_or(0) as u64;
             Value::int(procs().reap_realm(rid) as i64)
         }
@@ -7274,7 +7367,13 @@ pub fn dispatch_ec_native(
             Value::bool(ok)
         }
         "ec.atom/live-count" => Value::int(crate::value::atom_live_count() as i64),
-        "ec.proc/pdict-get" => {
+        "ec.runtime.process/pdict-get" if args.is_empty() => {
+            let mb = procs().mailbox(self_pid).ok_or("unknown process")?;
+            let rows: Vec<_> = mb.pdict.lock().unwrap().iter()
+                .map(|(k,v)| Value::tuple(vec![k.clone(),v.clone()])).collect();
+            Value::list_from_slice(&rows)
+        }
+        "ec.runtime.process/pdict-get" => {
             if let Some(mb) = procs().mailbox(self_pid) {
                 mb.pdict
                     .lock()
@@ -7286,7 +7385,7 @@ pub fn dispatch_ec_native(
                 Value::nil()
             }
         }
-        "ec.proc/pdict-put" => {
+        "ec.runtime.process/pdict-put" => {
             if let Some(mb) = procs().mailbox(self_pid) {
                 mb
                     .pdict
@@ -7298,7 +7397,7 @@ pub fn dispatch_ec_native(
                 Value::nil()
             }
         }
-        "ec.proc/pdict-delete" => {
+        "ec.runtime.process/pdict-delete" => {
             if let Some(mb) = procs().mailbox(self_pid) {
                 mb
                     .pdict
@@ -7310,7 +7409,7 @@ pub fn dispatch_ec_native(
                 Value::nil()
             }
         }
-        "ec.proc/port-open" => {
+        "ec.runtime.process/port-open" => {
             let exe = value_to_string_loose(&args[0]);
             let mut pargs = Vec::new();
             if let Some(av) = args.get(1) {
@@ -7324,8 +7423,8 @@ pub fn dispatch_ec_native(
             let pid = procs().open_port(self_pid, &exe, &pargs, packet)?;
             Value::port(pid)
         }
-        "ec.proc/port-send" => {
-            let id = args[0].as_port().ok_or("ec.proc/port-send expects port")?;
+        "ec.runtime.process/port-send" => {
+            let id = args[0].as_port().ok_or("ec.runtime.process/port-send expects port")?;
             procs().port_command(id, &value_bytes(&args[1]))?;
             Value::bool(true)
         }
@@ -7400,30 +7499,30 @@ pub fn dispatch_ec_native(
             }
         }
 
-        "ec.proc/port-close" => {
+        "ec.runtime.process/port-close" => {
             if let Some(id) = args[0].as_port() {
                 procs().port_close(id);
             }
             Value::bool(true)
         }
 
-        // ── ec.net/* ─────────────────────────────────────────────────
-        "ec.net/listen-unix" => {
+        // ── ec.io.net/* ─────────────────────────────────────────────────
+        "ec.io.net/listen-unix" => {
             let path = value_to_string_loose(&args[0]);
             let packet = parse_packet_mode(args.get(1));
             net_listen_unix(&path, packet, self_pid)
         }
-        "ec.net/listen-tcp" => {
+        "ec.io.net/listen-tcp" => {
             let host = value_to_string_loose(&args[0]);
             let port = args[1].as_int().unwrap_or(0) as u16;
             let packet = parse_packet_mode(args.get(2));
             net_listen_tcp(&host, port, packet, self_pid)
         }
-        "ec.net/accept" => {
-            let id = args[0].as_socket().ok_or("ec.net/accept expects socket")?;
+        "ec.io.net/accept" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/accept expects socket")?;
             net_accept(id, self_pid)
         }
-        "ec.net/connect-unix" => {
+        "ec.io.net/connect-unix" => {
             let path = value_to_string_loose(&args[0]);
             let packet = parse_packet_mode(args.get(1));
             net_connect_unix(&path, packet, self_pid)
@@ -7436,48 +7535,48 @@ pub fn dispatch_ec_native(
                 Err(_) => Value::keyword("eof"),
             }
         }
-        "ec.net/connect-tcp" => {
+        "ec.io.net/connect-tcp" => {
             let host = value_to_string_loose(&args[0]);
             let port = args[1].as_int().unwrap_or(0) as u16;
             let packet = parse_packet_mode(args.get(2));
             let timeout = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
             net_connect_tcp(&host, port, packet, self_pid, timeout)
         }
-        "ec.net/send" => {
-            let id = args[0].as_socket().ok_or("ec.net/send expects socket")?;
+        "ec.io.net/send" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/send expects socket")?;
             net_send(id, &value_bytes(&args[1]))
         }
-        "ec.net/recv" => {
-            let id = args[0].as_socket().ok_or("ec.net/recv expects socket")?;
+        "ec.io.net/recv" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/recv expects socket")?;
             let req_len = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             let timeout = args.get(2).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
             net_recv(id, req_len, timeout)
         }
-        "ec.net/unrecv" => {
-            let id = args[0].as_socket().ok_or("ec.net/unrecv expects socket")?;
+        "ec.io.net/unrecv" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/unrecv expects socket")?;
             net_unrecv(id, &value_bytes(&args[1]))
         }
-        "ec.net/port" => {
-            let id = args[0].as_socket().ok_or("ec.net/port expects socket")?;
+        "ec.io.net/port" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/port expects socket")?;
             net_port(id)
         }
-        "ec.net/peername" => {
-            let id = args[0].as_socket().ok_or("ec.net/peername expects socket")?;
+        "ec.io.net/peername" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/peername expects socket")?;
             net_peername(id)
         }
-        "ec.net/sockname" => {
-            let id = args[0].as_socket().ok_or("ec.net/sockname expects socket")?;
+        "ec.io.net/sockname" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/sockname expects socket")?;
             net_sockname(id)
         }
-        "ec.net/getsockopt-raw" => {
-            let id = args[0].as_socket().ok_or("ec.net/getsockopt-raw expects socket")?;
+        "ec.io.net/getsockopt-raw" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/getsockopt-raw expects socket")?;
             let level = args[1].as_int().unwrap_or(0) as i32;
             let optname = args[2].as_int().unwrap_or(0) as i32;
             let buflen = args[3].as_int().unwrap_or(0).max(0) as usize;
             net_getsockopt_raw(id, level, optname, buflen)
         }
-        "ec.net/setopts-active-once" => {
-            let id = args[0].as_socket().ok_or("ec.net/setopts-active-once expects socket")?;
+        "ec.io.net/setopts-active-once" => {
+            let id = args[0].as_socket().ok_or("ec.io.net/setopts-active-once expects socket")?;
             let is_ssl = args.get(1).map(|v| v.is_truthy()).unwrap_or(false);
             net_setopts_active_once(id, is_ssl)
         }
@@ -7488,14 +7587,14 @@ pub fn dispatch_ec_native(
             let timeout = args.get(3).and_then(|v| v.as_int()).map(|n| n.max(0) as u64);
             net_ssl_handshake(id, &cert, &key, timeout, self_pid)
         }
-        "ec.net/close" => {
+        "ec.io.net/close" => {
             if let Some(id) = args[0].as_socket() {
                 net_close(id)
             } else {
                 Value::keyword("ok")
             }
         }
-        "ec.net/controlling-process" => {
+        "ec.io.net/controlling-process" => {
             if let (Some(id), Some(pid)) = (args[0].as_socket(), args[1].as_pid()) {
                 if let Some(h) = procs().get_socket(id) {
                     h.owner_pid.store(pid, Ordering::Release);
@@ -8010,14 +8109,14 @@ mod host_perf_tests {
         let list = Value::vec(b"abcdef".iter().map(|b| Value::int(*b as i64)).collect());
         for input in [view, Value::string("abcdef"), list] {
             let mut call = |name: &str, args: &[Value]| dispatch_ec_native(name, args, &mut rt).unwrap().unwrap();
-            assert_eq!(call("ec.bytes/at", &[input.clone(), Value::int(1)]).as_int(), Some(98));
+            assert_eq!(call("ec.data.bytes/at", &[input.clone(), Value::int(1)]).as_int(), Some(98));
             let mut part = |start, len| {
-                value_bytes(&call("ec.bytes/part", &[input.clone(), Value::int(start), Value::int(len)]))
+                value_bytes(&call("ec.data.bytes/part", &[input.clone(), Value::int(start), Value::int(len)]))
             };
             assert_eq!(part(4, -3), b"bcd");
             assert_eq!(part(2, i64::MAX), b"cdef");
             assert!(part(-1, i64::MIN).is_empty());
-            assert!(dispatch_ec_native("ec.bytes/at", &[input, Value::int(6)], &mut rt).is_err());
+            assert!(dispatch_ec_native("ec.data.bytes/at", &[input, Value::int(6)], &mut rt).is_err());
         }
     }
 
@@ -8080,7 +8179,7 @@ mod host_perf_tests {
     fn strftime_builtin_rejects_non_map_input() {
         let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let bad_tuple = Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(0, "second")]);
-        let err = dispatch_ec_native("ec.time/strftime", &[bad_tuple, Value::string("%Y")], &mut rt)
+        let err = dispatch_ec_native("ec.core.time/strftime", &[bad_tuple, Value::string("%Y")], &mut rt)
             .expect_err("expected strftime to reject [:ok map] tuple");
         assert!(err.contains("expected a datetime map"), "unexpected err: {}", err);
     }

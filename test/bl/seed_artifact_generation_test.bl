@@ -33,7 +33,7 @@
        out (str directory "/generation") lock (str out ".lock")
        sdk (System/fetch_env! "BL_SDK_PRODUCT")
        metadata (Jason/decode! (File/read! (Path/join sdk "artifact.json")))
-       original (erlang/apply :Elixir.System :get_env (list "BL_ROOT"))]
+       original (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_ROOT"))]
   ;; A genuine private view of this selected Source reaches the lock boundary;
   ;; the checkout predecessor is a different physical compiler tree.
   (File/mkdir_p! root)
@@ -42,13 +42,13 @@
   (File/mkdir_p! lock)
   (File/write! (str lock "/owner") "another-producer")
   (try
-   (erlang/apply :Elixir.System :put_env (list "BL_ROOT" root))
+   (ec.runtime.invoke/apply :Elixir.System :put_env (list "BL_ROOT" root))
    (is (= :artifact-generation-locked (refused {:out out :root root})))
    (is (= "another-producer" (File/read! (str lock "/owner"))))
    (is (= false (File/exists? out)))
    (finally
-    (if original (erlang/apply :Elixir.System :put_env (list "BL_ROOT" original))
-                 (erlang/apply :Elixir.System :delete_env (list "BL_ROOT")))
+    (if original (ec.runtime.invoke/apply :Elixir.System :put_env (list "BL_ROOT" original))
+                 (ec.runtime.invoke/apply :Elixir.System :delete_env (list "BL_ROOT")))
     (File/rm_rf! directory)))))
 
 (defn- with-stage [directory action]

@@ -1,6 +1,6 @@
 (ns ec.reactive.dbsp-and-choreography-test
-  (:require [ec.dbsp :as dbsp]
-            [ec.choreography :as chor]))
+  (:require [ec.data.views :as dbsp]
+            [ec.concurrent.choreography :as chor]))
 
 ;; 1. DBSP Z-Set Incremental Group-Sum + Minimal DOM Patch
 (let [k->g {1 :north 2 :south 3 :north}

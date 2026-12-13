@@ -1,6 +1,6 @@
 (ns test.ec.ml.dirty-gpu-dbsp-test
-  (:require [ec.gpu-image :as gi]
-            [ec.spirv :as spirv]))
+  (:require [ec.compute.gpu.mirror :as gi]
+            [ec.compute.spirv :as spirv]))
 
 ;; ============================================================================
 ;; Frontier 12 Production Test: True O(|Delta|) GPU DBSP (`vkCmdDispatchIndirect`)
@@ -34,9 +34,9 @@
         (assert (= (:groups rep) 1) "must dispatch ONLY 1 workgroup via vkCmdDispatchIndirect!")
         ;; Verify scattered updated elements in GPU VRAM AND unchanged element untouched!
         (let [ss    (:ssbos m)
-              v0    (first (ec.gpu/read-ssbo (:out ss) 77 1))
-              v15   (first (ec.gpu/read-ssbo (:out ss) (+ (* 15 4000) 77) 1))
-              v-unt (first (ec.gpu/read-ssbo (:out ss) 5 1))]
+              v0    (first (ec.compute.gpu/read-ssbo (:out ss) 77 1))
+              v15   (first (ec.compute.gpu/read-ssbo (:out ss) (+ (* 15 4000) 77) 1))
+              v-unt (first (ec.compute.gpu/read-ssbo (:out ss) 5 1))]
           (assert (approx= v0 302.0)  "100.0 * 3.0 + 2.0 == 302.0")
           (assert (approx= v15 347.0) "115.0 * 3.0 + 2.0 == 347.0")
           (assert (approx= v-unt 17.0) "unchanged index 5 must remain 17.0")))

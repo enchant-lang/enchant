@@ -3,8 +3,8 @@
 (ns connector.transport (:require [bl.json :as json]))
 
 (defn headers-map [xs]
-  (into {} (map (fn [p] [(String/downcase (erlang/list_to_binary (elem p 0)))
-                         (erlang/iolist_to_binary (elem p 1))]) (to-list xs))))
+  (into {} (map (fn [p] [(String/downcase (ec.data.bytes/from-iolist (elem p 0)))
+                         (ec.data.bytes/from-iolist (elem p 1))]) (to-list xs))))
 (defn form [values]
   (join "&" (map (fn [[k v]] (str (URI/encode_www_form (str k)) "=" (URI/encode_www_form (str v)))) values)))
 (defn multipart [parts]
@@ -30,7 +30,7 @@
                       (>= status 500) :uncertain :else :rejected)})))
 
 (defn- receive-response [id limit decode deadline chunks size headers handler]
-  (let [remaining (- deadline (erlang/monotonic_time :millisecond))]
+  (let [remaining (- deadline (ec.core.time/monotonic-time :millisecond))]
    ;; A busy mailbox must not extend the budget by continually winning receive.
    (if (<= remaining 0)
     (do (httpc/cancel_request id) {:status 0 :error :timeout :outcome :uncertain})
@@ -41,7 +41,7 @@
           (do (httpc/cancel_request id) {:status 0 :error :too-large :outcome :uncertain})
           (do (httpc/stream_next pid) (receive-response id limit decode deadline chunks size h pid))))
       [:http [rid :stream chunk]] :when (= rid id)
-      (let [total (+ size (erlang/byte_size chunk))]
+      (let [total (+ size (ec.str/byte-size chunk))]
         (if (> total limit)
           (do (httpc/cancel_request id) {:status 0 :error :too-large :outcome :uncertain})
           (do (httpc/stream_next handler)
@@ -50,10 +50,10 @@
       (finish (if (get headers "content-range") 206 200) (merge headers (headers-map hs)) (apply str chunks) decode)
       [:http [rid [:error reason]]] :when (= rid id)
       {:status 0 :error (if (or (= :body_too_big reason)
-                                 (and (erlang/is_tuple reason) (= :body_too_long (elem reason 0)))) :too-large :transport) :outcome :uncertain}
+                                 (and (ec.core.type/tuple? reason) (= :body_too_long (elem reason 0)))) :too-large :transport) :outcome :uncertain}
       [:http [rid response]] :when (= rid id)
       (let [status (elem (elem response 0) 1) bytes (elem response 2)]
-        (if (> (erlang/byte_size bytes) limit)
+        (if (> (ec.str/byte-size bytes) limit)
           {:status status :error :too-large :outcome :uncertain}
           (finish status (headers-map (elem response 1)) bytes decode)))
       (after remaining
@@ -67,7 +67,7 @@
   [{:keys [method url headers body encoding decode timeout-ms max-bytes]
     :or {method :get headers {} encoding :json decode :json timeout-ms 10000 max-bytes 1048576}}]
   (try
-    (let [deadline (+ (erlang/monotonic_time :millisecond) timeout-ms)]
+    (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
      (if (<= timeout-ms 0)
       {:status 0 :error :timeout :outcome :uncertain}
       (do
@@ -80,7 +80,7 @@
           req (if (and (nil? body) (contains? #{:get :head :delete} method))
                 (tuple (String/to_charlist url) hs)
                 (tuple (String/to_charlist url) hs (String/to_charlist (:content-type payload)) (:bytes payload)))
-          remaining (- deadline (erlang/monotonic_time :millisecond))]
+          remaining (- deadline (ec.core.time/monotonic-time :millisecond))]
         ;; Shared application startup and encoding spend this same budget.
         ;; Expiry before dispatch never admits a late external request.
         (if (<= remaining 0)

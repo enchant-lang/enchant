@@ -18,11 +18,11 @@
  (list 'deftest name
   (list 'BeamLisp.Env/with_env :global
    (list 'fn [] (cons 'do
-    (erlang/++ (list (list 'BeamLisp.Loader/ensure_loaded "application.package")
+    (ec.core.seq/append (list (list 'BeamLisp.Loader/ensure_loaded "application.package")
                      (list 'BeamLisp.Loader/ensure_loaded "vm.core")) body))))))
 
 (release-test compiler-time-source-drift-is-checked-after-the-shared-pass
- (let [root (str (System/tmp_dir!) "/realm-package-drift-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/realm-package-drift-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") leaf (str source "/rpdrift/leaf.bl")
        entry (str root "/entry.bl") output (str root "/release")
        original "(ns rpdrift.leaf) (defn value [] 1)"
@@ -37,19 +37,19 @@
     (File/write! (str source "/rpdrift/consumer.bl") consumer))
    (File/write! entry "(ns rpdrift.entry (:require [rpdrift.consumer]))")
    (BeamLisp.Loader/with_search_dir source (fn []
-    (realm-run (str "PackageDrift" (erlang/unique_integer (list :positive)))
+    (realm-run (str "PackageDrift" (ec.runtime.system/unique-id (list :positive)))
      (fn [] (is (refused? (fn [] (package/build! entry output []))))))))
    (is (= changed (File/read! leaf)))
    (is (not (File/exists? output)))
    (finally (File/rm_rf! root)))))
 
 (release-test realm-packages-bind-homes-and-replay-in-distinct-environments
- (let [root (str (System/tmp_dir!) "/realm-package-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/realm-package-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") file (str source "/rp/fixture.bl") entry (str root "/main.bl")
        program "(ns rp.entry (:require [rp.fixture]))"
        text "(ns rp.fixture) (def setting (System/get_env \"REALM_PACKAGE_VALUE\")) (defn answer [] setting)"
-       key-a (str "PackageA" (erlang/unique_integer (list :positive)))
-       key-b (str "PackageB" (erlang/unique_integer (list :positive)))
+       key-a (str "PackageA" (ec.runtime.system/unique-id (list :positive)))
+       key-b (str "PackageB" (ec.runtime.system/unique-id (list :positive)))
        out-a (str root "/a") out-b (str root "/b")
        old (System/get_env "REALM_PACKAGE_VALUE") old-repair (System/get_env "BEAM_LISP_AOT_REPAIR")
        paths (code/get_path)]
@@ -83,7 +83,7 @@
        (is (= value (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "rp.fixture" "answer") (list))))
        (let [module (BeamLisp.Emit/module_for "rp.fixture")
              expected (elem (elem (beam_lib/md5 (File/read! (str output "/ebin/" (Atom/to_string module) ".beam"))) 1) 1)]
-        (is (= expected (erlang/apply module :module_info (list :md5))))))))
+        (is (= expected (ec.runtime.invoke/apply module :module_info (list :md5))))))))
      ;; The immutable source copy remains usable without a live project file.
      (File/rm! file)
      (realm-run key-a (fn []
@@ -112,10 +112,10 @@
     (File/rm_rf! root)))))
 
 (release-test realm-package-provider-and-artifact-tampering-refuse-before-replay
- (let [root (str (System/tmp_dir!) "/realm-package-fence-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/realm-package-fence-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") file (str source "/rpf/fixture.bl") entry (str root "/entry.bl")
        program "(ns rpf.entry (:require [rpf.fixture]))" output (str root "/release")
-       key (str "Fence" (erlang/unique_integer (list :positive)))]
+       key (str "Fence" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (File/mkdir_p! (Path/dirname file)) (File/write! entry program)
    (File/write! file "(ns rpf.fixture) (defn answer [] 42)")
@@ -145,10 +145,10 @@
    (finally (File/rm_rf! root)))))
 
 (release-test realm-package-replays-code-and-source-effects-in-fresh-vms
- (let [root (str (System/tmp_dir!) "/realm-package-child-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/realm-package-child-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") entry (str root "/entry.bl") output (str root "/release")
        consumer (str root "/consumer.bl") runner (str root "/entry.exs") marker (str root "/effect")
-       key (str "Fresh" (erlang/unique_integer (list :positive)))
+       key (str "Fresh" (ec.runtime.system/unique-id (list :positive)))
        program "(ns rpc.entry (:require [rpc.leaf]))"]
   (try
    (File/mkdir_p! (str source "/rpc")) (File/write! entry program)
@@ -177,7 +177,7 @@
    (File/write! runner (str "BeamLisp.Launcher.start_app!([\"run\", " (Kernel/inspect consumer) "], %{})\n"))
    (doseq [value ["fresh-a" "fresh-b"]]
     (File/rm marker)
-    (let [paths (mapcat #(list "-pa" (erlang/list_to_binary %)) (code/get_path))
+    (let [paths (mapcat #(list "-pa" (ec.data.bytes/from-iolist %)) (code/get_path))
           [text status] (System/cmd "elixir" (to-list (concat paths (list runner)))
            (list (tuple :stderr_to_stdout true) (tuple :cd root)
        (tuple :env (list (tuple "BL_DAEMON" "off") (tuple "BEAM_LISP_AOT_REPAIR" "off")
@@ -194,7 +194,7 @@
   (is (string? baseline))
   (doseq [[namespace name] [["compiler" "compile-node"] ["core" "+"] ["sugar" "cond->"]]]
    (let [original (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Env/fetch! namespace name)))
-         token (erlang/make_ref) replacement (fn [] token)]
+         token (ec.runtime.process/make-ref) replacement (fn [] token)]
     (try
      (BeamLisp.Env/with_env :global (fn [] (BeamLisp.Env/intern namespace name replacement)))
      (is (nil? (BeamLisp.AOT/local_package_authority)))
@@ -319,12 +319,12 @@
    (if published
     (try
      (is (not= baseline (BeamLisp.AOT/local_package_authority)))
-     (finally (BeamLisp.Env/publish_binaries! (list (tuple body (elem original 1))) (erlang/list_to_binary (elem original 2)))))
+     (finally (BeamLisp.Env/publish_binaries! (list (tuple body (elem original 1))) (ec.data.bytes/from-iolist (elem original 2)))))
     ;; A sealed SDK's lifetime pin must refuse physical replacement. Its exact
     ;; executable and certificate stay unchanged; mutable-image coverage above
     ;; still requires invalidation when publication is permitted.
     (do (is (= (elem (elem (beam_lib/md5 (elem original 1)) 1) 1)
-               (erlang/apply body :module_info (list :md5))))
+               (ec.runtime.invoke/apply body :module_info (list :md5))))
         (is (= baseline (BeamLisp.AOT/local_package_authority))))))
   (is (= baseline (BeamLisp.AOT/local_package_authority)))))
 

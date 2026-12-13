@@ -6,15 +6,15 @@
 
 (defn- exchange [root tag payload]
  (let [endpoint (:ok (paths/endpoints root))
-       connected (gen_tcp/connect (tuple :local (erlang/binary_to_list (:sock endpoint))) 0
+       connected (gen_tcp/connect (tuple :local (ec.data.bytes/to-list (:sock endpoint))) 0
                    (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false)) 5000)
        socket (elem connected 1) id (crypto/strong_rand_bytes 16)]
   (assert (= :ok (elem connected 0)))
   (try
-   (gen_tcp/send socket (erlang/term_to_binary
+   (gen_tcp/send socket (ec.data.bytes/term-encode
      (tuple :bl 1 :hello {:tree (paths/fingerprint root) :token (File/read! (:token endpoint))})))
    (assert (= :ok (elem (gen_tcp/recv socket 0 5000) 0)))
-   (gen_tcp/send socket (erlang/term_to_binary (tuple :bl 1 tag id payload)))
+   (gen_tcp/send socket (ec.data.bytes/term-encode (tuple :bl 1 tag id payload)))
    (loop [output ""]
     (let [received (gen_tcp/recv socket 0 5000)]
      (if (not= :ok (elem received 0)) {:code :missing :output output}
@@ -37,7 +37,7 @@
   (tuple (elem definition 4) (elem definition 2) arity)))
 
 (defn- fixture [module action]
- (let [root (Path/join (System/tmp_dir!) (str "session-custody-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "session-custody-" (ec.runtime.system/unique-id (list :positive))))
        listener (atom nil) graph (atom nil) held (atom nil)]
   (File/mkdir_p! (Path/join root "priv/boot"))
   (File/write! (Path/join root "priv/boot/core.bl") "")
@@ -62,7 +62,7 @@
     (action root @listener vm @graph @held))
    (catch error
     (println :SESSION-RETIREMENT-ERROR (ex-data error) __STACKTRACE__)
-    (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__))
+    (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))
    (finally
     (when @held (BeamLisp.Execution/close! @held))
     (when @listener (session/stop @listener))
@@ -97,18 +97,18 @@
 (deftest foreground-owner-waits-for-retry-while-actual-consumer-custody-remains
  (fixture :Elixir.SessionForegroundCustody
   (fn [root listener vm graph held]
-   (let [caller (erlang/self)
+   (let [caller (ec.runtime.process/self)
          target (implementation-mfa "vm.client" "wait-for-stop" 0)
          finish (BeamLisp.Env/fetch_exact! "vm.client" "finish-session")
-         worker (erlang/spawn (fn []
+         worker (ec.runtime.process/start (fn []
                   (receive :begin nil)
                   (BeamLisp.Ns.Rt/invoke finish (list listener))
-                  (erlang/send caller :foreground-finished)))]
+                  (ec.runtime.process/send caller :foreground-finished)))]
     (try
      (erlang/trace_pattern target true (list :local))
      (erlang/trace worker true (list :call (tuple :tracer caller)))
      (persistent_term/put (tuple :vm_session :stop) true)
-     (erlang/send worker :begin)
+     (ec.runtime.process/send worker :begin)
      ;; First wait sees stop=true, so a second entry proves the pending-stop
      ;; branch kept the owner and reentered the foreground wait, without timing.
      (receive [:trace pid :call _] :when (= pid worker) nil (after 10000 (throw :missing-first-wait)))
@@ -150,19 +150,19 @@
 (deftest stop-racing-before-request-counter-increment-refuses-before-dispatch
  (fixture :Elixir.SessionCounterRace
   (fn [root listener vm graph held]
-   (let [caller (erlang/self) saved (persistent_term/get idle/PT-IN-FLIGHT nil)
-         lock (tuple idle/CELL-LOCK caller) nodes (list (erlang/node))
+   (let [caller (ec.runtime.process/self) saved (persistent_term/get idle/PT-IN-FLIGHT nil)
+         lock (tuple idle/CELL-LOCK caller) nodes (list (ec.runtime.system/node))
          target (tuple :global :set_lock 2)
          handler (BeamLisp.Env/fetch_exact! "vm.session" "request-handler")
          dispatch-target (implementation-mfa "vm.session" "dispatch-command" 4)
          dispatch-module (elem dispatch-target 0) dispatch-name (elem dispatch-target 1)
          id (crypto/strong_rand_bytes 16)
          request (tuple :request id {:cwd root :argv (list "eval" "(println :unexpected-dispatch)") :env {}})
-         worker (erlang/spawn (fn []
+         worker (ec.runtime.process/start (fn []
                   (receive :begin nil)
                   (BeamLisp.Ns.Rt/invoke handler
-                   (list request (fn [bytes] (erlang/send caller [:frame (BeamLisp.Env/decode_data_term! bytes)]))))
-                  (erlang/send caller :request-finished)))]
+                   (list request (fn [bytes] (ec.runtime.process/send caller [:frame (BeamLisp.Env/decode_data_term! bytes)]))))
+                  (ec.runtime.process/send caller :request-finished)))]
     (try
      (assert (= 0 (idle/running)))
      ;; Exercise the real lazy counter's existing lock. The worker passes the
@@ -172,7 +172,7 @@
      (erlang/trace_pattern target true (list :local))
      (erlang/trace_pattern dispatch-target true (list :local))
      (erlang/trace worker true (list :call (tuple :tracer caller)))
-     (erlang/send worker :begin)
+     (ec.runtime.process/send worker :begin)
      (is (= idle/CELL-LOCK
             (receive [:trace pid :call mfa] :when (= pid worker) (elem (first (elem mfa 2)) 0)
               (after 5000 :missing))))

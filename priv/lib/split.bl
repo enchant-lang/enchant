@@ -49,8 +49,8 @@
                        (= c 13) "\\r"
                        (= c 9) "\\t"
                        (< c 32) (str "\\u00" (if (< c 16) "0" "") (String/downcase (Integer/to_string c 16)))
-                       :else (erlang/list_to_binary (list c))))
-                   (erlang/binary_to_list s)))
+                       :else (ec.data.bytes/from-iolist (list c))))
+                   (ec.data.bytes/to-list s)))
        "\""))
 
 (defn- key-name [k] (if (keyword? k) (name k) (str k)))
@@ -74,7 +74,7 @@
 
 (defn- hex [bin]
   (apply str (map (fn [b] (let [s (String/downcase (Integer/to_string b 16))] (if (< b 16) (str "0" s) s)))
-                  (erlang/binary_to_list bin))))
+                  (ec.data.bytes/to-list bin))))
 
 (defn contract
   "The contract of declaration `decl` (the QUOTED data) for app `app-name`."

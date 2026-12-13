@@ -235,8 +235,8 @@
 (defn- write-facts! [path facts]
   (try
     (File/mkdir_p (Path/dirname path))
-    (let [temporary (str path ".tmp-" (erlang/unique_integer (list :positive)))]
-      (try (File/write! temporary (erlang/term_to_binary facts) (list :exclusive))
+    (let [temporary (str path ".tmp-" (ec.runtime.system/unique-id (list :positive)))]
+      (try (File/write! temporary (ec.data.bytes/term-encode facts) (list :exclusive))
            (File/rename! temporary path) true
            (finally (File/rm temporary))))
     (catch e false)))
@@ -554,7 +554,7 @@
          owner (daemon-owner root)
          report (reporter owner root (:on-progress opts))
          job (fn [] (build! sigs pairs root report opts))]
-     (if (or (nil? owner) (= owner (erlang/self)))
+     (if (or (nil? owner) (= owner (ec.runtime.process/self)))
        ; No owner, or we ARE the owner: run here. The second case is the
        ; daemon's own boot build, which runs on the worker — asking the worker
        ; to run a function that is already running there is a call to itself,

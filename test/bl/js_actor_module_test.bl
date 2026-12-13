@@ -2,7 +2,7 @@
 (deftest ordinary-modules-use-the-canonical-frame-machine
  (let [result (js/build! "actor-module.fixture"
                {:paths (list "test/js/fixtures") :out "/tmp/bl-actor-module-prototype"})
-       [output code] (u/to-list (erlang/tuple_to_list
+       [output code] (u/to-list (ec.core.tuple/to-list
                      (System/cmd "node" (u/to-list ["--test" "test/js/actor-module.test.mjs"]))))]
   (println output)
   (is (= 0 code))

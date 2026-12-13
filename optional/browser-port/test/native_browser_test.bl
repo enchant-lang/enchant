@@ -1,7 +1,7 @@
 (ns browser.port.native-test (:require [browser.port :as port]))
 
 (deftest actual-headed-browser-through-a-beam-port
-  (let [root (str (System/tmp_dir!) "/bl-native-browser-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/bl-native-browser-" (ec.runtime.system/unique-id (list :positive)))
         p (port/open)]
     (try
       (let [info (port/request p {"op" "launch" "profile" (str root "/profile")

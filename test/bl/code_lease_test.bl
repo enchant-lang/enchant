@@ -9,32 +9,32 @@
    (BeamLisp.Env/with_code_lease (list module)
     (fn []
      (is (not (BeamLisp.Env/retire_module! module)))
-     (is (= 1 (erlang/apply module :run (list))))
+     (is (= 1 (ec.runtime.invoke/apply module :run (list))))
      (lower/reload-descriptor! (descriptor module 2))
      (is (try (lower/reload-descriptor! (descriptor module 3)) false (catch _ true)))
-     (is (= 2 (erlang/apply module :run (list))))))
+     (is (= 2 (ec.runtime.invoke/apply module :run (list))))))
    (is (BeamLisp.Env/retire_module! module))
    (finally (BeamLisp.Env/retire_module! module)))))
 (deftest dead-lease-owner-cannot-prevent-retirement
- (let [module :bl_dead_lease_fixture parent (erlang/self)]
+ (let [module :bl_dead_lease_fixture parent (ec.runtime.process/self)]
   (lower/reload-descriptor! (descriptor module 9))
-  (let [owner (erlang/spawn
+  (let [owner (ec.runtime.process/start
                 (fn [] (BeamLisp.Env/with_code_lease (list module)
-                          (fn [] (erlang/send parent :leased) (receive :never :done)))))]
+                          (fn [] (ec.runtime.process/send parent :leased) (receive :never :done)))))]
    (try
     (is (= :leased (receive :leased :leased (after 10000 :timeout))))
     (is (not (BeamLisp.Env/retire_module! module)))
-    (erlang/exit owner :kill)
+    (ec.runtime.process/exit owner :kill)
     (Process/sleep 10)
     (is (BeamLisp.Env/retire_module! module))
-    (finally (when (Process/alive? owner) (erlang/exit owner :kill))
+    (finally (when (Process/alive? owner) (ec.runtime.process/exit owner :kill))
              (BeamLisp.Env/retire_module! module))))))
 (deftest failed-compilation-keeps-installed-generation
  (let [module :bl_failed_reload_fixture]
   (lower/reload-descriptor! (descriptor module 7))
   (try
    (is (try (lower/reload-descriptor! :invalid) false (catch _ true)))
-   (is (= 7 (erlang/apply module :run (list))))
+   (is (= 7 (ec.runtime.invoke/apply module :run (list))))
    (finally (BeamLisp.Env/retire_module! module)))))
 
 (deftest loader-callbacks-acquire-physical-code-leases-automatically
@@ -45,7 +45,7 @@
                      (list [:run 0]) (list))]
   (lower/reload-descriptor! descriptor)
   (try
-   (is (= false (BeamLisp.Loader.Server/run (erlang/make_fun module :run 0))))
+   (is (= false (BeamLisp.Loader.Server/run (ec.runtime.invoke/capture module :run 0))))
    (is (not= false (code/is_loaded module)) "callback cannot delete itself while admitted")
    (is (BeamLisp.Env/retire_module! module))
    (finally (BeamLisp.Env/retire_module! module)))))
@@ -60,12 +60,12 @@
      (is (erlang/check_old_code module))
      (is (= :ok (BeamLisp.Env/publish_binaries!
                   (list (lower/descriptor->beam (descriptor module 2))) "identical-replay")))
-     (is (= 2 (erlang/apply module :run (list))))
+     (is (= 2 (ec.runtime.invoke/apply module :run (list))))
      (is (erlang/check_old_code module) "identical replay preserves the retained generation")
      (is (try (lower/reload-descriptor! (descriptor module 3)) false (catch _ true)))
-     (is (= 2 (erlang/apply module :run (list))))))
+     (is (= 2 (ec.runtime.invoke/apply module :run (list))))))
    (lower/reload-descriptor! (descriptor module 3))
-   (is (= 3 (erlang/apply module :run (list))))
+   (is (= 3 (ec.runtime.invoke/apply module :run (list))))
    (finally (BeamLisp.Env/retire_module! module)))))
 
 (deftest identical-publication-still-refuses-retired-scope
@@ -79,7 +79,7 @@
     ;; publish_binaries!'s scope fence even when no code replacement is needed.
     (Process/put :bl_env scope)
     (is (try (BeamLisp.Env/publish_binaries! (list pair) "retired-identical") false (catch _ true)))
-    (is (= 1 (erlang/apply module :run (list))))
+    (is (= 1 (ec.runtime.invoke/apply module :run (list))))
     (finally (BeamLisp.Env/bind previous) (BeamLisp.Env/retire_module! module))))))
 
 (deftest duplicate-module-batch-refuses-before-any-publication
@@ -90,5 +90,5 @@
                (list (lower/descriptor->beam (descriptor module 2))
                      (lower/descriptor->beam (descriptor module 1))) "duplicate-module")
          false (catch _ true)))
-   (is (= 1 (erlang/apply module :run (list))))
+   (is (= 1 (ec.runtime.invoke/apply module :run (list))))
    (finally (BeamLisp.Env/retire_module! module)))))

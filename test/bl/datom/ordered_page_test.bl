@@ -41,7 +41,7 @@
 
 (deftest finite-legacy-fjall-rows-page-without-an-application-migration
   (let [s (fjall/open-fresh) d [41 :p/order 7 1 true]
-        key (index/key-for :avet d) encoded (erlang/term_to_binary d)
+        key (index/key-for :avet d) encoded (ec.data.bytes/term-encode d)
         lo (index/key-prefix :avet :p/order) hi (index/prefix-end lo)]
     (fjall/fjall-put (:handle s) key encoded)
     (let [small (store/ordered-page s lo nil hi 10 :asc 1)
@@ -52,25 +52,25 @@
       (is (= [d] (:datoms page)))
       (is (= [d] (:datoms reverse)))
       (is (= true (:end? page)))
-      (is (>= (:bytes page) (* 64 (erlang/byte_size encoded))))
+      (is (>= (:bytes page) (* 64 (ec.str/byte-size encoded))))
       (is (= encoded (fjall/fjall-get (:handle s) key))))
     ;; Charge advertised expansion before inflation, then admit only finite
     ;; decoded shapes. Persisted bytes remain unchanged.
     (let [compressed [41 :p/order (binary/copy "x" 8192) 1 true]
-          bytes (erlang/term_to_binary compressed (list :compressed))]
+          bytes (ec.data.bytes/term-encode compressed (list :compressed))]
       (is (= 80 (binary/at bytes 1)))
       (fjall/fjall-delete (:handle s) key)
       (fjall/fjall-put (:handle s) (index/key-for :avet compressed) bytes)
       (let [page (store/ordered-page s lo nil hi 10 :asc)
             reverse (store/ordered-page s lo nil hi 10 :desc)
             small (store/ordered-page s lo nil hi 10 :asc 8192)
-            plain (erlang/term_to_binary compressed)]
+            plain (ec.data.bytes/term-encode compressed)]
         (is (= [compressed] (:datoms page)))
         (is (= [compressed] (:datoms reverse)))
         (is (= true (:byte-limited? small)))
         (is (= [] (:datoms small)))
         (is (= nil (:last small)))
-        (is (>= (:bytes page) (* 64 (erlang/byte_size plain))))
+        (is (>= (:bytes page) (* 64 (ec.str/byte-size plain))))
         (is (= bytes (fjall/fjall-get (:handle s) (index/key-for :avet compressed)))))
       (is (= [compressed] (store/scan-datoms s lo hi))))))
 
@@ -78,12 +78,12 @@
   (let [d [42 :p/order {:blob (binary/copy "z" 8192)} 1 true]
         lo (index/key-prefix :avet :p/order) hi (index/prefix-end lo)
         key (index/key-for :avet d)
-        whole (erlang/term_to_binary d (list :compressed))
+        whole (ec.data.bytes/term-encode d (list :compressed))
         packed (value-codec/encode-datom d)
         prefix (+ 20 (binary/at packed 18))
-        value (erlang/term_to_binary (nth d 2) (list :compressed))
-        slot (erlang/iolist_to_binary (list (erlang/list_to_binary (list 255)) whole))
-        escaped (erlang/iolist_to_binary (list (binary/part packed 0 prefix) value))]
+        value (ec.data.bytes/term-encode (nth d 2) (list :compressed))
+        slot (ec.data.bytes/from-iolist (list (ec.data.bytes/from-iolist (list 255)) whole))
+        escaped (ec.data.bytes/from-iolist (list (binary/part packed 0 prefix) value))]
     (is (= 255 (binary/at packed (dec prefix))))
     (doseq [bytes [slot escaped]]
       (let [s (fjall/open-fresh)]

@@ -62,7 +62,7 @@
 (let [s (start kitchen nil {})]
   (Process/sleep 150)
   (let [owner (proc/store-owner)]
-    (say "this process" (if (= owner (erlang/self)) "OWNS the store (bad)" "owns nothing"))
+    (say "this process" (if (= owner (ec.runtime.process/self)) "OWNS the store (bad)" "owns nothing"))
     (say "the store's owner" owner)
     (say "…which is" (if (= owner (Process/whereis :bl_sched-keeper))
                        "kitchen's keeper — a process nobody declared"
@@ -154,7 +154,7 @@
       persisted (:runs (proc/read-record 'kitchen :prep))]
   (say "the heir" heir)
   (say "runs persisted before the kill" persisted)
-  (erlang/exit keeper :kill)
+  (ec.runtime.process/exit keeper :kill)
   (Process/sleep 150)
   (say "the store is still live" (proc/store-live?))
   (say "…and its owner is now" (if (= heir (proc/store-owner))

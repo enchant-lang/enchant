@@ -85,7 +85,7 @@
       (is (= 1 (:revision current)))
       (is (= false (:ok stale)))
       (is (= :context-changed (get-in stale [:why :kind])))
-      (doseq [forged [(assoc current :owner (erlang/self))
+      (doseq [forged [(assoc current :owner (ec.runtime.process/self))
                      (assoc current :generation 0.0) (assoc current :revision 1.0)]]
        (is (= :context-changed (get-in (backend/scope! session [] [] [] forged) [:why :kind]))))
       (let [next (backend/scope! session [] [] [] current)]
@@ -138,10 +138,10 @@
 (deftest foreign-borrowers-cannot-read-or-mutate-owner-context-state
  (backend/with-session {:backend :z3}
   (fn [session]
-   (let [before (backend/context session) parent (erlang/self)]
+   (let [before (backend/context session) parent (ec.runtime.process/self)]
     (doseq [request [:context [:context-matches before] [:managed :reset {}]
                       [:managed :load {:assertions [(q/assertion "foreign" (t/bool false))]}]]]
-     (erlang/spawn (fn [] (erlang/send parent [:foreign (GenServer/call (:pid session) request 1000)])))
+     (ec.runtime.process/start (fn [] (ec.runtime.process/send parent [:foreign (GenServer/call (:pid session) request 1000)])))
      (receive
       [:foreign reply] (is (= false (:ok reply)))
       (after 3000 (is false "foreign owner request did not reply"))))
@@ -157,7 +157,7 @@
      (reset! (:state session) 42)
      (let [answer (logic/solve-in session false-goal)]
       (is (= :refuted (:verdict answer)))
-      (is (erlang/is_binary (identity/bytes (:question answer)))))
+      (is (ec.core.type/binary? (identity/bytes (:question answer)))))
      (reset! (:state session) nil)))
    (is (= true (:retired @(:state @escaped))))
    (is (= false (Process/alive? (:pid @escaped))))

@@ -13,7 +13,7 @@
             [bl.doc :as bldoc]))
 
 (defn- scratch []
-  (let [root (str (System/tmp_dir) "/bl-harness-repl-test-" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir) "/bl-harness-repl-test-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     root))
 

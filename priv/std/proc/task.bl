@@ -12,7 +12,7 @@
   A yield timeout only stops waiting; it does not cancel or make effects safe
   to replay. The owner must choose an explicit shutdown only when safe."
  [action] (BeamLisp.Refs/task_exec action :plain))
-(defn pid "The Task's actual worker PID." [task] (erlang/map_get :pid task))
+(defn pid "The Task's actual worker PID." [task] (ec.core.map/lookup :pid task))
 (defn await
  ([task] (await task 5000))
  ([task timeout-ms] (Task/await task timeout-ms)))

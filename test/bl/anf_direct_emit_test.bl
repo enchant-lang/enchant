@@ -50,7 +50,7 @@
 ; ── tagged results ───────────────────────────────────────────────────────────
 
 (defn- tagged? [tag x]
-  (and (tuple? x) (= 2 (erlang/tuple_size x)) (= tag (elem x 0))))
+  (and (tuple? x) (= 2 (ec.core.tuple/size x)) (= tag (elem x 0))))
 
 (defn- ground-tag? [x] (tagged? :ground x))
 (defn- ground-val [x] (elem x 1))
@@ -123,13 +123,13 @@
 (defn- proper-list? [x]
   (cond
     (seq? x) true
-    (list? x) (try (do (erlang/length x) true) (catch _ false))
+    (list? x) (try (do (ec.core.seq/count x) true) (catch _ false))
     :else false))
 
 (defn- to-enum [x]
   (cond
-    (vector? x) (erlang/tuple_to_list (erlang/map_get :items x))
-    (tuple? x) (erlang/tuple_to_list x)
+    (vector? x) (ec.core.tuple/to-list (ec.core.map/lookup :items x))
+    (tuple? x) (ec.core.tuple/to-list x)
     (lst? x) x
     :else x))
 
@@ -145,11 +145,11 @@
 ; tuples / bl vectors / maps thereof.
 (defn- ground-data [v]
   (cond
-    (or (erlang/is_atom v) (number? v) (string? v)) (tuple :ok v)
+    (or (ec.core.type/atom? v) (number? v) (string? v)) (tuple :ok v)
     (lst? v) (if (proper-list? v) (ground-data-list v (list)) :no)
-    (tuple? v) (let [r (ground-data-list (erlang/tuple_to_list v) (list))]
-                 (if (ok-tag? r) (tuple :ok (erlang/list_to_tuple (ok-val r))) :no))
-    (vector? v) (let [r (ground-data-list (erlang/tuple_to_list (erlang/map_get :items v)) (list))]
+    (tuple? v) (let [r (ground-data-list (ec.core.tuple/to-list v) (list))]
+                 (if (ok-tag? r) (tuple :ok (ec.core.tuple/from-list (ok-val r))) :no))
+    (vector? v) (let [r (ground-data-list (ec.core.tuple/to-list (ec.core.map/lookup :items v)) (list))]
                   (if (ok-tag? r) (tuple :ok (BeamLisp.Vector/new (ok-val r))) :no))
     (map? v) (let [r (ground-data-list (Map/to_list v) (list))]
                (if (ok-tag? r) (tuple :ok (Map/new (ok-val r))) :no))
@@ -196,7 +196,7 @@
           :no))
     (and (map? node) (= :tuple (:op node)))
       (ground-list (to-enum (:elems node))
-        (fn [ds] (tuple :ground (erlang/list_to_tuple ds))))
+        (fn [ds] (tuple :ground (ec.core.tuple/from-list ds))))
     (and (map? node) (= :struct (:op node)) (contains? node :fields))
       (groundify (norm node))
     (and (map? node) (= :struct (:op node)))
@@ -227,16 +227,16 @@
   (cond
     ;; Reserved compiler Core references replace the old aliasable spelling.
     ;; Normalize symbols only; string literals remain exact corpus evidence.
-    (and (tuple? x) (= 2 (erlang/tuple_size x)) (= :symbol (elem x 0))
+    (and (tuple? x) (= 2 (ec.core.tuple/size x)) (= :symbol (elem x 0))
          (string? (elem x 1)) (String/starts_with? (elem x 1) "core/"))
       (tuple "symbol" (fresh (String/replace_prefix (elem x 1) "core/" "clojure.core/")))
-    (and (tuple? x) (= 3 (erlang/tuple_size x)) (= :__aliases__ (elem x 0)) (lst? (elem x 2)))
+    (and (tuple? x) (= 3 (ec.core.tuple/size x)) (= :__aliases__ (elem x 0)) (lst? (elem x 2)))
       (Atom/to_string (Module/concat (Enum/map (elem x 2) Atom/to_string)))
-    (erlang/is_atom x) (fresh (Atom/to_string x))
+    (ec.core.type/atom? x) (fresh (Atom/to_string x))
     (string? x) (fresh x)
     (lst? x) (Enum/map x ground-norm)
-    (tuple? x) (erlang/list_to_tuple (Enum/map (erlang/tuple_to_list x) ground-norm))
-    (vector? x) (tuple :vector (Enum/map (erlang/tuple_to_list (erlang/map_get :items x)) ground-norm))
+    (tuple? x) (ec.core.tuple/from-list (Enum/map (ec.core.tuple/to-list x) ground-norm))
+    (vector? x) (tuple :vector (Enum/map (ec.core.tuple/to-list (ec.core.map/lookup :items x)) ground-norm))
     :else x))
 
 (defn- ground-eq [a b]
@@ -308,8 +308,8 @@
 (defn- walk [a b]
   (cond
     (and (vector? a) (vector? b))
-      (do-equiv (erlang/tuple_to_list (erlang/map_get :items a))
-                (erlang/tuple_to_list (erlang/map_get :items b)))
+      (do-equiv (ec.core.tuple/to-list (ec.core.map/lookup :items a))
+                (ec.core.tuple/to-list (ec.core.map/lookup :items b)))
 
     ; Mixed seed/full rebuilds can compare a quoted genesis def entry with an E3
     ; :defn-clause node. Canonicalise the entries as data, then compare each
@@ -322,19 +322,19 @@
     (and (map? a) (map? b)) (do-keys-equiv a b)
 
     (and (tuple? a) (tuple? b))
-      (do-equiv (erlang/tuple_to_list a) (erlang/tuple_to_list b))
+      (do-equiv (ec.core.tuple/to-list a) (ec.core.tuple/to-list b))
 
     (and (lst? a) (lst? b)) (do-list-equiv a b)
 
     (and (string? a) (string? b))
       (if (= (fresh a) (fresh b)) :ok (tuple :diff (str (pr-str a) " vs " (pr-str b))))
 
-    (and (erlang/is_atom a) (erlang/is_atom b))
+    (and (ec.core.type/atom? a) (ec.core.type/atom? b))
       (if (= (fresh (Atom/to_string a)) (fresh (Atom/to_string b)))
         :ok
         (tuple :diff (str (pr-str a) " vs " (pr-str b))))
 
-    (or (number? a) (erlang/is_boolean a) (nil? a))
+    (or (number? a) (ec.core.type/boolean? a) (nil? a))
       (if (= a b) :ok (tuple :diff (str (pr-str a) " vs " (pr-str b))))
 
     :else (tuple :diff (str "shape " (pr-str a) " vs " (pr-str b)))))
@@ -376,13 +376,13 @@
                      (c/reset-fresh!)
                      (list (first entry) (tuple :ok (c/compile (first entry) env)))))]
     (File/write! (snapshot-path path)
-                 (erlang/term_to_binary {:version 2 :source path :entries refrozen}))
+                 (ec.data.bytes/term-encode {:version 2 :source path :entries refrozen}))
     (println "refroze" path (count refrozen) "forms")))
 
 (defn- diff-why [r] (elem r 1))
 
 (defn- compare-file [acc path]
-  (let [snap (erlang/binary_to_term (File/read! (snapshot-path path)))]
+  (let [snap (ec.data.bytes/term-decode (File/read! (snapshot-path path)))]
     (is (= 2 (get snap :version)) (str path " corpus version 2"))
     (is (= path (get snap :source)) (str path " corpus names its source"))
     (let [entries (get snap :entries)]

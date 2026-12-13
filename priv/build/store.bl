@@ -94,7 +94,7 @@
           (fn []
             (checked-entry! dir)
             (if (complete-entry? dir sha) dir
-              (let [tmp (str dir ".tmp-" (c/owner-pid) "-" (erlang/unique_integer (list :positive)))]
+              (let [tmp (str dir ".tmp-" (c/owner-pid) "-" (ec.runtime.system/unique-id (list :positive)))]
                 (try
                   (File/mkdir_p! tmp)
                   (File/cp_r! from tmp)

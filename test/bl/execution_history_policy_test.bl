@@ -60,7 +60,7 @@
        source (File/read! (Path/join root "priv/boot/rt.bl"))
        before "(BeamLisp.Env/check_source_invocation! f args)"
        after "(when (erlang/is_function f) (BeamLisp.Env/check_source_invocation! f args))"
-       directory (Path/join (System/tmp_dir!) (str "history-wrapped-policy-" (erlang/unique_integer (list :positive))))
+       directory (Path/join (System/tmp_dir!) (str "history-wrapped-policy-" (ec.runtime.system/unique-id (list :positive))))
        bad :Elixir.ExecutionHistory.RuntimePolicyWrappedBypass
        live-md5 (BeamLisp.Ns.Rt/module_info :md5)
        fixture :Elixir.ExecutionHistory.WrappedAuditFixture target :Elixir.ExecutionHistory.UnplannedEffect
@@ -125,12 +125,12 @@
     (File/rm_rf! directory)))))
 
 (defn- births [action]
- (let [parent (erlang/self) tag (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)
        [tracer monitor] (spawn-monitor
                         (fn []
                          (loop [events []]
                           (receive
-                           [seen :collect] :when (= seen tag) (erlang/send parent [tag events])
+                           [seen :collect] :when (= seen tag) (ec.runtime.process/send parent [tag events])
                            event (recur (conj events event))))))
        previous (Process/flag :trap_exit true)]
   (try
@@ -140,15 +140,15 @@
     (let [delivered (erlang/trace_delivered parent)]
      (receive [:trace_delivered seen ref] :when (and (= parent seen) (= delivered ref)) :ok
       (after 5000 (throw :history-birth-trace-not-delivered))))
-    (erlang/send tracer [tag :collect])
+    (ec.runtime.process/send tracer [tag :collect])
     (let [events (receive [seen events] :when (= seen tag) events
                   (after 5000 (throw :history-birth-trace-missing)))
-          spawned (Enum/filter events #(and (erlang/is_tuple %) (= 5 (erlang/tuple_size %)) (= :spawn (elem % 2))))]
+          spawned (Enum/filter events #(and (ec.core.type/tuple? %) (= 5 (ec.core.tuple/size %)) (= :spawn (elem % 2))))]
      {:result result :births (count spawned)}))
    (finally
     (erlang/trace parent false (list :procs))
     (Process/flag :trap_exit previous)
-    (when (Process/alive? tracer) (erlang/exit tracer :kill))
+    (when (Process/alive? tracer) (ec.runtime.process/exit tracer :kill))
     (Process/demonitor monitor (list :flush))))))
 
 (deftest E57-malformed-child-validation-precedes-any-linked-supervisor-birth
@@ -157,9 +157,9 @@
               #(and (= "defn-" (BeamLisp.AOT/stage-head %))
                     (= "validated_children" (BeamLisp.AOT/stage-symbol (second (BeamLisp.AOT/stage-items % :list))))))
        before "(when-not (erlang/== :ok checked) (erlang/error (erlang/element 2 checked)))"
-       scope (BeamLisp.Env/fork (BeamLisp.Env/env_id)) parent (erlang/self)
+       scope (BeamLisp.Env/fork (BeamLisp.Env/env_id)) parent (ec.runtime.process/self)
        valid {:id :first :start (tuple :Elixir.Task :start_link
-                                (list (fn [] (erlang/send parent :history-unexpected-child-effect))))}
+                                (list (fn [] (ec.runtime.process/send parent :history-unexpected-child-effect))))}
        variants [(list valid {:id :malformed :start :invalid}) (list valid valid)]
        options (list (tuple :strategy :one_for_one))]
   (try

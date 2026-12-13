@@ -3,7 +3,7 @@
 ;; argv carries only paths, operation names, IDs and a reviewed basis.
 ;; No eval or dynamically resolved function names.
 (let [[verb path arg & ids] (ec.sys/argv)
-      src (ec.fs/read (or path "prototypes/folio/journey.ec.org"))
+      src (ec.io.fs/read (or path "prototypes/folio/journey.ec.org"))
       doc (book/document src)
       request (fn [item]
                 (let [[id op] (ec.str/split item "/") c (book/cell doc id)]
@@ -11,7 +11,7 @@
       result (case verb
                "context" (if (book/cell doc arg) (w/context doc arg 4096) {:error :missing})
                "commands" (w/choices doc (w/address (book/cell doc arg)))
-               "learn" (w/learn doc (w/address (book/cell doc arg)) (ec.fs/read (first ids)))
+               "learn" (w/learn doc (w/address (book/cell doc arg)) (ec.io.fs/read (first ids)))
                "find" (w/opportunities doc (keyword arg))
                "check" (witness/run doc)
                "trial" (dissoc (w/trial src (mapv request (cons arg ids))) :source)

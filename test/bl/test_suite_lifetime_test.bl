@@ -11,7 +11,7 @@
         (catch _ :refused)))) 30000))
 
 (deftest repeated-suites-release-their-base-environment-on-success-and-error
- (let [root (Path/join (System/tmp_dir!) (str "bl-suite-lifetime-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "bl-suite-lifetime-" (ec.runtime.system/unique-id (list :positive))))
        fixture (Path/join root "pass.bl") missing (Path/join root "missing.bl")]
   (try
    (File/mkdir_p! root)

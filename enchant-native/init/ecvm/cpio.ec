@@ -17,24 +17,24 @@
 (defn pad4 [n] (mod (- 4 (mod n 4)) 4))
 
 (defn to-bytes [x]
-  (cond (nil? x) (ec.bytes/pack [])
-        (string? x) (ec.bytes/pack [:bytes x])
+  (cond (nil? x) (ec.data.bytes/pack [])
+        (string? x) (ec.data.bytes/pack [:bytes x])
         :else x))
 
 (defn entry [ino {:keys [path mode data uid gid rdev-major rdev-minor]}]
   (let [body (to-bytes data)
-        name (ec.bytes/pack [:bytes path :u8 0])
+        name (ec.data.bytes/pack [:bytes path :u8 0])
         header (format "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x"
-                       ino mode (or uid 0) (or gid 0) 1 0 (ec.bytes/size body)
-                       0 0 (or rdev-major 0) (or rdev-minor 0) (ec.bytes/size name) 0)]
-    [(ec.bytes/pack [:bytes header])
+                       ino mode (or uid 0) (or gid 0) 1 0 (ec.data.bytes/size body)
+                       0 0 (or rdev-major 0) (or rdev-minor 0) (ec.data.bytes/size name) 0)]
+    [(ec.data.bytes/pack [:bytes header])
      name
-     (ec.bytes/pack [:zero (pad4 (+ 110 (ec.bytes/size name)))])
+     (ec.data.bytes/pack [:zero (pad4 (+ 110 (ec.data.bytes/size name)))])
      body
-     (ec.bytes/pack [:zero (pad4 (ec.bytes/size body))])]))
+     (ec.data.bytes/pack [:zero (pad4 (ec.data.bytes/size body))])]))
 
 (defn archive [entries]
-  (ec.bytes/from-iolist
+  (ec.data.bytes/from-iolist
    (concat (mapcat (fn [i e] (entry (inc i) e)) (range) entries)
            (entry 0 {:path "TRAILER!!!" :mode 0}))))
 

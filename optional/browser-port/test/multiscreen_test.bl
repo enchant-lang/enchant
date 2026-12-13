@@ -8,7 +8,7 @@
             "vnc" (System/get_env "WAYVNC") "width" 800 "height" 700}})
 
 (defn verify-independent-worlds [preset]
-  (let [root (str "/tmp/bl-multiscreen-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-multiscreen-test-" (ec.runtime.system/unique-id (list :positive)))
         opened (atom nil)
         base (browser/owned-worlds [[:writer (options)] [:viewer (options)]] (str root "/frames")
                                   (if preset {:record-preset preset :compose-preset preset :compose-on-dispose? false} {}))

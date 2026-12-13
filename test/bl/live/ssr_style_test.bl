@@ -55,7 +55,7 @@
   (Application/put_env :plug :validate_header_keys_during_test false)
   (let [a (assoc (application) :principal (fn [_] "viewer")
                  :shell (fn [_ body css] (str "CUSTOM" css body)))
-        request (fn [] (erlang/apply :Elixir.Plug.Test :conn (list "GET" "/light" "")))
+        request (fn [] (ec.runtime.invoke/apply :Elixir.Plug.Test :conn (list "GET" "/light" "")))
         current (app/router a (request))
         legacy (app/router a "<style>.external{color:purple}</style>" (request))]
     (is (= 200 (:status current)))

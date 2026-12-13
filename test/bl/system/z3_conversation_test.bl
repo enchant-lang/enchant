@@ -29,15 +29,15 @@
   ; The pool has several solvers, so exclusivity is PER SOLVER: two borrowers run
   ; at the same time on DIFFERENT solvers, and neither is ever handed the other's.
   ; The bound is the tree's size, which the pool test checks with `high-water`.
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         hold (fn [tag]
                (z3/with-solver
                  (fn []
-                   (erlang/send parent [tag :in (z3pool/current)])
+                   (ec.runtime.process/send parent [tag :in (z3pool/current)])
                    (Process/sleep 300)
-                   (erlang/send parent [tag :out (z3pool/current)]))))
-        _a (erlang/spawn (fn [] (hold :a)))
-        _b (erlang/spawn (fn [] (hold :b)))
+                   (ec.runtime.process/send parent [tag :out (z3pool/current)]))))
+        _a (ec.runtime.process/start (fn [] (hold :a)))
+        _b (ec.runtime.process/start (fn [] (hold :b)))
         in-a (receive [:a :in s] s (after 10000 :none))
         in-b (receive [:b :in s] s (after 10000 :none))]
     (is (not= :none in-a) "A got a solver")
@@ -48,9 +48,9 @@
 (deftest a-dead-borrower-returns-its-lease
   ; The monitor half of the rule: `finally` cannot run in a process that is
   ; killed, so the solver watches the borrower instead.
-  (let [holder (erlang/spawn (fn [] (z3/with-solver (fn [] (Process/sleep 30000)))))]
+  (let [holder (ec.runtime.process/start (fn [] (z3/with-solver (fn [] (Process/sleep 30000)))))]
     (is (until (fn [] (< 0 (z3/pool-busy)))) "the holder holds a solver")
-    (erlang/exit holder :kill)
+    (ec.runtime.process/exit holder :kill)
     (is (until (fn [] (zero? (z3/pool-busy))))
         "killing the holder releases it — a crashed borrower strands nothing")))
 

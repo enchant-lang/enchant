@@ -62,12 +62,12 @@
   ;; One native merge, not a reduce over ~100 keys (0.3 ms of every request):
   ;; a tombstone for each VM variable, the client's values over them, then the
   ;; VM-owned names the VM has removed (a name the VM lacks stays as sent).
-  (let [vm-env (erlang/apply :Elixir.System :get_env (list))
-        tombstones (erlang/apply :maps :from_keys (list (erlang/apply :maps :keys (list vm-env)) nil))
-        owned (filter (fn [k] (erlang/apply :maps :is_key (list k vm-env))) vm-owned-environment)]
-    (erlang/apply :maps :without
+  (let [vm-env (ec.runtime.invoke/apply :Elixir.System :get_env (list))
+        tombstones (ec.runtime.invoke/apply :maps :from_keys (list (ec.runtime.invoke/apply :maps :keys (list vm-env)) nil))
+        owned (filter (fn [k] (ec.runtime.invoke/apply :maps :is_key (list k vm-env))) vm-owned-environment)]
+    (ec.runtime.invoke/apply :maps :without
       (list (to-list owned)
-            (erlang/apply :maps :merge (list tombstones (or os-env {})))))))
+            (ec.runtime.invoke/apply :maps :merge (list tombstones (or os-env {})))))))
 
 (defn handle-in-vm
   "Route one client command THROUGH its project's realm.
@@ -86,7 +86,7 @@
   [argv cwd os-env]
   (mgr/start)
   (let [generation (get os-env "BL_CHECKOUT_SOURCE_GENERATION")
-        valid-generation (when (and (string? generation) (= 64 (erlang/byte_size generation))
+        valid-generation (when (and (string? generation) (= 64 (ec.str/byte-size generation))
                                     (every? (fn [c] (includes? "0123456789abcdef" c)) (String/codepoints generation)))
                            generation)
         ;; a checkout's edited library sources, compiled over the SDK before
@@ -95,7 +95,7 @@
         vm (realm/open (realm-root cwd) valid-generation)]
     ;; which realm served this command, for the session that accepted it
     ;; (`vm.session/REQUEST-REALM`): its stop closes the realms it opened, not another session's
-    (erlang/put :vm_request_realm (:root vm))
+    (ec.runtime.process/pdict-put :vm_request_realm (:root vm))
     (mgr/run (:id vm)
              (client-environment os-env)
              (fn [] (run-client argv cwd)))))

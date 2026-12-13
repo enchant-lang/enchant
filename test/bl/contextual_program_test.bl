@@ -5,7 +5,7 @@
  {:namespace namespace :revision revision :source text :file (str namespace ".bl")})
 (defn- run [sources entry]
  (let [program (x/program sources entry)
-       module (erlang/binary_to_atom (str "Elixir.ContextualProgram." (erlang/unique_integer (list :positive))))]
+       module (ec.data.convert/string-to-atom (str "Elixir.ContextualProgram." (ec.runtime.system/unique-id (list :positive))))]
   (tuple (lower/eval-anf module (:node program)) program)))
 (defn- kind-of [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
@@ -74,7 +74,7 @@
           [(source 'example 'current
              (str "(ns example) (defsyntax bad [form ctx] (erlang/put :contextual-effect true)) "
                   "(bad)"))] ['example 'current]))))
- (is (= :undefined (erlang/get :contextual-effect)))
+ (is (= :undefined (ec.runtime.process/pdict-get :contextual-effect)))
  (is (= :contextual-initialization-cycle
         (kind-of #(x/program [(source 'example 'current "(ns example) (def a b) (def b a) a")]
                     ['example 'current]))))
@@ -96,8 +96,8 @@
         (get-in (x/program [(source 'example 'current
                                 "(ns example) (def value (erlang/put :constant-effect true)) value")]
                             ['example 'current]) [:constructor :calls])))
- (is (= :undefined (erlang/get :constant-effect)))
- (is (= :undefined (erlang/get :bl_contextual_constructor_sessions))))
+ (is (= :undefined (ec.runtime.process/pdict-get :constant-effect)))
+ (is (= :undefined (ec.runtime.process/pdict-get :bl_contextual_constructor_sessions))))
 
 (deftest explicit-bindings-take-precedence-over-a-native-looking-qualifier
  (let [provider (source 'provider 'old "(ns provider) (defn answer [] 42)")

@@ -19,11 +19,11 @@
          bravo (in b #(attempt/begin! KEY :bravo))]
     (is (not= (:id first) (:id second)))
     (is (= false (in a #(attempt/settle! KEY (:id first) :stale))))
-    (is (= false (in a #(attempt/attach! KEY (:id first) (erlang/self)))))
+    (is (= false (in a #(attempt/attach! KEY (:id first) (ec.runtime.process/self)))))
     (is (= :second (:value (in a #(attempt/current KEY)))))
     (is (= :bravo (:value (in b #(attempt/current KEY)))))
-    (is (= true (in a #(attempt/attach! KEY (:id second) (erlang/self)))))
-    (is (= false (in a #(attempt/attach! KEY (:id second) (erlang/self)))))
+    (is (= true (in a #(attempt/attach! KEY (:id second) (ec.runtime.process/self)))))
+    (is (= false (in a #(attempt/attach! KEY (:id second) (ec.runtime.process/self)))))
     (generation/inherit-runtime! next-a a)
     (is (= (:id second) (:id (in next-a #(attempt/current KEY)))))
     (is (= true (in next-a #(attempt/settle! KEY (:id second) :connected))))
@@ -41,9 +41,9 @@
 
 (deftest replacing-an-attempt-reports-its-owner-without-killing-it
  (let [first (attempt/begin! KEY :waiting)]
-  (is (attempt/attach! KEY (:id first) (erlang/self)))
+  (is (attempt/attach! KEY (:id first) (ec.runtime.process/self)))
   (let [next (attempt/begin! KEY :replacement)]
-   (is (= (erlang/self) (:previous-owner next)))
+   (is (= (ec.runtime.process/self) (:previous-owner next)))
    (is (Process/alive? (:previous-owner next)))
    (is (not (attempt/settle! KEY (:id first) :late)))
    (is (attempt/settle! KEY (:id next) :done)))))

@@ -136,13 +136,13 @@
   logical context, and the native context is owned by the default path."
  [opts f]
  (if (oracle/query-intercepted?)
-  (let [session {:formal/logical-session 1 :borrower (erlang/self) :options opts
+  (let [session {:formal/logical-session 1 :borrower (ec.runtime.process/self) :options opts
                  :state (atom {:generation 0 :assertions [] :retired false})}]
    (try (f session) (finally (swap! (:state session) assoc :retired true))))
   (backend/with-session opts f)))
 
 (defn- live! [session]
- (when (or (not= (:borrower session) (erlang/self))
+ (when (or (not= (:borrower session) (ec.runtime.process/self))
            (if (= 1 (:formal/logical-session session))
             (:retired @(:state session)) (not (Process/alive? (:pid session)))))
   (throw (ex-info "formal.logic: a live owned question context is required" {}))))

@@ -106,7 +106,7 @@
       (assoc numeric :reserved-work-units work :charged-work-units work :text-literals texts))
      (let [id (first pending) datum (get values (get (get records id) "data"))
            _ (require! (string? datum) "text literal requires binary data")
-           plan (text/value-plan (erlang/byte_size datum) (:text settings))
+           plan (text/value-plan (ec.str/byte-size datum) (:text settings))
            required (+ work (get-in plan [:forecast :work-units] 0))
            reason (cond (not= :ready (:status plan)) (:reason plan)
                         (> required (:admission-work-units settings))

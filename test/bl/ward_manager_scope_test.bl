@@ -12,7 +12,7 @@
 
 (ns ward-manager-scope-test (:require [vm.manager :as manager]))
 
-(defn- spec [] {:id (str "ward-scope-" (erlang/unique_integer (list :positive)))})
+(defn- spec [] {:id (str "ward-scope-" (ec.runtime.system/unique-id (list :positive)))})
 
 (deftest shutdown-ends-only-the-vms-the-calling-file-opened
  (manager/start)

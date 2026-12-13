@@ -1367,7 +1367,7 @@ pub fn compile_world_bytecode(rt: &mut EvalRuntime) -> usize {
 /// post-macroexpanded `UserFn` bodies (constant folding, dead-branch elimination,
 /// `do` flattening). The optimizer namespace itself is cleanly shaken out afterward!
 pub fn optimize_world_user_fns(rt: &mut EvalRuntime) {
-    const OPTIMIZE_EC: &str = include_str!("../../priv/std/ec/compat/optimize.ec");
+    const OPTIMIZE_EC: &str = include_str!("../../src/ec/compat/optimize.ec");
     let saved_ns = rt.current_ns.clone();
     let saved_ns_id = rt.current_ns_id;
     let _ = rt.eval_source(OPTIMIZE_EC.as_bytes());

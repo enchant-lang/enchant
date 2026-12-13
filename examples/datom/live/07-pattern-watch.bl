@@ -32,7 +32,7 @@
 
 (h "A watch that fires only on [?e :order/status :shipped]")
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 
 ; the callback runs in the WATCH's process; we forward a summary to `parent`
 ; so the linear script below can observe it.
@@ -40,7 +40,7 @@
   (datom/watch conn '[?e :order/status :shipped]
     (fn [changes]
       (doseq [c changes]
-        (erlang/send parent [:shipped (:e c) (:added c)])))))
+        (ec.runtime.process/send parent [:shipped (:e c) (:added c)])))))
 
 (Process/sleep 30)
 

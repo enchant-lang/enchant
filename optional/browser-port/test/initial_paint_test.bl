@@ -3,7 +3,7 @@
 (ns browser.initial-paint-test (:require [browser.page :as page] [browser.film :as film] [interop]))
 (deftest newly-sized-static-viewports-can-start-and-finish-an-owned-recording
  (doseq [width [1280 1024 390 1280 1024 390]]
-  (let [root (str "/tmp/bl-initial-paint-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-initial-paint-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width width :height 814
              :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                       "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")
@@ -23,14 +23,14 @@
     (finally (page/close! p) (File/rm_rf! root))))))
 
 (deftest invalid-paint-options-refuse-before-creating-recording-artifacts
- (let [root (str "/tmp/bl-invalid-paint-" (erlang/unique_integer (list :positive)))
+ (let [root (str "/tmp/bl-invalid-paint-" (ec.runtime.system/unique-id (list :positive)))
        p (page/open! {:width 800 :height 600
             :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                      "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")
                      "vnc" (System/get_env "WAYVNC") "width" 800 "height" 700}})]
   (try
    (doseq [value [nil "true" 1 {} [] :paint]]
-    (let [path (str root "/invalid-" (erlang/unique_integer (list :positive)) ".mp4")]
+    (let [path (str root "/invalid-" (ec.runtime.system/unique-id (list :positive)) ".mp4")]
      (is (thrown? (page/record! p path {:paint-before-record? value :record-preset "ultrafast"})))
      (is (not (File/exists? path)))
      (is (not (File/exists? (String/replace_suffix path ".mp4" ".frames.jsonl")))))
@@ -38,7 +38,7 @@
    (finally (page/close! p) (File/rm_rf! root)))))
 
 (deftest owned-worlds-propagate-the-explicit-paint-option-to-every-recorder
- (let [root (str "/tmp/bl-world-paint-" (erlang/unique_integer (list :positive)))
+ (let [root (str "/tmp/bl-world-paint-" (ec.runtime.system/unique-id (list :positive)))
        actors (mapv (fn [[actor width]] [actor {:width width :height 814
                   :launch {"chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")
                            "vnc" (System/get_env "WAYVNC") "width" (max 640 width) "height" 914}}])

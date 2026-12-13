@@ -33,7 +33,7 @@
 ;; ── 1. what counts as an entry ───────────────────────────────────────
 
 (deftest a-store-and-its-blobs-are-one-entry
-  (let [dir (str (System/tmp_dir!) "/bl_cache_entries_" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir!) "/bl_cache_entries_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p dir)
     (try
       (fake-store! dir "code.semantic.aaaa" 100 50)
@@ -75,7 +75,7 @@
 ;; ── 3. pruning on disk ───────────────────────────────────────────────
 
 (deftest under-the-cap-pruning-deletes-nothing
-  (let [dir (str (System/tmp_dir!) "/bl_cache_keep_" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir!) "/bl_cache_keep_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p dir)
     (try
       (fake-store! dir "a.1" 10 0)
@@ -87,7 +87,7 @@
       (finally (File/rm_rf! dir)))))
 
 (deftest over-the-cap-pruning-keeps-exactly-the-newest
-  (let [dir (str (System/tmp_dir!) "/bl_cache_evict_" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir!) "/bl_cache_evict_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p dir)
     (try
       (fake-store! dir "a.1" 10 0)
@@ -161,7 +161,7 @@
   ;; corpus you actually indexed keeps accumulating — and the run reports success
   ;; while doing it. Found by running a prune over a corpus in another tree, not
   ;; by reading the call.
-  (let [root (str (System/tmp_dir!) "/bl_prune_" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir!) "/bl_prune_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str root "/priv"))
     (File/write! (str root "/mix.exs") "")
     (try
@@ -178,7 +178,7 @@
   ;; are — otherwise a CI job with the store on a volume would be told about a
   ;; directory it never writes to, and would prune nothing.
   (let [saved (System/get_env "BL_CACHE_DIR")
-        dir (str (System/tmp_dir!) "/bl_cache_dir_" (erlang/unique_integer (list :positive)))]
+        dir (str (System/tmp_dir!) "/bl_cache_dir_" (ec.runtime.system/unique-id (list :positive)))]
     (System/put_env "BL_CACHE_DIR" dir)
     (let [dirs (c/store-dirs)]
       (if (nil? saved)
@@ -196,7 +196,7 @@
   ; `facts.<sha>.term` and `symbols.<sha>.term` sit beside the stores: one analysis
   ; of one source revision, written by the same runs and stale the same way. What a
   ; cap does not measure, it does not bound.
-  (let [dir (str (System/tmp_dir!) "/bl_cache_terms_" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/bl_cache_terms_" (ec.runtime.system/unique-id (list :positive)))
         term (str dir "/symbols.aaaa.term")]
     (File/mkdir_p dir)
     (fake-store! dir "code.semantic.aaaa" 100 50)
@@ -212,7 +212,7 @@
   ; The file has no `.fjall` suffix, so a prune that reconstructed paths from names
   ; would delete `symbols.old.term.fjall` — a file that never existed — and leave
   ; the real one to accumulate forever. The oldest goes, as a FILE.
-  (let [dir (str (System/tmp_dir!) "/bl_cache_termprune_" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/bl_cache_termprune_" (ec.runtime.system/unique-id (list :positive)))
         old (str dir "/symbols.old.term")]
     (File/mkdir_p dir)
     (File/write! old (String/duplicate "z" 30))
@@ -234,7 +234,7 @@
   ;; flag was in the argv table (a test asserted that) and the report printed the
   ;; right shape (a test could have asserted that too) while every store was
   ;; already gone.
-  (let [dir (str (System/tmp_dir!) "/bl_cache_dry_" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/bl_cache_dry_" (ec.runtime.system/unique-id (list :positive)))
         saved (System/get_env "BL_CACHE_DIR")]
     (File/mkdir_p dir)
     (try
@@ -265,10 +265,10 @@
   ;; `bl search` prunes straight after indexing, against the corpus's total. On a
   ;; corpus big enough to pass the cap, the stores it had JUST written were the
   ;; oldest candidates — so it deleted the analyses it had just paid for, and the
-  ;; next run derived them again. Measured on priv/lib/datom (38 files): the run
+  ;; next run derived them again. Measured on packages/datom/src/datom (38 files): the run
   ;; printed `bl cache: pruned 23 entries, freed 103 MB` and the next reported
   ;; `cached 15/38`.
-  (let [dir (str (System/tmp_dir!) "/bl_cache_since_" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir!) "/bl_cache_since_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p dir)
     (try
       (fake-store! dir "old.aaa" 100 0)

@@ -42,7 +42,7 @@
 
 (defn read-desc [mem q i]
   (when (>= i (:num q)) (throw (ex-info "virtio: descriptor index out of range" {:i i})))
-  (let [[addr len flags next] (ec.bytes/unpack (ec.kvm/mem-read mem (+ (:desc q) (* 16 i)) 16) 0 [:u64 :u32 :u16 :u16])]
+  (let [[addr len flags next] (ec.data.bytes/unpack (ec.kvm/mem-read mem (+ (:desc q) (* 16 i)) 16) 0 [:u64 :u32 :u16 :u16])]
     {:addr addr :len len :flags flags :next next}))
 
 ;; The descriptor chain starting at `head`, bounded by the queue size so a
@@ -59,7 +59,7 @@
 (defn push-used! [mem q head len]
   (check-num q)
   (let [uidx (ec.kvm/mem-u16 mem (+ (:used q) 2))]
-    (ec.kvm/mem-write! mem (+ (:used q) 4 (* 8 (mod uidx (:num q)))) (ec.bytes/pack [:u32 head :u32 len]))
+    (ec.kvm/mem-write! mem (+ (:used q) 4 (* 8 (mod uidx (:num q)))) (ec.data.bytes/pack [:u32 head :u32 len]))
     (ec.kvm/mem-put-u16! mem (+ (:used q) 2) (bit-and (inc uidx) 0xffff))))
 
 ;; Pop every available chain on queue `qi` of device `idx`, call
@@ -122,9 +122,9 @@
     (if (nil? v)
       (let [cfg ((:config dev) dev)
             o (- off 0x100)]
-        (ec.bytes/from-iolist [(ec.bytes/part cfg (min o (ec.bytes/size cfg)) len)
-                               (ec.bytes/pack [:zero (max 0 (- len (max 0 (- (ec.bytes/size cfg) o))))])]))
-      (ec.bytes/part (ec.bytes/pack [:u32 v :u32 0]) 0 len))))
+        (ec.data.bytes/from-iolist [(ec.data.bytes/part cfg (min o (ec.data.bytes/size cfg)) len)
+                               (ec.data.bytes/pack [:zero (max 0 (- len (max 0 (- (ec.data.bytes/size cfg) o))))])]))
+      (ec.data.bytes/part (ec.data.bytes/pack [:u32 v :u32 0]) 0 len))))
 
 (defn reg-write [dev off v]
   (let [qsel (get-in dev [:t :qsel])
@@ -154,7 +154,7 @@
    :size MMIO-SIZE
    :read (fn [vm off len] [vm (reg-read (get-in vm [:devs idx]) off len)])
    :write (fn [vm off data]
-            (let [v (if (>= (ec.bytes/size data) 4) (ec.bytes/u32 data 0) (ec.bytes/u8 data 0))]
+            (let [v (if (>= (ec.data.bytes/size data) 4) (ec.data.bytes/u32 data 0) (ec.data.bytes/u8 data 0))]
               (cond
                 (= off 0x050) ((:notify (get-in vm [:devs idx])) vm idx v)
                 ;; a device may act on status changes (vsock starts vhost on DRIVER_OK)

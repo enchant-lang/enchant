@@ -6,7 +6,7 @@
 ; principal. If it can, the whole "filter = security" claim is empty.
 ;
 ; The mechanism is the same monotonic clause injection RLS uses for reads
-; (priv/lib/auth/rls.bl): a conjunctive `:where` clause can only REMOVE rows,
+; (packages/auth/src/auth/rls.bl): a conjunctive `:where` clause can only REMOVE rows,
 ; never add one, so a guarded query — and therefore a guarded watch — is
 ; incapable of returning a row the guard excludes. This test proves the
 ; property holds for the LIVE feed, mirroring examples/auth/05.
@@ -26,7 +26,7 @@
   (let [q (auth/guard '[:find ?id :where [?e :doc/id ?id] [?e :doc/title _]]
                       [(auth/owner-filter '?e :doc/owner principal)])]
     (datom.watch/watch conn q
-      (fn [d] (erlang/send me [:feed principal d])))))
+      (fn [d] (ec.runtime.process/send me [:feed principal d])))))
 
 ;; drain everything currently delivered for a principal, collecting added rows
 (defn- drain-added [principal ms]
@@ -53,7 +53,7 @@
 
 (deftest a-guarded-watch-never-delivers-another-principals-rows
   (let [conn (docs-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         wa (feed-for conn "alice" me)]
     (Process/sleep 30)
     ; a write to BOB's document must reach alice's feed ZERO times
@@ -70,7 +70,7 @@
   ; The same app query, two principals, two watches — each sees only its
   ; own rows, exactly as examples/auth/05 shows for reads.
   (let [conn (docs-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         wa (feed-for conn "alice" me)
         wb (feed-for conn "bob" me)]
     (Process/sleep 30)
@@ -93,7 +93,7 @@
   ; watch must not fire AT ALL — not fire-with-empty-diff, but stay silent,
   ; because the guarded query's answer did not move.
   (let [conn (docs-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         wa (feed-for conn "alice" me)]
     (Process/sleep 30)
     (datom/transact! conn [{:db/id -1 :doc/id 1 :doc/owner "carol" :doc/title "C1"}

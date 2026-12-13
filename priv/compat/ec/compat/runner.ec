@@ -50,7 +50,7 @@
    `suite-specs` is a map of {suite-name #{passing-label ...}} or vector of
    {:suite name :require-labels #{...}}."
   [corpus-path suite-specs]
-  (let [all-rows (read-string (ec.fs/read corpus-path))
+  (let [all-rows (read-string (ec.io.fs/read corpus-path))
         by-suite (group-by :suite all-rows)
         acc (atom {:suites 0 :passed 0 :xfail 0 :xpass 0 :total 0})]
     (doseq [{:keys [suite required]} suite-specs]

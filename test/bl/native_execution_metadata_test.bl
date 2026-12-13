@@ -6,9 +6,9 @@
   (try
    (is (= nil (BeamLisp.Execution/metadata! source)))
    (is (= :ok (BeamLisp.Execution/put-metadata! source {:version 1 :label 'candidate})))
-   (is (= (erlang/self) (BeamLisp.Execution/observe source 'owner)))
+   (is (= (ec.runtime.process/self) (BeamLisp.Execution/observe source 'owner)))
    (is (= nil (BeamLisp.Execution/observe source 'source-scope)))
-   (reset! prepared (BeamLisp.Execution/prepare-handoff! source (erlang/self)))
+   (reset! prepared (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self)))
    (let [target (:accepted @prepared)]
     (is (thrown? (BeamLisp.Execution/metadata! target)))
     (is (= :accepted (:status (BeamLisp.Execution/accept-handoff! @prepared))))
@@ -23,12 +23,12 @@
             (when @prepared (BeamLisp.Execution/close! (:accepted @prepared)))))))
 
 (deftest metadata-commands-do-not-admit-a-nonowner-or-a-fabricated-registration
- (let [parent (erlang/self) source (BeamLisp.Execution/register! (fn [] 42))
-       fake (tuple :bl-execution parent (erlang/make_ref))]
+ (let [parent (ec.runtime.process/self) source (BeamLisp.Execution/register! (fn [] 42))
+       fake (tuple :bl-execution parent (ec.runtime.process/make-ref))]
   (try
    (BeamLisp.Execution/put-metadata! source {:secret 'owner})
    (spawn (fn []
-            (erlang/send parent [:metadata-outsider
+            (ec.runtime.process/send parent [:metadata-outsider
               [(try (BeamLisp.Execution/metadata! source) :unexpected (catch _ :refused))
                (try (BeamLisp.Execution/put-metadata! source {:secret 'replaced}) :unexpected
                 (catch _ :refused))]])))

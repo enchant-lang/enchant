@@ -5,7 +5,7 @@
 (defn- refused? [action] (try (action) false (catch _ true)))
 (defn- source [namespace text] {:namespace namespace :revision 'v1 :source text :file (str namespace ".bl")})
 (defn- fixture [text action]
- (let [directory (Path/join (System/tmp_dir!) (str "ns-clause-" (erlang/unique_integer (list :positive))))
+ (let [directory (Path/join (System/tmp_dir!) (str "ns-clause-" (ec.runtime.system/unique-id (list :positive))))
        path (Path/join directory "unit.bl")]
   (File/mkdir_p! directory) (File/write! path text)
   ;; The receiver owns its dependency initialization. Parent test loading

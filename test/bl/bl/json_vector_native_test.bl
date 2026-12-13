@@ -3,7 +3,7 @@
 
 (deftest decoded-arrays-are-complete-runtime-vectors
   (let [v (j/decode "[1,2]") nested (get (j/decode "{\"rows\":[[1]]}") "rows")]
-    (is (erlang/is_map_key :meta v))
+    (is (ec.core.map/has-key? :meta v))
     (is (= [1 2 3] (conj v 3)))
     (is (= [1 9] (assoc v 1 9)))
     (is (= [[1] [2]] (conj nested [2])))))
@@ -28,7 +28,7 @@
 
 (deftest malformed-trie-count-cannot-wrap-the-root-index
   (let [v (reduce conj [] (range 33))
-        items (erlang/map_get :items v)
-        oversized (erlang/setelement 2 items 1057)
+        items (ec.core.map/lookup :items v)
+        oversized (ec.core.tuple/replace-at-1 2 items 1057)
         bad (maps/put :items oversized v)]
     (is (not (string? (try (native/json-encode bad) (catch _ nil)))))))

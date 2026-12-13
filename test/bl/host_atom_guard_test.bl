@@ -52,10 +52,10 @@
 
 (ns host.atom-guard.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_atom_guard_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_atom_guard_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- guard-src [] (Path/join (BeamLisp/cwd) "priv/host/atom_guard.bl"))
 (defn- limit-src [] (Path/join (BeamLisp/cwd) "priv/host/atom_guard_limit_error.bl"))
@@ -92,7 +92,7 @@
   (let [res (BeamLisp.AOT/compile_host_file (guard-src) (guard-seed-opts mod dir))
         path (elem res 1)]
     (drop! mod)
-    (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+    (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
     (drop! shim)
     mod))
 
@@ -122,7 +122,7 @@
   (let [res (BeamLisp.AOT/compile_host_file (limit-src) (limit-seed-opts mod dir))
         path (elem res 1)]
     (drop! mod)
-    (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+    (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
     (drop! limit-shim)
     mod))
 
@@ -144,7 +144,7 @@
         (Application/put_env :beam_lisp key value))
       (f)
       (finally
-        (if (erlang/== :error had)
+        (if (ec.core.compare/equivalent? :error had)
           (Application/delete_env :beam_lisp key)
           (Application/put_env :beam_lisp key old))))))
 
@@ -162,9 +162,9 @@
    Everything else in the message is compared byte for byte."
   [m]
   (let [segs (String/split m ": the VM atom table holds ")]
-    (if (erlang/== 2 (count segs))
+    (if (ec.core.compare/equivalent? 2 (count segs))
       (let [parts (String/split (second segs) " atoms,")]
-        (if (erlang/== 2 (count parts))
+        (if (ec.core.compare/equivalent? 2 (count parts))
           (str (first segs) ": the VM atom table holds <N> of <M> atoms," (second parts))
           m))
       m)))
@@ -173,7 +173,7 @@
   "Map the probe's own atom out of a `FunctionClauseError` message and elide the
    volatile atom count, so probe and live answers compare equal."
   [x]
-  (if (erlang/is_binary x)
+  (if (ec.core.type/binary? x)
     (-> x
         (String/replace "BeamLisp.AtomGuardProbe" "BeamLisp.AtomGuard")
         (strip-count))
@@ -182,13 +182,13 @@
 ; ── the observation: a call's whole answer, a raise included ──────────────
 
 (defn- ex-data-of [e]
-  (if (and (erlang/is_map e) (erlang/is_map_key :data e)) (erlang/map_get :data e) nil))
+  (if (and (ec.core.type/map? e) (ec.core.map/has-key? :data e)) (ec.core.map/lookup :data e) nil))
 
 (defn- value-shape
   "A struct value drops its own tag (`Map.from_struct`), so a probe-built struct
    and a live-built one compare equal despite different `__struct__` atoms."
   [v]
-  (if (and (erlang/is_map v) (erlang/is_map_key :__struct__ v))
+  (if (and (ec.core.type/map? v) (ec.core.map/has-key? :__struct__ v))
     (list :struct (Map/from_struct v))
     (list :value v)))
 
@@ -199,19 +199,19 @@
   (try (list :ok (value-shape (normf (thunk))))
        (catch e (list :raise (:__struct__ e) (normf (ex-message e)) (ex-data-of e)))))
 
-(defn- counter-key [mod] (erlang/list_to_tuple (list mod :count)))
-(defn- counter [mod] (erlang/get (counter-key mod)))
+(defn- counter-key [mod] (ec.core.tuple/from-list (list mod :count)))
+(defn- counter [mod] (ec.runtime.process/pdict-get (counter-key mod)))
 
 (defn- clear-counters! []
-  (erlang/erase (counter-key live))
-  (erlang/erase (counter-key probe))
+  (ec.runtime.process/clear-local (counter-key live))
+  (ec.runtime.process/clear-local (counter-key probe))
   :ok)
 
 ; ── the differential corpus: scenarios over env + agent state ─────────────
 
 (defn- sc [envs thunk] (list envs thunk))
-(defn- call0 [fname] (fn [m] (observe norm (fn [] (erlang/apply m fname (list))))))
-(defn- call1 [fname arg] (fn [m] (observe norm (fn [] (erlang/apply m fname (list arg))))))
+(defn- call0 [fname] (fn [m] (observe norm (fn [] (ec.runtime.invoke/apply m fname (list))))))
+(defn- call1 [fname arg] (fn [m] (observe norm (fn [] (ec.runtime.invoke/apply m fname (list arg))))))
 
 (defn- scenarios
   "Every observation the guard ABI owes, as `[envs (fn [module] answer)]`, so
@@ -256,21 +256,21 @@
       ; first — probe and live then both answer `0`, deterministically.
       (sc (list)
           (fn [m]
-            (erlang/apply m :reset (list))
-            (list (observe norm (fn [] (erlang/apply m :reset (list))))
+            (ec.runtime.invoke/apply m :reset (list))
+            (list (observe norm (fn [] (ec.runtime.invoke/apply m :reset (list))))
                   (counter m))))
       (sc (list (list :atom_check_interval 1000))
           (fn [m]
-            (erlang/apply m :reset (list))
-            (list (observe norm (fn [] (erlang/apply m :account! (list "tok"))))
-                  (observe norm (fn [] (erlang/apply m :account! (list "tok"))))
+            (ec.runtime.invoke/apply m :reset (list))
+            (list (observe norm (fn [] (ec.runtime.invoke/apply m :account! (list "tok"))))
+                  (observe norm (fn [] (ec.runtime.invoke/apply m :account! (list "tok"))))
                   (counter m))))
       ; ── account!/1 sampling cadence: interval 2 trips on the 2nd ────
       (sc (list (list :atom_check_interval 2) (list :atom_high_water_fraction 0.0))
           (fn [m]
-            (erlang/apply m :reset (list))
-            (list (observe norm (fn [] (erlang/apply m :account! (list "tok1"))))
-                  (observe norm (fn [] (erlang/apply m :account! (list "tok2"))))
+            (ec.runtime.invoke/apply m :reset (list))
+            (list (observe norm (fn [] (ec.runtime.invoke/apply m :account! (list "tok1"))))
+                  (observe norm (fn [] (ec.runtime.invoke/apply m :account! (list "tok2"))))
                   (counter m))))
       ; ── check!/1 below the ceiling and past it ──────────────────────
       (sc (list) (call1 :check! "tok"))
@@ -300,24 +300,24 @@
     (let [dir (tmp-dir)]
       (compile-guard-at probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (erlang/apply :code :which (list shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
       ; FUNCTIONS-ONLY: no synthesized struct surface.
-      (is (not (erlang/function_exported probe :__struct__ 0)))
-      (is (not (erlang/function_exported probe :__info__ 1)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
+      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
       ; the live module's functional exports are all served by the probe.
-      (is (erlang/function_exported live :to_atom 1))
-      (is (every? (fn [e] (or (erlang/== :__info__ (elem e 0))
-                              (erlang/function_exported probe (elem e 0) (elem e 1))))
-                  (erlang/apply live :module_info (list :exports)))
+      (is (ec.runtime.invoke/exported? live :to_atom 1))
+      (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (elem e 0))
+                              (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1))))
+                  (ec.runtime.invoke/apply live :module_info (list :exports)))
           "the pinned ABI covers every live export")
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
-      (is (= 0.9 (erlang/apply probe :high_water_fraction (list))))
-      (is (= 256 (erlang/apply probe :check_interval (list))))
+      (is (= 0.9 (ec.runtime.invoke/apply probe :high_water_fraction (list))))
+      (is (= 256 (ec.runtime.invoke/apply probe :check_interval (list))))
       ; `put/2` answers the OLD value, so reset once before observing.
-      (erlang/apply probe :reset (list))
-      (is (= 0 (erlang/apply probe :reset (list))))
-      (is (= :ok (erlang/apply probe :check! (list "tok"))))
-      (is (= :Elixir (erlang/apply probe :to_atom (list "Elixir"))))
+      (ec.runtime.invoke/apply probe :reset (list))
+      (is (= 0 (ec.runtime.invoke/apply probe :reset (list))))
+      (is (= :ok (ec.runtime.invoke/apply probe :check! (list "tok"))))
+      (is (= :Elixir (ec.runtime.invoke/apply probe :to_atom (list "Elixir"))))
       ; THE DIFF. One scenario list, two modules, equal answers.
       (let [ss (scenarios)]
         (is (= (run-scenarios ss live) (run-scenarios ss probe)))
@@ -338,20 +338,20 @@
       (doseq [v (list 0.5 5.0 1.0 0.0 -1.0 0 -1 2 "nonsense" :nonsense true)]
         (with-app-env :atom_high_water_fraction v
           (fn []
-            (is (= (erlang/apply live :high_water_fraction (list))
-                   (erlang/apply probe :high_water_fraction (list)))
+            (is (= (ec.runtime.invoke/apply live :high_water_fraction (list))
+                   (ec.runtime.invoke/apply probe :high_water_fraction (list)))
                 (str "fraction " (pr-str v))))))
       (doseq [v (list 1 0 -5 2.9 256.9 1.0 "nonsense" :nonsense true)]
         (with-app-env :atom_check_interval v
           (fn []
-            (is (= (erlang/apply live :check_interval (list))
-                   (erlang/apply probe :check_interval (list)))
+            (is (= (ec.runtime.invoke/apply live :check_interval (list))
+                   (ec.runtime.invoke/apply probe :check_interval (list)))
                 (str "interval " (pr-str v))))))
       ; env is restored: no override leaked out of the scopes above.
       (is (nil? (Application/get_env :beam_lisp :atom_high_water_fraction)))
       (is (nil? (Application/get_env :beam_lisp :atom_check_interval)))
-      (is (= 0.9 (erlang/apply probe :high_water_fraction (list))))
-      (is (= 256 (erlang/apply probe :check_interval (list))))
+      (is (= 0.9 (ec.runtime.invoke/apply probe :high_water_fraction (list))))
+      (is (= 256 (ec.runtime.invoke/apply probe :check_interval (list))))
       (File/rm_rf! dir))))
 
 ; ── the exact message ─────────────────────────────────────────────────────
@@ -360,8 +360,8 @@
   "The message the live `check!/1` builds for `token` at `fraction`, from the
    CURRENT table size — the same numbers the guard reads a moment later."
   [token fraction]
-  (let [count (erlang/system_info :atom_count)
-        limit (erlang/system_info :atom_limit)]
+  (let [count (ec.runtime.system/info :atom_count)
+        limit (ec.runtime.system/info :atom_limit)]
     (str "refusing to intern " (Kernel/inspect token)
          ": the VM atom table holds " count " of " limit
          " atoms, at or past the configured high-water fraction " fraction
@@ -373,12 +373,12 @@
       (compile-guard-at probe dir)
       (with-app-env :atom_high_water_fraction 0.0
         (fn []
-          (let [pe (try (erlang/apply probe :check! (list "tok")) nil (catch e e))
-                le (try (erlang/apply live :check! (list "tok")) nil (catch e e))]
+          (let [pe (try (ec.runtime.invoke/apply probe :check! (list "tok")) nil (catch e e))
+                le (try (ec.runtime.invoke/apply live :check! (list "tok")) nil (catch e e))]
             (is (= live-limit (:__struct__ pe)))
             (is (= live-limit (:__struct__ le)))
             (is (Elixir.Exception/exception? pe))
-            (is (= "tok" (:message (erlang/apply live-limit :exception (list "tok"))))
+            (is (= "tok" (:message (ec.runtime.invoke/apply live-limit :exception (list "tok"))))
                 "the exception module itself is the live one")
             (is (= (expected-limit-message "tok" 0.0) (ex-message le))
                 "the live message reconstructs from the live table size")
@@ -407,9 +407,9 @@
                           (with-app-env
                             :atom_check_interval 1
                             (fn []
-                              (erlang/apply m :reset (list))
+                              (ec.runtime.invoke/apply m :reset (list))
                               (is (= :Elixir.BeamLisp.AtomGuard
-                                     (erlang/apply m :to_atom (list "Elixir.BeamLisp.AtomGuard"))))
+                                     (ec.runtime.invoke/apply m :to_atom (list "Elixir.BeamLisp.AtomGuard"))))
                               (is (= 0 (counter m)) "an existing name is never accounted")))))
                       ; a NOVEL name under a tight guard: rescue → account! →
                       ; check! → raise. The raise happens BEFORE `String.to_atom`,
@@ -420,8 +420,8 @@
                           (with-app-env
                             :atom_check_interval 1
                             (fn []
-                              (let [c0 (do (erlang/apply m :reset (list)) (counter m))
-                                    e (try (erlang/apply m :to_atom (list novel)) nil (catch e e))
+                              (let [c0 (do (ec.runtime.invoke/apply m :reset (list)) (counter m))
+                                    e (try (ec.runtime.invoke/apply m :to_atom (list novel)) nil (catch e e))
                                     c1 (counter m)]
                                 (is (= (list 0 live-limit 1) (list c0 (:__struct__ e) c1))
                                     (str "tight novel=" novel " mod=" (str m))))))))
@@ -432,26 +432,26 @@
                           (with-app-env
                             :atom_check_interval 1000
                             (fn []
-                              (let [c0 (do (erlang/apply m :reset (list)) (counter m))
-                                    r (try (erlang/apply m :to_atom (list novel)) (catch e e))
+                              (let [c0 (do (ec.runtime.invoke/apply m :reset (list)) (counter m))
+                                    r (try (ec.runtime.invoke/apply m :to_atom (list novel)) (catch e e))
                                     c1 (counter m)]
                                 (is (= (list 0 (String/to_atom novel) 1) (list c0 r c1))
                                     (str "loose novel=" novel " mod=" (str m))))))))
-                      (erlang/erase (counter-key m)))]
+                      (ec.runtime.process/clear-local (counter-key m)))]
       (compile-guard-at probe dir)
       (check-one live "bl_atom_guard_novel_live")
       (check-one probe "bl_atom_guard_novel_probe")
       ; the environment is restored, and both modules agree on a shared name.
       (is (nil? (Application/get_env :beam_lisp :atom_high_water_fraction)))
-      (is (= (erlang/apply live :to_atom (list "Elixir"))
-             (erlang/apply probe :to_atom (list "Elixir"))))
+      (is (= (ec.runtime.invoke/apply live :to_atom (list "Elixir"))
+             (ec.runtime.invoke/apply probe :to_atom (list "Elixir"))))
       (clear-counters!)
       (File/rm_rf! dir))))
 
 ; ── the nested LimitError: differential + struct surface ──────────────────
 
 (defn- limit-norm [m]
-  (if (erlang/is_binary m)
+  (if (ec.core.type/binary? m)
     (String/replace m "BeamLisp.AtomGuard.LimitErrorProbe" "BeamLisp.AtomGuard.LimitError")
     m))
 
@@ -459,9 +459,9 @@
   "Every observation the `defexception [:message]` ABI owes, as a LIST so probe
    and live compare index for index."
   [mod normf]
-  (let [E (fn [arg] (fn [] (erlang/apply mod :exception (list arg))))
-        M (fn [arg] (fn [] (erlang/apply mod :message (list arg))))
-        e0 (fn [] (erlang/apply mod :exception (list (list))))]
+  (let [E (fn [arg] (fn [] (ec.runtime.invoke/apply mod :exception (list arg))))
+        M (fn [arg] (fn [] (ec.runtime.invoke/apply mod :message (list arg))))
+        e0 (fn [] (ec.runtime.invoke/apply mod :exception (list (list))))]
     (list
       (observe normf (E (list)))
       (observe normf (E (list (t2 :message nil))))
@@ -490,17 +490,17 @@
       (observe normf (M nil))
       (observe normf (M "str"))
       (observe normf (M (e0)))
-      (observe normf (M (erlang/apply mod :exception (list "m"))))
+      (observe normf (M (ec.runtime.invoke/apply mod :exception (list "m"))))
       ; the Exception protocol surface
-      (observe normf (fn [] (Elixir.Exception/exception? (erlang/apply mod :exception (list "x")))))
+      (observe normf (fn [] (Elixir.Exception/exception? (ec.runtime.invoke/apply mod :exception (list "x")))))
       (observe normf (fn [] (Elixir.Exception/exception? (e0))))
-      (observe normf (fn [] (Elixir.Exception/message (erlang/apply mod :exception (list "x")))))
-      (observe normf (fn [] (Kernel/inspect (erlang/apply mod :exception (list "hi")))))
+      (observe normf (fn [] (Elixir.Exception/message (ec.runtime.invoke/apply mod :exception (list "x")))))
+      (observe normf (fn [] (Kernel/inspect (ec.runtime.invoke/apply mod :exception (list "hi")))))
       (observe normf (fn [] (Kernel/inspect (e0))))
       ; the struct's own map, tag aside
-      (observe normf (fn [] (Map/from_struct (erlang/apply mod :exception (list "hi")))))
+      (observe normf (fn [] (Map/from_struct (ec.runtime.invoke/apply mod :exception (list "hi")))))
       ; raise the struct, catch it by its own type
-      (observe normf (fn [] (try (do (erlang/error (erlang/apply mod :exception (list "boom")))
+      (observe normf (fn [] (try (do (ec.core.condition/error (ec.runtime.invoke/apply mod :exception (list "boom")))
                                      :no-raise)
                                  (catch e (list :rescued (= mod (:__struct__ e)) (normf (ex-message e))))))))))
 
@@ -508,7 +508,7 @@
   (testing "the nested exception answers exactly as the live module does"
     (let [dir (tmp-dir)]
       (compile-limit-at limit-probe dir)
-      (is (= :non_existing (erlang/apply :code :which (list limit-shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list limit-shim))))
       (is (= (limit-corpus live-limit (fn [m] m))
              (limit-corpus limit-probe limit-norm)))
       (let [ls (limit-corpus live-limit (fn [m] m))
@@ -517,8 +517,8 @@
           (is (= (nth ls i) (nth ps i)) (str "observation " i))))
       (File/rm_rf! dir))))
 
-(defn- struct-info [mod] (erlang/apply mod :__info__ (list :struct)))
-(defn- attributes [mod] (erlang/apply mod :module_info (list :attributes)))
+(defn- struct-info [mod] (ec.runtime.invoke/apply mod :__info__ (list :struct)))
+(defn- attributes [mod] (ec.runtime.invoke/apply mod :module_info (list :attributes)))
 (defn- has-behaviour? [mod modname]
   (some (fn [pair] (and (= :behaviour (elem pair 0)) (= modname (elem pair 1))))
         (attributes mod)))
@@ -527,21 +527,21 @@
   (testing ":struct_fields + :behaviour synthesize the defexception [:message] surface"
     (let [dir (tmp-dir)]
       (compile-limit-at limit-probe dir)
-      (is (erlang/function_exported limit-probe :__struct__ 0))
-      (is (erlang/function_exported limit-probe :__struct__ 1))
-      (is (erlang/function_exported limit-probe :__info__ 1))
-      (is (erlang/function_exported limit-probe :exception 1))
-      (is (erlang/function_exported limit-probe :message 1))
+      (is (ec.runtime.invoke/exported? limit-probe :__struct__ 0))
+      (is (ec.runtime.invoke/exported? limit-probe :__struct__ 1))
+      (is (ec.runtime.invoke/exported? limit-probe :__info__ 1))
+      (is (ec.runtime.invoke/exported? limit-probe :exception 1))
+      (is (ec.runtime.invoke/exported? limit-probe :message 1))
       ; __struct__/0 — the tag is MODULE-EXACT, defaults are the declared pair.
-      (let [s0 (erlang/apply limit-probe :__struct__ (list))]
-        (is (erlang/is_map s0))
-        (is (= 3 (erlang/map_size s0)))
-        (is (= limit-probe (erlang/map_get :__struct__ s0)))
-        (is (= true (erlang/map_get :__exception__ s0)))
-        (is (nil? (erlang/map_get :message s0))))
-      (let [s1 (erlang/apply limit-probe :__struct__ (list (list (t2 :message "hi"))))]
-        (is (= limit-probe (erlang/map_get :__struct__ s1)))
-        (is (= "hi" (erlang/map_get :message s1))))
+      (let [s0 (ec.runtime.invoke/apply limit-probe :__struct__ (list))]
+        (is (ec.core.type/map? s0))
+        (is (= 3 (ec.core.map/size s0)))
+        (is (= limit-probe (ec.core.map/lookup :__struct__ s0)))
+        (is (= true (ec.core.map/lookup :__exception__ s0)))
+        (is (nil? (ec.core.map/lookup :message s0))))
+      (let [s1 (ec.runtime.invoke/apply limit-probe :__struct__ (list (list (t2 :message "hi"))))]
+        (is (= limit-probe (ec.core.map/lookup :__struct__ s1)))
+        (is (= "hi" (ec.core.map/lookup :message s1))))
       ; __info__(:struct) is the live module's, datum for datum: keys, order
       ; and defaults — what `Inspect.Any` reads to rebuild `%Mod{…}`.
       (is (= (struct-info live-limit) (struct-info limit-probe)))
@@ -551,17 +551,17 @@
       ; the pinned beam serves every live export, and — the family shape — its
       ; own `defn-` helpers ride along (the pinned emitter has no private
       ; surface).
-      (is (every? (fn [e] (erlang/function_exported limit-probe (elem e 0) (elem e 1)))
-                  (erlang/apply live-limit :__info__ (list :functions))))
-      (is (every? (fn [e] (erlang/function_exported limit-probe (elem e 0) (elem e 1)))
+      (is (every? (fn [e] (ec.runtime.invoke/exported? limit-probe (elem e 0) (elem e 1)))
+                  (ec.runtime.invoke/apply live-limit :__info__ (list :functions))))
+      (is (every? (fn [e] (ec.runtime.invoke/exported? limit-probe (elem e 0) (elem e 1)))
                   (list (t2 :kv 2) (t2 :self_module 0) (t2 :struct_default 0) (t2 :build_struct! 2))))
       ; -behaviour Exception, as the pinned emitter records it (BARE atom).
       (is (has-behaviour? limit-probe :"Elixir.Exception"))
       ; the pinned __info__/1 does NOT serve :attributes — the family shape.
       (is (= :Elixir.FunctionClauseError
-             (:__struct__ (try (erlang/apply limit-probe :__info__ (list :attributes)) nil (catch e e)))))
+             (:__struct__ (try (ec.runtime.invoke/apply limit-probe :__info__ (list :attributes)) nil (catch e e)))))
       ; the exception/1 return is a GENUINE struct of its own type.
-      (let [s (erlang/apply limit-probe :exception (list "hi"))]
+      (let [s (ec.runtime.invoke/apply limit-probe :exception (list "hi"))]
         (is (Elixir.Exception/exception? s))
         (is (= limit-probe (:__struct__ s))))
       (File/rm_rf! dir))))
@@ -576,7 +576,7 @@
         (is (= probe (Keyword/fetch! opts :module)))
         (is (= (guard-src) (Keyword/fetch! opts :file)))
         (is (= false (Keyword/fetch! opts :load?)))
-        (is (erlang/is_binary (Keyword/fetch! opts :source_hash)))
+        (is (ec.core.type/binary? (Keyword/fetch! opts :source_hash)))
         (is (nil? (Keyword/get opts :struct_fields)))
         (is (nil? (Keyword/get opts :behaviour)))
         (is (= (list :module :output_dir :file :source_hash :load?)
@@ -586,7 +586,7 @@
         (is (= limit-probe (Keyword/fetch! opts :module)))
         (is (= (limit-src) (Keyword/fetch! opts :file)))
         (is (= false (Keyword/fetch! opts :load?)))
-        (is (erlang/is_binary (Keyword/fetch! opts :source_hash)))
+        (is (ec.core.type/binary? (Keyword/fetch! opts :source_hash)))
         (is (= (list (t2 :__exception__ true) (t2 :message nil))
                (Keyword/fetch! opts :struct_fields)))
         (is (= :"Elixir.Exception" (Keyword/fetch! opts :behaviour)))
@@ -595,7 +595,7 @@
       ; the SAME source compiles at its PRODUCTION atom — read, not loaded.
       (is (= live (elem (BeamLisp.AOT/compile_host_file (guard-src)
                             (guard-seed-opts live dir)) 0)))
-      (is (= 256 (erlang/apply live :check_interval (list))) "live module untouched")
+      (is (= 256 (ec.runtime.invoke/apply live :check_interval (list))) "live module untouched")
       (File/rm_rf! dir))))
 
 ; ── the pinned beams AT the production atoms, saved and restored ──────────
@@ -606,10 +606,10 @@
           out (str dir "/prod")
           guard-beam (Path/join out "Elixir.BeamLisp.AtomGuard.beam")
           limit-beam (Path/join out "Elixir.BeamLisp.AtomGuard.LimitError.beam")
-          g-path (erlang/apply :code :which (list live))
-          g-bin (File/read! (erlang/list_to_binary g-path))
-          l-path (erlang/apply :code :which (list live-limit))
-          l-bin (File/read! (erlang/list_to_binary l-path))]
+          g-path (ec.runtime.invoke/apply :code :which (list live))
+          g-bin (File/read! (ec.data.bytes/from-iolist g-path))
+          l-path (ec.runtime.invoke/apply :code :which (list live-limit))
+          l-bin (File/read! (ec.data.bytes/from-iolist l-path))]
       (is (not= :non_existing g-path) "precondition: the live guard beam is a readable file")
       (is (not= :non_existing l-path) "precondition: the live LimitError beam is a readable file")
       (compile-guard-file live out)
@@ -619,34 +619,34 @@
       (try
         (drop! live)
         (drop! live-limit)
-        (code/load_binary live (erlang/binary_to_list guard-beam) (File/read! guard-beam))
-        (code/load_binary live-limit (erlang/binary_to_list limit-beam) (File/read! limit-beam))
-        (is (= 0.9 (erlang/apply live :high_water_fraction (list))))
-        (is (= 256 (erlang/apply live :check_interval (list))))
-        (is (= :ok (erlang/apply live :check! (list "tok"))))
-        (is (= :Elixir.BeamLisp.AtomGuard (erlang/apply live :to_atom (list "Elixir.BeamLisp.AtomGuard"))))
+        (code/load_binary live (ec.data.bytes/to-list guard-beam) (File/read! guard-beam))
+        (code/load_binary live-limit (ec.data.bytes/to-list limit-beam) (File/read! limit-beam))
+        (is (= 0.9 (ec.runtime.invoke/apply live :high_water_fraction (list))))
+        (is (= 256 (ec.runtime.invoke/apply live :check_interval (list))))
+        (is (= :ok (ec.runtime.invoke/apply live :check! (list "tok"))))
+        (is (= :Elixir.BeamLisp.AtomGuard (ec.runtime.invoke/apply live :to_atom (list "Elixir.BeamLisp.AtomGuard"))))
         (with-app-env :atom_high_water_fraction 0.0
           (fn []
-            (let [e (try (erlang/apply live :check! (list "tok")) nil (catch e e))]
+            (let [e (try (ec.runtime.invoke/apply live :check! (list "tok")) nil (catch e e))]
               (is (= live-limit (:__struct__ e)) "the raised LimitError is the PINNED one")
               (is (= :Elixir.FunctionClauseError
-                     (:__struct__ (try (erlang/apply live-limit :__info__ (list :attributes)) nil
+                     (:__struct__ (try (ec.runtime.invoke/apply live-limit :__info__ (list :attributes)) nil
                                        (catch e e))))
                   "the pinned LimitError took the atom too")
               (is (Elixir.Exception/exception? e))
-              (is (= "tok" (:message (erlang/apply live-limit :exception (list "tok")))))
+              (is (= "tok" (:message (ec.runtime.invoke/apply live-limit :exception (list "tok")))))
               (is (includes? (ex-message e) "refusing to intern \"tok\"")))))
         (is (= "%BeamLisp.AtomGuard.LimitError{message: \"refusing\"}"
-               (Kernel/inspect (erlang/apply live-limit :exception (list "refusing")))))
+               (Kernel/inspect (ec.runtime.invoke/apply live-limit :exception (list "refusing")))))
         (finally
           (drop! live)
           (drop! live-limit)
           (code/load_binary live g-path g-bin)
           (code/load_binary live-limit l-path l-bin)))
       ; RESTORED: the live beams own the atoms and answer again.
-      (is (= g-path (erlang/apply :code :which (list live))))
-      (is (= l-path (erlang/apply :code :which (list live-limit))))
-      (is (= 0.9 (erlang/apply live :high_water_fraction (list))))
+      (is (= g-path (ec.runtime.invoke/apply :code :which (list live))))
+      (is (= l-path (ec.runtime.invoke/apply :code :which (list live-limit))))
+      (is (= 0.9 (ec.runtime.invoke/apply live :high_water_fraction (list))))
       (clear-counters!)
       (File/rm_rf! dir))))
 
@@ -656,7 +656,7 @@
   "This VM's whole code path as `-pa` args, with `pinned` LAST so it lands
    FIRST: `-pa` PREPENDS, so the last one named wins."
   [pinned]
-  (concat (mapcat (fn [p] (list "-pa" (erlang/list_to_binary p))) (code/get_path))
+  (concat (mapcat (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))) (code/get_path))
           (list "-pa" pinned)))
 
 (defn- cold-script

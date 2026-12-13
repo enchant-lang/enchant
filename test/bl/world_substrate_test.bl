@@ -68,7 +68,7 @@
       (is (= #{"Dinner with Ana"} seen)))))
 
 (deftest harness-proposal-mode-never-evaluates-code-and-forwards-proposals
-  (let [tmp (str "/tmp/enchant-proposal-test-" (erlang/unique_integer (list :positive)))
+  (let [tmp (str "/tmp/enchant-proposal-test-" (ec.runtime.system/unique-id (list :positive)))
         _ (File/mkdir_p! tmp)
         got (atom [])
         _ (harness/stop-keeper)

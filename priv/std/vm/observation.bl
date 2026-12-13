@@ -7,14 +7,14 @@
 (defn capture
  "Capture the hosting realm; foreground observations cover only this process.
   Passing this value to another host process preserves the selected scope."
- [] {:realm (scope/current) :foreground (erlang/self) :sequence (atom 0) :epoch (pr-str (erlang/make_ref))})
+ [] {:realm (scope/current) :foreground (ec.runtime.process/self) :sequence (atom 0) :epoch (pr-str (ec.runtime.process/make-ref))})
 (defn- row [member]
  (let [pid (:pid member)
-       info (erlang/process_info pid (list :status :memory :reductions :message_queue_len))]
+       info (ec.runtime.process/info pid (list :status :memory :reductions :message_queue_len))]
   (merge {:id (pr-str pid) :kind "process" :role (str (:role member))
           :title (str (:role member)) :since (:since member)
-          :owner (:realm member) :available (erlang/is_list info)}
-         (when (erlang/is_list info)
+          :owner (:realm member) :available (ec.core.type/list? info)}
+         (when (ec.core.type/list? info)
           (into {} (map (fn [pair] [(elem pair 0) (elem pair 1)]) info))))))
 (defn query
  "Read a bounded owner projection without advancing the delivery sequence."
@@ -29,8 +29,8 @@
         issuer (str "beam-" (System/pid))]
    (assoc (observation/envelope "beam" {:runtime issuer :epoch (:epoch captured) :realm (or realm "foreground")}
              0 0 rows total)
-    :vm {:id issuer :pid (System/pid) :memory (erlang/memory :total)
-         :processes (erlang/system_info :process_count)}
+    :vm {:id issuer :pid (System/pid) :memory (ec.runtime.system/memory :total)
+         :processes (ec.runtime.system/info :process_count)}
     :realm {:id (or realm "foreground") :title (or (:alias vm) (if realm realm "Foreground host"))
             :members total}
     :services (mapv (fn [[slot service]] {:id (pr-str slot) :pid (pr-str (:pid service))
@@ -45,4 +45,4 @@
  ([captured requested]
   (assoc (query captured requested)
     :sequence (swap! (:sequence captured) inc)
-    :sampled-at (erlang/system_time :millisecond))))
+    :sampled-at (ec.core.time/system-time :millisecond))))

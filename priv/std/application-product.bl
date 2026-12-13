@@ -15,7 +15,7 @@
 (defn- atomic-link! [source destination]
   (if (= (tuple :ok source) (File/read_link destination)) false
     (let [temporary (str destination ".nix-" (System/system_time :microsecond)
-                         "-" (erlang/unique_integer (list :positive)))]
+                         "-" (ec.runtime.system/unique-id (list :positive)))]
       (File/mkdir_p! (Path/dirname destination))
       (try
         (File/ln_s! source temporary)
@@ -192,7 +192,7 @@
                                product)))))
                 receipt (prepare! (assoc options :root root :out out :base base))
                 product (:output receipt)
-                projection (erlang/binary_to_term (File/read! (Path/join product "producer-projection.term")))
+                projection (ec.data.bytes/term-decode (File/read! (Path/join product "producer-projection.term")))
                 manifest (into {} (Enum/map (:manifest projection)
                            (fn [[path entry]]
                              [(Path/join root (relative! "/build/project" path)) entry])))

@@ -58,17 +58,17 @@
 ; Capture everything `f` prints through a StringIO group leader (the ExUnit
 ; `capture_io`), returning (tuple result output).
 (defn- cap [f]
-  (let [io (erlang/element 2 (StringIO/open ""))
+  (let [io (ec.core.tuple/element-at-1 2 (StringIO/open ""))
         prev (Process/group_leader)]
-    (erlang/group_leader io (erlang/self))
+    (ec.runtime.process/io-leader io (ec.runtime.process/self))
     (try
-      (let [r (f)] (tuple r (erlang/element 2 (StringIO/contents io))))
+      (let [r (f)] (tuple r (ec.core.tuple/element-at-1 2 (StringIO/contents io))))
       (finally
-        (do (erlang/group_leader prev (erlang/self))
+        (do (ec.runtime.process/io-leader prev (ec.runtime.process/self))
             (StringIO/close io))))))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_legacy_wave1214_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_legacy_wave1214_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- write-fixture! [dir name content]
   (File/mkdir_p! dir)
@@ -91,8 +91,8 @@
                     "    (is (= (map inc [1 2]) '(2 3))))\n"
                     "  (are [x y] (= x y) 1 1 2 2))\n"))
         res (cap (fn [] (BeamLisp.TestRT/run_suite (list path))))
-        t (erlang/element 1 res)
-        out (erlang/element 2 res)]
+        t (ec.core.tuple/element-at-1 1 res)
+        out (ec.core.tuple/element-at-1 2 res)]
     (is (= 2 (:tests t)))
     (is (= 5 (:pass t)))
     (is (= 0 (:fail t)))
@@ -113,8 +113,8 @@
                     "(deftest error-inside-is\n"
                     "  (is (= (throw (ex-info \"boom\" {:code 9})) nil)))\n"))
         res (cap (fn [] (BeamLisp.TestRT/run_suite (list path))))
-        t (erlang/element 1 res)
-        out (erlang/element 2 res)]
+        t (ec.core.tuple/element-at-1 1 res)
+        out (ec.core.tuple/element-at-1 2 res)]
     (is (= 1 (:fail t)))
     (is (= 1 (:error t)))
     (is (= 0 (:pass t)))
@@ -135,8 +135,8 @@
         path (write-fixture! dir "green.bl" "(ns port.green)\n(deftest ok (is (= 2 2)))\n")
         res (cap (fn [] (BeamLisp.TestRT/cli (list path))))]
     ; cli on a green suite does not halt and answers nil
-    (is (= nil (erlang/element 1 res)))
-    (is (includes? (erlang/element 2 res) "0 failures, 0 errors."))
+    (is (= nil (ec.core.tuple/element-at-1 1 res)))
+    (is (includes? (ec.core.tuple/element-at-1 2 res) "0 failures, 0 errors."))
     (File/rm_rf! dir)))
 
 (deftest runner-deftest-redefinition
@@ -144,7 +144,7 @@
         path (write-fixture! dir "redefine.bl"
                "(ns port.redefine)\n(deftest t (is (= 1 1)))\n(deftest t (is (= 2 2)))\n")
         res (cap (fn [] (BeamLisp.TestRT/run_suite (list path))))
-        t (erlang/element 1 res)]
+        t (ec.core.tuple/element-at-1 1 res)]
     ; one deftest of that name, redefined once: a single run, one pass
     (is (= 1 (:tests t)))
     (is (= 1 (:pass t)))
@@ -153,7 +153,7 @@
 ; ── wave14 reader ────────────────────────────────────────────────────────
 ; (wave14_reader_test.exs)
 
-(defn- reads-as? [short long] (erlang/== (ro short) (ro long)))
+(defn- reads-as? [short long] (ec.core.compare/equivalent? (ro short) (ro long)))
 
 (deftest reader-fn-literal-read-forms
   (testing "% is the first positional"
@@ -206,11 +206,11 @@
 
 (deftest reader-discard
   (testing "skips the next form"
-    (is (erlang/== (ro "(+ 1 #_2 3)") (ro "(+ 1 3)")))
-    (is (erlang/== (ro "[1 #_2 3]") (ro "[1 3]")))
-    (is (erlang/== (ra "(def x #_ignored 5)") (ra "(def x 5)"))))
+    (is (ec.core.compare/equivalent? (ro "(+ 1 #_2 3)") (ro "(+ 1 3)")))
+    (is (ec.core.compare/equivalent? (ro "[1 #_2 3]") (ro "[1 3]")))
+    (is (ec.core.compare/equivalent? (ra "(def x #_ignored 5)") (ra "(def x 5)"))))
   (testing "a trailing #_ with nothing to discard is an error"
-    (is (not (erlang/== :no-raise (syn-msg "(+ 1 #_)"))))))
+    (is (not (ec.core.compare/equivalent? :no-raise (syn-msg "(+ 1 #_)"))))))
 
 ; ── wave14 metadata: reader locations ────────────────────────────────────
 ; (wave14_meta_test.exs — "reader locations do not become runtime metadata")
@@ -218,10 +218,10 @@
 (deftest meta-reader-locations
   (testing "native calls receive ordinary lists despite source offsets"
     (let [forms (BeamLisp.Ns.Reader/read_string "(list 1 2)" "metadata-test.bl")
-          position (erlang/element 3 (first forms))]
-      (is (= 0 (erlang/map_get :offset position)))
-      (is (= 10 (erlang/map_get :"end-offset" position))))
-    (is (erlang/== (erlang/list_to_tuple (list "def" "value"))
+          position (ec.core.tuple/element-at-1 3 (first forms))]
+      (is (= 0 (ec.core.map/lookup :offset position)))
+      (is (= 10 (ec.core.map/lookup :"end-offset" position))))
+    (is (ec.core.compare/equivalent? (ec.core.tuple/from-list (list "def" "value"))
                    (ev-user "(erlang/list_to_tuple (list \"def\" \"value\"))")))
     (is (= {"def" "value"}
            (ev-user "(maps/from_list (list (erlang/list_to_tuple (list \"def\" \"value\"))))"))))
@@ -244,7 +244,7 @@
   (let [original (seq1)
         tagged (BeamLisp.Meta/with_meta original {:a 1})]
     ; Elixir's structural `!=` — the two structs are not term-identical …
-    (is (not (erlang/== tagged original)))
+    (is (not (ec.core.compare/equivalent? tagged original)))
     (is (= nil (BeamLisp.Meta/meta original)))
     (is (= {:a 1} (BeamLisp.Meta/meta tagged)))))
 
@@ -252,7 +252,7 @@
   (let [runs (atom 0)
         original (BeamLisp.LazySeq/new (fn [] (swap! runs inc) (list :value)))
         tagged (BeamLisp.Meta/with_meta original {:a 1})]
-    (is (erlang/== (erlang/map_get :resource tagged) (erlang/map_get :resource original)))
+    (is (ec.core.compare/equivalent? (ec.core.map/lookup :resource tagged) (ec.core.map/lookup :resource original)))
     (is (= (list :value) (BeamLisp.LazySeq/force tagged)))
     (is (= (list :value) (BeamLisp.LazySeq/force original)))
     (is (= 1 @runs))
@@ -264,7 +264,7 @@
         original (BeamLisp.LazySeq/new (fn [] (swap! runs inc) :value))]
     (is (= :value (BeamLisp.LazySeq/force original)))
     (let [tagged (BeamLisp.Meta/with_meta original {:done true})]
-      (is (erlang/== (erlang/map_get :resource tagged) (erlang/map_get :resource original)))
+      (is (ec.core.compare/equivalent? (ec.core.map/lookup :resource tagged) (ec.core.map/lookup :resource original)))
       (is (= :value (BeamLisp.LazySeq/force tagged)))
       (is (= 1 @runs)))))
 
@@ -273,7 +273,7 @@
         before (BeamLisp.Env/match pattern)
         tagged (BeamLisp.Meta/with_meta (seq1) {:a 1})]
     (is (= {:a 1} (BeamLisp.Meta/meta tagged)))
-    (is (erlang/== before (BeamLisp.Env/match pattern)))))
+    (is (ec.core.compare/equivalent? before (BeamLisp.Env/match pattern)))))
 
 (deftest meta-lazy-seq-copies-and-captures-share
   (let [runs (atom 0)
@@ -300,7 +300,7 @@
 (deftest meta-lazy-seq-printing-unaffected
   (let [plain (seq1)
         tagged (BeamLisp.Meta/with_meta plain {:doc "secret" :a (list 1 2)})]
-    (is (erlang/== (Kernel/inspect tagged) (Kernel/inspect plain)))))
+    (is (ec.core.compare/equivalent? (Kernel/inspect tagged) (Kernel/inspect plain)))))
 
 (deftest meta-lazy-seq-replaces-prior
   (let [tagged (BeamLisp.Meta/with_meta (seq1) {:a 1})
@@ -311,7 +311,7 @@
 (deftest meta-lazy-seq-nil-clears
   (let [tagged (BeamLisp.Meta/with_meta (seq1) {:a 1})
         cleared (BeamLisp.Meta/with_meta tagged nil)]
-    (is (erlang/== (erlang/map_get :resource cleared) (erlang/map_get :resource tagged)))
+    (is (ec.core.compare/equivalent? (ec.core.map/lookup :resource cleared) (ec.core.map/lookup :resource tagged)))
     (is (= nil (BeamLisp.Meta/meta cleared)))
     (is (= {:a 1} (BeamLisp.Meta/meta tagged)))))
 
@@ -338,9 +338,9 @@
                      42
                      "hello"
                      :kw
-                     (erlang/list_to_tuple (list :symbol "x")))]
-    (is (every? (fn [v] (and (erlang/== nil (BeamLisp.Meta/meta v))
-                             (erlang/== v (BeamLisp.Meta/with_meta v {:doc "d"}))))
+                     (ec.core.tuple/from-list (list :symbol "x")))]
+    (is (every? (fn [v] (and (ec.core.compare/equivalent? nil (BeamLisp.Meta/meta v))
+                             (ec.core.compare/equivalent? v (BeamLisp.Meta/with_meta v {:doc "d"}))))
                 values))))
 
 (deftest meta-raise-non-map

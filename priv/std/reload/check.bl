@@ -258,7 +258,7 @@
           (keep (fn [[ns _]]
                   (when-let [owner (get @runtime/live-generations ns)]
                     (when (or (= :sealed owner)
-                              (and (erlang/is_pid owner) (Process/alive? owner)))
+                              (and (ec.runtime.process/process? owner) (Process/alive? owner)))
                       {:kind :immutable-generation :ns ns
                        :msg "Live generation namespace is immutable; activate a fresh generation."}))) staged)
           (mapcat (fn [pair]

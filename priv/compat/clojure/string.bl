@@ -35,14 +35,14 @@
   "A match/replacement argument may be a char (an integer codepoint on the
    BEAM). Normalize a char to a one-grapheme string; leave a string as-is."
   [x]
-  (if (erlang/is_integer x)
+  (if (ec.core.type/integer? x)
     (List/to_string (list x))
     x))
 
 (defn- global-false
   "The Elixir option list requesting a FIRST-only (non-global) replace."
   []
-  (list (erlang/list_to_tuple (list :global false))))
+  (list (ec.core.tuple/from-list (list :global false))))
 
 (defn- java-template->erlang
   "Translate a Java/Clojure regex-replacement TEMPLATE STRING into the spelling
@@ -66,7 +66,7 @@
     ;; tuple — (replace s #"x" "") crashed with 'no function clause'.
     (loop [in cs out (list)]
       (cond
-        (empty? in) (erlang/list_to_binary (lists/reverse out))
+        (empty? in) (ec.data.bytes/from-iolist (lists/reverse out))
         (= 92 (first in))
           (if (empty? (rest in))
             (recur (rest in) (cons 92 (cons 92 out)))
@@ -172,7 +172,7 @@
      (= limit -1) (vec (String/split s (clojure.re/re-pattern re)))
      (<= limit 0) (drop-trailing-empties (String/split s (clojure.re/re-pattern re)))
      :else (vec (String/split s (clojure.re/re-pattern re)
-                              (list (erlang/list_to_tuple (list :parts limit))))))))
+                              (list (ec.core.tuple/from-list (list :parts limit))))))))
 
 (defn split-lines
   "Splits `s` on `\\n` or `\\r\\n`, returning a vector of lines. Trailing empty
@@ -337,6 +337,6 @@
                  rep (get cmap c)]
              (cond
                (nil? rep) g
-               (erlang/is_integer rep) (List/to_string (list rep))
+               (ec.core.type/integer? rep) (List/to_string (list rep))
                :else rep)))
          (String/graphemes s))))

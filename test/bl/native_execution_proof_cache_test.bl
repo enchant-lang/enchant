@@ -11,7 +11,7 @@
   (defn effect [value] (do (SourceEffectObserverFixture/notify (erlang/self) :proof-cache-effect) value))")
 (defn- with-graph [action]
  (let [graph (generation/prepare!
-              {:application-id (str "proof-cache-" (erlang/unique_integer (list :positive)))
+              {:application-id (str "proof-cache-" (ec.runtime.system/unique-id (list :positive)))
                :native-modules #{"erlang" "SourceEffectObserverFixture"}
                :sources {"proof.cache" SOURCE "proof.cache-helper" "(ns proof.cache-helper) (defn integer [x] (erlang/is_integer x))"}})
        held (atom [])]
@@ -23,7 +23,7 @@
    (finally (doseq [registration @held] (callback/unregister! registration)) (generation/retire! graph)))))
 (defn- with-captures [action]
  (let [entry (BeamLisp.Env/sdk_callable! "proc.message-domain" "capture-current!" 1)
-       mfa (tuple (elem (erlang/fun_info entry :module) 1) (elem (erlang/fun_info entry :name) 1) 1)]
+       mfa (tuple (elem (ec.runtime.invoke/function-info entry :module) 1) (elem (ec.runtime.invoke/function-info entry :name) 1) 1)]
   (when-not (= 1 (erlang/trace_pattern mfa true (list :call_count))) (throw :capture-counter-unavailable))
   (try (action #(elem (erlang/trace_info mfa :call_count) 1))
    (finally (erlang/trace_pattern mfa false (list :call_count))))))
@@ -38,11 +38,11 @@
          payload (when (seq payloads) (elem (first payloads) 1))
          cached (when (not= :undefined (ets/whereis :beam_lisp_callback_analysis_cache))
                   (ets/lookup :beam_lisp_callback_analysis_cache key))]
-    {:payload-bytes (erlang/external_size payload)
+    {:payload-bytes (ec.data.bytes/encoded-size payload)
      :cache? (boolean (seq cached))}))))
 (defn- row [key]
  (let [rows (ets/lookup :beam_lisp_vars key)]
-  (when-not (= 1 (erlang/length rows)) (throw :fixture-row-unavailable))
+  (when-not (= 1 (ec.core.seq/count rows)) (throw :fixture-row-unavailable))
   (first rows)))
 (defn- with-raw-row [key changed action]
  (let [original (row key) epoch (BeamLisp.Env/publication_epoch)]
@@ -105,7 +105,7 @@
     ;; Managed Source uses the live table produced by Link.defvar; the cache
     ;; must actually support this real producer, rather than miss on every use.
     (is (= :"$definitions" (elem descriptor 0)))
-    (with-raw-row publication-key (assoc (elem (row publication-key) 1) :md5 (erlang/term_to_binary :changed))
+    (with-raw-row publication-key (assoc (elem (row publication-key) 1) :md5 (ec.data.bytes/term-encode :changed))
      #(do (is (not (proved? (fn [] (domain/capture-registration! registration))))) (is (not (domain/valid? proof)))))
     (is (= proof (domain/capture-registration! registration)))
     (with-raw-row definition-key (assoc (elem (row definition-key) 1) :untrusted (fn [] (swap! effects inc)))
@@ -135,7 +135,7 @@
     (is (= proof (domain/capture-registration! registration)))))))
 
 (deftest raw-global-alias-changes-cannot-reuse-an-epoch-memo-as-fresh-binding-evidence
- (let [scope (env/fork) namespace (str "proof.cache-binding.p" (erlang/unique_integer (list :positive)))
+ (let [scope (env/fork) namespace (str "proof.cache-binding.p" (ec.runtime.system/unique-id (list :positive)))
        held (atom nil)]
   (try
    (env/with-env scope
@@ -161,7 +161,7 @@
       (fn [calls]
        (let [proof (domain/capture-registration! source) before (calls)]
         (is (= :proved (:status proof)))
-        (reset! transfer (BeamLisp.Execution/prepare-handoff! source (erlang/self)))
+        (reset! transfer (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self)))
         (let [accepted (BeamLisp.Execution/accept-handoff! @transfer) target (:registration accepted)]
          (is (= :accepted (:status accepted)))
          (is (= false (:cache? (admission-cache-size source))))
@@ -185,11 +185,11 @@
 (deftest owner-death-removes-its-authentic-analysis-cache
  (with-graph
   (fn [_ register]
-   (let [parent (erlang/self) token (erlang/make_ref)
+   (let [parent (ec.runtime.process/self) token (ec.runtime.process/make-ref)
          [child monitor] (spawn-monitor
           (fn []
            (let [registration (register "integer") proof (domain/capture-registration! registration)]
-            (erlang/send parent [token registration (:status proof)])
+            (ec.runtime.process/send parent [token registration (:status proof)])
             (receive :finish :finished))))]
     (try
      (let [[registration status] (receive [seen registration status] :when (= token seen) [registration status]
@@ -207,7 +207,7 @@
      (finally (when (Process/alive? child) (Process/exit child :kill))))))))
 
 (deftest private-project-body-byte-replacement-invalidates-cache-and-restoration-recovers
- (let [scope (env/fork) namespace (str "proof.cache-bytes.p" (erlang/unique_integer (list :positive)))
+ (let [scope (env/fork) namespace (str "proof.cache-bytes.p" (ec.runtime.system/unique-id (list :positive)))
        held (atom nil)]
   (try
    (env/with-env scope
@@ -220,7 +220,7 @@
            original (BeamLisp.Emit/compile_descriptor (BeamLisp.Emit/descriptor_for body (list clause)))
            changed (BeamLisp.Emit/compile_descriptor
                      (BeamLisp.Emit/descriptor_for body (list (assoc clause :body (BeamLisp.Emit/lit false)))))
-           expected (erlang/apply body :module_info (list :md5))
+           expected (ec.runtime.invoke/apply body :module_info (list :md5))
            compiled-md5 (elem (elem (beam_lib/md5 (elem original 1)) 1) 1)]
       (is (= :proved (:status proof)))
       ;; This fixture owns the fresh project body. No SDK/floor code is loaded
@@ -228,13 +228,13 @@
       (when-not (= expected compiled-md5) (throw :fixture-original-body-not-reproduced))
       (try
        (is (= (tuple :module body) (code/load_binary body (String/to_charlist "proof-cache-byte-mutation") (elem changed 1))))
-       (is (not= expected (erlang/apply body :module_info (list :md5))))
+       (is (not= expected (ec.runtime.invoke/apply body :module_info (list :md5))))
        (is (not (proved? #(domain/capture-registration! @held))))
        (is (not (domain/valid? proof)))
        (finally
         (when-not (code/soft_purge body) (throw :fixture-body-still-executing))
         (when-not (= (tuple :module body) (code/load_binary body (String/to_charlist "proof-cache-byte-restored") (elem original 1)))
          (throw :fixture-body-restore-failed))))
-      (is (= expected (erlang/apply body :module_info (list :md5))))
+      (is (= expected (ec.runtime.invoke/apply body :module_info (list :md5))))
       (is (= proof (domain/capture-registration! @held))))))
    (finally (when @held (callback/unregister! @held)) (env/destroy scope)))))

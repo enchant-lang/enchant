@@ -2,9 +2,9 @@
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
   [datom :as d] [datom.store-fjall :as fjall] [veritas.model :as vm]))
 (defn await! [predicate]
- (let [deadline (+ (erlang/monotonic_time :millisecond) 10000)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)
-   (when (>= (erlang/monotonic_time :millisecond) deadline) (throw (ex-info "Owned queue boundary did not settle" {})))
+   (when (>= (ec.core.time/monotonic-time :millisecond) deadline) (throw (ex-info "Owned queue boundary did not settle" {})))
    (Process/sleep 2) (recur)))))
 (defn fixture [perform now]
  (let [suffix (String/downcase (Base/encode16 (crypto/strong_rand_bytes 8))) path (str ".local/queue-owned-stop-" suffix ".fjall")
@@ -17,7 +17,7 @@
 (defn start! [f] (reset! (:pid f) (runtime/start! (:handler f) {})))
 (defn cleanup! [f workers]
  (try (runtime/stop! (:server f) {:workers :stop}) (catch _ nil))
- (doseq [pid @workers] (when (Process/alive? pid) (erlang/exit pid :kill)))
+ (doseq [pid @workers] (when (Process/alive? pid) (ec.runtime.process/exit pid :kill)))
  (when-let [pid @(:pid f)] (when (Process/alive? pid) (GenServer/stop pid :normal 10000)))
  (d/close! (:conn f)) (File/rm_rf! (:path f)) (File/rm_rf! (str (:path f) ".blobs")))
 (defn row [f job] (d/entity (d/db (:conn f)) (:db/id job)))
@@ -27,7 +27,7 @@
  (let [workers (atom []) now (atom 1000) f (fixture (fn [_] :done) now)]
   (try
    (start! f)
-   (let [pid @(:pid f) monitor (erlang/monitor :process pid)]
+   (let [pid @(:pid f) monitor (ec.runtime.process/watch :process pid)]
     (is (= :stopped (:status (runtime/stop! (:server f) {:workers :stop}))))
     (is (= :normal (receive [:DOWN ref :process dead reason]
                     :when (and (= monitor ref) (= pid dead)) reason
@@ -47,7 +47,7 @@
                     {:body {"id" "effect-1"}})}
           :read {:request [:get "/effects"] :response (fn [s _] {:body {"count" (:effects s)}})}}}))
        f (fixture (fn [job]
-           (swap! workers conj (erlang/self))
+           (swap! workers conj (ec.runtime.process/self))
            (case (:status (q/begin-effect! (:job/server job) job :provider))
             :submit (do (vm/request provider :post "/effects" {"fixture" true})
                         (q/record-effect! (:job/server job) job :provider :complete {:id "effect-1"}) :submitted)
@@ -77,12 +77,12 @@
 
 (deftest strict-stop-includes-expired-but-still-live-bodies
  (let [workers (atom []) now (atom 1000)
-       f (fixture (fn [_] (swap! workers conj (erlang/self))
+       f (fixture (fn [_] (swap! workers conj (ec.runtime.process/self))
                     (loop [] (Process/sleep 10) (recur))) now)
        law (vm/model "Expiry frees a claim without forgetting its live physical body"
         {:state {:expired false} :init (fn [] (atom false))
          :commands {:expire {:args (vm/constant :unit)
-           :run (fn [system _] (swap! now + 60001) (erlang/send @(:pid f) [:bl-queue/wake])
+           :run (fn [system _] (swap! now + 60001) (ec.runtime.process/send @(:pid f) [:bl-queue/wake])
                   (await! #(= 2 (count @workers))) (reset! system true))
            :next (fn [state _] (assoc state :expired true))}}
          :invariants {:both-live (fn [state system] (and (= (:expired state) @system) (every? Process/alive? @workers)))}})]
@@ -95,7 +95,7 @@
 
 (deftest actor-only-stop-keeps-compatibility-and-later-strict-cleanup-stops-the-retained-body
  (let [workers (atom []) now (atom 1000)
-       f (fixture (fn [_] (swap! workers conj (erlang/self))
+       f (fixture (fn [_] (swap! workers conj (ec.runtime.process/self))
                     (loop [] (Process/sleep 10) (recur))) now)]
   (try
    (start! f) (enqueue! f "left-running" @now) (await! #(= 1 (count @workers)))
@@ -108,7 +108,7 @@
 
 (deftest a-new-native-owner-inherits-live-bodies-from-an-actor-only-stop
  (let [workers (atom []) now (atom 1000)
-       f (fixture (fn [_] (swap! workers conj (erlang/self))
+       f (fixture (fn [_] (swap! workers conj (ec.runtime.process/self))
                     (loop [] (Process/sleep 10) (recur))) now)]
   (try
    (start! f) (enqueue! f "old-owner" @now) (await! #(= 1 (count @workers)))
@@ -121,14 +121,14 @@
 
 (deftest restarting-a-legacy-owner-cannot-invent-missing-worker-lifetime-evidence
  (let [workers (atom []) now (atom 1000)
-       f (fixture (fn [_] (swap! workers conj (erlang/self))
+       f (fixture (fn [_] (swap! workers conj (ec.runtime.process/self))
                     (loop [] (Process/sleep 10) (recur))) now)
        key (tuple :bl-queue-runtime (q/server-name (:server f)))]
   (try
    (start! f) (enqueue! f "legacy-body" @now) (await! #(= 1 (count @workers)))
    ;; Model the exact older registry shape, without modifying durable claims.
-   (let [registered (erlang/apply :persistent_term :get (list key))]
-    (erlang/apply :persistent_term :put
+   (let [registered (ec.runtime.invoke/apply :persistent_term :get (list key))]
+    (ec.runtime.invoke/apply :persistent_term :put
      (list key (dissoc registered :worker-inventory-version :worker-inventory-complete? :worker-inventories))))
    (is (= :worker-lifetime-authority-required (:kind (runtime/stop! (:server f) {:workers :stop}))))
    (is (Process/alive? @(:pid f)))

@@ -1,10 +1,10 @@
 (ns test.ec.workbench.continuity-test
-  (:require [ec.live-service :as service] [ec.image :as img] [ec.image-owner :as owner]
-            [ec.revision :as revision]))
+  (:require [ec.runtime.service :as service] [ec.data.history :as img] [ec.data.history.owner :as owner]
+            [ec.dev.realm.revision :as revision]))
 (ec.sys/add-load-path "examples")
 (require '[continuity.native :as desk])
 
-(let [dir (str "/tmp/continuity-" (ec.sys/unique-id) "-" (ec.time/mono :nanosecond))
+(let [dir (str "/tmp/continuity-" (ec.sys/unique-id) "-" (ec.core.time/mono :nanosecond))
       svc (desk/boot! dir)]
   (try
     (let [initial (:state (desk/app-spec svc)) snapshot (service/image svc)
@@ -37,13 +37,13 @@
         (assert (= [[:desk "first"] [:desk "disputed"]] (:schedule smaller))))
       (assert (= (:tx-log snapshot) (:tx-log (service/image svc))))
       (assert (= :stale-revision (:error (service/publish! svc :desk :repair old candidate {:protocol 2}))))
-      (let [parent (ec.proc/self)
+      (let [parent (ec.runtime.process/self)
             options {:protocol 2 :schema 2 :rebuild-from-receipts {:entry :recover-order :seed {:gross-cents 0}}}]
         (doseq [worker [1 2 3]]
-          (ec.proc/spawn
+          (ec.runtime.process/spawn
             (fn []
               (let [rs (mapv (fn [n] (service/request! svc :desk [worker n] 17 :counter)) [1 2 3])]
-                (ec.proc/send parent [:orders (mapv :ok rs)])))))
+                (ec.runtime.process/send parent [:orders (mapv :ok rs)])))))
         (let [res (service/publish! svc :desk :repair base candidate options)]
           (assert (:ok res))
           (assert (<= 0 (:migration-ns res) 250000000))
@@ -81,7 +81,7 @@
       (assert (= {:charge 1501} (:reply (service/replay (service/image reopened) :desk "disputed"))))
       (assert (= 11 (count (filter (fn [[k _]] (= :receipt (first k)))
                                   (filter (fn [[k _]] (vector? k)) (img/current-world (service/image reopened)))))))
-      (finally (service/close! reopened) (ec.fs/rm-rf dir)))))
+      (finally (service/close! reopened) (ec.io.fs/rm-rf dir)))))
 
 ;; A second service uses the same public protocol without any desk definitions.
 (let [r (revision/prepare [["valid.ec" "(defn valid [s] (int? s))"]
@@ -99,7 +99,7 @@
     (assert (= :runtime-unavailable
                (:error (service/replay (service/image svc) :clock "tick" (assoc r :runtime "missing-build")))))
     (assert (= :refused
-               (try (revision/prepare [["bad.ec" "(defn bad [s] (ec.fs/read s))"]] [[:bad ["x"] 0]])
+               (try (revision/prepare [["bad.ec" "(defn bad [s] (ec.io.fs/read s))"]] [[:bad ["x"] 0]])
                     :ok (catch _ :refused))))
     (finally (service/close! svc))))
 

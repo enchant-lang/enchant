@@ -50,13 +50,13 @@
    (finally (stop tree) (generation/retire! g)))))
 
 (deftest pending-start-is-pinned-by-env-until-real-creator-death
- (let [g (graph) parent (erlang/self) capability (atom nil)
+ (let [g (graph) parent (ec.runtime.process/self) capability (atom nil)
        worker (spawn
                #(generation/with! g
                   (fn []
                    (let [class (generation/invoke! g "actor.pin/class" [])
                          cap (BeamLisp.Env/begin_server_start! class)]
-                    (erlang/send parent [:pending-actor-pin cap])
+                    (ec.runtime.process/send parent [:pending-actor-pin cap])
                     (receive :finish :ok)))))
        graph-id (marker g) env-owner (Process/whereis :Elixir.BeamLisp.Env)
        pending-rows (fn []
@@ -73,11 +73,11 @@
     (is (= true (:retained observed))))
    (is (= 1 (count (pending-rows))))
    (is (= graph-id (elem (elem (first (pending-rows)) 0) 0)))
-   (erlang/send worker :finish)
+   (ec.runtime.process/send worker :finish)
    (is (await #(not (Process/alive? worker))))
    (is (await #(nil? (BeamLisp.Env/server_start_observation (elem @capability 2)))))
    (is (empty? (pending-rows)))
    (finally
-    (erlang/send worker :finish)
+    (ec.runtime.process/send worker :finish)
     (when (Process/alive? worker) (Process/exit worker :kill))
     (generation/retire! g)))))

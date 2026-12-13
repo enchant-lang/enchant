@@ -55,7 +55,7 @@
 (defn- source-path
   "Where the loader looks for `ns` under the fixture root."
   [ns]
-  (Path/join src-dir (erlang/iolist_to_binary (list (String/replace ns "." "/") ".bl"))))
+  (Path/join src-dir (ec.data.bytes/from-iolist (list (String/replace ns "." "/") ".bl"))))
 
 (defn- write-ns!
   "Write `ns`'s source to the fixture root. Answers the path."
@@ -68,7 +68,7 @@
   "How many non-empty lines a mark file holds — how many times an effect ran."
   [p]
   (if (File/exists? p)
-    (erlang/length (Enum/reject (String/split (File/read! p) "\n") (fn [s] (erlang/== s ""))))
+    (ec.core.seq/count (Enum/reject (String/split (File/read! p) "\n") (fn [s] (ec.core.compare/equivalent? s ""))))
     0))
 
 (defn- with-ambient
@@ -180,18 +180,18 @@
 (deftest a-same-size-same-mtime-edit-is-visible
   (fresh!)
   (try
-    (is (= (erlang/byte_size body-a) (erlang/byte_size body-b))
+    (is (= (ec.str/byte-size body-a) (ec.str/byte-size body-b))
         "precondition: the two sources are the same length")
     (let [path (write-ns! "inc.dep" body-a)
           before (BeamLisp.Loader/with_search_dir src-dir
                    (fn [] (BeamLisp.AOT/ns_closure_hash "inc.dep")))
           original (File/stat! path (list (tuple :time :posix)))]
       (File/write! path body-b)
-      (File/touch path (erlang/map_get :mtime original))
+      (File/touch path (ec.core.map/lookup :mtime original))
       (let [edited (File/stat! path (list (tuple :time :posix)))]
-        (is (= (erlang/map_get :size original) (erlang/map_get :size edited))
+        (is (= (ec.core.map/lookup :size original) (ec.core.map/lookup :size edited))
             "precondition: size unchanged")
-        (is (= (erlang/map_get :mtime original) (erlang/map_get :mtime edited))
+        (is (= (ec.core.map/lookup :mtime original) (ec.core.map/lookup :mtime edited))
             "precondition: mtime unchanged"))
       (let [after (BeamLisp.Loader/with_search_dir src-dir
                     (fn [] (BeamLisp.AOT/ns_closure_hash "inc.dep")))]
@@ -366,7 +366,7 @@
 (defn- run-child!
   "A fresh VM with all dependencies from the exact selected SDK and no checkout cwd."
   []
-  (let [app (Path/dirname (Path/dirname (erlang/list_to_binary (code/which :Elixir.BeamLisp))))
+  (let [app (Path/dirname (Path/dirname (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp))))
         paths (Path/wildcard (Path/join (Path/dirname app) "*/ebin"))
         args (to-list (concat (mapcat (fn [path] ["-pa" path]) paths)
                              ["-pa" out-dir "-e" (child-script)]))

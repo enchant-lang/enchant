@@ -1,10 +1,10 @@
 (ns aot-generated-class-inventory-test)
 
 (defn- scratch []
- (str (System/get_env "HOME") "/tmp/bl-class-inventory-" (erlang/unique_integer (list :positive))))
+ (str (System/get_env "HOME") "/tmp/bl-class-inventory-" (ec.runtime.system/unique-id (list :positive))))
 (defn- attribute [attrs key]
  (let [value (Keyword/get attrs key)]
-  (if (and (erlang/is_list value) (= 1 (count value))) (first value) value)))
+  (if (and (ec.core.type/list? value) (= 1 (count value))) (first value) value)))
 (defn- original [action]
  (try (action) :unexpected-success (catch error (BeamLisp.ExInfo/ex_original error))))
 
@@ -35,7 +35,7 @@
     (let [inventory (str dir "/sdk-code.term")]
      (is (= (count beams) (BeamLisp.AOT/write_sdk_inventory!
                             dir {file {:modules (mapv #(elem % 0) beams)}} out inventory)))
-     (let [entries (:modules (erlang/binary_to_term (File/read! inventory) (list :safe)))]
+     (let [entries (:modules (ec.data.bytes/term-decode (File/read! inventory) (list :safe)))]
       (is (every? (fn [[_ entry]]
                     (and (not (contains? entry :lambda-routes))
                          (not (contains? entry :binding-routes)))) entries)

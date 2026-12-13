@@ -43,15 +43,15 @@
 
 ;; ── two tabs, each collecting the patches it receives ───────────────
 
-(def me (erlang/self))
+(def me (ec.runtime.process/self))
 
 (defn- collector [label]
   (spawn
     (fn []
       (loop []
         (receive
-          [:mount html] (do (erlang/send me [label :mount html]) (recur))
-          [:patch ops]  (do (erlang/send me [label :patch ops]) (recur))
+          [:mount html] (do (ec.runtime.process/send me [label :mount html]) (recur))
+          [:patch ops]  (do (ec.runtime.process/send me [label :patch ops]) (recur))
           (after 3000 nil))))))
 
 (def tab-a (collector :A))

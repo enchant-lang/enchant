@@ -46,7 +46,7 @@
 ; A scratch tree unique per file load: two files (or two runs) never share it,
 ; and a leftover from a killed run cannot be adopted.
 (def root (str (System/tmp_dir!) "/bl_build_scope_test_"
-               (erlang/unique_integer (list :positive))))
+               (ec.runtime.system/unique-id (list :positive))))
 (def out (Path/join root "ebin"))
 (def manifest (Path/join out "compile.beam_lisp"))
 (def log (blog/path-for manifest))
@@ -216,18 +216,18 @@
     (File/mkdir_p! dir)
     (let [compiled (ok-v "compile_host_file"
                      (attempt (fn [] (BeamLisp.AOT/compile_host_file src
-                                      (list (erlang/list_to_tuple (list :module probe))
-                                            (erlang/list_to_tuple (list :output_dir dir))
-                                            (erlang/list_to_tuple (list :load? false)))))))
+                                      (list (ec.core.tuple/from-list (list :module probe))
+                                            (ec.core.tuple/from-list (list :output_dir dir))
+                                            (ec.core.tuple/from-list (list :load? false)))))))
           loaded (if (nil? compiled) nil
                    (ok-v "load pinned beam"
                      (attempt (fn [] (let [b (elem compiled 1)]
                                        (drop! probe)
-                                       (code/load_binary probe (erlang/binary_to_list b) (File/read! b))
+                                       (code/load_binary probe (ec.data.bytes/to-list b) (File/read! b))
                                        :ok)))))
           args (if (nil? loaded) nil
                  (ok-v "build_args"
-                   (attempt (fn [] (erlang/apply probe :build_args
+                   (attempt (fn [] (ec.runtime.invoke/apply probe :build_args
                                         (list (Path/join root "ebin") (BeamLisp/cwd)))))))]
       (if (nil? args)
         nil

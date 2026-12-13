@@ -10,9 +10,9 @@
 (defn- conversation [module]
  ;; Control exact transport chunks without depending on OS scheduling. The
  ;; native parser is real; this mailbox driver grants no execution custody.
- (let [tag (erlang/make_ref)
-       send! (fn [text] (erlang/send (erlang/self) (tuple tag (tuple :data text))))
-       read! (fn [] (elem (erlang/apply module :read_answer (list tag "")) 0))]
+ (let [tag (ec.runtime.process/make-ref)
+       send! (fn [text] (ec.runtime.process/send (ec.runtime.process/self) (tuple tag (tuple :data text))))
+       read! (fn [] (elem (ec.runtime.invoke/apply module :read_answer (list tag "")) 0))]
   (try
    (send! "(error \"rejected\")\n") (send! "sat\n")
    (let [a (read!)]
@@ -26,7 +26,7 @@
  (let [source (File/read! (Path/join (BeamLisp.Tiers/priv_root) "host/z3_port.bl"))
        before "(Enum/member? (list \"sat\" \"unsat\" \"unknown\" \"error\") l)"
        after "(or (Enum/member? (list \"sat\" \"unsat\" \"unknown\" \"error\") l) (String/starts_with? l \"(error\"))"
-       directory (Path/join (System/tmp_dir!) (str "history-solver-" (erlang/unique_integer (list :positive))))
+       directory (Path/join (System/tmp_dir!) (str "history-solver-" (ec.runtime.system/unique-id (list :positive))))
        good :Elixir.ExecutionHistory.SolverGood bad :Elixir.ExecutionHistory.SolverEarlyError]
   (try
    (is (= 2 (count (String/split source before))))

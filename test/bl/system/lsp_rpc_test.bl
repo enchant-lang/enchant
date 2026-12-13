@@ -44,7 +44,7 @@
 
 (deftest a-split-frame-waits-for-the-rest
   (let [full (rpc/encode-frame {"jsonrpc" "2.0" "id" 1 "method" "x"})
-        half (subs full 0 (quot (erlang/byte_size full) 2))]
+        half (subs full 0 (quot (ec.str/byte-size full) 2))]
     (is (some? (:need (rpc/decode-frame half))) "half a frame needs more bytes")
     (is (= 1 (get (:msg (rpc/decode-frame full)) "id")) "the whole frame decodes")))
 

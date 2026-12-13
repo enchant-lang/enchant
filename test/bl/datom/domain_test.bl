@@ -248,14 +248,14 @@
     ;; later: put off until an instant; still unread after it
     (let [n (first (d/news work (datom/db c) "you"))
           t (:t (first (:changes n)))
-          now (erlang/system_time :millisecond)]
+          now (ec.core.time/system-time :millisecond)]
       (datom/transact! c (d/perform work c :seen {:thing "task/t1" :t (str (dec t)) :until (str (+ now 60000))} "you"))
       (is (= [] (d/news work (datom/db c) "you" now)))
       (is (= 1 (count (d/news work (datom/db c) "you" (+ now 120000))))))
     ;; everything read at once
     (run-as! c :finish {:id "t1"} "grace")
     (datom/transact! c (d/perform work c :seen {:thing "*"} "you"))
-    (is (= [] (d/news work (datom/db c) "you" (+ (erlang/system_time :millisecond) 120000))))))
+    (is (= [] (d/news work (datom/db c) "you" (+ (ec.core.time/system-time :millisecond) 120000))))))
 
 (d/defdomain notes
   {:entities

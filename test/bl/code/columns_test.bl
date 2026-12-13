@@ -35,7 +35,7 @@
 (defn- fresh-root
   "A root per case, so no case can be answered by another's store."
   []
-  (let [d (str "/tmp/bl-coltest-" (erlang/unique_integer (to-list [:positive])))]
+  (let [d (str "/tmp/bl-coltest-" (ec.runtime.system/unique-id (to-list [:positive])))]
     (File/mkdir_p! d)
     d))
 

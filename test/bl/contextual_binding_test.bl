@@ -110,7 +110,7 @@
   ;; Enumerate every nonempty declaration subset and every reference scope set.
   ;; The oracle compares all candidates pairwise; production uses a union.
   (doseq [mask (range 1 16)]
-   (let [rows (filterv #(not= 0 (erlang/band mask (erlang/bsl 1 (first (:path %))))) ds)
+   (let [rows (filterv #(not= 0 (ec.core.number/bit-and mask (ec.core.number/shift-left 1 (first (:path %))))) ds)
          w (b/world (:selection f) (:scopes f) rows)]
     (doseq [use scopes]
      (let [applicable (filterv #(every? (set use) (:scopes %)) rows)
@@ -123,7 +123,7 @@
 
 (deftest lazy-or-improper-inputs-never-realize-caller-code
  (let [called (atom false) items (map (fn [item] (reset! called true) item) [1])
-       improper (erlang/++ (list 1) :tail)]
+       improper (ec.core.seq/append (list 1) :tail)]
   (is (= :binding-collection (kind-of #(b/world-key (assoc (selection) :sources items)))))
   (is (= false @called))
   (is (= :binding-collection (kind-of #(b/world-key (assoc (selection) :sources improper)))))))

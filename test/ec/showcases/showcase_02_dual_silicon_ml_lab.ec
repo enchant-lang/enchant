@@ -1,22 +1,22 @@
 (ns test.ec.showcases.showcase-02-dual-silicon-ml-lab
-  (:require [ec.gpu.diff       :as gdiff]
-            [ec.gpu.place      :as place]
-            [ec.simd           :as simd]
-            [ec.spirv.nn       :as nn]
-            [ec.ui.app         :as ui-app]
+  (:require [ec.compute.gpu.diff       :as gdiff]
+            [ec.compute.gpu.place      :as place]
+            [ec.compute.simd           :as simd]
+            [ec.compute.spirv.nn       :as nn]
+            [ec.ui         :as ui-app]
             [ec.ui.train-board :as tb]
-            [ec.workbench      :as wb]))
+            [ec.dev.test]))
 
 ;; ============================================================================
 ;; SHOWCASE 2 — One-Defn Dual-Silicon Live ML Lab (0 Source Strings, 0 JS!)
 ;;
 ;; Proves Phase 4 + Phase 3 end-to-end on real silicon:
 ;;   1. ONE ordinary unannotated pure Enchant `defn` passed LIVE (no source string!)
-;;      to `ec.gpu.place/create-placed!` -> bit-exact parity across:
+;;      to `ec.compute.gpu.place/create-placed!` -> bit-exact parity across:
 ;;        - Interpreted / Option C CPU
 ;;        - 256-bit AVX2 1-thread & multi-core `run-par!`
 ;;        - Zero-boxing `HOST_CACHED` Vulkan GPU!
-;;   2. Generalized arbitrary-width `ec.spirv.nn/train-mlp-gpu!` (1 VkCommandBuffer):
+;;   2. Generalized arbitrary-width `ec.compute.spirv.nn/train-mlp-gpu!` (1 VkCommandBuffer):
 ;;        - `[2 -> 6 (ReLU) -> 1]` (25 weights) solving XOR to MSE < 1e-6!
 ;;        - `[3 -> 8 (ReLU) -> 1]` (41 weights) solving 3D nonlinear target to MSE < 1e-3!
 ;;   3. Live Zero-JS `enchant-browser.wasm` GPU Training Lab (`ec.ui.train-board/mount-wasm-board!`):
@@ -30,7 +30,7 @@
   (let [v (+ (* x scale) bias)]
     (if (> v 10.0) 10.0 (if (< v 0.0) 0.0 v))))
 
-(let [t0 (ec.time/monotonic :nanosecond)]
+(let [t0 (ec.core.time/monotonic :nanosecond)]
 
   ;; ── 1. Live-Var Dual-Silicon Placement (ZERO duplicated source strings!) ──
   (let [placed (place/create-placed! risk-curve {:max-gpu-elems 16384 :threads 4})
@@ -51,7 +51,7 @@
                               (max m d1 d2)))
                           0.0
                           (range 8))]
-        (wb/assert-eq! "Live-var risk-curve bit-exact parity (AVX2 1T == AVX2 Par == Vulkan GPU)"
+        (ec.dev.test/assert-eq! "Live-var risk-curve bit-exact parity (AVX2 1T == AVX2 Par == Vulkan GPU)"
                        (< max-d 0.0001) true)
         (println (str "  [S2.1] Live-var `risk-curve` (0 src strings!): AVX2-1T=" (:us r-1t)
                       " us | AVX2-4T=" (:us r-par) " us | Vulkan HOST_CACHED total=" (:us r-gpu)
@@ -60,7 +60,7 @@
         (simd/free! in-b) (simd/free! out-a) (simd/free! out-p) (simd/free! out-g)
         (place/destroy-placed! placed))))
 
-  ;; ── 2. Generalized Arbitrary-Width SPIR-V 1.3 MLP Compiler (`ec.spirv.nn`) ──
+  ;; ── 2. Generalized Arbitrary-Width SPIR-V 1.3 MLP Compiler (`ec.compute.spirv.nn`) ──
   (let [xor-samples [[0.0 0.0 0.0] [0.0 1.0 1.0] [1.0 0.0 1.0] [1.0 1.0 0.0]]
         m-2x6       (nn/train-mlp-gpu! 2 6 xor-samples {:epochs 500 :lr 0.25})
         ;; 3D nonlinear function: y = 0.5*x0 + 0.8*max(0, x1 - x2) + 0.2
@@ -72,11 +72,11 @@
                               [x0 x1 x2 y]))
                           (range 32))
         m-3x8       (nn/train-mlp-gpu! 3 8 s3d {:epochs 400 :lr 0.25})]
-    (wb/assert-eq! "[2->6->1] MLP has 25 weights" (:n-weights m-2x6) 25)
-    (wb/assert-eq! "[3->8->1] MLP has 41 weights" (:n-weights m-3x8) 41)
+    (ec.dev.test/assert-eq! "[2->6->1] MLP has 25 weights" (:n-weights m-2x6) 25)
+    (ec.dev.test/assert-eq! "[3->8->1] MLP has 41 weights" (:n-weights m-3x8) 41)
     (when (:gpu? m-2x6)
-      (wb/assert-eq! "[2->6->1] XOR converged MSE < 1e-5" (< (:mse m-2x6) 0.00001) true)
-      (wb/assert-eq! "[3->8->1] 3D nonlinear converged MSE < 0.005" (< (:mse m-3x8) 0.005) true)
+      (ec.dev.test/assert-eq! "[2->6->1] XOR converged MSE < 1e-5" (< (:mse m-2x6) 0.00001) true)
+      (ec.dev.test/assert-eq! "[3->8->1] 3D nonlinear converged MSE < 0.005" (< (:mse m-3x8) 0.005) true)
       (println (str "  [S2.2] Generic SPIR-V NN: [2->6->1] XOR (25w, 500 ep, 1 VkCmdBuf)=" (:graph-us m-2x6)
                     " us MSE=" (:mse m-2x6) " | [3->8->1] 3D (41w, 400 ep)=" (:graph-us m-3x8)
                     " us MSE=" (:mse m-3x8)))))
@@ -120,16 +120,16 @@
               "})().catch(e=>{console.log(String(e));process.exit(1);});")
             cmd  (ec.sys/cmd "node" ["-e" js])
             _ (when (not= (second cmd) 0) (println "S2 NODE ERR:" (first cmd) "EXIT:" (second cmd)))
-            out  (if (= (second cmd) 0) (ec.json/decode (first cmd)) {})
+            out  (if (= (second cmd) 0) (ec.data.json/decode (first cmd)) {})
             st2  (tb/step-wasm-board! board 50)
-            dt   (/ (- (ec.time/monotonic :nanosecond) t0) 1000000.0)]
-        (wb/assert-eq! "WASM ML board harness exit 0" (second cmd) 0)
-        (wb/assert-eq! "WASM client received epoch=15 via 0-RTT binary ETF" (get out "ep1") "15")
-        (wb/assert-eq! "WASM client rejected lr=99.0 locally" (ec.str/contains? (get out "badLr") "invariant-violation") true)
-        (wb/assert-eq! "WASM client steered lr=0.22 via putback" (get out "okLr") "0.22")
-        (wb/assert-eq! "WASM client scrubbed as-of tx=1 -> epoch=15 (synced checkpoint!)" (not (nil? (get out "epPast"))) true)
-        (wb/assert-eq! "Server adopted steered lr=0.22 for next GPU epoch burst!" (< (abs (- (:lr st2) 0.22)) 0.001) true)
-        (wb/assert-eq! "GPU model converged close to target (3.0, 1.5)" (< (abs (- (:scale st2) 3.0)) 0.05) true)
+            dt   (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)]
+        (ec.dev.test/assert-eq! "WASM ML board harness exit 0" (second cmd) 0)
+        (ec.dev.test/assert-eq! "WASM client received epoch=15 via 0-RTT binary ETF" (get out "ep1") "15")
+        (ec.dev.test/assert-eq! "WASM client rejected lr=99.0 locally" (ec.str/contains? (get out "badLr") "invariant-violation") true)
+        (ec.dev.test/assert-eq! "WASM client steered lr=0.22 via putback" (get out "okLr") "0.22")
+        (ec.dev.test/assert-eq! "WASM client scrubbed as-of tx=1 -> epoch=15 (synced checkpoint!)" (not (nil? (get out "epPast"))) true)
+        (ec.dev.test/assert-eq! "Server adopted steered lr=0.22 for next GPU epoch burst!" (< (abs (- (:lr st2) 0.22)) 0.001) true)
+        (ec.dev.test/assert-eq! "GPU model converged close to target (3.0, 1.5)" (< (abs (- (:scale st2) 3.0)) 0.05) true)
         (println (str "[SHOWCASE 2 — ONE-DEFN DUAL-SILICON LIVE ML LAB] PASS in " dt
                       " ms | live-var AVX2/Vulkan + generic [2->6->1] & [3->8->1] SPIR-V MLPs + Zero-JS WASM GPU train-board (steered lr="
                       (:lr st2) ", final=(" (:scale st2) ", " (:bias st2) "))!")))

@@ -69,14 +69,14 @@
 (defn- shim-modules
   "The two modules this window owns, as atoms."
   []
-  (list (erlang/binary_to_atom "Mix.Project" :utf8)
-        (erlang/binary_to_atom "Mix" :utf8)))
+  (list (ec.data.convert/string-to-atom "Mix.Project" :utf8)
+        (ec.data.convert/string-to-atom "Mix" :utf8)))
 
 (defn install!
   "Define `Mix` and `Mix.Project` for the compile window that follows."
   []
-  (erlang/apply :persistent_term :erase (list project-key))
-  (erlang/apply :persistent_term :put (list window-key true))
+  (ec.runtime.invoke/apply :persistent_term :erase (list project-key))
+  (ec.runtime.invoke/apply :persistent_term :put (list window-key true))
   ; A CHECKOUT has the real Mix loadable (it ships with Elixir), so defining
   ; these two modules there is a redefinition and the compiler says so. The
   ; warning is true and unwanted: the redefinition IS the design, and `remove!`
@@ -104,20 +104,20 @@
     ; real caller passes what a package's own `project/0` returned (already an
     ; Erlang keyword list), so this conversion is a no-op there and the fix for
     ; everything else.
-    (erlang/apply :persistent_term :put (list project-key (Enum/to_list project))))
+    (ec.runtime.invoke/apply :persistent_term :put (list project-key (Enum/to_list project))))
   :ok)
 
 (defn remove!
   "Undo `install!`: erase the published project, purge and delete both modules."
   []
-  (erlang/apply :persistent_term :erase (list project-key))
-  (erlang/apply :persistent_term :erase (list window-key))
+  (ec.runtime.invoke/apply :persistent_term :erase (list project-key))
+  (ec.runtime.invoke/apply :persistent_term :erase (list window-key))
   (doseq [m (shim-modules)]
-    (erlang/apply :code :purge (list m))
-    (erlang/apply :code :delete (list m)))
+    (ec.runtime.invoke/apply :code :purge (list m))
+    (ec.runtime.invoke/apply :code :delete (list m)))
   :ok)
 
 (defn installed?
   "Whether a compile window is open."
   []
-  (erlang/apply :persistent_term :get (list window-key false)))
+  (ec.runtime.invoke/apply :persistent_term :get (list window-key false)))

@@ -1,7 +1,7 @@
-;; Tests for pure-Enchant `ec.tasks` manifest parser, DAG planner, aliases, JSON, and Loom TUI views.
+;; Tests for pure-Enchant `ec.dev.project.tasks` manifest parser, DAG planner, aliases, JSON, and Loom TUI views.
 (ns tasks-ec-test
   (:require [clojure.string :as str]
-            [ec.tasks :as tasks]))
+            [ec.dev.project.tasks :as tasks]))
 
 (defn assert-eq [label expected actual]
   (when (not= expected actual)
@@ -54,13 +54,13 @@
     (assert-true "plan has reason" (str/includes? plan "missing output dist/app")))
 
   ;; 6. JSON output round-trip
-  (let [j (ec.json/decode (tasks/tasks->json "env.ec" m false))]
+  (let [j (ec.data.json/decode (tasks/tasks->json "env.ec" m false))]
     (assert-eq "json ok" true (get j "ok"))
     (assert-eq "json public count" 3 (count (get j "tasks")))
     (assert-eq "json aliases" ["dev" "test"] (get j "aliases"))))
 
-;; 7. Parallel ec.fs/ls-stat tree scan
-(let [files (tasks/scan-tree-stat "priv/std/ec")]
+;; 7. Parallel ec.io.fs/ls-stat tree scan
+(let [files (tasks/scan-tree-stat "src/ec/dev")]
   (assert-true "scan-tree-stat finds cli.ec" (some #(= "cli.ec" (:name %)) files))
   (assert-true "scan-tree-stat includes mtime" (number? (:mtime (first files)))))
 

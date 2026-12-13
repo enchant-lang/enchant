@@ -20,10 +20,10 @@
 
 (ns host.deferred.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_deferred_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_deferred_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- delay-source [] (Path/join (BeamLisp/cwd) "priv/host/delay.bl"))
 (defn- deferred-source [] (Path/join (BeamLisp/cwd) "priv/host/deferred.bl"))
@@ -39,7 +39,7 @@
 
 (defn- load-pinned [mod path]
   (do (drop! mod)
-      (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+      (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       mod))
 
 ; Compile `src` at `mod` and publish ONLY the pinned beam: the compile's own
@@ -72,48 +72,48 @@
     (let [dir (tmp-dir)]
       (compile-delay dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (erlang/apply :code :which (list delay-shim))))
-      (is (erlang/function_exported delay-mod :__struct__ 0))
-      (is (erlang/function_exported delay-mod :__struct__ 1))
-      (is (erlang/function_exported delay-mod :new 1))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list delay-shim))))
+      (is (ec.runtime.invoke/exported? delay-mod :__struct__ 0))
+      (is (ec.runtime.invoke/exported? delay-mod :__struct__ 1))
+      (is (ec.runtime.invoke/exported? delay-mod :new 1))
       ; __struct__/0 — the tag is the PROBE atom, and the one field defaults nil.
-      (let [s0 (erlang/apply delay-mod :__struct__ (list))]
-        (is (erlang/is_map s0))
-        (is (= 2 (erlang/map_size s0)))
-        (is (= delay-mod (erlang/map_get :__struct__ s0)))
-        (is (nil? (erlang/map_get :seq s0))))
+      (let [s0 (ec.runtime.invoke/apply delay-mod :__struct__ (list))]
+        (is (ec.core.type/map? s0))
+        (is (= 2 (ec.core.map/size s0)))
+        (is (= delay-mod (ec.core.map/lookup :__struct__ s0)))
+        (is (nil? (ec.core.map/lookup :seq s0))))
       ; __struct__/1 folds the given values over the defaults.
-      (let [s1 (erlang/apply delay-mod :__struct__ (list (list (t2 :seq 9))))]
-        (is (= delay-mod (erlang/map_get :__struct__ s1)))
-        (is (= 9 (erlang/map_get :seq s1))))
+      (let [s1 (ec.runtime.invoke/apply delay-mod :__struct__ (list (list (t2 :seq 9))))]
+        (is (= delay-mod (ec.core.map/lookup :__struct__ s1)))
+        (is (= 9 (ec.core.map/lookup :seq s1))))
       ; new/1 returns EXACTLY __struct__/1's map — same tag, same field — at
       ; whatever atom the file was compiled into. A hard-coded `BeamLisp.Delay`
       ; tag would make these unequal here.
-      (is (= (erlang/apply delay-mod :__struct__ (list (list (t2 :seq 7))))
-             (erlang/apply delay-mod :new (list 7))))
-      (is (= delay-mod (erlang/map_get :__struct__ (erlang/apply delay-mod :new (list 7)))))
-      (is (= 7 (erlang/map_get :seq (erlang/apply delay-mod :new (list 7)))))
+      (is (= (ec.runtime.invoke/apply delay-mod :__struct__ (list (list (t2 :seq 7))))
+             (ec.runtime.invoke/apply delay-mod :new (list 7))))
+      (is (= delay-mod (ec.core.map/lookup :__struct__ (ec.runtime.invoke/apply delay-mod :new (list 7)))))
+      (is (= 7 (ec.core.map/lookup :seq (ec.runtime.invoke/apply delay-mod :new (list 7)))))
       ; the map `new/1` builds carries a genuine Elixir struct tag ...
-      (let [d (erlang/apply delay-mod :new (list 1))]
-        (is (and (erlang/is_map d) (erlang/is_map_key :__struct__ d)))
-        (is (= delay-mod (erlang/map_get :__struct__ d)))
+      (let [d (ec.runtime.invoke/apply delay-mod :new (list 1))]
+        (is (and (ec.core.type/map? d) (ec.core.map/has-key? :__struct__ d)))
+        (is (= delay-mod (ec.core.map/lookup :__struct__ d)))
         ; ... and a delay is NOT a sequence: no Enumerable impl hangs off it.
-        (is (nil? (erlang/apply :Elixir.Enumerable :impl_for (list d)))))
+        (is (nil? (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list d)))))
       ; __info__(:struct) is the committed Delay beam's list, datum for datum:
       ; `Elixir.BeamLisp.Delay` is `defstruct [:seq]`, and the pinned port must
       ; answer the same metadata so `Inspect.Any` renders it identically. This is
       ; the clause that turns a raw `%{__struct__: …}` back into `%Delay{}` in a
       ; log. The probe's own atom is what it prints, of course.
-      (let [live-info (erlang/apply :Elixir.BeamLisp.Delay :__info__ (list :struct))
-            probe-info (erlang/apply delay-mod :__info__ (list :struct))]
+      (let [live-info (ec.runtime.invoke/apply :Elixir.BeamLisp.Delay :__info__ (list :struct))
+            probe-info (ec.runtime.invoke/apply delay-mod :__info__ (list :struct))]
         (is (= live-info probe-info))
-        (is (= 1 (erlang/length probe-info)))
+        (is (= 1 (ec.core.seq/count probe-info)))
         (is (= {:field :seq :default nil :required false} (Enum/at probe-info 0))))
       (is (= "%BeamLisp.Delay{seq: 3}"
-             (Kernel/inspect (erlang/apply :Elixir.BeamLisp.Delay :__struct__
+             (Kernel/inspect (ec.runtime.invoke/apply :Elixir.BeamLisp.Delay :__struct__
                                 (list (list (t2 :seq 3)))))))
       (is (= "%BeamLisp.HostDelayProbe{seq: 3}"
-             (Kernel/inspect (erlang/apply delay-mod :new (list 3)))))
+             (Kernel/inspect (ec.runtime.invoke/apply delay-mod :new (list 3)))))
       (File/rm_rf! dir))))
 
 ; ── the Deferred ABI, diffed against the live module ─────────────────────
@@ -122,43 +122,43 @@
 ; realized? state, force of a non-delay unchanged.
 (defn- once-obs [mod]
   (let [runs (atom 0)
-        d (erlang/apply mod :delay (list (fn [] (swap! runs inc) 42)))
-        is-delay (erlang/apply mod :delay? (list d))
-        not-delay (erlang/apply mod :delay? (list 42))
-        realized0 (erlang/apply mod :realized? (list d))
-        v1 (erlang/apply mod :force (list d))
-        realized1 (erlang/apply mod :realized? (list d))
-        v2 (erlang/apply mod :force (list d))
+        d (ec.runtime.invoke/apply mod :delay (list (fn [] (swap! runs inc) 42)))
+        is-delay (ec.runtime.invoke/apply mod :delay? (list d))
+        not-delay (ec.runtime.invoke/apply mod :delay? (list 42))
+        realized0 (ec.runtime.invoke/apply mod :realized? (list d))
+        v1 (ec.runtime.invoke/apply mod :force (list d))
+        realized1 (ec.runtime.invoke/apply mod :realized? (list d))
+        v2 (ec.runtime.invoke/apply mod :force (list d))
         n @runs]
     ; Everything side-effecting is a `let` binding: the two `force`s must run in
     ; THIS order, and beam-lisp evaluates a call's arguments right-to-left, so an
     ; interleaved `list` of `force`/`realized?` would observe the wrong states.
     (list is-delay not-delay realized0 v1 realized1 v2 n
-          (erlang/apply mod :force (list :plain))
-          (erlang/apply mod :force (list [1 2 3]))
-          (erlang/apply mod :force (list {:a 1}))
-          (erlang/apply mod :realized? (list 5))
-          (erlang/apply mod :delay? (list d)))))
+          (ec.runtime.invoke/apply mod :force (list :plain))
+          (ec.runtime.invoke/apply mod :force (list [1 2 3]))
+          (ec.runtime.invoke/apply mod :force (list {:a 1}))
+          (ec.runtime.invoke/apply mod :realized? (list 5))
+          (ec.runtime.invoke/apply mod :delay? (list d)))))
 
 ; ERROR: a failed attempt is retryable, stays unrealized, and re-raises the
 ; phase's own class and message.
 (defn- error-obs [mod]
   (let [runs (atom 0)
-        d (erlang/apply mod :delay
+        d (ec.runtime.invoke/apply mod :delay
             (list (fn [] (swap! runs inc)
-                        (erlang/error (Elixir.RuntimeError/exception "boom")))))
-        a (raise-shape (fn [] (erlang/apply mod :force (list d))))
-        mid (erlang/apply mod :realized? (list d))
-        b (raise-shape (fn [] (erlang/apply mod :force (list d))))]
-    (list a mid b @runs (erlang/apply mod :realized? (list d)))))
+                        (ec.core.condition/error (Elixir.RuntimeError/exception "boom")))))
+        a (raise-shape (fn [] (ec.runtime.invoke/apply mod :force (list d))))
+        mid (ec.runtime.invoke/apply mod :realized? (list d))
+        b (raise-shape (fn [] (ec.runtime.invoke/apply mod :force (list d))))]
+    (list a mid b @runs (ec.runtime.invoke/apply mod :realized? (list d)))))
 
 ; CONCURRENT: N processes force ONE delay; the body runs exactly once and every
 ; process sees the same answer (the herd protection the LazySeq cell carries).
 (defn- concurrent-obs [mod]
   (let [runs (atom 0)
-        d (erlang/apply mod :delay
+        d (ec.runtime.invoke/apply mod :delay
             (list (fn [] (swap! runs inc) (Process/sleep 25) :shared)))
-        tasks (vec (map (fn [_] (Task/async (fn [] (erlang/apply mod :force (list d)))))
+        tasks (vec (map (fn [_] (Task/async (fn [] (ec.runtime.invoke/apply mod :force (list d)))))
                         (range 50)))
         results (map (fn [t] (Task/await t 5000)) tasks)]
     (list (every? (fn [r] (= :shared r)) results) @runs)))
@@ -167,15 +167,15 @@
   (testing "only zero-arity functions are accepted, exactly as the guard did"
     (let [dir (tmp-dir)]
       (compile-deferred dir)
-      (is (= :non_existing (erlang/apply :code :which (list deferred-shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list deferred-shim))))
       (is (= :Elixir.FunctionClauseError
-             (:__struct__ (try (erlang/apply deferred-mod :delay (list (fn [x] x)))
+             (:__struct__ (try (ec.runtime.invoke/apply deferred-mod :delay (list (fn [x] x)))
                                (catch e e)))))
       (is (= :Elixir.FunctionClauseError
-             (:__struct__ (try (erlang/apply deferred-mod :delay (list 7))
+             (:__struct__ (try (ec.runtime.invoke/apply deferred-mod :delay (list 7))
                                (catch e e)))))
       ; a zero-arity fun IS accepted
-      (is (erlang/apply deferred-mod :delay? (list (erlang/apply deferred-mod :delay (list (fn [] 1))))))
+      (is (ec.runtime.invoke/apply deferred-mod :delay? (list (ec.runtime.invoke/apply deferred-mod :delay (list (fn [] 1))))))
       (File/rm_rf! dir))))
 
 (deftest deferred-pinned-matches-the-live-module
@@ -184,15 +184,15 @@
       (compile-deferred dir)
       ; a literal map with the tag IS an Elixir struct of the delay's own type,
       ; and carries no Enumerable impl.
-      (let [v (erlang/apply deferred-mod :delay (list (fn [] 1)))]
-        (is (and (erlang/is_map v) (erlang/is_map_key :__struct__ v)))
-        (is (= :"Elixir.BeamLisp.Delay" (erlang/map_get :__struct__ v)))
-        (is (nil? (erlang/apply :Elixir.Enumerable :impl_for (list v)))))
+      (let [v (ec.runtime.invoke/apply deferred-mod :delay (list (fn [] 1)))]
+        (is (and (ec.core.type/map? v) (ec.core.map/has-key? :__struct__ v)))
+        (is (= :"Elixir.BeamLisp.Delay" (ec.core.map/lookup :__struct__ v)))
+        (is (nil? (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list v)))))
       ; Deferred is FUNCTIONS-ONLY: the introspection rides with `:struct_fields`,
       ; so this port gains no `__struct__`/`__info__` export — its surface is the
       ; file's defns and `module_info` alone.
-      (is (not (erlang/function_exported deferred-mod :__struct__ 0)))
-      (is (not (erlang/function_exported deferred-mod :__info__ 1)))
+      (is (not (ec.runtime.invoke/exported? deferred-mod :__struct__ 0)))
+      (is (not (ec.runtime.invoke/exported? deferred-mod :__info__ 1)))
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
       (is (= (list true false false 42 true 42 1 :plain [1 2 3] {:a 1} true true)
              (once-obs deferred-mod)))

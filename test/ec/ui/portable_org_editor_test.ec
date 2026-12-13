@@ -16,14 +16,14 @@
             [ec.ui.editor         :as ed]
             [ec.ui.gpu-gui        :as gpu-gui]
             [ec.ui.gpu-shader     :as gpu-sh]
-            [ec.ui.gui            :as gui]
-            [ec.ui.keymap         :as km]
+            [ec.ui.desktop            :as gui]
+            [ec.ui.keyboard         :as km]
             [ec.ui.layout         :as layout]
-            [ec.ui.live           :as live]
+            [ec.ui.session           :as live]
             [ec.ui.portable       :as portable]
             [ec.ui.theme          :as theme]
-            [ec.ui.tui            :as tui]
-            [ec.ui.wayland-client :as wl]))
+            [ec.ui.terminal            :as tui]
+            [ec.ui.desktop.wayland :as wl]))
 
 (reset! ed/SYNC-OS-CLIPBOARD false)
 
@@ -263,7 +263,7 @@
 
 (println "=== 4. Pure-Enchant SPIR-V 1.3 Vulkan GPU + Modern (shadcn) + Retro Styles ===")
 (let [sh   (gpu-sh/emit-ui-quad-shader 64)
-      comp (ec.gpu/compile-spirv (:bytes sh))
+      comp (ec.compute.gpu/compile-spirv (:bytes sh))
       ft   (ec.gfx/font-info)
       sess (live/create-session (org-studio/app-spec))
       _    (swap! (:ui sess) assoc :target :gui)
@@ -327,11 +327,11 @@
   (assert! "SPIR-V UI shader compiles on Vulkan (if GPU available)"
            (or (not (:available comp)) (:shader-ok comp)))
   (assert! "Modern (shadcn) style renders & exports valid native PNG via gui/screenshot"
-           (and (:ok out-m) (= :png (:format out-m)) (ec.fs/exists? "/tmp/enchant_org_modern.png")))
+           (and (:ok out-m) (= :png (:format out-m)) (ec.io.fs/exists? "/tmp/enchant_org_modern.png")))
   (assert! "HiDPI 2.0x Modern style renders native 2160x1440 physical PNG with scaled hit-testing"
            (and (= [2160 1440] [(:w out-hi2) (:h out-hi2)])
                 (= [1080 720] [(:logical-w out-hi2) (:logical-h out-hi2)])
-                (ec.fs/exists? "/tmp/enchant_org_hidpi_2x.png")
+                (ec.io.fs/exists? "/tmp/enchant_org_hidpi_2x.png")
                 (some? cmd-2x)
                 (some? cmd-15x)
                 (> (first (:rect cmd-2x)) 1080)
@@ -339,7 +339,7 @@
                 (= :btn-cmd (:key hit-2x))))
   (assert! "HiDPI 1.5x fractional Modern style renders native 1620x1080 physical PNG"
            (and (= [1620 1080] [(:w out-hi15) (:h out-hi15)])
-                (ec.fs/exists? "/tmp/enchant_org_hidpi_15x.png")))
+                (ec.io.fs/exists? "/tmp/enchant_org_hidpi_15x.png")))
   (assert! "HiDPI 2.0x Retro GPU scales bitmap text & quads to native 2160x1440"
            (and (= [2160 1440] [(:w out-r2) (:h out-r2)])
                 (some (fn [t] (>= (:scale t 1) 2)) (:texts (:scene out-r2)))))
@@ -364,7 +364,7 @@
                 (= 0 (:anchor sel-after))
                 (= (count (:src (gui/state))) (:head sel-after))))
   (assert! "headless PPM screenshot exported cleanly"
-           (ec.fs/exists? "/tmp/enchant_org_studio_gpu.ppm")))
+           (ec.io.fs/exists? "/tmp/enchant_org_studio_gpu.ppm")))
 
 (println "=== 5. Web Backend (SSR + Loom CSS + Portable Event Attrs) ===")
 (let [sess (live/create-session (org-studio/app-spec))
@@ -503,7 +503,7 @@
       _       (live/dispatch! sess [:org/eval-block 99 "(+ 40 2)"])
       ;; 6d. Live (gui/reload!) reloads modules in-place preserving session state & keymap!
       _       (km/bind! :editor "ctrl-j" :keep/me)
-      rel-res (gui/reload! "priv/std/ec/ui/layout.ec" "examples/org_studio.ec")
+      rel-res (gui/reload! "src/ec/ui/layout.ec" "examples/org_studio.ec")
       kept-k  (km/resolve-action [:editor :global] {:type :key :key :char :ch "j" :ctrl? true})
       _       (km/unbind! :editor "ctrl-j")
       ;; Restore original title for cleanliness
@@ -528,7 +528,7 @@
 
 (println "=== 7. TUI Byte-Input Tier-Up, Ctrl-D & Simultaneous Multi-Surface Session ===")
 (let [;; Exercise parse-input-bytes 12 times on #bytes<N> (past Tier-0 VM hot-call threshold!)
-      b-inputs (mapv (fn [code] (ec.bytes/copy (ec.bytes/from-iolist [code])))
+      b-inputs (mapv (fn [code] (ec.data.bytes/copy (ec.data.bytes/from-iolist [code])))
                      [97 98 99 100 101 102 103 104 105 106 107 108])
       parsed   (mapv (fn [b] (:ch (first (tui/parse-input-bytes b)))) b-inputs)
       ;; Bracketed paste + CSI Shift+Left + UTF-8
@@ -654,8 +654,8 @@
              (and (= [:text-entry :text-entry :text-entry] (mapv :part targets))
                   (not= (:rect (first targets)) (:rect (second targets)))
                   (nil? (:rect (last targets)))))))
-(let [[a pending] (live/read-requests {} (ec.bytes/from-iolist ["(str \"caf" 195]))
-      [b pending] (live/read-requests pending (ec.bytes/from-iolist [169 "\" ; (\n \"!\")\n42\n(+ "]))
+(let [[a pending] (live/read-requests {} (ec.data.bytes/from-iolist ["(str \"caf" 195]))
+      [b pending] (live/read-requests pending (ec.data.bytes/from-iolist [169 "\" ; (\n \"!\")\n42\n(+ "]))
       [c _] (live/read-requests pending "2 3)\n")]
   (assert! "UI REPL framing preserves split UTF-8, pipelined forms and a trailing partial request"
            (= [[] ["(str \"café\" ; (\n \"!\")\n" "42\n"] ["(+ 2 3)\n"]] [a b c])))
@@ -739,14 +739,14 @@
            (and (= "* Saved" (:src @(:state session)))
                 (= :ledger (:loom/theme (meta (ec.ui.android/render (:assigns socket)))))
                 (contains? (live/active-surfaces session) :android)))
-  (require 'ec.android.host)
+  (require 'ec.runtime.android.host)
   (let [entry {:ns "ec.ui.android" :socket socket}
         before (:root-count (ec.android/capture-state))
-        mounted (ec.android.host/render-and-push! entry "push")
+        mounted (ec.runtime.android.host/render-and-push! entry "push")
         _ (swap! (:state session) assoc :src "* Changed after mount")
-        painted (ec.android.host/render-and-push! mounted "none")
+        painted (ec.runtime.android.host/render-and-push! mounted "none")
         after-paint (:root-count (ec.android/capture-state))
-        _ (ec.android.host/render-and-push! painted "pop")
+        _ (ec.runtime.android.host/render-and-push! painted "pop")
         capture (ec.android/capture-state)]
     (assert! "Android repaints an edited document in its mounted surface and delivers navigation transitions"
              (and (not= (:last-tree mounted) (:last-tree painted))

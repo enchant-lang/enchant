@@ -35,7 +35,7 @@
   "An integer from a flag value, or nil when the value is not one."
   [s]
   (let [r (Integer/parse s)]
-    (if (and (tuple? r) (= "" (erlang/element 2 r))) (erlang/element 1 r) nil)))
+    (if (and (tuple? r) (= "" (ec.core.tuple/element-at-1 2 r))) (ec.core.tuple/element-at-1 1 r) nil)))
 
 (def VALUED-FLAGS
   "The flags that take the NEXT token as their value. One list: the launcher keeps
@@ -1066,7 +1066,7 @@
 (def ^:private PROJECT-MEMO-LIMIT 64)
 
 (defn- read-bytes [path]
-  (let [r (erlang/apply :file :read_file (list path))]
+  (let [r (ec.runtime.invoke/apply :file :read_file (list path))]
     (when (= :ok (elem r 0)) (elem r 1))))
 
 (defn project-of
@@ -1081,7 +1081,7 @@
         bytes (when path (read-bytes path))]
     (if (nil? bytes)
       (env/project cwd)
-      (let [memo (erlang/apply :persistent_term :get (list PROJECT-MEMO {}))
+      (let [memo (ec.runtime.invoke/apply :persistent_term :get (list PROJECT-MEMO {}))
             hit (get memo path)]
         (if (and (some? hit) (= bytes (first hit)))
           (second hit)
@@ -1089,7 +1089,7 @@
             ;; remember only a literal file, and only the bytes the value was
             ;; read from: a write between the two reads is simply not remembered
             (when (and (not= :dynamic (env/literal path)) (= bytes (read-bytes path)))
-              (erlang/apply :persistent_term :put
+              (ec.runtime.invoke/apply :persistent_term :put
                 (list PROJECT-MEMO (assoc (if (>= (count memo) PROJECT-MEMO-LIMIT) {} memo)
                                           path [bytes p]))))
             p))))))
@@ -1109,13 +1109,13 @@
     ;; An empty standalone project does not create a command overlay. This
     ;; preserves raw API behavior and lets an older floor run the seed command.
     ;; An explicit client overlay, even empty, always remains command-scoped.
-    (when (or (not= :undefined (erlang/get osenv/PDICT-KEY)) (seq (:env p)))
-      (when-not (erlang/function_exported :Elixir.BeamLisp.Env :os_get_env 1)
+    (when (or (not= :undefined (ec.runtime.process/pdict-get osenv/PDICT-KEY)) (seq (:env p)))
+      (when-not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :os_get_env 1)
         (throw (ex-info "command environment host is unavailable; regenerate the seed"
                         {:reason :command-environment-host-unavailable})))
-      (erlang/put osenv/PDICT-KEY (merge (osenv/overlay) (osenv/validate (:env p)))))
+      (ec.runtime.process/pdict-put osenv/PDICT-KEY (merge (osenv/overlay) (osenv/validate (:env p)))))
     (u/each (fn [e] (u/io-err (str "bl: " (:path p) ": " e))) (:errors p))
-    (erlang/put PROJECT-KEY p)
+    (ec.runtime.process/pdict-put PROJECT-KEY p)
     (when (seq (:auth/imports p))
       (when (seq (:errors p))
         (throw (ex-info "Invalid authenticated namespace project" {:errors (:errors p)})))
@@ -1127,7 +1127,7 @@
   "The project value `with-project` bound, or nil before any command bound
    one."
   []
-  (let [p (erlang/get PROJECT-KEY)] (if (= :undefined p) nil p)))
+  (let [p (ec.runtime.process/pdict-get PROJECT-KEY)] (if (= :undefined p) nil p)))
 
 ;; ── tasks ─────────────────────────────────────────────────────────────
 ;;
@@ -1340,11 +1340,11 @@
 (defn run-argv
  "Command-scoped project and environment; restore both even on errors."
  [argv]
- (let [project (erlang/get PROJECT-KEY) overlay (erlang/get osenv/PDICT-KEY)]
+ (let [project (ec.runtime.process/pdict-get PROJECT-KEY) overlay (ec.runtime.process/pdict-get osenv/PDICT-KEY)]
   (try (run-argv-bound argv)
    (finally
-    (if (= :undefined project) (erlang/erase PROJECT-KEY) (erlang/put PROJECT-KEY project))
-    (if (= :undefined overlay) (erlang/erase osenv/PDICT-KEY) (erlang/put osenv/PDICT-KEY overlay))))))
+    (if (= :undefined project) (ec.runtime.process/clear-local PROJECT-KEY) (ec.runtime.process/pdict-put PROJECT-KEY project))
+    (if (= :undefined overlay) (ec.runtime.process/clear-local osenv/PDICT-KEY) (ec.runtime.process/pdict-put osenv/PDICT-KEY overlay))))))
 
 (defn main [argv]
   ;; Compatibility entry for callers whose runtime is already started. Packaged

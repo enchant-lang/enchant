@@ -19,7 +19,7 @@
 ; user can see in the history — a tile's ↻ evaluates `(rerun "task-1" "x")`.
 
 (ns vm.repl.surface
-  (:require [deodorant.advice :as adv]
+  (:require [ec.code.smell.advice :as adv]
             [repair]
             [clojure.repl]
             [harness :as h]
@@ -73,9 +73,9 @@
    the prompt are added by `namespaces`."
   []
   (let [key (tuple :vm-repl-surface :catalog)
-        cached (erlang/apply :persistent_term :get (list key nil))]
+        cached (ec.runtime.invoke/apply :persistent_term :get (list key nil))]
     (if (nil? cached)
-      (let [c (scan-tiers)] (erlang/apply :persistent_term :put (list key c)) c)
+      (let [c (scan-tiers)] (ec.runtime.invoke/apply :persistent_term :put (list key c)) c)
       cached)))
 
 (defn namespaces
@@ -101,8 +101,8 @@
 ;; ── the shelf ───────────────────────────────────────────────────────────────
 
 (defn- refers-of [cur]
-  (BeamLisp.Env/match (erlang/list_to_tuple
-                       (list (erlang/list_to_tuple (list :refer cur :$1)) :$2))))
+  (BeamLisp.Env/match (ec.core.tuple/from-list
+                       (list (ec.core.tuple/from-list (list :refer cur :$1)) :$2))))
 
 (defn shelf
   "What namespace `cur` has loaded for the prompt: one row per namespace it

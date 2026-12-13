@@ -4,7 +4,7 @@
 (defn- refusal [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error))
     (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn- prepared []
  (g/prepare!
@@ -22,7 +22,7 @@
 (defn- private-external []
  (let [definitions (BeamLisp.Env/ns_defs "reload.native-target-fixture")
        arm (first (Map/fetch! definitions "private-step"))]
-  (erlang/make_fun (elem arm 4) (elem arm 2) (erlang/length (:params (elem arm 3))))))
+  (ec.runtime.invoke/capture (elem arm 4) (elem arm 2) (ec.core.seq/count (:params (elem arm 3))))))
 
 (deftest public-sdk-and-authenticated-factory-local-callbacks-remain-usable
  (let [generation (prepared)]
@@ -43,11 +43,11 @@
 (deftest private-unknown-and-critical-callable-carriers-refuse-before-callback
  (let [generation (prepared) hidden (private-external)
        factory (BeamLisp.Env/fetch_exact! "reload.native-target-fixture" "captured-callback")
-       critical (factory (erlang/make_fun :Elixir.BeamLisp.Env :env_id 0))
-       unknown (erlang/make_fun (elem (erlang/fun_info hidden :module) 1) :__bl_callable_values__ 0)]
+       critical (factory (ec.runtime.invoke/capture :Elixir.BeamLisp.Env :env_id 0))
+       unknown (ec.runtime.invoke/capture (elem (ec.runtime.invoke/function-info hidden :module) 1) :__bl_callable_values__ 0)]
   (try
-   (doseq [value [hidden (tuple :$remote (elem (erlang/fun_info hidden :module) 1)
-                                            (elem (erlang/fun_info hidden :name) 1))
+   (doseq [value [hidden (tuple :$remote (elem (ec.runtime.invoke/function-info hidden :module) 1)
+                                            (elem (ec.runtime.invoke/function-info hidden :name) 1))
                   (tuple :$blfn {1 hidden} nil) critical unknown]]
     (is (= :source_native_target_refused
       (refusal #(g/invoke! generation "native.target.app/invoke" [value [1]])))))
@@ -73,7 +73,7 @@
   (try
    (is (= :source_native_target_refused
     (refusal #(g/invoke! generation "native.target.unplanned/run"
-              [(erlang/make_fun :Elixir.String :upcase 1)]))))
+              [(ec.runtime.invoke/capture :Elixir.String :upcase 1)]))))
    (finally (g/retire! generation)))))
 
 (deftest actual-private-generated-class-constructor-is-not-a-public-sdk-route
@@ -93,11 +93,11 @@
                       "(ns native.fjall.rejected) (defn run [f args] (apply f args))"}
                      :native-modules #{"BeamLisp.Native.Datom.StoreFjall"}})]
   (try
-   (is (erlang/function_exported module :fjall_resolve_chunk 6))
-   (is (erlang/function_exported module :fjall_resolve_prefixes 2))
+   (is (ec.runtime.invoke/exported? module :fjall_resolve_chunk 6))
+   (is (ec.runtime.invoke/exported? module :fjall_resolve_prefixes 2))
    (doseq [[function arguments] [[:fjall_resolve_chunk [nil nil nil nil 1 :datoms]]
                                  [:fjall_resolve_prefixes [nil []]]]]
-    (let [native (erlang/make_fun module function (count arguments))
+    (let [native (ec.runtime.invoke/capture module function (count arguments))
           remote (tuple :$remote module function)]
      (is (= :source_native_target_refused
        (refusal #(g/invoke! generation "native.fjall.rejected/run" [native arguments]))))

@@ -52,7 +52,7 @@
 (defn remove-entry [st pid]
   (if-let [attrs (get (:entries st) pid)]
     (do
-      (when-let [ref (get-in st [:registry-monitors pid])] (erlang/demonitor ref (list :flush)))
+      (when-let [ref (get-in st [:registry-monitors pid])] (ec.runtime.process/unwatch ref (list :flush)))
       (-> (index-entry st pid attrs false)
           (assoc :entries (dissoc (:entries st) pid))
           (update :registry-monitors (fn [refs] (dissoc refs pid))))) st))
@@ -66,7 +66,7 @@
       (let [present? (contains? (:entries st) pid)
             clean (if present? (index-entry st pid (get (:entries st) pid) false) st)
             monitored (if present? clean
-                        (assoc-in clean [:registry-monitors pid] (erlang/monitor :process pid)))]
+                        (assoc-in clean [:registry-monitors pid] (ec.runtime.process/watch :process pid)))]
         [:ok (index-entry (assoc monitored :entries (assoc (:entries monitored) pid attrs)) pid attrs true)])
       [[:error {:unknown-keys (vec (map first bad))}] st])))
 

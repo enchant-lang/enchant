@@ -358,14 +358,14 @@
   (rewrite (fn [node] (ann-put node k (f node))) n))
 
 (defn- literal-count? [node]
- (and (= :lit (:op node)) (erlang/is_integer (:val node)) (>= (:val node) 0)))
+ (and (= :lit (:op node)) (ec.core.type/integer? (:val node)) (>= (:val node) 0)))
 
 (defn- dispatch-layout [node]
  (when (and (= :tuple (:op node)) (= 3 (count (:elems node))))
   (let [[head fixed variadic] (:elems node) pairs (:pairs fixed)]
-   (when (and (= :lit (:op head)) (erlang/=:= :"$blfn" (:val head))
-               (= :map (:op fixed)) (erlang/is_list pairs)
-               (every? (fn [pair] (and (or (erlang/is_list pair) (vector? pair))
+   (when (and (= :lit (:op head)) (ec.core.compare/= :"$blfn" (:val head))
+               (= :map (:op fixed)) (ec.core.type/list? pairs)
+               (every? (fn [pair] (and (or (ec.core.type/list? pair) (vector? pair))
                                       (= 2 (count pair)) (literal-count? (first pair)))) pairs)
                (or (and (= :lit (:op variadic)) (nil? (:val variadic)))
                    (and (= :tuple (:op variadic)) (= 2 (count (:elems variadic)))
@@ -385,8 +385,8 @@
  (when (> remaining 0)
   (cond
    (= :fn (:op node))
-    (when (and (erlang/is_list (:clauses node))
-                (every? (fn [cl] (erlang/is_list (:pats cl))) (:clauses node)))
+    (when (and (ec.core.type/list? (:clauses node))
+                (every? (fn [cl] (ec.core.type/list? (:pats cl))) (:clauses node)))
      (let [arities (set (map (fn [cl] (count (:pats cl))) (:clauses node)))]
       (when (= 1 (count arities)) {:arities arities})))
    (self-scaffold? node) (native-function-shape (scaffold-inner node) (dec remaining))
@@ -425,7 +425,7 @@
   "Whether a known callable contract accepts n arguments. Unknown shapes fail
    closed; fixed and variadic entrypoints share this decision at every linker."
   [shape n]
-  (and (erlang/is_integer n) (>= n 0) (some? shape)
+  (and (ec.core.type/integer? n) (>= n 0) (some? shape)
        (or (contains? (:arities shape) n)
-           (and (erlang/is_integer (:variadic-min shape)) (>= (:variadic-min shape) 0)
+           (and (ec.core.type/integer? (:variadic-min shape)) (>= (:variadic-min shape) 0)
                 (>= n (:variadic-min shape))))))

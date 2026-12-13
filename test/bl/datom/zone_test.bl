@@ -57,8 +57,8 @@
   (doseq [data [nil "" "TZif" (str "TZif" (apply str (repeat 50 "x")))]]
     (is (= :invalid-tzif (get-in (zone/decode data) [:error :code]))))
   (let [data (File/read! (fixture-file "UTC"))]
-    (doseq [length [4 43 44 48 51 53 80 (dec (erlang/byte_size data))]]
-      (is (= :invalid-tzif (get-in (zone/decode (erlang/binary_part data 0 length)) [:error :code])))))
+    (doseq [length [4 43 44 48 51 53 80 (dec (ec.str/byte-size data))]]
+      (is (= :invalid-tzif (get-in (zone/decode (ec.str/binary-part data 0 length)) [:error :code])))))
   (let [utc (read-zone "UTC") missing (assoc utc :types [{:offset 0 :dst? false :designation "-00"}]
                                             :fixed nil :future :initial)]
     (is (= :unknown (:status (zone/offset-at missing (instant "2026-01-01T00:00")))))))

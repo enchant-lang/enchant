@@ -15,7 +15,7 @@
     (String/trim (elem r 0))))
 
 (defn- repo []
-  (let [dir (str (System/tmp_dir) "/bl-prov-" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir) "/bl-prov-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! (str dir "/lib"))
     (sh! dir "init" "-q" "-b" "main")
     (File/write! (str dir "/lib/a.txt") "one\n")
@@ -110,7 +110,7 @@
   ;; one file and apart in the other. So `write!` must impose an order of its
   ;; own — key-sorted — and a clean build's nil-valued keys (`:commit`,
   ;; `:diffhash`, `:source-key`, `:branch`, `:remote`) must survive it whole.
-  (let [dir (str (System/tmp_dir) "/bl-prov-canon-" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir) "/bl-prov-canon-" (ec.runtime.system/unique-id (list :positive)))
         info {:version "0.1.0" :dirty false :otp "27" :remote nil :elixir "1.18"
               :compiler-key "abc" :branch nil :commit nil :source-key nil
               :diffhash nil :source-repo "/src" :worktree "/src"

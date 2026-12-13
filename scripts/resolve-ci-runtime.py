@@ -17,7 +17,7 @@ def api(endpoint):
 def qualified(run, repository, revision, run_id=None):
     return (isinstance(run, dict) and type(run.get('id')) is int and run['id'] > 0
             and (run_id is None or str(run['id']) == str(run_id))
-            and run.get('name') == 'ci' and run.get('path') == CI_PATH
+            and run.get('name') == 'Enchant Native CI' and run.get('path') == CI_PATH
             and run.get('event') == 'push' and run.get('head_branch') == 'main'
             and run.get('repository', {}).get('full_name') == repository
             and run.get('head_repository', {}).get('full_name') == repository

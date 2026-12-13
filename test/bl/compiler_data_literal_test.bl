@@ -14,7 +14,7 @@
 
 (deftest compiler-tuples-cannot-hide-resources-thunks-or-foreign-structs
  (let [effects (atom 0)
-       bad [(fn [] (swap! effects inc)) (erlang/self) (erlang/make_ref)
+       bad [(fn [] (swap! effects inc)) (ec.runtime.process/self) (ec.runtime.process/make-ref)
             (lazy-seq (do (swap! effects inc) (list 42)))
             (maps/put :__struct__ :Elixir.ForgedCompilerValue {:value 42})]]
   (doseq [value bad]
@@ -59,14 +59,14 @@
               (maps/put :scale -1 value) (maps/put :scale 1.5 value)
               (maps/put :unscaled (fn [] (swap! effects inc)) value)
               (maps/put :unscaled (lazy-seq (swap! effects inc) (list 1)) value)
-              (maps/put :unscaled 1.5 value) (maps/put :scale (erlang/make_ref) value)
+              (maps/put :unscaled 1.5 value) (maps/put :scale (ec.runtime.process/make-ref) value)
               (maps/put :__struct__ :Elixir.Fake.Decimal {:unscaled 150 :scale 2})]]
    (is (refused? #(BeamLisp.CompilerData/check_first_order! bad)))
    (is (refused? #(BeamLisp.CompilerData/check_compiler_data! bad))))
   (is (= 0 @effects))
   (doseq [[data limits] [[value {:max-nodes 2}] [value {:max-bytes 1}]
                         [{:nested value} {:max-depth 1}]
-                        [(maps/put :unscaled (erlang/bsl 1 4096) value) {:max-bytes 32}]]]
+                        [(maps/put :unscaled (ec.core.number/shift-left 1 4096) value) {:max-bytes 32}]]]
    (is (refused? #(BeamLisp.CompilerData/check_first_order! data limits))))))
 
 (deftest legacy-vector-layout-has-no-extra-field-or-storage-bypass

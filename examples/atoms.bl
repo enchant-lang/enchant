@@ -11,9 +11,9 @@
     (when (< i 1000)
       (swap! counter inc)
       (recur (inc i))))
-  (erlang/send parent :done))
+  (ec.runtime.process/send parent :done))
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 ; map is lazy: the spawn side effects only run when the seq is forced, so
 ; dorun them — a side-effecting map is exactly what Clojure requires you to
 ; realize explicitly.
@@ -34,9 +34,9 @@
 
 (println "== a promise handed between two processes ==")
 (def p (promise))
-(def p-parent (erlang/self))
+(def p-parent (ec.runtime.process/self))
 (def consumer
-  (spawn (fn [] (erlang/send p-parent (str "consumer got: " (deref p))))))
+  (spawn (fn [] (ec.runtime.process/send p-parent (str "consumer got: " (deref p))))))
 (Process/sleep 50) ; let the consumer block on the promise before we deliver
 (deliver p :beam-lisp)
 (receive msg (println msg))

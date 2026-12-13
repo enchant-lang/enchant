@@ -12,7 +12,7 @@
 (defn- source [relative] (File/read! (Path/join (root) relative)))
 (defn- owned [extra]
  (g/prepare!
-  {:application-id (str "source-mailbox-" (erlang/unique_integer (list :positive)))
+  {:application-id (str "source-mailbox-" (ec.runtime.system/unique-id (list :positive)))
    :native-modules #{"erlang" "NativeSourceMailboxFixture" "NativeMailboxProgramFixture"}
    :sources {"mailbox.host"
     (str "(ns mailbox.host) "
@@ -79,7 +79,7 @@
        _ (code/load_binary (first pair) '() (second pair))
        generation (owned "") other (owned "") marker (call other "context" [])]
   (try
-   (erlang/send (erlang/self) (tuple :bl_source_mailbox_data marker [:answer 999]))
+   (ec.runtime.process/send (ec.runtime.process/self) (tuple :bl_source_mailbox_data marker [:answer 999]))
    (is (= [42 107 99] (call generation "run" [])))
    (is (= [:answer 999]
           (receive [:bl_source_mailbox_data scope value] :when (== scope marker) value (after 0 :missing))))

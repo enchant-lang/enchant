@@ -6,9 +6,9 @@
 (defn- attribute [descriptor key value]
  (update descriptor :attrs
   #(cons [key value] (Enum/reject % (fn [pair] (= key (first pair)))))))
-(defn- identity [descriptor] (erlang/binary_to_term (attr descriptor :bl_contextual_unit) (list :safe)))
+(defn- identity [descriptor] (ec.data.bytes/term-decode (attr descriptor :bl_contextual_unit) (list :safe)))
 (defn- fixture [module action]
- (let [dir (Path/join (System/tmp_dir!) (str "class-members-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "class-members-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! dir)
   (try
    (File/write! (Path/join dir "main.bl") "(ns membership) 42")
@@ -35,7 +35,7 @@
                 :class-metadata (BeamLisp.Record/declaration_metadata descriptor)})))
        descriptors (Enum/map (:descriptors fixture)
                      #(attribute % :bl_contextual_unit
-                        (erlang/term_to_binary (assoc (identity %) :class-members rows) (list :deterministic))))
+                        (ec.data.bytes/term-encode (assoc (identity %) :class-members rows) (list :deterministic))))
        prepared (assoc (:unit fixture) :plans (list {:generated-beams beams :descriptors descriptors}))]
   {:prepared prepared :manifest {:compiler-key (:compiler-key prepared)}
    :beams (Enum/concat (Enum/map descriptors #(lower/descriptor->beam % {})) beams)}))
@@ -51,9 +51,9 @@
     (is (= false (:native-admission checked)))
     (is (= :record (BeamLisp.Record/declaration_kind (first (:classes f)) "contextual.membership" "Packet")))
     (doseq [descriptor (:classes f)]
-     (is (not (erlang/module_loaded (:name descriptor)))))
+     (is (not (ec.runtime.invoke/loaded? (:name descriptor)))))
     (when-let [out (System/get_env "BL_COMPILER_COMPONENT_OUT")]
-     (File/write! (Path/join out "preboot-classes.term") (erlang/term_to_binary captured)))))))
+     (File/write! (Path/join out "preboot-classes.term") (ec.data.bytes/term-encode captured)))))))
 
 (deftest missing-duplicate-and-mislabeled-class-bytes-refuse-before-loading
  (fixture :Elixir.ClassMembershipMissing
@@ -64,7 +64,7 @@
     (is (= :world-artifact-membership
            (kind #(members (assoc captured :beams (cons (tuple :Elixir.ForgedClassName (elem class-beam 1))
                                                   (Enum/drop (:beams captured) -1)))))))
-    (is (not (erlang/module_loaded (elem class-beam 0))))))))
+    (is (not (ec.runtime.invoke/loaded? (elem class-beam 0))))))))
 
 (deftest class-owner-compiler-source-stamps-and-exports-are-part-of-the-membership-check
  (fixture :Elixir.ClassMembershipStamps

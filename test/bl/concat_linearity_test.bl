@@ -82,7 +82,7 @@
   [source expected runs]
   (reduce min
           (mapv (fn [_]
-                  (let [[us value] (erlang/apply :timer :tc (list (fn [] (ev source))))]
+                  (let [[us value] (ec.runtime.invoke/apply :timer :tc (list (fn [] (ev source))))]
                     (is (= expected value)
                         (str "expected " expected " elements, got " (pr-str value)))
                     (quot us 1000)))

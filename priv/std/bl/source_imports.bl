@@ -27,7 +27,7 @@
   file bytes; source paths and digests remain available for provenance."
  [file]
  (let [file (Path/expand file) raw (File/read! file)
-       _ (when (> (erlang/byte_size raw) 65536) (fail :manifest-bound {:file file}))
+       _ (when (> (ec.str/byte-size raw) 65536) (fail :manifest-bound {:file file}))
        forms (edn/read-string-all raw) manifest (first forms)
        _ (when-not (and (= 1 (count forms)) (map? manifest)
                          (= FORMAT (:format manifest))
@@ -47,7 +47,7 @@
                   {:namespace name :file path :source source :requires (vec (second (graph/header source)))
                    :hash (digest raw)}))
                 (sort-by first (:sources manifest)))
-       bytes (reduce + (erlang/byte_size raw) (map #(erlang/byte_size (:source %)) sources))]
+       bytes (reduce + (ec.str/byte-size raw) (map #(ec.str/byte-size (:source %)) sources))]
   (when (> bytes MAX-BYTES) (fail :source-bound {:file file}))
   {:file file :sources sources
    :hash (str "sha256:" (digest (pr-str [FORMAT (digest raw) (mapv #(vector (:namespace %) (:hash %)) sources)])))}))

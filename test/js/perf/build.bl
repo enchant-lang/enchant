@@ -58,7 +58,7 @@
          runtime-after (runtime-hashes runtime-dir)
          manifest {:entry entry
                    :paths [source-dir]
-                   :built_at (erlang/system_time :millisecond)
+                   :built_at (ec.core.time/system-time :millisecond)
                    :source_id (sha256-hex (pr-str [source-before runtime-before]))
                    :source_before source-before :source_after source-after
                    :sources_unchanged (= source-before source-after)

@@ -83,7 +83,7 @@
     ; The user metadata and the wave-20 position share one wrapper but stay
     ; disjoint by key: the position is still there for error attribution. The
     ; column is where the LIST opens, matching the ExUnit answer key.
-    (is (= (tuple :list (list (tuple :symbol "foo") 1)) (erlang/element 2 form)))
+    (is (= (tuple :list (list (tuple :symbol "foo") 1)) (ec.core.tuple/element-at-1 2 form)))
     (is (= "d" (get m :doc)))
     (is (= 1 (get m :line)))
     (is (= 12 (get m :col)))
@@ -91,7 +91,7 @@
 
 (deftest caret-metadata-survives-on-the-def-defn-name-symbol
   (let [form (first (read-w25 "(def ^{:doc \"x\"} foo 1)"))
-        items (erlang/element 2 (erlang/element 2 form))]
+        items (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 form))]
     ; The whole list carries its position wrapper; the def name symbol carries
     ; the `^` metadata, unwrapped only by name_of/1.
     (is (= (tuple :symbol "def") (first items)))
@@ -124,7 +124,7 @@
 (deftest defns-docstring-and-caret-metadata-both-land-in-the-vars-metadata
   (start)
   (BeamLisp.Compiler/eval_string "(defn ^{:arglists '([x])} twice \"doubles\" [x] (* 2 x))" (env "w25d"))
-  (let [m (erlang/element 2 (BeamLisp.Env/meta "w25d" "twice"))
+  (let [m (ec.core.tuple/element-at-1 2 (BeamLisp.Env/meta "w25d" "twice"))
         arg1 (first (get m :arglists))]
     (is (= "doubles" (get m :doc)))
     ; `'([x])` compiles to a list whose single element is the vector [x].
@@ -133,7 +133,7 @@
 (deftest defn-accepts-a-clojure-attr-map-literal-after-the-docstring
   (start)
   (BeamLisp.Compiler/eval_string "(defn bitnot \"complement\" {:inline (fn* [o] o)} [x] (- x))" (env "w25a"))
-  (let [m (erlang/element 2 (BeamLisp.Env/meta "w25a" "bitnot"))]
+  (let [m (ec.core.tuple/element-at-1 2 (BeamLisp.Env/meta "w25a" "bitnot"))]
     (is (= "complement" (get m :doc)))
     (is (not (nil? (get m :inline))))))
 
@@ -189,16 +189,16 @@
 (deftest a-def-with-caret-metadata-still-carries-its-source-line
   (let [list (first (read-w25 "(def ^{:doc \"x\"} foo 1)"))
         m (BeamLisp.FormMeta/meta list)]
-    (is (= :meta (erlang/element 1 list)))
+    (is (= :meta (ec.core.tuple/element-at-1 1 list)))
     (is (= 1 (get m :line)))
     (is (= 1 (get m :col)))
     (is (= "w25.bl" (get m :file)))))
 
 (deftest positions-on-nested-lists-under-caret-are-intact
   (let [list (first (read-w25 "(outer\n  ^{:doc \"d\"} (inner 1))"))
-        items (erlang/element 2 (erlang/element 2 list))
+        items (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 list))
         inner (second items)]
-    (is (= :meta (erlang/element 1 list)))
+    (is (= :meta (ec.core.tuple/element-at-1 1 list)))
     (is (= (tuple :symbol "outer") (first items)))
     (is (= 2 (get (BeamLisp.FormMeta/meta inner) :line)))))
 

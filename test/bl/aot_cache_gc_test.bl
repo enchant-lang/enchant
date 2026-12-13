@@ -46,7 +46,7 @@
    cannot read or leave another test's generations."
   [f]
   (let [root (str (System/tmp_dir!) "/bl_aot_cache_gc_"
-                  (erlang/unique_integer (list :positive)))
+                  (ec.runtime.system/unique-id (list :positive)))
         prev-dir (System/get_env "BEAM_LISP_AOT_CACHE_DIR")
         prev-overlay (Process/get :bl-osenv-overlay)
         prev-config (Application/get_env :beam_lisp :aot_cache_gc)]
@@ -78,7 +78,7 @@
     (File/write! (Path/join path "marker") name)
     (let [seconds (- (System/os_time :second) (* days-ago 86400))]
       (File/touch path
-        (erlang/apply :calendar :gregorian_seconds_to_datetime
+        (ec.runtime.invoke/apply :calendar :gregorian_seconds_to_datetime
           (list (+ seconds 62167219200)))))
     path))
 
@@ -142,7 +142,7 @@
   (with-gc-root
     (fn [root]
       (let [outside (str (System/tmp_dir!) "/bl_aot_cache_gc_outside_"
-                         (erlang/unique_integer (list :positive)))]
+                         (ec.runtime.system/unique-id (list :positive)))]
         (File/mkdir_p! outside)
         (try
           (let [active (k "a")

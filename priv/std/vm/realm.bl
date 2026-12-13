@@ -60,7 +60,7 @@
    which `spec/read` folds into a realm's id (`instance-of`). The realm keeps
    the id it was opened under until the bytes change or it is reopened."
   [root generation]
-  (let [id (get (erlang/apply :persistent_term :get (list OPENED {})) (opened-key root generation))]
+  (let [id (get (ec.runtime.invoke/apply :persistent_term :get (list OPENED {})) (opened-key root generation))]
     (when (some? id)
       (let [vm (mgr/get-vm id)]
         (when (and (some? vm)
@@ -71,10 +71,10 @@
           vm)))))
 
 (defn- remember-opened! [root generation vm]
-  (let [table (erlang/apply :persistent_term :get (list OPENED {}))
+  (let [table (ec.runtime.invoke/apply :persistent_term :get (list OPENED {}))
         k (opened-key root generation)]
     (when (not= (:id vm) (get table k))
-      (erlang/apply :persistent_term :put
+      (ec.runtime.invoke/apply :persistent_term :put
         (list OPENED (assoc (if (>= (count table) OPENED-LIMIT) {} table) k (:id vm)))))))
 
 (defn open
@@ -88,7 +88,7 @@
   ([root generation]
    (or (when generation (reopen root generation))
     (let [sp (cond-> (spec/read root) generation (assoc :source-generation generation))
-          vm (mgr/trans (tuple (tuple :vm-realm-lifecycle (paths/fingerprint root)) (erlang/self))
+          vm (mgr/trans (tuple (tuple :vm-realm-lifecycle (paths/fingerprint root)) (ec.runtime.process/self))
                (fn []
                  (when generation
                    (let [decision (mgr/observe-sources sp generation)]
@@ -105,7 +105,7 @@
    serving; repeated closes are harmless."
   [root]
   (let [sp (spec/read root)]
-    (mgr/trans (tuple (tuple :vm-realm-lifecycle (paths/fingerprint root)) (erlang/self))
+    (mgr/trans (tuple (tuple :vm-realm-lifecycle (paths/fingerprint root)) (ec.runtime.process/self))
       (fn []
         (mgr/validate-root! sp)
         (index/stop-for (:root sp))

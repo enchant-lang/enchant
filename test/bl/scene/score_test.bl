@@ -17,7 +17,7 @@
                  :objects [{:id "card" :kind :rect
                             :attrs {:x x :y y :width 20 :height 10 :fill "#204060"}}]}))
        frames (mapv frame [1.5 0 0.4 1 2])
-       folder (str ".local/scene-score-" (erlang/unique_integer (list :positive)))
+       folder (str ".local/scene-score-" (ec.runtime.system/unique-id (list :positive)))
        svg (str folder "/frame.svg") png (str folder "/frame.png")]
   (is (every? (fn [value] (map? (s/validate value))) frames))
   (is (every? (fn [value] (= ["card"] (mapv :id (:objects value)))) frames))
@@ -30,7 +30,7 @@
    (File/write! svg (s/svg (frame 1)))
    (let [result (System/cmd "rsvg-convert" (list "--output" png svg))
          bytes (File/read! png)]
-    (is (= 0 (erlang/element 2 result)))
+    (is (= 0 (ec.core.tuple/element-at-1 2 result)))
     (is (= "89504E470D0A1A0A" (binary/encode_hex (binary/part bytes 0 8))))
     (is (= 160 (binary/decode_unsigned (binary/part bytes 16 4))))
     (is (= 80 (binary/decode_unsigned (binary/part bytes 20 4)))))

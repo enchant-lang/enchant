@@ -3,7 +3,7 @@
  (:require [browser.page :as page] [browser.port :as port] [browser.film :as film] [scenario :as s]))
 
 (deftest native-page-actions-and-scenario-verdicts
-  (let [root (str "/tmp/bl-film-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-film-test-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width 800 :height 600
              :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                       "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")

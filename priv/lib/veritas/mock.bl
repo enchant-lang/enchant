@@ -165,10 +165,10 @@
  (options! options) (definition contract) (field contract seed-field)
  (let [capacity (get options :capacity 128)]
   (require! (and (int? capacity) (<= 1 capacity 4096)) "mock capacity must be in 1..4096")
-  (->MockServer options contract (field-key seed-field) (atom {}) (erlang/make_ref) capacity
+  (->MockServer options contract (field-key seed-field) (atom {}) (ec.runtime.process/make-ref) capacity
                 (when (:session options) (logic/context (:session options))))))
 (defn answer [server key]
- (global/trans (tuple (:lock server) (erlang/self))
+ (global/trans (tuple (:lock server) (ec.runtime.process/self))
   (fn []
    (let [guard (when (:session (:options server))
                 (try (if (= (:context server) (logic/context (:session (:options server)))) :current :changed)
