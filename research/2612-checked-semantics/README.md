@@ -53,7 +53,7 @@ today), and main at `61748bb25`. Each report runs in about a minute.
 | `compare` agrees with `=`, antisymmetric, transitive | checked | checked | checked |
 | `split-on-literal` (the production split bug) | **refuted**: `"a b"` split on `#"\s+"` gives `["a" "b"]`, then `["a b"]` | checked | checked |
 | Other tier rules (11) | 11 refuted | 11 refuted | 2 refuted: `String/slice`, `keyword` |
-| Shadowable operators rewritten when a local shadows them | 57 of 64 | 57 of 64 | 4 of 64 (`and cond or when`) |
+| Shadowable operators rewritten when a local shadows them | 57 of 64 | 57 of 64 | none (see note) |
 
 Reading the table:
 
@@ -73,8 +73,11 @@ Reading the table:
   that a call's answer must not depend on how often it ran.
 - **Scoping on the deployed pin is broken for 57 operators.** A parameter
   named `count`, `get` or `+` is replaced by the builtin from the fourth
-  call. Main fixed this in `emit_call` with an explicit local check; the
-  survey confirms it and still finds the four macros.
+  call. Main fixed this in `emit_call` with an explicit local check. The lab's
+  survey reported four more (`and cond or when`); that was a false positive.
+  It expected the local to win, but the interpreter does not let locals
+  shadow special forms either, so both tiers agree. The landed test compares
+  first and later calls instead, and finds none.
 - A few disagreements involve inputs that make little sense, such as `conj`
   onto a string. The interpreter's answer may be the bug there. The rule
   stays the same: the tier must not change an answer, right or wrong.
@@ -151,9 +154,47 @@ sites depend on rules that were only tested?"
   wrapper sets it with `--set-default`, so a shell started under an older
   runtime keeps pointing new binaries at the old core.
 
-## 5. Next
+## 5. What landed
 
-1. Fix the four remaining table collisions by keying the `ets` shim with
-   `ec.data.key` (3.1), and the `String/slice` disagreement in `ec_vm.rs`.
-2. Promote the laws and the rule checker to tests (3.2, 3.3 step 1).
-3. Declare the remaining 73 arms and turn the survey into the CI gate.
+The landed fix differs from 3.1 in one respect. The `ets` shim is not the
+only user of the native order: `ec.table` is used directly with structured
+keys (persistent terms, the solver cache, timers), and sorted collections
+use the same order. A canonical key in the shim would leave those broken.
+The fix is in the order itself instead:
+
+- `compare_terms` (`enchant-native/src/value.rs`) returns `Equal` only for
+  values that are `=`. Metadata is ignored at every depth, because the
+  equality check runs first. Values of one rank that compare as equal but
+  are not `=` are then ordered by kind: `1 < 1.0`, `nil < :nil`,
+  `:a < 'a`. The existing order is otherwise unchanged. Two Rust unit tests
+  cover this.
+- `String/slice` with a negative start counts from the end in the shim,
+  as the opcode and `ec.str/slice` already did.
+- `keyword` returns nil for a value it cannot name, as Clojure and the
+  opcode do. Before, the interpreter stringified it.
+- The auth cache keys on `[root-pub signatures]` (3.1, last paragraph).
+- Compiled `first` and `second` returned nil for maps, sets and lazy
+  sequences: the machine-code helpers handled vectors, tuples and lists
+  only. They now hand any other collection back to the VM, as `empty?`
+  already did. This regression arrived between `61748bb25` and `c9f0594a1`.
+  The rule checker found it on its first run against the new main, once the
+  pool held a two-entry map and set.
+
+The laws and the rules became tests that run under `ec test all`:
+
+| Test | What it holds |
+|---|---|
+| `test/ec/data/term_order_laws_test.ec` | table key ⇔ `=`, and sorting is order-independent except for `==` numbers (as in Clojure), over every pair of a 54-value pool |
+| `test/ec/compiler/tier_rules_test.ec` | the fourteen `deflower` rules in `src/ec/runtime/compiler/lower.ec` |
+| `test/ec/compiler/tier_shadowing_test.ec` | every operator with a lowering arm in `emit_call` keeps a shadowing local |
+| `test/ec/auth/token_cache_test.ec` | near-identical tokens verify to their own claims, cached or not |
+
+`lab.check` did not move. Deterministic, exhaustive pairs found everything
+random search found, needed no seeds, and fail with the same witness every
+time. That is also the Veritas guidance for the native runtime.
+
+## 6. Next
+
+1. Declare the remaining arms of `emit_call` as rules, and fail the survey
+   on an arm without one.
+2. Generate the Rust arms from the declarations.

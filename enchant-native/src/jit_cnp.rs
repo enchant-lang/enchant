@@ -3474,6 +3474,9 @@ const VJIT_TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
 const VJIT_TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
 const VJIT_NIL: u64 = 0x7FF8_0000_0000_0000;
 const VJIT_FALSE: u64 = 0x7FF8_0000_0000_0001;
+/// A helper's answer meaning "run this call in the VM instead". Raw zero is
+/// also the float 0.0, which then takes the VM path: slower, still right.
+const VJIT_DEOPT: u64 = 0;
 const VJIT_TRUE: u64 = 0x7FF8_0000_0000_0002;
 
 #[cfg(target_arch = "x86_64")]
@@ -3553,41 +3556,38 @@ fn string_item_bits(s: &str, index: usize) -> u64 {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_first_borrowed(coll_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if c.is_nil() || c.is_empty_list() { return VJIT_NIL; }
     if let Some(s) = c.as_str(&mut [0; 5]) {
         return string_item_bits(s, 0);
     }
-    if let Some(h) = c.as_heap() {
-        match &h.payload {
-            crate::value::HeapPayload::Vec(xs) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
-            crate::value::HeapPayload::Tuple(xs) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
-            crate::value::HeapPayload::Cons(hd, _) => hd.raw_bits(),
-            _ => VJIT_NIL,
-        }
-    } else {
-        VJIT_NIL
+    // Maps, sets, lazy and other sequences need the runtime: zero asks the
+    // VM to run the call, which gives what the interpreter gives.
+    match c.as_heap().map(|h| &h.payload) {
+        Some(crate::value::HeapPayload::Vec(xs)) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+        Some(crate::value::HeapPayload::Tuple(xs)) => xs.first().map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+        Some(crate::value::HeapPayload::Cons(hd, _)) => hd.raw_bits(),
+        _ => VJIT_DEOPT,
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_second_borrowed(coll_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if c.is_nil() || c.is_empty_list() { return VJIT_NIL; }
     if let Some(s) = c.as_str(&mut [0; 5]) {
         return string_item_bits(s, 1);
     }
-    if let Some(h) = c.as_heap() {
-        match &h.payload {
-            crate::value::HeapPayload::Vec(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
-            crate::value::HeapPayload::Tuple(xs) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
-            crate::value::HeapPayload::Cons(_, tl) => {
-                match tl.as_heap().map(|ch| &ch.payload) {
-                    Some(crate::value::HeapPayload::Cons(h2, _)) => h2.raw_bits(),
-                    _ => VJIT_NIL,
-                }
+    match c.as_heap().map(|h| &h.payload) {
+        Some(crate::value::HeapPayload::Vec(xs)) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+        Some(crate::value::HeapPayload::Tuple(xs)) => xs.get(1).map(|v| v.raw_bits()).unwrap_or(VJIT_NIL),
+        Some(crate::value::HeapPayload::Cons(_, tl)) => {
+            if tl.is_nil() || tl.is_empty_list() { return VJIT_NIL; }
+            match tl.as_heap().map(|ch| &ch.payload) {
+                Some(crate::value::HeapPayload::Cons(h2, _)) => h2.raw_bits(),
+                _ => VJIT_DEOPT,
             }
-            _ => VJIT_NIL,
         }
-    } else {
-        VJIT_NIL
+        _ => VJIT_DEOPT,
     }
 }
 
@@ -4263,11 +4263,19 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             Op::First(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
                 emit_call_abs(&mut b.code, ec_jit_first_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt (VJIT_DEOPT)
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Second(dst, cr) => {
                 emit_load(&mut b.code, cr, 7);
                 emit_call_abs(&mut b.code, ec_jit_second_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt (VJIT_DEOPT)
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
             Op::IsVec(dst, sr) => {

@@ -1006,9 +1006,11 @@
 (defn graphemes [s] (ec.str/graphemes s))
 (defn codepoints [s] (ec.str/graphemes s))
 (defn length [s] (ec.str/length s))
+;; A negative start counts from the end, as in both arities of
+;; ec.str/slice and in the tier's StrSlice opcodes.
 (defn slice
   ([s start len] (ec.str/slice s start len))
-  ([s start] (ec.str/subs s start)))
+  ([s start] (ec.str/slice s start)))
 (defn last [s] (ec.str/last s))
 (defn to_atom [s] (keyword (str s)))
 (defn valid? [s] (string? s))
@@ -1398,12 +1400,14 @@
 
 (ns ec.lang)
 (defn keyword
+  ;; As in Clojure and the tier's Op::Keyword: a keyword stays, a string or
+  ;; symbol names one, anything else is nil.
   ([x]
    (cond
      (keyword? x) x
      (symbol? x) (ec.str/to-keyword (str x))
      (string? x) (ec.str/to-keyword x)
-     :else (ec.str/to-keyword (str x))))
+     :else nil))
   ([ns-part nm]
    (if (nil? ns-part)
      (keyword nm)
@@ -2633,7 +2637,7 @@
 
 (ns string)
 (defn slice
-  ([s start] (ec.str/subs (str s) start))
+  ([s start] (ec.str/slice (str s) start))
   ([s start len] (ec.str/slice (str s) start len)))
 (defn replace
   ([s pat rep] (ec.str/replace (str s) (str pat) (str rep) false))

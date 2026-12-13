@@ -143,27 +143,43 @@
      :rules rules
      :checks checks}))
 
+(defn- cache-key
+  "The cache identity of `token` under `root-pub`: the root key and every
+   block signature, as bytes. Signatures bind block contents, so two tokens
+   share a key only if they carry the same signed blocks; a token that
+   reuses a cached chain over altered blocks gets the cached, verified
+   facts, never its own. Keying by the decoded token instead made lookups
+   depend on how the runtime orders large maps, which once conflated every
+   token of one shape. nil when the token has no readable chain."
+  [root-pub token]
+  (try
+    (let [sigs (codec/revocation-ids token)]
+      (when (and (seq sigs) (every? some? sigs)) [root-pub sigs]))
+    (catch _ nil)))
+
 (defn prepare
   "Verify `token` under `root-pub` and return a reusable prepared token
    carrying its pre-decoded, predicate-indexed facts, rules, and checks —
    or nil if the signature chain is invalid.
 
-   Cached transparently in a bounded ETS table keyed by `[root-pub token]`.
-   Forged or malformed tokens are never cached. Pair with `authorize-prepared`
-   for zero-overhead repeated authorization, or just call `authorize` (which
-   automatically uses this cache)."
+   Cached transparently in a bounded ETS table keyed by the root key and the
+   token's signature chain (its revocation ids). Forged or malformed tokens
+   are never cached. Pair with `authorize-prepared` for zero-overhead
+   repeated authorization, or just call `authorize` (which automatically
+   uses this cache)."
   [root-pub token]
   (when (and (some? root-pub) (some? token))
     (let [tbl (cache-table)
-          k [root-pub token]
-          hit (ets/lookup tbl k)]
+          k (cache-key root-pub token)
+          hit (if (some? k) (ets/lookup tbl k) '())]
       (if (not (empty? hit))
         (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit)))
         (when (crypto/verify root-pub token)
           (let [prepared (decode-token token)]
-            (when (>= (ets/info tbl :size) CACHE-MAX)
-              (ets/delete_all_objects tbl))
-            (ets/insert tbl (t2 k prepared))
+            (when (some? k)
+              (when (>= (ets/info tbl :size) CACHE-MAX)
+                (ets/delete_all_objects tbl))
+              (ets/insert tbl (t2 k prepared)))
             prepared))))))
 
 ;; ── saturation over all rules ───────────────────────────────────────
