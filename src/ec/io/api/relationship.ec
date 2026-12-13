@@ -135,3 +135,90 @@
   {:lineage stream :position position
    :left (join/changes (get-in previous [:state :l-map]) (get-in tick [:state :l-map]))
    :right (join/changes (get-in previous [:state :r-by-k]) (get-in tick [:state :r-by-k]))})
+
+;; A stage reads a root or one earlier stage's result. Multiple stages may
+;; consume the same result. Only the trusted host selects these edges.
+(defn graph [host roots stages]
+  (ensure! (and (vector? roots) (<= 1 (count roots) 64)
+                (vector? stages) (<= 1 (count stages) 16)))
+  (let [ids (vec (distinct roots))
+        bounds
+        (mapv (fn [i]
+                (let [{:keys [from operation] :as stage} (nth stages i)
+                      template (dissoc stage :from)
+                      spec (get-in host [:catalog operation])]
+                  (ensure! (and (= :read (:effect spec))
+                                (= #{:operation :account} (set (keys template)))
+                                (or (nil? from) (and (int? from) (<= 0 from) (< from i)))))
+                  (let [domain (if (nil? from) ids
+                                 (access/choices (get-in host [:catalog (:operation (nth stages from)) :result])))]
+                    (ensure! (and (seq domain) (every? string? domain)))
+                    (doseq [id domain]
+                      (ensure! (:wire (access/prepare host (assoc template :resource id)))))
+                    (min (count ids) (count domain)))))
+              (range (count stages)))]
+    {:roots ids :stages stages
+     :explain {:strategy :distinct-per-stage :max-reads (reduce + 0 bounds) :bounds bounds}}))
+
+(defn- validate-all! [ledger evidence]
+  (doseq [e (vals evidence)]
+    (connected/context! (:session e) (get-in e [:plan :wire :path])))
+  (let [db (d/db ledger) at (connected/now)
+        until (reduce min (map #(validate! db at %) (vals evidence)))
+        checked (connected/now)]
+    (ensure! (and (<= at checked) (< checked until)
+                  (= (d/basis-t db) (d/basis-t (d/db ledger)))))
+    {:basis (d/basis-t db) :at at :valid-until until}))
+
+(defn- requests [paths stage]
+  (let [from (:from stage)]
+    (reduce (fn [m [root values]]
+              (assoc m root (assoc (dissoc stage :from)
+                                   :resource (if (nil? from) root (nth values from)))))
+            {} paths)))
+
+(defn- extend-paths [paths by-root lookup]
+  (reduce (fn [m [root req]]
+            (assoc m root (conj (get paths root []) (lookup req)))) {} by-root))
+
+(defn trace-at
+  "Trusted historical replay. Return value paths and the observation IDs
+   supporting each one. Never use historical receipts as current authority."
+  [db tick]
+  (ensure! (= (:basis tick) (d/basis-t db)))
+  (let [proof (reduce (fn [m [req receipt]]
+                        (let [row (connected/query-at db receipt (:at tick))]
+                          (ensure! row)
+                          (assoc m req row))) {} (:proof tick))]
+    (reduce (fn [{:keys [rows observations]} stage]
+              (let [by-root (requests rows stage)]
+                {:rows (extend-paths rows by-root #(get-in proof [% :value]))
+                 :observations (extend-paths observations by-root #(get-in proof [% :observation]))}))
+            {:rows (zipmap (get-in tick [:graph :roots]) (mapv (fn [_] []) (get-in tick [:graph :roots]))) :observations {}}
+            (get-in tick [:graph :stages]))))
+
+(defn run-graph!
+  "Host only. A failed tick withdraws all output. Prior receipts are hints.
+   Limit distinct reads per tick, including cache hits and continuations."
+  [ledger host query prior budget]
+  (try
+    (let [{:keys [roots stages]} query]
+      (ensure! (and (= query (graph host roots stages)) (int? budget) (pos? budget)))
+      (loop [remaining stages paths (zipmap roots (mapv (fn [_] []) roots)) evidence {}]
+        (if (seq remaining)
+          (let [stage (first remaining) by-root (requests paths stage)
+                needed (filterv #(not (contains? evidence %)) (distinct (vals by-root)))]
+            (ensure! (<= (+ (count evidence) (count needed)) budget))
+            (when (some? (:from stage)) (validate-all! ledger evidence))
+            (let [next-evidence
+                  (reduce (fn [m req]
+                            (assoc m req (fetch! ledger host (dissoc req :resource) (:resource req)
+                                                 #{} (get-in prior [:proof req]))))
+                          evidence needed)]
+              (recur (rest remaining)
+                     (extend-paths paths by-root #(get-in next-evidence [% :ok])) next-evidence)))
+          (assoc (validate-all! ledger evidence)
+                 :graph query :rows paths :proof (receipts evidence)
+                 :reads (count evidence)
+                 :sources (frequencies (map #(if (:continued? %) :continued (:source %)) (vals evidence)))))))
+    (catch e {:error :relationship-unavailable :rows {}})))

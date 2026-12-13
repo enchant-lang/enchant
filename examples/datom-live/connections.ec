@@ -1,0 +1,66 @@
+(ns example.connections
+  (:require [datom :as d] [ec.io.api :as api] [ec.io.api.access :as access]
+            [ec.io.api.operation :as op] [ec.io.api.relationship :as rel]
+            [connector.connected :as cc]))
+
+;; Three synthetic providers. Two tasks share one owner and one calendar.
+(defn lookup [service inputs outputs]
+  (op/read-spec {:id (keyword service) :provider service :revision 1
+                 :resources inputs :results outputs
+                 :request (fn [id] {:method :get :path (str "/" id)})
+                 :project (fn [_ body] (get body "value"))}))
+(def catalog {"owner" (lookup "tasks" ["one" "two"] ["Ada"])
+              "slot" (lookup "people" ["Ada"] ["am"])
+              "free" (lookup "calendar" ["am"] [:busy :free])})
+(def stages [{:operation "owner" :account "tasks"}
+             {:operation "slot" :account "people" :from 0}
+             {:operation "free" :account "calendar" :from 1}])
+(defn bind [ledger spec]
+  (access/bind-account!
+    (cc/session ledger (keyword (:provider spec)) "demo" 1 120000)
+    spec (first (access/choices (:resource spec)))))
+(defn decide! [ledger host request action]
+  (let [p (access/prepare host request)]
+    (access/apply! ledger p (:expected (access/view (d/db ledger) p)) :owner action)))
+(def answers (atom {[:tasks "/one"] "Ada" [:tasks "/two"] "Ada"
+                    [:people "/Ada"] "am" [:calendar "/am"] :busy}))
+(def calls (atom []))
+(defn reply [service request]
+  (let [k [service (:path request)]]
+    (swap! calls conj k)
+    {:status 200 :body {"value" (get @answers k)}}))
+
+(with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)})
+              api/call reply]
+  (let [ledger (access/open-ledger)]
+    (try
+      (let [host {:mode :personal :user "tester" :app "demo" :space "local"
+                  :catalog catalog
+                  :accounts (into {} (map (fn [spec] [(:provider spec) (bind ledger spec)]) (vals catalog)))}
+            q (rel/graph host ["one" "two"] stages)
+            calendar {:operation "free" :account "calendar" :resource "am"}]
+        (println "Catalog" (op/describe host))
+        (println "Upper bounds before any provider calls" (:explain q))
+        ;; Simulate the owner's decisions only in this isolated fixture.
+        (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
+          (assert (= :allowed (:status (decide! ledger host (assoc (dissoc stage :from) :resource id) :allow)))))
+        (let [first-tick (rel/run-graph! ledger host q nil 4)
+              warm (rel/run-graph! ledger host q first-tick 4)]
+          (println "Cold" (:sources first-tick) "Warm" (:sources warm) "Calls" @calls)
+          (assert (= 4 (count @calls)))
+          (assert (= {:continued 4} (:sources warm)))
+          (assert (= ["Ada" "am" :busy] (get-in warm [:rows "one"])))
+          (swap! answers assoc [:calendar "/am"] :free)
+          (access/invalidate-read! ledger host calendar)
+          (let [changed (rel/run-graph! ledger host q warm 4)
+                history (rel/trace-at (d/as-of (d/db ledger) (:basis warm)) warm)]
+            (println "Earlier" history "Now" (:rows changed))
+            (assert (= (:rows warm) (:rows history)))
+            (assert (= ["Ada" "am" :free] (get-in changed [:rows "two"])))
+            (assert (= 5 (count @calls)))
+            (decide! ledger host calendar :revoke)
+            (let [withdrawn (rel/run-graph! ledger host q changed 4)]
+              (println "After revocation" withdrawn)
+              (assert (= {} (:rows withdrawn)))
+              (assert (= 5 (count @calls)))))))
+      (finally (d/close! ledger)))))

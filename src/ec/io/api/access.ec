@@ -310,7 +310,7 @@
                 (not (accepts? domain (:value result))) {:error :invalid-result}
                 :else {:ok (:value result) :revision (:revision admission)
                        :plan p :session (assoc session :expected-scope scope)
-                       :receipt (:receipt result) :observation (:observation result)}))
+                       :source (:source result) :receipt (:receipt result) :observation (:observation result)}))
             (catch e {:error :read-unavailable})))))))
 
 (defn run-connected!
@@ -318,3 +318,20 @@
   [ledger host request expected]
   (select-keys (read-evidence! ledger host request expected :prefer-cache)
                [:ok :revision :error :action]))
+
+(defn invalidate-read!
+  "Trusted feed handler. Supersede only the observation under this approval.
+   An invalidation grants no permission and dispatches no provider read."
+  [ledger host request]
+  (let [p (prepare host request)
+        account (get-in host [:accounts (:account request)])
+        session (:session account)]
+    (when-not (and (:wire p) (= :read (get-in p [:spec :effect]))
+                   (identical? ledger (:conn session)))
+      (throw (ex-info "Unbound read" {})))
+    (let [state (decision (d/db ledger) p)]
+      (when (= :allowed (:status state))
+        (connected/invalidate! (assoc session :expected-scope (:broker-scope account))
+          (assoc (get-in p [:spec :read]) :request (fn [_] (:wire p))
+                 :partition [(:scope p) (:approval state)])
+          (:resource request))))))
