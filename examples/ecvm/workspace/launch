@@ -86,30 +86,7 @@ if [[ -v ref ]]; then
     root=$path
     [[ -d $path ]] || root=$(dirname "$path")
 fi
-if [[ -d $path ]]; then
-    for f in "$root"/ecvm.{ec,nix}; do
-        [[ -f $f ]] || continue
-        [[ -d $path ]] || { echo 'Select one configuration explicitly' >&2; exit 2; }
-        path=$f
-    done
-fi
-if [[ -d $path ]]; then jq -n --arg name "$(basename "$root")" '{name:$name}'
-else NIX_PATH= cli config "$path"; fi >"$stage/config.json"
-if [[ $root -ef $demo/project ]]; then
-    printf '%s\0' ecvm.ec ecvm.nix public/cgi-bin/index.cgi app.json
-else git -C "$root" ls-files -z; fi |
-while IFS= read -r -d '' name; do
-    [[ /$name/ != */.ecvm/* && ${name##*/} != .env* && -f $root/$name && ! -L $root/$name ]] || continue
-    if [[ $name == */* ]]; then
-        dir=${name%/*}
-        if [[ $dir != "${previous:-}" ]]; then
-            [[ $(realpath "$root/$dir") == "$root/$dir" ]] || exit 2
-            previous=$dir
-        fi
-    fi
-    printf '%s\0' "$name"
-done >"$tmp/files"
-rsync -a --from0 --files-from="$tmp/files" "$root/" "$stage/project/"
+ECVM_DEMO="$demo/project" ECVM_NATIVE_BIN="$ec" "$sdk/../scripts/stage-project" "$stage" "$path"
 remote=.cache/ecvm-workspaces/$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 ip=$(ssh -n "$host" "umask 077; mkdir -p $remote && tailscale ip -4")
 [[ $ip =~ ^[0-9.]+$ ]]

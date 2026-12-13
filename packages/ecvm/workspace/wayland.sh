@@ -18,6 +18,9 @@ case "$1" in
   </windowRules>
 </labwc_config>
 XML
+    if test -f /tmp/ecvm-single; then
+        printf '%s\n' '<labwc_config><windowRules><windowRule identifier="*"><action name="ToggleFullscreen"/></windowRule></windowRules></labwc_config>' >"$HOME/.config/labwc/rc.xml"
+    fi
     unset WAYLAND_DISPLAY
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
     exec labwc ;;
@@ -25,7 +28,7 @@ XML
     until [ -S /run/wayland-0 ]; do sleep .05; done
     ln -sf wayland-0 /run/wayland-1
     swaybg -c '#344b68' &
-    sh .ecvm/wayland.sh app foot &
+    if ! test -f /tmp/ecvm-single; then sh .ecvm/wayland.sh app foot & fi
     exec wayvnc -w -R 127.0.0.1 6080 ;;
   app)
     shift
