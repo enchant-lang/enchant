@@ -68,17 +68,7 @@
       now)))
 
 (defn missing!
-  "Raise, naming the crate and the one command that installs it.
-
-   Called from every entry point in `priv/lib/nix.bl` when `loaded?` is false. The
-   message carries the whole repair, because the alternative — thirteen call
-   sites each failing differently — is how an absent native turns into an
-   afternoon."
+  "Report the missing Nix codec without depending on an SDK loader."
   []
-  (throw (ex-info
-           (str "the native Nix codec is not loaded, and there is no beam-lisp fallback."
-                "\n  crate:   native/bl_nix  (in the Beam Lisp repository)"
-                "\n  build:   ./bin/bl --cold version"
-                "\n  install: the managed SDK retains the verified bl_nix native product"
-                "\n  searched: " (pr-str (vn/lib-path "bl_nix")))
-           {:crate "bl_nix" :ns "nix.native"})))
+  (throw (ex-info "This runtime does not provide the Nix codec (bl_nix)."
+                  {:crate "bl_nix" :ns "nix.native"})))

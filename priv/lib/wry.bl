@@ -68,7 +68,7 @@
    built (no Rust toolchain, no WebKitGTK) must read as ABSENT, so a program
    can degrade rather than crash at require time."
   []
-  (vm.native/available? "wry"))
+  (try (= true (vm.native/available? "wry")) (catch _ false)))
 
 ;; ── the IPC receiver ──────────────────────────────────────────────────
 
