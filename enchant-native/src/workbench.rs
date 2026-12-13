@@ -718,6 +718,14 @@ fn run_test_file_isolated(
     // registered names, tables and actors are its own) and the runtime states
     // which file that realm is running, as `ec run` does for a script.
     let rid = crate::host_ec::procs().alloc_realm_id();
+    // Dispose the file's actors, tables and atoms even on boot or eval errors.
+    struct TestRealm(u64);
+    impl Drop for TestRealm {
+        fn drop(&mut self) {
+            crate::host_ec::procs().reap_realm(self.0);
+        }
+    }
+    let _realm = TestRealm(rid);
     crate::host_ec::set_realm_program(rid, "test", file);
     let mut rt = match boot_runtime_for_file_in(file, core_path, silent, Some(rid)) {
         Ok(r) => r,

@@ -101,3 +101,23 @@ fn migration_preview_apply_check_and_guarded_undo() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn test_files_release_cyclic_atoms_before_the_next_realm() {
+    let dir = std::env::temp_dir().join(format!("ec-test-realms-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let probe = dir.join("b_test.ec");
+    std::fs::write(dir.join("a_test.ec"), "(let [a (atom nil)] (reset! a a) nil)").unwrap();
+    std::fs::write(&probe, r#"(println (str "probe-live=" (:live-atoms (ec.mem/stats))))"#).unwrap();
+    let measure = |path: &Path| {
+        let result = ec(&["test", path.to_str().unwrap(), "--serial", "-v"]);
+        assert!(result.status.success(), "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        output.lines().find_map(|line| line.strip_prefix("probe-live="))
+            .expect("test file ran").trim().parse::<usize>().unwrap()
+    };
+    let baseline = measure(&probe);
+    let after_cycle = measure(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(after_cycle, baseline);
+}

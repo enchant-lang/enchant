@@ -2368,6 +2368,7 @@ impl ProcHub {
         for pid in pids {
             self.finish_pid(pid, Value::keyword("killed"));
         }
+        realm_programs().lock().unwrap().remove(&realm_id);
         let _ = crate::value::dispose_realm_atoms(realm_id);
         let _ = tables().reap_realm(realm_id);
         {
