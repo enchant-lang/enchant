@@ -130,13 +130,13 @@
 
 ;; Symbolic 1-Induction on Stateful Model (`prove-model`)
 (let [ok-ind (v/prove-model
-               {:state-vars   ['bal]
+               {:state-vars   ['bal] :inputs ['amt]
                 :init-formula '(= bal 0)
                 :inv-formula  '(>= bal 0)
                 :transitions  [{:name :deposit  :guard '(>= amt 0) :step '(= bal_next (+ bal amt))}
                                {:name :withdraw :guard '(and (>= amt 0) (<= amt bal)) :step '(= bal_next (- bal amt))}]})
       bad-ind (v/prove-model
-                {:state-vars   ['bal]
+                {:state-vars   ['bal] :inputs ['amt]
                  :init-formula '(= bal 10)
                  :inv-formula  '(>= bal 0)
                  :transitions  [{:name :overdraw :guard '(>= amt 0) :step '(= bal_next (- bal amt))}]})]

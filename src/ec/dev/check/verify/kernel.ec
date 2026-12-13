@@ -503,6 +503,8 @@
    {:keys [init-cert step-cert safety-cert]}]
   (cond
     (not (and (map? state-vars) (pos? (count state-vars))
+              (= (count state-vars) (count (set (vals state-vars))))
+              (not-any? #(contains? state-vars %) (vals state-vars))
               (every? (fn [[k v]] (and (valid-var-name? k) (valid-var-name? v) (not= k v))) state-vars)))
     {:proved false :stage :binding :reason :invalid-state-vars}
 

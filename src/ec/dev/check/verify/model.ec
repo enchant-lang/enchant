@@ -304,6 +304,9 @@
                    :shrunk   (shrink-in-domain gen fail? v)}
                   (recur (rest rem) (+ tried 1))))))
 
+          (not (and (int? trials) (pos? trials)))
+          {:modality :unknown :reason :empty-sample :tried 0}
+
           :else
           ;; 3. Seeded deterministic sampling -> :witnessed / :refuted / :unknown
           (try
@@ -340,10 +343,44 @@
     (map? expr)    (reduce-kv (fn [m k v] (assoc m (subst-sym-expr k smap) (subst-sym-expr v smap))) {} expr)
     :else          expr))
 
+(defn- symbols-in [form]
+  (cond
+    (symbol? form) #{form}
+    (or (list? form) (vector? form)) (set (mapcat symbols-in (if (list? form) (rest form) form)))
+    (map? form) (set (mapcat symbols-in (concat (keys form) (vals form))))
+    :else #{}))
+
+(defn- valid-step? [step primed allowed]
+  (let [eqs (if (and (seq? step) (= 'and (first step))) (rest step) [step])]
+    (and (= (count eqs) (count primed))
+         (every? (fn [e] (and (seq? e) (= 3 (count e)) (= '= (first e))
+                               (contains? primed (second e))
+                               (every? allowed (symbols-in (nth e 2))))) eqs)
+         (= primed (set (map second eqs))))))
+
+(defn- bound-model? [spec priming]
+  (let [state (set (keys priming)) primed (set (vals priming))
+        params (get spec :parameters []) inputs (get spec :inputs [])
+        all-names (concat state primed params inputs)
+        stable (into state params) allowed (into stable inputs)]
+    (and (vector? params) (vector? inputs)
+         (= (count (:state-vars spec)) (count state))
+         (every? symbol? all-names)
+         (= (count all-names) (count (set all-names)))
+         (some? (:init-formula spec)) (some? (:inv-formula spec))
+         (every? stable (mapcat symbols-in [(:init-formula spec) (:inv-formula spec)
+                                            (:safety-formula spec)]))
+         (every? (fn [tr] (and (map? tr) (some? (:guard tr))
+                                (every? allowed (symbols-in (:guard tr)))
+                                (valid-step? (:step tr) primed allowed)))
+                 (:transitions spec)))))
+
 (defn prove-model-invariants
   "Attempt symbolic 1-induction via `smt` + `kernel/check-induction` on a model
    spec containing symbolic formulas:
      {:state-vars     {sym -> primed-sym}   ;; REQUIRED (or derived from :state-vars [sym ...])
+      :parameters     [sym ...] ;; immutable, distinct from state
+      :inputs         [sym ...] ;; only in guards and updates
       :init-formula   expr
       :inv-formula    expr
       :inv-prime      expr                  ;; optional; if provided MUST match derived substitution!
@@ -354,12 +391,12 @@
   [sym-spec]
   (let [init-f  (:init-formula sym-spec)
         inv-f   (:inv-formula sym-spec)
-        safe-f  (or (:safety-formula sym-spec) inv-f)
+        safe-f  (get sym-spec :safety-formula inv-f)
         trans   (:transitions sym-spec)
         raw-sv  (:state-vars sym-spec)
         prime-map (cond
                     (map? raw-sv)    raw-sv
-                    (vector? raw-sv) (into {} (map (fn [v] [v (symbol (str (name v) "_next"))]) raw-sv))
+                    (and (vector? raw-sv) (every? symbol? raw-sv)) (into {} (map (fn [v] [v (symbol (str (name v) "_next"))]) raw-sv))
                     :else            nil)]
     (cond
       (or (nil? prime-map) (empty? prime-map))
@@ -373,6 +410,12 @@
        :engine   :pure-smt-induction
        :reason   :empty-transitions
        :why      "prove-model-invariants requires at least one transition"}
+
+      (not (bound-model? sym-spec prime-map))
+      {:modality :error :reason :unbound-model}
+
+      (not= :sat (:status (smt/check-sat [init-f])))
+      {:modality :unknown :reason :no-confirmed-initial-state}
 
       :else
       (let [derived-inv-p (subst-sym-expr inv-f prime-map)]

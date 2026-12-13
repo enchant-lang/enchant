@@ -17,16 +17,9 @@
 ;;      `:unknown` instead of emitting a false refutation.
 ;; ============================================================================
 
-(def ^:private *cache-tab* :ec.verify.smt/cache)
-(def ^:private *cache-count* (atom 0))
+(def ^:private cache (atom {}))
 (def ^:private max-cache-entries 2048)
 (def ^:private safe-int-limit 1000000000000)
-
-(defn- ensure-cache! []
-  (when (= (ec.table/whereis *cache-tab*) :undefined)
-    (ec.table/new *cache-tab*)
-    (reset! *cache-count* 0))
-  *cache-tab*)
 
 (defn- safe-int? [x]
   (and (int? x) (<= (- 0 safe-int-limit) x safe-int-limit)))
@@ -1032,7 +1025,7 @@
 (defn- eval-in-model [expr model]
   (cond
     (ground-lit? expr) expr
-    (symbol? expr)     (get model expr)
+    (symbol? expr)     (if (contains? model expr) (get model expr) (throw (ex-info "Missing assignment" {})))
     (call-form? expr)
     (let [op (first expr)
           args (vec (rest expr))]
@@ -1080,8 +1073,8 @@
                           (apply dissoc m0 (map #(eval-in-model % model) (subvec args 1))))
         (keyword? op)   (let [m (eval-in-model (first args) model)]
                           (if (map? m) (get m op) nil))
-        :else           ::unverifiable))
-    :else ::unverifiable))
+        :else (throw (ex-info "Unsupported replay call" {:op op}))))
+    :else (throw (ex-info "Unsupported replay term" {}))))
 
 (defn- validate-model-against-exprs
   "Concretely verify that EVERY expression in `exprs` evaluates to truthy on `model`.
@@ -1170,11 +1163,19 @@
   "Check satisfiability of Enchant formulas `exprs`. Cached by SHA-256 with bounded eviction."
   ([exprs] (check-sat exprs {}))
   ([exprs opts]
-   (ensure-cache!)
    (let [key-str (pr-str [exprs (select-keys opts [:node-limit :row-limit :abstract-assumptions-up-to])])
          digest  (ec.io.crypto/hex-encode (ec.io.crypto/sha256 key-str))
-         hit     (when-not (:no-cache opts) (ec.table/get *cache-tab* digest))]
-     (if hit
+         hit     (when-not (:no-cache opts) (get @cache digest))]
+     (if (and hit
+              (try
+                (let [fresh (compile-problem exprs opts)]
+                  (and (= fresh (:problem hit))
+                       (case (:status hit)
+                         :sat (and (not (:used-abstraction? fresh))
+                                   (validate-model-against-exprs exprs (:model hit)))
+                         :unsat (:proved (kernel/check-unsat fresh (:proof hit)))
+                         false)))
+                (catch _ false)))
        (assoc hit :cached? true)
        (let [res (try
                    (let [prob (compile-problem exprs opts)
@@ -1199,11 +1200,9 @@
                       :why (str (ex-message e))
                       :hash digest
                       :cached? false}))]
-         (when (contains? #{:sat :unsat} (:status res))
-           (when (>= @*cache-count* max-cache-entries)
-             (reset! *cache-count* 0))
-           (swap! *cache-count* inc)
-           (ec.table/put *cache-tab* digest res))
+         (when (and (not (:no-cache opts)) (contains? #{:sat :unsat} (:status res)))
+           (swap! cache (fn [entries]
+                          (assoc (if (>= (count entries) max-cache-entries) {} entries) digest res))))
          res)))))
 
 (defn prove

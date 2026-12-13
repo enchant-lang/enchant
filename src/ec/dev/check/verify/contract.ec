@@ -121,7 +121,10 @@
       @n)))
 
 (defn- parse-clause [params raw-body]
-  (let [[cond-map body2]
+  (let [guarded (= :when (first raw-body))
+        guard (if guarded (second raw-body) true)
+        raw-body (if guarded (vec (drop 2 raw-body)) raw-body)
+        [cond-map body2]
         (if (and (>= (count raw-body) 2)
                  (map? (first raw-body))
                  (or (contains? (first raw-body) :pre)
@@ -131,10 +134,24 @@
         body-expr (if (= 1 (count body2))
                     (first body2)
                     (apply list 'do body2))]
-    {:params params
+    {:params params :guard guard :guarded? guarded
      :body   body-expr
      :pre    (vec (or (:pre cond-map) []))
      :post   (vec (or (:post cond-map) []))}))
+
+(defn- guarded-clauses [arities]
+  ;; Ordered dispatch for simple fixed-arity parameters. Rename each
+  ;; earlier guard to this clause's parameters before excluding it.
+  (mapv (fn [idx]
+          (let [cl (nth arities idx) ps (:params cl)
+                prior (filter #(= (count ps) (count (:params %))) (take idx arities))
+                excluded (mapv (fn [old]
+                                 (list 'not (subst-expr (get old :guard true)
+                                                       (zipmap (:params old) ps)))) prior)]
+            (if (or (:guarded? cl) (seq prior))
+              (update cl :pre into (conj excluded (get cl :guard true)))
+              cl)))
+        (range (count arities))))
 
 (defn parse-defn
   "Parse a `(defn ...)` or `(defn- ...)` form (including ALL arity clauses)
@@ -689,6 +706,14 @@
                         (when (and (= op 'subvec) (= 3 (count largs)))
                           (swap! state update :safety-vcs conj
                                  {:kind :invalid-slice :path path :claim (list '<= (second largs) (nth largs 2)) :expr e}))
+                        (when (or (and (= op 'nth) (= 2 (count largs)))
+                                  (and (= op 'subvec) (>= (count largs) 2)))
+                          (let [coll (first largs)
+                                bound (if (vector? coll) (count coll) (list 'count coll))]
+                            (swap! state update :safety-vcs conj
+                                   {:kind :upper-index :path path
+                                    :claim (list (if (= op 'nth) '< '<=) (last largs) bound)
+                                    :expr e})))
                         ;; Normalize 1-arg keyword-as-fn `(:k m)` -> `(get m :k)`
                         (if (and (keyword? op) (= 1 (count largs)))
                           (list 'get (first largs) op)
@@ -759,6 +784,7 @@
                             (let [inv-fresh (subst-expr inv-e rmap)
                                   res (model/prove-model-invariants
                                         {:state-vars   prime-map
+                                         :parameters (vec (:params defn-info))
                                          :init-formula init-f
                                          :inv-formula  inv-fresh
                                          :transitions  sym-trans})]
@@ -854,7 +880,7 @@
                 (assoc r :kind (:kind vc) :arity arity-idx :expr (:expr vc)))))
           (:safety-vcs analysis))
         ;; 3. Loop Invariants (for ALL loops in this arity!)
-        loop-checks (verify-loop-invariants (assoc defn-info :requires reqs) analysis)]
+        loop-checks (verify-loop-invariants (assoc defn-info :requires reqs :params (:params clause)) analysis)]
     {:analysis analysis
      :checks   (vec (concat ensure-checks safety-checks loop-checks))}))
 
@@ -888,7 +914,8 @@
    (let [arities (or (:arities defn-info)
                      [{:params (:params defn-info) :body (:body defn-info)
                        :pre [] :post []}])
-         arity-results (vec (map-indexed #(verify-single-arity defn-info %1 %2 opts) arities))
+         dispatch (if (some :guarded? arities) (guarded-clauses arities) arities)
+         arity-results (vec (map-indexed #(verify-single-arity defn-info %1 %2 opts) dispatch))
          merged-an     (merge-analyses (mapv :analysis arity-results))
          arity-checks  (vec (mapcat :checks arity-results))
          ;; 4. Effect / Purity Confinement across ALL arities (trusted kernel!)
@@ -923,6 +950,9 @@
                [{:kind :aara-bound :modality :unknown :engine :kernel-aara
                  :why "AARA static bound requires closed, non-looping body (or proven loop iteration cap)"}]
 
+               (and (pos? (:alloc-sites merged-an)) (>= (or (:base b) 0) static-alloc-bytes))
+               [{:kind :aara-bound :modality :unknown :reason :allocation-size-unproved}]
+
                ;; User-supplied :base must be at least the statically observed allocation sites!
                (< (or (:base b) 0) static-alloc-bytes)
                [{:kind :aara-bound :modality :refuted :engine :kernel-aara
@@ -936,8 +966,14 @@
                     (assoc kres :kind :aara-bound :modality :proven :engine :kernel-aara)
                     (assoc kres :kind :aara-bound :modality :refuted :engine :kernel-aara))])))
            [])
-         all-checks (vec (concat arity-checks effect-checks bound-checks))]
-     {:fn       (:qname defn-info)
+         incomplete (or (:total-decl? defn-info)
+                        (and (some :guarded? arities)
+                             (or (some :guarded? (map last (vals (group-by #(count (:params %)) arities))))
+                                 (some #(not (every? symbol? (:params %))) arities))))
+         all-checks (vec (concat arity-checks effect-checks bound-checks
+                                 (when incomplete [{:kind :coverage-or-totality :modality :unknown}])))]
+     {:semantics :integer-contract-model :compiler-proof-authority false
+      :fn       (:qname defn-info)
       :name     (:name defn-info)
       :hash     (:hash defn-info)
       :modality (combine-modalities all-checks)
