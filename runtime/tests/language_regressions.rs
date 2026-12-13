@@ -9,7 +9,7 @@ fn run(src: &str) -> String {
     let file = dir.join("t.ec");
     std::fs::write(&file, src).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_enchant-native"))
-        .env("ENCHANT_CORE_BL", concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/bootstrap/core.ec"))
+        .env("ENCHANT_CORE", concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/bootstrap/core.ec"))
         .args(["run", file.to_str().unwrap()])
         .output()
         .expect("run enchant-native");

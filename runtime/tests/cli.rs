@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 
 fn ec(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_enchant-native"))
-        .env("ENCHANT_CORE_BL", concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/bootstrap/core.ec"))
+        .env("ENCHANT_CORE", concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/bootstrap/core.ec"))
         .env("ENCHANT_CLI_NAME", "ec")
         .args(args)
         .output()
@@ -82,7 +82,7 @@ fn migration_preview_apply_check_and_guarded_undo() {
     let original = "(ns demo (:require [ec.fs :as fs]))\n;; ec.fs\n";
     std::fs::write(&path, original).unwrap();
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_enchant-native"))
-        .env("ENCHANT_CORE_BL", concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/bootstrap/core.ec"))
+        .env("ENCHANT_CORE", concat!(env!("CARGO_MANIFEST_DIR"), "/../runtime/bootstrap/core.ec"))
         .current_dir(&dir).args(args).output().unwrap();
     let preview = run(&["migrate", "--to", "native-v1", "--json"]);
     assert!(preview.status.success());

@@ -742,13 +742,9 @@ pub(crate) fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
             return p.to_path_buf();
         }
     }
-    for var in ["ENCHANT_CORE", "ENCHANT_CORE_BL"] {
-        if let Ok(env_p) = std::env::var(var) {
-            let pb = PathBuf::from(env_p);
-            if pb.is_file() {
-                return pb;
-            }
-        }
+    // Old shells can export ENCHANT_CORE_BL pointing into a different SDK.
+    if let Some(path) = std::env::var_os("ENCHANT_CORE").map(PathBuf::from).filter(|p| p.is_file()) {
+        return path;
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {

@@ -13,8 +13,11 @@ def exercise(ec, home):
     src.mkdir(parents=True)
     env = dict(PATH=os.environ["PATH"], HOME=str(home), GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, ENCHANT_CLI_NAME="ec")
-    if "ENCHANT_CORE_BL" in os.environ:
-        env["ENCHANT_CORE_BL"] = os.environ["ENCHANT_CORE_BL"]
+    # A pre-cutover shell must not redirect the new binary to an obsolete SDK.
+    retired = home / "retired/priv/boot/core.bl"
+    retired.parent.mkdir(parents=True)
+    retired.write_text('(throw "retired bootstrap")\n')
+    env["ENCHANT_CORE_BL"] = str(retired)
 
     def run(*args, code=0, cwd=root):
         p = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)

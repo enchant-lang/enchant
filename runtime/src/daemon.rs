@@ -119,14 +119,7 @@ fn decode_json_keywordized(json: &str) -> Result<Value, String> {
 }
 
 fn boot_mcp_repl(repo_root: &Path) -> Result<ReplState, String> {
-    let core_path = std::env::var_os("ENCHANT_CORE").or_else(|| std::env::var_os("ENCHANT_CORE_BL"))
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-        .or_else(|| {
-            let p = repo_root.join("runtime/bootstrap/core.ec");
-            if p.exists() { Some(p) } else { None }
-        })
-        .unwrap_or_else(|| PathBuf::from("runtime/bootstrap/core.ec"));
+    let core_path = crate::discover_core_bl(Some(&repo_root.join("runtime/bootstrap/core.ec")));
 
     let mut extra_paths = Vec::new();
     if repo_root.is_dir() {
