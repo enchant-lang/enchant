@@ -54,6 +54,7 @@ mod wl_ec;
 mod wl_font8x8;
 mod gl_ec;
 mod store_ec;
+mod fd_ec;
 mod web_ec;
 mod workbench;
 mod macro_eval;

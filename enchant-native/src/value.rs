@@ -491,6 +491,8 @@ pub struct HeapObj {
 }
 
 pub enum HeapPayload {
+    /// Process-local resources are released with their last value.
+    Resource(Arc<dyn std::any::Any + Send + Sync>),
     /// Big/out-of-i48 integer fallback.
     Int64(i64),
     /// Zero-copy UTF-8 string slice.
@@ -1734,7 +1736,7 @@ impl Value {
     }
 
     #[inline]
-    fn alloc(payload: HeapPayload) -> Self {
+    pub(crate) fn alloc(payload: HeapPayload) -> Self {
         let boxed = Box::new(HeapObj {
             rc: RcCount::new(1),
             payload,
@@ -2699,7 +2701,7 @@ impl PartialEq for Value {
                     ea.len() == eb.len() && ea.iter().all(|x| other.set_contains(x))
                 }
                 (HeapPayload::Pid(a), HeapPayload::Pid(b)) => a == b,
-                (HeapPayload::BoxedClosure(a), HeapPayload::BoxedClosure(b)) => Arc::ptr_eq(a, b),
+                (HeapPayload::Resource(a), HeapPayload::Resource(b)) | (HeapPayload::BoxedClosure(a), HeapPayload::BoxedClosure(b)) => Arc::ptr_eq(a, b),
                 (HeapPayload::Ref(a), HeapPayload::Ref(b)) => a == b,
                 (HeapPayload::Port(a), HeapPayload::Port(b)) => a == b,
                 (HeapPayload::Socket(a), HeapPayload::Socket(b)) => a == b,
@@ -2817,7 +2819,7 @@ impl Hash for Value {
                     9u8.hash(state);
                     func_id.hash(state);
                 }
-                HeapPayload::BoxedClosure(arc) => {
+                HeapPayload::Resource(arc) | HeapPayload::BoxedClosure(arc) => {
                     41u8.hash(state);
                     (Arc::as_ptr(arc) as *const () as usize).hash(state);
                 }
@@ -2998,6 +3000,7 @@ impl fmt::Display for Value {
                 HeapPayload::Closure { func_id, arity, .. } => {
                     write!(f, "#fn<{}/{}>", func_id, arity)
                 }
+                HeapPayload::Resource(_) => write!(f, "#resource"),
                 HeapPayload::BoxedClosure(_) => write!(f, "#fn"),
                 HeapPayload::Int64(n) => write!(f, "{}", n),
                 HeapPayload::BigInt(b) => write!(f, "{}", b),
