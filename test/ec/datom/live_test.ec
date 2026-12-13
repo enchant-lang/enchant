@@ -8,6 +8,7 @@
 (def queries
   ['[:find ?i ?j :where [?i :tag ?k] [?j :tag ?k] [:not [?i :hidden true]]]
    '[:find ?k (count ?i) (sum ?v) :with ?i :where [?i :tag ?k] [?i :color ?v]]
+   '[:find ?i ?v :where [?i :color ?v] [(>= ?v 2)]]
    '[:find ?k :where [?i :tag ?k] [?i :color _]]])
 (def path (str (ec.sys/tmp-dir) "/live-" (ec.sys/unique-id)))
 (defn open [] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))

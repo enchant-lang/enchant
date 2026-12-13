@@ -54,22 +54,28 @@
     (assoc (:state plan) :query (:query plan) :basis (:basis plan)
            :totals (reduce add-sums (get-in plan [:state :totals]) (vals seen)))))
 
-(defn- dispatch [totals edits]
+(defn- dispatch [totals edits lookup]
   (if (empty? edits) totals
     (let [groups (quot (+ 63 (count edits)) 64)
           padded (into edits (repeat (- (* groups 64) (count edits)) [0 0 0]))
-          shader (spirv/emit-atomic-group-sum-kernel 64)
+          shader (spirv/emit-atomic-group-sum-kernel 64 (some? lookup))
           ids (ec.compute.gpu/alloc-u32-ssbo (mapv second padded))]
       (try
         (let [values (ec.compute.gpu/alloc-i32-ssbo (mapv #(nth % 2) padded))]
           (try
             (let [buffer (ec.compute.gpu/alloc-i32-ssbo totals)]
               (try
-                (ec.compute.gpu/dispatch! (:bytes shader) [ids values buffer] groups)
+                (ec.compute.gpu/dispatch! (:bytes shader) (cond-> [ids values buffer] lookup (conj lookup)) groups)
                 (ec.compute.gpu/read-i32-ssbo buffer 0 (count totals))
                 (finally (ec.compute.gpu/free-ssbo! buffer))))
             (finally (ec.compute.gpu/free-ssbo! values))))
         (finally (ec.compute.gpu/free-ssbo! ids))))))
+
+(defn- safe-sum? [totals edits]
+  (let [magnitude (fn [n] (if (neg? n) (- n) n))]
+    (and (every? #(and (int? %) (<= -2147483647 % 2147483647)) totals)
+         (<= (+ (reduce max 0 (map magnitude totals))
+                (reduce + 0 (map #(magnitude (nth % 2)) edits))) 2147483647))))
 
 (defn execute
   "Explicit :gpu requires Vulkan and safe i32 accumulation. :auto is
@@ -78,17 +84,48 @@
   (require! (contains? #{:cpu :gpu :auto} target))
   (let [jobs (:jobs plan) totals (get-in plan [:state :totals])
         edits (vec (mapcat :edits jobs))
-        magnitude (fn [n] (if (neg? n) (- n) n))
-        safe? (and (every? #(<= -2147483647 % 2147483647) totals)
-                   (<= (+ (reduce max 0 (map magnitude totals))
-                          (reduce + 0 (map #(magnitude (nth % 2)) edits))) 2147483647))
+        safe? (safe-sum? totals edits)
         gpu? (and safe? (or (= target :gpu) (and (= target :auto) (>= (count edits) 4096)))
                   (:available (ec.compute.gpu/info)))]
     (require! (or (not= target :gpu) gpu?))
     (if gpu?
       (assoc (:state plan) :target :gpu :query (:query plan) :basis (:basis plan)
-             :totals (dispatch totals edits))
+             :totals (dispatch totals edits nil))
       (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
         (assoc (finish plan (mapv #(Task/await % 30000) tasks)) :target :cpu)))))
 
 (defn values [state] (zipmap (:groups state) (:totals state)))
+
+(defn with-lookup
+  "Join a sequence of signed fact batches to one immutable dimension.
+   Each [entity key signed-amount] addresses an existing dimension key.
+   The supplied callback receives a reducer for use only within this call.
+   Rebuild from the full facts when the dimension changes."
+  [dimension target f]
+  (require! (and (map? dimension) (<= 1 (count dimension) 65536)
+                 (contains? #{:gpu :cpu} target)))
+  (let [keys-v (vec (keys dimension))
+        groups (vec (distinct (map #(get dimension %) keys-v)))
+        codes (zipmap groups (range (count groups)))
+        mapping (mapv #(get codes (get dimension %)) keys-v)
+        table (when (= target :gpu) (ec.compute.gpu/alloc-u32-ssbo mapping))
+        active (atom true)
+        owner (ec.runtime.process/self)]
+    (try
+      (f (fn [old edits]
+           (require! (and @active (= owner (ec.runtime.process/self))
+                          (or (nil? old) (= (set groups) (set (keys old))))))
+           (let [initial (mapv #(get old % 0) groups)
+                 plan (split (start keys-v) {:basis 0 :added edits} 1)
+                 packed (get-in plan [:jobs 0 :edits])]
+             (require! (safe-sum? initial packed))
+             (zipmap groups
+               (if table
+                 (dispatch initial packed table)
+                 (reduce (fn [v [_ code amount]]
+                           (let [slot (nth mapping code)]
+                             (assoc v slot (+ (nth v slot) amount))))
+                         initial packed))))))
+      (finally
+        (reset! active false)
+        (when table (ec.compute.gpu/free-ssbo! table))))))

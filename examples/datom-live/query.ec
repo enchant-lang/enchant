@@ -13,7 +13,7 @@
                      {:db/id 21 :job/owner 20 :job/amount 5}
                      {:db/id 22 :job/owner 20 :job/amount 5}])
   (let [v (live/subscribe! conn q)]
-    (println "Plan" (select-keys (:plan v) [:order :first-index :samples]))
+    (println "Plan" (select-keys (:plan v) [:order :indexes :samples]))
     (println "Before" (:rows v))
     (d/transact! conn [{:db/id 22 :job/done true}])
     (let [w (live/next! conn v 500)]

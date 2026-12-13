@@ -28,3 +28,15 @@
     (assert (= #{["blue" 14]} (d/q '[:find ?t (sum ?v) :with ?e
                                     :where [?e :team ?t] [?e :points ?v]] (d/db c)))))
   (finally (d/close! c)))
+
+;; Resolve a stable owner-to-team dimension on the device across batches.
+(defn joined [target]
+  (totals/with-lookup {0 "red" 1 "blue" 2 "red"} target
+    (fn [step]
+      (let [first-totals (step nil [[10 0 3] [11 1 7] [12 2 4]])]
+        [first-totals (step first-totals [[11 1 -7] [11 2 5]])]))))
+(let [expected [{"red" 7 "blue" 7} {"red" 12 "blue" 0}]]
+  (assert (= expected (joined :cpu)))
+  (when (:available (ec.compute.gpu/info))
+    (assert (= expected (joined :gpu)))
+    (println "Vulkan indexed join" expected)))
