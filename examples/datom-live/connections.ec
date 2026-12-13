@@ -1,5 +1,5 @@
 (ns example.connections
-  (:require [datom :as d] [ec.io.api :as api] [ec.io.api.access :as access]
+  (:require [datom :as d] [datom.live :as live] [ec.io.api :as api] [ec.io.api.access :as access]
             [ec.io.api.operation :as op] [ec.io.api.relationship :as rel]
             [connector.connected :as cc]))
 
@@ -30,9 +30,25 @@
     (swap! calls conj k)
     {:status 200 :body {"value" (get @answers k)}}))
 
+;; Keep only the answer to "which local tasks can be scheduled?".
+;; The private host maps each complete tick to a replacement set.
+(defn schedule! [tasks view tick]
+  (let [edits (mapv (fn [[name id]]
+                      (if (= :free (last (get (:rows tick) name)))
+                        [:db/add id :task/ready true]
+                        [:db/retract id :task/ready true]))
+                    [["one" 10] ["two" 11]])
+        report (d/transact! tasks edits)
+        v (live/advance view report)]
+    (assert (live/verify! v (d/db tasks)))
+    (println "Ready hours" (:rows v) "Added" (:added v) "Removed" (:removed v))
+    v))
+
 (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)})
               api/call reply]
-  (let [ledger (access/open-ledger)]
+  (let [ledger (access/open-ledger)
+        tasks (d/connect [{:db/ident :task/hours :db/valueType :db.type/long}
+                          {:db/ident :task/ready :db/valueType :db.type/boolean}])]
     (try
       (let [host {:mode :personal :user "tester" :app "demo" :space "local"
                   :catalog catalog
@@ -45,7 +61,11 @@
         ;; Simulate the owner's decisions only in this isolated fixture.
         (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
           (assert (= :allowed (:status (decide! ledger host (assoc (dissoc stage :from) :resource id) :allow)))))
-        (let [paused (rel/run-graph! ledger host q nil 4 {"tasks" 1})
+        (d/transact! tasks [{:db/id 10 :task/hours 3} {:db/id 11 :task/hours 5}])
+        (let [q-hours '[:find (sum ?hours) :with ?task
+                        :where [?task :task/hours ?hours] [?task :task/ready true]]
+              initial (live/materialize (d/db tasks) q-hours)
+              paused (rel/run-graph! ledger host q nil 4 {"tasks" 1})
               _ (assert (and (= "tasks" (:deferred paused)) (= {} (:rows paused))
                              (= 1 (count @calls))))
               first-tick (rel/run-graph! ledger host q paused 4 {"tasks" 1})
@@ -58,14 +78,18 @@
           (swap! answers assoc [:calendar "/am"] :free)
           (access/invalidate-read! ledger host calendar)
           (let [changed (rel/next-graph! ledger host q warm 4 {} 200)
+                ready (schedule! tasks initial changed)
                 history (rel/trace-at (d/as-of (d/db ledger) (:basis warm)) warm)]
             (println "Earlier" history "Now" (:rows changed))
             (assert (= (:rows warm) (:rows history)))
             (assert (= ["Ada" "am" :free] (get-in changed [:rows "two"])))
             (assert (= 5 (count @calls)))
             (decide! ledger host calendar :revoke)
-            (let [withdrawn (rel/next-graph! ledger host q changed 4 {} 200)]
+            (let [withdrawn (rel/next-graph! ledger host q changed 4 {} 200)
+                  hidden (schedule! tasks ready withdrawn)]
+              (assert (= #{[8]} (:added ready) (:removed hidden)))
+              (assert (empty? (:rows hidden)))
               (println "After revocation" withdrawn)
               (assert (= {} (:rows withdrawn)))
               (assert (= 5 (count @calls)))))))
-      (finally (d/unlisten! ledger) (d/close! ledger)))))
+      (finally (d/close! tasks) (d/unlisten! ledger) (d/close! ledger)))))

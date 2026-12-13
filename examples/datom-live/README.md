@@ -27,7 +27,7 @@ Pick any example individually with `scripts/datom-examples NAME` or
 |---|---|
 | [query](query.ec) | A sampled plan, three joined patterns, a negative condition and grouped sums. The subscriber receives a basis hint and reads from the database. |
 | [cache](cache.ec) | A build, a reused answer and a withdrawal. A reader refuses a minimum basis it cannot satisfy. |
-| [connections](connections.ec) | Two tasks share an owner and a calendar. A one-call limit pauses the graph. Resume, reuse four receipts, invalidate one result, trace the old answer and revoke access. |
+| [connections](connections.ec) | Two tasks share an owner and a calendar. A one-call limit pauses the graph. Resume, reuse four receipts, invalidate one result, trace the old answer and revoke access. Watch eight hours of schedulable work appear and disappear from a local query. |
 | [restart](restart.ec) | Close the durable store after an edit. Reopen the saved query and recover the missing retraction. |
 | [paths](paths.ec) | Remove one of two paths, introduce a cycle and break it. Compare each edit with recursive Datalog. |
 | [workers](workers.ec) | Lose a partition, retry it and duplicate a reply. Compare three CPU workers with Vulkan when available. Reuse a lookup table across two batches. |
