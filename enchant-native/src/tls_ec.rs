@@ -1069,7 +1069,10 @@ pub fn http_request_stream(
             return fail("ambiguous framing");
         }
 
-        let streaming = matches!(status, 200 | 206);
+        // OTP stream messages carry no status. A 206 without Content-Range
+        // would be reconstructed as 200, so deliver it with explicit status.
+        let streaming = status == 200 || (status == 206
+            && resp_headers.iter().any(|(key, _)| key == "content-range"));
         let headers = headers_to_httpc_list(&resp_headers);
         let send_start = || {
             let mut start = vec![Value::reference(rid), Value::keyword("stream_start"), headers.clone()];
@@ -1091,7 +1094,9 @@ pub fn http_request_stream(
             let reader = (&buf[hdr_end + 4..]).chain(StreamReader(&mut conn, &cancel));
             let result = read_response_body(
                 std::io::BufReader::new(reader), content_length, chunked,
-                max_body.unwrap_or(usize::MAX),
+                // A raw stream may be long-lived. Its non-streaming errors
+                // still need a bound before entering the actor mailbox.
+                max_body.unwrap_or(if streaming { usize::MAX } else { 16 * 1024 * 1024 }),
                 |bytes| {
                     // Bounded connector calls consume a complete response. Coalesce
                     // tiny chunks so they cannot amplify into millions of messages.

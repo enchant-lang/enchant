@@ -118,6 +118,10 @@
     (when (= 429 (:status reply)) (throttle! ctx reply))
     reply))
 
+(defn- full-response? [reply]
+  ;; These operations never request ranges or asynchronous submissions.
+  (and (= 200 (:status reply)) (nil? (get-in reply [:headers "content-range"]))))
+
 (defn- resolve! [c ctx query req project mode]
   (let [path (:path req) at (now)
         receipt {:context ctx :query query :ttl (:ttl c)}
@@ -134,7 +138,7 @@
                            (:db/id (obs/latest (d/db (:conn c)) ctx query at))))
                        start-id)
             reply (provider! c ctx req)]
-        (when-not (api/ok? reply)
+        (when-not (full-response? reply)
           (throw (ex-info "Provider read failed" {:status (:status reply) :reason (:error reply)})))
         (let [value (project (:body reply))]
           (when (nil? value) (throw (ex-info "Incomplete projection" {:reason :incomplete})))
@@ -189,19 +193,32 @@
   (let [r (resolve! c ctx query (assoc request :path path) project :prefer-cache)]
     [(:value r) (= :cache (:source r))]))
 
-(defn google-get
-  "Adapt Google provider URLs to the connector.keep GET contract. Preserve
-   opaque page tokens. Writes and credential handling stay inside the broker."
-  [service expected-scope]
+(defn- google-reader [fetch]
   (fn [url]
     (let [origin "https://www.googleapis.com"]
       (if (and (string? url) (str/starts-with? url (str origin "/"))
                (not (str/includes? url "#")))
-        (let [reply (api/get service (subs url (count origin)) {:expected-scope expected-scope})]
-          (if (api/ok? reply)
+        (let [reply (fetch (subs url (count origin)))]
+          (if (full-response? reply)
             {:ok (:body reply)}
             {:error {:status (or (:status reply) 0) :reason (:error reply)}}))
         {:error {:status 0 :reason :unexpected-origin}}))))
+
+(defn google-get
+  "Adapt Google URLs to connector.keep GET and preserve opaque page tokens."
+  [service expected-scope]
+  (google-reader (fn [path] (api/get service path {:expected-scope expected-scope}))))
+
+(defn- drive-reader [c ctx]
+  (google-reader
+    (fn [path]
+      (ec.runtime.process/with-lock (:lock c)
+        (fn []
+          (try (provider! c ctx {:method :get :path path})
+               (catch e
+                 (if (= 429 (:status (ex-data e)))
+                   {:status 429 :error :cooldown}
+                   (throw e)))))))))
 
 (defn drive-keep
   "One feed namespace per authorized account lifetime. Reopen the same
@@ -212,7 +229,7 @@
         account (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (pr-str [(:connection ctx)
                          (:scope ctx) (:grant-generation ctx)])) :lower)]
     {:conn (:conn c) :feed (drive/feed account)
-     :get (google-get (:service c) (second (:scope ctx)))
+     :get (drive-reader c ctx)
      :roots (fn [_] (mapv (fn [id] [:gdrive account id]) roots))}))
 
 (def calendar-busy

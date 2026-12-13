@@ -370,6 +370,8 @@
       (nil? route) {:error :unknown-service :message (str "no route named " route-name)}
       (not (contains? #{"get" "head" "post" "put" "patch" "delete"} op)) {:error :bad-method}
       (not (and (re-matches #"/[^\s#]*" path) (not (str/starts-with? path "//")))) {:error :bad-path}
+      (and (contains? req :max-bytes)
+           (not (and (int? (:max-bytes req)) (<= 0 (:max-bytes req))))) {:error :bad-limit}
       (not (policy/allowed? route op path))
       (do (events/emit! (assoc ev :verdict :deny :reason :path)) {:error :path-not-allowed})
       :else

@@ -22,6 +22,9 @@
       (assert (= 429 (:status (read "desk" "a" :refresh))))
       (assert (= :miss (:source (read "desk" "a" :cache-only))))
       (assert (= :cache (:source (read "desk" "b" :prefer-cache))))
+      (let [url "https://www.googleapis.com/drive/v3/files?pageToken=abc%2B"
+            get-page (:get (cc/drive-keep (session "desk") ["folder"]))]
+        (assert (= :cooldown (get-in (get-page url) [:error :reason]))))
       (assert (= 120000 (:retry-after-ms (read "desk" "c" :prefer-cache))))
       (assert (= 3 @calls))
       (assert (= :provider (:source (read "other" "a" :prefer-cache))))

@@ -38,7 +38,7 @@ Use a private Datom connection per trust boundary. Keep its session on the host 
 
 The default `:prefer-cache` returns a fresh projection or calls the provider. `:cache-only` checks permission and returns `:source :miss` when the projection is unavailable. `:refresh` calls the provider even on a hit. A successful read includes `:value`, `:source` (`:cache` or `:provider`), the observation ID, expiry, basis, evaluation time and a private receipt. Treat a miss as unknown. An empty vector can be a valid complete answer.
 
-Provider failures and refused reads throw. A failed refresh leaves prior evidence in place until expiry or invalidation. Use invalidation when a trusted notification makes that evidence obsolete. Historical queries are pure. Anyone with direct database access can see persisted data. Check current permission separately before releasing history.
+Provider failures and refused reads throw. An authorized refresh records a barrier before network I/O. If the refresh fails, the prior observation remains in history and current reads miss until a successful fetch. Use invalidation when a trusted notification makes that evidence obsolete. Historical queries are pure. Anyone with direct database access can see persisted data. Check current permission separately before releasing history.
 
 ## Add a provider
 

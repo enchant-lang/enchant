@@ -140,6 +140,21 @@
           (chunk fd (str "data: leak " (subs SECRET 0 10)))
           (chunk fd (str (subs SECRET 10) " end\n\n"))
           (ec.unix/write fd "0\r\n\r\n"))
+      (str/starts-with? path "/v1/frame/")
+      (ec.unix/write fd
+        (str "HTTP/1.1 " (cond (str/ends-with? path "error") "429 Busy"
+                                      (= path "/v1/frame/partial") "206 Partial Content"
+                                      :else "200 OK")
+             "\r\ncontent-type: application/json\r\n"
+             (case path
+               "/v1/frame/short" "content-length: 5\r\n\r\ntrue"
+               "/v1/frame/shorterror" "content-length: 5\r\n\r\ntrue"
+               "/v1/frame/ambiguous" "content-length: 4\r\ntransfer-encoding: chunked\r\n\r\n4\r\ntrue\r\n0\r\n\r\n"
+               "/v1/frame/missing" "transfer-encoding: chunked\r\n\r\n4\r\ntrue\r\n"
+               "/v1/frame/trailer" "transfer-encoding: chunked\r\n\r\n4\r\ntrue\r\n0\r\n"
+               "/v1/frame/close" "connection: close\r\n\r\ntrue"
+               "/v1/frame/fixed" "content-length: 4\r\n\r\ntrue"
+               "transfer-encoding: chunked\r\n\r\n2\r\ntr\r\n2\r\nue\r\n0\r\nx-test: done\r\n\r\n")))
       (= path "/v1/fail")
       (let [j "{\"error\":{\"type\":\"rate_limit_error\"}}"]
         (ec.unix/write fd (str "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 7\r\ncontent-length: "
@@ -416,6 +431,35 @@
 (let [r (api/post :fake "/v1/echo" {"n" 1})]
   (check "ec.io.api call works with the policy's uid grant"
          (and (= 200 (:status r)) (true? (get-in r [:body "key_ok"])) (= "{\"n\":1}" (get-in r [:body "body"])))))
+(let [read (fn [frame n] (api/get :fake (str "/v1/frame/" frame) {:max-bytes n}))]
+  (doseq [frame ["short" "shorterror" "ambiguous" "missing" "trailer"]]
+    (let [r (read frame 16)]
+      (check (str "reject incomplete or conflicting frame " frame)
+             (and (= :upstream (:error r)) (= :uncertain (:outcome r)) (nil? (:body r))))))
+  (doseq [frame ["chunked" "fixed" "close" "error"]]
+    (let [r (read frame 3) ok (read frame 4)]
+      (check (str "refuse oversized body " frame)
+             (and (= :upstream (:error r)) (= :too-large (:detail r)) (nil? (:body r))))
+      (check (str "allow exact body " frame)
+             (and (= (if (= frame "error") 429 200) (:status ok)) (true? (:body ok))))))
+  (doseq [bad [-1 2.5]]
+    (check "invalid byte budgets cannot bypass limits" (= :bad-limit (:error (read "fixed" bad))))))
+
+(let [ledger (access/open-ledger)
+      session (connected/session ledger :fake "framing" 1 60000)
+      operation {:id :fake/frame :revision 1
+                 :request (fn [frame] {:method :get :path (str "/v1/frame/" frame)})
+                 :project (fn [_ body] body)}]
+  (try
+    (doseq [frame ["partial" "short" "missing"]]
+      (check (str "incomplete data never enters the cache " frame)
+             (and (try (connected/read! session operation frame) false
+                       (catch e (= (if (= frame "partial") 206 :upstream)
+                                   (if (= frame "partial") (:status (ex-data e)) (:reason (ex-data e))))))
+                  (= :miss (:source (connected/read! session operation frame :cache-only))))))
+    (check "complete JSON can still enter the cache"
+           (true? (:value (connected/read! session operation "fixed"))))
+    (finally (d/close! ledger))))
 (check "ec.io.api refuses a route the uid does not hold" (= :not-granted (:error (api/get :nogrant "/x"))))
 
 (let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
