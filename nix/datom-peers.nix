@@ -7,6 +7,7 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = multi-* ]]; then exec ./bin/ec run concurrent_peer.ec; fi
     if [[ "$PHASE" = live-* ]]; then exec ./bin/ec run live_peer.ec; fi
     exec ./bin/ec run relay.ec
   '';
@@ -21,6 +22,7 @@ let
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
     cp ${../test/scripts/durable/relay.ec} relay.ec
+    cp ${../test/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
     cp ${../test/scripts/durable/live_peer.ec} live_peer.ec
     cd /var/lib/relay
     for id in node other; do
@@ -42,9 +44,9 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 ];
   };
-  nodes.follower = node;
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 ]; };
   testScript = ''
     from datetime import timedelta
     start_all()
@@ -114,8 +116,33 @@ in pkgs.testers.runNixOSTest {
         bridge(follower, "pull", "source", local)
         follower.wait_for_file(local, timeout=timedelta(seconds=30))
         follower.succeed("datom-fixture live-finish && grep -qx ok /var/lib/relay/verified-live-finish")
+    with subtest("independent edits, two-way merge and process takeover"):
+        for machine, remote_name in ((source, "follower"), (follower, "source")):
+            for role, host, path in (("serve", "0.0.0.0", "out"), ("pull", remote_name, "in")):
+                machine.succeed(
+                    f"systemd-run --unit=fact-{role} $(which datom-relay) {role} --concurrent "
+                    f"--stream tasks.1 --host {host} --port 4044 --socket {root}/{path}.sock "
+                    f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
+                )
+            machine.wait_for_open_port(4044)
+            machine.wait_for_file(f"{root}/in.sock", timeout=timedelta(seconds=30))
+
+        def launch(machine: QemuMachine, phase: str) -> None:
+            machine.succeed(f"systemd-run --unit={phase} $(which datom-fixture) {phase}")
+            machine.wait_for_file(f"{root}/{phase}", timeout=timedelta(seconds=45))
+
+        launch(source, "multi-blue")
+        launch(follower, "multi-green")
+        source.succeed("systemctl kill -s KILL multi-blue.service")
+        source.wait_until_succeeds("! systemctl is-active --quiet multi-blue.service")
+        source.succeed(f"rm -f {root}/out.sock")
+        launch(source, "multi-resolve")
+        follower.succeed("systemctl kill -s KILL multi-green.service")
+        follower.wait_until_succeeds("! systemctl is-active --quiet multi-green.service")
+        follower.succeed("datom-fixture multi-takeover && grep -qx ok /var/lib/relay/multi-takeover")
     with subtest("finish from verified frames after source loss"):
         source.crash()
+        follower.succeed("datom-fixture multi-alone && grep -qx ok /var/lib/relay/multi-alone")
         follower.succeed("datom-fixture finish && grep -qx ok /var/lib/relay/verified-finish")
   '';
 }

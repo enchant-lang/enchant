@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-stream TLS bridge for datom.dbsp.transfer. No database or grant access."""
+"""Single-stream TLS bridge for ordered projections or concurrent facts. No database or grant access."""
 import argparse
 from contextlib import contextmanager
 import os
@@ -12,8 +12,10 @@ import sys
 import time
 
 PROTOCOL = "datom-projection/1"
+CONCURRENT = "datom-concurrent/1"
 FRAME = 1024 * 1024
 STREAM = re.compile(rb"[A-Za-z0-9_.-]{1,128}")
+FACT = re.compile(rb"([A-Za-z0-9_.-]{1,128})/(heads|[a-f0-9]{64})\n")
 REQUEST = re.compile(rb"([A-Za-z0-9_.-]{1,128})/(0|[1-9][0-9]{0,18})/([1-9][0-9]?)\n")
 
 
@@ -23,7 +25,7 @@ def credentials(args):
     server = args.role == "serve"
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-    ctx.set_alpn_protocols([PROTOCOL])
+    ctx.set_alpn_protocols([args.protocol])
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     pem = args.peer.read_text("ascii")
@@ -55,7 +57,13 @@ def receive(sock, cap, deadline):
     raise ValueError("frame too large")
 
 
-def request(sock, stream, deadline):
+def request(sock, stream, deadline, protocol=PROTOCOL):
+    if protocol == CONCURRENT:
+        data = receive(sock, 194, deadline)
+        match = FACT.fullmatch(data)
+        if not match or match[1] != stream:
+            raise ValueError("fact request refused")
+        return data
     data = receive(sock, 160, deadline)
     match = REQUEST.fullmatch(data)
     if (not match or match[1] != stream or int(match[2]) > 2**63 - 1
@@ -81,16 +89,16 @@ def relay(client, args):
     if server:
         remote = client
     else:
-        query = request(client, args.stream, deadline)
+        query = request(client, args.stream, deadline, args.protocol)
         remote = socket.create_connection((args.host, args.port), timeout=remaining(deadline))
     with remote:
         remote.settimeout(remaining(deadline))
         with ctx.wrap_socket(remote, server_side=server,
                              server_hostname=None if server else args.host) as tls:
-            if tls.selected_alpn_protocol() != PROTOCOL or tls.getpeercert(binary_form=True) != pin:
+            if tls.selected_alpn_protocol() != args.protocol or tls.getpeercert(binary_form=True) != pin:
                 raise ssl.SSLError("peer refused")
             if server:
-                query = request(tls, args.stream, deadline)
+                query = request(tls, args.stream, deadline, args.protocol)
                 with socket.socket(socket.AF_UNIX) as local:
                     local.settimeout(remaining(deadline))
                     local.connect(str(args.socket))
@@ -123,7 +131,9 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     for name in ("socket", "cert", "key", "peer"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--concurrent", action="store_true", help="exchange concurrent facts for this key only")
     args = parser.parse_args()
+    args.protocol = CONCURRENT if args.concurrent else PROTOCOL
     if not STREAM.fullmatch(args.stream) or not 1 <= args.port <= 65535:
         parser.error("invalid stream or port")
     parent = args.socket.parent.stat()

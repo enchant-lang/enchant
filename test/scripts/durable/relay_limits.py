@@ -64,3 +64,14 @@ output = Sender([])
 relay["exchange"](Sender([b"YW", b"Jj", b"\n"]), output, b"desk/0/1\n", time.monotonic() + 2)
 check.assertEqual(output.sent, [b"YWJj\n"])
 print("Relay stream, position, size, timeout and incomplete response checks passed")
+
+def fact(body):
+    with incoming(body) as sock:
+        return relay["request"](sock, b"desk", time.monotonic() + 1, relay["CONCURRENT"])
+
+
+for body in (b"desk/heads\n", b"desk/" + b"0" * 64 + b"\n"):
+    check.assertEqual(fact(body), body)
+    check.assertRaises(ValueError, parse, body)
+for body in (b"desk/0/1\n", b"other/heads\n", b"desk/heads\r\n", b"desk/" + b"a" * 63 + b"\n"):
+    check.assertRaises(ValueError, fact, body)
