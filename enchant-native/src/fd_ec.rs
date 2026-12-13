@@ -9,7 +9,8 @@ use crate::value::{HeapPayload, Value};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::ThreadId;
 
 fn resource<T: Send + Sync + 'static>(v: Option<&Value>) -> Result<&T, String> {
     match v.and_then(Value::as_heap).map(|h| &h.payload) {
@@ -71,14 +72,61 @@ pub fn crc32_update(prev: u32, data: &[u8]) -> u32 {
     !crc
 }
 
-fn new_lock() -> Value {
-    Value::alloc(HeapPayload::Resource(Arc::new(Mutex::new(()))))
+// ── reentrant locks ─────────────────────────────────────────────────────────
+
+struct ReLock {
+    state: Mutex<(Option<ThreadId>, usize)>,
+    cv: Condvar,
 }
 
+impl ReLock {
+    fn acquire(&self) {
+        let me = std::thread::current().id();
+        let mut st = self.state.lock().unwrap();
+        loop {
+            match st.0 {
+                None => {
+                    *st = (Some(me), 1);
+                    return;
+                }
+                Some(owner) if owner == me => {
+                    st.1 += 1;
+                    return;
+                }
+                Some(_) => st = self.cv.wait(st).unwrap(),
+            }
+        }
+    }
+
+    fn release(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.1 = st.1.saturating_sub(1);
+        if st.1 == 0 {
+            st.0 = None;
+            self.cv.notify_one();
+        }
+    }
+}
+
+fn new_lock() -> Value {
+    Value::alloc(HeapPayload::Resource(Arc::new(ReLock {
+        state: Mutex::new((None, 0)),
+        cv: Condvar::new(),
+    })))
+}
+
+// Nested transactions on the same thread may use the same handle.
+// The resource belongs to the Enchant value, including across error exits.
 pub fn with_lock<R>(lock: &Value, f: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
-    let _guard = resource::<Mutex<()>>(Some(lock))?
-        .lock()
-        .map_err(|_| "poisoned lock")?;
+    struct Guard<'a>(&'a ReLock);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+    let l = resource::<ReLock>(Some(lock))?;
+    l.acquire();
+    let _guard = Guard(l);
     f()
 }
 
@@ -239,7 +287,7 @@ mod tests {
     #[test]
     fn lock_released_on_error() {
         let l = new_lock();
-        let r: Result<(), String> = with_lock(&l, || Err("boom".into()));
+        let r: Result<(), String> = with_lock(&l, || with_lock(&l, || Err("boom".into())));
         assert!(r.is_err());
         let ok = std::thread::spawn(move || with_lock(&l, || Ok(1)))
             .join()
