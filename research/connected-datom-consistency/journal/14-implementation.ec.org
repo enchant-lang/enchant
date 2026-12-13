@@ -104,3 +104,24 @@ inference. Admission limits are 32 changed keys, 256 distinct values per
 side per key and support 10000. Fall back to fresh evaluation outside the
 qualified subset. The snapshot is whole-state, so its cost scales with the
 view. The join is movable independently of the underlying database.
+
+* 5. Rechecking the right to see the result
+
+=ec run examples/datom-live/authorized-work.ec= uses the existing broker
+binding, scoped operation catalog and receipt graph. One owner per channel
+binds an authoritative policy token including coverage. A projection runs
+between checks. Repeat the exact graph with dispatch budgets of zero and
+check proofs, rows, policy and current basis before returning only selected
+public root identifiers. Send differences plus a full replacement for gap
+recovery. Keep the watermark through offline expiry. Use a fresh authenticated
+channel for a new principal or policy. A stale resolver breaks this contract.
+A disconnected reader can retain bytes it previously obtained.
+
+The first fixture was busy and the expectation was free. That mismatch
+failed. With a free slot, both tasks appeared with four calls, zero warm
+and one refresh. Revocation during projection withdrew both before release.
+PR 73 finite paired-secret checks passed for the returned frame with a
+fixed clock. A seeded debug field leaked and was detected. Time and traffic
+remain out of scope. The ignored CRM replay separately passed 24 histories,
+its failing control and a four-way restart join. Keep external writes on
+ec.io.api.effect and reconcile uncertain outcomes independently.
