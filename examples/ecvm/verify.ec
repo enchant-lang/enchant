@@ -1,4 +1,4 @@
-(ns verify (:require [client :as c] [clojure.string :as str]))
+(ns verify (:require [ecvm.workspace :as c] [clojure.string :as str]))
 (def request {:op "launch" :request "integration" :count 16})
 (def ids (c/api request))
 (assert (= 16 (count ids)))

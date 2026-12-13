@@ -4,7 +4,8 @@ set -euo pipefail
 host=${ECVM_BUILD_HOST:-beam-build-station}
 pkg=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$pkg/../.." && pwd)
-bin=$repo/enchant-native/target/release/enchant-native
+bin=${ECVM_NATIVE_BIN:-$repo/enchant-native/target/release/enchant-native}
+[[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]]
 test -x "$bin"
 if [[ $# == 0 ]]; then
     release=$(ssh "$host" 'umask 077; mkdir -p ~/ecvm; mktemp -d ~/ecvm/stage.XXXXXXXX')
@@ -15,7 +16,8 @@ fi
 [[ $release =~ ^/[a-zA-Z0-9_./-]+$ ]]
 dest=$host:$release
 ssh "$host" "cd $release && mkdir -p bin init/ecvm share/enchant-native/{src,packages}"
-rsync -a "$bin" "$dest/bin/"
+rsync -aL "$bin" "$dest/bin/enchant-native"
+rsync -a --exclude .enchant-cache "$pkg/workspace" "$dest/"
 rsync -a --exclude native/ --exclude __pycache__ "$repo/priv" "$dest/share/enchant-native/"
 rsync -a "$repo/src/ec" "$repo/src/enchant" "$dest/share/enchant-native/src/"
 (cd "$repo"; rsync -aR packages/{auth,datom,ui}/src "$dest/share/enchant-native/")

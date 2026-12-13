@@ -1,4 +1,4 @@
-(ns agents (:require [client :as c]))
+(ns agents (:require [ecvm.workspace :as c]))
 
 (defn save! [folder row]
   (let [id (get row "id")

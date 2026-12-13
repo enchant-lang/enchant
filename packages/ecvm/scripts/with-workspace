@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Run one local client against a private, pre-staged workspace. The client
+# retains stdin and stdout. Only project/ and config.json cross SSH.
+set -euo pipefail
+umask 077
+host=${ECVM_BUILD_HOST:?set ECVM_BUILD_HOST to a trusted SSH alias}
+release=${ECVM_BUILD_RELEASE:-}
+[[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]] || exit 2
+[[ -z $release || $release =~ ^/[A-Za-z0-9_./-]+$ ]] || exit 2
+stage=$(realpath "${1:?expected a staging directory}")
+shift
+[[ $# -gt 0 && -d $stage/project && -f $stage/config.json ]] || exit 2
+tmp=$(mktemp -d)
+export ECVM_SESSION=$tmp/session
+remote=.cache/ecvm-workspaces/$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+cleanup() {
+    if [[ -n ${pid:-} ]]; then
+        exec 8>&-
+        wait "$pid" || true
+    fi
+    if [[ -n ${created:-} ]]; then
+        ssh -n "$host" "rm -rf -- $remote" || true
+    fi
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+ip=$(ssh -n "$host" "set -e; umask 077; mkdir -p ~/.cache/ecvm-workspaces; mkdir $remote; tailscale ip -4")
+created=yes
+[[ $ip =~ ^[0-9.]+$ ]] || exit 2
+rsync -aq --safe-links "$stage/config.json" "$stage/project" "$host:$remote/" </dev/null
+secret=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+cmd="set -eu; cd $remote; export ECVM_RELEASE=${release:-\$HOME/ecvm/current}; cp -r \"\$ECVM_RELEASE/workspace/.\" .; exec bash prepare $ip"
+coproc SERVER { exec ssh -T "$host" "$cmd"; }
+pid=$SERVER_PID
+exec 8>&${SERVER[1]} 9<&${SERVER[0]}
+writefd=${SERVER[1]}
+exec {writefd}>&-
+echo "$secret" >&8
+read -r -t 600 ready port <&9
+[[ $ready == READY && $port =~ ^[0-9]+$ ]]
+echo "http://$ip:$port/#$secret" >"$ECVM_SESSION"
+"$@" 8>&- 9<&-
