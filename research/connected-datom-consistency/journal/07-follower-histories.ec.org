@@ -1,0 +1,135 @@
+#+title: Can two followers at the same position disagree?
+#+date: 2026-12-13
+
+* A counterexample
+
+A contact chose the morning slot. One calendar history starts busy,
+the other starts free. Both histories record the same update at position
+two and the same observations through sixteen. Their current answers
+and last patches agree. A replay of the first decision still gives
+different results. A comparison of position numbers or current rows
+would let either store resume at seventeen.
+
+The [[file:../../../test/ec/datom/publisher_test.ec][fork regression]] builds precisely this case with different text at the
+first position. It compares the equal join states, attempts to deliver
+the next page and checks that the divergent follower stays at sixteen.
+A second case changes just the last patch in a page. No earlier patch
+from that page can be installed before the content check succeeds.
+
+* What the receiver can establish
+
+[[file:../../../packages/datom/src/datom/dbsp/replica.ec][The projection log]] stores a SHA-256 digest with each new receipt. The
+initial input is the vector of the domain string =datom.join.prefix.v1=
+and stream ID. Each subsequent digest covers the preceding lowercase
+hex digest, logical position, ordered left edits and ordered right edits.
+The encoder uses Enchant term vectors. Each side is sorted by ID.
+A deletion has one field, the key. A replacement has two fields, the
+key and its projected value. The row ID must equal its key. A fixture
+pins the exact first two hashes and reverses map insertion order.
+
+This covers the ordered projected changes. It deliberately excludes the
+source's private approval metadata. A host must give a new authority a
+new stream. The digest cannot authenticate a peer, establish a current
+permission or elect a leader.
+
+=committed-page!= exports the start and end digests with at most 64
+patches. =accept-page!= obtains a synced local basis, checks its starting
+history, validates the sequence and recomputes the final digest. Then
+each patch enters the ordinary durable writer. Receipts make interrupted
+pages retryable. The returned position is sampled after sync. Callers
+can request an explicit minimum from =recover= before using a view.
+A high position advertised by a peer does not mean all its patches
+have arrived.
+
+Old receipts without a chain remain readable. Their descendants cannot
+establish the missing part of the history. Verified delivery requires
+a fresh reviewed stream. The compatibility fixture checks both paths.
+
+* An encoding trap
+
+In the live REPL, encoding a vector containing =:nil= produced the same
+bytes as a vector containing nil. Nested =:false= and =:true= returned
+as booleans. The DB slot round trip reproduced all three cases. Accepting
+these as ordinary projected values would change the result on restart.
+The writer refuses these keywords and checks the partition round trip.
+Plain strings remain available. This guard covers the bounded projection
+protocol. A general term-codec migration would affect other readers.
+
+* Two guests on build
+
+The [[file:../../../nix/datom-peers.nix][NixOS test]] starts a source and a follower on separate guest disks. Each
+creates certificates and private keys locally. The driver exchanges public
+certificates. The [[file:../../../test/scripts/durable/peer.py][fixture transport]] pins both peers, requires TLS 1.3,
+limits frames to 1 MiB and serves one fixed synthetic stream. It writes
+a complete frame before replacing a page file. The transport is test
+infrastructure. Deployments must supply authenticated delivery and
+authorize the stream before the Enchant cluster decoder sees any bytes.
+
+The source uses the real DBSP publisher to produce 18 changes. We
+reject another server identity with the same host name, another client,
+a request outside the stream and a truncated response. Then we deliver
+a later page first. The follower refuses the gap. The [[file:../../../test/scripts/durable/relay.ec][relay fixture]]
+pauses inside the acceptance loop after the third synced patch. The
+driver crashes the follower, boots its disk again, clears staged pages,
+and retrieves replacements from the source. It replays the first page
+and checkpoints at sixteen. After the source VM stops, the follower
+finishes from staged pages. It verifies a move, retraction, exact replay
+and conflicting retry against its durable state.
+
+The first run hit an empty executable path in the background service.
+Pinning Bash and coreutils in the wrapper let the service reach the
+intended crash boundary. A separate process test kills the same paused
+writer without booting a guest.
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+* Qualification on 13 December
+
+The exact packaged runtime from =8ec16a869= ran the =075bed06e= guest
+test on build. The two identity refusals, stream refusal and short frame
+all passed. The interrupted accept and replay subtest took 20.81 seconds
+including guest restart. Completion after source loss took 0.66 seconds.
+These are integration test timings. The second guest reads its own
+durable store and the pages it already received. It has no permission
+to become a publisher.
+
+The private mock CRM repository at =14c681d= compared two followers,
+one using individual commits and one decoding and accepting whole pages.
+The independent formula checks every joined contact. Both followers
+agreed at 16, 32, 48 and 64 through successive publisher handoffs.
+Replaying the full 64-position frame also retained position 64. This
+frame was 626,049 bytes including the newline. The end-to-end run took
+67,311 ms at 65,936 KiB peak including repeated syncs, oracle checks,
+reopens, wire encoding and three stores. A transport needs a separate
+byte limit. The count of edits alone cannot predict frame size.
+
+Four single-guest power cuts and all four guest disk exhaustion cases
+passed on the same runtime. The 11 runtime and reactive checks ran on
+build. Two browser tests, Chromium WASM and four device readbacks passed
+on work. A veto left the device output unchanged.
+
+The packaged headless gate ran the 60 files at =8ec16a869= plus the
+independent byte and directory readers, 1,260 replay restarts, offline
+restore, 16 process kills, 77 syscall deaths and 32 injected errors.
+I reran the strengthened publisher compatibility tests and the interrupted
+page acceptance harness at =075bed06e= with that package. All passed.
+The 1 GiB workload checked 32,768 rows in 7,551 ms after reopening.
+One changed row wrote 8,869 bytes at checkpoint.
+The 16,777,216-page sparse fixture reopened after four rounds of scattered
+updates. Its single middle edit wrote 27,373 bytes. Journal 05 describes
+the real allocation and the sparse gap.
+
+* Release decision
+
+The transport checks exercise test identities in two guests sharing
+one physical host. The deployment still needs an authenticated channel
+with production credential rotation and a fenced writer across independent
+failure domains. A follower with verified pages may recover private data.
+It cannot issue grants or act on behalf of a failed owner.
+
+Physical power loss, a populated terabyte on the deployment storage and
+live vault and provider exercises with consenting test accounts remain
+open. The current builder's entire volume is smaller than one terabyte.
+Reconcile old native stores against trusted records before migration.
