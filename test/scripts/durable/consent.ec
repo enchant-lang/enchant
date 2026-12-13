@@ -38,6 +38,10 @@
       (do
         (assert (= a (log/handoff! ledger stream 0 nil "a")))
         (assert (= 1 (replica/publish! ledger stream 1 a tick)))
+        ;; Recover the former publisher from a snapshot and its successor
+        ;; from the WAL. Losing the WAL would resurrect the former publisher.
+        (when (= "paged-ranges" (ec.sys/env "STORE_KIND"))
+          (durable/checkpoint! (:store ledger)))
         (assert (= b (log/handoff! ledger stream 1 a "b")))
         (wait-for-kill root))
       (let [basis (d/basis-t (d/db ledger))
@@ -100,3 +104,6 @@
               (assert (:error res))
               (assert (zero? @calls)))))))
     (finally (d/close! ledger))))
+
+(when (= "recover" (ec.sys/env "PHASE"))
+  (ec.io.fs/write (str (ec.sys/env "STORE_DIR") "/verified") (ec.sys/env "SCENARIO")))

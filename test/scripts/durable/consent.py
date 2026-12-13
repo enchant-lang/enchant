@@ -27,6 +27,8 @@ def check(kind, scenario):
             if proc.returncode != -signal.SIGKILL:
                 raise RuntimeError(f"unexpected writer exit {proc.returncode}")
         subprocess.run(command, env=dict(env, PHASE="recover"), check=True, timeout=45)
+        if (Path(directory) / "verified").read_text() != scenario:
+            raise RuntimeError("missing recovery receipt")
         print(kind, scenario, "survived SIGKILL")
 
 

@@ -41,6 +41,7 @@
         default = enchant;
         inherit enchant;
         datom-qualification = import ./nix/datom-qualification.nix { inherit pkgs enchant; };
+        datom-publisher-power = import ./nix/datom-publisher-crash.nix { inherit pkgs enchant; };
         artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
         command-executor = import ./nix/command-executor.nix { inherit pkgs; };
       };
