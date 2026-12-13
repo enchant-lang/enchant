@@ -30,7 +30,8 @@ cat >src/read.ec <<'EOF'
 (d/close conn)
 EOF
 "$prev/bin/ec" run src/read.ec
-"$current/bin/ec" migrate --to native-v1 --apply src/read.ec
+"$current/bin/ec" migrate --apply
+"$current/bin/ec" migrate --check
 grep -q 'datom.wal' src/read.ec
 EC_TEST_APPEND=1 "$current/bin/ec" run src/read.ec
 echo 'WAL upgrade passed'

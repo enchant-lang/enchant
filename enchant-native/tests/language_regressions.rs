@@ -9,6 +9,7 @@ fn run(src: &str) -> String {
     let file = dir.join("t.ec");
     std::fs::write(&file, src).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_enchant-native"))
+        .env("ENCHANT_CORE_BL", concat!(env!("CARGO_MANIFEST_DIR"), "/../priv/boot/core.bl"))
         .args(["run", file.to_str().unwrap()])
         .output()
         .expect("run enchant-native");
@@ -32,13 +33,13 @@ fn format_honours_width_flags_and_precision() {
 
 #[test]
 fn count_of_bytes_is_their_length_and_strings_count_characters() {
-    let out = run(r#"(println (count (ec.bytes/pack [:u8 1 :u8 2 :u32 3])) (count "héllo"))"#);
+    let out = run(r#"(println (count (ec.data.bytes/pack [:u8 1 :u8 2 :u32 3])) (count "héllo"))"#);
     assert_eq!(out.trim(), "6 5");
 }
 
 #[test]
 fn from_iolist_realizes_lazy_sequences() {
-    let out = run("(println (ec.bytes/size (ec.bytes/from-iolist (map (fn [i] (ec.bytes/pack [:u64 i])) (range 4)))))");
+    let out = run("(println (ec.data.bytes/size (ec.data.bytes/from-iolist (map (fn [i] (ec.data.bytes/pack [:u64 i])) (range 4)))))");
     assert_eq!(out.trim(), "32");
 }
 
@@ -55,8 +56,8 @@ fn threading_inside_map_and_set_literals_survives_promotion() {
 
 #[test]
 fn struct_pack_round_trips() {
-    let out = run("(let [b (ec.bytes/pack [:u32 7 :u64 -1 :u16 513 :pad-to 16])]\n\
-                   (println (ec.bytes/size b) (ec.bytes/unpack b 0 [:u32 :u64 :u16]) (ec.bytes/i32 b 4)))");
+    let out = run("(let [b (ec.data.bytes/pack [:u32 7 :u64 -1 :u16 513 :pad-to 16])]\n\
+                   (println (ec.data.bytes/size b) (ec.data.bytes/unpack b 0 [:u32 :u64 :u16]) (ec.data.bytes/i32 b 4)))");
     assert_eq!(out.trim(), "16 [7 -1 513] -1");
 }
 

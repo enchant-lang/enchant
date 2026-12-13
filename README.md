@@ -74,13 +74,32 @@ Smell changes the import. It never converts a database.
 
 ## Upgrade imports with Smell
 
-Run in the downstream project root using the newly built CLI on PATH.
-Replace `src` with your source directories or omit it to use manifest paths.
+Run `ec migrate` in a project to review imports for the installed Enchant
+version. Local Cargo builds show the Git revision alongside the version.
+You can start in a subdirectory. Smell uses the nearest manifest's `:paths`.
+
+When an execution command detects pending changes it stops before running
+the program (exit 3). With `--json`, read the diagnostic on stderr and use
+its `review` argument list. Help and explicit migration remain available.
+
+On a clean named Git branch with a tracked manifest at the repository root,
+the preview offers `ec migrate --commit PLAN`. Copy the full command after
+review, or use the `accept` array from `ec migrate --json`. It makes one local
+commit, runs ordinary Git hooks and never pushes. Run the original command
+again yourself. Undo a committed migration with `git revert COMMIT`.
+
+If the project changes, review again. If Git reports an interrupted migration,
+inspect `git status`, `git log` and the reported `smell-pending` journal. Its first
+field is the original HEAD. Compare the listed paths against that revision
+and preserve later edits before clearing the journal.
+
+For file-only work or a dirty checkout, select the source paths explicitly.
+The following commands preview, edit without committing, then check the result.
 
 ```sh
-ec migrate --to native-v1 src
-ec migrate --to native-v1 --apply src
-ec migrate --to native-v1 --check --json src
+ec migrate src
+ec migrate --apply src
+ec migrate --check --json src
 ec gate --json src
 ```
 

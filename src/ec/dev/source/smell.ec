@@ -1166,6 +1166,6 @@
   ([path source] (ec.dev.source.smell/transform-source path source false)))
 
 (defn migrate
-  "Preview native-v1 namespace and member changes without loading the program."
+  "Preview namespace and member changes without loading the program."
   ([source] (migrate "source.ec" source))
   ([path source] (ec.dev.source.smell/transform-source path source true)))

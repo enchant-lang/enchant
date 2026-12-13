@@ -45,26 +45,28 @@
       };
       checks.${system}.native = enchant;
 
-      devShells.${system}.connections = pkgs.mkShell {
-        packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
-      };
-      devShells.${system}.default = pkgs.mkShell {
-        packages = [
-          rustPkgs.cargo
-          rustPkgs.rustc
-          rustPkgs.rustfmt
-          rustPkgs.clippy
-          pkgs.pkg-config
-          pkgs.python3
-        ];
-        shellHook = ''
-          if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            if [ "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".githooks" ]; then
-              git config --local core.hooksPath .githooks
+      devShells.${system} = {
+        connections = pkgs.mkShell {
+          packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
+        };
+        default = pkgs.mkShell {
+          packages = [
+            rustPkgs.cargo
+            rustPkgs.rustc
+            rustPkgs.rustfmt
+            rustPkgs.clippy
+            pkgs.pkg-config
+            pkgs.python3
+          ];
+          shellHook = ''
+            if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+              if [ "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".githooks" ]; then
+                git config --local core.hooksPath .githooks
+              fi
             fi
-          fi
-        '';
-      };
+          '';
+        };
 
+      };
     };
 }

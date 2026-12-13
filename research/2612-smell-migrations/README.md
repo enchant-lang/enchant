@@ -1,5 +1,9 @@
 # Smell and the first command after an Enchant upgrade
 
+[Post-merge roster](ROSTER.md)
+
+**Implementation update.** The command is now `ec migrate`. It selects the installed build. A clean project preview supplies `ec migrate --commit PLAN`. Named targets and the longer acceptance syntax below are historical design examples.
+
 December 2026 · Research proposal · Baseline `fbdc2576b` on `feat/native-smell-cutover`
 
 ## Abstract

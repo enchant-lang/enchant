@@ -16,8 +16,8 @@ cat > sample.ec <<'EC'
 (ns example (:require [deodorant :as s]))
 (assert (= "(if-not p a b)" (:source (s/fix-source (s/all-rules) "(if (not p) a b)"))))
 EC
-"$ec" migrate --to native-v1 --apply sample.ec
-"$ec" migrate --to native-v1 --check sample.ec
+"$ec" migrate --apply sample.ec
+"$ec" migrate --check sample.ec
 grep -F 's/fix-forms-source' sample.ec
 "$ec" run sample.ec
 "$ec" ask doc ec.dev.source.smell/fix-source --json | python3 -c 'import json,sys; assert "ec.dev.source.smell/fix-source" in str(json.load(sys.stdin))'

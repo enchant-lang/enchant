@@ -9,7 +9,7 @@ use crate::macro_eval::EvalRuntime;
 use std::env;
 use std::path::Path;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("EC_BUILD_VERSION");
 
 const EMBEDDED_CLOJURE_STRING: &str = include_str!("../../priv/enchant/clojure/string.ec");
 const EMBEDDED_SURFACE_BL: &str = include_str!("../../packages/ui/src/ui/render/engine/surface.bl");
@@ -254,7 +254,7 @@ pub fn render_man_page(cli: &str) -> String {
     use crate::value::Value;
     call_cli_str(
         "ec.dev.tools.cli/render-man-page",
-        &[Value::string(cli), Value::string(VERSION)],
+        &[Value::string(cli), Value::string(env!("CARGO_PKG_VERSION"))],
     )
     .unwrap_or_else(|e| format!(".\\\" error: {}\n", e))
 }

@@ -9,23 +9,37 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+#[path = "upgrade.rs"]
+pub(crate) mod upgrade;
 type Result<T> = std::result::Result<T, String>;
 
 fn json(s: &str) -> String {
     format!("\"{}\"", crate::cli::json_escape(s))
 }
 fn collect(p: &Path, files: &mut BTreeSet<PathBuf>, explicit: bool) -> Result<()> {
+    collect_inner(p, files, explicit, false, p)
+}
+fn collect_inner(
+    p: &Path,
+    files: &mut BTreeSet<PathBuf>,
+    explicit: bool,
+    strict: bool,
+    root: &Path,
+) -> Result<()> {
     let meta = p
         .symlink_metadata()
         .map_err(|e| format!("{}: {e}", p.display()))?;
     if meta.is_symlink() {
-        return if explicit {
+        return if explicit || strict {
             Err(format!("refusing symlink {}", p.display()))
         } else {
             Ok(())
         };
     }
     if meta.is_dir() {
+        if strict && p != root && p.join(".git").exists() {
+            return Err(format!("nested repository {}", p.display()));
+        }
         for e in fs::read_dir(p).map_err(|e| e.to_string())? {
             let e = e.map_err(|e| e.to_string())?;
             let name = e.file_name();
@@ -38,7 +52,7 @@ fn collect(p: &Path, files: &mut BTreeSet<PathBuf>, explicit: bool) -> Result<()
             {
                 continue;
             }
-            collect(&e.path(), files, false)?;
+            collect_inner(&e.path(), files, false, strict, root)?;
         }
     } else if meta.is_file() && literate::is_source_file(p) {
         files.insert(p.canonicalize().map_err(|e| e.to_string())?);
@@ -455,6 +469,7 @@ fn undo(id: &str) -> Result<Vec<Change>> {
 pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
     let (mut apply, mut check, mut structured, mut version, mut receipt) =
         (false, false, false, None, None);
+    let mut expected = None;
     let mut paths = vec![];
     let mut it = args.iter();
     while let Some(s) = it.next() {
@@ -462,12 +477,37 @@ pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
             "--apply" => apply = true,
             "--check" => check = true,
             "--json" => structured = true,
+            "--commit" if cmd == "migrate" => {
+                expected = Some(
+                    it.next()
+                        .ok_or("run ec migrate first, then use --commit PLAN")?
+                        .as_str(),
+                );
+            }
             "--to" if cmd == "migrate" => {
-                version = Some(it.next().ok_or("--to requires native-v1")?.as_str())
+                version = Some(
+                    it.next()
+                        .ok_or("--to requires a version. Omit --to for the installed version")?
+                        .as_str(),
+                )
             }
             "--undo" => receipt = Some(it.next().ok_or("--undo requires a receipt")?),
             flag if flag.starts_with('-') => return Err(format!("unknown flag {flag}")),
             _ => paths.push(s.clone()),
+        }
+    }
+    let project = cmd == "migrate" && paths.is_empty() && receipt.is_none();
+    if expected.is_some() {
+        if !project || check || apply {
+            return Err("use ec migrate --commit PLAN alone".into());
+        }
+        apply = true;
+    }
+    if project {
+        if let Some(m) =
+            tasks::discover_manifest(&std::env::current_dir().map_err(|e| e.to_string())?)
+        {
+            std::env::set_current_dir(m.parent().unwrap()).map_err(|e| e.to_string())?;
         }
     }
     if check && apply {
@@ -481,10 +521,17 @@ pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
         changes = undo(id)?;
         apply = true;
     } else {
-        if cmd == "migrate" && version != Some("native-v1") {
-            return Err("expected --to native-v1".into());
+        if cmd == "migrate" && version.is_some_and(|v| v != "native-v1" && v != crate::cli::VERSION)
+        {
+            return Err(format!(
+                "this build targets {}. Run ec migrate without --to",
+                crate::cli::VERSION
+            ));
         }
-        for path in files(&paths)? {
+        for mut path in files(&paths)? {
+            if project {
+                path = path.canonicalize().map_err(|e| e.to_string())?;
+            }
             let before = fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let after = smell::transform(&path, &before, cmd == "migrate")
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -497,7 +544,17 @@ pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
             }
         }
     }
-    let receipt = if apply && !changes.is_empty() {
+    let mut fields = String::new();
+    if cmd == "migrate" {
+        fields = format!(r#","version":{}"#, json(crate::cli::VERSION));
+        if !structured {
+            println!("Enchant {}", crate::cli::VERSION);
+        }
+        if (project && !check && !apply) || expected.is_some() {
+            fields.push_str(&upgrade::review(&changes, expected, structured)?);
+        }
+    }
+    let receipt = if apply && expected.is_none() && !changes.is_empty() {
         Some(commit(&changes)?)
     } else {
         None
@@ -516,7 +573,7 @@ pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
             .collect::<Vec<_>>()
             .join(",");
         println!(
-            r#"{{"changed":{},"applied":{},"receipt":{},"files":[{}]}}"#,
+            r#"{{"changed":{},"applied":{},"receipt":{},"files":[{}]{fields}}}"#,
             changes.len(),
             apply,
             receipt

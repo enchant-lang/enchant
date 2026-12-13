@@ -42,7 +42,7 @@ Import `[ui.catalog :as part]` and call `part/defpart`. The runtime reserves
 `ui.catalog/defpart` defines a reusable component and registers its examples.
 Use `ui.components` for compound views and `ui.patterns` for interactions.
 
-Run `ec migrate --to native-v1` to preview changes. The old kit and controls
+Run `ec migrate` to preview changes. The old kit and controls
 both defined `button`, `badge`, `field`, `divider` and `skeleton`. Kit calls
 become `ui.controls/styled-button`, `styled-badge`, `styled-field`,
 `styled-divider` and `styled-skeleton`. Existing `ui.controls` calls retain

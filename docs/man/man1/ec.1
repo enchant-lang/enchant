@@ -553,7 +553,7 @@ Examples:
 .RE
 .TP
 .B ec fix [\-\-apply | \-\-check] [\-\-json] [paths...]
-Smell parses source without executing it. Review the preview, then repeat with \-\-apply. Use \-\-check in CI to fail on pending changes.
+Smell parses source without executing it. Run ec migrate to preview the installed version. Copy the suggested commit command or use \-\-apply to edit without Git. Use \-\-check in CI to fail on pending changes.
 .RS
 .TP
 .B \-\-apply
@@ -577,12 +577,12 @@ Examples:
 .fi
 .RE
 .TP
-.B ec migrate \-\-to native\-v1 [\-\-apply | \-\-check] [\-\-json] [paths...]
-Smell parses source without executing it. Review the preview, then repeat with \-\-apply. Use \-\-check in CI to fail on pending changes.
+.B ec migrate [\-\-apply | \-\-commit PLAN | \-\-check] [\-\-json] [paths...]
+Smell parses source without executing it. Run ec migrate to preview the installed version. Copy the suggested commit command or use \-\-apply to edit without Git. Use \-\-check in CI to fail on pending changes.
 .RS
 .TP
-.B \-\-to <VERSION>
-Migration target (native\-v1)
+.B \-\-commit <PLAN>
+Apply a reviewed project preview as one local commit on a clean Git branch
 .TP
 .B \-\-apply
 Write changes after validating the batch
@@ -600,8 +600,8 @@ Emit edits and file paths as JSON
 .PP
 Examples:
 .nf
-  ec migrate \-\-to native\-v1 src/
-  ec migrate \-\-to native\-v1 \-\-check \-\-json src/
+  ec migrate src/
+  ec migrate \-\-check \-\-json src/
 .fi
 .RE
 .TP
@@ -1155,3 +1155,6 @@ Runtime, evaluation, check, verification, or test failure.
 .TP
 .B 2
 CLI usage error or unknown command.
+.TP
+.B 3
+Execution paused for project upgrade review. Run ec migrate.

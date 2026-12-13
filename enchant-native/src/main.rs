@@ -1413,6 +1413,12 @@ fn main() {
     let sub_args = with_global_json(raw_sub_args, global_json);
     let any_json = global_json || cli::has_json_flag(raw_sub_args);
     let mut is_usage_err = false;
+    if matches!(cmd, "eval" | "repl" | "test" | "build" | "build-image" | "gate")
+        || (cmd == "task" && raw_sub_args.first().is_some_and(|s| s != "list"))
+        || (cmd == "realm" && raw_sub_args.first().is_some_and(|s| s == "serve"))
+    {
+        source_tools::upgrade::preflight(None, any_json);
+    }
 
     let res = match cmd {
         "run" => {
@@ -1455,6 +1461,7 @@ fn main() {
                 (Some(img), Some(tgt)) => cmd_run(Some(&img), &tgt),
                 (None, Some(tgt)) => {
                     let tp = Path::new(&tgt);
+                    source_tools::upgrade::preflight(Some(tp), any_json);
                     if tp.is_file()
                         && (tgt.ends_with(".bl")
                             || tgt.ends_with(".ec")

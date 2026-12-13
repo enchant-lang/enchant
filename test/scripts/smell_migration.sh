@@ -34,11 +34,11 @@ cat >src/demo.ec.org <<'ORG'
 #+end_src
 ORG
 cp src/demo.ec.org original
-"$ec" migrate --to native-v1 --json >preview
+"$ec" migrate --json >preview
 cmp original src/demo.ec.org
-"$ec" migrate --to native-v1 --apply --json >applied
+"$ec" migrate --apply --json >applied
 receipt=$(python3 -c 'import json;print(json.load(open("applied"))["receipt"])')
-"$ec" migrate --to native-v1 --check --json
+"$ec" migrate --check --json
 grep -qF 'erlang/self in this literal prose' src/demo.ec.org
 grep -qF "[ui.controls :as widgets] [ui.render :as display] [ec.compute.ml.onnx :as inference] [ui.patterns :as patterns] [ui.patterns.input.read :as reader]" src/demo.ec.org
 grep -qF '[datom.wal :as wal] [ec.dev.build.nix :as nix]' src/demo.ec.org

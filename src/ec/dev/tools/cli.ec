@@ -246,7 +246,7 @@
    {:name "fix"
     :group :check
     :summary "Simplify conditional forms while keeping comments and layout. Preview by default"
-    :description "Smell parses source without executing it. Review the preview, then repeat with --apply. Use --check in CI to fail on pending changes."
+    :description "Smell parses source without executing it. Run ec migrate to preview the installed version. Copy the suggested commit command or use --apply to edit without Git. Use --check in CI to fail on pending changes."
     :usage "{cli} fix [--apply | --check] [--json] [paths...]"
     :supports-json true
     :options [
@@ -260,17 +260,17 @@
 
    {:name "migrate"
     :group :check
-    :summary "Upgrade imports and qualified names to the native-v1 hierarchy. Preview by default"
-    :description "Smell parses source without executing it. Review the preview, then repeat with --apply. Use --check in CI to fail on pending changes."
-    :usage "{cli} migrate --to native-v1 [--apply | --check] [--json] [paths...]"
+    :summary "Upgrade imports and qualified names for this Enchant build. Preview by default"
+    :description "Smell parses source without executing it. Run ec migrate to preview the installed version. Copy the suggested commit command or use --apply to edit without Git. Use --check in CI to fail on pending changes."
+    :usage "{cli} migrate [--apply | --commit PLAN | --check] [--json] [paths...]"
     :supports-json true
-    :options [{:short nil :long "--to" :arg "VERSION" :description "Migration target (native-v1)"}
+    :options [{:short nil :long "--commit" :arg "PLAN" :description "Apply a reviewed project preview as one local commit on a clean Git branch"}
               {:short nil :long "--apply" :arg nil :description "Write changes after validating the batch"}
               {:short nil :long "--undo" :arg "RECEIPT" :description "Restore a previous batch unless files changed"}
               {:short nil :long "--check" :arg nil :description "Exit 1 when changes are pending"}
               {:short nil :long "--json" :arg nil :description "Emit edits and file paths as JSON"}]
     :subcommands []
-    :examples ["{cli} migrate --to native-v1 src/" "{cli} migrate --to native-v1 --check --json src/"]
+    :examples ["{cli} migrate src/" "{cli} migrate --check --json src/"]
     :aliases []}
 
    {:name "verify"
@@ -700,7 +700,7 @@
             [(str cli " ask modules") "Browse project and installed namespaces"]
             [(str cli " ask doc my.app/main") "Read a definition without loading it"]
             [(str cli " ask impact my.app/main") "See what a change could affect"]
-            [(str cli " migrate --to native-v1") "Preview import updates. Add --apply to write"]
+            [(str cli " migrate") "Preview import updates. Add --apply to write"]
             [(str cli " gate --json app.ec") "Check a file and return structured findings"]]]
     [:div {:look [:stack :gap :tight]}
      [:div {:look [:stack]}
@@ -764,7 +764,7 @@
        [:span {:look {:type :mono :tone :info}} (str cli " mcp")]
        [:span "Start MCP JSON-RPC 2.0 server over stdio"]]
       [:div {:look {:ink :muted}}
-       "Exit codes: 0 = ok, 1 = runtime/check error, 2 = CLI usage error"]]
+       "Exit codes: 0 = ok, 1 = runtime/check error, 2 = CLI usage error, 3 = review project upgrade with ec migrate"]]
      ""
      [:div {:look {:ink :muted}}
       (str "Run '" cli " <command> --help' for command details, or '" cli " man' for the full manual.")]]))
@@ -996,4 +996,5 @@
     (add! ".TP\n.B 0\nSuccess (including help, version, and man output).")
     (add! ".TP\n.B 1\nRuntime, evaluation, check, verification, or test failure.")
     (add! ".TP\n.B 2\nCLI usage error or unknown command.")
+    (add! ".TP\n.B 3\nExecution paused for project upgrade review. Run ec migrate.")
     (str (str/join "\n" @lines) "\n")))
