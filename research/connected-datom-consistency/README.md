@@ -4,6 +4,12 @@
 
 Research monograph · 13 December 2026 · Enchant at `f393de101` · Design proposal and reproducible experiments
 
+Start with the [six milestones](journal/13-six-milestones.ec.org), the
+[implementation and measured limits](journal/14-implementation.ec.org)
+and the [runnable examples](../../examples/datom-live/README.md).
+The [PR 73 journal](../formal-logic/pr73-admission.ec.org) records how
+the verifier decides which claims it can check.
+
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
 [Cross-provider reads and DBSP](journal/02-dependent-reads.ec.org) follows a contact preference into Calendar, tests revocation and measures join fan-out.

@@ -2,6 +2,13 @@
 
 See [the live query tour](../../examples/datom-live/README.md) for maintained queries, browser projections and CPU or GPU execution.
 
+For private replicated data, start with [the six runnable examples](../../examples/datom-live/README.md#follow-a-write-all-the-way-to-an-answer).
+Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
+for bounded catch-up and `datom.replica.routing` for a durable session
+outbox. Use `datom.dbsp.movable` for sealed integer joins and grouped
+multiplicity. The host owns membership, authentication and delivery.
+Keep grants and provider credentials out of these stores.
+
 Choose one API per database directory.
 
 | Import | Entry point | Use |
