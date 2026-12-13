@@ -30,7 +30,8 @@
 
 (defn emit-smt2
   "Emit a complete SMT-LIB2 script for `vars` (map of sym -> :Int|:Bool) and
-   `assertions` (vector of SMT expression trees)."
+   `assertions` (vector of SMT expression trees). Request status only because
+   an unsatisfiable query has no model."
   [vars assertions]
   (let [decls (reduce (fn [acc pair]
                         (str acc "(declare-const " (first pair) " " (name (second pair)) ")\n"))
@@ -40,38 +41,41 @@
                           (str acc "(assert " (smt-expr a) ")\n"))
                         ""
                         assertions)]
-    (str decls asserts "(check-sat)\n(get-model)\n")))
+    (str decls asserts "(check-sat)\n")))
 
 (defn z3-available? []
   (some? (ec.sys/find-exec "z3")))
 
 (defn parse-z3-status [stdout]
-  (let [trimmed (ec.str/trim (or stdout ""))]
-    (cond
-      (ec.str/starts-with? trimmed "unsat") :unsat
-      (ec.str/starts-with? trimmed "sat")   :sat
-      :else                                 :unknown)))
+  (case (ec.str/trim (first (ec.str/split (ec.str/trim (or stdout "")) "\n")))
+    "unsat" :unsat
+    "sat"   :sat
+    :unknown))
 
 (defn run-smt2-cached
   "Run an SMT-LIB2 query through optional `z3` (with timeout) behind a SHA-256
-   content-keyed proof cache. Returns `{:status :sat|:unsat|:unknown :cached? bool :backend :z3|:offline}`."
+   content-keyed proof cache. The status describes the first check. Other
+   answers remain in :raw. A failed command has :status :unknown."
   [smt-script]
   (ensure-cache!)
   (let [digest (ec.crypto/hex-encode (ec.crypto/sha256 smt-script))
         hit    (ec.table/get *cache-tab* digest)]
-    (if (some? hit)
+    (if (and hit (or (contains? #{:sat :unsat} (:status hit))
+                     (and (= :offline (:backend hit)) (not (z3-available?)))))
       (assoc hit :cached? true)
       (let [res (if (z3-available?)
                   (try
-                    (let [tmp (str (ec.sys/tmp-dir) "/ec_smt_" (ec.sys/unique-id) ".smt2")]
-                      (ec.fs/write tmp smt-script)
-                      (let [out (ec.sys/cmd "z3" ["-T:2" "-smt2" tmp])]
-                        (ec.fs/rm tmp)
-                        {:status  (parse-z3-status (:out out))
-                         :raw     (:out out)
-                         :hash    digest
-                         :backend :z3
-                         :cached? false}))
+                    (let [tmp (str (ec.sys/tmp-dir) "/ec_smt_" (ec.sys/pid) "_" (ec.sys/unique-id) ".smt2")]
+                      (try
+                        (ec.fs/write tmp smt-script)
+                        (let [out (ec.sys/cmd "z3" ["-T:2" "-smt2" tmp])]
+                          {:status  (if (zero? (second out)) (parse-z3-status (first out)) :unknown)
+                           :raw     (first out)
+                           :exit    (second out)
+                           :hash    digest
+                           :backend :z3
+                           :cached? false})
+                        (finally (ec.fs/rm tmp))))
                     (catch _
                       {:status  :offline
                        :raw     ""
@@ -83,7 +87,8 @@
                    :hash    digest
                    :backend :offline
                    :cached? false})]
-        (ec.table/put *cache-tab* digest res)
+        (when (or (contains? #{:sat :unsat} (:status res)) (= :offline (:backend res)))
+          (ec.table/put *cache-tab* digest res))
         res))))
 
 (defn prove-linear-bound
@@ -93,12 +98,14 @@
   [fn-name var-name init-lo init-hi step-lo step-hi max-steps safety-lo safety-hi]
   (let [reach-lo (+ init-lo (if (< step-lo 0) (* step-lo max-steps) 0))
         reach-hi (+ init-hi (if (> step-hi 0) (* step-hi max-steps) 0))
+        ;; At each k the extremal totals are attained by taking the
+        ;; same endpoint step k times. Constant factors keep this linear.
         script   (emit-smt2
-                   {"x0" :Int "s" :Int "k" :Int "xf" :Int}
+                   {"x0" :Int "k" :Int "xf" :Int}
                    [[">=" "x0" init-lo] ["<=" "x0" init-hi]
-                    [">=" "s" step-lo]  ["<=" "s" step-hi]
                     [">=" "k" 0]        ["<=" "k" max-steps]
-                    ["=" "xf" ["+" "x0" ["*" "k" "s"]]]
+                    [">=" "xf" ["+" "x0" ["*" "k" step-lo]]]
+                    ["<=" "xf" ["+" "x0" ["*" "k" step-hi]]]
                     ["or" ["<" "xf" safety-lo] [">" "xf" safety-hi]]])
         smt-res  (run-smt2-cached script)
         k-res    (ec.kernel/check-invariant
