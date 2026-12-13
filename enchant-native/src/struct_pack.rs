@@ -92,8 +92,15 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Value::bytes(&out)
         }
         "ec.data.bytes/unpack" => {
-            let owned = bytes_of(args.first().ok_or("ec.data.bytes/unpack expects bytes")?);
-            let raw = &owned[..];
+            let input = args.first().ok_or("ec.data.bytes/unpack expects bytes")?;
+            let owned;
+            let raw: &[u8] = match input.as_bytes() {
+                Some(b) => b,
+                None => {
+                    owned = bytes_of(input);
+                    &owned
+                }
+            };
             let mut off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             let spec = items(args.get(2).ok_or("ec.data.bytes/unpack expects a field vector")?);
             let mut out = Vec::with_capacity(spec.len());
@@ -110,17 +117,18 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Value::vec(out)
         }
         // Byte length of bytes or a string (count on a string counts characters).
-        "ec.data.bytes/size" => Value::int(bytes_of(args.first().ok_or("ec.data.bytes/size expects bytes")?).len() as i64),
+        "ec.data.bytes/size" => Value::int(crate::host_ec::with_value_bytes(args.first().ok_or("ec.data.bytes/size expects bytes")?, |b| b.len()) as i64),
         // UTF-8 decode (invalid sequences become U+FFFD).
         "ec.data.bytes/to-string" => {
             let raw = bytes_of(args.first().ok_or("ec.data.bytes/to-string expects bytes")?);
             Value::string(&String::from_utf8_lossy(&raw))
         }
         "ec.data.bytes/u8" | "ec.data.bytes/u16" | "ec.data.bytes/u32" | "ec.data.bytes/u64" | "ec.data.bytes/i32" | "ec.data.bytes/i64" => {
+            // Borrow the backing store: a field read must not copy the buffer.
             let t = &name["ec.data.bytes/".len()..];
-            let raw = bytes_of(args.first().ok_or_else(|| format!("{} expects bytes", name))?);
+            let input = args.first().ok_or_else(|| format!("{} expects bytes", name))?;
             let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
-            read_int(&raw, off, width(t).unwrap(), t.starts_with('i'))?
+            crate::host_ec::with_value_bytes(input, |raw| read_int(raw, off, width(t).unwrap(), t.starts_with('i')))?
         }
         _ => return Ok(None),
     };

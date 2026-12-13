@@ -1823,7 +1823,10 @@
   (ec.sys/ensure-loaded "ec.ui.live-compat")
   ((ec.ns/fetch "ec.ui.live-compat" "stop!") srv))
 
-;; ── Thin Adapter for Legacy `fjall/*` & `BeamLisp.Native.Datom.StoreFjall/*` ─
+;; ── Legacy `fjall/*` and `BeamLisp.Native.Datom.StoreFjall/*` spellings ────
+;; `datom.store-fjall` and the offline tools still call the old NIF names. On
+;; the native runtime each one is the Enchant store (`ec.data.store`); values
+;; are `datom.value-codec` slots, decoded in Enchant.
 
 (ns fjall)
 (defn open [dir] (ec.data.store/open dir))
@@ -1841,7 +1844,6 @@
 
 (ns BeamLisp.Native.Datom.StoreFjall)
 (defn __nif_loaded__ [] true)
-(defn keycodec_batch [datoms taglists] (ec.data.store/keycodec-batch datoms taglists))
 (defn fjall_canonical_path [p] (ec.io.path/expand p))
 (defn fjall_open [dir] (ec.data.store/open dir))
 (defn fjall_write_admitted [_h] true)
@@ -1852,29 +1854,36 @@
 (defn fjall_commit [h ops] (ec.data.store/commit! h ops false) :ok)
 (defn fjall_sync [h] (ec.data.store/sync! h) :ok)
 (defn fjall_close [h] (ec.data.store/close h) :ok)
-(defn fjall_count_range [h lo hi lim]
-  (ec.data.store/count-range-capped h lo hi lim))
+(defn fjall_count_range [h lo hi lim] (ec.data.store/count-keys h lo hi lim))
 (defn fjall_stats [h] (ec.data.store/stats h))
 (defn fjall_raw_page [h start after stop rows max-bytes]
   (let [pg (ec.data.store/range-page h start after stop rows false max-bytes)]
-    (tuple (apply list (:entries pg)) (:last pg) (:done? pg) (:bytes pg))))
-(defn- decode-slot [raw]
-  (datom.value-codec/decode-slot raw))
+    (tuple (apply list (map (fn [e] (tuple (nth e 0) (nth e 1))) (:entries pg)))
+           (:last pg) (:done? pg) (:bytes pg))))
 (defn fjall_resolve_chunk [h start after hi limit mode]
   (let [mode-kw (if (tuple? mode) (elem mode 0) mode)
         max-bytes (when (and (tuple? mode) (>= (ec.core.tuple/size mode) 2)) (elem mode 1))
         rev? (or (= mode-kw :datoms-reverse) (= mode-kw :datoms-data-reverse))
-        pairs? (or (= mode-kw :pairs) (= mode-kw :pairs-data))]
-    (ec.data.store/resolve-chunk h start after hi limit rev? pairs? max-bytes)))
+        pairs? (or (= mode-kw :pairs) (= mode-kw :pairs-data))
+        r (ec.data.store/page h start after hi limit rev? max-bytes)
+        rows (apply list (map (fn [e]
+                                (let [d (datom.value-codec/decode-slot (nth e 1))]
+                                  (if pairs? (tuple (nth e 0) d) d)))
+                              (:entries r)))]
+    {"n" (count (:entries r)) "last" (:last r) "datoms" rows "pairs" rows
+     "bytes" (:bytes r) "byte-limited" (:byte-limited? r) "opaque-value" false}))
+(defn fjall_resolve_prefixes [h ranges]
+  (let [out (volatile! [])]
+    (doseq [r ranges]
+      (ec.data.store/visit h (when (some? (nth r 0)) [(nth r 0) true]) (when (some? (nth r 1)) [(nth r 1) true]) false
+                           (fn [_ v] (vswap! out conj (datom.value-codec/decode-slot v)) true)))
+    {"n" (count @out) "datoms" (apply list @out)}))
+(defn fjall_resolve_prefixes_data [h ranges] (fjall_resolve_prefixes h ranges))
 (defn fjall_generation_blob_open [_d] nil)
 (defn fjall_generation_blob_guard [_d] :ok)
 (defn fjall_generation_blob_writable [_g] true)
 (defn fjall_generation_blob_close [_g] :ok)
 (defn fjall_sync_directory [_d] :ok)
-(defn fjall_resolve_prefixes_data [h ranges] (fjall_resolve_prefixes h ranges))
-(defn fjall_resolve_prefixes [h ranges]
-  (ec.data.store/resolve-prefixes h ranges))
-(defn fjall_resolve_prefixes_data [h ranges] (fjall_resolve_prefixes h ranges))
 
 (ns BeamLisp.NamespaceInterface)
 (defn defining-heads []
@@ -1885,8 +1894,13 @@
 (defn lookup
   ([var-name] (ec.ns/peek (BeamLisp.Env/current_ns) var-name))
   ([ns-name var-name] (ec.ns/peek ns-name var-name)))
-(defn definition_context [] nil)
-(defn namespace_generations [_namespaces] nil)
+(defn definition_context
+  "The runtime's definition generation: it changes whenever any definition does."
+  [] {:generation (ec.env/generation)})
+(defn namespace_generations
+  "{ns generation} for `namespaces`; a namespace's generation changes with
+   every definition in it."
+  [namespaces] (ec.env/ns-generations namespaces))
 
 (ns proc.work)
 (defn start! [opts] (atom {:opts opts :active 0 :history []}))
@@ -1906,16 +1920,8 @@
     (map (fn [sig]
            (let [fn-name (first sig)
                  sn (str fn-name)]
-             (cond
-               (and (= crate "datom_datalog") (= sn "dl-eval"))
-               (list 'defn fn-name '[rules idb edb q strat] '(ec.datalog/eval rules idb edb q strat))
-               (and (= crate "datom_datalog") (= sn "dl-eval-magic"))
-               (list 'defn fn-name '[rules idb edb q seed] '(ec.datalog/eval-magic rules idb edb q seed))
-               (and (= crate "datom_datalog") (= sn "dl-eval-incremental"))
-               (list 'defn fn-name '[rules idb edb-b new-edb q] '(ec.datalog/eval-incremental rules idb edb-b new-edb q))
-               :else
-               (list 'defn fn-name '[& args]
-                     (list 'throw (list 'ex-info (str "native crate " crate "/" fn-name " not linked") {:crate crate :fn sn}))))))
+             (list 'defn fn-name '[& args]
+                   (list 'throw (list 'ex-info (str "native crate " crate "/" fn-name " not linked") {:crate crate :fn sn})))))
          sigs)))
 
 (ns Agent)

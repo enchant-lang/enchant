@@ -1,6 +1,5 @@
 (ns datom.text-keys
-  (:require [datom.index :as index] [datom.codec :as codec] [datom.store-fjall]
-            [vm.native :as native]))
+  (:require [datom.index :as index] [datom.codec :as codec]))
 (declare cached-ops)
 (def prefix (ec.data.bytes/from-iolist (to-list [0 120])))
 (defn payload [d opts]
@@ -8,17 +7,7 @@
 (defn- floor-ops [ds opts]
   (mapv (fn [d] [:put (ec.data.bytes/from-iolist (list prefix (index/key-for :avet d))) (payload d opts)]) ds))
 (defn- chunk-ops [ds opts]
-  (let [ks (when (and (not (:force-floor? opts)) (native/available? "datom.store-fjall"))
-             (BeamLisp.Native.Datom.StoreFjall/keycodec_batch
-               (to-list (mapv (fn [d] (ec.core.tuple/from-list (to-list d))) ds))
-               (to-list (mapv (fn [_] (list 3)) ds))))]
-    (if (nil? ks)
-      (if (:force-floor? opts) (floor-ops ds opts) (cached-ops ds opts))
-      (let [keys (into [] ks) n (count ds)]
-        (loop [i 0 out []]
-          (if (>= i n) out
-            (let [d (get ds i)]
-              (recur (inc i) (conj out [:put (ec.data.bytes/from-iolist (list prefix (get keys i))) (payload d opts)])))))))))
+  (if (:force-floor? opts) (floor-ops ds opts) (cached-ops ds opts)))
 (defn ops [datoms opts]
   (let [n (min 256 (max 1 (or (:chunk-size opts) 256)))]
     (loop [remaining (seq datoms) out []]
