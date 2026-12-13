@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# The launcher owns the SSH session. Closing its stdin releases the Build leases.
+set -euo pipefail
+umask 077
+src=$(cd "$(dirname "$0")" && pwd)
+demo=$(dirname "$src")
+ec=$demo/../../bin/ec
+host=${ECVM_BUILD_HOST:-beam-build-station}
+mode=browse
+browser=yes
+state=$HOME/.cache/enchant/ecvm-workspace
+cli() { "$ec" run -p "$src" "$src/cli.ec" -- "$@"; }
+while (($#)); do
+    case $1 in
+        --api) export ECVM_SESSION=$state/session; cli api "$2"; exit ;;
+        --host) host=$2; shift ;;
+        --worktree) ref=$2; shift ;;
+        --no-browser) browser=no ;;
+        --task) task=$2; shift ;;
+        --results) results=$2; shift ;;
+        --swarm) mode=swarm; count=$2; shift ;;
+        --stage|--record|--bench|--verify) mode=${1#--}; shift; break ;;
+        -*) echo "Unknown option $1" >&2; exit 2 ;;
+        *) path=$1 ;;
+    esac
+    shift
+done
+[[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]]
+release_file=$state/$(printf '%s' "$demo@$host" | sha256sum | cut -c1-20).release
+if [[ $mode == stage ]]; then
+    mkdir -p "$state"
+    ECVM_BUILD_HOST=$host "$demo/../../packages/ecvm/scripts/stage-build" >"$release_file.$$"
+    mv "$release_file.$$" "$release_file"
+    cat "$release_file"
+    exit
+fi
+if [[ -z ${ECVM_BUILD_RELEASE:-} && -s $release_file ]]; then
+    ECVM_BUILD_RELEASE=$(cat "$release_file")
+fi
+if [[ $mode != swarm && ( -v task || -v results ) ]]; then echo 'Use --swarm with --task or --results' >&2; exit 2; fi
+tmp=$(mktemp -d)
+export ECVM_SESSION=$tmp/session
+cleanup() {
+    if [[ -v pid ]]; then
+        exec 8>&-
+        wait "$pid" || :
+    fi
+    if [[ -v remote ]]; then ssh -n "$host" "rm -rf -- $remote" || :; fi
+    if [[ -v top ]]; then git -C "$top" worktree remove "$tmp/tree" || :; fi
+    if [[ $mode == browse ]] && cmp -s "$ECVM_SESSION" "$state/session"; then unlink "$state/session"; fi
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+if [[ $mode == verify ]]; then
+    cli config "$demo/project/ecvm.ec" | jq -Se . >"$tmp/ec.json"
+    cli config "$demo/project/ecvm.nix" | jq -Se . >"$tmp/nix.json"
+    diff "$tmp/ec.json" "$tmp/nix.json"
+    "$ec" nix compile "$demo/project/ecvm.ec" >"$tmp/output.nix"
+    nix-instantiate --eval --strict --json "$tmp/output.nix" | jq -Se . >"$tmp/generated.json"
+    diff "$tmp/ec.json" "$tmp/generated.json"
+    cp -r "$demo/project" "$tmp/repo"
+    git -C "$tmp/repo" init -q
+    git -C "$tmp/repo" add .
+    git -C "$tmp/repo" -c user.name=ECVM -c user.email=demo@localhost commit -qm Example
+    git -C "$tmp/repo" worktree add -q --detach "$tmp/branch" HEAD
+    path=$tmp/branch/ecvm.nix
+    echo '{"name":"Branch","version":2}' >"$tmp/branch/app.json"
+fi
+if [[ $mode == bench ]]; then path=$demo/project/ecvm.nix; fi
+stage=$tmp/stage
+mkdir -p "$stage/project"
+cp "$src"/{changes.sh,delta.js,images.ec,index.html,prepare,server.ec,session.ec,viewer,wayland.sh,wire.ec} "$stage/"
+mkdir "$stage/guest"
+cp "$src"/guest/{activate,note.ec} "$stage/guest/"
+path=$(realpath "${path:-$demo/project/ecvm.ec}")
+root=$path
+[[ -d $path ]] || root=$(dirname "$path")
+if [[ -v ref ]]; then
+    top=$(git -C "$root" rev-parse --show-toplevel)
+    commit=$(git -C "$top" rev-parse --verify --end-of-options "$ref^{commit}")
+    path=$tmp/tree/$(realpath --relative-to="$top" "$path")
+    git -C "$top" worktree add -q --detach "$tmp/tree" "$commit"
+    root=$path
+    [[ -d $path ]] || root=$(dirname "$path")
+fi
+if [[ -d $path ]]; then
+    for f in "$root"/ecvm.{ec,nix}; do
+        [[ -f $f ]] || continue
+        [[ -d $path ]] || { echo 'Select one configuration explicitly' >&2; exit 2; }
+        path=$f
+    done
+fi
+if [[ -d $path ]]; then jq -n --arg name "$(basename "$root")" '{name:$name}'
+else NIX_PATH= cli config "$path"; fi >"$stage/config.json"
+if [[ $root -ef $demo/project ]]; then
+    printf '%s\0' ecvm.ec ecvm.nix public/cgi-bin/index.cgi app.json
+else git -C "$root" ls-files -z; fi |
+while IFS= read -r -d '' name; do
+    [[ /$name/ != */.ecvm/* && ${name##*/} != .env* && -f $root/$name && ! -L $root/$name ]] || continue
+    if [[ $name == */* ]]; then
+        dir=${name%/*}
+        if [[ $dir != "${previous:-}" ]]; then
+            [[ $(realpath "$root/$dir") == "$root/$dir" ]] || exit 2
+            previous=$dir
+        fi
+    fi
+    printf '%s\0' "$name"
+done >"$tmp/files"
+rsync -a --from0 --files-from="$tmp/files" "$root/" "$stage/project/"
+remote=.cache/ecvm-workspaces/$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+ip=$(ssh -n "$host" "umask 077; mkdir -p $remote && tailscale ip -4")
+[[ $ip =~ ^[0-9.]+$ ]]
+rsync -aq "$stage/" "$host:$remote/" </dev/null
+secret=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+cmd="cd $remote && exec bash prepare $ip"
+if [[ -n ${ECVM_BUILD_RELEASE:-} ]]; then
+    [[ $ECVM_BUILD_RELEASE =~ ^/[A-Za-z0-9_./-]+$ ]]
+    cmd="export ECVM_RELEASE=$ECVM_BUILD_RELEASE; $cmd"
+fi
+coproc BUILD { exec ssh -T "$host" "$cmd"; }
+pid=$BUILD_PID
+exec 8>&${BUILD[1]} 9<&${BUILD[0]}
+write_fd=${BUILD[1]}
+exec {write_fd}>&-
+echo "$secret" >&8
+read -r ready port <&9
+[[ $ready == READY && $port =~ ^[0-9]+$ ]]
+echo "http://$ip:$port/#$secret" >"$ECVM_SESSION"
+case $mode in
+    swarm)
+        out=${results:-ecvm-results-${secret:0:8}}
+        mkdir -p "$(dirname "$out")"
+        mkdir -- "$out"
+        cli swarm "$count" "$out" ${task+"$task"} ;;
+    verify)
+        "$ec" run -p "$src" "$demo/verify.ec"
+        test ! -e "$tmp/branch/note.txt" ;;
+    record|bench)
+        cd "$demo"
+        script=record.cjs
+        [[ $mode == record ]] || script=benchmark.cjs
+        SESSION=$(cat "$ECVM_SESSION") node "$script"
+        if [[ $mode == record && " $* " != *" --capture-only "* ]]; then ./render "$@"; fi ;;
+    browse)
+        mkdir -p "$state"
+        cp "$ECVM_SESSION" "$state/session.$pid"
+        mv "$state/session.$pid" "$state/session"
+        echo "Open $(cat "$ECVM_SESSION")"
+        if [[ $browser == yes ]]; then xdg-open "$(cat "$ECVM_SESSION")" >/dev/null 2>&1 || :; fi
+        cat <&9 ;;
+esac

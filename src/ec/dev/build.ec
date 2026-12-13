@@ -9,7 +9,7 @@
         attrs (get {"ecvm" ["kernel" "busybox"] "ecvm-kernel" ["kernel"]
                     "ecvm-busybox" ["busybox"]} id)]
     (if attrs
-      (mapv (fn [attr] [attr {:file "enchant-native/init/ecvm/guest"}]) attrs)
+      (mapv (fn [attr] [attr {:file "packages/ecvm/guest"}]) attrs)
       [[(if (keyword? package) (str ".#" id) id) {}]])))
 
 (defn package!

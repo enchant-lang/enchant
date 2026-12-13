@@ -8,4 +8,4 @@
 
 (assert (= [[".#enchant" {}]] (build/target :enchant)))
 (assert (= ["kernel" "busybox"] (mapv first (build/target :ecvm))))
-(assert (= "enchant-native/init/ecvm/guest" (:file (second (first (build/target :ecvm))))))
+(assert (= "packages/ecvm/guest" (:file (second (first (build/target :ecvm))))))

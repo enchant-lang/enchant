@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+ecvm-work
+mount -t erofs -o ro /dev/vdc /pkg
+mount -t overlay overlay -o lowerdir=/pkg/nix/store:/store/nix/store /nix/store
+cd /work
+cp .ecvm/services.edn /run/services.edn
+wget -qO- http://127.0.0.1:8080/api/reload
+cat /proc/1/cmdline | tr '\000' ' '
+echo

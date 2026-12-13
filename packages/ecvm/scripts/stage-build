@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Assemble a private release on Build. No credential changes or daemon restart.
+set -euo pipefail
+host=${ECVM_BUILD_HOST:-beam-build-station}
+pkg=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$pkg/../.." && pwd)
+bin=$repo/enchant-native/target/release/enchant-native
+test -x "$bin"
+if [[ $# == 0 ]]; then
+    release=$(ssh "$host" 'umask 077; mkdir -p ~/ecvm; mktemp -d ~/ecvm/stage.XXXXXXXX')
+else
+    [[ $1 =~ ^[a-zA-Z0-9_.-]+$ && $1 != .* ]]
+    release=$(ssh "$host" "mkdir -p ~/ecvm/releases; mkdir ~/ecvm/releases/$1 && realpath ~/ecvm/releases/$1")
+fi
+[[ $release =~ ^/[a-zA-Z0-9_./-]+$ ]]
+dest=$host:$release
+ssh "$host" "cd $release && mkdir -p bin init/ecvm share/enchant-native/{src,packages}"
+rsync -a "$bin" "$dest/bin/"
+rsync -a --exclude native/ --exclude __pycache__ "$repo/priv" "$dest/share/enchant-native/"
+rsync -a "$repo/src/ec" "$repo/src/enchant" "$dest/share/enchant-native/src/"
+(cd "$repo"; rsync -aR packages/{auth,datom,ui}/src "$dest/share/enchant-native/")
+rsync -a --exclude '.local' --exclude '.enchant-cache' "$repo/enchant-native/init/" "$pkg/src/" "$dest/init/"
+rsync -a "$pkg/guest" "$pkg/scripts/"{prepare-template,build-disk} "$dest/init/ecvm/"
+ssh "$host" "cd $release && bash -se" <<'BUILD'
+share=$PWD/share/enchant-native
+bin/enchant-native image build init/ecvm.ec -I init -I "$share/src" \
+    -I "$share/priv/compat" -I "$share/priv/lib" -I "$share/priv/std" \
+    --core="$share/priv/boot/core.bl" --keep-repl -o share/ecvm.ecimg >&2
+BUILD
+echo "$release"

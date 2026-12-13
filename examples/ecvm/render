@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root=$(cd ../.. && pwd)
+mode=()
+if [[ " $* " == *" --silent "* ]]; then
+  mode=(--silent)
+elif [[ " $* " != *" --cached "* ]]; then
+  if [[ -n ${ELEVENLABS_BASE_URL:-}${SERVICE_GATEWAY:-} ]]; then
+    "$root/bin/ec" run narrate.ec
+  else
+    mode=(--silent)
+  fi
+fi
+exec "$root/bin/ec" run -p "$root/priv/lib" render.ec -- "${mode[@]}"

@@ -258,6 +258,15 @@
     :examples ["{cli} fix src/" "{cli} fix --check --json src/"]
     :aliases []}
 
+   {:name "nix"
+    :group :build
+    :summary "Compile declarative Enchant into Nix or build a Nix target"
+    :description "compile reads a data literal, host verifies an ecinit host specification and emits a NixOS module, build realises an installable. Generated source goes to stdout."
+    :usage "{cli} nix compile FILE.ec | host FILE.ec.org | build INSTALLABLE"
+    :supports-json false :options [] :subcommands []
+    :examples ["{cli} nix compile examples/ecvm/project/ecvm.ec" "{cli} nix build .#enchant"]
+    :aliases []}
+
    {:name "migrate"
     :group :check
     :summary "Upgrade imports and qualified names for this Enchant build. Preview by default"

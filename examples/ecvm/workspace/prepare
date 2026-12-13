@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+release=${ECVM_RELEASE:-$HOME/ecvm/current}
+if [[ ! -f $release/init/ecvm/client.ec || ! -f $release/share/enchant-native/src/ec/dev/build/nix.ec ]]; then
+    echo "Run examples/ecvm/run --stage to install this checkout alongside the Build service." >&2
+    exit 1
+fi
+ECVM_RELEASE=$(realpath "$release")
+export ECVM_RELEASE
+export BIND=$1
+"$ECVM_RELEASE/init/ecvm/prepare-template" guest ecinit ecwm note >base
+exec "$ECVM_RELEASE/bin/enchant-native" run -p "$ECVM_RELEASE/init" server.ec

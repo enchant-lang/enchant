@@ -1,6 +1,6 @@
 //! `ec.kvm/*` — the smallest Rust surface an Enchant hypervisor needs.
 //!
-//! Policy lives in Enchant (`init/ecvm/*.ec`): VM layout, x86 boot state,
+//! Policy lives in Enchant (`packages/ecvm/src/ecvm/*.ec`): VM layout, x86 boot state,
 //! the vCPU exit loop, virtio devices, snapshots. This file only provides
 //! what Enchant cannot express safely itself:
 //!

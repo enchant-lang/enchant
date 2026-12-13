@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Hold the lock across both Nix evaluation and atomic image publication.
+set -euo pipefail
+umask 077
+release=$(realpath "$(dirname "$0")/../..")
+dest=$1
+shift
+mkdir -p "$(dirname "$dest")"
+exec 9>"$dest.lock"
+flock 9
+if [[ -s $dest ]]; then echo hit; exit 0; fi
+if [[ $1 == profile ]]; then
+    shift
+    paths=$(timeout 900 nix build --json --out-link "$dest-roots" --file "$@" |
+        jq -er '[.[].outputs[]] | unique | join(" ")')
+    set -- image :paths "$paths"
+fi
+tmp=$(mktemp "$dest.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cd "$release/init"
+timeout 300 "$release/bin/enchant-native" exec-image "$release/share/ecvm.ecimg" \
+    '(apply ecvm/-main *command-line-args*)' -- "$@" :out "$tmp" >/dev/null
+test "$(stat -c %s "$tmp")" -ge 4096
+mv "$tmp" "$dest"
+echo miss
