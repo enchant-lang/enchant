@@ -57,3 +57,31 @@
           (assert (= (r/recover c stream 19) (r/recover follower stream 19)))
           (finally (d/close! c)))))
     (finally (d/close! source) (d/close! follower) (ec.io.fs/rm-rf root))))
+
+;; Reconstruct a bound publisher at the snapshot boundary. A retry of an
+;; earlier position needs that position's predecessor, even after a handoff.
+(defn tick [n]
+  {:partition [{:user "private"} ["accounts"]] :basis n
+   :state {:l-map {"a" {:id "a" :target "am"}}
+           :r-by-k (:right (batch n))}})
+(let [root (str (ec.sys/tmp-dir) "/bound-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      path (str root "/source") source (open-store path)
+      a (log/handoff! source stream 0 nil "source")]
+  (try
+    (doseq [n (range 1 17)] (assert (= n (r/publish! source stream n a (tick n)))))
+    (disk/checkpoint! (:store source))
+    (d/close! source)
+    (let [c (open-store path)]
+      (try
+        (let [b (log/handoff! c stream 16 a "next")]
+          (assert (= :writer-fenced (refusal #(r/publish! c stream 17 a (tick 17)))))
+          (assert (= :invalid-projection (refusal #(r/publish! c stream 17 b (tick 15)))))
+          (assert (= :invalid-projection (refusal #(r/publish! c stream 17 b
+                                                     (assoc-in (tick 17) [:state :l-map "a"] nil)))))
+          (assert (= 17 (r/publish! c stream 17 b (tick 17))))
+          (assert (= 3 (r/publish! c stream 3 b (tick 3))))
+          (assert (= :operation-conflict (refusal #(r/publish! c stream 3 b (tick 4)))))
+          (assert (= (mapv batch (range 1 18)) (:patches (r/committed-page! c stream 0 64))))
+          (assert (= "17" (get-in (r/recover c stream 17) [:state :joined "a" 1 :value]))))
+        (finally (d/close! c))))
+    (finally (d/close! source) (ec.io.fs/rm-rf root))))

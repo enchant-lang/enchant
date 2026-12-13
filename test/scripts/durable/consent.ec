@@ -32,11 +32,12 @@
   (let [stream "calendar.transfer"
         a {:stream stream :owner "a" :epoch 1 :start 0}
         b {:stream stream :owner "b" :epoch 2 :start 1}
-        batch {:lineage stream :position 1 :left {} :right {}}]
+        batch {:lineage stream :position 1 :left {} :right {}}
+        tick {:partition ["desk"] :basis 10 :state {:l-map {} :r-by-k {}}}]
     (if dispatch?
       (do
         (assert (= a (log/handoff! ledger stream 0 nil "a")))
-        (assert (= 1 (replica/commit! ledger stream batch a)))
+        (assert (= 1 (replica/publish! ledger stream 1 a tick)))
         (assert (= b (log/handoff! ledger stream 1 a "b")))
         (wait-for-kill root))
       (let [basis (d/basis-t (d/db ledger))
@@ -47,7 +48,10 @@
                           (catch e (:kind (ex-data e)))))))
         (assert (= b (log/handoff! ledger stream 1 a "b")))
         (assert (= basis (d/basis-t (d/db ledger))))
-        (assert (= 2 (replica/commit! ledger stream next b)))
+        (assert (= :writer-fenced
+                   (try (replica/publish! ledger stream 2 a tick) nil
+                        (catch e (:kind (ex-data e))))))
+        (assert (= 2 (replica/publish! ledger stream 2 b tick)))
         (assert (= [batch next] (:patches (replica/committed-page! ledger stream 0 2))))))))
 
 (defn lost-ack [ledger root dispatch?]

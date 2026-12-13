@@ -154,18 +154,50 @@ a new intent just to recover a missing reply.
 
 ## Recover a private projection
 
-For an internal follower, create a separate durable Datom connection with
-`datom.replica.apply/schema`. Assign a dedicated stream ID to one authority
-partition. The publisher must authenticate the receiver and order batches
-under a single writer. Begin a fresh stream on a partition change.
+Use separate durable Datom connections for the source log and the
+internal follower. Install `datom.replica.apply/schema` on both. Run
+`log/install!` on an existing connection before enrollment and upgrade
+every writer. Assign a fresh stream to each authority partition. Keep
+publisher metadata on the trusted host.
 
 ```clojure
-(require '[datom.dbsp.replica :as replica])
+(require '[datom.replica.apply :as log] '[datom.dbsp.replica :as replica])
 (def stream "appointments.1")
-(replica/commit! follower stream (relationship/patch stream 1 nil first-read))
-(replica/commit! follower stream (relationship/patch stream 2 first-read refreshed))
-(def view (replica/recover follower stream 2))
+(def owner (log/handoff! source stream 0 nil "host-a"))
+(replica/publish! source stream 1 owner first-read)
+(replica/publish! source stream 2 owner refreshed)
+(def successor (log/handoff! source stream 2 owner "host-b"))
 ```
+
+Only the host may issue a handoff. Authenticate the caller and derive the
+owner there. The token records the expected stream, owner, starting position
+and epoch. Anyone who can read the source can see these fields. A handoff
+compares the previous token and the current position in the same writer
+turn. If publication wins a race, catch up before transferring ownership.
+Retry a lost reply with the original arguments. A delayed writer receives
+`:writer-fenced`, even if it supplies the correct next position.
+
+Supply a successful private `relationship/tick!` result to `publish!`.
+The source computes changes against the stored predecessor. A changed
+partition or a decrease in ledger basis stops the append. Start a new
+stream when replacing the ledger or changing the authority partition.
+Keep the raw `commit!` interface for ordered follower patches.
+
+```clojure
+(def after (log/position (d/db follower) stream))
+(def page (replica/committed-page! source stream after 16))
+(doseq [patch (:patches page)] (replica/commit! follower stream patch))
+(def view (replica/recover follower stream (:high page)))
+```
+
+This example fits in one page. For longer histories advance from the
+follower's durable position until it reaches the required floor. Each
+page returns at most 64 patches from one synced basis. A repeated position
+with the same contents is safe. On conflicting contents, stop and reconcile
+the source history. Authenticate both endpoints and authorize the receiver
+for the stream before sending any patch. This fence serializes writers at
+one store. Two independent copies require an external quorum or a single
+fenced storage owner before either can accept writes.
 
 The last argument to `recover` is the minimum committed position required.
 Install its state as a replacement. For subsequent ordered patches use

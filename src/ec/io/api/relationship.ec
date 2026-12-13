@@ -2,7 +2,7 @@
   "Trusted host planner for bounded dependent reads. The left result names
    a resource in a second reviewed operation. Keep plans and ticks private."
   (:require [ec.io.api.access :as access] [connector.connected :as connected]
-            [datom :as d] [datom.dbsp :as dbsp] [datom.query.relation :as rel]))
+            [datom :as d] [datom.dbsp.join :as join] [datom.dbsp :as dbsp] [datom.query.relation :as rel]))
 
 (defn- ensure! [ok]
   (when-not ok (throw (ex-info "Relationship unavailable" {}))))
@@ -53,11 +53,6 @@
 
 (defn- project [evidence key]
   (reduce (fn [m [id e]] (assoc m id {:id id key (:ok e)})) {} evidence))
-
-(defn- changes [old new]
-  (reduce (fn [m id]
-            (if (= (get old id) (get new id)) m (assoc m id (get new id))))
-          {} (into (set (keys old)) (keys new))))
 
 (defn- receipts [evidence]
   (reduce (fn [m [id e]] (assoc m id (:receipt e))) {} evidence))
@@ -112,8 +107,8 @@
           before (if (= partition (:partition previous)) (:state previous)
                    @(:state (dbsp/create-join [] [] :id :id :target :id)))
           step (dbsp/join-step {:left-fk :target} before
-                 (changes (:l-map before) (project l :target))
-                 (changes (:r-by-k before) (project r :value)))
+                 (join/changes (:l-map before) (project l :target))
+                 (join/changes (:r-by-k before) (project r :value)))
           rows (reduce (fn [m [sign [a b]]]
                          (if (neg? sign) (dissoc m (:id a))
                            (assoc m (:id a) [(:target a) (:value b)])))
@@ -138,5 +133,5 @@
                 (if (= 1 position) (nil? previous)
                   (and (:state previous) (= (:partition previous) (:partition tick))))))
   {:lineage stream :position position
-   :left (changes (get-in previous [:state :l-map]) (get-in tick [:state :l-map]))
-   :right (changes (get-in previous [:state :r-by-k]) (get-in tick [:state :r-by-k]))})
+   :left (join/changes (get-in previous [:state :l-map]) (get-in tick [:state :l-map]))
+   :right (join/changes (get-in previous [:state :r-by-k]) (get-in tick [:state :r-by-k]))})

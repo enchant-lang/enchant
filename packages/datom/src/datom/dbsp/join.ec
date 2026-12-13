@@ -60,3 +60,8 @@
       :else
       (assoc (join-step view (:state view) (:left batch) (:right batch))
              :lineage (:lineage view) :position n :last-batch batch :left-fk (:left-fk view)))))
+
+(defn changes [old new]
+  (reduce (fn [m id]
+            (if (= (get old id) (get new id)) m (assoc m id (get new id))))
+          {} (into (set (keys old)) (keys new))))

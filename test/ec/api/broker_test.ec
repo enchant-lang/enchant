@@ -645,18 +645,41 @@
                    (and (= {"c1" ["pm" :free] "c2" ["am" :free]} (:rows moved))
                         (= 1 (:visited moved)) (= 2 (count (:delta moved)))))
             (let [follower (d/connect-with (durable/open (str DIR "/follower")) log/schema)
-                  stream "calendar.1"]
+                  source (d/connect-with (durable/open (str DIR "/publisher") {:layout :paged-ranges}) log/schema)
+                  stream "calendar.1"
+                  token (log/handoff! source stream 0 nil "host")]
               (try
                 (doseq [[n prev tick] [[1 nil first-tick] [2 first-tick warm]
                                        [3 warm changed] [4 changed moved]]]
                   (let [patch (relationship/patch stream n prev tick)]
+                    (check "committed publisher derives the exact patch from its stored predecessor"
+                           (and (= n (replica/publish! source stream n token tick))
+                                (= [patch] (:patches (replica/committed-page! source stream (dec n) 1)))))
                     (replica/commit! follower stream patch)
                     (check "ordered replica matches host projection"
                            (= (:state tick) (:state (replica/recover follower stream n))))))
                 (check "authority changes require a fresh replica stream"
                        (try (relationship/patch stream 5 moved (assoc moved :partition [:other]))
                             false (catch e true)))
-                (finally (d/close! follower))))
+                (durable/checkpoint! (:store source))
+                (d/close! source)
+                (let [reopened (d/connect-with (durable/open (str DIR "/publisher")) log/schema)
+                      next (log/handoff! reopened stream 4 token "next")]
+                  (try
+                    (check "lost reply can be retried after source handoff"
+                           (= 4 (replica/publish! reopened stream 4 next moved)))
+                    (doseq [bad [(assoc moved :partition [:other]) first-tick {:error :unavailable}]]
+                      (check "reject partition change, older ledger or failed tick"
+                             (try (replica/publish! reopened stream 5 next bad) false (catch e true))))
+                    (check "plain patch cannot bypass the publisher binding"
+                           (try (replica/commit! reopened stream (relationship/patch stream 5 moved moved) next)
+                                false (catch e true)))
+                    (check "handoff preserves the actual predecessor"
+                           (and (= 5 (replica/publish! reopened stream 5 next moved))
+                                (= [(relationship/patch stream 5 moved moved)]
+                                   (:patches (replica/committed-page! reopened stream 4 1)))))
+                    (finally (d/close! reopened))))
+                (finally (d/close! source) (d/close! follower))))
             (durable/checkpoint! s)
             (d/close! ledger)
             (let [db2 (access/open-ledger (durable/open dir)) h (join-host db2)
