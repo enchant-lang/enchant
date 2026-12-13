@@ -1,5 +1,5 @@
 (ns ec.datom.identity-owners-test
-  (:require [datom :as d] [datom.store-durable :as disk]))
+  (:require [datom :as d] [datom.index :as index] [datom.store-durable :as disk]))
 
 (def schema [{:db/ident :person/key :db/valueType :db.type/term :db/unique :db.unique/identity}])
 
@@ -48,4 +48,17 @@
     (assert (= :unique-value-conflict (rejected c [b])))
     (assert (= 9001 (d/lookup-ref (d/db c) [:code/a 10])))
     (assert (= 9002 (d/lookup-ref (d/db c) [:code/b 10])))
+    (finally (d/close! c))))
+
+;; Reproduce an older writer's duplicate directly in the indexes. Neither
+;; resolution nor a later upsert may silently choose the first match.
+(let [c (d/connect schema) basis (d/basis-t (d/db c))]
+  (try
+    (index/write-datoms (:store c) (d/schema c)
+      [[9001 :person/key "private" basis true] [9002 :person/key "private" basis true]])
+    (doseq [action [#(d/lookup-ref (d/db c) [:person/key "private"])
+                    #(d/transact! c [{:db/id -1 :person/key "private"}])]]
+      (assert (= {:kind :ambiguous-identity :attr :person/key}
+                 (try (action) nil (catch e (ex-data e))))))
+    (assert (= basis (d/basis-t (d/db c))))
     (finally (d/close! c))))

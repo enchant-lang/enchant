@@ -561,7 +561,7 @@
       (throw (ex-info "a lookup ref needs a :db/unique attribute"
                       {:attr attr :ref ref}))
       (let [hits (datom.db/datoms db :avet attr v)]
-        (if (empty? hits) nil (datom.index/-e (first hits)))))))
+        (datom.index/sole-owner attr (mapv datom.index/-e hits))))))
 
 (defn resolve-entity
   "An entity id from either an id or a lookup ref.

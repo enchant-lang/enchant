@@ -345,15 +345,12 @@
    own answer, and it is the one a caller reasons with."
   [store a v]
   (let [hits (datom.index/scan store :avet a v)]
-    (reduce (fn [found d]
-              (if (some? found)
-                found
-                (let [e (datom.index/-e d)]
-                  (if (some (fn [cur] (= cur v)) (current-values store e a []))
-                    e
-                    nil))))
-            nil
-            hits)))
+    (when (seq hits)
+      ;; An old store can contain multiple owners. Inspect each candidate
+      ;; once, even when it has a long assertion/retraction history.
+      (datom.index/sole-owner a
+        (filterv (fn [e] (some (fn [cur] (= cur v)) (current-values store e a [])))
+                 (distinct (mapv datom.index/-e hits)))))))
 
 (defn- identity-claims
   "The `[attr value]` pairs by which `tempid` claims an identity."

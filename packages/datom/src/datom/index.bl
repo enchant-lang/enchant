@@ -192,6 +192,16 @@
   ; without them.
   [:eavt :aevt])
 
+(defn sole-owner
+  "Refuse ambiguous legacy identities. Keep the value out of diagnostics."
+  [a owners]
+  (reduce (fn [prior e]
+            (when (and (some? prior) (not= prior e))
+              (throw (ex-info "Multiple owners of a unique value"
+                              {:kind :ambiguous-identity :attr a})))
+            e)
+          nil owners))
+
 (defn indexes-for
   "Which indexes maintain `attr`.
 
