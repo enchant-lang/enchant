@@ -41,9 +41,17 @@
       "partial"
       (do
         (assert (= :replica-behind (refusal #(deliver c 8))))
-        (doseq [p (take 3 (:patches (receive-page 0)))] (replica/commit! c stream p))
-        (ec.io.fs/write (str root "/partial") "committed")
-        (ec.runtime.process/sleep 60000))
+        ;; Pause inside the actual acceptance loop after its third sync.
+        (let [append replica/commit!]
+          (with-redefs [replica/commit!
+                        (fn [conn id patch]
+                          (let [n (append conn id patch nil)]
+                            (when (= n 3)
+                              (ec.io.fs/write (str root "/partial") "committed")
+                              (ec.runtime.process/sleep 60000))
+                            n))]
+            (deliver c 0)))
+        (throw (ex-info "expected interruption during page delivery" {})))
       "retry"
       (do
         (assert (= 3 (log/position (d/db c) stream)))

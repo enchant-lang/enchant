@@ -181,12 +181,13 @@ Supply a successful private `relationship/tick!` result to `publish!`.
 The source computes changes against the stored predecessor. A changed
 partition or a decrease in ledger basis stops the append. Start a new
 stream when replacing the ledger or changing the authority partition.
-Keep the raw `commit!` interface for ordered follower patches.
+Use `accept-page!` on the follower. Calling `commit!` for individual
+patches skips the page's history check.
 
 ```clojure
-(def after (log/position (d/db follower) stream))
+(def after (log/position (log/committed-db! follower stream 0) stream))
 (def page (replica/committed-page! source stream after 16))
-(doseq [patch (:patches page)] (replica/commit! follower stream patch))
+(def acknowledged (replica/accept-page! follower stream page))
 (def view (replica/recover follower stream (:high page)))
 ```
 
@@ -198,6 +199,19 @@ the source history. Authenticate both endpoints and authorize the receiver
 for the stream before sending any patch. This fence serializes writers at
 one store. Two independent copies require an external quorum or a single
 fenced storage owner before either can accept writes.
+
+Each page carries digests for the history before and after its patches.
+A follower checks the starting digest against its own receipt and
+recomputes the ending digest before writing. Each patch commits
+separately. If a follower crashes partway through, resend the page or
+resume from its synced position. A `:prefix-conflict` means the same
+position has different histories. Stop delivery and reconcile with the
+trusted source even if both views show the same current rows.
+
+A stream created without prefix receipts remains locally readable.
+Start a new stream with a fresh reviewed tick to enable verified delivery.
+Use strings for values named `nil`, `true` or `false`. The native term
+codec assigns these atom names to literal values.
 
 The last argument to `recover` is the minimum committed position required.
 Recovery and page export both require a successful storage sync. After a
@@ -212,3 +226,9 @@ release a fresh result. Suppress output on any failed tick.
 The [local qualification script](../../test/scripts/durable/qualify.sh) checks
 the native build, Chromium WASM, device execution and process recovery.
 Run it from the checkout root with Node, Chromium, Python 3 and strace.
+
+The [two-guest check](../../nix/datom-peers.nix) uses synthetic data and
+short-lived TLS identities. Run `nix build -j0 -L .#datom-peers` with
+a remote KVM builder. Keep authentication, stream authorization and
+frame size limits at the transport boundary, before decoding. The
+history digests alone cannot authenticate a sender.

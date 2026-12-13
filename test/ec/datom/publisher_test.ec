@@ -147,3 +147,29 @@
       (assert (= 19 (r/accept-page! follower stream first-page)))
       (assert (= (r/recover follower stream 19) (r/recover source stream 19))))
     (finally (doseq [c [source follower fork]] (d/close! c)) (ec.io.fs/rm-rf root))))
+
+;; Pin the wire contract across map orders and keep unchained ledgers readable.
+(let [root (str (ec.sys/tmp-dir) "/compat-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      c (open-store (str root "/source"))
+      receiver (open-store (str root "/receiver"))
+      one {:lineage "s" :position 1 :left {"b" nil "a" {:id "a" :target "am"}}
+           :right {"am" {:id "am" :value :busy}}}]
+  (try
+    (r/commit! c "s" one)
+    (let [p (r/committed-page! c "s" 0 1)]
+      (assert (= "589b342e29b6fb68e6a8e217f6bfa880fa19c162e6af31d91b0683442e4a48f4" (:from-prefix p)))
+      (assert (= "6f38e5fe82230b27cc774622dad5bb0f5d54493a1b40c708b4df642602824f2e" (:through-prefix p)))
+      (assert (= 1 (r/accept-page! receiver "s"
+                     (assoc-in p [:patches 0 :left] {"a" {:target "am" :id "a"} "b" nil})))))
+    ;; A pre-chain receipt did not store a prefix in its plan result.
+    (log/apply! c {:stream stream :id "1" :position 1
+                   :command "joined-projection-v1" :input (batch 1)}
+                (fn [_ _ _] {:tx [] :result {}}))
+    (r/commit! c stream (batch 2))
+    (disk/checkpoint! (:store c))
+    (assert (= "2" (get-in (r/recover c stream 2) [:state :joined "a" 1 :value])))
+    (let [p (r/committed-page! c stream 0 2)]
+      (assert (nil? (:through-prefix p)))
+      (assert (= :invalid-projection (refusal #(r/accept-page! receiver stream p))))
+      (assert (zero? (log/position (d/db receiver) stream))))
+    (finally (d/close! c) (d/close! receiver) (ec.io.fs/rm-rf root))))
