@@ -132,7 +132,14 @@ Pass a successful tick to the next call to reuse verified receipts.
 Recheck authorization on every release, including a warm one. A disconnect
 or denial can invalidate the result sooner.
 
-A 429 response pauses connected reads for that connection, grant and location
+The buffered broker defaults to an 8 MiB body limit. Supply an integer
+`:max-bytes` on an API call to select a different limit up to 16 MiB.
+The budget counts HTTP body bytes after removing transfer framing.
+It does not estimate decoded JSON memory. Connected observations and
+Drive feed pages require a complete 200 response without Content-Range.
+A projection still has to validate provider-specific coverage.
+
+A 429 response pauses connected reads and Drive feed requests for that connection, grant and location
 in this process. Other fresh entries remain usable. Integer Retry-After values
 of one to eight digits are clamped to one second through one day. The fallback
 is one minute. The table holds up to 1,024 deadlines. Coordinate quotas at the
@@ -224,6 +231,13 @@ Install its state as a replacement. For subsequent ordered patches use
 Treat every patch as private data. The follower stores historical projections
 and cannot decide which results an app may see. Only the authorized host can
 release a fresh result. Suppress output on any failed tick.
+
+Run [scripts/qualify-datom](../../scripts/qualify-datom) from the checkout
+root with a remote KVM builder. It requires remote builds for headless,
+storage, process and guest checks. Only the small Chromium and physical
+GPU probes run locally with the binary recorded by the headless job.
+The probes require Node, Chromium and access to the GPU. Cached Nix
+results can satisfy unchanged inputs.
 
 The [local qualification script](../../test/scripts/durable/qualify.sh) checks
 the native build, Chromium WASM, device execution and process recovery.

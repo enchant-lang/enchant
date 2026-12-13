@@ -41,6 +41,7 @@
         default = enchant;
         inherit enchant;
         datom-qualification = import ./nix/datom-qualification.nix { inherit pkgs enchant; };
+        datom-runtime = import ./nix/datom-runtime.nix { inherit pkgs enchant; };
         datom-publisher-power = import ./nix/datom-publisher-crash.nix { inherit pkgs enchant; };
         datom-full-disk = import ./nix/datom-space-check.nix { inherit pkgs enchant; };
         datom-peers = import ./nix/datom-peers.nix { inherit pkgs enchant; };

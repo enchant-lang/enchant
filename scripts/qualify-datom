@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run from the checkout root with a remote KVM builder and local device access.
+set -euo pipefail
+git rev-parse HEAD
+results=$(nix build -j0 -L --no-link --print-out-paths \
+  .#datom-relay .#datom-qualification .#datom-runtime \
+  .#datom-peers .#datom-publisher-power .#datom-full-disk)
+echo "$results"
+report=$(grep -E '^/nix/store/[^/]+-datom-qualification$' <<<"$results")
+read -r ENCHANT_NATIVE_BIN < "$report/runtime"
+export ENCHANT_NATIVE_BIN
+./bin/ec test test/ec/reactive/{live_app_wasm_cutover,unified_live_cutover}_test.ec
+targets=$(./bin/ec run test/ec/datom/targets_test.ec)
+echo "$targets"
+grep -Fq ':gpu true :verified 4' <<<"$targets"
+veto=$(./bin/ec run research/connected-datom-consistency/veto.ec)
+echo "$veto"
+grep -Fq ':device true' <<<"$veto"
+grep -Fq ':abort-preserved? true' <<<"$veto"
