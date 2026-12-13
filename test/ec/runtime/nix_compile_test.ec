@@ -8,3 +8,4 @@
 (assert (seq (host/verify-host {:services {"web" {:after ["missing"]}}})))
 (assert (empty? (host/verify-host {:services {"web" {:argv ["serve"]}}})))
 (assert (str/includes? (host/emit-nixos-module {:hostname "example"} "example.ec") "hostName = \"example\";"))
+(assert (= "[ (-1) 0 1 ]" (nix/emit [-1 0 1])))

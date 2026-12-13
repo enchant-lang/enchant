@@ -148,6 +148,10 @@
       (throw (ex-info "nix: unexpected EOF" {:pos i})))
     (let [c (ch-at s i)]
       (cond
+        (= c "(")
+        (let [[v pos] (parse-val s (inc i)) end (skip-ws s pos)]
+          (when (or (>= end len) (not= ")" (ch-at s end))) (throw "Expected closing parenthesis"))
+          [v (inc end)])
         (= c "{") (parse-attrset s i)
         (= c "[") (parse-list s i)
         (= c "\"") (parse-dq-string s i)
@@ -197,7 +201,7 @@
        (nil? v) "null"
        (true? v) "true"
        (false? v) "false"
-       (number? v) (str v)
+       (number? v) (if (neg? v) (str "(" v ")") (str v))
        (keyword? v) (str "\"" (escape-nix-str (name v)) "\"")
        (string? v) (str "\"" (escape-nix-str v) "\"")
        (vector? v)
