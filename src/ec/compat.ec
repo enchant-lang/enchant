@@ -917,7 +917,9 @@
 
 (ns File)
 (defn read! [p] (ec.io.fs/read p))
-(defn read [p] (try [:ok (ec.io.fs/read p)] (catch e [:error (ex-message e)])))
+;; {:ok value} / {:error reason} results are tuples, as on BEAM, so code that
+;; compares with (tuple :ok bytes) or reads them with elem/second agrees on both.
+(defn read [p] (try (tuple :ok (ec.io.fs/read p)) (catch e (tuple :error (ex-message e)))))
 (defn write!
   ([p data] (ec.io.fs/write p data))
   ([p data opts]
@@ -925,20 +927,20 @@
      (ec.io.fs/append p data)
      (ec.io.fs/write p data))))
 (defn write
-  ([p data] (try (ec.io.fs/write p data) (catch e [:error (ex-message e)])))
+  ([p data] (try (ec.io.fs/write p data) (catch e (tuple :error (ex-message e)))))
   ([p data opts]
    (try
      (if (and (or (list? opts) (vector? opts) (seq? opts)) (some #(= :append %) opts))
        (ec.io.fs/append p data)
        (ec.io.fs/write p data))
-     (catch e [:error (ex-message e)]))))
+     (catch e (tuple :error (ex-message e))))))
 (defn exists? [p] (ec.io.fs/exists? p))
 (defn dir? [p] (ec.io.fs/dir? p))
 (defn regular? [p] (ec.io.fs/file? p))
 (defn ls! [p] (ec.io.fs/ls p))
-(defn ls [p] (try [:ok (ec.io.fs/ls p)] (catch e [:error (ex-message e)])))
+(defn ls [p] (try (tuple :ok (ec.io.fs/ls p)) (catch e (tuple :error (ex-message e)))))
 (defn mkdir_p! [p] (ec.io.fs/mkdir-p p))
-(defn mkdir_p [p] (try (ec.io.fs/mkdir-p p) (catch e [:error (ex-message e)])))
+(defn mkdir_p [p] (try (ec.io.fs/mkdir-p p) (catch e (tuple :error (ex-message e)))))
 (defn rm [p] (ec.io.fs/rm p))
 (defn rm! [p] (let [r (ec.io.fs/rm p)] (if (= r :ok) :ok (throw (ex-info (str "File/rm! failed: " p) {:path p})))))
 (defn rename [a b] (ec.io.fs/rename a b))

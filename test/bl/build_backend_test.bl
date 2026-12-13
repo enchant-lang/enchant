@@ -1,4 +1,4 @@
-(ns build.backend-test (:require [build.backend :as backend] [nix :as nix]))
+(ns build.backend-test (:require [clojure.test :refer [deftest is run-tests]] [build.backend :as backend] [ec.dev.build.nix.data :as nix]))
 
 (defn- refused? [f] (try (f) false (catch error true)))
 (def local {:version 1 :kind :local :nix {"settings" {"max-jobs" 1 "cores" 2}}})
@@ -11,7 +11,7 @@
       (is (= description (backend/from-nix generated)))
       (is (= generated (backend/compile source)))
       (is (= (String/downcase (Base/encode16 (crypto/hash :sha256 source)))
-             (get (nix/data (nix/read generated)) "sourceSha256"))))))
+             (get (nix/parse generated) "sourceSha256"))))))
 
 (deftest backend-reader-refuses-expressions-extra-forms-and-unknown-policies
   (is (refused? #(backend/read "(throw (ex-info \"must not run\" {}))")))
@@ -53,3 +53,7 @@
     (doseq [invalid ["key;another-builder" "key\nextra-line" "key with spaces"]]
       (is (refused? #(backend/client-config
                        (assoc-in description [:nix "buildMachines" 0 "publicHostKey"] invalid)))))))
+
+(let [r (run-tests 'build.backend-test)]
+  (when (or (zero? (:test r)) (pos? (+ (:fail r) (:error r))))
+    (throw (ex-info "build.backend tests failed" r))))

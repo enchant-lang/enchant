@@ -139,6 +139,19 @@
                   ps))
          "]))))\n")))
 
+(defn- spawn-probe
+  "Run the probe file. A busy machine can refuse a new process for a moment
+   (EAGAIN); try again a few times before reporting it."
+  [path]
+  (loop [attempt 1]
+    (let [r (try (System/cmd "/proc/self/exe" ["--cold" "run" path])
+                 (catch e (if (and (< attempt 5) (re-find #"temporarily unavailable" (str (ex-message e))))
+                            ::retry
+                            (throw e))))]
+      (if (= ::retry r)
+        (do (ec.runtime.process/sleep (* 200 attempt)) (recur (inc attempt)))
+        r))))
+
 (defn run-program!
   "Run `src` in a fresh process of this binary. The printed vector, or
    {:error ...}."
@@ -146,7 +159,7 @@
   (let [path (str (ec.sys/tmp-dir) "/tier-probe-" (ec.sys/pid) "-" (ec.sys/unique-id) ".ec")]
     (File/write! path src)
     (try
-      (let [r (System/cmd "/proc/self/exe" ["--cold" "run" path])
+      (let [r (spawn-probe path)
             out (str (nth r 0))
             line (last (remove empty? (String/split out "\n")))]
         (if (and (= 0 (nth r 1)) line (starts-with? line "["))

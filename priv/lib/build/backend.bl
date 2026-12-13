@@ -1,5 +1,5 @@
 ;; Backend policy is Source data. Nix projections bootstrap clean clients.
-(ns build.backend (:require [nix :as nix] [clojure.edn :as edn]))
+(ns build.backend (:require [ec.dev.build.nix.data :as nix] [clojure.edn :as edn]))
 
 (defn- refuse! [message] (throw (ex-info message {:kind :build-backend})))
 (defn- exact! [value required optional]
@@ -112,7 +112,7 @@
 (defn from-nix
   "Recover a .bl backend value from its Nix data projection. Never evaluates Nix."
   [source]
-  (let [document (nix/data (nix/read source))
+  (let [document (nix/parse source)
         value (get document "description")
         kind (case (get value "kind") "local" :local "configured" :configured
                "ssh" :ssh "nixbuild" :nixbuild (refuse! "Unknown backend kind"))
