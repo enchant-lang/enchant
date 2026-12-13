@@ -68,3 +68,14 @@ fn guest_memory_is_bounds_checked() {
                    (println (try (ec.kvm/mem-u32 m 4094) :read (catch e :refused))))");
     assert_eq!(out.trim(), "3735928559\n:refused");
 }
+
+#[test]
+fn regex_split_keeps_its_result_after_the_bytecode_tier_compiles_it() {
+    // The tier compiled String/split as a text split, so the fourth call of
+    // a function splitting on a regex returned the input unsplit.
+    let out = run(r#"(defn words [s] (String/split s (Regex/compile! "\\s+")))
+(defn literal [s] (String/split s #"\s+"))
+(println (pr-str (mapv (fn [_] [(words "a  b c") (literal "x  y")]) (range 6))))"#);
+    let call = r#"[["a" "b" "c"] ["x" "y"]]"#;
+    assert_eq!(out.trim(), format!("[{}]", vec![call; 6].join(" ")));
+}

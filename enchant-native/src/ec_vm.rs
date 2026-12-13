@@ -1337,7 +1337,9 @@ impl<'a> BcCompiler<'a> {
                 "starts-with?" | "String/starts_with?" | "ec.str/starts-with?" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrStartsWith)
                 }
-                "String/split" if args.len() == 2 => {
+                // StrSplit treats its separator as text. A regex separator must
+                // reach the generic builtin, or tier-up changes the result.
+                "String/split" if args.len() == 2 && args[1].as_str_owned().is_some() => {
                     return self.emit_binary(args, dst, Op::StrSplit)
                 }
                 "ec.str/split" if args.len() == 2 && args[1].as_str_owned().is_some() => {
