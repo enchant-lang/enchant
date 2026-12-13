@@ -23,6 +23,7 @@ python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/relay.py
 python3 test/scripts/durable/relay_limits.py
 python3 test/scripts/durable/partition.py
+python3 test/scripts/durable/rolling.py
 ./bin/ec run examples/datom-live/tour.ec
 python3 test/scripts/durable/crash.py
 python3 test/scripts/durable/io_errors.py
