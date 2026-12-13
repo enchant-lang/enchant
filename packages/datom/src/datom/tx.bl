@@ -569,12 +569,12 @@
    that attribute currently holds. Without that retraction the entity
    ends up with two values for an attribute declared to have one, and
    every read has to guess which is current."
-  [store schema tx op pending]
+  [before schema tx op pending]
   (let [kind (get op 0)
         e (get op 1)
         a (get op 2)
         v (get op 3)
-        held (current-values store e a pending)
+        held (datom.current/apply-pending (before e a) (get pending [e a] []))
         ; `(set held)` allocates; skip it when `held` is empty (the fresh-load
         ; case current-values fast-paths to `[]`), where holds-v? is trivially
         ; false. Only build the set when there is something to check.
@@ -644,7 +644,7 @@
    transaction combined, and superlinear at ~4x per doubling. The work
    is the same; doing it once with a plain `reduce` over an indexed
    vector is what makes it linear."
-  [store datoms]
+  [before datoms]
   (let [n (count datoms)
         ; Pass 1: the LAST position each fact appears at, and the set of
         ; `[e a]` pairs whose pre-transaction state we will need.
@@ -662,7 +662,7 @@
         ; `[e a]` rather than one per datom.
         held (reduce (fn [acc k]
                        (assoc acc k (set (mapv datom.index/value-key
-                                               (current-values store (get k 0) (get k 1) [])))))
+                                               (before (get k 0) (get k 1))))))
                      {}
                      (into [] (keys (get scan 1))))]
     ; Pass 3: keep a datom only if it is the last word on its fact AND
@@ -681,16 +681,16 @@
                    (conj out d)
                    out)))))))
 
-(defn realize
+(defn realize-with-reader
   "Every datom implied by `ops`, in order.
 
    Threads the datoms produced so far into each step, so an operation
    sees the transaction's own earlier effects, then reduces the result to
    the transaction's NET effect (see `net-datoms`)."
-  [store schema tx ops]
+  [before schema tx ops]
   (let [result (reduce
                  (fn [acc op]
-                   (let [produced (realize-op store schema tx op (get acc :index))]
+                   (let [produced (realize-op before schema tx op (get acc :index))]
                      ; `conj` each datom rather than `into`-ing the batch.
                      ; `into` COPIES the accumulator, so calling it once
                      ; per operation is quadratic in the transaction's
@@ -712,7 +712,10 @@
                                      produced)}))
                  {:datoms [] :index {}}
                  ops)]
-    (net-datoms store (get result :datoms))))
+    (net-datoms before (get result :datoms))))
+
+(defn realize [store schema tx ops]
+  (realize-with-reader (datom.current/transaction-reader store) schema tx ops))
 
 (defn realize-fresh
   "The datoms of a BULK FACT LOAD — `ops` whose entities are NEW in this

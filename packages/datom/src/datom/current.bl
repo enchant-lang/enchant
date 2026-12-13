@@ -33,23 +33,41 @@
     (mapv (fn [d] (get d 2))
       (sort-by (fn [d] (get d 3)) (filterv (fn [d] (get d 4)) (vals latest))))))
 
-(defn values
-  "Current values for a writer, with lazy adoption of pre-projection stores.
-   Never used by historical/snapshot readers. An empty projection is a hit."
-  [store e a]
-  (let [m (marker store a)
-        p (when m (derived/get-record store [:datom.current/pair e a]))]
+(defn- read-pair [store e a m]
+  (let [p (when m (derived/get-record store [:datom.current/pair e a]))]
     (if (and p (= (:epoch m) (:epoch p)))
       (:values p)
       (from-history (index/scan store :eavt e a)))))
 
-(declare reverse-transaction-ops)
+(defn values
+  "Current values for a writer, with lazy adoption of pre-projection stores.
+   Never used by historical/snapshot readers. An empty projection is a hit."
+  [store e a]
+  (read-pair store e a (marker store a)))
 
-(defn transaction-ops
+(defn transaction-reader
+  "Single writer turn only. Read each pair at its pre-commit basis once.
+   Pending edits are applied by callers and never enter these caches."
+  [store]
+  (let [markers (volatile! {}) pairs (volatile! {})]
+    (fn [e a]
+      (let [k [e a]]
+        (or (get @pairs k)
+            (let [m (if (contains? @markers a) (get @markers a)
+                      (get (vswap! markers assoc a (marker store a)) a))
+                  vs (read-pair store e a m)]
+              (vswap! pairs assoc k vs)
+              vs))))))
+
+(defn- pair-reader [store fresh?]
+  (if fresh? (fn [_ _] []) (fn [e a] (values store e a))))
+
+(declare reverse-ops)
+
+(defn- forward-ops
   "Projection and coverage evidence for the SAME atomic commit as datoms.
    An interrupted/legacy writer invalidates the attribute epoch, not history."
-  ([store datoms tx] (transaction-ops store datoms tx false))
-  ([store datoms tx fresh?]
+  [store datoms tx before]
    ;; EAGER on purpose: this runs inside every commit over every datom. A lazy
    ;; `mapcat` here creates one lazy cell per pair, and each cell walks what its
    ;; step captured (`pairs`, `datoms`, `store`) for memo resources — measured
@@ -64,13 +82,21 @@
                            (into acc (derived/put-ops [:datom.current/attribute a]
                                        {:basis tx :epoch (get epochs a)}))) [] attrs)]
      (reduce (fn [acc [[e a] ds]]
-               (into acc (derived/put-ops [:datom.current/pair e a]
+               (conj acc [:put (derived/record-key [:datom.current/pair e a])
                            {:epoch (get epochs a) :basis tx
-                            :values (apply-pending (if fresh? [] (values store e a)) ds)})))
+                            :values (apply-pending (before e a) ds)}]))
              headers pairs)))
+
+(defn projection-ops [store schema datoms tx before]
+  (into (forward-ops store datoms tx before)
+        (reverse-ops store schema datoms tx before)))
+
+(defn transaction-ops
+  ([store datoms tx] (transaction-ops store datoms tx false))
+  ([store datoms tx fresh?]
+   (forward-ops store datoms tx (pair-reader store fresh?)))
   ([store schema datoms tx fresh?]
-   (into (transaction-ops store datoms tx fresh?)
-         (reverse-transaction-ops store schema datoms tx fresh?))))
+   (projection-ops store schema datoms tx (pair-reader store fresh?))))
 
 (defn excision-ops
   "Erasure removes projected values as well as their historical datoms."
@@ -141,11 +167,11 @@
       (conj acc [:put key row] [:delete dirty])
       (if building? (conj acc [:put key row] [:put dirty row]) (conj acc [:delete key] [:delete dirty])))))
    [] (:out vs))))
-(defn reverse-transaction-ops
+(defn- reverse-ops
  "Reverse values and coverage in the SAME native source commit. Old callers
   without schema remain legacy writers: their attribute marks invalidate this
   facet rather than silently certifying partial maintenance."
- [s sch datoms tx fresh?]
+ [s sch datoms tx read-before]
  (let [pairs (reduce (fn [out dt] (update out [(index/-e dt) (index/-a dt)]
                     (fn [ds] (conj (or ds []) dt)))) {} datoms)
        attrs (reduce (fn [acc [[_ a] _]] (conj acc a)) #{} pairs)
@@ -162,9 +188,12 @@
    (reduce (fn [acc [[e a] ds]]
     (let [header (get headers a)]
      (if (and header (contains? #{:complete :build :drain} (:phase header)))
-      (let [before (if fresh? [] (values s e a)) after (apply-pending before ds)]
-       (into acc (row-ops (:phase header) e a before after tx)))
+      (let [before (read-before e a) after (apply-pending before ds)]
+       (reduce conj acc (row-ops (:phase header) e a before after tx)))
       acc))) head-ops pairs))))
+(defn reverse-transaction-ops [s sch datoms tx fresh?]
+  (reverse-ops s sch datoms tx (pair-reader s fresh?)))
+
 (defn reverse-excision-ops
  "Erase every named reverse value and dirty entry in the source erasure commit.
   Historical rows cannot survive as a derived current value."

@@ -2474,7 +2474,8 @@
                             ; before any datom exists: what gets realized
                             ; and indexed is the descriptor alone.
                             (stage-files! blobs schema expanded))
-            datoms (datom.tx/realize store schema tx (conj with-self instant))
+            before (datom.current/transaction-reader store)
+            datoms (datom.tx/realize-with-reader before schema tx (conj with-self instant))
         ; The attributes this transaction wrote: a derived column of ONE
         ; attribute is invalidated by writes to THAT attribute, not by every
         ; write in the store. Computed here because the writer already holds
@@ -2494,7 +2495,7 @@
                               acc))
                           #{}
                           datoms))
-                (concat (datom.current/transaction-ops store schema datoms tx false)
+                (concat (datom.current/projection-ops store schema datoms tx before)
                         (datom.text/commit-ops store schema datoms)
                         (datom.index-coverage/transaction-ops store schema datoms tx true)
                         (datom.query.rank-build/transaction-ops db-before datoms tx true))))

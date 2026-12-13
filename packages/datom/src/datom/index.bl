@@ -153,33 +153,14 @@
     (= index :vaet) IDX-VAET
     :else (throw (ex-info (str "unknown index: " index) {:index index}))))
 
+(defn- encoded-key [index fields]
+  (ec.data.bytes/from-iolist
+    (to-list [(idx-byte (index-tag index)) (to-list (index-components index fields))])))
+
 (defn key-for
   "The full store key for `d` in `index`."
   [index d]
-  ; `iolist_to_binary` over a plain list, not `cons` onto a vector.
-  ;
-  ; `cons` of a byte onto a VECTOR produces a lazy seq, so every key
-  ; built one — and a key is built 2-4 times per datom, for every datom
-  ; in every transaction. Measured at 800 datoms: 522ms in key
-  ; construction against 25ms for the value encoding it wraps, and
-  ; superlinear at ~3.3x per doubling.
-  ;
-  ; The BEAM flattens an iolist natively, so the intermediate list never
-  ; needs to be a beam-lisp collection at all.
-  ;; `iolist_to_binary` over a plain list, not `cons` onto a vector: cons-onto-
-  ;; vector makes a lazy seq, and a key is built 2-4x per datom per transaction
-  ;; — 522ms for 800 datoms' keys, superlinear. The BEAM flattens an iolist
-  ;; natively.
-  ;;
-  ;; NB: a native per-key path was TRIED and REVERTED — crossing the BEAM↔Rust
-  ;; boundary once PER KEY (44k crossings for the compiler's 11k datoms) plus a
-  ;; classify tuple per component cost MORE than it saved (15.7s vs 6.4s). The
-  ;; native keycodec is byte-identical and stays (keycodec.rs + its tests) for
-  ;; the BATCHED fan-out path, which crosses once per TRANSACTION. See FUP.
-  (ec.data.bytes/from-iolist
-    (to-list [(idx-byte (index-tag index))
-              (ec.data.bytes/from-iolist
-                (to-list (mapv datom.codec/encode-value (index-components index d))))])))
+  (encoded-key index (mapv datom.codec/encode-value d)))
 
 (defn key-prefix
   "A partial key: the index tag followed by `components`.
@@ -238,7 +219,8 @@
    datoms commit as ONE atomic batch. A datom present in EAVT but missing
    from AEVT is a corrupt database, not a slow one."
   [schema d]
-  (mapv (fn [index] [:put (key-for index d) d]) (indexes-for schema (-a d))))
+  (let [fields (mapv datom.codec/encode-value d)]
+    (mapv (fn [index] [:put (encoded-key index fields) d]) (indexes-for schema (-a d)))))
 
 (defn delete-ops
   "Store operations that PHYSICALLY REMOVE `d` from every index maintaining its
@@ -247,7 +229,8 @@
    deleting the keys makes the datom unrecoverable, from EAVT/AEVT and from AVET/
    VAET alike. Used only by `datom.conn/excise!`; ordinary writes never delete."
   [schema d]
-  (mapv (fn [index] [:delete (key-for index d)]) (indexes-for schema (-a d))))
+  (let [fields (mapv datom.codec/encode-value d)]
+    (mapv (fn [index] [:delete (encoded-key index fields)]) (indexes-for schema (-a d)))))
 
 (defn write-datoms
   "Commit `datoms` to `store`, writing every index they belong in,
@@ -263,30 +246,18 @@
   ([store schema datoms] (write-datoms store schema datoms []))
   ([store schema datoms extra-ops]
   (let [admission (format/check! store) datoms (vec datoms) extra-ops (format/checked-extra-ops extra-ops)]
-  ; A `reduce` with `conj`, not `into` over a `mapcat`.
-  ;
-  ; `mapcat` builds a lazy seq per datom and `into` copies the
-  ; accumulator each time it consumes one, so the batch cost grew
-  ; superlinearly: 67ms, 176ms, 510ms for 200, 400 and 800 datoms, while
-  ; the `key-for` work it wraps stayed LINEAR at 15ms, 34ms, 65ms. Nearly
-  ; all of it was accumulation rather than encoding.
-  ;
-  ; `indexes-for` is hoisted per ATTRIBUTE rather than per datom: a
-  ; transaction usually touches a handful of attributes across hundreds
-  ; of datoms, so the schema lookup was repeated once per datom for no
-  ; new information.
-  (let [ops (get (reduce
-                       (fn [acc d]
-                         (let [a (-a d)
-                               cached (get (get acc 1) a)
-                               indexes (if (some? cached) cached (indexes-for schema a))]
-                           [(reduce (fn [ops index] (conj ops [:put (key-for index d) d]))
-                                    (get acc 0)
-                                    indexes)
-                            (if (some? cached) (get acc 1) (assoc (get acc 1) a indexes))]))
-                       [[] {}]
-                       datoms)
-                     0)]
+  ;; Prepend to a list so a shared accumulator never copies every prior
+  ;; operation. Reverse once to preserve the published index order.
+  (let [[backwards _]
+        (reduce (fn [[out by-attr] d]
+                  (let [a (-a d) cached (get by-attr a)
+                        indexes (or cached (indexes-for schema a))
+                        fields (mapv datom.codec/encode-value d)]
+                    [(reduce (fn [ops index] (conj ops [:put (encoded-key index fields) d]))
+                             out indexes)
+                     (if cached by-attr (assoc by-attr a indexes))]))
+                ['() {}] datoms)
+        ops (vec (reverse backwards))]
     (let [ops (if (= :empty admission) (conj ops [:put format/KEY format/CURRENT]) ops)
           ops (if (empty? extra-ops) ops (into ops extra-ops))
           measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
