@@ -77,3 +77,30 @@ and transfer the floor before rotating a full 4096-request session.
 The floor covers confirmed writes plus caller observations. Membership
 changes do not license deletion or permit ordered commands. An unavailable
 outbox pauses that session. Other clients can keep writing independently.
+
+* 4. Moving the cut
+
+=ec run examples/datom-live/move-query.ec= checks a one-to-three worker
+handoff. The immutable 1197-byte sample contains the indexed bags,
+aggregate, version and a common sealed position for both inputs. Pin its
+digest separately, keep the source live and replay the same tail on both.
+The host atom checks the old value during switch. A stale switch failed.
+The switch emits nothing. A repeated tail emits nothing. A gap refuses.
+Persist the returned bytes and pin in trusted storage before retiring
+a worker. The local atom is only a publication fence inside one host.
+
+DBSP differentiation gives dL R + (L + dL) dR. The first simultaneous
+edit would give zero without the cross term and must give six. Checked
+40 further cuts against independent full bags with repeated repartition.
+A hot key with 1024 pairs took 5 ms to initialize on build. A withdrawal
+touched 32 rows in under the millisecond timer resolution. A full rebuild
+took 3 ms. Single observations, unsuitable for selecting a crossover.
+Injected device failure replayed on CPU. GPU results here are checked
+against CPU before use. Browser, recursion, negation and indexed device
+joins keep their existing dedicated tests and plans.
+
+The worker interface seals both sides together. No asynchronous watermark
+inference. Admission limits are 32 changed keys, 256 distinct values per
+side per key and support 10000. Fall back to fresh evaluation outside the
+qualified subset. The snapshot is whole-state, so its cost scales with the
+view. The join is movable independently of the underlying database.

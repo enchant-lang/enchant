@@ -1,0 +1,44 @@
+(ns datom.movable-test
+  (:require [datom.dbsp.movable :as m] [datom.dbsp.totals :as t]))
+(def s (m/start "join" 3))
+(def b (m/batch s [[1 10 2] [2 1 1]] [[1 11 3]]))
+(def one (m/advance s b))
+(assert (= {[1 10 11] 6} (:delta one)))
+(assert (empty? (:delta (m/advance one b))))
+(defn rejects [f] (try (f) false (catch _ true)))
+(assert (rejects #(m/advance s (assoc b 1 2))))
+(assert (rejects #(m/advance s (m/batch s [[1 0 -1]] []))))
+(assert (rejects #(m/advance s (m/batch s [] [[1 0 10001]]))))
+(assert (rejects #(m/restore (:frame (m/checkpoint s)) "bad" 2)))
+(assert (rejects #(m/promote one s)))
+(let [v {:join one :totals (m/aggregate (t/start [1 2]) one :cpu)}
+      slot (atom v)]
+  (m/switch! slot v v)
+  (assert (rejects #(m/switch! slot v v))))
+(let [execute t/execute]
+  (with-redefs [t/execute (fn [p target] (if (= :gpu target) (throw (ex-info "lost" {})) (execute p target)))]
+    (let [res (m/aggregate (t/start [1 2]) one :gpu)]
+      (assert (and (:fallback res) (= [6 0] (:totals res)))))))
+;; Generate full bags independently. Diff fresh joins against published weights.
+(defn bag [n k]
+  (into {} (for [v (range 6) :let [w (mod (+ n (* v k)) 4)] :when (pos? w)] [v w])))
+(defn edits [a b]
+  (mapv (fn [v] [1 v (- (get b v 0) (get a v 0))]) (range 6)))
+(loop [i 0 cur s l {} r {} prev {}]
+  (when (< i 40)
+    (let [nl (bag i 1) nr (bag (* i 3) 3)
+          expected (into {} (for [[x w] nl [y u] nr] [[1 x y] (* w u)]))
+          next (m/advance cur (m/batch cur (edits l nl) (edits r nr)))
+          integrated (into {} (filter #(not (zero? (second %))) (merge-with + prev (:delta next))))
+          c (m/checkpoint next)]
+      (assert (= expected integrated (m/rows next)))
+      (recur (inc i) (m/restore (:frame c) (:pin c) (inc (mod i 4))) nl nr expected))))
+
+(let [ms (fn [] (ec.lang.time/monotonic-time :millisecond))
+      side (mapv (fn [i] [1 i 1]) (range 32))
+      start (ms) hot (m/advance s (m/batch s side side))
+      init (ms) after (m/advance hot (m/batch hot [[1 0 -1]] []))
+      updated (ms) rebuilt (m/rows after) end (ms)]
+  (assert (= [1024 32 992] (mapv count [(:delta hot) (:delta after) rebuilt])))
+  (println "Skew, 1024 pairs / 32 removals, ms initial, delta, rebuild"
+           (- init start) (- updated init) (- end updated)))
