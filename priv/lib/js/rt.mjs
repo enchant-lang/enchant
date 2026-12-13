@@ -389,20 +389,16 @@ const EMPTY_BNODE = new BNode(0, []);
 
 export class HMap {
   constructor(cnt, root, meta) { this.cnt = cnt; this.root = root; this.meta = meta || null; this._h = undefined; }
-  get(k, dflt) { k = canonKey(k); const v = nodeGet(this.root, 0, hashOf(k), k); return v === NOT_FOUND ? dflt : v; }
-  has(k) { k = canonKey(k); return nodeGet(this.root, 0, hashOf(k), k) !== NOT_FOUND; }
+  get(k, dflt) { const v = nodeGet(this.root, 0, hashOf(k), k); return v === NOT_FOUND ? dflt : v; }
+  has(k) { return nodeGet(this.root, 0, hashOf(k), k) !== NOT_FOUND; }
   /** the STORED key equal to `k`, or `dflt` */
-  storedKey(k, dflt) { k = canonKey(k); const s = nodeGetKey(this.root, 0, hashOf(k), k); return s === NOT_FOUND ? dflt : s; }
-  /** The key is stored AS GIVEN (keyEq/hashOf are value-equal, so lookup
-      does not need it canonical); an equal key already present keeps its
-      stored form and only the value changes — Clojure's rule, the BEAM's
-      "stored representatives" (rt.bl). */
+  storedKey(k, dflt) { const s = nodeGetKey(this.root, 0, hashOf(k), k); return s === NOT_FOUND ? dflt : s; }
+  /** Retain the original key representation when updating a value. */
   assoc(k, v) {
     const [r, added] = nodeAssoc(this.root, 0, hashOf(k), k, v);
     return r === this.root ? this : new HMap(added ? this.cnt + 1 : this.cnt, r, this.meta);
   }
   dissoc(k) {
-    k = canonKey(k);
     const r = nodeDissoc(this.root, 0, hashOf(k), k);
     if (r === this.root) return this;
     return new HMap(this.cnt - 1, r === null ? EMPTY_BNODE : r, this.meta);
@@ -497,10 +493,7 @@ function numHash(n) {
 }
 
 const isKeyNum = (x) => typeof x === "number" || typeof x === "bigint" || x instanceof Flt || x instanceof Dec;
-/** The canonical representative of a numeric key (the BEAM's `hash_key`, Q3:
-    keys use value equality): an integral float or decimal is the integer; a
-    decimal without trailing zeros that is exactly a double is that float; any
-    other decimal drops its trailing zeros. Everything else is itself. */
+/** Numeric hash normalization. Distinct key representations may share a bucket. */
 function canonNum(x) {
   if (typeof x === "bigint") return x >= -9007199254740991n && x <= 9007199254740991n ? Number(x) : x;
   if (x instanceof Flt) {
@@ -518,7 +511,6 @@ function canonNum(x) {
   }
   return x;
 }
-const canonKey = (k) => (isKeyNum(k) ? canonNum(k) : k);
 
 /** The hash_key hash: consistent with `keyEq`. */
 export function hashOf(x) {
@@ -556,13 +548,7 @@ export function keyEq(a, b) {
   if (a === b) return true;
   if (a === null || b === null || a === undefined || b === undefined) return false;
   const an = isKeyNum(a), bn = isKeyNum(b);
-  if (an || bn) {
-    if (!(an && bn)) return false;
-    a = canonNum(a); b = canonNum(b);
-    if (typeof a !== "object" || typeof b !== "object") return typeof a !== "object" && typeof b !== "object" && a == b; // eslint-disable-line eqeqeq
-    if (a instanceof Flt) return b instanceof Flt && (a.v === b.v || (a.v !== a.v && b.v !== b.v));
-    return a instanceof Dec && b instanceof Dec && a.u === b.u && a.s === b.s;
-  }
+  if (an || bn) return exactEq(a, b);
   const ta = typeof a;
   if (ta !== "object" || typeof b !== "object") return false;
   if (a instanceof Vec) return b instanceof Vec && seqEqv(a, b, keyEq);
@@ -573,10 +559,7 @@ export function keyEq(a, b) {
   if (a instanceof Dec) return b instanceof Dec && a.u === b.u && a.s === b.s;
   return false;
 }
-/** Erlang's EXACT term equality (`=:=`): unlike `keyEq`, numbers compare by
-    representation — 1 and 1.0, 1.5 and 1.50M are different terms, as on the
-    BEAM. rt.bl's key boundary asks "is this key its own canonical key?" with
-    it (rt.bl "stored representatives"). */
+/** Exact term equality also governs numeric map and set keys. */
 export function exactEq(a, b) {
   if (a === b) return true;
   if (a === null || b === null || a === undefined || b === undefined) return false;
@@ -646,10 +629,7 @@ function atomName(x) { return x === null || x === undefined ? "nil" : x === true
 
 /** BL `=`, measured against BEAM (2026-10-03): lists and vectors are one
     sequential family, and numbers compare NUMERICALLY across int/float —
-    (= 1 1.0), (= [1] [1.0]) are true. Map/set keys follow the same value
-    equality, with canonical representatives (see `canonNum`); (get {1 :a} 1.0)
-    was nil and (contains? #{1} 1.0) false until the BEAM's value-equal keys
-    (e1f2552e4, Q3): keys are canonical, so both now find the integer. */
+    (= 1 1.0), (= [1] [1.0]) are true. Map and set keys retain their numeric representation. */
 export function eqv(a, b) {
   if (a === b) return true;
   if (a instanceof Lazy) a = realize(a);
