@@ -1,5 +1,6 @@
 (ns durable.consent
-  (:require [connector.connected :as cc] [ec.io.api :as api]
+  (:require [datom.dbsp.replica :as replica] [datom.replica.apply :as log]
+            [connector.connected :as cc] [ec.io.api :as api]
             [ec.io.api.access :as a] [enchant.broker.demo :as demo]
             [datom :as d] [datom.store-durable :as durable] [datom.store-ec :as disk]))
 
@@ -26,6 +27,23 @@
           (assert (= :provider (:source (read :prefer-cache))))
           (assert (= "complete" (:value (read :cache-only)))))))))
 
+(defn lost-ack [ledger root dispatch?]
+  (log/install! ledger)
+  (let [stream "calendar.1"
+        first-patch {:lineage stream :position 1
+                     :left {"c" {:id "c" :target "am"}}
+                     :right {"am" {:id "am" :value :busy}}}]
+    (if dispatch?
+      (do (assert (= 1 (replica/commit! ledger stream first-patch)))
+          (wait-for-kill root))
+      (let [before (d/basis-t (d/db ledger))]
+        (assert (= :busy (get-in (replica/recover ledger stream 1) [:state :joined "c" 1 :value])))
+        (assert (= 1 (replica/commit! ledger stream first-patch)))
+        (assert (= before (d/basis-t (d/db ledger))))
+        (assert (= 2 (replica/commit! ledger stream
+                       {:lineage stream :position 2 :left {} :right {"am" nil}})))
+        (assert (empty? (get-in (replica/recover ledger stream 2) [:state :joined])))))))
+
 (let [root (ec.sys/env "STORE_DIR")
       open (case (ec.sys/env "STORE_KIND")
              "ec" disk/open
@@ -37,8 +55,9 @@
       p (a/prepare host req)
       ticket (fn [] (:expected (a/view (d/db ledger) p)))]
   (try
-    (if (= "refresh" (ec.sys/env "SCENARIO"))
-      (interrupted-refresh ledger root (= "dispatch" (ec.sys/env "PHASE")))
+    (case (ec.sys/env "SCENARIO")
+      "replica" (lost-ack ledger root (= "dispatch" (ec.sys/env "PHASE")))
+      "refresh" (interrupted-refresh ledger root (= "dispatch" (ec.sys/env "PHASE")))
       (if (= "dispatch" (ec.sys/env "PHASE"))
         (do
           (assert (= :once (:status (a/apply! ledger p (ticket) :owner :once))))

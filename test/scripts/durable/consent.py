@@ -1,4 +1,4 @@
-"""Kill a writer inside the provider callback. Reopen without a clean close."""
+"""Kill a writer at the handoff. Reopen without a clean close."""
 import os
 from pathlib import Path
 import signal
@@ -18,7 +18,7 @@ def check(kind, scenario):
                 deadline = time.monotonic() + 45
                 while not (Path(directory) / "sent").exists():
                     if proc.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError(f"{kind} never entered the provider callback")
+                        raise RuntimeError(f"{kind} never reached the handoff")
                     time.sleep(0.02)
             finally:
                 if proc.poll() is None:
@@ -31,5 +31,5 @@ def check(kind, scenario):
 
 
 for adapter in ("ec", "durable", "ranges"):
-    for case in ("spend", "refresh"):
+    for case in ("spend", "refresh", "replica"):
         check(adapter, case)

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# From the checkout root with a matching release build. Local synthetic data only.
+set -euo pipefail
+for program in strace python3 node; do command -v "$program"; done
+git rev-parse HEAD
+./bin/ec --version
+./bin/ec test \
+  test/bl/connector/{keep,graph}_test.bl \
+  test/ec/api/*.ec \
+  test/ec/datom/*.ec \
+  test/ec/data/*.ec \
+  test/ec/runtime/{distributed_cluster,gpu_daemon_and_sharded_cluster}_test.ec \
+  test/ec/reactive/{live_app_wasm_cutover,local_first_sync,dbsp_and_choreography,unified_image_dbsp_lens,unified_live_cutover}_test.ec \
+  test/bl/credential_test.bl \
+  test/bl/credential/*.bl \
+  test/bl/connector/transport_test.bl \
+  test/bl/proc/owned_table_test.bl \
+  test/ec/runtime/table_take_test.ec
+python3 research/connected-datom-consistency/replay.py
+python3 test/scripts/durable/consent.py
+python3 test/scripts/durable/crash.py
+python3 test/scripts/durable/sparse.py
+# Run separately so software fallback is visible even when the suite passes.
+targets=$(./bin/ec run test/ec/datom/targets_test.ec)
+echo "$targets"
+grep -Fq ':gpu true :verified 4' <<<"$targets"
+./bin/ec run research/connected-datom-consistency/veto.ec
+MIB="${MIB:-32}" ./bin/ec run test/scripts/durable/scale.ec
