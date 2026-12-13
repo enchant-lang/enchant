@@ -31,5 +31,5 @@ def check(kind, scenario):
 
 
 for adapter in ("ec", "durable", "ranges", "paged-ranges"):
-    for case in ("spend", "refresh", "replica"):
+    for case in ("spend", "refresh", "replica", "handoff"):
         check(adapter, case)
