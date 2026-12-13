@@ -20,6 +20,7 @@ python3 test/scripts/durable/directory.py
 python3 test/scripts/durable/restore.py
 python3 research/connected-datom-consistency/replay.py
 python3 test/scripts/durable/consent.py
+python3 test/scripts/durable/relay.py
 python3 test/scripts/durable/crash.py
 python3 test/scripts/durable/io_errors.py
 python3 test/scripts/durable/sparse.py
