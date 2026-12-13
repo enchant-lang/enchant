@@ -1,0 +1,11 @@
+#!/bin/sh
+export PATH=/pkg/profile/bin:/store/profile/bin:/bin HOME=/tmp
+export XDG_RUNTIME_DIR=/run WAYLAND_DISPLAY=wayland-1
+exec 0</dev/hvc0 1>/dev/hvc0 2>&1
+stty raw -echo
+until [ -e /run/relay-ready ]; do sleep .02; done
+printf '\036READY\n'
+while IFS= read -r line; do
+  /bin/sh -c "$line" </dev/null
+  printf '\036%d\n' $?
+done

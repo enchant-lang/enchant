@@ -121,7 +121,7 @@
 
 ;; Split a child's stdout into guest output, results (RS + code) and events
 ;; (GS + EDN line).
-(defn consume [id chunk]
+(defn consume-records [id chunk]
   (let [vm (get-in @fleet [:vms id])
         buf (str (:buf vm) chunk)]
     (loop [buf buf out ""]
@@ -145,7 +145,13 @@
           :else
           (update-vm! id (fn [v] (-> v (assoc :buf "")
                                      (update :output (fn [o] (let [s (str o out buf)]
-                                                               (if (> (count s) 4000) (subs s (- (count s) 4000)) s))))))))))))
+                                                               (if (and (not (:lease v)) (> (count s) 4000)) (subs s (- (count s) 4000)) s))))))))))))
+
+(defn consume [id chunk]
+  (let [vm (get-in @fleet [:vms id])]
+    (if (and (:lease vm) (> (+ (count (:output vm)) (count (:buf vm)) (count chunk)) 8000000))
+      (update-vm! id assoc :overflow true)
+      (consume-records id chunk))))
 
 ;; ── Commands ────────────────────────────────────────────────────────────
 
@@ -159,7 +165,9 @@
 ;; Restore `snap` into a standby VM, then run `cmd` in it.
 ;; Every VM gets its own vsock CID; the proxy finds the VM (and its
 ;; network policy) by it.
-(def cid-seq (atom 100))
+;; A client left over from a daemon restart must not reconnect to a new
+;; guest at the same predictable CID.
+(def cid-seq (atom (+ 100000 (mod (ec.kvm/now-ns) 1000000000))))
 (def cid->vm (atom {}))
 
 (defn policy-of [cid]
@@ -172,19 +180,26 @@
     (get-in @fleet [:templates name :snap])
     (:template @fleet)))
 
+(def leases (atom {}))
+
+(defn disk-args [m]
+  (apply str (map (fn [role] (when-let [p (get m role)] (str " " (name role) "=" p)))
+                  [:work :profile])))
+
 (defn launch! [snap cmd extra]
   (if-let [id (take-standby!)]
     (let [vm (get-in @fleet [:vms id])
-          cid (swap! cid-seq inc)
-          work (:work extra)]
+          cid (swap! cid-seq inc)]
       (swap! cid->vm assoc cid id)
       (update-vm! id merge {:state :restoring :snap snap :cmd cmd :status :running :cid cid
                             :launched (:launch-seq (swap! fleet update :launch-seq (fnil inc 0)))
                             :timeline [[:request (now-us)]]} extra)
-      (fact! id :vm/requested {:snap snap :cmd cmd :cid cid :parent (:parent extra)})
+      (fact! id :vm/requested (if (:lease extra) {:leased true}
+                                  {:snap snap :cmd cmd :cid cid :parent (:parent extra)}))
       ;; One write: the standby restores, then hands the rest to the guest.
       (reset! last-dispatch (now-us))
-      (send! vm (str GS-STR "restore " snap " cid=" cid (when work (str " work=" work)) "\n" cmd "\n"))
+      (when-let [token (:lease extra)] (swap! leases assoc token id))
+      (send! vm (str GS-STR "restore " snap " cid=" cid (disk-args extra) "\n" cmd "\n"))
       id)
     (do (log! "pool empty: request dropped") nil)))
 
@@ -312,34 +327,100 @@
 
 (defn cmd-clear [_]
   (doseq [[id vm] (:vms @fleet)]
-    (when (#{:running :stopped :killed :restoring} (:state vm))
+    (when (and (not (:lease vm)) (#{:running :stopped :killed :restoring} (:state vm)))
       (when (= :running (:state vm)) (ec.os/kill (:pid vm) 9))
+      (swap! fleet update :vms dissoc id))))
+
+;; A lease is a private, renewable handle to an interactive guest. Only the
+;; fleet loop changes ownership. Keep handles, commands and output out of
+;; showcase views, the persisted journal and ordinary VM operations.
+(def pending (atom []))
+(def lease-us 90000000)
+
+(defn leased-vm [token]
+  (get-in @fleet [:vms (get @leases token)]))
+
+(defn lease-view [token seqno]
+  (if-let [vm (leased-vm token)]
+    (cond
+      (or (:reaped vm) (#{:killed :stopped} (:state vm))) {:state :lost}
+      (:overflow vm) {:state :overflow}
+      (or (= :running (:status vm)) (= seqno (:runs vm))) {:state :busy :cid (:cid vm)}
+      :else (select-keys vm [:state :cid :runs :exit :output]))
+    (if (some (fn [c] (= token (:token c))) @pending)
+      {:state :queued}
+      {:state :absent})))
+
+(defn start-pending! []
+  (loop []
+    (when (and (seq @pending) (seq (:pool @fleet)))
+      (let [{:keys [token snap cmd work profile until]} (first @pending)]
+        (swap! pending (fn [q] (vec (rest q))))
+        (when (> until (now-us))
+          (launch! snap cmd {:work work :profile profile :allow []
+                             :lease token :until until})))
+      (recur))))
+
+(defn lease-command! [{:keys [token action cmd seqno] :as request}]
+  (let [vm (leased-vm token)
+        id (:id vm)
+        until (+ (now-us) lease-us)]
+    (case action
+      "open"
+      (when (and (nil? vm) (not (some (fn [c] (= token (:token c))) @pending)))
+        (swap! pending conj (assoc request :until until))
+        (start-pending!))
+      "exec"
+      (when (and vm (= seqno (:runs vm)) (not= :running (:status vm))
+                 (= :running (:state vm)) (not (:reaped vm)))
+        (update-vm! id assoc :status :running :output "" :until until :timeline [])
+        (send! vm (str cmd "\n")))
+      "renew" (when vm (update-vm! id assoc :until until))
+      "close" (do
+                (swap! pending (fn [q] (vec (remove (fn [c] (= token (:token c))) q))))
+                (when (and vm (not (:reaped vm))) (cmd-kill {:id id}))
+                (swap! leases dissoc token))
+      nil)))
+
+(defn expire-leases! []
+  (swap! pending (fn [q] (vec (filter (fn [c] (> (:until c) (now-us))) q))))
+  (doseq [[id vm] (:vms @fleet)]
+    (when (and (:lease vm) (not (:reaped vm)) (< (:until vm) (now-us))
+               (not= :killed (:state vm)))
+      (cmd-kill {:id id}))
+    (when (and (:lease vm) (:reaped vm))
+      (when (= id (get @leases (:lease vm))) (swap! leases dissoc (:lease vm)))
+      (swap! cid->vm dissoc (:cid vm))
       (swap! fleet update :vms dissoc id))))
 
 (defn dispatch-command [c]
   (try
-    (case (:op c)
-      "run" (cmd-run c)
-      "exec" (cmd-exec c)
-      "fork" (cmd-fork c)
-      "kill" (cmd-kill c)
-      "keep" (cmd-keep c)
-      "clear" (cmd-clear c)
-      "selftest" (cmd-selftest c)
-      "job" (cmd-job c)
-      "template-build" (cmd-template-build c)
-      "template-use" (cmd-template-use c)
-      (log! "unknown op" (:op c)))
+    (cond
+      (= :lease (:op c)) (lease-command! c)
+      (get-in @fleet [:vms (:id c) :lease]) nil
+      :else
+      (case (:op c)
+        "run" (cmd-run c)
+        "exec" (cmd-exec c)
+        "fork" (cmd-fork c)
+        "kill" (cmd-kill c)
+        "keep" (cmd-keep c)
+        "clear" (cmd-clear c)
+        "selftest" (cmd-selftest c)
+        "job" (cmd-job c)
+        "template-build" (cmd-template-build c)
+        "template-use" (cmd-template-use c)
+        (log! "unknown op" (:op c))))
     (catch e (log! "command failed:" (:op c) (ex-message e)))))
 
 ;; ── Loop ────────────────────────────────────────────────────────────────
 
 (def last-dispatch (atom 0))
 
-;; Spawning a standby costs a process start and a compile. Never do it while
-;; VMs are being restored: hold refills for 1.5 s after any dispatch.
+;; Keep supplying interactive launches even during a sustained batch.
+;; Defer ordinary refills briefly to avoid perturbing restore measurements.
 (defn refill-pool! []
-  (when (> (- (now-us) @last-dispatch) 1500000)
+  (when (or (seq @pending) (seq @leases) (> (- (now-us) @last-dispatch) 1500000))
     (refill-pool-now!)))
 
 (defn refill-pool-now! []
@@ -372,8 +453,10 @@
     (reset! view {:template (:template st)
                   :template-name (:template-name st)
                   :pool (count (:pool st))
+                  :leased (count @leases)
+                  :pending (count @pending)
                   :vms (->> (vals (:vms st))
-                            (filter (fn [v] (= :vm (:kind v))))
+                            (filter (fn [v] (and (= :vm (:kind v)) (not (:lease v)))))
                             (remove (fn [v] (#{:warming :standby} (:state v))))
                             (sort-by :launched)
                             (mapv vm-view))
@@ -410,12 +493,12 @@
 (def last-housekeeping (atom 0))
 
 (defn step! []
-  (guarded "commands" (let [cmds (let [c @inbox] (reset! inbox []) c)]
+  (guarded "commands" (let [cmds (first (reset-vals! inbox []))]
                         (doseq [c cmds] (dispatch-command c))))
-  (guarded "children" (pump-children!))
+  (guarded "children" (pump-children!) (start-pending!))
   (when (> (- (now-us) @last-housekeeping) 100000)
     (reset! last-housekeeping (now-us))
-    (guarded "reap" (reap!))
+    (guarded "reap" (reap!) (expire-leases!))
     (guarded "pool" (refill-pool!)))
   (when (> (- (now-us) @last-publish) 50000)
     (reset! last-publish (now-us))
