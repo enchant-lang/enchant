@@ -27,7 +27,7 @@ class MaterializationTests(unittest.TestCase):
                      'priv/precompiled.term': b'sealed precompiled',
                      'priv/sdk-code.term': b'sealed inventory',
                      'priv/native/lazy_memo.so': b'portable native ELF',
-                     'priv/native/datom_fjall.so': b'portable datom ELF',
+                     'priv/packages/datom/native/datom_fjall.so': b'portable datom ELF',
                      'priv/z3/bin/z3': b'portable solver ELF',
                      'priv/z3/LICENSE.txt': b'solver license'}
             for name, data in files.items():

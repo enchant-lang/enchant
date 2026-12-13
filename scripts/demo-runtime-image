@@ -47,19 +47,19 @@ def main():
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     native_products = sorted(p for p in (root / 'priv/native').iterdir()
                              if p.is_file() and p.suffix in ('.so', '.dylib', '.dll'))
-    drivers = [root / 'test/scripts/runtime-image-producer.bl', root / 'test/scripts/runtime-image-consumer.exs',
-               root / 'test/scripts/runtime-image-adoption.exs',
-               root / 'test/scripts/runtime-native-identity.exs',
-               root / 'test/scripts/runtime-release-native-control.bl']
+    drivers = [root / 'tests/scripts/runtime-image-producer.bl', root / 'tests/scripts/runtime-image-consumer.exs',
+               root / 'tests/scripts/runtime-image-adoption.exs',
+               root / 'tests/scripts/runtime-native-identity.exs',
+               root / 'tests/scripts/runtime-release-native-control.bl']
     watched = sorted({Path(__file__).resolve(), *drivers, *native_products, root / 'env.bl',
                       root / 'scripts/demo-artifact-production',
-                      *(root / 'native/lazy_memo/src').rglob('*.rs'),
-                      *(root / 'native/lazy_memo' / name for name in ('Cargo.toml', 'Cargo.lock', 'build.rs')),
+                      *(root / 'runtime/extensions/lazy_memo/src').rglob('*.rs'),
+                      *(root / 'runtime/extensions/lazy_memo' / name for name in ('Cargo.toml', 'Cargo.lock', 'build.rs')),
                       *(p for pattern in ('*.bl', '*.bl.md')
                         for p in (root / 'priv').rglob(pattern)
                         if p.is_file() and not p.is_relative_to(root / 'priv/native')),
                       *(p for name in ('validation', 'language', 'query', 'mailbox', 'cleanup')
-                        for p in (root / f'test/fixtures/contextual-{name}').glob('*.bl'))})
+                        for p in (root / f'tests/fixtures/contextual-{name}').glob('*.bl'))})
     inputs = {str(p.relative_to(root)): sha(p) for p in watched}
     seed_inputs = {p.name: sha(p) for p in seed.iterdir() if p.is_file()}
     variant = args.native_variant.resolve() if args.native_variant else None
@@ -113,7 +113,7 @@ def main():
             env = dict(os.environ, BL_ROOT=str(image), BL_DAEMON='off',
                        BL_ARTIFACT_DRIVER=str(image / 'producer.bl'),
                        BL_RUNTIME_IMAGE_OUT=str(output),
-                       BL_RUNTIME_IMAGE_WORLD=str(root / 'test/fixtures/contextual-validation/world.bl'),
+                       BL_RUNTIME_IMAGE_WORLD=str(root / 'tests/fixtures/contextual-validation/world.bl'),
                        XDG_CACHE_HOME=str(image / 'cache'),
                        ELIXIR_ERL_OPTIONS='+S 4:4 +SDcpu 2:2 +SDio 1:1')
             if args.release:

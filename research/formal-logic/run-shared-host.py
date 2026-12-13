@@ -23,7 +23,7 @@ assert read(E / 'dossier-check-exit.json')['exit_code'] == 0
 checked = read(E / 'dossier-check-source-pin.json')
 assert checked['sdk_pin'] == pin
 for name, digest in checked['source_sha256'].items():
-    if name == 'research/formal-logic/ATLAS.bl.org':
+    if name == 'research/formal-logic/ATLAS.ec.org':
         body = subprocess.check_output(['git', 'show', checked['code_commit'] + ':' + name], cwd=R).decode()
         assert hashlib.sha256(body.encode()).hexdigest() == digest == read(E / 'dossier-check-exit.json')['document_sha256']
         current = (R / name).read_text()
@@ -61,12 +61,12 @@ command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe',
            pin['sdk'] + '/bin/bl', '--cold', '-p', str(P / 'src'),
            '-p', str(Path(kit['root']) / 'bl-org-dossier/kit'),
            '-p', str(Path(kit['root']) / 'codebase-review/kit'),
-           'run', str(P / 'review-serve.bl'), '--', str(P / 'ATLAS.bl.org')]
+           'run', str(P / 'review-serve.bl'), '--', str(P / 'ATLAS.ec.org')]
 (E / 'host-launch-exit.json').unlink(missing_ok=True)
 (E / 'host-launch-command.json').write_text(json.dumps(command, indent=2) + '\n')
 (E / 'host-launch-source-pin.json').write_text(json.dumps(
     {'code_commit': commit, 'source_sha256': {relative: sha(Path(__file__))},
-     'sdk_pin': pin, 'document_sha256': sha(P / 'ATLAS.bl.org'), 'kit_state_sha256': sha(O / 'kit-state.json')}, indent=2) + '\n')
+     'sdk_pin': pin, 'document_sha256': sha(P / 'ATLAS.ec.org'), 'kit_state_sha256': sha(O / 'kit-state.json')}, indent=2) + '\n')
 started = time.monotonic()
 with (E / 'host-launch-checks.txt').open('w') as stream:
     code = subprocess.run(command, cwd=R, stdout=stream, stderr=subprocess.STDOUT).returncode

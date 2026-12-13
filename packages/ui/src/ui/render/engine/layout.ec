@@ -4,18 +4,18 @@
   (:require [clojure.string :as str]
             [ui.render.engine.surface :as surface]
             [enchant.editor.input :as editor]
-            [ui.design.styles :as look]
+            [ui.style :as look]
             [ui.behavior.state :as fact]
-            [ui.theme :as theme]
+            [ui.style.theme :as theme]
             [ui.components :as parts]
             [ui.patterns :as motif]
-            [ui.design.systems :as systems]))
+            [ui.style.systems :as systems]))
 
 ;; ── Code surfaces ───────────────────────────────────────────────────────────
 ;;
 ;; A `[:code-surface {:rows [...] :gutter n}]` part draws text a program has
 ;; already styled: each row is {:n "12" :cur? bool :runs [[text ink fill bold?] …]}
-;; where ink and fill are role keywords (see `ui.theme/code-ink`). Layout
+;; where ink and fill are role keywords (see `ui.style.theme/code-ink`). Layout
 ;; records the rows and columns each surface really got, so the program can
 ;; window its text to what fits.
 
@@ -524,7 +524,7 @@
     [x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0))]))
 
 (defn- browse-row
-  "Project ui.controls's two-child :browse grid at its allocated width.
+  "Project ui.components.controls's two-child :browse grid at its allocated width.
    Keep narrow panels stacked even inside a wide window."
   [node width metrics]
   (if (and (= :browse (get-in node [:ir :loom :part]))

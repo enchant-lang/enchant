@@ -157,12 +157,12 @@
                  (and (= method "GET") (= path "/snapshot") a)
                  (let [snap (ui-app/snapshot a)]
                    {:status    200
-                    :resp-body (ec.data.codec.json/encode {:tx      (:tx snap)
+                    :resp-body (ec.data.json/encode {:tx      (:tx snap)
                                                 :fusions fusions
                                                 :totals  (:totals snap)})})
 
                  (and (= method "POST") (= path "/delta") a)
-                 (let [body  (ec.data.codec.json/decode (:body conn))
+                 (let [body  (ec.data.json/decode (:body conn))
                        grp   (decode-allowlisted g-allow (get body "group") g-default)
                        row   {:id    (get body "id")
                               :group grp
@@ -181,25 +181,25 @@
                    (when (not (empty? patch))
                      (ec.pubsub/broadcast topic {:op :live/dbsp-patches :tx (:tx txr) :patches patch}))
                    {:status    200
-                    :resp-body (ec.data.codec.json/encode {:tx        (:tx txr)
+                    :resp-body (ec.data.json/encode {:tx        (:tx txr)
                                                 :dom_patch html})})
 
                  (and (= method "POST") (= path "/putback") a)
-                 (let [body (ec.data.codec.json/decode (:body conn))
+                 (let [body (ec.data.json/decode (:body conn))
                        spec (get lenses (get body "lens"))]
                    (if (nil? spec)
                      {:status    400
-                      :resp-body (ec.data.codec.json/encode {:ok false :error "unknown-lens"})}
+                      :resp-body (ec.data.json/encode {:ok false :error "unknown-lens"})}
                      (let [new-v (get body "value")
                            snap  (ui-app/snapshot a)
                            res   (lens/apply-lens-spec spec (:world snap) new-v)]
                        (if (not (:ok res))
                          {:status    422
-                          :resp-body (ec.data.codec.json/encode {:ok false :error "invariant-violation"})}
+                          :resp-body (ec.data.json/encode {:ok false :error "invariant-violation"})}
                          (let [txr (ui-app/transact! a (:tx res))]
                            (ec.pubsub/broadcast topic {:op :live/putback-committed :tx (:tx txr) :datoms (:tx res)})
                            {:status    200
-                            :resp-body (ec.data.codec.json/encode {:ok    true
+                            :resp-body (ec.data.json/encode {:ok    true
                                                         :tx    (:tx txr)
                                                         :value new-v})})))))
 
@@ -210,7 +210,7 @@
                        res    (ui-app/as-of a tx-id)
                        w      (:world res)]
                    {:status    200
-                    :resp-body (ec.data.codec.json/encode {:tx       tx-id
+                    :resp-body (ec.data.json/encode {:tx       tx-id
                                                 :entities (count w)})})
 
                  :else nil)))})]

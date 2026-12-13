@@ -1,0 +1,792 @@
+; vm/inspect.bl — the session's read-model, one value, two faces (ports Daemon.Inspect).
+;
+; The rule this keeps is reload.monitor's, made universal: the terminal and the
+; browser never disagree, because there is ONE model and two renderers. `bl
+; daemon status` renders this; the session page (vm.http) renders this; the JSON
+; endpoint serves this. A pane added to one is a field added HERE.
+;
+; The model answers, in one map:
+;   · identity — the tree, its pid, its age, the compiler key it booted with
+;   · ports    — every live claim, whoever made it, with the address a human keeps
+;   · tasks    — what the project declares (env.bl)
+;   · index    — the code index's phase, off vm.index's ETS row (never a call)
+;   · catalog  — the tree's declared COMPONENT CATALOG: package, coverage, the
+;                primitives no example demonstrates, the escapes, its verdict —
+;                a field here (vm.catalog), so the page and `bl realm show`
+;                show the same numbers and neither indexes anything
+;   · schedules — every declared recurrence and where it stands, off the store
+;   · ticker   — the ONE live thing in that store-only view: the wheel process,
+;                drawn as a monitor's fact and never asked anything
+;   · deep     — ONE declaration in full — its recent occurrences, its refusals,
+;                its verify verdict — attached to its row only when asked for
+;   · image    — the reload read-model, when the language side has it loaded
+;   · pipelines — every declared pipeline — its stages' counters and the pids of
+;                its workers — off proc.pipeline's public rows. The pane asks the
+;                pipeline for NOTHING; each worker's liveness is a READ the VM
+;                answers (FUP-101)
+;
+; identity/image are reached through the runtime, not reimplemented: the
+; language owns what the language knows. Absent keys describe what the model has
+; rather than pretending to have everything.
+
+(ns vm.inspect
+  (:require [vm.paths :as paths] [vm.ports :as ports] [vm.gateway :as gateway]
+            [vm.index :as index] [vm.catalog :as catalog] [bl.env :as env]
+            [datom :as datom]
+            [proc.sched :as sched] [proc.queue :as queue]
+            [proc.pipeline :as pipeline]))
+
+;; ── the model ───────────────────────────────────────────────────────────────
+
+(defn model
+  "The read-model for the running daemon. Cheap enough per request: one ETS read
+   for the index, one dir scan for ports, one env.bl read for tasks, one store
+   read for the schedules and their wheel, the reload read-model only when it is
+   already loaded. `opts` may carry {:root … :started-at … :pid …} from the
+   session — and `{:deep [server id]}` to attach ONE declaration's deep row —
+   and defaults resolve from the process/cwd."
+  ([] (model {}))
+  ([opts]
+   (let [root (or (get opts :root) (BeamLisp/cwd))
+         now (ec.core.time/system-time :millisecond)
+         rows (schedules-of)]
+     {:identity (identity-of opts root)
+      :ports (ports-of)
+      :tasks (tasks-of root)
+      :index (index/progress root)
+      :catalog (catalog/status root)
+      :schedules (with-deep rows (get opts :deep))
+      ;; the ticker is the ONE field that is not a store fact, and it is drawn
+      ;; from the runtime's own name table rather than by asking the wheel —
+      ;; see `ticker-of`.
+      :ticker (ticker-of rows now)
+      :jobs (jobs-of)
+      :pipelines (pipelines-of)
+      :image (image-of)})))
+
+(defn- schedules-of
+  "Every declared schedule and where it stands, off `proc.sched`'s store.
+
+   It is in the MODEL rather than in the page because the page and `bl realm
+   status` must not be able to disagree about a number — the whole covenant of
+   this namespace.
+
+   The read is a VALUE built from a datom basis: it never queues behind the
+   scheduler's writer, so a dashboard cannot slow down the work it reports. The
+   tier is absent when nothing has ever declared a schedule, and an empty pane is
+   the honest answer there, not a broken one (FUP-101)."
+  []
+  (try (sched/schedules)
+       (catch _e [])))
+
+;; ── the deep row ────────────────────────────────────────────────────────────
+;;
+;; The summary row answers "where does this stand?". The deep row answers "what
+;; has it been DOING?" for ONE declaration: its recent occurrences with their
+;; outcomes, the states it has refused in, and the `verify` verdict when the row
+;; carries one.
+;;
+;; It is a READING, not a feature — every fact is already in the store.
+;; `proc.sched` writes the outcome INTO the declaration's own row (the occurrence
+;; id, the run/fail counters, the error) and datom never forgets a value an
+;; attribute held, so one entity's history IS the schedule's log. A refusal is a
+;; `:refused` state — a fact, not an absent row — and a verdict, when one is
+;; written, is the row's `:schedule/verify`. Nothing here invents a second
+;; store, adds a writer, or asks the scheduler anything (FUP-101, FUP-106).
+
+(def DEEP-LIMIT
+  "How many occurrences and refusals the deep row shows, most recent first.
+
+   Bounded on purpose: a declaration that has fired forty thousand times must
+   render the same number of lines as one that has fired six, or a pane stops
+   being a pane and becomes a log viewer. The older facts are not lost — they are
+   datoms, and `as-of` reaches them — they are simply not what a reader opened
+   this row for."
+  5)
+
+(defn- last-n
+  "The last `n` items of `xs`, in order. The prelude has `take`/`drop` but no
+   `take-last`, and `(drop (- (count xs) n) xs)` still realizes the whole
+   sequence, so the tail is taken by reversing twice — the shape `reload.monitor`
+   already uses for its journal window."
+  [xs n]
+  (reverse (take n (reverse xs))))
+
+(defn- schedule-key [server id] (str (name server) "/" (name id)))
+
+(defn- tx-at
+  "The wall-clock instant a transaction was recorded. Every datom carries its
+   `t`, and every transaction writes `:db/txInstant` about itself — so an
+   occurrence's TIME is a store fact rather than something this file has to
+   watch for as it happens."
+  [d t]
+  (get (datom/pull d [:db/txInstant] t) :db/txInstant))
+
+(defn- occurrence-due
+  "The epoch-ms a stored occurrence id names. The id is `\"<schedule-id>@<due>\"`
+   — `proc.sched`'s Idempotency Key — and a schedule id may itself contain an
+   `@`, so the split is on the LAST one. Nil for an id that carries no due, so a
+   malformed row degrades to a missing number rather than a crashed pane."
+  [occ]
+  (let [parts (split occ "@")]
+    (if (> (count parts) 1)
+      (ec.data.codec/parse-integer (last parts))
+      nil)))
+
+(defn- fail-txs
+  "The transactions in which this declaration recorded a FAILED occurrence.
+
+   `proc.sched` writes `:schedule/fails` only in the failure arm of a fire, in the
+   SAME transaction as the occurrence's `:last-occ` — so the transaction id is
+   the join between an occurrence and its outcome. A count of zero is the row's
+   boot write and is excluded, or it would mark the first occurrence failed."
+  [d eid]
+  (filter (fn [c] (and (:added c) (pos? (or (:value c) 0))))
+          (datom/changes d eid :schedule/fails)))
+
+(defn- occurrences
+  "The last DEEP-LIMIT occurrences of one declaration, NEWEST FIRST.
+
+   Newest first because the row exists to answer `what just happened?`, and the
+   newest occurrence is the only one a reader can still act on. The order is
+   asserted in `tests/bl/vm/inspect_deep_test.bl`, because it is the half of this
+   function a caller cannot infer from its shape.
+
+   A FAILED occurrence's reason is read AT its transaction (`value-at`), not from
+   the change list: datom's no-op rule means a body that fails the same way twice
+   writes `:last-error` ONCE, so the same message has no second change to be
+   found in. The value in force at `t` is the fact either way.
+
+   A `:run-all` catch-up burst runs several occurrences in ONE transaction and
+   leaves only the last one's id in the row, so a burst is one row here. That is
+   not a rounding error — it is the honest reading of what the store kept."
+  [d eid]
+  (let [fails (fail-txs d eid)
+        changed (filter (fn [c] (:added c)) (datom/changes d eid :schedule/last-occ))]
+    (vec
+      (reverse
+        (map (fn [c]
+               (let [failed (some (fn [f] (= (:t f) (:t c))) fails)]
+                 {:occurrence (:value c)
+                  :due (occurrence-due (:value c))
+                  :at (tx-at d (:t c))
+                  :outcome (if failed :failed :ok)
+                  :reason (if failed
+                            (datom/value-at d (:t c) eid :schedule/last-error)
+                            nil)}))
+             (last-n changed DEEP-LIMIT))))))
+
+(defn- refusals
+  "Every state this declaration REFUSED in, newest first, with the reason.
+
+   A refusal is a FACT (proc.sched/refuse!): a wheel that cannot turn writes a
+   `:refused` row, so `this project declares nothing` and `this project declares
+   something that cannot turn` are told apart — the whole reason the row exists
+   rather than being merely absent."
+  [d eid]
+  (let [refused (filter (fn [c] (and (:added c) (= :refused (:value c))))
+                        (datom/changes d eid :schedule/state))]
+    (vec
+      (reverse
+        (map (fn [c]
+               {:at (tx-at d (:t c))
+                :reason (datom/value-at d (:t c) eid :schedule/last-error)})
+             (last-n refused DEEP-LIMIT))))))
+
+(defn- entity-of [server id]
+  (let [d (datom/db (sched/conn))]
+    (if-let [m (datom/pull d '[*] [:schedule/key (schedule-key server id)])]
+      {:db d :eid (get m :db/id) :attrs m}
+      nil)))
+
+(defn deep-row
+  "ONE declaration in full: its recent occurrences with their outcomes, the
+   states it refused in, and the `verify` verdict the declaration carries — nil
+   when it carries none, so a face draws no verify line rather than an empty one.
+
+   `server` and `id` name the schedule exactly as `/schedules` does. Nil for a
+   declaration the store has never heard of, so a caller renders `no such
+   schedule` instead of an empty row that reads like a schedule that never ran.
+
+   READ-ONLY BY CONSTRUCTION and PROCESS-FREE, like `schedules` and for the same
+   reason (FUP-101): every read is built from `(datom/db …)`, a basis, so this
+   path cannot write and never queues behind the scheduler's writer — and the
+   scheduler may be dead, restarting, or mid-fire while the row is answered.
+
+   What it reads is bounded too, and in the only way this store can offer it: the
+   row SHOWS at most DEEP-LIMIT occurrences and DEEP-LIMIT refusals, and every
+   read is this ONE declaration's own change history (the EAVT prefix for one
+   entity and one attribute) — never a scan across the store, and never a read of
+   the whole dataset for every row in the pane."
+  [server id]
+  (try
+    (if-let [e (entity-of server id)]
+      (let [d (get e :db) eid (get e :eid) attrs (get e :attrs)]
+        {:key (schedule-key server id)
+         :server (name server)
+         :id (name id)
+         :state (get attrs :schedule/state)
+         :occurrences (occurrences d eid)
+         :refusals (refusals d eid)
+         :verify (get attrs :schedule/verify)})
+      nil)
+    (catch _e nil)))
+
+(defn- with-deep
+  "Attach the deep row to ONE schedule when the caller asked for one — opts
+   `{:deep [server id]}`.
+
+   Not attached by default: a history window is a store read per declaration, and
+   a pane that paid for every row's whole past on every render would slow down
+   the work it reports (the `gateway/live` lesson, `the-clock-and-the-wheel` §6.1)."
+  [rows deep]
+  (if (or (nil? deep) (< (count deep) 2))
+    rows
+    (let [d (deep-row (first deep) (second deep))]
+      (map (fn [r]
+             (if (and (= (name (first deep)) (:server r))
+                      (= (name (second deep)) (:id r)))
+               (assoc r :deep d)
+               r))
+           rows))))
+
+;; ── the ticker line ─────────────────────────────────────────────────────────
+;;
+;; Every other fact here is in the store, and a store-only view is peaceful: it
+;; cannot be lied to by a process's in-memory opinion. The TICKER is the one live
+;; thing in it — the wheel that turns the declarations — and the question a
+;; reader has about a wheel is not `what did it write?` but `is it still there?`.
+;;
+;; So it is drawn as a MONITOR's fact and never asked. `Process/whereis` reads the
+;; runtime's own name table, and ERTS frees a registered name the instant its
+;; process dies: a name that resolves IS a liveness fact the VM maintains for us,
+;; and nothing is sent to the process — a wheel that is blocked, being killed, or
+;; mid-restart answers a call with nothing at all, which is why a store-only pane
+;; must not make one.
+;;
+;; The `since when` half can only come from the store: a store-only view cannot
+;; see a process's birth. What it CAN state is when the wheel last wrote, so
+;; `:last-fired-ms` is the newest occurrence the store holds for that server —
+;; a fact already in the rows, at no extra read.
+
+(defn- ticker-of [rows now]
+  (let [servers (distinct (map (fn [r] (:server r)) rows))]
+    (vec
+      (map (fn [srv]
+             (let [mine (filter (fn [r] (= srv (:server r))) rows)
+                   ;; `op-name` is proc.sched's OWN derivation of the name a wheel
+                   ;; answers to; asking it again here keeps ONE definition of the
+                   ;; handle the pane's buttons already address.
+                   pid (Process/whereis (sched/op-name srv))
+                   ;; The newest occurrence the row holds, read from the id it is
+                   ;; stored as. `:last-run` would do for a schedule that
+                   ;; SUCCEEDS, but it is written only on the success arm — a
+                   ;; wheel whose every run fails would read `never fired`, which
+                   ;; is the one thing it is certainly not. `:last-occ` is written
+                   ;; on BOTH arms, so it is the honest `last heard from`.
+                   fired (reduce (fn [acc r]
+                                   (let [lo (:last-occ r)
+                                         d (if (some? lo) (occurrence-due lo) nil)]
+                                     (if (and (ec.core.types/integer? d)
+                                              (or (nil? acc) (> d acc)))
+                                       d acc)))
+                                 nil mine)]
+               {:server srv
+                :wheel (str "bl-sched/" srv)
+                :pid (if (nil? pid) nil (pr-str pid))
+                :alive (some? pid)
+                :declarations (count mine)
+                :last-fired-ms fired
+                :last-fired-age-ms (if (nil? fired) nil (- now fired))}))
+           servers))))
+
+(defn- identity-of [opts root]
+  (let [started (get opts :started-at)
+        now (ec.core.time/system-time :second)]
+    {:root root
+     :name (ec.core.functions/apply :filename :basename (list root))
+     :tree-id (paths/tree-id root)
+     :pid (or (get opts :pid) (ec.data.codec/digits-to-integer (ec.core.functions/apply :os :getpid (list))))
+     :uptime-ms (if (ec.core.types/integer? started) (* 1000 (- now started)) 0)
+     :build (paths/build-id)
+     :compiler-key (compiler-key)
+     :started-at started}))
+
+(defn- compiler-key []
+  (try (BeamLisp.AOTCache/compiler_key) (catch e nil)))
+
+(defn- ports-of []
+  ;; the live facts are asked ONCE for the whole render (vm.gateway/live): the
+  ;; gateway port and whether 80 fronts it. Asking per row would probe port 80
+  ;; once per named port — round trips that queue behind every file op in this
+  ;; VM's single dirty-IO scheduler, which is how drawing a page times a client out.
+  (let [live (gateway/live)]
+    (map (fn [p]
+           (let [hosts (get p :hosts (to-list []))]
+             {:name (get p :name)
+              :port (get p :port)
+              :hosts hosts
+              :root (get p :root)
+              :tree-id (get p :tree_id)
+              :pid (get p :pid)
+              :url (named-url hosts (get p :port) live)
+              :loopback (str "http://127.0.0.1:" (get p :port) "/")
+              :claimed-at (get p :claimed_at)}))
+         (ports/list-claims))))
+
+(defn- named-url [hosts port live]
+  (if (empty? hosts)
+    (str "http://127.0.0.1:" port "/")
+    (gateway/url (first hosts) (get live :port) (get live :fronted))))
+
+(defn- tasks-of [root]
+  (let [project (project-of root)
+        declared (or (get project :tasks) {})]
+    (map (fn [name]
+           (let [spec (get declared name {})]
+             {:name name
+              :run (get spec :run "")
+              :doc (or (get spec :doc) "")
+              :watch (get spec :watch false)
+              :paths (get spec :paths (to-list []))}))
+         (sort (keys declared)))))
+
+(defn- project-of [root]
+  (try
+    (do (BeamLisp.Loader/ensure_loaded "bl.env")
+        (let [p (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "bl.env" "project") (to-list [root]))]
+          (if (map? p) p {})))
+    (catch e {})))
+
+(defn- image-of []
+  (try
+    (when (BeamLisp.Env/loaded_ns? "reload")
+      (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "reload" "inspect") (to-list [])))
+    (catch e nil)))
+
+;; ── JSON shaping ────────────────────────────────────────────────────────────
+
+(defn- jsonable [v]
+  (cond
+    (ec.system.process/process? v) (pr-str v)
+    (and (map? v) (contains? v :__struct__)) (pr-str v)
+    (and (ec.core.types/atom? v) (or (= v true) (= v false))) v
+    (nil? v) nil
+    (ec.core.types/atom? v) (ec.data.codec/atom-to-string v :utf8)
+    (or (ec.core.types/list? v) (vector? v)) (to-list (map jsonable v))
+    (and (map? v) (not (contains? v :__struct__))) (stringify v)
+    (ec.core.types/tuple? v) (pr-str v)
+    :else v))
+
+(defn- stringify [m]
+  (if (and (map? m) (not (contains? m :__struct__)))
+    (into {} (map (fn [kv] [(if (keyword? (first kv)) (name (first kv)) (str (first kv)))
+                            (jsonable (second kv))])
+                  m))
+    (jsonable m)))
+
+(defn- queue-servers
+  "Every queue in this VM, discovered from the NAME its store is a function of.
+
+   No registry, on purpose, and `proc.queue` says why in its own words: a name
+   that has to be remembered is a name that is sometimes not found. The named
+   table a queue owns is `bl_queue_<server>` — public, with an owner and an heir
+   that outlive every claimer — so a scan of the name space IS the inventory, and
+   the pane reads it without asking a process whether it exists."
+  []
+  (let [prefix "bl_queue_"]
+    (sort (keep (fn [t]
+                  (when (ec.core.types/atom? t)
+                    (let [s (str t) n (count prefix)]
+                      (when (and (>= (count s) n) (= prefix (subs s 0 n)))
+                        ;; The KEY is the queue's own name (`larder`), not the
+                        ;; store's (`bl_queue_larder`): a reader is looking for the
+                        ;; queue they declared, and the table name is how we found
+                        ;; it, not what it is.
+                        (keyword (subs s n))))))
+                (ec.core.functions/apply :ets :all (list))))))
+
+(defn- jobs-of
+  "The pane's read model for durable work: one row per queue.
+
+   READ-ONLY, and it must be able to prove it: `store-live?` is checked first so
+   a render NEVER creates a store (`proc.table` starts the process that does, and
+   that indirection is what lets a queue's facts outlive its claimers).
+   `proc.queue/stats` is itself a query — its own docstring promises the answer
+   is the same whether the queue is running, stopped, or was never started — so
+   a dashboard cannot be made slow by the work it reports, nor lie about a queue
+   that is down.
+
+   ONE BAD ROW MUST NOT TAKE DOWN THE PAGE. Measured: the first version called
+   `queue/declaration` here and the dashboard answered 500 — the whole page, for
+   a queue that could not describe itself. A projection that can be killed by one
+   of its rows is not a projection; a row that cannot be read is simply ABSENT,
+   and the queue is still visible by name because its name came from the table
+   itself."
+  []
+  ;; The whole row is inside a try, and that is the point rather than
+  ;; defensiveness: a projection must not be able to 500 the page it is one
+  ;; section of. Measured — the first version of this function took the whole
+  ;; dashboard down, twice, for reasons that had nothing to do with jobs.
+  (try
+    (vec (keep (fn [srv]
+                 (try
+                   (when (queue/store-live? srv)
+                     {:server srv :key (name srv) :stats (queue/stats srv)})
+                   (catch e nil)))
+               (queue-servers)))
+    (catch e [])))
+
+;; ── the pipeline section ────────────────────────────────────────────────────
+;;
+;; ONE public row per node, published by `proc.pipeline` and PROJECTED here: the
+;; pane asks the pipeline for NOTHING (FUP-101), because the rows are plain ETS
+;; in a table a keeper owns — so a render cannot make a pipeline wait, a pipeline
+;; cannot make a render wait, and the rows outlive the processes that wrote them.
+;;
+;; The WORKERS are the one part that is not stored. `proc.pipeline` puts each
+;; worker's PID in its node's row and stops there, on purpose: whether a process
+;; is alive is the VM's fact, not the pipeline's, and a row that recorded `:dead`
+;; would be a second and staler answer to it. So the LOOKUP happens here, and a
+;; worker is drawn as the VM describes it — a dead worker VISIBLY dead, never
+;; absent, which is the whole reason the pids are in the row.
+
+(defn- worker-of
+  "One worker pid as the VM sees it. The try is the guard that keeps one worker
+   the VM refuses to describe from taking the section down with it."
+  [pid]
+  (try
+    (assoc (pipeline/worker-vitals pid) :pid (pr-str pid))
+    (catch _e {:pid (pr-str pid) :alive false :state "unknown" :message_queue_len 0})))
+
+(defn- stage-of
+  "One node's row, with its workers resolved to what the VM says about them.
+
+   Every counter `proc.pipeline` keeps is carried through unchanged — `:in`/`:out`
+   for a stage, and for a batcher `:in` in EVENTS against `:out`/`:batches` in
+   BATCHES, so ONE row can say both without two collectors fighting over it."
+  [r]
+  {:stage (get r :stage)
+   :pos (get r :pos)
+   :kind (get r :kind)
+   :in (get r :in)
+   :out (get r :out)
+   :in-flight (get r :in-flight)
+   :batches (get r :batches)
+   :high-water (get r :high-water)
+   :errors (get r :errors)
+   :dropped (get r :dropped)
+   ;; the policies are written on the NODE's own row, so a stage can state the
+   ;; lag/error policy it is running under as well as the pipeline can
+   :lag (get r :lag)
+   :on-error (get r :on-error)
+   :workers (vec (map worker-of (get r :workers)))})
+
+(defn- pipeline-of-rows
+  "One pipeline: its nodes IN DECLARATION ORDER, and the two policies in force.
+
+   `:lag`/`:on-error` are the pipeline's, not a stage's — `proc.pipeline` writes
+   the same pair on every node's row — so the pipeline row carries them once, in
+   the one place a reader looks for `which policy is this line under?`."
+  [nm rows]
+  (let [mine (vec (sort-by (fn [r] (get r :pos))
+                           (filter (fn [r] (= nm (get r :name))) rows)))]
+    {:name nm
+     :lag (get (first mine) :lag :block)
+     :on-error (get (first mine) :on-error :fail)
+     :stages (vec (map stage-of mine))}))
+
+(defn pipelines-of
+  "The pipeline pane: one row per declared pipeline, from `proc.pipeline`'s read
+   model and from NOTHING ELSE. There is no second registry here and no call to
+   the pipeline — the row IS the fact.
+
+   Empty — never an error — when nothing has declared a pipeline in this VM: a
+   table that does not exist is the honest answer to `what is running?`, not a
+   broken pane (FUP-101). Every read is inside a try for the same reason `jobs-of`
+   is: a projection must not be able to 500 the page it is one section of, so a
+   row that cannot be read is a row that is ABSENT."
+  []
+  (try
+    (let [rows (pipeline/pipeline-rows)]
+      (vec (keep (fn [nm]
+                   (try (pipeline-of-rows nm rows) (catch _e nil)))
+                 (sort (distinct (map (fn [r] (get r :name)) rows))))))
+    (catch _e [])))
+
+(defn- worker-str
+  "A worker as one line: what the VM says, never what the pipeline stored. A
+   dead worker says only that — its `:state` IS `dead`, so repeating it would
+   be the same word twice."
+  [w]
+  (str (:pid w) " "
+       (if (:alive w)
+         (str "alive " (:state w) " mq " (:message_queue_len w))
+         "dead")))
+
+(defn- render-pipelines
+  "The pipelines, a line per node with its counters, and the workers drawn as the
+   VM sees them. One honest line when nothing declared one — an empty pane, not a
+   broken one."
+  [rows]
+  (if (empty? rows)
+    "\n  pipelines     (none declared in this VM)"
+    (join ""
+      (map (fn [p]
+             (str "\n  pipeline      " (:name p)
+                  "  lag " (name (get p :lag :block))
+                  "  on-error " (name (get p :on-error :fail))
+                  (join ""
+                    (map (fn [s]
+                           (str "\n  stage         " (name (:stage s))
+                                "  " (name (get s :kind))
+                                "  in " (:in s)
+                                "  out " (:out s)
+                                (if (= :batch (get s :kind))
+                                  (str "  batches " (:batches s))
+                                  (str "  in-flight " (:in-flight s)))
+                                "  hw " (:high-water s)
+                                (if (pos? (or (:errors s) 0)) (str "  errors " (:errors s)) "")
+                                (if (pos? (or (:dropped s) 0)) (str "  dropped " (:dropped s)) "")
+                                (if (empty? (:workers s))
+                                  ""
+                                  (str "\n  workers       "
+                                       (join " · " (map worker-str (:workers s)))))))
+                         (:stages p)))))
+           rows))))
+
+(defn json
+  "The model as JSON-safe data — string keys, no structs, no pids as terms. The
+   HTTP face serves exactly this, so a client sees what the page sees."
+  ([] (json {}))
+  ([opts]
+   (let [m (model opts)]
+     {"identity" (stringify (:identity m))
+      "ports" (to-list (map stringify (:ports m)))
+      "tasks" (to-list (map stringify (:tasks m)))
+      "index" (stringify (:index m))
+      "catalog" (stringify (:catalog m))
+      "schedules" (to-list (map stringify (:schedules m)))
+      "ticker" (to-list (map stringify (:ticker m)))
+      "jobs" (to-list (map stringify (:jobs m)))
+      "pipelines" (to-list (map stringify (:pipelines m)))
+      "image" (if (:image m) (stringify (:image m)) nil)})))
+
+(defn schedules-json
+  "Just the schedules, shaped for a client. The same rows the page and the
+   terminal render, because there is one model and this is a projection of it."
+  ([] (schedules-json {}))
+  ([opts] (to-list (map stringify (:schedules (model opts))))))
+
+(defn pipelines-json
+  "Just the pipelines, shaped for a client. The same rows the page and the
+   terminal render, because there is one model and this is a projection of it."
+  ([] (pipelines-json {}))
+  ([opts] (to-list (map stringify (:pipelines (model opts))))))
+
+;; ── the terminal face ───────────────────────────────────────────────────────
+
+(defn render-text
+  "The model as the terminal's text — the face `bl realm show` shows.
+   Rendered FROM the model, so the two faces are two renderings, not two truths."
+  [m]
+  (let [id (:identity m)]
+    (str "bl realm\n"
+         "  tree          " (:name id) "  (" (:root id) ")\n"
+         "  pid           " (:pid id) "\n"
+         "  tree_id       " (:tree-id id) "\n"
+         "  build         " (:build id) "\n"
+         "  compiler_key  " (or (:compiler-key id) "(none)") "\n"
+         "  uptime_ms     " (:uptime-ms id) "\n"
+         (render-ports (:ports m)) "\n"
+         (render-tasks (:tasks m)) "\n"
+         (render-schedules (:schedules m))
+         (render-ticker (:ticker m))
+         (render-jobs (:jobs m))
+         (render-pipelines (:pipelines m))
+         (render-index (:index m)) (render-catalog (:catalog m))
+         (render-image (:image m)))))
+
+(defn- in-str [n]
+  (cond (nil? n) ""
+        (neg? n) (str (quot (- n) 1000) "." (rem (quot (- n) 100) 10) "s OVERDUE")
+        :else (str (quot n 1000) "." (rem (quot n 100) 10) "s")))
+
+(defn- age-str
+  "How long ago `n` milliseconds were, at the pane's own tenth-of-a-second
+   resolution. `in-str` reads FORWARD (`in 40s`); this is its mirror for a fact
+   in the past, and `—` for a fact that is not there at all."
+  [n]
+  (if (and (ec.core.types/integer? n) (not (neg? n)))
+    (str (quot n 1000) "." (rem (quot n 100) 10) "s ago")
+    "—"))
+
+(defn- render-ticker
+  "The wheel(s) that turn the declarations — the ONE non-store line in this
+   render, drawn from the runtime's name table (see `ticker-of`)."
+  [ticker]
+  (if (empty? ticker)
+    "\n  ticker        (no wheel declared in this VM)"
+    (join ""
+      (map (fn [t]
+             (str "\n  ticker        " (:wheel t) "  "
+                  (if (:alive t)
+                    (str "alive  pid " (:pid t))
+                    "dead  (nothing answers to that name)")
+                  "  " (:declarations t)
+                  (if (= 1 (:declarations t)) " declaration" " declarations")
+                  (if (nil? (:last-fired-age-ms t))
+                    "  never fired"
+                    (str "  last fired " (age-str (:last-fired-age-ms t))))))
+           ticker))))
+
+(defn- render-jobs
+  "Durable owed work: one line per queue, off the store.
+
+   Every number here comes from `proc.queue/stats`, which is a query — so this
+   line cannot disagree with `(proc/stats :larder)` at a REPL, and it is the same
+   whether the queue is running, stopped, or was never started in this VM. The
+   overdue count is called out because it is the one an operator can act on: a
+   job `:running` under an expired lease is about to be reclaimed."
+  [rows]
+  (if (empty? rows)
+    ""
+    (join ""
+      (map (fn [r]
+             (let [s (:stats r)]
+               (str "\n  queue         " (:key r)
+                    "  queued " (:queued s)
+                    "  running " (:running s)
+                    "  done " (:done s)
+                    (if (pos? (or (:failed s) 0)) (str "  failed " (:failed s)) "")
+                    (if (pos? (or (:overdue s) 0)) (str "  OVERDUE " (:overdue s)) ""))))
+           rows))))
+
+(defn- render-deep
+  "The deep row's lines, under its schedule line. Bounded by construction:
+   `:occurrences` and `:refusals` are already at most DEEP-LIMIT each, so a
+   declaration that has run for a year costs the same lines as one that ran
+   twice. Nothing is drawn for a part the declaration does not have — an empty
+   verify line would read as a verdict."
+  [deep now]
+  (if (nil? deep)
+    ""
+    (str
+      "\n  deep          " (:server deep) "/" (:id deep)
+      (if (nil? (:state deep)) "" (str "  " (name (:state deep))))
+      "  (newest first, " (count (:occurrences deep)) " of " DEEP-LIMIT
+      " occurrences kept)"
+      (join ""
+        (map (fn [o]
+               (str "\n  occurrence    " (age-str (if (:at o) (- now (:at o)) nil))
+                    "  " (name (:outcome o))
+                    (if (:due o) (str "  due " (:due o)) "")
+                    (if (:reason o) (str "  " (:reason o)) "")))
+             (:occurrences deep)))
+      (join ""
+        (map (fn [r]
+               (str "\n  refusal       " (age-str (if (:at r) (- now (:at r)) nil))
+                    "  " (:reason r)))
+             (:refusals deep)))
+      (if (nil? (:verify deep)) "" (str "\n  verify        " (:verify deep))))))
+
+(defn- render-schedules [rows]
+  (let [now (ec.core.time/system-time :millisecond)]
+    (cond
+      (empty? rows) "\n  schedules     (none declared in this VM)"
+      :else
+        (str "\n  schedules     " (count rows) " declared"
+             (join ""
+               (map (fn [r]
+                      (str "\n  schedule      " (:server r) "/" (:id r)
+                           "  " (name (get r :state :active))
+                           "  " (:runs r) " runs"
+                           (if (pos? (or (:fails r) 0)) (str ", " (:fails r) " failed") "")
+                           (if (nil? (:in-ms r)) "" (str "  in " (in-str (:in-ms r))))
+                           (if (:live r) "" "  (no scheduler running)")
+                           (render-deep (:deep r) now)))
+                    rows))))))
+
+(defn- to-int [n] (if (ec.core.types/integer? n) n 0))
+(defn- cnt [s k] (to-int (get s k)))
+
+(defn- ms-str [n]
+  (cond (nil? n) "—"
+        (ec.core.types/integer? n) (str (quot n 1000) "." (rem (quot n 100) 10) "s")
+        :else "—"))
+
+(defn- render-index [p]
+  (cond
+    (nil? p) ""
+    (= :ready (:phase p))
+      (let [s (or (:stats p) {})]
+        (str "\n  index         ready  " (cnt s :files) " files, " (cnt s :functions) " functions"
+             "  (" (cnt s :analyzed) " analyzed, " (cnt s :cached) " from cache, " (ms-str (:ms p)) ")"))
+    (= :building (:phase p))
+      (str "\n  index         building  " (get p :done 0) "/"
+           (if (> (get p :total 0) 0) (:total p) "?")
+           (if (:file p) (str "  " (:file p)) ""))
+    (= :error (:phase p))
+      (str "\n  index         failed  " (get p :message ""))
+    :else "\n  index         (none — it will build on the first code question)"))
+
+(defn- render-catalog
+  "The tree's catalog on one line, or the fact that it declared none.
+
+   Both numbers that matter at a glance — how much of the vocabulary an example
+   demonstrates, and which primitives nothing does — are here in the TERMINAL
+   face too, because a pane and `bl realm show` render one model."
+  [c]
+  (cond
+    (nil? c) ""
+    (not (:declared c)) "\n  catalog       (this tree declares no :catalog package)"
+    (= :ready (:phase c))
+      (let [s (or (:summary c) {})
+            cov (or (:coverage s) {})]
+        (str "\n  catalog       " (:package c) "  " (cnt s :entries) " entries, "
+             (cnt cov :shown) "/" (cnt cov :total) " primitives demonstrated ("
+             (cnt cov :pct) "%)"
+             (if (seq (:gap s)) (str "  " (count (:gap s)) " with no example") "")
+             (if (seq (:problems c)) (str "  " (count (:problems c)) " PROBLEM(S)") "  ok")))
+    (= :building (:phase c))
+      (str "\n  catalog       building  " (:package c))
+    (= :error (:phase c))
+      (str "\n  catalog       failed  " (get c :message ""))
+    :else (str "\n  catalog       " (:package c) "  (not built yet — open " (:prefix c) ")")))
+
+(defn- render-ports [ports]
+  (if (empty? ports)
+    "  ports         (none claimed)"
+    (str (join "\n"
+           (map (fn [p]
+                  (str "  port          " (:name p) " = " (:url p) "  → " (:port p)
+                       "  (" (ec.core.functions/apply :filename :basename (list (:root p))) ", pid " (:pid p) ")"))
+                ports))
+         (ports-urls ports))))
+
+(defn- ports-urls [ports]
+  (let [ui (some (fn [p] (if (= "ui" (:name p)) p nil)) ports)]
+    (if (nil? ui)
+      ""
+      (str "\n  ui            " (:url ui) "\n"
+           "  mcp           " (:url ui) "mcp  (the same MCP `bl mcp` serves over stdio)"))))
+
+(defn- render-tasks [tasks]
+  (if (empty? tasks)
+    "  tasks         (this tree declares none)"
+    (join "\n"
+      (map (fn [t]
+             (str "  task          " (:name t)
+                  (if (not= (:doc t) "") (str "  — " (:doc t)) "")
+                  (if (:watch t) "  [watch]" "")))
+           tasks))))
+
+(defn- render-image [image]
+  (if (nil? image)
+    ""
+    (try
+      (let [r (BeamLisp.Env/fetch "reload.monitor" "render-text")]
+        (if (and (ec.core.types/tuple? r) (= :ok (elem r 0)))
+          (str "\n" (BeamLisp.Ns.Rt/invoke (elem r 1) (to-list [image])))
+          ""))
+      (catch e ""))))

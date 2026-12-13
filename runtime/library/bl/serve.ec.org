@@ -1,0 +1,169 @@
+* bl.serve --- run a program that keeps a server alive
+:PROPERTIES:
+:CUSTOM_ID: blserve--run-a-program-that-keeps-a-server-alive
+:END:
+A program that starts a web server and returns leaves nothing holding the process open: the BEAM stops as soon as its last working process finishes, and the listener dies with it. =bl serve= supplies the missing half of such a program --- it runs the file, then parks the VM so the server keeps answering until the operator stops it with Ctrl+C.
+
+The file itself stays an ordinary program: it starts its server and returns. The parking lives here, so the same file runs to completion under =bl run= and stays up under =bl serve=.
+
+The post-=--= arguments reach the program through =BeamLisp/argv=, exactly as =bl run= delivers them, and the library roots and code paths are the ones =bl.util= registers for every verb.
+
+#+begin_src enchant
+(ns bl.serve
+  (:require [bl.env :as env] [bl.util :as u] [bl.loading :as loading] [vm.names] [vm.ports]))
+#+end_src
+
+** The port
+:PROPERTIES:
+:CUSTOM_ID: the-port
+:END:
+A program chooses its own port, and that literal is the default. =--port N= moves it through one cooperative call: a program writes =(bl.serve/port 4043)= where it would write the literal, and the flag makes that call answer =N=. A program that keeps a bare literal simply ignores the flag --- its port stays what it says.
+
+Every port a program serves on can also have a NAME. The name comes from the project: =:ports {:web 4000}= in =env.bl= says this tree serves a web port, and =(bl.serve/port :web 4043)= asks for it --- claiming it in the session's registry and registering the hosts that name answers to. The number never leaves this file; what a developer opens is =http://web.<project>.test=.
+
+#+begin_src enchant
+(def port-override
+  "The port `--port` selected, or nil. The state behind `port`."
+  (atom nil))
+
+(defn port
+  "The port this program serves on, and the name it answers to.
+
+   `(port 4043)` answers the literal, or `--port N` when the operator passed
+   one: a program replaces its literal so the flag can move the server.
+
+   `(port :web 4043)` answers the port the project declares for the name `web`
+   — claimed in the session's registry, and registered with the hosts that name
+   answers to, so the app is reachable at `http://web.<project>.test` and no
+   human has to read a number. A port another live process holds is an ERROR
+   naming the owner: two servers must never trade places in silence."
+  ([default] (or @port-override default))
+  ([name default]
+   (let [n (name-str name)
+         root (BeamLisp/cwd)
+         want (or @port-override (declared n) default)
+         r (vm.ports/claim
+             n want
+             {:root root :hosts (u/to-list (vm.names/hosts root n))})]
+     (if-let [port (:ok r)]
+       port
+       (throw (ex-info (str "bl.serve: cannot serve \"" n "\": "
+                            (pr-str (:error r)))
+                       {}))))))
+
+(defn- name-str [n] (if (keyword? n) (name n) (str n)))
+
+(defn declared
+  "The port the project declares for `name` — `:ports {:web 4000}` in env.bl —
+   or nil when the tree declares none. The number is a PREFERENCE: the registry
+   is what decides whether it is this process's to take."
+  [name]
+  (get-in (env/project (BeamLisp/cwd)) [:ports (name-str name) :port]))
+#+end_src
+
+** The access log's shape
+:PROPERTIES:
+:CUSTOM_ID: the-access-logs-shape
+:END:
+The access log is ON by default --- one EDN record per request on stderr, emitted by =web/serve= (the one place a response status is observable at all). The SHAPE is what a program decides here: one line per request is what a journal wants, one field per line is what a terminal wants. =--pretty-log= and =--no-pretty-log= move it through the same cooperative call =--port= uses, and a tree that declares the preference once in =env.bl= --- =:serve {:access-log {:pretty true}}= --- reads it here instead of repeating it in every server file.
+
+Why the default is OFF (one line): production stderr goes to journald, which gives every LINE its own record. An indented multi-line record is therefore a foreground-server shape, not a log shape.
+
+#+begin_src enchant
+(def pretty-override
+  "The log shape `--pretty-log` / `--no-pretty-log` selected, or nil. The
+   state behind `pretty`."
+  (atom nil))
+
+(defn declared-pretty
+  "The shape this tree declares in env.bl — `:serve {:access-log {:pretty
+   bool}}` — or nil when it declares none. A declaration is a PREFERENCE: the
+   flag and the program's own literal both outrank it."
+  []
+  (let [v (get-in (env/project (BeamLisp/cwd)) [:serve :access-log :pretty])]
+    (if (or (= true v) (= false v)) v nil)))
+
+(defn pretty
+  "Whether this server's access log prints one field per line.
+
+   `(pretty false)` in a server file means \"one line per request\" — what a
+   journal wants; `(pretty true)` is the foreground-dev default. `--pretty-log`
+   or `--no-pretty-log` overrides the literal, and a tree-level declaration in
+   env.bl overrides it too. The three are consulted here in that order: FLAG,
+   then env.bl, then the program's literal."
+  [default]
+  (if (some? @pretty-override)
+    @pretty-override
+    (let [d (declared-pretty)]
+      (if (some? d) d default))))
+#+end_src
+
+** The command
+:PROPERTIES:
+:CUSTOM_ID: the-command
+:END:
+=run= runs the file first, so the program's own startup output --- including the URL it prints --- arrives before the message that says the VM is staying up. It returns 1 when the program raises, so a broken file never looks like a running server; a program that starts its server and returns parks here forever.
+
+#+begin_src enchant
+(defn devtools-mode
+  "Resolve the standard Live inspector mode once for this invocation."
+  [project requested packaged? environment]
+  (let [production? (or packaged? (= :startup (loading/mode (:loading project) environment)))]
+    (when (and (= true requested) production?)
+      (throw (ex-info "--dev requires a development environment" {})))
+    (if (or production? (= false requested) (= false (:devtools project))) :off :on)))
+
+(defn- run-entry! [entry mode]
+  (let [previous (Process/get :bl.serve/devtools)
+        previous-entry (Process/get :bl.serve/entry)]
+    (try
+      (Process/put :bl.serve/devtools mode)
+      (Process/put :bl.serve/entry entry)
+      (BeamLisp/run_file entry)
+      (finally
+        (Process/put :bl.serve/entry previous-entry)
+        (if (nil? previous)
+          (Process/delete :bl.serve/devtools)
+          (Process/put :bl.serve/devtools previous))))))
+
+(defn run
+  "`bl serve FILE [--no-dev] [--port N] [--pretty-log] [-- args...]`. Run FILE, then park
+   the VM so the server it started keeps answering. Returns 1 when the program
+   raises."
+  [args st]
+  (if (empty? args)
+    (u/usage-error "usage: bl serve FILE [--no-dev] [--port N] [--pretty-log] [-- args...]")
+    (let [target (first args)]
+      (u/register-paths st)
+      (reset! port-override (:port st))
+      (reset! pretty-override (:pretty_log st))
+      (try
+        (BeamLisp/with_argv (u/to-list (or (:dd st) []))
+          (fn []
+            (let [project (env/project (BeamLisp/cwd))
+                  entry (u/resolve target)
+                  policy (:loading project)]
+              (when (nil? policy)
+                (throw (ex-info "Invalid loading configuration" {:errors (:errors project)})))
+              (let [mode (devtools-mode project (:dev st)
+                                        (= "release" (ec.core.functions/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
+                                        (System/get_env (:environment-env policy)))]
+                (loading/prepare! project entry)
+                (run-entry! entry mode)
+                (loading/start-background! project entry)))))
+        ;; The program has returned and its reader/compiler frames can unwind.
+        ;; Collect this caller's transient initialization heap once before the
+        ;; long idle wait; serving processes retain their own managed custody.
+        (ec.system/collect)
+        (println (str "bl serve: " target " running — Ctrl+C to stop"))
+        ;; where the access log goes, said out loud: a server that logs every
+        ;; request must not leave you guessing where the log went (and in
+        ;; production that is the journal, not a file this verb owns)
+        (println (str "bl serve: access log → stderr, one EDN line per request"
+                      " (--pretty-log: one field per line)"))
+        (Process/sleep :infinity)
+        0
+        (catch e
+          (u/io-err (str "bl serve: " target ": " (ex-message e)))
+          1)))))
+#+end_src

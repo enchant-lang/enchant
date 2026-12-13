@@ -8,7 +8,7 @@ ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .B Enchant
 is a Lisp\-family language with a fast native runtime (tier\-0 bytecode VM and tier\-1 JIT), static and deep proof verification (IC3/PDR, AARA, QTT), and built\-in semantic + ANF code intelligence.
 .PP
-It runs standalone with no local repository checkout required: the core prelude (\fIcore.bl\fR and \fIcompat.ec\fR) is embedded directly inside the binary. Both plain source files (\fB.ec\fR, legacy \fB.bl\fR) and literate Org\-mode notebooks (\fB.ec.org\fR, \fB.bl.org\fR with \fB#+begin_src enchant\fR blocks) are first\-class.
+It runs standalone with no local repository checkout required: the core prelude (\fIcore.ec\fR and \fIcompat.ec\fR) is embedded directly inside the binary. Both plain source files (\fB.ec\fR, legacy \fB.bl\fR) and literate Org\-mode notebooks (\fB.ec.org\fR, \fB.bl.org\fR with \fB#+begin_src enchant\fR blocks) are first\-class.
 .SH QUICK START
 Evaluate an expression with zero setup:
 .PP
@@ -74,7 +74,7 @@ Add a module load path (repeatable)
 Activate env.ec/env.bl :aliases (e.g. \-A:dev:test or \-\-alias dev,test)
 .TP
 .B \-\-core <FILE>
-Override path to priv/boot/core.bl (or set ENCHANT_CORE_BL)
+Override path to runtime/bootstrap/core.ec (or set ENCHANT_CORE)
 .TP
 .B \-\-json
 Emit machine\-readable JSON output where supported (also `help \-\-json`)
@@ -88,14 +88,14 @@ Print version information
 .SS RUN • execute code or project tasks
 .TP
 .B ec run [OPTIONS] <file|expr> [\-\- args...]
-Loads and executes an Enchant/Beam\-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre\-built snapshot image. Arguments after `\-\-` are passed directly to the script. For interactive apps/UI, pass `\-\- \-\-repl\-port 7888` so edits apply live via REPL without restarting.
+Loads and executes an Enchant source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre\-built snapshot image. Arguments after `\-\-` are passed directly to the script. For interactive apps/UI, pass `\-\- \-\-repl\-port 7888` so edits apply live via REPL without restarting.
 .RS
 .TP
 .B \-p, \-\-path <DIR>
 Add a module load path (repeatable)
 .TP
 .B \-\-core <FILE>
-Path to core.bl prelude
+Path to core.ec prelude
 .TP
 .B \-\-image <FILE>
 Run against a pre\-built .ecimg snapshot
@@ -114,11 +114,11 @@ Examples:
 .RE
 .TP
 .B ec eval [OPTIONS] <expr>
-Evaluates one or more Enchant expressions with the standard core.bl environment booted and prints the resulting value.
+Evaluates one or more Enchant expressions with the standard core.ec environment booted and prints the resulting value.
 .RS
 .TP
 .B \-\-core <FILE>
-Path to core.bl prelude
+Path to core.ec prelude
 .TP
 .B \-\-image <FILE>
 Evaluate inside a pre\-built .ecimg snapshot
@@ -146,7 +146,7 @@ Boot the REPL from a pre\-built .ecimg snapshot
 Add a module load path (repeatable)
 .TP
 .B \-\-core <FILE>
-Override path to core.bl prelude
+Override path to core.ec prelude
 .TP
 .B \-\-socket <ADDR>
 Start a TCP ([host:]port) or Unix socket REPL instead of stdio
@@ -222,7 +222,7 @@ Set PORT environment variable for the server
 Add a module load path (repeatable)
 .TP
 .B \-\-core <FILE>
-Path to core.bl prelude
+Path to core.ec prelude
 .RE
 .RS
 .PP
@@ -299,12 +299,12 @@ Emit structured JSON results
 Examples:
 .nf
   ec ask modules ec
-  ec ask modules ec.dev \-\-tree
+  ec ask modules dev \-\-tree
   ec ask modules \-\-all \-\-json
-  ec ask doc ec.dev.source.smell/fix
-  ec ask "validate transaction schema" priv/
-  ec ask \-\-json impact datom.tx/validate priv/
-  ec ask callers core/map priv/boot
+  ec ask doc dev.migrate/fix
+  ec ask "validate transaction schema" packages/
+  ec ask \-\-json impact datom.tx/validate packages/
+  ec ask callers core/map runtime/bootstrap
 .fi
 .RE
 .TP
@@ -328,7 +328,7 @@ Emit structured JSON hits
 .PP
 Examples:
 .nf
-  ec search \-\-pure \-k 5 "parse edn" priv/
+  ec search \-\-pure \-k 5 "parse edn" packages/
 .fi
 .RE
 .TP
@@ -349,7 +349,7 @@ Emit structured JSON matches
 .PP
 Examples:
 .nf
-  ec similar \-\-json datom.tx/validate priv/
+  ec similar \-\-json datom.tx/validate packages/
 .fi
 .RE
 .TP
@@ -370,7 +370,7 @@ Emit structured JSON clone pairs
 .PP
 Examples:
 .nf
-  ec clones \-\-json priv/
+  ec clones \-\-json packages/
 .fi
 .RE
 .TP
@@ -388,8 +388,8 @@ Emit structured JSON index summary
 .PP
 Examples:
 .nf
-  ec index priv/ apps/
-  ec index \-\-json priv/
+  ec index packages/ apps/
+  ec index \-\-json packages/
 .fi
 .RE
 .TP
@@ -410,7 +410,7 @@ Emit structured JSON overlap alerts
 .PP
 Examples:
 .nf
-  ec overlap \-\-json src/new_feature.ec priv/
+  ec overlap \-\-json src/new_feature.ec packages/
 .fi
 .RE
 .TP
@@ -507,7 +507,7 @@ Stop after first failing test file
 Disable ANSI colors
 .TP
 .B \-\-core <FILE>
-Path to core.bl prelude
+Path to core.ec prelude
 .RE
 .RS
 .PP
@@ -547,7 +547,7 @@ Emit structured JSON findings
 .PP
 Examples:
 .nf
-  ec lint priv/
+  ec lint packages/
   ec lint \-\-json src/
 .fi
 .RE
@@ -722,23 +722,23 @@ Examples:
 Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
 .RS
 .TP
-.B reader [priv/boot/reader.bl]
+.B reader [runtime/bootstrap/reader.ec]
 Matched reader + ANF + Core Erlang benchmark (legacy alias: bench\-reader)
 .TP
 .B corpus [priv]
 Compile full Enchant corpus front\-to\-Core (legacy alias: bench\-corpus)
 .TP
-.B kernels <kernels.bl> <compiler.bl>
+.B kernels <kernels.ec> <compiler.ec>
 Tier\-0 VM + Tier\-1 x86_64 JIT kernel benchmark (legacy alias: bench\-kernels)
 .TP
-.B memory [priv/boot/reader.bl]
+.B memory [runtime/bootstrap/reader.ec]
 Perceus FBIP, lazy ANF map view, and 100k actor benchmark (legacy alias: bench\-memory)
 .RE
 .RS
 .PP
 Examples:
 .nf
-  ec bench reader priv/boot/reader.bl
+  ec bench reader runtime/bootstrap/reader.ec
   ec bench corpus priv
 .fi
 .RE
@@ -778,7 +778,7 @@ Execute an expression in a snapshot with script argv (legacy alias: exec\-image)
 (build) Invoke a function before snapshotting (\-\-prewarm=ns/fn)
 .TP
 .B \-\-core <FILE>
-(build) Override core.bl path (\-\-core=path)
+(build) Override core.ec path (\-\-core=path)
 .RE
 .RS
 .PP
@@ -1068,8 +1068,8 @@ Examples:
 Internal development harnesses, core bootstrap checks, demand\-paging fixture builder, and research tracks. Legacy top\-level names remain supported as hidden aliases.
 .RS
 .TP
-.B boot\-core [priv/boot/core.bl]
-Verify native core.bl bootstrap (legacy alias: boot\-core)
+.B boot\-core [runtime/bootstrap/core.ec]
+Verify native core.ec bootstrap (legacy alias: boot\-core)
 .TP
 .B build\-image <out.ecimg>
 Build 16 MB demand\-paging benchmark fixture image (legacy alias: build\-image)
@@ -1093,7 +1093,7 @@ Run Track 6 dispatch harness (legacy alias: track6)
 .PP
 Examples:
 .nf
-  ec dev boot\-core priv/boot/core.bl
+  ec dev boot\-core runtime/bootstrap/core.ec
   ec dev track4
 .fi
 .RE
@@ -1103,11 +1103,11 @@ Run \fBec help \-\-json\fR for a complete machine\-readable schema of every comm
 Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR, \fBverify\fR, \fBgate\fR, \fBtest\fR, \fBprobe\fR, \fBask\fR, \fBsearch\fR, \fBsimilar\fR, \fBclones\fR, \fBindex\fR, \fBradar\fR, and \fBdrift\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \fB\-\-json\fR is active). For persistent tool access, run \fBec mcp\fR (MCP JSON\-RPC 2.0 over stdio) or \fBec daemon\fR (HTTP + MCP).
 .SH ENVIRONMENT
 .TP
-.B ENCHANT_CORE_BL
-Override path to priv/boot/core.bl (optional; a copy is embedded in the binary).
+.B ENCHANT_CORE
+Override path to runtime/bootstrap/core.ec (optional; a copy is embedded in the binary).
 .TP
 .B ENCHANT_COMPAT_EC
-Override path to src/ec/compat.ec (optional; embedded in the binary).
+Override path to runtime/bootstrap/compat/host.ec (optional; embedded in the binary).
 .TP
 .B ENCHANT_CLI_NAME
 Display name shown in help and usage output (set to `ec` by bin/ec).
@@ -1129,7 +1129,7 @@ Default HTTP port used by `serve`.
 .SH FILES
 .TP
 .I *.ec, *.bl
-Plain Enchant / Beam\-Lisp source files.
+Enchant source. Use .ec for new files.
 .TP
 .I *.ec.org, *.bl.org
 Literate Org\-mode files; code inside `#+begin_src enchant` blocks is extracted with line\-number preservation.

@@ -26,7 +26,7 @@ jobs:
       ENCHANT_FONT_SANS_BOLD: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
       ENCHANT_FONT_MONO: /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
       ENCHANT_FONT_MONO_BOLD: /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
-      ENCHANT_NATIVE_BIN: ${{ github.workspace }}/enchant-native/target/release/enchant-native
+      ENCHANT_NATIVE_BIN: ${{ github.workspace }}/runtime/target/release/enchant-native
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,31 +63,41 @@ jobs:
           sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${sources[@]}" update -qq
           sudo apt-get "${sources[@]}" install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers python3-yaml
+      - name: Check source and research conventions
+        run: |
+          if git ls-files priv research packages | grep -Ei '^priv/|^research/.*\.(md|markdown)$|^packages/[^/]+/src/.*\.bl(\.org|\.md)?$'; then
+            echo "Use package source roots and write research in .ec.org"
+            exit 1
+          fi
+          if git ls-files research | grep -Ei '\.org$' | grep -Eiv '\.ec\.org$'; then
+            exit 1
+          fi
       - name: Build and test the native compiler and CLI
-        run: cargo test --locked --release --manifest-path enchant-native/Cargo.toml --bin enchant-native --test cli --test language_regressions
+        run: cargo test --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native --test cli --test language_regressions
       - name: Run the Enchant tests with the checkout's native compiler
         run: |
-          ./bin/ec eval '(assert (:available (ec.compute.gpu/info)) "Vulkan driver unavailable")'
+          ./bin/ec eval '(assert (:available (compute.gpu/info)) "Vulkan driver unavailable")'
           ./bin/ec migrate --check --json
-          ./bin/ec migrate --check --json examples test/ec test/bl
-          ./bin/ec gate --json src/ec
-          ./bin/ec verify --deep src/ec
+          ./bin/ec migrate --check --json examples tests/ec tests/bl
+          ./bin/ec gate --json packages/ec/src
+          ./bin/ec verify --deep packages/ec/src
           ./bin/ec test all --json
       - name: Check native version accounting
-        run: /usr/bin/python3 test/scripts/test_bump_version.py
+        run: /usr/bin/python3 tests/scripts/test_bump_version.py
       - name: Recover a live service after process death
-        run: python3 test/scripts/continuity_crash.py
+        run: python3 tests/scripts/continuity_crash.py
       - name: Replay and publish from the native Continuity desk in Chromium
-        run: node test/browser/continuity-native.cjs
+        run: node tests/browser/continuity-native.cjs
       - name: Assemble and rehearse the tested native installation
         run: |
           set -euo pipefail
           scripts/package-enchant "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant"
           rustc --edition 2021 scripts/check-native-calls.rs -o "$RUNNER_TEMP/check-native-calls"
-          "$RUNNER_TEMP/check-native-calls" "$RUNNER_TEMP/enchant/share/enchant-native" test/ec examples
+          "$RUNNER_TEMP/check-native-calls" "$RUNNER_TEMP/enchant/share/enchant-native" tests/ec examples
           scripts/qualify-enchant "$RUNNER_TEMP/enchant"
-          bash test/scripts/smell_migration.sh "$RUNNER_TEMP/enchant"
-          python3 test/scripts/smell_launch.py "$RUNNER_TEMP/enchant/bin/ec"
+          bash tests/scripts/public_namespaces.sh "$RUNNER_TEMP/enchant"
+          bash tests/scripts/smell_migration.sh "$RUNNER_TEMP/enchant"
+          python3 tests/scripts/smell_launch.py "$RUNNER_TEMP/enchant/bin/ec"
           cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant/bin/ec"
           mkdir dist
           tar -C "$RUNNER_TEMP" -czf dist/enchant-linux-x86_64.tar.gz enchant

@@ -3,7 +3,7 @@
 ;;   ec image build --standalone examples/coreutils/ecfind.ec --root=coreutils.ecfind/main -o ecfind
 (ns coreutils.ecfind
   (:require [ui.render.engine.surface.targets :as tui]
-            [ec.dev.build.tasks :as tasks]))
+            [dev.build.tasks :as tasks]))
 
 (defn find-files [root ext-filter]
   (let [all (tasks/scan-tree-stat root)]

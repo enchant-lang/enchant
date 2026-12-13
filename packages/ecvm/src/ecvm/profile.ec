@@ -24,5 +24,5 @@
   (let [names (if (seq packages) (vec (distinct packages)) ["coreutils"])
         key (digest [release pin names])
         path (str (ec.sys/env "HOME") "/.cache/ecvm/disks/pkg-" key)]
-    {:path path :cached (or (ec.io.fs/exists? path)
+    {:path path :cached (or (ec.io.files/exists? path)
                              (= "hit" (build release path (into ["profile" pin] names))))}))

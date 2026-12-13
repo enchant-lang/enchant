@@ -19,7 +19,7 @@
 ; load-bearing. The earlier beam_baseline.bl wrapped at 2^59 to "stay in the
 ; BEAM smallint range" — that is a DIFFERENT value oracle and does not match
 ; the native kernel; this probe pins the u64 contract and proves it by agreeing
-; with the probe's own rust-reference checksum (see NATIVE-EXPERIMENT.md).
+; with the probe's own rust-reference checksum (see NATIVE-EXPERIMENT.ec.org).
 ;
 ; This is a research prototype. It is not wired into anything, it is not the
 ; production equality/numeric policy, and agreeing on these fixtures is not a

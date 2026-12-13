@@ -96,7 +96,7 @@ for row in examples['contexts']:
             and 'context changed' in row['changed-context']['error'], 'fallback refused after tracked mutation')
 qualified = [R / name for name in candidate['source_sha256']]
 qualified += [R / 'test/bl/system' / name for name in ('formal_answer_test.bl', 'formal_oracle_test.bl')]
-qualified += [P / name for name in ('ANSWER-INTEGRITY.md', 'SDK-INTERFACE.md', 'src/formal/answer-examples.bl',
+qualified += [P / name for name in ('ANSWER-INTEGRITY.ec.org', 'SDK-INTERFACE.ec.org', 'src/formal/answer-examples.bl',
                                    'answers-check.bl', 'qualify-answer-integrity.py')]
 worker = R / 'research/oxiz-prototype/worker/target/release/formal-worker'
 report = {

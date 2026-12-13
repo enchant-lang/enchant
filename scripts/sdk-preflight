@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='sdk-preflight-') as temporary:
     # Existing SDK namespaces keep their immutable implementation.
     helpers = work / 'helpers'
     helpers.mkdir()
-    helper = root / 'priv/build/sdk-source-selection.bl'
+    helper = root / 'packages/dev/bootstrap/sdk-source-selection.ec'
     helper_bytes = helper.read_bytes()
     (helpers / helper.name).write_bytes(helper_bytes)
     driver = Path(__file__).resolve().with_suffix('.bl')

@@ -12,9 +12,9 @@
     {:error :too-large}))
 (let [port (first (ec.str/parse-int (first (ec.sys/argv))))]
   (if (str/ends-with? path ".org")
-    (let [source (ec.io.fs/read path)
+    (let [source (ec.io.files/read path)
           book (atlas/catalog source (studio/project source) path)
           sample "examples/enchant_edit/pricing.ec"]
       (web/serve! (if (= path "examples/studio/garden.ec.org")
-                    (assoc book :sample (surface/plain (ec.io.fs/read sample) sample)) book) port {"reread" reread}))
+                    (assoc book :sample (surface/plain (ec.io.files/read sample) sample)) book) port {"reread" reread}))
     (web/file! path port)))

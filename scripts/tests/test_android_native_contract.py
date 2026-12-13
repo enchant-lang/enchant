@@ -15,7 +15,7 @@ class AndroidNativeContractTests(unittest.TestCase):
     def test_sdk_contract_tracks_native_source_and_interface_independently(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            shutil.copytree(ROOT / "native/lazy_memo", root / "native/lazy_memo",
+            shutil.copytree(ROOT / "runtime/extensions/lazy_memo", root / "runtime/extensions/lazy_memo",
                             ignore=shutil.ignore_patterns("target"))
             (root / "priv/host").mkdir(parents=True)
             facade = root / "priv/host/lazy_memo.bl"
@@ -31,7 +31,7 @@ class AndroidNativeContractTests(unittest.TestCase):
             interface_changed = CONTRACT.contract(root)
             self.assertEqual(original["source_sha256"], interface_changed["source_sha256"])
             self.assertNotEqual(original["nifs"], interface_changed["nifs"])
-            source = root / "native/lazy_memo/src/lib.rs"
+            source = root / "runtime/extensions/lazy_memo/src/lib.rs"
             source.write_text(source.read_text() + "\n// changed native implementation\n")
             self.assertNotEqual(original["source_sha256"], CONTRACT.contract(root)["source_sha256"])
             # Paths are relative, so store relocation never changes identity.
@@ -43,7 +43,7 @@ class AndroidNativeContractTests(unittest.TestCase):
     def test_missing_native_declarations_refuse_a_compatibility_claim(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            shutil.copytree(ROOT / "native/lazy_memo", root / "native/lazy_memo",
+            shutil.copytree(ROOT / "runtime/extensions/lazy_memo", root / "runtime/extensions/lazy_memo",
                             ignore=shutil.ignore_patterns("target"))
             (root / "priv/host").mkdir(parents=True)
             (root / "priv/host/lazy_memo.bl").write_text("(ns host.lazy-memo)\n")

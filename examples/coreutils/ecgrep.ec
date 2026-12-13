@@ -2,11 +2,11 @@
 ;; Install to ~/.local/bin/ecgrep in one command:
 ;;   ec install --verify examples/coreutils/ecgrep.ec
 (ns coreutils.ecgrep
-  (:require [ec.dev.build.tasks :as tasks]
+  (:require [dev.build.tasks :as tasks]
             [ui.render.engine.surface.targets :as tui]))
 
 (defn grep-file [path needle]
-  (let [content (ec.io.fs/read path)]
+  (let [content (ec.io.files/read path)]
     (if (and (string? content) (ec.str/contains? content needle))
       (let [lines (ec.str/split content "\n")
             n (count lines)]

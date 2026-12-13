@@ -79,7 +79,7 @@
     session))
 
 (defn current-session []
-  (or (ec.runtime.process/pdict-get ::evaluating-session) @ACTIVE))
+  (or (ec.system.process/pdict-get ::evaluating-session) @ACTIVE))
 
 (defn subscribe!
   "Register a renderer callback `(fn [rev] ...)` invoked immediately on every state/view/REPL change."
@@ -222,9 +222,9 @@
   (let [src (str/trim (str (or code-str "")))]
     (if (empty? src)
       {:ok true :value nil :text "nil"}
-      (let [previous (ec.runtime.process/pdict-get ::evaluating-session)
+      (let [previous (ec.system.process/pdict-get ::evaluating-session)
             ns-sym (:ns session)]
-        (ec.runtime.process/pdict-put ::evaluating-session session)
+        (ec.system.process/pdict-put ::evaluating-session session)
         (try
           (let [result (ec.eval/eval-captured (when ns-sym (name ns-sym))
                          (str "(try (require '[ui.render.desktop :as gui]) (catch _ nil))\n" src))
@@ -235,7 +235,7 @@
             (ui.render.session/touch! session)
             (ui.render.session/repaint-all! session true)
             res)
-          (finally (ec.runtime.process/pdict-put ::evaluating-session previous)))))))
+          (finally (ec.system.process/pdict-put ::evaluating-session previous)))))))
 
 (declare dispatch!)
 
@@ -395,7 +395,7 @@
                        (finally (close-repl-fds! srv) (deliver closed true)))))]
       (assoc srv :stop! (fn []
                           (reset! running false)
-                          (when (not= worker (ec.runtime.process/self)) @closed))))))
+                          (when (not= worker (ec.system.process/self)) @closed))))))
 
 
 (defn stop-repl-server! [srv]

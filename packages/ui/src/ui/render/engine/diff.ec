@@ -67,7 +67,7 @@
               (first (ec.str/split (ec.str/subs v 1 (count v)) "\"")))))))))
 
 (defn- region-id [raw]
-  (let [spec (try (ec.data.codec.json/decode raw) (catch _ nil))]
+  (let [spec (try (ec.data.json/decode raw) (catch _ nil))]
     (if (map? spec)
       {:kind (get spec "kind") :id (get spec "id")}
       {:kind (extract-json-str raw "kind") :id (extract-json-str raw "id")})))

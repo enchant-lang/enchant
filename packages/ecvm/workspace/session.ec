@@ -1,7 +1,7 @@
 (ns session (:require [clojure.string :as str] [ecvm.client :as c]
                       [ecvm.profile :as p] [images :as images]))
 
-(def config (ec.data.codec.json/decode (ec.io.fs/read "config.json")))
+(def config (ec.data.json/decode (ec.io.files/read "config.json")))
 (def services (get config "services" {}))
 (def tree (images/worktree services))
 (def state (atom {:rows {} :requests {} :queue [] :order []}))
@@ -69,7 +69,7 @@
         ids (vec (take (max 0 (- 6 running)) (:queue s)))]
     (when (seq ids)
       (swap! state update :queue #(vec (drop (count ids) %)))
-      (doseq [id ids] (when (row id) (ec.runtime.process/spawn (fn [] (start! id))))))))
+      (doseq [id ids] (when (row id) (ec.system.process/spawn (fn [] (start! id))))))))
 
 (defn http-get [vm port path]
   (let [fd (c/connect vm port 5000)]
@@ -90,7 +90,7 @@
       "preview" (http-get vm (get svc "port") (get svc "path" "/"))
       "logs" (c/exec! vm (str "tail -c 8000 /var/log/ecinit/" name ".log"))
       (if (#{"restart" "start" "stop"} op)
-        (ec.data.codec.json/decode (http-get vm 8080 (str "/api/" op "/" name)))
+        (ec.data.json/decode (http-get vm 8080 (str "/api/" op "/" name)))
         (throw "Unknown operation")))))
 
 (defn desktop! [vm full]
@@ -123,5 +123,5 @@
           "changes" (c/exec! vm "sh .ecvm/changes.sh")
           "app" (app! vm full (get req "app"))
           "desktop" (desktop! vm full)
-          "status" (ec.data.codec.json/decode (http-get vm 8080 "/api/telemetry.json"))
+          "status" (ec.data.json/decode (http-get vm 8080 "/api/telemetry.json"))
           (service vm op (get req "service")))))))

@@ -28,10 +28,10 @@ if url.scheme != 'http' or url.hostname != '127.0.0.1' or not url.port or url.pa
 output = args.out.resolve()
 if output.exists():
     parser.error('Keep existing evidence; select a fresh output directory')
-helper = Path(os.environ.get('BL_BROWSER_PORT', root / 'optional/browser-port/target/release/bl-browser-port')).resolve(strict=True)
+helper = Path(os.environ.get('BL_BROWSER_PORT', root / 'runtime/browser-port/target/release/bl-browser-port')).resolve(strict=True)
 runtime = (Path.home() / '.local/share/bl-browser/runtime-wayland').resolve(strict=True)
 source = root / 'research/work-observatory/scenarios/inspector.bl'
-inputs = [Path(__file__).resolve(), source, *sorted((root / 'optional/browser-port/bl').rglob('*.bl'))]
+inputs = [Path(__file__).resolve(), source, *sorted((root / 'runtime/browser-port/bl').rglob('*.bl'))]
 hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 output.mkdir(parents=True)
 command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe',
@@ -46,7 +46,7 @@ command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe',
            '--setenv=WAYVNC=' + str(runtime / 'bin/wayvnc'),
            '--setenv=INSPECTOR_URL=' + args.url.rstrip('/'),
            '--setenv=INSPECTOR_EVIDENCE=' + str(output),
-           str(sdk / 'bin/bl'), '--cold', '-p', str(root / 'optional/browser-port/bl'),
+           str(sdk / 'bin/bl'), '--cold', '-p', str(root / 'runtime/browser-port/bl'),
            'run', str(source)]
 if args.save_project:
     project = args.save_project.resolve(strict=True)

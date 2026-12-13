@@ -27,7 +27,7 @@ real model; the query syntax and engine are exactly what a real deployment
 uses — only the vector *source* is a toy).
 
 ```
-bl run -p examples examples/relations/01-defrelation.bl
+bl run -p examples examples/relations/01-defrelation.ec
 ```
 
 | # | file | what it shows |

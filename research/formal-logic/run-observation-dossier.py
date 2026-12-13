@@ -27,7 +27,7 @@ for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
 names = {str(path.relative_to(R)) for path in (P / 'src').rglob('*.bl')}
-names.update(str((P / name).relative_to(R)) for name in ('ATLAS.bl.org', 'sdk-pin.json', 'run-observation-dossier.py', 'dossier-inputs-check.bl'))
+names.update(str((P / name).relative_to(R)) for name in ('ATLAS.ec.org', 'sdk-pin.json', 'run-observation-dossier.py', 'dossier-inputs-check.bl'))
 sources = {}
 for name in sorted(names):
     body = (R / name).read_bytes()
@@ -40,7 +40,7 @@ request = [str(Path(pin['sdk']) / 'bin/bl'), '--cold']
 for path in imports:
     request += ['-p', path]
 request += (['run', str(P / 'dossier-inputs-check.bl')] if stage == 'inputs'
-            else ['doc', 'run', str(P / 'ATLAS.bl.org')])
+            else ['doc', 'run', str(P / 'ATLAS.ec.org')])
 if stage == 'check':
     request.append('--check')
 command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe', '--expand-environment=no',
@@ -64,6 +64,6 @@ finally:
     shutil.rmtree(runtime)
 (E / (prefix + '-exit.json')).write_text(json.dumps(
     {'exit_code': code, 'runtime_retired': not runtime.exists(),
-     'elapsed_seconds': time.monotonic() - started, 'document_sha256': sha(P / 'ATLAS.bl.org')}, indent=2) + '\n')
+     'elapsed_seconds': time.monotonic() - started, 'document_sha256': sha(P / 'ATLAS.ec.org')}, indent=2) + '\n')
 print(json.dumps({'stage': prefix, 'exit_code': code}))
 raise SystemExit(code)

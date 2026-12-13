@@ -1,0 +1,74 @@
+#+title: Packages and namespace resolution
+
+* Start with a namespace
+Run =ec ask modules= for the public roots, =ec ask modules dev --tree= for a
+family and =ec ask doc dev.migrate/fix-source= for a definition. Group headings
+may have no definition. Use =--all --json= to include internal providers.
+
+* Resolve a file
+A package declares =:paths ["src"]= in =env.ec=. Each path is a classpath
+root. Follow the Clojure convention of replacing dots with directory separators
+and hyphens with underscores. A namespace may share a name with a directory.
+
+| Namespace         | File relative to the package |
+|-------------------+------------------------------|
+| datom             | src/datom.ec                 |
+| datom.index       | src/datom/index.ec           |
+| datom.store-fjall | src/datom/store_fjall.ec     |
+| dev.build         | src/dev/build.ec             |
+| dev.build.nix     | src/dev/build/nix.ec         |
+
+An =index.ec= file defines an actual =index= namespace segment. It has no
+special loader behavior. The reader also accepts literate =.ec.org= files.
+
+* Use a local package
+#+begin_src enchant
+{:paths ["src"]
+ :deps {acme/report {:local/root "../report"}}}
+#+end_src
+
+The local root is relative to the declaring manifest. The loader searches
+project paths, direct dependency paths, then transitive paths. It visits each
+canonical dependency directory once. Requiring a namespace loads its source.
+Mutual package references can occur across independent modules. Avoid cycles
+between modules that initialize one another.
+
+* Ownership
+- =ec= provides core operations, data, I/O and host services.
+- =dev= provides development APIs. The CLI and MCP use these APIs.
+- =compiler= contains compiler libraries. The native implementation and the
+  bootstrap remain necessary. See [[file:../../packages/compiler/ROADMAP.ec.org][the self-hosting roadmap]].
+- =apis= connects to services and manages projections.
+- =logic= implements relational search and =logic.proof= checks evidence.
+- =compute= owns numerical kernels. =compute.model.onnx= runs ONNX sessions.
+- =datom= owns its storage engines. =datom.wal= has independent storage semantics.
+- =ui= exposes common controls. =ui.patterns= offers composed interactions.
+- =runtime/bootstrap= contains the native host's bootstrap inputs. Older
+  providers in =runtime/library=, =runtime/support= and the compatibility
+  roots are internal and may depend on unavailable host services.
+- =tools/smell/packages.ec= describes the namespace transition. The CLI
+  embeds this data, so a project cannot supply executable migration rules.
+
+* Upgrade
+Run =ec migrate= to preview changes, review the files and use the exact
+=ec migrate --commit PLAN= command printed for a clean Git checkout. The CLI
+rechecks the plan and the worktree. A successful migration makes a local
+commit. Rerun the original command after review. For an uncommitted edit use
+=ec migrate --apply= and keep the receipt for =ec migrate --undo RECEIPT=.
+
+* Assemble a distribution
+The root =env.ec= lists the starting packages for each distribution.
+=dev.build.distribution/packages= reads their local dependencies as data and
+checks package names, source roots and sibling dependency locations. Run
+=./bin/ec run scripts/distribution.ec -- standard= to see the resolved list.
+Pass the profile as the third argument to =scripts/package-enchant=.
+
+| Profile  | Source packages                                      |
+|----------+------------------------------------------------------|
+| minimal  | ec                                                   |
+| standard | Development environment, UI, Datom, ECVM and their dependencies |
+| full     | Standard plus the Foundry job runner                 |
+
+Profiles control source inclusion. All three use the same executable,
+bootstrap, compatibility libraries and runtime assets. The minimal profile
+does not provide every development command that loads a source package.

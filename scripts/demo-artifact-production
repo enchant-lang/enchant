@@ -47,11 +47,11 @@ def main():
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise SystemExit(f"output must be absent or empty: {output}")
     output.mkdir(parents=True, exist_ok=True)
-    fixture = root / "test/fixtures/artifact-production"
+    fixture = root / "tests/fixtures/artifact-production"
     watched = [root / "env.bl", root / "scripts/demo-artifact-production",
-               root / "test/scripts/artifact-production.bl",
+               root / "tests/scripts/artifact-production.bl",
                *sorted((root / "priv/bootstrap/seed").iterdir()),
-               *sorted((root / "priv/boot").glob("*.bl")),
+               *sorted((root / "runtime/bootstrap").glob("*.bl")),
                *sorted((root / "priv/host").glob("*.bl")),
                *sorted(fixture.rglob("*.bl"))]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -73,7 +73,7 @@ def main():
             (app / "priv").symlink_to(image / "priv", target_is_directory=True)
             shutil.copytree(root / "priv/bootstrap/seed", app / "ebin")
             driver = image / "demo.bl"
-            driver.write_bytes((root / "test/scripts/artifact-production.bl").read_bytes())
+            driver.write_bytes((root / "tests/scripts/artifact-production.bl").read_bytes())
             bootstrap = image / "demo.exs"
             bootstrap.write_text(BOOT)
             command = ["elixir"]
@@ -88,7 +88,7 @@ def main():
                 env["BL_ARTIFACT_SOURCES"] = str(fixture)
             else:
                 env.pop("BL_ARTIFACT_SOURCES", None)
-                assert not (image / "test/fixtures").exists()
+                assert not (image / "tests/fixtures").exists()
             start = time.monotonic()
             result = subprocess.run(command, cwd=image, env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)

@@ -32,7 +32,7 @@ def _beneath(parent, child):
 
 
 def reloadable(reload, path):
-    """The same rule as tooling/drop/src/dev_reload.rs `Policy::reloadable`."""
+    """The same rule as tools/drop/src/dev_reload.rs `Policy::reloadable`."""
     return (any(_beneath(root, path) and root != path for root in reload["roots"])
             and any(path.endswith(ext) for ext in reload["extensions"])
             and not any(_beneath(held, path) for held in reload["held"]))

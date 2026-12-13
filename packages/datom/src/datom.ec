@@ -1,0 +1,1094 @@
+; datom.bl — the whole database, one namespace.
+;
+; ── What this is ──────────────────────────────────────────────────────
+;
+; An immutable, temporal, datalog database in the shape of Datomic,
+; written in beam-lisp. Facts are never updated or deleted: a change
+; APPENDS a retraction of the old value and an assertion of the new one,
+; both stamped with the transaction that made them. Nothing is lost, so
+; the past is not archived anywhere — it is simply still here.
+;
+; THE ONE EXCEPTION — excision (`excise!`, PLAN-115 W6). "Nothing is lost" is
+; the whole design, and the audit guarantee (every fact ever asserted is
+; reproducible through `history`/`as-of`) rests on it. Excision is the
+; deliberate hole punched in that guarantee for the two things an append-only
+; log cannot otherwise do: legal erasure (GDPR right-to-be-forgotten, where the
+; law requires a fact to LEAVE the building, and a retraction — still visible in
+; history — does not satisfy it) and shedding data that should never have been
+; kept (secrets, an accidental bulk import). `excise!` physically deletes datoms
+; from every index AND from history; after it, `history`/`as-of` can no longer
+; reproduce them. It is the ONLY operation that loses data, it is irreversible,
+; and it is out of the normal write path (it does not append — it removes). A
+; datahike `:db/purge*` projects onto it. Everything else in this file preserves
+; the promise above; this is the documented exception to it.
+;
+; Five ideas, and everything else follows from them:
+;
+;   1. A fact is a DATOM: [entity attribute value transaction added?]
+;      Five fields, no schema-shaped rows. Adding an attribute to one
+;      entity does not touch any other.
+;
+;   2. A database is a VALUE. `(db conn)` is O(1) and returns something
+;      immutable that will answer the same question the same way forever,
+;      no matter what the connection does next. Queries are functions of
+;      that value, not requests to a server.
+;
+;   3. Time travel is a FILTER, not a feature. Because nothing is
+;      deleted, `as-of` is a predicate over data that never went
+;      anywhere. It costs nothing to construct and copies nothing.
+;
+;   4. Queries are DATA. A query is a vector you can build, store, and
+;      generate — not a string you assemble and hope parses.
+;
+;   5. The store is a PORT. Everything above `datom.store` is pure logic
+;      over an ordered key/value space; the substrate is swappable.
+;
+; ── This namespace ────────────────────────────────────────────────────
+;
+; Every function an application needs, re-exported here so a caller
+; requires ONE namespace instead of six. The implementation namespaces
+; (`datom.conn`, `datom.db`, `datom.query.engine`, `datom.pull`,
+; `datom.time`, `datom.index`) remain available for anything unusual —
+; this is a facade, not a wall.
+;
+; ── A complete program ────────────────────────────────────────────────
+;
+;   (ns my.app (:require [datom]))
+;
+;   (def conn (datom/connect
+;               [{:db/ident :person/name  :db/valueType :db.type/string}
+;                {:db/ident :person/email :db/valueType :db.type/string
+;                                         :db/unique :db.unique/identity}
+;                {:db/ident :person/friend :db/valueType :db.type/ref
+;                                          :db/cardinality :db.cardinality/many}]))
+;
+;   (def report (datom/transact! conn [{:db/id -1 :person/name "Ada"
+;                                       :person/email "ada@example.com"}]))
+;
+;   (datom/q '[:find ?name
+;              :where [?e :person/name ?name]]
+;            (datom/db conn))
+;   ;; => #{["Ada"]}
+;
+;   (datom/pull (datom/db conn) [:person/name] (get (:tempids report) -1))
+;   ;; => {:db/id 1 :person/name "Ada"}
+;
+;   ;; and the same query, against the past
+;   (datom/q '[:find ?name :where [?e :person/name ?name]]
+;            (datom/as-of (datom/db conn) (:tx report)))
+
+(ns datom
+  (:require [data.bounded-cache] [datom.store] [datom.conn] [datom.db] [datom.index] [datom.pull]
+            [datom.query.agg] [datom.query.engine] [datom.query.parse] [datom.query.page] [datom.query.rank-query]
+            [datom.explain]
+            [datom.schema] [datom.store] [datom.store-ets] [datom.time]
+            [datom.tx] [datom.migrate]
+            [datom.frame] [datom.broadcast] [datom.watch]
+            [datom.blob] [datom.file] [datom.attr-marks] [datom.cache-validity]))
+
+;; ── connecting ──────────────────────────────────────────────────────
+
+(defn connect
+  "Open a connection over a fresh in-memory store.
+
+   `schema-defs` are attribute definitions, installed before any data so
+   the first transaction already knows its cardinalities:
+
+     (connect [{:db/ident :person/name :db/valueType :db.type/string}])
+
+   A connection is the only mutable thing here. Everything it hands out
+   is a value."
+  ([] (datom.conn/connect))
+  ([schema-defs] (datom.conn/connect schema-defs))
+  ([schema-defs opts] (datom.conn/connect schema-defs opts)))
+
+(defn connect-with
+  "Open a connection over an EXISTING store.
+
+   The seam a different substrate arrives through: anything implementing
+   `datom.store/Store` works, and no layer above can tell the
+   difference."
+  ([store] (datom.conn/connect-with store))
+  ([store schema-defs] (datom.conn/connect-with store schema-defs))
+  ([store schema-defs opts] (datom.conn/connect-with store schema-defs opts)))
+
+(defn release!
+  "Forget the process-wide registry entry for this connection's store.
+
+   The counterpart to `connect-with`, needed when a connection's life is
+   shorter than the VM's.
+
+   Two connections over one store share a writer and a basis, and the
+   registry that makes that true is a named, process-wide Agent — so
+   until this is called, every store ever opened stays reachable from
+   it. Over ETS that is a slow leak. Over a DURABLE store it is a file
+   lock: a durable backend's handle is freed by garbage collection, and a registry
+   entry is a live reference, so a database file stays locked against
+   reopening long after the process that opened it has died.
+
+   Call it when a connection is finished with. Idempotent, and safe on a
+   store that was never registered."
+  [conn]
+  (datom.conn/release! conn))
+
+(defn close!
+  "`release!`, then free what the store and blob store own: an in-memory
+   table is deleted, a `:tmp` blob directory removed, a durable store
+   synced. Durable data is never deleted. Every connection over this store
+   is unusable afterwards. Idempotent.
+
+   `release!` alone is right when the store must outlive the connection;
+   `close!` when the database is finished with."
+  [conn]
+  (datom.conn/close! conn))
+
+(defn alive?
+  "Is this connection still usable? TRUE while what it names still exists.
+
+   An in-memory connection is two ETS tables owned by the process that
+   opened it, so a connection whose opening process has exited — a command
+   inside the daemon's worker, a task that finished — is two dead handles.
+   Nothing in the conn record says so; every read or write through it dies
+   on `:ets` instead. A caller that MEMOIZES a connection across processes
+   must ask this before reusing it (`mcp.tools` mounts the codebase once,
+   and the daemon outlives the worker that paid for the mount).
+
+   A substrate that cannot die by itself answers `true`."
+  [conn]
+  (and (or (nil? (:lifetime conn)) (= :open @(:lifetime conn)))
+       (datom.store/alive? (:store conn))
+       (datom.store/alive? (:blobs conn))))
+
+(defn install-schema!
+  "Add attribute definitions to a live connection. Schema evolves like
+   data, because it IS data."
+  [conn defs]
+  (datom.conn/install-schema! conn defs))
+
+(defn schema
+  "The connection's schema map."
+  [conn]
+  (datom.conn/schema conn))
+
+(defn sync-schema!
+  "Bring the connection's in-memory schema map in line with `defs` that
+   were ALREADY written as datoms (as `migrate/apply!` does). Updates the
+   read path and any newly-demanded index without writing new datoms."
+  [conn defs]
+  (datom.conn/sync-schema! conn defs))
+
+;; ── writing ─────────────────────────────────────────────────────────
+
+(defn transact!
+  "Record `tx-data`, returning a transaction report.
+
+   Transaction data is DATA \u2014 maps, or `[:db/add e a v]` vectors, mixed
+   freely:
+
+     [{:db/id -1 :person/name \"Ada\"}          ; a map is many assertions
+      [:db/add ada :person/age 36]             ; an explicit assertion
+      [:db/retract ada :person/nickname \"A\"]  ; a retraction
+      [:db/retractEntity old-id]               ; forget an entity entirely
+      [:db/cas ada :person/age 36 37]          ; only if it is still 36
+      {:db/id :db/current-tx :audit/by \"me\"}] ; annotate the change
+
+   A NEGATIVE `:db/id` is a tempid: it becomes a real id, and the report
+   says which. A tempid asserting a `:db.unique/identity` value UPSERTS
+   onto whatever entity already holds it, which is what makes a
+   transaction idempotent.
+
+   The report carries:
+
+     :db-before   the value before this transaction
+     :db-after    the value after it
+     :tx          the transaction id (also an entity \u2014 see `as-of`)
+     :tempids     tempid -> real entity id
+     :tx-datoms   exactly the datoms recorded
+
+   Raises on a schema violation, listing EVERY problem rather than the
+   first \u2014 a partially-valid transaction is never applied.
+
+   Optional {:timeout-ms n} sets this call's finite writer budget, from 1 ms
+   through 1 hour. The default is 30 seconds. Timeout after admission means
+   the commit outcome is unknown; inspect durable identity before any retry."
+  ([conn tx-data] (datom.conn/transact! conn tx-data))
+  ([conn tx-data opts] (datom.conn/transact! conn tx-data opts)))
+
+(defn load-facts!
+  "Bulk-load `tx-data` whose facts are ALREADY new — the analysed-corpus
+   path, and the one to reach for when thousands of facts arrive at once.
+
+     (load-facts! conn [{:db/id 1001 :fn/name \"meet\" :fn/line 42} …])
+
+   Same report as `transact!` and the same conn it would have built — the
+   same expansion of map forms, tx-ids, `:db/txInstant` reification, one
+   atomic index commit, one basis advance, one broadcast. What it does NOT
+   do is ask the store a question per fact: no tx-fn expansion, no tempid
+   resolution, no `:db/retractEntity`/`:db/cas` expansion, no schema
+   validation, no per-op read of what `[e a]` currently holds, and no
+   net-effect reduction.
+
+   ── the caller's warrant ─────────────────────────────────────────────
+
+   It is correct only while ALL of these hold, and ensuring them is the
+   caller's job:
+
+     • every `:db/id` names NO existing datom in this conn — the store is
+       never read, so an id that already holds facts is NOT superseded
+       (NOT CHECKED; `transact!` is the path that checks it);
+     • no value is a tempid and no ref needs resolving (a negative id
+       RAISES);
+     • every attribute is in the schema and every value is of its declared
+       type (NOT CHECKED — `transact!` rejects these);
+     • every op is an assertion — `:db/retract`, `:db/retractEntity`,
+       `:db/cas` and `:db/fn` all RAISE, since each needs the store, a
+       resolution or an expansion to know what it means;
+     • no `:db.type/file` value (RAISES — staging bytes is `transact!`'s).
+
+   A caller who cannot meet those wants `transact!`, which is the floor:
+   correct for ANY transaction data. This path is an accelerator over it.
+
+   `:tempids` in the report is `{}` — none were allocated."
+  [conn tx-data]
+  (datom.conn/load-facts! conn tx-data))
+
+(defn with
+  "Speculatively apply `tx-data` and return the report that WOULD result,
+   WITHOUT committing. `:db-after` is a full database value — query it,
+   pull from it, feed it to another `with`. The connection is untouched.
+
+   The basis of the migration dry-run: preview a whole change against a
+   database (including a production replica) and see what it does before
+   committing to it."
+  [conn tx-data]
+  (datom.conn/with conn tx-data))
+
+;; ── transaction functions ───────────────────────────────────────────
+
+(defn register-tx-fn!
+  "Register a transaction function under `name`, callable from tx-data as
+   `[:db/fn name & args]`. A tx-fn is `(fn [db & args] -> tx-data)`; it
+   runs against the transaction's before-value and its output is spliced
+   in and committed atomically with the rest of the transaction."
+  [name f]
+  (datom.tx/register-fn! name f))
+
+;; ── migrations ──────────────────────────────────────────────────────
+;;
+;; Schema evolution you can trust against real data. A migration is one
+;; value carrying its schema deltas, the invariants it tightens, and the
+;; remediation that makes those invariants true. See `datom.migrate` for
+;; the full vocabulary; these are the everyday entry points.
+
+(defn plan-migration
+  "Walk `db` (a value — a local db or a production replica) and report how
+   `migration` would behave against the data present, committing nothing.
+   Returns `{:id :status :breaking :remediated :would-tx}` where status is
+   `:clean`, `:breaking` or `:already-applied`."
+  [db migration]
+  (datom.migrate/plan db migration))
+
+(defn apply-migration!
+  "Apply `migration` to `conn`: remediate, re-check, then grow the schema
+   and record the migration as ONE atomic transaction. Gated (refuses if
+   remediation leaves an invariant broken) and idempotent. Returns a
+   report `{:id :status …}`."
+  [conn migration]
+  (datom.migrate/apply! conn migration))
+
+(defn apply-migrations!
+  "Apply `migrations` to `conn` in order, stopping at the first blocked.
+   Returns per-migration reports."
+  [conn migrations]
+  (datom.migrate/apply-all! conn migrations))
+
+;; ── the database value ──────────────────────────────────────────────
+
+(defn db
+  "The current database VALUE.
+
+   O(1): it captures a basis, not data. Hold it as long as you like \u2014 it
+   will answer the same question the same way forever, however many
+   transactions the connection accepts meanwhile. This is the property
+   every other one here rests on."
+  [conn]
+  (datom.conn/db conn))
+
+(defn entity
+  "Entity `e` as a map of attribute to value.
+
+   A cardinality-many attribute collects into a vector; `:db/id` is
+   included so the result round-trips as transaction data. Returns nil
+   when the entity has no datoms."
+  [db e]
+  (datom.db/entity db e))
+
+(defn datoms
+  "Raw datoms from `index` matching `components`, filtered by this db
+   value's basis.
+
+   The low-level read. `index` is `:eavt`, `:aevt`, `:avet` or `:vaet`;
+   components bind a prefix of that index's sort order.
+
+   `:avet` exists only for attributes that maintain it (`:db/index`, unique or
+   ref — `datom.schema/indexed?`). An `:avet` read of any OTHER attribute used
+   to answer an empty seq, indistinguishable from \"no entity has this value\" —
+   a consumer measured it as a lookup that silently never matched. It now
+   raises, naming the attribute and the two honest alternatives."
+  [db index & components]
+  (when (and (= index :avet) (seq components))
+    (let [attr (first components)
+          sch (datom.db/schema-of db)]
+      (when (and (keyword? attr) (some? (datom.schema/attr-def sch attr))
+                 (not (datom.schema/indexed? sch attr)))
+        (throw (str "datom/datoms :avet " attr " — this attribute keeps no AVET "
+                    "index, so the read would silently answer nothing. Mark it "
+                    ":db/index true, or read :aevt " attr " and filter by value.")))))
+  (apply datom.db/datoms db index components))
+
+(defn count-datoms
+  "Count visible datoms from `index` matching `components` in `db`.
+
+   When `db` is a plain current view over an append-only attribute (never
+   retracted or excised), uses the native key-only `count-range` scan with
+   zero datom decoding or tuple allocation. Fails closed to `(count (datoms ...))`
+   otherwise."
+  [db index & components]
+  (when (and (= index :avet) (seq components))
+    (let [attr (first components)
+          sch (datom.db/schema-of db)]
+      (when (and (keyword? attr) (some? (datom.schema/attr-def sch attr))
+                 (not (datom.schema/indexed? sch attr)))
+        (throw (str "datom/count-datoms :avet " attr " — this attribute keeps no AVET "
+                    "index, so the read would silently answer nothing. Mark it "
+                    ":db/index true, or read :aevt " attr " instead.")))))
+  (apply datom.cache-validity/count-datoms db index components))
+
+;; ── attribute-value index reads for app code ──
+;;
+;; "Every entity whose :hotel/kind is \"work\"" is an AVET range read, not a
+;; scan of every entity. These two name that read; both require the attribute
+;; to keep AVET (`:db/index true`, unique, or ref) and say so if it does not.
+
+(defn eids-by
+  "Every entity id whose `attr` has value `v` in `db`, in index order.
+   One AVET range read; `attr` must be indexed."
+  [db attr v]
+  (mapv datom.index/-e (datoms db :avet attr v)))
+
+(defn group-eids
+  "`{value [eid …]}` for every current value of the indexed `attr` — the
+   whole index for one attribute, grouped. One AVET read of the attribute."
+  [db attr]
+  (reduce (fn [m d] (let [v (datom.index/-v d)] (assoc m v (conj (get m v []) (datom.index/-e d)))))
+          {} (datoms db :avet attr)))
+
+;; ── a derivation memoized per immutable db value ──
+;;
+;; A db value never changes: its store, basis, filter and window identify it.
+;; A pure derivation of it (a hydrated world, an index of it) can therefore be
+;; computed once per value and shared by every process that reads the same
+;; basis — `data.bounded-cache` holds it, bounded and footprint-charged. A new
+;; basis is a new revision, so the next read recomputes; nothing is invalidated
+;; by hand. ONE revision occupies each `key`: reading an older basis after a
+;; newer one recomputes it, so key per derivation (and per property, …), not
+;; per basis. Publication is asynchronous; the answer is identical with or
+;; without the cache.
+
+(def ^:private BASIS-MEMO :datom-basis-memo)
+
+(defn db-revision
+  "The revision identifying an immutable db value for caching."
+  [db]
+  [(datom.store/cache-key (:store db)) (:basis-t db) (:filter-mode db)
+   (:since-t db) (:as-of-t db) (:valid-at db) (:valid-between db)])
+
+(defn memo-by-basis
+  "`(f)` computed once per (`key`, immutable `db` value), shared across
+   processes and bounded. `key` names the derivation (data, e.g. `[:world
+   property]`); `f` must be a pure function of `db` and `key`."
+  [db key f]
+  ;; a store without a cache identity (cache-key nil) is never cached
+  (let [rev (db-revision db)]
+    (if (nil? (first rev)) (f) (data.bounded-cache/value BASIS-MEMO key rev f))))
+
+(defn attribute-page
+  "One bounded page of attribute `attr`'s entity groups, after `after-eid` —
+   the read a backfill loops instead of materializing the whole column.
+
+  Returns `{:datoms [...] :after-eid eid :more? bool}`. `:datoms` holds the
+   visible datoms (this db value's own filter, so `as-of`/`since`/`history`
+   compose) of up to `limit` COMPLETE entity groups in AEVT order. `:after-eid`
+   is the cursor to pass back — it advances across fully retracted groups — and
+   a caller stops when `:more?` is false rather than when the rows run out.
+
+  `after-eid` nil starts at the beginning; `attr` must be in the schema and
+  `limit` a positive integer. A durable store reads this in bounded pages, so
+  the cost follows the page rather than the corpus. See
+  `datom.db/attribute-page` for the entity-group guarantee."
+  [db attr after-eid limit]
+  (datom.db/attribute-page db attr after-eid limit))
+
+(defn basis-t
+  "The transaction this value reads as of."
+  [db]
+  (when (datom.attr-marks/tracking?)
+    (datom.attr-marks/record-all! (datom.store/identity-of (datom.db/store-of db))))
+  (datom.db/basis-t db))
+
+;; ── automatic read-footprint memoization ────────────────────────────
+
+(def ^:private MEMO-TABLE :datom_auto_memo)
+(def ^:private MEMO-MAX 1024)
+
+(defn- memo-t2 [a b] (ec.core.collections.tuple/from-list (to-list [a b])))
+
+(defn- memo-table []
+  (when (= :undefined (ets/info MEMO-TABLE))
+    (try
+      (ets/new MEMO-TABLE (to-list [:set :public :named_table
+                                    (memo-t2 :read_concurrency true)
+                                    (memo-t2 :write_concurrency true)]))
+      (catch _ :ok)))
+  MEMO-TABLE)
+
+(defn memo
+  "Evaluate `(f db)` and cache its return value by automatically deducing the
+   exact set of attributes `(f db)` read from `db` — no hand-authored `:attrs`
+   list required!
+
+   On subsequent calls with the same `cache-key` and a `db` (or `conn`) over
+   the same store, validates every deduced attribute in O(k) via
+   `datom.cache-validity/read-stamp` (`datom.attr-basis/basis-t-for`).
+   Unrelated writes to the same store do NOT invalidate the cache.
+
+   Fails closed (never serves stale results):
+     • wildcard / entity / `basis-t` reads (`:all`) are never cached;
+     • reads touching another store are never cached;
+     • zero-read functions are never cached;
+     • historical (`as-of` / `since` / `history` / `valid-at`) views or
+       older snapshots never reuse future cache entries.
+
+   Composes with enclosing `memo` calls and LiveView renders: a cache hit
+   replays its exact attribute dependencies into any enclosing tracker."
+  [cache-key db-or-conn f]
+  (let [db (if (and (map? db-or-conn) (contains? db-or-conn :writer))
+             (datom.conn/db db-or-conn)
+             db-or-conn)
+        s (datom.db/store-of db)
+        sid (datom.store/identity-of s)
+        ckey (datom.store/cache-key sid)]
+    (if (or (nil? ckey)
+            (not= sid (datom.store/capability-target s))
+            (not= :current (:filter-mode db))
+            (some? (:since-t db))
+            (some? (:valid-at db))
+            (some? (:valid-between db)))
+      (f db)
+      (let [tbl (memo-table)
+            ek [ckey cache-key]
+            hit (ets/lookup tbl ek)
+            entry (when (not (empty? hit)) (ec.core.collections.tuple/element-at-1 2 (first (to-list hit))))]
+        (if (and (some? entry)
+                 (let [cur-stamp (datom.cache-validity/read-stamp
+                                   db (:attrs entry) {:prove-empty? true})]
+                   (and (some? cur-stamp) (= cur-stamp (:stamp entry)))))
+          (:value entry)
+          (let [tracked (datom.attr-marks/with-tracking (fn [] (f db)))
+                reads (:reads tracked)
+                my-reads (get reads sid)
+                val (:value tracked)]
+            (when (and (= 1 (count reads))
+                       (set? my-reads)
+                       (seq my-reads))
+              (let [attrs (vec (sort my-reads))
+                    stamp (datom.cache-validity/read-stamp db attrs {:prove-empty? true})]
+                (when (some? stamp)
+                  (when (>= (ets/info tbl :size) MEMO-MAX)
+                    (ets/delete_all_objects tbl))
+                  (ets/insert tbl (memo-t2 ek {:attrs attrs :stamp stamp :value val})))))
+            val))))))
+
+;; ── files: a file is a fact, its bytes are not ──────────────────────────
+;;
+;; A `:db.type/file` attribute holds a small content-addressed descriptor;
+;; the bytes live in the connection's blob store, chosen once at connect
+;; time and following the database's own tier by default (memory db →
+;; memory, disk db → a sibling directory, cluster db → S3). See
+;; datom/file.bl and datom/blob.bl.
+
+(defn file
+  "Stage `bytes` as a file value to put in transaction data. The pipeline
+   uploads the bytes and records the descriptor. For anything large,
+   prefer `put-file!` so the upload runs in YOUR process, not the writer's."
+  ([bytes] (datom.file/file bytes))
+  ([bytes opts] (datom.file/file bytes opts)))
+
+(defn put-file!
+  "Upload `bytes` now, in the calling process, and return the descriptor to
+   transact later. The two-phase, parallel-friendly write path."
+  ([conn bytes] (datom.conn/put-file! conn bytes))
+  ([conn bytes opts] (datom.conn/put-file! conn bytes opts)))
+
+(defn file-bytes
+  "The bytes behind a file value, resolved through this db value's blob
+   store — so an `as-of` db returns a since-retracted file's bytes exactly
+   as it returns its other facts. nil when the blob store no longer holds
+   them (the datom is still a valid fact)."
+  [db f]
+  (datom.blob/-blob-get (datom.db/blobs-of db) (:sha f)))
+
+(defn file-stream
+  "The bytes behind a file value as a sequence of chunks — a disk tier
+   reads 64 KiB at a time, so a large file is never whole on your heap. A
+   memory tier yields one chunk. nil when absent."
+  [db f]
+  (datom.blob/stream (datom.db/blobs-of db) (:sha f)))
+
+(defn file-url
+  "A URL for the bytes when the tier can offer one (a `file://` path, a
+   presigned S3 GET), so a client fetches them without crossing the BEAM.
+   nil for a memory tier."
+  ([db f] (file-url db f {}))
+  ([db f opts] (datom.blob/url (datom.db/blobs-of db) (:sha f) opts)))
+
+(defn gc-files!
+  "Delete blobs referenced by NO file datom in the whole history of the
+   database — orphans left by an upload whose transaction never landed.
+   Returns `{:swept n :kept m}`.
+
+   A RETRACTED file is not garbage: `as-of` still resolves it. Real reclaim
+   of retracted files needs excision, which does not exist yet."
+  [conn]
+  (datom.conn/gc-files! conn))
+
+;; ── live subscriptions (L2: the transaction-report broadcast) ────────
+;;
+;; datom keeps a durable, totally-ordered log; these make it OBSERVABLE.
+;; After every commit the writer broadcasts a report, in commit order, to
+;; every subscribed process. The default payload is the DELTA
+;; (`[:datom/tx basis tx-datoms]`) — query-free: the reader filters the
+;; datoms in hand with no store access. See
+;; docs/datom-as-a-broadcast-substrate.md.
+;;
+;;   (datom/listen! conn)                            ; all commits, delta payload
+;;   (datom/listen! conn {:attrs #{:order/status}})  ; only commits touching these
+;;   (datom/listen! conn {:payload :basis})          ; basis-only (reader re-derives)
+;;   (datom/unlisten! conn)
+;;
+;; and in the receiving process:
+;;
+;;   (receive
+;;     [:datom/tx _basis tx-datoms]
+;;       (doseq [d tx-datoms]
+;;         (when (= :order/status (datom/datom-a d))
+;;           (handle (datom/datom-e d) (datom/datom-v d))))
+;;     (after 5000 :idle))
+;;
+;; A dropped message is never a lost event: every payload carries the new
+;; basis, so a subscriber that detects a jump replays `(datom/since db t)`
+;; from the log. The broadcast is an accelerator; the log is the truth.
+
+(defn listen!
+  "Subscribe the calling process to `conn`'s commit stream.
+
+   `opts` (optional):
+     :attrs   #{…}   — wake only on commits touching one of these attributes
+     :payload :basis — receive `[:datom/changed basis attrs]` instead of the
+                       default delta `[:datom/tx basis tx-datoms]`
+
+   Returns the subscriber pid. Idempotent per process."
+  ([conn] (datom.conn/listen! conn))
+  ([conn opts] (datom.conn/listen! conn opts)))
+
+(defn unlisten!
+  "Unsubscribe the calling process (or an explicit `pid`) from `conn`."
+  ([conn] (datom.conn/unlisten! conn))
+  ([conn pid] (datom.conn/unlisten! conn pid)))
+
+(defn subscribers
+  "The pids currently subscribed to `conn`."
+  [conn]
+  (datom.conn/subscribers conn))
+
+;; ── filtered live queries (L3: watch) ────────────────────────────
+;;
+;; L2 (`listen!`) is the raw commit stream. `watch` is the FILTER: it fires
+;; a callback only when a commit affects a declared interest, which is one
+;; of three shapes — and all three are the SAME datalog the query engine
+;; already speaks, so there is no second matcher to keep in agreement.
+;;
+;;   ;; T1 — a bare pattern: the callback gets the matching datoms
+;;   (datom/watch conn '[?e :order/status :shipped]
+;;     (fn [changes] (doseq [c changes] (ship! (:e c)))))
+;;
+;;   ;; T2a — a guarded per-principal live query: the callback gets a diff
+;;   (def feed (auth/guard '[:find ?id :where [?e :doc/id ?id]]
+;;                         [(auth/owner-filter '?e :doc/owner principal)]))
+;;   (datom/watch conn feed (fn [d] (push! principal d)))   ; {:added :removed}
+;;
+;;   ;; semantic — similar-to as a filter (bound ?e); time-travels via basis
+;;   (datom/watch conn
+;;     '[:find ?e ?score :in $ ?q
+;;       :where [?e :doc/embedding _]
+;;              [(similar-to :doc/embedding ?q 0.85) [?e ?score]]]
+;;     [query-vec] (fn [d] …))
+;;
+;;   (datom/unwatch watch-ref)
+;;
+;; A watch runs in its own process (isolation + backpressure), and the
+;; callback receives DATOMS or result ROWS — never a projection the writer
+;; computed (FEAT-016 holds at L3 too).
+
+(defn watch
+  "Fire `callback` whenever a commit on `conn` affects `interest`.
+
+   `interest` is either a bare PATTERN `[?e :a v]` (T1 — callback gets a
+   vector of change maps) or a full QUERY, plain or `auth/guard`'d (T2a —
+   callback gets a `{:added :removed}` diff). `inputs` are the query's `:in`
+   arguments (e.g. a query vector for `similar-to`).
+
+   Returns a watch reference for `unwatch`. Runs in its own process."
+  ([conn interest callback] (datom.watch/watch conn interest callback))
+  ([conn interest inputs callback] (datom.watch/watch conn interest inputs callback)))
+
+(defn unwatch
+  "Stop a watch started by `watch`. Idempotent."
+  [watch-ref]
+  (datom.watch/unwatch watch-ref))
+
+;; ── querying ────────────────────────────────────────────────────────
+
+(defn query-context
+  "A query handle applying `scope` to every ordinary q/from query. scope takes
+   query data and returns {:query :inputs}, optionally :release, or a named
+   :refused result. This handle is for queries; it is not a raw database value."
+  [database scope]
+  {:query-db database :query-scope scope})
+
+(defn- run-scoped [query context inputs run]
+  (let [scoped ((:query-scope context) query)]
+    (try
+      (if (:refused scoped)
+        (throw (ex-info "query policy refused execution" scoped))
+        (run (:query scoped) (:query-db context) (concat inputs (:inputs scoped))))
+      (finally (when-let [release (:release scoped)] (release))))))
+
+(defn- execute-query [query database inputs]
+ (let [ranked (when (and (vector? query) (= :find (first query))
+                          (list? (second query)) (= 'count (first (second query))))
+                (try (datom.query.rank-query/count-result query database inputs) (catch _ nil)))]
+  (if ranked (:value ranked) (apply datom.query.engine/q query database (or inputs '())))))
+
+(defn q
+  "Run a datalog `query` against `db`, with optional inputs.
+
+   A query is DATA:
+
+     [:find  ?name ?age
+      :in    $ [?city ...]
+      :where [?e :person/city ?city]
+             [?e :person/name ?name]
+             [?e :person/age ?age]
+             [(> ?age 21)]]
+
+   `:find`  what to return \u2014 variables, or an aggregate like
+            `(count ?e)`, `(sum ?x)`, `(avg ?x)`, `(min ?x)`, `(max ?x)`,
+            `(count-distinct ?e)`.
+   `:in`    what the caller supplies: `?x` one value, `[?x ...]` many
+            (this is how you write `IN`), `[?x ?y]` a tuple, `[[?x ?y]]`
+            a whole TABLE to join against.
+   `:where` clauses: patterns `[?e :attr ?v]` (a fourth term binds the
+            transaction), predicates `[(> ?a 21)]`, functions
+            `[(* ?a 2) ?d]`, and `[:and ...]` `[:or ...]` `[:not ...]`
+            `[:or-join [?e] ...]` `[:not-join [?e] ...]`.
+
+   Returns a SET of tuples \u2014 the semantics ARE set semantics: the same
+   answer arriving by two derivations is one answer. A SET has no order of
+   its own, so the result ORDER is unspecified: callers that need a stable
+   order sort it themselves."
+  [query db & inputs]
+  (if (:query-scope db)
+    (run-scoped query db inputs execute-query)
+    (execute-query query db inputs)))
+
+(defn q-page
+  "Ordered bounded query page, with the same automatic scope and cleanup as q.
+   See datom.query.page/page for admitted plans, budgets and cursor outcomes."
+  [query db opts & inputs]
+  (if (:query-scope db)
+    (run-scoped query db inputs (fn [q d args] (datom.query.page/page q d opts args)))
+    (datom.query.page/page query db opts inputs)))
+
+(defn- query-window [query database opts inputs]
+ (let [offset (or (:offset opts) 0) limit (or (:limit opts) 50)
+       expiry (:expires-at (:authorization opts)) now (ec.core.time/system-time :millisecond)]
+  (cond
+   (not (and (ec.core.types/integer? offset) (<= 0 offset))) {:status :refused :reason :invalid-offset}
+   (not (and (ec.core.types/integer? limit) (<= 1 limit 1000))) {:status :refused :reason :invalid-limit}
+   (some? (:after opts)) {:status :refused :reason :invalid-cursor}
+   (and (some? expiry) (not (ec.core.types/integer? expiry))) {:status :refused :reason :invalid-authorization}
+   (and expiry (<= expiry now)) {:status :refused :reason :expired-authorization}
+   :else
+    (let [ranked (try (datom.query.rank-query/page-result query database (assoc opts :offset offset) inputs)
+                      (catch _ nil))
+          result (or ranked (if (zero? offset) (datom.query.page/page query database opts inputs)
+                               {:status :refused :reason :rank-not-ready}))]
+     (if (and expiry (<= expiry (ec.core.time/system-time :millisecond)))
+      {:status :refused :reason :expired-authorization}
+      result)))))
+
+(defn q-window
+ "Numeric window of an ordinary authorization-rewritten query. The runtime
+  automatically builds bounded scoped membership and maintains it in the writer.
+  Cold offset zero uses ordered q-page; cold deep windows refuse :rank-not-ready
+  for caller fallback. Exact windows retain no cursor history. Explicit budgets
+  use the ordinary bounded path until all rank metadata accounting is available."
+ [query database opts & inputs]
+ (if (:query-scope database)
+  (run-scoped query database inputs (fn [q d args] (query-window q d opts args)))
+  (query-window query database opts inputs)))
+
+(defn explain
+  "Explain a query's plan: the clause order, the index each clause reads,
+   and every nested sub-query that rescans the store per outer row.
+
+   `db` is a database VALUE, a schema VECTOR, or a schema map — the
+   schema decides whether an attribute has an AVET index, which is what
+   turns a nested `:not-join`/`:or-join` sub-query from a prefix scan into
+   a whole column read per row. nil assumes the worst case.
+
+   Returns `{:find :in :order :steps :nested :smells :verdict}`;
+   `explain-str` renders it. See docs/datom-query-plans.md."
+  [query db]
+  (datom.explain/explain query db))
+
+(defn explain-str
+  "`explain` rendered as text — the plan, the smells, and the verdict."
+  [query db]
+  (datom.explain/explain-str query db))
+
+;; ── the `from` pipeline ───────────────────────────────────
+;;
+;; The analytical majority of datalog queries have one shape: take the
+;; entities that have some attribute, GATHER a few of their attributes
+;; onto one row, optionally FILTER, GROUP, and AGGREGATE. Written as raw
+;; `:where` clauses that is one `[?e :attr ?var]` line per column plus a
+;; hand-threaded join variable — the join that, as the datom model shows,
+;; was never really a join but a gather of one entity's attributes.
+;;
+;; `from` is sugar for exactly that shape. It reads top-to-bottom and
+;; compiles to an ordinary `q` call — the query is still data, still runs
+;; on the same engine; only the authoring tax is removed.
+;;
+;;   (datom/from db :spend/model
+;;     (gather [:spend/model :spend/cost-cents :spend/provider])
+;;     (where  [= :spend/provider "anthropic"])
+;;     (group-by :spend/model)
+;;     (agg     {:total (sum :spend/cost-cents) :n (count)}))
+;;
+;; A step is one of:
+;;   (gather [:a :b …])          bind each attribute to a var named ?a etc.
+;;   (where [op :attr value])    a predicate over a gathered attribute
+;;   (group-by :attr)            group the result by this attribute
+;;   (agg {:alias (fn :attr)})   aggregate expressions; (count) counts ?e
+;;
+;; Every attribute keyword `:ns/name` becomes the variable `?name`, so the
+;; columns and the query variables line up by construction.
+
+(defn- attr->var
+  "The query variable for an attribute keyword: `:spend/cost-cents` →
+   `?cost-cents` (namespace dropped)."
+  [attr]
+  (symbol (str "?" (name attr))))
+
+(defn build-from-query
+  "Build a datalog query vector from a `from` pipeline's `entity-attr` and
+   `steps` (already-evaluated step data). Public so the macro can call it
+   and so it is testable without macroexpansion.
+
+   `steps` is a vector of step vectors: `[:gather [attrs]]`,
+   `[:where [op attr val]]`, `[:group-by attr]`, `[:agg {alias expr}]`."
+  [entity-attr steps]
+  (let [e (quote ?e)
+        gathered (into [] (distinct
+                            (reduce (fn [acc step]
+                                      (if (= (first step) :gather)
+                                        (reduce conj acc (get step 1))
+                                        acc))
+                                    [entity-attr]
+                                    steps)))
+        patterns (mapv (fn [a] [e a (attr->var a)]) gathered)
+        preds (reduce (fn [acc step]
+                        (if (= (first step) :where)
+                          (let [w (get step 1)]
+                            (conj acc [(list (get w 0) (attr->var (get w 1)) (get w 2))]))
+                          acc))
+                      []
+                      steps)
+        where (reduce conj patterns preds)
+        group-attrs (reduce (fn [acc step]
+                              (if (= (first step) :group-by) (conj acc (get step 1)) acc))
+                            []
+                            steps)
+        agg-map (reduce (fn [acc step]
+                          (if (= (first step) :agg) (merge acc (get step 1)) acc))
+                        {}
+                        steps)
+        find-groups (mapv attr->var group-attrs)
+        find-aggs (mapv (fn [entry]
+                          (let [expr (val entry)
+                                op (first expr)
+                                arg (if (> (count expr) 1) (attr->var (second expr)) e)]
+                            (list op arg)))
+                        (seq agg-map))
+        find (let [f (reduce conj find-groups find-aggs)]
+               (if (empty? f) (mapv attr->var gathered) f))]
+    ; assemble [:find <find…> :where <where…>]
+    (reduce conj
+            (reduce conj [:find] find)
+            (reduce conj [:where] where))))
+
+;; ── the `#d[…]` query literal ─────────────────────────────
+;;
+;; `#d[:find ?x :where [?x :spend/model _]]` reads as
+;; `(datom/read-query [:find ?x :where [?x :spend/model _]])`. The literal
+;; self-documents a value as a datalog query and VALIDATES it at read time
+;; — a malformed query is a read-time error, not a runtime surprise deep in
+;; a join. The tag is registered as a data-reader (see the bottom of this
+;; file), the same rebindable mechanism `@`→`deref` uses.
+
+(defmacro read-query
+  "Validate `query` as a datalog query at READ/compile time and yield it
+   unchanged. A macro rather than a function so the validation runs when
+   the `#d[…]` form is compiled and the query vector itself is emitted as
+   a literal — `#d[…]` is a value equal to the plain vector, only checked."
+  [query]
+  (let [parsed (datom.query.parse/parse query)
+        problems (into (datom.query.parse/validate parsed)
+                       (datom.query.agg/validate-find (:find parsed)))]
+    (if (seq problems)
+      (throw (ex-info "invalid #d[…] query literal"
+                      {:problems problems :query query}))
+      `(quote ~query))))
+
+(defmacro from
+  "The analytical pipeline sugar over `q`. Expands to
+   `(q (build-from-query entity 'step-data) db)` — see `build-from-query`
+   for the shape. `db` is evaluated; the entity attribute and step forms
+   are DATA the macro lifts, unevaluated, into the query. So `sum`, `=`
+   and the like inside steps are symbols in the query, not vars to call."
+  [db & steps]
+  (let [entity-attr (first steps)
+        pipeline (rest steps)
+        ; each step `(op arg…)` becomes the data vector `[:op arg…]`,
+        ; kept entirely as data (quoted below) so aggregate/predicate
+        ; operators are not evaluated at the call site.
+        step-data (mapv (fn [s]
+                          (reduce conj [(keyword (name (first s)))] (rest s)))
+                        pipeline)]
+    `(datom/q (datom/build-from-query (quote ~entity-attr) (quote ~step-data)) ~db)))
+
+(defn pull
+  "Read a SHAPE out of the graph.
+
+   Datalog returns tuples of scalars; an application usually wants a
+   tree. A pull pattern describes one:
+
+     [:person/name
+      :person/age
+      {:person/friend [:person/name]}       ; nest through a ref
+      {:person/manager ...}                 ; recurse to any depth
+      {:person/report 3}                    ; or to a bounded depth
+      :person/_friend                       ; REVERSE: who refers to me
+      (default :person/nickname \"none\")     ; a value when absent
+      (limit :person/friend 10)             ; bound an unbounded read
+      (:person/name :as :name)]             ; rename for the consumer
+
+   `[*]` takes every attribute the entity has, unexpanded. `e` may be an
+   entity id or a lookup ref."
+  [db pattern e]
+  (datom.pull/pull db pattern e))
+
+(defn pull-many
+  "Pull the same pattern from several entities, in order."
+  [db pattern entities]
+  (datom.pull/pull-many db pattern entities))
+
+;; ── DataFrames (the analytical surface) ─────────────────────────────
+;;
+;; `q` and `pull` answer questions and return logic-shaped values — a set of
+;; tuples, a tree. `q-df` and `pull->df` return the SAME answers COLUMN-shaped,
+;; as an Explorer (Polars) DataFrame, for the analytical majority: group, sum,
+;; percentile, join, plot at column-engine speed. Explorer is an OPTIONAL dep —
+;; these raise a clear "add :explorer" error when it is absent, and the rest of
+;; datom never needs it. See datom/frame.bl.
+
+(defn counts
+  "Per-attribute datom counts: {attr n}, ONE aggregate query. The 'how
+   much lives in each field' read a monitor shows beside the schema.
+
+   Honest unit: this counts DATOMS, not entities — a :db.cardinality/many
+   attribute with three values on one entity counts three. The schema
+   (datom.schema/attrs-by-ns) says which fields are many, so the number
+   is always interpretable."
+  [db]
+  (reduce (fn [m r] (assoc m (get r 0) (get r 1)))
+          {}
+          (to-list (q '[:find ?a (count ?e) :where [?e ?a _]] db))))
+
+(defn conns
+  "Every live connection cell in this VM — the registry snapshot. See
+   datom.conn/conns for the shape."
+  []
+  (datom.conn/conns))
+
+
+(defn q-df
+  "Run a datalog `query` and return an Explorer.DataFrame — one column per
+   `:find` element, in `:find` order. The analytical sibling of `q`: same
+   query, same engine, same answer, reshaped into columns. Requires Explorer."
+  [query db & inputs]
+  (apply datom.frame/q-df query db inputs))
+
+(defn pull->df
+  "Pull `attrs` for each id in `eids` into an Explorer.DataFrame — one row per
+   entity, a leading `db/id` column then one column per attribute (absent → a
+   null cell). The tabular face of `pull`. Requires Explorer."
+  [db eids attrs]
+  (datom.frame/pull->df db eids attrs))
+
+(defn lookup-ref
+  "Resolve `[:attr value]` to an entity id, naming an entity by a UNIQUE
+   value rather than by id. Requires a `:db/unique` attribute."
+  [db ref]
+  (datom.pull/lookup-ref db ref))
+
+;; ── time ────────────────────────────────────────────────────────────
+
+(defn as-of
+  "The database as it stood at transaction `t`.
+
+   O(1) and copies nothing: the historical value shares the same store
+   and differs only in its basis. Every query and every pull works
+   against it unchanged \u2014 no special syntax, no audit table. The query
+   does not know it is looking at the past."
+  [db t]
+  (datom.time/as-of db t))
+
+(defn since
+  "Only what changed AFTER `t` \u2014 the delta, exclusive of `t` itself.
+
+   Together with `as-of` (which is inclusive) this partitions history
+   exactly: every datom falls in one half or the other."
+  [db t]
+  (datom.time/since db t))
+
+(defn history
+  "Every datom ever recorded, assertions and retractions alike.
+
+   The other views answer `what is true?`. This one answers `what
+   CHANGED, and when?` \u2014 a different question, and the reason retractions
+   are kept rather than deleted.
+
+   NOT a database state: an entity may appear to hold several values for
+   a cardinality-one attribute, because it held each at some point.
+   `entity` and `pull` refuse a history view for that reason; ask
+   `changes` instead."
+  [db]
+  (datom.time/history db))
+
+(defn valid-at
+  "The database as it was true IN THE WORLD at valid-time `t` — the second
+   bitemporal axis. Where `as-of` filters by when a fact was RECORDED, this
+   filters by when it is TRUE, per each transaction's `:db.valid/from`/
+   `:db.valid/to`. Composes with `as-of`/`since`."
+  [db t]
+  (datom.time/valid-at db t))
+
+(defn valid-between
+  "Every fact true in the world at any point in `[from, to]` — the range
+   counterpart of `valid-at`."
+  [db from to]
+  (datom.time/valid-between db from to))
+
+(defn branch!
+  "Create a named copy-on-write BRANCH off `conn`'s store — a speculative
+   what-if database that sees the base's data plus its own writes, leaving the
+   base untouched. `(connect-branch name)` opens over it. Never merged back."
+  [conn name]
+  (datom.conn/branch! conn name))
+
+(defn connect-branch
+  "Open a connection over the branch registered under `name`."
+  ([name] (datom.conn/connect-branch name))
+  ([name schema-defs] (datom.conn/connect-branch name schema-defs)))
+
+(defn excise!
+  "Physically remove data — EXCISION — for the entities/attributes in `specs`
+   (`[:entity e]` / `[:attr e a]`). Irreversible: the datoms leave every index
+   AND all of history, so `as-of`/`history` can no longer reproduce them. For
+   legal erasure (GDPR) and shedding data an append-only log must never have
+   kept; see docs/trust-boundary.md for the audit-guarantee exception."
+  [conn specs]
+  (datom.conn/excise! conn specs))
+
+(defn changes
+  "Every change to `[e a]`, oldest first, as maps of
+   `{:value :t :added}`.
+
+   The actionable form of history: what a field has been, and when it
+   became so."
+  [db e a]
+  (datom.time/changes db e a))
+
+(defn value-at
+  "The value of `[e a]` at transaction `t`."
+  [db t e a]
+  (datom.time/value-at db t e a))
+
+(defn tx-of
+  "The transaction at which `[e a v]` became true, or nil.
+
+   `when did this become the case?` \u2014 the question that makes a history
+   view actionable rather than merely interesting."
+  [db e a v]
+  (datom.time/tx-of db e a v))
+
+(defn current?
+  "Whether `db` is an ordinary present-tense view."
+  [db]
+  (datom.time/current? db))
+
+(defn history?
+  "Whether `db` is a history view."
+  [db]
+  (datom.time/history? db))
+
+;; ── datoms, for when you want the facts themselves ──────────────────
+
+(defn datom-e "The entity of a datom." [d] (datom.index/-e d))
+(defn datom-a "The attribute of a datom." [d] (datom.index/-a d))
+(defn datom-v "The value of a datom." [d] (datom.index/-v d))
+(defn datom-tx "The transaction that recorded a datom." [d] (datom.index/-tx d))
+(defn datom-added?
+  "Whether a datom asserts (rather than retracts) its fact."
+  [d]
+  (datom.index/assertion? d))
+
+;; ── the `#d[…]` query literal ──────────────────────────────
+;;
+;; `#d[…]` reads as `(datom/read-query […])` — a query literal that validates
+;; itself at read time. `read-query` (above) is the reader function; the tag
+;; is registered centrally in `priv/data-readers.bl`, evaluated at boot before
+;; any user file is read. It is NOT registered here, because the reader reads
+;; a whole file into forms before evaluating any of them — a same-file
+;; registration would lose the race to the first `#d` literal in a requiring
+;; file. That is the self-hosted analogue of the old Elixir hardcoded default.
+
+
+(defn put-file-path!
+  "Stream a local file into the connection's blob tier, returning an at-rest
+   descriptor. Unsupported tiers fail explicitly; no whole-file fallback."
+  ([conn path] (put-file-path! conn path {}))
+  ([conn path opts] (datom.conn/put-file-path! conn path opts)))

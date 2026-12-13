@@ -55,7 +55,7 @@ def main():
         try:
             if not args.candidate and not sdk:
                 subprocess.run([str(ROOT / 'bin/bl'), '--cold', 'self-build', '--bin',
-                                str(ROOT / 'tooling/drop/target/release/drop-launcher'),
+                                str(ROOT / 'tools/drop/target/release/drop-launcher'),
                                 '--out', str(candidate)], cwd=ROOT, env=env, check=True, timeout=1200)
 
             def invoke(executable, *argv):

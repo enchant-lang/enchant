@@ -94,11 +94,11 @@ try{
                     'evidence/wide-owner-prototype/native-smoke/reader-two/qualification.json',
                     'evidence/wide-owner-prototype/reader-profile/qualification.json',
                     'evidence/wide-owner-prototype/reader-profile-components/qualification.json',
-                    'proposals/evidence-reference-review.md','prototypes/wide-owner/formal/request-evidence.bl',
+                    'proposals/evidence-reference-review.ec.org','prototypes/wide-owner/formal/request-evidence.bl',
                     'prototypes/wide-owner/formal/logic.bl',
-                    'prototypes/wide-owner/formal/point-profile.bl','prototypes/wide-owner/README.md',
+                    'prototypes/wide-owner/formal/point-profile.bl','prototypes/wide-owner/README.ec.org',
                     'prototypes/wide-owner/wide-owner-native-check.bl','prototypes/wide-readers/candidate-reader.bl',
-                    'proposals/wide-theory-request-interface.md']){
+                    'proposals/wide-theory-request-interface.ec.org']){
   const response=await fetch(base+'/'+path),bytes=Buffer.from(await response.arrayBuffer());
   check('Exact declared source: '+path,response.status===200&&createHash('sha256').update(bytes).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }

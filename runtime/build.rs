@@ -1,0 +1,32 @@
+use std::process::Command;
+
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=../runtime/bootstrap/compat/host.ec");
+    let mut version = env!("CARGO_PKG_VERSION").to_owned();
+    // An exported release tree has no Git metadata. Watch linked worktree
+    // HEAD and its shared branch ref so an incremental local build stays current.
+    if std::path::Path::new("../.git").exists() {
+        for name in [
+            "HEAD",
+            &git(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default(),
+        ] {
+            if !name.is_empty() {
+                if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+                    println!("cargo:rerun-if-changed={path}");
+                }
+            }
+        }
+        if let Some(rev) = git(&["rev-parse", "--short=12", "HEAD"]) {
+            version.push('-');
+            version.push_str(&rev);
+        }
+    }
+    println!("cargo:rustc-env=EC_BUILD_VERSION={version}");
+}

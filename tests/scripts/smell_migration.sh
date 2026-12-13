@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Exercise the installed CLI from a new literate project.
+set -eu
+unset ENCHANT_CORE_BL ENCHANT_NATIVE_BIN
+ec="$(cd "${1:?expected installed prefix}" && pwd)/bin/ec"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+cd "$d"
+export HOME="$d"
+mkdir src
+echo '{:paths ["src"]}' >env.ec
+cat >src/demo.ec.org <<'ORG'
+* Keep ec.fs, deodorant and erlang/self in this literal prose
+#+begin_src enchant
+(ns demo (:require [ec.fs :as fs] [deodorant :as d] [loom.ui :as widgets] [ec.ui :as display] [onnx :as inference] [ui.motif :as patterns] [loom.motif.entry.read :as reader] [ui.kit :as kit] [ui.parts :as components] [loom.part :as part] [ec.datom :as wal] [ec.dev.nix :as nix] [ec.dev.nix.host :as nh]))
+(def conn (wal/open "db"))
+(wal/transact! conn [[:db/add :item :price 10]])
+(wal/close conn)
+(def reopened (wal/open "db"))
+(assert (= 10 (:price (wal/entity (wal/db reopened) :item))))
+(wal/close reopened)
+(assert (= :button (first (kit/button "Save"))))
+(assert (= :button (first (widgets/button "Save"))))
+(assert (= :button (first (components/button "Save"))))
+(assert (= "save" (part/text-of :save)))
+(assert (fs/exists? "env.ec"))
+(assert (= 3 (erlang/apply :erlang :length (list [1 2 3]))))
+(assert (erlang/is_pid (erlang/self)))
+(assert (= 9 (erlang/element 2 (erlang/list_to_tuple (list 1 9)))))
+(assert (erlang/== 1 1.0))
+(assert (not (erlang/=:= 1 1.0)))
+(assert (= 42 (erlang/apply (fn [x] (+ x 1)) [41])))
+(assert (= '(if-not x y z) (d/deodorize '(if (not x) y z))))
+#+end_src
+ORG
+cp src/demo.ec.org original
+"$ec" migrate --json >preview
+cmp original src/demo.ec.org
+"$ec" migrate --apply --json >applied
+receipt=$(python3 -c 'import json;print(json.load(open("applied"))["receipt"])')
+"$ec" migrate --check --json
+grep -qF 'erlang/self in this literal prose' src/demo.ec.org
+grep -qF "[ui.components.controls :as widgets] [ui.render :as display] [compute.model.onnx :as inference] [ui.patterns :as patterns] [ui.patterns.input.read :as reader]" src/demo.ec.org
+grep -qF '[datom.wal :as wal] [dev.build.nix :as nix] [dev.build.nix.host :as nh]' src/demo.ec.org
+grep -qF '(widgets/styled-button "Save")' src/demo.ec.org
+grep -qF '[ui.components :as components] [ui.catalog :as part]' src/demo.ec.org
+grep -qF '(ec.system.process/self)' src/demo.ec.org
+"$ec" run src/demo.ec.org
+"$ec" migrate --undo "$receipt" --json >undo
+cmp original src/demo.ec.org
+echo 'Downstream Org migration, execution and undo passed'

@@ -32,7 +32,7 @@ for path in image.rglob('*'):
 victim = image / 'ebin/Elixir.BeamLisp.Ns.Bl.Json.beam'
 inventory = image / 'priv/sdk-code.term'
 original, sealed = victim.read_bytes(), inventory.read_bytes()
-driver = Path(__file__).resolve().parents[1] / 'test/scripts/nix_sdk_receiver.exs'
+driver = Path(__file__).resolve().parents[1] / 'tests/scripts/nix_sdk_receiver.exs'
 report = {'scope': 'produced-sdk-source-free-json-class-and-integrity', 'sdk': str(sdk), 'metadata': metadata, 'driver_sha256': hashlib.sha256(driver.read_bytes()).hexdigest(),
           'source_files_removed': len(removed), 'stages': {}, 'status': 'running'}
 try:

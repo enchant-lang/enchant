@@ -7,3 +7,7 @@ recorded in manifest.json; subsequent changes are maintained here.
 
 The deployment-* namespace spellings preserve the existing packaged protocol.
 Host policy and fixed build-operation dispatch are separate adapters.
+
+The full distribution loads the deployment namespaces from =src/= using the
+Clojure convention. For instance =deployment-exec= resolves to =src/deployment_exec.ec=.
+The initial manifest records upstream paths and hashes for provenance.

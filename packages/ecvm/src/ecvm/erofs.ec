@@ -38,19 +38,19 @@
 (defn stat-node [host st]
   (case (:type st)
     :directory {:type :directory :mode (bit-and (:mode st) 0xfff)}
-    :symlink (let [[ok target] (ec.io.fs/read-link host)]
+    :symlink (let [[ok target] (ec.io.files/read-link host)]
                {:type :symlink :mode 0x1ff :data target})
     :regular {:type :regular :mode (bit-and (:mode st) 0xfff) :src host :size (:size st)}
     nil))
 
 (defn walk [nodes host img]
-  (let [[ok st] (ec.io.fs/lstat host)
+  (let [[ok st] (ec.io.files/lstat host)
         node (stat-node host st)]
     (if (nil? node)
       nodes
       (let [nodes (add-node nodes img node)]
         (if (= :directory (:type node))
-          (let [[ok entries] (ec.io.fs/ls-stat host)]
+          (let [[ok entries] (ec.io.files/ls-stat host)]
             (reduce (fn [nodes e]
                       (let [h (str host "/" (:name e))
                             i (str img "/" (:name e))

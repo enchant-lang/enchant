@@ -46,7 +46,7 @@ try{
   check(size.name+': raw success and zero managed calls are distinct',text.includes(':raw-native-scopes 2')&&text.includes(':managed-query-calls 0')&&text.includes(':managed-contexts-invalidated [true true]')&&text.includes(':transport :raw-compatibility')&&text.includes(':compiler-proof-authority false'));
   await evaluate("document.querySelector('#cell-story-term-forest').scrollIntoView({block:'center',behavior:'instant'})");await shot(size.name+'-story-term-forest-data');
  }
- for(const path of ['TERM-FOREST.md','TERM-FOREST-PLAN.md','src/formal/term-forest.bl','evidence/term-forest/qualification.json']){
+ for(const path of ['TERM-FOREST.ec.org','TERM-FOREST-PLAN.ec.org','src/formal/term-forest.bl','evidence/term-forest/qualification.json']){
   const r=await fetch(base+'/'+path),body=Buffer.from(await r.arrayBuffer());check('Declared current source bytes: '+path,r.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }
 }catch(error){report.fatal={message:error.message,stack:error.stack};report.checks.push({name:'Focused audit completed',passed:false,error:error.message});}

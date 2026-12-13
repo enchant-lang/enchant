@@ -4,7 +4,7 @@ bl-ed is a modal, structural editor for literate Beam Lisp documents
 (`.bl.org`). Every decision it makes is Beam Lisp: the document model, the
 selections, the modes, the key bindings, the motions, the commands, the org and
 form structure, and what each line looks like. That code is compiled to
-JavaScript by the **sync JS profile** (`priv/lib/js/`) and runs in the
+JavaScript by the **sync JS profile** (`runtime/support/js/`) and runs in the
 browser. The page (`web/host.mjs`) only turns input into events, draws the view
 model BL returns and performs the effects BL asks for. A small BEAM server
 (`serve.bl`) reads and writes files and evaluates cells.
@@ -16,11 +16,11 @@ split apps (PLAN-161).
 
 ```sh
 apps/bl-ed/build.sh                      # BL → ES modules into apps/bl-ed/web/out/
-bl run apps/bl-ed/serve.bl               # http://127.0.0.1:8790/
+bl run apps/bl-ed/serve.ec               # http://127.0.0.1:8790/
 # open a repo document:
 #   http://127.0.0.1:8790/?file=docs/tools/02-lsp.bl.org
 # serve another tree:
-BLED_ROOT=~/notes BLED_PORT=8791 bl run apps/bl-ed/serve.bl
+BLED_ROOT=~/notes BLED_PORT=8791 bl run apps/bl-ed/serve.ec
 ```
 
 Without the server the page still works from any static host. It edits the
@@ -59,10 +59,10 @@ native `Ctrl+J/K/H/L`, which browsers reserve.
 ### The editor is a Lisp machine
 
 `:` evaluates real Beam Lisp IN THE PAGE — the self-hosted reader,
-compiler and macros (`priv/lib/js/eval.bl`, built into `web/out/` beside the
+compiler and macros (`runtime/support/js/eval.ec`, built into `web/out/` beside the
 editor), so `defn`, `defmacro`, destructuring, `->>`, `for`, exact decimals
 and every core macro work exactly as on the BEAM (`bl test
-test/bl/js_diff_test.bl` holds the two to the same answers). The language
+tests/bl/js_diff_test.bl` holds the two to the same answers). The language
 starts with the page (~0.5 s: core.bl's macros from source); one command
 takes 0.2–1.5 ms. The `ed` namespace is the live editor:
 
@@ -173,4 +173,4 @@ writes its `#+RESULTS` at once (no round trip). Any other cell is marked
 **◆**; hover it to read why (`effect in an expression: footprint
 {:opaque-world :W}`), and `space e` runs it on the BEAM as before. Both
 write results through the same `bl.doc.spans/write-results`. Try it:
-`?file=apps/bl-ed/web/split-demo.bl.org`.
+`?file=apps/bl-ed/web/split-demo.ec.org`.

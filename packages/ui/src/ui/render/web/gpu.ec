@@ -1,9 +1,9 @@
 (ns ^:native ui.render.web.gpu
-  (:require [ec.runtime.concurrent.actor    :as actor]
+  (:require [ec.system.concurrent.actor    :as actor]
             [ec.data.history    :as img]
             [ec.data.lens     :as lens]
             [ui.render.web.reactive :as ldom]
-            [ec.compute.backend.spirv    :as spirv]
+            [compute.backend.spirv    :as spirv]
             [ui.render   :as ui-app]))
 
 ;; ============================================================================
@@ -57,29 +57,29 @@
         lens-init  (or (:lens-init opts) 5000)
         valid?     (or (:lens-valid? opts) (fn [v] (and (>= v 100) (<= v 50000))))
         sh         (spirv/emit-atomic-group-sum-kernel 64)
-        info       (ec.compute.gpu/info)
+        info       (compute.gpu/info)
         gpu?       (:available info)
         init-cpu   (reduce (fn [acc i]
                              (let [g (nth init-grps i)]
                                (assoc acc g (+ (nth acc g) (nth init-vals i)))))
                            (vec (repeat n-groups 0))
                            (range n-init))
-        b-tot      (when gpu? (ec.compute.gpu/alloc-i32-ssbo (vec (repeat n-groups 0))))
-        b-dg       (when gpu? (ec.compute.gpu/alloc-u32-ssbo (vec (repeat 64 0))))
-        b-dv       (when gpu? (ec.compute.gpu/alloc-i32-ssbo (vec (repeat 64 0))))
+        b-tot      (when gpu? (compute.gpu/alloc-i32-ssbo (vec (repeat n-groups 0))))
+        b-dg       (when gpu? (compute.gpu/alloc-u32-ssbo (vec (repeat 64 0))))
+        b-dv       (when gpu? (compute.gpu/alloc-i32-ssbo (vec (repeat 64 0))))
         _          (when (and gpu? (> n-init 0))
                      (let [groups-x (max 1 (quot (+ n-init 63) 64))
                            padded   (* groups-x 64)
                            g-pad    (loop [v init-grps] (if (< (count v) padded) (recur (conj v 0)) v))
                            v-pad    (loop [v init-vals] (if (< (count v) padded) (recur (conj v 0)) v))
-                           b-ig     (ec.compute.gpu/alloc-u32-ssbo g-pad)
-                           b-iv     (ec.compute.gpu/alloc-i32-ssbo v-pad)]
+                           b-ig     (compute.gpu/alloc-u32-ssbo g-pad)
+                           b-iv     (compute.gpu/alloc-i32-ssbo v-pad)]
                        (try
-                         (ec.compute.gpu/dispatch! (:bytes sh) [b-ig b-iv b-tot] groups-x)
+                         (compute.gpu/dispatch! (:bytes sh) [b-ig b-iv b-tot] groups-x)
                          (finally
-                           (ec.compute.gpu/free-ssbo! b-ig)
-                           (ec.compute.gpu/free-ssbo! b-iv)))))
-        init-tots  (if gpu? (ec.compute.gpu/read-i32-ssbo b-tot 0 n-groups) init-cpu)
+                           (compute.gpu/free-ssbo! b-ig)
+                           (compute.gpu/free-ssbo! b-iv)))))
+        init-tots  (if gpu? (compute.gpu/read-i32-ssbo b-tot 0 n-groups) init-cpu)
         init-tmap  (reduce (fn [m i] (assoc m (nth gnames i) (nth init-tots i)))
                            {}
                            (range n-groups))
@@ -99,23 +99,23 @@
                            disp-us (if gpu?
                                      (if (<= padded 64)
                                        (do
-                                         (ec.compute.gpu/patch-u32-ssbo! b-dg 0 g-pad)
-                                         (ec.compute.gpu/patch-i32-ssbo! b-dv 0 v-pad)
-                                         (ec.compute.gpu/dispatch-indirect! (:bytes sh) [b-dg b-dv b-tot] groups))
-                                       (let [tg (ec.compute.gpu/alloc-u32-ssbo g-pad)
-                                             tv (ec.compute.gpu/alloc-i32-ssbo v-pad)]
+                                         (compute.gpu/patch-u32-ssbo! b-dg 0 g-pad)
+                                         (compute.gpu/patch-i32-ssbo! b-dv 0 v-pad)
+                                         (compute.gpu/dispatch-indirect! (:bytes sh) [b-dg b-dv b-tot] groups))
+                                       (let [tg (compute.gpu/alloc-u32-ssbo g-pad)
+                                             tv (compute.gpu/alloc-i32-ssbo v-pad)]
                                          (try
-                                           (ec.compute.gpu/dispatch-indirect! (:bytes sh) [tg tv b-tot] groups)
+                                           (compute.gpu/dispatch-indirect! (:bytes sh) [tg tv b-tot] groups)
                                            (finally
-                                             (ec.compute.gpu/free-ssbo! tg)
-                                             (ec.compute.gpu/free-ssbo! tv)))))
+                                             (compute.gpu/free-ssbo! tg)
+                                             (compute.gpu/free-ssbo! tv)))))
                                      0.0)
                            new-cpu (reduce (fn [acc p]
                                              (let [g (first p) d (second p)]
                                                (assoc acc g (+ (nth acc g) d))))
                                            (:cpu-totals st)
                                            pairs)
-                           totals  (if gpu? (ec.compute.gpu/read-i32-ssbo b-tot 0 n-groups) new-cpu)
+                           totals  (if gpu? (compute.gpu/read-i32-ssbo b-tot 0 n-groups) new-cpu)
                            tmap    (reduce (fn [m i] (assoc m (nth gnames i) (nth totals i)))
                                            {}
                                            (range n-groups))
@@ -151,29 +151,29 @@
                    a @app-ref]
                (cond
                  (and (= m "POST") (= p "/gpu-delta") a)
-                 (let [body  (ec.data.codec.json/decode (:body conn))
+                 (let [body  (ec.data.json/decode (:body conn))
                        pairs (get body "deltas")
                        rep   (actor/call gpu-actor [:delta pairs] 2000)
                        txr   (ui-app/transact! a [[:add :gpu/delta :count (:count rep)]
                                                   [:add :gpu/totals :by-group (:tmap rep)]])]
                    {:status    200
-                    :resp-body (ec.data.codec.json/encode {:tx          (:tx txr)
+                    :resp-body (ec.data.json/encode {:tx          (:tx txr)
                                                 :dispatch-us (:dispatch-us rep)
                                                 :totals      (:totals rep)
                                                 :dom-patch   (:dom-patch rep)})})
 
                  (and (= m "POST") (= p "/putback") a)
-                 (let [body   (ec.data.codec.json/decode (:body conn))
+                 (let [body   (ec.data.json/decode (:body conn))
                        new-th (get body "value")
                        snap   (ui-app/snapshot a)
                        spec   (get lenses "alert-threshold")
                        pb     (lens/apply-lens-spec spec (:world snap) new-th)]
                    (if (not (:ok pb))
                      {:status    422
-                      :resp-body (ec.data.codec.json/encode {:ok false :status 422 :error "invariant-violation"})}
+                      :resp-body (ec.data.json/encode {:ok false :status 422 :error "invariant-violation"})}
                      (let [txr (ui-app/transact! a (:tx pb))]
                        {:status    200
-                        :resp-body (ec.data.codec.json/encode {:ok true :status 200 :tx (:tx txr) :value new-th})})))
+                        :resp-body (ec.data.json/encode {:ok true :status 200 :tx (:tx txr) :value new-th})})))
 
                  (and (= m "GET") (ec.str/starts-with? p "/as-of/") a)
                  (let [raw (ec.str/subs p 7 (count p))
@@ -181,7 +181,7 @@
                        tx  (if (and prs (first prs)) (first prs) 0)
                        w   (:world (ui-app/as-of a tx))]
                    {:status    200
-                    :resp-body (ec.data.codec.json/encode {:threshold (get-in w [:cfg/alerts :threshold])})})
+                    :resp-body (ec.data.json/encode {:threshold (get-in w [:cfg/alerts :threshold])})})
 
                  :else nil)))})]
     (reset! app-ref ui-app)
@@ -203,8 +203,8 @@
   [app deltas]
   (let [resp (ec.http/request {:method "POST"
                                :url    (str (:url app) "/gpu-delta")
-                               :body   (ec.data.codec.json/encode {:deltas deltas})})
-        body (ec.data.codec.json/decode (:body resp))]
+                               :body   (ec.data.json/encode {:deltas deltas})})
+        body (ec.data.json/decode (:body resp))]
     {:status      (:status resp)
      :tx          (get body "tx")
      :dispatch-us (get body "dispatch-us")
@@ -216,15 +216,15 @@
   [app new-value]
   (let [resp (ec.http/request {:method "POST"
                                :url    (str (:url app) "/putback")
-                               :body   (ec.data.codec.json/encode {:value new-value})})
-        body (ec.data.codec.json/decode (:body resp))]
+                               :body   (ec.data.json/encode {:value new-value})})
+        body (ec.data.json/decode (:body resp))]
     {:status (:status resp) :ok (get body "ok") :tx (get body "tx") :value (get body "value")}))
 
 (defn as-of-tx
   "Query bitemporal historical state at `tx-id` via `GET /as-of/:tx`."
   [app tx-id]
   (let [resp (ec.http/request {:method "GET" :url (str (:url app) "/as-of/" tx-id)})
-        body (ec.data.codec.json/decode (:body resp))]
+        body (ec.data.json/decode (:body resp))]
     {:status (:status resp) :threshold (get body "threshold")}))
 
 (defn stop-gpu-live-dom!
@@ -233,7 +233,7 @@
   (ui-app/stop! (:app app))
   (actor/stop! (:actor app))
   (when (:gpu? app)
-    (ec.compute.gpu/free-ssbo! (:b-tot app))
-    (ec.compute.gpu/free-ssbo! (:b-dg app))
-    (ec.compute.gpu/free-ssbo! (:b-dv app)))
+    (compute.gpu/free-ssbo! (:b-tot app))
+    (compute.gpu/free-ssbo! (:b-dg app))
+    (compute.gpu/free-ssbo! (:b-dv app)))
   :stopped)

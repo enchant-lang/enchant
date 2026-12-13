@@ -25,19 +25,19 @@
 (defn env [k default] (or (ec.sys/env k) default))
 
 (def here (str (ec.sys/cwd)))
-(def page (ec.io.fs/read (str here "/ecvm/fleet.html")))
+(def page (ec.io.files/read (str here "/ecvm/fleet.html")))
 
 (defn json [x] {:status 200 :headers {"content-type" "application/json" "cache-control" "no-store"}
-                :resp-body (ec.data.codec.json/encode x)})
+                :resp-body (ec.data.json/encode x)})
 
 (defn body-of [conn]
-  (try (ec.data.codec.json/decode (or (:body conn) "{}")) (catch e {})))
+  (try (ec.data.json/decode (or (:body conn) "{}")) (catch e {})))
 
 (defn enqueue! [cmd] (swap! fleet/inbox conj cmd) (json {:ok true}))
 
 (def required-key
   (when-let [f (ec.sys/env "ECVM_KEY_FILE")]
-    (when (ec.io.fs/exists? f) (str/trim (ec.io.fs/read f)))))
+    (when (ec.io.files/exists? f) (str/trim (ec.io.files/read f)))))
 
 ;; Build-local SDK endpoint. The showcase gate never forwards this header.
 ;; Paths and commands must each fit one field of the standby wire protocol.
@@ -50,7 +50,7 @@
         work (get b "work")
         profile (get b "profile")
         path? (fn [p] (and (string? p) (re-matches #"/[a-zA-Z0-9_./+-]+" p)
-                           (ec.io.fs/exists? p)))]
+                           (ec.io.files/exists? p)))]
     (cond
       (or (not required-key) (not= required-key (get-in conn [:headers "x-ecvm-local"])))
       {:status 403 :resp-body "local client only"}
@@ -64,7 +64,7 @@
                      (not (re-find #"[\x00-\x1f]" cmd)))))
       {:status 400 :resp-body "invalid console command"}
       (and (= action "open")
-           (not (and (path? snap) (ec.io.fs/exists? (str snap "/state.edn"))
+           (not (and (path? snap) (ec.io.files/exists? (str snap "/state.edn"))
                      (or (nil? work) (path? work)) (or (nil? profile) (path? profile)))))
       {:status 400 :resp-body "invalid snapshot or disk"}
       :else (enqueue! {:op :lease :token token :action action :cmd cmd
@@ -97,7 +97,7 @@
       ;; The rendered showcase film, when one exists.
       (and (= m "GET") (= p "/film.mp4"))
       (let [f (env "ECVM_FILM" (str here "/ecvm/film/demos/fork-the-machine/film/demo.mp4"))]
-        (if (ec.io.fs/exists? f)
+        (if (ec.io.files/exists? f)
           {:status 200 :headers {"content-type" "video/mp4" "cache-control" "max-age=3600"} :resp-body (cpio/file-bytes f)}
           {:status 404 :resp-body "no film rendered yet"}))
       (and (= m "POST") (str/starts-with? p "/api/"))
@@ -123,7 +123,7 @@
                  :ecvm (str here "/ecvm.ec")
                  :template (env "ECVM_TEMPLATE" "")
                  :template-name (ec.sys/env "ECVM_TEMPLATE_NAME")
-                 :image (let [i (ec.sys/env "ECVM_IMAGE")] (when (and i (ec.io.fs/exists? i)) i))
+                 :image (let [i (ec.sys/env "ECVM_IMAGE")] (when (and i (ec.io.files/exists? i)) i))
                  :state-dir (env "ECVM_STATE" (str (env "HOME" "/tmp") "/.cache/ecvm/fleet"))
                  :kernel (ec.sys/env "ECVM_KERNEL")
                  :busybox (ec.sys/env "ECVM_BUSYBOX")

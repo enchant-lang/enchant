@@ -1,0 +1,495 @@
+; build/build-plan.bl — from a set of sources to an executable plan, in one pass.
+;
+; The build asks three questions of the namespace graph, and used to answer
+; each by walking the graph again:
+;
+;   in what ORDER must files compile?        (topological sort)
+;   what is each file's FRESHNESS KEY?        (its require-closure hash)
+;   which files can compile IN PARALLEL?      (the waves of the DAG)
+;
+; They are one question. A post-order traversal that reaches every node once
+; computes all three as it returns: a node's closure hash is a fold over its
+; children's closures, its wave is 1 + max of its children's waves, and the
+; order it is emitted in IS the topological order. Graph discovery is O(V + E);
+; the complete plan also returns and hashes every transitive closure, so its
+; cost includes that output. A one-root runtime query folds only its reachable
+; graph, without constructing unused dependency closure tables. The test
+; `build_plan_test.bl` pins source reads: every `srchash` is asked exactly once.
+;
+; Input: a list of nodes, one per source file:
+;
+;   {:path "runtime/library/optics.ec" :ns "optics" :reqs ("core" "multi") :hash "…"
+;    :iface "…" :inames ("f" "g" …) :refs {"core" ("map" …) …}}        (optional)
+;
+; `:hash` is the file's OWN content hash. `:ns` is nil for a file without an
+; `(ns …)` form (it compiles into `user` and has no closure to key on: its
+; freshness is its own hash). `:reqs` are the RAW names the file requires —
+; a name that resolves to no source still contributes an `ns:?` line to the
+; key, so a require that stops resolving is itself a change.
+;
+; The three optional fields turn on INTERFACE keying (ns-interface.bl):
+; `:iface` is the ns's interface hash, `:inames` the names that hash
+; accounts for, `:refs` the `{ns → names}` this file references in each
+; required ns (sg/references). With them, a member X of a node's
+; closure contributes `X:iface` instead of `X:content` — so editing a fn
+; BODY in X rebuilds nothing that requires X — but only when every name the
+; node references in X is in X's `:inames` (the edge is COVERED). An
+; uncovered edge keeps `X:content`: the scan can only ever remove rebuilds
+; it has proven unnecessary, never add a stale beam.
+;
+; Output — the plan:
+;
+;   {:order   (node …)                topological, dependencies first
+;    :waves   ((node …) (node …) …)   wave k depends only on waves < k
+;    :closure {ns → sorted (ns …)}    transitive requires, self included
+;    :key     {path → closure-hash}   the manifest / provenance key
+;    :deps    {path → (path …)}       resolved direct deps, as paths}
+;
+; `:key` uses the same digest as `source-graph/closure-hash` and, without the
+; interface fields, the same lines — so the runtime gate (which recomputes
+; the key from live sources with the same node shape) compares equal to what
+; the build stamped. That equality is the whole freshness contract and it is
+; pinned by test.
+;
+; The key of D is over D's WHOLE closure, not its direct requires: T→D→X
+; where D's macro expands into `(X/f …)` puts X's link shape (or X's macro
+; expansion) into T's bytes, so T observes X's interface transitively.
+;
+; Cycles: a require cycle is a build error in the sense that no order
+; satisfies it. The plan stays TOTAL — the runtime drift gate plans live
+; graphs through `key-for`, and a gate may never crash on what an image
+; already holds — so the walk still terminates (a back-edge is treated as
+; already-visited, matching `source-graph/closure`) and every node still
+; gets a key. But the cycle is NAMED, by the one owner of cycle knowledge:
+; the plan carries `:cycles` from `source-graph/cycles`, and the driver
+; refuses to emit beams for a graph with any (a cold AOT load of a cycle
+; is BUG-064's silent deadlock; the prelude has none — `cyc.bl` checked
+; all 113 — and neither may a user's graph, quietly).
+
+(ns build-plan
+  (:require [source-graph :as sg] [ns-interface] [reader-node :as rn]))
+
+; ── input indexing ───────────────────────────────────────────────────────────
+
+(defn- index-by
+ "A map from (f x) to x over `xs`; a later x wins."
+ [f xs]
+ (BeamLisp.BuildPlan/index-by f xs))
+
+(defn- as-list
+ [xs]
+ (BeamLisp.BuildPlan/as-list xs))
+
+; ── the one traversal ────────────────────────────────────────────────────────
+;
+; State threaded through the walk, a map with:
+;   :done   {ns → {:closure sorted-list :wave int}}   finished nodes
+;   :order  (node …)  reversed emission order
+; A node is finished only after all its resolvable requires are, so the
+; reversed emission order is topological.
+
+(defn- visit
+ "Finish `ns` and everything below it. Returns the new state. `on-path` is
+   the set of nodes on the current DFS path (cycle guard); a node found there
+   is skipped as if done, with an empty contribution."
+ [ns by-ns st on-path]
+ (BeamLisp.BuildPlan/visit ns by-ns st on-path))
+
+; ── the plan ─────────────────────────────────────────────────────────────────
+
+(defn plan
+ "Build the plan for `nodes` (see the header). Deterministic: nodes are
+   visited in sorted path order, so the same inputs always give the same
+   `:order` and `:waves`."
+ [nodes]
+ (BeamLisp.BuildPlan/plan nodes))
+
+; ── one namespace's key, from a resolver ─────────────────────────────────────
+;
+; The build has every source in hand and plans them all at once. The RUNTIME
+; drift gate has one namespace and a way to find sources by name — and it
+; must arrive at the SAME key the build stamped, or every beam looks stale.
+; So the gate does not reimplement the key: it walks the closure by name,
+; builds the same nodes the build builds, and calls the same `plan`. One
+; definition of "the key"; two callers.
+
+(defn- ns-form?
+ "Is this bare reader node an `(ns …)` list?"
+ [form]
+ (BeamLisp.BuildPlan/ns-form? form))
+
+(defn- header-of
+ "The `[ns reqs]` ONE `(ns …)` form declares, through source-graph's own
+   header reader — so a multi-namespace file answers each of its namespaces
+   with the requires THAT form declares, not the first form's."
+ [form]
+ (BeamLisp.BuildPlan/header-of form))
+
+(defn- content-parts
+ "What a source's bytes ALONE determine about its node: `:hash`, `:iface`,
+   `:inames`, `:refs`, and `:headers` — every `[ns reqs]` the file declares, in
+   source order. Pure in `content`, so it is memoizable by content hash and
+   never by path or mtime."
+ [content]
+ (BeamLisp.BuildPlan/build-content-parts content))
+
+(defn- assemble
+ "Assemble the node for `label` from content parts: the header whose ns is
+   `label`, else the first (a file with no `(ns …)` declares none). The build
+   passes the FILE PATH as `label` — it plans one node per file — and the gate
+   the NAMESPACE, so each of a multi-namespace file's namespaces resolves its
+   own header."
+ [label parts]
+ (BeamLisp.BuildPlan/assemble label parts))
+
+(defn javascript-source?
+  "Whether any namespace header declares the JavaScript target. Read only;
+   server AOT keeps the source in the payload without evaluating JS interop."
+  [content]
+  (BeamLisp.BuildPlan/javascript-forms? (BeamLisp.Reader/read_string content nil)))
+
+(defn node-from
+ "The plan node for a source: `{:path :ns :reqs :hash :iface :inames :refs}`,
+   with the interface fields. `path` is whatever the caller wants in the
+   node (the build uses the file path; the gate the ns name). A file declaring
+   several namespaces answers with its FIRST header here; the gate, which asks
+   by name, uses `memo-node` and gets that name's header."
+ [path content]
+ (BeamLisp.BuildPlan/node-from path content))
+
+; ── paths → plan (the build's own entry) ─────────────────────────────────────
+
+(defn plan-paths
+  "Read every source ONCE (through the loader's own reader) and plan the
+   build. `paths` are source files; each becomes a node via `node-from` — the
+   same node the runtime gate builds, so build and gate agree."
+  [paths]
+  (plan (map (fn [path] (node-from path (BeamLisp.Loader/read_source path))) paths)))
+
+; ── the memo layer: parse once per content, key once per byte-set ───────────
+;
+; A plan node's bytes-derived part is a PURE function of a source's bytes:
+; forms, header, interface hash, interface names, references. The runtime drift
+; gate asks `key-for` once per namespace it vets, and each call walks that
+; namespace's whole require-closure — so the same ninety files were read and
+; parsed ninety times over. Measured on a ninety-namespace application: 71.7s
+; of a 72.5s load was this gate; the beams' own `__bl_init__` replay was under
+; a second. Keying that memo on the CONTENT HASH (never the path, never mtime)
+; keeps the gate's guarantee intact: an edited file has new bytes, a new key,
+; and is parsed afresh.
+;
+; Two memos, both VM-wide and owned by the pinned `Loader.Server` (the same
+; rule as native.bl's declarations table): created lazily by the first caller,
+; they must outlive that caller — a parallel-build worker exits after its one
+; file.
+;
+;   1. NODE PARTS (`MEMO-TABLE`) — content hash → `content-parts`. The walk
+;      still resolves and hashes every member on every call, so an edit is
+;      never missed; only the parse is shared. Assembling the node for a NAME
+;      (`assemble`) is cheap and applies OUTSIDE the memo, so one row per
+;      content serves every name that asks about it, and a multi-namespace
+;      file still answers each of its namespaces with the right header.
+;
+;   2. PLAN KEY (`KEY-MEMO-TABLE`) — namespace → {node-set signature, key}.
+;      The key `plan` folds for a namespace is a pure function of the node set
+;      its closure resolved to, so a signature over every member's path,
+;      content hash and interface hash decides whether the fold can be
+;      skipped. This is deliberately NOT a root-only cache: a dependency can
+;      be edited while the root is untouched, and that changes the signature.
+;      It is also what makes interface keying pay off at the gate — a
+;      body-only edit to a covered dependency leaves `:iface` unchanged, so
+;      the consumer's signature (and key) is unchanged and its artifact stays
+;      reusable.
+
+(def MEMO-TABLE :beam_lisp_build_plan_nodes_v3)
+
+(def KEY-MEMO-TABLE
+  "The plan-KEY memo: namespace → {node-set signature, key}. A key is a pure
+   function of the node SET a closure resolves to, and the signature captures
+   that set — every member's path, content hash and interface hash — so a
+   repeated validation of unchanged bytes recomputes nothing below the walk,
+   while an edit ANYWHERE in the closure (the root included) changes the
+   signature and forces the key to be folded again."
+  :beam_lisp_build_plan_keys_v2)
+
+(defn- ensure-table
+  "Create `name` as a public read-concurrent set inside the pinned
+   `Loader.Server` if it does not exist, and answer the name. A concurrent
+   first caller loses the create race and takes the winner's table."
+  [name]
+  (if (ec.core.compare/= :undefined (ec.core.functions/apply :ets :whereis (list name)))
+    (do
+      (BeamLisp.Loader.Server/run
+        (fn []
+          (try
+            (ec.core.functions/apply :ets :new
+              (list name (list :named_table :public :set (tuple :read_concurrency true))))
+            (catch _ :ok))))
+      name)
+    name))
+
+(defn- memo-table
+  "The VM-wide node-part memo: content hash → node parts."
+  []
+  (ensure-table MEMO-TABLE))
+
+(defn- key-memo-table
+  "The VM-wide plan-key memo: namespace → {node-set signature, key}."
+  []
+  (ensure-table KEY-MEMO-TABLE))
+
+; ── the on-disk level of the node memo ────────────────────────────────────────────────────────
+;
+; The ETS memo dies with its VM, and every `bl` command that does not reach a
+; daemon is a fresh VM — which then re-parsed the same installed sources, every
+; time. Measured on an installed build: 22–24 s to parse its 345 sources cold,
+; ~1 s with the parts cached; hashing the same 6.3 MB is 6 ms. The parse is the
+; cost, and the parse is a pure function of the bytes — so it is stored by
+; content hash.
+;
+;   <AOTCache/dir>/parts/<build-key>/<hex content hash>
+;
+; THE GENERATION IS `AOTCache/build_key`, and that is the whole compatibility
+; story with drop. It hashes the build-driver sources (`packages/dev/bootstrap/` — this
+; file, source-graph, ns-interface: the code that SHAPES a part) and folds in
+; `compiler_key` (the boot reader, the runtime triple, the codegen). So two drop
+; builds of the same toolchain share every entry, a build whose toolchain moved
+; reads none of its predecessor's, and nothing is ever versioned by hand. The
+; directory name is not a 64-hex sha, so `AOTCache` cleanup does not see it; it
+; has its own bound (`PARTS-KEEP`).
+;
+; A file is on-disk INPUT, never assumed: `sha256(payload) ++ payload`, decoded
+; with `:safe` (an unknown atom is a miss, not an atom-table leak), and refused
+; unless it is the right shape for the content it was asked about. Every failure
+; — absent, truncated, corrupt, unreadable, a read-only home — degrades to the
+; parse this layer sits in front of. Writes are tmp + rename: a concurrent
+; reader sees a whole file or none, and two writers of one hash write one value.
+
+(def PARTS-KEEP
+  "Generations kept under `parts/`. A drop store holds many builds; this bounds
+   the cache without a clock. The CURRENT generation is never pruned."
+  8)
+
+(defn- parts-generation
+  "The directory this toolchain's parts live in."
+  []
+  (Path/join (Path/join (BeamLisp.AOTCache/dir) "parts") (BeamLisp.AOTCache/build_key)))
+
+(defn- parts-file [hash]
+  (Path/join (parts-generation) (binary/encode_hex hash)))
+
+(defn- frame
+  "The bytes a parts file holds: `sha256(payload) ++ payload`. DETERMINISTIC
+   encoding, so the same parts are the same bytes on every machine — a primed
+   store inside a drop must not break the fixpoint gate (gen-2 == gen-3)."
+  [parts]
+  (let [payload (ec.data.bytes/term-encode parts (list :deterministic))]
+    (ec.data.bytes/from-iolist (list (crypto/hash :sha256 payload) payload))))
+
+(defn- parts-read
+  "The shared pure frame decoder, with the build's target field required."
+  [file hash]
+  (let [parts (BeamLisp.AOTCache/read_source_parts file hash)]
+    (if (and (ec.core.types/map? parts) (ec.core.types/boolean? (maps/get :javascript? parts nil))) parts nil)))
+
+(defn- prune-generations
+  "Drop the oldest generations beyond `PARTS-KEEP`, never `current`. Runs only
+   when a generation is first created, so a warm run never lists the directory."
+  [current]
+  (let [root (Path/dirname current)
+        listed (File/ls root)]
+    (if (ec.core.compare/= :ok (ec.core.collections.tuple/element-at-1 1 listed))
+      (let [gens (lists/filtermap
+                   (fn [n]
+                     (let [p (Path/join root n)
+                           r (File/lstat p (list (tuple :time :posix)))]
+                       (if (and (ec.core.compare/= :ok (ec.core.collections.tuple/element-at-1 1 r))
+                                (ec.core.compare/= :directory (Map/get (ec.core.collections.tuple/element-at-1 2 r) :type))
+                                (ec.core.compare/not (ec.core.compare/= p current)))
+                         (tuple true (tuple (Map/get (ec.core.collections.tuple/element-at-1 2 r) :mtime) p))
+                         false)))
+                   (ec.core.collections.tuple/element-at-1 2 listed))
+            doomed (Enum/drop (lists/reverse (lists/sort gens)) (ec.core.numbers/- PARTS-KEEP 1))]
+        (Enum/each doomed (fn [g] (File/rm_rf (ec.core.collections.tuple/element-at-1 2 g))))
+        :ok)
+      :ok)))
+
+(defn- parts-write
+  "Publish `parts` for `hash`. Best-effort: a failure costs the next VM a parse,
+   never this one its answer."
+  [hash parts]
+  (try
+    (let [gen (parts-generation)
+          tmp (Path/join gen (str ".tmp-" (System/pid) "-"
+                                  (Integer/to_string (System/unique_integer (list :positive)))))
+          fresh (ec.core.compare/not (File/dir? gen))
+          bytes (frame parts)]
+      (try
+        (do
+          (File/mkdir_p! gen)
+          (File/write! tmp bytes)
+          (File/rename! tmp (parts-file hash))
+          (if fresh (prune-generations gen) :ok)
+          :ok)
+        (catch _ (do (File/rm tmp) :ok))))
+    (catch _ :ok)))
+
+; ── the primed level: parts that ship INSIDE a build ─────────────────────────────────────────
+;
+; The cache above makes the SECOND run on a machine fast; the first run still
+; parses every source the build ships (14–19 s measured). `prime!` closes that:
+; `bl self-build` parses the tier sources once, while it already holds them, and
+; writes the result into the build's own `priv/parts/<build-key>/`. The drop
+; carries it, so a fresh machine starts warm.
+;
+; The same file format and the same generation key as the cache — so the only
+; thing a seed can ever be wrong about is being for another toolchain, and that
+; is a different directory name, never a wrong answer. Read-only at runtime (an
+; installed payload is not ours to write), consulted before the cache.
+
+(defn- parts-gen-in
+  "The generation directory for THIS toolchain under a `parts/` root."
+  [parts-root]
+  (Path/join parts-root (BeamLisp.AOTCache/build_key)))
+
+(defn seeded-parts
+  "The parts for `hash` primed into the image whose `priv/` is `priv`, or nil."
+  [priv hash]
+  (parts-read (Path/join (parts-gen-in (Path/join priv "parts")) (binary/encode_hex hash)) hash))
+
+(defn prime-source!
+  "Write one pure content frame, reusing only the same build generation and
+   actual content hash from previous. Safe for concurrent disjoint contents;
+   duplicate contents publish identical bytes through private atomic renames."
+  [priv path previous]
+  (try
+    (let [content (BeamLisp.Loader/read_source path)
+          hash (crypto/hash :sha256 content)
+          reused (when previous (seeded-parts previous hash))
+          parts (or reused (content-parts content))
+          file (Path/join (parts-gen-in (Path/join priv "parts")) (binary/encode_hex hash))
+          temporary (str file ".writing-" (System/unique_integer (list :positive)))]
+      (File/mkdir_p! (Path/dirname file))
+      (try
+        (File/write! temporary (frame parts))
+        (File/rename! temporary file)
+        {:hash hash :reused? (some? reused)}
+        (finally (File/rm temporary))))
+    ;; An invalid source has never been entitled to a shortcut at runtime.
+    (catch _ nil)))
+
+(defn prime!
+  "Parse every source in `paths` ONCE and store the results under
+   `<priv>/parts/<build-key>/`, replacing whatever a previous build left there.
+   Answers how many distinct contents were stored. A source the reader refuses is
+   skipped: it would raise at the gate too, and a seed is only ever a shortcut."
+  [priv paths]
+  (let [root (Path/join priv "parts")
+        gen (parts-gen-in root)]
+    (File/rm_rf! root)
+    (File/mkdir_p! gen)
+    (lists/foldl
+      (fn [path n]
+        (try
+          (let [content (BeamLisp.Loader/read_source path)
+                hash (crypto/hash :sha256 content)
+                file (Path/join gen (binary/encode_hex hash))]
+            (if (File/exists? file)
+              n
+              (do (File/write! file (frame (content-parts content)))
+                  (ec.core.numbers/+ n 1))))
+          (catch _ n)))
+      0
+      (Enum/to_list paths))))
+
+(defn- parts-for
+  "`content-parts` for `content` (whose sha256 is `hash`): primed into this
+   image, else on disk from a run of this toolchain, else parsed here and
+   published."
+  [hash content]
+  (let [on (BeamLisp.AOTCache/enabled?)
+        seeded (if on (seeded-parts (BeamLisp.Tiers/priv_root) hash) nil)
+        cached (if (ec.core.compare/= seeded nil)
+                 (if on (parts-read (parts-file hash) hash) nil)
+                 seeded)]
+    (if (ec.core.compare/= cached nil)
+      (let [p (content-parts content)]
+        (if on (parts-write hash p) :ok)
+        p)
+      cached)))
+
+(defn memo-node
+  "`content-parts` memoized by content hash, ASSEMBLED for `ns`. A node's
+   bytes-derived part is a pure function of the source's bytes, so the SAME
+   closure member is parsed once however many namespaces' closures mention it;
+   which namespace a multi-namespace file answers for is NOT in the bytes, so
+   it is applied on the way out and never stored. Keyed on the CONTENT HASH —
+   never the path, never mtime — so an edit is new bytes, a new key, and a
+   fresh parse.
+
+   TWO LEVELS. The ETS table is this VM's; behind it sits the on-disk store
+   (`parts-for`), so a COLD VM — every `bl` command without a daemon — finds
+   the parse another process already paid for. A disk miss parses and publishes."
+  [ns content]
+  (let [hash (crypto/hash :sha256 content)
+        t (memo-table)
+        hit (ec.core.functions/apply :ets :lookup (list t hash))
+        parts (if (ec.core.compare/= (list) hit)
+                (let [p (parts-for hash content)]
+                  (ec.core.functions/apply :ets :insert (list t (tuple hash p)))
+                  p)
+                (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.seq/first hit)))]
+    (assemble ns parts)))
+
+(defn header-for
+  "Select a namespace declaration from content-keyed source parts."
+  [ns content]
+  (let [node (memo-node ns content)]
+    (if (ec.core.compare/= ns (maps/get :ns node))
+      (list ns (maps/get :reqs node)) nil)))
+
+(defn clear-memo
+  "Forget every memoized node part and every memoized plan key (tests; a
+   toolchain change rotates the parse)."
+  []
+  (if (ec.core.compare/not= :undefined (ec.core.functions/apply :ets :whereis (list MEMO-TABLE)))
+    (ec.core.functions/apply :ets :delete_all_objects (list MEMO-TABLE)))
+  (if (ec.core.compare/not= :undefined (ec.core.functions/apply :ets :whereis (list KEY-MEMO-TABLE)))
+    (ec.core.functions/apply :ets :delete_all_objects (list KEY-MEMO-TABLE)))
+  :ok)
+
+(defn- node-signature
+ "A digest of the node SET a key was folded from: each node's path, content
+   hash and interface hash, sorted. Two validations over the SAME bytes produce
+   the same signature; an edit to ANY member of the closure — the root or a
+   dependency the root never mentions — changes it. Interface-keyed plans are
+   covered because a body-only edit to a covered dependency leaves `:iface`
+   alone and therefore leaves the signature (and the key) alone, which is
+   exactly what makes an intermediate artifact reusable."
+ [nodes]
+ (BeamLisp.BuildPlan/node-signature nodes))
+
+(defn- key-memo
+  "`(maps/get ns (:key (plan nodes)))`, remembered VM-wide under `ns` while the
+   node set's signature is unchanged. A root-only cache would be unsound (a
+   dependency can be edited with the root untouched), so the signature covers
+   every member. One row per namespace — a changed signature overwrites it —
+   so the memo is bounded by the namespace count, never by edit history."
+  [ns nodes]
+  (let [sig (node-signature nodes)
+        t (key-memo-table)
+        hit (ec.core.functions/apply :ets :lookup (list t ns))
+        cached (if (ec.core.compare/= (list) hit) nil (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.seq/first hit)))]
+    (if (and (ec.core.compare/not (ec.core.compare/equivalent? nil cached))
+             (ec.core.compare/equivalent? sig (ec.core.collections.tuple/element-at-1 1 cached)))
+      (ec.core.collections.tuple/element-at-1 2 cached)
+      (let [k (BeamLisp.BuildPlan/key_from_nodes ns nodes)]
+        (ec.core.functions/apply :ets :insert (list t (tuple ns (tuple sig k))))
+        k))))
+
+(defn key-for
+ "Compute the shared pure plan key; memoization is optional acceleration."
+ ([ns resolve seed] (key-for ns resolve seed node-from))
+ ([ns resolve seed node-of]
+  (let [nodes (BeamLisp.BuildPlan/nodes_for ns resolve seed node-of)]
+   (if (ec.core.compare/= nodes nil) nil (key-memo ns nodes)))))

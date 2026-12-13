@@ -19,16 +19,16 @@
 ;;   (gui/set-view! (fn [s] ...))        ;; hot-swap root view fn live
 ;;   (gui/stats)                         ;; window size, GPU info, focus, rev
 (ns ^:native ui.render.desktop
-  (:require [ec.dev.live.repl.reload :as reload] [clojure.string       :as str]
+  (:require [dev.repl.reload :as reload] [clojure.string       :as str]
             [enchant.editor.input         :as ed]
             [ui.render.desktop.gpu        :as gpu-gui]
             [ui.render.input         :as km]
             [ui.render.engine.layout         :as layout]
             [ui.internal.repl :as repl-client]
             [ui.render.session           :as live]
-            [ui.design.styles :as look]
+            [ui.style :as look]
             [ui.render.engine.scene :as scene]
-            [ui.design.systems :as systems]
+            [ui.style.systems :as systems]
             [ui.render.portable       :as portable]
             [ui.render.terminal            :as tui]
             [ui.render.desktop.wayland :as wl]))
@@ -314,14 +314,14 @@
       {:ok false :error "active surface does not support dynamic scale"})))
 
 (def ^:private core-ui-files
-  ["packages/ui/src/ui/components.bl"
-   "packages/ui/src/ui/patterns.bl"
-   "packages/ui/src/ui/theme.ec"
-   "src/enchant/editor/org.ec"
+  ["packages/ui/src/ui/components.ec"
+   "packages/ui/src/ui/patterns.ec"
+   "packages/ui/src/ui/style/theme.ec"
+   "packages/enchant/src/enchant/editor/org.ec"
    "packages/ui/src/ui/render/engine/layout.ec"
    "packages/ui/src/ui/render/engine/region.ec"
    "packages/ui/src/ui/render/engine/scene.ec"
-   "src/enchant/editor/input.ec"
+   "packages/enchant/src/enchant/editor/input.ec"
    "packages/ui/src/ui/render/input.ec"
    "packages/ui/src/ui/components/portable.ec"
    "packages/ui/src/ui/patterns/keyboard.ec"

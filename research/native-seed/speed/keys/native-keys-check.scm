@@ -1,4 +1,4 @@
-;; Q3 native key checks (research/native-seed/speed/keys/DECISION.md).
+;; Q3 native key checks (research/native-seed/speed/keys/DECISION.ec.org).
 ;; Append after host.scm, host/host-values.scm, host/host-leaves.scm,
 ;; host/host-extra.scm, host/native-memo.scm. No BL compiler.
 (define native-keys-checks 0)

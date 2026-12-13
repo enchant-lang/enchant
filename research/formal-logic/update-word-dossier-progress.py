@@ -20,7 +20,7 @@ assert checkpoint['total'] == 10922 and checkpoint['status'] == 'all-three-asser
 for stage in ('focused','legacy','regression'):
     result = read(C / (stage + '-exit.json'))
     assert result['exit_code'] == 0 and result['complete_green_test_summary'] is True
-path = P / 'ATLAS.bl.org'
+path = P / 'ATLAS.ec.org'
 assert sha(path) == plan['baseline_document_sha256']
 before = path.read_text()
 anchor = '** The implementation is moving\n'
@@ -28,7 +28,7 @@ assert before.count(anchor) == 1
 note = '''#+begin_note :title "Word logic is in qualification"
 The next build adds fixed-width words, such as eight-bit counters, to the portable request interface. It has passed 10,922 assertions, including both native word-owner checks. The complete Z3/OxiZ comparison is running. Independent saved-record checks and SDK selection follow.
 
-The executable examples below continue to use the preceding qualified SDK. Read [[file:evidence/word-integration/assertion-checkpoint.json][the actual assertion checkpoint]] and [[file:WORD-INTEGRATION.md][the implementation status]]. The new word examples will join this page after their SDK and presentation checks pass.
+The executable examples below continue to use the preceding qualified SDK. Read [[file:evidence/word-integration/assertion-checkpoint.json][the actual assertion checkpoint]] and [[file:WORD-INTEGRATION.ec.org][the implementation status]]. The new word examples will join this page after their SDK and presentation checks pass.
 #+end_note
 
 '''

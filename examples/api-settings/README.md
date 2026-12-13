@@ -26,12 +26,12 @@ From the root of `feat/ec-api-substrate`, use a matching native build. Pin the c
 
 ```sh
 root="$PWD"
-export ENCHANT_CORE_BL="$root/priv/boot/core.bl"
+export ENCHANT_CORE_BL="$root/runtime/bootstrap/core.ec"
 (cd /tmp && "$root/bin/ec" api settings --demo)
 (cd /tmp && "$root/bin/ec" api settings --demo --managed)
 ```
 
-The neutral working directory keeps the checkout's `examples/errors.bl` out of the demo module search path. The terminal opens Daybook. Try `once`, `run`, `history`, `quit` or the managed sequence `ask`, `approve`, `run`, `revoke`, `history`, `quit`. The demo operator can simulate multiple roles. A real client would receive the actions of one authenticated role.
+The neutral working directory keeps the checkout's `examples/errors.ec` out of the demo module search path. The terminal opens Daybook. Try `once`, `run`, `history`, `quit` or the managed sequence `ask`, `approve`, `run`, `revoke`, `history`, `quit`. The demo operator can simulate multiple roles. A real client would receive the actions of one authenticated role.
 
 ## Add a fixture
 
@@ -54,16 +54,16 @@ In the native REPL, use the host-side prototype API. The application supplies on
 ;; => [[1 :once :owner :once] [2 :spent :app :run]]
 ```
 
-See [the weather fixture](../../test/ec/api/access_test.ec) for a service added with a Veritas resource domain, a result domain, an account and a trusted function. The example intentionally uses small complete domains. It rejects writes and unsupported domains. Readiness is pure. An unknown operation returns a suggestion action.
+See [the weather fixture](../../tests/ec/api/access_test.ec) for a service added with a Veritas resource domain, a result domain, an account and a trusted function. The example intentionally uses small complete domains. It rejects writes and unsupported domains. Readiness is pure. An unknown operation returns a suggestion action.
 
 ## Build and verify
 
 ```sh
-export ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"
-./bin/ec test test/ec/ui/portable_browse_test.ec
-./bin/ec test test/ec/api
-./bin/ec gate src/ec/io/api/access.ec src/enchant/broker/demo.ec
-./bin/ec verify --deep src/ec/io/api/access.ec src/enchant/broker/demo.ec
+export ENCHANT_CORE_BL="$PWD/runtime/bootstrap/core.ec"
+./bin/ec test tests/ec/ui/portable_browse_test.ec
+./bin/ec test tests/ec/api
+./bin/ec gate packages/ec/src/ec/io/api/access.ec packages/enchant/src/enchant/broker/demo.ec
+./bin/ec verify --deep packages/ec/src/ec/io/api/access.ec packages/enchant/src/enchant/broker/demo.ec
 # Optional browser check with Playwright installed and Chromium on PATH
 CHROMIUM="$(command -v chromium)" node examples/api-settings/check.cjs
 ```

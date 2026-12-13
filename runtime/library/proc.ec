@@ -1,0 +1,170 @@
+; proc.bl — the process pattern language, behind ONE require.
+;
+; ══ WHAT THIS IS ════════════════════════════════════════════════════════════
+;
+; Every bundle in the tree is about a running process: a server and its
+; clauses, a heartbeat, a bus, a registry, a supervision tree, a fence, a
+; deadline queue. They grew one at a time, each landing loose at the root of
+; `runtime/library`. They live under `runtime/library/proc/` now, one file per bundle, and this
+; file is the tier's one door.
+;
+; A consumer writes ONE require:
+;
+;     (ns app.jobs
+;       (:require [proc :as proc]))
+;
+;     (proc/defserver workers
+;       (registry (keys :id))                 ; a CLAUSE: no var, no require
+;       (bus (demand 8))
+;       (tick 15 :minutes [st] (reap!)))      ; the VERBS are proc/…
+;
+;     (proc/tick-reset 200 {:name 'workers})
+;
+; ══ THE THREE SPELLINGS, AND WHICH RESOLVE ═════════════════════════════════
+;
+; Verified in this tree, 2026-09-18:
+;
+;   (proc/tick-delay …)          ✓  a qualified VERB through the re-export
+;   (tick 15 :minutes [st] …)    ✓  an unqualified CLAUSE — a clause head is a
+;                                    symbol the expander looks up, so it needs
+;                                    no var and cannot collide with one
+;   (proc.server/defserver …)    ✓  a fully-qualified MACRO, resolved by
+;                                    namespace name (no alias needed)
+;
+;   (:require [proc :as p]) (p/defserver …)   ✗  a referred macro does not
+;                                                  resolve through a qualifier
+;   (:require [proc :refer :all]) (tick-delay …)  ✗  a two-level refer does not
+;                                                  chain unqualified (a bare
+;                                                  name resolves against the
+;                                                  ns's OWN refers, not a
+;                                                  referrer's referrer)
+;
+; So: one require, and the FORM is the only thing that needs qualifying. A bare
+; `defserver` is still the compiler's special form — a special form is checked
+; before macros — which is the one thing left for boot to fix
+; (docs/scheduling/the-clock-and-the-wheel.md §4.6).
+;
+; ══ WHERE A BUNDLE LIVES ════════════════════════════════════════════════════
+;
+; A bundle is `runtime/library/proc/<name>.bl` and declares `(ns proc.<name>)`. The path
+; and the namespace are the same fact, so a bundle has exactly one home and one
+; spelling — nothing sits loose at the root of `runtime/library`:
+;
+;     runtime/library/proc.ec         (ns proc)         ← you are here: the door
+;     runtime/library/proc/server.ec  (ns proc.server)  the expander, and the clause
+;                                                vocabulary every bundle extends
+;     runtime/library/proc/tick.ec    (ns proc.tick)    the heartbeat clause
+;     runtime/library/proc/sched.ec   (ns proc.sched)   the deadline-queue clause
+;     runtime/library/proc/table.ec   (ns proc.table)   a table that outlives a pid
+;     runtime/library/proc/queue.ec   (ns proc.queue)   the durable owed-work clause
+;     runtime/library/proc/flow.ec    (ns proc.flow)    demand-driven streaming
+;     runtime/library/proc/bus.ec     (ns proc.bus)     backpressured fan-out
+;     runtime/library/proc/reg.ec     (ns proc.reg)     find a process by what it is
+;     runtime/library/proc/super.ec   (ns proc.super)   supervision trees as data
+;     runtime/library/proc/fence.ec   (ns proc.fence)   bounded isolation
+;     runtime/library/proc/pipeline.ec (ns proc.pipeline) the transform stage: a
+;                                                declaration, and the row that
+;                                                reports it
+;
+; The FILE follows the namespace, and that is the whole rule: a bundle added
+; tomorrow is `proc/<name>.bl` with `(ns proc.<name>)`, plus a `:require` of it
+; below. Reaching into one bundle directly is expected — `(:require [proc.tick])`
+; loads one bundle, not the tier.
+;
+; ══ WHY THERE IS NO SHIM AT THE OLD PATH ════════════════════════════════════
+;
+; A leftover shim at the old path would give `flow` and
+; `proc.flow` the same content, and two answers to one question is the state
+; this move exists to end. So the old paths were deleted in the same commit that
+; moved the files and every caller in the tree was repointed;
+; `tests/bl/proc_home_test.bl` fails if a bare `flow`, `bus`, `reg`, `super` or
+; `fence` resolves again.
+;
+; ══ SEE ALSO ════════════════════════════════════════════════════════════════
+;
+; docs/the-process-pattern-language.md — the tier's own document
+; runtime/library/proc/server.ec — the expander, and the clause contract
+
+(ns proc
+  (:require
+    ;; ── the expander and the scheduling bundles ────────────────────────
+    [proc.server :refer :all]
+    [proc.tick :refer :all]
+    [proc.sched :refer :all]
+    [proc.table :refer :all]
+    ;; NOT `:refer :all`, and the reason is measured rather than tidy: `conn`,
+    ;; `arm`, `op-name`, `serving?` and `store-live?` are sched's names too, and
+    ;; a later `:refer :all` wins SILENTLY — which is exactly how
+    ;; `(proc/live? :a-table)` once began answering about a scheduler (the
+    ;; rename to `serving?` fixed one instance of it; the trap is the refer).
+    ;;
+    ;; The clause heads (`queue`, `perform`) need NO var at all — a clause head
+    ;; is a symbol the expander looks up — which is the whole reason this door
+    ;; can carry a clause from a namespace it barely refers.
+    [proc.queue :refer [enqueue!]]
+    ;; THE CLAUSE NEEDS NO VAR, so this require names NO refer: it exists to LOAD
+    ;; the bundle, and loading is what registers `:reconcile` in the expander's
+    ;; vocabulary (a clause head is a symbol the expander looks up). Without it
+    ;; `reconcile` is the one bundle-proc clause a consumer of this door cannot
+    ;; write — measured 2026-09-30: a fresh image that loads `proc` and then
+    ;; expands `(proc/defserver x (reconcile {…}))` died `unknown clause
+    ;; reconcile` until this line existed. And a refer would be a trap: six
+    ;; bundles define `init-state`, and `enqueue!` is queue's name too — a later
+    ;; `:refer` wins SILENTLY.
+    [proc.reconcile]
+    ;; Same rule, same reason: an EXPLICIT list. The clause head (`pipeline`)
+    ;; needs no var at all — a clause head is a symbol the expander looks up —
+    ;; so what is referred here is the READ MODEL's four verbs, and they are
+    ;; spelled out because `rows`, `of` and `row` are the names a later bundle
+    ;; will reach for next, and a `:refer :all` would take them silently.
+    [proc.pipeline :refer [pipeline-rows pipeline-of pipeline-row worker-vitals]]
+    ;; ── the bundles ────────────────────────────────────────────────────
+    [proc.flow :refer :all]
+    [proc.bus :refer :all]
+    [proc.reg :refer :all]
+    [proc.super :refer :all]
+    [proc.fence :refer :all]))
+
+;; ── the form, re-exported SHORT ─────────────────────────────────────
+;;
+;; `proc.server` owns the expander; this shortens the spelling from
+;; `proc.server/defserver` to `proc/defserver`. It is a DELEGATION, one line, not
+;; a second implementation, and it dies when boot's special form is renamed to
+;; `defgen` (PLAN-126 §4.6) — at which point `(:require [proc :refer :all])`
+;; and a bare `defserver` finally do what they look like they do.
+;;
+;; ══ WHY NOT A BARE `defserver` TODAY, AND WHY `:refer` WOULD BE A TRAP ═════
+;;
+;; The compiler checks `special-forms` BEFORE macros
+;; (runtime/bootstrap/compiler.ec:4011-4014), and `"defserver"` is in that set. So a
+;; bare `defserver` is ALWAYS the boot form, whatever is referred — a `:refer`
+;; of this macro would not shadow it and would not error, it would silently
+;; compile the OTHER defserver and then fail somewhere in the codegen. A trap,
+;; not a convenience. So: QUALIFY, and the two gates are FUP-098 and PLAN-088.
+(defmacro defserver
+  "The server form, short. `(proc/defserver name clause…)`.
+
+   Every clause the boot `defserver` takes, plus any clause this tier has
+   registered: `tick`, `sched`, and whatever a bundle adds with
+   `proc.server/extend-clause!`. An unknown clause is reported with the whole
+   accepted vocabulary instead of reaching the codegen."
+  [name & clauses]
+  `(proc.server/defserver ~name ~@clauses))
+
+;; ── what a consumer should reach for ────────────────────────────────────
+;;
+;; The clause NAMES (`registry`, `bus`, `tick`, `sched`, `fence` as a clause)
+;; need no var at all: a clause head is a symbol the expander looks up in
+;; `proc.server`'s registry, so they resolve with no require and cannot
+;; collide with a fn. What this namespace adds is the VERBS — `register`,
+;; `whereis`, `publish`, `subscribe`, `tick-reset`, `tick-cancel`, `children`,
+;; `fence-fn`. `defregistry` and `defbus` are DELETED: each was one more
+;; hand-copied `defserver` body, and each is now the clause the example above
+;; shows. `defsupervisor` STAYS — a supervisor is a different PROCESS type,
+;; not a clause.
+;;
+;; NB a bare `defserver` is still the compiler's own special form — a special
+;; form is checked before macros — so the form is reached as `proc/defserver`
+;; until boot's is renamed to `defgen`. When that lands, `:refer` starts
+;; working and the qualifier drops off everywhere at once.
+;; docs/scheduling/the-clock-and-the-wheel.md §4.6.

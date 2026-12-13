@@ -6,12 +6,12 @@
 ;; live REPL socket polling (immediate repaint on every REPL eval!).
 (ns ^:native ui.render.terminal
   (:require [clojure.string :as str]
-            [ec.runtime.memory.scope :as scope]
+            [ec.system.memory.scope :as scope]
             [enchant.editor.input :as ed]
             [ui.render.input :as km]
             [ui.render.engine.layout :as layout]
             [ui.render.session   :as live]
-            [ui.theme  :as theme]))
+            [ui.style.theme  :as theme]))
 
 (def ^:private ESC "\u001b")
 

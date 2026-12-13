@@ -29,18 +29,18 @@ class TestPartitions(unittest.TestCase):
             for name in "abcd":
                 (root / "test" / f"{name}_test.bl").touch()
             (root / "scripts/test-durations.json").write_text(
-                '{"test/a_test.bl":9000,"test/b_test.bl":8000,"test/c_test.bl":1000,"test/d_test.bl":1000}')
+                '{"tests/a_test.bl":9000,"tests/b_test.bl":8000,"tests/c_test.bl":1000,"tests/d_test.bl":1000}')
             groups = SHARD.partitions(root, 2)
-            self.assertEqual([["test/a_test.bl", "test/d_test.bl"], ["test/b_test.bl", "test/c_test.bl"]], groups)
+            self.assertEqual([["tests/a_test.bl", "tests/d_test.bl"], ["tests/b_test.bl", "tests/c_test.bl"]], groups)
 
     def test_fixtures_and_hidden_directories_are_not_suites(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ["test/a_test.bl", "test/nested/b_test.exs", "test/helper.bl", "test/.private/c_test.bl"]:
+            for name in ["tests/a_test.bl", "tests/nested/b_test.exs", "tests/helper.bl", "tests/.private/c_test.bl"]:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
-            self.assertEqual([["test/a_test.bl"], ["test/nested/b_test.exs"]], SHARD.partitions(root, 2))
+            self.assertEqual([["tests/a_test.bl"], ["tests/nested/b_test.exs"]], SHARD.partitions(root, 2))
 
     def test_partition_count_must_be_positive(self):
         with self.assertRaises(ValueError):
@@ -53,14 +53,14 @@ class TestPartitions(unittest.TestCase):
             (root / "scripts").mkdir()
             for name in "abcd":
                 (root / "test" / f"{name}_test.bl").touch()
-            timings = {f"test/{name}_test.bl": duration
+            timings = {f"tests/{name}_test.bl": duration
                        for name, duration in zip("abcd", [9000, 8000, 1000, 1000])}
-            isolated = {"test/c_test.bl": "requires a private VM"}
+            isolated = {"tests/c_test.bl": "requires a private VM"}
             (root / "scripts/test-durations.json").write_text(json.dumps(timings))
             (root / "scripts/test-isolation.json").write_text(json.dumps(isolated))
             groups = SHARD.partitions(root, 2, startup_ms=8000)
-            self.assertEqual([["test/a_test.bl", "test/b_test.bl"],
-                              ["test/c_test.bl", "test/d_test.bl"]], groups)
+            self.assertEqual([["tests/a_test.bl", "tests/b_test.bl"],
+                              ["tests/c_test.bl", "tests/d_test.bl"]], groups)
             self.assertEqual(isolated, json.loads((root / "scripts/test-isolation.json").read_text()))
             self.assertEqual(set(timings), {name for group in groups for name in group})
 

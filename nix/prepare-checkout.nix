@@ -1,5 +1,5 @@
 # Resolve the lock through Nix's flake input cache, but snapshot the working
-# native/tool sources themselves, including new files not yet staged in Git.
+# runtime/extensions/tool sources themselves, including new files not yet staged in Git.
 { root ? toString ../. }:
 let
   lock = builtins.fromJSON (builtins.readFile (/. + root + "/flake.lock"));

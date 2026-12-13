@@ -5,7 +5,7 @@
 (ns tooling.compiler-component (:require [reader-node :as rn]))
 (let [root (System/fetch_env! "BL_TEST_SOURCE_ROOT")
       out (System/fetch_env! "BL_COMPILER_COMPONENT_OUT")
-      source (File/read! (Path/join root "priv/boot/compiler.bl"))
+      source (File/read! (Path/join root "runtime/bootstrap/compiler.ec"))
       characters (String/to_charlist source)
       forms (BeamLisp.Reader/read_string source "compiler.bl")
       fragments (Enum/flat_map forms
@@ -21,7 +21,7 @@
       program (String/replace (Enum/join fragments "\n") "(ns compiler" "(ns compiler-component"
                               (list (tuple :global false)))
       path (Path/join out "compiler.bl")
-      started (ec.lang.time/monotonic-time :millisecond)]
+      started (ec.core.time/monotonic-time :millisecond)]
  (when (ets/member :beam_lisp_vars :bl_sdk_runtime_lease)
   (throw (ex-info "Compiler component VM already owns an SDK" {})))
  (File/mkdir_p! out) (File/write! path program)
@@ -35,7 +35,7 @@
   (File/write! path facade)
   (BeamLisp.AOT/compile_host_file path
    (list (tuple :module :Elixir.BeamLisp.Compiler) (tuple :output_dir out) (tuple :load? true))))
- (println "Edited compiler component prepared in" (- (ec.lang.time/monotonic-time :millisecond) started) "ms")
+ (println "Edited compiler component prepared in" (- (ec.core.time/monotonic-time :millisecond) started) "ms")
  (let [identity (BeamLisp.Compiler/module_info :md5)
        paths (String/split (System/fetch_env! "BL_COMPILER_COMPONENT_TESTS") "\n" (list (tuple :trim true)))
        result (BeamLisp.TestRT/run_suite paths (list))]

@@ -1,15 +1,15 @@
 (ns examples.enchant-control-plane-app
-  (:require [ec.runtime.cluster          :as cl]
-            [ec.runtime.cluster.trace    :as cdbg]
-            [ec.runtime.concurrent.distribution             :as dist]
-            [ec.compute.gpu.place        :as place]
-            [ec.runtime.cluster.recovery           :as immune]
-            [ec.dev.live.workspace :as lw]
-            [ec.compute.simd             :as simd]
-            [ec.compute.backend.spirv            :as spirv]
-            [ec.compute.backend.spirv.nn         :as nn]
+  (:require [ec.system.cluster          :as cl]
+            [ec.system.cluster.trace    :as cdbg]
+            [ec.system.concurrent.distribution             :as dist]
+            [compute.gpu.place        :as place]
+            [ec.system.cluster.recovery           :as immune]
+            [dev.workspace :as lw]
+            [compute.simd             :as simd]
+            [compute.backend.spirv            :as spirv]
+            [compute.backend.spirv.nn         :as nn]
             [ui.render           :as ui-app]
-            [ec.lang.conditions]))
+            [ec.core.conditions]))
 
 ;; ============================================================================
 ;; Enchant Native · The Living Silicon Canvas
@@ -605,7 +605,7 @@
           :reject
           120000
           (fn []
-            (ec.lang.conditions/signal-condition {:type :agent/canvas-repair
+            (ec.core.conditions/signal-condition {:type :agent/canvas-repair
                                   :id   "card-canvas-1"
                                   :arg  {:patch (:id win) :pkey (:mpk-pkey win)}}))))
 
@@ -666,13 +666,13 @@
     (println (str "[enchant-living-canvas] LIVE on " (:url app)
                   " | reactor=" (:reactor app) " | store=" store-dir))
     ;; Async warm-up: train Rings decision boundary + benchmark dual-silicon + MPK FedAvg!
-    (ec.runtime.process/spawn-fiber
+    (ec.system.process/spawn-fiber
       (fn []
         (run-cmd! app {:op :train :epochs 600})
         (run-cmd! app {:op :eval-formula})
         (run-cmd! app {:op :mpk-fed})))
     (loop []
-      (ec.runtime.process/sleep 1000)
+      (ec.system.process/sleep 1000)
       (recur))))
 
 (start-living-canvas!)

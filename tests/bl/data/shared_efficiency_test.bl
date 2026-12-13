@@ -1,0 +1,191 @@
+(ns data.shared-efficiency-test
+ (:require [data.single-flight :as flight] [data.bounded-cache :as cache]
+           [data.derivation :as derivation] [data.projection :as projection]
+           [codebase :as cb] [bl.check :as check] [datom :as d]
+           [datom.watch :as watch] [datom.profile :as profile]
+           [datom.query.rank-demand :as demand] [dev.migrate] [code.index :as index] [bl.ask :as ask] [bl.lint :as lint]))
+(defn- settled [h]
+ (let [until (+ 10000 (ec.core.time/monotonic-time :millisecond))]
+  (loop [] (let [r (projection/read h)]
+   (if (or (contains? #{:ready :blocked} (:status r)) (> (ec.core.time/monotonic-time :millisecond) until)) r
+    (do (Process/sleep 1) (recur)))))))
+(deftest callers-share-one-computation-without-transferring-their-context
+ (let [parent (ec.system.process/self) builds (atom 0) key (ec.system/unique-id (list :positive))
+       compute (fn [] (swap! builds inc) (ec.system.process/send parent [:entered (ec.system.process/self)])
+                    (receive :release {:answer 42} (after 5000 (throw "Unreleased flight"))))]
+  (cache/ready! :efficiency.flights)
+  (doseq [_ (range 16)]
+   (spawn (fn [] (ec.system.process/send parent :started)
+     (ec.system.process/send parent [:answer (flight/value :efficiency.flights key :v compute)]))))
+  (let [holder (receive [:entered pid] pid (after 5000 nil))]
+   (is (some? holder))
+   (doseq [_ (range 16)] (receive :started true (after 5000 (throw "Missing caller"))))
+   (ec.system.process/send holder :release)
+   (doseq [_ (range 16)] (is (= {:answer 42} (receive [:answer a] a (after 5000 nil)))))
+   (is (= 1 @builds)))))
+(deftest bounded-wait-refuses-and-owner-death-releases-native-admission
+ (let [parent (ec.system.process/self) key [:holder (ec.system/unique-id (list :positive))]
+       pid (spawn (fn [] (flight/with-key key (fn [] (ec.system.process/send parent :held) (receive :never nil)))))
+       monitor (Process/monitor pid)]
+  (try
+   (is (= :held (receive :held :held (after 5000 nil))))
+   (is (= :shared-work-busy (try (flight/with-key key 0 (fn [] (throw "Duplicate work")))
+                               (catch e (:kind (ex-data e))))))
+   (ec.system.process/exit pid :kill)
+   (receive [:DOWN ref :process dead _] :when (and (= ref monitor) (= dead pid)) true (after 5000 (throw "Holder alive")))
+   (is (= :released (flight/with-key key 2000 (fn [] :released))))
+   (finally (when (Process/alive? pid) (ec.system.process/exit pid :kill)) (Process/demonitor monitor (list :flush))))))
+(deftest recursive-sharing-refuses-instead-of-deadlocking
+ (is (= :recursive-shared-work
+        (try (flight/with-key :recursive (fn [] (flight/with-key :recursive (fn [] :bad))))
+             (catch e (:kind (ex-data e)))))))
+(deftest codebase-loop-planning-visits-each-acyclic-edge-once
+ (doseq [n [16 256 2048]]
+  (let [edges (mapv (fn [i] [i (inc i) 1]) (range n)) p (cb/loop-plan (range (inc n)) edges)]
+   (is (= n (get-in p [:work :edge-visits])))
+   (is (= n (get-in p [:depths n])))
+   (is (= #{} (:unknown p)))))
+ (let [p (cb/loop-plan [0 1 2 3] [[0 1 1] [1 2 1] [2 1 1] [2 3 1]])]
+  (is (= #{1 2 3} (:unknown p)))
+  (is (= 1 (get-in p [:work :edge-visits])))))
+(deftest compact-check-reports-reuse-compiler-work-and-invalidate-on-publication
+ (let [src "(defn shared-check-facts [x] (+ x 391))"]
+  (check/analyze-source "shared.bl" src)
+  (check/analyze-source "shared.bl" src)
+  (let [before (:core-builds (check/work-stats))]
+   (doseq [_ (range 10)] (is (not (:unreadable (check/analyze-source "shared.bl" src)))))
+   (is (= before (:core-builds (check/work-stats))))
+   (BeamLisp.Env/put_key (tuple "check.new-provider" "value") 1)
+   (check/analyze-source "shared.bl" src)
+   (is (= (inc before) (:core-builds (check/work-stats)))))))
+(deftest owned-derivations-share-results-and-oversize-is-sticky
+ (let [c (d/connect []) calls (atom 0)
+       h (derivation/start! :efficiency/derive (d/db c) :v (fn [_] (swap! calls inc) {:answer 42}))]
+  (try
+   (doseq [_ (range 100)] (projection/read h))
+   (is (= 0 @calls))
+   (projection/subscribe! h)
+   (is (= :ready (:status (settled h))))
+   (doseq [_ (range 100)] (is (= {:answer 42} (:value (projection/read h)))))
+   (is (= 1 @calls))
+   (finally (projection/stop! h) (d/close! c))))
+ (let [c (d/connect []) calls (atom 0)
+       h (derivation/start! :efficiency/oversize (d/db c) :v
+             (fn [_] (swap! calls inc) (apply str (repeat 128 "x"))) {:max-output-bytes 64})]
+  (try
+   (projection/subscribe! h)
+   (is (= :blocked (:status (settled h))))
+   (doseq [_ (range 100)] (projection/read h))
+   (is (= 1 @calls))
+   (finally (projection/stop! h) (d/close! c)))))
+(deftest measured-rank-demand-needs-physical-work-not-only-elapsed-time
+ (let [sample {:elapsed-us 100000000 :rows 1 :basis 1 :work-steps 0}
+       absent (reduce (fn [s n] (demand/decision s n sample)) nil (range 100))
+       real (reduce (fn [s n] (demand/decision s n (assoc sample :work-steps 10))) nil (range 100))]
+  (is (not (:build? absent))) (is (= 0 (:paid-steps absent)))
+  (is (:build? real)) (is (pos? (:paid-steps real)))))
+
+(deftest eligible-watchers-share-an-exact-diff-without-new-physical-reads
+ (let [c (d/connect [{:db/ident :watch/shared :db/valueType :db.type/long}])
+       q '[:find ?e ?v :where [?e :watch/shared ?v]]]
+  (try
+   (d/transact! c [{:db/id 101 :watch/shared 1}])
+   (let [before (d/db c) counted (profile/watch (:store before))]
+    (d/transact! c [[:db/add 101 :watch/shared 2]])
+    (let [after (d/db c) basis (d/basis-t after) tx [[101 :watch/shared 2 basis true]]
+          b (assoc before :store counted) a (assoc after :store counted)
+          run (fn [] (watch/delta-diff q [] b a basis tx))]
+     (doseq [_ (range 8)] (run))
+     (profile/reset! counted)
+     (doseq [_ (range 8)]
+      (is (= {:added #{[101 2]} :removed #{[101 1]}} (run))))
+     (is (= 0 (:rows (profile/counters counted))))))
+   (finally (d/close! c)))))
+(deftest mutable-lint-guards-run-even-when-compiler-facts-are-retained
+ (let [enabled (atom false) saved @dev.migrate/registry
+       src "(defn guarded-report [x] (erlang/+ x 991))"]
+  (try
+   (dev.migrate/register-smell! {:name 'shared-guard :tier :safe
+     :pattern '(erlang/+ ?x 991) :replacement '(inc ?x) :when (fn [_] @enabled)})
+   (let [before (check/analyze-source "guard.bl" src)]
+    (reset! enabled true)
+    (let [after (check/analyze-source "guard.bl" src)]
+     (is (not (:unreadable before))) (is (not (:unreadable after)))
+     (is (= (inc (:smells before)) (:smells after)))))
+   (finally (reset! dev.migrate/registry saved)))))
+(deftest warm-codebase-facts-do-not-revisit-the-call-graph
+ (let [src "(ns shared.facts) (defn a [x] (+ x 1)) (defn b [x] (a x))"
+       run (fn [] (cb/index-source {} "shared.facts" src {:mode :calls}))]
+  (run) (run)
+  (let [trace (tuple (BeamLisp.Emit/module_for "codebase") :loop-plan 2)]
+   (erlang/trace_pattern trace true (list :local :call_count))
+   (try
+    (doseq [_ (range 10)] (is (= 2 (count (:fn (run))))))
+    (is (= (tuple :call_count 0) (erlang/trace_info trace :call_count)))
+    (finally (erlang/trace_pattern trace false (list :local :call_count)))))))
+
+(deftest distinct-analysis-jobs-share-a-bounded-native-capacity
+ (let [parent (ec.system.process/self) key (ec.system/unique-id (list :positive))
+       holders (mapv (fn [i] (spawn (fn []
+          (flight/with-key [:capacity key i]
+            (fn [] (ec.system.process/send parent [:capacity-held (ec.system.process/self)]) (receive :release true)))))) [0 1])]
+  (try
+   (doseq [_ holders] (is (some? (receive [:capacity-held p] p (after 5000 nil)))))
+   (is (= :shared-work-busy
+          (try (flight/with-key [:capacity key 2] 0 (fn [] :unbounded)) nil
+               (catch e (:kind (ex-data e))))))
+   ;; Nested consumers execute under an existing holder rather than acquiring
+   ;; a third slot; return/death release the holder's native ownership.
+   (finally (doseq [p holders] (ec.system.process/send p :release))))))
+
+(deftest persisted-facts-share-across-tools-without-confusing-analysis-inputs
+ (let [root (str (System/tmp_dir!) "/shared-facts-" (ec.system/unique-id (list :positive)))
+       previous (System/get_env "BL_CACHE_DIR") src "(defn same [x] x)"]
+  (try
+   (System/put_env "BL_CACHE_DIR" root)
+   (let [a (index/facts-from-source {} root "scope.a" src)
+         b (index/facts-from-source {} root "scope.b" src)
+         again (index/facts-from-source {} root "scope.a" src)]
+    (is (= :analyzed (:from a))) (is (= :analyzed (:from b)))
+    (is (= :cache (:from again)))
+    (is (= #{"scope.a"} (set (map :fn/ns (get-in a [:facts :fn])))))
+    (is (= #{"scope.b"} (set (map :fn/ns (get-in b [:facts :fn])))))
+    (is (= (:facts a) (:facts again))))
+   (let [key (cb/analysis-key {} "scope.a" src {})]
+    (is (not= key (cb/analysis-key {:seed :one} "scope.a" src {})))
+    (is (not= key (cb/analysis-key {} "scope.a" src {:mode :calls})))
+    (is (nil? (cb/analysis-key {:opaque (fn [] 1)} "scope.a" src {}))))
+   (let [source "(ns shared.ask) (defn next [x] (inc x))"
+         indexed (index/facts-from-source {} root "shared.ask" source)
+         from-ask (ask/source-facts {} source root)]
+    (is (= (get-in indexed [:facts :fn]) (:fn from-ask)))
+    (is (= (get-in indexed [:facts :calls]) (:calls from-ask)))
+    (is (= :cache (:from (index/facts-from-source {} root "shared.ask" source)))))
+   (finally (if previous (System/put_env "BL_CACHE_DIR" previous) (System/delete_env "BL_CACHE_DIR"))
+            (File/rm_rf! root)))))
+
+(deftest retained-answers-remain-readable-while-all-work-slots-are-busy
+ (let [parent (ec.system.process/self) id (ec.system/unique-id (list :positive))
+       compute (fn [] {:answer 99})
+       _ (flight/value :efficiency.ready id :v compute)
+       holders (mapv (fn [i] (spawn (fn []
+          (flight/with-key [:busy id i]
+            (fn [] (ec.system.process/send parent [:busy-held (ec.system.process/self)]) (receive :release true)))))) [0 1])]
+  (try
+   (doseq [_ holders] (is (some? (receive [:busy-held p] p (after 5000 nil)))))
+   (spawn (fn [] (ec.system.process/send parent [:ready-under-load id (flight/value :efficiency.ready id :v compute)])))
+   (is (= {:answer 99} (receive [:ready-under-load seen answer] :when (= seen id) answer (after 2000 nil)))
+       "cached delivery precedes releasing either computation holder")
+   (finally (doseq [p holders] (ec.system.process/send p :release))))))
+
+(deftest lint-stack-visits-wide-files-once-without-vector-pop-copies
+ (let [trace (tuple (BeamLisp.Emit/module_for "core") :pop 1)]
+  (erlang/trace_pattern trace true (list :local :call_count))
+  (try
+   (doseq [n [16 128 1024]]
+    (let [src (apply str (mapv (fn [i] (str "(defn f" i " [x] x)\n")) (range n)))
+          result (lint/lint-forms [] "wide.bl" src (BeamLisp.Reader/read_string src))]
+     (is (= (* 6 n) (get-in result [:work :nodes])))
+     (is (= [] (:smells result)))))
+   (is (= (tuple :call_count 0) (erlang/trace_info trace :call_count)))
+   (finally (erlang/trace_pattern trace false (list :local :call_count))))))

@@ -1,5 +1,5 @@
 (ns ^:native ui.render
-  (:require [ec.runtime.concurrent.actor     :as actor]
+  (:require [ec.system.concurrent.actor     :as actor]
             [ui.render.engine.projection :as projection]
             [ec.data.history     :as img]
             [ec.data.lens      :as lens]
@@ -24,39 +24,18 @@
 ;;   - Extensible HTTP frame hooks (`:assets`, `:http`, `:around`, `:shell`, `:oracle?`)
 ;; ============================================================================
 
-(defn resolve-priv-asset [rel-path]
-  (let [strip-priv (if (ec.str/starts-with? rel-path "priv/")
-                     (ec.str/subs rel-path 5 (count rel-path))
-                     rel-path)
-        env-priv   (ec.sys/env "ENCHANT_PRIV_DIR")
-        core-p     (or (ec.sys/env "ENCHANT_CORE_BL") (ec.sys/env "ENCHANT_CORE"))
-        compat-p   (ec.sys/env "ENCHANT_COMPAT_EC")
-        lp-cands   (reduce
-                     (fn [acc lp]
-                       (cond
-                         (ec.str/ends-with? lp "/priv/std")  (conj acc (str (ec.io.path/dirname lp) "/" strip-priv))
-                         (ec.str/ends-with? lp "/priv/lib")  (conj acc (str (ec.io.path/dirname lp) "/" strip-priv))
-                         (ec.str/ends-with? lp "/priv/boot") (conj acc (str (ec.io.path/dirname lp) "/" strip-priv))
-                         (ec.str/ends-with? lp "/priv")      (conj acc (str lp "/" strip-priv))
-                         :else acc))
-                     []
-                     (or (ec.sys/load-paths) []))
-        c0         [rel-path]
-        c1         (if (and (string? env-priv) (not= env-priv ""))
-                     (conj c0 (str env-priv "/" strip-priv))
-                     c0)
-        c2         (if (and (string? core-p) (ec.str/contains? core-p "/priv/"))
-                     (conj c1 (str (ec.str/subs core-p 0 (ec.str/index-of core-p "/priv/")) "/" rel-path))
-                     c1)
-        c3         (if (and (string? compat-p) (ec.str/contains? compat-p "/priv/"))
-                     (conj c2 (str (ec.str/subs compat-p 0 (ec.str/index-of compat-p "/priv/")) "/" rel-path))
-                     c2)
-        cands      (reduce conj c3 lp-cands)]
-    (some (fn [cand] (when (and (string? cand) (ec.io.fs/exists? cand)) cand)) cands)))
+(defn resolve-asset [path]
+  "Locate a checkout or installed resource relative to the distribution root."
+  (let [dir ec.io.path/dirname
+        roots (for [lp (ec.sys/load-paths)
+                    :when (ec.str/ends-with? lp "/runtime/bootstrap")]
+                (dir (dir lp)))
+        candidates (cons path (map #(str % "/" path) roots))]
+    (some (fn [candidate] (when (ec.io.files/exists? candidate) candidate)) candidates)))
 
 (defn read-text-safe [path]
-  (if-let [resolved (resolve-priv-asset path)]
-    (ec.io.fs/read resolved)
+  (if-let [resolved (resolve-asset path)]
+    (ec.io.files/read resolved)
     ""))
 
 (defn- norm-tenant-key [t]
@@ -181,15 +160,15 @@
        "(defn dissoc ([m] m) ([m k] (BeamLisp.Ns.Rt/key_del m k)) ([m k & ks] (reduce (fn [acc x] (BeamLisp.Ns.Rt/key_del acc x)) (BeamLisp.Ns.Rt/key_del m k) ks)))\n"
        "(defn name [x] (let [s (str x) s2 (if (and (> (count s) 0) (= (ec.str/subs s 0 1) \":\")) (ec.str/subs s 1 (count s)) s) parts (ec.str/split s2 \"/\")] (if (> (count parts) 1) (second parts) s2)))\n"
        "(ns user)\n\n"
-       (read-text-safe "src/ec/data/lens.ec") "\n\n"
-       (read-text-safe "src/ec/data/views.ec") "\n\n"
-       (read-text-safe "src/ec/lang/time.ec") "\n\n"
-       (read-text-safe "src/ec/data/history.ec") "\n\n"
+       (read-text-safe "packages/ec/src/ec/data/lens.ec") "\n\n"
+       (read-text-safe "packages/ec/src/ec/data/views.ec") "\n\n"
+       (read-text-safe "packages/ec/src/ec/core/time.ec") "\n\n"
+       (read-text-safe "packages/ec/src/ec/data/history.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/engine/projection.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/routing.ec") "\n\n"
-       "(ns interop)\n(defn ->json [value] (ec.data.codec.json/encode value))\n"
-       (read-text-safe "priv/lib/live/hiccup.bl") "\n\n"
-       (read-text-safe "priv/lib/live/diff.bl") "\n\n"
+       "(ns interop)\n(defn ->json [value] (ec.data.json/encode value))\n"
+       (read-text-safe "runtime/support/live/hiccup.ec") "\n\n"
+       (read-text-safe "runtime/support/live/diff.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/engine/diff.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/web/dom.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/web/browser.ec") "\n\n"
@@ -322,7 +301,7 @@
   (let [host           (or (:host spec) "127.0.0.1")
         port           (or (:port spec) 0)
         title          (or (:title spec) "Enchant Isomorphic Live")
-        base-topic     (or (:topic spec) (str "ui.render:" (ec.lang.time/monotonic :nanosecond)))
+        base-topic     (or (:topic spec) (str "ui.render:" (ec.core.time/monotonic :nanosecond)))
         dattr          (or (:dbsp-attr spec) :row)
         depfx          (:dbsp-entity-prefix spec)
         lenses         (or (:lenses spec) {})
@@ -343,7 +322,7 @@
                          (:client-src spec)
                          (build-auto-client-src spec))
         bundle         (build-browser-bundle client-src)
-        wasm-bytes     (read-text-safe "priv/assets/enchant-browser.wasm")
+        wasm-bytes     (read-text-safe "runtime/assets/enchant-browser.wasm")
         abi-js         (read-text-safe "packages/ui/src/ui/render/wasm_abi.js")
         def-ts         (make-tenant-state spec base-topic "default")
         app-ref        (atom nil)
@@ -401,7 +380,7 @@
                                                (doseq [d datoms]
                                                  (when (and (= (first d) :add) (= (nth d 1) :cmd/req))
                                                    (let [cmd-val (nth d 3)]
-                                                     (ec.runtime.process/spawn-fiber
+                                                     (ec.system.process/spawn-fiber
                                                        (fn []
                                                          (try
                                                            (when-let [a @app-ref] (on-cmd a cmd-val))
@@ -446,7 +425,7 @@
                                          new-tx (img/latest-tx (:image t2))]
                                      (when (and on-cmd (:cmd res))
                                        (let [cv (:cmd res)]
-                                         (ec.runtime.process/spawn-fiber
+                                         (ec.system.process/spawn-fiber
                                            (fn []
                                              (try
                                                (when-let [a @app-ref] (on-cmd a cv))
@@ -544,7 +523,7 @@
                       audit (oracle/audit-hiccup tree)]
                   {:status    200
                    :headers   {"content-type" "application/json; charset=utf-8"}
-                   :resp-body (ec.data.codec.json/encode audit)})
+                   :resp-body (ec.data.json/encode audit)})
 
                 (= p "/__ec/ws")
                 (let [ttopic (actor/call hub-pid [:tenant-topic tk] 2000)]
@@ -552,7 +531,7 @@
                     conn
                     {:init
                      (fn [_]
-                       (let [me-pid (ec.runtime.process/self)
+                       (let [me-pid (ec.system.process/self)
                              _      (ec.pubsub/subscribe ttopic me-pid)
                              res    (actor/call hub-pid [:init-sync tk] 2000)]
                          (if (:ok res)

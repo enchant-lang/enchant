@@ -22,7 +22,7 @@ run extra fixtures/host-extra-check.scm fixtures/host-symbol-name-check.scm fixt
     fixtures/host-array-check.scm fixtures/host-runtime-id-check.scm fixtures/host-input-wait-check.scm
 # The values differential compares round-2 raw map storage with today's. Q3
 # changes exactly the non-canonical numeric keys, so print every failure and
-# tally them by operation and key kind (see RESULT.md).
+# tally them by operation and key kind (see RESULT.ec.org).
 sed 's/(if (< diff-failures 20)/(if #t/' speed/values/values-diff-check.scm > "$out/values-diff-all.scm"
 cat $common "$out/values-diff-all.scm" > "$out/values-diff.scm"
 timeout -s KILL 300 "$gsi" "$out/values-diff.scm" > "$out/values-diff.log" 2>&1 || true

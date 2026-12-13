@@ -18,7 +18,7 @@
             [ui.render.engine.diff :as diff]
             [ui.render.engine.layout :as layout]
             [ui.render.session    :as live]
-            [ui.theme   :as theme]
+            [ui.style.theme   :as theme]
             [ui.render.terminal     :as tui]))
 
 ;; ── Portable Hiccup -> Web HTML/CSS Compiler ────────────────────────────────
@@ -28,7 +28,7 @@
         _ (reset! web/theme-id @(:theme session))
         compiled (web/compile-tree (live/render-hiccup session :web))]
     {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
-                     (ec.data.codec.json/encode (web/shortcuts)))
+                     (ec.data.json/encode (web/shortcuts)))
      :css (str (theme/theme->web-css @(:theme session)) "\n" (web/base-css @(:theme session)) "\n" (:css compiled))
      :theme @(:theme session) :rev revision}))
 
@@ -51,7 +51,7 @@
                  :else {:rev (:rev next) :html (ec.html/render (:tree next)) :css (:css next)})
         st (assoc st :frame next)]
     (when-let [last-frame (:last-web-frame session)] (reset! last-frame next))
-    (if packet [:push :text (ec.data.codec.json/encode packet) st] [:ok st])))
+    (if packet [:push :text (ec.data.json/encode packet) st] [:ok st])))
 
 (def ^:private web-client-js
   (str
@@ -220,18 +220,18 @@
     (cond
       ;; how many rows and columns of code the page really shows
       (= kind "viewport")
-      (let [m (try (ec.data.codec.json/decode val) (catch _ {}))]
+      (let [m (try (ec.data.json/decode val) (catch _ {}))]
         (when (and (string? tstr) (int? (get m "rows")))
           (swap! layout/code-viewports assoc (keyword tstr) {:rows (get m "rows") :cols (get m "cols" 100) :page (get m "page")})
           (live/touch! session)))
       (= kind "key")
       (when-let [term (try (read-string tstr) (catch _ nil))]
-        (let [m (try (ec.data.codec.json/decode val) (catch _ {}))]
+        (let [m (try (ec.data.json/decode val) (catch _ {}))]
           (live/dispatch! session (conj term {:key (keyword (get m "key" "char")) :ch (get m "ch")
                                               :ctrl? (boolean (get m "ctrl")) :alt? (boolean (get m "alt"))}))))
       (= kind "cell")
       (when-let [term (try (read-string tstr) (catch _ nil))]
-        (let [m (try (ec.data.codec.json/decode val) (catch _ {}))]
+        (let [m (try (ec.data.json/decode val) (catch _ {}))]
           (live/dispatch! session (conj term (into {} (map (fn [[k v]] [(keyword k) v]) m))))))
       :else
     (if (= kind "region")
@@ -252,7 +252,7 @@
         ;; An attached tab can predate the app's document-open hook after a live reload.
         spec (when-not (and found (contains? found :on-document-open)) (make-view))
         session (or found (assoc (live/create-session (assoc spec :private-view true :target :web)) :last-web-frame (atom nil)))
-        now (ec.lang.time/mono :millisecond)
+        now (ec.core.time/mono :millisecond)
         state (swap! views
                 (fn [xs]
                   (let [kept (if (and (not (contains? xs key)) (>= (count xs) 128))
@@ -306,12 +306,12 @@
                 conn
                 {:init
                  (fn [_]
-                   (let [pid (ec.runtime.process/self)]
+                   (let [pid (ec.system.process/self)]
                      (ec.pubsub/subscribe topic pid)
                      {:pid pid :topic topic}))
                  :handle-in
                  (fn [[payload kind] ws-st]
-                   (let [msg (when (= kind :text) (try (ec.data.codec.json/decode payload) (catch _ nil)))]
+                   (let [msg (when (= kind :text) (try (ec.data.json/decode payload) (catch _ nil)))]
                      (if (= "sync" (get msg "kind"))
                        (let [client (if-let [make-view (:new-view opts)]
                                       (viewer-session views (get msg "viewer") make-view) session)
@@ -350,7 +350,7 @@
                     res  (live/eval-code! session body)]
                 {:status  (if (:ok res) 200 400)
                  :headers {"content-type" "application/json; charset=utf-8"}
-                 :resp-body (ec.data.codec.json/encode {:ok (:ok res) :text (:text res)})})
+                 :resp-body (ec.data.json/encode {:ok (:ok res) :text (:text res)})})
 
               :else
               (or (when-let [http (:http opts)] (http conn))
@@ -529,7 +529,7 @@
               tui-h    (when tui? (tui/attach! session opts))]
           (try
             (loop []
-              (let [now-ms   (ec.lang.time/monotonic)
+              (let [now-ms   (ec.core.time/monotonic)
                     rep-wait (when gui-h ((:poll-wait-ms gui-h) now-ms))
                     base-ms  (if gui-h 16 (if tui-h 25 50))
                     poll-ms  (if rep-wait (min base-ms (max 1 rep-wait)) base-ms)

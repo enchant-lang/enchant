@@ -18,7 +18,7 @@
 ;;   - Enforces a closed, server-registered event vocabulary (zero dynamic atom
 ;;     interning from untrusted wire payloads!)
 ;;   - Preserves `:routes`, `:home`, `:principal`, `:worlds`, `:intents`, `:theme`,
-;;     `:assets`, `:http`, `:around`, `:shell`, `:devtools`, Loom `ui.design.tokens`
+;;     `:assets`, `:http`, `:around`, `:shell`, `:devtools`, Loom `ui.style.tokens`
 ;;     stylesheet collection, and `live.dev-pin` source-map hooks!
 ;;   - If an app opts into `:isomorphic? true`, delegates directly to `ui.render/mount!`!
 ;; ============================================================================
@@ -34,7 +34,7 @@
       nil)))
 
 (defn- encode-ev-term [term]
-  (if (string? term) term (ec.data.codec.json/encode term)))
+  (if (string? term) term (ec.data.json/encode term)))
 
 (declare normalize-tree-and-reg)
 
@@ -78,7 +78,7 @@
                                  (= k :key)
                                  [(assoc m :key (str v) "data-key" (str v)) r]
                                  (= k :live/region)
-                                 [(assoc m "data-live-region" (ec.data.codec.json/encode v)) r]
+                                 [(assoc m "data-live-region" (ec.data.json/encode v)) r]
                                  (= k :live/memo)
                                  [m r]
                                  :else
@@ -127,7 +127,7 @@
 (defn- decode-maybe-json-val [v]
   (if (and (string? v) (> (count v) 0)
            (or (= (ec.str/subs v 0 1) "{") (= (ec.str/subs v 0 1) "[")))
-    (try (keywordize-keys-deep (ec.data.codec.json/decode v)) (catch _ v))
+    (try (keywordize-keys-deep (ec.data.json/decode v)) (catch _ v))
     v))
 
 (defn- render-screen [app-spec view-fn locals me route-ctx & [ssr?]]
@@ -145,11 +145,11 @@
                            :db     (fn [k] (get worlds k)))
         has-hiccup? (and (ec.sys/loaded-ns? "live.hiccup")
                          (ec.ns/has-var? "live.hiccup" "hiccup->html"))
-        has-token?  (and (ec.sys/loaded-ns? "ui.design.tokens")
-                         (ec.ns/has-var? "ui.design.tokens" "with-sheet"))
+        has-token?  (and (ec.sys/loaded-ns? "ui.style.tokens")
+                         (ec.ns/has-var? "ui.style.tokens" "with-sheet"))
         skip-norm?  (and ssr? has-hiccup?)]
     (if has-token?
-      (let [with-sheet (ec.ns/fetch "ui.design.tokens" "with-sheet")
+      (let [with-sheet (ec.ns/fetch "ui.style.tokens" "with-sheet")
             res        (with-sheet (fn [] (view-fn full-ctx)))
             raw-tree   (:tree res)
             [tree reg] (if skip-norm? [nil {}] (normalize-tree-and-reg raw-tree {}))
@@ -254,14 +254,14 @@
               payload  (if (and (map? pay0) (map? dec-val)) (merge dec-val pay0) pay0)
               entry    (get intents-idx raw-nm)
               ifn      (when entry (second entry))
-              t0       (ec.lang.time/monotonic :nanosecond)]
+              t0       (ec.core.time/monotonic :nanosecond)]
           (if (nil? ifn)
             (assoc st :denied (str "unknown-intent:" raw-nm))
             (let [outcome (try
                             {:ok true :res (ifn {} payload (:me st))}
                             (catch e
                               {:ok false :why (extract-intent-error e)}))
-                  dt-ms   (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000000.0)
+                  dt-ms   (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)
                   ms-rnd  (/ (int (* dt-ms 100.0)) 100.0)
                   spans0  (conj (or (:spans st) []) {:name raw-nm :ms ms-rnd})
                   spans1  (if (> (count spans0) 16) (subvec spans0 (- (count spans0) 16)) spans0)]
@@ -289,7 +289,7 @@
       (if (some? registered)
         registered
         (try
-          (let [dec (ec.data.codec.json/decode raw-term)]
+          (let [dec (ec.data.json/decode raw-term)]
             (if (vector? dec) dec raw-term))
           (catch _ raw-term))))
     :else raw-term))
@@ -346,7 +346,7 @@
      (ui-app/mount! (merge app-spec opts))
      (do
        (when (and (not (ec.sys/loaded-ns? "live.hiccup"))
-                  (ui-app/resolve-priv-asset "priv/lib/live/hiccup.bl"))
+                  (ui-app/resolve-asset "runtime/support/live/hiccup.ec"))
          (try (ec.sys/ensure-loaded "live.hiccup") (catch _ nil)))
        (when-let [theme-fn (:theme app-spec)]
          (try (theme-fn) (catch _ nil)))
@@ -362,7 +362,7 @@
              shell-fn     (:shell app-spec)
              title        (or (:title app-spec) "Enchant Live")
              devtools     (:devtools opts)
-             wasm-bytes   (ui-app/read-text-safe "priv/assets/enchant-browser.wasm")
+             wasm-bytes   (ui-app/read-text-safe "runtime/assets/enchant-browser.wasm")
              abi-js       (ui-app/read-text-safe "packages/ui/src/ui/render/wasm_abi.js")
              live-bundle  (ui-app/build-browser-bundle SERVER-DIFF-CLIENT-SRC)
              core-handler
@@ -402,7 +402,7 @@
                        (if allowed?
                          {:status    200
                           :headers   {"content-type" "application/json; charset=utf-8"}
-                          :resp-body (ec.data.codec.json/encode
+                          :resp-body (ec.data.json/encode
                                        {:ok        true
                                         :runtime   "enchant-native-wasm-live"
                                         :transport "binary-etf"
@@ -510,13 +510,13 @@
                                                                  new-css (assoc :style new-css)))
                                          st2]))))
                                 ;; ── Legacy Text JSON Fallback (for older external WS test harnesses) ──
-                                (let [msg (try (ec.data.codec.json/decode payload) (catch _ nil))]
+                                (let [msg (try (ec.data.json/decode payload) (catch _ nil))]
                                   (if (and (vector? msg) (> (count msg) 0))
                                     (let [tag (str (first msg))]
                                       (cond
                                         (= tag "ping") [:ok st]
                                         (= tag "settle")
-                                        [:push :text (ec.data.codec.json/encode ["settled" (nth msg 1)]) st]
+                                        [:push :text (ec.data.json/encode ["settled" (nth msg 1)]) st]
                                         (= tag "event")
                                         (let [st       (ensure-baseline st)
                                               term     (parse-incoming-term (:term-reg st) (nth msg 1))
@@ -531,7 +531,7 @@
                                                               :tree     (:tree rendered)
                                                               :term-reg (:term-reg rendered)
                                                               :style    (:style rendered))]
-                                          [:push :text (ec.data.codec.json/encode ["mount" (:html rendered) {:settlement true}]) st2])
+                                          [:push :text (ec.data.json/encode ["mount" (:html rendered) {:settlement true}]) st2])
                                         :else [:ok st]))
                                     [:ok st])))))
                           :terminate (fn [_ _] :ok)}))

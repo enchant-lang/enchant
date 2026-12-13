@@ -16,7 +16,7 @@
 
 // Beam Lisp itself (reader + compiler + macros, compiled to JS) for the `:`
 // command line: started before the editor module loads, so `js/eval-ed` is
-// a host fn the editor can call (priv/lib/js/repl.mjs).
+// a host fn the editor can call (runtime/support/js/repl.mjs).
 const { start } = await import("./out/repl.mjs");
 const repl = await start(async (f) => (await fetch("./out/src/" + f)).text());
 globalThis.BL_HOST = Object.assign(globalThis.BL_HOST || {}, {
@@ -103,7 +103,7 @@ async function perform(e) {
       if (j.text != null) dispatch(ev(K("type"), K("load"), K("text"), j.text, K("path"), get(e, "path")));
       dispatch(ev(K("type"), K("eval-result"), K("id"), get(e, "id"), K("text"), j.result || j.message || "done"));
     } catch (err) {
-      dispatch(ev(K("type"), K("eval-result"), K("id"), get(e, "id"), K("text"), "no evaluation server — run `bl run apps/bl-ed/serve.bl`"));
+      dispatch(ev(K("type"), K("eval-result"), K("id"), get(e, "id"), K("text"), "no evaluation server — run `bl run apps/bl-ed/serve.ec`"));
     }
   } else if (kind === "place") {
     // where each cell may run (system.place on the BEAM): local cells then

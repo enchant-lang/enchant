@@ -43,12 +43,12 @@ const SAMPLE = [
   "",
   "* Alpha",
   "Some prose here.",
-  "#+begin_src beam-lisp :id add",
+  "#+begin_src enchant :id add",
   "(defn add [a b]",
   "  (+ a b))",
   "#+end_src",
   "** Beta :x:",
-  "#+begin_src beam-lisp",
+  "#+begin_src enchant",
   "(def v [1 [2 3] {:k 4}])",
   "#+end_src",
   "* Gamma",
@@ -128,7 +128,7 @@ test("structural form motion inside a cell", () => {
 });
 
 test("paredit-style: wrap and raise", () => {
-  let ed = boot("#+begin_src beam-lisp\n(f (g x))\n#+end_src");
+  let ed = boot("#+begin_src enchant\n(f (g x))\n#+end_src");
   ed = keys(ed, "j 4 l");              // on `g`
   ed = keys(ed, "<sp> r");             // raise `g` over (g x)
   assert.equal(text(ed).split("\n")[1], "(f g)");
@@ -170,13 +170,13 @@ test("the command line is the real language: macros, defn, destructuring, thread
 test("split cells: a local cell runs in the page; a beam cell becomes an effect", () => {
   const DOC = [
     "#+TITLE: split",
-    "#+begin_src beam-lisp :id sq",
+    "#+begin_src enchant :id sq",
     "(defn sq [x] (* x x))",
     "#+end_src",
-    "#+begin_src beam-lisp :id total",
+    "#+begin_src enchant :id total",
     "(reduce + (map sq [1 2 3]))",
     "#+end_src",
-    "#+begin_src beam-lisp :id slurp",
+    "#+begin_src enchant :id slurp",
     "(File/read! \"x\")",
     "#+end_src",
   ].join("\n");
@@ -275,19 +275,19 @@ test("save is an effect, not a side effect", () => {
 });
 
 test("an eval reload keeps the cursor and is one undo step", () => {
-  let ed = boot("#+begin_src beam-lisp :id a\n(+ 1 2)\n#+end_src");
+  let ed = boot("#+begin_src enchant :id a\n(+ 1 2)\n#+end_src");
   ed = keys(ed, "j l l");
   const before = heads(ed);
-  const withResults = "#+begin_src beam-lisp :id a\n(+ 1 2)\n#+end_src\n#+RESULTS: a\n: 3\n";
+  const withResults = "#+begin_src enchant :id a\n(+ 1 2)\n#+end_src\n#+RESULTS: a\n: 3\n";
   ed = M.d_handle(ed, R.hashMap(K("type"), K("load"), K("text"), withResults, K("path"), "t"));
   assert.equal(text(ed), withResults);
   assert.deepEqual(heads(ed), before, "the cursor stays where it was");
   ed = key(ed, "u");
-  assert.equal(text(ed), "#+begin_src beam-lisp :id a\n(+ 1 2)\n#+end_src", "undo removes the results");
+  assert.equal(text(ed), "#+begin_src enchant :id a\n(+ 1 2)\n#+end_src", "undo removes the results");
 });
 
 test("render model: segments, problems, status", () => {
-  let ed = boot("#+begin_src beam-lisp\n(f [x)\n#+end_src");
+  let ed = boot("#+begin_src enchant\n(f [x)\n#+end_src");
   ed = key(ed, "j");
   const v = M.d_render(ed);
   const line1 = get(v, "lines").nth(1);

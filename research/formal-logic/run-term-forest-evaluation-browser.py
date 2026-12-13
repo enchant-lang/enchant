@@ -29,7 +29,7 @@ focused_only = sys.argv[1:] == ['--focused-only']
 assert not sys.argv[1:] or focused_only
 if focused_only:
     previous = read(E / 'full-browser-source-pin.json')
-    assert previous['document_sha256'] == sha(P / 'ATLAS.bl.org')
+    assert previous['document_sha256'] == sha(P / 'ATLAS.ec.org')
     mutable = {'research/formal-logic/term-forest-evaluation-browser.mjs',
                'research/formal-logic/run-term-forest-evaluation-browser.py',
                'research/formal-logic/qualify-term-forest-evaluation-dossier.py'}
@@ -49,7 +49,7 @@ kit = read(P / 'evidence/graph-consumers/kit-state.json')
 for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest, 'kit source changed: ' + name
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-names = ['ATLAS.bl.org', 'TERM-FOREST-EVALUATION.md', 'src/formal/term-forest.bl',
+names = ['ATLAS.ec.org', 'TERM-FOREST-EVALUATION.ec.org', 'src/formal/term-forest.bl',
          'src/formal/term-forest-evaluate.bl', 'src/formal/term-forest-evaluation-examples.bl', 'term-forest-evaluation-browser.mjs', 'run-term-forest-evaluation-browser.py',
          'qualify-term-forest-evaluation-dossier.py', 'story-audit.mjs', 'browser-driver.mjs']
 sources = {}
@@ -59,7 +59,7 @@ for name in names:
     assert subprocess.check_output(['git', 'show', commit + ':' + relative], cwd=R) == path.read_bytes()
     sources[relative] = sha(path)
 write(E / 'dossier-source-pin.json', {'code_commit': commit, 'source_sha256': sources,
-                                    'document_sha256': sha(P / 'ATLAS.bl.org'), 'sdk_pin': pin,
+                                    'document_sha256': sha(P / 'ATLAS.ec.org'), 'sdk_pin': pin,
                                     'kit_state_sha256': sha(P / 'evidence/graph-consumers/kit-state.json')})
 if not focused_only:
     write(E / 'full-browser-source-pin.json', read(E / 'dossier-source-pin.json'))
@@ -75,10 +75,10 @@ with urllib.request.urlopen('http://127.0.0.1:24089/', timeout=60) as response:
     body = response.read()
     status = response.status
 assert status == 200 and b'story-graph-point' in body and b'sharing_layers' in body
-assert sha(P / 'ATLAS.bl.org') == read(E / 'dossier-source-pin.json')['document_sha256']
+assert sha(P / 'ATLAS.ec.org') == read(E / 'dossier-source-pin.json')['document_sha256']
 write(E / 'dossier-host.json', {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'state': state,
       'live_process_sdk_boot': boots[0], 'same_service_as_preceding_full_audit': True,
-      'document_sha256': sha(P / 'ATLAS.bl.org'), 'http': {'status': status, 'bytes': len(body),
+      'document_sha256': sha(P / 'ATLAS.ec.org'), 'http': {'status': status, 'bytes': len(body),
       'sha256': hashlib.sha256(body).hexdigest(), 'new_preview_present': True}})
 stages = [('focused', 'term-forest-evaluation-browser.mjs', 'focused-browser', 300)]
 if not focused_only:

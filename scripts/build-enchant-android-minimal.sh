@@ -94,10 +94,10 @@ echo "==> 1. Compiling Enchant (.ec.org) -> app.ecimg..."
   --keep-repl --no-bytecode)
 
 # 2. Copy pure-Enchant Kotlin host (~400 LOC, ZERO AndroidX, ZERO Compose)
-cp "$ENCHANT_ROOT/priv/android/kotlin/EnchantHost.kt"   "$WORK/src/io/beamlisp/android/EnchantHost.kt"
-cp "$ENCHANT_ROOT/priv/android/kotlin/EnchantGlView.kt" "$WORK/src/io/beamlisp/android/EnchantGlView.kt"
-cp "$ENCHANT_ROOT/priv/android/kotlin/BlBridge.kt"      "$WORK/src/io/beamlisp/android/BlBridge.kt"
-cp "$ENCHANT_ROOT/priv/android/kotlin/BlServices.kt"    "$WORK/src/io/beamlisp/android/BlServices.kt"
+cp "$ENCHANT_ROOT/runtime/android/kotlin/EnchantHost.kt"   "$WORK/src/io/beamlisp/android/EnchantHost.kt"
+cp "$ENCHANT_ROOT/runtime/android/kotlin/EnchantGlView.kt" "$WORK/src/io/beamlisp/android/EnchantGlView.kt"
+cp "$ENCHANT_ROOT/runtime/android/kotlin/BlBridge.kt"      "$WORK/src/io/beamlisp/android/BlBridge.kt"
+cp "$ENCHANT_ROOT/runtime/android/kotlin/BlServices.kt"    "$WORK/src/io/beamlisp/android/BlServices.kt"
 
 # Inject all-4-tier launcher ops into BlBridge.kt
 python3 - "$WORK/src/io/beamlisp/android/BlBridge.kt" <<'PY'

@@ -11,25 +11,24 @@
       rustPkgs = nixpkgs-rust.legacyPackages.${system};
       enchant = pkgs.stdenv.mkDerivation {
         pname = "enchant";
-        version = (builtins.fromTOML (builtins.readFile ./enchant-native/Cargo.toml)).package.version;
+        version = (builtins.fromTOML (builtins.readFile ./runtime/Cargo.toml)).package.version;
         src = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
-            ./enchant-native/Cargo.toml ./enchant-native/Cargo.lock
-            ./enchant-native/build.rs ./enchant-native/src
-            ./native/datom_vector ./native/datom_datalog
-            ./src/ec ./src/enchant ./packages/ui/src ./packages/datom/src ./packages/auth/src ./packages/ecvm/src
-            ./priv/boot ./priv/std ./priv/lib ./priv/enchant ./priv/compat ./priv/assets
-            ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
+            ./runtime/Cargo.toml ./runtime/Cargo.lock
+            ./runtime/build.rs ./runtime/src
+            ./packages ./tools/smell/packages.ec ./tools/mcp/src/ec.ec
+            ./runtime/bootstrap ./runtime/library ./runtime/support ./runtime/clojure-support ./runtime/compat ./runtime/assets
+            ./env.ec ./scripts/distribution.ec ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
           ];
         };
         nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc pkgs.python3 ];
         buildPhase = ''
           export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
-          cargo build --frozen --release --manifest-path enchant-native/Cargo.toml --bin enchant-native
+          cargo build --frozen --release --manifest-path runtime/Cargo.toml --bin enchant-native
         '';
         installPhase = ''
-          bash scripts/package-enchant enchant-native/target/release/enchant-native "$out"
+          bash scripts/package-enchant runtime/target/release/enchant-native "$out"
         '';
         doInstallCheck = true;
         installCheckPhase = ''

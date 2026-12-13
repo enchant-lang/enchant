@@ -177,7 +177,7 @@
     (else (native-compare-number (native-opaque-id a) (native-opaque-id b)))))))
 (define (bl-key-equal? a b) (or (eq? a b) (eqv? (bl-key-compare a b) 0)))
 
-;; Q3 value-equal keys (research/native-seed/speed/keys/DECISION.md). Every BL
+;; Q3 value-equal keys (research/native-seed/speed/keys/DECISION.ec.org). Every BL
 ;; map entry point replaces its key by the canonical representative of its `=`
 ;; class, the same one BEAM's rt.bl `hash-key` chooses: an integral number is
 ;; the exact integer (1.0 -> 1, -0.0 -> 0, 1.00M -> 1); a non-integral decimal

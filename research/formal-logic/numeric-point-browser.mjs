@@ -41,7 +41,7 @@ try{
   await evaluate("document.querySelector('#cell-story-numeric-point').scrollIntoView({block:'center',behavior:'instant'})");
   await shot(size.name+'-numeric-cell-night');await call({op:'click',selector:'#theme'});
  }
- for(const path of ['NUMERIC-POINT.md','src/formal/term-forest-evaluate.bl','src/formal/numeric-point-examples.bl','src/formal/rational-preflight.bl','test/numeric_point_test.bl','test/numeric_execution_trace_test.bl','evidence/numeric-point/trace.json','evidence/numeric-point/qualification.json']){
+ for(const path of ['NUMERIC-POINT.ec.org','src/formal/term-forest-evaluate.bl','src/formal/numeric-point-examples.bl','src/formal/rational-preflight.bl','test/numeric_point_test.bl','test/numeric_execution_trace_test.bl','evidence/numeric-point/trace.json','evidence/numeric-point/qualification.json']){
   const r=await fetch(base+'/'+path),body=Buffer.from(await r.arrayBuffer());
   check('Exact declared source: '+path,r.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }

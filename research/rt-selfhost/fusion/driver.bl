@@ -17,7 +17,7 @@
 ;                                         module (must already be installed).
 ;   :native  the j1_probe sidecar       — one RESIDENT `--serve-fold` port.
 ;
-; THE WIRE (research/j1_probe/PROTOCOL.md §2):
+; THE WIRE (research/j1_probe/PROTOCOL.ec.org §2):
 ;   spawn → first frame payload "READY"      (spawn + IR parse + JIT — the
 ;                                             handshake, measured separately)
 ;   request  = init:u64 BE ‖ buffer bytes    (the port's {:packet,4} adds the

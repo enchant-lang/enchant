@@ -14,7 +14,7 @@
 
 (def upstream (env "ECVMD_URL" "http://100.66.112.86:8790"))
 (def key-file (env "ECVM_KEY_FILE" (str (env "HOME" "") "/.config/ecvm/key")))
-(def the-key (str/trim (ec.io.fs/read key-file)))
+(def the-key (str/trim (ec.io.files/read key-file)))
 (def film (env "ECVM_FILM" (str (ec.sys/cwd) "/../../../examples/ecvm/recordings/ecvm.mp4")))
 
 (defn forward [conn]
@@ -30,7 +30,7 @@
      :resp-body (:body r)}))
 
 (defn handler [conn]
-  (if (and (= (:method conn) "GET") (= (:path conn) "/film.mp4") (ec.io.fs/exists? film))
+  (if (and (= (:method conn) "GET") (= (:path conn) "/film.mp4") (ec.io.files/exists? film))
     {:status 200 :headers {"content-type" "video/mp4"} :resp-body (cpio/file-bytes film)}
     (forward conn)))
 

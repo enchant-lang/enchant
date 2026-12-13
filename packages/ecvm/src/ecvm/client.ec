@@ -6,14 +6,14 @@
 
 (defn lease [vm action data]
   (let [dir (str (ec.sys/env "HOME") "/.config/ecvm/")
-        key (str/trim (ec.io.fs/read (str dir "key")))
-        url (str/trim (ec.io.fs/read (str dir "url")))
+        key (str/trim (ec.io.files/read (str dir "key")))
+        url (str/trim (ec.io.files/read (str dir "url")))
         {:keys [status body]} (ec.http/request
           {:method "POST" :url (str url "/api/lease") :timeout-ms 10000
            :headers {"content-type" "application/json" "x-ecvm-key" key "x-ecvm-local" key}
-           :body (ec.data.codec.json/encode (merge (select-keys @vm [:token :seq]) {:action action} data))})]
+           :body (ec.data.json/encode (merge (select-keys @vm [:token :seq]) {:action action} data))})]
     (when-not (= status 200) (throw (str "Lease " action " failed (" status ")")))
-    (ec.data.codec.json/decode body)))
+    (ec.data.json/decode body)))
 
 (defn close! [vm]
   (swap! vm assoc :phase :closed)

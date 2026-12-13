@@ -1,0 +1,269 @@
+; tests/bl/system/lsp_rpc_test.bl — the LSP protocol layer, as pure functions.
+;
+; lsp.rpc turns JSON-RPC 2.0 frames into calls on lsp.bl and back. Framing,
+; position conversion (1-based bl codepoints ↔ 0-based LSP UTF-16) and the
+; lifecycle state machine are asserted here with maps in and maps out: no port,
+; no editor. Run: bl test tests/bl/system/lsp_rpc_test.bl
+(ns system.lsp-rpc-test
+  (:require [lsp.rpc :as rpc]
+            [typed :as typed]))
+
+(def src
+  (str "(defn mk [] :kw)\n"
+       "(defn double [x] (erlang/* x 2))\n"
+       "(defn caller [n] (double n))\n"))
+
+(def uri "file:///t.bl")
+
+(defn- init []
+  (rpc/handle (rpc/initial-state)
+              {"jsonrpc" "2.0" "id" 1 "method" "initialize" "params" {}}))
+
+(defn- open []
+  (let [res (init)
+        s0 (get res 0)]
+    (rpc/handle s0
+      {"jsonrpc" "2.0" "method" "textDocument/didOpen"
+       "params" {"textDocument" {"uri" uri "version" 1 "text" src}}})))
+
+(defn- req [state id method params]
+  (rpc/handle state {"jsonrpc" "2.0" "id" id "method" method "params" params}))
+
+(defn- wire [msg]
+  ; what the editor receives: the handler's answer, encoded and decoded back —
+  ; handlers return native data (keyword keys); encode-frame strings the keys
+  (:msg (rpc/decode-frame (rpc/encode-frame msg))))
+
+;; ── framing ────────────────────────────────────────────────────────────────
+
+(deftest a-frame-round-trips
+  (let [msg {"jsonrpc" "2.0" "id" 7 "method" "x" "params" {"a" 1}}
+        r (rpc/decode-frame (rpc/encode-frame msg))]
+    (is (= msg (:msg r)) "decode ∘ encode is identity")
+    (is (= "" (:rest r)) "nothing trails a lone frame")))
+
+(deftest a-split-frame-waits-for-the-rest
+  (let [full (rpc/encode-frame {"jsonrpc" "2.0" "id" 1 "method" "x"})
+        half (subs full 0 (quot (ec.str/byte-size full) 2))]
+    (is (some? (:need (rpc/decode-frame half))) "half a frame needs more bytes")
+    (is (= 1 (get (:msg (rpc/decode-frame full)) "id")) "the whole frame decodes")))
+
+(deftest two-frames-in-one-buffer
+  (let [buf (str (rpc/encode-frame {"jsonrpc" "2.0" "id" 1})
+                 (rpc/encode-frame {"jsonrpc" "2.0" "id" 2}))
+        r1 (rpc/decode-frame buf)
+        r2 (rpc/decode-frame (:rest r1))]
+    (is (= 1 (get (:msg r1) "id")) "the first message")
+    (is (= 2 (get (:msg r2) "id")) "the second, from the rest")
+    (is (= "" (:rest r2)))))
+
+(deftest a-malformed-header-is-reported
+  (let [r (rpc/decode-frame "X-Nope: 1\r\n\r\ngarbage")]
+    (is (= :bad-header (:error r)) "a header with no Content-Length")
+    (is (= "garbage" (:rest r)) "the rest resynchronizes past the separator")))
+
+;; ── positions ──────────────────────────────────────────────────────────────
+
+(deftest positions-are-utf16-aware
+  (let [t "héllo 🎉 x"]
+    (is (= {:line 0 :character 9} (rpc/bl->lsp t 1 9))
+        "the emoji costs two UTF-16 units, so x is at character 9")
+    (is (= {:line 1 :col 9} (rpc/lsp->bl t 0 9)) "and back to bl col 9")
+    (is (= {:line 1 :col 7} (rpc/lsp->bl t 0 7))
+        "a character inside the surrogate pair floors to the emoji")))
+
+(deftest crlf-lines-convert
+  (let [t "a\r\nb"]
+    (is (= {:line 1 :character 0} (rpc/bl->lsp t 2 1)) "line 2 is LSP line 1")))
+
+(deftest a-line-outside-the-document-clamps
+  ; A diagnostic position is data from another engine, and the engines do emit
+  ; 0 — typed/warn! for a warning with no node to point at, system.linear for a
+  ; body annotation without a line. `(dec 0)` used to index the line list at
+  ; -1, `get` answered nil, and `String.codepoints(nil)` raised out of didOpen.
+  (let [t "aa\nbb\ncc"]
+    (is (= {:line 0 :character 0} (rpc/bl->lsp t 0 1))
+        "line 0 is the first line, not an index off the list")
+    (is (= {:line 0 :character 2} (rpc/bl->lsp t 0 3))
+        "and its columns still count")
+    (is (= {:line 0 :character 1} (rpc/bl->lsp t -4 2))
+        "a negative line floors to the first, its column intact")
+    (is (= {:line 2 :character 0} (rpc/bl->lsp t 9 1))
+        "a line past the end clamps to the last")
+    (is (= {:line 0 :character 0} (rpc/bl->lsp t 1 0))
+        "a column before the first codepoint counts 0, not a negative take")))
+
+(deftest a-client-line-outside-the-document-has-no-text
+  (let [t "aa\nbb"]
+    (is (= {:line 1 :col 1} (rpc/lsp->bl t -1 0))
+        "a negative client line is the first column, not `get` at -1")
+    (is (= {:line 1 :col 1} (rpc/lsp->bl t "nope" 0))
+        "a `line` that is not a number has no inc either")
+    (is (= {:line 3 :col 1} (rpc/lsp->bl t 2 0))
+        "a line past the end keeps its own number — no node can be there")))
+
+;; ── lifecycle ──────────────────────────────────────────────────────────────
+
+(deftest initialize-advertises-capabilities
+  (let [res (init)
+        s (get res 0)
+        out (get res 1)
+        r (get (first out) "result")]
+    (is (:initialized? s) "the server is initialized")
+    (is (= true (get-in r ["capabilities" "hoverProvider"])))
+    (is (= true (get-in r ["capabilities" "documentSymbolProvider"])))
+    (is (= "beam-lisp" (get-in r ["serverInfo" "name"])))))
+
+(deftest requests-before-initialize-are-refused
+  (let [res (req (rpc/initial-state) 2 "textDocument/hover" {})
+        err (get (first (get res 1)) "error")]
+    (is (= -32002 (get err "code")) "ServerNotInitialized")))
+
+(deftest unknown-method-is-method-not-found
+  (let [res (init)
+        out (req (get res 0) 3 "foo/bar" {})
+        err (get (first (get out 1)) "error")]
+    (is (= -32601 (get err "code")))))
+
+(deftest shutdown-replies-null
+  (let [res (init)
+        out (req (get res 0) 4 "shutdown" {})]
+    (is (:shutdown? (get out 0)) "the flag is set")
+    (is (contains? (first (get out 1)) "result") "and null is a result")))
+
+(deftest unknown-notification-is-ignored
+  (let [res (init)
+        out (rpc/handle (get res 0)
+                        {"jsonrpc" "2.0" "method" "wat/ever" "params" {}})]
+    (is (= [] (get out 1)) "no reply to an unknown notification")))
+
+;; ── documents and features ─────────────────────────────────────────────────
+
+(deftest did-open-publishes-diagnostics
+  (let [res (open)
+        n (first (get res 1))]
+    (is (= "textDocument/publishDiagnostics" (get n "method")))
+    (is (= uri (get-in n ["params" "uri"])))
+    (is (contains? (get-in n ["params"]) "diagnostics"))))
+
+(deftest did-close-clears-diagnostics
+  (let [res (open)
+        out (rpc/handle (get res 0)
+                        {"jsonrpc" "2.0" "method" "textDocument/didClose"
+                         "params" {"textDocument" {"uri" uri}}})]
+    (is (nil? (get-in (get out 0) [:docs uri])) "the document is forgotten")
+    (is (empty? (get-in (first (get out 1)) ["params" "diagnostics"]))
+        "an empty publish clears the squiggles")))
+
+(deftest hover-returns-contents
+  (let [res (open)
+        out (req (get res 0) 5 "textDocument/hover"
+                 {"textDocument" {"uri" uri}
+                  "position" {"line" 2 "character" 19}})
+        v (get-in (first (get out 1)) ["result" "contents" "value"])]
+    (is (string? v) "hover answers a markdown string")
+    (is (pos? (count v)) "with content")
+    (is (nil? (index-of v "\u2205")) "not the nothing-here marker")))
+
+(deftest document-symbols-carry-kinds-and-ranges
+  (let [res (open)
+        out (req (get res 0) 6 "textDocument/documentSymbol"
+                 {"textDocument" {"uri" uri}})
+        syms (get-in (first (get out 1)) ["result"])]
+    (is (= 3 (count syms)) "the three defns")
+    (is (every? (fn [s] (= 12 (get s "kind"))) syms) "each is a Function")
+    (is (every? (fn [s] (contains? (get s "range") "start")) syms) "each has a range")
+    (is (some (fn [s] (= "double" (get s "name"))) syms))))
+
+(deftest proof-request-reaches-the-proof
+  (let [res (open)
+        out (req (get res 0) 7 "$/beamlisp/proof" {"uri" uri "fn" "double"})
+        r (get (wire (first (get out 1))) "result")]
+    (is (= "double" (get r "fn")))
+    (is (= true (get r "pure")) "double is proven pure")))
+
+;; ── regressions: the editor's actual wire shapes ─────────────────────────
+;;
+;; lsp-mode asks textDocument/codeAction on every post-command hook, with a
+;; RANGE (the spec's shape), never a `position`; and mid-edit text is often
+;; unbalanced, so every position feature must degrade to its empty result —
+;; the parse-error diagnostic already says why. Both bugs answered -32603 per
+;; keystroke; these tests pin the fixed behavior.
+
+(deftest code-action-takes-a-range
+  (let [res (open)
+        s (get res 0)
+        r (req s 40 "textDocument/codeAction"
+               {"textDocument" {"uri" uri}
+                "range" {"start" {"line" 0 "character" 0}
+                          "end" {"line" 0 "character" 0}}
+                "context" {"diagnostics" []}})
+        result (get-in (get r 1) [0 "result"])]
+    (is (some? result) "answers, with the spec's range shape")
+    (is (and (sequential? result) (empty? result)) "the answer is the (empty) action list")))
+
+(defn- u-each-feature-empty [s]
+  (doseq [[method nil?-expected] [["textDocument/hover" true]
+                                   ["textDocument/documentSymbol" false]
+                                   ["textDocument/codeAction" false]
+                                   ["textDocument/inlayHint" false]
+                                   ["textDocument/definition" true]]]
+    (let [r (req s 50 method
+                 {"textDocument" {"uri" uri}
+                  "position" {"line" 0 "character" 2}
+                  "range" {"start" {"line" 0 "character" 0}
+                            "end" {"line" 0 "character" 1}}})
+          out (first (get r 1))
+          result (get out "result")]
+      (is (nil? (get out "error"))
+          (str method " does not raise on unparseable text"))
+      (is (if nil?-expected
+            (nil? result)
+            (and (sequential? result) (empty? result)))
+          (str method " answers its empty result")))))
+
+(deftest unparseable-docs-degrade-every-feature-to-empty
+  (let [res (init)
+        s0 (get res 0)
+        res2 (rpc/handle s0 {"jsonrpc" "2.0" "method" "textDocument/didOpen"
+                              "params" {"textDocument" {"uri" uri "version" 1
+                                                         "text" "(defn f [x]\n  (let [y (+ x"}}})
+        s (get res2 0)
+        ;; the open publishes one parse-error diagnostic, not a raise
+        diag-notif (first (get res2 1))
+        diags (get-in diag-notif ["params" "diagnostics"])]
+    (is (some? (index-of (or (get (first diags) "message") "") "parse error"))
+        "didOpen answers a parse-error diagnostic")
+    (u-each-feature-empty s)))
+
+(deftest internal-error-names-the-method-and-the-raise
+  (let [r (rpc/internal-error 9 "textDocument/hover: boom")]
+    (is (= -32603 (get-in r ["error" "code"])))
+    (is (= "Internal error" (get-in r ["error" "message"]))
+        "the message stays the spec's constant category")
+    (is (= "textDocument/hover: boom" (get-in r ["error" "data"]))
+        "the client learns WHICH handler raised and why, from data")))
+
+(deftest a-positionless-diagnostic-publishes-instead-of-raising
+  ; The regression this file exists for: `typed/warn!` records a warning the
+  ; compiler could not place as line 0, and the FIRST such diagnostic took the
+  ; whole didOpen with it — the editor got -32603 and the server logged
+  ; "handler raised: textDocument/didOpen: no function clause matching in
+  ; String.codepoints/1". `warn!` is how typed records one, so the test records
+  ; one the same way and asks the protocol what it did with it. Last in the
+  ; file on purpose: typed's warning table is the engine's, not this test's, so
+  ; the record outlives the case.
+  (typed/warn! :positionless "positionless" nil '(x))
+  (let [; a source no other test analyzes, so the diagnostics memo cannot answer
+        ; for this document from before the injection
+        t "(ns other)\n(defn g [] 1)\n"
+        res (init)
+        out (rpc/handle (get res 0)
+                        {"jsonrpc" "2.0" "method" "textDocument/didOpen"
+                         "params" {"textDocument" {"uri" "file:///other.bl"
+                                                   "version" 1 "text" t}}})
+        diags (into [] (get-in (wire (first (get out 1))) ["params" "diagnostics"]))
+        mine (into [] (filter (fn [d] (String/ends_with? (get d "message" "") "positionless")) diags))]
+    (is (= 1 (count mine)) "the positionless diagnostic reached the wire")
+    (is (= {"line" 0 "character" 0} (get-in (first mine) ["range" "start"]))
+        "at the top of the document, where diagnostic->lsp already parks a missing line")))

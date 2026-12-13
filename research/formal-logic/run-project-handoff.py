@@ -19,14 +19,14 @@ for name, digest in kit_state['rendering_source_sha256'].items():
 for name in ['dossier/roster.bl', 'dossier/roster/model.bl', 'dossier/roster/view.bl', 'roster.css', 'roster.js']:
     assert sha(kit / name) == sha(Path('/home/othman/projects/enchanted-skills/bl-org-dossier/kit') / name)
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-paths = [Path(__file__), P / 'PROJECT.bl.org', P / 'render-project-handoff.bl', P / 'sdk-pin.json',
+paths = [Path(__file__), P / 'PROJECT.ec.org', P / 'render-project-handoff.bl', P / 'sdk-pin.json',
          P / 'src/formal/review-svg.bl', P / 'dossier-local.css']
 digests = {}
 for path in paths:
     name = str(path.relative_to(R))
     assert subprocess.check_output(['git', 'show', commit + ':' + name], cwd=R) == path.read_bytes()
     digests[name] = sha(path)
-links = sorted(set(re.findall(r'\[\[file:([^\]]+)\]', (P / 'PROJECT.bl.org').read_text())))
+links = sorted(set(re.findall(r'\[\[file:([^\]]+)\]', (P / 'PROJECT.ec.org').read_text())))
 for name in links: assert (P / name).is_file()
 write('source-pin.json', {'code_commit': commit, 'sdk_pin': pin, 'source_sha256': digests,
       'kit_state_sha256': sha(P / 'evidence/obligation-presentation/kit-state.json'),

@@ -39,7 +39,7 @@
                                  f {:tx tx :ts (quot (ec.kvm/now-ns) 1000000) :e e :a a :v v}]
                              (assoc j :tx tx :last f :facts (vec (take-last 500 (conj (:facts j) f)))))))]
     (when-let [dir (:state-dir @config)]
-      (try (ec.io.fs/append (str dir "/journal.edn") (str (pr-str (:last j)) "\n")) (catch e nil)))
+      (try (ec.io.files/append (str dir "/journal.edn") (str (pr-str (:last j)) "\n")) (catch e nil)))
     (:last j)))
 
 (defn next-id! []
@@ -247,12 +247,12 @@
 
 (defn load-templates! []
   (let [dir (str (:state-dir @config) "/templates")
-        [ok entries] (ec.io.fs/ls-stat dir)]
+        [ok entries] (ec.io.files/ls-stat dir)]
     (when (= ok :ok)
       (doseq [e entries]
         (let [meta (str dir "/" (:name e) "/meta.edn")]
-          (when (ec.io.fs/exists? meta)
-            (let [m (read-string (ec.io.fs/read meta))]
+          (when (ec.io.files/exists? meta)
+            (let [m (read-string (ec.io.files/read meta))]
               (swap! fleet assoc-in [:templates (:name m)] m))))))))
 
 ;; Build a template from Nix store paths in a child process.
@@ -269,7 +269,7 @@
                    {:template-name name
                     :fork-waiting (fn [snap ms]
                                     (let [m {:name name :snap snap :paths paths :warm warm :created (ec.kvm/now-ns)}]
-                                      (ec.io.fs/write (str out "/meta.edn") (pr-str m))
+                                      (ec.io.files/write (str out "/meta.edn") (pr-str m))
                                       (swap! fleet assoc-in [:templates name] m)
                                       (fact! name :template/ready snap)
                                       (log! "template" name "ready")))})))
@@ -506,7 +506,7 @@
 
 (defn start! [opts]
   (reset! config opts)
-  (doseq [d ["forks" "kept" "jobs" "templates"]] (ec.io.fs/mkdir-p (str (:state-dir opts) "/" d)))
+  (doseq [d ["forks" "kept" "jobs" "templates"]] (ec.io.files/mkdir-p (str (:state-dir opts) "/" d)))
   (load-templates!)
   (swap! fleet assoc :template (or (template-snap (:template-name opts)) (:template opts))
          :template-name (:template-name opts))

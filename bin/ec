@@ -5,17 +5,17 @@ set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
-BIN="${ENCHANT_NATIVE_BIN:-$ROOT/enchant-native/target/release/enchant-native}"
+BIN="${ENCHANT_NATIVE_BIN:-$ROOT/runtime/target/release/enchant-native}"
 
 if [ ! -x "$BIN" ]; then
   echo "ec: native binary not built yet at $BIN" >&2
-  echo "ec: build once with: cargo build --release --bin enchant-native --manifest-path $ROOT/enchant-native/Cargo.toml" >&2
+  echo "ec: build once with: cargo build --release --bin enchant-native --manifest-path $ROOT/runtime/Cargo.toml" >&2
   exit 1
 fi
 
 export ENCHANT_CLI_NAME="${ENCHANT_CLI_NAME:-ec}"
 # A system-wide environment may point to an unrelated installation.
 # Explicit --core still takes precedence.
-export ENCHANT_CORE_BL="$ROOT/priv/boot/core.bl"
+export ENCHANT_CORE="$ROOT/runtime/bootstrap/core.ec"
 
 exec "$BIN" "$@"

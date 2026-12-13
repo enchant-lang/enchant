@@ -133,7 +133,7 @@ for name, packaging in [('examples.json', 'nix'), ('portable-examples.json', 'po
                     else row['artifacts']['library'] is None, 'only Z3 selects the relocated library')
 qualified = [R / name for name in candidate['source_sha256']]
 qualified += [R / name for name in ('test/bl/system/formal_artifact_test.bl', 'test/bl/source_formal_artifact_test.bl')]
-qualified += [P / name for name in ('PACKAGED-WORKER.md', 'packaged-worker-check.bl', 'run', 'review', 'qualify-packaged-worker.py')]
+qualified += [P / name for name in ('PACKAGED-WORKER.ec.org', 'packaged-worker-check.bl', 'run', 'review', 'qualify-packaged-worker.py')]
 report = {'schema': 'enchant.formal.packaged-worker-qualification.v1', 'checkpoint': 32, 'sdk_pin': pin,
     'source': {'code_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip(),
                'sha256': {str(path.relative_to(R)): sha(path) for path in qualified}},

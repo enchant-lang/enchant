@@ -1,11 +1,11 @@
 //! Verify the installed libraries with the same reader and literate view as Smell.
 //! Quoted data, comments and strings are intentionally outside the call audit.
 #![allow(dead_code)]
-#[path = "../enchant-native/src/literate.rs"]
+#[path = "../runtime/src/literate.rs"]
 mod literate;
-#[path = "../enchant-native/src/reader.rs"]
+#[path = "../runtime/src/reader.rs"]
 mod reader;
-#[path = "../enchant-native/src/smell.rs"]
+#[path = "../runtime/src/smell.rs"]
 mod smell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,7 @@ fn walk(a: &reader::ReaderArena, s: &[u8], i: FormId, p: &str) {
                 if let Some(k) = kids.first() {
                     if let FormKind::Symbol(v) = a.forms[k.0 as usize] {
                         let head = a.slice_str(s, v);
-                        if head == "ec.lang.functions/apply" && kids.len() == 4 {
+                        if head == "ec.core.functions/apply" && kids.len() == 4 {
                             let pos = a.spans[kids[1].0 as usize];
                             let start = pos.start as usize;
                             if &s[start..start + pos.len as usize] == b":erlang" {

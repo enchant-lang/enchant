@@ -18,8 +18,8 @@ def digest(path):
 def inputs():
     return {str(path): digest(path) for path in [
         Path('scripts/datom-crash-check.py'), Path('scripts/datom-power-cut.py'),
-        Path('test/support/datom_crash_fsync.c'), Path('test/support/datom_root_crash.bl'),
-        *sorted(Path('test/fixtures/datom').glob('*')), Path('flake.lock')] if path.is_file()}
+        Path('tests/support/datom_crash_fsync.c'), Path('tests/support/datom_root_crash.bl'),
+        *sorted(Path('tests/fixtures/datom').glob('*')), Path('flake.lock')] if path.is_file()}
 
 
 def tree(root):
@@ -72,9 +72,9 @@ def main():
             before = json.loads(baseline.read_text())
         else:
             original.mkdir(parents=True)
-            evidence = json.loads(Path('test/fixtures/datom/legacy-root-v1.json').read_text())
+            evidence = json.loads(Path('tests/fixtures/datom/legacy-root-v1.json').read_text())
             for part in evidence['archives']:
-                archive = Path('test/fixtures/datom') / part['file']
+                archive = Path('tests/fixtures/datom') / part['file']
                 assert digest(archive) == part['sha256']
                 with tarfile.open(archive) as source:
                     source.extractall(original, filter='data')
@@ -84,7 +84,7 @@ def main():
             # starts, so this cannot flush any conversion or publication work.
             sync_fixture(parent)
         env = dict(os.environ, DATOM_CRASH_ROOT=str(parent), BL_DAEMON='off')
-        command = [args.candidate, '--cold', 'run', 'test/support/datom_root_crash.bl']
+        command = [args.candidate, '--cold', 'run', 'tests/support/datom_root_crash.bl']
         ack = parent / 'stopped'
         injected = dict(env, LD_PRELOAD=args.injector, DATOM_CRASH_JOB=str(parent / 'job'),
                         DATOM_CRASH_DESTINATION=str(parent / 'generation'),

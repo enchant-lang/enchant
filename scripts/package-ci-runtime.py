@@ -39,7 +39,7 @@ def package_store(store, destination):
 
 def package_runtime(root, destination, candidate=None):
     with tarfile.open(destination, "w:gz") as archive:
-        for relative in ("build", "priv/native", "priv/z3", "tooling/drop/target/release/drop-launcher"):
+        for relative in ("build", "priv/native", "priv/z3", "tools/drop/target/release/drop-launcher"):
             archive.add(root / relative, arcname=relative)
         if candidate is not None:
             archive.add(candidate, arcname=".bl/ci-candidate", recursive=False)

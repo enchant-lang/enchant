@@ -26,11 +26,11 @@ class RemoteCheck(unittest.TestCase):
     def test_file_rows_read_only_file_receipts(self):
         with tempfile.TemporaryDirectory() as temporary:
             receipts = Path(temporary)
-            rows = [{'file': 'test/bl/a_test.bl', 'status': 'passed'},
-                    {'file': 'test/bl/b_test.bl', 'status': 'failed', 'details': [{'message': 'x'}]},
+            rows = [{'file': 'tests/bl/a_test.bl', 'status': 'passed'},
+                    {'file': 'tests/bl/b_test.bl', 'status': 'failed', 'details': [{'message': 'x'}]},
                     {'type': 'process', 'identity': {}}]
             (receipts / 'files.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
-            self.assertEqual(['test/bl/a_test.bl', 'test/bl/b_test.bl'],
+            self.assertEqual(['tests/bl/a_test.bl', 'tests/bl/b_test.bl'],
                              [r['file'] for r in REMOTE.file_rows(receipts)])
             self.assertEqual([], REMOTE.file_rows(receipts / 'absent'))
 

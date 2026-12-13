@@ -1,6 +1,6 @@
 # Pinned prerequisites selected before starting a checkout VM.
 { pkgs, erlang, elixir, executor ? import ./command-executor.nix { inherit pkgs; },
-  root ? ../., includeDesktop ? builtins.pathExists (root + "/native/wry_webview/Cargo.toml"),
+  root ? ../., includeDesktop ? builtins.pathExists (root + "/packages/ui/native/wry_webview/Cargo.toml"),
   nativeProducts ? null, includeRecipes ? true }:
 let
   recipes = import ./artifact-platform.nix { inherit pkgs includeRecipes; commandExecutor = executor; };
@@ -11,7 +11,7 @@ let
     requestJson = builtins.toJSON {
       version = 1;
       crate = "wry_webview";
-      source = toString (root + "/native/wry_webview");
+      source = toString (root + "/packages/ui/native/wry_webview");
       abi = "beam-lisp-native-wry_webview-v1";
       target = "x86_64-linux";
     };

@@ -1,7 +1,7 @@
 #+title: Authenticated namespaces: five executable sets
 
 This is the language integration of the service-world prototype. All reusable
-code lives in priv/lib/auth and priv/lib/veritas/assurance.bl. Normal command
+code lives in runtime/support/auth and runtime/support/veritas/assurance.ec. Normal command
 startup reads :auth/imports and :auth/realms in env.bl, checks the provider, and
 installs ordinary namespace vars before compiling application code. No generated
 namespace source or application RPC wrapper is needed.

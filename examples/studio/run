@@ -20,7 +20,7 @@ if [[ "$main" = app && ! " ${args[*]} " =~ " --target " ]]; then
   args=(--target web --port 4167 "${args[@]}")
 fi
 cd "$root"
-export ENCHANT_CORE_BL="$root/priv/boot/core.bl"
+export ENCHANT_CORE_BL="$root/runtime/bootstrap/core.ec"
 if [[ "$main" = node && ${#args[@]} = 0 ]]; then args=(4188); fi
 export ENCHANT_EDIT_NO_EVAL=1
 export OMEGA_ROOT="${OMEGA_ROOT:-$HOME/projects/omega}"

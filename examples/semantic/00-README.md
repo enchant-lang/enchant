@@ -14,7 +14,7 @@ similarity is a query clause beside `:where` patterns.
 ## How to run
 
 ```
-bl run examples/semantic/01-embeddings.bl
+bl run examples/semantic/01-embeddings.ec
 ```
 
 Each file is self-contained and prints a narrated walk-through.

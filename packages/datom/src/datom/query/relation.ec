@@ -1,0 +1,346 @@
+; datom/query/relation.bl — a relation is a first-class citizen.
+;
+; ── The thesis ────────────────────────────────────────────────────────
+;
+; In this ecosystem a RELATION is not "a set of tuples". Three kinds already
+; exist and they were being treated as three unrelated mechanisms:
+;
+;   STORED    an attribute — `[?a :cites ?b]` — tuples live in the datom log,
+;             self-describing (:db/valueType…), indexed, time-travels.
+;   DERIVED   a rule — `(reachable ?a ?b)` — tuples are a least fixpoint,
+;             composes and recurses (see datom.query.fixpoint).
+;   COMPUTED  an analytic op — `(similar-to …)`, `(community …)` — tuples are
+;             produced by a function over the store.
+;
+; The COMPUTED ones were second-class: hardcoded in a `cond`, unable to appear
+; in a rule head, absent from the schema, unaskable ("what are you?"), one
+; direction only. This file makes a computed relation a FULL CITIZEN with every
+; dignity a stored attribute has. It is not "a k-NN cache" — it is the general
+; form of which stored/derived/computed are special cases.
+;
+; ── What a relation carries (the eight axes) ──────────────────────────
+;
+;   1 extension   where tuples come from      :stored | :derived | :computed
+;   2 schema      self-describing datoms       catalog-datoms → the log
+;   3 modes       bound/free access patterns   {:bf …, :bb …, :fb …}
+;   4 basis       a pure fn of the db value    provider takes `db` (as-of safe)
+;   5 maintenance behaviour under a delta       :recompute | :incremental
+;   6 provenance  why each tuple exists         optional extra output column
+;   7 cost        estimate for the planner      per-mode hint
+;   8 reads       which deltas are RELEVANT      set of attribute keywords
+;                 — the attributes a provider's answer depends on. The
+;                 delta axis: `maintenance` says HOW to update under a
+;                 change, `reads` says WHICH changes matter. A consumer
+;                 that prefilters commits (datom.watch's T2a walk) uses
+;                 it; so can a derived column's validity check. ABSENT ⇒
+;                 "reads everything". (BUG-100)
+;
+; ── The universal interface ───────────────────────────────────────────
+;
+; Every computed relation is one function:
+;
+;     (provider db mode bound args) → sequence of output tuples
+;        db     the immutable basis (retraction/as-of already applied)
+;        mode   which columns are bound — the ADORNMENT (:ff :bf :fb :bb…)
+;        bound  the set of already-bound entity values (nil = none) — this is
+;               what turns similar-to from generate into FILTER
+;        args   the literal operator arguments (attr, k, opts…)
+;
+; A stored attribute and a derived rule already implement the moral equivalent
+; (index lookup; fixpoint). Registering computed relations here makes them
+; speak the SAME interface, so the engine, the planner, magic-sets, and the
+; fixpoint cannot tell a computed edge from a stored one. That indistinguish-
+; ability is the whole payoff: `[?a :~similar ?b]` joins, recurses, reverses,
+; and introspects exactly like `[?a :cites ?b]`.
+
+(ns datom.query.relation (:require [reload.declaration :as declaration]
+                                  [datom.query.functions :as functions]))
+
+; Fixed SDK declarations are immutable data and named functions. They never
+; come from the mutable development Agent. The analytic adapter uses this SAME
+; table for its legacy registration,so builtin metadata cannot drift.
+(def BUILTINS
+ {'similar-to {:arity 2 :modes #{:bf :bb} :tags #{:semantic :embedding}
+               :doc "k nearest neighbours in an embedding column; bound entity ⇒ filter"
+               :callback "similar-provider"}
+  'cluster {:arity 2 :modes #{:bf} :tags #{:embedding}
+            :doc "k-means cluster id per entity over an embedding column" :callback "cluster-provider"}
+  'project-2d {:arity 3 :modes #{:bf} :tags #{:embedding}
+               :doc "PCA 2-D coordinate per entity over an embedding column" :callback "project-provider"}
+  'community {:arity 2 :modes #{:bf} :tags #{:graph}
+              :doc "label-propagation community id per entity over a ref graph" :callback "community-provider"}
+  'components {:arity 2 :modes #{:bf} :tags #{:graph}
+               :doc "connected-component id per entity over a ref graph" :callback "components-provider"}})
+
+(defn managed? [] (declaration/managed?))
+(defn- builtin [ident]
+ (when-let [spec (get BUILTINS ident)]
+  (let [reference (:callback spec)]
+   (merge {:ident ident :extension :computed :maintenance :recompute :provenance false}
+          (dissoc spec :callback)
+          {:provider (fn [db mode bounds args]
+                        (BeamLisp.Loader/ensure_loaded "datom.query.analytic")
+                        ((BeamLisp.Env/fetch_exact! "datom.query.analytic" reference) db mode bounds args))}))))
+(defn builtin-specs []
+ (into {} (map (fn [ident] [ident (builtin ident)]) (keys BUILTINS))))
+
+;; ── the provider registry (process-wide, load-populated) ────────────
+;;
+;; Provider FUNCTIONS are closures — they cannot live in the datom log (only
+;; their DESCRIPTION can, see catalog-datoms). So the runtime dispatch table
+;; is a named Agent, mirroring datom.conn's registry: registered by name so
+;; two processes racing to create it both reach the same one. `defrelation`
+;; forms run at namespace load and populate it once.
+
+(def REGISTRY :datom-relation-registry)
+
+(defn- registry
+  "The process-wide relation catalog Agent, created once by name."
+  []
+  (let [existing (ec.system.process/lookup REGISTRY)]
+    (if (= :undefined existing)
+      (let [started (Agent/start (fn [] {})
+                                 (to-list [(ec.core.collections.tuple/from-list (to-list [:name REGISTRY]))]))]
+        (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
+          (ec.core.collections.tuple/element-at-1 2 started)
+          (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 2 started))))
+      existing)))
+
+;; ── registration ────────────────────────────────────────────────────
+
+(defn register-relation!
+  "Register a COMPUTED relation under `ident` (a keyword). `spec` is a map:
+
+     :arity      total width of an output tuple, entity included   (required)
+     :extension  :computed (default; :stored/:derived are implicit for
+                 attributes and rules, not registered here)
+     :modes      set of supported adornments, e.g. #{:bf :bb :fb}  (default #{:bf})
+     :provider   (fn [db mode bound args] → tuples)                (required)
+     :maintenance :recompute (default) | :incremental
+     :index      for indexed relations: {:strategy :incremental | :exact
+                  :params {…} :rebuild {:tombstone-ratio r} :as-of :exact}.
+                  Presence of any strategy other than :exact marks the
+                  relation APPROXIMATE in the catalog (recall-bounded, not
+                  bit-identical) — askable: `which relations are approximate?`
+     :provenance boolean — does the last output column carry a `why`?
+     :cost       {mode → hint} rough per-mode cost for the planner
+     :reads      the attributes the provider's answer DEPENDS on, as a
+                 non-empty set/vector of attribute keywords (axis 8). A
+                 commit touching none of them cannot change this
+                 relation's output. A consumer that prefilters commits —
+                 `datom.watch`'s T2a attribute walk — treats a relation
+                 WITHOUT `:reads` as \"reads everything\": every commit is
+                 relevant. Declaring the axis is an optimisation; omitting
+                 it is always correct. (BUG-100)
+     :doc        human documentation
+
+   Returns `ident`. Idempotent per ident: a later registration replaces the
+   earlier (so reloading a namespace re-registers cleanly)."
+  [ident spec]
+  (declaration/require-development!)
+  (when (nil? (get spec :provider))
+    (throw (ex-info "register-relation!: :provider is required" {:ident ident})))
+  (when (nil? (get spec :arity))
+    (throw (ex-info "register-relation!: :arity is required" {:ident ident})))
+  (let [reads (get spec :reads)]
+    (when (and (some? reads)
+               (not (and (or (set? reads) (vector? reads))
+                         (seq (to-list reads))
+                         (every? keyword? (to-list reads)))))
+      (throw (ex-info "register-relation!: :reads must be a non-empty set or vector of attribute keywords"
+                      {:ident ident :reads reads}))))
+  (let [full (merge {:extension :computed
+                     :modes #{:bf}
+                     :maintenance :recompute
+                     :provenance false}
+                    (assoc spec :ident ident))]
+    (Agent/update (registry)
+      (fn [m]
+        (Process/put :datom_relation_generation (ec.system.process/make-ref))
+        (assoc m ident full)))
+    ident))
+
+;; ── lookup ──────────────────────────────────────────────────────────
+
+(defn relation
+ "One exact-generation computed spec,or the ordinary development catalogue."
+ [ident]
+ (if (functions/restricted?)
+  ;; An external query cannot invoke a development-registered provider, even
+  ;; one shadowing a builtin name. Builtins resolve their fixed SDK callback.
+  (or (builtin ident)
+      (when-let [custom (if (managed?) (declaration/lookup :relation ident)
+                         (Agent/get (registry) (fn [m] (get m ident))))]
+        (throw (ex-info "Computed provider is outside the closed query vocabulary"
+                 {:kind :query-function-refused :operation (str ident)}))))
+  (if (managed?) (or (declaration/lookup :relation ident) (builtin ident))
+   (Agent/get (registry) (fn [m] (get m ident))))))
+
+(defn computed? [ident] (some? (relation ident)))
+(defn idents []
+ (if (managed?) (vec (distinct (concat (keys BUILTINS) (keys (declaration/entries :relation)))))
+  (Agent/get (registry) (fn [m] (into [] (keys m))))))
+(defn all-specs []
+ (if (managed?) (mapv relation (idents))
+  (Agent/get (registry) (fn [m] (into [] (vals m))))))
+
+(defn stored-attributes-stamp
+ "Atomic absence evidence. Managed declarations are immutable graph data;
+  development retains its existing mutation-sensitive catalogue certificate."
+ [attrs]
+ (if (managed?)
+  (when (every? (fn [attr] (not (computed? attr))) attrs) (declaration/stamp))
+  (Agent/get (registry)
+    (fn [m]
+      (when (every? (fn [attr] (not (contains? m attr))) attrs)
+        (or (Process/get :datom_relation_generation)
+            (let [generation (ec.system.process/make-ref)]
+              (Process/put :datom_relation_generation generation)
+              generation)))))))
+
+;; ── mode inference (the adornment) ──────────────────────────────────
+;;
+;; The adornment (which columns arrived bound) is derived from a `bounds` map
+;; by `bounds-mode` (below). Column 0 is the ENTITY by convention (every
+;; analytic op emits `[e value…]`), column 1 the primary value. A relation
+;; declares which modes it supports; if the demanded mode is not supported it
+;; falls to :bf (generate) — the always-available default.
+
+(defn supported-mode
+  "The mode the relation will actually run for a demanded `mode`: the demanded
+   one if supported, else :bf (generate everything, let the engine filter)."
+  [spec mode]
+  (if (contains? (get spec :modes) mode) mode :bf))
+
+;; ── evaluation (the universal call) ─────────────────────────────────
+
+(defn bounds
+  "The known-column structure for a relation call: `{:e <entity-val|nil>
+   :v <value-val|nil>}`. A column is bound when the query already has a value
+   for it; nil means free. `:e` is the first (entity/from) column, `:v` the
+   second (value/to). This IS the adornment — the provider reads which slots
+   carry values and serves the matching access mode, and the values are right
+   here to seed a demand-driven (magic-sets) evaluation. `mode` is derived
+   from it, never passed separately."
+  [e-val v-val]
+  {:e e-val :v v-val})
+
+(defn bounds-mode
+  "The adornment keyword for a `bounds` map: entity column first, value second.
+   `{:e v :v nil}` → :bf, `{:e nil :v v}` → :fb, both → :bb, neither → :ff."
+  [bnds]
+  (keyword (str (if (some? (get bnds :e)) "b" "f")
+                (if (some? (get bnds :v)) "b" "f"))))
+
+(defn eval-relation
+  "Run a computed relation to its output tuples. This is the single entry the
+   engine uses for any registered relation, replacing the old per-op `cond`.
+
+     db     the basis
+     ident  the relation keyword
+     args   literal operator arguments (attr, k, opts…)
+     bnds   a `bounds` map `{:e <entity|nil> :v <value|nil>}` — what the query
+            already knows about each column. The provider reads it to pick a
+            mode AND to seed a demand-driven evaluation with the bound values.
+
+   The provider owns the semantics; this routes, derives the mode from `bnds`,
+   and coerces it to one the relation supports. A provider whose declared
+   `:modes` does not include the demanded one falls to :bf (generate; the
+   engine filters), so correctness never depends on a provider implementing a
+   mode it did not claim."
+  [db ident args bnds]
+  (let [spec (relation ident)]
+    (when (nil? spec)
+      (throw (ex-info "eval-relation: not a registered relation" {:ident ident})))
+    (let [mode (supported-mode spec (bounds-mode bnds))]
+      ((get spec :provider) db mode bnds args))))
+
+;; ── catalog as data (axis 2: relations describe relations) ──────────
+;;
+;; A relation's DESCRIPTION is emitted as ordinary datoms so the catalog is
+;; queryable like anything else — `[?rel :relation/extension :computed]`. The
+;; provider closure is NOT a datom (it cannot be), but everything about it that
+;; a program might reason over is. This is the same move datom makes with
+;; attributes: the schema is data in the same log as the facts.
+
+(defn catalog-datoms
+  "Every registered relation as a vector of catalog tuples
+   `[ident attribute value]`, ready to transact or to feed a query as a
+   relation-binding. Emits one tuple per describable facet:
+
+     [:~x :relation/ident      :~x]
+     [:~x :relation/extension  :computed]
+     [:~x :relation/arity      3]
+     [:~x :relation/mode       :bf]        (one per supported mode)
+     [:~x :relation/maintenance :recompute]
+     [:~x :relation/provenance false]
+     [:~x :relation/tag        :semantic]  (one per tag, if :tags present)
+     [:~x :relation/reads      :file/par]  (one per attribute, if :reads present)
+     [:~x :relation/doc        \"…\"]"
+  []
+  (reduce
+    (fn [acc spec]
+      (let [id (get spec :ident)
+            base [[id :relation/ident id]
+                  [id :relation/extension (get spec :extension)]
+                  [id :relation/arity (get spec :arity)]
+                  [id :relation/maintenance (get spec :maintenance)]
+                  [id :relation/provenance (get spec :provenance)]]
+            with-doc (if (get spec :doc)
+                       (conj base [id :relation/doc (get spec :doc)])
+                       base)
+            with-modes (reduce (fn [a m] (conj a [id :relation/mode m]))
+                               with-doc (into [] (get spec :modes)))
+            with-idx (let [strategy (get-in spec [:index :strategy])]
+                       (if (and (some? strategy) (not (= strategy :exact)))
+                         (conj (conj with-modes
+                                     [id :relation/index-strategy strategy])
+                               [id :relation/approximate true])
+                         with-modes))
+            with-tags (reduce (fn [a t] (conj a [id :relation/tag t]))
+                              with-idx (into [] (or (get spec :tags) [])))
+            with-reads (reduce (fn [a r] (conj a [id :relation/reads r]))
+                               with-tags (into [] (or (get spec :reads) [])))]
+        (into acc with-reads)))
+    []
+    (all-specs)))
+
+;; ── defrelation (the ergonomic surface) ─────────────────────────────
+
+(defmacro defrelation
+  "Declare a computed relation. Sugar over `register-relation!`.
+
+     (defrelation :~similar
+       {:arity 3
+        :modes #{:bf :bb :fb}
+        :tags #{:semantic}
+        :reads #{:doc/embedding}     ; optional: the commits its answer depends on
+        :doc \"k-NN semantic neighbours over :doc/embedding\"
+        :provider (fn [db mode bound args] …)})
+
+   Runs at namespace load, registering the relation process-wide. The keyword
+   `ident` becomes usable as a clause attribute `[?a :~similar ?b]` and as a
+   generating clause `[(:~similar …) [?a ?b]]` — same relation, two spellings,
+   because a computed relation is a full citizen.
+
+   It expands to a VALUE DEF, not a bare call, and that is load-bearing: an AOT
+   beam's `__bl_init__/0` replays a namespace's value defs but never a bare
+   top-level call, so `(register-relation! …)` written as a call registered from
+   source and was GONE from a built image — every query over the relation then
+   answered no rows, silently (measured 2026-10-01 in a consumer's PMS mirror:
+   `[?e :~stay/stays ?a ?v]` 63 rows from source, 0 after `bl build`). The same
+   trap `proc/extend-clause!` documents; the same cure. The ident must be a
+   literal keyword: it names the var this expansion defines."
+  [ident spec]
+  (when-not (keyword? ident)
+    (throw (ex-info (str "defrelation: the ident must be a literal keyword — got "
+                         (pr-str ident) ". It names the var this registration defines, so"
+                         " it has to be known when the form is compiled.")
+                    {:ident ident})))
+  (or (declaration/expand-relation! ident spec)
+  ;; the var name drops the `~` a computed relation's namespace carries (it is
+  ;; not a symbol character): `:~stay/stays` defines `__relation__stay__stays`
+  `(def ^:private ~(symbol (str "__relation__"
+                                (String/replace (str (or (namespace ident) "")) "~" "")
+                                "__" (String/replace (name ident) "~" "")))
+     (datom.query.relation/register-relation! ~ident ~spec))))

@@ -32,7 +32,7 @@
 
 (defn main []
   (let [listener (ec.kvm/vsock-listen 5000)]
-    (ec.io.fs/write "/run/relay-ready" "")
+    (ec.io.files/write "/run/relay-ready" "")
     (loop [streams {}]
       (let [ready (ec.os/poll (conj (vec (keys streams)) listener) 1000)
             next-streams (reduce pump streams ready)]

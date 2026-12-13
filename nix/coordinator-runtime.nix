@@ -42,7 +42,7 @@ in pkgs.runCommand "beam-lisp-foundry-coordinator-runtime" {} ''
   cp -a ${ledger}/. "$out/foundry/"
   chmod -R u+w "$out/foundry"
   mkdir -p "$out/foundry/bin" "$out/foundry/src/build"
-  cp ${../priv/build/build-environment.bl} "$out/foundry/src/build-environment.bl"
+  cp ${../packages/dev/bootstrap/build-environment.ec} "$out/foundry/src/build-environment.bl"
   cp ${./preparation-jobs.bl} "$out/foundry/bin/jobs.bl"
   cp ${./preparation-operation.bl} "$out/foundry/bin/preparation-operation.bl"
   mkdir -p "$out/foundry/bin/artifact"

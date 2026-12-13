@@ -1,12 +1,12 @@
 (ns studio.check
- (:require [ec.dev.source.flow :as flow] [enchant.editor.surface :as surface]
+ (:require [dev.source.flow :as flow] [enchant.editor.surface :as surface]
            [studio.atlas :as atlas] [enchant.editor.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
-           [ec.dev.source.history :as hist] [ec.data.history :as image] [ui.render.session :as live]
+           [dev.source.history :as hist] [ec.data.history :as image] [ui.render.session :as live]
            [ui.render.terminal :as tui] [ui.render.portable :as portable] [studio.spanned :as tm]))
 (defn check [label ok]
   (when-not ok (throw (str "FAILED " label)))
   (println "PASS" label))
-(def src (ec.io.fs/read "examples/studio/weekend.ec.org"))
+(def src (ec.io.files/read "examples/studio/weekend.ec.org"))
 (def s (d/initial nil src))
 (def basis (get-in s [:doc :basis]))
 (def session (live/create-session {:id :practice :init (fn [] s) :view app/view :on-event app/handle}))
@@ -43,22 +43,22 @@
 (check "Harness escape" (str/ends-with? (:src (d/event (assoc s :turn "* task\n#+begin_src enchant") [:append basis]))
                          "* steer\n * task\n,#+begin_src enchant\n"))
 (def file (str ".local/studio/" (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 8)) ".bl.org"))
-(ec.io.fs/write file src)
+(ec.io.files/write file src)
 (def saved (d/save! (d/insert-block (d/initial file src) "note")))
 (hist/close! (:hist saved))
-(def restored (d/initial file (ec.io.fs/read file)))
+(def restored (d/initial file (ec.io.files/read file)))
 (check "Resume saved edits" (and (get-in restored [:hist :durable?]) (= src (:src (d/restore restored :undo)))))
-(ec.io.fs/write file "external")
-(check "Save refuses external changes" (try (d/save! restored) false (catch _ (= "external" (ec.io.fs/read file)))))
+(ec.io.files/write file "external")
+(check "Save refuses external changes" (try (d/save! restored) false (catch _ (= "external" (ec.io.files/read file)))))
 (hist/close! (:hist restored))
-(ec.io.fs/rm file)
+(ec.io.files/rm file)
 (check "Harness cell ID" (str/includes? (:src (d/append-cell s)) "#+begin_src enchant :id c2"))
 (check "Comments protected" (empty? (d/proposals (d/project (str/replace src "(+ (* 12 150) 200)" "(+ (* 12 150) ; cost\n 200)")) "c1")))
 (check "Question control" (some? (app/view (d/insert-block s "ask"))))
-(doseq [path ["examples/dev/change-session.bl.org"
+(doseq [path ["examples/dev/change-session.ec.org"
               (str (ec.sys/env "TEAM_ROOT") "/docs/using-dossiers.bl.org")
               (str (ec.sys/env "DOSSIER_KIT") "/examples.bl.org")]]
-  (let [text (ec.io.fs/read path) st (d/initial nil text)]
+  (let [text (ec.io.files/read path) st (d/initial nil text)]
     (check path (and (some? (app/view st)) (= text (:src st))))))
 (def editing (app/handle s [:cell/open basis "c1"]))
 (check "Actual Enchant Edit screen" (and (:editor editing) (some? (app/view editing))))
@@ -67,7 +67,7 @@
 (check "Editor review" (and (:cell-review inspecting) (some? (app/view inspecting))))
 (check "Same document from editor or command" (= (:src promoted) (:src (app/handle inspecting [:cell/apply]))))
 
-(def garden (ec.io.fs/read "examples/studio/garden.ec.org"))
+(def garden (ec.io.files/read "examples/studio/garden.ec.org"))
 (def start (r/initial (atlas/catalog garden (d/project garden) "garden.ec.org")))
 (def status-id (some #(when (= "proposed" (:code %)) (:id %)) (:fields start)))
 (def mixed (-> start (r/event "field" status-id) (r/event "apply" "")))
@@ -110,7 +110,7 @@
 (check "New blocks follow file line endings"
   (str/includes? (r/document-source (flow/insert blank-start 0 "note" nil "a\nb"))
                  "#+begin_note\r\na\r\nb\r\n#+end_note\r\n"))
-(def pricing (r/initial (surface/plain (ec.io.fs/read "examples/enchant_edit/pricing.ec") "pricing.ec")))
+(def pricing (r/initial (surface/plain (ec.io.files/read "examples/enchant_edit/pricing.ec") "pricing.ec")))
 (def receipt (some #(when (= "receipt" (:name %)) (:id %)) (:outline (r/current pricing))))
 (def focused (assoc pricing :cursor receipt))
 (def request {:src (r/code focused) :node receipt :action ":struct/wrap-bracket"})

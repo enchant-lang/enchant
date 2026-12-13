@@ -1,0 +1,48 @@
+; Concrete HostEnv/Refs native tests: UNRUN; requires new coherent host floor.
+(ns proc.native-owned-start-test (:require [proc.task :as task]))
+(defn refused [action] (try (action) :unexpected-acceptance (catch _ :refused)))
+(defn pending [] (task/async-nolink (fn [] (receive :depart :departed))))
+(deftest actual-native-task-has-stable-original-transfer-receipt
+ (let [owner (ec.system.process/self) work (pending) pid (task/pid work)
+       a (BeamLisp.Env/native_process_start_evidence! pid owner)
+       b (BeamLisp.Env/native_process_start_evidence! pid owner)
+       first-receipt (first (:receipts a))]
+  (is (= a b))
+  (is (= pid (:child a)))
+  (is (= owner (:original-creator a)))
+  (is (= owner (:creator first-receipt)))
+  (is (ec.system.process/ref? (:ticket first-receipt)))
+  (is (ec.system.process/ref? (:lease-id first-receipt)))
+  ;; Birth attribution is not an executable registration capability.
+  (is (= {:status :cancelled}
+         (BeamLisp.Execution/invoke! (tuple :bl-execution pid (:lease-id first-receipt)) [])))
+  (is (nil? (:lease first-receipt)))
+  (ec.system.process/send pid :depart)
+  (is (= :departed (task/await work 10000)))
+  (is (= :refused (refused #(BeamLisp.Env/native_process_start_evidence! pid owner))))))
+(deftest raw-process-and-copied-task-map-cannot-manufacture-original-start
+ (let [owner (ec.system.process/self) ready (ec.system.process/make-ref)
+       raw (ec.system.process/start (fn [] (ec.system.process/send owner [:raw-ready ready (ec.system.process/self)])
+                                  (receive :depart :departed)))
+       work (pending) actual (task/pid work)]
+  (receive [:raw-ready seen pid] :when (and (= seen ready) (= pid raw)) :ready)
+  (is (= :refused (refused #(BeamLisp.Env/native_process_start_evidence! raw owner))))
+  (is (= :refused (refused #(BeamLisp.Env/native_process_start_evidence!
+                              (task/pid (assoc work :pid raw)) owner))))
+  (let [registration (BeamLisp.Execution/register! (fn [] :not-entered) [:Elixir.BeamLisp.Refs])]
+   (try
+    (is (= :refused (refused #(BeamLisp.Execution/prepare-start! registration raw (ec.system.process/make-ref)))))
+    (is (= :refused (refused #(BeamLisp.Execution/prepare-start! registration actual (ec.system.process/make-ref)))))
+    (finally (BeamLisp.Execution/close! registration))))
+  (ec.system.process/send raw :depart) (ec.system.process/send actual :depart)
+  (task/await work 10000)))
+(deftest wrong-original-owner-and-forged-ancestry-refuse
+ (let [owner (ec.system.process/self) work (pending) pid (task/pid work)
+       foreign (task/async-nolink (fn []
+                 ;; This is a genuine other native process, but not the original
+                 ;; creator. A caller marker cannot change the private receipt.
+                 (Process/put :"$ancestors" (list owner))
+                 (refused #(BeamLisp.Env/native_process_start_evidence! pid (ec.system.process/self)))))]
+  (is (= :refused (task/await foreign 10000)))
+  (is (= owner (:original-creator (BeamLisp.Env/native_process_start_evidence! pid owner))))
+  (ec.system.process/send pid :depart) (task/await work 10000)))

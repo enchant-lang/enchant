@@ -1,0 +1,60 @@
+(ns dev-overlay-scan-test (:require [bl.dev-overlay :as o]))
+
+;; U15: which checkout library sources a warm VM compiles over its SDK
+;; (`bl.dev-overlay/scan`), on scratch trees.
+
+(defn- tree []
+  (let [root (str (System/tmp_dir!) "/u15-scan-" (System/unique_integer (list :positive)))]
+    (doseq [d ["c/nix" "c/runtime/support/split" "c/runtime/library/vm" "s/lib/split" "s/std/vm"]] (File/mkdir_p! (str root "/" d)))
+    (File/write! (str root "/c/nix/dev-reload.json")
+      "{\"version\":1,\"roots\":[\"runtime/support\",\"runtime/library\"],\"extensions\":[\".bl\",\".bl.md\"],\"compiler\":[\"runtime/library/multi.ec\"],\"restart\":[\"runtime/library/vm\"]}")
+    (doseq [[rel text] [["lib/split/wire.bl" "w"] ["std/multi.bl" "m"] ["std/vm/session.bl" "s"] ["std/test.bl" "t"] ["lib/split/c.mjs" "c"]]]
+      (File/write! (str root "/c/priv/" rel) text) (File/write! (str root "/s/" rel) text))
+    root))
+
+(deftest unchanged-tree-has-nothing-to-do
+  (let [r (tree) p (o/policy (str r "/c"))]
+    (is (= {:changed [] :held {} :new []} (o/scan (str r "/c") (str r "/s") p)))))
+
+(deftest edits-are-sorted-into-reload-held-and-new
+  (let [r (tree) c (str r "/c") p (o/policy c)]
+    (File/write! (str c "/runtime/support/split/wire.ec") "w2")
+    (File/write! (str c "/runtime/library/test.ec") "tt")
+    (File/write! (str c "/runtime/library/multi.ec") "m2")
+    (File/write! (str c "/runtime/library/vm/session.ec") "s2")
+    (File/write! (str c "/runtime/support/split/c.mjs") "c2")
+    (File/write! (str c "/runtime/support/split/new.bl") "n")
+    (is (= {:changed ["runtime/support/split/wire.ec" "runtime/library/test.ec"]
+            :held {"runtime/library/multi.ec" :compiler "runtime/library/vm/session.ec" :restart}
+            :new ["runtime/support/split/new.bl"]}
+           (o/scan c (str r "/s") p)))))
+
+;; M4: a settled file is compared once; later scans stat it and reuse the
+;; verdict. An edit moves its stamp, so it is compared again, even at the same
+;; size; a file written within the racy window is compared on every scan.
+(deftest a-settled-file-is-read-once-and-an-edit-is-still-seen
+  (let [r (tree) c (str r "/c") s (str r "/s") p (o/policy c)
+        reads (tuple :Elixir.File :read! 1)
+        counted (fn [f]
+                  (erlang/trace_pattern reads true (list :local :call_count))
+                  (try (let [v (f)] [v (elem (erlang/trace_info reads :call_count) 1)])
+                    (finally (erlang/trace_pattern reads false (list :local :call_count)))))]
+    (do
+      (File/write! (str c "/runtime/support/split/wire.ec") "w2")
+      ;; settled: mtime and ctime whole seconds more than `racy-seconds` past
+      (Process/sleep 3100)
+      (let [[[found seen] n1] (counted #(o/scan-with c s p nil))
+            [[again seen2] n2] (counted #(o/scan-with c s p seen))]
+        (is (= ["runtime/support/split/wire.ec"] (:changed found)))
+        (is (= found again) "the reused verdicts are the same answer")
+        (is (< 0 n1) "the first scan compares bytes")
+        (is (= 0 n2) "a settled, unchanged tree is not read again")
+        (File/write! (str c "/runtime/support/split/wire.ec") "w")
+        (File/write! (str c "/runtime/library/test.ec") "T")
+        (let [[[edited _] n3] (counted #(o/scan-with c s p seen2))]
+          (is (= ["runtime/library/test.ec"] (:changed edited)) "a same-size edit and a revert are both seen")
+          (is (< 0 n3)))
+        (is (= (o/scan c s p) (first (o/scan-with c s p seen2))) "scan and scan-with agree")))))
+
+(deftest an-unchanged-generation-does-nothing
+  (is (nil? (o/sync! nil))))

@@ -1,0 +1,72 @@
+; bus.bl — one stream, independent demand, bounded lag.
+; Run: bl run examples/bus.ec
+
+(ns example.bus
+  (:require [proc.bus :as bus]
+              [proc.flow :as flow]
+            [proc.server]))
+
+(proc.server/defserver readings (bus (demand 4)))
+
+(defn check! [truth message data]
+  (when-not truth
+    (throw (ex-info message data))))
+
+(def parent (ec.system.process/self))
+(def b (start readings {:max-lag 3}))
+
+(def fast
+  (proc.flow/subscribe b :fast
+    (fn [event] (ec.system.process/send parent [:fast event]))
+    {:demand 1 :on-lag :block :max-lag 3}))
+
+(def slow
+  (proc.flow/subscribe b :slow
+    (fn [event]
+      (Process/sleep 40)
+      (ec.system.process/send parent [:slow event]))
+    {:demand 1 :on-lag :drop-oldest :max-lag 3}))
+
+(def fast-ref (monitor fast))
+(def slow-ref (monitor slow))
+
+; The fast subscriber's :block policy makes each publish wait if its queue is
+; full. The slow subscriber never blocks that publisher: its oldest queued
+; values are discarded once its private lag reaches three.
+(vec (map (fn [n] (proc.bus/publish b n)) (range 1 21)))
+(stop b)
+
+(defn collect [fast-events slow-events fast-done? slow-done? fast-monitor slow-monitor]
+  (if (and fast-done? slow-done?)
+    {:fast fast-events :slow slow-events}
+    (receive
+      [:fast event]
+      (collect (conj fast-events event) slow-events fast-done? slow-done? fast-monitor slow-monitor)
+
+      [:slow event]
+      (collect fast-events (conj slow-events event) fast-done? slow-done? fast-monitor slow-monitor)
+
+      [:DOWN down-ref :process _pid :normal]
+      :when (= down-ref fast-monitor)
+      (collect fast-events slow-events true slow-done? fast-monitor slow-monitor)
+
+      [:DOWN down-ref :process _pid :normal]
+      :when (= down-ref slow-monitor)
+      (collect fast-events slow-events fast-done? true fast-monitor slow-monitor)
+
+      (after 5000
+        (throw (ex-info "subscribers did not receive end-of-stream"
+                        {:fast-done fast-done? :slow-done slow-done?}))))))
+
+(def observed (collect [] [] false false fast-ref slow-ref))
+(def expected (vec (range 1 21)))
+
+(check! (= (:fast observed) expected)
+        "fast subscriber missed events"
+        {:expected expected :actual (:fast observed)})
+(check! (< (count (:slow observed)) (count expected))
+        "slow subscriber did not drop old events"
+        {:slow (:slow observed)})
+(println (str "fast saw all " (count (:fast observed)) " events"))
+(println (str "slow saw " (count (:slow observed)) " events: " (pr-str (:slow observed))))
+(println "drop-oldest fired; [:done] reached both subscribers")

@@ -1,0 +1,678 @@
+; build/selfbuild.bl — THE DROP BUILDS ITSELF (PLAN-108 W6).
+;
+; Run from inside a shipped drop, `self-build` reproduces that drop: it takes the
+; payload it is ALREADY RUNNING FROM, rebuilds every tier source into a fresh
+; tree, re-assembles the release, and seals it with the very launcher that is
+; running. The launcher's bytes are in the file `BL_BIN` names (measured: in a
+; packed drop the launcher exports the COMPOUND's own path), so recovering them is
+; a read of the first `offset` bytes — no Rust tool, no checkout, no Mix.
+;
+; ── The four stages, and why each is separate ──────────────────────────────
+;
+;   assemble   `Release/value(:beam_lisp)` — the apps the VM is running from —
+;              into a scratch tree, with `.rel`s, boot scripts and wrappers.
+;   compile    every tier source, STAGED first (see `staging-root`), into the new
+;              tree's app ebin; manifest and log go OUTSIDE the tree, because a
+;              release must carry no build state (measured: none of a release
+;              tree's 2,099 files is a log, manifest or lock).
+;   pack       the tree, sealed with the running launcher's own prefix bytes.
+;   verify     the new compound against its own trailer.
+;
+; Each stage is a function from a result map to a result map that does nothing
+; once one has failed, so a half-assembled tree is never presented as a drop.
+;
+; ── What it does NOT do, and says so ───────────────────────────────────────
+;
+; The compiler that rebuilds the tier sources is the one RUNNING — the payload's
+; own codegen. That is the bootstrap reality, and it is why the proof that matters
+; is the fixpoint gate (build with gen-N, then with gen-N+1, compare), not this
+; run. The shipped payload carries no Elixir sources either, so the substrate
+; stage compiles nothing and the result reports `:ex 0` rather than implying a
+; rebuild that did not happen.
+
+(ns selfbuild
+  (:require [release :as rel] [drop :as d] [build :as b] [substrate :as sub] [claim :as c]
+            [provenance :as prov] [build-plan :as bp] [build-image :as image] [seed] [app-resource :as ar]
+            [unit-store :as units]))
+
+(defn timed
+  "Log producer wall time without putting volatile measurements in artifacts."
+  [stage run]
+  (let [started (ec.core.time/monotonic-time :microsecond)]
+    (try (run)
+      (finally
+        (println (str "SDK-PHASE " (Jason/encode!
+          {:stage stage :elapsed-us (- (ec.core.time/monotonic-time :microsecond) started)})))))))
+
+(defn staging-root
+  "Where a self-build stages the sources it is about to compile.
+
+   FIXED, not per-run, and that is load-bearing: a beam embeds the path of the
+   source it was compiled from, so two generations would differ in every beam if
+   each staged somewhere new. Measured: gen-2 and gen-3 differed in 438 beams,
+   every one of them by the extraction path, before this existed.
+
+   A claim keeps two concurrent self-builds from sharing it (see `claim`)."
+  []
+  (Path/join (System/tmp_dir) "bl-selfbuild-src"))
+
+(defn running-root
+  "The root of the running image: the VM answers `<root>/lib/<app>-<vsn>` as the
+   app's lib dir, so the root is two levels up. Reported, so a self-build says
+   WHICH image it reproduced."
+  []
+  (Path/dirname (Path/dirname (rel/text (ec.core.functions/apply :code :lib_dir (list :beam_lisp))))))
+
+(defn- under?
+  "Whether `path` lies inside `dir`. Both are made absolute first; a trailing
+   separator on `dir` is what keeps `/a/bc` from reading as inside `/a/b`."
+  [path dir]
+  (String/starts_with? (Path/expand path) (str (Path/expand dir) "/")))
+
+(defn foreign-checkout
+  "The checkout in the current directory whose `priv/` is NOT the one this build
+   would stage, or nil when there is no such mismatch.
+
+   `self-build` stages `Tiers.priv_root()` — the payload it is RUNNING FROM — and
+   that is the right tree in exactly one situation: when the launcher IS the
+   checkout, as `bin/bl` makes it. `bin/bl` builds into `build/` and symlinks
+   `.bl/lib/beam_lisp-0.1.0/{ebin,priv}` at the tree, so `priv_root()` answers the
+   checkout and the staged sources are yours.
+
+   Run instead as a shipped DROP from inside a checkout — `./bl self-build` —
+   `priv_root()` answers the drop, so the build faithfully reproduces the drop it
+   is already running as, and it CANNOT absorb a line of what you are standing
+   in. Worse, it then reports the drop's staleness as defects in YOUR tree:
+
+     var ui.style.tokens/realize is not public   (the drop's copy predates the fix)
+     namespace not found: vm.index          (the drop predates the module)
+
+   Both name a file whose source is correct. That is the real cost of getting
+   this wrong: an hour spent reading your own code for a bug that is a stale
+   payload. So the mismatch is DETECTED and NAMED here, rather than staged and
+   misreported."
+  []
+  (let [cwd (System/cwd)
+        root (Path/expand (rel/text (BeamLisp.Tiers/priv_root)))]
+    (when (and (File/exists? (Path/join cwd "env.bl"))
+               (not (under? root cwd)))
+      {:cwd cwd :staged root})))
+
+(defn- app-dir
+  "`lib/<app>-<vsn>` inside the assembled tree."
+  [tree v app]
+  (let [info (first (filter (fn [a] (= app (:app a))) (:apps v)))]
+    (Path/join tree (str "lib/" (:app info) "-" (:vsn info)))))
+
+(defn- launcher-file
+  "Write the launcher to `out`.
+
+   Two shapes, one meaning. In a running DROP the launcher is the compound's own
+   first `offset` bytes, which its trailer states. In a CHECKOUT there is no
+   compound at all: `bin` is a stock launcher built by cargo from
+   `tools/drop`, which is exactly what `d/pack` documents that argument to be
+   ('a STOCK launcher binary (or, in a running drop, its own first `offset`
+   bytes)'). Copying is the whole operation — refusing a bare launcher was the
+   single thing that made a drop impossible to build without a drop to start
+   from."
+  [bin c out]
+  (if (nil? c)
+    (File/cp! bin out)
+    (File/write! out (d/read-slice bin 0 (:len (:launcher c)))))
+  out)
+
+(defn- local-os
+  "The release tag for the platform this VM runs on, as `drop` numbers them:
+   0 linux, 1 macos, 2 windows. Used when there is no compound to read a tag
+   from — see `launcher-file` for why that case exists."
+  []
+  (let [t (ec.core.functions/apply :os :type (list))]
+    (cond
+      (= :win32 (ec.core.collections.tuple/element-at-1 1 t)) 2
+      (= :darwin (ec.core.collections.tuple/element-at-1 2 t)) 1
+      :else 0)))
+
+(defn- failed? [acc] (not (:ok? acc)))
+
+(defn- with-error [acc msg]
+  (assoc acc :ok? false :errors (conj (vec (:errors acc)) msg)))
+
+(defn- do-assemble
+  "Stage 1: the release tree."
+  [acc v tree]
+  (if (failed? acc)
+    acc
+    (let [a (rel/assemble v tree {:drop? true})]
+      (if (:ok? a)
+        (assoc acc :stages (assoc (:stages acc) :assemble (:apps a)))
+        (reduce with-error acc (map (fn [e] (str "assemble: " e)) (:errors a)))))))
+
+(defn- do-reuse-floor
+  "Package the qualified compiler floor, then leave source tiers in place. The
+   library tiers are compiled by `do-library-compile` immediately after this
+   stage, so a fresh drop does not compile them on first use."
+  [acc tree v ebin]
+  (if (failed? acc)
+    acc
+    (let [root (Path/dirname (rel/text (BeamLisp.Tiers/priv_root)))
+          checked (seed/check {:root root})
+          manifest (BeamLisp.Bootstrap/manifest)
+          seed-dir (BeamLisp.Bootstrap/seed_dir)]
+      (if (not (and (:ok? checked) (BeamLisp.Bootstrap/key_matches? manifest)))
+        (with-error acc (str "compiler floor is not current: " (pr-str checked)))
+        (do
+          ;; Clear namespace outputs copied from a development image. Only the
+          ;; SHA-verified floor can be reused; all other namespaces use source.
+          (doseq [path (Path/wildcard (Path/join ebin "Elixir.BeamLisp.Ns.*.beam"))]
+            (File/rm! path))
+          (doseq [[file digest] (get manifest "modules")]
+            (let [bytes (File/read! (Path/join seed-dir file))]
+              (when (not= digest (Base/encode16 (crypto/hash :sha256 bytes) (list (tuple :case :lower))))
+                (throw (ex-info "compiler floor artifact digest mismatch" {:file file})))
+              (File/write! (Path/join ebin file) bytes)))
+          (File/rm (Path/join (Path/dirname ebin) "priv/sdk-code.term"))
+          (assoc acc :stages (assoc (:stages acc) :floor-reused (count (get manifest "modules")))))))))
+
+(defn- library-root
+  "Compiler-keyed persistent library workspace. Its shape is an application
+   release (`beam_lisp-0.1.0/{ebin,priv}`) because the CHILD VM resolves
+   `:code.priv_dir` through it: `priv` must be the source root for the tier
+   checks, and the ebin must be a real directory because the floor is installed
+   into it. Producer units, manifest and log survive release-tree cleanup;
+   the path stays stable throughout this compiler generation."
+  []
+  (Path/join (Path/join (Path/join (BeamLisp.AOTCache/dir) "sdk-build")
+                                   (BeamLisp.AOTCache/compiler_key)) "beam_lisp-0.1.0"))
+
+(defn unit-store-root
+  "Raw verified units exported by production for the next immutable SDK build."
+  [] (Path/join (library-root) "units"))
+
+(defn- path-string
+  "A code-path entry as a string. `:code.get_path/0` answers charlists."
+  [p]
+  (if (ec.core.types/binary? p) p (List/to_string p)))
+
+(defn- copy-entry!
+  "Copy a priv entry, directory or file."
+  [src dst]
+  (if (File/dir? src) (File/cp_r! src dst) (File/cp! src dst)))
+
+(defn- stage-library-root!
+  "Build the child VM's application root and copy the staged sources into it.
+
+   The CHILD compiles the library tiers, not this VM: this VM already has some
+   of those namespaces loaded, and recompiling a loaded namespace publishes a
+   different forwarder route and is refused. The child starts with only the
+   floor and the build driver loaded, exactly like the launcher's boot-tier
+   rebuild child.
+
+   `priv` receives the library tiers as copies (the tier checks hash source
+   bytes and relative paths) and every OTHER payload entry as a copy too — the
+   compiler key folds `priv/codegen.sources`, and the language loads NIFs from
+   `priv/native`; omitting either makes the staged tree a different generation
+   from the floor. `ebin` receives the running image's BEAMs so the floor can be
+   installed from the seed."
+  [root]
+  ;; Compiler-keyed outputs and their log survive disposable packaging.
+  ;; Only bootstrap inputs are replaced; they never overwrite producer units.
+  (c/clear! (Path/join root "priv") root)
+  (c/clear! (Path/join root "ebin") root)
+  (let [priv (Path/join root "priv")
+        ebin (Path/join root "ebin")
+        running (rel/text (BeamLisp.Tiers/priv_root))
+        running-ebin (Path/join (Path/dirname running) "ebin")
+        tiers (set (BeamLisp.Tiers/library_names))]
+    (File/mkdir_p! priv)
+    (File/mkdir_p! ebin)
+    (doseq [entry (to-list (File/ls! running))]
+      (let [src (Path/join running entry)]
+        (cond
+          (contains? tiers entry) (File/cp_r! src (Path/join priv entry))
+          (contains? #{"sdk-code.term" "image-metadata.term" ".claim" "parts"} entry) :ok
+          :else (copy-entry! src (Path/join priv entry)))))
+    (doseq [entry (to-list (File/ls! running-ebin))]
+      (when (or (String/ends_with? entry ".beam") (= entry "beam_lisp.app"))
+        (File/cp! (Path/join running-ebin entry) (Path/join ebin entry))))
+    (timed "prime-library-inputs" (fn []
+      (image/prime! priv (vec (BeamLisp.Tiers/sources priv))
+        (when-let [previous (System/get_env "BL_PREVIOUS_UNIT_STORE")]
+          (Path/join previous "source-parts")) 4)))
+    {:priv priv :ebin ebin}))
+
+(defn- library-program
+  "The child VM's program, as Elixir source. It installs the floor into its own
+   ebin, boots the language, and selects build/produce!'s prepared SDK profile.
+   The existing build log/cache and inventory writer remain the owners;
+   target initializers run only in the receiving image."
+  []
+  (Enum/join
+    (list " [stage, ebin, mpath, lpath, jobs, shadow, result, custody] = System.argv()"
+          "timed = fn stage, fun -> started = System.monotonic_time(:microsecond); try do fun.() after IO.puts(\"SDK-PHASE \" <> Jason.encode!(%{\"stage\" => stage, \"elapsed-us\" => System.monotonic_time(:microsecond) - started})) end end"
+          "{generation, {anchor, claim, record}} = :erlang.binary_to_term(Base.decode64!(custody), [:safe])"
+          "BeamLisp.LazyMemo.ensure_loaded!()"
+          "{:ok, generation_lease} = BeamLisp.LazyMemo.nif_file_lock(generation, true, false)"
+          "{:ok, workspace_lease} = BeamLisp.LazyMemo.nif_file_lock(anchor, true, false)"
+          "if File.read(claim) != {:ok, record}, do: raise(\"SDK workspace claim changed before child startup\")"
+          ":persistent_term.put(:bl_sdk_producer_custody, {generation_lease, workspace_lease})"
+          "timed.(\"child-install-floor\", fn -> BeamLisp.Bootstrap.install!(shadow) end)"
+          "timed.(\"child-boot\", fn -> BeamLisp.AOT.boot() end)"
+          ;; The producer refuses any root but the one this VM's code path
+          ;; names; say which two disagree, here, before any compilation.
+          "if BeamLisp.AOT.physical_sdk_path(BeamLisp.Tiers.priv_root()) != BeamLisp.AOT.physical_sdk_path(stage), do: raise(\"SDK child's code path names priv \" <> inspect(BeamLisp.Tiers.priv_root()) <> \", not the staged root \" <> stage)"
+          ":ok = timed.(\"child-load-build\", fn -> BeamLisp.Loader.ensure_loaded(\"build\") end)"
+          "run = BeamLisp.Env.fetch!(\"build\", \"produce!\")"
+          "select = BeamLisp.Env.fetch!(\"build\", \"namespace-sources\")"
+          "sources = :erlang.apply(select, [stage]) |> Enum.reject(&BeamLisp.AOT.floor_file?/1) |> Enum.reject(fn p -> String.ends_with?(p, \"-fixture.bl\") end)"
+          ;; A shard (BL_SDK_SHARD="i/k") compiles its share of the selection into
+          ;; its own unit store; see run-library-child!. Shares balance source
+          ;; bytes: largest first, each to the least-loaded shard (ties by index),
+          ;; so every child computes the same split from the same tree.
+          "sources = case System.get_env(\"BL_SDK_SHARD\") do nil -> sources; spec -> [i, k] = spec |> String.split(\"/\") |> Enum.map(&String.to_integer/1); sized = sources |> Enum.map(fn p -> {File.stat!(p).size, p} end) |> Enum.sort_by(fn {s, p} -> {-s, p} end); {buckets, _} = Enum.reduce(sized, {Map.new(0..(k - 1), &{&1, []}), Map.new(0..(k - 1), &{&1, 0})}, fn {s, p}, {b, l} -> j = Enum.min_by(0..(k - 1), &{l[&1], &1}); {Map.update!(b, j, &[p | &1]), Map.update!(l, j, &(&1 + s))} end); Enum.reverse(buckets[i]) end"
+          "r = timed.(\"child-produce\", fn -> :erlang.apply(run, [%{:\"log-path\" => lpath, :\"sdk-artifacts?\" => true, sources: sources, root: stage, out: ebin, manifest: mpath, jobs: String.to_integer(jobs), log: &IO.puts/1}]) end)"
+          "File.write!(result, :erlang.term_to_binary(Map.put(r, :sources, length(sources))))"
+          "System.halt(if Enum.count(r[:errors]) == 0, do: 0, else: 1)")
+    "\n"))
+
+(defn- shard-app-root
+  "A shard's application root, a sibling of `root` with `root`'s own name."
+  [root tag]
+  (Path/join (Path/join (Path/dirname root) (str "shard" tag)) (Path/basename root)))
+
+(defn- run-library-child-once!
+  "Run `library-program` in a CHILD VM, answering its result map.
+
+   The whole running code path is handed over (`-pa`, the parent's order
+   preserved), with the staged ebin prepended last so `:code.priv_dir` answers
+   the staged root. A crash is reported with the child's own output."
+  [root ebin scratch jobs env tag custody]
+  (let [exe "elixir"
+        result (Path/join scratch (str "library-result" tag ".term"))
+        manifest (Path/join root (str "library-manifest" tag))
+        logpath (Path/join root (str "library-build" tag ".log"))
+        ;; A shard installs the floor into its own copy of the staged ebin.
+        ;; OTP finds :code.priv_dir only through an ebin whose PARENT is named
+        ;; like the application (`beam_lisp-0.1.0`), so the shard is that same
+        ;; application shape: its own ebin beside a priv link to root/priv,
+        ;; which resolves to the same physical SDK source root.
+        shadow (if (= "" tag) (Path/join root "ebin")
+                 (let [dir (shard-app-root root tag)]
+                   (File/rm_rf! (Path/dirname dir)) (File/mkdir_p! dir)
+                   (File/cp_r! (Path/join root "ebin") (Path/join dir "ebin"))
+                   (File/ln_s! (Path/join root "priv") (Path/join dir "priv"))
+                   (Path/join dir "ebin")))
+        pa (ec.core.collections.seq/append (Enum/flat_map (Enum/reverse (code/get_path))
+                        (fn [p] (list "-pa" (path-string p))))
+                      (list "-pa" shadow))
+        args (ec.core.collections.seq/append (list "-e" (library-program) "--")
+                      (list (Path/join root "priv") ebin manifest logpath (Integer/to_string jobs) shadow result (:token custody)))
+        _ (File/rm result)
+        r (c/command! root exe (ec.core.collections.seq/append pa args)
+             {:cd root :into (IO/stream :stdio :line) :env env :follower (:follower custody)
+              :read-locks [(BeamLisp.AOTCache/generation_lock_path
+                            (Path/expand (BeamLisp.AOTCache/dir)) (BeamLisp.AOTCache/compiler_key))]})]
+    (if (File/exists? result)
+      (let [built (ec.data.bytes/term-decode (File/read! result))]
+        (if (pos? (count (:errors built)))
+          {:ok? false :errors (:errors built)}
+          {:ok? true :manifest (:manifest built) :built (:built built)
+           :compiled (:compiled built) :cached (:cached built) :sources (:sources built)}))
+      {:ok? false
+       :errors (list (str "library build failed (child exit " (elem r 1) "); see child output above"))})))
+
+
+(defn- previous-store-current?
+  "Whether the previous unit store was produced by this compiler for this
+   runtime, or for one whose floor executes the same code (N4c), so its units
+   are reusable and shard children would only restore. A unit that read the
+   floor's exact identity still recompiles in the single producer."
+  []
+  (let [previous (System/get_env "BL_PREVIOUS_UNIT_STORE")
+        f (when previous (Path/join previous "unit-index.json"))
+        index (when (and f (File/regular? f)) (Jason/decode! (File/read! f)))]
+    (boolean (and index
+      (units/reusable-index index (BeamLisp.AOTCache/compiler_key)
+        (Base/encode16 (BeamLisp.AOT/runtime_image_key) (list (tuple :case :lower)))
+        (units/library-runtime-key))))))
+
+(defn- shard-count
+  "BL_SDK_SHARDS when there is compilation to share: a store this compiler
+   produced is restored by the single producer alone, since shard children
+   would only boot and restore their slices. BL_SDK_SHARD_VERIFY always shards."
+  []
+  (let [v (System/get_env "BL_SDK_SHARDS")
+        k (if (and (string? v) (Regex/match? (Regex/compile! "^[1-9][0-9]?$") v)) (String/to_integer v) 1)]
+    (if (and (> k 1) (not= "1" (System/get_env "BL_SDK_SHARD_VERIFY")) (previous-store-current?)) 1 k)))
+
+(defn- link-tree!
+  "`dst` as hard links to `src`'s regular files (a copy where a link cannot go).
+   Unit stores are immutable once written: every writer unlinks before writing,
+   and a linked inode is read-only (`units/link-or-copy!`)."
+  [src dst]
+  (File/mkdir_p! dst)
+  (doseq [name (File/ls! src)]
+    (let [from (Path/join src name) to (Path/join dst name)]
+      (if (File/dir? from)
+        (link-tree! from to)
+        (units/link-or-copy! from to)))))
+
+(defn- merge-unit-stores!
+  "One unit store holding the previous store's units and every shard's, a
+   shard's unit replacing an older one. The index fields that decide reuse
+   (version, compiler, runtime) must agree across the shards."
+  [stores merged]
+  (File/rm_rf! merged)
+  (File/mkdir_p! (Path/join merged ".units"))
+  (let [indexes (keep (fn [store] (let [f (Path/join store "unit-index.json")]
+                                    (when (File/regular? f) [store (Jason/decode! (File/read! f))])))
+                      stores)
+        shard-heads (set (map (fn [[_ i]] [(get i "version") (get i "compiler") (get i "runtime")
+                                           (get i "library-runtime")]) (rest indexes)))]
+    (when (> (count shard-heads) 1)
+      (throw (ex-info "SDK shards disagree on their unit index identity" {:heads shard-heads})))
+    (let [units (reduce (fn [acc [store index]]
+                          (doseq [ns (keys (get index "units"))]
+                            (let [src (Path/join (Path/join store ".units") ns)
+                                  dst (Path/join (Path/join merged ".units") ns)]
+                              (when (File/dir? src) (File/rm_rf! dst) (link-tree! src dst))))
+                          (merge acc (get index "units")))
+                        {} indexes)
+          [_ head] (last indexes)]
+      (File/write! (Path/join merged "unit-index.json")
+        (Jason/encode! {"version" (get head "version") "compiler" (get head "compiler")
+                        "runtime" (get head "runtime") "library-runtime" (get head "library-runtime")
+                        "units" units}))
+      merged)))
+
+(defn- tree-bytes
+  "Relative path → bytes of every regular file under `dir`."
+  [dir]
+  (into {} (map (fn [f] [(Path/relative_to f dir) (File/read! f)])
+                (filter File/regular? (Path/wildcard (Path/join dir "**/*") (list (tuple :match_dot true)))))))
+
+(defn- verify-shard-units!
+  "The serial producer's units against the shards' merged store: each unit the
+   shards built must have exactly the serial build's files and bytes."
+  [r ebin merged]
+  (let [mine (Path/join ebin ".units") theirs (Path/join merged ".units")
+        differing (vec (keep (fn [ns]
+                               (when (File/dir? (Path/join mine ns))
+                                 (when-not (= (tree-bytes (Path/join mine ns)) (tree-bytes (Path/join theirs ns))) ns)))
+                             (sort (File/ls! theirs))))]
+    (println (str "SDK-SHARD-VERIFY " (Jason/encode! {:units (count (File/ls! theirs)) :differing (to-list differing)})))
+    (if (seq differing)
+      {:ok? false :errors [(str "sharded units differ from the serial build: " (Enum/join (take 20 differing) ", "))]}
+      r)))
+
+(defn- run-library-child!
+  "The library producer. With BL_SDK_SHARDS=k > 1, k shard children first
+   compile disjoint k-ths of the sources into their own unit stores, in
+   parallel, each reusing the previous store as usual; their stores are merged
+   with the previous one; then the ordinary single producer runs over every
+   source with the merged store as its previous store, so each unit is a
+   verified reuse, and assembly, verification and custody are unchanged.
+
+   BL_SDK_SHARD_VERIFY=1 qualifies sharding: the shards reuse nothing and
+   compile every unit, the producer restores the previous qualified store as
+   usual, and every unit the shards built must equal its bytes."
+  [root ebin scratch jobs]
+  (let [k (shard-count)
+        ;; The workspace claim belongs to this process: compute the custody the
+        ;; children follow here, before any shard task runs in another process.
+        follower (c/follower-context root)
+        custody {:follower follower
+                 :token (Base/encode64 (ec.data.bytes/term-encode
+                          (tuple (BeamLisp.AOTCache/generation_lock_path (Path/expand (BeamLisp.AOTCache/dir))
+                                   (BeamLisp.AOTCache/compiler_key)) follower)))}]
+    (if (= 1 k)
+      (run-library-child-once! root ebin scratch jobs (list) "" custody)
+      (let [previous (System/get_env "BL_PREVIOUS_UNIT_STORE")
+            verify? (= "1" (System/get_env "BL_SDK_SHARD_VERIFY"))
+            shard-outs (mapv (fn [i] (str ebin "-shard-" i)) (range k))
+            results (mapv #(Task/await % :infinity)
+                          (mapv (fn [i]
+                                  (Task/async
+                                    (fn [] (run-library-child-once! root (nth shard-outs i) scratch 1
+                                             ;; a shard's own fresh store as its previous one: nothing to reuse
+                                             (cons (tuple "BL_SDK_SHARD" (str i "/" k))
+                                                   (if verify? (list (tuple "BL_PREVIOUS_UNIT_STORE" (nth shard-outs i))) (list)))
+                                             (str "-shard-" i) custody))))
+                                (range k)))
+            failed (filter #(not (:ok? %)) results)]
+        (if (seq failed)
+          {:ok? false :errors (mapcat :errors failed)}
+          (let [merged (merge-unit-stores! (concat (if (and previous (not verify?)) [previous] []) shard-outs)
+                                           (Path/join scratch "merged-unit-store"))
+                r (run-library-child-once! root ebin scratch jobs
+                    (if verify? (list) (list (tuple "BL_PREVIOUS_UNIT_STORE" merged))) "" custody)
+                r (if (and verify? (:ok? r)) (verify-shard-units! r ebin merged) r)]
+            (doseq [i (range k)] (File/rm_rf! (nth shard-outs i)) (File/rm_rf! (Path/dirname (shard-app-root root (str "-shard-" i)))))
+            (println (str "SDK-SHARDS " (Jason/encode! {:shards k :verify verify? :compiled (to-list (map :compiled results))})))
+            r))))))
+(defn complete-library-inventory
+  "Include SDK library units already owned by the authenticated floor. They
+   are deliberately excluded from recompilation, but still belong to the SDK
+   image's ownership inventory. Boot/compiler units keep their seed authority."
+  [manifest root ebin]
+  (reduce
+    (fn [out source]
+      (let [ns (BeamLisp.Loader/declared_ns (BeamLisp.Loader/read_source source))
+            shim (BeamLisp.Emit/module_for ns)
+            path (Path/join ebin (str (Atom/to_string shim) ".beam"))
+            bytes (File/read! path)
+            attrs (Keyword/get (elem (elem (beam_lib/chunks bytes (list :attributes)) 1) 1) :attributes)
+            members (BeamLisp.AOT/normalized_attribute attrs :bl_aot_unit_members)]
+        (when-not (and (tuple? members) (= 2 (ec.core.collections.tuple/size members))
+                       (= :members (elem members 0)) (ec.core.types/list? (elem members 1)))
+          (throw (ex-info "SDK floor library has no complete emitting unit" {:source source})))
+        (assoc out source {:modules (vec (cons shim (elem members 1)))})))
+    manifest
+    (filter (fn [source] (and (BeamLisp.AOT/floor_file? source)
+                             (not (BeamLisp.Tiers/boot_source? source root))))
+            (BeamLisp.Tiers/sources root))))
+
+(defn- do-library-compile
+  "Stage 2a: compile the shipped library namespaces into the payload ebin.
+
+   A release drop carries the compiler floor as BEAMs but the std/lib/compat/
+   build tiers as SOURCE. Without this stage the first `bl run` on a fresh
+   machine pays to compile every library namespace it touches; the release
+   build already has the sources and the right compiler, so it pays that cost
+   once, here. The manifest and log stay in the producer workspace (a release carries no
+   build state). `precompiled.term` indexes complete library units, while
+   `sdk-code.term` authenticates their executable ownership for managed actors
+   and live upgrades. Both belong in the payload; a scratch-only attestation
+   makes precompiled SDK classes unusable once the build directory is gone.
+   The floor owns its boot sources and `std/multi.bl`; rebuilding either here would
+   replace the exact bytes authenticated by the floor manifest.
+
+   Test FIXTURES (`*-fixture.bl`) are not precompiled: they are inputs to tests,
+   loaded on demand by the test that names them, and one of them
+   (`std/reload/macro-origin-fixture.bl`) does not compile under `bl build` at
+   all today (a pre-existing `Rt/nth` failure, reproducible in a checkout). A
+   release must not fail its own build over a test input."
+  [acc scratch ebin jobs]
+  (if (failed? acc)
+    acc
+    (BeamLisp.AOTCache/with_generation (BeamLisp.AOTCache/compiler_key)
+     (fn []
+      (let [root (library-root) ours (c/owned? root)
+            acquired (if ours {:ok? true} (c/acquire! root "SDK producer"))]
+       (if-not (:ok? acquired)
+        (with-error acc (str "SDK workspace held by " (pr-str (:held acquired))))
+        (try
+         (let [outputs (Path/join root "units")
+          payload (do (timed "stage-library" (fn [] (stage-library-root! root))) ebin)
+          r (timed "library-producer" (fn [] (run-library-child! root outputs scratch jobs)))]
+      (if-not (:ok? r)
+        (reduce with-error acc (map (fn [e] (str "build: " e)) (:errors r)))
+        (let [source-root (Path/join root "priv")
+              inventory (timed "assemble-library-image" (fn []
+                          (image/assemble! (:manifest r)
+                            (complete-library-inventory (:manifest r) source-root payload)
+                            source-root outputs payload
+                            (Path/join (Path/dirname payload) "priv/sdk-code.term")
+                            (Path/join (Path/dirname payload) "priv/precompiled.term") jobs)))]
+          (assoc acc :built (:built r) :compiled (:compiled r) :cached (:cached r)
+                     :stages (assoc (:stages acc) :sources (:sources r)
+                                    :sdk-code-modules inventory)))))
+         (finally (when-not ours (c/release! root))))))))))
+
+(defn- do-app
+  "Stage 2b: rewrite `beam_lisp.app` AFTER every payload beam exists.
+
+   A release's `.app` is its module inventory; an entry missing from it is a
+   module a release cannot start. `do-assemble` copies the running image's app,
+   which names the boot floor but none of the library beams compiled here."
+  [acc v ebin]
+  (if (failed? acc)
+    acc
+    (do
+      (ar/write! (Path/join ebin "beam_lisp.app") "beam_lisp" (:vsn v)
+                 (ar/modules-in ebin) (rel/spec-of :beam_lisp :applications)
+                 (rel/spec-of :beam_lisp :mod))
+      (assoc acc :stages (assoc (:stages acc) :app-modules (count (ar/modules-in ebin)))))))
+
+(defn- do-prime
+  "Stage 2a: parse the tier sources once and ship the result in the drop.
+
+   A cold `bl` boots a drop whose beams are fresh and whose sources it has never
+   parsed, and the freshness gate parses every source of a namespace's require
+   closure to prove that (measured: 14-19 s of a 15 s start). The parse is a pure
+   function of the bytes, so it is done HERE, where the sources are already in
+   hand, into `priv/parts/<build-key>/` of the tree being sealed
+   (`build-plan/prime!`). The result is keyed by the generation this toolchain
+   computes, so a payload read by another toolchain finds a different directory
+   and parses, never misreads."
+  [acc tree v]
+  (if (failed? acc)
+    acc
+    (let [priv (Path/join (app-dir tree v :beam_lisp) "priv")
+          n (timed "prime-source-parts" (fn [] (image/prime! priv (vec (BeamLisp.Tiers/sources priv))
+                                         (Path/join (library-root) "priv") 4)))
+          native (timed "prime-native-declarations" (fn [] (BeamLisp.AOT/prime_native_declarations! priv)))
+          ;; The seed proofs a VM would otherwise derive from bytes it already
+          ;; shipped. Sealed beside them; an immutable image reuses the rows and
+          ;; a checkout or writable drop keeps decoding (AOT/seed_metadata_table).
+          seeds (timed "prime-seed-metadata" (fn [] (BeamLisp.AOT/prime_seed_metadata! priv)))
+          ;; K1: the image units' decoded metadata, sealed the same way (rows
+          ;; for `sdk-code.term`). Guarded: a floor without the producer
+          ;; function seals nothing and every reader decodes as before.
+          images (timed "prime-image-metadata"
+                   (fn [] (when (ec.core.functions/exported? :Elixir.BeamLisp.AOT :prime_image_metadata! 1)
+                            (when (File/regular? (Path/join priv "sdk-code.term"))
+                              (BeamLisp.AOT/prime_image_metadata! priv)))))]
+      (assoc acc :stages (assoc (:stages acc) :primed n :primed-native-declarations native
+                                     :primed-seed-metadata seeds :primed-image-metadata images)))))
+
+(defn source-provenance
+  "Where the sources this build stages came from. A checkout run through
+   `bin/bl` stages the checkout (`BL_ROOT`), so its git state is collected
+   there, uncommitted files included. A drop rebuilding itself has no checkout:
+   it reproduces the sources its payload came from, so it carries that
+   payload's provenance VERBATIM. Restamping it (a new build time, a new host)
+   would make every generation differ in one file, and the fixpoint gate
+   (gen-2 == gen-3, byte for byte) exists to catch exactly that."
+  []
+  (let [checkout (System/get_env "BL_ROOT")
+        running (rel/text (BeamLisp.Tiers/priv_root))]
+    (if (and (some? checkout) (under? running checkout))
+      (prov/collect checkout)
+      (or (prov/read (running-root)) (prov/collect (running-root))))))
+
+(defn- do-stamp
+  "Stage 2b: write `BUILD_INFO.bl` at the tree's root, so the drop can say
+   where it came from without being unpacked by anyone but its own launcher."
+  [acc tree info]
+  (if (failed? acc)
+    acc
+    (do (prov/write! tree info)
+        (assoc acc :provenance info))))
+
+(defn- do-pack
+  "Stage 3: seal the tree with the launcher we are running as."
+  [acc tree bin c out os scratch]
+  (if (failed? acc)
+    acc
+    (let [p (d/pack tree (launcher-file bin c (Path/join scratch "launcher")) out os)]
+      (if (:ok? p)
+        (assoc acc :os os :offset (:offset p) :len (:len p) :sha (:sha p))
+        (reduce with-error acc (map (fn [e] (str "pack: " e)) (:errors p)))))))
+
+(defn- do-verify
+  "Stage 4: the new compound must pass its own check."
+  [acc out]
+  (if (failed? acc)
+    acc
+    (let [vf (d/verify out)]
+      (if (:ok? vf)
+        (assoc acc :stages (assoc (:stages acc) :verify true))
+        (with-error acc (str "the new compound does not verify: " (:expected vf)
+                             " vs " (:actual vf)))))))
+
+(defn- produce! [opts seal?]
+  (when (contains? opts :reuse-floor?)
+    (throw (ex-info "Compiler production belongs to the qualified compiler artifact" {})))
+  (let [out (rel/text (:out opts))
+        scratch (rel/text (or (:scratch opts) (Path/join (System/tmp_dir) "bl-selfbuild")))
+        bin (some-> (:bin opts) rel/text)
+        c (if (some? bin) (d/compound bin) nil)
+        tree (Path/join scratch "tree")
+        stage (staging-root)
+        base {:ok? true :out out :tree tree :built 0 :ex 0 :errors []
+              :running-root (running-root)
+              :stages {:assemble 0 :sources 0 :verify false}}]
+    (cond
+      ;; Checked BEFORE the claim, so a misdirected run never takes one: the
+      ;; answer is already known, and a held staging root would be released a
+      ;; line later anyway.
+      (some? (foreign-checkout))
+      (with-error base
+        (str "this build would stage " (:staged (foreign-checkout))
+             ", which is not the checkout you are standing in ("
+             (:cwd (foreign-checkout) ) "). \"bl self-build\" reproduces the payload"
+             " it is RUNNING FROM, so a drop cannot rebuild a checkout — every"
+             " error it reports would be the drop's staleness, not your source."
+             " Run it through the checkout's own launcher instead:"
+             " ./bin/bl self-build --bin ./bl --out ./bl-new"))
+
+      (some? bin)
+      (let [ours (c/owned? stage) acquired (if ours {:ok? true} (c/acquire! stage bin)) other (:held acquired)]
+       (if (not (:ok? acquired))
+        (with-error base (str "another self-build holds the staging root " stage
+                              " (pid " (:pid other) ", since " (:at other) ")"))
+        (do (try
+              (let [v (rel/value :beam_lisp)
+                    ; `:os` is the SOURCE drop's tag when there is a source drop,
+                    ; and this machine's own tag when there is not (a checkout).
+                    os (or (:os opts) (:os (:trailer c)) (local-os))
+                    jobs (or (:jobs opts) 4)
+                    ebin (Path/join (app-dir tree v :beam_lisp) "ebin")]
+                (File/rm_rf! tree)
+                (File/mkdir_p! tree)
+                (let [assembled (timed "assemble-runtime" (fn [] (do-assemble base v tree)))
+                      floor (timed "reuse-floor" (fn [] (do-reuse-floor assembled tree v ebin)))
+                      library (timed "library" (fn [] (do-library-compile floor scratch ebin jobs)))
+                      application (timed "application-resource" (fn [] (do-app library v ebin)))
+                      primed (timed "prime-freshness" (fn [] (do-prime application tree v)))
+                      assembled (timed "provenance" (fn [] (do-stamp primed tree (or (:provenance opts) (source-provenance)))))]
+                  (if seal?
+                    (-> assembled (do-pack tree bin c out os scratch) (do-verify out))
+                    assembled)))
+              (finally (when-not ours (c/release! stage)))))))
+
+      :else
+      (with-error base
+                  (str "no launcher: pass --bin PATH (a stock launcher, e.g. "
+                       "tools/drop/target/release/drop-launcher) or run from a "
+                       "drop, whose BL_BIN names the compound to re-seal")))))
+
+(defn assemble!
+  "Assemble the complete release tree through the same qualified floor and
+   incremental library producer. The caller owns sealing and verification."
+  [opts] (produce! opts false))
+
+(defn run
+  "Build and verify a drop from the running image. Options are :out, :scratch,
+   :bin, :os and :jobs. The result includes :tree, :built, :sha and :stages."
+  [opts] (produce! opts true))

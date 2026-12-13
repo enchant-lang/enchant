@@ -125,10 +125,10 @@
     :else (repeat-str n " ")))
 
 (defn safe-ls [dir]
-  (try [:ok (ec.io.fs/ls dir)] (catch e [:error (str e)])))
+  (try [:ok (ec.io.files/ls dir)] (catch e [:error (str e)])))
 
 (defn safe-read-lines [path]
-  (try (ec.io.fs/read-lines path) (catch e nil)))
+  (try (ec.io.files/read-lines path) (catch e nil)))
 
 (defn safe-cmd [prog args opts]
   (try (ec.sys/cmd prog args opts) (catch e ["" -1])))
@@ -600,7 +600,7 @@
     :else                    11))
 
 (defn format-time [mtime now-s time-style]
-  (let [[st dt] (ec.lang.time/from-unix mtime :second)]
+  (let [[st dt] (ec.core.time/from-unix mtime :second)]
     (if (not= st :ok)
       "            "
       (let [yr (:year dt)
@@ -635,8 +635,8 @@
 
 (defn stat-entry [path name opts]
   (let [res (if (:dereference opts)
-              (ec.io.fs/stat path)
-              (ec.io.fs/lstat path))]
+              (ec.io.files/stat path)
+              (ec.io.files/lstat path))]
     (if (= (first res) :error)
       {:error (second res) :path path :name name}
       (let [m (second res)
@@ -645,10 +645,10 @@
             exec? (and (= ftype :regular) (not= 0 (bit-and mode 73)))
             is-link? (= ftype :symlink)
             link-target (when (and is-link? (:need-link-target? opts))
-                          (let [rl (ec.io.fs/read-link path)]
+                          (let [rl (ec.io.files/read-link path)]
                             (when (= (first rl) :ok) (second rl))))
             target-stat (when (and is-link? (:check-links? opts))
-                          (ec.io.fs/stat path))
+                          (ec.io.files/stat path))
             broken-link? (and is-link? (some? target-stat) (= (first target-stat) :error))
             link-is-dir? (and is-link?
                               (some? target-stat)
@@ -821,7 +821,7 @@
 (defn git-code-for [git-info path]
   (if (nil? git-info)
     "--"
-    (let [abs (ec.io.fs/expand-path path)
+    (let [abs (ec.io.files/expand-path path)
           st (get (:statuses git-info) abs)]
       (if (nil? st) "--" st))))
 
@@ -904,7 +904,7 @@
 
 (defn read-dir-entries [dir opts]
   (let [all? (or (:all opts) (:almost-all opts))
-        res (ec.io.fs/ls-stat dir {:dereference (:dereference opts)
+        res (ec.io.files/ls-stat dir {:dereference (:dereference opts)
                                 :read-links (:need-link-target? opts)
                                 :check-links (:check-links? opts)
                                 :all all?
@@ -1529,7 +1529,7 @@
                :groups (if (and need-ids? (not (:numeric-ids opts)) (or (:show-group opts) json?))
                          (load-id-table "/etc/group")
                          {})
-               :now-s (if long? (ec.lang.time/unix-now :second) 0)}
+               :now-s (if long? (ec.core.time/unix-now :second) 0)}
           paths (:paths opts)
           total-errs
           (cond
@@ -1556,7 +1556,7 @@
                             (recur (inc i)
                                    (conj acc (entry->json-map e ctx (when (:git opts) (load-git-status "."))))
                                    errs))))))]
-              (println (ec.data.codec.json/encode items))
+              (println (ec.data.json/encode items))
               errs)
 
             ;; Tree mode

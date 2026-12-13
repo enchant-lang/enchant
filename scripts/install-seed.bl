@@ -33,7 +33,7 @@
     (throw (ex-info "Generated floor inventory or source identity is inconsistent" {})))
    ;; A matching compiler key alone cannot detect runtime-only host drift.
    ;; Use the existing complete source-floor judge before publishing any bytes.
-   (BeamLisp.Env/add_search_path (str root "/priv/build"))
+   (BeamLisp.Env/add_search_path (str root "/packages/dev/bootstrap"))
    (BeamLisp.Loader/ensure_loaded "seed")
    (let [checked (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! "seed" "check")
                    (list {:root root :out source}))]
@@ -49,7 +49,7 @@
                               [name bytes])) declared))
          publish (fn [name bytes]
                    (let [path (str destination "/" name)
-                         temporary (str path ".installing-" (ec.runtime.system/unique-id (list :positive)))]
+                         temporary (str path ".installing-" (ec.system/unique-id (list :positive)))]
                     (File/write! temporary bytes) (File/rename! temporary path)))]
     (when-not (and (= (get manifest "compiler_key") (BeamLisp.AOTCache/current_compiler_key))
                    (= (get manifest "build_key") (BeamLisp.AOTCache/current_build_key)))

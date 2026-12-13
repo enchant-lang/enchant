@@ -20,7 +20,7 @@ for app <- [:crypto, :public_key, :ssl, :inets, :logger],
     do: ({:ok, _} = Application.ensure_all_started(app))
 Application.load(:beam_lisp)
 BeamLisp.AOT.boot()
-BeamLisp.Env.add_search_path(source <> "/priv/build")
+BeamLisp.Env.add_search_path(source <> "/packages/dev/bootstrap")
 :ok = BeamLisp.Loader.ensure_loaded("deps-compile")
 compile = BeamLisp.Env.fetch!("deps-compile", "compile!")
 result = BeamLisp.Ns.Rt.invoke(compile, [source, 60000, &IO.puts/1])

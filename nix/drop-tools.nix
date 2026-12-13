@@ -1,5 +1,5 @@
 # One immutable stock launcher/codec producer for checkout and release builds.
-{ pkgs, root ? ../tooling/drop }:
+{ pkgs, root ? ../tools/drop }:
 (import ./bounded-build.nix { inherit pkgs; trace = true; }) (pkgs.rustPlatform.buildRustPackage {
   pname = "beam-lisp-drop-tools";
   version = "1";
@@ -21,7 +21,7 @@
       cargo test --release --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget} \
         --offline --bin drop-launcher "$group"
     done
-    python3 ${../test/scripts/test_engine_snapshot.py} \
+    python3 ${../tests/scripts/test_engine_snapshot.py} \
       --launcher target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/drop-launcher \
       --reference ${../scripts/sdk-inputs}
   '';

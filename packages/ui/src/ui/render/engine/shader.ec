@@ -1,7 +1,7 @@
 ;; Enchant Portable UI — Pure-Enchant SPIR-V 1.3 GPU UI Quad Compositor (`ui.render.engine.shader`).
 ;;
 ;; Emits a valid SPIR-V 1.3 GLCompute binary directly from Enchant (zero GLSL,
-;; zero shaderc, zero external crates!) and dispatches it on Vulkan (`ec.compute.gpu/*`).
+;; zero shaderc, zero external crates!) and dispatches it on Vulkan (`compute.gpu/*`).
 ;;
 ;; Descriptor Set 0 bindings:
 ;;   Binding 0: pixels u32[]  (output W*H ARGB8888 framebuffer)
@@ -12,7 +12,7 @@
 ;; Each GPU thread renders 1 pixel `(px, py)` across all quads with exact
 ;; integer SDF rounded corners + border stroke!
 (ns ^:native ui.render.engine.shader
-  (:require [ec.compute.backend.spirv :as spirv]))
+  (:require [compute.backend.spirv :as spirv]))
 
 ;; ── Minimal SSA Builder for Clean, Readable SPIR-V 1.3 ──────────────────────
 
@@ -334,16 +334,16 @@
 (defn create-gpu-ctx
   "Allocate persistent Vulkan SSBOs for a `w × h` GPU UI compositor."
   [w h]
-  (let [info (try (ec.compute.gpu/info) (catch _ {:available false}))]
+  (let [info (try (compute.gpu/info) (catch _ {:available false}))]
     (if-not (:available info)
       {:available false}
       (try
         (let [sh     (get-shader)
               npix   (* w h)
-              b-pix  (ec.compute.gpu/alloc-u32-ssbo npix)
-              b-par  (ec.compute.gpu/alloc-u32-ssbo [w h 0 0xff14171d])
+              b-pix  (compute.gpu/alloc-u32-ssbo npix)
+              b-par  (compute.gpu/alloc-u32-ssbo [w h 0 0xff14171d])
               ;; Preallocate capacity for 1024 quads (8 u32s each = 8192 u32s)
-              b-qd   (ec.compute.gpu/alloc-u32-ssbo 8192)]
+              b-qd   (compute.gpu/alloc-u32-ssbo 8192)]
           {:available true
            :gpus (:gpus info)
            :w w :h h :cap-quads 1024
@@ -354,9 +354,9 @@
 
 (defn free-gpu-ctx! [ctx]
   (when (and ctx (:available ctx))
-    (try (ec.compute.gpu/free-ssbo! (:b-pix ctx)) (catch _ nil))
-    (try (ec.compute.gpu/free-ssbo! (:b-par ctx)) (catch _ nil))
-    (try (ec.compute.gpu/free-ssbo! (:b-qd ctx))  (catch _ nil)))
+    (try (compute.gpu/free-ssbo! (:b-pix ctx)) (catch _ nil))
+    (try (compute.gpu/free-ssbo! (:b-par ctx)) (catch _ nil))
+    (try (compute.gpu/free-ssbo! (:b-qd ctx))  (catch _ nil)))
   true)
 
 (defn render-quads-to-fb!
@@ -368,13 +368,13 @@
         trimmed (if (> (count quad-words) (* n-quads 8))
                   (subvec quad-words 0 (* n-quads 8))
                   quad-words)]
-    (ec.compute.gpu/patch-u32-ssbo! (:b-par ctx) 0 [w h n-quads clear-argb])
+    (compute.gpu/patch-u32-ssbo! (:b-par ctx) 0 [w h n-quads clear-argb])
     (when (pos? (count trimmed))
-      (ec.compute.gpu/patch-u32-ssbo! (:b-qd ctx) 0 trimmed))
+      (compute.gpu/patch-u32-ssbo! (:b-qd ctx) 0 trimmed))
     (let [npix   (* w h)
           lx     (:local-x (:shader ctx))
           groups (quot (+ npix (dec lx)) lx)
-          d-us   (ec.compute.gpu/dispatch! (:bytes (:shader ctx))
+          d-us   (compute.gpu/dispatch! (:bytes (:shader ctx))
                                    [(:b-pix ctx) (:b-par ctx) (:b-qd ctx)]
                                    groups)
           r-us   (ec.gfx/load-gpu-ssbo! fb-id (:b-pix ctx))]

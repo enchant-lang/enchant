@@ -164,4 +164,4 @@ Correctness never depends on an annotation or an external tool. A missing fact c
 
 A new rule needs executable binding and domain facts, a law preserving the relevant observations, baseline and counterexample tests, bounded generated code, and a measured benefit on ordinary source. Helper-dependent facts also need body-change invalidation; lazy rules need demand, replay and resource contracts. Build and strict cold checks validate the exact compiler generation; package audits validate a distributable.
 
-The [research revisit ledger](../../research/optimizer-integration/README.md) names the deferred domains, their missing obligations and the evidence required to revisit each one.
+The [research revisit ledger](../../research/optimizer-integration/README.ec.org) names the deferred domains, their missing obligations and the evidence required to revisit each one.

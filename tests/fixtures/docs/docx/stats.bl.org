@@ -1,0 +1,6 @@
+* Stats fixture
+#+begin_src enchant
+(ns docx.stats)
+(defn mean [xs]
+  (/ (reduce + 0 xs) (count xs)))
+#+end_src

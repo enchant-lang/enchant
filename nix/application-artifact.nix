@@ -24,7 +24,7 @@ let
   declarations = if request.version == 4 then request.nativeProducts else map (crate: {
     version = 1;
     inherit crate;
-    source = "native/${crate}";
+    source = "runtime/extensions/${crate}";
     abi = "beam-lisp-native-${crate}-v1";
     target = "x86_64-linux";
   }) legacyCrates;

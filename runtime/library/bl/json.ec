@@ -1,0 +1,678 @@
+; bl/json.bl — JSON for beam-lisp values: the mapping is OURS, the bytes are
+; a Rust NIF's (`bl.json-native`, the `bl_json` crate).
+;
+; ── Why this exists ─────────────────────────────────────────────────────────
+;
+; `Jason/encode!` is a protocol dispatch on ELIXIR structs. A beam-lisp value
+; that is not an Elixir map/list/binary/scalar therefore dies INSIDE the
+; library, naming a struct the caller never wrote:
+;
+;   [1 2]             %BeamLisp.Vector{}   -> Protocol.UndefinedError
+;   (map inc [1 2])   %BeamLisp.LazySeq{}  -> Protocol.UndefinedError
+;   #{1 2}            %BeamLisp.Set{}      -> Protocol.UndefinedError
+;   (symbol "<=")     a 2-tuple            -> Protocol.UndefinedError
+;   nil               an atom              -> the STRING "nil"
+;
+; `interop/jsonable` WAS the pre-walk that patched the first four, and it was
+; OPT-IN: `mcp/transport-stdio.bl`, `mcp/server.bl` and `web.bl` each called
+; `Jason/encode!` WITHOUT it, and there an unencodable value was DROPPED:
+; the transport caught it,
+; logs to stderr, and writes no line — which a client cannot tell from a server
+; still thinking. That is why the repair `code/verify` synthesized looked like a
+; hang until the caller timed out.
+;
+; This namespace IS the boundary, so the mapping lives once and no call site has
+; to remember a pre-pass. A value that cannot be represented fails LOUDLY, and
+; the message names where.
+;
+; ── The split: our mapping, the NIF's bytes ────────────────────────────────
+;
+; OURS — the part that knows beam-lisp:
+;   * which bl types are arrays, objects and strings, in one table;
+;   * nil -> null;
+;   * deterministic key order (sorted by the encoded key), so `--json` output is
+;     a stable contract rather than a function of map internals;
+;   * the DIAGNOSTIC: an error carrying an RFC 6901 JSON Pointer to the value.
+;
+; OTP's `json` module — EEP 68, RFC 8259 + ECMA 404, JSONTestSuite-tested — is
+; no longer in the byte path for ordinary values: encode and decode both cross
+; into `bl.json-native` first. It remains the DECLINE authority, reached when
+; the NIF will not take the job, and the properties it is kept for are:
+;   * `encode_binary/1` / `encode_binary_escape_all/1`: escaping AND UTF-8
+;     validation. An invalid byte raises `{invalid_byte, B}` — it does NOT go
+;     out as broken JSON;
+;   * `encode_integer/1` / `encode_float/1`: number formatting. Integers are
+;     exact (bignums included); floats use `[short]`, which round-trips;
+;   * `decode/3`: the LEXER — string escapes, surrogate pairs, UTF-8
+;     validation, the number grammar, and an EXPLICIT stack, so nesting depth is
+;     heap-bounded instead of call-stack-bounded.
+;
+; We do NOT use `json:encode/2`'s own recursion. Its callback is
+; `fun((Value, Encode) -> iodata())` — no user state — so it cannot carry the
+; path of the value it is encoding. Owning the recursion is what buys the
+; diagnostic, and it is also what lets `nil` be `null` and key order be sorted.
+;
+; ── The mapping, encode ─────────────────────────────────────────────────────
+;
+;   nil              null
+;   true/false       true/false
+;   string           string          (must be valid UTF-8)
+;   integer          number          (exact, however large)
+;   float            number          (NaN/Infinity FAIL — JSON has neither)
+;   keyword          string          ("kw" — the name, no colon)
+;   symbol           string          ("<=")
+;   map              object          (keys sorted; duplicates FAIL)
+;   vector           array
+;   list             array
+;   lazy seq         array
+;   range            array
+;   set              array           (members sorted, so the output is stable)
+;   foreign struct   its own Jason.Encoder, if it has one — the escape hatch
+;   anything else    FAIL, naming the path and the type
+;
+; ── The mapping, decode ─────────────────────────────────────────────────────
+;
+;   object           map             (keys are strings by default; see :keys)
+;   array            VECTOR          (so `[1 2]` survives a round trip)
+;   string           string
+;   integer          integer         (exact)
+;   float            float
+;   true/false       true/false
+;   null             nil
+;
+; A duplicate object key resolves to the LAST occurrence, which is what every
+; mainstream decoder does (JavaScript, Python, Go, Jason).
+;
+; ── What does NOT round-trip, and why that is not a defect ──────────────────
+;
+; A keyword and a symbol have no JSON spelling, so they cross as their NAMES:
+; `:kw` is the string "kw", `(symbol "<=")` is the string "<=". So the law
+;
+;   (= x (decode (encode x)))
+;
+; holds for the JSON-native subset — nil, booleans, numbers, strings, vectors,
+; lists, and maps whose keys have a text — and NOT for a keyword or a symbol,
+; which come back as strings. There is no honest alternative: giving `:kw` any
+; other spelling would produce a document no other JSON consumer could read,
+; which is the opposite of what a wire format is for.
+
+(ns bl.json
+  (:require [bl.json-native :as native]))
+
+;; ── iodata plumbing ─────────────────────────────────────────────────────────
+
+(defn- concat-list
+  "A flat iodata list from the parts — one allocation, no intermediate strings."
+  [& parts]
+  (to-list parts))
+
+(defn- sep
+  "Interpose `s` between the pieces. Returns an Erlang LIST, because iodata is
+   lists of binaries: a vector nested inside would not be iodata."
+  [pieces s]
+  (to-list (reduce (fn [acc p] (if (empty? acc) (conj acc p) (conj (conj acc s) p)))
+                   [] pieces)))
+
+(defn- pad
+  "The indent for depth `level`, `n` spaces a level. Empty when not pretty.
+
+   `(= 0 n)` IS DELIBERATE, and `bl lint` wants `(zero? n)` here. Do not take
+   the suggestion: the comparison is doing double duty as a TYPE NARROWING.
+   `n` and `level` arrive from an options map (`(get opts :pretty 0)`), and the
+   analyzer infers a parameter's type from its CALL SITES, so both read as the
+   union of everything a map can hold. `(= 0 n)` narrows them to numbers; a
+   predicate does not, and `*` then reports
+
+     *: argument 1 is (nil :bool :fn :kw …), declared (:float :int)
+
+   which is a real diagnostic about a real raise, not a style warning.
+   Measured both ways: `(zero? n)` gives 0 smells + 1 diagnostic, `(= 0 n)`
+   gives 1 smell + 0 diagnostics. A declared `^{:args :ret}` does not change
+   it — verified against a probe."
+  [n level]
+  (if (= 0 n) "" (join "" (repeat (* n level) " "))))
+
+;; ── the diagnostic: an RFC 6901 JSON Pointer, so a message can say WHERE ────
+
+(defn- ptr-escape
+  "RFC 6901: `~` becomes `~0`, then `/` becomes `~1`."
+  [s]
+  (join "~1" (split (join "~0" (split s "~")) "/")))
+
+(defn- ptr-key
+  "The pointer for an object member."
+  [path k]
+  (str path "/" (ptr-escape (str k))))
+
+(defn- ptr-idx
+  "The pointer for an array element."
+  [path i]
+  (str path "/" i))
+
+(defn- fail
+  "Raise, naming the PATH of the value that could not be represented."
+  [path reason]
+  (throw (ex-info (str "bl.json: cannot encode " reason " (at \"" path "\")")
+                  {:path path :reason reason})))
+
+;; ── scalars ─────────────────────────────────────────────────────────────────
+
+(def ^:private max-float 1.7976931348623157e308)
+
+(defn- emit-string
+  "A JSON string. OTP escapes AND validates UTF-8, so a bad byte raises here
+   rather than going out as broken JSON — translated into a path-aware error,
+   because `{invalid_byte, 255}` says nothing about which field is at fault."
+  [s path opts]
+  (try
+    (if (= true (get opts :ascii))
+      (json/encode_binary_escape_all s)
+      (json/encode_binary s))
+    (catch e
+      (fail path (str "a string that is not valid UTF-8 [" (get e :original) "]")))))
+
+(defn- emit-float
+  "A JSON number from a float. NaN and Infinity have no JSON spelling, so they
+   FAIL rather than emit `nan`/`inf` — text no JSON reader will take back."
+  [v path]
+  (cond
+    (not= v v) (fail path "NaN — JSON has no NaN; send nil, a string, or omit the field")
+    (> (ec.core.numbers/abs v) max-float) (fail path "Infinity — JSON has no Infinity")
+    :else (json/encode_float v)))
+
+(defn- symbol-value?
+  "A beam-lisp symbol IS a 2-tuple `{:symbol \"name\"}` — there is no struct to
+   test for. A tuple that is not one of these has no JSON representation."
+  [v]
+  (and (ec.core.types/tuple? v)
+       (= 2 (ec.core.collections.tuple/size v))
+       (= :symbol (ec.core.collections.tuple/element-at-1 1 v))))
+
+(defn- key-text
+  "The TEXT of a JSON object key. JSON keys are strings, and a bl map key may be
+   a string, keyword, symbol or number — each with an unambiguous text. Any
+   other key has none, so it FAILS with its path rather than being stringified
+   into something the reader cannot get back."
+  [k path]
+  (cond
+    (string? k) k
+    (keyword? k) (str k)
+    (symbol-value? k) (str k)
+    (float? k) (ec.data.bytes/from-iolist (emit-float k path))
+    (number? k) (ec.data.bytes/from-iolist (json/encode_integer k))
+    :else (fail path (str "an object key of type " (type k)
+                          " — JSON object keys are strings, so give this key one"))))
+
+;; ── the traversal ───────────────────────────────────────────────────────────
+
+(declare emit)
+
+(defn- emit-array
+  [items path opts pretty]
+  (if (empty? items)
+    "[]"
+    (let [level (inc (get opts :level 0))
+          child-opts (assoc opts :level level)
+          pieces (second (reduce (fn [st x]
+                                   (list (inc (first st))
+                                         (conj (second st)
+                                               (emit x (ptr-idx path (first st)) child-opts))))
+                                 (list 0 [])
+                                 items))
+          here (pad pretty (get opts :level 0))]
+      (if (zero? pretty)
+        (concat-list "[" (sep pieces ",") "]")
+        (concat-list "[" "\n" (pad pretty level)
+                     (sep pieces (str ",\n" (pad pretty level)))
+                     "\n" here "]")))))
+
+(defn- emit-object
+  "A JSON object. Keys are sorted by their ENCODED text so the output is stable
+   whatever the map's internal order is; two keys that encode to the same text
+   are a duplicate, which FAILS rather than silently dropping a member."
+  [m path opts pretty]
+  (let [ks (filter (fn [k] (not= :__struct__ k)) (keys m))]
+    (if (empty? ks)
+      "{}"
+      (let [level (inc (get opts :level 0))
+            child-opts (assoc opts :level level)
+            sorted (sort-by first
+                            (map (fn [k]
+                                   (let [text (key-text k path)]
+                                     (list text (emit (get m k) (ptr-key path text) child-opts))))
+                                 ks))
+            dup (second (reduce (fn [st kv]
+                                  (if (= (first st) (first kv))
+                                    (list (first kv) (first kv))
+                                    (list (first kv) (second st))))
+                                (list nil nil)
+                                sorted))
+            colon (if (zero? pretty) ":" ": ")
+            pieces (map (fn [kv] (concat-list (emit-string (first kv) path opts) colon (second kv)))
+                        sorted)
+            here (pad pretty (get opts :level 0))]
+        (if (some? dup)
+          (fail path (str "an object with two keys that both encode to \"" dup "\""))
+          (if (zero? pretty)
+            (concat-list "{" (sep pieces ",") "}")
+            (concat-list "{" "\n" (pad pretty level)
+                         (sep pieces (str ",\n" (pad pretty level)))
+                         "\n" here "}")))))))
+
+(defn- emit-collection
+  "The three collection arms, in one place.
+
+   A set is an ARRAY in JSON — there is no set — and its members are sorted by
+   their printed form so the same set always emits the same bytes."
+  [v path opts pretty]
+  (cond
+    (map? v) (emit-object v path opts pretty)
+    (set? v) (emit-array (sort-by pr-str (to-list v)) path opts pretty)
+    (sequential? v) (emit-array (to-list v) path opts pretty)
+    :else (fail path (str "a " (type v) " — no JSON representation"))))
+
+;; ── the wire registry: a record declares which fields may cross ────────────
+;
+; A record IS a map, so without a declaration every field it has — a credential
+; among them — sits one `encode` call away from the wire. That is BUG-080:
+; encoding a `BlobS3` emitted its `access-key` and `secret` in cleartext, and no
+; predicate separates that record from `DFile`, whose fields are exactly what you
+; DO want to send. The field list cannot answer the question; the TYPE must.
+;
+; So a record is not serialisable until it says which fields are. The list is
+; explicit rather than implied by the record's own fields, because the implicit
+; form fails silently in the direction that hurts: a field ADDED LATER joins the
+; wire with no edit to review. `:all-fields` is the explicit "yes, all of them",
+; and it is greppable — every record that made that choice can be found.
+
+(def wire-registry-key :bl-json-wire-fields)
+
+(defn- wire-table [] (ec.core.functions/apply :persistent_term :get (list wire-registry-key {})))
+
+(defn- wire-name
+  "A record module's source-level name — `datom.blob-s3/BlobS3`, not the host's
+   `Elixir.BeamLisp.Record.…`, which is an implementation detail."
+  [mod]
+  (let [i (BeamLisp.Record/info mod)]
+    (if (nil? i)
+      (str mod)
+      (str (ec.core.collections.tuple/element-at-1 2 i) "/" (ec.core.collections.tuple/element-at-1 3 i)))))
+
+(defn- record-refusal
+  "The one message for an undeclared record: what it is, why it is refused, and
+   the exact declaration that would allow it. It names the TYPE and never the
+   value — an error message must not be the leak."
+  [mod]
+  (str "a record with no declared wire shape (" (wire-name mod) ") — a record's "
+       "fields are not serialised implicitly, because a field added later would "
+       "join the wire with no edit to review; declare the fields that may cross: "
+       "(bl.json/declare-wire! " (wire-name mod) " [:field …])"))
+
+(defn declare-wire!
+  "Declare which fields of `record-type` may cross a JSON boundary. `fields` is
+   a vector of field names, or `:all-fields` for a record that genuinely is all
+   fields. Returns the declared list.
+
+   A field named here that the record does not have is an ERROR, not a warning:
+   a typo would otherwise be a field that silently never crosses."
+  [record-type fields]
+  (if-not (BeamLisp.Record/record_module? record-type)
+    (throw (ex-info (str "bl.json/declare-wire!: " (str record-type)
+                         " is not a defrecord, so it has no fields to declare")
+                    {:type record-type}))
+    (let [known (to-list (BeamLisp.Record/fields_of record-type))
+          declared (if (= fields :all-fields) known (to-list fields))
+          unknown (filter (fn [f] (not (some (fn [k] (= k f)) known))) declared)]
+      (when (not (empty? unknown))
+        (throw (ex-info (str "bl.json/declare-wire! " (wire-name record-type)
+                             ": no such field " (pr-str (first unknown))
+                             ", the record has " (pr-str known))
+                        {:type record-type :unknown (first unknown)})))
+      (ec.core.functions/apply :persistent_term :put
+                    (list wire-registry-key (assoc (wire-table) record-type declared)))
+      declared)))
+
+(defn wire-fields
+  "The declared wire fields of `record-type`, or nil when it never declared."
+  [record-type]
+  (get (wire-table) record-type))
+
+(defn- wire-project
+  "Record `v` as a plain map of its DECLARED wire fields. `path` is nil on the
+   fast path, which has no path to name — there `wire-project` throws and the
+   walk, which does have one, produces the message the caller finally sees."
+  [v path]
+  (let [mod (type v)
+        ks (wire-fields mod)]
+    (if (nil? ks)
+      (if (nil? path)
+        (throw (ex-info (record-refusal mod) {:type mod :undeclared true}))
+        (fail path (record-refusal mod)))
+      (reduce (fn [m k] (assoc m k (get v k))) {} ks))))
+
+(defn- emit-struct
+  "A struct that is not a bl collection. Two kinds, and they are NOT alike:
+
+   · a FOREIGN struct (a Date, a library response) encodes ITSELF — the escape
+     hatch `interop/jsonable` used to protect, and which is this namespace's own
+     rule now. Its mapping belongs to its owner, and `Jason.Encoder` is where
+     they wrote it.
+
+     THIS IS THE ONE `Jason` CALL THIS NAMESPACE MAKES, AND IT IS DELIBERATE. It
+     is a DELEGATION, not a leftover. Rewriting this call to `bl.json/encode`
+     makes the encoder call itself on a struct — infinite recursion, which
+     presents as a HANG and not as an error. (It did, once.) A sweep that
+     replaces `Jason/` with `bl.json/` must skip this line.
+
+   · a bl RECORD emits only the fields it DECLARED (see the wire registry above).
+     An undeclared record FAILS. A record is a map, so its fields are one encode
+     call from the wire — and the fields of a store, a connection or an S3 client
+     are not data. Falling back to \"all fields\" here is how a secret reaches a
+     log (BUG-080)."
+  [v path opts]
+  (if (BeamLisp.Record/record? v)
+    (emit-object (wire-project v path) path opts (get opts :pretty 0))
+    (let [own (try
+                (list :ok (Jason/encode! v))
+                (catch e (list :no nil)))]
+      (if (= :ok (first own))
+        (second own)
+        (emit-object v path opts (get opts :pretty 0))))))
+
+(defn- emit
+  "One value as iodata. The ONE dispatch table: every bl type is decided here,
+   and anything undecided fails naming its path.
+
+   `pretty` is read ONCE here rather than in each arm: three arms used to repeat
+   `(get opts :pretty 0)`, and the analyzer flags a subtree spliced more than
+   once (`emitted IR duplicates a N-node subtree`) — correctly, since the same
+   lookup compiled three times is the same lookup compiled three times."
+  [v path opts]
+  (let [pretty (get opts :pretty 0)]
+    (cond
+      (nil? v) "null"
+      (= true v) "true"
+      (= false v) "false"
+      (string? v) (emit-string v path opts)
+      (float? v) (emit-float v path)
+      (number? v) (json/encode_integer v)
+      ; a keyword and a symbol cross as their NAME and nothing else, so they
+      ; share one arm.
+      (or (keyword? v) (symbol-value? v)) (emit-string (str v) path opts)
+      (struct? v) (emit-struct v path opts)
+      ; one arm for "it is a collection", so the shared argument tail is written
+      ; once — and a subtree that repeats is what the analyzer flags
+      (or (map? v) (set? v) (sequential? v)) (emit-collection v path opts pretty)
+      :else (fail path (str "a " (type v) " — no JSON representation")))))
+
+;; ── encode: the fast path, and the walk that survives as the diagnoser ──────
+;
+; MEASURED, same process, best of 9 (24.3 KB, 5 000 leaves): assembling the
+; bytes in bl cost 101.5 ms; letting OTP assemble them and only DECIDING in bl
+; costs 24.0 ms — 4.2x, byte for byte the same output. On bl-specific values
+; (vectors, sets, lazy seqs) it is 2.7x, and on scalars and arrays 24-32x (a
+; 500-int array: 1.03 ms → 0.032 ms, against Jason's own 0.063 ms). An earlier
+; cross-run measurement claimed 5.1x for this payload; it did not reproduce, and
+; this is the number that does. The reason is arithmetic, not magic: a bl-level
+; call costs ~1 us
+; (measured), so a traversal that touches every node can afford very few of them,
+; and bl has no cheap way to emit a comma.
+;
+; So the bytes are OTP's and the DECISIONS are ours. `emit` below still exists
+; and still threads the path — but it now runs only when we are ABOUT to raise
+; (and for pretty output), so its cost does not matter and its diagnostic is
+; exactly the one this namespace always produced.
+
+;; ── encode: compact, by the native byte loop ────────────────────────────────
+
+(defn- encode-compact
+  "Compact JSON, written by the native byte loop.
+
+   There is no second compact encoder. The NIF is assumed present — a build of bl ships
+   it, and a checkout without cargo is not a supported configuration to degrade into
+   silently. Two things still take the `emit` walk below, and neither is a hedge about
+   packaging:
+
+     · `:ascii` — bl policy, not the byte loop's business;
+     · anything the byte loop REFUSES: a Set (whose array order is bl's `pr-str` order), a
+       record (whose fields the wire registry decides), an integer past u64 (a NIF cannot
+       read an Erlang bignum), or nesting past its 128-level limit.
+
+   The walk is not a second implementation of the same thing: it is the AUTHORITY for the
+   shapes the native half will not own, and the only code that can name an RFC 6901 path —
+   which is why a refusal lands there rather than being guessed at."
+  [v o]
+  (if (get o :ascii)
+    (ec.data.bytes/from-iolist (emit v "" o))
+    (let [r (try (runtime/extensions/json-encode v) (catch e nil))]
+      (if (string? r)
+        r
+        (ec.data.bytes/from-iolist (emit v "" o))))))
+
+
+;; ── encode ──────────────────────────────────────────────────────────────────
+
+(defn- normalize-opts
+  "`:pretty true` means two spaces; `:pretty N` means N. Anything else is
+   compact. Normalized once here so the traversal never re-decides."
+  [opts]
+  (let [p (get opts :pretty 0)]
+    (assoc opts :pretty
+           (cond
+             (= true p) 2
+             (number? p) p
+             :else 0))))
+
+(defn encode
+  "A beam-lisp value as JSON, as a string.
+
+   Options:
+     :pretty N     indent N spaces per level (0, the default, is compact)
+     :ascii true   escape every non-ASCII character as \\uXXXX, for a receiver
+                   that is not going to read UTF-8
+
+   The value mapping is the table at the head of this file. A value with no JSON
+   representation raises, and the message names its RFC 6901 path.
+
+   Compact is the native byte loop; the OTP assembler was DELETED rather than kept
+   beside it. The walk below remains for `:pretty`, `:ascii` and for the shapes the native
+   half refuses. MEASURED against this namespace's own pre-native implementation, same
+   process, best of 15:
+
+     24.3 KB / 500 maps   14.118 ms -> 0.292 ms   (37.7x)
+     flat 500-key          3.981 ms -> 0.133 ms   (29.2x)
+     MCP frame ~110 B      0.041 ms -> 0.010 ms   ( 6.8x)
+     500-int array         0.030 ms -> 0.014 ms   ( 1.05x)
+
+   VALUE-IDENTICAL, NOT BYTE-IDENTICAL, and the difference is exactly FLOAT SPELLING.
+   Both sides write the shortest text that round-trips and disagree about its form:
+   serde_json writes 35000000000.0 where OTP writes 3.5e10, 1e-7 against 1.0e-7, e+308
+   against e308. Every such pair decodes to the SAME double (checked, not assumed), and
+   two independent parsers accept both, so a reader learns the same thing either way.
+   What a changed spelling would break is anything that treats the BYTES as the value: a
+   cache keyed on encoded JSON, a stored hash. None was found in this tree, and that is a
+   search rather than a proof."
+  ([v] (encode v {}))
+  ([v opts]
+   (let [o (normalize-opts opts)]
+     (if (zero? (get o :pretty 0))
+       (encode-compact v o)
+       (ec.data.bytes/from-iolist (emit v "" o))))))
+
+(defn try-encode
+  "`encode`, as a result map: `{:ok string}` or `{:error message}`. The total
+   form, for a boundary that must answer a peer even when it cannot encode."
+  ([v] (try-encode v {}))
+  ([v opts]
+   (try
+     {:ok (encode v opts)}
+     (catch e {:error (str e)}))))
+
+;; ── decode ──────────────────────────────────────────────────────────────────
+
+(defn- key-fn
+  "How an object key becomes a beam-lisp key. `:string` is the default because
+   it is the only TOTAL one: `:keyword` interns an atom per key, and the atom
+   table is a bounded, never-collected resource, so a document from a peer is a
+   way to exhaust it. `:existing-atom` asks for an atom that already exists —
+   safe on untrusted input, but it fails on a key it has never seen."
+  [opts]
+  (let [mode (get opts :keys :string)]
+    (cond
+      (= mode :keyword) (fn [k] (keyword k))
+      (= mode :existing-atom) (fn [k]
+                                (try
+                                  (ec.data.codec/string-to-existing-atom k :utf8)
+                                  (catch e
+                                    (throw (ex-info
+                                             (str "bl.json: decode :keys :existing-atom met the new key \""
+                                                  k "\" — the atom table grows and is never collected, "
+                                                  "so this refuses to intern it")
+                                             {:key k})))))
+      :else (fn [k] k))))
+
+(defn- decoders
+  "OTP's per-type decoder callbacks. We supply the VALUE CONSTRUCTION — arrays
+   become vectors, `null` becomes nil, keys follow `:keys` — and OTP keeps the
+   lexer: the escapes, the surrogate pairs, the UTF-8 validation, the number
+   grammar, and the explicit stack that keeps deep nesting off the call stack."
+  [opts]
+  (let [kf (key-fn opts)]
+    {:array_start  (fn [old] (list))
+     :array_push   (fn [elem acc] (conj acc elem))
+     :array_finish (fn [acc old] (ec.core.collections.tuple/from-list (list (vec (reverse acc)) old)))
+     :object_start (fn [old] (list))
+     :object_push  (fn [k v acc] (conj acc (ec.core.collections.tuple/from-list (list k v))))
+     ;; assoc in document order, so a repeated key keeps the LAST one — what
+     ;; JavaScript, Python, Go and Jason all do.
+     :object_finish (fn [acc old]
+                      (ec.core.collections.tuple/from-list
+                        (list (reduce (fn [m kv] (assoc m (kf (first kv)) (second kv)))
+                                      {}
+                                      (reverse acc))
+                              old)))
+     :null nil}))
+
+(defn- trailing-error
+  [rest]
+  (ex-info (str "bl.json: " (ec.str/byte-size rest) " trailing bytes after the document: \""
+                (if (> (ec.str/byte-size rest) 24) (subs rest 0 24) rest) "\"")
+           {:trailing rest}))
+
+(defn- decode-failure
+  "OTP's lexer errors, said in a way that names what is wrong. `original` is the
+   reason the BEAM raised: `:unexpected_end`, `{invalid_byte, B}` or
+   `{unexpected_sequence, S}`."
+  [e]
+  (let [orig (get e :original)]
+    (cond
+      (= :unexpected_end orig)
+        "the document ends in the middle of a value"
+      (and (ec.core.types/tuple? orig) (= :invalid_byte (ec.core.collections.tuple/element-at-1 1 orig)))
+        (let [b (ec.core.collections.tuple/element-at-1 2 orig)]
+          (str "an unexpected byte " b
+               (if (and (>= b 32) (<= b 126))
+                 (str " (\"" (ec.data.bytes/from-iolist (list b)) "\")")
+                 "")
+               " — not JSON here"))
+      (and (ec.core.types/tuple? orig) (= :unexpected_sequence (ec.core.collections.tuple/element-at-1 1 orig)))
+        (str "an unexpected sequence " (ec.core.collections.tuple/element-at-1 2 orig))
+      :else (str e))))
+
+(defn- otp-decode
+  "OTP's decoder: the AUTHORITY, not a fallback.
+
+   It is what runs when the native half declines — nesting past its 128-level limit,
+   `:existing-atom` meeting a key that is not interned — and it is the only decoder that
+   reproduces this namespace's error MESSAGES (\"ends in the middle of a value\", \"trailing
+   bytes…\"), which callers and tests both pin. So the messages are bl's, and the native
+   half's own wording never reaches a caller."
+  [s opts]
+  (let [r (try
+            (json/decode s :ok (decoders opts))
+            (catch e
+              (throw (ex-info (str "bl.json: " (decode-failure e))
+                              {:reason (get e :original)}))))]
+    (let [rest (ec.core.collections.tuple/element-at-1 3 r)]
+      (if (= "" rest)
+        (ec.core.collections.tuple/element-at-1 1 r)
+        (throw (trailing-error rest))))))
+
+(defn decode
+  "A JSON document as beam-lisp data. The mapping is the decode table at the
+   head of this file: objects are maps, arrays are VECTORS, `null` is nil.
+
+   Options:
+     :keys :string         (default) object keys stay strings
+     :keys :keyword        object keys become keywords (interns an atom per key)
+     :keys :existing-atom  object keys become the atom that already exists
+
+   Raises on malformed input, and treats bytes after the document as malformed —
+   one call is one document.
+
+   The native half parses; `otp-decode` takes over whenever it declines, so a
+   document it will not own (deep nesting, a key `:existing-atom` cannot place) is
+   decoded and REFUSED in bl's own words rather than in serde's. The answer is
+   always either a value or this namespace's exception; the native half is total,
+   so there is no third outcome to interpret.
+
+   IT IS FASTER ON DOCUMENTS AND SLOWER ON FINGERS, and that shape has held every time it
+   has been measured: this namespace's own pre-native implementation took 2.114 ms on the
+   24.3 KB document, while the native half now runs it in 0.35-0.5 ms when the host is
+   quiet (twice today) and 1.19 ms when it is not — and a ~110-byte MCP frame is SLOWER
+   than OTP and slower than Jason, because the fixed cost of crossing into the NIF is not
+   paid back by a document that small. No ratio is quoted here: this host drifts 2-5x over
+   minutes. Run `benchmarks/json.ec` and read its ratios, which is what that file is for.
+
+   THE WIN IS NOT A CHEAPER PARSE, IT IS THE CALLBACKS GOING AWAY. Layered, same process,
+   on the 24.3 KB mixed document:
+
+     native NIF             0.998 ms   (the pre-raw-enif figure; 0.35-0.5 ms now)
+     OTP, default decoders  0.262 ms   builds LISTS, not vectors: not the same output
+     OTP + bl's callbacks   2.303 ms   builds what bl promises -- and is what decode WAS
+     Jason                  0.250 ms   also not vectors
+
+   Against the pure-BEAM path that produced the SAME values this is 2.3x faster, and the
+   win is one bl-level call per node removed (~1 us each, ~5000 leaves). What remains is
+   the gap to Jason, and it is OUTPUT SHAPE: bl builds a Vector and a map per container
+   where Jason builds lists and maps.
+
+   NUMBERS ARE NOT FREE, AND ONLY FLOATS COST. An earlier version of this note blamed
+   `arbitrary_precision` for the whole gap and then over-corrected to `containers are the
+   cost, never numbers`. Both are wrong. `json-count` settles it, because it is
+   DETERMINISTIC — it holds the parser, the visitor and the input, and varies only whether
+   Erlang terms are built, so the node count is a probe of the flag rather than a timing:
+
+     [1.5] -> 3 visits     [1] -> 2     [1,2,3] -> 4     {a:1} -> 2
+
+   A FLOAT arrives as a ONE-ENTRY MAP (serde_json's arbitrary_precision marker), so it pays
+   an extra visit, a String for the key, a String for the lexeme, and the f64 parse.
+   In-range integers take no such path and are free. WIDE integers do — and they are why
+   the flag stays: without it serde_json silently returns 1.2345678901234568e29 for
+   123456789012345678901234567890. That is data loss, not rounding, and it failed six tests
+   when it was tried.
+
+   READ THE RATIO, NOT THE MILLISECOND: the same 24.3 KB decode measured 0.97, 1.46 and
+   1.92 ms within one session on a loaded host, and Jason's decode of one fixed string
+   measured 0.19 and 0.71 ms in two runs minutes apart. A single before/after is not
+   evidence; it took a layered measurement to show the pre-native 2.114 ms was bl's
+   callbacks and not the parse at all."
+  ([s] (decode s {}))
+  ([s opts]
+   (if-not (string? s)
+     (throw (ex-info (str "bl.json: decode wants a string, got a " (type s)) {:value s}))
+     (let [o (normalize-opts opts)
+           r (try
+               (runtime/extensions/json-decode s (get o :keys :string))
+               (catch e (list :error nil)))]
+       (if (= :ok (first r))
+         (second r)
+         (otp-decode s o))))))
+
+(defn try-decode
+  "`decode`, as a result map: `{:ok value}` or `{:error message}`."
+  ([s] (try-decode s {}))
+  ([s opts]
+   (try
+     {:ok (decode s opts)}
+     (catch e {:error (str e)}))))

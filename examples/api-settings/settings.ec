@@ -51,7 +51,7 @@
         action (:action b)
         r (cond
             (= :missing-operation (:error plan)) {:status (:target b) :revision (inc (:revision c))}
-            (= :run action) (access/run! ledger host request expected demo/answer (ec.lang.time/system-time :second))
+            (= :run action) (access/run! ledger host request expected demo/answer (ec.core.time/system-time :second))
             :else (access/apply! ledger plan expected (:role b) action))
         state (if (:error plan) r (access/current (d/db ledger) plan))]
     (-> s

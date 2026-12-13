@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"
+export ENCHANT_CORE_BL="$PWD/runtime/bootstrap/core.ec"
 # Respect pinned fonts. NixOS exposes its fonts through fontconfig.
 if command -v fc-match >/dev/null; then
   export ENCHANT_FONT_SANS="${ENCHANT_FONT_SANS:-$(fc-match -f '%{file}' sans)}"

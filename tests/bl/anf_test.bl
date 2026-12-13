@@ -1,0 +1,124 @@
+; anf_test.bl — canonical compiler ANF is faithful, structured IR.
+
+(ns anf.test
+  (:require [compiler :as c] [system.ir :as ir] [reader-node :as rn]))
+
+(BeamLisp.Env/add_search_path (BeamLisp.Tiers/priv_root))
+(BeamLisp.Loader/ensure_loaded "self.anf")
+
+(def kenv (assoc (c/new-env "user") :ns "user"))
+(defn- compile-anf [src] (c/compile (BeamLisp.Reader/read_one src) kenv))
+(defn- via-runtime [src] (BeamLisp.Compiler/eval_string src))
+(defn- via-anf [src] (self.anf/interp (compile-anf src) {}))
+(defn- same? [src] (= (via-runtime src) (via-anf src)))
+
+(defn- outcome
+  "Run a thunk, answering `[:ok v]` or `[:raised class e]` — the RAW catch class
+   and the normalized value a handler's own catch reads, so a raise is compared
+   rather than propagated out of the test."
+  [thunk]
+  (try (list :ok (thunk))
+       (catch e (list :raised __EXCEPTION_KIND__ e))))
+
+(defn- raises-same?
+  "Both backends RAISE, with the same class and value — the check the reraise
+   path needs, since its result is a raise, not a value."
+  [src]
+  (= (outcome (fn [] (via-runtime src)))
+     (outcome (fn [] (via-anf src)))))
+
+(deftest literals-and-collections
+  (testing "canonical leaves and collections interpret identically"
+    (is (same? "42")) (is (same? "\"hi\"")) (is (same? ":kw"))
+    (is (same? "(erlang/list_to_tuple (list 1 2 3))"))
+    (is (same? "{:a 1 :b 2}")) (is (same? "(list 1 2 3)"))))
+
+(deftest host-calls-and-globals
+  (testing "remote calls and Env-global var references"
+    (is (same? "(+ 1 2)"))
+    (is (same? "(erlang/tuple_size (erlang/list_to_tuple (list 1 2 3)))"))
+    (is (same? "(first (list 1 2))"))
+    (is (same? "(map inc (list 1 2 3))"))
+    (is (same? "(reduce + 0 (list 1 2 3 4))"))))
+
+(deftest binding-and-control
+  (testing "let, if truthiness, cond, and blocks"
+    (is (same? "(let [x 5 y 3] (* x y))"))
+    (is (same? "(if (> 3 2) :y :n)")) (is (same? "(if nil :y :n)"))
+    (is (same? "(if false :y :n)"))
+    (is (same? "(cond (> 1 2) :a (< 1 2) :b :else :c)"))))
+
+(deftest fns-and-matching
+  (testing "closures, variadic, multi-clause dispatch, case, destructuring"
+    (is (same? "((fn [n] (* n n)) 6)"))
+    (is (same? "((fn [x & xs] (count xs)) 1 2 3 4)"))
+    (is (same? "(let [f (fn ([a] :one) ([a b] :two))] [(f 1) (f 1 2)])"))
+    (is (same? "(let [[a b] (list 1 2)] (+ a b))"))
+    (is (same? "(case 2 1 :one 2 :two 3 :three :other)"))))
+
+(deftest errors
+  (testing "try/throw/catch and finally"
+    (is (same? "(try (throw :x) (catch e (ex-message e)))"))
+    (is (same? "(try (+ 1 (throw {:boom 1})) (catch e (ex-data e)))"))
+    (is (same? "(let [a (atom 0)] (try (throw :x) (catch e (swap! a inc)) (finally (swap! a (fn [n] (+ n 10))))) (deref a))"))))
+
+(deftest error-classes-and-reraise
+  (testing "capture models each Erlang raise class; reraise carries an unmatched one"
+    ; CAPTURE. The reference interpreter's catch runs on AnfInterpreter/capture,
+    ; whose tagged trace must carry the RAW class and reason for each Erlang
+    ; raise class — a raw error, a raw throw, a raw exit — so the interpreter and
+    ; the compiled runtime agree.
+    (is (same? "(try (erlang/error :boom) (catch e e))"))
+    (is (same? "(try (erlang/throw :x) (catch e e))"))
+    (is (same? "(try (erlang/exit :bye) (catch e e))"))
+    (is (same? "(try (erlang/error :boom) (catch e (ex-message e)))"))
+    (is (same? "(try (erlang/exit :bye) (catch e (erlang/element 1 e)))"))
+    ; RERAISE. A typed catch that matches nothing falls through and re-raises the
+    ; original class/reason in BOTH backends — the compiled one through
+    ; `raw_raise`, the interpreted one through AnfInterpreter/reraise and a real
+    ; `erlang:raise/3`.
+    (is (raises-same? "(try (erlang/error :boom) (catch RuntimeError e :caught))"))
+    (is (raises-same? "(try (erlang/exit :bye) (catch RuntimeError e :caught))"))))
+
+(deftest ir-is-data
+  (testing "every canonical node has the MLIR-op shape and source metadata"
+    (let [n (compile-anf "(let [x 1] (+ x 2))")]
+      (is (map? n)) (is (= :let (:op n))) (is (map? (:ann n)))
+      ; 2-arity core arithmetic is ONE :arith node at the canonical tier — the
+      ; int/decimal dispatch exists only in lower.bl, at emission, so every
+      ; analysis reads the arithmetic itself, and ir/arith-bif's BIF reading
+      ; is a rename, not a pattern match.
+      (is (= :arith (:op (:body n))) "the tower op is the canonical shape")
+      (is (= :add (:fun (:body n))))
+      (is (= :+ (:bif (:body n))))
+      (let [bif (ir/arith-bif (:body n))]
+        (is (= :remote (:op bif)) "the BIF reading")
+        (is (= :erlang (:mod bif)))))))
+
+(deftest census-full-vocabulary
+  (testing "canonical compile accepts every supported form in the real corpus"
+    (let [caller (BeamLisp.Env/current_ns)
+          census (fn [path]
+                   (let [source (File/read! path)
+                         namespace (BeamLisp.Loader/declared_ns source)]
+                     ;; Compile in the real SDK declaration context: compiler's
+                     ;; a/* calls mean anf/*, even if an earlier ordinary build
+                     ;; published an unrelated namespace named a in this VM.
+                     (BeamLisp.Loader/ensure_loaded namespace)
+                     (BeamLisp.Env/with_ns namespace
+                       (fn []
+                         (let [cenv (assoc (c/new-env namespace) :file path)
+                               forms (BeamLisp.Reader/read_all source)]
+                           (into [] (keep (fn [form]
+                                            (try (do (c/compile form cenv) nil)
+                                                 (catch e {:file path :position (rn/node-pos form)
+                                                           :message (ex-message e) :data (ex-data e)})))
+                                          forms)))))))
+          failures (vec (mapcat census
+                                  (list "runtime/bootstrap/core.ec" "runtime/bootstrap/sugar.ec"
+                                        "runtime/bootstrap/compiler.ec" "runtime/bootstrap/reader.ec"
+                                        "runtime/library/multi.ec" "runtime/library/optics.ec")))]
+      (is (= 0 (count failures)) (pr-str (take 8 failures)))
+      (is (= caller (BeamLisp.Env/current_ns))))))
+
+(run-tests)

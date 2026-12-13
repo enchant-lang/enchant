@@ -21,7 +21,7 @@ ec mem --probe tick.ec --warmup 100 --samples 5 --iterations 100 \
 ```
 
 Use a build that lists `ec help mem`. In an Enchant checkout use `./bin/ec`
-with `ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"`. Run `./bin/ec task memory` for
+with `ENCHANT_CORE_BL="$PWD/runtime/bootstrap/core.ec"`. Run `./bin/ec task memory` for
 the shipped retention and rendering probes. Start with `ec lint --json` on
 changed files. Compare the same workload with `--collect` to identify cycles.
 Separate allocation churn from retained cells, and process swap from host-wide
@@ -38,7 +38,7 @@ $EC realm serve --socket .enchant/realm.sock
 # Or open the smart Common Lisp / Smalltalk terminal REPL directly:
 $EC repl
 # Build the persistent incremental index once per repo (~98 ms warm reload for 16,000+ fns):
-$EC index priv/boot priv/host priv/std priv/lib
+$EC index runtime/bootstrap priv/host runtime/library runtime/support
 ```
 
 **REPL-First Loop (for Agents & Humans):**
@@ -52,7 +52,7 @@ $EC index priv/boot priv/host priv/std priv/lib
 ## 1. Deep Code Understanding & Proof-Gutter Navigation
 
 ### Native Proof-Gutter Language Server (`ec lsp`)
-Connect any LSP editor (see drop-in kits in `editors/nvim-enchant/enchant.lua` and `editors/vscode-enchant/README.md`) to `$EC lsp`:
+Connect any LSP editor (see drop-in kits in `tools/editors/nvim-enchant/enchant.lua` and `tools/editors/vscode-enchant/README.md`) to `$EC lsp`:
 - **Live diagnostics (`< 2 ms` per edit):** Syntax errors, `DYNAMIC_ATOM_INTERN`, `MONOTONE_STATE_GROWTH`, `LOCK_REENTRY_RISK`, and concolic `DIV_BY_ZERO` witnesses.
 - **Inline Proof Gutter (`textDocument/inlayHint`):** Displays live verified badges right beside functions (`✓ 2×i48 · ≤64B heap · 2/2 linear` or `⚠ witness: b = 0`).
 - **Proof-Carrying Hover (`textDocument/hover`):** Shows exact purity, Tier-1 unbox eligibility, return tag, Perceus borrow-parameter ratio, egglog rewrites, IC3/PDR invariants, and AARA heap bounds.
@@ -63,13 +63,13 @@ Connect any LSP editor (see drop-in kits in `editors/nvim-enchant/enchant.lua` a
 ```sh
 $EC ask -k 5 "where do we validate a transaction schema"
 $EC ask --pure -k 10 "checksum fold"
-$EC ask impact datom.tx/validate priv/lib/datom     # exact reverse call-graph (~4 ms)
-$EC ask callers datom.tx/validate priv/lib/datom
-$EC ask reachable datom/transact! priv/lib/datom
+$EC ask impact datom.tx/validate runtime/support/datom     # exact reverse call-graph (~4 ms)
+$EC ask callers datom.tx/validate runtime/support/datom
+$EC ask reachable datom/transact! runtime/support/datom
 $EC ask symbols path/to/file.ec
 $EC ask dead-code path/to/file.ec
-$EC similar datom.tx/validate priv/lib/datom        # algorithmic twins across renames
-$EC clones priv/std priv/lib
+$EC similar datom.tx/validate runtime/support/datom        # algorithmic twins across renames
+$EC clones runtime/library runtime/support
 ```
 
 ### Live Causal Flight Recorder & Deterministic Replay (`ec.trace/*` + `ec.replay`)
@@ -107,8 +107,8 @@ $EC eval '(-> 10 (+ 5) (* 2))'                          # quick eval (~1.5 ms)
 
 ### Modular Test Suites (`ec test`) & Deterministic Chaos Simulation (`ec.sim`)
 ```sh
-$EC test test/ec                   # discovers & runs all modular *_test.ec suites
-$EC test --json test/ec/runtime    # machine-readable JSON for CI & agents
+$EC test tests/ec                   # discovers & runs all modular *_test.ec suites
+$EC test --json tests/ec/runtime    # machine-readable JSON for CI & agents
 ```
 Use `ec.sim` to fuzz actor protocols across hundreds of adversarial interleavings, drops, and live `v1 -> v2` reloads (`sim/fuzz-seeds`)—failures shrink to one deterministic integer seed.
 
@@ -136,8 +136,8 @@ $EC gate --git HEAD --run path/to/file.ec
 ```
 
 ### Custom Domain Rules & Optional SMT (`ec.verify-rules`, `ec.smt`, `ec.verify`)
-- **`ec.verify-rules` (`priv/std/ec/verify_rules.ec`):** Write custom static rules in plain `.ec` over `(ec.anf/inspect src)` and certify heap/invariant bounds directly against the trusted kernel (`ec.kernel/check-invariant`, `ec.kernel/check-aara`).
-- **`ec.smt` (`priv/std/ec/smt.ec`):** Homoiconic SMT-LIB2 emitter + SHA-256 proof cache + optional `z3` bridge (works offline via built-in kernel fallback).
+- **`ec.verify-rules` (`runtime/library/ec/verify_rules.ec`):** Write custom static rules in plain `.ec` over `(ec.anf/inspect src)` and certify heap/invariant bounds directly against the trusted kernel (`ec.kernel/check-invariant`, `ec.kernel/check-aara`).
+- **`ec.smt` (`runtime/library/ec/smt.ec`):** Homoiconic SMT-LIB2 emitter + SHA-256 proof cache + optional `z3` bridge (works offline via built-in kernel fallback).
 - **`ec.verify` / `ec.choreography`:** Server memory theorems (`v/check-server-memory`), app security lattices (`v/check-ifc`), Cambria `v1 <-> v2` lens checks (`v/verify-lens`), and deadlock-free multiparty choreography projection (`chor/project-all`).
 
 ---
@@ -195,16 +195,16 @@ $EC gate --git HEAD --run path/to/file.ec
 ---
 
 - **Zero-JS Isomorphic Browser WASM Live, Durable Bitemporal Data & Live-Var Dual-Silicon (`ui.render.*`, `ec.image`, `ec.dbsp`, `ec.lens`, `ec.spirv.nn`):**
-  - `priv/assets/enchant-browser.wasm` (253 KB gzipped, 0 Cargo crates, rebuild via `scripts/build-enchant-browser-wasm.sh`): runs the real `ec_vm` + `ec.image` + `ec.dbsp` + `ec.lens` + `ui.render.{diff,dom,browser}` directly in browsers via only 6 raw host syscalls (`packages/ui/src/ui/render/wasm_abi.js`) — **zero `client.js`, zero JSON on the WS wire!**
+  - `runtime/assets/enchant-browser.wasm` (253 KB gzipped, 0 Cargo crates, rebuild via `scripts/build-enchant-browser-wasm.sh`): runs the real `ec_vm` + `ec.image` + `ec.dbsp` + `ec.lens` + `ui.render.{diff,dom,browser}` directly in browsers via only 6 raw host syscalls (`packages/ui/src/render/wasm_abi.js`) — **zero `client.js`, zero JSON on the WS wire!**
   - `ui.render`: canonical Zero-JS Live server with **single-source auto-serialization** (pass live `:view`, `:routes`, `:lenses`, `:dbsp-plan`, `:on-event`, `:client-vars`, `:client-files` — zero `:client-src` duplication!), multi-route SPA `ui.render.routing`, strict `:tenant` isolation, closed `:intents` + exact client optimistic rollback & offline-reload rebase, general `[e a v]` entity DBSP (`:dbsp-entity-prefix`), incremental O(|Δ|) WASM WAL, built-in `GET /__ec/oracle`, and 0-RTT binary ETF WebSockets over stackless `epoll` fibers (`:os-threads-per-socket 0`).
-  - Full ecosystem Live cutover: `ec.live-dom`, `ec.gpu-live-dom` (`ui.render.web.gpu.dom`), and `enchant.dashboard.training` run directly on `ui.render`; classic `live.app/serve` & UI shells run on `ui.internal.compat` (zero `client.js`, keyed `ui.render.engine.diff` binary ETF patches); native/Android/CLI peers connect via `ui.internal.client`.
+  - Full ecosystem Live cutover: `ec.live-dom`, `ec.gpu-live-dom` (`ui.render.web.gpu.dom`), and `enchant.dashboard.training` run directly on `ui.render`; classic `live.app/serve` & UI shells run on `ui.internal.compat` (zero `client.js`, keyed `ui.render.engine.diff` binary ETF patches); runtime/extensions/Android/CLI peers connect via `ui.internal.client`.
   - Live-var `ec.anf/inspect` & `ec.fn/source`: pass live pure Enchant `defn` functions directly to `ec.simd/compile-defn->avx2`, `ec.spirv/compile-defn->spirv`, and `(ec.gpu.place/create-placed! my-fn opts)` — zero duplicated source strings!
   - `ec.spirv.nn/train-mlp-gpu!`: generalized arbitrary-width `[D_in H 1]` ReLU MLP pure-Enchant SPIR-V 1.3 compiler in 1 `VkCommandBuffer`, paired with `enchant.dashboard.training/mount-wasm-board!` and `ec.living-workspace/run-with-ui-restarts!` (streaming live MPK AI Agent Restart Cards straight into browser WASM!).
-  - End-to-end Showcases: `test/ec/showcases/showcase_01_zero_js_ledger.ec` through `showcase_04_living_control_plane.ec`.
+  - End-to-end Showcases: `tests/ec/showcases/showcase_01_zero_js_ledger.ec` through `showcase_04_living_control_plane.ec`.
 
 ## 5. Native Stateful Realm MCP Server (`ec mcp` stdio & `ec daemon` HTTP + MCP JSON-RPC 2.0)
 
-`ec mcp` runs the pure-Enchant stateful project-realm MCP server (`priv/std/ec/mcp/server.ec`) over stdio — automatically attaching to `.enchant/realm.sock` or booting the project's `env.ec` realm — and injects the REPL-first protocol directly in `initialize.instructions`:
+`ec mcp` runs the pure-Enchant stateful project-realm MCP server (`runtime/library/ec/mcp/server.ec`) over stdio — automatically attaching to `.enchant/realm.sock` or booting the project's `env.ec` realm — and injects the REPL-first protocol directly in `initialize.instructions`:
 - **Live Project Realm REPL & CL/Smalltalk Debugger:**
   - `enchant_repl_eval` — stateful eval in project realm (returns value/out/ns OR suspended debug frame + smart restarts)
   - `enchant_repl_debug` — `eval-in-frame`, `inspect`, `redefine`, `capture-example`, `restart` (`implement-and-retry`, `extend-protocol-and-retry`, `redefine-and-retry-frame`, `use-symbol`, `require-ns`, `stub-and-retry`, `use-value`, `abort`)

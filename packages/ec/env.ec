@@ -1,0 +1,2 @@
+{:name "ec"
+ :paths ["src"]}

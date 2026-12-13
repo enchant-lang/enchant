@@ -1,9 +1,9 @@
 (ns ui
   "Compose a portable view and run it on a desktop, terminal, browser or Android."
   (:require [ui.components :as components]
-            [ui.controls :as controls]
+            [ui.components.controls :as controls]
             [ui.catalog :as catalog]
-            [ui.design.styles :as styles]))
+            [ui.style :as styles]))
 
 (styles/deflook :component "A user-defined component." :tag :div {})
 

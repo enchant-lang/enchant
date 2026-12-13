@@ -25,14 +25,14 @@ to `ui/run!`.
 
 | To work on | Start in |
 | --- | --- |
-| Color, typography, spacing and contrast | `ui.design.color.tone`, `ui.design.color`, `ui.design.tokens` |
-| Style rules and themes | `ui.design.styles`, `ui.design.systems` |
-| Buttons, fields, cards and badges | `ui.controls` |
+| Color, typography, spacing and contrast | `ui.style.color.tone`, `ui.style.color`, `ui.style.tokens` |
+| Style rules and themes | `ui.style`, `ui.style.systems` |
+| Buttons, fields, cards and badges | `ui.components.controls` |
 | Compound components such as dialogs, tabs and tables | `ui.components` |
 | Define and register a component kind | `ui.catalog` |
-| Build with component facts and visual styles | `ui.behavior.state`, `ui.controls` |
+| Build with component facts and visual styles | `ui.behavior.state`, `ui.components.controls` |
 | Interaction patterns such as browsing or choosing a connection | `ui.patterns`, `ui.patterns.*` |
-| Editing and Live integration | `ui.forms.edit`, `ui.render.session` |
+| Editing and Live integration | `ui.patterns.forms.edit`, `ui.render.session` |
 
 ## Migrating controls
 
@@ -44,8 +44,8 @@ Use `ui.components` for compound views and `ui.patterns` for interactions.
 
 Run `ec migrate` to preview changes. The old kit and controls
 both defined `button`, `badge`, `field`, `divider` and `skeleton`. Kit calls
-become `ui.controls/styled-button`, `styled-badge`, `styled-field`,
-`styled-divider` and `styled-skeleton`. Existing `ui.controls` calls retain
+become `ui.components.controls/styled-button`, `styled-badge`, `styled-field`,
+`styled-divider` and `styled-skeleton`. Existing `ui.components.controls` calls retain
 their behavior. If Smell flags unqualified kit imports, use an explicit
 `:as` alias and qualify those calls before migrating.
 

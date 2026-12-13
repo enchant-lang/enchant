@@ -63,8 +63,8 @@ rm -rf "$OUT_PROJ/app/src/main/jni" \
 mkdir -p "$OUT_PROJ/app/src/main/assets" "$OUT_PROJ/app/src/main/jniLibs/$ABI"
 
 (cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" image "$TMP_ENTRY" \
-  -I priv/std \
-  -I priv/lib \
+  -I runtime/library \
+  -I runtime/support \
   -I "$PH_ROOT/src" \
   -o "$OUT_PROJ/app/src/main/assets/app.ecimg" \
   --keep-repl --no-bytecode)
@@ -72,8 +72,8 @@ mkdir -p "$OUT_PROJ/app/src/main/assets" "$OUT_PROJ/app/src/main/jniLibs/$ABI"
 echo "==> 2. Installing stripped libenchant_android.so ($ABI) & Kotlin EnchantHost..."
 cp "$SO_SRC" "$OUT_PROJ/app/src/main/jniLibs/$ABI/libenchant_android.so"
 "$NDK_BIN/llvm-strip" --strip-unneeded "$OUT_PROJ/app/src/main/jniLibs/$ABI/libenchant_android.so"
-cp "$ENCHANT_ROOT/priv/android/kotlin/EnchantHost.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantHost.kt"
-cp "$ENCHANT_ROOT/priv/android/kotlin/BlBridge.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlBridge.kt"
+cp "$ENCHANT_ROOT/runtime/android/kotlin/EnchantHost.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantHost.kt"
+cp "$ENCHANT_ROOT/runtime/android/kotlin/BlBridge.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlBridge.kt"
 
 echo "==> 3. Rewiring build.gradle, MainActivity.kt, and MobBridge.kt to 100% EnchantHost..."
 python3 - "$OUT_PROJ" "$ABI" <<'PY'

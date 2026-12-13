@@ -70,7 +70,7 @@
 
 (defn save! [vm dir extra]
   (let [t0 (ec.kvm/mono-ns)
-        _ (ec.io.fs/mkdir-p dir)
+        _ (ec.io.files/mkdir-p dir)
         vcpu (:vcpu vm)
         [mem-bytes extents] (ec.kvm/mem-save (:mem vm) (str dir "/mem.bin"))
         _ (doseq [[nm getter _ size] VCPU-BLOBS]

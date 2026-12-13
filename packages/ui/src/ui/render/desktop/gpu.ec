@@ -2,7 +2,7 @@
 ;; and clipped drawing primitives. Retro submits quads and bitmap text.
 (ns ^:native ui.render.desktop.gpu
   (:require [ui.patterns :as motif]
-            [ui.design.styles :as look]
+            [ui.style :as look]
             [clojure.string       :as str]
             [enchant.editor.input         :as ed]
             [ui.render.input :as km]
@@ -10,7 +10,7 @@
             [ui.render.engine.shader     :as gpu-sh]
             [ui.render.engine.layout         :as layout]
             [ui.render.session           :as live]
-            [ui.theme          :as theme]
+            [ui.style.theme          :as theme]
             [ui.render.terminal            :as tui]
             [ui.render.desktop.wayland :as wl]))
 
@@ -692,11 +692,11 @@
         nodes-a  (atom [])
         ecache-a (atom {})
         last-rev (atom -1)
-        caret-ts (atom (ec.lang.time/monotonic))
+        caret-ts (atom (ec.core.time/monotonic))
         blink-on (atom true)
         closed?  (atom false)
         reset-blink! (fn []
-                       (reset! caret-ts (ec.lang.time/monotonic))
+                       (reset! caret-ts (ec.core.time/monotonic))
                        (when-not @blink-on
                          (reset! blink-on true)
                          (swap! (:ui session) assoc :caret-on? true)))
@@ -797,7 +797,7 @@
                                   false
                                   evs)]
                 ;; Crisp GPUI 530ms caret blink (always solid while typing/holding!)
-                (let [t-now (ec.lang.time/monotonic)
+                (let [t-now (ec.core.time/monotonic)
                       want? (zero? (mod (quot (max 0 (- t-now @caret-ts)) 530) 2))]
                   (when (not= want? @blink-on)
                     (reset! blink-on want?)
@@ -833,7 +833,7 @@
             h        (attach! session opts)]
         (try
           (loop []
-            (let [now-ms   (ec.lang.time/monotonic)
+            (let [now-ms   (ec.core.time/monotonic)
                   rep-wait ((:poll-wait-ms h) now-ms)
                   poll-ms  (if rep-wait (min 16 (max 1 rep-wait)) 16)
                   pfds     (into ((:poll-fds h)) (live/repl-poll-fds repl-srv))

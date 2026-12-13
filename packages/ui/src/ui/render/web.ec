@@ -1,6 +1,6 @@
 ;; Shared projection from Loom controls into browser markup and event attributes.
 (ns ^:native ui.render.web (:require [ui.render.engine.surface :as surface] [ui.render.engine.layout :as layout] [ui.render.input :as km]
-                                  [ui.theme :as theme] [clojure.string :as str]))
+                                  [ui.style.theme :as theme] [clojure.string :as str]))
 
 ;; The theme a page is being compiled for (code surfaces color their runs).
 (defonce theme-id (atom :loom))
@@ -143,7 +143,7 @@
                         (cond->
                           base-look (assoc :look base-look)
                           (:live/region attrs) (dissoc :live/region)
-                          (:live/region attrs) (assoc :data-live-region (ec.data.codec.json/encode (:live/region attrs)))
+                          (:live/region attrs) (assoc :data-live-region (ec.data.json/encode (:live/region attrs)))
                           k-str (assoc :data-key k-str :id (or (:id attrs) (str "ec-" k-str)))
                           (and (nil? (:look attrs)) (nil? (:data-part attrs)) (contains? #{:row :stack :span} raw-tag))
                           (assoc :style (plain-style raw-tag attrs) :look nil)

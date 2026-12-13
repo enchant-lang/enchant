@@ -9,11 +9,11 @@
 ; has — mechanically, and only ever into a word that actually resolves.
 ;
 ; The whole contract is that every correction is a {pattern, replacement}
-; rule you can read in src/ec/dev/source/smell.ec. Nothing is guessed; the "after"
+; rule you can read in packages/dev/src/dev/migrate.ec. Nothing is guessed; the "after"
 ; is exactly the sum of the rules.
 
 (ns smell.demo
-  (:require [ec.dev.source.smell :as smell]))
+  (:require [dev.migrate :as smell]))
 
 (println "== correct one form: the long spelling becomes the word ==")
 (println (str "  " (pr-str (smell/fix '(if (not (map? x)) a b)))))

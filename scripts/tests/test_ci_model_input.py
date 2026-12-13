@@ -101,9 +101,9 @@ for name in ('config.json','model.safetensors','tokenizer.json'):
         # A malformed Source pin must not silently disappear from a regex match.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path = root / 'priv/build/embed-asset.bl'
+            path = root / 'packages/dev/bootstrap/embed-asset.ec'
             path.parent.mkdir(parents=True)
-            source = (ROOT / 'priv/build/embed-asset.bl').read_text()
+            source = (ROOT / 'packages/dev/bootstrap/embed-asset.ec').read_text()
             path.write_text(source.replace(pins['config.json'], 'a' * 63))
             with self.assertRaisesRegex(ValueError, 'inventory'):
                 MODEL.pins(root)

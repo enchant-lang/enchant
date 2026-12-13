@@ -3,10 +3,10 @@
   (:require [ui.render.session :as live] [ui.render.engine.scene] [ui.render.engine.region]))
 
 (defn mount [params _socket-env socket]
-  (let [session (get @live/SESSIONS (:id params)) pid (ec.runtime.process/self) queued (atom false)
-        repaint (fn [_] (when (and (not= pid (ec.runtime.process/self))
+  (let [session (get @live/SESSIONS (:id params)) pid (ec.system.process/self) queued (atom false)
+        repaint (fn [_] (when (and (not= pid (ec.system.process/self))
                                    (not (first (reset-vals! queued true))))
-                          (ec.runtime.process/send pid :ui/repaint)))]
+                          (ec.system.process/send pid :ui/repaint)))]
     (live/subscribe! session :android repaint)
     (live/register-surface! session :android {:kind :android :repaint! repaint :nodes-atom (atom [])})
     (tuple :ok (assoc socket :assigns {:session-id (:id params) :queued queued}))))
@@ -30,8 +30,8 @@
   (tuple :noreply socket))
 
 (defn attach! [session]
-  (require 'ec.runtime.android.host)
-  (let [result (ec.runtime.android.host/start-root! 'ui.render.android {:id (:id session)})]
+  (require 'ec.system.android.host)
+  (let [result (ec.system.android.host/start-root! 'ui.render.android {:id (:id session)})]
     (when (not= result :ok) (throw (str "Android surface did not mount: " result)))
     session))
 

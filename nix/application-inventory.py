@@ -28,7 +28,7 @@ def inventory(root):
             else:
                 if stat.S_ISLNK(info.st_mode):
                     target = str(path.readlink())
-                    if not relative.startswith("native/") or not re.fullmatch(
+                    if not relative.startswith("runtime/extensions/") or not re.fullmatch(
                         r"/nix/store/[0-9a-z]{32}-[^/]+/lib/[A-Za-z_][A-Za-z0-9_]*\.so", target
                     ) or not stat.S_ISREG(Path(target).lstat().st_mode):
                         raise ValueError(f"unsupported product link: {relative}")

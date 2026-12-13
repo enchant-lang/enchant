@@ -27,7 +27,7 @@
    `tx-data` is a vector of `[:db/add e a v]` / `[:db/retract e a v]` or `{:db/id e ...}` maps.
    Optional `opts`: `{:valid-from ms :valid-to ms}`."
   [conn tx-data opts prior t]
-  (let [tx-inst (ec.lang.time/instant)
+  (let [tx-inst (ec.core.time/instant)
          vf (:valid-from opts)
          vt (:valid-to opts)
          ;; Expand map syntax {:db/id e :k v} and tuple syntax [:db/add e a v]
@@ -64,7 +64,7 @@
 (defn transact!
   ([conn tx-data] (transact! conn tx-data {}))
   ([conn tx-data opts]
-   (ec.lang.time/span (:valid-from opts) (:valid-to opts))
+   (ec.core.time/span (:valid-from opts) (:valid-to opts))
    (loop []
      (let [prior (ec.data.store/get (:store conn) "meta/last-t" nil)
            t (inc (if prior (first (ec.str/parse-int prior)) 0))
@@ -74,25 +74,25 @@
 (defn db
   "Return an O(1) bitemporal database value over `conn`."
   [conn]
-  (merge (ec.lang.time/view) {:__type :ec.datom/db :store (:store conn) :basis-t (first (ec.str/parse-int (ec.data.store/get (:store conn) "meta/last-t" "0")))}))
+  (merge (ec.core.time/view) {:__type :ec.datom/db :store (:store conn) :basis-t (first (ec.str/parse-int (ec.data.store/get (:store conn) "meta/last-t" "0")))}))
 
-(defn as-of [d t] (ec.lang.time/as-of d t))
-(defn since [d t] (ec.lang.time/since d t))
-(defn valid-at [d vt] (ec.lang.time/valid-at d vt))
-(defn valid-between [d from to] (ec.lang.time/valid-between d from to))
-(defn history [d] (ec.lang.time/history d))
+(defn as-of [d t] (ec.core.time/as-of d t))
+(defn since [d t] (ec.core.time/since d t))
+(defn valid-at [d vt] (ec.core.time/valid-at d vt))
+(defn valid-between [d from to] (ec.core.time/valid-between d from to))
+(defn history [d] (ec.core.time/history d))
 
 (defn datoms
   "Read all facts matching the bitemporal view `d`."
   [d]
   (let [rows (ec.data.store/prefix (:store d) "datom/")
         parsed (mapv (fn [[_k v]] (read-string v)) rows)]
-    (ec.lang.time/filter-facts parsed d)))
+    (ec.core.time/filter-facts parsed d)))
 
 (defn entity
   "Materialize entity map for `eid` at bitemporal view `d` (latest value per attr)."
   [d eid]
-  (when (ec.lang.time/history? d)
+  (when (ec.core.time/history? d)
     (throw (ex-info "datom.wal/entity refuses history view" {:eid eid})))
   (let [mine (sort-by #(:t % 0) (filter #(= (:e %) eid) (datoms d)))]
     (when (seq mine)

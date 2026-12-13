@@ -7,10 +7,10 @@
   (cond
     (= method "POST")
     (if (= (str "Bearer " secret) (get headers "authorization"))
-      (w/json req 200 (s/handle (ec.data.codec.json/decode body)))
+      (w/json req 200 (s/handle (ec.data.json/decode body)))
       (w/json req 403 {:error "Unauthorized"}))
-    (= path "/") (w/reply req 200 "text/html; charset=utf-8" (ec.io.fs/read "index.html") "")
-    (= path "/delta.js") (w/reply req 200 "text/javascript" (ec.io.fs/read "delta.js") "")
+    (= path "/") (w/reply req 200 "text/html; charset=utf-8" (ec.io.files/read "index.html") "")
+    (= path "/delta.js") (w/reply req 200 "text/javascript" (ec.io.files/read "delta.js") "")
     (= path "/viewer.js") (w/reply req 200 "text/javascript" (images/viewer) "")
     :else
     (let [[_ id token] (re-matches #"/ws/([0-9a-f]{10})\?([0-9a-f]{64})" path)]

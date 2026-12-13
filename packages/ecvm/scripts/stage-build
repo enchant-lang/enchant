@@ -18,15 +18,15 @@ dest=$host:$release
 ssh "$host" "cd $release && mkdir -p bin init/ecvm share/enchant-native/{src,packages}"
 rsync -aL "$bin" "$dest/bin/enchant-native"
 rsync -a --chmod=Du+w --exclude .enchant-cache "$pkg/workspace" "$dest/"
-rsync -a --chmod=Du+w --exclude native/ --exclude __pycache__ "$repo/priv" "$dest/share/enchant-native/"
-rsync -a --chmod=Du+w "$repo/src/ec" "$repo/src/enchant" "$dest/share/enchant-native/src/"
+rsync -a --chmod=Du+w --exclude runtime/extensions/ --exclude __pycache__ "$repo/priv" "$dest/share/enchant-native/"
+rsync -a --chmod=Du+w "$repo/packages/ec/src" "$repo/packages/enchant/src" "$dest/share/enchant-native/src/"
 (cd "$repo"; rsync -aR --chmod=Du+w packages/{auth,datom,ui}/src "$dest/share/enchant-native/")
 rsync -a --chmod=Du+w --exclude '.local' --exclude '.enchant-cache' "$repo/enchant-native/init/" "$pkg/src/" "$dest/init/"
 rsync -a --chmod=Du+w "$pkg/guest" "$pkg/scripts/"{prepare-template,build-disk} "$dest/init/ecvm/"
 ssh "$host" "cd $release && bash -se" <<'BUILD'
 share=$PWD/share/enchant-native
 bin/enchant-native image build init/ecvm.ec -I init -I "$share/src" \
-    -I "$share/priv/compat" -I "$share/priv/lib" -I "$share/priv/std" \
-    --core="$share/priv/boot/core.bl" --keep-repl -o share/ecvm.ecimg >&2
+    -I "$share/runtime/compat" -I "$share/runtime/support" -I "$share/runtime/library" \
+    --core="$share/runtime/bootstrap/core.ec" --keep-repl -o share/ecvm.ecimg >&2
 BUILD
 echo "$release"

@@ -1,0 +1,51 @@
+#+title: Self-hosting the Enchant compiler
+#+startup: showall
+
+* Scope
+The native host still reads, expands, analyzes and executes programs. Moving
+the compiler libraries here changes ownership only. Keep the released compiler
+available for recovery until two independent builds agree and a clean machine
+can reproduce the result. No self-hosting stage has started.
+
+* TODO C01 Record the native contract
+Inventory reader forms, metadata, source spans, diagnostics, expansion order,
+evaluation, host intrinsics and target ABIs. Pin a released runtime and record
+goldens for accepted and rejected programs, including literate documents.
+Record compilation time and peak resident memory on the same corpus.
+
+* TODO C02 Establish the dependency boundary
+Require only ec and explicit host primitives during bootstrap. Prove that
+compiler loads with dev, editors, Nix and user projects absent. List each
+primitive and its semantics, including error behavior, in the compiler tests.
+
+* TODO C03 Implement the reader and syntax in Enchant
+Compare values, spans and errors against C01. Exercise Unicode, comments,
+reader conditionals and malformed input. Share syntax with Smell and LSP
+after round-trip and no-op edit tests pass.
+
+* TODO C04 Implement expansion and analysis
+Compare scoped bindings, aliases, hygiene, macros, diagnostics and source
+maps against the reference. Check interactive redefinition and invalidation.
+Make the analyzer available to dev without importing dev from compiler.
+
+* TODO C05 Implement lowering and target emission
+Compare reference and generated programs for values, effects, exceptions,
+tail recursion and memory ownership. Keep optimization off until unoptimized
+results agree. Qualify each backend separately.
+
+* TODO C06 Bootstrap twice in isolation
+Build stage one with the pinned native compiler. Use stage one to build stage
+two and stage two to build stage three. Compare stages two and three after
+removing only documented nondeterministic metadata. Repeat offline in clean
+Nix sandboxes with different paths. Retain hashes and first-difference reports.
+
+* TODO C07 Exercise the complete distribution
+Build every bundled package, run the CLI and realm suites, upgrade an existing
+project with Smell and repeat on an installed binary outside the source tree.
+Compare performance to C01 and document any regression before promotion.
+
+* TODO C08 Rehearse recovery and retire redundant host code
+Pin a verified seed with provenance and a documented rebuild path. Test missing
+and corrupt seeds, rollback and a rebuild from the previous release. Remove
+native compiler passes only after parity, reproducibility and recovery pass.
+Keep the minimal loader and host ABI independently testable.

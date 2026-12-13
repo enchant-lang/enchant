@@ -1,0 +1,15 @@
+#+title: Enchant research
+
+* Current investigations
+- [[file:2612-checked-semantics/README.ec.org][Checked semantics]] tests claims shared by runtime tiers.
+- [[file:2612-smell-migrations/README.ec.org][Smell migrations]] describes upgrade review, recovery and automation.
+  The [[file:2612-smell-migrations/ROSTER.ec.org][roster]] tracks outstanding work.
+- [[file:../packages/compiler/ROADMAP.ec.org][Compiler roadmap]] defines the gates for self-hosting.
+
+* Conventions
+Write research documents in =.ec.org= with Enchant source blocks for
+executable examples. Record the baseline and separate observations from
+proposals. Preserve original evidence and fixtures in their native formats.
+Move supported behavior into [[file:../docs/architecture/packages.ec.org][maintained documentation]].
+Historical experiments may refer to the compiler, commands or SDK available
+at the recorded revision. Use that revision to reproduce those results.

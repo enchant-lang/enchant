@@ -26,14 +26,14 @@ assert read(C / 'records-qualification.json')['sdk_pin'] == pin
 plan_path = P / 'proposals/word-dossier-plan.json'
 plan = read(plan_path)
 assert plan['status'] == 'proposal-awaiting-complete-sdk-qualification-and-selection'
-document = P / 'ATLAS.bl.org'
+document = P / 'ATLAS.ec.org'
 assert sha(document) == plan['baseline_document_sha256']
 assert (P / 'sdk-src').is_symlink() and (P / 'sdk-src').resolve() == (R / 'priv/lib').resolve()
 for name in ('point-profile', 'resources/word'):
     path = P / ('sdk-src/formal/' + name + '.bl')
     assert sha(path) == sha(Path(pin['source']) / ('priv/lib/formal/' + name + '.bl'))
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-inputs = [Path(__file__), document, plan_path, P / 'proposals/word-dossier-section.org',
+inputs = [Path(__file__), document, plan_path, P / 'proposals/word-dossier-section.ec.org',
           P / 'proposals/word-dossier-cell.bl']
 source_sha = {}
 for path in inputs:
@@ -41,7 +41,7 @@ for path in inputs:
     assert subprocess.check_output(['git', 'show', commit + ':' + name], cwd=R) == path.read_bytes()
     source_sha[name] = sha(path)
 before = document.read_text()
-section = (P / 'proposals/word-dossier-section.org').read_text()
+section = (P / 'proposals/word-dossier-section.ec.org').read_text()
 cell = (P / 'proposals/word-dossier-cell.bl').read_text()
 assert '#+RESULTS' not in section and '#+RESULTS' not in cell
 assert 'story-word-request' not in before

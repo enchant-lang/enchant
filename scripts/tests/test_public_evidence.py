@@ -110,9 +110,9 @@ class CommitRanges(unittest.TestCase):
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     def test_sanitized_head_still_refuses_intermediate_private_archive(self):
         path = self.repo / 'renamed.bin'
-        path.write_bytes(gzip.compress(archive(PRIVATE, 'bench/input.data')))
+        path.write_bytes(gzip.compress(archive(PRIVATE, 'benchmarks/input.data')))
         self.commit('synthetic historical accident')
-        path.write_bytes(gzip.compress(archive(PUBLIC, 'bench/input.data')))
+        path.write_bytes(gzip.compress(archive(PUBLIC, 'benchmarks/input.data')))
         self.commit('synthetic sanitization')
         result = self.run_check('--base', self.base)
         self.assertEqual(1, result.returncode)

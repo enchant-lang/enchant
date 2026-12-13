@@ -2,4 +2,4 @@
 # The native compiler loads boot sources directly. Validate staged boot edits
 # without generating artifacts or staging unrelated working tree changes.
 set -eu
-git diff --cached --check -- priv/boot priv/std/multi.bl
+git diff --cached --check -- runtime/bootstrap runtime/library/multi.ec

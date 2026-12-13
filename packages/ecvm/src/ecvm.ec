@@ -271,7 +271,7 @@
                  {:path "sys" :mode (cpio/dir 0x1ed)}
                  {:path "dev" :mode (cpio/dir 0x1ed)}
                  {:path "bin/busybox" :mode (cpio/reg 0x1ed) :data (cpio/file-bytes busybox)}
-                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.io.fs/read init) AGENT-INIT)}]))
+                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.io.files/read init) AGENT-INIT)}]))
 
 (def RS 30) ; ASCII record separator
 (def RS-STR (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 RS])))
@@ -480,7 +480,7 @@
 
 (defn profile-links [paths]
   (mapcat (fn [p]
-            (let [[ok entries] (ec.io.fs/ls-stat (str p "/bin"))]
+            (let [[ok entries] (ec.io.files/ls-stat (str p "/bin"))]
               (if (= ok :ok)
                 (map (fn [e] [:symlink (str "profile/bin/" (:name e)) (str p "/bin/" (:name e))]) entries)
                 [])))
@@ -520,11 +520,11 @@
 ;;   template :out DIR :paths "..." :ec PATH :ec-deps "..." :kernel K :busybox B [:warm CMD] [:mem MiB]
 (defn cmd-template [opts]
   (let [out (:out opts)
-        _ (ec.io.fs/mkdir-p out)
+        _ (ec.io.files/mkdir-p out)
         split (fn [s] (remove str/blank? (str/split (or s "") #" ")))
         paths (split (:paths opts))
         cacert (first (filter (fn [p] (str/includes? p "cacert")) paths))
-        relay (ec.io.fs/read (str (ec.sys/cwd) "/ecvm/relay.ec"))
+        relay (ec.io.files/read (str (ec.sys/cwd) "/ecvm/relay.ec"))
         specs (concat (erofs/closure-specs (concat paths (split (:ec-deps opts))))
                       (when (:ec opts) [[:tree (:ec opts) "opt/ec/bin/ec"]
                                         [:symlink "profile/bin/ec" "/store/opt/ec/bin/ec"]])

@@ -72,7 +72,7 @@
          disp
          (let [dir (if (and (string? rdir) (not (str/blank? rdir)))
                      rdir
-                     (or (some (fn [cand] (when (ec.io.fs/exists? cand) cand))
+                     (or (some (fn [cand] (when (ec.io.files/exists? cand) cand))
                                ["/run/user/1000" "/run/user/0"])
                          "/tmp"))]
            (str dir "/" disp)))))))
@@ -545,7 +545,7 @@
                            (or (and (not (:ctrl? kev)) (not (:alt? kev)))
                                (contains? #{:backspace :delete :left :right :up :down :pgup :pgdn} (:key kev)))
                            (pos? (or (:repeat-rate @c) 0)))
-                  (let [now   (ec.lang.time/monotonic)
+                  (let [now   (ec.core.time/monotonic)
                         delay (max 50 (int (or (:repeat-delay @c) 400)))]
                     (swap! c assoc :held-key {:code code :ev kev :next-at (+ now delay)}))))
 
@@ -581,8 +581,8 @@
 
 (defn poll-repeat-events!
   "Generate OS-cadence key-repeat events from `wl_keyboard.repeat_info` (`rate`, `delay`).
-   Safe to call every event-loop tick with `(ec.lang.time/monotonic)`."
-  ([c] (poll-repeat-events! c (ec.lang.time/monotonic)))
+   Safe to call every event-loop tick with `(ec.core.time/monotonic)`."
+  ([c] (poll-repeat-events! c (ec.core.time/monotonic)))
   ([c now-ms]
    (let [st   @c
          hk   (:held-key st)
@@ -601,7 +601,7 @@
 
 (defn next-repeat-wait-ms
   "Return milliseconds until the next scheduled key-repeat tick (or `nil` when idle)."
-  ([c] (next-repeat-wait-ms c (ec.lang.time/monotonic)))
+  ([c] (next-repeat-wait-ms c (ec.core.time/monotonic)))
   ([c now-ms]
    (let [st @c]
      (when (and (:held-key st) (pos? (or (:repeat-rate st) 0)))

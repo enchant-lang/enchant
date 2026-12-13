@@ -16,13 +16,13 @@
 ;; {pred [terms...]}. A rule is {head [body-items...]}. Predicates and
 ;; constants are integers the CALLER interns; this file never sees a symbol.
 
-(defn var-term [slot] (ec.lang.collections.tuple/from-list (to-list [0 slot])))
-(defn const-term [c] (ec.lang.collections.tuple/from-list (to-list [1 c])))
+(defn var-term [slot] (ec.core.collections.tuple/from-list (to-list [0 slot])))
+(defn const-term [c] (ec.core.collections.tuple/from-list (to-list [1 c])))
 
 (defn atom
   "An atom {pred [terms]}."
   [pred terms]
-  (ec.lang.collections.tuple/from-list (to-list [pred (to-list terms)])))
+  (ec.core.collections.tuple/from-list (to-list [pred (to-list terms)])))
 
 ;; ── body items (tagged: atom vs computed) ───────────────────────────
 ;; A rule body is a list of items. Each is either a relation-atom or a
@@ -31,7 +31,7 @@
 (defn atom-item
   "A body item wrapping an atom: {0 {pred [terms]}}."
   [a]
-  (ec.lang.collections.tuple/from-list (to-list [0 a])))
+  (ec.core.collections.tuple/from-list (to-list [0 a])))
 
 (def OP-CODES
   {:+ 0 :- 1 :* 2 :min 3 :max 4
@@ -43,19 +43,19 @@
   [op args out]
   (let [code (get OP-CODES op)]
     (when (nil? code) (throw (ex-info "unknown computed op" {:op op})))
-    (ec.lang.collections.tuple/from-list (to-list [1 code (to-list args) out]))))
+    (ec.core.collections.tuple/from-list (to-list [1 code (to-list args) out]))))
 
 (defn rule
   "A rule {head [body-items]}."
   [head body]
-  (ec.lang.collections.tuple/from-list (to-list [head (to-list body)])))
+  (ec.core.collections.tuple/from-list (to-list [head (to-list body)])))
 
 (defn edb-relation
   "An EDB entry {pred arity flat-tuples}. `tuples` is a seq of int vectors;
    they are flattened row-major."
   [pred arity tuples]
   (let [flat (reduce (fn [acc t] (into acc (to-list t))) [] (to-list tuples))]
-    (ec.lang.collections.tuple/from-list (to-list [pred arity (to-list flat)]))))
+    (ec.core.collections.tuple/from-list (to-list [pred arity (to-list flat)]))))
 
 ;; ── reading the wire ────────────────────────────────────────────────
 ;; A parsed term is [:var slot] or [:const c].

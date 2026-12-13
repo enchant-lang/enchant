@@ -1,10 +1,10 @@
 ;; A measured Loom tree and its hit targets can be projected without a window.
 (ns ^:native ui.render.engine.scene
   (:require [ui.render.engine.layout :as layout]
-            [ui.theme :as theme]
+            [ui.style.theme :as theme]
             [enchant.editor.input :as ed]
             [ui.render.engine.gl :as gl]
-            [ui.design.styles.material :as material]))
+            [ui.style.material :as material]))
 
 (defn- clamp-u32 [v]
   (max 0 (int v)))

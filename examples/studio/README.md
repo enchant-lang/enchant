@@ -83,7 +83,7 @@ After saving the default practice document, run `examples/studio/checkpoint`. In
 | Team Machine Next | machine.spanned locates attributes, checkbox tokens and pipe cells in bytes. Convert at the row boundary into editor codepoints before producing a splice. |
 | Harness | harness.doc creates named cells, headings and escaped steer text. A recorded result remains visible alongside its cell. |
 | Loom | Editable regions own draft and commit interactions. The command palette supplies search and selection. The split motif and one event handler serve web, GPU and terminal. |
-| Enchant Edit | ec.dev.source.syntax and ec.dev.source.ops handle eligible single-call rewrites. ec.dev.source.history stores inverse splices and before/after hashes as ec.image datoms. ec.workbench journals saves. |
+| Enchant Edit | dev.source.syntax and dev.source.ops handle eligible single-call rewrites. dev.source.history stores inverse splices and before/after hashes as ec.image datoms. ec.workbench journals saves. |
 
 The demo requires the native binary used by bin/ec and trusted local checkouts. Override OMEGA_ROOT, TEAM_ROOT and DOSSIER_KIT to select them. Defaults are ~/projects/omega, ~/projects/general/team-machine-next and ~/projects/enchanted-skills/bl-org-dossier/kit. The launcher builds a cached native provider from named definitions in machine.spanned using Enchant's structural reader. It also selects regex-aware split for two Omega calls. These compatibility steps belong in upstream portable packages once qualified. No product checkout is rewritten.
 

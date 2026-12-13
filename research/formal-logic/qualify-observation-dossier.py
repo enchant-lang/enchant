@@ -29,7 +29,7 @@ for name, digest in kit['rendering_source_sha256'].items():
     body = (Path(kit['root']) / name).read_bytes()
     assert hashlib.sha256(body).hexdigest() == digest
     assert subprocess.check_output(['git', 'show', kit['commit'] + ':' + name], cwd=kit.get('repository_root', kit['root'])) == body
-document = P / 'ATLAS.bl.org'
+document = P / 'ATLAS.ec.org'
 text = document.read_text()
 assert len(re.findall(r'^#\+begin_src beam-lisp\b', text, re.M)) == 84
 assert re.findall(r'^#\+begin_src beam-lisp\b[^\n]*:id ([^\s]+)[^\n]*:frozen\b', text, re.M) == ['story-float-backends']
@@ -37,7 +37,7 @@ recorded = read(E / 'recorded-float-native.json')
 assert recorded['sdk_pin'] == pin and recorded['execution']['exit_code'] == 0
 assert hashlib.sha256(recorded['source'].encode()).hexdigest() == recorded['source_sha256']
 assert hashlib.sha256(recorded['result_span'].encode()).hexdigest() == recorded['result_sha256']
-captured = subprocess.check_output(['git', 'show', recorded['result_commit'] + ':research/formal-logic/ATLAS.bl.org'], cwd=R)
+captured = subprocess.check_output(['git', 'show', recorded['result_commit'] + ':research/formal-logic/ATLAS.ec.org'], cwd=R)
 assert hashlib.sha256(captured).hexdigest() == recorded['execution']['document_sha256']
 captured_cell = re.search(r'^#\+begin_src beam-lisp :id story-float-backends\n(.*?)^#\+end_src\n#\+RESULTS: story-float-backends\n(:[^\n]*\n)', captured.decode(), re.M | re.S)
 assert captured_cell and captured_cell.group(1) == recorded['source'] and captured_cell.group(2) == recorded['result_span']
@@ -52,7 +52,7 @@ for stage in ('inputs', 'cells', 'check'):
     assert snapshot['sdk_pin'] == pin and snapshot['kit_state_sha256'] == sha(E / 'kit-state.json')
     for name, digest in snapshot['source_sha256'].items():
         body = original(snapshot, name)
-        if name == 'research/formal-logic/ATLAS.bl.org':
+        if name == 'research/formal-logic/ATLAS.ec.org':
             # A writer changes stored results; subsequent prose can change too.
             # Every executable span, its order/attributes, and every model table
             # must stay identical to the actual launch-time document.
@@ -81,7 +81,7 @@ for stage in ('inputs', 'cells', 'check'):
         expected = '84 cells, 0 cell errors' + (' (checked, unchanged)' if stage == 'check' else '')
         assert expected in log
     if stage == 'check':
-        assert result['document_sha256'] == snapshot['source_sha256']['research/formal-logic/ATLAS.bl.org']
+        assert result['document_sha256'] == snapshot['source_sha256']['research/formal-logic/ATLAS.ec.org']
     checks[stage] = {'source_pin': snapshot, 'exit': result, 'log_sha256': sha(E / (prefix + '-checks.txt'))}
 
 snapshot = read(E / 'dossier-source-pin.json')

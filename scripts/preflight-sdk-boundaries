@@ -36,7 +36,7 @@ def select_boundaries(boundaries, requested):
 
 def consumer_contexts(tests, packaged):
     """A real cold producer may publish SDK code; a sealed receiver may not."""
-    producer_only = {'test/bl/aot_sdk_constructor_staging_test.bl'}
+    producer_only = {'tests/bl/aot_sdk_constructor_staging_test.bl'}
     if not packaged:
         return [], list(tests)
     return ([path for path in tests if path in producer_only],
@@ -154,7 +154,7 @@ def main():
             or any(not isinstance(writer, dict) or not isinstance(writer.get('path'), str)
                    or not writer.get('search') or not writer.get('references') for writer in external)
             or len({writer['path'] for writer in external}) != len(external)
-            or 'tooling/drop/src/builder.rs' not in {writer['path'] for writer in external}):
+            or 'tools/drop/src/builder.rs' not in {writer['path'] for writer in external}):
         parser.error('missing or invalid independent bootstrap writer inventory')
     for writer in external:
         path = (root / writer['path']).resolve()
@@ -271,7 +271,7 @@ def main():
         paths = [root / 'env.bl', root / 'flake.nix', root / 'flake.lock', matrix_path, writers_path, Path(__file__).resolve()]
         if sdk is not None:
             paths += [sdk / 'artifact.json', workspace / 'env.bl', output / 'consumer-sdk.exs', receiver_cli]
-        for directory in ['priv', 'test', 'scripts', 'native', 'tooling/drop', 'nix']:
+        for directory in ['priv', 'test', 'scripts', 'native', 'tools/drop', 'nix']:
             paths += [p for p in (root / directory).rglob('*') if p.is_file()
                       and (p.name.endswith(('.bl', '.bl.md', '.bl.org', '.clj', '.cljc', '.py', '.exs', '.erl', '.rs', '.toml', '.lock', '.so', '.nix', '.etf'))
                            or directory == 'scripts') and 'target' not in p.parts and '__pycache__' not in p.parts
@@ -338,7 +338,7 @@ def main():
         if sdk is not None and set(report['boundaries']) & {'preboot-identity', 'unit-metadata', 'constructor-and-scope'}:
             stage('unit-preboot', [str(Path(descriptor['platform']) / 'bin/elixir'),
                                   '-pa', str(workspace / 'ebin'),
-                                  str(root / 'test/scripts/contextual_unit_preboot.exs')],
+                                  str(root / 'tests/scripts/contextual_unit_preboot.exs')],
                   cwd=workspace, extra_env=consumer_env)
             if 'CONTEXTUAL-UNIT-PREBOOT 31 passed' not in (output / 'unit-preboot.log').read_text():
                 raise RuntimeError('missing compiled-unit preboot coverage')
@@ -346,14 +346,14 @@ def main():
         if sdk is not None and set(report['boundaries']) & {'preboot-identity', 'unit-metadata', 'source-and-class-proof', 'constructor-and-scope', 'native-custody'}:
             stage('instance-preboot', [str(Path(descriptor['platform']) / 'bin/elixir'),
                                       '-pa', str(workspace / 'ebin'),
-                                      str(root / 'test/scripts/source_instance_preboot.exs')],
+                                      str(root / 'tests/scripts/source_instance_preboot.exs')],
                   cwd=workspace, extra_env=consumer_env)
             if 'SOURCE-INSTANCE-PREBOOT 3 refused' not in (output / 'instance-preboot.log').read_text():
                 raise RuntimeError('missing native instance preboot coverage')
             report['stages']['instance-preboot']['refused'] = 3
             stage('unit-instance-preboot', [str(Path(descriptor['platform']) / 'bin/elixir'),
                                            '-pa', str(workspace / 'ebin'),
-                                           str(root / 'test/scripts/unit_instance_preboot.exs')],
+                                           str(root / 'tests/scripts/unit_instance_preboot.exs')],
                   cwd=workspace, extra_env=consumer_env)
             if 'UNIT-INSTANCE-PREBOOT 3 refused' not in (output / 'unit-instance-preboot.log').read_text():
                 raise RuntimeError('missing native unit instance preboot coverage')
@@ -361,7 +361,7 @@ def main():
         if sdk is not None and set(report['boundaries']) & {'unit-metadata', 'source-and-class-proof', 'preboot-identity', 'sealed-loader', 'constructor-and-scope', 'artifact-profile-and-cache', 'native-custody', 'record-representation'}:
             stage('sdk-lambda-preboot', [str(Path(descriptor['platform']) / 'bin/elixir'),
                                           '-pa', str(workspace / 'ebin'),
-                                          str(root / 'test/scripts/sdk_lambda_preboot.exs')],
+                                          str(root / 'tests/scripts/sdk_lambda_preboot.exs')],
                   cwd=workspace, extra_env=consumer_env)
             if 'SDK-LAMBDA-PREBOOT 10 passed' not in (output / 'sdk-lambda-preboot.log').read_text():
                 raise RuntimeError('missing positive SDK lambda preboot coverage')

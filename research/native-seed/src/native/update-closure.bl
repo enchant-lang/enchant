@@ -10,7 +10,7 @@
 ; {:ns "host.vector" :path "priv/host/vector.bl" :module :Elixir.BeamLisp.Vector}
 ; in dependency order; :module is given only for a pinned BL host module.
 ; Writes DIR/closure.etf, identity.json and update.json; then run
-; partition-closure.py --out DIR. See research/native-seed/speed/closure/RESULT.md.
+; partition-closure.py --out DIR. See research/native-seed/speed/closure/RESULT.ec.org.
 (ns native.update-closure
  (:require [native.artifact :as artifact] [js.build :as build] [bl.json :as json] [clojure.edn :as edn]))
 (def argv (vec (BeamLisp/argv)))

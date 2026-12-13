@@ -18,7 +18,7 @@ let
     nativeBuildInputs = [ pkgs.binutils pkgs.findutils ];
   } ''
     export DROP_BIN=${executor}/bin/drop
-    got=$(sh ${../tooling/drop/glibc-floor.sh} ${release}/bl.drop)
+    got=$(sh ${../tools/drop/glibc-floor.sh} ${release}/bl.drop)
     echo "$got"
     v=$(echo "$got" | cut -d' ' -f1)
     [ "$(printf '%s\n2.44\n' "$v" | sort -V | tail -1)" = 2.44 ] \

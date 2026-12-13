@@ -1,0 +1,41 @@
+(ns test.live.app-around (:require [live.app :as app] [web]))
+(deftest around-wraps-the-real-router-and-preserves-response
+  (let [port (+ 29000 (rem (ec.core.time/system-time :millisecond) 1000))
+        called (atom false)]
+    (let [started (app/serve {:title "Test" :principal (fn [_] nil) :http (fn [conn _] (web/text conn 201 "wrapped-response"))}
+               {:port port :ip (tuple 127 0 0 1) :log :off
+                :around (fn [handler conn] (reset! called true) (handler conn))})]
+     (try
+    (let [r (gen_tcp/connect (tuple 127 0 0 1) port (list :binary (tuple :active false)) 3000)
+          socket (ec.core.collections.tuple/element-at-1 2 r)]
+      (is (= :ok (ec.core.collections.tuple/element-at-1 1 r)))
+      (try
+        (gen_tcp/send socket "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        (let [response (gen_tcp/recv socket 0 3000)]
+          (is (= :ok (ec.core.collections.tuple/element-at-1 1 response)))
+          (is (String/contains? (ec.core.collections.tuple/element-at-1 2 response) "201"))
+          (is (String/contains? (ec.core.collections.tuple/element-at-1 2 response) "wrapped-response"))
+          (is @called))
+        (finally (gen_tcp/close socket))))
+      (finally (app/stop! started))))))
+
+(deftest app-owned-context-wraps-requests-and-explicit-serve-options-take-precedence
+  (doseq [override? [false true]]
+    (let [port (+ 30000 (rem (ec.core.time/system-time :millisecond) 1000)) seen (atom [])
+          application {:principal (fn [_] nil)
+                       :around (fn [handler conn] (swap! seen conj :app) (handler conn))
+                       :http (fn [conn _] (web/text conn 200 "context response"))}
+          options (cond-> {:port port :ip (tuple 127 0 0 1) :log :off}
+                    override? (assoc :around (fn [handler conn] (swap! seen conj :options) (handler conn))))
+          started (app/serve application options)]
+      (try
+        (let [connected (gen_tcp/connect (tuple 127 0 0 1) port (list :binary (tuple :active false)) 3000)
+              socket (ec.core.collections.tuple/element-at-1 2 connected)]
+          (try
+            (gen_tcp/send socket "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            (let [response (gen_tcp/recv socket 0 3000)]
+              (is (= :ok (ec.core.collections.tuple/element-at-1 1 response)))
+              (is (includes? (ec.core.collections.tuple/element-at-1 2 response) "context response"))
+              (is (= [(if override? :options :app)] @seen)))
+            (finally (gen_tcp/close socket))))
+        (finally (app/stop! started))))))

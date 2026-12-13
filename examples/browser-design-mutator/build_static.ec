@@ -1,8 +1,8 @@
 (ns examples.browser-design-mutator.build_static
   (:require [ui.render                               :as ui-app]
-            [ui.controls                                :as _kit]
-            [ui.design.styles                               :as look]
-            [ui.design.systems                            :as systems]
+            [ui.components.controls                                :as _kit]
+            [ui.style                               :as look]
+            [ui.style.systems                            :as systems]
             [examples.browser-design-mutator.mutator :as m]
             [examples.browser-design-mutator.client  :as client]))
 
@@ -12,7 +12,7 @@
 ;; Compiles a 100% self-contained, zero-server static web application into
 ;; `examples/browser-design-mutator/dist/`:
 ;;   - `index.html`           (0 ms SSR initial frame + `data-ec-ws="none"`)
-;;   - `loom_base.css`        (precompiled 4-system `ui.design.styles/scoped-sheet` + layout)
+;;   - `loom_base.css`        (precompiled 4-system `ui.style/scoped-sheet` + layout)
 ;;   - `enchant-browser.wasm` (Enchant browser VM)
 ;;   - `wasm_abi.js`          (6-syscall DOM/Storage bridge)
 ;;   - `app.ec`               (bundled Enchant + Loom + Mutator + Client WASM app)
@@ -503,11 +503,11 @@ self.onmessage = async (ev) => {
   (str (look/scoped-sheet systems/all) "\n" LAYOUT-AND-SHELL-CSS))
 
 (defn build-static-app-bundle [initial]
-  (let [loom-src (str (ec.io.fs/read "packages/ui/src/ui/design/color/tone.bl") "\n\n"
-                      (ec.io.fs/read "packages/ui/src/ui/design/color.bl") "\n\n"
-                      (ec.io.fs/read "packages/ui/src/ui/design/systems.bl") "\n\n"
-                      (ec.io.fs/read "examples/browser-design-mutator/mutator.ec") "\n\n"
-                      (ec.io.fs/read "examples/browser-design-mutator/client.ec") "\n\n"
+  (let [loom-src (str (ec.io.files/read "packages/ui/src/ui/style/color/tone.ec") "\n\n"
+                      (ec.io.files/read "packages/ui/src/ui/style/color.ec") "\n\n"
+                      (ec.io.files/read "packages/ui/src/ui/style/systems.ec") "\n\n"
+                      (ec.io.files/read "examples/browser-design-mutator/mutator.ec") "\n\n"
+                      (ec.io.files/read "examples/browser-design-mutator/client.ec") "\n\n"
                       "(ns app.boot (:require [examples.browser-design-mutator.client :as client]))\n"
                       "(client/boot-app! " (ui-app/serialize-expr initial) ")\n")]
     (ui-app/build-browser-bundle loom-src)))
@@ -539,9 +539,9 @@ self.onmessage = async (ev) => {
         gz      (try
                   (do
                     (ec.sys/cmd "gzip" ["-9" "-k" "-f" path])
-                    (if (ec.io.fs/exists? gz-path)
-                      (let [b (ec.io.fs/read gz-path)]
-                        (ec.io.fs/rm gz-path)
+                    (if (ec.io.files/exists? gz-path)
+                      (let [b (ec.io.files/read gz-path)]
+                        (ec.io.files/rm gz-path)
                         b)
                       (ec.data.bytes/gzip fallback-bytes)))
                   (catch _ (ec.data.bytes/gzip fallback-bytes)))]
@@ -579,8 +579,8 @@ self.onmessage = async (ev) => {
    static assets AND a single self-contained `living-loom.html`)."
   ([] (build! "examples/browser-design-mutator/dist"))
   ([out-dir]
-   (let [t0       (ec.lang.time/monotonic :millisecond)
-         _        (ec.io.fs/mkdir-p out-dir)
+   (let [t0       (ec.core.time/monotonic :millisecond)
+         _        (ec.io.files/mkdir-p out-dir)
          initial  (m/compile-mutation m/DEFAULT-RECIPE {:source "baseline" :vibe (:vibe (first m/SEED-VIBES))})
          ssr-ctx  {:world     {:design/active {:val initial}
                                :design/queue  {:val []}
@@ -595,24 +595,24 @@ self.onmessage = async (ev) => {
          base-css (build-base-css)
          app-src  (build-static-app-bundle initial)
          html-src (render-static-html "Enchant · Living Loom Mutator (100% Static WASM)" ssr-tree (:css initial))
-         wasm-bin (ec.io.fs/read "priv/assets/enchant-browser.wasm")
-         abi-js   (ec.io.fs/read "packages/ui/src/ui/render/wasm_abi.js")
+         wasm-bin (ec.io.files/read "runtime/assets/enchant-browser.wasm")
+         abi-js   (ec.io.files/read "packages/ui/src/ui/render/wasm_abi.js")
          app-path (str out-dir "/app.ec")
          wsm-path (str out-dir "/enchant-browser.wasm")]
-     (ec.io.fs/write (str out-dir "/index.html") html-src)
-     (ec.io.fs/write (str out-dir "/loom_base.css") base-css)
-     (ec.io.fs/write app-path app-src)
-     (ec.io.fs/write wsm-path wasm-bin)
-     (ec.io.fs/write (str out-dir "/wasm_abi.js") abi-js)
-     (ec.io.fs/write (str out-dir "/llm_worker.js") WEBGPU-WORKER-JS)
-     (ec.io.fs/write (str out-dir "/webgpu_region.js") WEBGPU-REGION-JS)
+     (ec.io.files/write (str out-dir "/index.html") html-src)
+     (ec.io.files/write (str out-dir "/loom_base.css") base-css)
+     (ec.io.files/write app-path app-src)
+     (ec.io.files/write wsm-path wasm-bin)
+     (ec.io.files/write (str out-dir "/wasm_abi.js") abi-js)
+     (ec.io.files/write (str out-dir "/llm_worker.js") WEBGPU-WORKER-JS)
+     (ec.io.files/write (str out-dir "/webgpu_region.js") WEBGPU-REGION-JS)
      (let [wasm-gz     (gzip-file-b64 wsm-path wasm-bin)
            boot-gz     (gzip-file-b64 app-path app-src)
            single-html (render-single-file-html
                          "Enchant · Living Loom Mutator (Single-File Static WASM)"
                          ssr-tree (:css initial) base-css wasm-gz boot-gz abi-js)]
-       (ec.io.fs/write (str out-dir "/living-loom.html") single-html)
-       (let [elapsed (- (ec.lang.time/monotonic :millisecond) t0)]
+       (ec.io.files/write (str out-dir "/living-loom.html") single-html)
+       (let [elapsed (- (ec.core.time/monotonic :millisecond) t0)]
          (println (str "[build-static] Built static & single-file bundle in " out-dir " (" elapsed " ms):"))
          (println (str "  living-loom.html     " (count single-html) " B (100% self-contained single HTML!)"))
          (println (str "  index.html           " (count html-src) " B"))

@@ -1,13 +1,13 @@
 (ns examples.browser-design-mutator.mutator
-  (:require [ui.design.color   :as paint]
-            [ui.design.systems :as systems]))
+  (:require [ui.style.color   :as paint]
+            [ui.style.systems :as systems]))
 
 ;; ============================================================================
 ;; Browser Design Mutator — Pure Enchant + Loom Perceptual OKLCH Engine
 ;;
 ;; Runs identically in native Enchant AND inside `enchant-browser.wasm`:
-;;   - Uses Enchant's real `ui.design.systems` (`loom`, `ledger`, `reactor`, `pebble`)
-;;   - Uses single-pass transducer-powered `ui.design.color/compile-mode` (18-paint
+;;   - Uses Enchant's real `ui.style.systems` (`loom`, `ledger`, `reactor`, `pebble`)
+;;   - Uses single-pass transducer-powered `ui.style.color/compile-mode` (18-paint
 ;;     OKLCH rest/hover/pressed WCAG settlement + proofs + tokens + compact
 ;;     ~4.4 KB custom-property override CSS in ONE pass!)
 ;;   - Transducer pipelines for zero-intermediate-allocation recipe parsing &
@@ -451,7 +451,7 @@
 
 (defn compile-mutation
   "Turn a sanitized Loom recipe into a complete, mathematically verified design
-   payload in a SINGLE transducer pass via `ui.design.color/compile-mode` (~4.4 KB
+   payload in a SINGLE transducer pass via `ui.style.color/compile-mode` (~4.4 KB
    CSS override instead of ~50 KB full stylesheet, ~5x faster OKLCH settling)."
   [recipe meta-map]
   (let [sys      (build-loom-system recipe)

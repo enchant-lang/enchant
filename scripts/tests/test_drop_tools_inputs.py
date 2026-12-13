@@ -13,13 +13,13 @@ class DropToolsInputs(unittest.TestCase):
     def test_only_cargo_and_rust_inputs_invalidate_the_launcher(self):
         with tempfile.TemporaryDirectory(prefix='bl-drop-inputs-') as temporary:
             source = Path(temporary) / 'drop'
-            shutil.copytree(ROOT / 'tooling/drop', source,
+            shutil.copytree(ROOT / 'tools/drop', source,
                             ignore=shutil.ignore_patterns('target', '.git', '.bl'))
 
             def identity():
                 result = subprocess.run([
                     'nix-instantiate', '--eval', '--strict', '--json', '--read-write-mode',
-                    str(ROOT / 'test/nix/drop-tools-inputs.nix'),
+                    str(ROOT / 'tests/nix/drop-tools-inputs.nix'),
                     '--argstr', 'root', str(source),
                 ], cwd=ROOT, text=True, capture_output=True, timeout=90)
                 self.assertEqual(0, result.returncode, result.stderr)

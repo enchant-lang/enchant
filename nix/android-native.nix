@@ -11,8 +11,8 @@ let
   contractSource = pkgs.lib.fileset.toSource {
     inherit root;
     fileset = pkgs.lib.fileset.unions [
-      (root + "/native/lazy_memo/Cargo.toml") (root + "/native/lazy_memo/Cargo.lock")
-      (root + "/native/lazy_memo/build.rs") (root + "/native/lazy_memo/src")
+      (root + "/runtime/extensions/lazy_memo/Cargo.toml") (root + "/runtime/extensions/lazy_memo/Cargo.lock")
+      (root + "/runtime/extensions/lazy_memo/build.rs") (root + "/native/lazy_memo/src")
       (root + "/priv/host/lazy_memo.bl") (root + "/nix/android-native-contract.py")
     ];
   };

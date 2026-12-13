@@ -1,15 +1,15 @@
 (ns ^:native ui.catalog.audit)
 
 ;; ============================================================================
-;; ui.catalog.audit — Structural Hiccup AST, Perceptual `ui.design.color` OKLCH/WCAG,
+;; ui.catalog.audit — Structural Hiccup AST, Perceptual `ui.style.color` OKLCH/WCAG,
 ;;                Behavioral Badge Motivation & Anti-Slop UI Verifier
 ;;
 ;; 100% pure Enchant, zero brittle HTML regex matching:
 ;;   1) Perceptual OKLCH -> sRGB -> WCAG 2.1 contrast math (>= 4.5:1 across
-;;      rest, hover, and pressed states) + `ui.design.color.tone/oomph` surface ladder
+;;      rest, hover, and pressed states) + `ui.style.color.tone/oomph` surface ladder
 ;;      & text tier separation + OKLCH monoculture/cliché geometry checks.
 ;;   2) Full Hiccup AST walker (`audit-hiccup`) measuring:
-;;      - `ui.design.color` vocabulary compliance (`tones x weights` in `:data-paint`,
+;;      - `ui.style.color` vocabulary compliance (`tones x weights` in `:data-paint`,
 ;;        zero raw inline hex/rgb/gradient/backdrop-filter overrides)
 ;;      - Actual DOM `:div` nesting depth & chrome-to-content ratio (Smell 5)
 ;;      - Structural sibling eyebrow detection before `:h1..:h3` (Smell 1)
@@ -106,10 +106,10 @@
         lo (if (>= y1 y2) y2 y1)]
     (safe-div-f (+ hi 0.05) (+ lo 0.05))))
 
-;; ── 2. `ui.design.color` Design System Perceptual & Structural Verifier ────────
+;; ── 2. `ui.style.color` Design System Perceptual & Structural Verifier ────────
 
 (defn verify-paint-system
-  "Verify a `ui.design.color`-shaped design system map mathematically in OKLCH:
+  "Verify a `ui.style.color`-shaped design system map mathematically in OKLCH:
      1) Required roles present (`:mode`, `:neutral`, `:modes`, `:tones`, `:gaps`, `:type`)
      2) Strictly monotonic `:gaps` (`:tight < :related < :group < :section`)
      3) Strictly descending `:type` scale (`:display > :title > :heading > :body >= :label`)
@@ -137,7 +137,7 @@
                       (> (sz :heading) (sz :body))
                       (>= (sz :body) (sz :label))
                       (> (sz :label) 0))
-        ;; Derive ui.design.color grounds (dark vs light) and prove WCAG + oomph
+        ;; Derive ui.style.color grounds (dark vs light) and prove WCAG + oomph
         base-c   [base-l nc nh]
         surf-l   (if (= mode :dark) (+ base-l 0.065) (clamp01 (+ base-l 0.014)))
         text-l   (if (= mode :dark) 0.95 0.20)
@@ -253,7 +253,7 @@
     false))
 
 (defn- inline-slop-style?
-  "Detect unmotivated inline style overrides that bypass `ui.design.color` tokens:
+  "Detect unmotivated inline style overrides that bypass `ui.style.color` tokens:
    raw hex colors, gradients, backdrop blur, or animation on a component node."
   [style-val]
   (if (nil? style-val)
@@ -326,7 +326,7 @@
                         (= tag :label) (= tag :nav) (= tag :article) (= tag :form)
                         (= tag :h1) (= tag :h2) (= tag :h3) (= tag :p) (= tag :button) (= tag :input))
           is-chrome (and (= tag :div) (nil? (:role attrs)) (nil? (:aria-label attrs)))
-          ;; Inspect attribute map structurally (XSS, A11y, ui.design.color, provenance)
+          ;; Inspect attribute map structurally (XSS, A11y, ui.style.color, provenance)
           bad-script (= tag :script)
           bad-evt    (reduce (fn [b pair]
                                (let [k (ec.str/downcase (name (first pair)))
@@ -417,7 +417,7 @@
                        (if sem-ok 0.20 0.0)
                        (if a11y-ok 0.20 0.0)
                        (if prov-ok 0.15 0.0))
-        ;; Craft checks grounded in AST structure + Unicode + ui.design.color:
+        ;; Craft checks grounded in AST structure + Unicode + ui.style.color:
         no-eyebrow  (= (:eyebrows m) 0)
         no-ctx-leak (= (:context_leaks m) 0)
         no-paint-ov (and (= (:paint_invalid m) 0) (= (:style_slop m) 0))

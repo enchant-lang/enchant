@@ -24,7 +24,7 @@ def main():
     args = parser.parse_args()
     if not args.cargo or args.out.exists():
         parser.error('Cargo and an absent output directory are required')
-    crate = ROOT / 'tooling/drop'
+    crate = ROOT / 'tools/drop'
     source = (crate / 'src/builder.rs').read_text().split('pub(crate) fn custody_source_identity()', 1)[1].split('let actual =', 1)[0]
     rows = re.findall(r'\("([^"]+)", include_str!\("[^"]+"\)\)', source)
     expected = {'Cargo.toml', 'Cargo.lock'} | {str(path.relative_to(crate)) for path in (crate / 'src').glob('*.rs')}

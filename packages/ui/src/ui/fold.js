@@ -6,7 +6,7 @@
 //          ([["cursor"],["marks"],["typeahead"]] …). A part carries its
 //          behavior as DATA in data-fold; no code crosses the wire. `sweep`
 //          and `script` print what ui.behavior.interaction prints, and
-//          test/bl/ui/fold_host_test.bl refuses a host that differs.
+//          tests/bl/ui/fold_host_test.bl refuses a host that differs.
 //
 //   bind   the DOM side. It reads state FROM the page's witnesses (the
 //          element with data-cursor, aria-selected, data-open) and writes
@@ -988,7 +988,7 @@
       Live.registerRegion("ui/quick-add", quickAdd);
     }
 
-    // EDITABLE (ui.forms.edit): a value read and edited in the same place. The
+    // EDITABLE (ui.patterns.forms.edit): a value read and edited in the same place. The
     // words are the page's own (contenteditable); the things they point at
     // are atoms the caret steps over. The page reads the value back off what
     // it shows — words are text, an atom carries its sign and key — so there
