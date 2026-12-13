@@ -7,6 +7,7 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = live-* ]]; then exec ./bin/ec run live_peer.ec; fi
     exec ./bin/ec run relay.ec
   '';
   prepare = pkgs.writeShellScriptBin "prepare-datom" ''
@@ -20,6 +21,7 @@ let
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
     cp ${../test/scripts/durable/relay.ec} relay.ec
+    cp ${../test/scripts/durable/live_peer.ec} live_peer.ec
     cd /var/lib/relay
     for id in node other; do
       ${pkgs.openssl}/bin/openssl req -x509 -newkey ed25519 -noenc -days 2 \
@@ -34,13 +36,13 @@ let
   node = { ... }: {
     virtualisation.memorySize = 1024;
     virtualisation.diskSize = 2048;
-    environment.systemPackages = [ prepare run peer ];
+    environment.systemPackages = [ prepare run peer (import ./datom-relay.nix { inherit pkgs; }) ];
   };
 in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 ];
   };
   nodes.follower = node;
   testScript = ''
@@ -75,6 +77,26 @@ in pkgs.testers.runNixOSTest {
         for offset in (16, 0, 8):
             follower.succeed(f"peer fetch node 4040 relay.1/{offset}")
         follower.succeed("datom-fixture retry && grep -qx ok /var/lib/relay/verified-retry")
+    with subtest("pull from the active writer and rotate trust without restarting"):
+        root = "/var/lib/relay"
+        source.succeed("systemd-run --unit=writer $(which datom-fixture) live-source")
+        source.wait_for_file(f"{root}/live.sock", timeout=timedelta(seconds=30))
+        for machine, role, host in ((source, "serve", "0.0.0.0"), (follower, "pull", "source")):
+            machine.succeed(
+                f"cp {root}/peer.pem {root}/allowed.pem && "
+                f"systemd-run --unit=bridge $(which datom-relay) {role} --stream relay.1 "
+                f"--host {host} --port 4043 --socket {root}/live.sock --cert {root}/node.pem "
+                f"--key {root}/node.key --peer {root}/allowed.pem"
+            )
+        source.wait_for_open_port(4043)
+        follower.wait_for_file(f"{root}/live.sock", timeout=timedelta(seconds=30))
+        follower.succeed("datom-fixture live-first && grep -qx ok /var/lib/relay/verified-live-first")
+        source.wait_for_file(f"{root}/verified-live-source", timeout=timedelta(seconds=30))
+        for machine in (source, follower):
+            machine.succeed(f"cp {root}/other.pem {root}/allowed.pem")
+            follower.succeed(f"rm -f {root}/verified-live-deny && datom-fixture live-deny && grep -qx ok {root}/verified-live-deny")
+            machine.succeed(f"cp {root}/peer.pem {root}/allowed.pem")
+        follower.succeed("datom-fixture live-finish && grep -qx ok /var/lib/relay/verified-live-finish")
     with subtest("finish from verified frames after source loss"):
         source.crash()
         follower.succeed("datom-fixture finish && grep -qx ok /var/lib/relay/verified-finish")

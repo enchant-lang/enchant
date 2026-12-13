@@ -44,6 +44,7 @@
         datom-publisher-power = import ./nix/datom-publisher-crash.nix { inherit pkgs enchant; };
         datom-full-disk = import ./nix/datom-space-check.nix { inherit pkgs enchant; };
         datom-peers = import ./nix/datom-peers.nix { inherit pkgs enchant; };
+        datom-relay = import ./nix/datom-relay.nix { inherit pkgs; };
         artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
         command-executor = import ./nix/command-executor.nix { inherit pkgs; };
       };

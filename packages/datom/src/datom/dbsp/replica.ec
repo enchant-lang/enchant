@@ -132,18 +132,30 @@
 
 (defn committed-page!
   "Read up to 64 private patches after a follower position. The high-water
-   mark and every patch come from one synced source basis. Use one dedicated
-   stream per authority partition and deliver over authenticated transport."
-  [source stream after limit]
-  (ensure! (and (ec.lang.types/integer? limit) (<= 1 limit 64)))
-  (let [db (log/committed-db! source stream after)
-        high (log/position db stream)
-        size (min limit (- high after))]
-    {:stream stream :after after :through (+ after size) :high high
-     :from-prefix (prefix db stream after) :through-prefix (prefix db stream (+ after size))
-     :patches (mapv (fn [i]
-                      (patch-at db stream (+ after (inc i))))
-                    (range size))}))
+   mark and every patch come from one synced source basis. An optional byte
+   budget bounds the sum of encoded patches before transport framing.
+   Deliver only to an authenticated receiver for this stream."
+  ([source stream after limit] (committed-page! source stream after limit nil))
+  ([source stream after limit byte-budget]
+   (ensure! (and (ec.lang.types/integer? limit) (<= 1 limit 64)
+                 (or (nil? byte-budget)
+                     (and (ec.lang.types/integer? byte-budget) (pos? byte-budget)))))
+   (let [db (log/committed-db! source stream after)
+         high (log/position db stream)
+         size (min limit (- high after))
+         patches (loop [out [] remaining byte-budget]
+                   (if (= size (count out)) out
+                     (let [batch (patch-at db stream (+ after (inc (count out))))
+                           left (when remaining
+                                  (- remaining (ec.data.bytes/size (ec.data.bytes/term-encode batch))))]
+                       (if (and left (neg? left))
+                         (if (seq out) out
+                           (throw (ex-info "Patch exceeds transfer budget" {:kind :oversize-patch})))
+                         (recur (conj out batch) left)))))
+         through (+ after (count patches))]
+     {:stream stream :after after :through through :high high
+      :from-prefix (prefix db stream after) :through-prefix (prefix db stream through)
+      :patches patches})))
 
 (defn accept-page!
   "Apply a page from an authenticated source to a dedicated follower.

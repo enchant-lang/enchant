@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Single-stream TLS bridge for datom.dbsp.transfer. No database or grant access."""
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import ssl
+import sys
+import time
+
+PROTOCOL = "datom-projection/1"
+FRAME = 1024 * 1024
+STREAM = re.compile(rb"[A-Za-z0-9_.-]{1,128}")
+REQUEST = re.compile(rb"([A-Za-z0-9_.-]{1,128})/(0|[1-9][0-9]{0,18})/([1-9][0-9]?)\n")
+
+
+def credentials(args):
+    # Rebuild per connection. Replacing an identity or pin takes effect
+    # without keeping old sessions or reading a private key in Enchant.
+    server = args.role == "serve"
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.set_alpn_protocols([PROTOCOL])
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    pem = args.peer.read_text("ascii")
+    pin = ssl.PEM_cert_to_DER_cert(pem)
+    ctx.load_verify_locations(cadata=pem)
+    ctx.load_cert_chain(args.cert, args.key, password=lambda: b"")
+    return ctx, pin
+
+
+def remaining(deadline):
+    delay = deadline - time.monotonic()
+    if delay <= 0:
+        raise TimeoutError
+    return delay
+
+
+def receive(sock, cap, deadline):
+    buf = bytearray()
+    while len(buf) < cap:
+        sock.settimeout(remaining(deadline))
+        block = sock.recv(min(65536, cap - len(buf)))
+        if not block:
+            raise ValueError("short frame")
+        buf.extend(block)
+        if b"\n" in block:
+            if not buf.endswith(b"\n") or buf.count(b"\n") != 1:
+                raise ValueError("invalid framing")
+            return buf
+    raise ValueError("frame too large")
+
+
+def request(sock, stream, deadline):
+    data = receive(sock, 160, deadline)
+    match = REQUEST.fullmatch(data)
+    if (not match or match[1] != stream or int(match[2]) > 2**63 - 1
+            or int(match[3]) > 64):
+        raise ValueError("request refused")
+    return data
+
+
+def exchange(upstream, downstream, query, deadline):
+    upstream.settimeout(remaining(deadline))
+    upstream.sendall(query)
+    page = receive(upstream, FRAME, deadline)
+    if not re.fullmatch(rb"[A-Za-z0-9+/]+={0,2}\n", page):
+        raise ValueError("invalid frame")
+    downstream.settimeout(remaining(deadline))
+    downstream.sendall(page)
+
+
+def relay(client, args):
+    deadline = time.monotonic() + 10
+    server = args.role == "serve"
+    ctx, pin = credentials(args)
+    if server:
+        remote = client
+    else:
+        query = request(client, args.stream, deadline)
+        remote = socket.create_connection((args.host, args.port), timeout=remaining(deadline))
+    with remote:
+        remote.settimeout(remaining(deadline))
+        with ctx.wrap_socket(remote, server_side=server,
+                             server_hostname=None if server else args.host) as tls:
+            if tls.selected_alpn_protocol() != PROTOCOL or tls.getpeercert(binary_form=True) != pin:
+                raise ssl.SSLError("peer refused")
+            if server:
+                query = request(tls, args.stream, deadline)
+                with socket.socket(socket.AF_UNIX) as local:
+                    local.settimeout(remaining(deadline))
+                    local.connect(str(args.socket))
+                    exchange(local, tls, query, deadline)
+            else:
+                exchange(tls, client, query, deadline)
+
+
+@contextmanager
+def listener(args):
+    if args.role == "serve":
+        with socket.create_server((args.host, args.port), backlog=8) as sock:
+            yield sock
+    else:
+        # Refuse to unlink a live service or an unrelated file at startup.
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(args.socket))
+            try:
+                sock.listen(8)
+                yield sock
+            finally:
+                args.socket.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role", choices=["serve", "pull"])
+    parser.add_argument("--stream", required=True, type=str.encode)
+    parser.add_argument("--host", required=True, help="bind address (serve) or TLS server name (pull)")
+    parser.add_argument("--port", type=int, required=True)
+    for name in ("socket", "cert", "key", "peer"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    args = parser.parse_args()
+    if not STREAM.fullmatch(args.stream) or not 1 <= args.port <= 65535:
+        parser.error("invalid stream or port")
+    parent = args.socket.parent.stat()
+    if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+        parser.error("socket directory must be private to the relay account")
+    os.umask(0o077)
+    credentials(args)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    with listener(args) as sock:
+        while True:
+            client, _ = sock.accept()
+            with client:
+                try:
+                    relay(client, args)
+                except (OSError, ValueError) as error:
+                    print("datom-relay refused exchange", type(error).__name__, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
