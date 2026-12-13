@@ -77,13 +77,13 @@
   "Demonstrates the behavior of postwalk by printing each form as it is walked.
    Returns form."
   [form]
-  (postwalk (fn [x] (do (print "Walked: ") (prn x) x)) form))
+  (postwalk (fn [x] (do (println (str "Walked: " (pr-str x))) x)) form))
 
 (defn prewalk-demo
   "Demonstrates the behavior of prewalk by printing each form as it is walked.
    Returns form."
   [form]
-  (prewalk (fn [x] (do (print "Walked: ") (prn x) x)) form))
+  (prewalk (fn [x] (do (println (str "Walked: " (pr-str x))) x)) form))
 
 (defn keywordize-keys
   "Recursively transforms all map keys from strings to keywords."

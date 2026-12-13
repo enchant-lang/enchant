@@ -3,7 +3,7 @@
 //!
 //! Pipeline at build time (`ecimg-gen`):
 //!   1. Boot `core.bl` + `compat/pure.ec` + application `.bl`/`.ec` modules
-//!   2. Run `--prewarm` hook (e.g. `(loom.zellij-bar/prewarm-all-palettes!)`, proving
+//!   2. Run `--prewarm` hook (e.g. `(ui.zellij-bar/prewarm-all-palettes!)`, proving
 //!      WCAG >= 4.5:1 and caching all 10 OKLCH themes in `persistent_term`)
 //!   3. Compile eligible `UserFn`s to flat Tier-0 register bytecode (`vm::compile_user_fn`)
 //!   4. `--shake` (default ON for closed root images):

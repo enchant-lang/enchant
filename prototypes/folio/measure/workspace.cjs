@@ -9,7 +9,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  page.on('pageerror',e=>errors.push(e.message));
  page.on('console',m=>{if(m.type()==='error'||m.text().includes('on-dom-event! error'))errors.push(m.text())});
  page.setDefaultTimeout(5500);
- const ready=()=>page.waitForFunction(()=>window.__EC_WASM__?.evalEc('(:synced-tx @ec.ui.browser/STATE)')==='1');
+ const ready=()=>page.waitForFunction(()=>window.__EC_WASM__?.evalEc('(:synced-tx @ec.display.browser/STATE)')==='1');
  const open=async url=>{await page.goto(url,{timeout:30000});await ready()};
  const button=(t,v)=>page.locator('[data-ev-click="'+t+'"]'+(v==null?'':'[value="'+v+'"]')).first();
  const click=(...args)=>button(...args).click();

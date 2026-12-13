@@ -12,7 +12,7 @@ echo '{:paths ["src"]}' >env.ec
 cat >src/demo.ec.org <<'ORG'
 * Keep ec.fs, deodorant and erlang/self in this literal prose
 #+begin_src enchant
-(ns demo (:require [ec.fs :as fs] [deodorant :as d]))
+(ns demo (:require [ec.fs :as fs] [deodorant :as d] [loom.ui :as widgets] [ec.ui :as display] [onnx :as inference]))
 (assert (fs/exists? "env.ec"))
 (assert (= 3 (erlang/apply :erlang :length (list [1 2 3]))))
 (assert (erlang/is_pid (erlang/self)))
@@ -30,6 +30,7 @@ cmp original src/demo.ec.org
 receipt=$(python3 -c 'import json;print(json.load(open("applied"))["receipt"])')
 "$ec" migrate --to native-v1 --check --json
 grep -qF 'erlang/self in this literal prose' src/demo.ec.org
+grep -qF "[ui.controls :as widgets] [ec.display :as display] [ec.compute.onnx :as inference]" src/demo.ec.org
 grep -qF '(ec.runtime.process/self)' src/demo.ec.org
 "$ec" run src/demo.ec.org
 "$ec" migrate --undo "$receipt" --json >undo

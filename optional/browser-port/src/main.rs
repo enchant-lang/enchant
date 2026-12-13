@@ -367,8 +367,8 @@ fn launch(v: &Value) -> Result<Session> {
         return Err("native browser is disabled (BL_BROWSER_ENABLED=0)".into());
     }
     let backend = v["displayBackend"].as_str().unwrap_or("wayland");
-    if !["wayland", "x11"].contains(&backend) {
-        return Err("choose wayland or x11 displayBackend".into());
+    if !["wayland", "x11", "headless"].contains(&backend) {
+        return Err("choose wayland, x11 or headless displayBackend".into());
     }
     if backend == "x11" && !cfg!(feature = "x11") {
         return Err("X11 support was not built; explicitly enable the x11 feature".into());
@@ -410,11 +410,12 @@ fn launch(v: &Value) -> Result<Session> {
         return Err("invalid display dimensions".into());
     }
     let socket = runtime.join("vnc.sock");
-    if socket.as_os_str().len() > 100 {
+    if backend != "headless" && socket.as_os_str().len() > 100 {
         return Err("runtime path too long for Unix socket".into());
     }
     let _ = fs::remove_file(&socket);
     let display = match backend {
+        "headless" => String::new(),
         "wayland" => start_wayland(v, &runtime, &socket, width, height, &mut s)?,
         "x11" => {
             #[cfg(feature = "x11")]
@@ -432,7 +433,6 @@ fn launch(v: &Value) -> Result<Session> {
         format!("--user-data-dir={}", profile.display()),
         "--remote-debugging-port=0".into(),
         "--remote-debugging-address=127.0.0.1".into(),
-        format!("--ozone-platform={backend}"),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--restore-last-session".into(),
@@ -442,6 +442,11 @@ fn launch(v: &Value) -> Result<Session> {
         // here can leave a working CDP session with no compositor frames.
         "--disable-gpu".into(),
     ];
+    if backend == "headless" {
+        args.push("--headless=new".into());
+    } else {
+        args.push(format!("--ozone-platform={backend}"));
+    }
     if let Some(url) = v["url"].as_str() {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return Err("start URL must be HTTP(S)".into());
@@ -452,7 +457,7 @@ fn launch(v: &Value) -> Result<Session> {
     s.children.push(spawn(
         field(v, "chromium")?,
         &args,
-        Some(&display),
+        if backend == "headless" { None } else { Some(&display) },
         &runtime,
         "browser.log",
     )?);
@@ -466,7 +471,7 @@ fn launch(v: &Value) -> Result<Session> {
         if let Ok(content) = fs::read_to_string(profile.join("DevToolsActivePort")) {
             let mut lines = content.lines();
             if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                if socket.exists() {
+                if backend == "headless" || socket.exists() {
                     let address = format!("ws://127.0.0.1:{port}{path}");
                     if let Ok((mut ws, _)) = connect(&address) {
                         if let MaybeTlsStream::Plain(stream) = ws.get_mut() {
@@ -479,7 +484,10 @@ fn launch(v: &Value) -> Result<Session> {
                         }
                         s.ws = Some(ws);
                         s.address = address;
-                        s.info = json!({"pid":s.children.last().unwrap().id(),"cdp":format!("http://127.0.0.1:{port}"),"vncSocket":socket,"display":display,"displayBackend":backend,"profile":profile});
+                        s.info = json!({"pid":s.children.last().unwrap().id(),"cdp":format!("http://127.0.0.1:{port}"),
+                            "vncSocket":if backend == "headless" { Value::Null } else { json!(socket) },
+                            "display":if backend == "headless" { Value::Null } else { json!(display) },
+                            "displayBackend":backend,"profile":profile});
                         return Ok(s);
                     }
                 }
@@ -540,7 +548,7 @@ fn main() {
         };
         let result: Result<Value> = (|| match field(&value, "op")? {
             "ping" => Ok(
-                json!({"protocol":1,"backend":"native","platform":"linux","displayBackends":if cfg!(feature="x11") {vec!["wayland","x11"]} else {vec!["wayland"]}}),
+                json!({"protocol":1,"backend":"native","platform":"linux","displayBackends":if cfg!(feature="x11") {vec!["wayland","x11","headless"]} else {vec!["wayland","headless"]}}),
             ),
             "launch" => {
                 if session.is_some() {

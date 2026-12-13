@@ -8,7 +8,7 @@
 //! Zero JS application logic: the browser supplies only 6 tiny host syscalls
 //! (`ec_dom_op`, `ec_ws_send_bin`, `ec_storage_put`, `ec_storage_get`,
 //! `ec_now_ms`, `ec_log`) while 100% of bitemporal `ec.image`, `ec.dbsp`,
-//! `ec.lens`, `ec.ui.diff`, `ec.ui.dom`, and `ec.ui.sync` run in pure Enchant.
+//! `ec.lens`, `ec.display.diff`, `ec.display.dom`, and `ec.display.sync` run in pure Enchant.
 
 #[path = "../../src/digest.rs"]
 mod digest;

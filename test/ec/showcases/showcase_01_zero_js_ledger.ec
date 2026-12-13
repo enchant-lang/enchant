@@ -1,7 +1,7 @@
 (ns test.ec.showcases.showcase-01-zero-js-ledger
   (:require [ec.data.history     :as img]
-            [ec.ui    :as app]
-            [ec.ui.diff   :as diff]
+            [ec.display    :as app]
+            [ec.display.diff   :as diff]
             [ec.dev.test]))
 
 ;; ============================================================================
@@ -11,8 +11,8 @@
 ;;   1. Instant SSR first paint (`ec.html/render-hiccup`) + serves real
 ;;      `enchant-browser.wasm` + pure-Enchant isomorphic bundle `/__ec/app.ec`
 ;;   2. Real `enchant-browser.wasm` client (executed live in Node WebAssembly)
-;;      running IDENTICAL `ec.data.history` + `ec.data.views` + `ec.data.lens` + `ec.ui.diff` +
-;;      `ec.ui.dom` — testing:
+;;      running IDENTICAL `ec.data.history` + `ec.data.views` + `ec.data.lens` + `ec.display.diff` +
+;;      `ec.display.dom` — testing:
 ;;        - 0 ms offline invalid lens rejection (`tax=99999`)
 ;;        - 0 ms offline optimistic putback (`tax=750`) + local DBSP rollup
 ;;        - Concurrent server commit from Tab B while Tab A is offline
@@ -57,7 +57,7 @@
 ;; Shared pure-Enchant client module shipped verbatim to `enchant-browser.wasm`!
 (def ledger-client-src
   "(ns app.ledger-client
-     (:require [ec.ui.browser :as br]))
+     (:require [ec.display.browser :as br]))
    (defn ledger-view [ctx]
      (let [w      (:world ctx)
            totals (:totals ctx)
@@ -89,14 +89,14 @@
                     {:datoms [[:add :ord/eu-offline :row {:id :ord/eu-offline :region :eu :amt 250}]]}
                     {}))})")
 
-;; 0. Verify pure keyed Hiccup tree diff (`ec.ui.diff`) emits minimal ops!
+;; 0. Verify pure keyed Hiccup tree diff (`ec.display.diff`) emits minimal ops!
 (let [t1 [:ul [:li {:key "eu"} "EU: 100"] [:li {:key "us"} "US: 0"]]
       t2 [:ul [:li {:key "eu"} "EU: 400"] [:li {:key "us"} "US: 400"]]
       ops (diff/diff t1 t2)]
-  (ec.dev.test/assert-eq! "ec.ui.diff emits exactly 2 minimal text ops" (count ops) 2)
+  (ec.dev.test/assert-eq! "ec.display.diff emits exactly 2 minimal text ops" (count ops) 2)
   (ec.dev.test/assert-eq! "first op updates EU text" (first ops) [:text [0] "EU: 400"]))
 
-;; 1. Mount unified Zero-JS `ec.ui` backed by durable `ec.data.store`!
+;; 1. Mount unified Zero-JS `ec.display` backed by durable `ec.data.store`!
 (let [t0        (ec.core.time/monotonic :nanosecond)
       store-dir (str "/tmp/ec_showcase01_ledger_" t0)
       srv       (app/mount!
@@ -152,27 +152,27 @@
             "let syncedP, syncedRes; const waitSync=()=>new Promise(r=>{syncedRes=r;});"
             "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(syncedRes){const f=syncedRes;syncedRes=null;f();}});"
             "syncedP=waitSync(); ex.ec_on_ws_state(1); await syncedP;"
-            "const afterInit=evalEc('(ec.ui.browser/inspect-state)');"
+            "const afterInit=evalEc('(ec.display.browser/inspect-state)');"
             ;; Go OFFLINE!
             "ws.close(); ws=null; ex.ec_on_ws_state(0);"
             "fire('putback','tax-bps','99999');"
-            "const badSt=evalEc('(:status (ec.ui.browser/inspect-state))');"
+            "const badSt=evalEc('(:status (ec.display.browser/inspect-state))');"
             "fire('putback','tax-bps','750');"
             "fire('click','add-eu-250','');"
-            "const offSt=evalEc('[(get (:totals (ec.ui.browser/inspect-state)) :eu) (get-in (:world (ec.ui.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ec.ui.browser/inspect-state))]');"
+            "const offSt=evalEc('[(get (:totals (ec.display.browser/inspect-state)) :eu) (get-in (:world (ec.display.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ec.display.browser/inspect-state))]');"
             ;; Trigger concurrent server commit from Tab B via binary WS!
             "const wsB=await connectWs(); wsB.setOnBin(()=>{});"
             "const tabBPay=evalEc('(ec.io.crypto/b64-encode (ec.data.bytes/term-encode {:op :client-sync :since-tx 1 :datoms [[:add :ord/us-b :row {:id :ord/us-b :region :us :amt 400}] [:add :ord/eu-b :row {:id :ord/eu-b :region :eu :amt 50}]]}))');"
             "wsB.send(Buffer.from(tabBPay,'base64')); await new Promise(r=>setTimeout(r,60)); wsB.close();"
             ;; Tab A RECONNECTS -> streams binary ETF offline outbox -> converges!
-            "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(syncedRes && evalEc('(:pending (ec.ui.browser/inspect-state))')==='0'){const f=syncedRes;syncedRes=null;f();}});"
+            "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(syncedRes && evalEc('(:pending (ec.display.browser/inspect-state))')==='0'){const f=syncedRes;syncedRes=null;f();}});"
             "syncedP=waitSync(); ex.ec_on_ws_state(1); await syncedP;"
-            "const convSt=evalEc('[(get (:totals (ec.ui.browser/inspect-state)) :eu) (get (:totals (ec.ui.browser/inspect-state)) :us) (get-in (:world (ec.ui.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ec.ui.browser/inspect-state))]');"
+            "const convSt=evalEc('[(get (:totals (ec.display.browser/inspect-state)) :eu) (get (:totals (ec.display.browser/inspect-state)) :us) (get-in (:world (ec.display.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ec.display.browser/inspect-state))]');"
             ;; Local WASM as-of time-travel (0 server requests!)
             "fire('input','as-of','1');"
-            "const pastSt=evalEc('[(get (:totals (ec.ui.browser/inspect-state)) :eu) (get-in (:world (ec.ui.browser/inspect-state)) [:cfg/tax :bps])]');"
+            "const pastSt=evalEc('[(get (:totals (ec.display.browser/inspect-state)) :eu) (get-in (:world (ec.display.browser/inspect-state)) [:cfg/tax :bps])]');"
             "ws.close();"
-            "console.log(JSON.stringify({badSt,offSt,convSt,pastSt,domOpsCount:domOps.length,walSaved:st.size,full:evalEc('(ec.ui.browser/inspect-state)')}));process.exit(0);"
+            "console.log(JSON.stringify({badSt,offSt,convSt,pastSt,domOpsCount:domOps.length,walSaved:st.size,full:evalEc('(ec.display.browser/inspect-state)')}));process.exit(0);"
             "})().catch(e=>{console.log(String(e && e.stack || e));process.exit(1);});")
           cmd-res (ec.sys/cmd "node" ["-e" js-harness])
           out-s   (first cmd-res)

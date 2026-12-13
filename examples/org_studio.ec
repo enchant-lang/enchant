@@ -1,7 +1,7 @@
 ;; examples/org_studio.ec — Minimal Portable Org-Mode Editor with Live Preview.
 ;;
-;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`loom.parts` /
-;; `loom.motif`), freely movable across:
+;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`ui.parts` /
+;; `ui.motif`), freely movable across:
 ;;   ./bin/ec run examples/org_studio.ec -- --target gui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target tui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target web --port 4040 --repl-port 7888
@@ -18,13 +18,13 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
-            [ec.ui.org :as org]
-            [ec.ui.keyboard    :as km]
+            [ec.display.org :as org]
+            [ec.display.keyboard    :as km]
             [live.edit.model :as model]
-            [ec.ui.session      :as live]
-            [loom.motif    :as motifs]
-            [loom.parts     :as p]
-            [ec.ui.portable  :as portable]))
+            [ec.display.session      :as live]
+            [ui.motif    :as motifs]
+            [ui.parts     :as p]
+            [ec.display.portable  :as portable]))
 
 ;; ── Sample Org-Mode Documents ───────────────────────────────────────────────
 

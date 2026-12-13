@@ -4674,7 +4674,22 @@ pub fn dispatch_ec_native(
                     }
                 }
             }
-            let out = command.output().map_err(|e| format!("ec.sys/cmd({}): {}", prog, e))?;
+            let input = args.get(2).map(|opts| opts.map_get(&Value::keyword("stdin")))
+                .filter(|v| !v.is_nil());
+            let out = if let Some(data) = input {
+                let raw = value_bytes(&data);
+                let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped())
+                    .stderr(Stdio::piped()).spawn().map_err(|e| format!("ec.sys/cmd({prog}): {e}"))?;
+                let mut stdin = child.stdin.take().ok_or("missing command stdin")?;
+                // Drain output concurrently so a full pipe cannot block the child.
+                let writer = std::thread::spawn(move || stdin.write_all(&raw));
+                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                let written = writer.join().map_err(|_| "command stdin writer failed")?;
+                if output.status.success() { written.map_err(|e| e.to_string())?; }
+                output
+            } else {
+                command.output().map_err(|e| format!("ec.sys/cmd({prog}): {e}"))?
+            };
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
             if merge_stderr && !out.stderr.is_empty() {
                 text.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -5537,6 +5552,17 @@ pub fn dispatch_ec_native(
             let mut out = vec![131u8];
             etf_encode_term(&args[0], &mut out);
             Value::bytes(&out)
+        }
+        "ec.data.bytes/decode-persisted" => {
+            let [bytes, records] = args else { return Err("expected bytes and record table".into()); };
+            let raw = value_bytes(bytes);
+            if raw.len() > 16_777_216 || raw.first() != Some(&131) || !records.is_map_like() {
+                return Err("invalid persisted data".into());
+            }
+            let mut pos = 1;
+            let value = decode_term_inner(&raw, &mut pos, Some(records), 0, &mut 131_072)?;
+            if pos != raw.len() { return Err("trailing persisted data".into()); }
+            value
         }
         "ec.data.bytes/term-decode" => {
             let raw = value_bytes(&args[0]);
@@ -8000,8 +8026,19 @@ fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
 }
 
 pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, String> {
+    decode_term_inner(data, pos, None, 0, &mut 0)
+}
+
+// Offline Datom reads must bound allocations before constructing collections.
+// Ordinary term decoding retains its existing wire format and compression.
+fn decode_term_inner(data: &[u8], pos: &mut usize, records: Option<&Value>,
+                     depth: usize, remaining: &mut usize) -> Result<Value, String> {
     if *pos >= data.len() {
         return Err("etf: unexpected EOF".into());
+    }
+    if records.is_some() {
+        if depth > 64 || *remaining == 0 { return Err("persisted data budget exceeded".into()); }
+        *remaining -= 1;
     }
     let tag = data[*pos];
     *pos += 1;
@@ -8048,6 +8085,9 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
                 mag |= (data[*pos + i] as u128) << (8 * i);
             }
             *pos += nbytes;
+            if records.is_some() && (sign > 1 || nbytes > 8 || mag > i64::MAX as u128 + sign as u128) {
+                return Err("unsupported persisted integer".into());
+            }
             let val = if sign == 0 {
                 mag.min(i64::MAX as u128) as i64
             } else if mag >= (i64::MAX as u128) + 1 {
@@ -8100,6 +8140,9 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
             let len = u16::from_be_bytes(data[*pos..*pos + 2].try_into().unwrap()) as usize;
             *pos += 2;
             if *pos + len > data.len() { return Err("etf: truncated string_ext body".into()); }
+            if records.is_some() {
+                *remaining = remaining.checked_sub(len).ok_or("persisted string too long")?;
+            }
             let items: Vec<Value> = data[*pos..*pos + len].iter().map(|&b| Value::int(b as i64)).collect();
             *pos += len;
             Ok(Value::list_from_slice(&items))
@@ -8109,11 +8152,12 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
             if *pos + 4 > data.len() { return Err("etf: truncated list len".into()); }
             let len = u32::from_be_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
             *pos += 4;
+            if records.is_some() && len >= *remaining { return Err("persisted list too long".into()); }
             let mut items = Vec::with_capacity(len);
             for _ in 0..len {
-                items.push(etf_decode_term(data, pos)?);
+                items.push(decode_term_inner(data, pos, records, depth + 1, remaining)?);
             }
-            let tail = etf_decode_term(data, pos)?;
+            let tail = decode_term_inner(data, pos, records, depth + 1, remaining)?;
             let mut acc = tail;
             for item in items.into_iter().rev() {
                 acc = Value::cons(item, acc);
@@ -8133,9 +8177,10 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
                 *pos += 4;
                 n
             };
+            if records.is_some() && arity > *remaining { return Err("persisted tuple too long".into()); }
             let mut items = Vec::with_capacity(arity);
             for _ in 0..arity {
-                items.push(etf_decode_term(data, pos)?);
+                items.push(decode_term_inner(data, pos, records, depth + 1, remaining)?);
             }
             Ok(Value::tuple(items))
         }
@@ -8146,10 +8191,11 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
             *pos += 4;
             let mut m = Value::empty_map();
             for _ in 0..arity {
-                let k = etf_decode_term(data, pos)?;
-                let v = etf_decode_term(data, pos)?;
+                let k = decode_term_inner(data, pos, records, depth + 1, remaining)?;
+                let v = decode_term_inner(data, pos, records, depth + 1, remaining)?;
                 m = m.map_assoc(k, v);
             }
+            if records.is_some() && m.map_len() != arity { return Err("duplicate persisted key".into()); }
             // Reconstruct native BeamLisp structs transparently!
             let st = m.map_get(&Value::keyword("__struct__"));
             if let Some(a) = st.as_atom() {
@@ -8174,9 +8220,18 @@ pub(crate) fn etf_decode_term(data: &[u8], pos: &mut usize) -> Result<Value, Str
                     _ => {}
                 }
             }
+            if let Some(table) = records {
+                let key = Value::keyword("__struct__");
+                if m.map_contains_key(&key) {
+                    let fields = table.map_get(&st).map_get(&Value::keyword("fields"));
+                    if !fields.is_set_like() || m.map_entries().iter().any(|(k, _)| k != &key && !fields.set_contains(k)) {
+                        return Err("undeclared persisted record".into());
+                    }
+                }
+            }
             Ok(m)
         }
-        80 => {
+        80 if records.is_none() => {
             // COMPRESSED_TERM: 4B BE uncompressed size + zlib stream
             if *pos + 4 > data.len() {
                 return Err("etf: truncated compressed header".into());

@@ -1,18 +1,18 @@
 (ns test.ec.reactive.live-app-wasm-cutover-test
   (:require [live.app      :as live-app]
-            [ec.ui     :as ui-app]
-            [ec.ui.client  :as ui-client]
+            [ec.display     :as ui-app]
+            [ec.display.client  :as ui-client]
             [ec.dev.test]))
 
 ;; ============================================================================
 ;; Phase 3 Ecosystem Cutover Verification (100% Pure Enchant, 0 `client.js`!):
 ;;   1. Classic `live.app/serve` (routes, principal, worlds, intents, :assign,
 ;;      :around, :devtools) cut over to Zero-JS `enchant-browser.wasm` + binary
-;;      ETF WS + keyed `ec.ui.diff` minimal patches — verified in REAL Chromium CDP!
+;;      ETF WS + keyed `ec.display.diff` minimal patches — verified in REAL Chromium CDP!
 ;;   2. Unmodified Loom-style `:shell` (`<div id="live-root">` + `/client.js` +
 ;;      `Live.connect(...)`) transparently boots `enchant-browser.wasm` in Chromium!
-;;   3. Native / Android / CLI `ec.ui.client` sync peer exchanging binary ETF
-;;      datom deltas & closed intents with `ec.ui`!
+;;   3. Native / Android / CLI `ec.display.client` sync peer exchanging binary ETF
+;;      datom deltas & closed intents with `ec.display`!
 ;; ============================================================================
 
 ;; ── 1. Classic `live.app/serve` -> Real Headless Chromium CDP Verification ──
@@ -122,7 +122,7 @@
     (finally
       (live-app/stop! loom-srv))))
 
-;; ── 3. Native / Android / CLI `ec.ui.client` Sync Peer <-> `ec.ui` ──────
+;; ── 3. Native / Android / CLI `ec.display.client` Sync Peer <-> `ec.display` ──────
 (let [app (ui-app/mount!
             {:title       "Native Peer Sync Hub"
              :seed-datoms [[:add :ord/0 :row {:id :ord/0 :group :eu :amt 100}]

@@ -98,14 +98,14 @@
 
 (deftest a-widely-used-prim-is-demonstrated
   ; every gallery composes with box/col — it must count as demonstrated
-  (is (contains? (set (c/demonstrated-prims db)) "loom.box/col")
-      "loom.box/col is referenced across the showcase"))
+  (is (contains? (set (c/demonstrated-prims db)) "ui.box/col")
+      "ui.box/col is referenced across the showcase"))
 
 (deftest an-internal-only-prim-is-a-gap
   ; the sheet machinery (sx*, style->css, reset-sheet!, …) is loom's internal
   ; plumbing — no gallery calls it by name, so it is honestly a coverage gap.
   ; (Scale-facing tokens like t/color ARE demonstrated by the token gallery.)
-  (is (contains? (set (c/undemonstrated-prims db)) "loom.token/style->css")
+  (is (contains? (set (c/undemonstrated-prims db)) "ui.token/style->css")
       "internal sheet plumbing is never demonstrated directly — a true gap"))
 
 ;; ── the coverage rollup ─────────────────────────────────────────────

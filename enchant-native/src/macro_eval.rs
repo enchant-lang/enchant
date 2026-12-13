@@ -31,7 +31,7 @@ pub fn builtin_paths(priv_dir: &Path, include_build: bool) -> impl DoubleEndedIt
     ["boot", "std", "lib", "build", "enchant", "compat"].into_iter()
         .filter(move |tier| include_build || *tier != "build")
         .map(|tier| priv_dir.join(tier))
-        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/loom/src"]
+        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/ui/src"]
             .into_iter().map(|path| priv_dir.parent().unwrap_or(priv_dir).join(path)))
 }
 
@@ -499,7 +499,7 @@ impl EvalRuntime {
                 PathBuf::from("priv/lib"),
                 PathBuf::from("packages/datom/src"),
                 PathBuf::from("packages/auth/src"),
-                PathBuf::from("packages/loom/src"),
+                PathBuf::from("packages/ui/src"),
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),
@@ -1219,7 +1219,7 @@ impl EvalRuntime {
             "datom.codec/escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
             "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
             "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
-            "loom.token/realize" => return Some(Value::symbol("ec.html/realize")),
+            "ui.token/realize" => return Some(Value::symbol("ec.html/realize")),
             _ => {}
         }
         if let Some((raw_prefix, short)) = name.split_once('/') {
@@ -1249,7 +1249,7 @@ impl EvalRuntime {
             if target_ns == "live.diff" && short == "normalize" {
                 return Some(Value::symbol("ec.html/normalize"));
             }
-            if target_ns == "loom.token" && short == "realize" {
+            if target_ns == "ui.token" && short == "realize" {
                 return Some(Value::symbol("ec.html/realize"));
             }
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
@@ -1278,7 +1278,7 @@ impl EvalRuntime {
             }
             return w.globals.get(&sym).cloned();
         }
-        if self.current_ns == "loom.token" && name == "realize" {
+        if self.current_ns == "ui.token" && name == "realize" {
             return Some(Value::symbol("ec.html/realize"));
         }
         if self.current_ns == "datom.codec" {
@@ -7898,6 +7898,9 @@ impl EvalRuntime {
                 Ok(Value::int((h.finish() & 0x7FFF_FFFF) as i64))
             }
             "ec.realm/current-id" => Ok(Value::int(self.realm_id as i64)),
+            #[cfg(not(unix))]
+            "ec.broker/rpc" => Ok(Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword("broker-unavailable"))),
+            #[cfg(unix)]
             "ec.broker/rpc" => {
                 // [socket-path request-map timeout-ms] → reply value.
                 // The runtime, not the caller, states which program is asking:
@@ -10189,6 +10192,7 @@ fn rewrite_anon_body(v: &Value) -> Value {
 
 /// One request line out, one reply line back, over the API broker socket.
 /// Errors are kinds, never text from the peer.
+#[cfg(unix)]
 fn api_rpc_roundtrip(sock: &str, line: &[u8], timeout_ms: u64) -> Result<String, &'static str> {
     use std::io::{Read, Write};
     let mut s = std::os::unix::net::UnixStream::connect(sock).map_err(|_| "broker-unavailable")?;

@@ -22,7 +22,7 @@ async function exercise({send, evaluate, errs}, scenario, url) {
   const initOrd = await text('ord-o1');
   await click('btn-risk');
   const afterTab = await waitText('active-tab', 'tab=risk');
-  const patchOps1 = await evaluate('window.__EC_WASM__.evalEc("(:last-ops (ec.ui.browser/inspect-state))")');
+  const patchOps1 = await evaluate('window.__EC_WASM__.evalEc("(:last-ops (ec.display.browser/inspect-state))")');
   await click('btn-approve');
   const afterOrd = await waitText('ord-o1', 'Alpha:APPROVED');
   await click('go-item');

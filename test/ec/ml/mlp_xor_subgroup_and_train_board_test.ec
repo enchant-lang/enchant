@@ -1,6 +1,6 @@
 (ns test.ec.ml.mlp-xor-subgroup-and-train-board-test
   (:require [ec.compute.gpu.diff       :as gdiff]
-            [ec.ui.train-board :as tb]
+            [ec.display.train-board :as tb]
             [ec.dev.test]))
 
 ;; ============================================================================
@@ -9,7 +9,7 @@
 ;;      solving nonlinear XOR in ONE SINGLE Vulkan command buffer!
 ;;   2. Frontier 37: Vulkan 1.1+ Hardware Warp-Shuffle (`OpGroupNonUniformFAdd`)
 ;;      32-lane subgroup reduction head-to-head vs F27 Workgroup SRAM!
-;;   3. Frontier 35: Interactive Live-DOM GPU Training Dashboard (`ec.ui.train-board`)
+;;   3. Frontier 35: Interactive Live-DOM GPU Training Dashboard (`ec.display.train-board`)
 ;;      with validated `/putback` LR steering (422/200) & `/as-of/:tx` checkpoints!
 ;; ============================================================================
 

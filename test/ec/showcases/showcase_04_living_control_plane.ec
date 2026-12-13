@@ -9,7 +9,7 @@
             [ec.dev.workspace :as lw]
             [ec.compute.simd             :as simd]
             [ec.compute.spirv.nn         :as nn]
-            [ec.ui           :as ui-app]
+            [ec.display           :as ui-app]
             [ec.core.condition] [ec.dev.test]))
 
 ;; ============================================================================
@@ -20,7 +20,7 @@
 ;;   - Pillar I   (Live-Var AVX2 JIT): unannotated `policy-score` -> AVX2 4T + GPU
 ;;   - Pillar II  (Pure SPIR-V NN):    generic `[2->6->1]` ReLU MLP XOR (MSE ~1e-10)
 ;;                                     + Vulkan 1.1+ warp-shuffle `OpGroupNonUniformFAdd`
-;;   - Pillar III (Zero-JS WASM Live): `ec.ui` + persistent `ec.data.store` `ec.data.history` +
+;;   - Pillar III (Zero-JS WASM Live): `ec.display` + persistent `ec.data.store` `ec.data.history` +
 ;;                                     `ec.data.views` + `ec.data.lens` + real `enchant-browser.wasm`
 ;;                                     + stackless `epoll` binary ETF WebSockets!
 ;;   - Pillar IV  (Hardware MPK + RPC): MPK-sealed shards (`pkeys=[1 2 3]`) +
@@ -71,7 +71,7 @@
               :min "1" :max (str (max 1 (:latest-tx ctx))) :value (str (:tx ctx))}]]))
 
 (def cp-client-src
-  "(ns app.control-plane-client (:require [ec.ui.browser :as br]))
+  "(ns app.control-plane-client (:require [ec.display.browser :as br]))
    (defn view [ctx]
      (let [w      (:world ctx)
            totals (:totals ctx)
@@ -107,7 +107,7 @@
 
 (let [t0        (ec.core.time/monotonic :nanosecond)
       store-dir (str "/tmp/ec_showcase04_cp_" t0)
-      ;; ── Boot the Unified Zero-JS Living Control Plane Server (`ec.ui`) ──
+      ;; ── Boot the Unified Zero-JS Living Control Plane Server (`ec.display`) ──
       cp        (ui-app/mount!
                   {:title       "Enchant Living Control Plane"
                    :store-dir   store-dir
@@ -240,16 +240,16 @@
             "let waitFn=null; const waitUntil=(pred)=>new Promise(r=>{waitFn=()=>{if(pred()){const f=waitFn;waitFn=null;r();}}; waitFn();});"
             "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(waitFn)waitFn();});"
             "ex.ec_on_ws_state(1);"
-            "await waitUntil(()=>evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])')===':pending');"
-            "const seenEu=evalEc('(get (:totals (ec.ui.browser/inspect-state)) :eu)');"
+            "await waitUntil(()=>evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])')===':pending');"
+            "const seenEu=evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)');"
             "fire('putback','learning-rate','50.0');"
-            "const badLr=evalEc('(:status (ec.ui.browser/inspect-state))');"
+            "const badLr=evalEc('(:status (ec.display.browser/inspect-state))');"
             "fire('click','approve-card','');"
-            "await waitUntil(()=>evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:code/policy :version])')==='2');"
-            "const liveVer=evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:code/policy :version])');"
-            "const cardDone=evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])');"
+            "await waitUntil(()=>evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:code/policy :version])')==='2');"
+            "const liveVer=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:code/policy :version])');"
+            "const cardDone=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])');"
             "fire('input','as-of','1');"
-            "const pastVer=evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:code/policy :version])');"
+            "const pastVer=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:code/policy :version])');"
             "ws.close(); console.log(JSON.stringify({seenEu,badLr,liveVer,cardDone,pastVer})); process.exit(0);"
             "})().catch(e=>{console.log(String(e));process.exit(1);});")
           cmd      (ec.sys/cmd "node" ["-e" js])

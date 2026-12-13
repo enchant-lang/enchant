@@ -1,7 +1,7 @@
 ;; Opt-in SDK development UI over bounded read-only observations.
 ;; Follows tooling.pulse/with-chip; uses the existing live:patch browser seam.
 (ns live.inspector
-  (:require [live.observatory :as observations] [loom.token :as token]
+  (:require [live.observatory :as observations] [ui.token :as token]
             [bl.json :as json] [runtime.activity :as activity] [web]))
 
 (defn- asset [options file]

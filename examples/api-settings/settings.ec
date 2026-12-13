@@ -1,6 +1,6 @@
 (ns settings
   (:require [clojure.string] [ec.api.access :as access] [ec.api.demo :as demo] [datom :as d]
-            [loom.motif.connections :as cx] [loom.parts :as p]))
+            [ui.motif.connections :as cx] [ui.parts :as p]))
 
 ;; One demo process. Scope every Datom query to this viewer and workspace.
 (defonce ledger (access/open-ledger))

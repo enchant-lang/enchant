@@ -87,7 +87,7 @@
   "`UUID/fromString` — canonical 8-4-4-4-12 lowercase text, validated."
   [s]
   (let [t (str/lower-case (str s))]
-    (if (re-matches (re-pattern "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") t)
+    (if (Regex/match? (Regex/compile! "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") t)
       t
       (throw (ex-info (str "not a UUID: " s) {:type :java/illegal-argument :value s})))))
 

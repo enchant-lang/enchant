@@ -1,5 +1,5 @@
 (ns ecwm.gl-shell
-  (:require [ecwm.shell :as shell] [ec.ui.scene :as scene] [loom.gl :as gl]))
+  (:require [ecwm.shell :as shell] [ec.display.scene :as scene] [ui.gl :as gl]))
 
 (def noctalia-bar-tree shell/bar-tree)
 

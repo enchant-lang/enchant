@@ -3,7 +3,7 @@
             [ec.data.history.owner :as owner]
             [ec.dev.realm.revision :as revision]
             [ec.code.verify.rules :as rules]
-            [ec.ui :as ui-app]
+            [ec.display :as ui-app]
             [ec.core.condition]))
 
 ;; ============================================================================
@@ -168,7 +168,7 @@
   (reset! (:pending ws) {})
   :stopped)
 
-;; ── Unified Zero-JS `ec.ui` Human-in-the-Loop Restart Bridge ────────────
+;; ── Unified Zero-JS `ec.display` Human-in-the-Loop Restart Bridge ────────────
 
 (defn run-with-ui-restarts!
   "Suspend a live agent fiber on `cond-type`, emit a live Restart Card datom

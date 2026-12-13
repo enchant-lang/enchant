@@ -72,7 +72,7 @@
   "Whether the Rust kernel loaded. False on a machine with no Rust toolchain —
    the crate is optional and its absence is reported, not raised."
   []
-  (vm.native/available? "code.embed"))
+  (try (= true (vm.native/available? "code.embed")) (catch _ false)))
 
 (defn dir
   "Where this model's files live on this machine (see `model`)."
@@ -96,7 +96,7 @@
   []
   (cond
     (not (nif?))
-      "the code_embed NIF is not built (needs a Rust toolchain: `mix compile`)"
+      "this runtime does not provide the code embedding engine"
     (not (present?))
       (str "the model weights are not on disk — looked in "
            (join ", " (model/searched-dirs MODEL))

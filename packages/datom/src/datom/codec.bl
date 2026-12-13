@@ -49,7 +49,7 @@
 ; one, then encode fixed-width big-endian. 8 bytes covers the entity-id
 ; and transaction range with room to spare.
 
-(ns datom.codec)
+(ns datom.codec (:require [datom.value-codec]))
 
 (def INDEX-VERSION 2)
 
@@ -505,6 +505,17 @@
     (ec.core.type/list? v)
       (ec.data.bytes/from-iolist
         (to-list [(tag-byte (if (= 1 encoding) TAG-LIST TAG-VECTOR)) (encode-seq encoding (to-list v)) (tag-byte 0)]))
+
+    ; Encode stored record fields like a map without loading their class.
+    ; The shared table still enforces the declared shapes of typed records.
+    (datom.value-codec/persisted-record? v)
+      (let [fields (maps/remove :__struct__ v)
+            ks (sorted-keys fields)]
+        (ec.data.bytes/from-iolist
+          (to-list [(tag-byte TAG-MAP)
+                    (encode-count (count ks))
+                    (encode-seq encoding ks)
+                    (encode-seq encoding (mapv (fn [k] (maps/get k fields)) ks))])))
 
     ; A SORTED collection encodes exactly as its hashed sibling.
     ; `(= (sorted-set 1 2) #{1 2})` is true — sortedness is an INDEX

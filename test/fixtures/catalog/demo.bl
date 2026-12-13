@@ -4,7 +4,7 @@
 ; un-catalogued helper — so the coverage query has something to find.
 
 (ns fixture.catalog.demo
-  (:require [loom.ui :as ui] [loom.box :as b]))
+  (:require [ui.controls :as ui] [ui.box :as b]))
 
 (defn ^{:catalog {:group "Alpha" :title "First"
                   :doc "The first demo." :tags [:x :y]}}

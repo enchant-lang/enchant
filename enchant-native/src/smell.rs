@@ -139,99 +139,113 @@ impl Source {
 }
 
 // Each entry has a corresponding provider in the installed library tree.
-fn destination(ns: &str) -> Option<&'static str> {
-    Some(match ns {
-        "ec.fs" => "ec.io.fs",
-        "ec.net" => "ec.io.net",
-        "ec.crypto" => "ec.io.crypto",
-        "ec.path" => "ec.io.path",
-        "ec.time" => "ec.core.time",
-        "ec.bytes" => "ec.data.bytes",
-        "ec.store" => "ec.data.store",
-        "ec.json" => "ec.data.json",
-        "ec.proc" => "ec.runtime.process",
-        "ec.gpu" => "ec.compute.gpu",
-        "ec.agent-loop" => "ec.dev.agent",
-        "ec.app-cli" => "ec.dev.cli.entry",
-        "ec.choreography" => "ec.concurrent.choreography",
-        "ec.dist" => "ec.concurrent.distribution",
-        "ec.dist.gpu-cluster" => "ec.concurrent.cluster.gpu",
-        "ec.gpu-daemon" => "ec.compute.gpu.daemon",
-        "ec.gpu-diff" => "ec.compute.gpu.diff",
-        "ec.gpu-image" | "ec.compute.gpu.image" => "ec.compute.gpu.mirror",
-        "ec.gpu-live-dom" => "ec.ui.web.gpu",
-        "ec.harness" => "ec.dev.harness",
-        "ec.jit" => "ec.runtime.compiler.jit",
-        "ec.living-workspace" => "ec.dev.workspace",
-        "ec.replay" => "ec.dev.replay",
-        "ec.sim" => "ec.dev.simulation",
-        "ec.simd" => "ec.compute.simd",
-        "ec.smt" => "ec.code.verify.solver",
-        "ec.ssh" => "ec.io.ssh",
-        "ec.sync" => "ec.concurrent.cluster.sync",
-        "ec.tune" => "ec.runtime.compiler.tune",
-        "ec.watch" => "ec.dev.watch",
-        "ec.ui.app" => "ec.ui",
-        "ec.ui.live" => "ec.ui.session",
-        "ec.ui.gui" => "ec.ui.desktop",
-        "ec.ui.tui" => "ec.ui.terminal",
-        "ec.ui.wayland-client" => "ec.ui.desktop.wayland",
-        "ec.gpu.diff" => "ec.compute.gpu.diff",
-        "ec.gpu.place" => "ec.compute.gpu.place",
-        "ec.gpu.sidecar" => "ec.compute.gpu.sidecar",
-        "ec.gpu.mirror" => "ec.compute.gpu.mirror",
-        "ec.npu.place" => "ec.compute.npu.place",
-        "ec.workbench" | "ec.dev.workbench" => "ec.dev.test",
-        "ec.ws-hub" => "ec.io.net.websockets",
-        "ec.mem.scope" => "ec.runtime.memory.scope",
-        "ec.realm.host" => "ec.dev.realm.host",
-        "ec.android.host" => "ec.runtime.android.host",
-        "ec.tui.dashboard" => "ec.ui.terminal.dashboard",
-        "ec.repl.core" => "ec.dev.repl.core",
-        "ec.repl.debugger" => "ec.dev.repl.debugger",
-        "ec.repl.inspector" => "ec.dev.repl.inspector",
-        "ec.repl.reload" => "ec.dev.repl.reload",
-        "ec.repl.remote" => "ec.dev.repl.remote",
-        "ec.repl.terminal" => "ec.dev.repl.terminal",
-        "ec.mcp.instructions" => "ec.dev.mcp.instructions",
-        "ec.mcp.server" => "ec.dev.mcp.server",
-        "ec.spirv.asm" => "ec.compute.spirv.asm",
-        "ec.spirv.compile" => "ec.compute.spirv.compile",
-        "ec.spirv.gemm" => "ec.compute.spirv.gemm",
-        "ec.spirv.nn" => "ec.compute.spirv.nn",
-        "ec.logic.evidence" => "ec.code.logic.evidence",
-        "ec.logic.version-space" => "ec.code.logic.version-space",
-        "ec.repl" => "ec.dev.repl",
-        "ec.spirv" => "ec.compute.spirv",
-        "deodorant" => "ec.code.smell",
-        "deodorant.advice" => "ec.code.smell.advice",
-        "ec.cli" => "ec.dev.cli",
-        "ec.actor" => "ec.concurrent.actor",
-        "ec.tasks" => "ec.dev.project.tasks",
-        "ec.cluster" => "ec.concurrent.cluster",
-        "ec.cluster-debug" => "ec.concurrent.cluster.trace",
-        "ec.immune" => "ec.concurrent.cluster.recovery",
-        "ec.mesh" => "ec.concurrent.cluster.routing",
-        "ec.dbsp" | "ec.dbsp-graph" => "ec.data.views",
-        "ec.lens" => "ec.data.lens",
-        "ec.image" => "ec.data.history",
-        "ec.image-owner" => "ec.data.history.owner",
-        "ec.image-build" => "ec.dev.build.image",
-        "ec.live-reactive" => "ec.data.views.service",
-        "ec.live-dom" | "ec.ui.live-dom" => "ec.ui.web.reactive",
-        "ec.edit" => "ec.code.edit",
-        "ec.verify" => "ec.code.verify",
-        "ec.verify-rules" => "ec.code.verify.rules",
-        "ec.incremental-verify" => "ec.code.verify.incremental",
-        "ec.auto-tier" => "ec.runtime.compiler.tiering",
-        "ec.pgo" => "ec.runtime.compiler.profile",
-        "ec.revision" => "ec.dev.realm.revision",
-        "ec.realm-policy" => "ec.dev.realm.policy",
-        "ec.live-service" => "ec.runtime.service",
-        "ec.ml" => "ec.compute.ml",
-        "ec.ui.keymap" => "ec.ui.keyboard",
-        _ => return None,
-    })
+fn destination(ns: &str) -> Option<String> {
+    Some(
+        match ns {
+            "ec.fs" => "ec.io.fs",
+            "ec.net" => "ec.io.net",
+            "ec.crypto" => "ec.io.crypto",
+            "ec.path" => "ec.io.path",
+            "ec.time" => "ec.core.time",
+            "ec.bytes" => "ec.data.bytes",
+            "ec.store" => "ec.data.store",
+            "ec.json" => "ec.data.json",
+            "ec.proc" => "ec.runtime.process",
+            "ec.gpu" => "ec.compute.gpu",
+            "ec.agent-loop" => "ec.dev.agent",
+            "ec.app-cli" => "ec.dev.cli.entry",
+            "ec.choreography" => "ec.concurrent.choreography",
+            "ec.dist" => "ec.concurrent.distribution",
+            "ec.dist.gpu-cluster" => "ec.concurrent.cluster.gpu",
+            "ec.gpu-daemon" => "ec.compute.gpu.daemon",
+            "ec.gpu-diff" => "ec.compute.gpu.diff",
+            "ec.gpu-image" | "ec.compute.gpu.image" => "ec.compute.gpu.mirror",
+            "ec.gpu-live-dom" => "ec.display.web.gpu",
+            "ec.harness" => "ec.dev.harness",
+            "ec.jit" => "ec.runtime.compiler.jit",
+            "ec.living-workspace" => "ec.dev.workspace",
+            "ec.replay" => "ec.dev.replay",
+            "ec.sim" => "ec.dev.simulation",
+            "ec.simd" => "ec.compute.simd",
+            "ec.smt" => "ec.code.verify.solver",
+            "ec.ssh" => "ec.io.ssh",
+            "ec.sync" => "ec.concurrent.cluster.sync",
+            "ec.tune" => "ec.runtime.compiler.tune",
+            "ec.watch" => "ec.dev.watch",
+            "ec.ui.app" => "ec.display",
+            "ec.ui.live" => "ec.display.session",
+            "ec.ui.gui" => "ec.display.desktop",
+            "ec.ui.tui" => "ec.display.terminal",
+            "ec.ui.wayland-client" => "ec.display.desktop.wayland",
+            "ec.gpu.diff" => "ec.compute.gpu.diff",
+            "ec.gpu.place" => "ec.compute.gpu.place",
+            "ec.gpu.sidecar" => "ec.compute.gpu.sidecar",
+            "ec.gpu.mirror" => "ec.compute.gpu.mirror",
+            "ec.npu.place" => "ec.compute.npu.place",
+            "ec.workbench" | "ec.dev.workbench" => "ec.dev.test",
+            "ec.ws-hub" => "ec.io.net.websockets",
+            "ec.mem.scope" => "ec.runtime.memory.scope",
+            "ec.realm.host" => "ec.dev.realm.host",
+            "ec.android.host" => "ec.runtime.android.host",
+            "ec.tui.dashboard" => "ec.display.terminal.dashboard",
+            "ec.repl.core" => "ec.dev.repl.core",
+            "ec.repl.debugger" => "ec.dev.repl.debugger",
+            "ec.repl.inspector" => "ec.dev.repl.inspector",
+            "ec.repl.reload" => "ec.dev.repl.reload",
+            "ec.repl.remote" => "ec.dev.repl.remote",
+            "ec.repl.terminal" => "ec.dev.repl.terminal",
+            "ec.mcp.instructions" => "ec.dev.mcp.instructions",
+            "ec.mcp.server" => "ec.dev.mcp.server",
+            "ec.spirv.asm" => "ec.compute.spirv.asm",
+            "ec.spirv.compile" => "ec.compute.spirv.compile",
+            "ec.spirv.gemm" => "ec.compute.spirv.gemm",
+            "ec.spirv.nn" => "ec.compute.spirv.nn",
+            "ec.logic.evidence" => "ec.code.logic.evidence",
+            "ec.logic.version-space" => "ec.code.logic.version-space",
+            "ec.repl" => "ec.dev.repl",
+            "ec.spirv" => "ec.compute.spirv",
+            "deodorant" => "ec.code.smell",
+            "deodorant.advice" => "ec.code.smell.advice",
+            "ec.cli" => "ec.dev.cli",
+            "ec.actor" => "ec.concurrent.actor",
+            "ec.tasks" => "ec.dev.project.tasks",
+            "ec.cluster" => "ec.concurrent.cluster",
+            "ec.cluster-debug" => "ec.concurrent.cluster.trace",
+            "ec.immune" => "ec.concurrent.cluster.recovery",
+            "ec.mesh" => "ec.concurrent.cluster.routing",
+            "ec.dbsp" | "ec.dbsp-graph" => "ec.data.views",
+            "ec.lens" => "ec.data.lens",
+            "ec.image" => "ec.data.history",
+            "ec.image-owner" => "ec.data.history.owner",
+            "ec.image-build" => "ec.dev.build.image",
+            "ec.live-reactive" => "ec.data.views.service",
+            "ec.live-dom" | "ec.ui.live-dom" => "ec.display.web.reactive",
+            "ec.edit" => "ec.code.edit",
+            "ec.verify" => "ec.code.verify",
+            "ec.verify-rules" => "ec.code.verify.rules",
+            "ec.incremental-verify" => "ec.code.verify.incremental",
+            "ec.auto-tier" => "ec.runtime.compiler.tiering",
+            "ec.pgo" => "ec.runtime.compiler.profile",
+            "ec.revision" => "ec.dev.realm.revision",
+            "ec.realm-policy" => "ec.dev.realm.policy",
+            "ec.live-service" => "ec.runtime.service",
+            "ec.ml" => "ec.compute.ml",
+            "ec.ui.keymap" => "ec.display.keyboard",
+            "loom.ui" => "ui.controls",
+            "onnx" => "ec.compute.onnx",
+            "loom" => "ui",
+            "ec.ui" => "ec.display",
+            _ => {
+                if let Some(suffix) = ns.strip_prefix("ec.ui.") {
+                    return Some(format!("ec.display.{suffix}"));
+                }
+                return ns
+                    .strip_prefix("loom.")
+                    .map(|suffix| format!("ui.{suffix}"));
+            }
+        }
+        .to_owned(),
+    )
 }
 /// Native targets with the same calling convention. In particular, tuple
 /// element indices are one-based and map lookup takes the key first.
@@ -501,12 +515,19 @@ impl Source {
                     }
                 }
                 ":refer" | ":rename" if destination(ns).is_some() => {
-                    if self.text(pair[1]) == ":all"
+                    if matches!(
+                        ns,
+                        "ec.live-dom"
+                            | "ec.dbsp-graph"
+                            | "deodorant"
+                            | "ec.workbench"
+                            | "ec.dev.workbench"
+                    ) && (self.text(pair[1]) == ":all"
                         || self.text(pair[0]) == ":rename"
                         || self
                             .kids(pair[1])
                             .iter()
-                            .any(|&i| member(ns, self.sym(i)) != self.sym(i))
+                            .any(|&i| member(ns, self.sym(i)) != self.sym(i)))
                     {
                         return Err(format!("review referred bindings in {}", self.text(id)));
                     }
@@ -551,6 +572,18 @@ impl Source {
                     edits.insert(self.span(xs[2]), format!(":{function}"));
                 }
             }
+            if xs.len() == 4
+                && (matches!(
+                    head,
+                    "ec.runtime.invoke/apply" | "ec.runtime.invoke/exported?"
+                ) || (matches!(head, "erlang/apply" | "erlang/function_exported")
+                    && !scope.local_host
+                    && !scope.aliases.contains_key("erlang")))
+            {
+                if let Some(ns) = self.text(xs[1]).strip_prefix(':').and_then(destination) {
+                    edits.insert(self.span(xs[1]), format!(":{ns}"));
+                }
+            }
             if head == "ns" {
                 scope.finish(edits);
                 scope.local_host = xs.get(1).is_some_and(|&x| self.sym(x) == "erlang");
@@ -572,13 +605,15 @@ impl Source {
                                 "ec.ui.live-dom"
                                     | "ec.live-dom"
                                     | "ec.ui.web.reactive"
+                                    | "ec.display.web.reactive"
                                     | "ec.dbsp"
                                     | "ec.dbsp-graph"
                                     | "ec.data.views"
                             ) {
                                 continue;
                             }
-                            let target = destination(old).unwrap_or(old);
+                            let migrated = destination(old);
+                            let target = migrated.as_deref().unwrap_or(old);
                             let alias = self.sym(fields[2]);
                             if let Some(primary) = scope.canonical.get(target) {
                                 if self.text(x).contains(';')
@@ -632,6 +667,7 @@ impl Source {
                     }
                     return Ok(());
                 }
+                let migrated = destination(ns);
                 let new_ns = if matches!(ns, "ec.workbench" | "ec.dev.workbench") {
                     let to = workbench_target(name)?;
                     if let Some((_, targets)) = scope.split.get_mut(prefix) {
@@ -645,7 +681,7 @@ impl Source {
                         .map(|s| s.as_str())
                         .unwrap_or(prefix)
                 } else {
-                    destination(ns).unwrap_or(prefix)
+                    migrated.as_deref().unwrap_or(prefix)
                 };
                 let target = format!("{new_ns}/{}", member(ns, name));
                 if target != self.sym(id) && self.text(id) == self.sym(id) {
@@ -788,7 +824,7 @@ mod tests {
     }
     #[test]
     fn merge_aliases() {
-        assert_eq!(upgrade("(ns a (:require [ec.live-dom :as page] [ec.ui.live-dom :as ui])) (ui/stop! (page/mount-app! x))"),"(ns a (:require [ec.ui.web.reactive :as page])) (page/stop! (page/mount! x))");
+        assert_eq!(upgrade("(ns a (:require [ec.live-dom :as page] [ec.ui.live-dom :as ui])) (ui/stop! (page/mount-app! x))"),"(ns a (:require [ec.display.web.reactive :as page])) (page/stop! (page/mount! x))");
     }
     #[test]
     fn split_quote() {
@@ -804,6 +840,18 @@ mod tests {
         assert_eq!(
             transform(p, "(if (not x) a b) ; test\n'(if (not x) a b)", false).unwrap(),
             "(if-not x a b) ; test\n'(if (not x) a b)"
+        );
+    }
+
+    #[test]
+    fn ui_and_display_names_are_distinct() {
+        let input = "(ns demo (:require [loom.ui :as ui] [ec.ui.gui :as gui] [loom.kit :refer [button]] [onnx :as ml])) (ui/button (gui/run (ec.ui.layout/size))) (loom.paint/color) (ec.ui/start!) (onnx/backend) 'loom.kit";
+        let expected = "(ns demo (:require [ui.controls :as ui] [ec.display.desktop :as gui] [ui.kit :refer [button]] [ec.compute.onnx :as ml])) (ui/button (gui/run (ec.display.layout/size))) (ui.paint/color) (ec.display/start!) (ec.compute.onnx/backend) 'loom.kit";
+        assert_eq!(upgrade(input), expected);
+        assert_eq!(upgrade(expected), expected);
+        assert_eq!(
+            upgrade("(require '[ec.ui :as app]) (ec.runtime.invoke/apply :loom.parts :row xs)"),
+            "(require '[ec.display :as app]) (ec.runtime.invoke/apply :ui.parts :row xs)"
         );
     }
 }

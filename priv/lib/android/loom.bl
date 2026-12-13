@@ -4,7 +4,7 @@
    or a web page takes — painted in the phone's WebView:
 
      (ns people.board
-       (:require [android.loom :refer [defloom]] [loom.ui :as ui]))
+       (:require [android.loom :refer [defloom]] [ui.controls :as ui]))
 
      (defn view [n] (ui/button {:on-click [:inc]} (str \"taps: \" n)))
      (defn on-event [n ev] (if (= ev [:inc]) (+ n 1) n))
@@ -34,7 +34,7 @@
 
    `js` reads the live page from anywhere — a test on the desk included:
      (android.loom/js \"document.querySelector('button').textContent\")"
-  (:require [loom.surface :as surface]
+  (:require [ui.surface :as surface]
             [android.screen]
             [android.app :as app]
             [android.ui :as ui]

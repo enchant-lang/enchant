@@ -80,7 +80,7 @@ if [[ -n "$PORTABLE_APP" ]]; then
   fi
   # The runtime looks up on-start in this namespace after restoring the image.
   cat > "$WORK/cfg/ec/phone/app.ec" <<EOF
-(ns ec.phone.app (:require [$PORTABLE_APP :as app] [ec.ui.portable :as portable] [ec.ui.gui]))
+(ns ec.phone.app (:require [$PORTABLE_APP :as app] [ec.display.portable :as portable] [ec.display.gui]))
 (defn on-start [] (portable/run! (app/app-spec) {:target :android $REPL_OPTION}))
 EOF
 fi

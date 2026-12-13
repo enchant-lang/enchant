@@ -31,7 +31,7 @@
 ;   (performers work)   live.app's :intents, each checked against the
 ;                       attributes it names before it writes, none hand-written
 ;   (entities work db :task)  every task as a map
-;   loom.shape          every screen
+;   ui.shape          every screen
 ;
 ; A parameter names an ATTRIBUTE (:value :task/priority), not a repeated
 ; type, so a control's range, the server's check and the stored value can
@@ -82,7 +82,7 @@
 
 (def meanings
   "What an attribute can mean. Small on purpose: each one has an answer in
-   every job loom.shape knows."
+   every job ui.shape knows."
   [:key :name :person :ref :measure :quantity :amount :choice :state :moment :deadline :prose :tags :text])
 
 (def store-types
@@ -457,7 +457,7 @@
 (def ^:private ref-mark (Regex/compile! "[@#^]\\[([^\\]\\[]+)\\]"))
 
 (defn- shown-prose
-  "Prose as a person reads it in one line: each reference (loom.edit's
+  "Prose as a person reads it in one line: each reference (ui.edit's
    @[key]) by the name of what it points at, and no longer than a line."
   [dom db v]
   (let [pieces (Regex/split ref-mark (str v))
@@ -910,7 +910,7 @@
                    (datom/q '[:find ?id ?t ?u :where [?m :seen/id ?id] [?m :seen/t ?t] [?m :seen/until ?u]] db))))))
 
 (defn- mentions-who?
-  "Whether change `t` wrote prose that points at `who` (loom.edit's @[who])."
+  "Whether change `t` wrote prose that points at `who` (ui.edit's @[who])."
   [dom db t who]
   (let [needle (str "@[" who "]")]
     (some (fn [ea]

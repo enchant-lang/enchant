@@ -13,7 +13,7 @@
 ;; thing and nothing is left to a text widget's own idea of an editor.
 (ns ^:native ec.code.view
   (:require [clojure.string :as str]
-            [ec.ui.layout :as layout]
+            [ec.display.layout :as layout]
             [ec.code.syntax :as sx]
             [ec.code.ops :as ops]
             [ec.code.history :as hist]

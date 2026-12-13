@@ -138,6 +138,9 @@
       (= kn "key") (str " data-key=\"" (escape v) "\"")
       ;; :on-EVENT carries its term as a JSON attribute (single-quoted so the
       ;; JSON's double quotes need no escaping in the HTML attribute value).
+      ;; an absent binding is no binding: `:on-click nil` must not become a
+      ;; data-ev-click='null' that fires a null event on every press
+      (and (event-attr? k) (or (nil? v) (= false v))) ""
       (event-attr? k) (str " data-ev-" (subs kn 3 (count kn))
                            "='" (-> (interop/->json v)
                                     (replace-str "&" "&amp;")
@@ -293,7 +296,7 @@
                  "</" tag ">")))
     ;; a child group in child position: splice its rendered children. A group
     ;; is any seq OR list: in this runtime an EMPTY list (`(apply list [])`, what
-    ;; `loom.token/realize` makes of an empty `for`) is `list?` but not `seq?`,
+    ;; `ui.token/realize` makes of an empty `for`) is `list?` but not `seq?`,
     ;; and fell through to `escape` — the literal text "()" on every live page
     ;; that mapped an empty collection (FUP-123 Finding E).
     (or (seq? node) (list? node)) (join "" (map (fn [c] (render-node c source-map?)) node))

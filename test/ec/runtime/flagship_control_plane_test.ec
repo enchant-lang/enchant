@@ -3,8 +3,8 @@
             [ec.compute.gpu.diff       :as gdiff]
             [ec.compute.gpu.sidecar    :as sc]
             [ec.compute.simd           :as simd]
-            [ec.ui.gpu-dom     :as gdom]
-            [ec.ui.train-board :as tb]
+            [ec.display.gpu-dom     :as gdom]
+            [ec.display.train-board :as tb]
             [ec.dev.test]))
 
 ;; ============================================================================
@@ -22,7 +22,7 @@
 ;;                   + Vulkan 1.1+ `OpGroupNonUniformFAdd` warp-shuffle regressor
 ;;     4. Pillar V   (`ec.concurrent.distribution` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
 ;;                   3-shard TCP 2PC federated GPU learning + 32-event HLC DAG
-;;     5. Pillar III (`ec.ui.gpu-dom` + `ec.ui.train-board` F24+F35): Live
+;;     5. Pillar III (`ec.display.gpu-dom` + `ec.display.train-board` F24+F35): Live
 ;;                   `io_uring` SSR + `OpAtomicIAdd` HTML patches + validated
 ;;                   `/putback` steering (422/200) + `/as-of/:tx` time-travel!
 ;; ============================================================================

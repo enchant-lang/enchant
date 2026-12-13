@@ -23,7 +23,7 @@
 ; authenticated identity — you cannot post as someone else.
 
 (ns hearth
-  (:require [loom.ui :as ui] [loom.box :as b] [loom.token :as s] [live.hiccup :as h]
+  (:require [ui.controls :as ui] [ui.box :as b] [ui.token :as s] [live.hiccup :as h]
             [live.socket :as sock] [datom] [interop] [web]))
 
 ;; ══════════════════════════════════════════════════════════════════════

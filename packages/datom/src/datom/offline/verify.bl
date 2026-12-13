@@ -30,8 +30,10 @@
   (case (:kind classification)
    :index
     (if (= :eavt (:index classification))
-     (let [d (l/checked-datom raw (:basis inspected))
-           indexes (index/indexes-for (:schema inspected) (get d 1))
+     (let [d (l/checked-datom raw (:basis inspected))]
+      (if (audit/canonicalized? inspected d)
+       (update acc :canonicalized inc)
+      (let [indexes (index/indexes-for (:schema inspected) (get d 1))
            acc (reduce (fn [acc idx]
                          (require-raw! target (l/key-for 2 idx d) raw)
                          (let [next (update-in acc [:indexes idx] inc)]
@@ -40,7 +42,7 @@
            acc (update acc :datoms inc)]
       (if (contains? (:unique-attrs inspected) (get d 1))
        (-> acc (update :events conj [:put (unique/event-key d) raw]) (update :unique-events inc))
-       acc)) acc)
+       acc)))) acc)
    :counter (do (require-raw! target key raw) (update acc :authoritative inc))
    :authoritative (do (require-raw! target key raw) (update acc :authoritative inc))
    :cache acc
@@ -48,7 +50,7 @@
 
 (defn- expected-pass [source target scratch inspected]
  (loop [after nil acc {:datoms 0 :indexes {:eavt 0 :aevt 0 :avet 0 :vaet 0}
-                      :authoritative 0 :unique-events 0 :avet-rows {}}]
+                      :authoritative 0 :unique-events 0 :avet-rows {} :canonicalized 0}]
   (let [page (fj/raw-page source nil after nil 512 4194304)
         next (reduce #(expected-row source target inspected %1 %2) (assoc acc :events []) (:entries page))]
    (when (seq (:events next)) (fj/commit-raw! scratch (:events next)))
@@ -81,6 +83,7 @@
       (case (:kind classification)
        :index
         (let [d (l/checked-datom raw (:basis inspected)) idx (:index classification)]
+         (when (audit/canonicalized? inspected d) (l/refuse! :offline-unexpected-target-index))
          (when-not (and (= key (l/key-for 2 idx d))
                        (contains? (set (index/indexes-for (:schema inspected) (get d 1))) idx))
           (l/refuse! :offline-unexpected-target-index))
@@ -134,16 +137,22 @@
   (when-not (and (= (:indexes expected) (:indexes actual))
                 (= (:authoritative expected) (:authoritative actual))
                 (= 1 (:format-entries actual))
-                (= (count certificates) (:certificate-entries actual)))
+                (= (count certificates) (:certificate-entries actual))
+                (= (:canonicalized expected) (:canonicalized inspected))
+                (= (:canonicalized expected) (reduce + 0 (mapv :rows (:canonical inspected)))))
    (l/refuse! :offline-target-inventory-mismatch))
   (verify-unique! scratch (:basis inspected))
   (unchanged-source! source (:digest inspected))
+  (cond->
   {:version 1 :protocol :offline-key-reindex :binding bound
    :source-format 1 :target-format 2 :source-digest (:digest inspected)
    :data-digest (:digest actual) :schema-digest (:schema-digest inspected)
    :basis (:basis inspected) :entity-counter (:entity-counter inspected)
    :datoms (:datoms expected) :indexes (:indexes expected) :avet-rows (:avet-rows expected)
-   :authoritative (:authoritative expected) :unique-events (:unique-events expected)}))
+   :authoritative (:authoritative expected) :unique-events (:unique-events expected)}
+   ;; Only legacy stores carry the mapping; others keep their proof shape.
+   (seq (:canonical inspected))
+    (assoc :canonical (:canonical inspected) :canonicalized (:canonicalized expected)))))
 
 (defn verify!
  "Reread a copied private store. The scratch store MUST be fresh and separate;

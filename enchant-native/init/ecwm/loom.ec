@@ -1,4 +1,4 @@
-;; ecwm/loom.ec — loom-mux's Work rail as ecwm's sidebar.
+;; ecwm/ui.ec — loom-mux's Work rail as ecwm's sidebar.
 ;;
 ;; With ECWM_LOOM_SOCKET set, ecwm is the loom-mux desktop: a glass sidebar
 ;; on the left shows the Work rail (Triage / Inbox / Projects, grouped rows,

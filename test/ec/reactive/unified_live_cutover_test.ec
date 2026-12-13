@@ -1,5 +1,5 @@
 (ns test.ec.reactive.unified-live-cutover-test
-  (:require [ec.ui    :as ui-app]
+  (:require [ec.display    :as ui-app]
             [ec.dev.test]))
 
 ;; ============================================================================
@@ -8,12 +8,12 @@
 ;; Proves EVERY Phase 1 Live platform capability live in `enchant-browser.wasm`:
 ;;   1. True Single-Source Isomorphism (0 `:client-src` string! Live `:routes`,
 ;;      `:lenses`, `:dbsp-plan`, `:on-event`, `:client-vars` auto-serialized)
-;;   2. Multi-Route SSR + 0 ms SPA Navigation (`ec.ui.router` + `op 10` pushState)
+;;   2. Multi-Route SSR + 0 ms SPA Navigation (`ec.display.router` + `op 10` pushState)
 ;;   3. Strict Multi-Tenant Isolation (`acme` vs `globex` images & WS pubsub)
 ;;   4. General `[e a v]` Entity DBSP Indexing (`:dbsp-entity-prefix "order/"`)
 ;;   5. Closed `:intents` Authorization + Exact Client Optimistic Rollback on `:denied`
 ;;   6. Incremental O(|Delta|) WASM WAL + Offline Reload + Deterministic Rebase
-;;   7. Built-in `ec.ui.oracle` AST audit at `GET /__ec/oracle`
+;;   7. Built-in `ec.display.oracle` AST audit at `GET /__ec/oracle`
 ;; ============================================================================
 
 (defn fmt-badge [label val]
@@ -165,7 +165,7 @@
               "    ws.onmessage=(ev)=>{if(ev.data instanceof ArrayBuffer){if(wb2(new Uint8Array(ev.data),(p,l)=>ex.ec_on_ws_bin(p,l))!==0){console.log(s(ex.ec_res_ptr(),ex.ec_res_len()));process.exit(1);}}};\n"
               "  });\n"
               "  const close=()=>new Promise((res)=>{if(!ws||ws.readyState===3)return res();ws.onclose=()=>{ex.ec_on_ws_state(0);res();};ws.close();});\n"
-              "  const waitUntil=(label,fn,ms=2500)=>new Promise((res,rej)=>{const t0=Date.now();(function tick(){if(fn())return res();if(Date.now()-t0>ms)return rej(new Error('timeout at '+label+' state='+evalEc('(ec.ui.browser/inspect-state)')));setTimeout(tick,15);})();});\n"
+              "  const waitUntil=(label,fn,ms=2500)=>new Promise((res,rej)=>{const t0=Date.now();(function tick(){if(fn())return res();if(Date.now()-t0>ms)return rej(new Error('timeout at '+label+' state='+evalEc('(ec.display.browser/inspect-state)')));setTimeout(tick,15);})();});\n"
               "  return {evalEc,fire,connect,close,waitUntil,store,domOps};\n"
               "}\n"
               "(async()=>{\n"
@@ -173,31 +173,31 @@
               "  const cAcme=await spawnClient('acme',acmeStore);\n"
               "  const cGlob=await spawnClient('globex',null);\n"
               "  await Promise.all([cAcme.connect(), cGlob.connect()]);\n"
-              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(get (:totals (ec.ui.browser/inspect-state)) :eu)')==='350');\n"
-              "  await cGlob.waitUntil('glob-step',()=>cGlob.evalEc('(get (:totals (ec.ui.browser/inspect-state)) :us)')==='700');\n"
+              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)')==='350');\n"
+              "  await cGlob.waitUntil('glob-step',()=>cGlob.evalEc('(get (:totals (ec.display.browser/inspect-state)) :us)')==='700');\n"
               "  const hasMeta=acmeStore.has('ec-app-wal:meta') && acmeStore.has('ec-app-wal:tx:1');\n"
               "  cAcme.fire('navigate','/orders/99?tab=live','/orders/99?tab=live');\n"
-              "  const navPath=cAcme.evalEc('(:path (ec.ui.browser/inspect-state))');\n"
+              "  const navPath=cAcme.evalEc('(:path (ec.display.browser/inspect-state))');\n"
               "  const pushed=cAcme.domOps.some(o=>o[0]===10 && o[3]==='/orders/99?tab=live');\n"
               "  cAcme.fire('navigate','/','/');\n"
               "  cAcme.fire('intent','bump-cap','500');\n"
-              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:cfg/risk :cap])')==='1500');\n"
+              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:cfg/risk :cap])')==='1500');\n"
               "  cAcme.fire('intent','bump-cap','9000');\n"
-              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(:error (:status (ec.ui.browser/inspect-state)))')==='intent-cap-exceeded');\n"
-              "  const capAfterDeniedIntent=cAcme.evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:cfg/risk :cap])');\n"
-              "  cAcme.evalEc('(ec.ui.browser/commit-local! [[:add :cfg/risk :cap 99999]])');\n"
-              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:cfg/risk :cap])')==='1500' && cAcme.evalEc('(:pending (ec.ui.browser/inspect-state))')==='0');\n"
-              "  const rollbackStatus=cAcme.evalEc('(:ok (:status (ec.ui.browser/inspect-state)))');\n"
+              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(:error (:status (ec.display.browser/inspect-state)))')==='intent-cap-exceeded');\n"
+              "  const capAfterDeniedIntent=cAcme.evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:cfg/risk :cap])');\n"
+              "  cAcme.evalEc('(ec.display.browser/commit-local! [[:add :cfg/risk :cap 99999]])');\n"
+              "  await cAcme.waitUntil('acme-step',()=>cAcme.evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:cfg/risk :cap])')==='1500' && cAcme.evalEc('(:pending (ec.display.browser/inspect-state))')==='0');\n"
+              "  const rollbackStatus=cAcme.evalEc('(:ok (:status (ec.display.browser/inspect-state)))');\n"
               "  await cAcme.close();\n"
               "  cAcme.fire('click','add-eu-order','');\n"
-              "  const offEu=cAcme.evalEc('(get (:totals (ec.ui.browser/inspect-state)) :eu)');\n"
+              "  const offEu=cAcme.evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)');\n"
               "  const cAcmeReloaded=await spawnClient('acme',acmeStore);\n"
-              "  const reloadedOffEu=cAcmeReloaded.evalEc('(get (:totals (ec.ui.browser/inspect-state)) :eu)');\n"
-              "  const reloadedPend=cAcmeReloaded.evalEc('(:pending (ec.ui.browser/inspect-state))');\n"
+              "  const reloadedOffEu=cAcmeReloaded.evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)');\n"
+              "  const reloadedPend=cAcmeReloaded.evalEc('(:pending (ec.display.browser/inspect-state))');\n"
               "  await cAcmeReloaded.connect();\n"
-              "  await cAcmeReloaded.waitUntil('reloaded-step',()=>cAcmeReloaded.evalEc('(:pending (ec.ui.browser/inspect-state))')==='0');\n"
-              "  const convEu=cAcmeReloaded.evalEc('(get (:totals (ec.ui.browser/inspect-state)) :eu)');\n"
-              "  const globEu=cGlob.evalEc('(get (:totals (ec.ui.browser/inspect-state)) :eu)');\n"
+              "  await cAcmeReloaded.waitUntil('reloaded-step',()=>cAcmeReloaded.evalEc('(:pending (ec.display.browser/inspect-state))')==='0');\n"
+              "  const convEu=cAcmeReloaded.evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)');\n"
+              "  const globEu=cGlob.evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)');\n"
               "  await Promise.all([cAcmeReloaded.close(), cGlob.close()]);\n"
               "  console.log(JSON.stringify({hasMeta,navPath,pushed,capAfterDeniedIntent,rollbackStatus,offEu,reloadedOffEu,reloadedPend,convEu,globEu}));\n"
               "})().catch(e=>{console.log(String(e&&e.stack||e));process.exit(1);});\n")

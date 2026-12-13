@@ -5,7 +5,7 @@ import pathlib
 import re
 import subprocess
 
-project = "src packages/datom/src packages/auth/src packages/loom/src priv/boot priv/std priv/lib priv/enchant priv/compat examples".split()
+project = "src packages/datom/src packages/auth/src packages/ui/src priv/boot priv/std priv/lib priv/enchant priv/compat examples".split()
 roots = project + ["priv/host", "test/bl", "test/ec"]
 paths = subprocess.check_output(["git", "ls-files", "-z", "--", *roots])
 providers = collections.defaultdict(list)

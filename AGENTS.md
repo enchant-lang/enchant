@@ -48,11 +48,11 @@ serve` rather than running blind edit-file → batch-test → restart loops:
 
 ## Live REPL-First Enchant UI Development (Zero Restart)
 
-When working on any Enchant UI application (`ec.ui.*`, GUI / TUI / Web) while a
+When working on any Enchant UI application (`ec.display.*`, GUI / TUI / Web) while a
 window is running with `--repl-port <port>` (typically `7888`), **apply `.ec`
 edits live through the running REPL rather than asking the user to restart**:
 
-- **Push live changes:** eval `(gui/reload!)` (all core `ec.ui.*` modules) or
+- **Push live changes:** eval `(gui/reload!)` (all core `ec.display.*` modules) or
   `(gui/reload! "path/to/file.ec")` via `ec mcp --legacy`'s `repl` tool (`port: 7888` or
   `(ec/remote 7888 '(gui/reload!))`) — preserves live state, selection, undo
   history, keymap, and Wayland connection, then repaints all attached surfaces
@@ -64,10 +64,10 @@ edits live through the running REPL rather than asking the user to restart**:
   `(gui/bind-key! ctx chord action)`.
 - **Only Rust (`enchant-native`) rebuilds require a process restart.** For new
   Wayland protocol globals added mid-session, call
-  `(ec.ui.wayland-client/rebind-globals! (:wlc @(:surface (ec.ui.live/current-session))))`.
-- Keep UI app files reload-safe: reuse `(:state (ec.ui.live/current-session))`
+  `(ec.display.desktop.wayland/rebind-globals! (:wlc @(:surface (ec.display.session/current-session))))`.
+- Keep UI app files reload-safe: reuse `(:state (ec.display.session/current-session))`
   for top-level state atoms, guard CLI auto-start with
-  `(when-not (some? (ec.ui.live/current-session)) ...)`, and wrap `:view` /
+  `(when-not (some? (ec.display.session/current-session)) ...)`, and wrap `:view` /
   `:on-event` in closures `(fn [s] (view s))`.
 
 ## Builders and releases

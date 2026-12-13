@@ -54,6 +54,13 @@ key path.
 
 X11 is an explicit compatibility choice, with no silent fallback:
 
+For automation without a compositor or viewer, explicitly set
+`displayBackend:"headless"`. This launches Chromium with `--headless=new` and
+retains the same owned profile, CDP, clean-close and process cleanup contracts.
+It requires only the Chromium executable; `display` and `vncSocket` in its launch
+receipt are null. Wayland remains the default. Headless measurements and headed
+compositor measurements should be recorded separately.
+
 ```sh
 cargo build --release --locked --features native-browser,x11
 nix build .#runtime-x11

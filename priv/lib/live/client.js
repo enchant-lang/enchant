@@ -12,6 +12,8 @@
 //                                                 mount/patch introduces
 //                     ["patch", ops]              a list of patch ops
 //                     ["denied", why]             an intent was refused
+//                     ["fault", phase|null]       the view raised; the page
+//                                                 keeps its last good tree
 //   client → server:  ["event", term, data]      a fired event + its data
 //                     ["ping"]                    heartbeat — inbound traffic
 //                                                 that keeps an idle socket
@@ -43,6 +45,8 @@
 //                                each; the rest did); a ["remount"] is asked
 //   live:denied   {why}          the server refused an intent (["denied", why]);
 //                                also opts.onDenied(why) when the shell passed one
+//   live:fault    {phase}        the view raised (phase "commit", "mount" …)
+//                                or recovered (phase null) · html[data-live-fault]
 //   live:tap      {t, basis}     a tapped socket's frame id (dev tools)
 
 (function () {
@@ -337,7 +341,9 @@
       return;
     }
     if (k.indexOf("on-") === 0) {
-      el.setAttribute("data-ev-" + k.slice(3), evJson(v));
+      // an absent binding is no binding (live.hiccup omits it too)
+      if (v === null || v === undefined || v === false) el.removeAttribute("data-ev-" + k.slice(3));
+      else el.setAttribute("data-ev-" + k.slice(3), evJson(v));
       return;
     }
     if (k === "disabled") delete el.__livePendingDisabled;
@@ -849,6 +855,12 @@
           }
         } else if (kind === "tap") {
           announce("live:tap", { t: a, basis: b });
+        } else if (kind === "fault") {
+          try {
+            if (a) document.documentElement.setAttribute("data-live-fault", String(a));
+            else document.documentElement.removeAttribute("data-live-fault");
+          } catch (_e) {}
+          announce("live:fault", { phase: a || null });
         } else if (kind === "denied") {
           // a refusal must reach the page even when the shell passed no
           // onDenied (live.app's default shell gives an app no way to): the
@@ -973,7 +985,7 @@
     // Escape is a DOCUMENT-level gesture, unlike Enter: when it is pressed
     // nothing in particular has focus, so an element that declares
     // `data-ev-keydown.escape` is found from the document. This is what lets a
-    // dialog close without a pointer (loom.parts/drawer puts the attribute on
+    // dialog close without a pointer (ui.parts/drawer puts the attribute on
     // its ✕ and on the layer). Without it an escape was only ever a click.
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
@@ -1118,10 +1130,23 @@
   // so a button click carries the message the user typed
   function formData(el) {
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") return { value: el.value };
+    // a press may name what it sends (data-live-from=ID): then where it sits
+    // does not matter, and nothing is cleared (the page decides that)
+    var named = el.getAttribute && el.getAttribute("data-live-from");
+    if (named) {
+      var src = document.getElementById(named);
+      return src ? { value: src.isContentEditable ? src.textContent : src.value } : {};
+    }
+    // a press sends the input beside it and clears it after sending (a
+    // composer), unless the press keeps it (data-live-keep: an edit whose
+    // refusal must leave the words typed). With no input, a text area or
+    // select beside it is SENT but never cleared: pages written before it
+    // was read keep their text.
     var box = el.closest("div,footer,form,section") || el.parentElement;
-    var input = box && box.querySelector("input,textarea");
-    var data = input ? { value: input.value } : {};
-    if (input) input.__clear = true;
+    var input = box && box.querySelector("input");
+    var other = !input && box && box.querySelector("textarea,select");
+    var data = input ? { value: input.value } : other ? { value: other.value } : {};
+    if (input && !el.closest("[data-live-keep]")) input.__clear = true;
     return data;
   }
 

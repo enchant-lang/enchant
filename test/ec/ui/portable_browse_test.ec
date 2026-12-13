@@ -1,6 +1,6 @@
 (ns portable-browse-test
-  (:require [loom.parts :as p] [loom.motif :as motif] [loom.paint :as paint]
-            [loom.systems :as systems] [ec.ui.layout :as layout] [ec.ui.portable :as ui]))
+  (:require [ui.parts :as p] [ui.motif :as motif] [ui.paint :as paint]
+            [ui.systems :as systems] [ec.display.layout :as layout] [ec.display.portable :as ui]))
 
 (def strip (motif/action-strip [{:label "Personal" :action [:choose :personal]}]))
 (assert (= [:choose :personal] (ui/visible-click strip #{:choose} "[:choose :personal]")))

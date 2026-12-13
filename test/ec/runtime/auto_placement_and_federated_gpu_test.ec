@@ -2,11 +2,11 @@
   (:require [ec.concurrent.distribution             :as dist]
             [ec.concurrent.cluster.gpu :as gcl]
             [ec.compute.gpu.place        :as place]
-            [ec.ui.web.reactive      :as ui-dom]
+            [ec.display.web.reactive      :as ui-dom]
             [ec.dev.test]))
 
 ;; ============================================================================
-;; Production Tests — Frontiers 28 & 29 (+ Clean `ec.compute.gpu.place`, `ec.dist.*`, `ec.ui.*`):
+;; Production Tests — Frontiers 28 & 29 (+ Clean `ec.compute.gpu.place`, `ec.dist.*`, `ec.display.*`):
 ;;   1. Frontier 28: `ec.compute.gpu.place` — Proof-directed CPU Option C JIT <-> Vulkan GPU
 ;;      placement with pre-warmed reusable SSBO pool (verifying warm GPU speedup
 ;;      AND 100% bit-exact CPU == GPU parity!).
@@ -78,7 +78,7 @@
                  [(:world (:shard-0 (:snaps res))) (:world (:shard-1 (:snaps res)))]
                  [(:world (:shard-1 (:snaps res))) (:world (:shard-2 (:snaps res)))])
   (ec.dev.test/assert-eq! "HLC causal DAG captured all 32 events" (:dag-len res) 32)
-  (ec.dev.test/assert-eq! "ec.ui.web.reactive facade renders row"
+  (ec.dev.test/assert-eq! "ec.display.web.reactive facade renders row"
                  (ec.str/contains? (ui-dom/render-group-row :eu 100) "data-ec-group=\"eu\"")
                  true)
   (println (str "[auto_placement_and_federated_gpu_test] F29 PASS | 3 private non-IID GPU shards x TCP 2PC"

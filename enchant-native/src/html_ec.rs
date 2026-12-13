@@ -307,6 +307,9 @@ fn render_attrs_into(parsed: &ParsedTag<'_>, attrs: Option<&Value>, out: &mut St
             continue;
         }
         if let Some(ev) = kn.strip_prefix("on-") {
+            if v.is_nil() || v.as_bool() == Some(false) {
+                continue;
+            }
             let j = json_encode(v)?;
             out.push_str(" data-ev-");
             out.push_str(ev);
@@ -819,7 +822,7 @@ pub fn normalize_hiccup(rt: &mut EvalRuntime, node: &Value) -> Result<Value, Str
 }
 
 
-/// Eagerly realize any LazySeqs inside a Hiccup tree (exact mirror of `loom.token/realize`).
+/// Eagerly realize any LazySeqs inside a Hiccup tree (exact mirror of `ui.token/realize`).
 /// Leaves primitives untouched in O(1) and forces lazy seqs so `with-sheet` captures styles.
 pub fn realize_tree(rt: &mut EvalRuntime, node: &Value) -> Result<Value, String> {
     if node.is_nil() || node.is_empty_list() {
@@ -1100,6 +1103,9 @@ fn compile_attrs_into(
             continue;
         }
         if let Some(ev) = kn.strip_prefix("on-") {
+            if v.is_nil() || v.as_bool() == Some(false) {
+                continue;
+            }
             let j = json_encode(v)?;
             b.push_str(" data-ev-");
             b.push_str(ev);

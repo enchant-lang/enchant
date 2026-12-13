@@ -2,7 +2,7 @@
 (ns ec.code.workspace
   (:require [clojure.string :as str] [ec.code.notebook :as book]
             [ec.code.syntax :as sx] [ec.code.ops :as ops] [ec.code.deduce :as deduce]
-            [ec.code.witness :as witness] [ec.ui.org :as org] [ec.code.transaction]))
+            [ec.code.witness :as witness] [ec.display.org :as org] [ec.code.transaction]))
 
 (def commands
   [{:op :thread :label "Thread first" :arrow "->" :key "T"

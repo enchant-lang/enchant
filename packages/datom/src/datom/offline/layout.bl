@@ -15,10 +15,20 @@
  (throw (ex-info "Offline Datom preparation refused; retain the captured generation"
            {:kind kind})))
 
+(defn refuse-with!
+ "Refuse with bounded, non-payload diagnostics (schema names, reasons)."
+ [kind data]
+ (throw (ex-info "Offline Datom preparation refused; retain the captured generation"
+           (assoc data :kind kind))))
+
 (defn bytes [values] (ec.data.bytes/from-iolist (to-list values)))
 (defn starts? [value prefix]
  (and (ec.core.type/binary? value) (<= (ec.str/byte-size prefix) (ec.str/byte-size value))
-      (ec.core.compare/= prefix (ec.str/binary-part value 0 (ec.str/byte-size prefix)))))
+      (= (ec.data.bytes/to-list prefix)
+         (ec.data.bytes/to-list (ec.str/binary-part value 0 (ec.str/byte-size prefix))))))
+;; Native storage can return a byte slice for a key built from UTF-8 text.
+(defn- same-key? [key expected]
+ (and (= (ec.str/byte-size key) (ec.str/byte-size expected)) (starts? key expected)))
 (defn byte-at [value at] (slot/byte-at value at))
 
 (defn prefix [version index components]
@@ -37,33 +47,27 @@
 
 (declare checked-slot-in)
 (defn- checked-etf [raw]
- ;; Reject runtime handles/functions, compression and structural over-budget
- ;; data before decoding. The second check also validates collection storage.
- (BeamLisp.CompilerData/check_closed_etf! raw
-  {:max-nodes 262144 :max-depth 128 :max-bytes 16777216})
- (BeamLisp.CompilerData/check_persisted_data! (BeamLisp.Env/decode_data_term! raw)
-  {:max-nodes 131072 :max-depth 64 :max-bytes 16777216}))
+ (ec.data.bytes/decode-persisted raw slot/PAYLOAD-RECORDS))
 
 (defn- checked-slot-in [raw depth]
+ ;; Lanes come from the shared payload table (value-codec LANES), the same
+ ;; declaration the writer encodes against. An undeclared lane refuses.
  (when-not (and (ec.core.type/binary? raw) (< 0 (ec.str/byte-size raw) 16777217) (< depth 64))
   (refuse! :offline-invalid-slot))
- (let [n (ec.str/byte-size raw) lane (byte-at raw 0)]
-  (case lane
-   131 (checked-etf raw)
-   255 (checked-etf (ec.str/binary-part raw 1 (- n 1)))
-   6 (do
-       (when (or (< n 19) (> (byte-at raw 17) 1)
-                 (>= (+ 19 (byte-at raw 18)) n))
-        (refuse! :offline-invalid-slot))
-       (let [offset (+ 19 (byte-at raw 18))]
-        (checked-slot-in (ec.str/binary-part raw offset (- n offset)) (inc depth)))
-       (slot/decode-slot raw))
-   1 (do (when-not (= n 9) (refuse! :offline-invalid-slot)) (slot/decode-slot raw))
-   5 (do (when-not (= n 9) (refuse! :offline-invalid-slot)) (slot/decode-slot raw))
-   2 (do (when (or (not= n 2) (> (byte-at raw 1) 1)) (refuse! :offline-invalid-slot))
-         (slot/decode-slot raw))
-   3 (slot/decode-slot raw)
-   4 (slot/decode-slot raw)
+ (let [n (ec.str/byte-size raw) lane (byte-at raw 0) spec (get slot/LANES lane)]
+  (case (:shape spec)
+   :etf (checked-etf (if (zero? (:offset spec)) raw (ec.str/binary-part raw (:offset spec) (- n (:offset spec)))))
+   :datom (do
+            (when (or (< n 19) (> (byte-at raw 17) 1)
+                      (>= (+ 19 (byte-at raw 18)) n))
+             (refuse! :offline-invalid-slot))
+            (let [offset (+ 19 (byte-at raw 18))]
+             (checked-slot-in (ec.str/binary-part raw offset (- n offset)) (inc depth)))
+            (slot/decode-slot raw))
+   :fixed (do (when-not (= n (:size spec)) (refuse! :offline-invalid-slot)) (slot/decode-slot raw))
+   :bool (do (when (or (not= n 2) (> (byte-at raw 1) 1)) (refuse! :offline-invalid-slot))
+             (slot/decode-slot raw))
+   :text (slot/decode-slot raw)
    (refuse! :offline-invalid-slot))))
 
 (defn checked-slot
@@ -110,8 +114,8 @@
  (when-not (and (ec.core.type/binary? key) (pos? (ec.str/byte-size key)))
   (refuse! :offline-unknown-namespace))
  (cond (get INDEXES (byte-at key 0)) {:kind :index :index (get INDEXES (byte-at key 0))}
-       (or (= key ENTITY-KEY) (= key TX-KEY)) {:kind :counter}
-       (= key FORMAT-KEY) {:kind :format}
+       (or (same-key? key ENTITY-KEY) (same-key? key TX-KEY)) {:kind :counter}
+       (same-key? key FORMAT-KEY) {:kind :format}
        (starts? key DERIVED-PREFIX) {:kind (derived-class key)}
        (or (starts? key (bytes [0 99 1])) (starts? key (bytes [0 99 2]))
            (starts? key (bytes [0 120]))) {:kind :cache}
