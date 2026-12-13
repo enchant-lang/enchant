@@ -2838,6 +2838,7 @@
        (if (and (false? sync?) (or (= stream-mode :self)
                                    (and (tuple? stream-mode) (= :self (elem stream-mode 0)))))
          (ec.http/stream-start {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms
+                                :max-body-size (opt-val opts :max_body_size nil)
                                 :once (and (tuple? stream-mode) (= :once (elem stream-mode 1)))})
          (let [res (ec.http/request {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
                st (or (:status res) 200)

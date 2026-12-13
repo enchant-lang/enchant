@@ -1789,6 +1789,8 @@ pub fn dispatch_ec_web(
                 timeout_ms,
                 verify_peer,
                 spec.map_get(&Value::keyword("once")).is_truthy(),
+                spec.map_get(&Value::keyword("max-body-size")).as_int()
+                    .map(|n| n.max(0) as usize),
             );
             Value::tuple(vec![Value::keyword("ok"), Value::reference(rid)])
         }

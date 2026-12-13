@@ -49,7 +49,7 @@
       [:http [rid :stream_end hs]] :when (= rid id)
       (finish (if (get headers "content-range") 206 200) (merge headers (headers-map hs)) (apply str chunks) decode)
       [:http [rid [:error reason]]] :when (= rid id)
-      {:status 0 :error (if (or (= :body_too_big reason)
+      {:status 0 :error (if (or (= :body_too_big reason) (= "body_too_big" reason)
                                  (and (ec.lang.types/tuple? reason) (= :body_too_long (elem reason 0)))) :too-large :transport) :outcome :uncertain}
       [:http [rid response]] :when (= rid id)
       (let [status (elem (elem response 0) 1) bytes (elem response 2)]
