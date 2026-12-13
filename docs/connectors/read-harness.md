@@ -73,3 +73,41 @@ The host supplies the app identity, ledger, catalog and account directory. Keep 
 4. Use separate cases for missing consent, denial, replacement grants, interrupted reads, duplicate requests, stale views and partial results. Verify upstream call counts as well as returned values.
 
 Use `(access/open-ledger store)` to open a durable Datom store with both schemas for persistent approvals. Close it with `d/close!`. The zero-argument form creates an in-memory fixture. Live cached reads require a broker that can establish a stable account partition. The Station vault path currently refuses that operation. Sessions serialize work locally. The final permission check cannot recall data already released. See [the broker guide](one-broker-for-every-api.md) for transport and [the interface proposal](connected-apps-spec.md) for the wider design.
+
+## Join two providers
+
+Use `ec.io.api.availability` to define Calendar windows on the trusted host. The contact operation in this example returns a preferred slot label. Its entire Veritas result domain must fit the Calendar resource domain. Keep both sessions on the same ledger.
+
+```clojure
+(require '[ec.io.api.availability :as availability]
+         '[ec.io.api.relationship :as relationship])
+
+(def calendar
+  (availability/operation
+    {"am" {:calendar "primary" :start "2026-01-01T09:00:00Z"
+           :end "2026-01-01T10:00:00Z"}}))
+```
+
+Install this entry as `"calendar.availability"` in the host catalog. Bind its Google account as `"work"`. Bind the contact account as `"team"`. Review the exact window and each contact with the owner. Both ends require reusable approval. The resolved request digest participates in consent, so a changed window or an older approval without that digest needs review.
+
+```clojure
+(def contacts {:operation "contact.slot" :account "team"})
+(def slots {:operation "calendar.availability" :account "work"})
+(def q (relationship/plan host contacts ["c1" "c2"] slots))
+(:explain q)
+(def first-read (relationship/tick! ledger host q nil #{}))
+(def refreshed (relationship/tick! ledger host q first-read #{(assoc slots :resource "am")}))
+```
+
+Keep the plan, refresh selection, tick, proof and deltas inside the trusted host. On success, disclose only the approved fields of `:rows`. On error, suppress the whole answer. A failed refresh supersedes the prior observation. Supply `nil` as the previous tick after restart.
+
+For historical analysis on the host, use `relationship/replay` or Datalog with the tick's basis and time. Historical queries have no HTTP effects and confer no permission to disclose results.
+
+```clojure
+(d/q '[:find ?slot ?answer :in $ ?proof ?at ?contact
+       :where [(:~connector/dependent-read ?proof ?at) [?contact ?slot ?answer]]]
+     (d/as-of (d/db ledger) (:basis first-read))
+     (:proof first-read) (:at first-read) "c1")
+```
+
+Run `./bin/ec run test/ec/api/broker_test.ec` for a complete loopback example. The [journal](../../research/connected-datom-consistency/journal/02-dependent-reads.ec.org) includes a runnable fan-out experiment.

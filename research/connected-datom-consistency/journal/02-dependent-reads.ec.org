@@ -1,0 +1,151 @@
+#+title: When one Calendar answer changes a thousand relationships
+#+date: 2026-12-13
+#+property: header-args:enchant :results output
+
+* The question
+
+Two people prefer the same meeting window. Can we obtain one answer from
+Calendar, reuse it for both people, explain the result tomorrow and withdraw
+it when a permission changes? The contact service knows labels. Calendar
+knows times. Only the trusted catalog maps a label to an exact request.
+
+See the [[file:../../../docs/connectors/read-harness.md][host example]] for the public entry points. The experiment below
+is independent of the broker and uses synthetic inputs.
+
+* A controlled fan-out experiment
+
+How much work belongs to the join itself? Hold the number of contacts fixed
+and vary the number of slots. Change one slot and compare against rebuilding
+all pairs. Count the rows visited in the join loop and the signed output
+records. An edit of one joined pair costs two records. This probe excludes
+authorization, input discovery, storage, serialization and provider time.
+
+#+begin_src enchant
+(ns journal.dependent-reads (:require [datom.dbsp :as j]))
+
+(defn fan-out [n slots]
+  (let [left (mapv (fn [i] {:id i :slot (mod i slots)}) (range n))
+        right (mapv (fn [i] {:id i :value :busy}) (range slots))
+        join (j/create-join left right :id :id :slot :id)
+        old @(:state join)
+        row {:id 0 :value :free}
+        step (j/join-step join old {} {0 row})
+        full (j/create-join left (assoc right 0 row) :id :id :slot :id)]
+    (assert (= (:joined @(:state full)) (get-in step [:state :joined])))
+    (assert (= (quot n slots) (:visited step)))
+    (assert (= (* 2 (:visited step)) (count (:delta step))))
+    (println [n slots (:visited step) (count (:delta step))])))
+
+(doseq [slots [1 16 256 4096]] (fan-out 4096 slots))
+#+end_src
+
+| Contacts | Slots | Left IDs visited | Signed records |
+|----------+-------+------------------+----------------|
+|     4096 |     1 |             4096 |           8192 |
+|     4096 |    16 |              256 |            512 |
+|     4096 |   256 |               16 |             32 |
+|     4096 |  4096 |                1 |              2 |
+
+The important statistic is the number of dependents of the changed key.
+A hot key can touch the whole relation. The counter measures loop iterations
+and says nothing about the cost of persistent map updates or physical I/O.
+
+* Track B · One tick with two moving inputs
+
+[[https://arxiv.org/abs/2203.16684][Budiu, McSherry, Ryzhyk and Tannen on DBSP]] give the underlying idea.
+For an input stream of changes, integrate the changes, evaluate the original
+query and differentiate its answers. Use that as the specification for a
+cheaper incremental operator. For an inner join the difference includes
+both one-sided changes and their cross term.
+
+Commit =230b94a8a= extends [[file:../../../packages/datom/src/datom/dbsp.bl][datom.dbsp]]. Each left entity has one ID.
+Each right join key identifies at most one row. A batch gives final row
+replacements or nil for deletion. First update the reverse index, then
+collect every changed left ID and every current dependent of a changed
+right key. This also covers a row moving away from a key because its own
+ID is already in the set. Compare each affected pair before and after
+the whole batch. Emit a negative record for the old pair and a positive
+record for the new one when they differ. A transient intermediate pair
+never enters the stream. A right key move needs both the old key deletion
+and the new key insertion.
+
+The [[file:../../../test/ec/datom/join_test.ec][differential test]] runs 512 deterministic ticks. It checks the entire
+materialization and the multiset of signed records against an independent
+full join after each tick. I measured 976 left visits and 1,668 signed
+outputs. This covers a keyed inner join. General bags, recursion, outer
+joins and a compiler for arbitrary Datalog remain open.
+
+* Track A · A reviewed dependent lookup
+
+Commit =e2d3ee0f0= adds [[file:../../../src/ec/io/api/availability.ec][availability]] and [[file:../../../src/ec/io/api/relationship.ec][relationship]] above the
+existing [[file:../../../src/ec/io/api/access.ec][consent ledger]] and [[file:../../../priv/lib/connector/connected.ec][broker-backed connector]]. Google documents
+the response bounds, per-calendar errors and interval semantics in
+[[https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query][Freebusy query]]. The adapter checks the requested calendar and both
+bounds. It accepts explicit time zones with up to millisecond precision.
+Missing coverage, reversed intervals, unrelated intervals or a calendar
+error cannot establish free time. Only =:free= or =:busy= enters the cache
+for this operation. The settings flow still owns Google registration,
+credentials and grants. Earlier approvals lack the exact request digest
+and need review.
+
+1. Inspect both finite Veritas domains. Reject a possible target outside
+   the second operation. Deduplicate roots and report read bounds. The
+   planner accepts up to 64 roots. It performs no provider requests.
+2. Resolve the first stage through ordinary reusable consent. Deduplicate
+   the actual labels before the second stage. No contact identifier enters
+   the Calendar request. A provider can still infer which window was queried.
+3. Recheck the broker bindings and compare every approval revision, observed
+   entity and projected value at one local Datom basis. Require freshness
+   through release. Fail the whole query if a required input is unavailable.
+4. Use the private tick to maintain the join. Keep receipts for pure
+   historical queries at that basis. The computed relation accepts a bound
+   root, so a single contact can be explained without probing other contacts.
+
+* Experiments and failure cases
+
+The [[file:../../../test/ec/api/broker_test.ec][broker experiment]] uses two separately authorized routes with one
+loopback HTTP fixture and a real local broker. The first attempted join
+reads two contacts but refuses one-use Calendar consent. After approval,
+both contacts share one Calendar request. A warm tick visits zero join
+rows. Refreshing one window changes both rows with one additional Calendar
+call. Reassigning a contact changes just its pair. Reopening after checkpoint
+rebuilds from stored projections with zero provider calls. A bound Datalog
+query explains the old busy result. Revoking a contact during the Calendar
+projection stops release even though the Calendar call succeeded.
+
+One failure became clearer during the experiment. Rejecting a partial
+refresh still left the old free result eligible for the next ordinary read.
+The connector now writes an incomplete observation before a refresh. A
+failed refresh forces a new lookup. Repeated identical answers and barriers
+inside one millisecond could otherwise reuse a prior observation ID, so
+each connector event contributes fresh bytes to its identity digest.
+The [[file:../../../test/ec/api/availability_test.ec][adapter test]] alternates those writes at fixed time.
+
+Run from the checkout root with the native release binary.
+
+#+begin_example
+./bin/ec run research/connected-datom-consistency/journal/02-dependent-reads.ec.org
+./bin/ec run test/ec/datom/join_test.ec
+./bin/ec run test/ec/api/broker_test.ec
+./bin/ec test test/ec/api/*.ec test/ec/datom/*.ec test/ec/data/durable*.ec
+#+end_example
+
+The broker reported 109 checks passed. The focused native suite reported
+14 of 14 files passed in 12.11 seconds with a 69.4 MB peak on this host.
+
+* What still costs work
+
+The join is incremental. The host scans the bounded request set, records
+admissions, checks history and builds complete rows on each tick. Even
+a warm tick incurs local writes and broker checks. Measure those costs
+before changing the consent index. Preserve historical answers as an
+oracle for the index. Test a process death between the refresh marker and
+the response. Checkpoint and orderly reopen cover a narrower failure.
+
+A local basis cannot make independent providers agree on a global time.
+Broker rechecks happen sequentially. Session locks coordinate only one
+session. A second writer, clock rollback and partitions need explicit
+coordination and failure tests. The next scaling experiment should vary
+both history length and fan-out while keeping the provider call counts
+constant. Live OAuth, terabyte storage, distributed execution, browser
+and GPU targets require separate qualification.

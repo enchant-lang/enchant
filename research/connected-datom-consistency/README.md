@@ -6,6 +6,8 @@ Research monograph · 13 December 2026 · Enchant at `f393de101` · Design propo
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
+[Cross-provider reads and DBSP](journal/02-dependent-reads.ec.org) follows a contact preference into Calendar, tests revocation and measures join fan-out.
+
 **Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The CRM is a separate mock pressure test. HighLevel-style requests below are connector fixtures.
 
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?
