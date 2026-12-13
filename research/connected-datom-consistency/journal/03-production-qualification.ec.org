@@ -1,0 +1,130 @@
+#+title: Connected Datom production qualification
+#+date: 2026-12-13
+
+* Release decision
+
+Keep the new range layout opt-in. The implementation and measurements
+below use the native checkout on a single Linux workstation. This journal
+separates evidence for a local property from the conditions still needed
+for production deployment. The [[file:01-datom-and-connections.ec.org][two-track plan]] and [[file:02-dependent-reads.ec.org][relationship journal]]
+give the acceptance questions and the external research behind them.
+
+* Can a negative decision still change a device?
+
+Yes in the initial [[file:../veto.ec][veto probe]]. The CPU coordinator reported an abort while
+the GPU returned 77 instead of its original zero. Commit =fe05330ea=
+serializes submissions on each cluster, checks shard bounds before sending,
+checks every participant acknowledgement and gates device writes on a
+confirmed commit. I measured =:device true=, =:applied []= and =[0.0]=
+before and after the veto. The positive control updates the same cell to
+42. The test uses local TCP participants. Losing a commit acknowledgement
+now reports uncertainty. Recovery of coordinator decisions after losing
+nodes or durable consensus still needs independent implementation.
+
+* Can a crash restore one-use authority?
+
+A Python parent kills the writer inside the effect callback after the
+transaction has synced. The next process must recover =:spent=, reject
+both the old and current ticket and make zero effect calls. Both Enchant
+store adapters passed. This covers loss of a reply after admission.
+Reconciliation of provider-side writes is a separate problem.
+
+* Can a feed skip a whole subtree?
+
+The old cursor could advance when an arriving folder's child listing failed.
+Commit =cf45fbdd9= gives the change page and the arriving subtrees one
+tempid allocator and a single commit. The interrupted nested listing keeps
+the old cursor across checkpoint and reopen. The bounded retry also refuses
+the page when =:max-seed-items= is exhausted. Defaults are 10,000 seed
+items and 1,000 pages. A larger tree needs a higher explicit budget or
+a persistent work queue. Permission changes still need independent polling.
+
+The legacy suites first failed before exercising the providers on native.
+The tests now explicitly load clojure.test and clojure.set and inspect the
+registered results. Veritas uses [[file:../../../src/ec/dev/check/simulation.ec][the native simulation generator]] with
+rejection sampling. Old Erlang seeds do not reproduce the new sequence.
+Keep concrete counterexample histories. The real connector paths through
+the Drive and Graph fixtures passed 150 and 100 sampled histories respectively.
+
+* Reading, invalidating and renewing
+
+Commit =d89ab7fed= maintains a unique scope or query reference in the same
+Datom transaction as each new decision or winning observation. The former
+query remains the fallback for legacy data. The [[file:../../../test/ec/api/history_test.ec][history regression]]
+exercises both stores, old snapshots, late writes, equal timestamps,
+duplicate delivery, revocation and restart. Use one version of the writer
+for the ledger. A downgraded writer would bypass the references. The first
+warm 16-version probe measured 641 µs on store-ec and 369 µs on store-durable.
+The earlier probe measured 1,639 and 1,650 µs. This compares small samples,
+not sustained throughput. Reference history itself still has a cost.
+
+Commit =8c18f4e9d= uses 16 bounded process-local lock lanes selected by service
+and location. Four concurrent readers through two handles made one provider
+call. Invalidating during projection superseded a late refresh. The writer
+compares the expected observation ID at publication. A refresh that fails
+leaves the incomplete marker in place. Lock collisions can delay unrelated
+accounts. This bounds concurrent connector reads but does not enforce a
+provider-wide quota across processes.
+
+The native compatibility definition of =global/trans= simply invoked its
+callback. Commit =d448a7bba= uses separate renewal and mutation locks, backed
+by file descriptors for file stores. A delayed refresh can only replace the
+grant it read. Settings tests exercise four concurrent reads with one mock
+renewal, disconnect within that renewal, and replacement. Local OAuth cache
+identity includes the connection lifetime and effective scopes, allowing
+token rotation. Changed scopes alter the partition. These fixtures do not
+qualify live consent, credential rotation at Google or Station vault caching.
+
+* Checkpoint economics
+
+Commit =469945aa9= adds an ECR1 directory and page pack to ec.data.durable.
+Use =(datom.store-durable/open path {:layout :ranges})= on a separate
+copy. The first checkpoint converts a legacy snapshot. Older readers
+reject the new magic. The existing format remains the default.
+
+Each 48-byte directory entry points into a pack by 64-bit offset and stores
+length, count, checksums and a short search key. Pages aim for 64 KiB or
+128 rows. One oversized row can take a page up to the WAL frame limit.
+Checkpoint copies untouched spans of the directory and merges only touched
+pages with the sorted delta. It syncs the pack and temporary directory file,
+syncs their parent, renames the directory file, syncs the parent again and
+then truncates and syncs the WAL. Readers pin the old file descriptors.
+=compact-ranges!= writes live pages into a new generation, which needs
+space for both packs. Use =ec.data.durable/verify-ranges!= to scrub all
+live pages. Normal open verifies the directory and checks pages on demand.
+
+| One GiB synthetic load | First format | Inline short keys and streaming merge |
+|------------------------+--------------+---------------------------------------|
+| Keys of 32 KiB each    |        32768 |                                 32768 |
+| Load ms                |        34565 |                                 48379 |
+| Peak process KiB       |        36384 |                                 37180 |
+| Small checkpoint bytes |       917585 |                               1572945 |
+| Small checkpoint ms    |          285 |                                   718 |
+| Reopen ms              |            2 |                                   128 |
+| 128 lookup checks ms   |         2892 |                                    44 |
+
+The load uses 1 MiB batches and a 16 MiB WAL threshold. The checkpoint
+replaces one payload with a short string. Bytes count the new pack payload
+and directory, excluding WAL and filesystem metadata. Each column is one
+run under shared load. Inline keys avoid a pack read per probe for short
+keys and increase directory size. The data cannot isolate OS caching.
+The ignored mock application separately reopened and paged 512 Datom
+entities. The sparse fixture uses an independently encoded page at 2^40+37
+bytes and verifies read, update, checkpoint, compaction and reopen. A
+physical terabyte is untested. Free space on the worktree volume was 547 GiB.
+
+All 31 process-death points passed across legacy checkpoint, range checkpoint
+and compaction. These tests send SIGKILL at selected syscalls. They do not
+simulate a power cut, disk controller or filesystem losing acknowledged
+writes. The complete directory is still copied at checkpoint, random writes
+can touch many pages, and compaction occupies the writer. Measure those
+costs at physical scale before enabling the layout by default.
+
+#+begin_example
+./bin/ec run research/connected-datom-consistency/veto.ec
+./bin/ec test test/bl/connector/{keep,graph}_test.bl test/ec/api/*.ec test/ec/datom/*.ec test/ec/data/*.ec test/ec/runtime/{distributed_cluster,gpu_daemon_and_sharded_cluster}_test.ec
+python3 test/scripts/durable/consent.py
+python3 test/scripts/durable/crash.py
+python3 test/scripts/durable/sparse.py
+MIB=1024 /usr/bin/env time -f '%M KiB peak' ./bin/ec run test/scripts/durable/scale.ec
+#+end_example
