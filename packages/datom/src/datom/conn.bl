@@ -1644,6 +1644,28 @@
     (flush-reports! conn pending)
     conn))
 
+(defn- schema-evolution-ops
+  "Operations that make the store's schema datoms say `definition`: on the
+   attribute entity that already holds its :db/ident (asserting changed
+   fields, retracting dropped ones), or on a fresh entity for a new ident.
+   An identical definition yields no operation."
+  [store definition]
+  (let [ident (:db/ident definition)
+        holder (datom.tx/current-holder store :db/ident ident)]
+    (if (nil? holder)
+      (datom.schema/definition-datoms (next-entity-id store) definition)
+      (into []
+        (mapcat (fn [a]
+                  (let [held (vec (datom.tx/current-values store holder a []))
+                        wanted (get definition a)]
+                    (cond
+                      (= a :db/ident) []
+                      (nil? wanted) (mapv (fn [v] [:db/retract holder a v]) held)
+                      (= [wanted] held) []
+                      :else (conj (mapv (fn [v] [:db/retract holder a v]) held)
+                                  [:db/add holder a wanted]))))
+                datom.schema/SCHEMA-ATTRS)))))
+
 (defn- install-schema-in-writer [conn defs]
   (let [before (deref (:schema conn)) after (datom.schema/install-all before defs)
         _ (native-schema-journal-schema! conn after defs)
@@ -1661,10 +1683,14 @@
     ;; advances the source basis and evicts otherwise valid query certificates.
     ;; Coverage repair above and below remains unconditional: an unchanged map
     ;; is not proof that a missing index or interrupted publication completed.
-    (when (or (seq changed-defs) (seq tuples))
-      (transact! shadow (into tuples (mapcat (fn [d]
-                                              (datom.schema/definition-datoms
-                                                (next-entity-id (:store conn)) d)) changed-defs))))
+    ;; A CHANGED definition evolves the attribute entity that already carries
+    ;; its :db/ident; only a NEW ident gets a new entity. Runtimes through
+    ;; db92b849 minted a fresh resolved id for every definition on every
+    ;; install, and a resolved id bypasses identity upsert, so each boot added
+    ;; another copy of the whole schema (17,005 of 18,816 datoms in one
+    ;; Knowledger control store). datom.tx also refuses a second ident holder.
+    (let [ops (into tuples (mapcat (fn [d] (schema-evolution-ops (:store conn) d)) changed-defs))]
+      (when (seq ops) (transact! shadow ops)))
     (doseq [d defs]
       (if (datom.schema/indexed? after (:db/ident d))
         (datom.index-coverage/ensure! (:store conn) after (:db/ident d) (deref (:basis conn)) false)
