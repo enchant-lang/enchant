@@ -19,8 +19,13 @@
   [state view workers]
   (require! (and (int? workers) (<= 1 workers 32) (int? (:basis view))
                  (= (:basis state) (:previous view))
+                 (= (count (:totals state)) (count (:groups state)))
+                 (<= 1 (count (:totals state)) 65536)
+                 (<= (+ (count (:added view)) (count (:removed view))) 1048576)
                  (or (nil? (:basis state))
-                     (and (= (:query view) (:query state)) (< (:basis state) (:basis view))))))
+                     (and (= (:query view) (:query state))
+                          (= (:origin state) (vec (take 2 (:view view))))
+                          (< (:basis state) (:basis view))))))
   (let [index (zipmap (:groups state) (range (count (:groups state))))
         pack (fn [sign row]
                (let [[id group amount] row]
@@ -28,10 +33,9 @@
                                 (int? amount) (<= -2147483647 amount 2147483647)))
                  [id (get index group) (* sign amount)]))
         edits (vec (concat (map #(pack -1 %) (:removed view)) (map #(pack 1 %) (:added view))))
-        _ (require! (<= (count edits) 1048576))
         parts (group-by #(mod (first %) workers) edits)
         token (digest [(:query view) (:basis state) (:basis view) (:groups state) edits workers])]
-    {:basis (:basis view) :query (:query view) :token token :state state
+    {:basis (:basis view) :origin (vec (take 2 (:view view))) :query (:query view) :token token :state state
      :jobs (mapv (fn [i] {:token token :id i :edits (get parts i [])}) (range workers))}))
 
 (defn work [{:keys [token id edits]}]
@@ -46,12 +50,17 @@
    conflicting duplicates and results from a different request."
   [plan replies]
   (let [n (count (:jobs plan))
+        size (count (get-in plan [:state :totals]))
         seen (reduce (fn [m {:keys [id sums token]}]
                        (require! (and (= (:token plan) token) (int? id) (<= 0 id) (< id n)
-                                      (map? sums) (or (not (contains? m id)) (= sums (get m id)))))
+                                      (map? sums)
+                                      (every? (fn [[slot amount]]
+                                                (and (int? slot) (<= 0 slot) (< slot size)
+                                                     (int? amount))) sums)
+                                      (or (not (contains? m id)) (= sums (get m id)))))
                        (assoc m id sums)) {} replies)]
     (require! (= n (count seen)))
-    (assoc (:state plan) :query (:query plan) :basis (:basis plan)
+    (assoc (:state plan) :origin (:origin plan) :query (:query plan) :basis (:basis plan)
            :totals (reduce add-sums (get-in plan [:state :totals]) (vals seen)))))
 
 (defn- dispatch [totals edits lookup]
@@ -84,12 +93,19 @@
   (require! (contains? #{:cpu :gpu :auto} target))
   (let [jobs (:jobs plan) totals (get-in plan [:state :totals])
         edits (vec (mapcat :edits jobs))
+        ;; A plan is ordinary data. Validate every address again at dispatch,
+        ;; even if the caller edited a plan after split.
+        _ (require! (and (<= 1 (count jobs) 32) (<= 1 (count totals) 65536)
+                         (<= (count edits) 1048576)
+                         (every? (fn [[_ slot n]]
+                                   (and (int? slot) (<= 0 slot) (< slot (count totals))
+                                        (int? n) (<= -2147483647 n 2147483647))) edits)))
         safe? (safe-sum? totals edits)
         gpu? (and safe? (or (= target :gpu) (and (= target :auto) (>= (count edits) 4096)))
                   (:available (ec.compute.gpu/info)))]
     (require! (or (not= target :gpu) gpu?))
     (if gpu?
-      (assoc (:state plan) :target :gpu :query (:query plan) :basis (:basis plan)
+      (assoc (:state plan) :origin (:origin plan) :target :gpu :query (:query plan) :basis (:basis plan)
              :totals (dispatch totals edits nil))
       (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
         (assoc (finish plan (mapv #(Task/await % 30000) tasks)) :target :cpu)))))
