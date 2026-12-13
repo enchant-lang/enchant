@@ -1,18 +1,18 @@
 # Use nix build -j0 -L .#datom-qualification to require a remote builder.
 # Keep the Chromium and physical GPU probes on a device-equipped host.
-{ pkgs, enchant }:
+{ pkgs, enchant, sparse ? true }:
 let
   tests = pkgs.lib.fileset.toSource {
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
-      ../env.ec ../bin/ec ../test/scripts/durable ../scripts/datom-relay
+      ../env.ec ../bin/ec ../test/scripts/durable ../scripts/datom-relay ../examples/datom-live
       ../test/ec/api ../test/ec/data ../test/ec/datom ../test/ec/compat/harness_test.ec
       ../test/bl/datom ../test/bl/credential_test.bl ../test/bl/credential
       ../test/bl/connector ../test/bl/proc/owned_table_test.bl ../test/fixtures/datom
       ../research/connected-datom-consistency/replay.py
     ];
   };
-in pkgs.runCommand "datom-qualification" {
+in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   nativeBuildInputs = [ pkgs.python3 pkgs.strace ];
   passthru.runtime = enchant;
 } ''
@@ -25,6 +25,6 @@ in pkgs.runCommand "datom-qualification" {
   patchShebangs bin/ec
   echo "$ENCHANT_NATIVE_BIN" > "$out/runtime"
   ./bin/ec --version
-  MIB=1024 bash test/scripts/durable/engine.sh | tee "$out/report"
-  python3 test/scripts/durable/large_directory.py | tee -a "$out/report"
+  SPARSE=${if sparse then "1" else "0"} MIB=1024 bash test/scripts/durable/engine.sh | tee "$out/report"
+  ${pkgs.lib.optionalString sparse "python3 test/scripts/durable/large_directory.py | tee -a \"$out/report\""}
 ''
