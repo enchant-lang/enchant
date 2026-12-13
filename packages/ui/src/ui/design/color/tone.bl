@@ -66,9 +66,9 @@
 
 (defn- in-gamut? [lin] (every? (fn [x] (and (>= x -0.0001) (<= x 1.0001))) lin))
 
-(defn oklch->hex
-  "An OKLCH colour as #rrggbb. Out-of-gamut colours keep their lightness and
-   hue and lose chroma until they fit — never a clipped, shifted hue."
+(defn oklch->rgb
+  "An OKLCH colour as [r g b] in 0–255, with out-of-gamut chroma reduced at
+   constant lightness and hue."
   [L C h]
   (let [L (clamp 0.0 1.0 L)
         C (if (in-gamut? (lch->linear L C h))
@@ -78,7 +78,29 @@
                 (let [mid (/ (+ lo hi) 2)]
                   (if (in-gamut? (lch->linear L mid h)) (recur mid hi (inc i)) (recur lo mid (inc i)))))))
         [r g b] (lch->linear L C h)]
-    (str "#" (hex2 (from-linear r)) (hex2 (from-linear g)) (hex2 (from-linear b)))))
+    [(from-linear r) (from-linear g) (from-linear b)]))
+
+(defn oklch->hex
+  "An OKLCH colour as #rrggbb. Out-of-gamut colours keep their lightness and
+   hue and lose chroma until they fit — never a clipped, shifted hue."
+  [L C h]
+  (let [[r g b] (oklch->rgb L C h)]
+    (str "#" (hex2 r) (hex2 g) (hex2 b))))
+
+(defn rgb-luminance
+  "WCAG relative luminance directly from [r g b] integers in 0–255."
+  [[r g b]]
+  (+ (* 0.2126 (to-linear r)) (* 0.7152 (to-linear g)) (* 0.0722 (to-linear b))))
+
+(defn oklch-luminance
+  "WCAG relative luminance directly from OKLCH (avoids #rrggbb string round-trip)."
+  [L C h]
+  (rgb-luminance (oklch->rgb L C h)))
+
+(defn contrast-lum
+  "WCAG contrast ratio between two precomputed relative luminances."
+  [la lb]
+  (/ (+ (max la lb) 0.05) (+ (min la lb) 0.05)))
 
 (defn oklch
   "A #rrggbb colour as {:l :c :h} — lightness 0–1, chroma, hue in degrees."
@@ -149,19 +171,25 @@
         c (or (:chroma opts) 0.025)
         lift (or (:lift opts) 0)
         fr (:frame opts)
-        surfaces (into {} (for [[k l] ladder]
-                            [k (if (and (= k :frame) fr)
-                                 (oklch->hex (+ l lift) (or (:chroma fr) (* 1.9 c)) (or (:hue fr) hue))
-                                 (oklch->hex (+ l lift) (surface-chroma c k) hue))]))
-        inks (into {} (for [[k l] ink] [k (oklch->hex l (* c (if (= k :text) 0.3 0.8)) hue)]))
+        surfaces (reduce (fn [acc kv]
+                           (let [k (first kv) l (second kv)]
+                             (assoc acc k (if (and (= k :frame) fr)
+                                            (oklch->hex (+ l lift) (or (:chroma fr) (* 1.9 c)) (or (:hue fr) hue))
+                                            (oklch->hex (+ l lift) (surface-chroma c k) hue)))))
+                         {} (seq ladder))
+        inks (reduce (fn [acc kv]
+                       (let [k (first kv) l (second kv)]
+                         (assoc acc k (oklch->hex l (* c (if (= k :text) 0.3 0.8)) hue))))
+                     {} (seq ink))
         on-solid (oklch->hex 0.17 (* c 1.2) hue)
-        accents (apply merge {}
-                  (for [[nm a] (:accents opts)]
-                    (let [a (merge accent-defaults a) h (:hue a) n (name nm)]
-                      {nm (oklch->hex (:text-l a) (:text-c a) h)
-                       (keyword (str n "-solid")) (oklch->hex (:solid-l a) (:solid-c a) h)
-                       (keyword (str "on-" n)) on-solid
-                       (keyword (str n "-soft")) (oklch->hex (+ (:soft-l a) lift) (:soft-c a) h)})))]
+        accents (reduce (fn [acc kv]
+                          (let [nm (first kv) a (merge accent-defaults (second kv)) h (:hue a) n (name nm)]
+                            (assoc acc
+                                   nm (oklch->hex (:text-l a) (:text-c a) h)
+                                   (keyword (str n "-solid")) (oklch->hex (:solid-l a) (:solid-c a) h)
+                                   (keyword (str "on-" n)) on-solid
+                                   (keyword (str n "-soft")) (oklch->hex (+ (:soft-l a) lift) (:soft-c a) h))))
+                        {} (seq (or (:accents opts) {})))]
     (merge surfaces inks accents)))
 
 (def elevation
@@ -212,23 +240,40 @@
   ([theme roles floors]
    (let [L (fn [k] (:l (oklch (get theme k))))
          C (fn [k] (:c (oklch (get theme k))))
-         steps (for [[a b] (partition 2 1 (:steps roles))]
-                 {:check :step :pair [a b] :value (round3 (- (L b) (L a))) :min (:step floors)})
-         card (when-let [[c p] (:card roles)]
-                [{:check :card :pair [c p] :value (round3 (- (L c) (L p))) :min (:card floors)}])
-         frame (when-let [[f b] (:frame roles)]
-                 [{:check :frame :pair [f b] :value (round3 (- (L b) (L f))) :min 0.01}])
-         tiers (for [[a b] (partition 2 1 (:text roles))]
-                 {:check :tier :pair [a b] :value (round2 (contrast (get theme a) (get theme b))) :min (:tier floors)})
-         stands (for [[a meta] (:accents roles)]
-                  (let [cr (contrast (get theme a) (get theme meta)) dc (- (C a) (C meta))]
-                    {:check :stand :pair [a meta] :value (round2 cr) :chroma (round3 dc)
-                     :min (:stand-contrast floors)
-                     :pass? (or (>= cr (:stand-contrast floors)) (>= dc (:stand-chroma floors)))}))
-         solids (for [k (:solids roles)]
-                  {:check :solid :pair [k] :value (round3 (C k)) :min (:solid floors)})
-         fields (for [[f h] (:fields roles)]
-                  {:check :recess :pair [f h] :value (round3 (- (L h) (L f))) :min (:recess floors)})
+         pairs-of (fn [xs]
+                    (let [v (vec (or xs [])) n (count v)]
+                      (loop [i 0 out []]
+                        (if (>= (+ i 1) n)
+                          out
+                          (recur (+ i 1) (conj out [(nth v i) (nth v (+ i 1))]))))))
+         steps (mapv (fn [ab]
+                       (let [a (nth ab 0) b (nth ab 1)]
+                         {:check :step :pair [a b] :value (round3 (- (L b) (L a))) :min (:step floors)}))
+                     (pairs-of (:steps roles)))
+         card (when-let [cp (:card roles)]
+                (let [c (nth cp 0) p (nth cp 1)]
+                  [{:check :card :pair [c p] :value (round3 (- (L c) (L p))) :min (:card floors)}]))
+         frame (when-let [fb (:frame roles)]
+                 (let [f (nth fb 0) b (nth fb 1)]
+                   [{:check :frame :pair [f b] :value (round3 (- (L b) (L f))) :min 0.01}]))
+         tiers (mapv (fn [ab]
+                       (let [a (nth ab 0) b (nth ab 1)]
+                         {:check :tier :pair [a b] :value (round2 (contrast (get theme a) (get theme b))) :min (:tier floors)}))
+                     (pairs-of (:text roles)))
+         stands (mapv (fn [am]
+                        (let [a (nth am 0) meta (nth am 1)
+                              cr (contrast (get theme a) (get theme meta)) dc (- (C a) (C meta))]
+                          {:check :stand :pair [a meta] :value (round2 cr) :chroma (round3 dc)
+                           :min (:stand-contrast floors)
+                           :pass? (or (>= cr (:stand-contrast floors)) (>= dc (:stand-chroma floors)))}))
+                      (or (:accents roles) []))
+         solids (mapv (fn [k]
+                        {:check :solid :pair [k] :value (round3 (C k)) :min (:solid floors)})
+                      (or (:solids roles) []))
+         fields (mapv (fn [fh]
+                        (let [f (nth fh 0) h (nth fh 1)]
+                          {:check :recess :pair [f h] :value (round3 (- (L h) (L f))) :min (:recess floors)}))
+                      (or (:fields roles) []))
          all (concat steps card frame tiers stands solids fields)
          failures (vec (filter (fn [r] (if (contains? r :pass?) (not (:pass? r)) (< (:value r) (:min r)))) all))]
      {:ok? (empty? failures) :failures failures :measures (vec all)})))

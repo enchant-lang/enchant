@@ -123,10 +123,12 @@
                              :datoms   to-send})))))))
 
 (defn boot!
-  "Boot an isomorphic pure-Enchant reactive app inside `enchant-browser.wasm`.
+  "Boot an isomorphic or standalone local pure-Enchant reactive app inside `enchant-browser.wasm`.
    `spec`:
-     :mode               `:isomorphic` (default) or `:server-diff` (for legacy `live.app`)
+     :mode               `:isomorphic` (default), `:local` (zero-server standalone WASM), or `:server-diff`
      :storage-key        localStorage WAL prefix (default \"ec-app-wal\")
+     :seed-datoms        optional initial datoms (committed in `:local` mode when WAL is empty)
+     :on-boot            optional `(fn [state-map] {:datoms [...] :locals {...}})` hook run once after boot
      :dbsp-plan          vector of `ec.data.views` stage specs
      :dbsp-attr          datom attribute fed to DBSP (default `:row`)
      :dbsp-entity-prefix optional entity prefix string (or `:*`) for general `[e a v]` DBSP
@@ -143,10 +145,19 @@
         dattr    (or (:dbsp-attr spec) :row)
         depfx    (:dbsp-entity-prefix spec)
         home     (or (:home spec) "/")
-        srv-img  (if (= mode :server-diff) (img/new-image) (img/open-wasm-image skey))
-        pend0    (if (= mode :server-diff) [] (load-pending skey))
-        sync0    (if (= mode :server-diff) 0  (load-synced-tx skey))
-        live-img (rebase-image srv-img [] pend0)
+        srv-img0 (if (= mode :server-diff)
+                   (img/new-image)
+                   (try (img/open-wasm-image skey)
+                        (catch _ (assoc (img/new-image) :backend :wasm-storage :storage-key skey))))
+        seeds    (:seed-datoms spec)
+        srv-img  (if (and (= mode :local)
+                          (= (img/latest-tx srv-img0) 0)
+                          (not (empty? seeds)))
+                   (:image (img/transact srv-img0 seeds))
+                   srv-img0)
+        pend0    (if (= mode :isomorphic) (load-pending skey) [])
+        sync0    (if (= mode :isomorphic) (load-synced-tx skey) (img/latest-tx srv-img))
+        live-img (if (= mode :isomorphic) (rebase-image srv-img [] pend0) srv-img)
         view0    (if (= mode :server-diff)
                    (dbsp/compile-view [])
                    (projection/view-as-of plan live-img (img/latest-tx live-img) dattr depfx))]
@@ -174,38 +185,74 @@
              :synced-tx          sync0
              :in-flight          []
              :pending            pend0
-             :connected?         false
+             :connected?         (= mode :local)
              :status             nil
              :last-ops           0})
-    (when (= mode :isomorphic)
+    (when-let [boot-fn (:on-boot spec)]
+      (let [eff (boot-fn @STATE)]
+        (when (and (map? eff) (:locals eff))
+          (swap! STATE update :locals merge (:locals eff)))
+        (when (and (map? eff) (not (empty? (:datoms eff))))
+          (let [st     @STATE
+                prev-w (img/current-world (:image st))
+                txr    (if (= mode :local)
+                         (img/transact (:image st) (:datoms eff))
+                         (img/transact-memory (:image st) (:datoms eff)))
+                v2     (step-dbsp-datoms (:view st) prev-w (:datoms eff) dattr depfx)]
+            (swap! STATE assoc
+                   :server-image (if (= mode :local) (:image txr) (:server-image st))
+                   :image        (:image txr)
+                   :synced-tx    (if (= mode :local) (:tx-id txr) (:synced-tx st))
+                   :view         v2)))))
+    (when (or (= mode :isomorphic) (= mode :local))
       (render-and-patch!))
     :booted))
 
 (defn commit-local!
-  "Commit `datoms` optimistically at 0 ms latency (updating live `ec.data.history`,
-   local `ec.data.views`, offline pending WAL, and DOM), then stream binary ETF if online."
+  "Commit `datoms` at 0 ms latency. In `:local` mode, persists directly to the
+   browser `ec.data.history` WAL; in `:isomorphic` mode, commits optimistically and
+   streams binary ETF if online."
   [datoms]
-  (when (and @STATE (= (:mode @STATE) :isomorphic) (not (empty? datoms)))
-    (let [skey (:storage-key @STATE)]
-      (swap! STATE
-             (fn [st]
-               (let [prev-w (img/current-world (:image st))
-                     txr    (img/transact-memory (:image st) datoms)
-                     v2     (step-dbsp-datoms (:view st) prev-w datoms (:dbsp-attr st) (:dbsp-entity-prefix st))
-                     pend   (into (:pending st) datoms)
-                     cap    (or (:max-pending st) 1024)
-                     p2     (if (> (count pend) cap)
-                              (subvec pend (- (count pend) cap))
-                              pend)]
-                 (assoc st
-                        :image   (:image txr)
-                        :view    v2
-                        :pending p2
-                        :status  {:ok true :tx (:tx-id txr)}))))
-      (save-pending! skey (into (vec (or (:in-flight @STATE) [])) (:pending @STATE)))
-      (render-and-patch!)
-      (flush-pending!)
-      {:ok true :tx (img/latest-tx (:image @STATE))})))
+  (when (and @STATE
+             (or (= (:mode @STATE) :isomorphic) (= (:mode @STATE) :local))
+             (not (empty? datoms)))
+    (let [mode (:mode @STATE)
+          skey (:storage-key @STATE)]
+      (if (= mode :local)
+        (do
+          (swap! STATE
+                 (fn [st]
+                   (let [prev-w (img/current-world (:image st))
+                         txr    (img/transact (:image st) datoms)
+                         v2     (step-dbsp-datoms (:view st) prev-w datoms (:dbsp-attr st) (:dbsp-entity-prefix st))]
+                     (assoc st
+                            :server-image (:image txr)
+                            :image        (:image txr)
+                            :synced-tx    (:tx-id txr)
+                            :view         v2
+                            :status       {:ok true :tx (:tx-id txr)}))))
+          (render-and-patch!)
+          {:ok true :tx (img/latest-tx (:image @STATE))})
+        (do
+          (swap! STATE
+                 (fn [st]
+                   (let [prev-w (img/current-world (:image st))
+                         txr    (img/transact-memory (:image st) datoms)
+                         v2     (step-dbsp-datoms (:view st) prev-w datoms (:dbsp-attr st) (:dbsp-entity-prefix st))
+                         pend   (into (:pending st) datoms)
+                         cap    (or (:max-pending st) 1024)
+                         p2     (if (> (count pend) cap)
+                                  (subvec pend (- (count pend) cap))
+                                  pend)]
+                     (assoc st
+                            :image   (:image txr)
+                            :view    v2
+                            :pending p2
+                            :status  {:ok true :tx (:tx-id txr)}))))
+          (save-pending! skey (into (vec (or (:in-flight @STATE) [])) (:pending @STATE)))
+          (render-and-patch!)
+          (flush-pending!)
+          {:ok true :tx (img/latest-tx (:image @STATE))})))))
 
 (defn send-intent!
   "Dispatch a closed named intent `{:op :intent :name name :payload payload}` over binary ETF WS."
@@ -353,28 +400,31 @@
   (let [datoms    (or (:datoms msg) [])
         server-tx (or (:tx msg) (:synced-tx @STATE))
         cur-sync  (:synced-tx @STATE)
-        init-dup? (and (:init? msg) (> cur-sync 0))
-        fresh?    (and (not init-dup?) (or (:ack? msg) (> server-tx cur-sync)))]
+        rebased?  (and (:init? msg) (< server-tx cur-sync))
+        init-dup? (and (:init? msg) (>= cur-sync server-tx) (> cur-sync 0) (not rebased?))
+        fresh?    (or rebased? (and (not init-dup?) (or (:ack? msg) (> server-tx cur-sync))))]
     (when fresh?
       (swap! STATE
              (fn [st]
-               (let [srv0  (:server-image st)
+               (let [srv0  (if rebased?
+                             (assoc (img/new-image) :backend :wasm-storage :storage-key (:storage-key st))
+                             (:server-image st))
                      srv1  (if (and (not (empty? datoms))
-                                    (or (:ack? msg) (> server-tx (:synced-tx st))))
+                                    (or rebased? (:ack? msg) (> server-tx (:synced-tx st))))
                              (:image (img/transact srv0 datoms))
                              srv0)
-                     inf0  (or (:in-flight st) [])
+                     inf0  (if rebased? [] (or (:in-flight st) []))
                      srv2  (if (and (:ack? msg) (not (empty? inf0)))
                              (:image (img/transact srv1 inf0))
                              srv1)
                      inf2  (if (:ack? msg) [] inf0)
-                     p0    (:pending st)
+                     p0    (if rebased? [] (:pending st))
                      cap   (or (:max-pending st) 1024)
                      p2    (if (> (count p0) cap) (subvec p0 (- (count p0) cap)) p0)
                      live2 (rebase-image srv2 inf2 p2)
                      view2 (projection/view-as-of (:dbsp-plan st) live2 (img/latest-tx live2)
                                                (:dbsp-attr st) (:dbsp-entity-prefix st))
-                     ntx   (max (:synced-tx st) server-tx)]
+                     ntx   (if rebased? server-tx (max (:synced-tx st) server-tx))]
                  (assoc st
                         :server-image srv2
                         :image        live2

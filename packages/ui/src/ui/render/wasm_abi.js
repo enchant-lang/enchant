@@ -290,27 +290,56 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
   const bootUrl = root.dataset.ecBoot || (legacyLiveRoot ? "/__ec/live-boot.ec" : "/__ec/app.ec");
   const wsPath  = root.dataset.ecWs   || "/__ec/ws";
 
+  async function readInlineBytes(selector) {
+    const el = document.getElementById(selector.slice(1));
+    if (!el) throw new Error("Missing inline asset element: " + selector);
+    const encMode = el.dataset.encoding || "utf8";
+    if (encMode === "utf8") return enc.encode(el.textContent || "");
+    const bin = atob((el.textContent || "").trim());
+    const raw = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+    if (encMode === "gzip-base64") {
+      const ds = new DecompressionStream("gzip");
+      const out = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
+      return new Uint8Array(out);
+    }
+    return raw;
+  }
+
   let instance;
   try {
-    const wasmRes = await fetch(wasmUrl);
-    if (!wasmRes.ok) return;
-    try {
-      const res = await WebAssembly.instantiateStreaming(wasmRes.clone(), imports);
-      instance = res.instance;
-    } catch (_) {
-      const wasmBytes = await wasmRes.arrayBuffer();
+    if (wasmUrl.startsWith("#")) {
+      const wasmBytes = await readInlineBytes(wasmUrl);
       const res = await WebAssembly.instantiate(wasmBytes, imports);
       instance = res.instance;
+    } else {
+      const wasmRes = await fetch(wasmUrl);
+      if (!wasmRes.ok) return;
+      try {
+        const res = await WebAssembly.instantiateStreaming(wasmRes.clone(), imports);
+        instance = res.instance;
+      } catch (_) {
+        const wasmBytes = await wasmRes.arrayBuffer();
+        const res = await WebAssembly.instantiate(wasmBytes, imports);
+        instance = res.instance;
+      }
     }
   } catch (err) {
     console.error("enchant-wasm fetch/instantiate failed:", err);
     return;
   }
   ex = instance.exports; mem = ex.memory;
-  const bootRes = await fetch(bootUrl);
-  if (!bootRes.ok) return;
-  const bootBytes = new Uint8Array(await bootRes.arrayBuffer());
-  const rc = bootUrl.endsWith(".ecimg")
+  let bootBytes, isEcimg = bootUrl.endsWith(".ecimg");
+  if (bootUrl.startsWith("#")) {
+    const el = document.getElementById(bootUrl.slice(1));
+    if (el && el.dataset.format === "ecimg") isEcimg = true;
+    bootBytes = await readInlineBytes(bootUrl);
+  } else {
+    const bootRes = await fetch(bootUrl);
+    if (!bootRes.ok) return;
+    bootBytes = new Uint8Array(await bootRes.arrayBuffer());
+  }
+  const rc = isEcimg
     ? withBuf(bootBytes, (p, l) => ex.ec_boot_ecimg(p, l))
     : withBuf(bootBytes, (p, l) => ex.ec_boot_source(p, l));
   if (rc !== 0) { console.error("enchant-wasm boot failed:", str(ex.ec_res_ptr(), ex.ec_res_len())); return; }
@@ -589,5 +618,15 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
     setOffline: (off) => { manualOffline = !!off; if (off && ws) ws.close(); else if (!off) connectWs(); }
   };
   syncRegions(root);
-  connectWs();
+  if (wsPath && wsPath !== "none") {
+    connectWs();
+  } else {
+    if (root && root.childNodes && root.childNodes.length > 0) {
+      document.documentElement.setAttribute("data-mounted", "1");
+    }
+    while (queuedFires.length > 0) {
+      const [k, t, v] = queuedFires.shift();
+      fire(k, t, v);
+    }
+  }
 })();

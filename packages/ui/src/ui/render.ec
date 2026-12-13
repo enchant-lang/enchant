@@ -92,6 +92,7 @@
     (number? x)  (str x)
     (keyword? x) (str x)
     (string? x)  (pr-str x)
+    (atom? x)    (str "(atom " (serialize-expr @x) ")")
     (fn? x)      (fn->expr-str x)
     (vector? x)  (str "[" (join-space (mapv serialize-expr x)) "]")
     (map? x)     (str "{" (join-space
@@ -155,9 +156,28 @@
   (str "(ns binary)\n(defn split [s sep & _] (ec.str/split s sep))\n"
        "(ns BeamLisp.Record)\n(defn record? [_] false)\n"
        "(ns BeamLisp.Ns.Rt)\n(defn key_del [m k] (if (map? m) (reduce (fn [acc pair] (if (= (first pair) k) acc (assoc acc (first pair) (second pair)))) {} (vec m)) m))\n"
+       "(ns math)\n(defn pow [a b] (ec.math/pow a b))\n(defn cos [x] (ec.math/cos x))\n(defn sin [x] (ec.math/sin x))\n(defn atan2 [y x] (ec.math/atan2 y x))\n(defn sqrt [x] (ec.math/sqrt x))\n(defn floor [x] (ec.math/floor x))\n(defn pi [] 3.141592653589793)\n"
+       "(ns String)\n(defn downcase [s] (ec.str/lower (str (or s \"\"))))\n"
+       "(ns Enum)\n(defn join ([coll] (ec.str/join \"\" (vec coll))) ([coll sep] (ec.str/join (str sep) (vec coll))))\n"
+       "(ns Integer)\n(def ^:private HEX-DIGITS \"0123456789abcdef\")\n(defn to_string ([n] (str (int n))) ([n base] (let [v (int n) b (int base)] (cond (< v 0) (str \"-\" (to_string (- v) b)) (= v 0) \"0\" :else (loop [cur v acc \"\"] (if (= cur 0) acc (let [d (rem cur b)] (recur (quot cur b) (str (ec.str/subs HEX-DIGITS d (+ d 1)) acc)))))))))\n"
+       "(ns erlang)\n(defn round [x] (let [d (* 1.0 x)] (if (< d 0.0) (int (- (ec.math/floor (+ (- d) 0.5)))) (int (ec.math/floor (+ d 0.5))))))\n(defn- hex-digit-val [ch] (let [c (ec.str/lower ch)] (cond (= c \"0\") 0 (= c \"1\") 1 (= c \"2\") 2 (= c \"3\") 3 (= c \"4\") 4 (= c \"5\") 5 (= c \"6\") 6 (= c \"7\") 7 (= c \"8\") 8 (= c \"9\") 9 (= c \"a\") 10 (= c \"b\") 11 (= c \"c\") 12 (= c \"d\") 13 (= c \"e\") 14 (= c \"f\") 15 :else 0)))\n(defn binary_to_integer ([s] (let [p (ec.str/parse-int (str s))] (if (number? p) (int p) (int (first p))))) ([s base] (let [t (ec.str/trim (str s)) n (count t) b (int base)] (loop [i 0 acc 0] (if (>= i n) acc (recur (+ i 1) (+ (* acc b) (hex-digit-val (ec.str/subs t i (+ i 1))))))))))\n"
        "(ns core)\n(defmacro declare [& names] nil)\n(defmacro defonce [nm expr] (list 'def nm expr))\n"
-       "(defn double [x] (* 1.0 x))\n(defn repeat [n x] (mapv (fn [_] x) (range n)))\n"
+       "(defn double [x] (* 1.0 x))\n(defn boolean [x] (if x true false))\n(defn abs [x] (if (< x 0) (- x) x))\n(defn repeat [n x] (mapv (fn [_] x) (range n)))\n"
+       "(defn set [coll] (reduce conj #{} (or coll [])))\n"
+       "(defn lower-case [s] (ec.str/lower (str (or s \"\"))))\n(defn upper-case [s] (ec.str/upper (str (or s \"\"))))\n"
+       "(defn starts-with? [s p] (ec.str/starts-with? (str (or s \"\")) (str (or p \"\"))))\n(defn ends-with? [s p] (ec.str/ends-with? (str (or s \"\")) (str (or p \"\"))))\n"
+       "(defn subs ([s start] (ec.str/subs (str s) start (count (str s)))) ([s start end] (ec.str/subs (str s) start end)))\n"
+       "(defn join ([coll] (ec.str/join \"\" (vec coll))) ([sep coll] (ec.str/join (str sep) (vec coll))))\n"
+       "(defn index-of [s sub] (let [h (str (or s \"\")) nd (str (or sub \"\")) hn (count h) nn (count nd)] (cond (= nn 0) 0 (> nn hn) nil :else (let [lim (- hn nn)] (loop [i 0] (if (> i lim) nil (if (= (ec.str/subs h i (+ i nn)) nd) i (recur (+ i 1)))))))))\n"
+       "(defn sort-by [keyfn coll] (let [items (vec coll)] (reduce (fn [sorted item] (let [k (keyfn item) n (count sorted)] (loop [i 0] (if (or (>= i n) (<= (compare k (keyfn (nth sorted i))) 0)) (into (conj (subvec sorted 0 i) item) (subvec sorted i n)) (recur (+ i 1)))))) [] items)))\n"
        "(defn sorted-map? [_] false)\n(defn sorted-set? [_] false)\n(defn sorted? [_] false)\n"
+       "(defn map ([f] (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x)))))) ([f coll] (mapv f coll)) ([f c1 c2] (let [v1 (vec c1) v2 (vec c2) n (min (count v1) (count v2))] (loop [i 0 acc []] (if (>= i n) acc (recur (+ i 1) (conj acc (f (nth v1 i) (nth v2 i))))))))) \n"
+       "(defn filter ([pred] (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (if (pred x) (rf acc x) acc))))) ([pred coll] (reduce (fn [acc x] (if (pred x) (conj acc x) acc)) [] coll)))\n"
+       "(defn keep ([f] (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [v (f x)] (if (nil? v) acc (rf acc v))))))) ([f coll] (reduce (fn [acc x] (let [v (f x)] (if (nil? v) acc (conj acc v)))) [] coll)))\n"
+       "(defn map-indexed ([f] (fn [rf] (let [idx (atom -1)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f (swap! idx inc) x))))))) ([f coll] (let [v (vec coll) n (count v)] (loop [i 0 acc []] (if (>= i n) acc (recur (+ i 1) (conj acc (f i (nth v i)))))))))\n"
+       "(defn keep-indexed ([f] (fn [rf] (let [idx (atom -1)] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (let [r (f (swap! idx inc) x)] (if (nil? r) acc (rf acc r)))))))) ([f coll] (let [v (vec coll) n (count v)] (loop [i 0 acc []] (if (>= i n) acc (let [r (f i (nth v i))] (recur (+ i 1) (if (nil? r) acc (conj acc r)))))))))\n"
+       "(defn transduce ([xform rf coll] (transduce xform rf (rf) coll)) ([xform rf init coll] (let [f (xform rf)] (f (reduce f init coll)))))\n"
+       "(defn into ([] []) ([to] to) ([to from] (reduce conj to from)) ([to xform from] (transduce xform conj to from)))\n"
        "(defn dissoc ([m] m) ([m k] (BeamLisp.Ns.Rt/key_del m k)) ([m k & ks] (reduce (fn [acc x] (BeamLisp.Ns.Rt/key_del acc x)) (BeamLisp.Ns.Rt/key_del m k) ks)))\n"
        "(defn name [x] (let [s (str x) s2 (if (and (> (count s) 0) (= (ec.str/subs s 0 1) \":\")) (ec.str/subs s 1 (count s)) s) parts (ec.str/split s2 \"/\")] (if (> (count parts) 1) (second parts) s2)))\n"
        "(ns user)\n\n"
@@ -292,7 +312,7 @@
      :client-files       optional vector of `.ec` paths shared with WASM
      :client-requires    optional extra require vectors for auto-generated WASM bundle
      :client-src         optional explicit client Enchant source (overrides auto-synthesis)
-     :style              optional CSS string
+     :style              optional CSS string or `(fn [ctx] css-string)`
      :shell              optional `(fn [title root-div style-css] html)`
      :assets             optional `(fn [conn path] resp-or-nil)`
      :http               optional `(fn [conn path] resp-or-nil)`
@@ -608,11 +628,12 @@
                               {:view view-fn :params {} :path p :query (:query parsed)}
                               (router/match-route routes eff-u view-fn))
                       snap  (actor/call hub-pid [:snapshot tk] 2000)
-                      ctx   (assoc snap :me me :path (:path rm) :params (:params rm) :query (:query rm))
-                      html  (ec.html/render ((:view rm) ctx))]
+                      ctx      (assoc snap :me me :path (:path rm) :params (:params rm) :query (:query rm))
+                      html     (ec.html/render ((:view rm) ctx))
+                      page-css (if (fn? style-css) (style-css ctx) style-css)]
                   {:status    200
                    :headers   {"content-type" "text/html; charset=utf-8"}
-                   :resp-body (render-wasm-document title style-css html
+                   :resp-body (render-wasm-document title page-css html
                                                     {:tenant tk :shell shell-fn})})
 
                 :else

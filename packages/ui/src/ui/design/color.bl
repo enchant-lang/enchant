@@ -71,7 +71,9 @@
 (defn hex "An [l c h] colour as #rrggbb, chroma reduced into gamut."
   [lch] (tone/oklch->hex (nth lch 0) (nth lch 1) (nth lch 2)))
 
-(defn- contrast [a b] (tone/contrast (hex a) (hex b)))
+(defn- lch-lum [lch] (tone/oklch-luminance (nth lch 0) (nth lch 1) (nth lch 2)))
+
+(defn- contrast [a b] (tone/contrast-lum (lch-lum a) (lch-lum b)))
 
 ;; ── states: how a ground answers a pointer ──────────────────────────
 
@@ -90,7 +92,10 @@
    :pressed (apply-rule sys bg (nth fg 0) (get-in sys [:state :pressed]))})
 
 (defn- worst [fg sts]
-  (min (contrast fg (:rest sts)) (min (contrast fg (:hover sts)) (contrast fg (:pressed sts)))))
+  (let [lfg (lch-lum fg)]
+    (min (tone/contrast-lum lfg (lch-lum (:rest sts)))
+         (min (tone/contrast-lum lfg (lch-lum (:hover sts)))
+              (tone/contrast-lum lfg (lch-lum (:pressed sts)))))))
 
 (def floor "The contrast every paint holds in every state." 4.5)
 
@@ -108,9 +113,8 @@
             (recur [(max 0.0 (min 1.0 (- (nth bg 0) away))) (nth bg 1) (nth bg 2)] fg (inc moved))
             (recur bg [(max 0.0 (min 1.0 (+ (nth fg 0) away))) (nth fg 1) (nth fg 2)] (inc moved))))))))
 
-(defn- derived [sys mode tn weight]
-  (let [g (ground sys mode)
-        base (neutral sys (:base (:surfaces g)))
+(defn- derived-g [sys g tn weight]
+  (let [base (neutral sys (:base (:surfaces g)))
         strong (neutral sys (:text (:inks g)))
         hover-surface (neutral sys (:hover (:surfaces g)))
         normal-line (neutral sys (:normal (:lines g)))]
@@ -128,7 +132,10 @@
           (let [bg [(:solid-l g) c h]
                 dark [0.17 (get-in sys [:neutral :chroma]) (get-in sys [:neutral :hue])]
                 light [0.99 0.003 (get-in sys [:neutral :hue])]
-                fg (if (> (contrast dark bg) (contrast light bg)) dark light)
+                lbg (lch-lum bg)
+                fg (if (> (tone/contrast-lum (lch-lum dark) lbg)
+                          (tone/contrast-lum (lch-lum light) lbg))
+                     dark light)
                 r (settle sys bg fg :bg)]
             (assoc r :ln (:bg r) :flat false))
           (= weight :soft) (assoc (settle sys soft text :fg) :ln line :flat false)
@@ -139,56 +146,74 @@
                    :ratio (min (:ratio on-base) (contrast (:fg on-base) (:hover (:states r))))
                    :moved (+ (:moved r) (:moved on-base)) :ln line :flat true}))))))
 
+(defn- paint-with-ground [sys mode g tn weight]
+  (let [pins (:paints sys)
+        pin (or (get-in pins [mode [tn weight]]) (get pins [tn weight]))]
+    (if (nil? pin)
+      (assoc (derived-g sys g tn weight) :pinned false)
+      (let [d (derived-g sys g tn weight)
+            r (settle sys (or (:bg pin) (:bg d)) (or (:fg pin) (:fg d)) nil)]
+        (assoc r :ln (or (:ln pin) (:ln d)) :flat (:flat d) :pinned true)))))
+
 (defn paint
   "One paint of a system in a mode: {:bg :fg :ln :states {:rest :hover :pressed}
    :ratio :moved :flat :pinned}, colours as [l c h]. A paint pinned in the
    system's :paints ({[tone weight] {:bg lch :fg lch}}, per mode under
    {:dark … :light …} or for both) is measured, not moved."
   [sys mode tn weight]
-  (let [pins (:paints sys)
-        pin (or (get-in pins [mode [tn weight]]) (get pins [tn weight]))]
-    (if (nil? pin)
-      (assoc (derived sys mode tn weight) :pinned false)
-      (let [d (derived sys mode tn weight)
-            r (settle sys (or (:bg pin) (:bg d)) (or (:fg pin) (:fg d)) nil)]
-        (assoc r :ln (or (:ln pin) (:ln d)) :flat (:flat d) :pinned true)))))
+  (paint-with-ground sys mode (ground sys mode) tn weight))
 
 (defn- round2 [x] (/ (ec.lang.numbers/round (* 100 x)) 100.0))
+
+(def paint-slots
+  "Precomputed 18-slot [tone weight] matrix settled in a single transducer pass."
+  (reduce (fn [acc t]
+            (reduce (fn [a w] (conj a [t w])) acc weights))
+          []
+          tones))
 
 (defn proofs
   "Every paint of a system in a mode with its worst contrast, how far it was
    moved, and whether it holds the floor."
   [sys mode]
-  (vec (for [t tones w weights]
-         (let [p (paint sys mode t w)]
-           {:tone t :weight w :mode mode :ratio (round2 (:ratio p)) :moved (:moved p)
-            :pinned (:pinned p) :ok (>= (:ratio p) floor)
-            :bg (hex (:rest (:states p))) :fg (hex (:fg p))}))))
+  (let [g (ground sys mode)]
+    (mapv (fn [tw]
+            (let [t (nth tw 0) w (nth tw 1) p (paint-with-ground sys mode g t w)]
+              {:tone t :weight w :mode mode :ratio (round2 (:ratio p)) :moved (:moved p)
+               :pinned (:pinned p) :ok (>= (:ratio p) floor)
+               :bg (hex (:rest (:states p))) :fg (hex (:fg p))}))
+          paint-slots)))
 
 (defn failures
   "The paints of a system, in both modes, that do not hold the floor."
   [sys]
-  (vec (filter (fn [p] (not (:ok p))) (concat (proofs sys :dark) (proofs sys :light)))))
+  (into [] (filter (fn [p] (not (:ok p)))) (concat (proofs sys :dark) (proofs sys :light))))
 
 ;; ── roles as custom properties ──────────────────────────────────────
 
 (defn- paint-vars [sys mode]
-  (apply concat
-    (for [t tones w weights]
-      (let [p (paint sys mode t w) k (str "--p-" (name t) "-" (name w))]
-        [[(str k "-bg") (if (:flat p) "transparent" (hex (:rest (:states p))))]
-         [(str k "-fg") (hex (:fg p))]
-         [(str k "-ln") (hex (:ln p))]
-         [(str k "-bg-h") (hex (:hover (:states p)))]
-         [(str k "-bg-p") (hex (:pressed (:states p)))]]))))
+  (let [g (ground sys mode)]
+    (reduce (fn [acc tw]
+              (let [t (nth tw 0) w (nth tw 1) p (paint-with-ground sys mode g t w)
+                    k (str "--p-" (name t) "-" (name w))]
+                (-> acc
+                    (conj [(str k "-bg") (if (:flat p) "transparent" (hex (:rest (:states p))))])
+                    (conj [(str k "-fg") (hex (:fg p))])
+                    (conj [(str k "-ln") (hex (:ln p))])
+                    (conj [(str k "-bg-h") (hex (:hover (:states p)))])
+                    (conj [(str k "-bg-p") (hex (:pressed (:states p)))]))))
+            []
+            paint-slots)))
 
 (defn- type-vars [sys]
-  (apply concat
-    (for [kv (seq (:type sys))]
-      (let [k (name (first kv)) v (second kv)]
-        [[(str "--t-" k) (str (nth v 0) " " (nth v 1) "px/" (nth v 2) " var(--f-" (name (nth v 5)) ")")]
-         [(str "--tr-" k) (nth v 3)]
-         [(str "--tc-" k) (nth v 4)]]))))
+  (reduce (fn [acc kv]
+            (let [k (name (first kv)) v (second kv)]
+              (-> acc
+                  (conj [(str "--t-" k) (str (nth v 0) " " (nth v 1) "px/" (nth v 2) " var(--f-" (name (nth v 5)) ")")])
+                  (conj [(str "--tr-" k) (nth v 3)])
+                  (conj [(str "--tc-" k) (nth v 4)]))))
+          []
+          (seq (:type sys))))
 
 (defn vars
   "Every role of a system in a mode, as [custom-property value] pairs."
@@ -233,10 +258,11 @@
 (def paint-rules
   "A part that says data-paint=TONE-WEIGHT takes that paint as its own."
   (join "\n"
-    (for [t tones w weights]
-      (let [k (str "var(--p-" (name t) "-" (name w))]
-        (str ":where([data-paint=" (name t) "-" (name w) "]){--bg:" k "-bg);--fg:" k "-fg);--ln:" k
-             "-ln);--bg-h:" k "-bg-h);--bg-p:" k "-bg-p)}")))))
+    (mapv (fn [tw]
+            (let [t (nth tw 0) w (nth tw 1) k (str "var(--p-" (name t) "-" (name w))]
+              (str ":where([data-paint=" (name t) "-" (name w) "]){--bg:" k "-bg);--fg:" k "-fg);--ln:" k
+                   "-ln);--bg-h:" k "-bg-h);--bg-p:" k "-bg-p)}")))
+          paint-slots)))
 
 (defn css
   "A system's roles as a stylesheet: the default mode on :root, either mode on
@@ -251,23 +277,110 @@
 
 ;; ── the same system, as ui.design.tokens's colour names ───────────────────
 
+(defn compile-mode
+  "Single-pass transducer compilation of a system in a mode: settles all 18
+   paints ONCE and simultaneously emits custom properties (`:vars`), compact
+   CSS declaration block (`:css-block`), WCAG proofs (`:proofs`), Loom color
+   tokens (`:tokens`), and proof summary (`:summary`)."
+  [sys mode]
+  (let [g      (ground sys mode)
+        depth  (get (:depth sys) mode)
+        surf-h (reduce (fn [acc kv] (assoc acc (first kv) (hex (neutral sys (second kv)))))
+                       {} (seq (:surfaces g)))
+        ink-h  (reduce (fn [acc kv] (assoc acc (first kv) (hex (neutral sys (second kv)))))
+                       {} (seq (:inks g)))
+        line-h (reduce (fn [acc kv] (assoc acc (first kv) (hex (neutral sys (second kv)))))
+                       {} (seq (:lines g)))
+        step-fn (fn
+                  ([acc] acc)
+                  ([acc [t w p]]
+                   (let [k      (str "--p-" (name t) "-" (name w))
+                         rest-h (hex (:rest (:states p)))
+                         fg-h   (hex (:fg p))
+                         ln-h   (hex (:ln p))
+                         hov-h  (hex (:hover (:states p)))
+                         prs-h  (hex (:pressed (:states p)))
+                         ok?    (>= (:ratio p) floor)
+                         moved  (:moved p)
+                         pf     {:tone t :weight w :mode mode :ratio (round2 (:ratio p))
+                                 :moved moved :pinned (:pinned p) :ok ok? :bg rest-h :fg fg-h}]
+                     {:paints       (assoc (:paints acc) [t w] {:rest rest-h :fg fg-h :ln ln-h})
+                      :proofs       (conj (:proofs acc) pf)
+                      :paint-vars   (-> (:paint-vars acc)
+                                        (conj [(str k "-bg") (if (:flat p) "transparent" rest-h)])
+                                        (conj [(str k "-fg") fg-h])
+                                        (conj [(str k "-ln") ln-h])
+                                        (conj [(str k "-bg-h") hov-h])
+                                        (conj [(str k "-bg-p") prs-h]))
+                      :min-contrast (min (:min-contrast acc) (:ratio p))
+                      :all-ok?      (and (:all-ok? acc) ok?)
+                      :settled-cnt  (+ (:settled-cnt acc) (if (> moved 0) 1 0))})))
+        settled (transduce
+                  (map (fn [tw]
+                         (let [t (nth tw 0) w (nth tw 1)]
+                           [t w (paint-with-ground sys mode g t w)])))
+                  step-fn
+                  {:paints {} :proofs [] :paint-vars [] :min-contrast 99.0 :all-ok? true :settled-cnt 0}
+                  paint-slots)
+        pm      (:paints settled)
+        acc-p   (get pm [:accent :plain])
+        acc-s   (get pm [:accent :solid])
+        named-h (fn [prefix m]
+                  (into []
+                        (map (fn [kv] [(str prefix (name (first kv))) (second kv)]))
+                        (sort-by (fn [kv] (name (first kv))) (seq m))))
+        raw-m   (fn [prefix m]
+                  (into []
+                        (map (fn [kv] [(str prefix (name (first kv))) (second kv)]))
+                        (sort-by (fn [kv] (name (first kv))) (seq m))))
+        all-vars
+        (-> [["color-scheme" (name mode)]
+             ["--u" (str (:unit sys) "px")] ["--bw" (:line sys)]
+             ["--ring" (:ring sys)] ["--ring-off" (:ring-off sys)]
+             ["--m-fast" (get-in sys [:motion :fast])] ["--m-slow" (get-in sys [:motion :slow])]
+             ["--m-ease" (get-in sys [:motion :ease])]
+             ["--scrim" (if (= mode :light) "rgb(40 44 60 / .32)" "rgb(0 0 0 / .6)")]
+             ["--i-accent" (:fg acc-p)] ["--l-accent" (:ln acc-p)]]
+            (into (named-h "--s-" surf-h))
+            (into (named-h "--i-" ink-h))
+            (into (named-h "--l-" line-h))
+            (into (map (fn [k] [(str "--g-" (name k)) (str "calc(var(--u)*" (get (:gaps sys) k) ")")])) gap-order)
+            (into (raw-m "--r-" (:radius sys)))
+            (into (raw-m "--f-" (:faces sys)))
+            (into (map (fn [i] [(str "--d-" i) (nth depth i)])) (range (count depth)))
+            (into (type-vars sys))
+            (into (:paint-vars settled)))
+        tokens
+        {:bg        (:base surf-h)
+         :surface   (:surface surf-h)
+         :surface-2 (:raised surf-h)
+         :surface-3 (:overlay surf-h)
+         :border    (:normal line-h)
+         :border-2  (:strong line-h)
+         :text      (:text ink-h)
+         :muted     (:text-2 ink-h)
+         :faint     (:text-3 ink-h)
+         :accent    (:rest acc-s)
+         :accent-fg (:fg acc-s)
+         :accent-2  (:fg (get pm [:info :plain]))
+         :danger    (:fg (get pm [:danger :plain]))
+         :warning   (:fg (get pm [:warning :plain]))
+         :success   (:fg (get pm [:success :plain]))}]
+    {:vars      all-vars
+     :css-block (block all-vars)
+     :proofs    (:proofs settled)
+     :tokens    tokens
+     :summary   {:paints-total  (count (:proofs settled))
+                 :all-ok?       (:all-ok? settled)
+                 :min-contrast  (round2 (:min-contrast settled))
+                 :text-contrast (round2 (tone/contrast (:text tokens) (:bg tokens)))
+                 :settled-cnt   (:settled-cnt settled)}}))
+
 (defn token-theme
   "A ui.design.tokens theme (`t/install-theme!`) regenerated from a system's roles,
    so sx-based components sit on the same grounds and the same proved accent."
   [sys mode]
-  (let [g (ground sys mode)
-        s (fn [k] (hex (neutral sys (get (:surfaces g) k))))
-        solid (paint sys mode :accent :solid)
-        text-of (fn [t] (hex (:fg (paint sys mode t :plain))))]
-    {:color {:bg (s :base) :surface (s :surface) :surface-2 (s :raised) :surface-3 (s :overlay)
-             :border (hex (neutral sys (:normal (:lines g))))
-             :border-2 (hex (neutral sys (:strong (:lines g))))
-             :text (hex (neutral sys (:text (:inks g))))
-             :muted (hex (neutral sys (:text-2 (:inks g))))
-             :faint (hex (neutral sys (:text-3 (:inks g))))
-             :accent (hex (:rest (:states solid))) :accent-fg (hex (:fg solid))
-             :accent-2 (text-of :info)
-             :danger (text-of :danger) :warning (text-of :warning) :success (text-of :success)}}))
+  {:color (:tokens (compile-mode sys mode))})
 
 ;; ── UI's own system ───────────────────────────────────────────────
 
