@@ -211,34 +211,51 @@
      :right-pk right-pk
      :state (atom {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined})}))
 
+(defn- replace-left [fk st lid row]
+  (let [old (get-in st [:l-map lid])
+        k (get old fk)
+        remaining (when old (disj (get-in st [:l-by-k k]) lid))
+        idx (cond (nil? old) (:l-by-k st)
+                  (seq remaining) (assoc (:l-by-k st) k remaining)
+                  :else (dissoc (:l-by-k st) k))]
+    (if row
+      (let [next-k (get row fk)]
+        (assoc st :l-map (assoc (:l-map st) lid row)
+                  :l-by-k (assoc idx next-k (conj (get idx next-k #{}) lid))))
+      (assoc st :l-map (dissoc (:l-map st) lid) :l-by-k idx))))
+
+(defn join-step
+  "Pure keyed inner join tick. Left changes by entity ID, right changes by
+   unique join key. A nil row retracts. Represent a right key move as delete
+   plus insert. Return signed differences against the previous complete tick."
+  [jn before left right]
+  (let [indexed (reduce (fn [s [lid row]] (replace-left (:left-fk jn) s lid row))
+                        before left)
+        next-r (reduce (fn [m [k row]]
+                         (if row (assoc m k row) (dissoc m k)))
+                       (:r-by-k before) right)
+        affected (reduce (fn [ids k] (into ids (get-in indexed [:l-by-k k] #{})))
+                         (set (keys left)) (keys right))
+        [joined delta]
+        (reduce (fn [[out changes] lid]
+                  (let [l (get-in indexed [:l-map lid])
+                        r (when l (get next-r (get l (:left-fk jn))))
+                        old (get out lid)
+                        pair (when r [l r])]
+                    (if (= old pair) [out changes]
+                      [(if pair (assoc out lid pair) (dissoc out lid))
+                       (cond-> changes
+                         old (conj [-1 old])
+                         pair (conj [1 pair]))])))
+                [(:joined before) []] affected)]
+    {:state (assoc indexed :r-by-k next-r :joined joined)
+     :delta delta :visited (count affected)}))
+
 (defn apply-join-left-deltas!
-  "Update equi-join in O(Delta) when left entities change."
+  "Compatibility entry point for left changes only."
   [jn changed-lids left-by-id]
-  (let [left-fk (:left-fk jn)]
-    (:joined
-      (swap! (:state jn)
-             (fn [{:keys [r-by-k l-by-k l-map joined]}]
-               (reduce
-                 (fn [{:keys [r-by-k l-by-k l-map joined]} lid]
-                   (let [old-l (get l-map lid)
-                         l-by-k1 (if old-l
-                                   (let [ok (get old-l left-fk)]
-                                     (assoc l-by-k ok (disj (or (get l-by-k ok) #{}) lid)))
-                                   l-by-k)
-                         new-l (get left-by-id lid)]
-                     (if new-l
-                       (let [nk (get new-l left-fk)
-                             r (get r-by-k nk)]
-                         {:r-by-k r-by-k
-                          :l-by-k (assoc l-by-k1 nk (conj (or (get l-by-k1 nk) #{}) lid))
-                          :l-map (assoc l-map lid new-l)
-                          :joined (if r (assoc joined lid [new-l r]) (dissoc joined lid))})
-                       {:r-by-k r-by-k
-                        :l-by-k l-by-k1
-                        :l-map (dissoc l-map lid)
-                        :joined (dissoc joined lid)})))
-                 {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined}
-                 changed-lids))))))
+  (let [changes (reduce (fn [m id] (assoc m id (get left-by-id id))) {} changed-lids)]
+    (:joined (swap! (:state jn) (fn [s] (:state (join-step jn s changes {})))))))
 
 ;; ============================================================================
 ;; Ecosystem Bridge: `datom.conn/listen!` -> O(Delta) DBSP Stream
