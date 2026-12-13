@@ -985,7 +985,7 @@
     // Escape is a DOCUMENT-level gesture, unlike Enter: when it is pressed
     // nothing in particular has focus, so an element that declares
     // `data-ev-keydown.escape` is found from the document. This is what lets a
-    // dialog close without a pointer (loom.parts/drawer puts the attribute on
+    // dialog close without a pointer (ui.parts/drawer puts the attribute on
     // its ✕ and on the layer). Without it an escape was only ever a click.
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;

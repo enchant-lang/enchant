@@ -4674,7 +4674,22 @@ pub fn dispatch_ec_native(
                     }
                 }
             }
-            let out = command.output().map_err(|e| format!("ec.sys/cmd({}): {}", prog, e))?;
+            let input = args.get(2).map(|opts| opts.map_get(&Value::keyword("stdin")))
+                .filter(|v| !v.is_nil());
+            let out = if let Some(data) = input {
+                let raw = value_bytes(&data);
+                let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped())
+                    .stderr(Stdio::piped()).spawn().map_err(|e| format!("ec.sys/cmd({prog}): {e}"))?;
+                let mut stdin = child.stdin.take().ok_or("missing command stdin")?;
+                // Drain output concurrently so a full pipe cannot block the child.
+                let writer = std::thread::spawn(move || stdin.write_all(&raw));
+                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                let written = writer.join().map_err(|_| "command stdin writer failed")?;
+                if output.status.success() { written.map_err(|e| e.to_string())?; }
+                output
+            } else {
+                command.output().map_err(|e| format!("ec.sys/cmd({prog}): {e}"))?
+            };
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
             if merge_stderr && !out.stderr.is_empty() {
                 text.push_str(&String::from_utf8_lossy(&out.stderr));

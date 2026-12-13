@@ -16,7 +16,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict'), fs
    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name);
  };
  await p.goto(process.argv[2],{timeout:45000});
- await p.waitForFunction(()=>window.__EC_WASM__?.evalEc('(:synced-tx @ec.ui.browser/STATE)')==='1');
+ await p.waitForFunction(()=>window.__EC_WASM__?.evalEc('(:synced-tx @ec.display.browser/STATE)')==='1');
  const startup=await p.evaluate(async()=>{
    await document.fonts.ready;
    const resources=performance.getEntriesByType('resource');

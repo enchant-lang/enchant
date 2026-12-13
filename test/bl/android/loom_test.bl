@@ -7,7 +7,7 @@
 
 (ns android.loom-test
   (:require [android.loom :as al]
-            [loom.ui :as ui]
+            [ui.controls :as ui]
             [interop]))
 
 (defn- view [n] (ui/button {:on-click [:inc]} (str "taps: " n)))
@@ -81,4 +81,4 @@
       (is (= :nomatch (re/run out "[^\\x00-\\x7f]")) "only ASCII crosses JNI")
       (is (= [:name "Sofia 😀 «é»"] (android.loom-test/parse out)) "and it reads back as the original text"))))
 
-(defn parse [s] (loom.surface/parse-event s))
+(defn parse [s] (ui.surface/parse-event s))

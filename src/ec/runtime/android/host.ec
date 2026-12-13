@@ -98,17 +98,17 @@
   ([tree width height scroll-y] (gl-frame! tree width height scroll-y {}))
   ([tree width height scroll-y drafts]
    (if (vector? tree)
-     (do (require 'ec.ui.scene 'ec.ui.region)
+     (do (require 'ec.display.scene 'ec.display.region)
          (let [{theme :loom/theme nodes :loom/nodes} (meta tree)
                ui {:document-scroll (int scroll-y) :inspect? (some? nodes)}
-               frame (ec.ui.scene/gl-frame (ec.ui.region/project tree drafts)
+               frame (ec.display.scene/gl-frame (ec.display.region/project tree drafts)
                                             (int width) (int height) (or theme :loom) ui)]
            (when nodes (reset! nodes (:nodes frame)))
-           (loom.gl/submit! (dissoc frame :nodes))))
-     (loom.gl/render! tree width height scroll-y))))
+           (ui.gl/submit! (dissoc frame :nodes))))
+     (ui.gl/render! tree width height scroll-y))))
 
 (defn- gl-render-if-loaded! [tree scroll-y drafts]
-  (when (or (vector? tree) (ec.runtime.invoke/exported? :loom.gl :render! 4))
+  (when (or (vector? tree) (ec.runtime.invoke/exported? :ui.gl :render! 4))
     (let [m (ec.gl/metrics)]
       (gl-frame! tree (or (:width m) 360) (or (:height m) 780) (or scroll-y 0) drafts))))
 
@@ -182,9 +182,9 @@
             commit? (and (= op :region/commit) (= (elem msg 0) :submit))
             id (when (or change? commit?) (second tag))
             draft (get-in top [:drafts id])
-            term (when commit? (ec.ui.region/commit-term draft))
-            updated (cond change? (update-in top [:drafts id] ec.ui.region/input-draft (conj tag (elem msg 2)))
-                          (and commit? (ec.ui.region/valid-draft? draft)) (update top :drafts dissoc id)
+            term (when commit? (ec.display.region/commit-term draft))
+            updated (cond change? (update-in top [:drafts id] ec.display.region/input-draft (conj tag (elem msg 2)))
+                          (and commit? (ec.display.region/valid-draft? draft)) (update top :drafts dissoc id)
                           :else top)
             event (cond term (tuple :tap term) (or change? commit?) nil :else msg)
             res (when event (call-screen (:ns top) :handle_info (list event (:socket top))))
@@ -295,8 +295,8 @@
                                   (recur (* v 0.88) (+ steps 1))))))))
                       stack)
                     (let [hit (try
-                                (when (ec.runtime.invoke/exported? :loom.gl :find-hit 3)
-                                  (ec.runtime.invoke/apply :loom.gl :find-hit (list (or (:gl-hits top) []) (double x) (double y))))
+                                (when (ec.runtime.invoke/exported? :ui.gl :find-hit 3)
+                                  (ec.runtime.invoke/apply :ui.gl :find-hit (list (or (:gl-hits top) []) (double x) (double y))))
                                 (catch _ nil))]
                       (cond
                         (nil? hit) stack

@@ -2,7 +2,7 @@
   (:require [clojure.string :as str]
             [bl.doc.spans :as spans]
             [live.edit.model :as model]
-            [ec.ui.org :as org]
+            [ec.display.org :as org]
             [ec.code.syntax :as sx]
             [ec.code.views :as views]
             [ec.code.editor :as ed]))

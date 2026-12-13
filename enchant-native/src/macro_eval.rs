@@ -31,7 +31,7 @@ pub fn builtin_paths(priv_dir: &Path, include_build: bool) -> impl DoubleEndedIt
     ["boot", "std", "lib", "build", "enchant", "compat"].into_iter()
         .filter(move |tier| include_build || *tier != "build")
         .map(|tier| priv_dir.join(tier))
-        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/loom/src"]
+        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/ui/src"]
             .into_iter().map(|path| priv_dir.parent().unwrap_or(priv_dir).join(path)))
 }
 
@@ -469,7 +469,7 @@ impl EvalRuntime {
                 PathBuf::from("priv/lib"),
                 PathBuf::from("packages/datom/src"),
                 PathBuf::from("packages/auth/src"),
-                PathBuf::from("packages/loom/src"),
+                PathBuf::from("packages/ui/src"),
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),
@@ -1188,7 +1188,7 @@ impl EvalRuntime {
             "datom.codec/escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
             "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
             "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
-            "loom.token/realize" => return Some(Value::symbol("ec.html/realize")),
+            "ui.token/realize" => return Some(Value::symbol("ec.html/realize")),
             _ => {}
         }
         if let Some((raw_prefix, short)) = name.split_once('/') {
@@ -1218,7 +1218,7 @@ impl EvalRuntime {
             if target_ns == "live.diff" && short == "normalize" {
                 return Some(Value::symbol("ec.html/normalize"));
             }
-            if target_ns == "loom.token" && short == "realize" {
+            if target_ns == "ui.token" && short == "realize" {
                 return Some(Value::symbol("ec.html/realize"));
             }
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
@@ -1247,7 +1247,7 @@ impl EvalRuntime {
             }
             return w.globals.get(&sym).cloned();
         }
-        if self.current_ns == "loom.token" && name == "realize" {
+        if self.current_ns == "ui.token" && name == "realize" {
             return Some(Value::symbol("ec.html/realize"));
         }
         if self.current_ns == "datom.codec" {

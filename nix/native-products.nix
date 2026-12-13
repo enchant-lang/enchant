@@ -1,8 +1,8 @@
-# Server runtime products share the public single-crate manifest contract.
+# Legacy SDK shared libraries. Enchant links datom_datalog and datom_vector directly.
 # Each crate has its own derivation: editing one never recompiles its siblings.
 { pkgs, root ? ../., target ? "x86_64-linux", includeDesktop ? false }:
 let
-  names = [ "bl_json" "bl_nix" "code_embed" "datom_datalog" "datom_fjall" "datom_vector" "lazy_memo" "onnx_runtime" ]
+  names = [ "bl_json" "bl_nix" "code_embed" "datom_fjall" "lazy_memo" ]
     ++ pkgs.lib.optional includeDesktop "wry_webview";
   products = builtins.listToAttrs (map (crate: {
     name = crate;

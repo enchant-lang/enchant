@@ -1,6 +1,6 @@
 ;; Lean WASI/Zellij compatibility shim for Enchant Native Core.
 ;; Provides only the pure-functional stdlib & host adapters needed by
-;; core.bl + loom.tone + loom.paint + loom.look + loom.part + loom.palette + loom.zellij-bar.
+;; core.bl + ui.tone + ui.paint + ui.look + ui.part + ui.palette + ui.zellij-bar.
 
 (ns ^:native ec.core)
 

@@ -822,7 +822,7 @@ pub fn normalize_hiccup(rt: &mut EvalRuntime, node: &Value) -> Result<Value, Str
 }
 
 
-/// Eagerly realize any LazySeqs inside a Hiccup tree (exact mirror of `loom.token/realize`).
+/// Eagerly realize any LazySeqs inside a Hiccup tree (exact mirror of `ui.token/realize`).
 /// Leaves primitives untouched in O(1) and forces lazy seqs so `with-sheet` captures styles.
 pub fn realize_tree(rt: &mut EvalRuntime, node: &Value) -> Result<Value, String> {
     if node.is_nil() || node.is_empty_list() {

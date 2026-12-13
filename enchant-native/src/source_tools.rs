@@ -98,7 +98,7 @@ pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
             for sub in [
                 "src/ec",
                 "packages/datom/src",
-                "packages/loom/src",
+                "packages/ui/src",
                 "packages/auth/src",
             ] {
                 let dir = root.join(sub);

@@ -46,7 +46,7 @@ test('an owned preview edit preserves the source and survives a concurrent REPL 
     await expect(page.getByText('REPL check', { exact: true })).toBeVisible();
     expect(await source.evaluate(el => [el === window.originalField, el === document.activeElement,
       el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([true, true, 4, 9, 48]);
-    await repl('(do (ec.ui.keymap/unbind! :global "ctrl-k") (gui/bind-key! :global "ctrl-j" :palette/toggle))');
+    await repl('(do (ec.display.keymap/unbind! :global "ctrl-k") (gui/bind-key! :global "ctrl-j" :palette/toggle))');
     const shortcuts = page.locator('[data-shortcuts]').first();
     await expect(shortcuts).toHaveAttribute('data-shortcuts', /ctrl-j/);
     await expect(page.getByText('Ctrl-J', { exact: true })).toBeVisible();

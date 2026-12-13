@@ -1,4 +1,4 @@
-(ns ec.code.desk (:require [loom.motif.workspace :as ui] [loom.parts.notebook :as part] [loom.motif.notebook :as motif] [ec.code.rehearsal :as r] [ec.code.change :as delta]))
+(ns ec.code.desk (:require [ui.motif.workspace :as ui] [ui.parts.notebook :as part] [ui.motif.notebook :as motif] [ec.code.rehearsal :as r] [ec.code.change :as delta]))
 
 (defn button [term value label style]
   (part/action term value label style))

@@ -296,7 +296,7 @@
                  "</" tag ">")))
     ;; a child group in child position: splice its rendered children. A group
     ;; is any seq OR list: in this runtime an EMPTY list (`(apply list [])`, what
-    ;; `loom.token/realize` makes of an empty `for`) is `list?` but not `seq?`,
+    ;; `ui.token/realize` makes of an empty `for`) is `list?` but not `seq?`,
     ;; and fell through to `escape` — the literal text "()" on every live page
     ;; that mapped an empty collection (FUP-123 Finding E).
     (or (seq? node) (list? node)) (join "" (map (fn [c] (render-node c source-map?)) node))

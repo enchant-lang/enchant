@@ -1,14 +1,14 @@
 (ns lab
   (:require [clojure.string :as str]
-            [ec.ui.session :as live]
+            [ec.display.session :as live]
             [ec.code.parts :as ui]
             [ec.code.view :as view]
             [ec.code.history :as hist]
             [ec.code.views :as views]
             [ec.code.editor :as ed]
             [ec.code.syntax :as sx]
-            [loom.parts :as p]
-            [loom.motif :as motif]
+            [ui.parts :as p]
+            [ui.motif :as motif]
             [ec.code.notebook :as f]))
 
 (ec.sys/load-file (ec.sys/env "FOLIO_EDITOR"))

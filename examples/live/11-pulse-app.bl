@@ -7,9 +7,9 @@
 ; ONE small app that exercises the WHOLE stack we built, so you can see how
 ; the backend and the frontend are the same program:
 ;
-;   • BRAND        a theme installed as a VALUE (loom.token) — Pulse purple
+;   • BRAND        a theme installed as a VALUE (ui.token) — Pulse purple
 ;   • DESIGN       the page is built from the accessible component vocabulary
-;                  (loom.ui): cards, headings, fields, buttons, badges
+;                  (ui.controls): cards, headings, fields, buttons, badges
 ;   • SHARED WORLD durable team check-ins live in a datom database (the facts)
 ;   • AUTH         each socket carries a principal; an intent is authorized
 ;                  and stamped with WHO acted — the write cannot lie about it
@@ -27,7 +27,7 @@
 ; database. That is the whole idea.
 
 (ns example.live.pulse
-  (:require [loom.ui :as ui] [loom.box :as b] [loom.token :as s] [live.hiccup :as h]
+  (:require [ui.controls :as ui] [ui.box :as b] [ui.token :as s] [live.hiccup :as h]
             [live.socket :as sock] [datom]))
 
 ;; ════════════════════════════════════════════════════════════════════

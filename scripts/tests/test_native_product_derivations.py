@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-NAMES = {'bl_json', 'bl_nix', 'code_embed', 'datom_datalog', 'datom_fjall', 'datom_vector', 'lazy_memo', 'onnx_runtime'}
+NAMES = {'bl_json', 'bl_nix', 'code_embed', 'datom_fjall', 'lazy_memo'}
 
 
 class NativeProductIdentities(unittest.TestCase):
@@ -37,9 +37,9 @@ class NativeProductIdentities(unittest.TestCase):
             source.write_text(source.read_text() + '\n// identity perturbation\n')
             changed = identities()
             self.assertEqual(['bl_json'], [name for name in sorted(NAMES) if original[name] != changed[name]])
-            (project / 'native/datom_vector/additional-build-input').write_text('supporting input\n')
+            (project / 'native/datom_fjall/additional-build-input').write_text('supporting input\n')
             added = identities()
-            self.assertEqual(['datom_vector'], [name for name in sorted(NAMES) if changed[name] != added[name]])
+            self.assertEqual(['datom_fjall'], [name for name in sorted(NAMES) if changed[name] != added[name]])
 
 
 if __name__ == '__main__':

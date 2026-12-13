@@ -1800,7 +1800,7 @@
 (defn stop [server]
   (ec.http/stop! (if (tuple? server) (elem server 1) server)))
 
-;; ── Native `live.app` Adapter (Unified Zero-JS WASM `ec.ui.live-compat`) ──
+;; ── Native `live.app` Adapter (Unified Zero-JS WASM `ec.display.live-compat`) ──
 
 (ns live.app)
 (defmacro defscreen [nm params & body] `(defn ~nm ~params ~@body))
@@ -1810,18 +1810,18 @@
     (if (ec.io.fs/exists? p) (ec.io.fs/read p) "")))
 
 (defn render-page [app-spec me route]
-  (ec.sys/ensure-loaded "ec.ui.live-compat")
-  ((ec.ns/fetch "ec.ui.live-compat" "render-page") app-spec me route))
+  (ec.sys/ensure-loaded "ec.display.live-compat")
+  ((ec.ns/fetch "ec.display.live-compat" "render-page") app-spec me route))
 
 (defn serve
   ([app-spec] (serve app-spec {}))
   ([app-spec opts]
-   (ec.sys/ensure-loaded "ec.ui.live-compat")
-   ((ec.ns/fetch "ec.ui.live-compat" "serve") app-spec opts)))
+   (ec.sys/ensure-loaded "ec.display.live-compat")
+   ((ec.ns/fetch "ec.display.live-compat" "serve") app-spec opts)))
 
 (defn stop! [srv]
-  (ec.sys/ensure-loaded "ec.ui.live-compat")
-  ((ec.ns/fetch "ec.ui.live-compat" "stop!") srv))
+  (ec.sys/ensure-loaded "ec.display.live-compat")
+  ((ec.ns/fetch "ec.display.live-compat" "stop!") srv))
 
 ;; ── Thin Adapter for Legacy `fjall/*` & `BeamLisp.Native.Datom.StoreFjall/*` ─
 

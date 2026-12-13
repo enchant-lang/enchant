@@ -550,10 +550,10 @@
   ;; the seq is walked. Pre-fix, mount ran ship-css! BEFORE hiccup->html
   ;; walked the tree — a lazy child's rule missed the mount frame and the
   ;; first paint referenced it naked until the next commit.
-  (loom.token/reset-sheet!)
+  (ui.token/reset-sheet!)
   (let [view (fn [_ _ _]
                [:ul (for [x ["a" "b"]]
-                      [:li {:key x :class (loom.token/sx {:padding "7px"})} x])])
+                      [:li {:key x :class (ui.token/sx {:padding "7px"})} x])])
         st (s/mount {:view view :shared (datom/connect) :sink (ec.runtime.process/self) :locals {}})
         styles (filter (fn [f] (= :style (first f))) (drain-all))]
     (is (= 1 (count styles)) "the mount ships one style frame")
@@ -569,12 +569,12 @@
   ;; class no stylesheet held (and a different class than SSR produced for
   ;; the same element). The rule must ride WITH the patch, from the socket
   ;; process's own sheet.
-  (loom.token/reset-sheet!)
+  (ui.token/reset-sheet!)
   (let [view (fn [_ _ locals]
                (if (:alt locals)
                  [:div [:ul (for [x ["a" "b"]]
-                              [:li {:key x :class (loom.token/sx {:color "green"})} x])]]
-                 [:div [:p {:class (loom.token/sx {:color "red"})} "plain"]]))
+                              [:li {:key x :class (ui.token/sx {:color "green"})} x])]]
+                 [:div [:p {:class (ui.token/sx {:color "red"})} "plain"]]))
         st (s/mount {:view view :shared (datom/connect) :sink (ec.runtime.process/self) :locals {}})
         _ (drain-all)
         _ (s/handle-event st [:assign :alt true] {})
@@ -591,10 +591,10 @@
   ;; to a differently-themed route never reloads, so the socket must carry
   ;; the new base — or dark-route light text paints on the light route's
   ;; page. An unchanged base ships nothing (no per-commit noise).
-  (loom.token/reset-sheet!)
-  (loom.token/install-theme! {:color {:bg "#fafafa" :text "#111111"}})
+  (ui.token/reset-sheet!)
+  (ui.token/install-theme! {:color {:bg "#fafafa" :text "#111111"}})
   (let [view (fn [_ _ locals]
-               (loom.token/install-theme!
+               (ui.token/install-theme!
                  (if (:dark locals)
                    {:color {:bg "#111111" :text "#eeeeee"}}
                    {:color {:bg "#fafafa" :text "#111111"}}))
@@ -627,10 +627,10 @@
   ;; the first class's rule, the patch carries only the second's — never a
   ;; rule twice, never a class without its rule (the bug: a route the warm
   ;; list omitted painted unstyled; live.app warms only :warm routes).
-  (loom.token/reset-sheet!)
+  (ui.token/reset-sheet!)
   (let [view (fn [_ _ locals]
-               [:div {:class (loom.token/sx {:color "red"})}
-                (when (:more locals) [:span {:class (loom.token/sx {:color "blue"})} "more"])])
+               [:div {:class (ui.token/sx {:color "red"})}
+                (when (:more locals) [:span {:class (ui.token/sx {:color "blue"})} "more"])])
         st (s/mount {:view view :shared (datom/connect) :sink (ec.runtime.process/self) :locals {}})
         styles (filter (fn [f] (= :style (first f))) (drain-all))]
     (is (= 1 (count styles)) "the mount ships one style frame")

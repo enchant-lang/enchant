@@ -1,9 +1,9 @@
 (ns test.ec.reactive.live-dom-putback-test
-  (:require [ec.ui.web.reactive :as dom]))
+  (:require [ec.display.web.reactive :as dom]))
 
 ;; ============================================================================
 ;; Frontier 3 Production Test (100% Pure Enchant — Zero-JS WASM Cutover):
-;;   `ec.ui.web.reactive/mount-app!` backed by unified `ec.ui`:
+;;   `ec.display.web.reactive/mount-app!` backed by unified `ec.display`:
 ;;   - Zero inline `<script>fetch('/putback')</script>` (serves `enchant-browser.wasm`!)
 ;;   - Fused DBSP minimal HTML DOM patches + live pubsub + binary ETF WS
 ;;   - Validated bidirectional browser putback (`400`/`422`/`200`) + bitemporal `as-of`

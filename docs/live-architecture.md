@@ -30,7 +30,7 @@ The one idea, before the diagrams:
                                 ▼
                           priv/lib/datom/  (the log-structured database)
                           priv/lib/auth.bl (the guard + the authorizer)
-                          priv/lib/loom/   (tokens, box, ui — the design system)
+                          packages/ui/src/ui/   (tokens, box, ui — the design system)
 ```
 
 Nothing in the view layer knows about sockets; nothing in the socket layer
@@ -185,7 +185,7 @@ about, so it short-circuits ①→⑧ for just this socket.
            │                   │                 │
            └─────────┬─────────┴────────┬────────┘
                      ▼                   ▼
-              loom.ui components   (auth.bl guard scopes the
+              ui.controls components   (auth.bl guard scopes the
               (card, badge, field,  shared query BEFORE it runs:
                button, stack…)      a forbidden row is never
                      │              selected — absent, not filtered)
@@ -266,9 +266,9 @@ names the *intent*, never the actor. A check-in cannot lie about who checked in.
 ```
   concept in the loop          file                       key symbol
   ─────────────────────        ──────────────────────     ─────────────────────
-  brand as a value             priv/lib/loom/token.bl         install-theme!, tok, sx
-  layout algebra               priv/lib/loom/box.bl           box, col, row, grid
-  accessible components        priv/lib/loom/ui.bl            button, field, card…
+  brand as a value             packages/ui/src/ui/token.bl         install-theme!, tok, sx
+  layout algebra               packages/ui/src/ui/box.bl           box, col, row, grid
+  accessible components        packages/ui/src/ui/ui.bl            button, field, card…
   view → HTML                  priv/lib/live/hiccup.bl        hiccup->html
   minimal patches              priv/lib/live/diff.bl          diff, apply-ops
   bind view ↔ conn (the loop)  priv/lib/live/socket.bl        defview, deflive,

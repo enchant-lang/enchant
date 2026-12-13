@@ -25,7 +25,7 @@
 ; server write (the a chronicle read-head, on the wire).
 
 (ns scenario.runner.nle
-  (:require [loom.box :as b] [loom.ui :as ui] [loom.token :as t]
+  (:require [ui.box :as b] [ui.controls :as ui] [ui.token :as t]
             [scenario.runner.frame :as frame]
             [scenario.runner.kit :as kit]))
 

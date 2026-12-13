@@ -3,8 +3,8 @@
             [ec.compute.gpu.place      :as place]
             [ec.compute.simd           :as simd]
             [ec.compute.spirv.nn       :as nn]
-            [ec.ui         :as ui-app]
-            [ec.ui.train-board :as tb]
+            [ec.display         :as ui-app]
+            [ec.display.train-board :as tb]
             [ec.dev.test]))
 
 ;; ============================================================================
@@ -19,7 +19,7 @@
 ;;   2. Generalized arbitrary-width `ec.compute.spirv.nn/train-mlp-gpu!` (1 VkCommandBuffer):
 ;;        - `[2 -> 6 (ReLU) -> 1]` (25 weights) solving XOR to MSE < 1e-6!
 ;;        - `[3 -> 8 (ReLU) -> 1]` (41 weights) solving 3D nonlinear target to MSE < 1e-3!
-;;   3. Live Zero-JS `enchant-browser.wasm` GPU Training Lab (`ec.ui.train-board/mount-wasm-board!`):
+;;   3. Live Zero-JS `enchant-browser.wasm` GPU Training Lab (`ec.display.train-board/mount-wasm-board!`):
 ;;        - Streams live ~250 us GPU checkpoint datoms over binary ETF WS
 ;;        - Browser WASM rejects `lr = 99.0` locally (`0 ms`), accepts `lr = 0.25`,
 ;;          syncs over binary WS, triggers GPU epoch burst at new LR, and scrubs
@@ -81,7 +81,7 @@
                     " us MSE=" (:mse m-2x6) " | [3->8->1] 3D (41w, 400 ep)=" (:graph-us m-3x8)
                     " us MSE=" (:mse m-3x8)))))
 
-  ;; ── 3. Zero-JS WASM Live GPU Training Lab (`ec.ui.train-board/mount-wasm-board!`) ──
+  ;; ── 3. Zero-JS WASM Live GPU Training Lab (`ec.display.train-board/mount-wasm-board!`) ──
   (let [board (tb/mount-wasm-board! {:init-lr 0.15 :init-scale 0.5 :init-bias 0.0})]
     (try
       ;; Step 15 GPU epochs -> streams binary ETF checkpoint datom!
@@ -97,7 +97,7 @@
               "s.on('data',d=>{buf=Buffer.concat([buf,d]);if(!up){const i=buf.indexOf('\\r\\n\\r\\n');if(i>=0){up=true;buf=buf.slice(i+4);res({send:(b)=>s.write(wsFrame(2,b)),close:()=>{onBin=null;s.destroy();},setOnBin:(f)=>{onBin=f;flush();}});}}if(up)flush();});"
               "function flush(){while(buf.length>=2){let l=buf[1]&127,o=2;if(l===126){if(buf.length<4)break;l=buf.readUInt16BE(2);o=4;}if(buf.length<o+l)break;const pl=buf.slice(o,o+l);buf=buf.slice(o+l);if(onBin)onBin(pl);}}"
               "s.on('error',rej);});}"
-              "(async()=>{setTimeout(()=>{console.log('AT:'+step+' st='+evalEc('(ec.ui.browser/inspect-state)'));process.exit(2);},3000);let step=0;const [wb,ab]=await Promise.all([fetchBuf('/__ec/enchant-browser.wasm'),fetchBuf('/__ec/app.ec')]);"
+              "(async()=>{setTimeout(()=>{console.log('AT:'+step+' st='+evalEc('(ec.display.browser/inspect-state)'));process.exit(2);},3000);let step=0;const [wb,ab]=await Promise.all([fetchBuf('/__ec/enchant-browser.wasm'),fetchBuf('/__ec/app.ec')]);"
               "const dec=new TextDecoder(),enc=new TextEncoder();let mem,ex,ws=null;const st=new Map();"
               "const gs=(p,l)=>dec.decode(new Uint8Array(mem.buffer,p,l));"
               "const wb2=(u,f)=>{const p=ex.ec_alloc(u.length);new Uint8Array(mem.buffer,p,u.length).set(u);try{return f(p,u.length);}finally{ex.ec_free(p,u.length);}};"
@@ -109,13 +109,13 @@
               "let done=null; const wait=()=>new Promise(r=>{done=r;});"
               "ws=await connectWs(); let p1=wait(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(done){const f=done;done=null;f();}});"
               "ex.ec_on_ws_state(1); step=1;await p1;step=2;"
-              "const ep1=evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:train/state :epoch])');"
+              "const ep1=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:train/state :epoch])');"
               "fire('putback','learning-rate','99.0');"
-              "const badLr=evalEc('(:status (ec.ui.browser/inspect-state))');"
+              "const badLr=evalEc('(:status (ec.display.browser/inspect-state))');"
               "let p2=wait(); fire('putback','learning-rate','0.22'); step=3;await p2;step=4;"
-              "const okLr=evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:train/state :lr])');"
+              "const okLr=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:train/state :lr])');"
               "fire('input','as-of','1');"
-              "const epPast=evalEc('(get-in (:world (ec.ui.browser/inspect-state)) [:train/state :epoch])');"
+              "const epPast=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:train/state :epoch])');"
               "ws.close(); console.log(JSON.stringify({ep1,badLr,okLr,epPast})); process.exit(0);"
               "})().catch(e=>{console.log(String(e));process.exit(1);});")
             cmd  (ec.sys/cmd "node" ["-e" js])

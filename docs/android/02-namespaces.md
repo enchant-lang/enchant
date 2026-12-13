@@ -104,7 +104,7 @@ Listening to every app (after `bl android grant listener`):
 
 ```clojure
 (ns people.board
-  (:require [android.loom :refer [defloom]] [android.events :as events] [loom.ui :as ui]))
+  (:require [android.loom :refer [defloom]] [android.events :as events] [ui.controls :as ui]))
 
 (defn view [n] (ui/button {:on-click [:inc]} (str "taps: " n)))
 (defn on-event [n ev] (if (= ev [:inc]) (+ n 1) n))

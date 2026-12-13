@@ -1032,7 +1032,7 @@
 (defn- handle-dock-physics-mjs [conn]
   (let [cached @!compiled-dock-js
         js (or cached
-               (let [src (let [p1 (try (BeamLisp.Loader/source_path "loom.motif.dock") (catch _ nil))]
+               (let [src (let [p1 (try (BeamLisp.Loader/source_path "ui.motif.dock") (catch _ nil))]
                            (if (and p1 (File/regular? p1))
                              (File/read! p1)
                              (web/asset "lib/loom/motif/dock.bl")))

@@ -53,7 +53,7 @@
             [datom.attr-marks]
             [auth]
             [diagnostics :as diag]
-            [loom.token :as t]))
+            [ui.token :as t]))
 
 ;; ── the event vocabulary (closed, refused by name) ──────────────────
 ;;
@@ -288,7 +288,7 @@
 
 ;; ── the stylesheet keeps up with the tree ───────────────────────────
 ;;
-;; A view registers its classes in the render process's sheet (loom.token/sx);
+;; A view registers its classes in the render process's sheet (ui.token/sx);
 ;; the page's <style> holds what the app's WARM renders reached. A patch ships
 ;; class NAMES, so a render that reaches a class the warm never did — a route
 ;; the warm list omits, a state no fixture showed — would paint unstyled. The

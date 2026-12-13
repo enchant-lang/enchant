@@ -1,13 +1,13 @@
 ;; End-to-end tests for all 5 Frontier extensions:
 ;;   1. Zero-copy iolist Loom TUI (`render-tui-iolist`)
-;;   2. Shared Loom live dashboard (`ec.ui.terminal.dashboard`)
+;;   2. Shared Loom live dashboard (`ec.display.terminal.dashboard`)
 ;;   3. Lock-free linear ByteBuf (`ec.buf/*`)
 ;;   4. Babashka drop-in shims (`babashka.fs`, `babashka.process`)
 ;;   5. Pure-Enchant `:git/url` dep cache path (`ec.dev.project.tasks/git-dep-cache-dir`)
 (ns frontiers-test
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]
-            [ec.ui.terminal.dashboard :as dash]
+            [ec.display.terminal.dashboard :as dash]
             [ec.dev.project.tasks :as tasks]
             [babashka.fs :as fs]
             [babashka.process :as proc]))

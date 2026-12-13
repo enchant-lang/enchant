@@ -1,5 +1,5 @@
 (ns agent (:require [ec.code.notebook :as book] [ec.code.workspace :as w]
-                    [ec.code.witness :as witness] [ec.ui.org :as org]))
+                    [ec.code.witness :as witness] [ec.display.org :as org]))
 ;; argv carries only paths, operation names, IDs and a reviewed basis.
 ;; No eval or dynamically resolved function names.
 (let [[verb path arg & ids] (ec.sys/argv)

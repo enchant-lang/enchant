@@ -52,7 +52,7 @@ Discover live before editing (Smalltalk style): inspect live namespaces, vars, v
 .IP \(bu 2
 Reload `.ec` changes live with ZERO process restart (`(ec/load path)`, `ec.sys/load\-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant\-native` rebuilds require restarting.
 .IP \(bu 2
-For live UI apps (`ec.ui.*` running with `\-\-repl\-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot "/tmp/ui.png"))`.
+For live UI apps (`ec.display.*` running with `\-\-repl\-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot "/tmp/ui.png"))`.
 .IP \(bu 2
 Promote verified REPL definitions to source with `(ec/edit ...)` and finish with `(ec/verify file true)` / `ec gate` / `ec test`.
 .PP

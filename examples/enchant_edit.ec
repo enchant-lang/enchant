@@ -17,8 +17,8 @@
 ;; Press `?` for every key.
 (ns enchant-edit
   (:require [clojure.string]
-            [ec.ui.session :as live]
-            [ec.ui.portable :as portable]
+            [ec.display.session :as live]
+            [ec.display.portable :as portable]
             [ec.code.editor :as ed]
             [ec.code.view :as view]))
 

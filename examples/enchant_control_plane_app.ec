@@ -8,7 +8,7 @@
             [ec.compute.simd             :as simd]
             [ec.compute.spirv            :as spirv]
             [ec.compute.spirv.nn         :as nn]
-            [ec.ui           :as ui-app]
+            [ec.display           :as ui-app]
             [ec.core.condition]))
 
 ;; ============================================================================
@@ -420,7 +420,7 @@
          [:span {:class "pill"} (if fed (str "FedAvg (" (:scale fed) ", " (:bias fed) ") · 0 raw rows shared") "ready")]]]]]]))
 
 ;; Pure-Enchant isomorphic event handler — auto-serialized into `enchant-browser.wasm`
-;; by `ec.ui` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
+;; by `ec.display` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
 (defn- handle-canvas-event [_kind term raw-val st]
   (let [id    (+ (or (get-in st [:locals :seq]) 100) 1)
         brush (or (get-in st [:locals :brush]) 1)
@@ -428,7 +428,7 @@
         cur-k (keys (or (get w :canvas/pts) {}))]
     (cond
       (= term "jump-live")
-      (do (ec.ui.browser/set-as-of! nil) {:locals {:seq id :did-time? true}})
+      (do (ec.display.browser/set-as-of! nil) {:locals {:seq id :did-time? true}})
 
       (= term "brush-0") {:locals {:seq id :brush 0}}
       (= term "brush-1") {:locals {:seq id :brush 1}}

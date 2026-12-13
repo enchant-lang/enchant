@@ -36,10 +36,10 @@
             [live.hiccup :as h]
             [live.socket :as sock]
             [live.lint :as lint]
-            [loom.transform :as tf]
-            [loom.ui :as ui]
-            [loom.box :as b]
-            [loom.token :as t]
+            [ui.transform :as tf]
+            [ui.controls :as ui]
+            [ui.box :as b]
+            [ui.token :as t]
             [interop]
             [web]))
 
@@ -59,7 +59,7 @@
    {:db/ident :entry/src        :db/valueType :db.type/string}
    {:db/ident :entry/tag        :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/many}
-   ;; every library primitive this entry REFERENCES ("loom.box/row", …).
+   ;; every library primitive this entry REFERENCES ("ui.box/row", …).
    ;; A catalogued entry that uses a prim is a DEMONSTRATION of it (D3/R1).
    {:db/ident :entry/uses       :db/valueType :db.type/string
     :db/cardinality :db.cardinality/many}
@@ -157,7 +157,7 @@
   (= "defn" (form-head form)))
 
 (defn- module-of
-  "\"packages/loom/src/loom/box.bl\" → \"box\" — the file stem, a human module label."
+  "\"packages/ui/src/ui/box.bl\" → \"box\" — the file stem, a human module label."
   [path]
   (let [segs (String/split path "/")
         file (last segs)]
@@ -230,8 +230,8 @@
 
 (defn- uses-of
   "The set of fully-qualified prim-names an entry references, resolving each
-   `alias/local` through the file's :require aliases. `b/row` + {b→loom.box}
-   → \"loom.box/row\". Unaliased or unknown prefixes are dropped."
+   `alias/local` through the file's :require aliases. `b/row` + {b→ui.box}
+   → \"ui.box/row\". Unaliased or unknown prefixes are dropped."
   [form aliases]
   (into []
     (distinct
@@ -369,7 +369,7 @@
 ;; measured on every other axis; the thread projection simply does not appear.
 ;;
 ;;   {:name "loom"
-;;    :lib-dir "packages/loom/src/loom"
+;;    :lib-dir "packages/ui/src/ui"
 ;;    :examples-dir "examples/loom"
 ;;    :threads [:mark :style :layout :encoding :data :event :reconcile]
 ;;    :module-threads {"box" [:layout :style] …}}
@@ -380,7 +380,7 @@
    at any library+examples pair without an edit."
   {:name "loom"
    :lib-dir (let [d (System/get_env "BL_CATALOG_LIB")]
-              (if (and d (not (= d ""))) d "packages/loom/src/loom"))
+              (if (and d (not (= d ""))) d "packages/ui/src/ui"))
    :examples-dir (let [d (System/get_env "BL_CATALOG_DIR")]
                    (if (and d (not (= d ""))) d "examples/loom"))
    :threads [:mark :style :layout :encoding :data :event :reconcile]

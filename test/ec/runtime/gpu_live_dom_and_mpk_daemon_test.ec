@@ -1,11 +1,11 @@
 (ns test.ec.runtime.gpu-live-dom-and-mpk-daemon-test
   (:require [ec.compute.gpu.daemon   :as gd]
-            [ec.ui.web.gpu :as gld]
+            [ec.display.web.gpu :as gld]
             [ec.dev.test]))
 
 ;; ============================================================================
 ;; Production Tests — Frontiers 24 & 25:
-;;   1. Frontier 24: `ec.ui.web.gpu` — GPU-resident `OpAtomicIAdd` GROUP BY SUM
+;;   1. Frontier 24: `ec.display.web.gpu` — GPU-resident `OpAtomicIAdd` GROUP BY SUM
 ;;      streaming minimal HTML patches over `io_uring` HTTP + validated `/putback`
 ;;      + bitemporal `/as-of/:tx` time-travel!
 ;;   2. Frontier 25: `ec.compute.gpu.daemon/start-mpk-gpu-daemon!` — Multi-tenant

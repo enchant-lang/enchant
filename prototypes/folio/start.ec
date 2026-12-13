@@ -1,4 +1,4 @@
-(ns folio-app (:require [lab :as lab] [ec.ui.portable :as portable]))
+(ns folio-app (:require [lab :as lab] [ec.display.portable :as portable]))
 (defn asset [path mime]
   {:status 200 :headers {"content-type" mime "cache-control" "no-cache"}
    :resp-body (ec.io.fs/read path)})

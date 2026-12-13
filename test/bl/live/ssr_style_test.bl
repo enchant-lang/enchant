@@ -1,5 +1,5 @@
 (ns live.ssr-style.test
-  (:require [live.app :as app] [loom.token :as t]))
+  (:require [live.app :as app] [ui.token :as t]))
 
 (defn- page [application route]
   (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "live.app" "render-page")

@@ -12,14 +12,14 @@
 ; The bar reads the live VM every second (`:tick`) and re-renders: a clock, the
 ; BEAM process count, total memory, run-queue depth, and a heartbeat dot that
 ; pulses each frame. It observes the runtime it runs in — the vitals are read
-; as DATA (erlang/memory, erlang/system_info) and painted by loom. Clicking the
+; as DATA (erlang/memory, erlang/system_info) and painted by UI. Clicking the
 ; heartbeat toggles a compact/expanded layout, proving events work from a bar
 ; exactly as from a window.
 
 (ns example.desktop.statusbar
-  (:require [loom.desktop :as d]
-            [loom.box :as b]
-            [loom.token :as t]))
+  (:require [ui.desktop :as d]
+            [ui.box :as b]
+            [ui.token :as t]))
 
 ;; ── the read-model: the VM's vital signs, as a plain map ──────────────
 ;;

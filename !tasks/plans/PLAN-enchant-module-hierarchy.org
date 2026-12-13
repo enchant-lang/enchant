@@ -21,23 +21,23 @@ ec
 │   ├── task   schedule
 │   └── cluster
 │       └── routing   sync   recovery   trace   gpu
-├── ui                              application lifecycle and rendering
-│   ├── components   patterns   layout   theme   keyboard   text
+├── display                         application lifecycle and rendering
+│   ├── parts   motifs   layout   theme   keyboard   dom   diff
 │   ├── session   scene   desktop   terminal   android
 │   └── web
-│       └── dom   diff   reactive
+│       └── gpu   reactive
 ├── code                            working on source
 │   ├── syntax   document   index   search   edit   rewrite   transaction
 │   ├── smell                        scan, fix and migrate source
 │   └── verify                      rules, findings and proof
 ├── dev                             working on projects
-│   ├── project   build   test   benchmark
+│   ├── project   build   nix   test   benchmark
 │   ├── realm   repl
 │   └── cli   mcp   lsp
 ├── runtime                         execution and host services
 │   └── process   service   memory   compiler
 └── compute                         optional numerical acceleration
-    └── gpu   ml
+    └── gpu   ml   onnx
 
 datom                               database, query and transactions
 ├── schema   query   transaction   connection   history   migration
@@ -48,8 +48,8 @@ datom                               database, query and transactions
 auth                                identity, sessions and authorization
 └── identity   session   policy   token   audit
 
-loom                                design system and reusable visual designs
-└── tokens   themes   icons   patterns
+ui                                  design system and reusable visual designs
+└── token   paint   controls   kit   motif
 
 enchant                             applications built using the platform
 └── editor   notebook   dashboard   agent
@@ -60,7 +60,7 @@ clojure.*   babashka.*              source compatibility with external ecosystem
 Other independent packages keep their own root if they have their own
 contract, users and release boundary. The tree shows the default browsing
 surface. It does not list every backend, optional package or private helper.
-For instance, ec.ui.web.dom is a child of ec.ui.web only.
+For instance, ec.display.web.reactive is a child of ec.display.web only.
 
 * Where files go
 
@@ -74,11 +74,11 @@ src/ec/concurrent/actor.ec            ec.concurrent.actor
 src/ec/concurrent/supervisor.ec       ec.concurrent.supervisor
 src/ec/code/smell.ec                   ec.code.smell
 src/ec/code/smell/migrate.ec           ec.code.smell.migrate
-src/ec/ui/web/reactive.ec             ec.ui.web.reactive
+src/ec/display/web/reactive.ec        ec.display.web.reactive
 packages/datom/src/datom.ec           datom
 packages/datom/src/datom/storage.ec   datom.storage
 packages/auth/src/auth/policy.ec      auth.policy
-packages/loom/src/loom/themes.ec      loom.themes
+packages/ui/src/ui/controls.bl        ui.controls
 apps/editor/src/enchant/editor.ec     enchant.editor
 compat/clojure/src/clojure/string.ec  clojure.string
 test/                                 mirrors the modules under test
@@ -152,12 +152,12 @@ A module that only forwards names should disappear after migration.
 
 | Current names | Destination | Decision |
 |---------------+-------------+----------|
-| ec.ui.app, ec.ui.live, ec.ui.gui | ec.ui, ec.ui.session, ec.ui.desktop | Route mount/update/stop, shared live state and desktop-only behavior separately. Preserve the live reload entry through migration. |
-| ec.ui.parts, loom.part, loom.parts, loom.ui | ec.ui.components | Single standard catalog and registration API. Move portable base widgets down. Loom supplies optional visual designs with no reverse import. |
-| ec.ui.motifs, loom.motif | ec.ui.patterns, loom.patterns | Promote reusable interactions into the platform. Retain specialized compositions in Loom. Preserve injected keyboard hints. |
-| ec.live-dom, ec.ui.live-dom | ec.ui.web.reactive | Move the implementation to the owning namespace and discard the forwarding file. |
-| live.diff, ec.ui.diff, ec.ui.dom | ec.ui.web.diff, ec.ui.web.dom | Share tree comparison. Keep batch moves and sequential DOM application distinct and test both. |
-| ec.ui.gui, ec.ui.tui, ec.ui.wayland-client | ec.ui.desktop, ec.ui.terminal, ec.ui.desktop.wayland | Name the surface first and isolate platform bindings. |
+| ec.ui.app, ec.ui.live, ec.ui.gui | ec.display, ec.display.session, ec.display.desktop | Route mount/update/stop, shared live state and desktop-only behavior separately. Preserve the live reload entry through migration. |
+| ec.ui.parts, loom.part, loom.parts, loom.ui | ec.display.parts, ui.part, ui.parts, ui.controls | Keep the surface adapter separate from reusable component definitions. |
+| ec.ui.motifs, loom.motif | ec.display.motifs, ui.motif | Surface interaction and reusable compositions respectively. |
+| ec.live-dom, ec.ui.live-dom | ec.display.web.reactive | Move the implementation to the owning namespace and discard the forwarding file. |
+| live.diff, ec.ui.diff, ec.ui.dom | ec.display.diff, ec.display.dom | Share tree comparison. Keep batch moves and sequential DOM application distinct and test both. |
+| ec.ui.gui, ec.ui.tui, ec.ui.wayland-client | ec.display.desktop, ec.display.terminal, ec.display.desktop.wayland | Name the surface first and isolate platform bindings. |
 | ec.cli, ec.app-cli, bl.cli, bl.* commands | ec.dev.cli | One command catalog and dispatcher. Put behavior in its owner. Retire commands whose sole purpose is operating the old VM. |
 | ec.repl.mcp, ec.mcp.server, harness.mcp | ec.dev.mcp | One protocol server and capability registry. REPL and harness register tools through it. |
 | vm.*, bl.realm-lifecycle, ec.realm.host | ec.dev.realm and ec.runtime | Retain supported session and observation behavior. Eliminate VM management tied to OTP instead of mechanically renaming it. |
@@ -175,7 +175,7 @@ the rule engine before attempting stateful families.
   (ui/stop! session))
 
 ;; after
-(ns demo (:require [ec.ui.web.reactive :as page]))
+(ns demo (:require [ec.display.web.reactive :as page]))
 (let [session (page/mount! options)]
   (page/stop! session))
 #+end_example

@@ -548,9 +548,9 @@ A view returns hiccup: nested vectors of `[tag attrs children…]`.
 - **An `:on-*` value is an event term, not a callback** — `[:intent :op {…}]`,
   `[:assign [:draft] "text"]`, `[:navigate "/next"]`, or a vector of them. The
   vector runs in order, and a denied or no-op intent stops it.
-- **A button is a component, not a string of HTML.** `loom.ui` and `loom.box`
+- **A button is a component, not a string of HTML.** `ui.controls` and `ui.box`
   build accessible controls (`(ui/button {:variant :primary :on-click …} "go")`)
-  and read their colors through `loom.token`, so a brand is one value.
+  and read their colors through `ui.token`, so a brand is one value.
 
 `live.hiccup/hiccup->html` renders a tree to a string for the first paint
 (SSR); on updates the same tree is diffed by `live.diff`, and the browser half

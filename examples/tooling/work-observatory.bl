@@ -3,7 +3,7 @@
 ;; This example grants a developer principal because its listener is loopback.
 (ns tooling.work-observatory
   (:require [live.app :as app] [lsp :as editor] [bl.check :as check] [codebase :as index] [bl.dev-source :as quick]
-            [loom.box :as box] [loom.ui :as ui] [loom.token :as token]
+            [ui.box :as box] [ui.controls :as ui] [ui.token :as token]
             [bl.serve :as serve]
             [data.projection :as projection] [proc.work :as work]))
 

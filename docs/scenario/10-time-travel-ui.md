@@ -68,9 +68,9 @@ The scrubber is the spine. Everything else hangs off `:at`.
   conn (per-socket drafts — unused here), **local** map (`:at`, `:playing`,
   `:route`). Scrubbing writes only a local → the pure view re-renders at the new
   coordinate. **No server write to move through time.**
-- Components funnel through `loom.box`, inherit its escape hatches for free
-  (`:style` wins, `data-*`/`aria-*` forwarded), and paint from `loom.token`
-  scale — accessible by default. We compose `loom.ui` + `printflow.kit`, never
+- Components funnel through `ui.box`, inherit its escape hatches for free
+  (`:style` wins, `data-*`/`aria-*` forwarded), and paint from `ui.token`
+  scale — accessible by default. We compose `ui.controls` + `printflow.kit`, never
   raw HTML.
 
 **The rule:** a new interaction is a new closed event term. Only **one** new
@@ -82,7 +82,7 @@ step-by-step without it.
 ## 2. The component vocabulary — `scenario.live`
 
 Twelve components, three bands. Each is a pure `→ hiccup` fn built on
-`loom.box`/`loom.ui`/`printflow.kit`, and each ships as a `^:catalog` demo in
+`ui.box`/`ui.controls`/`printflow.kit`, and each ships as a `^:catalog` demo in
 `catalog/scenario-gallery.bl` (§6) — the vocabulary is a browsable,
 coverage-measured gallery, same discipline as `kit-gallery.bl`.
 

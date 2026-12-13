@@ -17,7 +17,24 @@ cargo build --release --locked --manifest-path enchant-native/Cargo.toml --bin e
 
 Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
 The project manifest is `env.ec`. The default source roots include the
-platform in `src/ec` and Datom, Auth and Loom in `packages/<name>/src`.
+platform in `src/ec` and Datom, Auth and UI in `packages/<name>/src`.
+
+## Build with Nix
+
+After bootstrapping the CLI, run these from the repository root.
+
+```sh
+./bin/ec run scripts/build-package.ec -- .#enchant
+./bin/ec run scripts/build-package.ec -- ecvm-kernel ecvm-busybox
+./bin/ec run scripts/build-package.ec -- .#artifact-platform .#command-executor
+```
+
+The script accepts flake installables and maps the two ECVM guest names to
+attributes in `enchant-native/init/ecvm/guest`. ECVM host code runs on Enchant.
+Each build prints store paths without creating a result symlink. From Enchant,
+call `(ec.dev.nix/build! ".#enchant" {:offline true})` to use cached inputs.
+Nix handles evaluation, building and storage. Building works independently of
+the optional `nix.native` codec for editing Nix source.
 
 ## Find an API
 
@@ -27,11 +44,12 @@ platform in `src/ec` and Datom, Auth and Loom in `packages/<name>/src`.
 | Read files, use sockets or cryptography | `ec.io` |
 | Work with bytes, stores or incremental views | `ec.data` |
 | Coordinate actors and clusters | `ec.concurrent` |
-| Build desktop, terminal or web interfaces | `ec.ui` |
+| Compose buttons, forms and shared components | `ui.controls`, `ui.kit`, `ui.form` |
+| Run desktop, terminal or web interfaces | `ec.display` |
 | Analyze, edit and migrate source | `ec.code` |
 | Test, benchmark or debug | `ec.dev` |
 | Manage processes, memory or compilation | `ec.runtime` |
-| Use accelerators or SIMD | `ec.compute` |
+| Use accelerators, SIMD or [ONNX inference](native/ports/README.md) | `ec.compute` |
 
 Browse namespaces with `ec ask modules ec.io`. Read a function with
 `ec ask doc ec.code.smell/fix-source`. Supply paths to limit the search.
@@ -53,6 +71,18 @@ ec gate --json src
 
 The first command previews changes. For example, `[ec.fs :as fs]` becomes
 `[ec.io.fs :as fs]` and `[deodorant :as s]` becomes `[ec.code.smell :as s]`.
+Smell preserves local aliases when migrating component and display imports.
+
+| Previous import | Current import |
+| --- | --- |
+| `loom.kit`, `loom.parts`, `loom.ui` | `ui.kit`, `ui.parts`, `ui.controls` |
+| `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ec.display`, `ec.display.session`, `ec.display.desktop` |
+| `onnx` | `ec.compute.onnx` |
+
+If you maintain a custom browser region driver, update its literal region
+names to `ui/editable` and `ui/quick-add`. Replace explicit package paths in
+your manifest with `packages/ui/src`.
+
 Smell also rewrites qualified runtime calls. For example, `erlang/self`
 becomes `ec.runtime.process/self`, and `erlang/element` becomes
 `ec.core.tuple/element-at-1` to preserve its index convention. Smell leaves

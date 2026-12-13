@@ -1,8 +1,8 @@
-;; Enchant Standard Library — Self-Describing CLI Spec & Loom TUI Formatter (`ec.dev.cli`).
+;; Enchant Standard Library — Self-Describing CLI Spec & UI TUI Formatter (`ec.dev.cli`).
 ;;
 ;; Single source of truth for `ec` / `enchant-native`:
 ;;   - Declarative Enchant data for every command, group, option, subcommand, and alias
-;;   - Loom Hiccup views rendered via `ec.surface.targets/render-tui` (TTY + NO_COLOR aware)
+;;   - UI Hiccup views rendered via `ec.surface.targets/render-tui` (TTY + NO_COLOR aware)
 ;;   - Deterministic machine-readable JSON schema via `ec.data.json/encode`
 ;;   - Levenshtein typo suggestions & generated roff manual page (`ec(1)`)
 (ns ^:native ec.dev.cli
@@ -609,7 +609,7 @@
    "Use `ec mcp` for the living project realm. With `ec mcp --legacy`, compose Enchant functions in the standalone persistent `repl` tool: `(ec/help)`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/vars [ns])`, `(ec/check file)`, `(ec/verify file true)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/trace)`, and `(ec/remote port expr)`."
    "Discover live before editing (Smalltalk style): inspect live namespaces, vars, values, callers, and proofs inside the persistent REPL."
    "Reload `.ec` changes live with ZERO process restart (`(ec/load path)`, `ec.sys/load-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant-native` rebuilds require restarting."
-   "For live UI apps (`ec.ui.*` running with `--repl-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot \"/tmp/ui.png\"))`."
+   "For live UI apps (`ec.display.*` running with `--repl-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot \"/tmp/ui.png\"))`."
    "Promote verified REPL definitions to source with `(ec/edit ...)` and finish with `(ec/verify file true)` / `ec gate` / `ec test`."])
 
 (def env-vars
@@ -685,7 +685,7 @@
       (str base " <" (:arg opt) ">")
       base)))
 
-;; ── Loom Hiccup Views (rendered via ec.surface.targets/render-tui) ──────────
+;; ── UI Hiccup Views (rendered via ec.surface.targets/render-tui) ──────────
 
 (defn- section-heading [title]
   [:div {:look {:type :heading :tone :warning}} title])
