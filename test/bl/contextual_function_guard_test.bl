@@ -6,7 +6,7 @@
  {:namespace 'client :revision 'current :file "client.bl" :source (str "(ns client) " source)})
 (defn- program [source] (x/program [(unit source)] ['client 'current]))
 (defn- execute [p]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ContextualFunctionGuard." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ContextualFunctionGuard." (ec.runtime.system/unique-id (list :positive))))
   (:node p)))
 (defn- refused [action] (try (action) nil (catch e (:kind (ex-data e)))))
 
@@ -110,7 +110,7 @@
  (let [p (program "(erlang/tuple_size 42)")]
   (is (= :Elixir.ArgumentError
          (try (BeamLisp.AOT/interpret_constructor! (:node p) {} {:guard-failure-ticket :spoofed}) nil
-          (catch e (when (erlang/is_map e) (maps/get :__struct__ e nil)))))))
+          (catch e (when (ec.core.type/map? e) (maps/get :__struct__ e nil)))))))
  (let [p (program "(if 42 :truthy :falsey)")]
   (is (= :truthy (BeamLisp.AOT/interpret_constructor! (:node p) {} {})))
   (is (= :truthy (execute p)))))

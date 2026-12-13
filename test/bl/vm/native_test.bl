@@ -109,12 +109,12 @@
 (deftest a-missing-nif-keeps-callable-stubs
   (let [mod (native/declare "vm.native-test.canonical_missing" "no_such_crate_exists"
                             (list (list "missing-call" 1)))]
-    (is (erlang/function_exported mod :missing_call 1)
+    (is (ec.runtime.invoke/exported? mod :missing_call 1)
         "the host module carries one stub per declared name/arity")
-    (is (not (erlang/function_exported mod :__info__ 1))
+    (is (not (ec.runtime.invoke/exported? mod :__info__ 1))
         "and it is functions-only: synthesized in beam-lisp, not through Elixir")
     (is (= :Elixir.ErlangError
-           (raise-class (fn [] (erlang/apply mod :missing_call (list :value)))))
+           (raise-class (fn [] (ec.runtime.invoke/apply mod :missing_call (list :value)))))
         "calling an unloaded stub raises — the VM overwrites it at load time")
     (is (= false (native/available? "vm.native-test.canonical_missing"))
         "and the capability question answers false, so the layer above picks a fallback")))
@@ -124,7 +124,7 @@
         mod (native/declare ns "datom_fjall" (list (list "fjall-open" 1)))]
     (is (= :Elixir.BeamLisp.Native.My.Cool.Ns mod)
         "the module name is derived from the NAMESPACE — rustler::init! hardcodes it")
-    (is (erlang/function_exported mod :fjall_open 1) "with the stub at the mapped fname")
+    (is (ec.runtime.invoke/exported? mod :fjall_open 1) "with the stub at the mapped fname")
     (is (= false (native/available? ns))
         "the library refuses to load into a namespace it was not built for")))
 
@@ -145,7 +145,7 @@
 (deftest a-namespace-can-call-its-own-nif
   (if (datom.store-fjall/available?)
     (let [path (str (System/tmp_dir!) "/bl_native_rt_"
-                    (erlang/unique_integer (list :positive)) ".fjall")
+                    (ec.runtime.system/unique-id (list :positive)) ".fjall")
           db (datom.store-fjall/fjall-open path)]
       (datom.store-fjall/fjall-put db "k" "v")
       (is (= "v" (datom.store-fjall/fjall-get db "k"))
@@ -158,10 +158,10 @@
   (if (native/available? "datom.store-fjall")
     (let [host :Elixir.BeamLisp.Native.Datom.StoreFjall
           path (str (System/tmp_dir!) "/bl_native_host_"
-                    (erlang/unique_integer (list :positive)) ".fjall")
-          db (erlang/apply host :fjall_open (list path))]
-      (is (= :ok (erlang/apply host :fjall_put (list db "k" "v"))))
-      (is (= "v" (erlang/apply host :fjall_get (list db "k")))
+                    (ec.runtime.system/unique-id (list :positive)) ".fjall")
+          db (ec.runtime.invoke/apply host :fjall_open (list path))]
+      (is (= :ok (ec.runtime.invoke/apply host :fjall_put (list db "k" "v"))))
+      (is (= "v" (ec.runtime.invoke/apply host :fjall_get (list db "k")))
           "the host module the crate names is callable directly — the NIF's own ABI"))
     (is true "skipped: datom_fjall NIF is absent")))
 

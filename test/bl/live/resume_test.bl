@@ -34,11 +34,11 @@
   "A transport that labels what it receives and forwards it to `me` — so a
    test can tell which transport a frame landed on."
   [me label]
-  (erlang/spawn
+  (ec.runtime.process/start
     (fn []
       (loop []
         (receive
-          [tag _] (do (erlang/send me [label tag]) (recur))
+          [tag _] (do (ec.runtime.process/send me [label tag]) (recur))
           (after 3000 nil))))))
 
 (defn- drain-all
@@ -57,7 +57,7 @@
 
 (deftest a-reconnect-resumes-locals-and-ships-the-delta
   (let [conn (fresh-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         a (sink me :a)]
     (datom/transact! conn [{:db/id -1 :task/slug "a" :task/title "First"}])
     (let [pid (start resume-socket {:shared conn :sink a :me "viewer"})]
@@ -70,7 +70,7 @@
       (drain-all)
 
       ;; the transport dies — the session must NOT
-      (erlang/exit a :kill)
+      (ec.runtime.process/exit a :kill)
       (Process/sleep 100)
       (let [st (call pid [:state])]
         (is (= true (not (:attached? st))) "the sink's death detaches the session")
@@ -98,7 +98,7 @@
 
 (deftest a-session-is-never-handed-to-another-principal
   (let [conn (fresh-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         a (sink me :a)
         pid (start resume-socket {:shared conn :sink a :me "viewer"})]
     (Process/sleep 60)
@@ -107,13 +107,13 @@
         "a guessed sid is not a way into someone else's session")
     (is (= true (:attached? (call pid [:state])))
         "the refusal leaves the session exactly as it was")
-    (erlang/exit a :kill)
+    (ec.runtime.process/exit a :kill)
     (Process/sleep 60)
     (drain-all)))
 
 (deftest a-late-down-from-the-old-transport-does-not-detach-the-new-one
   (let [conn (fresh-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         a (sink me :a)
         pid (start resume-socket {:shared conn :sink a :me "viewer"})]
     (Process/sleep 60)
@@ -123,7 +123,7 @@
     (Process/sleep 40)
     (drain-all)
     ;; now the old transport's death is observed — it must be ignored
-    (erlang/exit a :kill)
+    (ec.runtime.process/exit a :kill)
     (Process/sleep 100)
     (is (= true (:attached? (call pid [:state])))
         "only the CURRENT sink's :DOWN detaches")
@@ -131,19 +131,19 @@
 
 (deftest the-grace-window-ends-a-detached-session
   (let [conn (fresh-conn)
-        me (erlang/self)
+        me (ec.runtime.process/self)
         a (sink me :a)
         pid (start resume-socket {:shared conn :sink a :me "viewer" :resume-ms 60000})]
     (Process/sleep 60)
     (drain-all)
     ;; attached: the grace firing is a no-op (it was cancelled or never armed)
-    (erlang/send pid [:live/expire])
+    (ec.runtime.process/send pid [:live/expire])
     (Process/sleep 60)
     (is (= true (:attached? (call pid [:state]))))
     ;; detached: the grace ends the session
-    (erlang/exit a :kill)
+    (ec.runtime.process/exit a :kill)
     (Process/sleep 100)
-    (erlang/send pid [:live/expire])
+    (ec.runtime.process/send pid [:live/expire])
     (Process/sleep 100)
     (is (= false (Process/alive? pid)) "an unattached session stops when its grace expires")
     (drain-all)))

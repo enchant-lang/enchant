@@ -13,8 +13,8 @@
 
 (deftest reclamation-does-not-need-the-cache-it-is-reclaiming
   (let [owner (spawn (fn [] (receive :stop :ok (after 15000 nil))))
-        ref (erlang/monitor :process owner)
-        ticket (erlang/make_ref)]
+        ref (ec.runtime.process/watch :process owner)
+        ticket (ec.runtime.process/make-ref)]
     (try
       (is (pool/register! owner))
       (is (pool/reserve! owner ticket 10000))
@@ -23,7 +23,7 @@
             live-result (under-zero-budget (fn [] (pool/reap!)))]
         (is (= :ok live-result))
         (is (= before (:bytes (pool/stats))) "pressure cannot forget a live owner's credit")
-        (erlang/exit owner :kill)
+        (ec.runtime.process/exit owner :kill)
         (receive [:DOWN actual :process dead why] (is (= ref actual))
                  (after 5000 (assert false "owner did not exit")))
         (let [dead-result (under-zero-budget (fn [] (pool/reap!)))]
@@ -31,5 +31,5 @@
           (is (= (- before pool/OWNER-CHARGE 10000) (:bytes (pool/stats)))
               "the dead owner's metadata and retained value are reclaimed under pressure")))
       (finally
-        (when (Process/alive? owner) (erlang/exit owner :kill))
+        (when (Process/alive? owner) (ec.runtime.process/exit owner :kill))
         (pool/reap!)))))

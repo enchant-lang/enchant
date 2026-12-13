@@ -18,7 +18,7 @@
 (defn- spec [graph version]
  (g/with! graph #(evolve/prepare-spec (g/invoke! graph "bundle.business/spec" [version (:digest graph)]))))
 (defn- own-rows []
- (set (ets/match_object :beam_lisp_code_leases (tuple (tuple :_ (erlang/self) :_) :_))))
+ (set (ets/match_object :beam_lisp_code_leases (tuple (tuple :_ (ec.runtime.process/self) :_) :_))))
 
 (deftest native-control-bundles-check-roles-and-address-only-fixed-native-receivers
  (let [old (graph 1) fresh (graph 2) owner (atom nil) held (atom nil) grant (atom nil)]
@@ -33,9 +33,9 @@
     (reset! owner (g/with! old #(evolve/start! before 7 {:managed true})))
     (reset! grant (g/with! fresh #(BeamLisp.Env/begin_owner_transition! @owner)))
     (let [rows (own-rows) handler (:handler value)
-          mfa (tuple (elem (erlang/fun_info handler :module) 1)
-                     (elem (erlang/fun_info handler :name) 1)
-                     (elem (erlang/fun_info handler :arity) 1))]
+          mfa (tuple (elem (ec.runtime.invoke/function-info handler :module) 1)
+                     (elem (ec.runtime.invoke/function-info handler :name) 1)
+                     (elem (ec.runtime.invoke/function-info handler :arity) 1))]
      (erlang/trace_pattern mfa true (list :call_count))
      (try
       (is (thrown? (g/with! fresh #(BeamLisp.Execution/register-bundle! @grant "proc.evolve/spec" value))))
@@ -53,13 +53,13 @@
       (is (= false (callback/active? @held)))
       (is (not (BeamLisp.Env/retire_module! DEPENDENCY)))
       (is (= {:status :cancelled} (BeamLisp.Execution/invoke! @held [])))
-      (is (= :cancelled (BeamLisp.Execution/prepare-handoff! @held (erlang/self))))
+      (is (= :cancelled (BeamLisp.Execution/prepare-handoff! @held (ec.runtime.process/self))))
       (is (thrown? (BeamLisp.Execution/invoke-bundle! @held @grant 'proc.evolve/prepare [{} 1 []])))
       (is (thrown? (BeamLisp.Execution/invoke-bundle! @held @grant 'arbitrary/evaluator [])))
       (is (thrown? (BeamLisp.Execution/invoke-bundle! @held @grant 'proc.evolve/prepare [])))
       (is (= :pending (:phase (BeamLisp.Env/owner_transition_observation @grant))))
       (is (= 0 (elem (erlang/trace_info mfa :call_count) 1)))
-      (let [fake (tuple :bl_owner_transition (erlang/self) (erlang/make_ref))]
+      (let [fake (tuple :bl_owner_transition (ec.runtime.process/self) (ec.runtime.process/make-ref))]
        (is (= :refused (:status (GenServer/call @owner [:proc.evolve/automatic-prepare fake 1 @held []])))))
       (is (= 1 (:version (evolve/status @owner))))
       (let [result (GenServer/call @owner [:proc.evolve/automatic-prepare @grant 1 @held []] 31000)]

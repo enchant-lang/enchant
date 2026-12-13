@@ -111,10 +111,10 @@
   [pos]
   (if (nil? pos)
     nil
-    {:line (erlang/element 1 pos)
-     :col (erlang/element 2 pos)
-     :file (erlang/element 3 pos)
-     :offset (erlang/element 4 pos)}))
+    {:line (ec.core.tuple/element-at-1 1 pos)
+     :col (ec.core.tuple/element-at-1 2 pos)
+     :file (ec.core.tuple/element-at-1 3 pos)
+     :offset (ec.core.tuple/element-at-1 4 pos)}))
 
 (defn whole
   "The location keys of `at` that are present, as a map. Absent means absent:
@@ -180,7 +180,7 @@
   "A one-key map putting location `at` under `key` — how a diagnostic names a
    SECOND place, the opener a stray closer should have closed."
   [key at]
-  (maps/from_list (list (erlang/list_to_tuple (list key (whole at))))))
+  (maps/from_list (list (ec.core.tuple/from-list (list key (whole at))))))
 
 (defn why-not
   "nil when `d` is a diagnostic this tree can render, else a sentence naming the
@@ -229,7 +229,7 @@
   ; invariant 4 exists to prevent. Measured: this is how the hole was found.
   (let [bad (unknown-keys at (kernel-position-keys-literal))]
     (if (seq bad)
-      (erlang/error (str "not a diagnostic: unknown location keys " (pr-str bad)))
+      (ec.core.condition/error (str "not a diagnostic: unknown location keys " (pr-str bad)))
       (let [d (merge {:diag true
                       :severity severity
                       :kind kind
@@ -241,7 +241,7 @@
           d
           ; A producer bug, and it must not travel disguised as a user-facing
           ; diagnostic: refuse it where the mistake was made.
-          (erlang/error (str "not a diagnostic: " why)))))))
+          (ec.core.condition/error (str "not a diagnostic: " why)))))))
 
 (defn error
   "A failure that stops the work — what a reader or a checker raises."

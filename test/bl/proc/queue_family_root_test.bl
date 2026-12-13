@@ -7,7 +7,7 @@
 (defn kind [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
 (defn directory []
- (let [path (str (System/get_env "HOME") "/tmp/queue-root-" (erlang/unique_integer (list :positive)))]
+ (let [path (str (System/get_env "HOME") "/tmp/queue-root-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! path) path))
 (defn graph [app path version]
  (g/prepare! {:application-id app
@@ -25,12 +25,12 @@
 (defn journal [path] (d/connect-with (fjall/open (str path "/journal.fjall"))))
 
 (deftest genuine-native-journal-enrollment-is-once-and-candidate-inheritance-is-same-scope
- (let [path (directory) app (str "queue-root-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-root-" (ec.runtime.system/unique-id (list :positive)))
        old (graph app path 1) candidate (graph app path 2) c (journal path)]
   (try
    (let [first (conn/creation-evidence! c)
          joined (d/connect-with (:store c)) second (conn/creation-evidence! joined)]
-    (is (= (erlang/self) (get-in first [:custody :owner])))
+    (is (= (ec.runtime.process/self) (get-in first [:custody :owner])))
     (is (nil? (get-in first [:custody :origin])))
     (is (= (:custody first) (:custody second)))
     (is (= (:lifetime first) (:lifetime second))))
@@ -53,7 +53,7 @@
    (finally (d/close! c) (g/retire! old) (g/retire! candidate) (File/rm_rf! path)))))
 
 (deftest same-pid-source-and-cleared-public-context-never-become-native-root-issuer
- (let [path (directory) app (str "queue-source-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-source-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph app path 1) c (journal path)]
   (try
    (is (= :queue-root-native-initializer-required
@@ -69,7 +69,7 @@
    (finally (d/close! c) (g/retire! graph) (File/rm_rf! path)))))
 
 (deftest copied-scope-and-unrelated-connection-inside-root-are-not-journal-authority
- (let [path (directory) app (str "queue-confine-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-confine-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph app path 1) c (journal path)
        other (d/connect-with (fjall/open (str path "/unrelated.fjall")))]
   (try
@@ -82,9 +82,9 @@
    (finally (d/close! other) (d/close! c) (g/retire! graph) (File/rm_rf! path)))))
 
 (deftest another-native-pid-cannot-reenroll-copied-true-journal-receipt
- (let [path (directory) app (str "queue-custody-" (erlang/unique_integer (list :positive)))
-       graph (graph app path 1) c (journal path) parent (erlang/self)
-       child (spawn (fn [] (erlang/send parent [:root-enroll-result (kind #(root/enroll! graph c))])))
+ (let [path (directory) app (str "queue-custody-" (ec.runtime.system/unique-id (list :positive)))
+       graph (graph app path 1) c (journal path) parent (ec.runtime.process/self)
+       child (spawn (fn [] (ec.runtime.process/send parent [:root-enroll-result (kind #(root/enroll! graph c))])))
        monitor (Process/monitor child)]
   (try
    (is (= :queue-root-native-journal-required
@@ -95,7 +95,7 @@
    (finally (d/close! c) (g/retire! graph) (File/rm_rf! path)))))
 
 (deftest stale-native-lifetime-and-post-initializer-enrollment-refuse
- (let [path (directory) app (str "queue-stale-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-stale-" (ec.runtime.system/unique-id (list :positive)))
        old (graph app path 1) initialized (graph app path 2) c (journal path)]
   (try
    (is (= :enrolled (root/enroll! old c)))
@@ -107,7 +107,7 @@
 
 (deftest cross-application-or-root-candidate-does-not-inherit-live-native-journal
  (let [path (directory) other-path (directory)
-       app (str "queue-app-" (erlang/unique_integer (list :positive)))
+       app (str "queue-app-" (ec.runtime.system/unique-id (list :positive)))
        old (graph app path 1) foreign (graph (str app "-foreign") path 1)
        moved (graph app other-path 2) c (journal path)]
   (try
@@ -118,7 +118,7 @@
     (File/rm_rf! path) (File/rm_rf! other-path)))))
 
 (deftest abort-is-only-before-source-entry-and-does-not-close-native-journal
- (let [path (directory) app (str "queue-abort-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-abort-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph app path 1) c (journal path)]
   (try
    (is (= :enrolled (root/enroll! graph c)))
@@ -141,7 +141,7 @@
 
 (deftest nested-symlink-journal-alias-refuses-using-physical-native-path
  (let [path (directory) outside (directory)
-       app (str "queue-alias-" (erlang/unique_integer (list :positive)))
+       app (str "queue-alias-" (ec.runtime.system/unique-id (list :positive)))
        _ (File/mkdir_p! (str path "/nested"))
        _ (File/ln_s! outside (str path "/nested/link"))
        proposal {:application-id app
@@ -159,7 +159,7 @@
    (finally (d/close! c) (g/retire! graph) (File/rm_rf! path) (File/rm_rf! outside)))))
 
 (deftest declared-store-custody-is-exact-and-cross-application-root-cannot-alias
- (let [path (directory) app (str "queue-declared-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-declared-" (ec.runtime.system/unique-id (list :positive)))
        resources {:data-root path :managed-root-journal "journal.fjall" :managed-root-journal-id "journal"
                   :managed-root-store-paths {"journal" "journal.fjall" "mirror" "mirror.fjall"}}
        graph (g/prepare! {:application-id app :resources resources :sources {"declared.fixture" "(ns declared.fixture) (defn value [] true)"}})
@@ -183,7 +183,7 @@
     (g/retire! graph) (g/retire! foreign) (File/rm_rf! path)))))
 
 (deftest reopened-journal-in-same-vm-does-not-overwrite-live-root-incarnation
- (let [path (directory) app (str "queue-recreate-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-recreate-" (ec.runtime.system/unique-id (list :positive)))
        old (graph app path 1) next (graph app path 2) c (journal path) replacement (atom nil)]
   (try
    (is (= :enrolled (root/enroll! old c)))
@@ -199,7 +199,7 @@
     (g/retire! old) (g/retire! next) (File/rm_rf! path)))))
 
 (deftest exact-declared-path-with-foreign-source-creator-is-not-native-root-custody
- (let [path (directory) app (str "queue-foreign-store-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) app (str "queue-foreign-store-" (ec.runtime.system/unique-id (list :positive)))
        resources {:data-root path :managed-root-journal "journal.fjall" :managed-root-journal-id "journal"
                   :managed-root-store-paths {"journal" "journal.fjall" "mirror" "mirror.fjall"}}
        graph (g/prepare! {:application-id app :resources resources :sources {"foreign.store" "(ns foreign.store) (defn value [] true)"}})

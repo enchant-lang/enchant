@@ -9,18 +9,18 @@
   (:require [vm.ca :as ca]))
 
 (defn- fresh-ca []
-  (erlang/apply :code :ensure_loaded (list :public_key))
-  (erlang/apply :persistent_term :erase (list (tuple :vm-ca :root)))
-  (erlang/apply :persistent_term :erase (list (tuple :vm-ca :leaves)))
+  (ec.runtime.invoke/apply :code :ensure_loaded (list :public_key))
+  (ec.runtime.invoke/apply :persistent_term :erase (list (tuple :vm-ca :root)))
+  (ec.runtime.invoke/apply :persistent_term :erase (list (tuple :vm-ca :leaves)))
   (ca/ensure-started))
 
 (defn- cert-of [opts]
-  (erlang/element 2 (some (fn [o] (if (= :cert (erlang/element 1 o)) o nil)) opts)))
+  (ec.core.tuple/element-at-1 2 (some (fn [o] (if (= :cert (ec.core.tuple/element-at-1 1 o)) o nil)) opts)))
 
 (deftest root-is-a-self-signed-ca
   (testing "ensure-started mints a root cert with a PEM the client can trust"
     (let [root (fresh-ca)]
-      (is (> (erlang/byte_size (:cert-der root)) 0))
+      (is (> (ec.str/byte-size (:cert-der root)) 0))
       (is (clojure.string/starts-with? (ca/root-pem) "-----BEGIN CERTIFICATE-----")))))
 
 (deftest a-leaf-verifies-against-the-root
@@ -28,9 +28,9 @@
     (fresh-ca)
     (let [opts (:ok (ca/ssl-opts "web.blueprint.test"))
           leaf (cert-of opts)]
-      (is (= true (erlang/apply :public_key :pkix_is_issuer (list leaf (ca/root-der)))))
-      (is (= :ok (erlang/element 1
-                   (erlang/apply :public_key :pkix_path_validation
+      (is (= true (ec.runtime.invoke/apply :public_key :pkix_is_issuer (list leaf (ca/root-der)))))
+      (is (= :ok (ec.core.tuple/element-at-1 1
+                   (ec.runtime.invoke/apply :public_key :pkix_path_validation
                      (list (ca/root-der) (list leaf) (list)))))))))
 
 (deftest leaves-are-cached
@@ -42,7 +42,7 @@
   (testing "the sni_fun returns a leaf's opts for a handshake name"
     (fresh-ca)
     (let [sf (ca/sni-fun)]
-      (is (erlang/is_list (sf (erlang/binary_to_list "b.test"))))
+      (is (ec.core.type/list? (sf (ec.data.bytes/to-list "b.test"))))
       (is (= :undefined (sf ""))))))
 
 (run-tests)

@@ -14,7 +14,7 @@
 
 (deftest missing-real-callback-code-still-refuses-a-lease
  (let [graph (g/prepare! {:sources {"inventory.callback" "(ns inventory.callback) (def callback (fn [] :available))"}})
-       module (first (filter #(String/starts_with? (erlang/atom_to_binary % :utf8) "Elixir.BeamLisp.Eval.") (:modules graph)))]
+       module (first (filter #(String/starts_with? (ec.data.convert/atom-to-string % :utf8) "Elixir.BeamLisp.Eval.") (:modules graph)))]
   (try
    (is (some? module))
    (is (= :available (g/invoke! graph "inventory.callback/callback" [])))

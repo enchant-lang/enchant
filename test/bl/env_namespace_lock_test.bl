@@ -1,9 +1,9 @@
 (ns env.namespace-lock-test)
 (defn contender-can-enter? [ns]
  (Task/await (Task/async (fn []
-  (let [id (tuple (tuple :bl_namespace_publication ns) (erlang/self))
-        acquired (global/set_lock id (list (erlang/node)) 0)]
-   (when acquired (global/del_lock id (list (erlang/node))))
+  (let [id (tuple (tuple :bl_namespace_publication ns) (ec.runtime.process/self))
+        acquired (global/set_lock id (list (ec.runtime.system/node)) 0)]
+   (when acquired (global/del_lock id (list (ec.runtime.system/node))))
    acquired))) 5000))
 (deftest nested-publication-keeps-the-outer-lock
  (let [ns "navigation.lock.fixture"]
@@ -24,6 +24,6 @@
   (BeamLisp.Env/with_namespace_lock ns
    (fn []
     (let [action (BeamLisp.Env/convey (fn [_]
-                   (erlang/get (tuple :bl_namespace_lock_held ns))))]
+                   (ec.runtime.process/pdict-get (tuple :bl_namespace_lock_held ns))))]
      (is (= :undefined
-       (Task/await (Task/async (fn [] (erlang/apply action (list nil)))) 5000))))))))
+       (Task/await (Task/async (fn [] (ec.runtime.invoke/apply action (list nil)))) 5000))))))))

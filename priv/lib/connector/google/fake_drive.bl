@@ -21,7 +21,7 @@
 (ns connector.google.fake-drive
   (:require [connector.google.gdrive :as gdrive]))
 
-(def ^:private URI (erlang/binary_to_atom "Elixir.URI"))
+(def ^:private URI (ec.data.convert/string-to-atom "Elixir.URI"))
 (def FOLDER "application/vnd.google-apps.folder")
 
 (defn make
@@ -94,7 +94,7 @@
              "modifiedTime" (:modified it) "trashed" (= true (:trashed it))
              "parents" (if (nil? (:parent it)) [] [(:parent it)])}
       (and (not g?) (some? (:content it)))
-        (assoc "md5Checksum" (str "md5-" (erlang/phash2 (:content it) 100000000))
+        (assoc "md5Checksum" (str "md5-" (ec.io.crypto/term-hash (:content it) 100000000))
                "size" (str (count (:content it)))))))
 
 (defn- page [xs token size]
@@ -165,8 +165,8 @@
       (swap! fd update :calls inc)
       (if (pos? (:fail s))
         (do (swap! fd update :fail dec) {:error {:status (:fail-status s) :body "injected"}})
-        (let [u (erlang/apply URI :parse (list url))
-              q (if (nil? (get u :query)) {} (erlang/apply URI :decode_query (list (get u :query))))]
+        (let [u (ec.runtime.invoke/apply URI :parse (list url))
+              q (if (nil? (get u :query)) {} (ec.runtime.invoke/apply URI :decode_query (list (get u :query))))]
           (answer s (get u :path) q))))))
 
 (defn content

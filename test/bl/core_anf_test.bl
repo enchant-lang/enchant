@@ -6,7 +6,7 @@
 (defn- via-runtime [src] (BeamLisp.Compiler/eval_string src))
 (def ctr (atom 0))
 (defn- eval-anf [node]
-  (sc/eval-anf (erlang/binary_to_atom (str "bl_cat_" (swap! ctr inc))) node))
+  (sc/eval-anf (ec.data.convert/string-to-atom (str "bl_cat_" (swap! ctr inc))) node))
 (defn- via-core [src] (eval-anf (compile-anf src)))
 (defn- same? [src] (= (via-runtime src) (via-core src)))
 
@@ -64,6 +64,6 @@
                   (elem res 1)))]
     (sc/reset-fresh!)
     (let [b1 (build)] (sc/reset-fresh!)
-      (let [b2 (build)] (is (= b1 b2)) (is (< 0 (erlang/byte_size b1)))))))
+      (let [b2 (build)] (is (= b1 b2)) (is (< 0 (ec.str/byte-size b1)))))))
 
 (run-tests)

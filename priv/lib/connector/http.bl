@@ -23,8 +23,8 @@
    this so a caller can read `retry-after` (429) and `location` (410) without
    this layer knowing what either means."
   [headers]
-  (into {} (map (fn [p] [(String/downcase (erlang/list_to_binary (elem p 0)))
-                         (erlang/list_to_binary (elem p 1))])
+  (into {} (map (fn [p] [(String/downcase (ec.data.bytes/from-iolist (elem p 0)))
+                         (ec.data.bytes/from-iolist (elem p 1))])
                 (to-list headers))))
 
 (defn- auth-headers
@@ -54,7 +54,7 @@
             status (elem (elem resp 0) 1)
             body (elem resp 2)]
         (if (and (>= status 200) (< status 300))
-          {:ok (erlang/apply :json :decode (list body))}
+          {:ok (ec.runtime.invoke/apply :json :decode (list body))}
           {:error {:status status :body body :headers (headers-map (elem resp 1))}}))
       {:error {:status 0 :body (elem r 1)}})))
 
@@ -77,7 +77,7 @@
             status (elem (elem resp 0) 1)
             b (elem resp 2)]
         (if (and (>= status 200) (< status 300))
-          {:ok (erlang/apply :json :decode (list b))}
+          {:ok (ec.runtime.invoke/apply :json :decode (list b))}
           {:error {:status status :body b}}))
       {:error {:status 0 :body (elem r 1)}})))
 
@@ -102,13 +102,13 @@
             status (elem (elem resp 0) 1)
             headers (elem resp 1)
             body (elem resp 2)
-            hdr (fn [nm] (let [h (first (filter (fn [p] (= nm (String/downcase (erlang/list_to_binary (elem p 0))))) (to-list headers)))]
-                           (if (nil? h) nil (erlang/list_to_binary (elem h 1)))))
+            hdr (fn [nm] (let [h (first (filter (fn [p] (= nm (String/downcase (ec.data.bytes/from-iolist (elem p 0))))) (to-list headers)))]
+                           (if (nil? h) nil (ec.data.bytes/from-iolist (elem h 1)))))
             declared (let [cl (hdr "content-length")] (if (nil? cl) nil (String/to_integer cl)))]
         (cond
           (not (and (>= status 200) (< status 300))) {:error {:status status :body body :headers (headers-map headers)}}
           (and (some? declared) (> declared max-bytes)) {:error {:status status :reason :too-large :size declared}}
-          (> (erlang/byte_size body) max-bytes) {:error {:status status :reason :too-large :size (erlang/byte_size body)}}
+          (> (ec.str/byte-size body) max-bytes) {:error {:status status :reason :too-large :size (ec.str/byte-size body)}}
           :else {:ok body :content-type (hdr "content-type")}))
       {:error {:status 0 :body (elem r 1)}})))
 

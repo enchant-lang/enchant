@@ -1,7 +1,7 @@
 (ns typed.analysis-boundary-test (:require [typed :as types]))
 
 (deftest unknown-syntax-does-not-load-a-provider-or-run-a-transformer
- (let [root (Path/join (System/tmp_dir!) (str "typed-analysis-boundary-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "typed-analysis-boundary-" (ec.runtime.system/unique-id (list :positive))))
        effect (Path/join root "effect")
        provider "typed-analysis-boundary-provider"
        source (str "(ns " provider ") (File/write! " (pr-str effect) " \"init\") "

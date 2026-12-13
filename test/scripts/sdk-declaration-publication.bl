@@ -4,48 +4,48 @@
 (ns sdk-declaration-publication)
 
 (let [root (str (System/get_env "HOME") "/tmp/sdk-declaration-publication-"
-                (erlang/unique_integer (list :positive)) "-" (erlang/system_time :nanosecond))
-      source "(ns sdk.publication.consumer (:require [loom.token :as t])) (defn value [] {:fill (t/color :accent)})"
+                (ec.runtime.system/unique-id (list :positive)) "-" (ec.core.time/system-time :nanosecond))
+      source "(ns sdk.publication.consumer (:require [ui.token :as t])) (defn value [] {:fill (t/color :accent)})"
       compile! (fn [text] (BeamLisp.AOT/compile_source text (list (tuple :output_dir root))))]
  (File/mkdir_p! root)
  (try
-  (let [path (BeamLisp.Loader/source_path "loom.token")]
-   (BeamLisp.AOT/compile_sdk_source! "loom.token" (BeamLisp.Loader/read_source path) path))
-  (assert (= true (BeamLisp.AOT/sdk_unit_compiled? "loom.token")))
-  (assert (= :public (BeamLisp.AOT/sdk_declaration_kind "loom.token" "color")))
-  (assert (= :private (BeamLisp.AOT/sdk_declaration_kind "loom.token" "deep-merge")))
+  (let [path (BeamLisp.Loader/source_path "ui.token")]
+   (BeamLisp.AOT/compile_sdk_source! "ui.token" (BeamLisp.Loader/read_source path) path))
+  (assert (= true (BeamLisp.AOT/sdk_unit_compiled? "ui.token")))
+  (assert (= :public (BeamLisp.AOT/sdk_declaration_kind "ui.token" "color")))
+  (assert (= :private (BeamLisp.AOT/sdk_declaration_kind "ui.token" "deep-merge")))
   (compile! source)
-  (let [parent (erlang/self)
-        pair (erlang/spawn_monitor
+  (let [parent (ec.runtime.process/self)
+        pair (ec.runtime.process/start-monitored
                (fn []
-                (erlang/send parent :publisher-ready)
+                (ec.runtime.process/send parent :publisher-ready)
                 (receive :publish
                  (loop [n 0]
                   (when (< n 20)
                    (compile! (str "(ns sdk.publication.publisher) (defn value [] " n ")"))
                    (recur (inc n))))
-                 (after 5000 (erlang/error :publisher-start-timeout)))
-                (erlang/send parent :publisher-done)))
+                 (after 5000 (ec.core.condition/error :publisher-start-timeout)))
+                (ec.runtime.process/send parent :publisher-done)))
         pid (elem pair 0) monitor (elem pair 1)]
    (try
-    (receive :publisher-ready nil (after 5000 (erlang/error :publisher-not-ready)))
-    (erlang/send pid :publish)
+    (receive :publisher-ready nil (after 5000 (ec.core.condition/error :publisher-not-ready)))
+    (ec.runtime.process/send pid :publish)
     (let [answers (BeamLisp.Loader/with_declaration_snapshot
-                   (fn [] (mapv (fn [_] [(BeamLisp.AOT/sdk_declaration_kind "loom.token" "color")
-                                        (BeamLisp.AOT/sdk_declaration_kind "loom.token" "deep-merge")]) (range 1000))))]
+                   (fn [] (mapv (fn [_] [(BeamLisp.AOT/sdk_declaration_kind "ui.token" "color")
+                                        (BeamLisp.AOT/sdk_declaration_kind "ui.token" "deep-merge")]) (range 1000))))]
      (println {:phase :concurrent-queries :answers (frequencies answers)})
      (assert (every? #(= [:public :private] %) answers)))
-    (receive :publisher-done nil (after 10000 (erlang/error :publisher-not-finished)))
-    (assert (= true (BeamLisp.AOT/sdk_unit_compiled? "loom.token")))
-    (assert (= :public (BeamLisp.AOT/sdk_declaration_kind "loom.token" "color")))
-    (assert (= :private (BeamLisp.AOT/sdk_declaration_kind "loom.token" "deep-merge")))
+    (receive :publisher-done nil (after 10000 (ec.core.condition/error :publisher-not-finished)))
+    (assert (= true (BeamLisp.AOT/sdk_unit_compiled? "ui.token")))
+    (assert (= :public (BeamLisp.AOT/sdk_declaration_kind "ui.token" "color")))
+    (assert (= :private (BeamLisp.AOT/sdk_declaration_kind "ui.token" "deep-merge")))
     (compile! source)
     (let [message (try
-                    (compile! "(ns sdk.publication.denied (:require [loom.token :as t])) (defn value [] t/deep-merge)")
+                    (compile! "(ns sdk.publication.denied (:require [ui.token :as t])) (defn value [] t/deep-merge)")
                     nil (catch error (ex-message error)))]
      (assert (and message (String/contains? message "is not public"))))
     (println {:status :passed :queries 1000 :unrelated-publications 20})
     (finally
-     (erlang/exit pid :shutdown)
+     (ec.runtime.process/exit pid :shutdown)
      (receive (tuple :DOWN monitor :process pid _) nil (after 5000 nil)))))
   (finally (File/rm_rf! root))))

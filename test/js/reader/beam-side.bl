@@ -7,8 +7,8 @@
 (defn canon [x]
   (cond
     (nil? x) "nil"
-    (erlang/is_tuple x) (str "{" (join " " (map canon (erlang/tuple_to_list x))) "}")
-    (erlang/is_list x) (str "(" (join " " (map canon x)) ")")
+    (ec.core.type/tuple? x) (str "{" (join " " (map canon (ec.core.tuple/to-list x))) "}")
+    (ec.core.type/list? x) (str "(" (join " " (map canon x)) ")")
     (vector? x) (str "[" (join " " (map canon x)) "]")
     (map? x) (str "{" (join ", " (sort (map (fn [[k v]] (str (canon k) " " (canon v))) x))) "}")
     ; strings by their codepoints: pr-str's escaping is a printer choice

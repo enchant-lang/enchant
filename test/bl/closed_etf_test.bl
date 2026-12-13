@@ -1,25 +1,25 @@
 (ns closed-etf-test)
 
-(defn- bytes [values] (erlang/list_to_binary (to-list values)))
+(defn- bytes [values] (ec.data.bytes/from-iolist (to-list values)))
 (defn- refusal [f]
  (try (f) nil (catch e (let [data (ex-data e)] [(:kind data) (:reason data)]))))
 
 (deftest finite-native-data-roundtrips-without-a-schema-specific-codec
  (doseq [value [nil false true :existing 0 -200 1.25 18446744073709551616
                 "binary" (list) (list 1 2 3) (list 1000 :existing)
-                (erlang/++ (list 1) :tail) (tuple) (tuple 1 {:key [2 3]})
+                (ec.core.seq/append (list 1) :tail) (tuple) (tuple 1 {:key [2 3]})
                 {:nested (list (tuple :value 4))} [1 2] #{1 2}
-                (erlang/list_to_tuple (Enum/to_list (Range/new 1 300)))]]
-  (let [encoded (erlang/term_to_binary value)]
+                (ec.core.tuple/from-list (Enum/to_list (Range/new 1 300)))]]
+  (let [encoded (ec.data.bytes/term-encode value)]
    (is (= encoded (BeamLisp.CompilerData/check_closed_etf! encoded)))
    (is (= value (BeamLisp.CompilerData/decode_closed_etf! encoded))))))
 
 (deftest runtime-identities-and-functions-refuse-even-inside-data
  (let [calls (atom 0) callback (fn [] (swap! calls inc))]
-  (doseq [value [callback (erlang/self) (erlang/make_ref)
-                 (erlang/make_fun :erlang :abs 1)]]
+  (doseq [value [callback (ec.runtime.process/self) (ec.runtime.process/make-ref)
+                 (ec.runtime.invoke/capture :erlang :abs 1)]]
    (doseq [container [value (tuple :nested value) {:nested [value]} (list 1 value)]]
-    (let [encoded (erlang/term_to_binary container)]
+    (let [encoded (ec.data.bytes/term-encode container)]
      (is (= [:unsafe-external-data :runtime-or-unknown-tag]
             (refusal #(BeamLisp.CompilerData/check_closed_etf! encoded))))
      (is (= [:unsafe-external-data :runtime-or-unknown-tag]
@@ -40,14 +40,14 @@
                   [131 116 255 255 255 255]]]
   (is (= [:unsafe-external-data :node-limit]
          (refusal #(BeamLisp.CompilerData/check_closed_etf! (bytes header))))))
- (let [encoded (erlang/term_to_binary (tuple :one :two))]
+ (let [encoded (ec.data.bytes/term-encode (tuple :one :two))]
   (is (= [:unsafe-external-data :node-limit]
          (refusal #(BeamLisp.CompilerData/check_closed_etf! encoded {:max-nodes 2}))))
   (is (= [:unsafe-external-data :byte-limit]
          (refusal #(BeamLisp.CompilerData/check_closed_etf! encoded {:max-bytes 2})))))
  (is (= [:unsafe-external-data :depth-limit]
         (refusal #(BeamLisp.CompilerData/check_closed_etf!
-                    (erlang/term_to_binary (tuple (tuple (tuple 1)))) {:max-depth 1})))))
+                    (ec.data.bytes/term-encode (tuple (tuple (tuple 1)))) {:max-depth 1})))))
 
 (deftest malformed-trailing-and-truncated-data-refuse
  (doseq [encoded [(bytes []) (bytes [131]) (bytes [130 106])
@@ -59,7 +59,7 @@
         (refusal #(BeamLisp.CompilerData/check_closed_etf! :not-bytes))))
  (is (= [:unsafe-external-data :invalid-limits]
         (refusal #(BeamLisp.CompilerData/check_closed_etf! (bytes [131 106]) {:max-nodes 0}))))
- (let [encoded (erlang/term_to_binary {:key (tuple 1 2 "payload")})]
-  (doseq [length (range (erlang/byte_size encoded))]
+ (let [encoded (ec.data.bytes/term-encode {:key (tuple 1 2 "payload")})]
+  (doseq [length (range (ec.str/byte-size encoded))]
    (is (some? (refusal #(BeamLisp.CompilerData/check_closed_etf!
                         (binary/part encoded 0 length))))))))

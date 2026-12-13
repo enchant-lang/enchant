@@ -22,7 +22,7 @@
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
        sdk (System/fetch_env! "BL_SDK_PRODUCT")
        out (Path/join (System/tmp_dir!)
-             (str "sdk-prelease-image-" (erlang/unique_integer (list :positive))))]
+             (str "sdk-prelease-image-" (ec.runtime.system/unique-id (list :positive))))]
   (try
    (let [[output status] (System/cmd "python3"
                           (list (Path/join root "test/scripts/check_sdk_prelease_publication.py")
@@ -38,7 +38,7 @@
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
        sdk (System/fetch_env! "BL_SDK_PRODUCT")
        out (Path/join (System/tmp_dir!)
-             (str "sdk-source-only-guard-" (erlang/unique_integer (list :positive))))]
+             (str "sdk-source-only-guard-" (ec.runtime.system/unique-id (list :positive))))]
   (try
    (let [[output status] (System/cmd "python3"
                           (list (Path/join root "test/scripts/check_sdk_prelease_publication.py")

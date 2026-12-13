@@ -50,7 +50,7 @@
   (is (= [:ok {:srv nil}] (handle-in "[\"ping\"]"))))
 
 (deftest settlement-frame-is-a-bounded-ordered-session-message
- (let [state {:srv (erlang/self)}]
+ (let [state {:srv (ec.runtime.process/self)}]
   (is (= [:ok state] ((get app/ws-handlers :handle-in) [:text "[\"settle\",\"confirm-1\"]"] state)))
   (is (= "confirm-1" (receive [:"$gen_cast" [:live/settle id]] id (after 1000 :none)))))
  (doseq [payload ["[\"settle\",null]" "[\"settle\",{}]" "[\"settle\",\"\"]" "[\"settle\",\"id\",\"extra\"]"]]
@@ -67,8 +67,8 @@
 
 (deftest navigation-receipt-is-stamped-by-server-not-browser-data
  (diag/with-options {:sink (fn [_] nil) :min-level :info}
-  (let [state {:srv (erlang/self)}
-        started (erlang/monotonic_time :microsecond)]
+  (let [state {:srv (ec.runtime.process/self)}
+        started (ec.core.time/monotonic-time :microsecond)]
    (is (= [:ok state]
           ((get app/ws-handlers :handle-in)
            [:text "[\"event\",[\"navigate\",\"/private-route\"],{\"arrival\":42}]"] state)))
@@ -79,7 +79,7 @@
     (is (= [:navigate "/private-route"] (first receipt)))
     (is (= {:arrival 42} (nth receipt 1)))
     (is (>= arrival started))
-    (is (<= arrival (erlang/monotonic_time :microsecond)))
+    (is (<= arrival (ec.core.time/monotonic-time :microsecond)))
     (is (not= 42 arrival))))))
 
 ;; ── ["remount"] — the client could not apply a patch ─────────────────
@@ -87,6 +87,6 @@
 ;; cast to the session, which ships a fresh mount (live.socket/remount).
 
 (deftest remount-frame-casts-to-the-session
-  (let [state {:srv (erlang/self)}]
+  (let [state {:srv (ec.runtime.process/self)}]
     (is (= [:ok state] ((get app/ws-handlers :handle-in) [:text "[\"remount\"]"] state)))
     (is (= :remount (receive [:"$gen_cast" [:live/remount]] :remount (after 1000 :none))))))

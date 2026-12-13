@@ -91,15 +91,15 @@
 ; its own value and go green.
 
 (deftest sandboxed-is-concurrency-sound
-  (let [me (erlang/self)
+  (let [me (ec.runtime.process/self)
         n 16]
     (doseq [i (range n)]
-      (erlang/spawn
+      (ec.runtime.process/start
         (fn []
           (let [src (str "(ns shared)\n(defn tag [] " i ")\n"
                          "(deftest t (is (= " i " (shared/tag))))\n")
                 r (ward/run-sandboxed (list src))]
-            (erlang/send me [:done i (:ok? r)])))))
+            (ec.runtime.process/send me [:done i (:ok? r)])))))
     ; collect all N results; every one must be green
     (let [oks (map (fn [_]
                      (receive [:done _i ok] ok (after 8000 :timeout)))

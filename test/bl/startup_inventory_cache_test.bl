@@ -26,7 +26,7 @@
    (finally (erlang/trace_pattern trace false (list :local :call_count))))))
 
 (deftest source-validation-compares-bytes-even-with-preserved-mtime
- (let [root (str (System/tmp_dir!) "/startup-inventory-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/startup-inventory-" (ec.runtime.system/unique-id (list :positive)))
        path (str root "/std/probe.bl")
        source "original source"
        proof (tuple {} {"std/probe.bl" (crypto/hash :sha256 source)})]

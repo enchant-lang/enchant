@@ -43,7 +43,7 @@
 (defn- s-has? [s sub] (String/contains? s sub))
 (defn- s-join [sep xs] (join sep (to-list xs)))
 (defn- s-replace [s a b] (String/replace s a b))
-(defn- to-bin [s] (if (erlang/is_binary s) s (erlang/iolist_to_binary s)))
+(defn- to-bin [s] (if (ec.core.type/binary? s) s (ec.data.bytes/from-iolist s)))
 
 (def PREFERRED 80)
 (def FALLBACK 7777)
@@ -61,11 +61,11 @@
 ;; ── transport abstraction: one algorithm, plain gen_tcp or ssl ──────────────
 
 (defn- x-recv [tls s ms]
-  (if tls (erlang/apply :ssl :recv (list s 0 ms)) (erlang/apply :gen_tcp :recv (list s 0 ms))))
+  (if tls (ec.runtime.invoke/apply :ssl :recv (list s 0 ms)) (ec.runtime.invoke/apply :gen_tcp :recv (list s 0 ms))))
 (defn- x-send [tls s d]
-  (if tls (erlang/apply :ssl :send (list s d)) (erlang/apply :gen_tcp :send (list s d))))
+  (if tls (ec.runtime.invoke/apply :ssl :send (list s d)) (ec.runtime.invoke/apply :gen_tcp :send (list s d))))
 (defn- x-close [tls s]
-  (if tls (erlang/apply :ssl :close (list s)) (erlang/apply :gen_tcp :close (list s))))
+  (if tls (ec.runtime.invoke/apply :ssl :close (list s)) (ec.runtime.invoke/apply :gen_tcp :close (list s))))
 
 ;; ── head reading (carry the body already in flight) ─────────────────────────
 
@@ -76,17 +76,17 @@
   [tls s]
   (loop [acc ""]
     (cond
-      (> (erlang/byte_size acc) HEAD-LIMIT) {:error :head_too_large}
+      (> (ec.str/byte-size acc) HEAD-LIMIT) {:error :head_too_large}
       :else
-      (let [m (erlang/apply :binary :match (list acc "\r\n\r\n"))]
-        (if (and (erlang/is_tuple m) (= 2 (erlang/tuple_size m)))
+      (let [m (ec.runtime.invoke/apply :binary :match (list acc "\r\n\r\n"))]
+        (if (and (ec.core.type/tuple? m) (= 2 (ec.core.tuple/size m)))
           (let [pos (elem m 0) len (+ pos 4)]
-            {:ok (erlang/apply :binary :part (list acc 0 len))
-             :rest (erlang/apply :binary :part (list acc len (- (erlang/byte_size acc) len)))})
+            {:ok (ec.runtime.invoke/apply :binary :part (list acc 0 len))
+             :rest (ec.runtime.invoke/apply :binary :part (list acc len (- (ec.str/byte-size acc) len)))})
           (let [r (x-recv tls s 10000)]
-            (if (and (erlang/is_tuple r) (= :ok (elem r 0)))
+            (if (and (ec.core.type/tuple? r) (= :ok (elem r 0)))
               (recur (str acc (elem r 1)))
-              {:error (if (erlang/is_tuple r) (elem r 1) r)})))))))
+              {:error (if (ec.core.type/tuple? r) (elem r 1) r)})))))))
 
 ;; ── head parsing ────────────────────────────────────────────────────────────
 
@@ -175,17 +175,17 @@
    every interface), then v6-only. {:ok sock} | {:error reason}."
   [port]
   (let [opts (to-list [:binary (tuple :packet :raw) (tuple :active false) (tuple :nodelay true)])
-        r (erlang/apply :gen_tcp :connect (list (tuple 127 0 0 1) port opts CONNECT-TIMEOUT))]
+        r (ec.runtime.invoke/apply :gen_tcp :connect (list (tuple 127 0 0 1) port opts CONNECT-TIMEOUT))]
     (if (= :ok (elem r 0))
       {:ok (elem r 1)}
-      (let [r6 (erlang/apply :gen_tcp :connect
+      (let [r6 (ec.runtime.invoke/apply :gen_tcp :connect
                  (list (tuple 0 0 0 0 0 0 0 1) port (to-list (cons :inet6 opts)) CONNECT-TIMEOUT))]
         (if (= :ok (elem r6 0)) {:ok (elem r6 1)} {:error (elem r6 1)})))))
 
 (defn- arm [tls s]
   (if tls
-    (erlang/apply :ssl :setopts (list s (to-list [(tuple :active :once)])))
-    (erlang/apply :inet :setopts (list s (to-list [(tuple :active :once)])))))
+    (ec.runtime.invoke/apply :ssl :setopts (list s (to-list [(tuple :active :once)])))
+    (ec.runtime.invoke/apply :inet :setopts (list s (to-list [(tuple :active :once)])))))
 
 (defn- pump
   "One process, both directions, active:once on each socket so a close on EITHER
@@ -240,14 +240,14 @@
   (let [resp (str "HTTP/1.1 " status " " (reason-phrase status) "\r\n"
                   "content-type: text/html; charset=utf-8\r\n"
                   MARKER ": beam-lisp\r\n"
-                  "content-length: " (erlang/byte_size (to-bin body)) "\r\n"
+                  "content-length: " (ec.str/byte-size (to-bin body)) "\r\n"
                   "connection: close\r\n\r\n" body)]
     (x-send tls s resp)
     (x-close tls s)))
 
 (defn- send-body [tls s status ct body]
   (x-send tls s (str "HTTP/1.1 " status "\r\ncontent-type: " ct
-                     "\r\ncontent-length: " (erlang/byte_size (to-bin body))
+                     "\r\ncontent-length: " (ec.str/byte-size (to-bin body))
                      "\r\nconnection: close\r\n\r\n" body))
   (x-close tls s))
 
@@ -275,7 +275,7 @@
                       (str "<tr><td><code>" (esc (get c :name)) "</code></td>"
                            "<td><a href=\"http://" (esc host) "/\">" (esc host) "</a></td>"
                            "<td><code>" (get c :port) "</code></td>"
-                           "<td>" (esc (erlang/apply :filename :basename (list (get c :root)))) "</td></tr>")))
+                           "<td>" (esc (ec.runtime.invoke/apply :filename :basename (list (get c :root)))) "</td></tr>")))
                   rs))
            "</tbody></table>"))))
 
@@ -302,8 +302,8 @@
       (send-body false client "404 Not Found" "text/plain" (refusal host))
       (do
         (x-send false client "HTTP/1.1 200 Connection Established\r\n\r\n")
-        (let [hr (erlang/apply :ssl :handshake (list client (ca-opts host) 15000))]
-          (if (and (erlang/is_tuple hr) (= :ok (elem hr 0)))
+        (let [hr (ec.runtime.invoke/apply :ssl :handshake (list client (ca-opts host) 15000))]
+          (if (and (ec.core.type/tuple? hr) (= :ok (elem hr 0)))
             (let [h (elem hr 1) hd (read-head true h)]
               (if (contains? hd :ok)
                 (splice true h claim (proxy-head (:ok hd)) (:rest hd))
@@ -338,22 +338,22 @@
         (if (= method "CONNECT")
           (handle-connect client target)
           (route client head (:rest hd) gw-port)))
-      (erlang/apply :gen_tcp :close (list client)))))
+      (ec.runtime.invoke/apply :gen_tcp :close (list client)))))
 
 ;; ── accepting ───────────────────────────────────────────────────────────────
 
 (defn- accept-loop [lsock gw-port]
-  (let [ar (erlang/apply :gen_tcp :accept (list lsock :infinity))]
+  (let [ar (ec.runtime.invoke/apply :gen_tcp :accept (list lsock :infinity))]
     (cond
-      (and (erlang/is_tuple ar) (= :ok (elem ar 0)))
+      (and (ec.core.type/tuple? ar) (= :ok (elem ar 0)))
       (let [client (elem ar 1)
             ;; hand the socket to the handler BEFORE it reads: active messages go
             ;; to the controlling process, which accept leaves as this acceptor.
-            handler (spawn (fn [] (receive [:go s] (handle s gw-port) (after 5000 (erlang/apply :gen_tcp :close (list client))))))]
-        (erlang/apply :gen_tcp :controlling_process (list client handler))
-        (erlang/send handler [:go client])
+            handler (spawn (fn [] (receive [:go s] (handle s gw-port) (after 5000 (ec.runtime.invoke/apply :gen_tcp :close (list client))))))]
+        (ec.runtime.invoke/apply :gen_tcp :controlling_process (list client handler))
+        (ec.runtime.process/send handler [:go client])
         (accept-loop lsock gw-port))
-      (and (erlang/is_tuple ar) (= :closed (elem ar 1))) :ok
+      (and (ec.core.type/tuple? ar) (= :closed (elem ar 1))) :ok
       :else (accept-loop lsock gw-port))))
 
 ;; ── binding ─────────────────────────────────────────────────────────────────
@@ -363,11 +363,11 @@
             (tuple :nodelay true) (tuple :reuseaddr true)]))
 
 (defn- bind-one [port]
-  (erlang/apply :gen_tcp :listen
+  (ec.runtime.invoke/apply :gen_tcp :listen
     (list port (to-list (cons (tuple :ip (tuple 127 0 0 1)) (sock-opts))))))
 
 (defn- bind-v6 [port]
-  (erlang/apply :gen_tcp :listen
+  (ec.runtime.invoke/apply :gen_tcp :listen
     (list port (to-list (cons (tuple :ip (tuple 0 0 0 0 0 0 0 1)) (cons :inet6 (sock-opts)))))))
 
 (defn- bind-all
@@ -377,7 +377,7 @@
   (let [r (bind-one port)]
     (if (= :ok (elem r 0))
       (let [v4 (elem r 1)
-            sn (erlang/apply :inet :sockname (list v4))
+            sn (ec.runtime.invoke/apply :inet :sockname (list v4))
             actual (if (= :ok (elem sn 0)) (elem (elem sn 1) 1) port)
             r6 (bind-v6 actual)
             socks (if (= :ok (elem r6 0)) (list v4 (elem r6 1)) (list v4))]
@@ -414,12 +414,12 @@
   (let [path (endpoint-path)]
     (when path
       (let [tmp (str path ".tmp")
-            ep {:pid (erlang/list_to_integer (erlang/apply :os :getpid (list)))
+            ep {:pid (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list)))
                 :port port
-                :started-at (erlang/system_time :second)}]
-        (File/write! tmp (erlang/term_to_binary ep))
+                :started-at (ec.core.time/system-time :second)}]
+        (File/write! tmp (ec.data.bytes/term-encode ep))
         (File/chmod tmp 384)
-        (erlang/apply :file :rename (list (erlang/binary_to_list tmp) (erlang/binary_to_list path)))))))
+        (ec.runtime.invoke/apply :file :rename (list (ec.data.bytes/to-list tmp) (ec.data.bytes/to-list path)))))))
 
 (defn endpoint
   "The endpoint of a LIVE gateway: {:ok {:pid :port :started-at}} or :error.
@@ -430,7 +430,7 @@
     (if (nil? path)
       :error
       (let [r (try (File/read! path) (catch e nil))]
-        (if (or (nil? r) (not (erlang/is_binary r)))
+        (if (or (nil? r) (not (ec.core.type/binary? r)))
           :error
           (let [ep (try (BeamLisp.Env/decode_data_term! r) (catch e nil))]
             (if (and (map? ep) (contains? ep :pid))
@@ -446,7 +446,7 @@
    answers for itself (persistent_term); otherwise the endpoint file does."
   []
   (if (not (nil? (Process/whereis OWNER)))
-    (erlang/apply :persistent_term :get (list PT-PORT nil))
+    (ec.runtime.invoke/apply :persistent_term :get (list PT-PORT nil))
     (let [e (endpoint)] (if (contains? e :ok) (get (:ok e) :port) nil))))
 
 (defn stop
@@ -456,17 +456,17 @@
   (let [e (endpoint)]
     (if (contains? e :ok)
       (let [pid (get (:ok e) :pid)]
-        (erlang/apply :os :cmd (list (erlang/binary_to_list (str "kill -TERM " pid))))
+        (ec.runtime.invoke/apply :os :cmd (list (ec.data.bytes/to-list (str "kill -TERM " pid))))
         (loop [t 5000]
           (cond (<= t 0) {:error :still_running}
-                (ports/alive-pid? pid) (do (erlang/apply :timer :sleep (list 50)) (recur (- t 50)))
+                (ports/alive-pid? pid) (do (ec.runtime.invoke/apply :timer :sleep (list 50)) (recur (- t 50)))
                 :else :ok)))
       :ok)))
 
 ;; ── port-80 probe (does a URL need its port shown?) ─────────────────────────
 
 (defn- gateway-answer? [head]
-  (and (erlang/is_binary head)
+  (and (ec.core.type/binary? head)
        (s-has? (s-down head) (str MARKER ":"))))
 
 (defn answer-on?
@@ -474,15 +474,15 @@
    :closed. One loopback connect, one head read for the marker header."
   [port]
   (let [opts (to-list [:binary (tuple :packet :raw) (tuple :active false)])
-        r (erlang/apply :gen_tcp :connect (list (tuple 127 0 0 1) port opts PROBE-TIMEOUT))]
+        r (ec.runtime.invoke/apply :gen_tcp :connect (list (tuple 127 0 0 1) port opts PROBE-TIMEOUT))]
     (if (= :ok (elem r 0))
       (let [sock (elem r 1)]
-        (erlang/apply :gen_tcp :send (list sock "GET / HTTP/1.1\r\nhost: gateway-probe\r\nconnection: close\r\n\r\n"))
-        (let [rr (erlang/apply :gen_tcp :recv (list sock 0 PROBE-TIMEOUT))
-              ans (if (and (erlang/is_tuple rr) (= :ok (elem rr 0)))
+        (ec.runtime.invoke/apply :gen_tcp :send (list sock "GET / HTTP/1.1\r\nhost: gateway-probe\r\nconnection: close\r\n\r\n"))
+        (let [rr (ec.runtime.invoke/apply :gen_tcp :recv (list sock 0 PROBE-TIMEOUT))
+              ans (if (and (ec.core.type/tuple? rr) (= :ok (elem rr 0)))
                     (if (gateway-answer? (elem rr 1)) :ours :other)
                     :other)]
-          (erlang/apply :gen_tcp :close (list sock))
+          (ec.runtime.invoke/apply :gen_tcp :close (list sock))
           ans))
       :closed)))
 
@@ -558,8 +558,8 @@
    run, and the decision can be observed without a process."
   [f]
   (if (nil? f)
-    (erlang/apply :persistent_term :erase (list STARTER-KEY))
-    (erlang/apply :persistent_term :put (list STARTER-KEY f)))
+    (ec.runtime.invoke/apply :persistent_term :erase (list STARTER-KEY))
+    (ec.runtime.invoke/apply :persistent_term :put (list STARTER-KEY f)))
   :ok)
 
 (defn- detached-start [bin]
@@ -575,7 +575,7 @@
   (let [bin (command)
         d (lazy-start-decision hosts (not (nil? (port))) (gateway-disabled?) (some? bin))]
     (when (= :start d)
-      ((erlang/apply :persistent_term :get (list STARTER-KEY detached-start)) bin))
+      ((ec.runtime.invoke/apply :persistent_term :get (list STARTER-KEY detached-start)) bin))
     d))
 
 (defn log-path
@@ -592,8 +592,8 @@
   (let [bin (System/get_env "BL_BIN")]
     (if (and (string? bin) (not= bin ""))
       bin
-      (let [f (erlang/apply :os :find_executable (list (erlang/binary_to_list "bl")))]
-        (if (erlang/is_list f) (erlang/list_to_binary f) nil)))))
+      (let [f (ec.runtime.invoke/apply :os :find_executable (list (ec.data.bytes/to-list "bl")))]
+        (if (ec.core.type/list? f) (ec.data.bytes/from-iolist f) nil)))))
 
 ;; ── run (the foreground gateway process) ────────────────────────────────────
 
@@ -612,19 +612,19 @@
        (let [ep (:ok (endpoint))]
          {:error (str "a gateway is already up on port " (get ep :port) " (pid " (get ep :pid)
                       ") — `bl vm stop gateway` first, or run one on an ephemeral port with --port 0")})
-       (let [r (if (and (erlang/is_integer want) (> want 0)) (listen-pinned want)
+       (let [r (if (and (ec.core.type/integer? want) (> want 0)) (listen-pinned want)
                  (if (= want 0) (bind-all 0) (listen-unpinned)))]
          (if (contains? r :error)
            r
            (let [lsocks (:ok r) gw-port (:port r)]
-             (erlang/apply :ssl :start (list))
+             (ec.runtime.invoke/apply :ssl :start (list))
              (ca/ensure-started)
              ;; register as THE gateway of this node; a prior ephemeral one (a
              ;; test) may still hold the name, so replace it.
              (when (not (nil? (Process/whereis OWNER)))
-               (erlang/apply :erlang :unregister (list OWNER)))
-             (erlang/register OWNER (erlang/self))
-             (erlang/apply :persistent_term :put (list PT-PORT gw-port))
+               (ec.runtime.invoke/apply :ec.runtime.process :unregister (list OWNER)))
+             (ec.runtime.process/register OWNER (ec.runtime.process/self))
+             (ec.runtime.invoke/apply :persistent_term :put (list PT-PORT gw-port))
              (when (not= want 0)
                (write-endpoint gw-port)
                ;; the gateway is a VM in its own right (role :gateway): the
@@ -635,7 +635,7 @@
              (println (str "  pac  http://127.0.0.1:" gw-port "/bl.pac"
                            "   root http://127.0.0.1:" gw-port "/bl-ca.crt"))
              (doseq [ls lsocks] (spawn (fn [] (accept-loop ls gw-port))))
-             (erlang/apply :timer :sleep (list :infinity)))))))))
+             (ec.runtime.invoke/apply :timer :sleep (list :infinity)))))))))
 
 (defn- route-summary []
   (let [rs (routes)]

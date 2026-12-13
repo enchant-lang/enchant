@@ -68,9 +68,9 @@
   [path]
   (into {}
     (map (fn [t]
-           (let [entry (erlang/element 2 t)]
-             [(erlang/element 1 t)
-              [(erlang/element 3 entry) (erlang/element 8 entry)]]))
+           (let [entry (ec.core.tuple/element-at-1 2 t)]
+             [(ec.core.tuple/element-at-1 1 t)
+              [(ec.core.tuple/element-at-1 3 entry) (ec.core.tuple/element-at-1 8 entry)]]))
          (Enum/to_list (elem (Code/eval_file path) 0)))))
 
 (deftest bl-lock-names-the-same-deps-with-the-same-digests-as-mix-lock
@@ -85,7 +85,7 @@
                       (let [sha (second (get bl name))]
                         (and (string? (first (get bl name)))
                              (not= "" (first (get bl name)))
-                             (= 64 (erlang/byte_size sha)))))
+                             (= 64 (ec.str/byte-size sha)))))
                     (keys bl)))))))
 
 (deftest every-entry-names-a-source-this-tree-can-act-on

@@ -19,17 +19,17 @@
   (when-not (and (map? options)
                  (every? #{:path :application :resolve-uid :handler :concurrency :request-ms :max-frame-bytes :socket-mode} (keys o))
                  (string? path) (String/valid? path) (= path (Path/expand path))
-                 (<= 1 (erlang/byte_size path) 107) (not (String/contains? path (erlang/list_to_binary (list 0))))
-                 (string? (:application o)) (<= 1 (erlang/byte_size (:application o)) 128)
+                 (<= 1 (ec.str/byte-size path) 107) (not (String/contains? path (ec.data.bytes/from-iolist (list 0))))
+                 (string? (:application o)) (<= 1 (ec.str/byte-size (:application o)) 128)
                  (BeamLisp.Ns.Rt/invocable? (:resolve-uid o) 1) (BeamLisp.Ns.Rt/invocable? (:handler o) 1)
-                 (erlang/is_integer (:concurrency o)) (<= 1 (:concurrency o) 64)
-                 (erlang/is_integer (:request-ms o)) (<= 1 (:request-ms o) 60000)
-                 (erlang/is_integer (:max-frame-bytes o)) (<= 128 (:max-frame-bytes o) 1048576)
+                 (ec.core.type/integer? (:concurrency o)) (<= 1 (:concurrency o) 64)
+                 (ec.core.type/integer? (:request-ms o)) (<= 1 (:request-ms o) 60000)
+                 (ec.core.type/integer? (:max-frame-bytes o)) (<= 128 (:max-frame-bytes o) 1048576)
                  (contains? #{384 432} (:socket-mode o)))
    (refuse :rpc/invalid-options))
   (let [parent (File/stat! (Path/dirname path))]
    (when-not (and (= :directory (:type parent)) (= (:uid parent) (:uid (File/stat! "/proc/self")))
-                  (= 0 (erlang/band (:mode parent) 18)))
+                  (= 0 (ec.core.number/bit-and (:mode parent) 18)))
     (refuse :rpc/unsafe-endpoint-directory))) o))
 (defn- envelope [value] {:protocol protocol :value value})
 (defn- error-envelope [category] {:protocol protocol :error category})
@@ -38,7 +38,7 @@
   (when-not (pos? left) (refuse :rpc/expired)) left))
 (defn- connection! [socket o]
  (try
-  (let [token (admission/token (erlang/self) (:request-ms o))
+  (let [token (admission/token (ec.runtime.process/self) (:request-ms o))
         deadline (:deadline-ms token)
         reply
         (try
@@ -63,14 +63,14 @@
   (finally (gen_tcp/close socket))))
 
 (defserver connection-worker
- (init [o] (Process/flag :trap_exit true) (erlang/send (erlang/self) :accept) (ok o))
+ (init [o] (Process/flag :trap_exit true) (ec.runtime.process/send (ec.runtime.process/self) :accept) (ok o))
  (handle-info :accept [o]
   (let [accepted (gen_tcp/accept (:listener o) 1000)]
    (cond
     (= :ok (elem accepted 0))
-     (do (connection! (elem accepted 1) o) (erlang/send (erlang/self) :accept) (noreply o))
+     (do (connection! (elem accepted 1) o) (ec.runtime.process/send (ec.runtime.process/self) :accept) (noreply o))
     (= :timeout (elem accepted 1))
-     (do (erlang/send (erlang/self) :accept) (noreply o))
+     (do (ec.runtime.process/send (ec.runtime.process/self) :accept) (noreply o))
     (= :closed (elem accepted 1)) (stop :normal o)
     :else (stop :accept-failed o)))))
 
@@ -80,7 +80,7 @@
   (try
    (let [existing (stamp path)]
     (when existing
-     (when-not (and (= 49152 (erlang/band (:mode existing) 61440))
+     (when-not (and (= 49152 (ec.core.number/bit-and (:mode existing) 61440))
                      (= (:uid existing) (:uid (File/stat! "/proc/self")))
                      (= :dead (net/probe path))) (refuse :rpc/endpoint-unverified))
      (File/rm! path))
@@ -153,9 +153,9 @@
   (admission/check!)
   (let [timeout (:timeout-ms options 3000) maximum (:max-frame-bytes options 65536)]
    (when-not (and (map? options) (every? #{:timeout-ms :max-frame-bytes} (keys options))
-                  (erlang/is_integer timeout) (<= 1 timeout 60000)
-                  (erlang/is_integer maximum) (<= 128 maximum 1048576)
-                  (string? path) (= path (Path/expand path)) (<= 1 (erlang/byte_size path) 107))
+                  (ec.core.type/integer? timeout) (<= 1 timeout 60000)
+                  (ec.core.type/integer? maximum) (<= 128 maximum 1048576)
+                  (string? path) (= path (Path/expand path)) (<= 1 (ec.str/byte-size path) 107))
     (refuse :rpc/invalid-options))
   (let [now (System/monotonic_time :millisecond)
         deadline (min (+ now timeout) (or (:deadline-ms (Process/get :bl_admission)) (+ now timeout)))

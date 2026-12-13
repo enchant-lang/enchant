@@ -48,23 +48,6 @@ impl ArithOp {
             ArithOp::Neq => "neq",
         }
     }
-
-    pub fn erlang_bif(self) -> &'static str {
-        match self {
-            ArithOp::Add => "+",
-            ArithOp::Sub => "-",
-            ArithOp::Mul => "*",
-            ArithOp::Div => "/",
-            ArithOp::Quot => "div",
-            ArithOp::Rem => "rem",
-            ArithOp::Lt => "<",
-            ArithOp::Le => "=<",
-            ArithOp::Gt => ">",
-            ArithOp::Ge => ">=",
-            ArithOp::Eq => "==",
-            ArithOp::Neq => "/=",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -755,7 +738,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 _ => {
-                    // Check for M/f remote host call (e.g. erlang/hd, maps/get, BeamLisp.Env/lookup)
+                    // Check for M/f remote host call (e.g. ec.core.seq/first, maps/get, BeamLisp.Env/lookup)
                     if let Some(slash) = hname.find('/') {
                         if slash > 0 && slash + 1 < hname.len() {
                             let ns_part = &hname[..slash];

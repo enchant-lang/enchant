@@ -62,10 +62,10 @@
 (println "the context:  x : int,  + : int → int → int")
 (println "the question: what can fill the hole? (expected: int)")
 
-(def t0 (erlang/monotonic_time :millisecond))
+(def t0 (ec.core.time/monotonic-time :millisecond))
 (def candidates
   (mk/run 3 e (typeo env (list (list '+ 1) e) 'int)))
-(def t1 (erlang/monotonic_time :millisecond))
+(def t1 (ec.core.time/monotonic-time :millisecond))
 
 (println (str "answers [" (- t1 t0) " ms]:"))
 (doall (map (fn [c] (println (str "  ((+ 1) " (pr-str c) ")")))

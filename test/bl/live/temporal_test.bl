@@ -27,9 +27,9 @@
   (try
    (is (:armed? (temporal/status armed)))
    (is (not (:armed? (temporal/status paused))))
-   (is (= false (erlang/read_timer timer)))
+   (is (= false (ec.runtime.timer/remaining timer)))
    (is (= paused (temporal/deadline! paused ticket true)))
-   (is (nil? (:pending (temporal/clock-changed! paused (erlang/make_ref) true))))
+   (is (nil? (:pending (temporal/clock-changed! paused (ec.runtime.process/make-ref) true))))
    (let [denied (temporal/rearm! armed (+ (clock/now c) 60000) false)]
     (is (nil? (:deadline denied)))
     (is (not (:armed? (temporal/status denied)))))

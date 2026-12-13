@@ -6,7 +6,7 @@
    directory it then deletes, and `code:which` would name that directory."
   []
  (or (System/get_env "BL_SEED_UNIT_MEMBERS_TEST_EBIN")
-     (Path/dirname (erlang/list_to_binary (code/which :Elixir.BeamLisp.Ns.Rt)))))
+     (Path/dirname (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp.Ns.Rt)))))
 
 (defn- inventory []
  (let [ebin (producer-ebin)
@@ -21,7 +21,7 @@
  (let [chunks (beam_lib/chunks bytes (list :attributes))
        attrs (Keyword/get (elem (elem chunks 1) 1) :attributes)
        value (Keyword/get attrs key)]
-  (if (and (erlang/is_list value) (= 1 (erlang/length value))) (erlang/hd value) value)))
+  (if (and (ec.core.type/list? value) (= 1 (ec.core.seq/count value))) (ec.core.seq/first value) value)))
 
 (defn- refusal [action]
  (try (action) nil (catch error (ex-message error))))

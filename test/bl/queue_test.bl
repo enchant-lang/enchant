@@ -113,7 +113,7 @@
 (deftest an-enqueued-job-outlives-the-queue-process
   (let [s (start larder nil {})]
     (Process/sleep 30)
-    (erlang/exit s :kill)
+    (ec.runtime.process/exit s :kill)
     (Process/sleep 60)
     (is (nil? (Process/whereis :bl-queue/larder)) "the queue was killed, not asked to stop"))
   (let [j (queue/enqueue! :larder {:order/room "101" :order/item :breakfast})]

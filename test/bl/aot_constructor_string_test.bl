@@ -16,7 +16,7 @@
  (is (= :constructor-machine-refused (refusal (fn [] (prefix (String/duplicate "x" 65537) "x")))))
  (is (= :constructor-machine-refused (refusal (fn [] (prefix "x" (String/duplicate "x" 65537)))))))
 (deftest prefix-support-does-not-admit-arbitrary-native-effects
- (let [path (Path/join (System/tmp_dir!) (str "constructor-prefix-never-write-" (erlang/unique_integer (list :positive))))
+ (let [path (Path/join (System/tmp_dir!) (str "constructor-prefix-never-write-" (ec.runtime.system/unique-id (list :positive))))
        effect {:op :remote :mod :Elixir.File :fun :write!
                :args [{:op :lit :val path} {:op :lit :val "unexpected"}]}]
   (is (not (File/exists? path)))

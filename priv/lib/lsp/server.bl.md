@@ -77,7 +77,7 @@ input.
                     (cond
                       (eof? body) :eof
                       (not (string? body)) :eof
-                      (< (erlang/byte_size body) want) :eof
+                      (< (ec.str/byte-size body) want) :eof
                       :else (try {:msg (bl.json/decode body)}
                                   (catch _e {:error :bad-json}))))
                   (catch _e {:error :bad-content-length}))))
@@ -111,7 +111,7 @@ allowed to end the process.
   ;; translatable (`{:no_translation, :unicode, :latin1}` on any multi-byte
   ;; body). Latin1 makes the device byte-transparent in both directions: one
   ;; read byte is one binary byte, and one written byte is emitted as-is.
-  (io/setopts :standard_io (list (erlang/list_to_tuple (list :encoding :latin1))))
+  (io/setopts :standard_io (list (ec.core.tuple/from-list (list :encoding :latin1))))
   (loop [state (rpc/initial-state)]
     (let [fr (read-frame)]
       (cond

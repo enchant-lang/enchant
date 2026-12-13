@@ -17,14 +17,14 @@
   (ec.val/lazy-seq? x))
 
 (defn sleep [ms]
-  (ec.proc/sleep ms))
+  (ec.runtime.process/sleep ms))
 
 (defn temp-filename []
-  (str "/tmp/enchant_cts_" (ec.time/monotonic) ".tmp"))
+  (str "/tmp/enchant_cts_" (ec.core.time/monotonic) ".tmp"))
 
 (defn delete-file [path]
-  (when (ec.fs/exists? path)
-    (ec.fs/rm path))
+  (when (ec.io.fs/exists? path)
+    (ec.io.fs/rm path))
   true)
 
 (defmacro with-temp-file [[sym] & body]

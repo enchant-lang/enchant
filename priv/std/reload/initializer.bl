@@ -11,7 +11,7 @@
             (throw (ex-info "Initializer expansion exceeds its bound" {:kind :initializer-analysis-budget}))))
           (invoke [clause args locals active depth]
            (let [params (or (:params clause) (:pats clause))
-                 names (mapv (fn [_] (str "initializer_arg_" (erlang/unique_integer (list :positive)))) args)
+                 names (mapv (fn [_] (str "initializer_arg_" (ec.runtime.system/unique-id (list :positive)))) args)
                  bound (reduce (fn [out [param argument]]
                                 (if (= :fn (:op argument)) (assoc out (:name param) argument)
                                  (dissoc out (:name param)))) locals (map (fn [param arg] [param arg]) params args))
@@ -102,7 +102,7 @@
            (cond
             (map? value) (walk value locals active depth)
             (vector? value) (mapv #(parts % locals active depth) value)
-            (erlang/is_list value) (to-list (mapv #(parts % locals active depth) value))
+            (ec.core.type/list? value) (to-list (mapv #(parts % locals active depth) value))
             :else value))
           (walk [n locals active depth]
            (spend! depth)

@@ -10,7 +10,7 @@
   (assert (= 1 (count forms)))
   (let [position (BeamLisp.FormMeta/meta (first forms))
         text (String/slice source (:offset position) (- (:end-offset position) (:offset position)))
-        suffix (str (erlang/unique_integer (list :positive)))]
+        suffix (str (ec.runtime.system/unique-id (list :positive)))]
    (assert (= 2 (count (String/split text before))))
    (BeamLisp.Env/with_env scope
     #(mapv (fn [mutant?]
@@ -37,7 +37,7 @@
          [copied historical] (private-probes scope "proc.message-domain" "with-environment"
                               "(with! graph enter)" "(enter)")
          inspect #(do (BeamLisp.Env/assert_execution_context!)
-                    {:status :admitted :module (elem (erlang/fun_info (:callback record) :module) 1)})
+                    {:status :admitted :module (elem (ec.runtime.invoke/function-info (:callback record) :module) 1)})
          call (fn [probe action] (BeamLisp.Ns.Rt/invoke probe (list (:environment record) action)))]
     (let [entered (atom 0)]
      (is (= :invalid_native_context
@@ -62,7 +62,7 @@
             (original-error #(call probe (fn []
               (is (= 1 (:registrations (g/evidence graph))))
               (is (= graph (BeamLisp.Env/execution_origin)))
-              (erlang/error :message-proof-unexpected-fault))))))
+              (ec.core.condition/error :message-proof-unexpected-fault))))))
      (is (= previous (BeamLisp.Env/capture)))
      (is (= :admitted (:status (call probe inspect)))))
     (is (= 0 (:registrations (g/evidence graph))))

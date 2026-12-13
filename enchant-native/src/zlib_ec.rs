@@ -1,5 +1,5 @@
 //! Pure-Rust, 0-external-crate RFC 1950 (zlib), RFC 1951 (DEFLATE), and RFC 1952 (gzip)
-//! compression and decompression for Enchant (`ec.bytes/{zlib-compress,zlib-uncompress,gzip,gunzip}`).
+//! compression and decompression for Enchant (`ec.data.bytes/{zlib-compress,zlib-uncompress,gzip,gunzip}`).
 
 fn adler32(data: &[u8]) -> u32 {
     const MOD: u32 = 65521;

@@ -24,7 +24,7 @@
    (finally (clock/unlisten! a)))))
 (deftest system-clock-keeps-ordinary-contract
  (let [c (clock/system)]
-  (is (erlang/is_integer (clock/now c)))
+  (is (ec.core.type/integer? (clock/now c)))
   (is (clock/realtime? c))
   (is (nil? (clock/listen! c)))
   (is (= :ok (clock/unlisten! c)))))

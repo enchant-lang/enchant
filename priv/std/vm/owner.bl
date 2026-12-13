@@ -60,7 +60,7 @@
   (start)
   ;; `:since` is when it joined, in unix seconds: the BEAM keeps no start time per
   ;; process, and `bl realm members` shows how long each member has run
-  (reg/register REGISTRY pid {:vm vm :role role :since (erlang/system_time :second)})
+  (reg/register REGISTRY pid {:vm vm :role role :since (ec.core.time/system-time :second)})
   pid)
 
 (defn spawn
@@ -121,8 +121,8 @@
   [rows]
   (let [deadline (+ (System/monotonic_time :millisecond) 5000)
         pending (mapv (fn [row]
-                       (let [pid (:pid row) ref (erlang/monitor :process pid)]
-                         (erlang/send pid [:vm-service-stop (erlang/self) ref])
+                       (let [pid (:pid row) ref (ec.runtime.process/watch :process pid)]
+                         (ec.runtime.process/send pid [:vm-service-stop (ec.runtime.process/self) ref])
                          [pid ref]))
                      (filter (fn [row] (= :service (:role row))) rows))]
     (doseq [[pid ref] pending]
@@ -133,7 +133,7 @@
                    (after (max 0 (- deadline (System/monotonic_time :millisecond))) :timeout))
           [:DOWN seen :process observed _] :when (and (= ref seen) (= pid observed)) :ok
           (after left :timeout)))
-      (erlang/demonitor ref (list :flush)))))
+      (ec.runtime.process/unwatch ref (list :flush)))))
 
 (defn halt
   "Stop services gracefully (bounded to five seconds), then tear down every
@@ -144,5 +144,5 @@
   [vm]
   (let [rows (members vm) pids (mapv :pid rows)]
     (stop-services! rows)
-    (doseq [p pids] (erlang/exit p :kill))
+    (doseq [p pids] (ec.runtime.process/exit p :kill))
     {:halted (core/count pids)}))

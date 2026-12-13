@@ -2,7 +2,7 @@
  (:require [vm.service :as service] [vm.manager :as manager] [vm.owner :as owner] [vm.scope :as scope]))
 
 (defn fixture [f]
- (let [id (str "service-test-" (erlang/unique_integer (list :positive)))]
+ (let [id (str "service-test-" (ec.runtime.system/unique-id (list :positive)))]
   (manager/start)
   (manager/ensure {:id id})
   (try (f id) (finally (manager/drain id)))))
@@ -39,16 +39,16 @@
 (deftest lost-caller-does-not-cancel-owned-startup
  (fixture
   (fn [id]
-   (let [parent (erlang/self)
+   (let [parent (ec.runtime.process/self)
          client (spawn
           (fn [] (service/acquire id :slow {}
-           (fn [] (erlang/send parent [:initializing (erlang/self)])
+           (fn [] (ec.runtime.process/send parent [:initializing (ec.runtime.process/self)])
             (receive :continue :ready)) (fn [_] nil))))]
     (receive [:initializing pid]
      (do
-      (erlang/exit client :kill)
+      (ec.runtime.process/exit client :kill)
       (is (Process/alive? pid))
-      (erlang/send pid :continue)
+      (ec.runtime.process/send pid :continue)
       (let [r (service/acquire id :slow {} (fn [] :duplicate) (fn [_] nil))]
        (is (= pid (:pid r)))
        (is (= :ready (:value r)))
@@ -57,9 +57,9 @@
 (deftest competing-callers-await-one-startup
  (fixture
   (fn [id]
-   (let [parent (erlang/self) starts (atom 0)
+   (let [parent (ec.runtime.process/self) starts (atom 0)
          init (fn [] (swap! starts inc) (Process/sleep 50) :ready)
-         clients (mapv (fn [_] (spawn (fn [] (erlang/send parent
+         clients (mapv (fn [_] (spawn (fn [] (ec.runtime.process/send parent
                    [:acquired (service/acquire id :world {} init (fn [_] nil))])))) (range 8))
          results (mapv (fn [_] (receive [:acquired r] r (after 10000 :timeout))) clients)]
     (is (every? map? results))
@@ -71,8 +71,8 @@
  (fixture
   (fn [id]
    (let [r (service/acquire id :world {} (fn [] :first) (fn [_] nil))
-         ref (erlang/monitor :process (:pid r))]
-    (erlang/exit (:pid r) :kill)
+         ref (ec.runtime.process/watch :process (:pid r))]
+    (ec.runtime.process/exit (:pid r) :kill)
     (receive [:DOWN seen :process _ _] :when (= ref seen) :ok)
     (let [next (service/acquire id :world {} (fn [] :next) (fn [_] nil))]
      (is (= :next (:value next)))
@@ -108,7 +108,7 @@
    (is (nil? (service/lookup id :missing)))
    (let [r (service/acquire id :operations {} (fn [] {:count (atom 0)}) (fn [_] nil))]
     (is (= (:pid r) (:pid (service/lookup id :operations))))
-    (is (= (:pid r) (service/apply! (:pid r) (fn [_] (erlang/self)))))
+    (is (= (:pid r) (service/apply! (:pid r) (fn [_] (ec.runtime.process/self)))))
     (is (= 1 (service/apply! (:pid r) (fn [value] (swap! (:count value) inc)))))
     (is (= :refused (try (service/apply! (:pid r) (fn [_] (throw (ex-info "refused" {})))) :wrong (catch _ :refused))))
     (is (= 1 @(:count (:value (service/lookup id :operations)))))
@@ -119,19 +119,19 @@
 (deftest dead-queued-callers-cannot-start-an-owned-operation
  (fixture
   (fn [id]
-   (let [parent (erlang/self) r (service/acquire id :queue {} (fn [] nil) (fn [_] nil))
+   (let [parent (ec.runtime.process/self) r (service/acquire id :queue {} (fn [] nil) (fn [_] nil))
          first (spawn (fn [] (service/apply! (:pid r)
-                  (fn [_] (erlang/send parent :blocked) (receive :continue :ok)))))]
+                  (fn [_] (ec.runtime.process/send parent :blocked) (receive :continue :ok)))))]
     (receive :blocked :ok)
-    (let [queued (spawn (fn [] (service/apply! (:pid r) (fn [_] (erlang/send parent :wrong)))))
+    (let [queued (spawn (fn [] (service/apply! (:pid r) (fn [_] (ec.runtime.process/send parent :wrong)))))
           deadline (+ (System/monotonic_time :millisecond) 10000)]
      (loop []
-      (when (and (= 0 (elem (erlang/process_info (:pid r) :message_queue_len) 1))
+      (when (and (= 0 (elem (ec.runtime.process/info (:pid r) :message_queue_len) 1))
                  (< (System/monotonic_time :millisecond) deadline)) (Process/sleep 1) (recur)))
-     (let [ref (erlang/monitor :process queued)]
-      (erlang/exit queued :kill)
+     (let [ref (ec.runtime.process/watch :process queued)]
+      (ec.runtime.process/exit queued :kill)
       (receive [:DOWN seen :process _ _] :when (= ref seen) :ok))
-     (erlang/send (:pid r) :continue)
+     (ec.runtime.process/send (:pid r) :continue)
      (is (= :still-ready (service/apply! (:pid r) (fn [_] :still-ready))))
      (is (= :not-run (receive :wrong :wrong (after 20 :not-run))))
      (service/stop! (:pid r)))))))

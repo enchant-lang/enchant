@@ -28,10 +28,10 @@
 
 (ns host.z3_port.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (let [d (str (System/tmp_dir!) "/bl_host_z3_port_" (erlang/unique_integer (list :positive)))]
+  (let [d (str (System/tmp_dir!) "/bl_host_z3_port_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! d)
     d))
 
@@ -45,7 +45,7 @@
 
 (defn- load-pinned! [mod path]
   (do (drop! mod)
-      (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+      (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       mod))
 
 (defn- compile-probe!
@@ -68,11 +68,11 @@
     p))
 
 (defn- open-port! [exe args]
-  (erlang/open_port (erlang/list_to_tuple (list :spawn_executable exe))
+  (ec.runtime.process/open-port (ec.core.tuple/from-list (list :spawn_executable exe))
                     (list :binary :stream :use_stdio (t2 :args args))))
 
 (defn- close! [p]
-  (try (do (erlang/port_close p) :ok)
+  (try (do (ec.runtime.process/port-close p) :ok)
        (catch _e :ok)))
 
 (defn- outcome
@@ -171,10 +171,10 @@
   (testing "every live export is exported by the probe at the same arity"
     (let [dir (tmp-dir)]
       (compile-probe! dir)
-      (let [live-x (erlang/apply live :module_info (list :exports))
+      (let [live-x (ec.runtime.invoke/apply live :module_info (list :exports))
             want (Enum/sort (Enum/reject live-x
-                              (fn [e] (erlang/== :__info__ (erlang/element 1 e)))))
-            got (Enum/sort (erlang/apply probe-mod :module_info (list :exports)))
+                              (fn [e] (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e)))))
+            got (Enum/sort (ec.runtime.invoke/apply probe-mod :module_info (list :exports)))
             extra (Enum/sort (Enum/reject got (fn [e] (Enum/member? want e))))]
         ; nothing the live module offered is lost, arity for arity
         (is (every? (fn [e] (Enum/member? got e)) want)
@@ -188,8 +188,8 @@
         ; functions-only beam does not synthesize (that arrives with
         ; `:struct_fields`/`:macro_exports`, neither of which applies here).
         (is (not (Enum/member? want (t2 :__info__ 1))))
-        (is (not (erlang/function_exported live :__info__ 1)))
-        (is (not (erlang/function_exported probe-mod :__info__ 1)))
+        (is (not (ec.runtime.invoke/exported? live :__info__ 1)))
+        (is (not (ec.runtime.invoke/exported? probe-mod :__info__ 1)))
         (File/rm_rf! dir)))))
 
 ; ── the protocol, answer for answer and byte for byte ────────────────────
@@ -201,15 +201,15 @@
   [mod exe log]
   (let [p (open-port! exe (list log))]
     (try
-      (let [r1 (erlang/apply mod :raw_check (list p "(assert (> x 0))\n" false))
+      (let [r1 (ec.runtime.invoke/apply mod :raw_check (list p "(assert (> x 0))\n" false))
             ; the caller's own (check-sat) must be stripped, or z3 answers twice
-            r2 (erlang/apply mod :raw_check
+            r2 (ec.runtime.invoke/apply mod :raw_check
                   (list p "(declare-const y Int)\n(assert (= y 1))\n(check-sat)" true))
-            r3 (erlang/apply mod :raw_command (list p "(push 1)"))
-            r4 (erlang/apply mod :raw_check_here
+            r3 (ec.runtime.invoke/apply mod :raw_command (list p "(push 1)"))
+            r4 (ec.runtime.invoke/apply mod :raw_check_here
                   (list p {:assume (list "a" "b") :core? false :model? false}))
-            r5 (erlang/apply mod :raw_check_here3 (list p (list "a") false true))
-            r6 (erlang/apply mod :raw_scoped (list p "(assert (= x 2))" true))]
+            r5 (ec.runtime.invoke/apply mod :raw_check_here3 (list p (list "a") false true))
+            r6 (ec.runtime.invoke/apply mod :raw_scoped (list p "(assert (= x 2))" true))]
         (Process/sleep 150)
         (list r1 r2 r3 r4 r5 r6))
       (finally (close! p)))))
@@ -254,10 +254,10 @@
   [mod exe log]
   (let [p (open-port! exe (list log))]
     (try
-      (let [r1 (erlang/apply mod :raw_check (list p "(assert false)\n" false))
-            r2 (erlang/apply mod :raw_check_here
+      (let [r1 (ec.runtime.invoke/apply mod :raw_check (list p "(assert false)\n" false))
+            r2 (ec.runtime.invoke/apply mod :raw_check_here
                   (list p {:assume (list) :core? true :model? false}))
-            r3 (erlang/apply mod :raw_scoped (list p "(assert false)" false))]
+            r3 (ec.runtime.invoke/apply mod :raw_scoped (list p "(assert false)" false))]
         (Process/sleep 150)
         (list r1 r2 r3))
       (finally (close! p)))))
@@ -284,10 +284,10 @@
   [mod exe log]
   (let [p (open-port! exe (list log))]
     (try
-      (let [r1 (erlang/apply mod :raw_check (list p "(assert hard)\n" false))
+      (let [r1 (ec.runtime.invoke/apply mod :raw_check (list p "(assert hard)\n" false))
             ; a decided verdict never asks for a reason (no round trip)
-            r2 (erlang/apply mod :raw_reason (list p "sat" ""))
-            r3 (erlang/apply mod :raw_reason (list p "unknown" ""))]
+            r2 (ec.runtime.invoke/apply mod :raw_reason (list p "sat" ""))
+            r3 (ec.runtime.invoke/apply mod :raw_reason (list p "unknown" ""))]
         (Process/sleep 150)
         (list r1 r2 r3))
       (finally (close! p)))))
@@ -318,7 +318,7 @@
   [mod exe log]
   (let [p (open-port! exe (list log))]
     (try
-      (let [r (erlang/apply mod :raw_command (list p "(oops)"))]
+      (let [r (ec.runtime.invoke/apply mod :raw_command (list p "(oops)"))]
         (Process/sleep 150)
         r)
       (finally (close! p)))))
@@ -343,10 +343,10 @@
   ;; separate fresh conversations rather than reusing the failed query stream.
   (let [query-port (open-port! exe (list)) command-port (open-port! exe (list))]
     (try
-      (list (outcome (fn [] (erlang/apply mod :raw_check (list query-port "(assert true)" false))))
-            (outcome (fn [] (erlang/apply mod :raw_command (list command-port "(reset)"))))
-            (erlang/apply mod :alive? (list query-port))
-            (erlang/apply mod :alive? (list command-port)))
+      (list (outcome (fn [] (ec.runtime.invoke/apply mod :raw_check (list query-port "(assert true)" false))))
+            (outcome (fn [] (ec.runtime.invoke/apply mod :raw_command (list command-port "(reset)"))))
+            (ec.runtime.invoke/apply mod :alive? (list query-port))
+            (ec.runtime.invoke/apply mod :alive? (list command-port)))
       (finally (close! query-port) (close! command-port)))))
 
 (deftest a-silent-solver-hits-the-read-deadline
@@ -368,9 +368,9 @@
   [mod p]
   (loop [n 0]
     (cond
-      (not (erlang/apply mod :alive? (list p))) true
-      (erlang/> n 100) false
-      :else (do (Process/sleep 20) (recur (erlang/+ n 1))))))
+      (not (ec.runtime.invoke/apply mod :alive? (list p))) true
+      (ec.core.compare/> n 100) false
+      :else (do (Process/sleep 20) (recur (ec.core.number/+ n 1))))))
 
 (defn- dead-child-run
   [mod exe _log]
@@ -378,11 +378,11 @@
         dead (await-dead mod p)]
     (try
       (list dead
-            (erlang/apply mod :alive? (list p))
+            (ec.runtime.invoke/apply mod :alive? (list p))
             ; a closed port refuses the write — the honest report, not a hang
-            (outcome (fn [] (erlang/apply mod :raw_check (list p "(assert true)" false))))
-            (erlang/apply mod :close (list p))
-            (erlang/apply mod :alive? (list p)))
+            (outcome (fn [] (ec.runtime.invoke/apply mod :raw_check (list p "(assert true)" false))))
+            (ec.runtime.invoke/apply mod :close (list p))
+            (ec.runtime.invoke/apply mod :alive? (list p)))
       (finally (close! p)))))
 
 (deftest a-child-that-exits-leaves-a-closed-port
@@ -396,16 +396,16 @@
         (is (= (:probe r) (:live r))))
       ; alive?/close on a live port, and alive? on a non-port
       (let [p (open-port! (or (System/find_executable "cat") "/usr/bin/cat") (list))]
-        (is (erlang/apply probe-mod :alive? (list p)))
-        (is (= (erlang/apply probe-mod :alive? (list p))
-               (erlang/apply live :alive? (list p))))
-        (is (= (erlang/apply probe-mod :close (list p)) :ok))
-        (is (= (erlang/apply probe-mod :alive? (list p)) false))
-        (is (= (erlang/apply probe-mod :close (list p)) :ok)
+        (is (ec.runtime.invoke/apply probe-mod :alive? (list p)))
+        (is (= (ec.runtime.invoke/apply probe-mod :alive? (list p))
+               (ec.runtime.invoke/apply live :alive? (list p))))
+        (is (= (ec.runtime.invoke/apply probe-mod :close (list p)) :ok))
+        (is (= (ec.runtime.invoke/apply probe-mod :alive? (list p)) false))
+        (is (= (ec.runtime.invoke/apply probe-mod :close (list p)) :ok)
             "closing an already-closed port is idempotent")
-        (is (= (erlang/apply probe-mod :alive? (list 42))
-               (erlang/apply live :alive? (list 42))))
-        (is (= (erlang/apply probe-mod :alive? (list 42)) false)))
+        (is (= (ec.runtime.invoke/apply probe-mod :alive? (list 42))
+               (ec.runtime.invoke/apply live :alive? (list 42))))
+        (is (= (ec.runtime.invoke/apply probe-mod :alive? (list 42)) false)))
       (File/rm_rf! dir))))
 
 ; ── resolution, the env pin, and the read-timeout knob ───────────────────
@@ -414,19 +414,19 @@
   (testing "default resolution opens the repo's pinned z3 and answers a real query"
     (let [dir (tmp-dir)]
       (compile-probe! dir)
-      (let [rp (erlang/apply probe-mod :open_port (list))
-            rl (erlang/apply live :open_port (list))]
-        (is (erlang/== :ok (erlang/element 1 rp)))
-        (is (erlang/== :ok (erlang/element 1 rl)))
-        (is (erlang/is_port (erlang/element 2 rp)))
-        (let [a (erlang/apply probe-mod :raw_check
-                  (list (erlang/element 2 rp) "(declare-const x Int)\n(assert (= x 3))" true))
-              b (erlang/apply live :raw_check
-                  (list (erlang/element 2 rl) "(declare-const x Int)\n(assert (= x 3))" true))]
-          (is (= "sat" (erlang/map_get :status a)))
+      (let [rp (ec.runtime.invoke/apply probe-mod :open_port (list))
+            rl (ec.runtime.invoke/apply live :open_port (list))]
+        (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 rp)))
+        (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 rl)))
+        (is (ec.core.type/port? (ec.core.tuple/element-at-1 2 rp)))
+        (let [a (ec.runtime.invoke/apply probe-mod :raw_check
+                  (list (ec.core.tuple/element-at-1 2 rp) "(declare-const x Int)\n(assert (= x 3))" true))
+              b (ec.runtime.invoke/apply live :raw_check
+                  (list (ec.core.tuple/element-at-1 2 rl) "(declare-const x Int)\n(assert (= x 3))" true))]
+          (is (= "sat" (ec.core.map/lookup :status a)))
           (is (= a b)))
-        (is (= (erlang/apply probe-mod :close (list (erlang/element 2 rp))) :ok))
-        (is (= (erlang/apply live :close (list (erlang/element 2 rl))) :ok)))
+        (is (= (ec.runtime.invoke/apply probe-mod :close (list (ec.core.tuple/element-at-1 2 rp))) :ok))
+        (is (= (ec.runtime.invoke/apply live :close (list (ec.core.tuple/element-at-1 2 rl))) :ok)))
       (File/rm_rf! dir))))
 
 (deftest beam_lisp-z3-pins-another-artifact
@@ -436,23 +436,23 @@
       (compile-probe! dir)
       (with-env "BEAM_LISP_Z3" fake
         (fn []
-          (let [rp (erlang/apply probe-mod :open_port (list))
-                rl (erlang/apply live :open_port (list))]
-            (is (erlang/== :ok (erlang/element 1 rp)))
-            (is (erlang/== :ok (erlang/element 1 rl)))
+          (let [rp (ec.runtime.invoke/apply probe-mod :open_port (list))
+                rl (ec.runtime.invoke/apply live :open_port (list))]
+            (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 rp)))
+            (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 rl)))
             ; the FAKE answers `sat` even for `(assert false)` — the ONLY way to
             ; tell this apart is where the port points
-            (let [a (erlang/apply probe-mod :raw_check
-                      (list (erlang/element 2 rp) "(assert false)\n" false))
-                  b (erlang/apply live :raw_check
-                      (list (erlang/element 2 rl) "(assert false)\n" false))]
+            (let [a (ec.runtime.invoke/apply probe-mod :raw_check
+                      (list (ec.core.tuple/element-at-1 2 rp) "(assert false)\n" false))
+                  b (ec.runtime.invoke/apply live :raw_check
+                      (list (ec.core.tuple/element-at-1 2 rl) "(assert false)\n" false))]
               (is (= {:status "sat" :model nil} a))
               (is (= a b))
-              (is (= "sat" (erlang/map_get :status a))))
-            (erlang/apply probe-mod :close (list (erlang/element 2 rp)))
-            (erlang/apply live :close (list (erlang/element 2 rl))))))
+              (is (= "sat" (ec.core.map/lookup :status a))))
+            (ec.runtime.invoke/apply probe-mod :close (list (ec.core.tuple/element-at-1 2 rp)))
+            (ec.runtime.invoke/apply live :close (list (ec.core.tuple/element-at-1 2 rl))))))
       ; the env pin is gone again: the default still resolves the pinned artifact
-      (is (erlang/== :ok (erlang/element 1 (erlang/apply probe-mod :open_port (list)))))
+      (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 (ec.runtime.invoke/apply probe-mod :open_port (list)))))
       (File/rm_rf! dir))))
 
 ; ── the absent-solver diagnostic ────────────────────────────────────────
@@ -476,7 +476,7 @@
   "The diagnostic as an `outcome`: `[:value msg]` when it builds, `[:raise …]`
    when it does not — so a raised builder is asserted, never allowed to abort."
   [mod]
-  (outcome (fn [] (erlang/apply mod :missing_solver_message (list)))))
+  (outcome (fn [] (ec.runtime.invoke/apply mod :missing_solver_message (list)))))
 
 (defn- candidate-block
   [paths]
@@ -487,7 +487,7 @@
     (let [dir (tmp-dir)]
       (compile-probe! dir)
       (let [r (diagnostic probe-mod)]
-        (is (erlang/== :value (first r))
+        (is (ec.core.compare/equivalent? :value (first r))
             (str "missing_solver_message/0 returns a value, got " (pr-str r)))
         (let [msg (second r)]
           (is (string? msg))
@@ -512,7 +512,7 @@
       (without-env "BEAM_LISP_Z3"
         (fn []
           (let [msg (second (diagnostic probe-mod))
-                paths (erlang/apply probe-mod :candidate_paths (list))]
+                paths (ec.runtime.invoke/apply probe-mod :candidate_paths (list))]
             (is (= (str "bundled z3 not found. Looked (in order) at:\n"
                         (candidate-block paths)
                         "\nrun: bl install z3   (or set BEAM_LISP_Z3=/path/to/z3)")
@@ -528,8 +528,8 @@
         (with-env "BEAM_LISP_Z3" pinned
           (fn []
             (let [msg (second (diagnostic probe-mod))
-                  paths (erlang/apply probe-mod :candidate_paths (list))]
-              (is (erlang/== pinned (Enum/at paths 0))
+                  paths (ec.runtime.invoke/apply probe-mod :candidate_paths (list))]
+              (is (ec.core.compare/equivalent? pinned (Enum/at paths 0))
                   "an explicit BEAM_LISP_Z3 is the first candidate, missing or not")
               (is (String/starts_with?
                     msg (str "bundled z3 not found. Looked (in order) at:\n  - " pinned "\n"))
@@ -538,11 +538,11 @@
       (let [pinned "/nonexistent/bl-missing-solver-test/z3"]
         (with-env "BEAM_LISP_Z3" pinned
           (fn []
-            (let [r (erlang/apply probe-mod :open_port (list))]
-              (is (erlang/== :ok (erlang/element 1 r))
+            (let [r (ec.runtime.invoke/apply probe-mod :open_port (list))]
+              (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r))
                   "a missing explicit pin does not break resolution of the bundle")
-              (when (erlang/== :ok (erlang/element 1 r))
-                (erlang/apply probe-mod :close (list (erlang/element 2 r))))))))
+              (when (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r))
+                (ec.runtime.invoke/apply probe-mod :close (list (ec.core.tuple/element-at-1 2 r))))))))
       (File/rm_rf! dir))))
 
 (deftest env-ms-and-read-timeout-parity
@@ -552,25 +552,25 @@
       (doseq [v ["5000" "0" "-3" "abc" "12x" "" " 7" "7 "]]
         (with-env "BL_Z3_READ_TIMEOUT" v
           (fn []
-            (is (= (erlang/apply live :read_timeout (list))
-                   (erlang/apply probe-mod :read_timeout (list)))
+            (is (= (ec.runtime.invoke/apply live :read_timeout (list))
+                   (ec.runtime.invoke/apply probe-mod :read_timeout (list)))
                 (str "read_timeout parity for " (pr-str v))))))
       (is (= 5000 (with-env "BL_Z3_READ_TIMEOUT" "5000"
-                     (fn [] (erlang/apply probe-mod :read_timeout (list))))))
+                     (fn [] (ec.runtime.invoke/apply probe-mod :read_timeout (list))))))
       (is (= 20000 (with-env "BL_Z3_READ_TIMEOUT" "0"
-                      (fn [] (erlang/apply probe-mod :read_timeout (list))))))
+                      (fn [] (ec.runtime.invoke/apply probe-mod :read_timeout (list))))))
       (is (= 20000 (with-env "BL_Z3_READ_TIMEOUT" "-3"
-                      (fn [] (erlang/apply probe-mod :read_timeout (list))))))
+                      (fn [] (ec.runtime.invoke/apply probe-mod :read_timeout (list))))))
       (is (= 20000 (with-env "BL_Z3_READ_TIMEOUT" "abc"
-                      (fn [] (erlang/apply probe-mod :read_timeout (list))))))
+                      (fn [] (ec.runtime.invoke/apply probe-mod :read_timeout (list))))))
       (is (= 7 (with-env "BL_Z3_READ_TIMEOUT" "7"
-                  (fn [] (erlang/apply probe-mod :read_timeout (list))))))
+                  (fn [] (ec.runtime.invoke/apply probe-mod :read_timeout (list))))))
       ; env_ms/2's own contract, called directly
       (is (= 3 (with-env "BL_Z3_READ_TIMEOUT" "3"
-                 (fn [] (erlang/apply probe-mod :env_ms (list "BL_Z3_READ_TIMEOUT" 99))))))
+                 (fn [] (ec.runtime.invoke/apply probe-mod :env_ms (list "BL_Z3_READ_TIMEOUT" 99))))))
       (is (= 99 (with-env "BL_Z3_READ_TIMEOUT" "nope"
-                  (fn [] (erlang/apply probe-mod :env_ms (list "BL_Z3_READ_TIMEOUT" 99))))))
-      (is (= 99 (erlang/apply probe-mod :env_ms (list "BL_NO_SUCH_ENV_VAR_AT_ALL" 99))))
+                  (fn [] (ec.runtime.invoke/apply probe-mod :env_ms (list "BL_Z3_READ_TIMEOUT" 99))))))
+      (is (= 99 (ec.runtime.invoke/apply probe-mod :env_ms (list "BL_NO_SUCH_ENV_VAR_AT_ALL" 99))))
       (File/rm_rf! dir))))
 
 ; ── real verdicts, against the pinned binary ─────────────────────────────
@@ -591,25 +591,25 @@
   (let [p (open-port! exe (list "-in"))]
     (try
       (let [; a CONVERSATION: the prelude once, then questions in one state
-            _ (erlang/apply mod :raw_command
+            _ (ec.runtime.invoke/apply mod :raw_command
                   (list p "(declare-const x Int)\n(assert (= x 3))\n"))
-            here (erlang/apply mod :raw_check_here
+            here (ec.runtime.invoke/apply mod :raw_check_here
                    (list p {:assume (list) :core? false :model? false}))
             ; a SCOPED contradiction — push/assert/check/pop in ONE call
-            scoped (erlang/apply mod :raw_scoped (list p "(assert (= x 5))" false))
+            scoped (ec.runtime.invoke/apply mod :raw_scoped (list p "(assert (= x 5))" false))
             ; … and the pop is real: x=3 alone is satisfiable again
-            after (erlang/apply mod :raw_check_here
+            after (ec.runtime.invoke/apply mod :raw_check_here
                     (list p {:assume (list) :core? false :model? false}))
             ; one-shot checks, each resetting first
-            sat (erlang/apply mod :raw_check
+            sat (ec.runtime.invoke/apply mod :raw_check
                   (list p "(declare-const x Int)\n(assert (= x 3))\n" true))
-            unsat (erlang/apply mod :raw_check (list p "(assert false)\n" false))]
-        (list (erlang/map_get :status here)
-              (erlang/map_get :status scoped)
-              (erlang/map_get :status after)
-              (erlang/map_get :status sat)
-              (erlang/map_get :status unsat)
-              (some? (erlang/map_get :model sat))))
+            unsat (ec.runtime.invoke/apply mod :raw_check (list p "(assert false)\n" false))]
+        (list (ec.core.map/lookup :status here)
+              (ec.core.map/lookup :status scoped)
+              (ec.core.map/lookup :status after)
+              (ec.core.map/lookup :status sat)
+              (ec.core.map/lookup :status unsat)
+              (some? (ec.core.map/lookup :model sat))))
       (finally (close! p)))))
 
 (deftest real-verdicts-match-the-live-module

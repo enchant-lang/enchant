@@ -29,7 +29,7 @@
 
 (deftest owner-death-cross-application-and-executable-bindings-still-refuse
  (let [old (graph "runtime-leaf-owner" 1) wrong (graph "runtime-leaf-other" 2)
-       parent (erlang/self) ticket (erlang/make_ref) cell (atom {})]
+       parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref) cell (atom {})]
   (try
    (is (= :invalid-runtime-bindings
           (kind #(generation/with! old
@@ -37,13 +37,13 @@
    (let [owner (spawn
                 (fn []
                  (generation/with! old #(execution/bind-runtime! {:leaf/cell cell}))
-                 (erlang/send parent [:bound-runtime ticket])
+                 (ec.runtime.process/send parent [:bound-runtime ticket])
                  (receive :finish :ok)))
-         monitor (erlang/monitor :process owner)]
+         monitor (ec.runtime.process/watch :process owner)]
     (receive [:bound-runtime seen] :when (= seen ticket) :ok (after 5000 :test-timeout))
     (is (execution/runtime-bound? old))
     (is (= :runtime-inheritance-refused (kind #(execution/inherit-runtime! wrong old))))
-    (erlang/send owner :finish)
+    (ec.runtime.process/send owner :finish)
     (receive [:DOWN seen :process pid _] :when (and (= seen monitor) (= pid owner)) :ok
      (after 5000 :test-timeout))
     (is (not (generation/runtime-bound? old)))
@@ -54,7 +54,7 @@
 (deftest lightweight-capability-name-resolution-preserves-existing-atom-policy
  (is (= :Elixir.String (env/module-atom "Elixir.String")))
  (is (= :erlang (env/module-atom "erlang")))
- (let [unknown (str "never-an-environment-module-" (erlang/unique_integer (list :positive)))]
+ (let [unknown (str "never-an-environment-module-" (ec.runtime.system/unique-id (list :positive)))]
   (is (nil? (env/module-atom unknown)))
-  (is (= :absent (try (erlang/binary_to_existing_atom unknown :utf8) :unexpected (catch _ :absent)))))
+  (is (= :absent (try (ec.data.convert/string-to-existing-atom unknown :utf8) :unexpected (catch _ :absent)))))
  (is (nil? (env/module-atom 17))))

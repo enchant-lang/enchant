@@ -5,7 +5,7 @@
 (defn- value [form]
  (BeamLisp.Compiler/eval_form form (BeamLisp.Compiler/new_env "js.header.value")))
 (defn- fixture [source action]
- (let [root (Path/join (System/tmp_dir!) (str "js-header-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "js-header-" (ec.runtime.system/unique-id (list :positive))))
        path (Path/join root "unit.bl")]
   (File/mkdir_p! root) (File/write! path source)
   (try (BeamLisp.Env/isolated #(action path))
@@ -72,7 +72,7 @@
          answer (first (filter #(= "answer" (:name %)) (:defs compiled)))
          callback (lower/eval-anf :Elixir.JsHeaderMacro (:node answer))]
     (is (= 2 (count @modules) (count (set @modules))))
-    (is (every? #(erlang/module_loaded %) @modules))
+    (is (every? #(ec.runtime.invoke/loaded? %) @modules))
     (is (= 42 (callback)))
     (is (= true (:private? (first (:defs compiled)))))
     (is (= #{"answer"} (set (keys (get (build/native-module-metadata compiled) "exports")))))))))

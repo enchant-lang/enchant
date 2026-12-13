@@ -47,7 +47,7 @@
 ; and a leftover from a killed run cannot be adopted. FUP-073's fixed shared
 ; tmp paths are the failure this avoids.
 (def root (str (System/tmp_dir!) "/bl_build_log_test_"
-               (erlang/unique_integer (list :positive))))
+               (ec.runtime.system/unique-id (list :positive))))
 (def src (Path/join root "src"))
 (def out (Path/join root "ebin"))
 (def manifest (Path/join out "compile.beam_lisp"))

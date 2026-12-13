@@ -5,7 +5,7 @@
 (defn points [s] (vec (unicode/characters_to_list s)))
 (defn ascii? [s] (some? (re-matches #"[\x00-\x7F]*" s)))
 (defn length [s]
-  (if (ascii? s) (erlang/byte_size s) (erlang/length (unicode/characters_to_list s))))
+  (if (ascii? s) (ec.str/byte-size s) (ec.core.seq/count (unicode/characters_to_list s))))
 (defn slice [s from to]
   (when-not (<= 0 from to (length s)) (r/fail "invalid-range"))
   (if (ascii? s) (String/slice s from (- to from))

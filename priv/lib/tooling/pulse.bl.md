@@ -77,7 +77,7 @@ can drop into the corner of any live app.
                        (loop []
                          (receive
                            [:tap/frame f] (do (attribute! f) (recur))))))]
-      (if (compare-and-set! watcher nil pid) pid (do (erlang/exit pid :normal) @watcher)))))
+      (if (compare-and-set! watcher nil pid) pid (do (ec.runtime.process/exit pid :normal) @watcher)))))
 
 (defn attribution
   "{:recomputed [labels] :ops n} for frame `t`, or nil."
@@ -643,7 +643,7 @@ its router; `mount` returns everything a host needs.
 
 ```beam-lisp
 (defn- send-tick! []
-  (erlang/send_after 2000 (erlang/self) [:pulse/tick]))
+  (ec.runtime.timer/send-after 2000 (ec.runtime.process/self) [:pulse/tick]))
 
 (defn- node-children
   "The child slots a differ path indexes: strings and elements, nils dropped,

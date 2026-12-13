@@ -62,9 +62,9 @@
     (is (= #{} (datom/q q old)))))
 
 (defn reductions [f n]
-  (let [start (erlang/element 2 (erlang/process_info (erlang/self) :reductions))]
+  (let [start (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))]
     (doseq [_ (range n)] (f))
-    (- (erlang/element 2 (erlang/process_info (erlang/self) :reductions)) start)))
+    (- (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)) start)))
 
 (deftest cache-admission-keeps-cheap-queries-cheap
   (let [d (datom/db (fixture))
@@ -167,7 +167,7 @@
 (def LOOKUP-BARRIER (atom nil))
 (defn lookup-barrier [name key revision]
  (let [state @LOOKUP-BARRIER
-       hit (erlang/apply (:body state) (:fname state) (list name key revision))]
+       hit (ec.runtime.invoke/apply (:body state) (:fname state) (list name key revision))]
   (when (and @(:armed state) (= name (:name state)))
    (reset! (:armed state) false)
    (reset! (:observed state) (:hit? hit))
@@ -204,7 +204,7 @@
 (def COLD-BARRIER (atom nil))
 (defn cold-aggregate-barrier [elements]
  (let [state @COLD-BARRIER
-       result (erlang/apply (:body state) (:fname state) (list elements))]
+       result (ec.runtime.invoke/apply (:body state) (:fname state) (list elements))]
   (when @(:armed state)
    (reset! (:armed state) false)
    (BeamLisp.Env/intern "datom.query.agg" "__cold_admission_reload" :changed))

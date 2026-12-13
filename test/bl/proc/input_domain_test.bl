@@ -67,7 +67,7 @@
    (finally (generation/retire! opaque) (generation/retire! wildcard)))))
 (deftest utf8-requirements-and-raw-values-never-dispatch-user-protocols
  (is (inputs/accepts? :utf8 "hello"))
- (is (not (inputs/accepts? :utf8 (erlang/list_to_binary (list 255)))))
+ (is (not (inputs/accepts? :utf8 (ec.data.bytes/from-iolist (list 255)))))
  ;; Hostile runtime values are deliberately outside the compiler literal domain.
  (is (not (inputs/accepts? :number (maps/put :__struct__ :Elixir.Fake.Number {}))))
  (is (not (inputs/accepts? :list (maps/put :__struct__ :Elixir.File.Stream {}))))
@@ -108,7 +108,7 @@
              (defn actor [] sample)"}})
        module (generation/invoke! g "body.entry/actor" [])
        physical (get (:mapping g) "body.entry")
-       pid (generation/with! g #(BeamLisp.Server/start module (erlang/self)))
+       pid (generation/with! g #(BeamLisp.Server/start module (ec.runtime.process/self)))
        helper (env/with-env (:scope g) #(first (BeamLisp.Env/ns_definition physical "adjust")))
        mfa (tuple (elem helper 4) :adjust 1)]
   (erlang/trace_pattern mfa true (list :local :call_count))
@@ -168,7 +168,7 @@
       (try (inputs/metadata! (fn [_] :not-executed)) :accepted
        (catch error (:reason (ex-data error))))))
  (is (= :opaque-value
-      (try (inputs/metadata! (erlang/make_ref)) :accepted
+      (try (inputs/metadata! (ec.runtime.process/make-ref)) :accepted
        (catch error (:reason (ex-data error))))))
  (let [counterfeit (maps/put :__struct__ :Elixir.File.Stream {})]
   (is (= :foreign-struct
@@ -185,7 +185,7 @@
                :module (:module actual) :code-id (:code-id actual) :clauses []}]
   (try
    (is (= false (boolean (contract/inputs-valid? forged))))
-   (is (= false (erlang/function_exported :Elixir.BeamLisp.Ns.Proc.Contract :adoption-check 2)))
+   (is (= false (ec.runtime.invoke/exported? :Elixir.BeamLisp.Ns.Proc.Contract :adoption-check 2)))
    (is (= :refused (try (apply contract/adoption-check [forged forged]) :accepted
                    (catch _ :refused))))
    (finally (generation/retire! g)))))
@@ -196,7 +196,7 @@
            (str "(defn adjust [x] (do \"" padding "\" (erlang/+ x 1)))")
            "(adjust n)" ":when (number? n)")
        c (certificate g) proof (:proof (first (:clauses c)))
-       bytes (erlang/external_size c)]
+       bytes (ec.data.bytes/encoded-size c)]
   (try
    (is (= true (:eligible c)))
    (is (nil? (:body proof)))
@@ -216,10 +216,10 @@
    (is (not (contains? (:server-classes g) sdk-class)))
    (is (nil? (cast pid :no-worker)))
    ;; Same-sender sys request follows the cast and acknowledges actual dispatch.
-   (is (= {:sup pool-name :next 0} (erlang/apply :sys :get_state (list pid))))
+   (is (= {:sup pool-name :next 0} (ec.runtime.invoke/apply :sys :get_state (list pid))))
    (is (Process/alive? pid))
    (is (= (:application-id g) (:application-id (generation/owner-evidence pid))))
-   (is (erlang/function_exported :Elixir.BeamLisp.Env :check_server_inputs! 3))
+   (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :check_server_inputs! 3))
    ;; A general full-G invocation is not a native actor callback entry.
    (is (= :refused (generation/with! g
           #(try (BeamLisp.Env/check_server_inputs! sdk-class nil {}) :accepted

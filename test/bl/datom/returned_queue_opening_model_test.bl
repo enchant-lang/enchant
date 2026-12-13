@@ -5,9 +5,9 @@
 
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- fixture []
- (let [ticket (erlang/make_ref) owner (erlang/self) scope (erlang/make_ref)
+ (let [ticket (ec.runtime.process/make-ref) owner (ec.runtime.process/self) scope (ec.runtime.process/make-ref)
        creator {:application-id "returned-opening-model" :scope scope :digest "model-digest"}
-       raw {:path "/returned-opening-model/queue" :model-store (erlang/make_ref)}
+       raw {:path "/returned-opening-model/queue" :model-store (ec.runtime.process/make-ref)}
        role {:kind :native-queue-allocation :opening-ticket ticket :owner owner
              :application-id (:application-id creator) :scope scope :generation (:digest creator) :path (:path raw)}
        row {:ticket ticket :owner owner :creator creator :path (:path raw) :producer :fjall
@@ -39,22 +39,22 @@
   ;; Owner/graph differences preserve the raw identity and therefore must
   ;; refuse rather than silently select a different caller's recorded role.
   (doseq [changed [(assoc f :owner :different-owner)
-                   (assoc-in f [:creator :scope] (erlang/make_ref))
+                   (assoc-in f [:creator :scope] (ec.runtime.process/make-ref))
                    (assoc-in f [:creator :digest] "different-model-generation")]]
    (is (= :queue-family-allocation-ticket-refused (kind #(observe changed cells)))))
   (is (= :queue-family-allocation-ticket-refused
          (kind #(opening/returned-queue-opening cells (:raw f) (:creator f) (:owner f) "/wrong-request-path"))))
-  (doseq [changed [(assoc-in cells [:datom.conn/store-openings ticket :ticket] (erlang/make_ref))
+  (doseq [changed [(assoc-in cells [:datom.conn/store-openings ticket :ticket] (ec.runtime.process/make-ref))
                    (assoc-in cells [:datom.conn/store-openings ticket :queue-role :owner] :different-role-owner)
-                   (assoc-in cells [:datom.conn/store-openings ticket :queue-role :opening-ticket] (erlang/make_ref))
-                   (assoc-in cells [:datom.conn/store-openings ticket :queue-role :scope] (erlang/make_ref))
+                   (assoc-in cells [:datom.conn/store-openings ticket :queue-role :opening-ticket] (ec.runtime.process/make-ref))
+                   (assoc-in cells [:datom.conn/store-openings ticket :queue-role :scope] (ec.runtime.process/make-ref))
                    (assoc-in cells [:datom.conn/store-openings ticket :queue-role :generation] "different-role-generation")
                    (assoc-in cells [:datom.conn/store-openings ticket :queue-role :path] "/wrong-role-path")]]
    (is (= :queue-family-allocation-ticket-refused (kind #(observe f changed)))))))
 
 (deftest unmatched-or-copied-data-never-becomes-a-native-opening
  (let [f (fixture) cells (:cells f)
-       foreign-raw (assoc (:raw f) :model-store (erlang/make_ref))]
+       foreign-raw (assoc (:raw f) :model-store (ec.runtime.process/make-ref))]
   (is (nil? (opening/returned-queue-opening cells foreign-raw (:creator f) (:owner f) (:path foreign-raw))))
   (is (nil? (observe f {})))
   (is (= :foreign-store-opening
@@ -63,7 +63,7 @@
   (let [without-role (update-in cells [:datom.conn/store-openings (:ticket f)] dissoc :queue-role)]
    (is (nil? (observe f without-role)))
    (is (= (:creator f) (:creator (opening/claim without-role (:raw f) (:creator f)))))
-   (let [next (assoc (:creator f) :scope (erlang/make_ref) :digest "another-generation")]
+   (let [next (assoc (:creator f) :scope (ec.runtime.process/make-ref) :digest "another-generation")]
     (is (nil? (opening/returned-queue-opening without-role (:raw f) next (:owner f) (get-in f [:raw :path]))))
     (is (= (:creator f) (:creator (opening/claim without-role (:raw f) next)))
         "nonqueue claims still preserve an accepted opening's original generation")))
@@ -78,7 +78,7 @@
 (deftest uncertainty-and-duplicate-returned-rows-stay-held
  (let [f (fixture) ticket (:ticket f) cells (:cells f)
        uncertain (opening/lose-owner cells ticket)
-       duplicate (assoc-in cells [:datom.conn/store-openings (erlang/make_ref)] (:row f))]
+       duplicate (assoc-in cells [:datom.conn/store-openings (ec.runtime.process/make-ref)] (:row f))]
   (is (= :store-opening-uncertain (kind #(observe f uncertain))))
   (is (= :store-opening-uncertain
          (kind #(observe f (assoc-in cells [:datom.conn/store-openings ticket :phase] :pending)))))

@@ -13,7 +13,7 @@
   This constructor's check is never an accepted point-admission token."
  [text]
  (require! (string? text) "UTF-8 binary required")
- (let [plan (resource/value-plan (erlang/byte_size text) {})]
+ (let [plan (resource/value-plan (ec.str/byte-size text) {})]
   (require! (= :ready (:status plan)) "literal validation exceeds constructor budget")
   (require! (= :valid (:status (text-value/check-value text))) "text outside the declared scalar alphabet")
   (value/make (t/text text) {:domain domain})))

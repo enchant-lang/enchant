@@ -23,9 +23,9 @@
  ;; A private parent-owned ETS table models the old raw cache key without
  ;; replacing production code or changing another namespace's global shim.
  (let [table (ets/new :raw_store_control (list :set :public))
-       token (env/capture) parent (erlang/self)
+       token (env/capture) parent (ec.runtime.process/self)
        path (store/fresh-path ".cache-ownership-control")
-       child (erlang/spawn
+       child (ec.runtime.process/start
               (fn []
                (env/bind token)
                (try
@@ -34,21 +34,21 @@
                   (populate c)
                   (ets/insert table (tuple (tuple s :vec) :retained-key))
                   (finally (d/release! c) (store/close s))))
-                (erlang/send parent [:raw-key-control :released])
+                (ec.runtime.process/send parent [:raw-key-control :released])
                 (catch e (println "raw-key-control-child-error" e)
-                         (erlang/send parent [:raw-key-control :failed])))))
-       monitor (erlang/monitor :process child)]
+                         (ec.runtime.process/send parent [:raw-key-control :failed])))))
+       monitor (ec.runtime.process/watch :process child)]
   (try
    (is (= :released (receive [:raw-key-control result] result (after 10000 :timeout))))
    (is (= :normal (receive [:DOWN ref :process pid why] why (after 10000 :timeout))))
    (is (= 1 (ets/info table :size)))
-   (erlang/garbage_collect)
+   (ec.runtime.system/collect)
    (let [held (locked? path)]
     (is held "an external process observes the lock held by a raw ETS key")
     (println "native-cache-negative-control"
              {:child-dead (not (Process/alive? child)) :native-lock-held held}))
    (finally
     (when (Process/alive? child) (Process/exit child :kill))
-    (erlang/demonitor monitor (list :flush))
+    (ec.runtime.process/unwatch monitor (list :flush))
     (ets/delete table)
     (File/rm_rf! path) (File/rm_rf! (str path ".blobs"))))))

@@ -165,7 +165,7 @@
     ; activity every 20ms for 200ms — far inside the 150ms period, so the
     ; pending tick is always cancelled before it can fire.
     (doseq [_ (range 10)]
-      (erlang/send s [:activity])
+      (ec.runtime.process/send s [:activity])
       (Process/sleep 20))
     (is (= 0 (call s :fires)) "no fire while the burst is still running")
     ; now go quiet for longer than the period: exactly one.
@@ -189,7 +189,7 @@
   (let [s (start cancelled nil {})]
     (Process/sleep 150)
     (is (> (call s :n) 0) "it was beating")
-    (erlang/send s [:halt])
+    (ec.runtime.process/send s [:halt])
     (Process/sleep 30)
     (let [at (call s :n)]
       (Process/sleep 200)

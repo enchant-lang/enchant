@@ -72,7 +72,7 @@
 (defn- says? [msg needle] (and (some? msg) (String/contains? msg needle)))
 
 (deftest an-ordinary-aot-initializer-does-not-become-sdk-ownership
- (let [root (str (System/tmp_dir!) "/ordinary-aot-home-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/ordinary-aot-home-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/source") out (str root "/ebin")
        path (str source "/ordinary/compiled.bl")
        text "(ns ordinary.compiled) (defn value [] 42)"
@@ -82,7 +82,7 @@
    (BeamLisp.AOT/compile_file path (list (tuple :output_dir out)))
    (Code/prepend_path out)
    (is (Code/ensure_loaded? :Elixir.BeamLisp.Ns.Ordinary.Compiled))
-   (is (erlang/function_exported :Elixir.BeamLisp.Ns.Ordinary.Compiled :__bl_init__ 0))
+   (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Ns.Ordinary.Compiled :__bl_init__ 0))
    (is (= 42 (in-realm scope source
                "(ns user (:require [ordinary.compiled :as compiled])) (compiled/value)")))
    (finally (Code/delete_path out) (BeamLisp.Env/destroy scope) (File/rm_rf! root)))))
@@ -160,7 +160,7 @@
    can have: sampled by asking for the names it would use (`binary_to_existing_atom`
    answers without creating one)."
   [names]
-  (count (filter (fn [s] (try (do (erlang/binary_to_existing_atom s) true) (catch e false))) names)))
+  (count (filter (fn [s] (try (do (ec.data.convert/string-to-existing-atom s) true) (catch e false))) names)))
 
 (def REALM-NAME-SAMPLE
   (concat ["Elixir.BeamLisp.Ns.Rra1" "Elixir.BeamLisp.Ns.Rra1.Rn-app" "Elixir.BeamLisp.Ns.Rra1.Rn-lib"]

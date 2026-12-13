@@ -14,14 +14,14 @@
                       [:natives "BL_PREPARED_NATIVES"] [:home "HOME"] [:cache "XDG_CACHE_HOME"]
                       [:runtime "XDG_RUNTIME_DIR"] [:bus "DBUS_SESSION_BUS_ADDRESS"]]
              (fn [[kind key]]
-               [kind (erlang/apply :Elixir.System :get_env (list key))]))))
+               [kind (ec.runtime.invoke/apply :Elixir.System :get_env (list key))]))))
 (defn- refuse [message data] (throw (ex-info message (assoc data :kind :artifact-refused))))
 (defn- immutable-directory! [path]
   (when-not (and (string? path) (not (empty? path)))
     (refuse "A retained immutable store directory is required (BL_ARTIFACT_PLATFORM is unset; invoke via the managed checkout launcher bin/bl)" {:path path}))
   (let [expanded (Path/expand path)
         link (File/read_link expanded)
-        resolved (if (= :ok (erlang/element 1 link)) (erlang/element 2 link) expanded)]
+        resolved (if (= :ok (ec.core.tuple/element-at-1 1 link)) (ec.core.tuple/element-at-1 2 link) expanded)]
     (when-not (and (Regex/match? #"^/nix/store/[0-9a-z]{32}-[^/]+$" resolved)
                   (File/dir? resolved))
       (refuse "A retained immutable store directory is required" {:path path}))
@@ -48,7 +48,7 @@
   [source crate abi target]
   (when-not (name? crate) (refuse "Native crate name is invalid" {:crate crate}))
   (when-not (and (string? abi) (> (count abi) 0) (<= (count abi) 128)
-                (not (String/contains? abi (erlang/list_to_binary (list 0)))))
+                (not (String/contains? abi (ec.data.bytes/from-iolist (list 0)))))
     (refuse "A native ABI identity is required" {}))
   (when-not (= "x86_64-linux" target)
     (refuse "Nix native products currently support x86_64-linux" {:target target}))
@@ -155,7 +155,7 @@
                             :regular [(first state)
                                       (assoc (second state) relative
                                         [(digest (File/read! path))
-                                         (not= 0 (erlang/band (:mode info) 73))])]
+                                         (not= 0 (ec.core.number/bit-and (:mode info) 73))])]
                             (refuse "Native source must contain only directories and regular files"
                                     {:path path})))))
                     [(rest directories) files] (sort (File/ls! (Path/join root directory))))]
@@ -164,7 +164,7 @@
 (defn- fresh-directory! [parent label]
   (File/mkdir_p! parent)
   (let [directory (Path/join parent (str label "-" (System/system_time :microsecond) "-"
-                                      (erlang/unique_integer (list :positive))))]
+                                      (ec.runtime.system/unique-id (list :positive))))]
     (File/mkdir! directory)
     (File/chmod! directory 448)
     directory))
@@ -268,7 +268,7 @@
   (let [release (verify-release! sdk)
         destination (Path/expand destination)
         temporary (str destination ".nix-" (System/system_time :microsecond)
-                       "-" (erlang/unique_integer (list :positive)))]
+                       "-" (ec.runtime.system/unique-id (list :positive)))]
     (claim/with-writer! (claim/artifact-scope destination) "Nix release publication"
       (fn []
         (File/mkdir_p! (Path/dirname destination))
@@ -278,7 +278,7 @@
               (let [source (File/open! (:file release) (list :read :binary))]
                 (try
                   (when-not (= (tuple :ok (drop/file-size (:file release)))
-                               (erlang/apply :file :copy (list source target)))
+                               (ec.runtime.invoke/apply :file :copy (list source target)))
                     (refuse "Release copy did not complete" {}))
                   (finally (File/close source))))
               (finally (File/close target)))

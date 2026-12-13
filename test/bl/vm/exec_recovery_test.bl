@@ -4,22 +4,22 @@
   (if (and (= true (:complete? s)) (= 0 (:queued s))) true
    (if (= attempts 0) false (do (Process/sleep 10) (ready? (- attempts 1)))))))
 (deftest progress-owner-death-does-not-stop-accepted-work-or-the-sequencer
- (let [p (exec/start) parent (erlang/self) effects (atom 0)
+ (let [p (exec/start) parent (ec.runtime.process/self) effects (atom 0)
        caller (spawn (fn []
                 (let [result (try
                    (exec/run-reload (fn []
-                     (erlang/send parent :blocked)
+                     (ec.runtime.process/send parent :blocked)
                      (receive :release :ok (after 5000 (throw :release-timeout)))
                      (swap! effects inc)
-                     (erlang/send parent :effect-completed)
+                     (ec.runtime.process/send parent :effect-completed)
                      :done))
                    (catch _ :interrupted))]
-                  (erlang/send parent [:caller-result result]))))]
+                  (ec.runtime.process/send parent [:caller-result result]))))]
   (try
    (is (= :blocked (receive :blocked :blocked (after 5000 :timeout))))
    (let [tracker (Process/whereis :vm-exec-progress)
-         monitor (erlang/monitor :process tracker)]
-    (erlang/exit tracker :kill)
+         monitor (ec.runtime.process/watch :process tracker)]
+    (ec.runtime.process/exit tracker :kill)
     (is (= :killed (receive [:DOWN r :process _ reason] :when (= r monitor) reason
                            (after 5000 :timeout))))
     (let [snapshot (exec/state)]
@@ -27,16 +27,16 @@
      (is (= false (:complete? snapshot))))
     (let [result (receive [:caller-result value] value (after 5000 :timeout))]
      (is (= :unknown (:outcome result)) "never report an admission fault as a rolled-back effect")))
-   (erlang/send p :release)
+   (ec.runtime.process/send p :release)
    (is (= :effect-completed (receive :effect-completed :effect-completed (after 5000 :timeout))))
-   (is (= p (try (exec/run-reload (fn [] (erlang/self))) (catch _ :unavailable))))
+   (is (= p (try (exec/run-reload (fn [] (ec.runtime.process/self))) (catch _ :unavailable))))
    (is (= 1 @effects) "accepted work drains exactly once without automatic retry")
    (is (Process/alive? p))
    (is (ready? 100))
    (finally
-    (erlang/send p :release)
+    (ec.runtime.process/send p :release)
     (when (Process/alive? p) (try (GenServer/stop p :normal 30000) (catch _ nil)))
-    (erlang/exit caller :kill)))))
+    (ec.runtime.process/exit caller :kill)))))
 
 ;; Finite protocol evidence complements the real process-kill test above.
 ;; Observer status must remain conservative while pre-recovery work drains.

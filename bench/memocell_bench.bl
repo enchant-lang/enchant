@@ -54,10 +54,10 @@
 (defn- ns-per-op [t n] (Float/round (/ (* 1.0 t 1000) n) 0))
 
 (defn- flat-bytes [term]
-  (erlang/* (erlang/apply :erts_debug :flat_size (list term))
-            (erlang/system_info :wordsize)))
+  (ec.core.number/* (ec.runtime.invoke/apply :erts_debug :flat_size (list term))
+            (ec.runtime.system/info :wordsize)))
 
-(defn- total-mem [] (erlang/apply :erlang :memory (list :total)))
+(defn- total-mem [] (ec.runtime.invoke/apply :ec.runtime.system :memory (list :total)))
 
 (defn- gc-all
   "Collect every process, then this one, then let the reclaimer settle. A
@@ -65,15 +65,15 @@
    best-effort by design, which is why each collect is guarded."
   []
   (doseq [p (Process/list)]
-    (try (erlang/apply :erlang :garbage_collect (list p)) (catch _ :ok)))
-  (erlang/apply :erlang :garbage_collect (list))
+    (try (ec.runtime.invoke/apply :ec.runtime.system :collect (list p)) (catch _ :ok)))
+  (ec.runtime.invoke/apply :ec.runtime.system :collect (list))
   (Process/sleep 50))
 
 (defn- tc
   "Run `f` `n` times and print its cost per call, in nanoseconds. The label is
    the whole prefix of the line, so callers own the section tag."
   [label f n]
-  (let [res (erlang/apply :timer :tc
+  (let [res (ec.runtime.invoke/apply :timer :tc
               (list (fn []
                       (loop [i 0]
                         (if (< i n) (do (f) (recur (+ i 1))) :done)))))]
@@ -86,9 +86,9 @@
   (let [cur (BeamLisp.LazyMemo/read r)
         ans (BeamLisp.LazyMemo/exchange r cur (f cur) (list))]
     (cond
-      (erlang/== ans :ok) :ok
-      (erlang/== ans :retry) (swap! r f)
-      :else (erlang/error (str "memo swap! gave up on " ans)))))
+      (ec.core.compare/equivalent? ans :ok) :ok
+      (ec.core.compare/equivalent? ans :retry) (swap! r f)
+      :else (ec.core.condition/error (str "memo swap! gave up on " ans)))))
 
 (defn- drain
   "Walk a raw cursor to exhaustion, timing one chunk pull. `pull` is the NIF
@@ -96,15 +96,15 @@
    answer is `{chunk, tail}`, and a `nil` tail marks the last chunk."
   [label pull big-list]
   (let [c0 (BeamLisp.LazyMemo/cursor big-list)
-        res (erlang/apply :timer :tc
+        res (ec.runtime.invoke/apply :timer :tc
               (list (fn []
                       (loop [c c0 k 0]
                         (let [v (pull c)]
-                          (if (nil? (erlang/element 2 v))
+                          (if (nil? (ec.core.tuple/element-at-1 2 v))
                             (+ k 1)
-                            (recur (erlang/element 2 v) (+ k 1))))))))
+                            (recur (ec.core.tuple/element-at-1 2 v) (+ k 1))))))))
         t (first res)
-        chunks (erlang/element 2 res)]
+        chunks (ec.core.tuple/element-at-1 2 res)]
     (println (str label "|ns_per_chunk=" (ns-per-op t chunks) "|chunks=" chunks))))
 
 ;; ── A. one shared immutable ─────────────────────────────────────────────────
@@ -126,11 +126,11 @@
                                     (do (Process/put :t t)
                                         (receive [:stop] :ok))))))
                        (range 1 (+ n 1)))]
-      (doseq [p copies] (erlang/send p (tuple :hold big)))
+      (doseq [p copies] (ec.runtime.process/send p (tuple :hold big)))
       (Process/sleep 200)
       (gc-all)
       (let [copy-delta (- (total-mem) base)]
-        (doseq [p copies] (erlang/send p (tuple :stop)))
+        (doseq [p copies] (ec.runtime.process/send p (tuple :stop)))
         (Process/sleep 100)
         (gc-all)
         (let [base2 (total-mem)
@@ -141,12 +141,12 @@
                                          (do (Process/put :r rr)
                                              (receive [:stop] :ok))))))
                             (range 1 (+ n 1)))]
-          (doseq [p holders] (erlang/send p (tuple :hold cell)))
+          (doseq [p holders] (ec.runtime.process/send p (tuple :hold cell)))
           (Process/sleep 200)
           (gc-all)
           (let [cell-delta (- (total-mem) base2)
                 cd (max cell-delta 0)]
-            (doseq [p holders] (erlang/send p (tuple :stop)))
+            (doseq [p holders] (ec.runtime.process/send p (tuple :stop)))
             (println (str "A|value_bytes=" size
                           "|n=" n
                           "|expected_if_copied_mb=" (mb (* size n))
@@ -164,15 +164,15 @@
   (let [iters 100000
         r (BeamLisp.LazyMemo/create 0)]
     (swap! r (fn [_] 0))
-    (let [t-cas (first (erlang/apply :timer :tc
+    (let [t-cas (first (ec.runtime.invoke/apply :timer :tc
                        (list (fn []
                                (loop [i 0]
                                  (if (< i iters)
                                    (do (swap! r (fn [v] (+ v 1))) (recur (+ i 1)))
                                    :done))))))
           ag (Elixir.Agent/start_link (fn [] 0))
-          pid (erlang/element 2 ag)
-          t-ag (first (erlang/apply :timer :tc
+          pid (ec.core.tuple/element-at-1 2 ag)
+          t-ag (first (ec.runtime.invoke/apply :timer :tc
                       (list (fn []
                               (loop [i 0]
                                 (if (< i iters)
@@ -194,28 +194,28 @@
    baseline. The counters are the evidence, the times are the payoff."
   []
   (let [n 200
-        parent (erlang/self)
-        ctr (erlang/apply :counters :new (list 1 (list)))
-        work (fn [] (erlang/apply :counters :add (list ctr 1 1)) (Process/sleep 30) :done)
+        parent (ec.runtime.process/self)
+        ctr (ec.runtime.invoke/apply :counters :new (list 1 (list)))
+        work (fn [] (ec.runtime.invoke/apply :counters :add (list ctr 1 1)) (Process/sleep 30) :done)
         lazy (BeamLisp.LazySeq/new (fn [] (list (work))))
-        t-shared (first (erlang/apply :timer :tc
+        t-shared (first (ec.runtime.invoke/apply :timer :tc
                     (list (fn []
                             (doseq [_ (range 1 (+ n 1))]
                               (spawn (fn []
                                        (BeamLisp.LazySeq/to_list lazy)
-                                       (erlang/send parent (tuple :ok)))))
+                                       (ec.runtime.process/send parent (tuple :ok)))))
                             (doseq [_ (range 1 (+ n 1))] (receive [:ok] :ok))))))
-        shared-runs (erlang/apply :counters :get (list ctr 1))
-        ctr2 (erlang/apply :counters :new (list 1 (list)))
-        work2 (fn [] (erlang/apply :counters :add (list ctr2 1 1)) (Process/sleep 30) :done)
-        t-indep (first (erlang/apply :timer :tc
+        shared-runs (ec.runtime.invoke/apply :counters :get (list ctr 1))
+        ctr2 (ec.runtime.invoke/apply :counters :new (list 1 (list)))
+        work2 (fn [] (ec.runtime.invoke/apply :counters :add (list ctr2 1 1)) (Process/sleep 30) :done)
+        t-indep (first (ec.runtime.invoke/apply :timer :tc
                    (list (fn []
                            (doseq [_ (range 1 (+ n 1))]
                              (spawn (fn []
                                       (work2)
-                                      (erlang/send parent (tuple :ok)))))
+                                      (ec.runtime.process/send parent (tuple :ok)))))
                            (doseq [_ (range 1 (+ n 1))] (receive [:ok] :ok))))))
-        indep-runs (erlang/apply :counters :get (list ctr2 1))]
+        indep-runs (ec.runtime.invoke/apply :counters :get (list ctr2 1))]
     (println (str "C|n=" n
                   "|shared_runs=" shared-runs
                   "|indep_runs=" indep-runs
@@ -230,7 +230,7 @@
    NIF rejects the cycle; reverse-edge invalidation is not in the NIF."
   []
   (let [depth 2000
-        built (erlang/apply :timer :tc
+        built (ec.runtime.invoke/apply :timer :tc
                 (list (fn []
                         (reduce (fn [acc i]
                                   (let [dep (if (empty? acc)
@@ -240,15 +240,15 @@
                                 (list)
                                 (range 1 (+ depth 1))))))
         t-build (first built)
-        chain (erlang/element 2 built)
+        chain (ec.core.tuple/element-at-1 2 built)
         head (first chain)
         tail (last chain)
-        cyc (erlang/apply :timer :tc
+        cyc (ec.runtime.invoke/apply :timer :tc
               (list (fn []
                       (BeamLisp.LazyMemo/exchange tail (BeamLisp.LazyMemo/read tail)
                                                   (tuple :back head) (list)))))
         t-cyc (first cyc)
-        res (erlang/element 2 cyc)]
+        res (ec.core.tuple/element-at-1 2 cyc)]
     (println (str "D|depth=" depth
                   "|build_us=" (us t-build)
                   "|cycle_check_us=" (us t-cyc)
@@ -266,11 +266,11 @@
         ;; the source is copied into native memory ONCE, here in the parent; the
         ;; consumer below receives the handle, never the list.
         cur (BeamLisp.SeqCursor/new big)
-        parent (erlang/self)
-        wordsize (erlang/system_info :wordsize)
+        parent (ec.runtime.process/self)
+        wordsize (ec.runtime.system/info :wordsize)
         heap-msg (fn [tag]
-                   (let [info (Process/info (erlang/self) :total_heap_size)]
-                     (erlang/send parent (tuple tag (* (erlang/element 2 info) wordsize)))))]
+                   (let [info (Process/info (ec.runtime.process/self) :total_heap_size)]
+                     (ec.runtime.process/send parent (tuple tag (* (ec.core.tuple/element-at-1 2 info) wordsize)))))]
     ;; list consumer: the source is copied into the process that folds it, so
     ;; the walk has to make room for the whole list.
     (spawn (fn []
@@ -332,7 +332,7 @@
    same term dropped through a cell. The cell's free is deferred to the
    reclaimer thread; `pending_reclaims` is polled to observe the deferral."
   []
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         mk (fn [] (mapv (fn [i] (tuple i (str "s" i) (list i (+ i 1) (+ i 2))))
                         (range 1 100001)))
         huge (mk)
@@ -340,18 +340,18 @@
         plain-owner (spawn (fn []
                              (let [t (mk)]
                                (receive [:go] :ok)
-                               (let [res (erlang/apply :timer :tc
-                                           (list (fn [] (erlang/apply :erlang :garbage_collect (list)))))]
-                                 (erlang/send parent (tuple :plain (first res)))))))
+                               (let [res (ec.runtime.invoke/apply :timer :tc
+                                           (list (fn [] (ec.runtime.invoke/apply :ec.runtime.system :collect (list)))))]
+                                 (ec.runtime.process/send parent (tuple :plain (first res)))))))
         cell-owner (spawn (fn []
                             (let [c (BeamLisp.LazyMemo/create (mk))]
                               (receive [:go] :ok)
-                              (let [res (erlang/apply :timer :tc
-                                          (list (fn [] (erlang/apply :erlang :garbage_collect (list)))))]
-                                (erlang/send parent (tuple :cell (first res)))))))
-        _sent1 (erlang/send plain-owner (tuple :go))
+                              (let [res (ec.runtime.invoke/apply :timer :tc
+                                          (list (fn [] (ec.runtime.invoke/apply :ec.runtime.system :collect (list)))))]
+                                (ec.runtime.process/send parent (tuple :cell (first res)))))))
+        _sent1 (ec.runtime.process/send plain-owner (tuple :go))
         t-plain (receive [:plain t] t (after 60000 -1))
-        _sent2 (erlang/send cell-owner (tuple :go))
+        _sent2 (ec.runtime.process/send cell-owner (tuple :go))
         t-cell (receive [:cell t] t (after 60000 -1))
         max-pending (reduce (fn [acc _]
                               (let [p (maps/get :pending_reclaims (BeamLisp.LazyMemo/stats) 0)]
@@ -452,11 +452,11 @@
         n)
     ;; a process-per-ref baseline, and the true lock-free primitive floor
     (let [ag (Elixir.Agent/start_link (fn [] 0))
-          pid (erlang/element 2 ag)]
+          pid (ec.core.tuple/element-at-1 2 ag)]
       (tc "CAS|agent_update" (fn [] (Elixir.Agent/update pid (fn [v] (+ v 1)))) n)
       (Elixir.Agent/stop pid))
-    (let [a (erlang/apply :atomics :new (list 1 (list)))]
-      (tc "CAS|atomics_add" (fn [] (erlang/apply :atomics :add (list a 1 1))) n))))
+    (let [a (ec.runtime.invoke/apply :atomics :new (list 1 (list)))]
+      (tc "CAS|atomics_add" (fn [] (ec.runtime.invoke/apply :atomics :add (list a 1 1))) n))))
 
 ;; ── J. cell cost by what it holds (best of five, warm-up first) ────────────
 ;;
@@ -483,9 +483,9 @@
 (defn- once-us
   "One timed run of `f`, `n` times, as a mean in microseconds."
   [n f]
-  (let [t0 (erlang/monotonic_time :microsecond)]
+  (let [t0 (ec.core.time/monotonic-time :microsecond)]
     (loop [i 0] (when (< i n) (f) (recur (inc i))))
-    (/ (- (erlang/monotonic_time :microsecond) t0) (* 1.0 n))))
+    (/ (- (ec.core.time/monotonic-time :microsecond) t0) (* 1.0 n))))
 
 (defn- best-us-per
   "Best of `reps` measured means, after one untimed warm-up run (first-touch
@@ -494,7 +494,7 @@
   (f)
   (loop [i 0 b nil]
     (cond
-      (erlang/== i reps) b
+      (ec.core.compare/equivalent? i reps) b
       :else (let [v (once-us n f)]
               (recur (inc i) (cond (nil? b) v (< v b) v :else b))))))
 
@@ -505,11 +505,11 @@
   (f)
   (loop [i 0 b nil]
     (cond
-      (erlang/== i reps) b
+      (ec.core.compare/equivalent? i reps) b
       :else
-      (let [v (/ (* 1000.0 (let [t0 (erlang/monotonic_time :millisecond)]
+      (let [v (/ (* 1000.0 (let [t0 (ec.core.time/monotonic-time :millisecond)]
                              (f)
-                             (- (erlang/monotonic_time :millisecond) t0)))
+                             (- (ec.core.time/monotonic-time :millisecond) t0)))
                  k)]
         (recur (inc i) (cond (nil? b) v (< v b) v :else b))))))
 
@@ -517,7 +517,7 @@
   "One table line: the label padded to 44 columns, then the mean in us."
   [label v]
   (println (str (subs (str label "                                          ") 0 44)
-                (/ (erlang/round (* 10 v)) 10.0)
+                (/ (ec.core.number/round (* 10 v)) 10.0)
                 " us")))
 
 (defn- proto-j

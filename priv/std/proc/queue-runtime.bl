@@ -37,9 +37,9 @@
                     (or (not= (:protocol decl) (context-protocol context srv))
                         (and (:generation declared) (not= generation (:generation declared)))))
            (refuse :sealed-queue-contract-mismatch))
-       _ (when-not (erlang/is_function (:perform spec) 1) (refuse :invalid-perform))
+       _ (when-not (ec.core.type/fn? (:perform spec) 1) (refuse :invalid-perform))
        clock (:clock spec tick/wall-ms)
-       _ (when-not (erlang/is_function clock 0) (refuse :invalid-clock))]
+       _ (when-not (ec.core.type/fn? clock 0) (refuse :invalid-clock))]
   {:server srv :decl decl :perform (:perform spec) :clock clock
    :contract (q/normalise-contract (:contract spec {}))
    :environment (BeamLisp.Env/capture)
@@ -107,7 +107,7 @@
          ;; Worker lifetime inventory is inherited only from a prior owner that
          ;; published a complete, versioned inventory. Anything else stays
          ;; explicitly incomplete so strict shutdown refuses to claim custody.
-         prior (erlang/apply :persistent_term :get (list (registry-key srv) nil))
+         prior (ec.runtime.invoke/apply :persistent_term :get (list (registry-key srv) nil))
          complete? (or (nil? prior)
                        (and (map? prior) (= 1 (:worker-inventory-version prior))
                             (= true (:worker-inventory-complete? prior))))
@@ -115,7 +115,7 @@
                      (vec (filter (fn [inventory]
                        (some (fn [entry]
                         (let [pid (:pid entry)]
-                         (or (not (erlang/is_pid pid)) (not= (erlang/node) (erlang/node pid)) (Process/alive? pid)))) (vals @inventory)))
+                         (or (not (ec.runtime.process/process? pid)) (not= (ec.runtime.system/node) (ec.runtime.system/node pid)) (Process/alive? pid)))) (vals @inventory)))
                        (:worker-inventories prior))) [])
          initializer (execution/runtime-owner)
          _ (when initializer (reset! adopted (framework/adopt! initializer)))
@@ -127,13 +127,13 @@
                    (update :queue merge (select-keys current [:modules :environment])
                      {:perform-lease (:lease current) :lease (:lease current) :handlers @held :inventory @registered
                       :framework @adopted}))
-         evidence {:pid (erlang/self) :ticket (or (:proof-id @registered) (erlang/make_ref))
+         evidence {:pid (ec.runtime.process/self) :ticket (or (:proof-id @registered) (ec.runtime.process/make-ref))
                    :application-id (q/application-id srv) :inventory @registered
                    :worker-inventory-version (get-in after [:queue :worker-inventory-version])
                    :worker-inventory-complete? (get-in after [:queue :worker-inventory-complete?])
                    :worker-inventories (q/worker-inventories after)}
          after (assoc-in after [:queue :owner-evidence] evidence)]
-    (erlang/apply :persistent_term :put (list (registry-key srv) evidence))
+    (ec.runtime.invoke/apply :persistent_term :put (list (registry-key srv) evidence))
     (reset! published evidence)
     (when-let [reconcile (:reconcile current)]
      (reconcile-handler/accept! current)
@@ -152,8 +152,8 @@
           (q/arm-first srv (:clock current)) (q/run-due after))))
    (catch error
     (try
-     (when (and @published (= @published (erlang/apply :persistent_term :get (list (registry-key srv) nil))))
-      (erlang/apply :persistent_term :erase (list (registry-key srv))))
+     (when (and @published (= @published (ec.runtime.invoke/apply :persistent_term :get (list (registry-key srv) nil))))
+      (ec.runtime.invoke/apply :persistent_term :erase (list (registry-key srv))))
      (owners/unregister! @registered)
      (finally
       (try
@@ -164,15 +164,15 @@
 
 (defn- handler-refusal [st handler]
  (try
-  (when-not (and (erlang/is_map handler) (not (maps/is_key :__struct__ handler)))
+  (when-not (and (ec.core.type/map? handler) (not (maps/is_key :__struct__ handler)))
    (refuse :invalid-queue-handler))
   (let [old (get-in st [:queue :handlers (get-in st [:queue :decl :generation])])]
    (if (or (:reconcile old) (maps/get :reconcile handler nil))
     (reconcile-handler/attested! handler)
     (do
      (when-not (and (keyword? (:server handler))
-                    (erlang/is_map (:decl handler)) (not (maps/is_key :__struct__ (:decl handler)))
-                    (erlang/is_function (:perform handler) 1) (erlang/is_function (:clock handler) 0))
+                    (ec.core.type/map? (:decl handler)) (not (maps/is_key :__struct__ (:decl handler)))
+                    (ec.core.type/fn? (:perform handler) 1) (ec.core.type/fn? (:clock handler) 0))
       (refuse :invalid-queue-handler))
      (q/normalise-decl (:decl handler)))))
   nil
@@ -215,8 +215,8 @@
    (reconcile-handler/activate-resources! handler))
   ;; Actual Source/provider work starts on a subsequent actor turn, AFTER the
   ;; new state is installed. A response loss cannot replay an accepted pump.
-  (erlang/send (erlang/self) (tuple :bl-queue/wake))
-  (when reconcile (erlang/send (erlang/self) (tuple :bl-reconcile/level)))
+  (ec.runtime.process/send (ec.runtime.process/self) (tuple :bl-queue/wake))
+  (when reconcile (ec.runtime.process/send (ec.runtime.process/self) (tuple :bl-reconcile/level)))
   st))
 (defn- finish-install [st handler durability]
  (let [after (installed-state st handler (:lease handler))]
@@ -369,7 +369,7 @@
   Older registrations retain transition authority but lack inventory tickets."
  [srv]
  (let [pid (Process/whereis (q/op-name srv))
-       registered (erlang/apply :persistent_term :get (list (registry-key srv) nil))
+       registered (ec.runtime.invoke/apply :persistent_term :get (list (registry-key srv) nil))
        evidence (if (map? registered) registered {:pid registered})]
   (when (and pid (= pid (:pid evidence)) (Process/alive? pid)
              (or (nil? (:inventory evidence)) (owners/owned-role-live? (:inventory evidence))))
@@ -379,7 +379,7 @@
   expired claims. Older entries lacking job identity conservatively count for
   every job. Missing custom-owner evidence is unavailable, never zero."
  [srv job-id]
- (let [registered (erlang/apply :persistent_term :get (list (registry-key srv) nil))]
+ (let [registered (ec.runtime.invoke/apply :persistent_term :get (list (registry-key srv) nil))]
   (if-not (and (map? registered) (= 1 (:worker-inventory-version registered))
                (= true (:worker-inventory-complete? registered)))
    {:status :unavailable}
@@ -387,7 +387,7 @@
          live (filter (fn [entry]
           (and (or (nil? (:job-id entry)) (= job-id (:job-id entry)))
                (let [pid (:pid entry)]
-                (or (not (erlang/is_pid pid)) (not= (erlang/node) (erlang/node pid)) (Process/alive? pid))))) rows)]
+                (or (not (ec.runtime.process/process? pid)) (not= (ec.runtime.system/node) (ec.runtime.system/node pid)) (Process/alive? pid))))) rows)]
     {:status :known :live (count live)}))))
 
 (defn ready?
@@ -396,10 +396,10 @@
  [srv]
  (some? (owner-evidence srv)))
 (defn- wait-stopped [pid result timeout-ms]
- (let [deadline (+ (erlang/monotonic_time :millisecond) timeout-ms)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
   (loop []
    (cond (not (Process/alive? pid)) result
-         (>= (erlang/monotonic_time :millisecond) deadline) {:status :refused :kind :owner-stop-timeout}
+         (>= (ec.core.time/monotonic-time :millisecond) deadline) {:status :refused :kind :owner-stop-timeout}
          :else (do (Process/sleep 1) (recur))))))
 (defn stop!
  "Stop only this queue's registered shared-native owner, synchronously. Used by
@@ -413,11 +413,11 @@
  ([srv] (stop! srv {:workers :leave}))
  ([srv opts]
  (let [mode (:workers opts :leave) timeout-ms (:timeout-ms opts 5000)]
-  (when-not (and (contains? #{:leave :stop} mode) (erlang/is_integer timeout-ms) (<= 1 timeout-ms 30000))
+  (when-not (and (contains? #{:leave :stop} mode) (ec.core.type/integer? timeout-ms) (<= 1 timeout-ms 30000))
    (refuse :invalid-stop-policy))
  (let [pid (Process/whereis (q/op-name srv))
        evidence (owner-evidence srv)
-       retained (erlang/apply :persistent_term :get (list (registry-key srv) nil))]
+       retained (ec.runtime.invoke/apply :persistent_term :get (list (registry-key srv) nil))]
   (cond
    (and (= :stop mode) retained
         (or (not= 1 (:worker-inventory-version retained))
@@ -448,10 +448,10 @@
 (defn- with-restoration [srv action]
  (BeamLisp.Env/with_generation_lock (tuple :queue-restoration (q/server-name srv)) action))
 (defn- stage [srv]
- (let [token (erlang/apply :persistent_term :get (list (restoration-key srv) nil))]
+ (let [token (ec.runtime.invoke/apply :persistent_term :get (list (restoration-key srv) nil))]
   (if (and token (not (Process/alive? (:owner token))))
    (do
-    (erlang/apply :persistent_term :erase (list (restoration-key srv)))
+    (ec.runtime.invoke/apply :persistent_term :erase (list (restoration-key srv)))
     (BeamLisp.Env/release_code! (:lease token))
     nil)
    token)))
@@ -474,10 +474,10 @@
           lease (BeamLisp.Env/retain_code! (to-list (distinct (mapcat :modules handlers))))
           metadata (try (BeamLisp.Env/register_code_metadata! lease nil)
                      (catch error (BeamLisp.Env/release_code! lease)
-                       (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__)))
+                       (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))
           token {:server srv :target target :handlers by-generation :lease lease :metadata metadata
-                 :owner (erlang/self) :ticket (erlang/make_ref)}]
-     (erlang/apply :persistent_term :put (list (restoration-key srv) token))
+                 :owner (ec.runtime.process/self) :ticket (ec.runtime.process/make-ref)}]
+     (ec.runtime.invoke/apply :persistent_term :put (list (restoration-key srv) token))
      token)))))
 
 (defn release-restoration!
@@ -486,8 +486,8 @@
  [token]
  (with-restoration (:server token)
   (fn []
-   (when (= token (erlang/apply :persistent_term :get (list (restoration-key (:server token)) nil)))
-    (erlang/apply :persistent_term :erase (list (restoration-key (:server token))))
+   (when (= token (ec.runtime.invoke/apply :persistent_term :get (list (restoration-key (:server token)) nil)))
+    (ec.runtime.invoke/apply :persistent_term :erase (list (restoration-key (:server token))))
     (BeamLisp.Env/release_code! (:lease token)))
    :released)))
 
@@ -525,9 +525,9 @@
                     (BeamLisp.Env/with_code_metadata! (:lease staged) (:metadata staged)
                      (fn [_] (start-owner)))
                     (catch error
-                     (if (and (erlang/is_map error) (= :cancelled_code_metadata (:original error)))
+                     (if (and (ec.core.type/map? error) (= :cancelled_code_metadata (:original error)))
                       (refuse :expired-restoration-lease)
-                      (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__))))]
+                      (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))))]
          (release-restoration! staged)
          pid))
        (start-owner))))))))

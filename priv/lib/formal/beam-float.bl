@@ -21,16 +21,16 @@
  "Preserve a finite runtime Float's exact IEEE bits, including signed zero."
  [actual]
  (require! (float? actual) "runtime Float required; Int is a different input type")
- (let [envelope (erlang/term_to_binary actual)]
-  (finite-data! (ieee/data 11 53 (binary/decode_unsigned (erlang/binary_part envelope 2 8))))))
+ (let [envelope (ec.data.bytes/term-encode actual)]
+  (finite-data! (ieee/data 11 53 (binary/decode_unsigned (ec.str/binary-part envelope 2 8))))))
 (defn to-runtime
  "Decode a concrete finite binary64 observation. Opaque and nonfinite values
   are refused; no missing native coordinate is completed."
  [data]
  (finite-data! data)
  (let [bits (nth (:formal/fp data) 2)
-       bytes (mapv #(erlang/band 255 (erlang/bsr bits (* 8 (- 7 %)))) (range 8))]
-  (BeamLisp.Env/decode_data_term! (erlang/list_to_binary (to-list (concat [131 70] bytes))))))
+       bytes (mapv #(ec.core.number/bit-and 255 (ec.core.number/shift-right bits (* 8 (- 7 %)))) (range 8))]
+  (BeamLisp.Env/decode_data_term! (ec.data.bytes/from-iolist (to-list (concat [131 70] bytes))))))
 (defn bits [pattern]
  (finite-data! (ieee/data 11 53 pattern))
  (adopt (fp/bits 11 53 pattern)))

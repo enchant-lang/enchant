@@ -1,7 +1,7 @@
 ;; examples/org_studio.ec — Minimal Portable Org-Mode Editor with Live Preview.
 ;;
-;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`loom.parts` /
-;; `loom.motif`), freely movable across:
+;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`ui.parts` /
+;; `ui.patterns`), freely movable across:
 ;;   ./bin/ec run examples/org_studio.ec -- --target gui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target tui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target web --port 4040 --repl-port 7888
@@ -18,13 +18,13 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
-            [ec.ui.org :as org]
-            [ec.ui.keymap    :as km]
+            [ec.display.org :as org]
+            [ec.display.keyboard    :as km]
             [live.edit.model :as model]
-            [ec.ui.live      :as live]
-            [loom.motif    :as motifs]
-            [loom.parts     :as p]
-            [ec.ui.portable  :as portable]))
+            [ec.display.session      :as live]
+            [ui.patterns    :as motifs]
+            [ui.parts     :as p]
+            [ec.display.portable  :as portable]))
 
 ;; ── Sample Org-Mode Documents ───────────────────────────────────────────────
 
@@ -167,7 +167,7 @@
       :file/save
       (let [path (or (:file-path state) "/tmp/enchant_org_studio.org")]
         (try
-          (ec.fs/write path (str (or (:src state) "")))
+          (ec.io.fs/write path (str (or (:src state) "")))
           (assoc state :file-path path :saved-src (:src state)
                  :save-msg (str "Saved " path) :palette/open? false)
           (catch e
@@ -176,7 +176,7 @@
       :file/open
       (let [path (str arg)]
         (try
-          (let [content (ec.fs/read path)]
+          (let [content (ec.io.fs/read path)]
             (assoc state :file-path path :src content :saved-src content
                    :folded #{} :block-results {} :save-msg (str "Opened " path)
                    :palette/open? false))
@@ -466,8 +466,8 @@
   "REPL helper: `(org-studio/start! {:target :web :port 4040 :non-blocking true})`."
   [opts]
   (when-let [fp (:file opts)]
-    (when (ec.fs/exists? fp)
-      (let [txt (ec.fs/read fp)]
+    (when (ec.io.fs/exists? fp)
+      (let [txt (ec.io.fs/read fp)]
         (swap! STATE assoc :file-path fp :src txt :saved-src txt :save-msg (str "Opened " fp)))))
   (portable/run! (app-spec) opts))
 

@@ -68,7 +68,7 @@
                        (let [before (Process/get :bl_executing_generation)]
                         (try
                          (Process/put :bl_executing_generation
-                          (tuple :bl-execution-frame (erlang/self) (erlang/make_ref)))
+                          (tuple :bl-execution-frame (ec.runtime.process/self) (ec.runtime.process/make-ref)))
                          (try (BeamLisp.Env/assert_execution_context!) :unexpected-success
                           (catch error (:original error)))
                          (finally (Process/put :bl_executing_generation before))))))]
@@ -83,19 +83,19 @@
        :else (do (Process/sleep 5) (frame-gone? identity (dec attempts)))))
 
 (deftest worker-death-reclaims-its-frame-and-the-frames-context-reference
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        registration (BeamLisp.Env/with_ns "native.frame.death.fixture"
                       #(BeamLisp.Execution/register!
                         (fn []
-                         (erlang/send parent (tuple :frame-worker-ready (observation)))
+                         (ec.runtime.process/send parent (tuple :frame-worker-ready (observation)))
                          (receive :stop nil))))
-       worker (erlang/spawn #(BeamLisp.Execution/invoke! registration []))
+       worker (ec.runtime.process/start #(BeamLisp.Execution/invoke! registration []))
        monitor (Process/monitor worker)]
   (try
    (let [frame (receive [:frame-worker-ready frame] frame (after 10000 (throw :frame-worker-unavailable)))
          context (:context-id frame)]
     (is (some? (:id frame)))
-    (erlang/exit worker :kill)
+    (ec.runtime.process/exit worker :kill)
     (is (receive [:DOWN seen :process pid _] :when (and (= seen monitor) (= pid worker)) true
           (after 10000 false)))
     (is (frame-gone? (:id frame) 1000))
@@ -107,5 +107,5 @@
           (catch error (:original error))))))
    (finally
     (Process/demonitor monitor (list :flush))
-    (when (Process/alive? worker) (erlang/exit worker :kill))
+    (when (Process/alive? worker) (ec.runtime.process/exit worker :kill))
     (BeamLisp.Execution/close! registration)))))

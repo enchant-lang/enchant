@@ -16,25 +16,25 @@
 (defn- members [app] (:participants (inventory/snapshot app)))
 (defn- framework-members [app] (filter #(= :framework (:kind %)) (members app)))
 (defn- start-initializer! [g]
- (let [parent (erlang/self) ticket (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        pid (generation/with! g
              #(spawn
                (fn []
-                (state/bind! {:framework.test/owner (atom (erlang/self))
+                (state/bind! {:framework.test/owner (atom (ec.runtime.process/self))
                               :framework.test/table-a (atom nil) :framework.test/table-b (atom nil)})
-                (erlang/send parent (tuple :initializer-ready ticket))
+                (ec.runtime.process/send parent (tuple :initializer-ready ticket))
                 (loop []
                  (receive
                   [:inherit-runtime candidate reply-to tag]
                    (let [result (try (generation/inherit-runtime! candidate g)
                                   (catch error [:refused (:kind (ex-data error))]))]
-                    (erlang/send reply-to [:runtime-inherited tag result]) (recur))
+                    (ec.runtime.process/send reply-to [:runtime-inherited tag result]) (recur))
                   :finish :ok)))))]
   (receive [:initializer-ready seen] :when (= seen ticket) pid
    (after 5000 (throw (ex-info "Initializer did not arm" {}))))))
 (defn- inherit-from-initializer! [initializer candidate]
- (let [tag (erlang/make_ref)]
-  (erlang/send initializer [:inherit-runtime candidate (erlang/self) tag])
+ (let [tag (ec.runtime.process/make-ref)]
+  (ec.runtime.process/send initializer [:inherit-runtime candidate (ec.runtime.process/self) tag])
   (receive [:runtime-inherited seen result] :when (= seen tag)
     (if (contains? #{:inherited :already-bound} result) result
      (throw (ex-info "Initializer refused runtime inheritance" {:result result})))
@@ -59,7 +59,7 @@
  ;; its callable body, without loading the dispatch module.
  (BeamLisp.Env/with_env :global
   #(do (BeamLisp.Loader/ensure_loaded "proc.attempt")
-       (erlang/apply (BeamLisp.Emit/module_for "proc.attempt") :current (list :framework.test/attempt))))
+       (ec.runtime.invoke/apply (BeamLisp.Emit/module_for "proc.attempt") :current (list :framework.test/attempt))))
  (BeamLisp.Env/ensure_sdk_runtime!)
  (let [app "framework-membership" old (graph app 1) fresh (atom nil)
        initializer (start-initializer! old) primary (atom nil) secondary (atom nil)
@@ -72,7 +72,7 @@
                  {:limit 1 :table-key :framework.test/table-a :owner-key :framework.test/owner})))))
    ;; Fixed SDK adoption replaces application graph custody with class custody.
    ;; Its continuing process must not retain the submitting application's table.
-   (is (nil? (Keyword/get (elem (erlang/process_info @primary :dictionary) 1) :bl_callable_scopes)))
+   (is (nil? (Keyword/get (elem (ec.runtime.process/info @primary :dictionary) 1) :bl_callable_scopes)))
    (let [native (framework/owner-evidence @primary) sdk (runtime-lease)
          native-row (BeamLisp.Env/framework_owner_evidence @primary)
          class-lease (:lease native-row)]
@@ -83,13 +83,13 @@
     (is (= (list dispatch/dispatcher) (elem class-lease 0)))
     (is (= @primary (get-in native-row [:starter :child])))
     (is (= dispatch/dispatcher (get-in native-row [:starter :module])))
-    (is (erlang/is_reference (get-in native-row [:starter :ticket])))
-    (reset! birth (BeamLisp.Env/native_process_start_evidence! @primary (erlang/self)))
+    (is (ec.runtime.process/ref? (get-in native-row [:starter :ticket])))
+    (reset! birth (BeamLisp.Env/native_process_start_evidence! @primary (ec.runtime.process/self)))
     (is (= (:starter native-row)
            (select-keys (first (:receipts @birth)) [:kind :child :creator :ticket :attempt :module])))
     ;; Even a correctly shaped forged DOWN carrying the actual monitor ticket
     ;; cannot terminate an owner whose initializer is still alive.
-    (erlang/send @primary [:DOWN (:monitor native-row) :process initializer :forged])
+    (ec.runtime.process/send @primary [:DOWN (:monitor native-row) :process initializer :forged])
     (is (= {:running 0 :queued 0} (dispatch/stats @primary)))
     (is (= (Process/whereis :Elixir.BeamLisp.Env) (:owner sdk)))
     (is (= 1 (count (framework-members app))))
@@ -111,13 +111,13 @@
    ;; SDK dependencies must stay usable while a framework owner is alive.
    (reset! fresh (graph app 2))
    (is (= 2 (generation/invoke! @fresh "framework.app/new-export" [])))
-   (let [before (erlang/apply dispatch/dispatcher :module_info (list :md5))
+   (let [before (ec.runtime.invoke/apply dispatch/dispatcher :module_info (list :md5))
          bad (BeamLisp.Emit/compile_descriptor
                (BeamLisp.Emit/descriptor_for dispatch/dispatcher
                  (list (BeamLisp.Emit/function_clause :wrong (BeamLisp.Emit/lit :wrong)))))]
     (is (= :refused (try (BeamLisp.Env/publish_binaries! (list bad) "framework-negative")
                       :unexpected (catch _ :refused))))
-    (is (= before (erlang/apply dispatch/dispatcher :module_info (list :md5))))
+    (is (= before (ec.runtime.invoke/apply dispatch/dispatcher :module_info (list :md5))))
     (is (= {:running 0 :queued 0} (dispatch/stats @primary))))
    (is (= :inherited (inherit-from-initializer! initializer @fresh)))
    ;; The initializer intentionally remains app-owned in this test. Finish it
@@ -130,7 +130,7 @@
     (is (= :accepted (:status accepted)) (pr-str accepted)))
    (is (await #(= 2 @result)))
    (is (await #(= {:running 0 :queued 0} (dispatch/stats @primary))))
-   (is (= @birth (BeamLisp.Env/native_process_start_evidence! @primary (erlang/self))))
+   (is (= @birth (BeamLisp.Env/native_process_start_evidence! @primary (ec.runtime.process/self))))
    (Process/exit initializer :kill)
    (is (stopped @primary))
    (is (stopped @secondary))
@@ -146,7 +146,7 @@
     (generation/retire! old) (when @fresh (generation/retire! @fresh))))))
 
 (deftest global-application-class-is-refused-before-init-and-development-remains-ordinary
- (let [app "framework-negative" g (graph app 1) observer (erlang/self)
+ (let [app "framework-negative" g (graph app 1) observer (ec.runtime.process/self)
        source "(ns framework.global.claim) (defserver impostor (init [observer] (erlang/send observer :impostor-init) (ok nil)))"
        _ (BeamLisp.Env/with_env :global #(BeamLisp.Compiler/eval_string source))
        class (BeamLisp.Env/with_env :global #(BeamLisp.Env/fetch_exact! "framework.global.claim" "impostor"))
@@ -157,7 +157,7 @@
    (let [token (generation/with! g #(BeamLisp.Env/capture))]
     (doseq [payload [(tuple :"$bl_conveyed_env" token observer)
                     (tuple :"$bl_conveyed_generation" token super/pool-dispatcher observer)]]
-     (let [result (erlang/apply :gen_server :start (list class payload (list)))]
+     (let [result (ec.runtime.invoke/apply :gen_server :start (list class payload (list)))]
       (is (= :error (elem result 0)))
       (is (= false (receive :impostor-init true (after 0 false)))))))
    (is (= (:participants before) (:participants (inventory/snapshot app))))
@@ -211,7 +211,7 @@
 (deftest direct-call-without-generated-init-refuses-before-native-owner-publication
  (let [g (graph "framework-no-init" 1) token (BeamLisp.Env/capture)
        result (generation/with! g
-                #(try (framework/adopt! (erlang/self)) :wrongly-accepted (catch _ :refused)))]
+                #(try (framework/adopt! (ec.runtime.process/self)) :wrongly-accepted (catch _ :refused)))]
   (try
    (is (= :refused result))
    (is (= :refused
@@ -219,19 +219,19 @@
       #(let [before (Process/get :bl_server_init_gate)]
         (try
          (Process/put :bl_server_init_gate
-          {:ticket (erlang/make_ref) :attempt (erlang/make_ref)
-           :child (erlang/self) :module dispatch/dispatcher})
-         (try (framework/adopt! (erlang/self)) :wrongly-accepted (catch _ :refused))
+          {:ticket (ec.runtime.process/make-ref) :attempt (ec.runtime.process/make-ref)
+           :child (ec.runtime.process/self) :module dispatch/dispatcher})
+         (try (framework/adopt! (ec.runtime.process/self)) :wrongly-accepted (catch _ :refused))
          (finally
           (if before (Process/put :bl_server_init_gate before)
                      (Process/delete :bl_server_init_gate))))))))
    (is (= token (BeamLisp.Env/capture)))
-   (is (nil? (framework/owner-evidence (erlang/self))))
+   (is (nil? (framework/owner-evidence (ec.runtime.process/self))))
    (finally (generation/retire! g)))))
 
 (defn- linked-child [pid]
  (let [info (Process/info pid :links)]
-  (when (tuple? info) (first (filter #(and (erlang/is_pid %) (Process/alive? %)) (elem info 1))))))
+  (when (tuple? info) (first (filter #(and (ec.runtime.process/process? %) (Process/alive? %)) (elem info 1))))))
 (defn- awaiting-registration? [pid initializer]
  (let [info (Process/info pid :monitors)
        registry (Process/whereis owners/NAME)
@@ -241,9 +241,9 @@
        ;; The initializer monitor precedes the call. Wait for the actual
        ;; request before suspending its sender; otherwise no index can appear.
        (some (fn [message]
-         (and (tuple? message) (= 3 (erlang/tuple_size message))
+         (and (tuple? message) (= 3 (ec.core.tuple/size message))
               (= (keyword "$gen_call") (elem message 0))
-              (tuple? (elem message 1)) (= 2 (erlang/tuple_size (elem message 1)))
+              (tuple? (elem message 1)) (= 2 (ec.core.tuple/size (elem message 1)))
               (= pid (elem (elem message 1) 0))
               (let [request (elem message 2)]
                 (and (vector? request) (= 2 (count request))
@@ -256,7 +256,7 @@
        registry (Process/whereis owners/NAME) actor (atom nil) starter (atom nil)
        suspended? (atom false) locked? (atom false)
        cell (generation/with! g #(state/cell! :framework.test/table-b nil))
-       lock-id (tuple (tuple :proc.table/owned cell) (erlang/self))]
+       lock-id (tuple (tuple :proc.table/owned cell) (ec.runtime.process/self))]
   (try
    (let [warm (start-dispatch! g :framework.test/table-a)] (stop warm))
    (doseq [phase [:before-index :after-index]]
@@ -265,7 +265,7 @@
      ;; registration, so the collector can then be paused specifically at the
      ;; later framework adoption. This uses the real SDK, not a test actor.
      (reset! cell nil)
-     (is (= true (global/set_lock lock-id (list (erlang/node))))) (reset! locked? true)
+     (is (= true (global/set_lock lock-id (list (ec.runtime.system/node))))) (reset! locked? true)
      (reset! starter (generation/with! g
                       #(spawn (fn []
                                 (start-link dispatch/dispatcher
@@ -273,17 +273,17 @@
      (is (await #(some? (linked-child @starter))))
      (reset! actor (linked-child @starter))
      (is (await #(some? (first (ets/lookup owners/INDEX (tuple app @actor :server))))))
-     (erlang/apply :sys :suspend (list registry)) (reset! suspended? true)
-     (global/del_lock lock-id (list (erlang/node))) (reset! locked? false)
+     (ec.runtime.invoke/apply :sys :suspend (list registry)) (reset! suspended? true)
+     (global/del_lock lock-id (list (ec.runtime.system/node))) (reset! locked? false)
      (is (await #(awaiting-registration? @actor initializer)))
      (when (= phase :after-index)
       (erlang/suspend_process @actor)
-      (erlang/apply :sys :resume (list registry)) (reset! suspended? false)
+      (ec.runtime.invoke/apply :sys :resume (list registry)) (reset! suspended? false)
       (is (await #(some? (first (ets/lookup owners/INDEX (tuple app @actor :framework)))))))
      (let [entry (first (ets/lookup owners/INDEX (tuple app @actor :framework)))
            lease (when entry (get-in (elem entry 1) [:framework-evidence :lease]))]
       (Process/exit @actor :kill)
-      (when @suspended? (erlang/apply :sys :resume (list registry)) (reset! suspended? false))
+      (when @suspended? (ec.runtime.invoke/apply :sys :resume (list registry)) (reset! suspended? false))
       (is (stopped @actor))
       (is (await #(nil? (first (ets/lookup owners/INDEX (tuple app @actor :framework))))))
       (is (await #(nil? (first (ets/lookup owners/INDEX (tuple app @actor :server))))))
@@ -295,13 +295,13 @@
        (is (= 1 (count (framework-members app))))
        (finally (stop next))))
      (finally
-      (when @locked? (global/del_lock lock-id (list (erlang/node))) (reset! locked? false))
-      (when @suspended? (erlang/apply :sys :resume (list registry)) (reset! suspended? false))
+      (when @locked? (global/del_lock lock-id (list (ec.runtime.system/node))) (reset! locked? false))
+      (when @suspended? (ec.runtime.invoke/apply :sys :resume (list registry)) (reset! suspended? false))
       (when (and @actor (Process/alive? @actor)) (Process/exit @actor :kill))
       (when (and @starter (Process/alive? @starter)) (Process/exit @starter :kill)))))
    (finally
-    (when @locked? (global/del_lock lock-id (list (erlang/node))))
-    (when @suspended? (erlang/apply :sys :resume (list registry)))
+    (when @locked? (global/del_lock lock-id (list (ec.runtime.system/node))))
+    (when @suspended? (ec.runtime.invoke/apply :sys :resume (list registry)))
     (when (Process/alive? initializer) (Process/exit initializer :kill))
     (generation/retire! g)))))
 
@@ -313,7 +313,7 @@
    ;; No require in this fixture's ns: this must be an actual cold SDK unit,
    ;; including when the same fixture executes against an assembled SDK image.
    (is (= false (BeamLisp.Env/with_env :global #(BeamLisp.Env/loaded_ns? namespace))))
-   (is (= false (erlang/module_loaded shim)))
+   (is (= false (ec.runtime.invoke/loaded? shim)))
    (let [before (:modules (runtime-lease))]
     (BeamLisp.Env/with_env :global #(BeamLisp.Loader/ensure_loaded namespace))
     (is (= true (BeamLisp.Env/with_env :global #(BeamLisp.Env/loaded_ns? namespace))))
@@ -342,7 +342,7 @@
       (when-not (some #(= module %) modules)
        (throw (ex-info "SDK test requires its actual complete cached unit" {:namespace namespace})))
       (let [bytes (File/read! path) digest (elem (elem (beam_lib/md5 bytes) 1) 1)]
-       (when-not (= digest (erlang/apply module :module_info (list :md5)))
+       (when-not (= digest (ec.runtime.invoke/apply module :module_info (list :md5)))
         (throw (ex-info "SDK cached object differs from loaded module" {:namespace namespace})))
        (tuple module bytes path))))))))
 
@@ -352,7 +352,7 @@
        original (sdk-object! "proc.attempt")]
   (try
    (reset! dispatcher (start-dispatch! g :framework.test/table-a))
-   (is (= 3 (erlang/tuple_size original)))
+   (is (= 3 (ec.core.tuple/size original)))
    (let [routes (get-in (runtime-lease) [:forwarders mod :routes])
          ;; An assembled SDK need not materialize every original function AST
          ;; in ns_defs. Its protected executable routes are the actual contract.
@@ -367,10 +367,10 @@
                           (BeamLisp.Emit/remote target (elem key 0) args))) params))) routes))
          extra (BeamLisp.Emit/function_clause :application-extra (BeamLisp.Emit/lit 73))
          compatible (BeamLisp.Emit/compile_descriptor
-                      (BeamLisp.Emit/descriptor_for mod (erlang/++ base (list extra))))]
+                      (BeamLisp.Emit/descriptor_for mod (ec.core.seq/append base (list extra))))]
     (is (= :ok (BeamLisp.Env/with_env :global
                  #(BeamLisp.Env/publish_binaries! (list compatible) "framework-compatible"))))
-    (is (= 73 (erlang/apply mod :application-extra (list))))
+    (is (= 73 (ec.runtime.invoke/apply mod :application-extra (list))))
     (is (= true (BeamLisp.Env/sdk_forwarder_current? mod
                  (get-in (runtime-lease) [:forwarders mod :routes]))))
     (let [key :framework.forwarder/attempt ticket (:id (attempt/begin! key {:status :pending}))]
@@ -381,14 +381,14 @@
     (let [bad (BeamLisp.Emit/compile_descriptor
                 (BeamLisp.Emit/descriptor_for mod
                   (cons (assoc (first base) :body (BeamLisp.Emit/lit :wrong)) (rest base))))
-          before (erlang/apply mod :module_info (list :md5))]
+          before (ec.runtime.invoke/apply mod :module_info (list :md5))]
      (is (= :refused (try (BeamLisp.Env/with_env :global
                             #(BeamLisp.Env/publish_binaries! (list bad) "framework-wrong-route"))
                          :unexpected (catch _ :refused))))
-     (is (= before (erlang/apply mod :module_info (list :md5)))))
+     (is (= before (ec.runtime.invoke/apply mod :module_info (list :md5)))))
     (is (= {:running 0 :queued 0} (dispatch/stats @dispatcher))))
    (finally
-    (when (and (tuple? original) (= 3 (erlang/tuple_size original)))
+    (when (and (tuple? original) (= 3 (ec.core.tuple/size original)))
      (BeamLisp.Env/with_env :global
        #(BeamLisp.Env/publish_binaries! (list (tuple mod (elem original 1))) "framework-restore")))
     (when (and @dispatcher (Process/alive? @dispatcher)) (stop @dispatcher))

@@ -1,11 +1,11 @@
 ;; End-to-end tests for all 4 Waves:
-;;   Wave 1: pure-Enchant `ec.repl` (form balance, bencode, Loom views) + zero-copy CLI/tasks
+;;   Wave 1: pure-Enchant `ec.dev.repl` (form balance, bencode, Loom views) + zero-copy CLI/tasks
 ;;   Wave 2: inline Tier-0 VM opcodes for `ec.buf/*`
 ;;   Wave 3: static QTT linearity verifier (verified in Rust `totality_verify_tests` + differential oracle)
 ;;   Wave 4: `cheshire.core` shim + `examples/coreutils/els.ec` & `ecfind.ec`
 (ns four-waves-test
   (:require [clojure.string :as str]
-            [ec.repl :as repl]
+            [ec.dev.repl :as repl]
             [cheshire.core :as json]
             [ec.surface.targets :as tui]))
 

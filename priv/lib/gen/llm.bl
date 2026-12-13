@@ -75,11 +75,11 @@
          r       (httpc/request :post (tuple url headers (String/to_charlist "application/json") payload)
                                 (list (tuple :timeout (get provider :timeout-ms 180000)))
                                 (list (tuple :body_format :binary)))]
-     (if (= :ok (erlang/element 1 r))
-       (let [resp   (erlang/element 2 r)
-             status (erlang/element 2 (erlang/element 1 resp))
-             body   (erlang/element 3 resp)]
+     (if (= :ok (ec.core.tuple/element-at-1 1 r))
+       (let [resp   (ec.core.tuple/element-at-1 2 r)
+             status (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 1 resp))
+             body   (ec.core.tuple/element-at-1 3 resp)]
          (if (= 200 status)
            (content-of body)
            {:error {:status status :body body}}))
-       {:error {:transport (erlang/element 2 r)}}))))
+       {:error {:transport (ec.core.tuple/element-at-1 2 r)}}))))

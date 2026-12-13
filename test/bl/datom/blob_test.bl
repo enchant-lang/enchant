@@ -3,7 +3,7 @@
 ;
 ; ── This file is the actual protocol contract ─────────────────────────
 ;
-; `priv/lib/datom/blob.bl` states the port in docstrings; this suite states
+; `packages/datom/src/datom/blob.bl` states the port in docstrings; this suite states
 ; it executably, and every substrate must pass it unchanged — the same
 ; discipline as store_test.bl for the Store port. blob-s3 sits in
 ; `SUBSTRATES` when an S3 endpoint is configured (see below); it runs
@@ -17,7 +17,7 @@
   (:require [datom.blob] [datom.blob-ets] [datom.blob-fs] [datom.blob-overlay]
             [datom.blob-s3] [datom.file] [datom.store]))
 
-(defn- bytes-of [n] (erlang/list_to_binary (to-list (mapv (fn [i] (rem (* i 31) 256)) (range 0 n)))))
+(defn- bytes-of [n] (ec.data.bytes/from-iolist (to-list (mapv (fn [i] (rem (* i 31) 256)) (range 0 n)))))
 
 ;; The S3 substrate joins the suite when a real S3 endpoint is provided —
 ;; CI and this repo's development run against Garage (garagehq.deuxfleurs.fr);
@@ -37,9 +37,9 @@
       ; datom.store/fresh-path: a bucket persists across runs, and the
       ; conformance body assumes a substrate that starts empty.
       {:bucket (System/get_env "BL_S3_BUCKET")
-       :prefix (str "bl_blob_test_" (erlang/list_to_binary (os/getpid))
-                    "_" (erlang/monotonic_time :nanosecond)
-                    "_" (erlang/unique_integer (to-list [:positive])))
+       :prefix (str "bl_blob_test_" (ec.data.bytes/from-iolist (os/getpid))
+                    "_" (ec.core.time/monotonic-time :nanosecond)
+                    "_" (ec.runtime.system/unique-id (to-list [:positive])))
        :region (or (System/get_env "BL_S3_REGION") "garage")
        :endpoint e
        :access-key (System/get_env "BL_S3_ACCESS_KEY_ID")
@@ -89,7 +89,7 @@
             sha (datom.file/sha256 data)]
         (datom.blob/-blob-put bs sha data)
         (is (= data (datom.blob/-blob-get bs sha)))
-        (is (= data (erlang/iolist_to_binary (to-list (datom.blob/stream bs sha)))))))))
+        (is (= data (ec.data.bytes/from-iolist (to-list (datom.blob/stream bs sha)))))))))
 
 (deftest empty-blob-is-a-blob
   (each-substrate
@@ -141,7 +141,7 @@
       (let [data (bytes-of 200000)
             sha (datom.file/sha256 data)]
         (datom.blob/-blob-put bs sha data)
-        (is (= data (erlang/iolist_to_binary (to-list (datom.blob/stream bs sha)))))
+        (is (= data (ec.data.bytes/from-iolist (to-list (datom.blob/stream bs sha)))))
         (is (nil? (datom.blob/stream bs (datom.file/sha256 "absent"))))))))
 
 ;; ── delete: GC only, idempotent ─────────────────────────────────────────────
@@ -181,10 +181,10 @@
         sha (datom.file/sha256 data)
         hex (datom.file/sha-hex sha)]
     (datom.blob/-blob-put bs sha data)
-    (is (= true (File/exists? (str (:dir bs) "/" (erlang/binary_part hex 0 2)
-                                   "/" (erlang/binary_part hex 2 2) "/" hex))))
-    (is (= (str "file://" (:dir bs) "/" (erlang/binary_part hex 0 2)
-                "/" (erlang/binary_part hex 2 2) "/" hex)
+    (is (= true (File/exists? (str (:dir bs) "/" (ec.str/binary-part hex 0 2)
+                                   "/" (ec.str/binary-part hex 2 2) "/" hex))))
+    (is (= (str "file://" (:dir bs) "/" (ec.str/binary-part hex 0 2)
+                "/" (ec.str/binary-part hex 2 2) "/" hex)
            (datom.blob/url bs sha {})))
     (datom.store/close bs)))
 
@@ -204,7 +204,7 @@
 
 (deftest fs-tmp-is-deleted-on-close-a-named-dir-is-kept
   (let [tmp (datom.blob-fs/open :tmp)
-        named-dir (str (System/tmp_dir!) "/bl_blob_named_" (erlang/unique_integer (to-list [:positive])))
+        named-dir (str (System/tmp_dir!) "/bl_blob_named_" (ec.runtime.system/unique-id (to-list [:positive])))
         named (datom.blob-fs/open named-dir)]
     (datom.store/close tmp)
     (datom.store/close named)
@@ -224,10 +224,10 @@
           sha (datom.file/sha256 data)]
       (datom.blob/-blob-put bs sha data)
       (let [url (datom.blob/url bs sha {:expires 300})
-            resp (Req/request (to-list [(erlang/list_to_tuple (to-list [:method "GET"]))
-                                        (erlang/list_to_tuple (to-list [:url url]))
-                                        (erlang/list_to_tuple (to-list [:retry false]))]))
-            r (erlang/element 2 resp)]
+            resp (Req/request (to-list [(ec.core.tuple/from-list (to-list [:method "GET"]))
+                                        (ec.core.tuple/from-list (to-list [:url url]))
+                                        (ec.core.tuple/from-list (to-list [:retry false]))]))
+            r (ec.core.tuple/element-at-1 2 resp)]
         (is (= 200 (get r :status)))
         (is (= data (get r :body))))
       (datom.blob/-blob-delete bs sha))

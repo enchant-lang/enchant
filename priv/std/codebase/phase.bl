@@ -10,7 +10,7 @@
  (throw (ex-info "Invalid contextual facts" {:kind kind :origin (:origin node)})))
 
 (defn- finite-rows [rows]
- (when-not (or (erlang/is_list rows) (vector? rows)) (refuse! :phase-reference-collection nil))
+ (when-not (or (ec.core.type/list? rows) (vector? rows)) (refuse! :phase-reference-collection nil))
  (let [rows (BeamLisp.CompilerData/eager_to_list rows)]
   (when (> (count rows) 100000) (refuse! :phase-reference-budget nil)) rows))
 
@@ -48,7 +48,7 @@
             {:max-nodes 262144 :max-bytes 16777216 :max-depth 128})
        _ (when-not (= (:node program) (anf/contextual-unit-entry (:unit program)))
            (refuse! :invalid-contextual-unit nil))
-       snapshot (crypto/hash :sha256 (erlang/term_to_binary image (list :deterministic)))]
+       snapshot (crypto/hash :sha256 (ec.data.bytes/term-encode image (list :deterministic)))]
   {:version 2 :kind :contextual-facts :selection selection :snapshot snapshot
    :binding-snapshot (:state-key selection)
    :declarations (Enum/sort_by (Map/values (:by-id selection)) #(:id %))
@@ -144,7 +144,7 @@
  "Reverse dependency cone of original declaration IDs. Different revisions
   of one namespace stay distinct; every selected reference phase participates."
  [program declarations]
- (when-not (or (vector? declarations) (erlang/is_list declarations))
+ (when-not (or (vector? declarations) (ec.core.type/list? declarations))
   (refuse! :phase-impact-input nil))
  (let [declarations (BeamLisp.CompilerData/eager_to_list declarations)
        _ (when (> (count declarations) 16384) (refuse! :phase-dependency-budget nil))

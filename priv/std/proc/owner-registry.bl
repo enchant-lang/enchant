@@ -6,7 +6,7 @@
 (def META :beam_lisp_owner_revisions)
 (def NAME :beam_lisp_owner_registry)
 (defn- fail [kind] (throw (ex-info "Owner inventory refused" {:kind kind})))
-(defn- valid-app? [id] (and (string? id) (<= 1 (erlang/byte_size id) 128)))
+(defn- valid-app? [id] (and (string? id) (<= 1 (ec.str/byte-size id) 128)))
 (defn- counter [app]
  (let [key (tuple :application app)]
   (ets/insert_new META (tuple key 0 0)) key))
@@ -39,7 +39,7 @@
               (contains? #{:server :framework} (:kind parent))
               (= (:pid entry) (:pid parent)) (= (:application-id entry) (:application-id parent))
               (= (:proof-id entry) (:proof-id parent))
-              (tuple? lease) (= 3 (erlang/tuple_size lease))
+              (tuple? lease) (= 3 (ec.core.tuple/size lease))
               (= (:pid parent) (elem lease 1)) (= (:proof-id parent) (elem lease 2))
               (BeamLisp.Env/code_lease_active? lease))
     {:entry parent :lease lease}))))
@@ -57,13 +57,13 @@
  "Read this process's actual monitored native Server/framework lifetime. No
   claimed map, callback lease, namespace spelling or foreign PID is accepted."
  []
- (let [pid (erlang/self)
+ (let [pid (ec.runtime.process/self)
        native (or (BeamLisp.Env/framework_owner_evidence pid)
                   (let [row (first (ets/lookup :beam_lisp_vars (tuple :bl_generation_owner pid)))]
                    (when row (elem row 1))))
        handle (:membership native) lease (:lease native)
        entry {:owner-parent handle :pid pid :application-id (:application-id native)
-              :proof-id (when (and (tuple? lease) (= 3 (erlang/tuple_size lease))) (elem lease 2))}
+              :proof-id (when (and (tuple? lease) (= 3 (ec.core.tuple/size lease))) (elem lease 2))}
        parent (when handle (owner-parent entry))]
   (when parent
    (assoc (select-keys (:entry parent) [:kind :module :application-id :origin-generation])
@@ -71,12 +71,12 @@
 
 (defn- valid-entry? [entry]
  (and (map? entry) (valid-app? (:application-id entry))
-      (erlang/is_pid (:pid entry)) (= (erlang/node) (erlang/node (:pid entry)))
+      (ec.runtime.process/process? (:pid entry)) (= (ec.runtime.system/node) (ec.runtime.system/node (:pid entry)))
       (contains? #{:server :supervisor :evolve :queue :framework} (:kind entry))
       (= (:key entry) (tuple (:application-id entry) (:pid entry) (:kind entry)))
-      (erlang/is_reference (:ticket entry)) (erlang/is_reference (:proof-id entry))))
+      (ec.runtime.process/ref? (:ticket entry)) (ec.runtime.process/ref? (:proof-id entry))))
 (defn- caller-owns? [from entry]
- (and (tuple? from) (= 2 (erlang/tuple_size from))
+ (and (tuple? from) (= 2 (ec.core.tuple/size from))
       (= (elem from 0) (:pid entry))))
 (defn- prune-dead-native! [entry]
  ; Framework native evidence shares the exact indexed row. No separate global
@@ -85,7 +85,7 @@
   (if (= :framework (:kind entry))
    (when-let [native (:framework-evidence entry)]
     (let [lease (:lease native)]
-     (when (and (tuple? lease) (= 3 (erlang/tuple_size lease))
+     (when (and (tuple? lease) (= 3 (ec.core.tuple/size lease))
                 (= (:pid entry) (elem lease 1)) (= (:proof-id entry) (elem lease 2)))
       (BeamLisp.Env/release_code! lease))))
    (let [kind (:kind entry)
@@ -96,7 +96,7 @@
          lease (:lease evidence)]
     (when (and evidence
                (if (= kind :evolve) (= (:proof-id entry) (:ticket evidence))
-                 (and (tuple? lease) (= 3 (erlang/tuple_size lease))
+                 (and (tuple? lease) (= 3 (ec.core.tuple/size lease))
                       (= (:pid entry) (elem lease 1)) (= (:proof-id entry) (elem lease 2)))))
      (when lease (BeamLisp.Env/release_code! lease))
      (when row (ets/delete_object :beam_lisp_vars row)))))))
@@ -122,14 +122,14 @@
 
 (defn- initial []
  (let [env (Process/whereis :Elixir.BeamLisp.Env)
-       latched (erlang/apply :persistent_term :get (list :bl_owner_registry_environment nil))
+       latched (ec.runtime.invoke/apply :persistent_term :get (list :bl_owner_registry_environment nil))
        _ (when (and latched (not= latched env)) (fail :owner-environment-replaced))
-       _ (erlang/apply :persistent_term :put (list :bl_owner_registry_environment env))
-       header {:epoch (erlang/make_ref) :pid (erlang/self) :environment env :ready false}
+       _ (ec.runtime.invoke/apply :persistent_term :put (list :bl_owner_registry_environment env))
+       header {:epoch (ec.runtime.process/make-ref) :pid (ec.runtime.process/self) :environment env :ready false}
        _ (ets/insert META (tuple :registry header))
        _ (doseq [row (ets/tab2list META)]
            (when (and (tuple? (elem row 0)) (= :application (elem (elem row 0) 0)))
-            (ets/insert META (tuple (elem row 0) (* 2 (inc (erlang/div (elem row 1) 2))) 0))))
+            (ets/insert META (tuple (elem row 0) (* 2 (inc (ec.core.number/quot (elem row 1) 2))) 0))))
        st (reduce (fn [state row]
                     (let [entry (elem row 1) app (:application-id entry)]
                      (if (and (Process/alive? (:pid entry))
@@ -215,7 +215,7 @@
  (handle-info _ [st] (noreply st))
  (terminate [_ _]
   (when-let [row (first (ets/lookup META :registry))]
-   (when (= (erlang/self) (:pid (elem row 1)))
+   (when (= (ec.runtime.process/self) (:pid (elem row 1)))
     (ets/insert META (tuple :registry (assoc (elem row 1) :ready false)))))))
 
 (defn start-child! []
@@ -241,16 +241,16 @@
   (when app
    (when-not (and (valid-app? app)
                   (or (nil? (:digest generation)) (and (string? (:digest generation)) (seq (:digest generation))))
-                  (erlang/is_pid pid) (= (erlang/node) (erlang/node pid))
-                  (or (= pid (erlang/self)) (= kind :supervisor))
+                  (ec.runtime.process/process? pid) (= (ec.runtime.system/node) (ec.runtime.system/node pid))
+                  (or (= pid (ec.runtime.process/self)) (= kind :supervisor))
                   (contains? #{:server :supervisor :evolve :queue} kind)
-                  (tuple? lease) (= 3 (erlang/tuple_size lease)) (= pid (elem lease 1))
-                  (erlang/is_reference proof-id)
+                  (tuple? lease) (= 3 (ec.core.tuple/size lease)) (= pid (elem lease 1))
+                  (ec.runtime.process/ref? proof-id)
                   (BeamLisp.Env/code_lease_covers_generation? generation lease))
     (fail :invalid-owner-registration))
    (let [entry (merge (select-keys attrs [:module :reference :managed])
                  {:key (tuple app pid kind) :pid pid :kind kind :application-id app
-                  :origin-generation (:digest generation) :ticket (erlang/make_ref) :proof-id proof-id})
+                  :origin-generation (:digest generation) :ticket (ec.runtime.process/make-ref) :proof-id proof-id})
          result (BeamLisp.Env/run_code! lease #(GenServer/call NAME [:register entry]))]
     (when (= :cancelled result) (fail :expired-owner-code-lease))
     (when-not (= :registered (:status result)) (fail (:kind result :owner-registry-unavailable)))
@@ -262,11 +262,11 @@
  [kind attrs]
  (when-not (contains? #{:evolve :queue} kind) (fail :invalid-derived-owner-role))
  (if-let [owner (current-owner-capability)]
-  (let [pid (erlang/self) app (:application-id owner) lease (:lease owner)
+  (let [pid (ec.runtime.process/self) app (:application-id owner) lease (:lease owner)
         entry (merge (select-keys attrs [:managed :reference])
                 {:key (tuple app pid kind) :pid pid :kind kind :application-id app
                  :module (:module owner) :origin-generation (:origin-generation owner)
-                 :owner-parent (:membership owner) :ticket (erlang/make_ref) :proof-id (elem lease 2)})
+                 :owner-parent (:membership owner) :ticket (ec.runtime.process/make-ref) :proof-id (elem lease 2)})
         handle (handle-of entry)]
    (try
     (let [result (BeamLisp.Env/run_code! lease #(GenServer/call NAME [:register entry]))]
@@ -287,12 +287,12 @@
 (defn- register-native! [pid kind module lease]
  (let [generation (Process/get :bl_generation) app (:application-id generation)
        native {:kind kind :generation (:digest generation) :application-id app
-               :module module :lease lease :registrar (erlang/self)
+               :module module :lease lease :registrar (ec.runtime.process/self)
                :starter (if (= :server kind) (BeamLisp.Env/server_start_receipt! module)
                           (BeamLisp.Env/supervisor_start_receipt!))}
        entry {:key (tuple app pid kind) :pid pid :kind kind :application-id app
               :origin-generation (:digest generation) :module module
-              :native-evidence native :ticket (erlang/make_ref) :proof-id (elem lease 2)}
+              :native-evidence native :ticket (ec.runtime.process/make-ref) :proof-id (elem lease 2)}
        handle (handle-of entry)]
   (when-not (and (valid-entry? entry) (contains? #{:server :supervisor} kind)
                  (= pid (elem lease 1)) (BeamLisp.Env/code_lease_active? lease))
@@ -310,7 +310,7 @@
  "Internal generated-init boundary. The monitored index publishes native
   evidence after admission; a kill before admission leaves no provisional row."
  [module lease]
- (register-native! (erlang/self) :server module lease))
+ (register-native! (ec.runtime.process/self) :server module lease))
 
 (defn register-supervisor! [pid lease]
  (register-native! pid :supervisor :Elixir.BeamLisp.Supervisor lease))
@@ -320,14 +320,14 @@
   The collector re-authenticates the actual waiting caller before publishing.
   The exact handle is known before the call, so lost replies can be disposed."
  [native]
- (let [pid (erlang/self) app (:application-id native) lease (:lease native)]
+ (let [pid (ec.runtime.process/self) app (:application-id native) lease (:lease native)]
   (when-not (and (= :framework (:kind native)) (valid-app? app)
-                 (tuple? lease) (= 3 (erlang/tuple_size lease)) (= pid (elem lease 1))
+                 (tuple? lease) (= 3 (ec.core.tuple/size lease)) (= pid (elem lease 1))
                  (BeamLisp.Env/code_lease_active? lease))
    (fail :invalid-framework-registration))
   (let [entry {:key (tuple app pid :framework) :pid pid :kind :framework :application-id app
                :origin-generation nil :module (:module native) :initializer (:initializer native)
-               :framework-evidence native :ticket (erlang/make_ref) :proof-id (elem lease 2)}
+               :framework-evidence native :ticket (ec.runtime.process/make-ref) :proof-id (elem lease 2)}
         handle (handle-of entry)]
    (try
     (let [result (BeamLisp.Env/run_code! lease #(GenServer/call NAME [:register entry]))]
@@ -344,7 +344,7 @@
 (defn unregister! [handle]
  (when handle
   (when-not (valid-entry? handle) (fail :invalid-owner-handle))
-  (when-not (= (erlang/self) (:pid handle)) (fail :wrong-owner))
+  (when-not (= (ec.runtime.process/self) (:pid handle)) (fail :wrong-owner))
   (let [row (first (ets/lookup INDEX (:key handle)))]
    (if-not (and row (= (:ticket handle) (:ticket (elem row 1)))) {:status :absent}
     (do
@@ -372,18 +372,18 @@
       (try (BeamLisp.Env/ensure_sdk_owner_registry!) (catch _ nil))
       (header))))
 (defn- in-app? [key app]
- (and (tuple? key) (= 3 (erlang/tuple_size key)) (= app (elem key 0))))
+ (and (tuple? key) (= 3 (ec.core.tuple/size key)) (= app (elem key 0))))
 (defn page
  "Bounded app-local ordered scan. Seqlock/registry incarnation changes refuse
   stale cursors. Counts include all registered roles, not all possible producers.
   Dead owners refuse until monitor cleanup catches up. No callbacks/RPCs run,
   except starting a never-started collector once."
  [app after limit]
- (when-not (and (valid-app? app) (erlang/is_integer limit) (<= 1 limit 1000)) (fail :invalid-inventory-page))
+ (when-not (and (valid-app? app) (ec.core.type/integer? limit) (<= 1 limit 1000)) (fail :invalid-inventory-page))
  (let [h (started-header) [rev total] (if h (revision app) [0 0])]
   (cond
    (nil? h) {:status :unavailable :kind :owner-registry-unavailable}
-   (not (zero? (erlang/rem rev 2))) {:status :stale :kind :inventory-changing}
+   (not (zero? (ec.core.number/rem rev 2))) {:status :stale :kind :inventory-changing}
    (and after (not (and (= app (:application-id after)) (= (:epoch h) (:epoch after))
                         (= rev (:revision after)) (in-app? (:after after) app))))
     {:status :stale :kind :stale-inventory-cursor}
@@ -408,7 +408,7 @@
  (let [h (header) app (:application-id receipt) regs (:registrations receipt)
        [rev total] (if h (revision app) [0 0])
        valid? (and h (valid-app? app) (= (:epoch h) (:epoch receipt))
-                   (zero? (erlang/rem rev 2)) (= rev (:revision receipt))
+                   (zero? (ec.core.number/rem rev 2)) (= rev (:revision receipt))
                    (= total (:total receipt)) (= total (count regs))
                    (= total (count (set (map :key regs))))
                    (every? (fn [r]

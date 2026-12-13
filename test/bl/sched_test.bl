@@ -279,7 +279,7 @@
       (is (= keeper (proc/store-owner)))
       (is (some? before) "the schedule has an outcome worth losing")
 
-      (erlang/exit keeper :kill)
+      (ec.runtime.process/exit keeper :kill)
       (Process/sleep 80)
 
       (is (proc/store-live?) "the store SURVIVED its owner")

@@ -9,7 +9,7 @@
   (try
    (BeamLisp.Env/assert_native_framework_execution!)
    (reset! phase :compile)
-   (let [module (erlang/binary_to_atom (str "Elixir.BeamLisp.Eval.M" (System/unique_integer (list :positive))))
+   (let [module (ec.data.convert/string-to-atom (str "Elixir.BeamLisp.Eval.M" (System/unique_integer (list :positive))))
          call {:op :apply :fn function :args (mapv anf/lit arguments) :ann {}}
          descriptor (anf/module module
                      (list {:op :defn-clause :fname :run :params (list) :guard nil :body call :ann {}})
@@ -23,11 +23,11 @@
            (BeamLisp.Env/with_code_lease (list module)
             (fn []
              (reset! phase :invocation)
-             (try {:status :returned :value (erlang/apply module :run (list)) :phase :invocation}
+             (try {:status :returned :value (ec.runtime.invoke/apply module :run (list)) :phase :invocation}
                   (catch error {:status :raised :reason (ex-message error) :phase :invocation}))))
            (finally
             (reset! phase :cleanup)
             (BeamLisp.Env/release_code! lease)
             (BeamLisp.Env/retire_module! module)))]
-    (assoc outcome :module module :module-loaded (erlang/module_loaded module)))
+    (assoc outcome :module module :module-loaded (ec.runtime.invoke/loaded? module)))
    (catch error {:status :error :phase @phase :reason (ex-message error)}))))

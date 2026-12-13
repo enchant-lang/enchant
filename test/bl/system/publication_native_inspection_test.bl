@@ -8,21 +8,21 @@
 (defn- metadata-depth [value]
  ;; Match the native walk's container depth without invoking value protocols.
  (cond
-  (erlang/is_tuple value)
-   (inc (reduce max 0 (map metadata-depth (erlang/tuple_to_list value))))
-  (erlang/is_list value) (inc (reduce max 0 (map metadata-depth value)))
-  (erlang/is_map value)
+  (ec.core.type/tuple? value)
+   (inc (reduce max 0 (map metadata-depth (ec.core.tuple/to-list value))))
+  (ec.core.type/list? value) (inc (reduce max 0 (map metadata-depth value)))
+  (ec.core.type/map? value)
    (inc (reduce max 0 (map (fn [pair]
                             (max (metadata-depth (elem pair 0))
                                  (metadata-depth (elem pair 1)))) (maps/to_list value))))
   :else 0))
 
 (defn- original [error]
- (if (erlang/is_map error) (maps/get :original error error) error))
+ (if (ec.core.type/map? error) (maps/get :original error error) error))
 
 (deftest fixed-inspection-reads-deep-source-metadata-without-executing-a-callback
  (let [graph (generation/prepare!
-              {:application-id (str "deep-publication-inspection-" (erlang/unique_integer (list :positive)))
+              {:application-id (str "deep-publication-inspection-" (ec.runtime.system/unique-id (list :positive)))
                :native-modules #{"erlang" "SourceEffectObserverFixture"}
                :sources
                {"publication.deep.callback"
@@ -73,7 +73,7 @@
     (SourceEffectObserverFixture/delete :publication-inspection-effect)))))
 
 (defn- ordinary-fixture []
- (let [namespace (str "publication.inert.p" (erlang/unique_integer (list :positive)))]
+ (let [namespace (str "publication.inert.p" (ec.runtime.system/unique-id (list :positive)))]
   (env/eval (str "(ns " namespace ") (defn identity-value [value] value)"))
   namespace))
 
@@ -112,7 +112,7 @@
        entries (BeamLisp.Env/ns_definition namespace "identity-value")
        entry (first entries) touched (atom 0)
        delayed (lazy-seq (do (swap! touched inc) (list {:pop :pvar :name "value"})))
-       changed (erlang/setelement 4 entry (assoc (elem entry 3) :params delayed))]
+       changed (ec.core.tuple/replace-at-1 4 entry (assoc (elem entry 3) :params delayed))]
   (try
    (BeamLisp.Env/put_ns_definition namespace "identity-value" (list changed))
    (raw-refusal namespace)
@@ -129,7 +129,7 @@
                          {:callback (fn [] (swap! touched inc))})]
   (try
    (BeamLisp.Env/put_key key
-    {:version 3 :data (erlang/term_to_binary (assoc data :untrusted foreign) (list (tuple :compressed 1)))})
+    {:version 3 :data (ec.data.bytes/term-encode (assoc data :untrusted foreign) (list (tuple :compressed 1)))})
    (is (= :error (:status (publication/snapshot-result namespace "identity-value"))))
    (is (= 0 @touched))
    (finally (BeamLisp.Env/put_key key stored)))

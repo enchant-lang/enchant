@@ -157,5 +157,5 @@
   (let [p (armed-pid (:id vm))]
     (if (nil? p)
       :none
-      (do (erlang/apply :gen_server :stop (list p))
+      (do (ec.runtime.invoke/apply :gen_server :stop (list p))
           :stopped))))

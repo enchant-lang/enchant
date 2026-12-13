@@ -483,7 +483,7 @@
 (defn- argument-node [node state]
  (let [children (:children node) index (nth children 2 nil)]
   (when-not (and (= 3 (count children)) (= :scalar (:tag index))
-                 (erlang/is_integer (:value index)) (<= 0 (:value index) 64))
+                 (ec.core.type/integer? (:value index)) (<= 0 (:value index) 64))
    (refuse! :syntax-argument-index node))
   (let [form (expression-node (second children) state)
         items (tuple :list (list (tuple :keyword "children") (elem form 0)))
@@ -552,13 +552,13 @@
   demands are owned by program, which derives its catalog from actual Reader
   units; this expression adapter accepts no evaluator callback."
  [source file options]
- (when-not (and (erlang/is_map options)
+ (when-not (and (ec.core.type/map? options)
                 (every? #(contains? #{:selection :world :namespace :phase} %) (keys options)))
   (refuse! :invalid-expansion-options nil))
  (let [graph (b/validate-selection (:selection options))
        w (Map/get (:worlds graph) (:world options)) namespace (:namespace options)
        input (when w (Enum/find (get-in w [:selection :sources]) #(= namespace (:namespace %))))
-       _ (when-not (and (erlang/is_binary source) input (= (:digest input) (crypto/hash :sha256 source)))
+       _ (when-not (and (ec.core.type/binary? source) input (= (:digest input) (crypto/hash :sha256 source)))
            (refuse! :expansion-source-mismatch nil))
        phase (Map/get options :phase 0)
        module (b/scope (:selection w) namespace [0] :module)
@@ -664,7 +664,7 @@
        _ (when (>= (count (:class-groups state)) 128) (refuse! :contextual-class-budget (:node recipe)))
        module (Module/concat :Elixir.BeamLisp.Contextual.Class
                 (str "C" (Base/encode16 (crypto/hash :sha256
-                  (erlang/term_to_binary (tuple :contextual-class-v1 (:world recipe) path (:phase reference)
+                  (ec.data.bytes/term-encode (tuple :contextual-class-v1 (:world recipe) path (:phase reference)
                                                (BeamLisp.AOT/runtime_image_key)) (list :deterministic)))
                                       (list (tuple :case :lower)))))
        source (compiler/class-declaration-source (s/to-reader (:node recipe))
@@ -719,7 +719,7 @@
    (-> state (assoc-in [:linked name] :phase-value) (update :link-order #(cons name %)))
   (do
    (when (contains? (:link-active state) name) (refuse! :contextual-initialization-cycle nil))
-   (when (>= (erlang/map_size (:link-active state)) 128) (refuse! :contextual-link-depth nil))
+   (when (>= (ec.core.map/size (:link-active state)) 128) (refuse! :contextual-link-depth nil))
    (let [reference (:reference descriptor)
          recipe (get-in state [:catalog :recipes (:declaration reference)])]
     (when-not recipe (refuse! :contextual-definition-missing nil))

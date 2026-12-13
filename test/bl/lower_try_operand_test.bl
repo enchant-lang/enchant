@@ -1,7 +1,7 @@
 (ns lower-try-operand-test (:require [compiler :as compiler] [lower :as lower]))
 
 (defn- evaluate [source]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.TryOperand." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.TryOperand." (ec.runtime.system/unique-id (list :positive))))
   (compiler/compile (BeamLisp.Reader/read_one source) (compiler/new-env "user"))))
 
 (deftest calls-nested-in-protected-operands-stay-inside-the-try
@@ -31,6 +31,6 @@
                 (BeamLisp.Reader/read_string source file))
        frame (Enum/find frames
                (fn [frame]
-                (= file (erlang/iolist_to_binary (Keyword/get (erlang/element 4 frame) :file "")))))]
+                (= file (ec.data.bytes/from-iolist (Keyword/get (ec.core.tuple/element-at-1 4 frame) :file "")))))]
   (is (some? frame) (pr-str frames))
-  (when frame (is (= 3 (Keyword/get (erlang/element 4 frame) :line))))))
+  (when frame (is (= 3 (Keyword/get (ec.core.tuple/element-at-1 4 frame) :line))))))

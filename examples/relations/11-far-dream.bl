@@ -34,7 +34,7 @@
 (rel/defrelation :~cites-cost
   {:arity 3 :modes #{:bf} :tags #{:semantic :weighted} :args []
    :provider (fn [db mode bounds args]
-               (mapv (fn [p] [(get p 0) (get p 1) (erlang/round (* 1000 (- 1.0 (score db (get p 0) (get p 1)))))])
+               (mapv (fn [p] [(get p 0) (get p 1) (ec.core.number/round (* 1000 (- 1.0 (score db (get p 0) (get p 1)))))])
                      (into [] (datom/q '[:find ?a ?b :where [?a :doc/cites ?b]] db))))})
 
 ;; ── build a store that grows over time, and carries the catalog ─────

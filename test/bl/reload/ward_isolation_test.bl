@@ -23,9 +23,9 @@
   ;
   ; After the fix: test runs in spawned worker with clean mailbox, so daemon
   ; messages cannot route there (they go to executor's registered name).
-  (let [me (erlang/self)]
+  (let [me (ec.runtime.process/self)]
     ; send ourselves a known marker
-    (erlang/send me [:test-marker 42])
+    (ec.runtime.process/send me [:test-marker 42])
     ; drain mailbox with short timeout
     (let [msgs (loop [acc []]
                  (receive
@@ -72,18 +72,18 @@
 (deftest spawned-worker-has-clean-mailbox
   ; Verify the ward pattern: spawn a worker, do work, send result back.
   ; Worker's mailbox should be clean (no parent messages leak in).
-  (let [me (erlang/self)
+  (let [me (ec.runtime.process/self)
         ; send a message to ourselves (parent process)
-        _ (erlang/send me [:parent-noise])
+        _ (ec.runtime.process/send me [:parent-noise])
         ; spawn worker that checks its mailbox
-        worker (erlang/spawn
+        worker (ec.runtime.process/start
                  (fn []
                    (let [msgs (loop [acc []]
                                 (receive
                                   m (recur (conj acc m))
                                   (after 50 acc)))]
                      ; worker should see NOTHING (fresh mailbox)
-                     (erlang/send me [:worker-result msgs]))))]
+                     (ec.runtime.process/send me [:worker-result msgs]))))]
     ; receive worker's result
     (receive
       [:worker-result msgs]

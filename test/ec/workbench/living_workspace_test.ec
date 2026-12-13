@@ -1,11 +1,11 @@
 (ns test.ec.workbench.living-workspace-test
-  (:require [ec.living-workspace :as lw]
-            [ec.verify-rules :as rules]
-            [ec.workbench :as wb]))
+  (:require [ec.dev.workspace :as lw]
+            [ec.code.verify.rules :as rules]
+            [ec.core.condition]))
 
 ;; ============================================================================
 ;; Frontier 6 Production Test (100% Pure Enchant):
-;;   `ec.living-workspace`:
+;;   `ec.dev.workspace`:
 ;;     1) Shared bitemporal code + state transactions & `as-of` time-travel
 ;;     2) Parallel hardware-MPK sandboxed speculative agent branch evaluation
 ;;     3) Live HTTP human-in-the-loop resumable condition (`POST /restart`)
@@ -35,7 +35,7 @@
 
     ;; 3. Spawn autonomous agent fiber that suspends on domain ambiguity for human restart!
     (let [done (atom nil)
-          _    (ec.proc/spawn
+          _    (ec.runtime.process/spawn
                  (fn []
                    (let [res (lw/run-with-human-restarts!
                                ws
@@ -45,7 +45,7 @@
                                :reject-422
                                2000
                                (fn []
-                                 (wb/signal-condition {:type :domain-ambiguity
+                                 (ec.core.condition/signal-condition {:type :domain-ambiguity
                                                        :id   "card-7"
                                                        :arg  7500})))]
                      (when (= (:action res) :clamped)
@@ -54,16 +54,16 @@
       ;; Wait for pending card to appear over HTTP
       (loop [i 0]
         (when (and (nil? (get @(:pending ws) "card-7")) (< i 200))
-          (ec.proc/sleep 2)
+          (ec.runtime.process/sleep 2)
           (recur (+ i 1))))
 
-      (let [lst  (ec.json/decode (:body (ec.http/request {:method "GET" :url (str (:url ws) "/restarts")})))
+      (let [lst  (ec.data.json/decode (:body (ec.http/request {:method "GET" :url (str (:url ws) "/restarts")})))
             pick (ec.http/request {:method "POST"
                                    :url    (str (:url ws) "/restart")
-                                   :body   (ec.json/encode {:id "card-7" :choice "clamp-5000"})})]
+                                   :body   (ec.data.json/encode {:id "card-7" :choice "clamp-5000"})})]
         (loop [i 0]
           (when (and (nil? @done) (< i 200))
-            (ec.proc/sleep 2)
+            (ec.runtime.process/sleep 2)
             (recur (+ i 1))))
 
         (assert (= (get lst "pending") 1))

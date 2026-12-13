@@ -20,10 +20,10 @@
                        (Process/delete :proc.message-domain/decision-budget))))))
 (defn- lit [value] {:tag :literal :value value})
 (defn- scalar? [value]
- (or (nil? value) (erlang/is_atom value) (erlang/is_integer value)
-     (erlang/is_float value) (erlang/is_binary value)))
+ (or (nil? value) (ec.core.type/atom? value) (ec.core.type/integer? value)
+     (ec.core.type/float? value) (ec.core.type/binary? value)))
 (defn- literal? [value] (= :literal (:tag value)))
-(defn- message-key? [value] (or (erlang/is_atom value) (erlang/is_binary value)))
+(defn- message-key? [value] (or (ec.core.type/atom? value) (ec.core.type/binary? value)))
 (defn- tick [state]
  (when (>= (:nodes state) MAX-NODES) (refuse :message-domain-budget))
  (update state :nodes inc))
@@ -42,8 +42,8 @@
 (defn- stamp [state module]
  (if (contains? (:modules state) module) state
   (let [identity (if (= module :erlang)
-                   [:otp (erlang/system_info :otp_release) (erlang/system_info :version)]
-                   [:beam (erlang/apply module :module_info (list :md5))])]
+                   [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)]
+                   [:beam (ec.runtime.invoke/apply module :module_info (list :md5))])]
    (assoc-in state [:modules module] identity))))
 (defn- kernel [state module]
  ;; Loaded first; this attests bytes against the actual coherent seed. It never
@@ -51,7 +51,7 @@
  (if (contains? (:kernels state #{}) module) state
   (do
    (when-not (and (contains? #{:Elixir.BeamLisp.Ns.Rt :Elixir.BeamLisp.Ns.Core :Elixir.BeamLisp.Num :Elixir.BeamLisp.Set :Elixir.BeamLisp.Vector :Elixir.BeamLisp.Loader} module)
-                  (erlang/module_loaded module) (BeamLisp.AOT/seed_dependency! module))
+                  (ec.runtime.invoke/loaded? module) (BeamLisp.AOT/seed_dependency! module))
     (refuse :unattested-message-kernel))
    (update (stamp state module) :kernels (fn [all] (conj (or all #{}) module))))))
 (defn- readiness-kind [namespace graph-namespaces]
@@ -64,7 +64,7 @@
  ;; completed its exact provider. Never invoke Loader or initialize application
  ;; code from this reader, and never trust a caller-nominated ready namespace.
  (when-not (and (= 1 (count values)) (literal? (first values))
-                (erlang/is_binary (:value (first values))))
+                (ec.core.type/binary? (:value (first values))))
   (refuse :unproved-message-readiness))
  (let [namespace (:value (first values))
        kind (readiness-kind namespace (:graph-namespaces state #{}))]
@@ -113,7 +113,7 @@
  (decision-step!)
  (when-not (and (literal? key) (message-key? (:value key)) (not= :__struct__ (:value key)))
   (refuse :dynamic-or-reserved-message-key))
- (if (and (literal? value) (erlang/is_map (:value value))
+ (if (and (literal? value) (ec.core.type/map? (:value value))
           (or (= :native lookup) (not (maps/is_key :__struct__ (:value value)))))
   (let [found (maps/find (:value key) (:value value))]
    (if (= :error found) default (lit (elem found 1))))
@@ -153,8 +153,8 @@
   (and (boolean-term? test) (= (lit false) then) (= (lit true) else)) {:tag :not :value test}
   :else {:tag :choose :test test :then then :else else}))
 (defn- scalar-comparison [kind a b]
- (case kind :eq (erlang/== a b) :bl-eq (= a b) :num-eq (erlang/== a b) :strict-eq (erlang/=:= a b)
-  :> (erlang/> a b) :>= (erlang/>= a b) :< (erlang/< a b) :<= (erlang/=< a b)
+ (case kind :eq (ec.core.compare/equivalent? a b) :bl-eq (= a b) :num-eq (ec.core.compare/equivalent? a b) :strict-eq (ec.core.compare/= a b)
+  :> (ec.core.compare/> a b) :>= (ec.core.compare/>= a b) :< (ec.core.compare/< a b) :<= (ec.core.compare/<= a b)
   (refuse :unknown-message-comparison)))
 (defn- comparison [kind a b]
  (decision-step!)
@@ -192,12 +192,12 @@
          (contains? (:removed value #{}) key) (lit false)
          (:base value) (key-term (:base value) key)
          :else (lit false))
-  (and (literal? value) (erlang/is_map (:value value))) (lit (maps/is_key key (:value value)))
+  (and (literal? value) (ec.core.type/map? (:value value))) (lit (maps/is_key key (:value value)))
   :else {:tag :key? :target value :key key}))
 (defn- primitive [state module function args]
  (do
  (when-not (and (contains? #{:erlang :maps :Elixir.BeamLisp.Ns.Rt :Elixir.BeamLisp.Num :Elixir.BeamLisp.Set :Elixir.BeamLisp.Vector} module)
-                (erlang/module_loaded module)) (refuse :unknown-message-operation))
+                (ec.runtime.invoke/loaded? module)) (refuse :unknown-message-operation))
  (let [arity (count args) pair [module function] a (first args) b (second args)
        rt? (= module :Elixir.BeamLisp.Ns.Rt)
        type (get {[:erlang :is_integer] :integer [:erlang :is_float] :float
@@ -260,7 +260,7 @@
    (and (= pair [:erlang :is_map_key]) (= arity 2) (literal? a))
     [(require-domain state b :raw-map) (key-term b (:value a))]
    (and (= pair [:Elixir.BeamLisp.Set :new]) (= arity 1)
-        (literal? a) (erlang/is_list (:value a)) (<= (count (:value a)) MAX-BRANCHES)
+        (literal? a) (ec.core.type/list? (:value a)) (<= (count (:value a)) MAX-BRANCHES)
         (every? scalar? (:value a)))
     [(kernel state module) (lit (BeamLisp.Set/new (:value a)))]
    (and rt? (contains? #{:contains? :coll-contains?} function) (= arity 2)
@@ -276,7 +276,7 @@
    (and rt? (contains? #{:first :k-first} function) (= arity 1))
     [(require-domain state a :vector) (vector-at a 0 (lit nil))]
    (and rt? (contains? #{:nth :k-nth} function) (contains? #{2 3} arity)
-        (literal? b) (erlang/is_integer (:value b)) (<= 0 (:value b) 16383))
+        (literal? b) (ec.core.type/integer? (:value b)) (<= 0 (:value b) 16383))
     [(require-domain state a :vector) (vector-at a (:value b) (if (= arity 3) (nth args 2) (lit nil)))]
    :else (refuse :unknown-message-operation)))))
 (defn- helper [state namespace name values]
@@ -292,13 +292,13 @@
           [after result] (lift (update state :stack conj key) environment (:body clause))]
      [(update after :stack disj key) result])))))
 (defn- native-function [value]
- (when (and (erlang/is_function value) (= :external (elem (erlang/fun_info value :type) 1)))
-  [(elem (erlang/fun_info value :module) 1) (elem (erlang/fun_info value :name) 1)
-   (elem (erlang/fun_info value :arity) 1)]))
+ (when (and (ec.core.type/fn? value) (= :external (elem (ec.runtime.invoke/function-info value :type) 1)))
+  [(elem (ec.runtime.invoke/function-info value :module) 1) (elem (ec.runtime.invoke/function-info value :name) 1)
+   (elem (ec.runtime.invoke/function-info value :arity) 1)]))
 (defn- callable-arm [value arity]
- (if (erlang/is_function value) value
-  (when (and (erlang/is_tuple value) (= 3 (erlang/tuple_size value))
-             (= :"$blfn" (elem value 0)) (erlang/is_map (elem value 1)))
+ (if (ec.core.type/fn? value) value
+  (when (and (ec.core.type/tuple? value) (= 3 (ec.core.tuple/size value))
+             (= :"$blfn" (elem value 0)) (ec.core.type/map? (elem value 1)))
    (maps/get arity (elem value 1) nil))))
 (defn- readonly-target [module function arity]
  (when (and (= 2 arity) (= :read! function))
@@ -307,7 +307,7 @@
    (when (or (= [module function arity] binding)
              (= module (BeamLisp.Emit/module_for "datom.query.read-only")))
     (BeamLisp.AOT/sdk_callable_evidence! entry)
-    (BeamLisp.AOT/sdk_callable_evidence! (erlang/make_fun module function arity))
+    (BeamLisp.AOT/sdk_callable_evidence! (ec.runtime.invoke/capture module function arity))
     {:namespace "datom.query.read-only" :function "read!" :module module :name function :arity arity :binding binding}))))
 (defn- readonly-call [state target values]
  (let [query (first values)]
@@ -330,7 +330,7 @@
    (if (= module :Elixir.BeamLisp.Ns.Rt) (primitive (if guarded? (source-arguments state values (:source-ingress state false)) state) module function values)
     (let [home (first (filter #(= module (BeamLisp.Emit/module_for %)) (:namespaces state)))]
      (when-not home (refuse :unknown-message-helper-provider))
-     (helper state home (erlang/atom_to_binary function :utf8) values)))))))
+     (helper state home (ec.data.convert/atom-to-string function :utf8) values)))))))
 (defn- call [state environment node]
  (let [site (ir/call-site node)]
   (when-not (and site (some? (:arity site))) (refuse :dynamic-message-call))
@@ -349,7 +349,7 @@
     (= :remote (:mode site))
      (if-let [target (readonly-target (:mod site) (:fun site) (count values))] (readonly-call state target values)
      (if-let [home (first (filter #(= (:mod site) (BeamLisp.Emit/module_for %)) (:namespaces state)))]
-      (helper state home (erlang/atom_to_binary (:fun site) :utf8) values)
+      (helper state home (ec.data.convert/atom-to-string (:fun site) :utf8) values)
       (primitive state (:mod site) (:fun site) values)))
     :else (refuse :dynamic-message-call)))))
 (defn lift [state environment node]
@@ -373,7 +373,7 @@
           [state tail] (lift state environment (:tail node))]
      ;; Reconstruct only bounded proper literal lists, never a lazy sequence,
      ;; protocol value or arbitrary constructor. Set literals use this ABI.
-     (when-not (and (literal? head) (literal? tail) (erlang/is_list (:value tail))
+     (when-not (and (literal? head) (literal? tail) (ec.core.type/list? (:value tail))
                     (< (count (:value tail)) MAX-BRANCHES))
       (refuse :unproved-message-literal-list))
      [state (lit (cons (:value head) (:value tail)))])
@@ -450,9 +450,9 @@
           _ (when (and (not direct?) (nil? home)) (refuse :unpublished-message-callback))
           _ (when direct? (BeamLisp.AOT/sdk_callable_evidence! callback))
           [after expression] (if direct? (primitive (source-arguments state args false) (first native) (second native) args)
-                               (helper state home (erlang/atom_to_binary (second native) :utf8) args))
-          saved (get (:definitions after) [home (erlang/atom_to_binary (second native) :utf8)])]
-     (when-not (and (or direct? (= (tuple :ok callback) (BeamLisp.Env/peek_binding_initialized home (erlang/atom_to_binary (second native) :utf8) true)))
+                               (helper state home (ec.data.convert/atom-to-string (second native) :utf8) args))
+          saved (get (:definitions after) [home (ec.data.convert/atom-to-string (second native) :utf8)])]
+     (when-not (and (or direct? (= (tuple :ok callback) (BeamLisp.Env/peek_binding_initialized home (ec.data.convert/atom-to-string (second native) :utf8) true)))
                     (= epoch (BeamLisp.Env/publication_epoch)) (or direct? saved))
       (refuse :unstable-message-callback))
      {:status :proved :expression expression :definitions (:definitions after) :modules (:modules after)
@@ -500,19 +500,19 @@
 
 (declare substitute prove disprove)
 (defn- literal-type [value]
- (cond (erlang/is_integer value) :integer (erlang/is_float value) :float
-       (erlang/is_binary value) :binary (erlang/is_atom value) :atom
-       (vector? value) :vector (erlang/is_map value) :raw-map
+ (cond (ec.core.type/integer? value) :integer (ec.core.type/float? value) :float
+       (ec.core.type/binary? value) :binary (ec.core.type/atom? value) :atom
+       (vector? value) :vector (ec.core.type/map? value) :raw-map
        :else :other))
 (defn- literal-has-type? [value required]
  ;; These fixed raw/classification predicates invoke no caller/protocol code.
  ;; In particular raw-map is not an assertion about a Record's lookup methods.
  (case required
-  :integer (erlang/is_integer value) :bl-integer (erlang/is_integer value)
-  :float (erlang/is_float value) :binary (erlang/is_binary value) :bl-binary (erlang/is_binary value)
-  :number (erlang/is_number value) :atom (erlang/is_atom value)
-  :raw-map (erlang/is_map value)
-  :plain-map (and (erlang/is_map value) (not (maps/is_key :__struct__ value)))
+  :integer (ec.core.type/integer? value) :bl-integer (ec.core.type/integer? value)
+  :float (ec.core.type/float? value) :binary (ec.core.type/binary? value) :bl-binary (ec.core.type/binary? value)
+  :number (ec.core.type/number? value) :atom (ec.core.type/atom? value)
+  :raw-map (ec.core.type/map? value)
+  :plain-map (and (ec.core.type/map? value) (not (maps/is_key :__struct__ value)))
   :maplike (BeamLisp.Ns.Rt/map? value) :vector (BeamLisp.Ns.Rt/vector? value)
   :keyword (BeamLisp.Ns.Rt/keyword? value) :bl-number (BeamLisp.Ns.Rt/number? value)
   false))
@@ -545,7 +545,7 @@
 (defn- proves-bound? [predicate fact facts]
  (when (and (= :cmp (:tag predicate)) (= :cmp (:tag fact))
             (= (:left predicate) (:left fact)) (literal? (:right predicate)) (literal? (:right fact))
-            (erlang/is_number (:value (:right predicate))) (erlang/is_number (:value (:right fact)))
+            (ec.core.type/number? (:value (:right predicate))) (ec.core.type/number? (:value (:right fact)))
             (or (type-known? (:left predicate) :integer facts) (type-known? (:left predicate) :float facts)))
   (let [wanted (:value (:right predicate)) known (:value (:right fact))
         w (:operator predicate) k (:operator fact)]
@@ -696,12 +696,12 @@
                   (let [target (:target read)]
                    (and (= target (readonly-target (:module target) (:name target) (:arity target)))
                         (= (select-keys read [:query :attributes])
-                           (erlang/apply (BeamLisp.Env/sdk_callable! "datom.query.read-only" "plan!" 1) (list (:query read)))))))
+                           (ec.runtime.invoke/apply (BeamLisp.Env/sdk_callable! "datom.query.read-only" "plan!" 1) (list (:query read)))))))
                 (:reads proof []))
         (every? (fn [[module identity]]
                   (= identity (if (= module :erlang)
-                               [:otp (erlang/system_info :otp_release) (erlang/system_info :version)]
-                               [:beam (erlang/apply module :module_info (list :md5))]))) (:modules proof))
+                               [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)]
+                               [:beam (ec.runtime.invoke/apply module :module_info (list :md5))]))) (:modules proof))
         (every? (fn [[[ns name lookup] expected]]
                   (let [found (BeamLisp.Env/peek_binding_initialized ns name (= lookup :exact))]
                    (and (tuple? found) (= :ok (elem found 0)) (= expected (native-function (callable-arm (elem found 1) (nth expected 2)))))))
@@ -731,12 +731,12 @@
                  (let [target (:target read)]
                   (and (= target (readonly-target (:module target) (:name target) (:arity target)))
                        (= (select-keys read [:query :attributes])
-                          (erlang/apply (BeamLisp.Env/sdk_callable! "datom.query.read-only" "plan!" 1)
+                          (ec.runtime.invoke/apply (BeamLisp.Env/sdk_callable! "datom.query.read-only" "plan!" 1)
                             (list (:query read))))))) (:reads proof []))
        (every? (fn [[module identity]]
                  (= identity (if (= module :erlang)
-                              [:otp (erlang/system_info :otp_release) (erlang/system_info :version)]
-                              [:beam (erlang/apply module :module_info (list :md5))]))) (:modules proof))
+                              [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)]
+                              [:beam (ec.runtime.invoke/apply module :module_info (list :md5))]))) (:modules proof))
        (every? (fn [[[namespace name lookup] expected]]
                  ;; A changed binding may be an initializer. Observe existing
                  ;; values without loading a namespace or materializing it.
@@ -748,7 +748,7 @@
   (catch _ false)))
 (defn- plain-map-known? [value facts]
  (or (and (= :map (:tag value)) (or (nil? (:base value)) (plain-map-known? (:base value) facts)))
-     (and (literal? value) (erlang/is_map (:value value)) (not (maps/is_key :__struct__ (:value value))))
+     (and (literal? value) (ec.core.type/map? (:value value)) (not (maps/is_key :__struct__ (:value value))))
      (and (type-known? value :raw-map facts)
           (disprove {:tag :key? :target value :key :__struct__} facts))
      (and (type-known? value :maplike facts) (first-order-known? value facts))))
@@ -791,9 +791,9 @@
  ;; Source walker counts a proper list once, not once per cons cell, and
  ;; traverses every raw field of collection representations.
  (decision-step!)
- (let [children (cond (erlang/is_tuple value) (erlang/tuple_to_list value)
-                      (erlang/is_list value) value
-                      (erlang/is_map value) (mapcat (fn [pair] [(elem pair 0) (elem pair 1)]) (maps/to_list value))
+ (let [children (cond (ec.core.type/tuple? value) (ec.core.tuple/to-list value)
+                      (ec.core.type/list? value) value
+                      (ec.core.type/map? value) (mapcat (fn [pair] [(elem pair 0) (elem pair 1)]) (maps/to_list value))
                       :else [])
        costs (mapv source-raw-cost children)]
   {:nodes (inc (reduce + 0 (map :nodes costs)))
@@ -1032,7 +1032,7 @@
    :choose (bounded-cases (into (output-costs (:then term)) (output-costs (:else term))))
    :map (constructor-costs (concat (when (:base term) [(:base term)]) (vals (:fields term)))
                            (assoc zero :nodes (+ 8 (* 2 (count (:fields term))))
-                                       :bytes (+ 64 (reduce + 0 (map #(erlang/byte_size (str %)) (keys (:fields term)))))))
+                                       :bytes (+ 64 (reduce + 0 (map #(ec.str/byte-size (str %)) (keys (:fields term)))))))
    :vector (constructor-costs (:items term) (assoc zero :nodes 8 :bytes 64 :height 2))
    :number-op (refuse :unbounded-arithmetic-output-size)
    :vector-count [(assoc zero :nodes 1 :bytes 64)]

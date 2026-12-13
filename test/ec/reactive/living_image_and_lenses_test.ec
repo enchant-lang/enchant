@@ -1,5 +1,5 @@
 (ns ec.reactive.living-image-and-lenses-test
-  (:require [ec.image :as img]))
+  (:require [ec.data.history :as img]))
 
 ;; 1. Bitemporal living image time-travel & zero-impact speculative branching
 (let [i0 (img/new-image)

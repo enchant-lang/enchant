@@ -40,7 +40,7 @@
     [:ul (for [d (sort (datom/q guarded db))]
            [:li {:key (first d)} (second d)])]))
 
-(def me (erlang/self))
+(def me (ec.runtime.process/self))
 (defn- drain [ms] (receive [:mount h] [:mount h] [:patch o] [:patch o] [:denied w] [:denied w] (after ms :none)))
 
 ;; ── two principals, one view, disjoint results ──────────────────────

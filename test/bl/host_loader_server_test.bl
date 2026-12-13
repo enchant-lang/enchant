@@ -48,10 +48,10 @@
 
 (ns host.loader-server.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_loader_server_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_loader_server_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- src [] (Path/join (BeamLisp/cwd) "priv/host/loader_server.bl"))
 
@@ -65,7 +65,7 @@
 
 (defn- load-beam! [mod path]
   (drop! mod)
-  (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+  (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
   mod)
 
 ; Compile the pinned source at `mod` and publish ONLY the pinned beam: the
@@ -78,7 +78,7 @@
 ; costs nothing and removes the hazard entirely.
 (defn- compile-pinned [mod dir]
   (let [p (Process/whereis mod)]
-    (if (erlang/is_pid p) (Process/unlink p) nil))
+    (if (ec.runtime.process/process? p) (Process/unlink p) nil))
   (let [res (BeamLisp.AOT/compile_host_file (src)
               (list (t2 :module mod) (t2 :output_dir dir) (t2 :load? false)
                     (t2 :behaviour behaviour-mod)))]
@@ -87,13 +87,13 @@
     mod))
 
 (defn- exports [mod]
-  (Enum/sort (erlang/apply mod :module_info (list :exports))))
+  (Enum/sort (ec.runtime.invoke/apply mod :module_info (list :exports))))
 
 ; What a pinned beam's surface is measured against: `__info__/1` is generated
 ; by the Elixir compiler for every Elixir module and is NOT part of the ABI a
 ; pinned (functions-only) port carries.
 (defn- functional-exports [mod]
-  (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (elem e 0)))) (exports mod))))
+  (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) (exports mod))))
 
 (defn- behaviour-attr
   "The `-behaviour` attribute's value for `mod`, normalized to a LIST: Elixir
@@ -101,15 +101,15 @@
    (`GenServer`). `nil` when the module carries no such attribute."
   [mod]
   (let [v (first (map (fn [a] (elem a 1))
-                      (filter (fn [a] (erlang/== :behaviour (elem a 0)))
-                              (erlang/apply mod :module_info (list :attributes)))))]
+                      (filter (fn [a] (ec.core.compare/equivalent? :behaviour (elem a 0)))
+                              (ec.runtime.invoke/apply mod :module_info (list :attributes)))))]
     (cond
       (nil? v) nil
-      (erlang/is_list v) v
+      (ec.core.type/list? v) v
       :else (list v))))
 
 (defn- behaviour-info [key]
-  (erlang/apply behaviour-mod :behaviour_info (list key)))
+  (ec.runtime.invoke/apply behaviour-mod :behaviour_info (list key)))
 
 (defn- optional-callbacks [] (Enum/sort (behaviour-info :optional_callbacks)))
 
@@ -118,10 +118,10 @@
    rather than written down twice."
   []
   (let [opt (optional-callbacks)]
-    (Enum/sort (filter (fn [c] (not (some (fn [o] (erlang/== o c)) opt)))
+    (Enum/sort (filter (fn [c] (not (some (fn [o] (ec.core.compare/equivalent? o c)) opt)))
                        (behaviour-info :callbacks)))))
 
-(defn- exported? [mod c] (erlang/function_exported mod (elem c 0) (elem c 1)))
+(defn- exported? [mod c] (ec.runtime.invoke/exported? mod (elem c 0) (elem c 1)))
 
 (defn- grab
   "Run `f`, answering what it threw/raised/returned — the BL fold of a catch:
@@ -142,10 +142,10 @@
   [spec]
   (let [id (maps/get :id spec nil)
         start (maps/get :start spec nil)]
-    [(erlang/is_atom id)
-     (erlang/== id (erlang/element 1 start))
-     (erlang/== :start_link (erlang/element 2 start))
-     (erlang/element 3 start)
+    [(ec.core.type/atom? id)
+     (ec.core.compare/equivalent? id (ec.core.tuple/element-at-1 1 start))
+     (ec.core.compare/equivalent? :start_link (ec.core.tuple/element-at-1 2 start))
+     (ec.core.tuple/element-at-1 3 start)
      (Enum/sort (maps/keys spec))]))
 
 (defn- clause-shape
@@ -162,13 +162,13 @@
    carried as the filter's `Extra` scopes the catch to THIS call, and the
    filter is removed again immediately — including on the raise path."
   [mod]
-  (let [pid (erlang/self)
-        ref (erlang/make_ref)
-        f (fn [event extra] (erlang/send pid (tuple extra event)) :ignore)]
-    (erlang/apply :logger :add_primary_filter (list :bl_hls_capture (tuple f ref)))
+  (let [pid (ec.runtime.process/self)
+        ref (ec.runtime.process/make-ref)
+        f (fn [event extra] (ec.runtime.process/send pid (tuple extra event)) :ignore)]
+    (ec.runtime.invoke/apply :logger :add_primary_filter (list :bl_hls_capture (tuple f ref)))
     (let [ret (try
-                (erlang/apply mod :handle_info (list :stray :state))
-                (finally (erlang/apply :logger :remove_primary_filter (list :bl_hls_capture))))]
+                (ec.runtime.invoke/apply mod :handle_info (list :stray :state))
+                (finally (ec.runtime.invoke/apply :logger :remove_primary_filter (list :bl_hls_capture))))]
       (tuple ret
              (receive [r event] :when (= r ref) event
                (after 2000 nil))))))
@@ -181,18 +181,18 @@
    ships `&GenServer.format_report/1`, not a look-alike closure."
   [event]
   (let [msg (maps/get :msg event nil)
-        report (if (erlang/is_tuple msg) (erlang/element 2 msg) nil)
+        report (if (ec.core.type/tuple? msg) (ec.core.tuple/element-at-1 2 msg) nil)
         meta (maps/get :meta event nil)
         cb (maps/get :report_cb meta nil)]
     [(maps/get :level event nil)
-     (if (erlang/is_tuple msg) (erlang/element 1 msg) nil)
+     (if (ec.core.type/tuple? msg) (ec.core.tuple/element-at-1 1 msg) nil)
      (maps/get :label report nil)
      (maps/put :module :any (maps/get :report report nil))
      (maps/get :domain meta nil)
      (maps/get :error_logger meta nil)
-     (erlang/apply :erlang :fun_info (list cb :module))
-     (erlang/apply :erlang :fun_info (list cb :name))
-     (erlang/apply :erlang :fun_info (list cb :arity))]))
+     (ec.runtime.invoke/apply :ec.runtime.invoke :function-info (list cb :module))
+     (ec.runtime.invoke/apply :ec.runtime.invoke :function-info (list cb :name))
+     (ec.runtime.invoke/apply :ec.runtime.invoke :function-info (list cb :arity))]))
 
 ; ── lifecycle of the PROBE server, which is never the live one ─────────────
 ;
@@ -203,7 +203,7 @@
 
 (defn- stop-probe! []
   (let [p (Process/whereis probe)]
-    (if (erlang/is_pid p)
+    (if (ec.runtime.process/process? p)
       (do (Process/unlink p)
           (Process/exit p :kill)
           (Process/sleep 20)
@@ -217,12 +217,12 @@
     (let [dir (tmp-dir)]
       (compile-pinned probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (erlang/apply :code :which (list shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
 
       ; The production module this port stands in for is loaded — the
       ; precondition the diff below is meaningful under.
-      (is (erlang/function_exported live :run 1) "the production loader server is loaded")
-      (is (erlang/function_exported live :handle_call 3))
+      (is (ec.runtime.invoke/exported? live :run 1) "the production loader server is loaded")
+      (is (ec.runtime.invoke/exported? live :handle_call 3))
 
       ; Every production export remains present at the probe atom, and the
       ; pinned surface equals the live module's minus `__info__/1`.
@@ -236,18 +236,18 @@
       ; is why the live source — four functions long — exports ten. A port that
       ; shipped only the four hand-written ones would have a SMALLER ABI than
       ; the module it stands in for.
-      (is (erlang/function_exported probe :handle_call 3))
-      (is (erlang/function_exported probe :handle_cast 2))
-      (is (erlang/function_exported probe :handle_info 2))
-      (is (erlang/function_exported probe :terminate 2))
-      (is (erlang/function_exported probe :code_change 3))
-      (is (erlang/function_exported probe :child_spec 1))
-      (is (erlang/function_exported probe :start_link 1))
-      (is (erlang/function_exported probe :init 1))
+      (is (ec.runtime.invoke/exported? probe :handle_call 3))
+      (is (ec.runtime.invoke/exported? probe :handle_cast 2))
+      (is (ec.runtime.invoke/exported? probe :handle_info 2))
+      (is (ec.runtime.invoke/exported? probe :terminate 2))
+      (is (ec.runtime.invoke/exported? probe :code_change 3))
+      (is (ec.runtime.invoke/exported? probe :child_spec 1))
+      (is (ec.runtime.invoke/exported? probe :start_link 1))
+      (is (ec.runtime.invoke/exported? probe :init 1))
 
       ; A pinned module is functions-only: no synthesized struct pair either.
-      (is (not (erlang/function_exported probe :__struct__ 0)))
-      (is (not (erlang/function_exported probe :__struct__ 1)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 1)))
 
       ; THE BEHAVIOUR ATTRIBUTE. `use GenServer` records `-behaviour GenServer`;
       ; `compile_host_file`'s `:behaviour` option records the same module, so
@@ -262,7 +262,7 @@
       (is (= (list (tuple :init 1)) (required-callbacks)))
       (is (every? (fn [c] (exported? probe c)) (required-callbacks)))
       (is (every? (fn [c] (exported? live c)) (required-callbacks)))
-      (is (some (fn [c] (erlang/== c (tuple :handle_call 3))) (optional-callbacks)))
+      (is (some (fn [c] (ec.core.compare/equivalent? c (tuple :handle_call 3))) (optional-callbacks)))
       (is (= () (filter (fn [c] (contains? (optional-callbacks) c))
                         (list (tuple :format_status 2)))))
       (doseq [c (optional-callbacks)]
@@ -291,16 +291,16 @@
     (let [dir (tmp-dir)]
       (compile-pinned probe dir)
       (doseq [arg (list (list) :ok nil 42 :anything)]
-        (is (= (child-spec-shape (erlang/apply live :child_spec (list arg)))
-               (child-spec-shape (erlang/apply probe :child_spec (list arg))))
+        (is (= (child-spec-shape (ec.runtime.invoke/apply live :child_spec (list arg)))
+               (child-spec-shape (ec.runtime.invoke/apply probe :child_spec (list arg))))
             (str "child_spec/1 vs the live module, argument " (pr-str arg))))
       ; The application supervisor passes the MODULE ATOM in its child list, and
       ; OTP asks that atom for `child_spec([])`: the id must be the module and
       ; the start argument `[]`, or the child's identity is not the live
       ; module's. (A `children` start tuple holds RAW lists, so these compare
       ; against `(list)`/`(list :ok)`, never against a beam-lisp vector.)
-      (is (= (list (list)) (nth (child-spec-shape (erlang/apply probe :child_spec (list (list)))) 3)))
-      (is (= (list :ok) (nth (child-spec-shape (erlang/apply probe :child_spec (list :ok))) 3)))
+      (is (= (list (list)) (nth (child-spec-shape (ec.runtime.invoke/apply probe :child_spec (list (list)))) 3)))
+      (is (= (list :ok) (nth (child-spec-shape (ec.runtime.invoke/apply probe :child_spec (list :ok))) 3)))
       (File/rm_rf! dir))))
 
 ; ── init/1, in_server?/0 and the run/1 round trip ─────────────────────────
@@ -309,19 +309,19 @@
   (testing "init/1, in_server?/0, the flag's lifetime and the clause error"
     (let [dir (tmp-dir)]
       (compile-pinned probe dir)
-      (is (= (erlang/apply live :init (list :ok)) (erlang/apply probe :init (list :ok))))
-      (is (= (tuple :ok (maps/new)) (erlang/apply probe :init (list :ok))))
+      (is (= (ec.runtime.invoke/apply live :init (list :ok)) (ec.runtime.invoke/apply probe :init (list :ok))))
+      (is (= (tuple :ok (maps/new)) (ec.runtime.invoke/apply probe :init (list :ok))))
       ; The live clause head is `init(:ok)`; anything else is the BEAM's
       ; FunctionClauseError, and the port raises the same one by hand.
-      (is (= (clause-shape (grab (fn [] (erlang/apply live :init (list :bad)))))
-             (clause-shape (grab (fn [] (erlang/apply probe :init (list :bad)))))))
+      (is (= (clause-shape (grab (fn [] (ec.runtime.invoke/apply live :init (list :bad)))))
+             (clause-shape (grab (fn [] (ec.runtime.invoke/apply probe :init (list :bad)))))))
       ; NO PROCESS HAS THE FLAG HERE, and neither module's `in_server?/0` may
       ; say otherwise. `run/1`'s inline branch is keyed on it, so a port that
       ; answered `true` outside the server would run library loads in whatever
       ; process asked.
-      (is (= false (erlang/apply live :in_server? (list))))
-      (is (= false (erlang/apply probe :in_server? (list))))
-      (is (= (erlang/apply live :in_server? (list)) (erlang/apply probe :in_server? (list))))
+      (is (= false (ec.runtime.invoke/apply live :in_server? (list))))
+      (is (= false (ec.runtime.invoke/apply probe :in_server? (list))))
+      (is (= (ec.runtime.invoke/apply live :in_server? (list)) (ec.runtime.invoke/apply probe :in_server? (list))))
       (File/rm_rf! dir))))
 
 (deftest loader-server-pinned-run-is-inline-when-already-inside
@@ -337,47 +337,47 @@
       (stop-probe!)
       ; The first `run/1` starts the server (its `ensure_started` path); every
       ; thunk then executes in that process — one pid, never the caller's.
-      (let [caller (erlang/self)
-            server (erlang/apply px :run (list (fn [] (erlang/self))))]
-        (is (erlang/is_pid server))
-        (is (not (erlang/== caller server)) "the thunk did not run in the caller")
-        (is (= 41 (erlang/apply px :run (list (fn [] 41)))))
+      (let [caller (ec.runtime.process/self)
+            server (ec.runtime.invoke/apply px :run (list (fn [] (ec.runtime.process/self))))]
+        (is (ec.runtime.process/process? server))
+        (is (not (ec.core.compare/equivalent? caller server)) "the thunk did not run in the caller")
+        (is (= 41 (ec.runtime.invoke/apply px :run (list (fn [] 41)))))
         ; INLINE: the nested run is on the server's own process dictionary, so
         ; it runs in place. A `GenServer.call` to oneself would block until the
         ; `:infinity` timeout — this assertion is the anti-deadlock proof.
-        (let [nested (erlang/apply px :run
-                       (list (fn [] [(erlang/self)
-                                     (erlang/apply px :in_server? (list))
-                                     (erlang/apply px :run (list (fn [] (erlang/self))))])))]
-          (is (erlang/== server (nth nested 0)))
-          (is (erlang/== true (nth nested 1)) "in_server? is true INSIDE the server")
-          (is (erlang/== server (nth nested 2)) "the nested run ran in the same process"))
+        (let [nested (ec.runtime.invoke/apply px :run
+                       (list (fn [] [(ec.runtime.process/self)
+                                     (ec.runtime.invoke/apply px :in_server? (list))
+                                     (ec.runtime.invoke/apply px :run (list (fn [] (ec.runtime.process/self))))])))]
+          (is (ec.core.compare/equivalent? server (nth nested 0)))
+          (is (ec.core.compare/equivalent? true (nth nested 1)) "in_server? is true INSIDE the server")
+          (is (ec.core.compare/equivalent? server (nth nested 2)) "the nested run ran in the same process"))
         ; ...and the flag is the CALLING process's, so it is gone again here.
-        (is (= false (erlang/apply px :in_server? (list))))
+        (is (= false (ec.runtime.invoke/apply px :in_server? (list))))
         (is (nil? (Process/get :bl_in_loader_server))))
       (File/rm_rf! dir))))
 
 (deftest loader-server-pinned-run-classifies-what-crosses-back
   (testing "value, exception with its ORIGINAL stacktrace, and throw — against the live module"
     (let [dir (tmp-dir)
-          thunk (fn [] (erlang/apply :erlang :error (list (Elixir.RuntimeError/exception "boom"))))
-          thrown (fn [] (erlang/apply :erlang :throw (list (tuple :tag :v))))]
+          thunk (fn [] (ec.runtime.invoke/apply :ec.core.condition :error (list (Elixir.RuntimeError/exception "boom"))))
+          thrown (fn [] (ec.runtime.invoke/apply :ec.core.condition :throw (list (tuple :tag :v))))]
       (compile-pinned probe dir)
       (stop-probe!)
       ; A VALUE is the value, from either server.
-      (is (= :fine (erlang/apply live :run (list (fn [] :fine)))))
-      (is (= :fine (erlang/apply probe :run (list (fn [] :fine)))))
+      (is (= :fine (ec.runtime.invoke/apply live :run (list (fn [] :fine)))))
+      (is (= :fine (ec.runtime.invoke/apply probe :run (list (fn [] :fine)))))
       ; AN EXCEPTION crosses as itself, from either server.
-      (is (= (grab (fn [] (erlang/apply live :run (list thunk))))
-             (grab (fn [] (erlang/apply probe :run (list thunk))))))
-      (is (erlang/== :"Elixir.RuntimeError"
-                     (maps/get :__struct__ (grab (fn [] (erlang/apply probe :run (list thunk)))) nil)))
+      (is (= (grab (fn [] (ec.runtime.invoke/apply live :run (list thunk))))
+             (grab (fn [] (ec.runtime.invoke/apply probe :run (list thunk))))))
+      (is (ec.core.compare/equivalent? :"Elixir.RuntimeError"
+                     (maps/get :__struct__ (grab (fn [] (ec.runtime.invoke/apply probe :run (list thunk)))) nil)))
       ; ...carrying the ORIGINAL stacktrace: the raise site is the thunk's own
       ; frame, byte for byte what raising the thunk directly produces — not the
       ; server's `handle_call`, which is where the exception was CAUGHT.
       (let [direct (Enum/take (stack-of thunk) 1)
-            via-live (Enum/take (stack-of (fn [] (erlang/apply live :run (list thunk)))) 1)
-            via-probe (Enum/take (stack-of (fn [] (erlang/apply probe :run (list thunk)))) 1)]
+            via-live (Enum/take (stack-of (fn [] (ec.runtime.invoke/apply live :run (list thunk)))) 1)
+            via-probe (Enum/take (stack-of (fn [] (ec.runtime.invoke/apply probe :run (list thunk)))) 1)]
         (is (= direct via-live) "the live server preserves the original stacktrace")
         (is (= direct via-probe) "the pinned server preserves the original stacktrace"))
       ; A THROW stays a THROW: the BL fold keeps a `:throw`'s value raw, so a
@@ -385,15 +385,15 @@
       ; re-thrown, and the caller's catch sees the thrown value — not an
       ; `%ErlangError{}`, which is what an `:error` of the same value normalizes
       ; to.
-      (is (= (tuple :tag :v) (grab (fn [] (erlang/apply live :run (list thrown))))))
-      (is (= (tuple :tag :v) (grab (fn [] (erlang/apply probe :run (list thrown))))))
-      (is (erlang/is_map (grab (fn [] (erlang/apply probe :run
-                                       (list (fn [] (erlang/apply :erlang :error (list (tuple :tag :v))))))))))
+      (is (= (tuple :tag :v) (grab (fn [] (ec.runtime.invoke/apply live :run (list thrown))))))
+      (is (= (tuple :tag :v) (grab (fn [] (ec.runtime.invoke/apply probe :run (list thrown))))))
+      (is (ec.core.type/map? (grab (fn [] (ec.runtime.invoke/apply probe :run
+                                       (list (fn [] (ec.runtime.invoke/apply :ec.core.condition :error (list (tuple :tag :v))))))))))
       ; THE SERVER SURVIVES both: it is still the same process and still answers.
-      (is (= :alive (erlang/apply probe :run (list (fn [] :alive)))))
+      (is (= :alive (ec.runtime.invoke/apply probe :run (list (fn [] :alive)))))
       ; A non-zero-arity argument is the live guard's FunctionClauseError.
-      (is (= (clause-shape (grab (fn [] (erlang/apply live :run (list :not-a-fun)))))
-             (clause-shape (grab (fn [] (erlang/apply probe :run (list :not-a-fun)))))))
+      (is (= (clause-shape (grab (fn [] (ec.runtime.invoke/apply live :run (list :not-a-fun)))))
+             (clause-shape (grab (fn [] (ec.runtime.invoke/apply probe :run (list :not-a-fun)))))))
       (File/rm_rf! dir))))
 
 ; ── handle_call/3: the three reply shapes, the exit, the flag and the head ─
@@ -401,64 +401,64 @@
 (deftest loader-server-pinned-handle-call-replies
   (testing "handle_call/3's replies are the live module's, and the flag is cleared on every path"
     (let [dir (tmp-dir)
-          thunk (fn [] (erlang/apply :erlang :error (list (Elixir.RuntimeError/exception "boom"))))
-          thrown (fn [] (erlang/apply :erlang :throw (list (tuple :tag :v))))
-          exited (fn [] (erlang/apply :erlang :exit (list :boom)))]
+          thunk (fn [] (ec.runtime.invoke/apply :ec.core.condition :error (list (Elixir.RuntimeError/exception "boom"))))
+          thrown (fn [] (ec.runtime.invoke/apply :ec.core.condition :throw (list (tuple :tag :v))))
+          exited (fn [] (ec.runtime.invoke/apply :ec.runtime.process :exit (list :boom)))]
       (compile-pinned probe dir)
-      (is (= (erlang/apply live :handle_call (list (tuple :run (fn [] :fine)) :from :state))
-             (erlang/apply probe :handle_call (list (tuple :run (fn [] :fine)) :from :state))))
+      (is (= (ec.runtime.invoke/apply live :handle_call (list (tuple :run (fn [] :fine)) :from :state))
+             (ec.runtime.invoke/apply probe :handle_call (list (tuple :run (fn [] :fine)) :from :state))))
       (is (= (tuple :reply (tuple :ok :fine) :state)
-             (erlang/apply probe :handle_call (list (tuple :run (fn [] :fine)) :from :state))))
+             (ec.runtime.invoke/apply probe :handle_call (list (tuple :run (fn [] :fine)) :from :state))))
       ; The flag is set for the thunk's duration and deleted after it — checked
       ; FROM INSIDE, which is the only place it is visible.
-      (is (= true (erlang/element 2 (erlang/element 2
-                     (erlang/apply probe :handle_call
+      (is (= true (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2
+                     (ec.runtime.invoke/apply probe :handle_call
                        (list (tuple :run (fn [] (Process/get :bl_in_loader_server))) :from :state))))))
       (is (nil? (Process/get :bl_in_loader_server)) "the flag is cleared after a value")
       ; RAISED: the exception and its stacktrace, exactly as the live server
       ; reports them.
-      (let [live-r (erlang/apply live :handle_call (list (tuple :run thunk) :from :state))
-            probe-r (erlang/apply probe :handle_call (list (tuple :run thunk) :from :state))
-            live-inner (erlang/element 2 live-r)
-            probe-inner (erlang/element 2 probe-r)]
-        (is (erlang/== :reply (erlang/element 1 live-r)))
-        (is (erlang/== :reply (erlang/element 1 probe-r)))
-        (is (erlang/== :raised (erlang/element 1 live-inner)))
-        (is (erlang/== :raised (erlang/element 1 probe-inner)))
-        (is (= (erlang/element 2 live-inner) (erlang/element 2 probe-inner))
+      (let [live-r (ec.runtime.invoke/apply live :handle_call (list (tuple :run thunk) :from :state))
+            probe-r (ec.runtime.invoke/apply probe :handle_call (list (tuple :run thunk) :from :state))
+            live-inner (ec.core.tuple/element-at-1 2 live-r)
+            probe-inner (ec.core.tuple/element-at-1 2 probe-r)]
+        (is (ec.core.compare/equivalent? :reply (ec.core.tuple/element-at-1 1 live-r)))
+        (is (ec.core.compare/equivalent? :reply (ec.core.tuple/element-at-1 1 probe-r)))
+        (is (ec.core.compare/equivalent? :raised (ec.core.tuple/element-at-1 1 live-inner)))
+        (is (ec.core.compare/equivalent? :raised (ec.core.tuple/element-at-1 1 probe-inner)))
+        (is (= (ec.core.tuple/element-at-1 2 live-inner) (ec.core.tuple/element-at-1 2 probe-inner))
             "the same exception struct crosses either server")
-        (is (= (Enum/take (erlang/element 3 live-inner) 1) (Enum/take (erlang/element 3 probe-inner) 1))
+        (is (= (Enum/take (ec.core.tuple/element-at-1 3 live-inner) 1) (Enum/take (ec.core.tuple/element-at-1 3 probe-inner) 1))
             "the raise site is the thunk's own frame in either server")
-        (is (= :state (erlang/element 3 probe-r))))
+        (is (= :state (ec.core.tuple/element-at-1 3 probe-r))))
       (is (nil? (Process/get :bl_in_loader_server)) "the flag is cleared after a raise")
       ; A `{:run, fun}` whose second element is NOT a function is the
       ; BadFunctionError the live `fun.()` raises — the head matched, the CALL
       ; failed — not a clause error, and it is reported as a raise.
-      (let [live-b (erlang/apply live :handle_call (list (tuple :run :not-a-fun) :from :state))
-            probe-b (erlang/apply probe :handle_call (list (tuple :run :not-a-fun) :from :state))]
-        (is (erlang/== :raised (erlang/element 1 (erlang/element 2 probe-b))))
-        (is (= (erlang/element 2 (erlang/element 2 live-b))
-               (erlang/element 2 (erlang/element 2 probe-b)))
+      (let [live-b (ec.runtime.invoke/apply live :handle_call (list (tuple :run :not-a-fun) :from :state))
+            probe-b (ec.runtime.invoke/apply probe :handle_call (list (tuple :run :not-a-fun) :from :state))]
+        (is (ec.core.compare/equivalent? :raised (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 probe-b))))
+        (is (= (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 live-b))
+               (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 probe-b)))
             "the same BadFunctionError crosses either server"))
       (is (nil? (Process/get :bl_in_loader_server)) "the flag is cleared after a bad function")
       ; THROWN: the raw value, both modules.
-      (is (= (erlang/apply live :handle_call (list (tuple :run thrown) :from :state))
-             (erlang/apply probe :handle_call (list (tuple :run thrown) :from :state))))
+      (is (= (ec.runtime.invoke/apply live :handle_call (list (tuple :run thrown) :from :state))
+             (ec.runtime.invoke/apply probe :handle_call (list (tuple :run thrown) :from :state))))
       (is (= (tuple :reply (tuple :thrown (tuple :tag :v)) :state)
-             (erlang/apply probe :handle_call (list (tuple :run thrown) :from :state))))
+             (ec.runtime.invoke/apply probe :handle_call (list (tuple :run thrown) :from :state))))
       (is (nil? (Process/get :bl_in_loader_server)) "the flag is cleared after a throw")
       ; EXIT: neither live `rescue` nor live `catch :throw` catches one, so the
       ; exit leaves `handle_call` — and the port re-raises it as an EXIT rather
       ; than folding it into a reply. The fold is the reason it can: an exit
       ; arrives as `{:exit, v}`, and re-raising is `:erlang.raise(:exit, v, …)`.
-      (is (= (tuple :exit :boom) (grab (fn [] (erlang/apply live :handle_call (list (tuple :run exited) :from :state))))))
-      (is (= (tuple :exit :boom) (grab (fn [] (erlang/apply probe :handle_call (list (tuple :run exited) :from :state))))))
+      (is (= (tuple :exit :boom) (grab (fn [] (ec.runtime.invoke/apply live :handle_call (list (tuple :run exited) :from :state))))))
+      (is (= (tuple :exit :boom) (grab (fn [] (ec.runtime.invoke/apply probe :handle_call (list (tuple :run exited) :from :state))))))
       (is (nil? (Process/get :bl_in_loader_server)) "the flag is cleared after an exit")
       ; THE CLAUSE HEAD IS `{:run, fun}` AND NOTHING ELSE.
-      (is (= (clause-shape (grab (fn [] (erlang/apply live :handle_call (list :bogus :from :state)))))
-             (clause-shape (grab (fn [] (erlang/apply probe :handle_call (list :bogus :from :state)))))))
-      (is (= (clause-shape (grab (fn [] (erlang/apply probe :handle_call (list (tuple :run) :from :state)))))
-             (clause-shape (grab (fn [] (erlang/apply probe :handle_call (list :bogus :from :state)))))))
+      (is (= (clause-shape (grab (fn [] (ec.runtime.invoke/apply live :handle_call (list :bogus :from :state)))))
+             (clause-shape (grab (fn [] (ec.runtime.invoke/apply probe :handle_call (list :bogus :from :state)))))))
+      (is (= (clause-shape (grab (fn [] (ec.runtime.invoke/apply probe :handle_call (list (tuple :run) :from :state)))))
+             (clause-shape (grab (fn [] (ec.runtime.invoke/apply probe :handle_call (list :bogus :from :state)))))))
       (File/rm_rf! dir))))
 
 ; ── the raw-kind corners the fold cannot see ───────────────────────────────
@@ -466,10 +466,10 @@
 (deftest loader-server-pinned-raw-kind-corners
   (testing "a raw throw of a struct and of an {:exit, v} pair keep their class, live and pinned"
     (let [dir (tmp-dir)
-          struct (fn [] (erlang/apply :erlang :throw (list (Elixir.RuntimeError/exception "raw"))))
-          pair (fn [] (erlang/apply :erlang :throw (list (erlang/list_to_tuple (list :exit 7)))))
-          raised (fn [] (erlang/apply :erlang :error (list (Elixir.RuntimeError/exception "raised"))))
-          exited (fn [] (erlang/apply :erlang :exit (list :boom)))]
+          struct (fn [] (ec.runtime.invoke/apply :ec.core.condition :throw (list (Elixir.RuntimeError/exception "raw"))))
+          pair (fn [] (ec.runtime.invoke/apply :ec.core.condition :throw (list (ec.core.tuple/from-list (list :exit 7)))))
+          raised (fn [] (ec.runtime.invoke/apply :ec.core.condition :error (list (Elixir.RuntimeError/exception "raised"))))
+          exited (fn [] (ec.runtime.invoke/apply :ec.runtime.process :exit (list :boom)))]
       (compile-pinned probe dir)
       (stop-probe!)
       ; THE REPLY TAG IS THE DIFFERENTIAL. The folded `e` is identical for a
@@ -478,25 +478,25 @@
       ; `__EXCEPTION_KIND__` is that class: a raw throw answers `{:thrown, v}`
       ; even when `v` is a struct or an `{:exit, v}` pair, which the old
       ; shape-guess reported as `{:raised, …}` / an exit.
-      (is (= (erlang/apply live :handle_call (list (tuple :run struct) :from :state))
-             (erlang/apply probe :handle_call (list (tuple :run struct) :from :state))))
-      (is (erlang/== :thrown (erlang/element 1 (erlang/element 2
-                     (erlang/apply probe :handle_call (list (tuple :run struct) :from :state))))))
-      (is (= (erlang/apply live :handle_call (list (tuple :run pair) :from :state))
-             (erlang/apply probe :handle_call (list (tuple :run pair) :from :state))))
-      (is (erlang/== :thrown (erlang/element 1 (erlang/element 2
-                     (erlang/apply probe :handle_call (list (tuple :run pair) :from :state))))))
+      (is (= (ec.runtime.invoke/apply live :handle_call (list (tuple :run struct) :from :state))
+             (ec.runtime.invoke/apply probe :handle_call (list (tuple :run struct) :from :state))))
+      (is (ec.core.compare/equivalent? :thrown (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2
+                     (ec.runtime.invoke/apply probe :handle_call (list (tuple :run struct) :from :state))))))
+      (is (= (ec.runtime.invoke/apply live :handle_call (list (tuple :run pair) :from :state))
+             (ec.runtime.invoke/apply probe :handle_call (list (tuple :run pair) :from :state))))
+      (is (ec.core.compare/equivalent? :thrown (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2
+                     (ec.runtime.invoke/apply probe :handle_call (list (tuple :run pair) :from :state))))))
       ; a genuine raise of the SAME struct is still `{:raised, …}` with the
       ; exception and its stacktrace, live and pinned alike.
-      (let [li (erlang/element 2 (erlang/apply live :handle_call (list (tuple :run raised) :from :state)))
-            pi (erlang/element 2 (erlang/apply probe :handle_call (list (tuple :run raised) :from :state)))]
-        (is (erlang/== :raised (erlang/element 1 li)))
-        (is (erlang/== :raised (erlang/element 1 pi)))
-        (is (= (erlang/element 2 li) (erlang/element 2 pi)))
-        (is (= (Enum/take (erlang/element 3 li) 1) (Enum/take (erlang/element 3 pi) 1))))
+      (let [li (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/apply live :handle_call (list (tuple :run raised) :from :state)))
+            pi (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/apply probe :handle_call (list (tuple :run raised) :from :state)))]
+        (is (ec.core.compare/equivalent? :raised (ec.core.tuple/element-at-1 1 li)))
+        (is (ec.core.compare/equivalent? :raised (ec.core.tuple/element-at-1 1 pi)))
+        (is (= (ec.core.tuple/element-at-1 2 li) (ec.core.tuple/element-at-1 2 pi)))
+        (is (= (Enum/take (ec.core.tuple/element-at-1 3 li) 1) (Enum/take (ec.core.tuple/element-at-1 3 pi) 1))))
       ; a genuine exit still leaves `handle_call` as an exit, live and pinned.
-      (is (= (grab (fn [] (erlang/apply live :handle_call (list (tuple :run exited) :from :state))))
-             (grab (fn [] (erlang/apply probe :handle_call (list (tuple :run exited) :from :state))))))
+      (is (= (grab (fn [] (ec.runtime.invoke/apply live :handle_call (list (tuple :run exited) :from :state))))
+             (grab (fn [] (ec.runtime.invoke/apply probe :handle_call (list (tuple :run exited) :from :state))))))
       (File/rm_rf! dir))))
 
 ; ── the rest of the generated surface: cast, info, terminate, code_change ──
@@ -508,35 +508,35 @@
       ; handle_cast/2: `:erlang.phash2(1, 1)` is always 0, so the reachable
       ; branch raises the macro's RuntimeError — message, registered-name
       ; fallback and all.
-      (let [live-e (grab (fn [] (erlang/apply live :handle_cast (list :msg :state))))
-            probe-e (grab (fn [] (erlang/apply probe :handle_cast (list :msg :state))))]
-        (is (erlang/== :"Elixir.RuntimeError" (maps/get :__struct__ probe-e nil)))
+      (let [live-e (grab (fn [] (ec.runtime.invoke/apply live :handle_cast (list :msg :state))))
+            probe-e (grab (fn [] (ec.runtime.invoke/apply probe :handle_cast (list :msg :state))))]
+        (is (ec.core.compare/equivalent? :"Elixir.RuntimeError" (maps/get :__struct__ probe-e nil)))
         (is (= live-e probe-e) "handle_cast/2 raises the live module's RuntimeError"))
-      (is (= (erlang/apply live :terminate (list :normal :state))
-             (erlang/apply probe :terminate (list :normal :state))))
-      (is (= :ok (erlang/apply probe :terminate (list :normal :state))))
-      (is (= (erlang/apply live :code_change (list :old :state :extra))
-             (erlang/apply probe :code_change (list :old :state :extra))))
-      (is (= (tuple :ok :state) (erlang/apply probe :code_change (list :old :state :extra))))
+      (is (= (ec.runtime.invoke/apply live :terminate (list :normal :state))
+             (ec.runtime.invoke/apply probe :terminate (list :normal :state))))
+      (is (= :ok (ec.runtime.invoke/apply probe :terminate (list :normal :state))))
+      (is (= (ec.runtime.invoke/apply live :code_change (list :old :state :extra))
+             (ec.runtime.invoke/apply probe :code_change (list :old :state :extra))))
+      (is (= (tuple :ok :state) (ec.runtime.invoke/apply probe :code_change (list :old :state :extra))))
       ; handle_info/2 logs the stray message and answers `{:noreply, state}`.
       ; The EVENT is compared, not just the answer: the level, the label, the
       ; report (its `message` and `name`, with the module atom normalised) and
       ; the `report_cb`'s identity all have to agree, or a handler downstream
       ; of this port would render something the live module never logged.
-      (is (= (erlang/apply live :handle_info (list :stray :state))
-             (erlang/apply probe :handle_info (list :stray :state))))
-      (is (= (tuple :noreply :state) (erlang/apply probe :handle_info (list :stray :state))))
+      (is (= (ec.runtime.invoke/apply live :handle_info (list :stray :state))
+             (ec.runtime.invoke/apply probe :handle_info (list :stray :state))))
+      (is (= (tuple :noreply :state) (ec.runtime.invoke/apply probe :handle_info (list :stray :state))))
       (let [live-cap (capture-info-log live)
             probe-cap (capture-info-log probe)
-            probe-event (erlang/element 2 probe-cap)]
-        (is (erlang/== :noreply (erlang/element 1 (erlang/element 1 probe-cap))))
-        (is (erlang/is_map probe-event) "the pinned callback logged an event")
-        (is (erlang/== :error (maps/get :level probe-event nil)))
-        (is (erlang/== :report (erlang/element 1 (maps/get :msg probe-event nil))))
-        (is (erlang/== (tuple :Elixir.GenServer :no_handle_info)
-                       (maps/get :label (erlang/element 2 (maps/get :msg probe-event nil)) nil)))
-        (is (erlang/== (list :otp :elixir) (maps/get :domain (maps/get :meta probe-event nil) nil)))
-        (is (= (info-log-shape (erlang/element 2 live-cap))
+            probe-event (ec.core.tuple/element-at-1 2 probe-cap)]
+        (is (ec.core.compare/equivalent? :noreply (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 1 probe-cap))))
+        (is (ec.core.type/map? probe-event) "the pinned callback logged an event")
+        (is (ec.core.compare/equivalent? :error (maps/get :level probe-event nil)))
+        (is (ec.core.compare/equivalent? :report (ec.core.tuple/element-at-1 1 (maps/get :msg probe-event nil))))
+        (is (ec.core.compare/equivalent? (tuple :Elixir.GenServer :no_handle_info)
+                       (maps/get :label (ec.core.tuple/element-at-1 2 (maps/get :msg probe-event nil)) nil)))
+        (is (ec.core.compare/equivalent? (list :otp :elixir) (maps/get :domain (maps/get :meta probe-event nil) nil)))
+        (is (= (info-log-shape (ec.core.tuple/element-at-1 2 live-cap))
                (info-log-shape probe-event))
             "the logged event is the live module's, report_cb identity included"))
       (File/rm_rf! dir))))
@@ -546,7 +546,7 @@
 (deftest loader-server-pinned-ensure-started-races-once
   (testing "many processes racing run/1 against a dead server start ONE server"
     (let [dir (tmp-dir)
-          parent (erlang/self)
+          parent (ec.runtime.process/self)
           px probe
           n 24]
       (compile-pinned px dir)
@@ -558,28 +558,28 @@
       ; server with it — so a racer that returned immediately would pull the
       ; server out from under the others' calls.
       (let [racers (vec (map (fn [i]
-                               (erlang/spawn
+                               (ec.runtime.process/start
                                  (fn []
-                                   (erlang/send parent (tuple i (erlang/apply px :run (list (fn [] (erlang/self))))))
+                                   (ec.runtime.process/send parent (tuple i (ec.runtime.invoke/apply px :run (list (fn [] (ec.runtime.process/self))))))
                                    (receive :release :released))))
                              (range n)))
             results (vec (map (fn [_] (receive [i pid] (tuple i pid)
                                             (after 20000 (tuple :timeout :timeout))))
                               (range n)))
-            answered (filter (fn [pr] (erlang/is_pid (elem pr 1))) results)
+            answered (filter (fn [pr] (ec.runtime.process/process? (elem pr 1))) results)
             pids (distinct (map (fn [pr] (elem pr 1)) answered))]
         (is (= n (count results)) "every racer answered")
         (is (= n (count answered)) (str "every thunk ran: " (pr-str results)))
         (is (= 1 (count pids)) "every thunk ran in ONE server process")
-        (is (erlang/is_pid (first pids)))
+        (is (ec.runtime.process/process? (first pids)))
         (is (= (Process/whereis px) (first pids)) "the process the racers reached is the registered server")
-        (doseq [p racers] (erlang/send p :release))
+        (doseq [p racers] (ec.runtime.process/send p :release))
         (Process/sleep 50)
         ; The holders released: those processes ended, so the server's parent
         ; is gone and it may stop. A fresh `run/1` starts it again — the
         ; recovery the application supervisor also relies on.
-        (is (erlang/is_pid (erlang/apply px :run (list (fn [] (erlang/self))))))
-        (is (= :again (erlang/apply px :run (list (fn [] :again))))))
+        (is (ec.runtime.process/process? (ec.runtime.invoke/apply px :run (list (fn [] (ec.runtime.process/self))))))
+        (is (= :again (ec.runtime.invoke/apply px :run (list (fn [] :again))))))
       (File/rm_rf! dir))))
 
 ; ── the boot: a fresh VM starting the application on the pinned child ─────
@@ -588,7 +588,7 @@
   "This VM's whole code path as `-pa` args, with `pinned` LAST so it lands
    FIRST: `-pa` PREPENDS, so the last one named wins."
   [pinned]
-  (concat (mapcat (fn [p] (list "-pa" (erlang/list_to_binary p))) (code/get_path))
+  (concat (mapcat (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))) (code/get_path))
           (list "-pa" pinned)))
 
 (defn- boot-script

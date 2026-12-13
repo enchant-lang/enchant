@@ -9,7 +9,7 @@
 (def ^:private seed-dir (BeamLisp.Bootstrap/seed_dir))
 
 (def ^:private scratch
-  (fn [] (Path/join (System/tmp_dir!) (str "bl-seed-metadata-" (erlang/unique_integer (list :positive))))))
+  (fn [] (Path/join (System/tmp_dir!) (str "bl-seed-metadata-" (ec.runtime.system/unique-id (list :positive))))))
 
 (deftest sealed-rows-equal-an-in-vm-decode
  (let [table (BeamLisp.AOT/seed_metadata_table seed-dir)
@@ -17,8 +17,8 @@
        manifest (BeamLisp.Bootstrap/manifest)]
   (is (= 1 (:version table)))
   (is (= (BeamLisp.AOTCache/compiler_key) (:compiler-key table)))
-  (is (= (erlang/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
-  (is (> (erlang/map_size rows) 50))
+  (is (= (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
+  (is (> (ec.core.map/size rows) 50))
   ;; Every row the manifest names with an existing beam is present and equals
   ;; the decode of those exact bytes; every row's digest is the manifest's.
   (Enum/each (Map/to_list (Map/fetch! manifest "modules"))
@@ -30,7 +30,7 @@
             decoded (BeamLisp.AOT/seed_artifact_metadata! mod name expected)]
        (is (map? row) name)
        (is (= expected (:sha-hex row)) name)
-       (is (= decoded (erlang/binary_to_term (:proof row) (list :safe))) name)
+       (is (= decoded (ec.data.bytes/term-decode (:proof row) (list :safe))) name)
        (is (= expected (String/downcase (Base/encode16 (:sha256 decoded)))) name))))))
   ;; The reader's data path hands back exactly that proof for the manifest row.
   (let [name "Elixir.BeamLisp.Ns.Core.beam"
@@ -50,8 +50,8 @@
         row (Map/get rows name)
         forged (Map/put table :rows
                  (Map/put rows name (Map/put row :proof
-                   (erlang/term_to_binary
-                     (Map/put (erlang/binary_to_term (:proof row) (list :safe))
+                   (ec.data.bytes/term-encode
+                     (Map/put (ec.data.bytes/term-decode (:proof row) (list :safe))
                               :sha256 (crypto/hash :sha256 "other"))))))]
    (is (nil? (BeamLisp.AOT/seed_metadata_sealed forged name expected))))))
 
@@ -78,11 +78,11 @@
          path (BeamLisp.AOT/seed_metadata_table_path priv)
          first-bytes (File/read! path)]
     (is (> count 50))
-    (is (<= (erlang/byte_size first-bytes) (* 8 1024 1024)))
+    (is (<= (ec.str/byte-size first-bytes) (* 8 1024 1024)))
     (is (= count (BeamLisp.AOT/prime_seed_metadata! priv)))
     (is (= first-bytes (File/read! path)))
     (is (= (BeamLisp.AOT/seed_metadata_table seed-dir)
-           (erlang/binary_to_term first-bytes (list :safe)))))
+           (ec.data.bytes/term-decode first-bytes (list :safe)))))
    (finally (File/rm_rf! root)))))
 
 (deftest a-written-table-is-read-once-and-a-replaced-one-is-seen
@@ -130,6 +130,6 @@
   (if immutable
    (do
     (is (map? table))
-    (is (= (erlang/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
+    (is (= (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
     (is (contains? (:rows table) "Elixir.BeamLisp.Ns.Core.beam")))
    (is (nil? table)))))

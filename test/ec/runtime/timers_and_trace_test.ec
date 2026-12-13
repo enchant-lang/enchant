@@ -1,6 +1,6 @@
 (ns ec.runtime.timers-and-trace-test)
 
-;; Verify single-thread Timing Wheel for ec.proc/send-after + O(1) cancel-timer,
+;; Verify single-thread Timing Wheel for ec.runtime.process/send-after + O(1) cancel-timer,
 ;; host hardware capability probes (io_uring + MPK), and lock-free flight recorder.
 
 ;; 1. Hardware capability probe (always returns a well-formed map)
@@ -11,17 +11,17 @@
 ;; 2. Reset causal flight recorder, schedule 200 concurrent timers on 1 wheel thread,
 ;;    cancel 50 of them, and verify the remaining 150 arrive cleanly!
 (ec.trace/reset!)
-(let [me (ec.proc/self)
+(let [me (ec.runtime.process/self)
       refs (loop [i 0 acc []]
              (if (< i 200)
                (let [delay (if (< i 150) 5 80)
-                     r (ec.proc/send-after me [:tick i] delay)]
+                     r (ec.runtime.process/send-after me [:tick i] delay)]
                  (recur (+ i 1) (conj acc r)))
                acc))]
   ;; Cancel the last 50 (80ms) timers in O(1)
   (loop [i 150]
     (when (< i 200)
-      (ec.proc/cancel-timer (nth refs i))
+      (ec.runtime.process/cancel-timer (nth refs i))
       (recur (+ i 1))))
   ;; Receive all 150 fired timers
   (let [got (loop [n 0]

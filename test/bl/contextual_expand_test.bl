@@ -9,8 +9,8 @@
 
 (defn- result [source]
  (let [compiled (x/compile-expression source "contextual-expression.bl" (options source))
-       module (erlang/binary_to_atom
-                (str "Elixir.ContextualExpression." (erlang/unique_integer (list :positive))))]
+       module (ec.data.convert/string-to-atom
+                (str "Elixir.ContextualExpression." (ec.runtime.system/unique-id (list :positive))))]
   (tuple (lower/eval-anf module (:node compiled)) compiled)))
 
 (defn- kind-of [action]

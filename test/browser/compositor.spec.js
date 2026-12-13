@@ -9,7 +9,7 @@ test('the compositor viewer renders accessible Loom controls and returns their E
   const sent = [];
   await page.route('http://bridge.test/**', route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/ecwm/loom.css') return route.fulfill({ contentType: 'text/css', body: css });
+    if (path === '/ecwm/ui.css') return route.fulfill({ contentType: 'text/css', body: css });
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html });
     return route.fulfill({ status: 204 });
   });

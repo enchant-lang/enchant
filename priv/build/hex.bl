@@ -52,9 +52,9 @@
    because a store-only build must not need TLS at all."
   []
   (fn [url opts]
-    (erlang/apply :application :ensure_all_started (list :inets))
-    (erlang/apply :application :ensure_all_started (list :ssl))
-    (let [r (erlang/apply :httpc :request
+    (ec.runtime.invoke/apply :application :ensure_all_started (list :inets))
+    (ec.runtime.invoke/apply :application :ensure_all_started (list :ssl))
+    (let [r (ec.runtime.invoke/apply :httpc :request
                           (list :get
                                 ; `{Url, Headers}` is a TUPLE, not a list: `:httpc`
                                 ; matches its second argument structurally.
@@ -63,41 +63,41 @@
                                 ; the tarball CDN does not care, which is how a
                                 ; client that could fetch every locked package
                                 ; still could not read one package document.
-                                (erlang/list_to_tuple
-                                  (list (erlang/binary_to_list url)
-                                        (list (erlang/list_to_tuple
-                                                (list (erlang/binary_to_list "user-agent")
-                                                      (erlang/binary_to_list "beam-lisp"))))))
+                                (ec.core.tuple/from-list
+                                  (list (ec.data.bytes/to-list url)
+                                        (list (ec.core.tuple/from-list
+                                                (list (ec.data.bytes/to-list "user-agent")
+                                                      (ec.data.bytes/to-list "beam-lisp"))))))
                                 ; `request/4` — `request/3` does not exist. OTP
                                 ; exports 1, 2, 4 and 5, and calling 3 fails as
                                 ; "undefined or private", which reads like a
                                 ; missing application rather than a wrong arity.
-                                (list (erlang/list_to_tuple (list :timeout 30000))
-                                      (erlang/list_to_tuple
-                                        (list :ssl (list (erlang/list_to_tuple (list :verify :verify_peer))
-                                                         (erlang/list_to_tuple
-                                                           (list :cacerts (erlang/apply :public_key :cacerts_get (list))))))))
+                                (list (ec.core.tuple/from-list (list :timeout 30000))
+                                      (ec.core.tuple/from-list
+                                        (list :ssl (list (ec.core.tuple/from-list (list :verify :verify_peer))
+                                                         (ec.core.tuple/from-list
+                                                           (list :cacerts (ec.runtime.invoke/apply :public_key :cacerts_get (list))))))))
                                 ; `body_format` is a REQUEST option, not an HTTP
                                 ; option. Passed in the wrong list it is ignored
                                 ; with a notice, the body arrives as a LIST of
                                 ; binaries, and the first thing that wants a
                                 ; binary (`:erl_tar`, `:crypto.hash`) dies with
                                 ; a clause error naming neither.
-                                (list (erlang/list_to_tuple (list :body_format :binary)))))]
+                                (list (ec.core.tuple/from-list (list :body_format :binary)))))]
       (cond
-        (not= :ok (erlang/element 1 r)) {:error (pr-str (erlang/element 2 r))}
+        (not= :ok (ec.core.tuple/element-at-1 1 r)) {:error (pr-str (ec.core.tuple/element-at-1 2 r))}
         ; `{:ok, {{Version, Code, Reason}, Headers, Body}}` — the status is
         ; INSIDE the response tuple, so the code is `element 2` of `element 1`
         ; of `element 2`. Reading it one level short compares a version string
         ; with 200 and reports every answer as an HTTP error.
-        :else (let [resp (erlang/element 2 r)
-                    code (erlang/element 2 (erlang/element 1 resp))
-                    body (erlang/element 3 resp)]
+        :else (let [resp (ec.core.tuple/element-at-1 2 r)
+                    code (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 1 resp))
+                    body (ec.core.tuple/element-at-1 3 resp)]
                 (if (= 200 code)
                   ; A binary body is the contract this transport answers, and
                   ; `iolist_to_binary` is how it keeps that promise even if a
                   ; VM ignores the option above.
-                  {:ok (if (erlang/is_binary body) body (erlang/iolist_to_binary body))}
+                  {:ok (if (ec.core.type/binary? body) body (ec.data.bytes/from-iolist body))}
                   {:error (str "HTTP " code)}))))))
 
 ; ── the client ─────────────────────────────────────────────────────────────
@@ -181,12 +181,12 @@
    library."
   [bytes compressed?]
   (let [opts (if compressed? (list :memory :compressed) (list :memory))
-        r (erlang/apply :erl_tar :extract
-                        (list (erlang/list_to_tuple (list :binary bytes)) opts))]
-    (if (= :ok (erlang/element 1 r))
-      (reduce (fn [acc e] (assoc acc (rel/text (erlang/element 1 e)) (erlang/element 2 e)))
+        r (ec.runtime.invoke/apply :erl_tar :extract
+                        (list (ec.core.tuple/from-list (list :binary bytes)) opts))]
+    (if (= :ok (ec.core.tuple/element-at-1 1 r))
+      (reduce (fn [acc e] (assoc acc (rel/text (ec.core.tuple/element-at-1 1 e)) (ec.core.tuple/element-at-1 2 e)))
               {}
-              (erlang/element 2 r))
+              (ec.core.tuple/element-at-1 2 r))
       {:error (pr-str r)})))
 
 (defn- write-tree!

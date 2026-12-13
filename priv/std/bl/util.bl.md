@@ -64,7 +64,7 @@ a keyword list, realized eagerly because `Keyword.get` matches cons cells.
   "One `{k, v}` Elixir keyword pair. beam-lisp has no tuple literal, so the
    tuple is built the way the prelude builds its tagged tuples."
   [k v]
-  (erlang/list_to_tuple (list k v)))
+  (ec.core.tuple/from-list (list k v)))
 
 (defn kw
   "An Elixir keyword list from beam-lisp pairs: `(kw [:a 1] [:b 2])`. ONE
@@ -77,8 +77,8 @@ a keyword list, realized eagerly because `Keyword.get` matches cons cells.
    option that goes missing without a symptom until the feature that needed it
    quietly does not work. So it is refused, by name."
   [& pairs]
-  (when (and (erlang/=:= (erlang/length pairs) 1)
-             (not (erlang/=:= 2 (count (first pairs)))))
+  (when (and (ec.core.compare/= (ec.core.seq/count pairs) 1)
+             (not (ec.core.compare/= 2 (count (first pairs)))))
     (throw (ex-info (str "util/kw: one pair per vector — (kw [:a 1] [:b 2]), not "
                          (pr-str (first pairs)))
                     {:pairs (first pairs)})))
@@ -207,9 +207,9 @@ usage exit code.
    `finally`, so a raise still restores it."
   [f]
   (let [prev (Process/group_leader)
-        dev (erlang/element 2 (StringIO/open ""))]
-    (Process/group_leader (erlang/self) dev)
-    (try (f) (finally (Process/group_leader (erlang/self) prev)))))
+        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+    (Process/group_leader (ec.runtime.process/self) dev)
+    (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))))
 ```
 
 ## Input: a file or standard input
@@ -269,8 +269,8 @@ carries.
 (defn- as-vsn-string
   "A `.app` `:vsn` value (a charlist or binary) as a binary, or nil."
   [vsn]
-  (cond (erlang/is_binary vsn) vsn
-        (erlang/is_list vsn) (erlang/list_to_binary vsn)
+  (cond (ec.core.type/binary? vsn) vsn
+        (ec.core.type/list? vsn) (ec.data.bytes/from-iolist vsn)
         :else nil))
 
 (defn- version-from-app-file
@@ -281,22 +281,22 @@ carries.
    props}]}`; `props` is a proplist, so the `:vsn` value is the second element of
    its `{:vsn, V}` tuple."
   []
-  (let [dir (erlang/apply :code :lib_dir (list :beam_lisp))]
-    (when (erlang/is_list dir)
-      (let [app-file (Path/join (Path/join (erlang/list_to_binary dir) "ebin")
+  (let [dir (ec.runtime.invoke/apply :code :lib_dir (list :beam_lisp))]
+    (when (ec.core.type/list? dir)
+      (let [app-file (Path/join (Path/join (ec.data.bytes/from-iolist dir) "ebin")
                                 "beam_lisp.app")]
         (when (File/exists? app-file)
           (try
-            (let [res (erlang/apply :file :consult
-                                    (list (erlang/binary_to_list app-file)))]
-              (when (and (tuple? res) (= :ok (erlang/element 1 res)))
-                (let [forms (erlang/element 2 res)
+            (let [res (ec.runtime.invoke/apply :file :consult
+                                    (list (ec.data.bytes/to-list app-file)))]
+              (when (and (tuple? res) (= :ok (ec.core.tuple/element-at-1 1 res)))
+                (let [forms (ec.core.tuple/element-at-1 2 res)
                       app (first forms)                 ; {:application name props}
-                      props (erlang/element 3 app)
+                      props (ec.core.tuple/element-at-1 3 app)
                       pair (first (filter (fn [t] (and (tuple? t)
-                                                       (= :vsn (erlang/element 1 t))))
+                                                       (= :vsn (ec.core.tuple/element-at-1 1 t))))
                                           props))]
-                  (when (some? pair) (as-vsn-string (erlang/element 2 pair))))))
+                  (when (some? pair) (as-vsn-string (ec.core.tuple/element-at-1 2 pair))))))
             (catch _ nil)))))))
 
 (defn version
@@ -314,8 +314,8 @@ carries.
   []
   (do (try (application/load :beam_lisp) (catch _ nil))
       (let [r (application/get_key :beam_lisp :vsn)]
-        (if (and (tuple? r) (= :ok (erlang/element 1 r)))
-          (or (as-vsn-string (erlang/element 2 r)) "0.0.0-dev")
+        (if (and (tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
+          (or (as-vsn-string (ec.core.tuple/element-at-1 2 r)) "0.0.0-dev")
           (or (version-from-app-file) "0.0.0-dev")))))
 ```
 
@@ -351,12 +351,12 @@ is what makes it stick.
   ; a CHARLIST, and a directory named with a non-Latin-1 character (a test's
   ; tmp dir titled "compile → load") is not a valid iolist — measured: every
   ; `bl test` run in a VM that had such a path died in `list_to_binary`.
-  (if (erlang/is_binary p) p (unicode/characters_to_binary p)))
+  (if (ec.core.type/binary? p) p (unicode/characters_to_binary p)))
 
 (defn- stamp
   "`path`'s inode, mtime and ctime in whole seconds, or :absent."
   [path]
-  (let [r (erlang/apply :file :read_file_info (list path (list (tuple :time :posix))))]
+  (let [r (ec.runtime.invoke/apply :file :read_file_info (list path (list (tuple :time :posix))))]
     (if (= :ok (elem r 0))
       (let [info (elem r 1)] [(elem info 11) (elem info 5) (elem info 6)])
       :absent)))
@@ -383,7 +383,7 @@ is what makes it stick.
   "Recorded only when nothing in it changed in the last 2 s: a write inside
    the same second as the snapshot would not move a whole-second stamp."
   [snapshot]
-  (let [now (erlang/system_time :second)
+  (let [now (ec.core.time/system-time :second)
         stamps (cons (:root-stamp snapshot) (map second (:entries snapshot)))]
     (every? (fn [st] (or (= st :absent) (< (max (nth st 1) (nth st 2)) (- now 2)))) stamps)))
 
@@ -407,7 +407,7 @@ is what makes it stick.
    more. Listing the store and building a set of the whole code path cost a
    warm `bl run` about 0.8 ms."
   []
-  (let [memo (erlang/apply :persistent_term :get (list STORE-PATHS nil))
+  (let [memo (ec.runtime.invoke/apply :persistent_term :get (list STORE-PATHS nil))
         path (code/get_path)]
     (when-not (and (some? memo)
                    (snapshot-current? (:snapshot memo))
@@ -424,7 +424,7 @@ is what makes it stick.
                 charlists (distinct (filter (fn [c] (contains? wanted (path->binary c))) (code/get_path)))]
             ;; remembered only when every directory is found as the code path holds it
             (when (= (count charlists) (count dirs))
-              (erlang/apply :persistent_term :put
+              (ec.runtime.invoke/apply :persistent_term :put
                 (list STORE-PATHS {:snapshot snapshot :charlists (vec charlists)})))))))
     :ok))
 

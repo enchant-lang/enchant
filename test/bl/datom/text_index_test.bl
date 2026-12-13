@@ -45,7 +45,7 @@
                                      :db/cardinality :db.cardinality/many :db/fulltext true}))))
 
 (deftest internal-postings-survive-durable-reopen-and-are-invisible-to-datalog
-  (let [dir (str "/tmp/bl-text-index-" (erlang/unique_integer (list :positive)))
+  (let [dir (str "/tmp/bl-text-index-" (ec.runtime.system/unique-id (list :positive)))
         c (datom/connect-with (fjall/open dir) indexed)]
     (try
       (datom/transact! c [{:db/id -1 :note/text "durable freedom"}])

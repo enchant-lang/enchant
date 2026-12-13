@@ -4,7 +4,7 @@
 ; multi-line shape, indentation, and non-smell siblings survive byte-for-byte —
 ; which the old pr-str-splicing fix-source could not guarantee.
 (ns system.span-rewrite-test
-  (:require [deodorant :as deo] [span-rewrite :as sr]))
+  (:require [ec.code.smell :as deo] [span-rewrite :as sr]))
 
 (defn- kept? [s sub] (some? (index-of s sub)))
 (defn- reparses? [s] (some? (first (BeamLisp.Reader/read_string s))))
@@ -31,7 +31,7 @@
                    "      ; keep the good ones\n"
                    "      (filter good? items))\n"
                    "    nil))")
-          old (deo/fix-source (deo/all-rules) src)
+          old (deo/fix-forms-source (deo/all-rules) src)
           new (deo/fix-source-preserving (deo/all-rules) src)]
       (is (not (kept? (:source old) "keep the good ones")) "old fixer loses the comment")
       (is (kept? (:source new) "keep the good ones") "preserving fixer keeps it"))))

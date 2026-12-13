@@ -25,7 +25,7 @@
     generation)
    (if (= :instance-failed (:phase row))
     (refuse! :instance-initialization-failed {})
-   (if (and (erlang/is_pid (:owner row)) (Process/alive? (:owner row)))
+   (if (and (ec.runtime.process/process? (:owner row)) (Process/alive? (:owner row)))
     (refuse! :preparation-in-progress {})
     ;; Caller death is not evidence that initialized resources/code are gone.
     ;; Keep this bounded reservation until an actual lifecycle recovery exists.
@@ -35,7 +35,7 @@
 
 (defn begin-preparation! [key]
  (BeamLisp.Env/assert_native_framework_execution!)
- (let [owner (erlang/self) limit (preparation-limit)]
+ (let [owner (ec.runtime.process/self) limit (preparation-limit)]
   (swap! prepared
    (fn [rows]
     (when (contains? rows key) (refuse! :preparation-in-progress {}))
@@ -46,10 +46,10 @@
 (defn record-prepared! [key generation]
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [row (get @prepared key)]
-  (when-not (and (= :preparing (:phase row)) (= (erlang/self) (:owner row))
+  (when-not (and (= :preparing (:phase row)) (= (ec.runtime.process/self) (:owner row))
                  (= key (:cache-key generation)))
    (refuse! :preparation-owner-changed {}))
-  (swap! prepared assoc key {:phase :prepared :owner (erlang/self) :generation generation}))
+  (swap! prepared assoc key {:phase :prepared :owner (ec.runtime.process/self) :generation generation}))
  generation)
 
 (defn complete-preparation! [key generation]
@@ -57,8 +57,8 @@
  (with-lock key (fn []
  (let [row (get @prepared key)]
   (when-not (and (contains? #{:prepared :instance-initialized} (:phase row))
-                 (= (erlang/self) (:owner row))
-                 (erlang/== generation (:generation row)))
+                 (= (ec.runtime.process/self) (:owner row))
+                 (ec.core.compare/equivalent? generation (:generation row)))
    (refuse! :preparation-owner-changed {}))
   (when (:retired @(:state generation)) (refuse! :retired-generation {}))
   ;; Factory initialization's accepted lease may drain after a retirement has
@@ -75,7 +75,7 @@
  (let [row (get @prepared key)]
   (when (and (vector? key) (= 4 (count key)) (= :contextual-unit (second key))
              (= :preparing (:phase row)) (nil? (:generation row))
-             (= (erlang/self) (:owner row)))
+             (= (ec.runtime.process/self) (:owner row)))
    ;; Keep the allocation's address until destruction actually finishes.
    (BeamLisp.Env/destroy (nth key 3))))
  (swap! prepared
@@ -83,7 +83,7 @@
    (let [row (get rows key)]
     ;; Once a factory has entered, caller death or an exception cannot prove
     ;; its effects/callbacks/resources are gone. Only real retirement forgets it.
-    (if (and (= (erlang/self) (:owner row))
+    (if (and (= (ec.runtime.process/self) (:owner row))
              (contains? #{:preparing :prepared :instance-prepared} (:phase row)))
      (dissoc rows key) rows))))
  :ok)
@@ -91,7 +91,7 @@
 (defn ready-prepared! [generation]
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [row (get @prepared (:cache-key generation))]
-  (when-not (and (= :ready (:phase row)) (erlang/== generation (:generation row)))
+  (when-not (and (= :ready (:phase row)) (ec.core.compare/equivalent? generation (:generation row)))
    (refuse! :unready-prepared-generation {})))
  generation)
 
@@ -103,15 +103,15 @@
  (BeamLisp.Env/assert_native_framework_execution!)
  (BeamLisp.CompilerData/check_first_order! exports
    {:max-nodes 16384 :max-bytes 1048576 :max-depth 64})
- (when-not (and (erlang/is_atom module) (not (contains? #{nil true false} module))
-                (erlang/is_list exports)
+ (when-not (and (ec.core.type/atom? module) (not (contains? #{nil true false} module))
+                (ec.core.type/list? exports)
                 (every? BeamLisp.CompilerData/binding_reference? exports))
   (refuse! :invalid-instance-factory {}))
  (let [expected (into {} (map (fn [reference] [reference true]) exports))
        key (:cache-key generation) row (get @prepared key)]
   (when-not (= (count exports) (count expected)) (refuse! :invalid-instance-factory {}))
-  (when-not (and (= :prepared (:phase row)) (= (erlang/self) (:owner row))
-                 (erlang/== generation (:generation row)))
+  (when-not (and (= :prepared (:phase row)) (= (ec.runtime.process/self) (:owner row))
+                 (ec.core.compare/equivalent? generation (:generation row)))
    (refuse! :preparation-owner-changed {}))
   (swap! prepared assoc key (assoc row :phase :instance-prepared
                                   :factory {:module module :exports expected})))
@@ -120,11 +120,11 @@
 (defn- checked-instance! [instance expected]
  ;; Inspect the raw map only. No user sequence, callable, Atom, class constructor
  ;; or serialization is executed to validate the factory's result envelope.
- (when-not (and (erlang/is_map instance) (= 4 (erlang/map_size instance))
+ (when-not (and (ec.core.type/map? instance) (= 4 (ec.core.map/size instance))
                 (= 1 (:version instance)) (= :contextual-unit-instance (:kind instance))
-                (erlang/is_function (:entry instance) 0) (erlang/is_map (:exports instance))
-                (= (erlang/map_size expected) (erlang/map_size (:exports instance)))
-                (every? (fn [key] (erlang/is_map_key key expected)) (maps/keys (:exports instance))))
+                (ec.core.type/fn? (:entry instance) 0) (ec.core.type/map? (:exports instance))
+                (= (ec.core.map/size expected) (ec.core.map/size (:exports instance)))
+                (every? (fn [key] (ec.core.map/has-key? key expected)) (maps/keys (:exports instance))))
   (refuse! :invalid-unit-instance {}))
  instance)
 
@@ -136,14 +136,14 @@
  [generation]
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [key (:cache-key generation) row (get @prepared key)]
-  (when-not (erlang/== generation (:generation row)) (refuse! :unattested-prepared-generation {}))
+  (when-not (ec.core.compare/equivalent? generation (:generation row)) (refuse! :unattested-prepared-generation {}))
   (when (:retired @(:state generation)) (refuse! :retired-generation {}))
   (cond
    (and (:instance row) (contains? #{:instance-initialized :ready} (:phase row))) generation
    (= :instance-failed (:phase row)) (refuse! :instance-initialization-failed {})
    :else
     (do
-     (when-not (and (= :instance-prepared (:phase row)) (= (erlang/self) (:owner row)))
+     (when-not (and (= :instance-prepared (:phase row)) (= (ec.runtime.process/self) (:owner row)))
       (refuse! :preparation-owner-changed {}))
      ;; No preparation/serving lock is held while Source runs. A competing
      ;; initializer sees this private reservation and cannot execute the body.
@@ -166,10 +166,10 @@
        (swap! prepared
         (fn [rows]
          (let [current (get rows key)]
-          (if (and (= :initializing (:phase current)) (= (erlang/self) (:owner current))
-                   (erlang/== generation (:generation current)))
+          (if (and (= :initializing (:phase current)) (= (ec.runtime.process/self) (:owner current))
+                   (ec.core.compare/equivalent? generation (:generation current)))
            (assoc rows key (assoc row :phase :instance-failed)) rows))))
-       (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))))
+       (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))))
 
 (defn- reserve-contextual-preparation! [digest]
  ;; Record the fresh scope identity BEFORE allocation can reach the Env actor.
@@ -177,7 +177,7 @@
  ;; it, preserving native scope/module lock ordering.
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [parent (BeamLisp.Env/env_id)
-       scope (tuple :env (erlang/make_ref)) key [parent :contextual-unit digest scope]]
+       scope (tuple :env (ec.runtime.process/make-ref)) key [parent :contextual-unit digest scope]]
   (try
    (let [reservation (BeamLisp.Env/with_scope_commit parent
                       (fn []
@@ -192,7 +192,7 @@
    (catch error
     (BeamLisp.Env/destroy scope)
     (abandon-preparation! key)
-    (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
+    (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
 
 (defn claim-contextual-scope!
  "Fixed native allocator hook. Consume only this caller's private fresh-scope
@@ -202,7 +202,7 @@
  (let [row (get @prepared key) allocation (:scope-allocation row)]
   (when-not (and (vector? key) (= 4 (count key)) (= :contextual-unit (second key))
                  (= (BeamLisp.Env/env_id) (first key))
-                 (= :preparing (:phase row)) (= (erlang/self) (:owner row))
+                 (= :preparing (:phase row)) (= (ec.runtime.process/self) (:owner row))
                  (= :reserved (:state allocation)))
    (refuse! :unattested-scope-reservation {}))
   (swap! prepared assoc key (assoc-in row [:scope-allocation :state] :claimed))
@@ -218,7 +218,7 @@
    (let [row (get @prepared key)]
     (when (and (vector? key) (= 4 (count key)) (= :contextual-unit (second key))
                (= :preparing (:phase row)) (nil? (:generation row))
-               (erlang/is_pid (:owner row)) (not (Process/alive? (:owner row))))
+               (ec.runtime.process/process? (:owner row)) (not (Process/alive? (:owner row))))
      (BeamLisp.Env/destroy (nth key 3))
      (swap! prepared (fn [rows] (if (= row (get rows key)) (dissoc rows key) rows)))
     :ok)))))
@@ -237,7 +237,7 @@
        classes (into #{} (map (fn [row] (first (:beam row))) (:classes members)))
        runtime-image (BeamLisp.AOT/runtime_image_key)
        digest (Base/encode16 (crypto/hash :sha256
-                (erlang/term_to_binary (tuple (:manifest verified) metadata
+                (ec.data.bytes/term-encode (tuple (:manifest verified) metadata
                        (mapv #(tuple (first %) (crypto/hash :sha256 (second %))) runtime-beams))
                                       (list :deterministic))) (list (tuple :case :lower)))]
   (when-not (= runtime-image (:runtime-image metadata)) (refuse! :compiled-runtime-image-changed {}))
@@ -274,7 +274,7 @@
      ;; code loaded; deleting a physical module could invalidate another graph.
      (BeamLisp.Env/destroy scope)
      (abandon-preparation! key)
-     (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__))))))
+     (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))))))
 
 (defn- instance-ready! [generation]
  (ready-prepared! generation)
@@ -290,7 +290,7 @@
 
 (defn- invoke-instance-binding* [generation reference args]
  (let [exports (:exports (instance-ready! generation))]
-  (when-not (erlang/is_map_key reference exports) (refuse! :unsealed-entrypoint {}))
+  (when-not (ec.core.map/has-key? reference exports) (refuse! :unsealed-entrypoint {}))
   (BeamLisp.Env/invoke_generation_value! (get exports reference) (BeamLisp.CompilerData/eager_to_list args))))
 
 (defn invoke-instance-binding!
@@ -329,7 +329,7 @@
  (BeamLisp.Env/assert_native_framework_execution!)
  (swap! prepared
   (fn [all]
-   (if (erlang/== generation (:generation (get all (:cache-key generation))))
+   (if (ec.core.compare/equivalent? generation (:generation (get all (:cache-key generation))))
     (dissoc all (:cache-key generation)) all)))
  :ok)
 
@@ -341,8 +341,8 @@
  ([generation] (attested-prepared! generation false))
  ([generation allow-retired?]
  (when-not (and (or (= true allow-retired?) (= false allow-retired?))
-                (erlang/is_map generation)
-                (erlang/== generation (prepared-generation* (:cache-key generation)))
+                (ec.core.type/map? generation)
+                (ec.core.compare/equivalent? generation (prepared-generation* (:cache-key generation)))
                 (or allow-retired? (not (:retired @(:state generation)))))
   (refuse! :unattested-prepared-generation {}))
  generation))
@@ -365,13 +365,13 @@
  (with-lock (:cache-key generation)
   (fn []
    (let [row (get @prepared (:cache-key generation))]
-    (when-not (and (erlang/== generation (:generation row))
+    (when-not (and (ec.core.compare/equivalent? generation (:generation row))
                    (or (= :ready (:phase row))
-                       (and (= :initializing (:phase row)) (= (erlang/self) (:owner row)))))
+                       (and (= :initializing (:phase row)) (= (ec.runtime.process/self) (:owner row)))))
      (refuse! :unready-prepared-generation {})))
    (when (:retired @(:state generation)) (refuse! :retired-generation {}))
    (let [ticket (BeamLisp.Env/retain_generation_code! generation)]
-    (swap! (:state generation) assoc-in [:tickets ticket] (erlang/self)) ticket))))
+    (swap! (:state generation) assoc-in [:tickets ticket] (ec.runtime.process/self)) ticket))))
 
 (defn release-ticket! [generation ticket]
  (with-lock (:cache-key generation)
@@ -411,11 +411,11 @@
   (invoke-instance-binding* generation entry args)
  (if-let [f (get (:callables generation) entry)]
   (apply f args)
-  (let [_ (when-not (erlang/is_binary entry) (refuse! :unsealed-entrypoint {}))
+  (let [_ (when-not (ec.core.type/binary? entry) (refuse! :unsealed-entrypoint {}))
         parts (String/split entry "/") name (get (:mapping generation) (first parts))]
    (when-not (and name (= 2 (count parts))) (refuse! :unsealed-entrypoint {:entrypoint entry}))
    (let [result (BeamLisp.Env/fetch_exact name (second parts))]
-    (when-not (and (erlang/is_tuple result) (= :ok (elem result 0)))
+    (when-not (and (ec.core.type/tuple? result) (= :ok (elem result 0)))
      (refuse! :missing-entrypoint {:entrypoint entry}))
     (apply (elem result 1) args))))))
 
@@ -442,7 +442,7 @@
 (defn- class-evidence [generation module proofs]
  (if-let [cached (get proofs module)] [cached proofs 0]
   (let [info (BeamLisp.Record/info module)
-        registered? (and (erlang/is_tuple info) (= 4 (erlang/tuple_size info)))
+        registered? (and (ec.core.type/tuple? info) (= 4 (ec.core.tuple/size info)))
         app? (and registered? generation (contains? (:classes generation #{}) module))
         sdk? (and registered? (not app?) (BeamLisp.AOT/sdk_generated_class? module))
         entry {:info info :registered? registered? :permitted? (or app? sdk?)}]
@@ -473,46 +473,46 @@
                 left visited proofs sdk-checks mutable-cells opaque-handles)))
       :tuple
        (let [v (elem task 1) index (elem task 2) depth (elem task 3)]
-        (if (> index (erlang/tuple_size v))
+        (if (> index (ec.core.tuple/size v))
          (recur rest-todo left visited proofs sdk-checks mutable-cells opaque-handles)
-         (recur (cons (tuple :value (erlang/element index v) depth)
+         (recur (cons (tuple :value (ec.core.tuple/element-at-1 index v) depth)
                  (cons (tuple :tuple v (inc index) depth) rest-todo))
                 left visited proofs sdk-checks mutable-cells opaque-handles)))
       :list
        (let [items (elem task 1) depth (elem task 2)]
         (cond
          (= (list) items) (recur rest-todo left visited proofs sdk-checks mutable-cells opaque-handles)
-         (not (erlang/is_list items)) {:status :refused :kind :invalid-runtime-value}
-         :else (recur (cons (tuple :value (erlang/hd items) depth)
-                         (cons (tuple :list (erlang/tl items) depth) rest-todo))
+         (not (ec.core.type/list? items)) {:status :refused :kind :invalid-runtime-value}
+         :else (recur (cons (tuple :value (ec.core.seq/first items) depth)
+                         (cons (tuple :list (ec.core.seq/rest items) depth) rest-todo))
                       left visited proofs sdk-checks mutable-cells opaque-handles)))
       :value
        (let [v (elem task 1) depth (elem task 2) next-left (dec left)]
         (cond
          (or (neg? next-left) (> depth 128)) {:status :refused :kind :runtime-value-budget}
-         (erlang/is_function v) {:status :refused :kind :invalid-runtime-value}
-         (or (and (erlang/is_map v)
+         (ec.core.type/fn? v) {:status :refused :kind :invalid-runtime-value}
+         (or (and (ec.core.type/map? v)
                   (contains? #{:Elixir.BeamLisp.LazySeq :Elixir.BeamLisp.Delay
                                :Elixir.BeamLisp.Derived :Elixir.BeamLisp.Future :Elixir.BeamLisp.Promise}
                              (maps/get :__struct__ v nil)))
-             (and (erlang/is_tuple v) (= 3 (erlang/tuple_size v)) (= :$transient (elem v 0))))
+             (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= :$transient (elem v 0))))
           ;; These hide latent code or mutable contents behind an opaque cell.
           ;; Keep them with their owned old callback/task and drain explicitly;
           ;; never force them to make an inheritance snapshot appear safe.
           {:status :refused :kind :opaque-runtime-continuation}
-         (and (erlang/is_tuple v) (= 3 (erlang/tuple_size v)) (= :$blfn (elem v 0)))
+         (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= :$blfn (elem v 0)))
           {:status :refused :kind :invalid-runtime-value}
-         (or (and (erlang/is_map v) (erlang/is_map_key :__struct__ v))
-             (and (erlang/is_tuple v) (= 3 (erlang/tuple_size v)) (= :bl_deftype (elem v 0))))
-          (let [record? (erlang/is_map v) module (if record? (erlang/map_get :__struct__ v) (elem v 1))
+         (or (and (ec.core.type/map? v) (ec.core.map/has-key? :__struct__ v))
+             (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= :bl_deftype (elem v 0))))
+          (let [record? (ec.core.type/map? v) module (if record? (ec.core.map/lookup :__struct__ v) (elem v 1))
                 [evidence next-proofs checks] (class-evidence generation module proofs)
                 info (:info evidence) registered? (:registered? evidence)
                 valid? (if record?
                          (or (not registered?)
                           (and (= :record (elem info 0)) (:permitted? evidence)
-                               (every? #(erlang/is_map_key % v) (elem info 3))))
+                               (every? #(ec.core.map/has-key? % v) (elem info 3))))
                          (and registered? (= :deftype (elem info 0)) (:permitted? evidence)
-                              (erlang/is_tuple (elem v 2)) (= (count (elem info 3)) (erlang/tuple_size (elem v 2)))))
+                              (ec.core.type/tuple? (elem v 2)) (= (count (elem info 3)) (ec.core.tuple/size (elem v 2)))))
                 cell? (and record? (contains? #{:Elixir.BeamLisp.Atom :Elixir.BeamLisp.Volatile} module))]
            (if-not valid? {:status :refused :kind :foreign-generation-runtime-value}
             (recur (cons (if cell?
@@ -523,17 +523,17 @@
                                        (tuple :tuple v 1 (inc depth)))) rest-todo)
                    next-left (inc visited) next-proofs (+ sdk-checks checks)
                    (+ mutable-cells (if cell? 1 0)) opaque-handles)))
-         (erlang/is_map v)
+         (ec.core.type/map? v)
           (recur (cons (tuple :map (maps/iterator v) (inc depth)) rest-todo)
                  next-left (inc visited) proofs sdk-checks mutable-cells opaque-handles)
-         (erlang/is_tuple v)
+         (ec.core.type/tuple? v)
           (recur (cons (tuple :tuple v 1 (inc depth)) rest-todo)
                  next-left (inc visited) proofs sdk-checks mutable-cells opaque-handles)
-         (erlang/is_list v)
+         (ec.core.type/list? v)
           (recur (cons (tuple :list v (inc depth)) rest-todo)
                  next-left (inc visited) proofs sdk-checks mutable-cells opaque-handles)
          :else (recur rest-todo next-left (inc visited) proofs sdk-checks mutable-cells
-                      (+ opaque-handles (if (or (erlang/is_pid v) (erlang/is_reference v) (erlang/is_port v)) 1 0)))))
+                      (+ opaque-handles (if (or (ec.runtime.process/process? v) (ec.runtime.process/ref? v) (ec.core.type/port? v)) 1 0)))))
       {:status :refused :kind :invalid-runtime-value}))))
   (catch _ {:status :refused :kind :invalid-runtime-value})))
 
@@ -574,9 +574,9 @@
       (refuse! :runtime-bindings-closed {}))
      (require-runtime-values! generation bindings)
      (if previous
-      (if (and (= (erlang/self) (:owner previous)) (= bindings (:values previous))) :already-bound
+      (if (and (= (ec.runtime.process/self) (:owner previous)) (= bindings (:values previous))) :already-bound
        (refuse! :runtime-binding-conflict {}))
-      (do (swap! (:state generation) assoc :runtime {:owner (erlang/self) :values bindings}) :bound)))))))
+      (do (swap! (:state generation) assoc :runtime {:owner (ec.runtime.process/self) :values bindings}) :bound)))))))
 
 (defn runtime-bound?
  "Whether this graph has initializer bindings whose original owner is alive.
@@ -603,7 +603,7 @@
    (fn [] (with-lock (:cache-key (second graphs))
     (fn []
      (let [target @(:state candidate) source @(:state previous) runtime (:runtime source)]
-      (when-not (and runtime (= (erlang/self) (:owner runtime)) (Process/alive? (:owner runtime))
+      (when-not (and runtime (= (ec.runtime.process/self) (:owner runtime)) (Process/alive? (:owner runtime))
                      (not (:retired source)) (not (:retired target)) (empty? (:slots target))
                      (= (:application-id candidate) (:application-id previous)))
        (refuse! :runtime-inheritance-refused {}))

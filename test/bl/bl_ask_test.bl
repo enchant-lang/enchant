@@ -16,7 +16,7 @@
   "A one-file project in a scratch directory: what makes it a project is the
    marker, so the store has a tree to belong to."
   []
-  (let [root (str (System/tmp_dir!) "/bl_ask_" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir!) "/bl_ask_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str root "/src"))
     (File/write! (str root "/mix.exs") "")
     (File/write! (str root "/src/a.bl") "(ns demo.a)\n\n(defn bump [x] (inc x))\n")
@@ -74,7 +74,7 @@
 ; ── nplus1: the N+1 class as a question over facts ───────────────────
 
 (deftest nplus1-finds-a-read-inside-a-loop-and-not-outside
-  (let [root (str (System/tmp_dir!) "/bl_ask_n1_" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir!) "/bl_ask_n1_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str root "/src"))
     (File/write! (str root "/mix.exs") "")
     (File/write! (str root "/src/a.bl")

@@ -36,10 +36,10 @@
             [live.hiccup :as h]
             [live.socket :as sock]
             [live.lint :as lint]
-            [loom.transform :as tf]
-            [loom.ui :as ui]
-            [loom.box :as b]
-            [loom.token :as t]
+            [ui.transform :as tf]
+            [ui.controls :as ui]
+            [ui.box :as b]
+            [ui.token :as t]
             [interop]
             [web]))
 
@@ -59,7 +59,7 @@
    {:db/ident :entry/src        :db/valueType :db.type/string}
    {:db/ident :entry/tag        :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/many}
-   ;; every library primitive this entry REFERENCES ("loom.box/row", …).
+   ;; every library primitive this entry REFERENCES ("ui.box/row", …).
    ;; A catalogued entry that uses a prim is a DEMONSTRATION of it (D3/R1).
    {:db/ident :entry/uses       :db/valueType :db.type/string
     :db/cardinality :db.cardinality/many}
@@ -100,7 +100,7 @@
   (let [items (typed/node-items (typed/node-form form))
         nn (typed/node-form (second items))]
     (typed/node-name (if (= :meta (typed/node-tag nn))
-                       (second (erlang/tuple_to_list nn)) nn))))
+                       (second (ec.core.tuple/to-list nn)) nn))))
 
 (defn- defn-meta-map
   "The raw `^{…}` metadata map on a defn's name node, or nil. The reader stores
@@ -110,9 +110,9 @@
   [form]
   (let [items (typed/node-items (typed/node-form form))
         raw-name (second items)]
-    (if (and (erlang/is_tuple raw-name)
-             (= :meta (first (erlang/tuple_to_list raw-name))))
-      (nth (erlang/tuple_to_list raw-name) 2)
+    (if (and (ec.core.type/tuple? raw-name)
+             (= :meta (first (ec.core.tuple/to-list raw-name))))
+      (nth (ec.core.tuple/to-list raw-name) 2)
       nil)))
 
 (defn- meta-keywords
@@ -120,15 +120,15 @@
    [keyword: …]}` node or a single `{:keyword …}` node. Returns [] otherwise."
   [v]
   (cond
-    (and (erlang/is_tuple v) (= :vector (first (erlang/tuple_to_list v))))
+    (and (ec.core.type/tuple? v) (= :vector (first (ec.core.tuple/to-list v))))
       (into [] (keep (fn [it]
-                       (if (and (erlang/is_tuple it)
-                                (= :keyword (first (erlang/tuple_to_list it))))
-                         (keyword (second (erlang/tuple_to_list it)))
+                       (if (and (ec.core.type/tuple? it)
+                                (= :keyword (first (ec.core.tuple/to-list it))))
+                         (keyword (second (ec.core.tuple/to-list it)))
                          nil))
-                     (second (erlang/tuple_to_list v))))
-    (and (erlang/is_tuple v) (= :keyword (first (erlang/tuple_to_list v))))
-      [(keyword (second (erlang/tuple_to_list v)))]
+                     (second (ec.core.tuple/to-list v))))
+    (and (ec.core.type/tuple? v) (= :keyword (first (ec.core.tuple/to-list v))))
+      [(keyword (second (ec.core.tuple/to-list v)))]
     :else []))
 
 (defn- declared-ns
@@ -157,7 +157,7 @@
   (= "defn" (form-head form)))
 
 (defn- module-of
-  "\"priv/lib/loom/box.bl\" → \"box\" — the file stem, a human module label."
+  "\"packages/ui/src/ui/box.bl\" → \"box\" — the file stem, a human module label."
   [path]
   (let [segs (String/split path "/")
         file (last segs)]
@@ -198,7 +198,7 @@
   (if (= :map tag)
     (reduce (fn [acc pair]
               ;; a pair is a raw 2-tuple {key-node value-node}
-              (let [kv (erlang/tuple_to_list pair)]
+              (let [kv (ec.core.tuple/to-list pair)]
                 (conj (conj acc (first kv)) (second kv))))
             [] (typed/node-items f))
     (typed/node-items f)))
@@ -230,8 +230,8 @@
 
 (defn- uses-of
   "The set of fully-qualified prim-names an entry references, resolving each
-   `alias/local` through the file's :require aliases. `b/row` + {b→loom.box}
-   → \"loom.box/row\". Unaliased or unknown prefixes are dropped."
+   `alias/local` through the file's :require aliases. `b/row` + {b→ui.box}
+   → \"ui.box/row\". Unaliased or unknown prefixes are dropped."
   [form aliases]
   (into []
     (distinct
@@ -369,7 +369,7 @@
 ;; measured on every other axis; the thread projection simply does not appear.
 ;;
 ;;   {:name "loom"
-;;    :lib-dir "priv/lib/loom"
+;;    :lib-dir "packages/ui/src/ui"
 ;;    :examples-dir "examples/loom"
 ;;    :threads [:mark :style :layout :encoding :data :event :reconcile]
 ;;    :module-threads {"box" [:layout :style] …}}
@@ -380,7 +380,7 @@
    at any library+examples pair without an edit."
   {:name "loom"
    :lib-dir (let [d (System/get_env "BL_CATALOG_LIB")]
-              (if (and d (not (= d ""))) d "priv/lib/loom"))
+              (if (and d (not (= d ""))) d "packages/ui/src/ui"))
    :examples-dir (let [d (System/get_env "BL_CATALOG_DIR")]
                    (if (and d (not (= d ""))) d "examples/loom"))
    :threads [:mark :style :layout :encoding :data :event :reconcile]
@@ -514,7 +514,7 @@
   (let [total (count (public-prims db))
         shown (count (demonstrated-prims db))]
     {:shown shown :total total
-     :pct (if (zero? total) 100 (erlang/round (* 100.0 (/ shown total))))
+     :pct (if (zero? total) 100 (ec.core.number/round (* 100.0 (/ shown total))))
      :gap (undemonstrated-prims db)}))
 
 (defn coverage-by-module
@@ -532,7 +532,7 @@
                                       [?p :prim/name ?name]
                                       [?e :entry/catalogued true] [?e :entry/uses ?name]] db m))]
           {:module m :shown shown :total total
-           :pct (if (zero? total) 100 (erlang/round (* 100.0 (/ shown total))))}))
+           :pct (if (zero? total) 100 (ec.core.number/round (* 100.0 (/ shown total))))}))
       mods)))
 
 ;; the canonical weaving order — a display HINT for ordering the thread axis.
@@ -570,7 +570,7 @@
                                       [?e :entry/catalogued true] [?e :entry/uses ?name]] db th))]
           (if (zero? total) nil
             {:thread th :shown shown :total total
-             :pct (erlang/round (* 100.0 (/ shown total)))})))
+             :pct (ec.core.number/round (* 100.0 (/ shown total)))})))
       (db-threads db))))
 
 (defn co-occurrence
@@ -877,8 +877,8 @@
 (def package loom-package)
 (def source-dir (:examples-dir package))
 
-(def ^:private URI (erlang/binary_to_atom "Elixir.URI"))
-(defn- url-encode [s] (erlang/apply URI :encode_www_form (list s)))
+(def ^:private URI (ec.data.convert/string-to-atom "Elixir.URI"))
+(defn- url-encode [s] (ec.runtime.invoke/apply URI :encode_www_form (list s)))
 
 ;; the live socket: the view, bound to a session that holds :group/:q. The db
 ;; travels in the socket's initial locals (set at ws-init), so requiring this
@@ -956,7 +956,7 @@
 ;; update instead flows through an :assign event, re-projected in handle-event.
 (defn- ws-init [init-state]
   (let [srv (start-link catalog-socket
-              {:shared (:conn init-state) :sink (erlang/self)
+              {:shared (:conn init-state) :sink (ec.runtime.process/self)
                :locals {:db (:db init-state) :group (:group init-state)}
                :auth {:fn (fn [_op _p _pr] {:verdict :allow}) :principal "catalog"}})]
     [:ok {:srv srv}]))

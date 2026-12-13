@@ -11,7 +11,7 @@
 ;; ECWM_HOST_TRACE=1 prints every host event (input debugging).
 (ns ecwm.host
   (:require [clojure.string :as str]
-            [ec.ui.wayland-client :as wlc]))
+            [ec.display.desktop.wayland :as wlc]))
 
 (def resize-settle-ms 120)
 (def min-present-ms 8)
@@ -99,7 +99,7 @@
     [h [[:mods ev]]]
 
     :resize
-    [(assoc h :pending-size [(:width ev) (:height ev)] :resize-at (ec.time/monotonic)) []]
+    [(assoc h :pending-size [(:width ev) (:height ev)] :resize-at (ec.core.time/monotonic)) []]
 
     :close
     [h [[:closed]]]

@@ -26,11 +26,11 @@
        guard (:guard (:clause row)) proof (:proof row)]
   (is (= :if (:op guard)))
   (is (= :lit (:op (:else guard))))
-  (is (erlang/== false (:val (:else guard))))
+  (is (ec.core.compare/equivalent? false (:val (:else guard))))
   (is (= :proved (:status proof)))
   (is (= true (:covered proof)))
   (is (= #{:number :pid} (set (vals (:requirements proof)))))
-  (is (not (erlang/module_loaded (:name (:descriptor row)))))))
+  (is (not (ec.runtime.invoke/loaded? (:name (:descriptor row)))))))
 (deftest actual-nested-conjunction-and-other-branches-keep-conservative-coverage
  (doseq [[guard covered]
          [["(and (number? n) (and (pid? parent) (int? n)))" true]
@@ -51,8 +51,8 @@
         (try (compiled-proof "(erlang/send parent :input-guard-not-executed)" "(reply n parent)")
              :accepted
          (catch error
-          (if (and (erlang/is_map error)
-                   (erlang/== :Elixir.BeamLisp.CompileError (Map/get error :__struct__))
+          (if (and (ec.core.type/map? error)
+                   (ec.core.compare/equivalent? :Elixir.BeamLisp.CompileError (Map/get error :__struct__))
                    (String/contains? (ex-message error) "erlang/send")
                    (String/contains? (ex-message error) "not allowed in a guard"))
            :refused :unexpected-failure)))))

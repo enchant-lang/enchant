@@ -8,7 +8,7 @@
 //!   - Memoized `LazySeq` (infinite streams, `take`, `drop`, `iterate`, `BeamLisp.LazySeq/*`)
 //!   - `try`/`catch`/`finally`, `throw`, `ex-info`/`ex-message`/`ex-data`
 //!   - Mutable `atom`/`deref`/`reset!`/`swap!` and `defmulti`/`defmethod`
-//!   - Full `priv/boot/core.bl` host interop (`erlang/*`, `String/*`, `maps/*`, `lists/*`, `Enum/*`,
+//!   - Full `priv/boot/core.bl` host interop (`ec.core.*`, `String/*`, `maps/*`, `lists/*`, `Enum/*`,
 //!     `BeamLisp.Vector/*`, `BeamLisp.Set/*`, `BeamLisp.LazySeq/*`, `BeamLisp.Ns.Rt/*`, `BeamLisp.Env/*`)
 
 use crate::numeric::{BigInt, Decimal, Ratio};
@@ -28,9 +28,11 @@ use std::time::{Duration, Instant};
 /// Built-in source roots in lookup order. The native providers share public
 /// namespaces with BEAM adapters, which stay in the compatibility tier.
 pub fn builtin_paths(priv_dir: &Path, include_build: bool) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
-    ["std", "lib", "build", "enchant", "compat"].into_iter()
+    ["boot", "std", "lib", "build", "enchant", "compat"].into_iter()
         .filter(move |tier| include_build || *tier != "build")
         .map(|tier| priv_dir.join(tier))
+        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/ui/src"]
+            .into_iter().map(|path| priv_dir.parent().unwrap_or(priv_dir).join(path)))
 }
 
 fn compute_line_starts(src: &[u8]) -> Vec<usize> {
@@ -48,8 +50,8 @@ fn offset_to_line(starts: &[usize], offset: usize) -> usize {
 }
 
 pub const EMBEDDED_CORE_BL: &[u8] = include_bytes!("../../priv/boot/core.bl");
-pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat.ec");
-pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../priv/std/ec/compat/pure.ec");
+pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../src/ec/compat.ec");
+pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../src/ec/compat/pure.ec");
 
 #[derive(Clone)]
 pub struct FnClause {
@@ -202,8 +204,8 @@ fn fast_op_table() -> &'static HashMap<AtomId, FastOp> {
             ("ec.str/length", FastOp::StrLen),
             ("ec.str/starts-with?", FastOp::StrStartsWith),
             ("ec.str/ends-with?", FastOp::StrEndsWith),
-            ("ec.time/from-unix", FastOp::TimeFromUnix),
-            ("ec.time/to-unix", FastOp::TimeToUnix),
+            ("ec.core.time/from-unix", FastOp::TimeFromUnix),
+            ("ec.core.time/to-unix", FastOp::TimeToUnix),
             ("ec.html/render", FastOp::HtmlRender),
             ("ec.html/escape", FastOp::HtmlEscape),
             ("ec.html/realize", FastOp::HtmlRealize),
@@ -399,6 +401,10 @@ pub struct SharedWorld {
 /// (NOT on Tier-0 bytecode promotions), used by Tier-1.5 speculative leaf-inlining guards.
 pub static REDEF_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+// These bindings change after each REPL interaction. The VM resolves
+// them at load time instead of baking their current values into code.
+pub(crate) const REPL_HISTORY: [&str; 4] = ["*1", "*2", "*3", "*e"];
+
 pub struct EvalRuntime {
     pub world: Arc<RwLock<SharedWorld>>,
     pub world_ver: Arc<AtomicU64>,
@@ -458,8 +464,12 @@ impl EvalRuntime {
             ]),
             load_paths: vec![
                 PathBuf::from("priv/boot"),
+                PathBuf::from("src"),
                 PathBuf::from("priv/std"),
                 PathBuf::from("priv/lib"),
+                PathBuf::from("packages/datom/src"),
+                PathBuf::from("packages/auth/src"),
+                PathBuf::from("packages/ui/src"),
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),
@@ -757,6 +767,37 @@ impl EvalRuntime {
         }
     }
 
+    /// Force a delay cell without `ec.core/force` (cold runs that do not load it).
+    fn force_delay_native(&mut self, v: &Value) -> Result<EvalFlow, String> {
+        let st = crate::value::atom_deref(v)?;
+        let status = st.map_get(&Value::keyword("status"));
+        if status == Value::keyword("ok") {
+            return Ok(EvalFlow::Val(st.map_get(&Value::keyword("val"))));
+        }
+        if status == Value::keyword("error") {
+            return Ok(EvalFlow::Throw(st.map_get(&Value::keyword("err"))));
+        }
+        let thunk = st.map_get(&Value::keyword("thunk"));
+        match self.apply_value_flow(&thunk, &[])? {
+            EvalFlow::Val(x) => {
+                let done = Value::empty_map()
+                    .map_assoc(Value::keyword("status"), Value::keyword("ok"))
+                    .map_assoc(Value::keyword("val"), x.clone());
+                crate::value::atom_reset(v, done)?;
+                Ok(EvalFlow::Val(x))
+            }
+            EvalFlow::TailCall(c, a) => {
+                let x = self.apply_value(&c, &a)?;
+                let done = Value::empty_map()
+                    .map_assoc(Value::keyword("status"), Value::keyword("ok"))
+                    .map_assoc(Value::keyword("val"), x.clone());
+                crate::value::atom_reset(v, done)?;
+                Ok(EvalFlow::Val(x))
+            }
+            other => Ok(other),
+        }
+    }
+
     fn deref_value_flow(&mut self, v: &Value, timeout: Option<(i64, Value)>) -> Result<EvalFlow, String> {
         let rm = v.raw_meta();
         if rm.is_map_like() {
@@ -764,6 +805,7 @@ impl EvalRuntime {
                 if let Some(f) = self.resolve_symbol(intern_atom("ec.core/force")) {
                     return self.apply_value_flow(&f, &[v.clone()]);
                 }
+                return self.force_delay_native(v);
             }
             if rm.map_get(&Value::keyword("__ec_promise")).is_truthy() {
                 if let Some(f) = self.resolve_symbol(intern_atom("ec.core/deref-promise")) {
@@ -1051,6 +1093,24 @@ impl EvalRuntime {
         matches!(ns, "user" | "core" | "ec.core" | "bl.core")
     }
 
+    pub(crate) fn sync_repl_history(&self, values: [Value; 4]) {
+        // define_var would retire *all* bytecode on every reply, including
+        // the only executable bodies in a stripped image. Publish the four
+        // late-bound values together and refresh the lookup caches once.
+        let mut w = self.world.write().unwrap();
+        let ns = &self.current_ns;
+        for (name, val) in REPL_HISTORY.into_iter().zip(values) {
+            let sym = intern_atom(name);
+            w.ns_vars.entry(ns.clone()).or_default().insert(sym, val.clone());
+            w.globals.insert(intern_atom(&format!("{ns}/{name}")), val.clone());
+            if Self::is_root_ns(ns) {
+                w.globals.insert(sym, val);
+            }
+        }
+        drop(w);
+        self.bump_world_ver();
+    }
+
     pub fn define_var(&self, sym: AtomId, val: Value) {
         let mut w = self.world.write().unwrap();
         let nm = atom_name(sym);
@@ -1128,7 +1188,7 @@ impl EvalRuntime {
             "datom.codec/escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
             "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
             "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
-            "loom.token/realize" => return Some(Value::symbol("ec.html/realize")),
+            "ui.token/realize" => return Some(Value::symbol("ec.html/realize")),
             _ => {}
         }
         if let Some((raw_prefix, short)) = name.split_once('/') {
@@ -1158,7 +1218,7 @@ impl EvalRuntime {
             if target_ns == "live.diff" && short == "normalize" {
                 return Some(Value::symbol("ec.html/normalize"));
             }
-            if target_ns == "loom.token" && short == "realize" {
+            if target_ns == "ui.token" && short == "realize" {
                 return Some(Value::symbol("ec.html/realize"));
             }
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
@@ -1180,9 +1240,14 @@ impl EvalRuntime {
             if let Some(v) = w.globals.get(&q) {
                 return Some(v.clone());
             }
+            // Native primitives are callable symbols, with the same alias
+            // resolution as a definition loaded from a source module.
+            if prefix != target_ns && target_ns.starts_with("ec.") {
+                return Some(Value::symbol(&format!("{target_ns}/{short}")));
+            }
             return w.globals.get(&sym).cloned();
         }
-        if self.current_ns == "loom.token" && name == "realize" {
+        if self.current_ns == "ui.token" && name == "realize" {
             return Some(Value::symbol("ec.html/realize"));
         }
         if self.current_ns == "datom.codec" {
@@ -1200,6 +1265,9 @@ impl EvalRuntime {
         if let Some(target_ns) = w.ns_refers.get(&self.current_ns).and_then(|r| r.get(&sym)) {
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&sym)) {
                 return Some(v.clone());
+            }
+            if target_ns.starts_with("ec.") {
+                return Some(Value::symbol(&format!("{target_ns}/{name}")));
             }
         }
         w.globals.get(&sym).cloned()
@@ -1332,7 +1400,7 @@ impl EvalRuntime {
     }
 
     /// Boot `priv/boot/core.bl` (falling back to the embedded copy when no repo
-    /// checkout is present) + embedded `priv/std/ec/compat.ec` into this runtime.
+    /// checkout is present) + embedded `src/ec/compat.ec` into this runtime.
     pub fn boot_standard_env(&mut self, core_bl_path: &std::path::Path) -> Result<(), String> {
         let saved_ns = self.current_ns.clone();
         self.set_current_ns("core".to_string());
@@ -1357,8 +1425,16 @@ impl EvalRuntime {
         let compat_bytes = compat_owned.as_deref().unwrap_or(EMBEDDED_COMPAT_EC.as_bytes());
         for (name, bytes) in [
             ("compat.ec", compat_bytes),
-            ("ec.time", include_bytes!("../../priv/std/ec/time.ec").as_slice()),
-            ("ec.datom", include_bytes!("../../priv/std/ec/datom.ec").as_slice()),
+            ("ec.core.time", include_bytes!("../../src/ec/core/time.ec").as_slice()),
+            ("ec.core.map", include_bytes!("../../src/ec/core/map.ec").as_slice()),
+            ("ec.core.number", include_bytes!("../../src/ec/core/number.ec").as_slice()),
+            ("ec.data.bytes", include_bytes!("../../src/ec/data/bytes.ec").as_slice()),
+            ("ec.data.convert", include_bytes!("../../src/ec/data/convert.ec").as_slice()),
+            ("ec.runtime.invoke", include_bytes!("../../src/ec/runtime/invoke.ec").as_slice()),
+            ("ec.runtime.process", include_bytes!("../../src/ec/runtime/process.ec").as_slice()),
+            ("ec.runtime.system", include_bytes!("../../src/ec/runtime/system.ec").as_slice()),
+            ("ec.runtime.timer", include_bytes!("../../src/ec/runtime/timer.ec").as_slice()),
+            ("ec.datom", include_bytes!("../../src/ec/datom.ec").as_slice()),
         ] {
             let mut ra = ReaderArena::new();
             let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
@@ -1489,14 +1565,14 @@ impl EvalRuntime {
                 return Err(format!("require: namespace `{}` not found in load_paths", ns_name));
             };
             if let Some(path) = path_opt {
+                let src = crate::literate::load_source_bytes(&path)?;
+                let mut ra = ReaderArena::new();
+                let forms = Reader::read_all(&src, &mut ra).map_err(|e| format!("{}: {}", path.display(), e.msg))?;
                 {
                     let mut w = self.world.write().unwrap();
                     w.loaded_ns.insert(ns_name.to_string());
                     w.ns_paths.insert(ns_name.to_string(), path.clone());
                 }
-                let src = crate::literate::load_source_bytes(&path)?;
-                let mut ra = ReaderArena::new();
-                let forms = Reader::read_all(&src, &mut ra).map_err(|e| format!("{}: {}", path.display(), e.msg))?;
                 let line_starts = compute_line_starts(&src);
                 let rel_src = std::env::current_dir()
                     .ok()
@@ -1516,19 +1592,15 @@ impl EvalRuntime {
                         .get(start..end)
                         .and_then(|b| std::str::from_utf8(b).ok())
                         .map(|s| s.to_string());
-                    let v = match self.form_to_value_rt(&src, &ra, *fid) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            self.current_source_file = saved_file;
-                            self.current_source_line = saved_line;
-                            self.current_form_source = saved_form_src;
-                            return Err(e);
-                        }
-                    };
-                    if let Err(e) = self.eval_val(&v, &env) {
+                    if let Err(e) = self.form_to_value_rt(&src, &ra, *fid)
+                        .and_then(|v| self.eval_val(&v, &env)) {
                         self.current_source_file = saved_file;
                         self.current_source_line = saved_line;
                         self.current_form_source = saved_form_src;
+                        self.set_current_ns(saved_ns);
+                        let mut world = self.world.write().unwrap();
+                        world.loaded_ns.remove(ns_name);
+                        world.ns_paths.remove(ns_name);
                         return Err(e);
                     }
                 }
@@ -2416,6 +2488,10 @@ impl EvalRuntime {
             if forced.is_nil() || forced.is_empty_list() {
                 break;
             }
+            if let Some(s) = forced.as_str(&mut [0; 5]) {
+                out.extend(s.chars().map(|ch| Value::string(ch.encode_utf8(&mut [0; 4]))));
+                break;
+            }
             if let Some(p) = forced.payload_ref() {
                 match p {
                     HeapPayload::Cons(hd, tl) => {
@@ -3213,7 +3289,20 @@ impl EvalRuntime {
                             if let Some(msym) = mforms.first().and_then(|v| v.as_symbol()) {
                                 {
                                     let mut w = self.world.write().unwrap();
-                                    w.protocols.insert(msym, HashMap::new());
+                                    // Method tables are keyed by the bare method name, so two
+                                    // protocols that share one (`credential.store/Store` and
+                                    // `datom.store/Store` both have `-put`) share a table.
+                                    // Redefining THIS protocol starts its methods afresh;
+                                    // defining another must never wipe this one's impls.
+                                    let redefining = w
+                                        .protocol_methods
+                                        .get(&qname)
+                                        .map_or(false, |ms| ms.contains(&msym));
+                                    if redefining || qname.is_empty() {
+                                        w.protocols.insert(msym, HashMap::new());
+                                    } else {
+                                        w.protocols.entry(msym).or_default();
+                                    }
                                     if extend_via_meta {
                                         let qmsym = intern_atom(&format!("{}/{}", self.current_ns, atom_name(msym)));
                                         w.protocol_meta_ext.insert(msym, (qmsym, qname.clone()));
@@ -4715,7 +4804,11 @@ impl EvalRuntime {
         Err(format!("not callable: {}", callee))
     }
 
-    fn is_known_builtin(&self, name: &str) -> bool {
+    pub(crate) fn is_special_form(sym: AtomId) -> bool {
+        SpecialAtoms::get().is_special(sym)
+    }
+
+    pub(crate) fn is_known_builtin(&self, name: &str) -> bool {
         matches!(
             name,
             "+" | "-" | "*" | "quot" | "rem" | "inc" | "dec" | "<" | "<=" | ">" | ">=" | "="
@@ -5346,7 +5439,10 @@ impl EvalRuntime {
 
     fn call_builtin_flow(&mut self, name: &str, args: &[Value]) -> Result<EvalFlow, String> {
         match name {
-            "erlang/error" | "erlang/throw" => {
+            "ec.core.condition/raise" => {
+                return Ok(EvalFlow::Throw(args.get(1).cloned().unwrap_or_else(Value::nil)));
+            }
+            "ec.core.condition/error" | "ec.core.condition/throw" => {
                 return Ok(EvalFlow::Throw(
                     args.first().cloned().unwrap_or_else(Value::nil),
                 ));
@@ -5394,6 +5490,19 @@ impl EvalRuntime {
             }
         }
         let name = atom_name(sym);
+        // Private lowering for a lexical call with a linked alternative.
+        // Share the interpreter's arity test (including callable data).
+        if name == "ec.vm/select-callee" {
+            if let [local, fallback, arity] = args {
+                let n = arity.as_int().ok_or("invalid call arity")?;
+                return Ok(if self.accepts_arity(local, n as usize) {
+                    local.clone()
+                } else {
+                    fallback.clone()
+                });
+            }
+            return Err("expected local, fallback and arity".into());
+        }
         self.call_builtin(&name, args)
     }
 
@@ -5406,7 +5515,7 @@ impl EvalRuntime {
             .or_else(|| raw_name.strip_prefix("cljs.core/"))
             .unwrap_or(raw_name);
         match name {
-            "+" | "erlang/+" => {
+            "+" | "ec.core.number/+" => {
                 if args.is_empty() {
                     return Ok(Value::int(0));
                 }
@@ -5419,7 +5528,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "-" | "erlang/-" => {
+            "-" | "ec.core.number/-" => {
                 if args.is_empty() {
                     return Err("- requires at least 1 arg".into());
                 }
@@ -5432,7 +5541,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "*" | "erlang/*" => {
+            "*" | "ec.core.number/*" => {
                 if args.is_empty() {
                     return Ok(Value::int(1));
                 }
@@ -5445,7 +5554,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "/" | "erlang//" => {
+            "/" | "ec.core.number//" => {
                 if args.is_empty() {
                     return Err("/ requires at least 1 arg".into());
                 }
@@ -5483,7 +5592,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "quot" | "erlang/div" => {
+            "quot" | "ec.core.number/quot" => {
                 if args.len() < 2 { return Err("quot requires 2 args".into()); }
                 if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
                     let (q, _) = a.div_rem(&b)?;
@@ -5497,7 +5606,7 @@ impl EvalRuntime {
                 }
                 Err(format!("quot: non-number args {} and {}", args[0], args[1]))
             }
-            "rem" | "erlang/rem" => {
+            "rem" | "ec.core.number/rem" => {
                 if args.len() < 2 { return Err("rem requires 2 args".into()); }
                 if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
                     let (_, r) = a.div_rem(&b)?;
@@ -5511,7 +5620,7 @@ impl EvalRuntime {
                 }
                 Err(format!("rem: non-number args {} and {}", args[0], args[1]))
             }
-            "erlang/bxor" | "bit-xor" => {
+            "ec.core.number/bit-xor" | "bit-xor" => {
                 // Variadic like Clojure: fold every argument, not just two.
                 if args.len() < 2 { return Err("bit-xor requires at least 2 args".into()); }
                 let mut acc = args[0].clone();
@@ -5526,7 +5635,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "erlang/bnot" | "bit-not" => {
+            "ec.core.number/bit-not" | "bit-not" => {
                 if args.is_empty() { return Err("bit-not requires 1 arg".into()); }
                 if let Some(a) = args[0].as_int() {
                     return Ok(Value::int(!a));
@@ -5611,8 +5720,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "erlang/<" => {
-                if args.is_empty() { return Err("erlang/< requires at least 1 arg".into()); }
+            "ec.core.compare/<" => {
+                if args.is_empty() { return Err("ec.core.compare/< requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5638,8 +5747,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "erlang/=<" => {
-                if args.is_empty() { return Err("erlang/=< requires at least 1 arg".into()); }
+            "ec.core.compare/<=" => {
+                if args.is_empty() { return Err("ec.core.compare/<= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5665,8 +5774,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "erlang/>" => {
-                if args.is_empty() { return Err("erlang/> requires at least 1 arg".into()); }
+            "ec.core.compare/>" => {
+                if args.is_empty() { return Err("ec.core.compare/> requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5692,8 +5801,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "erlang/>=" => {
-                if args.is_empty() { return Err("erlang/>= requires at least 1 arg".into()); }
+            "ec.core.compare/>=" => {
+                if args.is_empty() { return Err("ec.core.compare/>= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5706,7 +5815,12 @@ impl EvalRuntime {
                     }
                 })))
             }
-            "=" | "erlang/==" | "erlang/=:=" => {
+            "ec.core.compare/equivalent?" | "ec.core.compare/not-equivalent?" => {
+                let [a,b] = args else { return Err("comparison requires two arguments".into()) };
+                let eq = if a.is_number() && b.is_number() { numeric_eq(a,b) } else { self.values_eq(a,b)? };
+                Ok(Value::bool(eq == (name == "ec.core.compare/equivalent?")))
+            }
+            "=" | "ec.core.compare/=" => {
                 if args.is_empty() { return Err("= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 for w in args.windows(2) {
@@ -5730,7 +5844,7 @@ impl EvalRuntime {
                 if args.len() < 2 { return Err("identical? requires 2 args".into()); }
                 Ok(Value::bool(args[0].raw_bits() == args[1].raw_bits()))
             }
-            "not=" | "erlang/=/=" | "erlang//=" => {
+            "not=" | "ec.core.compare/not=" => {
                 if args.len() < 2 { return Err("not= requires at least 2 args".into()); }
                 for w in args.windows(2) {
                     let eq = if Self::needs_lazy_eq(&w[0], &w[1]) {
@@ -5744,7 +5858,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(false))
             }
-            "not" | "erlang/not" => {
+            "not" | "ec.core.compare/not" => {
                 if args.is_empty() { return Err("not requires 1 arg".into()); }
                 Ok(Value::bool(!args[0].is_truthy()))
             }
@@ -5830,12 +5944,12 @@ impl EvalRuntime {
             }
             "nil?" => Ok(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true))),
             "some?" => Ok(Value::bool(args.first().map(|v| !v.is_nil()).unwrap_or(false))),
-            "boolean?" | "erlang/is_boolean" => Ok(Value::bool(args.first().and_then(|v| v.as_bool()).is_some())),
+            "boolean?" | "ec.core.type/boolean?" => Ok(Value::bool(args.first().and_then(|v| v.as_bool()).is_some())),
             "seq?" => Ok(Value::bool(args.first().map(|v|
                 v.is_empty_list()
                     || matches!(v.payload_ref(), Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)))
             ).unwrap_or(false))),
-            "list?" | "erlang/is_list" => Ok(Value::bool(args.first().map(|v|
+            "list?" | "ec.core.type/list?" => Ok(Value::bool(args.first().map(|v|
                 v.is_empty_list()
                     || matches!(v.payload_ref(), Some(HeapPayload::Cons(_, _)))
             ).unwrap_or(false))),
@@ -5843,94 +5957,33 @@ impl EvalRuntime {
                 matches!(v.payload_ref(), Some(HeapPayload::Vec(_)))
                     && !v.raw_meta().map_get(&Value::keyword("__ec_queue")).is_truthy()
             }).unwrap_or(false))),
-            "map?" | "erlang/is_map" => Ok(Value::bool(args.first().map(|v| v.is_map_like()).unwrap_or(false))),
-            "tuple?" | "erlang/is_tuple" => Ok(Value::bool(args.first().map(|v| matches!(
+            "map?" | "ec.core.type/map?" => Ok(Value::bool(args.first().map(|v| v.is_map_like()).unwrap_or(false))),
+            "tuple?" | "ec.core.type/tuple?" => Ok(Value::bool(args.first().map(|v| matches!(
                 v.payload_ref(),
                 Some(HeapPayload::Tuple(_))
             )).unwrap_or(false))),
-            "keyword?" | "erlang/is_atom" => Ok(Value::bool(args.first().map(|v|
+            "keyword?" | "ec.core.type/atom?" => Ok(Value::bool(args.first().map(|v|
                 v.as_atom().is_some() || v.as_bool().is_some() || v.is_nil()
             ).unwrap_or(false))),
             "symbol?" => Ok(Value::bool(args.first().and_then(|v| v.as_symbol()).is_some())),
-            "string?" | "erlang/is_binary" | "erlang/is_bitstring" => Ok(Value::bool(args.first().map(|v|
+            "string?" | "ec.core.type/binary?" => Ok(Value::bool(args.first().map(|v|
                 v.is_short_str()
                     || matches!(
                         v.as_heap().map(|h| &h.payload),
                         Some(HeapPayload::Str { .. } | HeapPayload::Bytes { .. })
                     )
             ).unwrap_or(false))),
-            "erlang/is_reference" => Ok(Value::bool(args.first().and_then(|v| v.as_ref_id()).is_some())),
-            "erlang/is_pid" => Ok(Value::bool(args.first().and_then(|v| v.as_pid()).is_some())),
-            "erlang/is_port" => Ok(Value::bool(args.first().and_then(|v| v.as_port()).is_some())),
-            "erlang/float" => {
-                if args.is_empty() { return Err("erlang/float requires 1 arg".into()); }
+            "ec.core.type/port?" => Ok(Value::bool(args.first().and_then(|v| v.as_port()).is_some())),
+            "ec.core.number/float" => {
+                if args.is_empty() { return Err("ec.core.number/float requires 1 arg".into()); }
                 let f = args[0].as_float().or_else(|| args[0].as_int().map(|i| i as f64)).unwrap_or(0.0);
                 Ok(Value::float(f))
             }
-            "erlang/iolist_to_binary" => {
-                let mut out = Vec::new();
-                fn flat(v: &Value, out: &mut Vec<u8>) {
-                    if v.is_nil() || v.is_empty_list() { return; }
-                    if let Some(i) = v.as_int() { out.push((i & 0xFF) as u8); return; }
-                    if let Some(h) = v.as_heap() {
-                        match &h.payload {
-                            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
-                                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-                                return;
-                            }
-                            HeapPayload::Vec(xs) => { for x in xs { flat(x, out); } return; }
-                            HeapPayload::Cons(_, _) => {
-                                let mut cur = v.clone();
-                                while let Some(ch) = cur.as_heap() {
-                                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
-                                        flat(hd, out);
-                                        cur = tl.clone();
-                                    } else { flat(&cur, out); break; }
-                                }
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
-                    out.extend_from_slice(crate::host_ec::value_to_string_loose(v).as_bytes());
-                }
-                flat(&args[0], &mut out);
-                Ok(Value::bytes(&out))
-            }
-            "erlang/list_to_binary" => {
-                let mut out = Vec::new();
-                fn flat2(v: &Value, out: &mut Vec<u8>) {
-                    if v.is_nil() || v.is_empty_list() { return; }
-                    if let Some(i) = v.as_int() { out.push((i & 0xFF) as u8); return; }
-                    if let Some(h) = v.as_heap() {
-                        match &h.payload {
-                            HeapPayload::Str { buf, start, len } | HeapPayload::Bytes { buf, start, len } => {
-                                out.extend_from_slice(&buf[*start as usize..(*start + *len) as usize]);
-                                return;
-                            }
-                            HeapPayload::Vec(xs) => { for x in xs { flat2(x, out); } return; }
-                            HeapPayload::Cons(_, _) => {
-                                let mut cur = v.clone();
-                                while let Some(ch) = cur.as_heap() {
-                                    if let HeapPayload::Cons(hd, tl) = &ch.payload {
-                                        flat2(hd, out);
-                                        cur = tl.clone();
-                                    } else { flat2(&cur, out); break; }
-                                }
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                flat2(&args[0], &mut out);
-                Ok(Value::bytes(&out))
-            }
-            "int?" | "integer?" | "erlang/is_integer" => {
+            "int?" | "integer?" | "ec.core.type/integer?" => {
                 Ok(Value::bool(args[0].as_int().is_some() || args[0].as_bigint().is_some()))
             }
-            "float?" | "double?" | "erlang/is_float" => Ok(Value::bool(args[0].as_float().is_some())),
-            "number?" | "erlang/is_number" => Ok(Value::bool(args[0].is_number())),
+            "float?" | "double?" | "ec.core.type/float?" => Ok(Value::bool(args[0].as_float().is_some())),
+            "number?" | "ec.core.type/number?" => Ok(Value::bool(args[0].is_number())),
             "ratio?" => Ok(Value::bool(args[0].as_ratio().is_some())),
             "decimal?" => Ok(Value::bool(args[0].as_decimal().is_some())),
             "numerator" => {
@@ -5947,7 +6000,7 @@ impl EvalRuntime {
                     Err("denominator requires a Ratio".into())
                 }
             }
-            "fn?" | "erlang/is_function" => Ok(Value::bool(matches!(
+            "fn?" | "ec.core.type/fn?" => Ok(Value::bool(matches!(
                 args[0].payload_ref(),
                 Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
             ))),
@@ -6113,7 +6166,27 @@ impl EvalRuntime {
             }
             "BeamLisp.ExInfo/ex_original" => Ok(args[0].clone()),
             "tuple" => Ok(Value::tuple(args.to_vec())),
-            "erlang/element" => {
+            "ec.core.compare/and" => match args {
+                [a, b] if a.as_bool().is_some() && b.as_bool().is_some() =>
+                    Ok(Value::bool(a.as_bool().unwrap() && b.as_bool().unwrap())),
+                _ => Err("expected two booleans".into()),
+            },
+            "ec.core.tuple/filled" => {
+                let [n, value] = args else { return Err("expected size and value".into()) };
+                let size = n.as_int().filter(|n| (0..=16_777_215).contains(n)).ok_or("invalid tuple size")?;
+                Ok(Value::tuple(vec![value.clone(); size as usize]))
+            }
+            "ec.core.tuple/replace-at-1" => {
+                let [i, tuple, value] = args else { return Err("expected index, tuple and value".into()) };
+                let Some(HeapPayload::Tuple(items)) = tuple.as_heap().map(|h| &h.payload) else {
+                    return Err("expected tuple".into());
+                };
+                let idx = i.as_int().filter(|i| *i > 0 && *i <= items.len() as i64).ok_or("tuple index out of bounds")?;
+                let mut out = items.to_vec();
+                out[idx as usize - 1] = value.clone();
+                Ok(Value::tuple(out))
+            }
+            "ec.core.tuple/element-at-1" => {
                 let i = args[0].as_int().unwrap_or(1) as usize;
                 if let Some(h) = args[1].as_heap() {
                     if let HeapPayload::Tuple(xs) = &h.payload {
@@ -6122,7 +6195,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::nil())
             }
-            "erlang/tuple_size" => {
+            "ec.core.tuple/size" => {
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::Tuple(xs) = &h.payload {
                         return Ok(Value::int(xs.len() as i64));
@@ -6167,12 +6240,12 @@ impl EvalRuntime {
                 };
                 Ok(Value::cons(args[0].clone(), tail))
             }
-            "first" | "erlang/hd" => self.seq_first(&args[0]),
+            "first" | "ec.core.seq/first" => self.seq_first(&args[0]),
             "second" => {
                 let r = self.seq_rest(&args[0])?;
                 self.seq_first(&r)
             }
-            "rest" | "erlang/tl" => self.seq_rest(&args[0]),
+            "rest" | "ec.core.seq/rest" => self.seq_rest(&args[0]),
             "next" => {
                 let r = self.seq_rest(&args[0])?;
                 let forced = self.force_lazy(&r)?;
@@ -6234,7 +6307,7 @@ impl EvalRuntime {
                 }
                 Ok(forced)
             }
-            "erlang/++" => {
+            "ec.core.seq/append" => {
                 let a = self.seq_to_vec_forced(&args[0])?;
                 let mut acc = args.get(1).cloned().unwrap_or_else(Value::empty_list);
                 for item in a.into_iter().rev() {
@@ -6259,7 +6332,7 @@ impl EvalRuntime {
                 s.reverse();
                 Ok(Value::list_from_slice(&s))
             }
-            "count" | "erlang/length" => {
+            "count" | "ec.core.seq/count" => {
                 let target = if let Some(tv) = Self::unwrap_transient_val(&args[0])? {
                     tv
                 } else {
@@ -6339,6 +6412,10 @@ impl EvalRuntime {
                     };
                 }
                 let i = idx as usize;
+                if let Some(HeapPayload::Vec(xs)) = args[0].payload_ref() {
+                    return xs.get(i).cloned().or_else(|| args.get(2).cloned())
+                        .ok_or_else(|| format!("nth index out of bounds: {}", idx));
+                }
                 let mut cur = args[0].clone();
                 for _ in 0..i {
                     let f = self.force_lazy(&cur)?;
@@ -7664,11 +7741,11 @@ impl EvalRuntime {
                 }
                 self.apply_value(f, &call_args)
             }
-                        "erlang/list_to_tuple" => {
+                        "ec.core.tuple/from-list" => {
                 let xs = self.seq_to_vec_forced(&args[0])?;
                 Ok(Value::tuple(xs))
             }
-            "erlang/tuple_to_list" => {
+            "ec.core.tuple/to-list" => {
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::Tuple(xs) = &h.payload {
                         return Ok(Value::list_from_slice(xs));
@@ -7676,7 +7753,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::empty_list())
             }
-            "erlang/trunc" => {
+            "ec.core.number/truncate" => {
                 if let Some(i) = args[0].as_int() {
                     Ok(Value::int(i))
                 } else if let Some(f) = args[0].as_float() {
@@ -7694,7 +7771,6 @@ impl EvalRuntime {
                     Ok(Value::int(0))
                 }
             }
-            "erlang/make_ref" => Ok(Value::reference(crate::host_ec::procs().make_ref())),
             "BeamLisp.LazySeq/from_fun" | "BeamLisp.LazySeq/new" => {
                 if let Some(h) = args[0].as_heap() {
                     if matches!(h.payload, HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_)) {
@@ -7780,6 +7856,37 @@ impl EvalRuntime {
                 Ok(Value::int((h.finish() & 0x7FFF_FFFF) as i64))
             }
             "ec.realm/current-id" => Ok(Value::int(self.realm_id as i64)),
+            #[cfg(not(unix))]
+            "ec.broker/rpc" => Ok(Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword("broker-unavailable"))),
+            #[cfg(unix)]
+            "ec.broker/rpc" => {
+                // [socket-path request-map timeout-ms] → reply value.
+                // The runtime, not the caller, states which program is asking:
+                // any caller-supplied :realm is replaced before the line is sent.
+                let sock = crate::host_ec::value_to_string_loose(args.first().ok_or("ec.broker/rpc expects socket path")?);
+                let req = args.get(1).cloned().unwrap_or_else(Value::empty_map);
+                if !req.is_map_like() {
+                    return Err("ec.broker/rpc expects a request map".into());
+                }
+                let timeout_ms = args.get(2).and_then(|v| v.as_int()).unwrap_or(35_000).clamp(100, 600_000) as u64;
+                let mut realm = Value::empty_map().map_assoc(Value::keyword("id"), Value::int(self.realm_id as i64));
+                if let Some((tenant, entry)) = crate::host_ec::realm_program(self.realm_id) {
+                    realm = realm
+                        .map_assoc(Value::keyword("tenant"), Value::string(&tenant))
+                        .map_assoc(Value::keyword("entry"), Value::string(&entry));
+                }
+                let line = format!("{}\n", pr_str_val(&req.map_assoc(Value::keyword("realm"), realm)));
+                Ok(match api_rpc_roundtrip(&sock, line.as_bytes(), timeout_ms) {
+                    Ok(text) => {
+                        let mut ra = ReaderArena::new();
+                        match Reader::read_all(text.as_bytes(), &mut ra) {
+                            Ok(forms) if !forms.is_empty() => self.form_to_value_rt(text.as_bytes(), &ra, forms[0])?,
+                            _ => Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword("malformed")),
+                        }
+                    }
+                    Err(kind) => Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword(kind)),
+                })
+            }
             "ec.realm/run-isolated" => {
                 let opts = args.first().cloned().unwrap_or_else(Value::empty_map);
                 let thunk = args.get(1).ok_or("ec.realm/run-isolated expects (opts thunk)")?.clone();
@@ -7891,11 +7998,11 @@ impl EvalRuntime {
                     Ok(val)
                 }
             }
-            "ec.proc/spawn-fiber" => {
+            "ec.runtime.process/spawn-fiber" => {
                 if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
                     let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
                     if live >= max_actors {
-                        return Err(format!(":capability-denied ec.proc/spawn-fiber max-actors={}", max_actors));
+                        return Err(format!(":capability-denied ec.runtime.process/spawn-fiber max-actors={}", max_actors));
                     }
                 }
                 let f = args[0].clone();
@@ -7912,16 +8019,16 @@ impl EvalRuntime {
                 });
                 Ok(Value::pid(child_pid))
             }
-            "ec.proc/spawn-actor" | "ec.proc/spawn-actor-link" => {
+            "ec.runtime.process/spawn-actor" | "ec.runtime.process/spawn-actor-link" => {
                 if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
                     let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
                     if live >= max_actors {
                         return Err(format!(":capability-denied {} max-actors={}", name, max_actors));
                     }
                 }
-                let is_link = name == "ec.proc/spawn-actor-link";
+                let is_link = name == "ec.runtime.process/spawn-actor-link";
                 let init_state = args.first().cloned().unwrap_or_else(Value::nil);
-                let handler = args.get(1).ok_or("ec.proc/spawn-actor expects (init-state handler-fn)")?.clone();
+                let handler = args.get(1).ok_or("ec.runtime.process/spawn-actor expects (init-state handler-fn)")?.clone();
                 let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(self.realm_id);
                 if is_link {
                     crate::host_ec::procs().link(self.self_pid, child_pid);
@@ -7938,14 +8045,14 @@ impl EvalRuntime {
                 );
                 Ok(Value::pid(child_pid))
             }
-            "ec.proc/spawn" | "spawn" | "ec.proc/spawn-link" => {
+            "ec.runtime.process/spawn" | "spawn" | "ec.runtime.process/spawn-link" => {
                 if let Some(max_actors) = self.world.read().unwrap().caps.as_ref().and_then(|c| c.max_actors) {
                     let live = crate::host_ec::procs().live_count_in_realm(self.realm_id);
                     if live >= max_actors {
-                        return Err(format!(":capability-denied ec.proc/spawn max-actors={}", max_actors));
+                        return Err(format!(":capability-denied ec.runtime.process/spawn max-actors={}", max_actors));
                     }
                 }
-                let is_link = name == "ec.proc/spawn-link";
+                let is_link = name == "ec.runtime.process/spawn-link";
                 let f = args[0].clone();
                 let (child_pid, _) = crate::host_ec::procs().alloc_pid_in_realm(self.realm_id);
                 if is_link {
@@ -8071,6 +8178,32 @@ impl EvalRuntime {
             "ec.sys/loaded-ns?" => {
                 let ns = crate::host_ec::value_to_string_loose(&args[0]);
                 Ok(Value::bool(self.world.read().unwrap().loaded_ns.contains(&ns)))
+            }
+            "ec.runtime.invoke/loaded?" => {
+                let ns = crate::host_ec::value_to_string_loose(&args[0]);
+                let ns = ns.strip_prefix("Elixir.").unwrap_or(&ns);
+                let w = self.world.read().unwrap();
+                Ok(Value::bool(w.loaded_ns.contains(ns) || w.ns_vars.contains_key(ns) || w.ns_macros.contains_key(ns)))
+            }
+            "ec.runtime.invoke/function-info" => {
+                let f = match args.first().and_then(Value::as_heap).map(|h| &h.payload) {
+                    Some(HeapPayload::Closure {func_id, ..}) => Some(self.get_user_fn(*func_id as usize)),
+                    Some(HeapPayload::BoxedClosure(arc)) => Arc::clone(arc).downcast::<UserFn>().ok(),
+                    _ => None,
+                };
+                let Some(f) = f else { return Ok(Value::keyword("undefined")) };
+                let pair = |key: &str| Value::tuple(vec![Value::keyword(key), match key {
+                    "module" => Value::keyword(&f.def_ns),
+                    "type" => Value::keyword("local"),
+                    "arity" if f.clauses.len() == 1 => Value::int(f.clauses[0].params.len() as i64),
+                    "name" if f.name.is_some() => Value::keyword(&atom_name(f.name.unwrap())),
+                    _ => Value::keyword("undefined"),
+                }]);
+                if let Some(k) = args.get(1) {
+                    Ok(pair(&crate::host_ec::value_to_string_loose(k)))
+                } else {
+                    Ok(Value::list_from_slice(&[pair("module"), pair("name"), pair("type"), pair("arity")]))
+                }
             }
             "ec.ns/has-var?" => {
                 let ns = crate::host_ec::value_to_string_loose(&args[0]);
@@ -8389,18 +8522,18 @@ impl EvalRuntime {
                     "ec.eval/eval-captured",
                     "ec.idx/ask", "ec.idx/callers", "ec.idx/impact", "ec.idx/symbols", "ec.idx/reload!",
                     "ec.anf/inspect", "ec.anf/source-view", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
-                    "ec.json/encode", "ec.json/decode", "ec.io/read-line",
-                    "ec.fs/read", "ec.fs/write", "ec.fs/exists?", "ec.fs/ls", "ec.fs/glob",
-                    "ec.net/listen-unix", "ec.net/connect-unix", "ec.net/listen-tcp",
-                    "ec.net/connect-tcp", "ec.net/accept", "ec.net/recv", "ec.net/send", "ec.net/close",
-                    "ec.proc/spawn", "ec.proc/spawn-actor", "ec.proc/self", "ec.proc/send",
-                    "ec.proc/exit", "ec.proc/alive?", "ec.proc/monitor", "ec.proc/link",
-                    "ec.proc/pdict-get", "ec.proc/pdict-put", "ec.proc/reap-realm",
-                    "ec.realm/current-id", "ec.realm/run-isolated", "ec.realm/create",
+                    "ec.data.json/encode", "ec.data.json/decode", "ec.io/read-line",
+                    "ec.io.fs/read", "ec.io.fs/write", "ec.io.fs/exists?", "ec.io.fs/ls", "ec.io.fs/glob",
+                    "ec.io.net/listen-unix", "ec.io.net/connect-unix", "ec.io.net/listen-tcp",
+                    "ec.io.net/connect-tcp", "ec.io.net/accept", "ec.io.net/recv", "ec.io.net/send", "ec.io.net/close",
+                    "ec.runtime.process/spawn", "ec.runtime.process/spawn-actor", "ec.runtime.process/self", "ec.runtime.process/send",
+                    "ec.runtime.process/exit", "ec.runtime.process/alive?", "ec.runtime.process/monitor", "ec.runtime.process/link",
+                    "ec.runtime.process/pdict-get", "ec.runtime.process/pdict-put", "ec.runtime.process/reap-realm",
+                    "ec.realm/current-id", "ec.broker/rpc", "ec.realm/run-isolated", "ec.realm/create",
                     "ec.realm/list", "ec.realm/get", "ec.realm/put-service!", "ec.realm/get-service",
                     "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
-                    "ec.dbsp/new", "ec.dbsp/delta!", "ec.dbsp/totals",
-                    "ec.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
+                    "ec.data.views/new", "ec.data.views/delta!", "ec.data.views/totals",
+                    "ec.runtime.compiler.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
                 ] {
                     names.insert(s.to_string());
                 }
@@ -9120,7 +9253,14 @@ impl EvalRuntime {
                 Ok(Value::keyword(&Self::value_type_tag(&args[0])))
             }
             "BeamLisp.Deferred/delay" => {
-                Ok(args[0].clone())
+                // A delay is a memo cell, not its thunk: `@d` must run the body
+                // once and return its value. Same shape as `ec.core/make-delay`.
+                let thunk = args.first().cloned().ok_or("delay expects a thunk")?;
+                let state = Value::empty_map()
+                    .map_assoc(Value::keyword("status"), Value::keyword("pending"))
+                    .map_assoc(Value::keyword("thunk"), thunk);
+                let meta = Value::empty_map().map_assoc(Value::keyword("__ec_delay"), Value::bool(true));
+                Ok(Value::atom_cell_in_realm(state, self.realm_id).with_raw_meta(meta))
             }
             "pr-str" => {
                 let parts: Vec<String> = args.iter().map(pr_str_val).collect();
@@ -9171,19 +9311,19 @@ impl EvalRuntime {
                 let fmt = crate::host_ec::value_to_string_loose(&args[0]);
                 Ok(Value::string(&simple_format(&fmt, &args[1..])))
             }
-            "erlang/band" => Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1]))),
-            "erlang/bor" => Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1]))),
-            "erlang/bsl" => {
+            "ec.core.number/bit-and" => Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1]))),
+            "ec.core.number/bit-or" => Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1]))),
+            "ec.core.number/shift-left" => {
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a.wrapping_shl(sh as u32) } else { a >> ((-sh) as u32) }))
             }
-            "erlang/bsr" => {
+            "ec.core.number/shift-right" => {
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))
             }
-            "erlang/apply" => {
+            "ec.runtime.invoke/apply" => {
                 if args.len() == 2 {
                     let call_args = self.seq_to_vec_forced(&args[1])?;
                     self.apply_value(&args[0], &call_args)
@@ -9205,7 +9345,7 @@ impl EvalRuntime {
                         self.apply_value(&Value::symbol(&qname), &call_args)
                     }
                 } else {
-                    Err("erlang/apply expects 2 or 3 args".into())
+                    Err("ec.runtime.invoke/apply expects 2 or 3 args".into())
                 }
             }
             _ => {
@@ -9606,7 +9746,7 @@ fn val_to_decimal(v: &Value) -> Decimal {
 }
 
 fn cmp_vals(a: &Value, b: &Value) -> std::cmp::Ordering {
-    crate::value::cmp_erlang_term(a, b)
+    crate::value::compare_terms(a, b)
 }
 
 fn is_list_head(val: &Value, expected: &str) -> bool {
@@ -9992,6 +10132,45 @@ fn rewrite_anon_body(v: &Value) -> Value {
     v.clone()
 }
 
+/// One request line out, one reply line back, over the API broker socket.
+/// Errors are kinds, never text from the peer.
+#[cfg(unix)]
+fn api_rpc_roundtrip(sock: &str, line: &[u8], timeout_ms: u64) -> Result<String, &'static str> {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(sock).map_err(|_| "broker-unavailable")?;
+    let t = Some(std::time::Duration::from_millis(timeout_ms));
+    let _ = s.set_read_timeout(t);
+    let _ = s.set_write_timeout(t);
+    s.write_all(line).map_err(|_| "broker-closed")?;
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 65536];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if let Some(i) = out.iter().position(|&b| b == b'\n') {
+            out.truncate(i);
+            break;
+        }
+        if out.len() > 64 * 1024 * 1024 {
+            return Err("too-large");
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("timeout");
+        }
+        match s.read(&mut buf) {
+            Ok(0) => {
+                if out.is_empty() {
+                    return Err("broker-closed");
+                }
+                break;
+            }
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("timeout"),
+        }
+    }
+    String::from_utf8(out).map_err(|_| "malformed")
+}
+
 pub fn pr_str_val(v: &Value) -> String {
     let v = v.unwrap_meta();
     if v.is_nan_float() {
@@ -10009,7 +10188,11 @@ pub fn pr_str_val(v: &Value) -> String {
         }
     }
     if let Some(s) = v.as_str_owned() {
-        return format!("{:?}", s);
+        // Rust Debug can emit \u{301} or \0. The Enchant reader accepts
+        // four-digit Unicode escapes and the standard JSON escapes.
+        let mut out = String::with_capacity(s.len() + 2);
+        crate::host_ec::escape_json_str(&s, &mut out);
+        return out;
     }
     if let Some(p) = v.payload_ref() {
         match p {
@@ -10058,6 +10241,18 @@ pub fn pr_str_val(v: &Value) -> String {
 #[cfg(test)]
 mod readable_list_tests {
     use super::*;
+
+    #[test]
+    fn pr_str_roundtrips_decomposed_text_and_control_characters() {
+        let mut runtime = EvalRuntime::new(true);
+        runtime.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        let controls: String = (0u8..=31).map(char::from).collect();
+        for text in ["a\u{301}", "e\u{301}te\u{301}", "🧑\u{200d}💻", "\\u{301}\"\\", &controls] {
+            let source = pr_str_val(&Value::string(text));
+            let value = runtime.eval_source(source.as_bytes()).unwrap();
+            assert_eq!(value.as_str_owned().as_deref(), Some(text), "{source:?}");
+        }
+    }
 
     #[test]
     fn pr_str_preserves_string_literals_in_executable_lists() {

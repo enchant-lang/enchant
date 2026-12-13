@@ -4,7 +4,7 @@
 (def ^:private OPERATIONS (atom {}))
 (defn configure! [catalog]
   (when (or (not (map? catalog)) (> (count catalog) 16384)
-            (some (fn [[k v]] (or (not (string? k)) (> (erlang/byte_size k) 256)
+            (some (fn [[k v]] (or (not (string? k)) (> (ec.str/byte-size k) 256)
                                   (not (string? (:site v)))
                                   (not (Regex/match? (Regex/compile! "^[A-Za-z0-9_-]{1,96}$") (:site v))))) catalog))
     (throw (ex-info "diagnostics: invalid code catalog" {:kind :invalid-config})))
@@ -13,19 +13,19 @@
   "Project before formatting. Arguments, locations and unknown module names never escape."
   [raw index]
   (try
-    (when (and (erlang/is_tuple raw) (>= (erlang/tuple_size raw) 3))
-      (let [m (erlang/element 1 raw) f (erlang/element 2 raw) a (erlang/element 3 raw)
-            site (when (and (erlang/is_atom m) (erlang/is_atom f))
-                   (let [function (erlang/atom_to_binary f)
+    (when (and (ec.core.type/tuple? raw) (>= (ec.core.tuple/size raw) 3))
+      (let [m (ec.core.tuple/element-at-1 1 raw) f (ec.core.tuple/element-at-1 2 raw) a (ec.core.tuple/element-at-1 3 raw)
+            site (when (and (ec.core.type/atom? m) (ec.core.type/atom? f))
+                   (let [function (ec.data.convert/atom-to-string f)
                          enclosing (Regex/run (Regex/compile! "^-([^/]+)/[0-9]+-fun-[0-9]+-$") function)
-                         prefix (str (erlang/atom_to_binary m) "/")]
+                         prefix (str (ec.data.convert/atom-to-string m) "/")]
                      (or (get @CATALOG (str prefix function))
                          (when enclosing (get @CATALOG (str prefix (second enclosing)))))))
-            arity (cond (erlang/is_integer a) a (erlang/is_list a) (count (take 256 a)) :else nil)]
+            arity (cond (ec.core.type/integer? a) a (ec.core.type/list? a) (count (take 256 a)) :else nil)]
         (when site
           (cond-> {:code/site-id (:site site) :code/frame index}
             (and (number? arity) (>= arity 0) (<= arity 255)) (assoc :code/arity arity)
-            (erlang/is_integer (:line site)) (assoc :code/line (:line site))))))
+            (ec.core.type/integer? (:line site)) (assoc :code/line (:line site))))))
     (catch _ nil)))
 (defn stack [frames]
   (vec (keep identity (map-indexed (fn [i f] (frame f i)) (take 8 frames)))))
@@ -33,7 +33,7 @@
   "Register only a locally minted handle for the dynamic lifetime of its worker."
   [operation f]
   (if (and (string? operation) (< (count @OPERATIONS) 1024))
-    (let [owner (erlang/self)]
+    (let [owner (ec.runtime.process/self)]
       (swap! OPERATIONS assoc operation owner)
       (try (f) (finally (swap! OPERATIONS (fn [m] (if (= owner (get m operation)) (dissoc m operation) m))))))
     (f)))
@@ -42,7 +42,7 @@
   [operation]
   (when-let [pid (get @OPERATIONS operation)]
     (try
-      (let [info (into {} (erlang/process_info pid (list :status :current_function :reductions :message_queue_len :current_stacktrace)))
+      (let [info (into {} (ec.runtime.process/info pid (list :status :current_function :reductions :message_queue_len :current_stacktrace)))
             status (:status info)]
         {:status (if (contains? #{:running :runnable :waiting :suspended :exiting :garbage_collecting} status) status :unknown)
          :reductions (:reductions info) :mailbox-count (:message_queue_len info)

@@ -72,7 +72,7 @@
   ; for the named escapes it has, and \uXXXX for the rest.
   (is (= "\"a\\nb\"" (j/encode "a\nb")))
   (is (= "\"a\\tb\"" (j/encode "a\tb")))
-  (is (= "\"a\\u0000b\"" (j/encode (str "a" (erlang/list_to_binary (list 0)) "b"))))
+  (is (= "\"a\\u0000b\"" (j/encode (str "a" (ec.data.bytes/from-iolist (list 0)) "b"))))
   ; `/` is NOT escaped — legal either way, and escaping it bloats every path
   (is (= "\"a/b\"" (j/encode "a/b")))
   ; non-ASCII goes out as UTF-8, which RFC 8259 requires a reader to accept
@@ -89,7 +89,7 @@
   ; as broken JSON. The value here is the TRANSLATION: `{invalid_byte, 255}`
   ; from deep inside a library becomes an error naming the field, which is the
   ; difference between a five-minute fix and an afternoon (BUG-068).
-  (let [bad (erlang/list_to_binary (list 97 255 98))]
+  (let [bad (ec.data.bytes/from-iolist (list 97 255 98))]
     (is (thrown-with-msg? "not valid UTF-8" (j/encode {"tag" bad})))
     (is (thrown-with-msg? "\"/tag\"" (j/encode {"tag" bad}))
         "the path names the member that is at fault")
@@ -223,7 +223,7 @@
   ; must name the member, so the fix is obvious. A bare
   ; `Protocol.UndefinedError` naming `%BeamLisp.Vector{}` sends the reader
   ; looking in the wrong file entirely.
-  (let [pid (erlang/self)]
+  (let [pid (ec.runtime.process/self)]
     (is (thrown-with-msg? "no JSON representation" (j/encode pid)))
     (is (thrown-with-msg? "no JSON representation" (j/encode {"deep" [{"here" pid}]})))
     (is (thrown-with-msg? "\"/deep/0/here\"" (j/encode {"deep" [{"here" pid}]}))
@@ -246,7 +246,7 @@
       "overflow RAISES; it does not make an infinity to encode")
   ;; The AOT fixtures also define a BL namespace named math. Select OTP's
   ;; arithmetic explicitly rather than depending on earlier namespace loads.
-  (is (thrown? (erlang/apply :math :pow (list 10.0 400.0))))
+  (is (thrown? (ec.runtime.invoke/apply :math :pow (list 10.0 400.0))))
   (is (= 1.5 (j/decode (j/encode 1.5))) "ordinary floats cross")
   (is (= "0.0" (j/encode 0.0)))
   (is (= "-1.25" (j/encode -1.25))))
@@ -384,8 +384,8 @@
   ; that it could not answer. `{:ok v}` / `{:error msg}`, the shape
   ; `interop/result` uses.
   (is (= {:ok "42"} (j/try-encode 42)))
-  (is (= true (contains? (j/try-encode (erlang/self)) :error)))
-  (is (includes? (:error (j/try-encode {"a" (erlang/self)})) "/a"))
+  (is (= true (contains? (j/try-encode (ec.runtime.process/self)) :error)))
+  (is (includes? (:error (j/try-encode {"a" (ec.runtime.process/self)})) "/a"))
   (is (= {:ok {"a" 1}} (j/try-decode "{\"a\":1}")))
   (is (= true (contains? (j/try-decode "{bad") :error))))
 

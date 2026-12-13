@@ -10,20 +10,20 @@
  (let [error "(error \"rejected\")" wire (str error "\n~~bl-ok~~\n")]
   ;; These are transport/parser controls, not native ownership evidence. Drive
   ;; the actual reader with every byte cut, including inside the marker/line.
-  (doseq [cut (range (+ 1 (erlang/byte_size wire)))]
-   (let [tag (erlang/make_ref)
-         a (binary/part wire 0 cut) b (binary/part wire cut (- (erlang/byte_size wire) cut))]
+  (doseq [cut (range (+ 1 (ec.str/byte-size wire)))]
+   (let [tag (ec.runtime.process/make-ref)
+         a (binary/part wire 0 cut) b (binary/part wire cut (- (ec.str/byte-size wire) cut))]
     (try
-     (doseq [bytes [a b]] (when (not= "" bytes) (erlang/send (erlang/self) (tuple tag (tuple :data bytes)))))
+     (doseq [bytes [a b]] (when (not= "" bytes) (ec.runtime.process/send (ec.runtime.process/self) (tuple tag (tuple :data bytes)))))
      (is (= (tuple :error error error) (BeamLisp.Z3Port/read_until_marker tag "" "")) (str "cut=" cut))
      (is (= :drained (remaining tag)) (str "unconsumed frame at cut=" cut))
      (finally (drain! tag)))))))
 
 (deftest successful-command-frame-does-not-consume-unrelated-mailbox-data
- (let [tag (erlang/make_ref) other (erlang/make_ref)]
+ (let [tag (ec.runtime.process/make-ref) other (ec.runtime.process/make-ref)]
   (try
-   (erlang/send (erlang/self) (tuple other (tuple :data "unrelated")))
-   (erlang/send (erlang/self) (tuple tag (tuple :data "output\n~~bl-ok~~\n")))
+   (ec.runtime.process/send (ec.runtime.process/self) (tuple other (tuple :data "unrelated")))
+   (ec.runtime.process/send (ec.runtime.process/self) (tuple tag (tuple :data "output\n~~bl-ok~~\n")))
    (is (= (tuple :marker "output") (BeamLisp.Z3Port/read_until_marker tag "" "")))
    (is (= "unrelated" (remaining other)))
    (is (= :drained (remaining tag)))

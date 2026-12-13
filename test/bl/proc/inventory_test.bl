@@ -85,7 +85,7 @@
        key (tuple :bl-evolve-owner pid) row (first (ets/lookup :beam_lisp_vars key))]
   (try
    (is (= :valid (:status result)))
-   (ets/insert :beam_lisp_vars (tuple key (assoc (elem row 1) :ticket (erlang/make_ref))))
+   (ets/insert :beam_lisp_vars (tuple key (assoc (elem row 1) :ticket (ec.runtime.process/make-ref))))
    (is (= :current (:status (owners/recheck! (:receipt result)))))
    (is (= :owner-authority-changed (:kind (inventory/recheck! (:receipt result)))))
    (is (= :owner-authority-changed (:kind (inventory/snapshot "inventory-authority"))))
@@ -97,7 +97,7 @@
        key (tuple :bl_generation_owner pid)
        lease (:lease (elem (first (ets/lookup :beam_lisp_vars key)) 1))]
   (try
-   (erlang/unlink pid)
+   (ec.runtime.process/unlink pid)
    (Process/exit pid :kill)
    (is (= [] (:participants (collect-after-exit app))))
    (is (= [] (vec (ets/lookup :beam_lisp_vars key))))

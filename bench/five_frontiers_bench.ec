@@ -1,9 +1,9 @@
 ;; bench/five_frontiers_bench.ec — Head-to-head benchmark showcase for all 5 Maximal Enchant Frontiers.
 (ns bench.five-frontiers
-  (:require [ec.simd :as simd]
-            [ec.incremental-verify :as incv]))
+  (:require [ec.compute.simd :as simd]
+            [ec.code.verify.incremental :as incv]))
 
-(defn now-us [] (ec.time/monotonic :microsecond))
+(defn now-us [] (ec.core.time/monotonic :microsecond))
 
 ;; Frontier 1: Loop-invariant proof-carrying Tier-1 JIT loop (200k iters)
 (defn certified-loop-hash [seed]
@@ -39,7 +39,7 @@
 
 (defn main []
   (println "✦ Enchant 5-Frontiers Showcase Benchmarks (Call-#1 Pre-JIT Standalone)")
-  (println (str "  [Frontier 2] Pre-JIT telemetry: " (pr-str (ec.jit/pre-jit-stats))))
+  (println (str "  [Frontier 2] Pre-JIT telemetry: " (pr-str (ec.runtime.compiler.jit/pre-jit-stats))))
 
   ;; Frontier 1
   (let [t0 (now-us)
@@ -60,11 +60,11 @@
         t0 (now-us)
         s_scalar (scalar-affine-clamp-sum n)
         dt_scalar (- (now-us) t0)
-        buf (ec.simd/alloc-ramp n 0.0 1.0 0)
+        buf (ec.compute.simd/alloc-ramp n 0.0 1.0 0)
         t1 (now-us)
         res_simd (simd/run-fused-sum buf [[:scale 2.0] [:bias 3.0] [:scale 0.5] [:bias 1.0] [:clamp 0.0 50000.0]])
         dt_simd (- (now-us) t1)
-        _ (ec.simd/free buf)
+        _ (ec.compute.simd/free buf)
         speedup (if (pos? dt_simd) (/ (double dt_scalar) (double dt_simd)) 0.0)]
     (println (str "  [Frontier 3] 100k Affine+Clamp+Sum | Scalar Enchant: " dt_scalar " us"
                   " vs Fused AVX2 SIMD: " dt_simd " us (avx2?=" (:avx2? res_simd)

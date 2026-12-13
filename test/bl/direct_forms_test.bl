@@ -67,7 +67,7 @@
   "The metadata map of var `nm` in namespace `ns` — the second element of the
    `{:ok, map}` the original destructured."
   [ns nm]
-  (erlang/element 2 (BeamLisp.Env/meta ns nm)))
+  (ec.core.tuple/element-at-1 2 (BeamLisp.Env/meta ns nm)))
 
 ; ── 1. explicit `Elixir.` prefixes, under the capability gate ───────────────
 
@@ -90,8 +90,8 @@
   (init [x] (ok x))
   (handle-call :get [_from state] (reply state state)))
 bounded|)]
-    (is (erlang/apply mod :__invariant__ (list 0)))
-    (is (not (erlang/apply mod :__invariant__ (list -1)))))
+    (is (ec.runtime.invoke/apply mod :__invariant__ (list 0)))
+    (is (not (ec.runtime.invoke/apply mod :__invariant__ (list -1)))))
 
   (is (= (list :accepted :rejected 7)
          (ev "directserverguard" #|

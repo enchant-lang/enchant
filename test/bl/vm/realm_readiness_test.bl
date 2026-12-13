@@ -2,7 +2,7 @@
  (:require [vm.realm :as realm] [vm.manager :as mgr] [vm.index :as index] [vm.spec :as spec]))
 
 (deftest an-existing-manager-entry-still-ensures-its-services
- (let [root (str (System/tmp_dir!) "/realm-readiness-" (erlang/unique_integer (list :positive)))]
+ (let [root (str (System/tmp_dir!) "/realm-readiness-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! root)
   (File/write! (str root "/env.bl") "{:name \"readiness-fixture\" :paths []}")
   (mgr/start)
@@ -12,12 +12,12 @@
     (is (:created first-open))
     (is (= nil (index/owner-pid root)))
     (is (= (:id (:vm first-open)) (:id (realm/open root))))
-    (is (erlang/is_pid (index/owner-pid root)))
+    (is (ec.runtime.process/process? (index/owner-pid root)))
     (is (= :cold (:phase (index/progress root))) "opening a realm never schedules a source index"))
    (finally (realm/close root) (File/rm_rf! root)))))
 
 (deftest document-edits-keep-the-analysis-realm-and-executed-code-retires
- (let [root (str (System/tmp_dir!) "/realm-sources-" (erlang/unique_integer (list :positive)))]
+ (let [root (str (System/tmp_dir!) "/realm-sources-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! root)
   (File/write! (str root "/env.bl") "{:name \"source-fixture\" :paths []}")
   (mgr/start)

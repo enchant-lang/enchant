@@ -3,9 +3,9 @@
 (defn digest [bytes] (String/downcase (binary/encode_hex (crypto/hash :sha256 bytes))))
 (defn command! [program args]
   (let [result (System/cmd program (to-list args) (list (tuple :stderr_to_stdout true)))]
-    (when (not= 0 (erlang/element 2 result))
-      (s/fail "Editorial worker failed" {:output (erlang/element 1 result)}))
-    (erlang/element 1 result)))
+    (when (not= 0 (ec.core.tuple/element-at-1 2 result))
+      (s/fail "Editorial worker failed" {:output (ec.core.tuple/element-at-1 1 result)}))
+    (ec.core.tuple/element-at-1 1 result)))
 (def sources ["examples/scene-renderer/scene_demo/editorial.bl" "priv/lib/scene/core.bl"
               "priv/lib/scene/atelier.bl" "priv/lib/scene/material.bl" "priv/lib/live/hiccup.bl"
               "examples/scene-renderer/editorial.bl" "examples/scene-renderer/raster.py"

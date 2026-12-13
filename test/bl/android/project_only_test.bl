@@ -46,7 +46,7 @@
  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! namespace function) (to-list args)))
 (defn- with-components [action]
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-       token (str (erlang/unique_integer (list :positive)))
+       token (str (ec.runtime.system/unique-id (list :positive)))
        cli (str "qualification.android-cli.p" token) android (str "qualification.android-project.p" token)
        previous (BeamLisp.Env/current_ns)
        parse (BeamLisp.Reader/read_string (String/replace (File/read! (Path/join root "priv/std/bl/cli.bl")) "(ns bl.cli" (str "(ns " cli)))
@@ -66,7 +66,7 @@
    (action cli android)
    (finally (BeamLisp.Env/in_ns previous)))))
 (deftest project-only-is-command-local-and-reaches-real-public-build-without-gradle
- (let [root (Path/join (System/tmp_dir!) (str "android-project-only-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "android-project-only-" (ec.runtime.system/unique-id (list :positive))))
        events (atom []) previous-abi (System/get_env "BL_ANDROID_ABI")]
   (File/mkdir_p! root)
   (reset! active {:root root :events events})

@@ -54,7 +54,7 @@
              :else
               (let [threshold (if (nil? impossible)
                                 ((if (= :min direction) - +) (:value best) step)
-                                (erlang/div (+ (:value best) impossible) 2))
+                                (ec.core.number/quot (+ (:value best) impossible) 2))
                     ;; Toward-zero division must not repeat the feasible endpoint
                     ;; of a negative interval. Use its adjacent interior point.
                     threshold (if (= threshold (:value best))

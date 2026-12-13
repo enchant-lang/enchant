@@ -1,6 +1,6 @@
 (ns bench.runtime-integration.query-composite-join
   (:require [datom :as d] [datom.db :as db] [datom.query.engine :as engine]))
-(defn reductions [] (elem (erlang/process_info (erlang/self) :reductions) 1))
+(defn reductions [] (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1))
 (defn run []
   (let [c (d/connect [{:db/ident :join/right :db/valueType :db.type/long
                        :db/cardinality :db.cardinality/many}])]
@@ -15,9 +15,9 @@
         (assert (= (baseline) (candidate)))
         (doseq [variant [:baseline :candidate :candidate :baseline]]
           (let [f (if (= variant :baseline) baseline candidate)
-                before (reductions) start (erlang/monotonic_time :microsecond) result (f)]
+                before (reductions) start (ec.core.time/monotonic-time :microsecond) result (f)]
             (println "COMPOSITE-JOIN" (pr-str {:variant variant :rows (count result)
-              :elapsed-us (- (erlang/monotonic_time :microsecond) start)
+              :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
               :reductions (- (reductions) before)})))))
       (finally (d/close! c)))))
 

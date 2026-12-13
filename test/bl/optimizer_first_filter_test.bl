@@ -5,7 +5,7 @@
 (defn- descriptor [source]
   (c/reset-fresh!)
   (a/module
-    (erlang/binary_to_atom (str "Elixir.FirstFilter.Image" (erlang/unique_integer '( :positive ))))
+    (ec.data.convert/string-to-atom (str "Elixir.FirstFilter.Image" (ec.runtime.system/unique-id '( :positive ))))
     (list {:op :defn-clause :fname :run :params (list) :guard nil :ann {}
            :body (c/compile (BeamLisp.Reader/read_one source) (c/new-env "user"))})
     (list [:run 0]) (list)))
@@ -13,17 +13,17 @@
 (defn- emission [m enabled]
   ;; Distinct images keep reference apply/3 calls from observing a later
   ;; optimized replacement under the same module atom.
-  (let [image (assoc m :name (erlang/binary_to_atom
-                             (str "Elixir.FirstFilter.Run" (erlang/unique_integer '( :positive )))))
-        before (elem (erlang/process_info (erlang/self) :reductions) 1)
+  (let [image (assoc m :name (ec.data.convert/string-to-atom
+                             (str "Elixir.FirstFilter.Run" (ec.runtime.system/unique-id '( :positive )))))
+        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         pair (l/descriptor->beam image {:enabled? enabled})]
     {:pair pair :caller-compile-reductions
-     (- (elem (erlang/process_info (erlang/self) :reductions) 1) before)}))
+     (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)}))
 
 (defn- executable [m enabled]
   (let [pair (:pair (emission m enabled))]
     (is (= (tuple :module (elem pair 0)) (code/load_binary (elem pair 0) '() (elem pair 1))))
-    (fn [] (erlang/apply (elem pair 0) :run '()))))
+    (fn [] (ec.runtime.invoke/apply (elem pair 0) :run '()))))
 
 (defn- outcome [f]
   (try [:ok (f)] (catch-raw [kind reason stack] [kind reason])))
@@ -90,7 +90,7 @@
       (finally (BeamLisp.Env/destroy fork)))))
 
 (deftest runtime-identity-guard-checks-the-selected-arity
-  (let [f (erlang/make_fun :Elixir.BeamLisp.Ns.Rt :filter 2)]
+  (let [f (ec.runtime.invoke/capture :Elixir.BeamLisp.Ns.Rt :filter 2)]
     (is (BeamLisp.Ns.Rt/core_filter_2? f))
     (is (BeamLisp.Ns.Rt/core_filter_2? (tuple :"$blfn" {2 f 1 :irrelevant} nil)))
     (is (not (BeamLisp.Ns.Rt/core_filter_2? (tuple :"$blfn" {2 (fn [p xs] xs)} nil))))
@@ -107,9 +107,9 @@
     (is (= 0 (:inlined-nodes (:stats limited))))))
 
 (defn- reductions [f n]
-  (let [before (elem (erlang/process_info (erlang/self) :reductions) 1)]
+  (let [before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
     (doseq [_ (range n)] (f))
-    (- (elem (erlang/process_info (erlang/self) :reductions) 1) before)))
+    (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)))
 
 (deftest the-full-guarded-default-path-saves-net-work
   (let [m (descriptor "(first (filter (fn [x] (> x 3)) (lists/seq 0 1000)))")
@@ -120,8 +120,8 @@
       (println "first-filter-default" {:runs 200 :baseline baseline :optimized optimized})
       (is (< optimized (* baseline 0.75)) "guard + fold beats the authoritative lazy path"))
     (let [reference (emission m false) optimized (emission m true)
-          before (erlang/byte_size (elem (:pair reference) 1))
-          after (erlang/byte_size (elem (:pair optimized) 1))]
+          before (ec.str/byte-size (elem (:pair reference) 1))
+          after (ec.str/byte-size (elem (:pair optimized) 1))]
       (println "first-filter-emission"
         {:reference-bytes before :optimized-bytes after
          :reference-caller-compile-reductions (:caller-compile-reductions reference)
@@ -157,7 +157,7 @@
 
 (defn- hand-image [body]
   (a/module
-    (erlang/binary_to_atom (str "Elixir.FirstFilter.Hand" (erlang/unique_integer '( :positive ))))
+    (ec.data.convert/string-to-atom (str "Elixir.FirstFilter.Hand" (ec.runtime.system/unique-id '( :positive ))))
     (list {:op :defn-clause :fname :run :params (list) :guard nil :ann {} :body body})
     (list [:run 0]) (list)))
 

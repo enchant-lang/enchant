@@ -183,6 +183,7 @@ fn is_delim(b: u8) -> bool {
 }
 
 pub struct Reader<'a> {
+    source: Option<&'a str>,
     src: &'a [u8],
     pos: usize,
     arena: &'a mut ReaderArena,
@@ -190,7 +191,7 @@ pub struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     pub fn read_all(src: &'a [u8], arena: &'a mut ReaderArena) -> Result<Vec<FormId>, ReadError> {
-        let mut r = Self { src, pos: 0, arena };
+        let mut r = Self { source: None, src, pos: 0, arena };
         // Handle shebang #!...
         if r.src.starts_with(b"#!") {
             while r.pos < r.src.len() && r.src[r.pos] != b'\n' {
@@ -784,7 +785,14 @@ impl<'a> Reader<'a> {
         }
         let cstart = self.pos;
         // Consume first UTF-8 scalar
-        let rest = std::str::from_utf8(&self.src[self.pos..]).map_err(|_| self.err("bad utf8"))?;
+        let rest = if let Some(text) = self.source {
+            let rest = text.get((self.pos - (self.src.len() - text.len()))..).ok_or_else(|| self.err("bad utf8"))?;
+            rest
+        } else {
+            let rest = std::str::from_utf8(&self.src[self.pos..]).map_err(|_| self.err("bad utf8"))?;
+            self.source = Some(rest);
+            rest
+        };
         let first_ch = rest.chars().next().unwrap();
         self.pos += first_ch.len_utf8();
         while self.pos < self.src.len() && !is_delim(self.src[self.pos]) {
@@ -952,4 +960,27 @@ fn parse_number(tok: &str, start: usize, end: usize) -> Option<FormKind> {
         }));
     }
     None
+}
+
+#[cfg(test)]
+mod reader_interval_tests {
+    use super::*;
+
+    #[test]
+    fn first_character_keeps_suffix_error_and_ignores_prior_comment_bytes() {
+        let mut a = ReaderArena::new();
+        let err = Reader::read_all(b"7 \\a \\b ;\xff", &mut a).unwrap_err();
+        assert_eq!((err.offset, err.msg.as_str(), err.incomplete), (3, "bad utf8", false));
+        assert_eq!(a.forms, vec![FormKind::Int(7)]);
+        a.reset();
+        let input = b";\xff\n\\\xce\xbb \\a \\newline \\\xf0\x9f\x98\x80";
+        let ids = Reader::read_all(input, &mut a).unwrap();
+        assert_eq!(ids.len(), 4);
+        let expected = ['λ', 'a', '\n', '😀'].map(|c| FormKind::Char(c as u32));
+        assert_eq!(a.forms.as_slice(), expected.as_slice());
+        a.reset();
+        let err = Reader::read_all(b"\\a \\", &mut a).unwrap_err();
+        assert!(err.incomplete);
+        assert_eq!(a.forms, vec![FormKind::Char(97)]);
+    }
 }

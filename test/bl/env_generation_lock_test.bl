@@ -6,14 +6,14 @@
  (receive [:generation-lock-result observed value] :when (= tag observed) value
           (after 5000 :timeout)))
 (defn start-waiter [key tag]
- (let [parent (erlang/self)]
-  (erlang/spawn (fn []
-    (erlang/send parent [:generation-lock-ready tag])
+ (let [parent (ec.runtime.process/self)]
+  (ec.runtime.process/start (fn []
+    (ec.runtime.process/send parent [:generation-lock-ready tag])
     (let [value (BeamLisp.Env/with_generation_lock key (fn [] :entered))]
-     (erlang/send parent [:generation-lock-result tag value]))))))
+     (ec.runtime.process/send parent [:generation-lock-result tag value]))))))
 
 (deftest generation-lock-nesting-and-exceptions-preserve-outer-ownership
- (let [key (erlang/make_ref)]
+ (let [key (ec.runtime.process/make-ref)]
   (BeamLisp.Env/with_generation_lock key
    (fn []
     (let [outer (row-for key)]
@@ -29,8 +29,8 @@
   (is (empty? (row-for key)))))
 
 (deftest contended-generation-lock-excludes-waiter-and-preserves-mailbox
- (let [key (erlang/make_ref) tag (erlang/make_ref) worker (atom nil)]
-  (erlang/send (erlang/self) [:unrelated-generation-message tag])
+ (let [key (ec.runtime.process/make-ref) tag (ec.runtime.process/make-ref) worker (atom nil)]
+  (ec.runtime.process/send (ec.runtime.process/self) [:unrelated-generation-message tag])
   (try
    (BeamLisp.Env/with_generation_lock key
     (fn []
@@ -39,59 +39,59 @@
                             (after 5000 :timeout))))
      (is (= :excluded (receive [:generation-lock-result observed _] :when (= observed tag) :entered
                                (after 20 :excluded))))
-     (let [other (erlang/make_ref) independent (start-waiter (erlang/make_ref) other)]
+     (let [other (ec.runtime.process/make-ref) independent (start-waiter (ec.runtime.process/make-ref) other)]
       (try
        (is (= :entered (await-tag other)) "a different key progresses in another process")
        (is (= :ready (receive [:generation-lock-ready observed] :when (= observed other) :ready
                               (after 0 :missing))))
-       (finally (when (Process/alive? independent) (erlang/exit independent :kill)))))))
+       (finally (when (Process/alive? independent) (ec.runtime.process/exit independent :kill)))))))
    (is (= :entered (await-tag tag)))
    (is (= tag (receive [:unrelated-generation-message observed] observed (after 0 nil))))
    (is (empty? (row-for key)))
-   (finally (when (and @worker (Process/alive? @worker)) (erlang/exit @worker :kill))))))
+   (finally (when (and @worker (Process/alive? @worker)) (ec.runtime.process/exit @worker :kill))))))
 
 (deftest killed-generation-lock-holder-is-reclaimed-without-manual-cleanup
- (let [key (erlang/make_ref) parent (erlang/self)
-       holder (erlang/spawn (fn []
+ (let [key (ec.runtime.process/make-ref) parent (ec.runtime.process/self)
+       holder (ec.runtime.process/start (fn []
                  (BeamLisp.Env/with_generation_lock key
-                  (fn [] (erlang/send parent [:generation-lock-held (erlang/self)])
+                  (fn [] (ec.runtime.process/send parent [:generation-lock-held (ec.runtime.process/self)])
                          (receive :never :ok)))))
-       monitor (erlang/monitor :process holder)]
+       monitor (ec.runtime.process/watch :process holder)]
   (is (= holder (receive [:generation-lock-held pid] pid (after 5000 nil))))
-  (let [ticket (first (row-for key)) tag (erlang/make_ref) waiter (start-waiter key tag)]
+  (let [ticket (first (row-for key)) tag (ec.runtime.process/make-ref) waiter (start-waiter key tag)]
    (try
     (is (= holder (elem ticket 1)))
     (is (= :ready (receive [:generation-lock-ready observed] :when (= observed tag) :ready
                            (after 5000 :timeout))))
     (is (= :excluded (receive [:generation-lock-result observed _] :when (= observed tag) :entered
                               (after 20 :excluded))))
-    (erlang/exit holder :kill)
+    (ec.runtime.process/exit holder :kill)
     (is (= :killed (receive [:DOWN ref :process pid why] :when (and (= ref monitor) (= pid holder)) why
                             (after 5000 :timeout))))
     (is (= :entered (await-tag tag)) "an already waiting contender recovers the dead holder")
     (is (empty? (row-for key)))
     (finally
-     (when (Process/alive? holder) (erlang/exit holder :kill))
-     (when (Process/alive? waiter) (erlang/exit waiter :kill))
-     (erlang/demonitor monitor (list :flush)))))))
+     (when (Process/alive? holder) (ec.runtime.process/exit holder :kill))
+     (when (Process/alive? waiter) (ec.runtime.process/exit waiter :kill))
+     (ec.runtime.process/unwatch monitor (list :flush)))))))
 
 (deftest captured-context-cannot-convey-generation-lock-ownership
- (let [key (erlang/make_ref) parent (erlang/self) tag (erlang/make_ref) worker (atom nil)]
+ (let [key (ec.runtime.process/make-ref) parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref) worker (atom nil)]
   (try
    (BeamLisp.Env/with_generation_lock key
     (fn []
      (let [context (BeamLisp.Env/capture)]
-      (reset! worker (erlang/spawn (fn []
+      (reset! worker (ec.runtime.process/start (fn []
         (BeamLisp.Env/bind context)
-        (erlang/send parent [:generation-lock-ready tag])
+        (ec.runtime.process/send parent [:generation-lock-ready tag])
         (let [value (BeamLisp.Env/with_generation_lock key (fn [] :entered))]
-         (erlang/send parent [:generation-lock-result tag value])))))
+         (ec.runtime.process/send parent [:generation-lock-result tag value])))))
       (is (= :ready (receive [:generation-lock-ready observed] :when (= observed tag) :ready
                              (after 5000 :timeout))))
       (is (= :excluded (receive [:generation-lock-result observed _] :when (= observed tag) :entered
                                 (after 20 :excluded)))))))
    (is (= :entered (await-tag tag)))
-   (finally (when (and @worker (Process/alive? @worker)) (erlang/exit @worker :kill))))))
+   (finally (when (and @worker (Process/alive? @worker)) (ec.runtime.process/exit @worker :kill))))))
 
 (defn suspend-registered-lock-waiter [key waiter suspended]
  (let [lock-key (tuple :bl_generation_lock :Elixir.BeamLisp.Env key)]
@@ -109,30 +109,30 @@
     (do (Process/sleep 1) (recur (dec left)))))))
 
 (deftest several-real-releases-leave-no-lock-wakeup-in-the-callers-mailbox
- (let [key (erlang/make_ref) tag (erlang/make_ref) unrelated (erlang/make_ref)
-       parent (erlang/self) worker (atom nil) suspended (atom false) alias (atom nil)]
+ (let [key (ec.runtime.process/make-ref) tag (ec.runtime.process/make-ref) unrelated (ec.runtime.process/make-ref)
+       parent (ec.runtime.process/self) worker (atom nil) suspended (atom false) alias (atom nil)]
   (try
    (BeamLisp.Env/with_generation_lock key
     (fn []
      (reset! worker
-      (erlang/spawn
+      (ec.runtime.process/start
        (fn []
         (let [value (BeamLisp.Env/with_generation_lock key (fn [] :entered))
-              messages (elem (erlang/process_info (erlang/self) :messages) 1)]
-         (erlang/send parent (tuple :lock-mailbox-result tag value messages))))))
+              messages (elem (ec.runtime.process/info (ec.runtime.process/self) :messages) 1)]
+         (ec.runtime.process/send parent (tuple :lock-mailbox-result tag value messages))))))
      (reset! alias (suspend-registered-lock-waiter key @worker suspended))))
    ;; The actual release protocol sends eight wakeups to one live alias while
    ;; its owner is suspended. No forged wakeups or timing lottery are needed.
    (dotimes [_ 7] (BeamLisp.Env/with_generation_lock key (fn [] :next-holder)))
-   (erlang/send @worker (tuple :application-message unrelated))
-   (erlang/send @worker (tuple :bl_local_lock_released unrelated))
+   (ec.runtime.process/send @worker (tuple :application-message unrelated))
+   (ec.runtime.process/send @worker (tuple :bl_local_lock_released unrelated))
    (erlang/resume_process @worker)
    (reset! suspended false)
    (let [result (receive [:lock-mailbox-result observed value messages] :when (= observed tag)
                          [value messages] (after 10000 nil))
          messages (second result)
          leaked (filter (fn [message]
-                  (and (erlang/is_tuple message) (= 2 (erlang/tuple_size message))
+                  (and (ec.core.type/tuple? message) (= 2 (ec.core.tuple/size message))
                        (= :bl_local_lock_released (elem message 0)) (= @alias (elem message 1)))) messages)]
     (is (= :entered (first result)))
     (is (empty? leaked) "all queued notifications for this retired alias are drained")
@@ -144,4 +144,4 @@
    (finally
     (when (and @worker (Process/alive? @worker))
      (when @suspended (erlang/resume_process @worker))
-     (erlang/exit @worker :kill))))))
+     (ec.runtime.process/exit @worker :kill))))))

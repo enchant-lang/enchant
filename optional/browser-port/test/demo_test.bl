@@ -2,7 +2,7 @@
   (:require [scenario :as s] [scenario.demo :as demo] [browser.film :as browser]
             [browser.page :as page] [interop]))
 
-(def root (str "/tmp/bl-owned-demo-" (erlang/unique_integer (list :positive))))
+(def root (str "/tmp/bl-owned-demo-" (ec.runtime.system/unique-id (list :positive))))
 (defn world [context]
   (browser/owned-world :viewer
     {:width 800 :height 600
@@ -38,7 +38,7 @@
       (is (= (get-in result [:run :claims]) (get-in result [:presentation :claims])))
       (let [response (System/cmd "curl" (list "-fsS" "-r" "0-15" "http://127.0.0.1:4197/demo-assets/native/film/demo.mp4"))]
         (is (= 0 (elem response 1)))
-        (is (= 16 (erlang/byte_size (elem response 0)))))
+        (is (= 16 (ec.str/byte-size (elem response 0)))))
       (is (= 0 (elem (System/cmd "curl" (list "-fsS" "http://127.0.0.1:4197/run/native")) 1)))
       (finally (demo/stop! handle)))))
 

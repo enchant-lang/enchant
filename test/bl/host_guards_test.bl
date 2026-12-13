@@ -53,10 +53,10 @@
 
 (ns host.guards.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_guards_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_guards_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- guards-source [] (Path/join (BeamLisp/cwd) "priv/host/guards.bl"))
 
@@ -76,7 +76,7 @@
 
 (defn- load-pinned [mod path]
   (do (drop! mod)
-      (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+      (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       mod))
 
 ; Compile the pinned module at the probe atom and publish ONLY the pinned beam:
@@ -84,34 +84,34 @@
 ; the pinned bytes with no namespace behind them.
 (defn- compile-probe [dir]
   (let [res (BeamLisp.AOT/compile_host_file (guards-source) (probe-opts dir))
-        m (load-pinned probe (erlang/element 2 res))]
+        m (load-pinned probe (ec.core.tuple/element-at-1 2 res))]
     (drop! shim)
     m))
 
 (defn- struct-tag [x]
-  (if (erlang/is_map x) (maps/get :__struct__ x) nil))
+  (if (ec.core.type/map? x) (maps/get :__struct__ x) nil))
 
 ; ── reading an AST as data ───────────────────────────────────────────────
 
-(defn- base-env [] (erlang/apply :Elixir.Macro.Env :__struct__ (list)))
+(defn- base-env [] (ec.runtime.invoke/apply :Elixir.Macro.Env :__struct__ (list)))
 (defn- guard-env [] (maps/put :context :guard (base-env)))
 
 (defn- expand*
   "`(caller-env, argument-ast)` into a `MACRO-<name>/2` implementer — the two
    shapes Elixir itself drives, one per caller context."
   [mod fname arg guard?]
-  (erlang/apply mod fname (list (if guard? (guard-env) (base-env)) arg)))
+  (ec.runtime.invoke/apply mod fname (list (if guard? (guard-env) (base-env)) arg)))
 
 (defn- ast-head
   "`(mod fun)` when `ast` is the remote-call node `{{:., _, [mod, fun]}, _, _}`,
    else nil. A macro's contract is a TERM, so the term is read as data."
   [ast]
-  (if (and (erlang/is_tuple ast) (erlang/== 3 (erlang/tuple_size ast)))
-    (let [f (erlang/element 1 ast)]
-      (if (and (erlang/is_tuple f)
-               (erlang/== 3 (erlang/tuple_size f))
-               (erlang/== :"." (erlang/element 1 f)))
-        (let [t (erlang/element 3 f)]
+  (if (and (ec.core.type/tuple? ast) (ec.core.compare/equivalent? 3 (ec.core.tuple/size ast)))
+    (let [f (ec.core.tuple/element-at-1 1 ast)]
+      (if (and (ec.core.type/tuple? f)
+               (ec.core.compare/equivalent? 3 (ec.core.tuple/size f))
+               (ec.core.compare/equivalent? :"." (ec.core.tuple/element-at-1 1 f)))
+        (let [t (ec.core.tuple/element-at-1 3 f)]
           (list (first t) (second t)))
         nil))
     nil))
@@ -127,16 +127,16 @@
 (defn- ast-spine*
   [ast]
   (cond
-    (erlang/is_tuple ast)
-    (if (and (erlang/== 3 (erlang/tuple_size ast))
-             (erlang/is_tuple (erlang/element 1 ast))
-             (erlang/== 3 (erlang/tuple_size (erlang/element 1 ast)))
-             (erlang/== :"." (erlang/element 1 (erlang/element 1 ast))))
-      (let [t (erlang/element 3 (erlang/element 1 ast))]
+    (ec.core.type/tuple? ast)
+    (if (and (ec.core.compare/equivalent? 3 (ec.core.tuple/size ast))
+             (ec.core.type/tuple? (ec.core.tuple/element-at-1 1 ast))
+             (ec.core.compare/equivalent? 3 (ec.core.tuple/size (ec.core.tuple/element-at-1 1 ast)))
+             (ec.core.compare/equivalent? :"." (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 1 ast))))
+      (let [t (ec.core.tuple/element-at-1 3 (ec.core.tuple/element-at-1 1 ast))]
         (concat (list (list (first t) (second t)))
-                (mapcat ast-spine* (erlang/element 3 ast))))
-      (mapcat ast-spine* (erlang/tuple_to_list ast)))
-    (erlang/is_list ast) (mapcat ast-spine* ast)
+                (mapcat ast-spine* (ec.core.tuple/element-at-1 3 ast))))
+      (mapcat ast-spine* (ec.core.tuple/to-list ast)))
+    (ec.core.type/list? ast) (mapcat ast-spine* ast)
     :else (list)))
 
 (defn- ast-terms
@@ -148,8 +148,8 @@
 (defn- ast-terms*
   [ast]
   (cond
-    (erlang/is_tuple ast) (concat (list ast) (mapcat ast-terms* (erlang/tuple_to_list ast)))
-    (erlang/is_list ast) (mapcat ast-terms* ast)
+    (ec.core.type/tuple? ast) (concat (list ast) (mapcat ast-terms* (ec.core.tuple/to-list ast)))
+    (ec.core.type/list? ast) (mapcat ast-terms* ast)
     :else (list)))
 
 ; ── the pinned ABI, answer for answer ────────────────────────────────────
@@ -159,49 +159,49 @@
     (let [dir (tmp-dir)]
       (let [m (compile-probe dir)]
         ; NO SHIM: the compile's namespace module is gone; the pinned beam answers.
-        (is (erlang/== :non_existing (erlang/apply :code :which (list shim))))
+        (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
         ; FUNCTIONS-ONLY: no struct surface, exactly as the live module has none.
-        (is (not (erlang/function_exported m :__struct__ 0)))
+        (is (not (ec.runtime.invoke/exported? m :__struct__ 0)))
         ; THE PUBLIC MACROS: `__info__(:macros)` is live's, so `require`/`import`
         ; expand the calls — without it they refuse at the call site.
-        (is (erlang/== (list (tuple :is_bl_map 1) (tuple :is_data_tuple 1) (tuple :is_ref_type 1))
-                       (erlang/apply m :__info__ (list :macros))))
-        (is (erlang/== (erlang/apply live :__info__ (list :macros))
-                       (erlang/apply m :__info__ (list :macros)))
+        (is (ec.core.compare/equivalent? (list (tuple :is_bl_map 1) (tuple :is_data_tuple 1) (tuple :is_ref_type 1))
+                       (ec.runtime.invoke/apply m :__info__ (list :macros))))
+        (is (ec.core.compare/equivalent? (ec.runtime.invoke/apply live :__info__ (list :macros))
+                       (ec.runtime.invoke/apply m :__info__ (list :macros)))
             "`__info__(:macros)` is the live module's, entry for entry")
         ; THE IMPLEMENTERS exist, AND are not advertised as functions — Elixir's
         ; own exclusion of `MACRO-*` from `:functions`, which the pinned emitter
         ; reproduces.
-        (is (erlang/function_exported m :"MACRO-is_bl_map" 2))
-        (is (erlang/function_exported m :"MACRO-is_ref_type" 2))
-        (is (erlang/function_exported m :"MACRO-is_data_tuple" 2))
-        (is (not (Enum/member? (erlang/apply m :__info__ (list :functions))
+        (is (ec.runtime.invoke/exported? m :"MACRO-is_bl_map" 2))
+        (is (ec.runtime.invoke/exported? m :"MACRO-is_ref_type" 2))
+        (is (ec.runtime.invoke/exported? m :"MACRO-is_data_tuple" 2))
+        (is (not (Enum/member? (ec.runtime.invoke/apply m :__info__ (list :functions))
                                (tuple :"MACRO-is_bl_map" 2)))
             "the MACRO- implementer is NOT in `:functions`, as in Elixir")
         ; EVERY live export is present (the pinned module adds its own helpers,
         ; the ONE documented divergence); `__info__/1` is excluded by name
         ; because the pinned emitter synthesizes its own.
-        (is (every? (fn [e] (or (erlang/== :__info__ (erlang/element 1 e))
-                                (erlang/function_exported m (erlang/element 1 e) (erlang/element 2 e))))
-                    (erlang/apply live :module_info (list :exports)))
+        (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e))
+                                (ec.runtime.invoke/exported? m (ec.core.tuple/element-at-1 1 e) (ec.core.tuple/element-at-1 2 e))))
+                    (ec.runtime.invoke/apply live :module_info (list :exports)))
             "the pinned ABI covers every live export")
         ; THE TAG LIST is the live one, IN ORDER — the order is observable:
         ; `is_data_tuple/1` folds its `=:=` chain over this list.
-        (is (erlang/== (erlang/apply live :internal_tuple_tags (list))
-                       (erlang/apply m :internal_tuple_tags (list))))
-        (is (erlang/== (list :"$blfn" :"$remote" :"$macro" :"$protocol" :"$transient"
+        (is (ec.core.compare/equivalent? (ec.runtime.invoke/apply live :internal_tuple_tags (list))
+                       (ec.runtime.invoke/apply m :internal_tuple_tags (list))))
+        (is (ec.core.compare/equivalent? (list :"$blfn" :"$remote" :"$macro" :"$protocol" :"$transient"
                              :symbol :meta :bl_deftype :bl_reify :bl_vec)
-                       (erlang/apply m :internal_tuple_tags (list)))
+                       (ec.runtime.invoke/apply m :internal_tuple_tags (list)))
             "the ten tags, in the live module's order")
-        (is (not (Enum/member? (erlang/apply m :internal_tuple_tags (list)) :bl_set))
+        (is (not (Enum/member? (ec.runtime.invoke/apply m :internal_tuple_tags (list)) :bl_set))
             "messages are not values: the `:bl_set` family stays out"))
 
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes, so the
       ; beam can be committed into the seed and re-derived.
       (let [dir2 (tmp-dir)]
-        (is (erlang/== (File/read! (erlang/element 2 (BeamLisp.AOT/compile_host_file
+        (is (ec.core.compare/equivalent? (File/read! (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file
                                                        (guards-source) (probe-opts dir))))
-                       (File/read! (erlang/element 2 (BeamLisp.AOT/compile_host_file
+                       (File/read! (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file
                                                        (guards-source) (probe-opts dir2))))))
         (File/rm_rf! dir2))
 
@@ -211,23 +211,23 @@
       (let [res (BeamLisp.AOT/compile_host_file (guards-source)
                   (list (t2 :module probe) (t2 :output_dir dir) (t2 :load? false)
                         (t2 :macro_exports (macro-exports))))
-            m (load-pinned probe (erlang/element 2 res))]
+            m (load-pinned probe (ec.core.tuple/element-at-1 2 res))]
         (drop! shim)
-        (is (erlang/== (list (tuple :is_bl_map 1) (tuple :is_data_tuple 1) (tuple :is_ref_type 1))
-                       (erlang/apply m :__info__ (list :macros))))
-        (is (erlang/== nil (erlang/apply m :__info__ (list :struct)))))
+        (is (ec.core.compare/equivalent? (list (tuple :is_bl_map 1) (tuple :is_data_tuple 1) (tuple :is_ref_type 1))
+                       (ec.runtime.invoke/apply m :__info__ (list :macros))))
+        (is (ec.core.compare/equivalent? nil (ec.runtime.invoke/apply m :__info__ (list :struct)))))
 
       ; THE REFUSAL: advertising a macro whose `MACRO-` function does not exist
       ; would be an `undef` at the caller's first expansion, so it is refused
       ; here, BY NAME — the message renders the implementer ATOM through
       ; `inspect` (`:"MACRO-nope"/2`), so the name and its arity are matched as
       ; substrings rather than as one quoting-dependent needle.
-      (is (erlang/== :refused
+      (is (ec.core.compare/equivalent? :refused
                      (try (do (BeamLisp.AOT/compile_host_file (guards-source)
                                 (list (t2 :module probe) (t2 :output_dir dir) (t2 :load? false)
                                       (t2 :macro_exports (list (t2 :nope 1)))))
                               :compiled)
-                          (catch e (if (and (erlang/== :Elixir.ArgumentError (struct-tag e))
+                          (catch e (if (and (ec.core.compare/equivalent? :Elixir.ArgumentError (struct-tag e))
                                             (includes? (ex-message e) "MACRO-nope")
                                             (includes? (ex-message e) "/2"))
                                       :refused
@@ -238,7 +238,7 @@
 ; ── the expansion classes ────────────────────────────────────────────────
 
 (defn- guard-head-of [fname]
-  (if (erlang/== :"MACRO-is_ref_type" fname)
+  (if (ec.core.compare/equivalent? :"MACRO-is_ref_type" fname)
     (list :erlang :orelse)
     (list :erlang :andalso)))
 
@@ -248,50 +248,50 @@
           m (compile-probe dir)
           ; a distinctive caller AST: whatever the caller wrote must be spliced,
           ; not replaced and not re-derived.
-          arg (erlang/list_to_tuple (list :x (list) :Caller))]
+          arg (ec.core.tuple/from-list (list :x (list) :Caller))]
       (doseq [fname (list :"MACRO-is_bl_map" :"MACRO-is_ref_type" :"MACRO-is_data_tuple")]
         ; IN A GUARD the expansion IS the guard expression: no `:=` binding, and
         ; the caller's own argument AST appears in it.
         (let [pinned (expand* m fname arg true)
               live-ast (expand* live fname arg true)]
-          (is (not (erlang/== :__block__ (erlang/element 1 pinned)))
-              (str (erlang/atom_to_list fname) ": no block in a guard"))
-          (is (not (erlang/== :__block__ (erlang/element 1 live-ast)))
+          (is (not (ec.core.compare/equivalent? :__block__ (ec.core.tuple/element-at-1 1 pinned)))
+              (str (ec.data.convert/atom-to-list fname) ": no block in a guard"))
+          (is (not (ec.core.compare/equivalent? :__block__ (ec.core.tuple/element-at-1 1 live-ast)))
               "control: live does not bind in a guard, either")
           (is (Enum/member? (ast-terms pinned) arg)
-              (str (erlang/atom_to_list fname) ": the caller's argument AST is spliced in"))
-          (is (erlang/== (guard-head-of fname) (ast-head pinned))
-              (str (erlang/atom_to_list fname) ": guard head"))
-          (is (erlang/== (guard-head-of fname) (ast-head live-ast))
+              (str (ec.data.convert/atom-to-list fname) ": the caller's argument AST is spliced in"))
+          (is (ec.core.compare/equivalent? (guard-head-of fname) (ast-head pinned))
+              (str (ec.data.convert/atom-to-list fname) ": guard head"))
+          (is (ec.core.compare/equivalent? (guard-head-of fname) (ast-head live-ast))
               "control: live's guard head")
           ; THE SPINE: the same calls, in the same order — EXACTLY, because the
           ; port is byte-shape faithful including the dead `orelse(is_atom(Tag),
           ; :fail)` assertion Elixir splices into `is_struct/2`.
-          (is (erlang/== (ast-spine live-ast) (ast-spine pinned))
-              (str (erlang/atom_to_list fname) ": guard spine, live vs pinned")))
+          (is (ec.core.compare/equivalent? (ast-spine live-ast) (ast-spine pinned))
+              (str (ec.data.convert/atom-to-list fname) ": guard spine, live vs pinned")))
         ; OUTSIDE A GUARD the expansion binds the argument ONCE: a `__block__`
         ; whose first statement binds and whose last statement is the guard over
         ; the BINDING — never over the caller's expression.
         (let [pinned (expand* m fname arg false)
               live-ast (expand* live fname arg false)]
-          (is (erlang/== :__block__ (erlang/element 1 pinned))
-              (str (erlang/atom_to_list fname) ": a block in the body branch"))
-          (is (erlang/== :__block__ (erlang/element 1 live-ast))
+          (is (ec.core.compare/equivalent? :__block__ (ec.core.tuple/element-at-1 1 pinned))
+              (str (ec.data.convert/atom-to-list fname) ": a block in the body branch"))
+          (is (ec.core.compare/equivalent? :__block__ (ec.core.tuple/element-at-1 1 live-ast))
               "control: live's body branch is a block too")
-          (let [stmts (erlang/element 3 pinned)
+          (let [stmts (ec.core.tuple/element-at-1 3 pinned)
                 bind (first stmts)
                 guard (second stmts)
-                lhs (first (erlang/element 3 bind))]
-            (is (erlang/== := (erlang/element 1 bind)) "the block opens with a binding")
-            (is (erlang/== arg (second (erlang/element 3 bind)))
+                lhs (first (ec.core.tuple/element-at-1 3 bind))]
+            (is (ec.core.compare/equivalent? := (ec.core.tuple/element-at-1 1 bind)) "the block opens with a binding")
+            (is (ec.core.compare/equivalent? arg (second (ec.core.tuple/element-at-1 3 bind)))
                 "the binding's right-hand side is the caller's own argument AST")
             (is (not (Enum/member? (ast-terms guard) arg))
                 "the guard tests the BINDING, not the caller's expression")
             (is (Enum/member? (ast-terms guard) lhs) "…and the binding is what it tests")
-            (is (erlang/== (erlang/element 3 lhs) m)
+            (is (ec.core.compare/equivalent? (ec.core.tuple/element-at-1 3 lhs) m)
                 "the binding's context is this module atom — hygienic by construction")
-            (is (erlang/== (ast-spine live-ast) (ast-spine pinned))
-                (str (erlang/atom_to_list fname) ": body spine, live vs pinned")))))
+            (is (ec.core.compare/equivalent? (ast-spine live-ast) (ast-spine pinned))
+                (str (ec.data.convert/atom-to-list fname) ": body spine, live vs pinned")))))
       (File/rm_rf! dir))))
 
 ; ── the fixture: one source, two VMs ─────────────────────────────────────
@@ -415,7 +415,7 @@
   "This VM's whole code path as `-pa` args, with `pinned` LAST so it lands
    FIRST: `-pa` PREPENDS, so the last one named wins."
   [pinned]
-  (to-list (concat (mapcat (fn [p] (list "-pa" (erlang/list_to_binary p))) (code/get_path))
+  (to-list (concat (mapcat (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))) (code/get_path))
                    (list "-pa" pinned))))
 
 (defn- cmd-opts []
@@ -472,29 +472,29 @@
     (tuple :pid false false false)))
 
 (defn- find-row [rows label]
-  (first (filter (fn [r] (erlang/== label (erlang/element 1 r))) rows)))
+  (first (filter (fn [r] (ec.core.compare/equivalent? label (ec.core.tuple/element-at-1 1 r))) rows)))
 
 (defn- check-row [e rows]
-  (let [label (erlang/element 1 e)
+  (let [label (ec.core.tuple/element-at-1 1 e)
         r (find-row rows label)]
     (if (nil? r)
       (is false (str "row " label " is present"))
-      (let [want (list (erlang/element 2 e) (erlang/element 3 e) (erlang/element 4 e))
-            guard-form (list (erlang/element 2 r) (erlang/element 3 r) (erlang/element 4 r))
-            if-form (list (erlang/element 5 r) (erlang/element 6 r) (erlang/element 7 r))
-            in-form (list (erlang/element 8 r) (erlang/element 9 r) (erlang/element 10 r))]
-        (is (erlang/== want guard-form) (str "guard clause: " label))
-        (is (erlang/== want if-form) (str "if condition: " label))
-        (is (erlang/== want in-form) (str "plain expression: " label))))))
+      (let [want (list (ec.core.tuple/element-at-1 2 e) (ec.core.tuple/element-at-1 3 e) (ec.core.tuple/element-at-1 4 e))
+            guard-form (list (ec.core.tuple/element-at-1 2 r) (ec.core.tuple/element-at-1 3 r) (ec.core.tuple/element-at-1 4 r))
+            if-form (list (ec.core.tuple/element-at-1 5 r) (ec.core.tuple/element-at-1 6 r) (ec.core.tuple/element-at-1 7 r))
+            in-form (list (ec.core.tuple/element-at-1 8 r) (ec.core.tuple/element-at-1 9 r) (ec.core.tuple/element-at-1 10 r))]
+        (is (ec.core.compare/equivalent? want guard-form) (str "guard clause: " label))
+        (is (ec.core.compare/equivalent? want if-form) (str "if condition: " label))
+        (is (ec.core.compare/equivalent? want in-form) (str "plain expression: " label))))))
 
 (defn- observation
   "The observation term, taken apart: `rows` (the import-style truth table),
    `req` (the require-style one), and `once`/`onedt`/`pair` (the
    single-evaluation readings)."
   [b64]
-  (let [t (erlang/binary_to_term (erlang/apply :base64 :decode (list b64)))]
-    (list (erlang/element 1 t) (erlang/element 2 t) (erlang/element 3 t)
-          (erlang/element 4 t) (erlang/element 5 t))))
+  (let [t (ec.data.bytes/term-decode (ec.runtime.invoke/apply :base64 :decode (list b64)))]
+    (list (ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t) (ec.core.tuple/element-at-1 3 t)
+          (ec.core.tuple/element-at-1 4 t) (ec.core.tuple/element-at-1 5 t))))
 
 (defn- check-required
   "The `require`-style corpus must answer exactly as the `import`-style one —
@@ -502,12 +502,12 @@
    table (already checked on `rows`)."
   [rows req]
   (doseq [r req]
-    (let [label (erlang/element 1 r)
+    (let [label (ec.core.tuple/element-at-1 1 r)
           row (find-row rows label)]
-      (is (erlang/== (list (erlang/element 2 row) (erlang/element 3 row) (erlang/element 4 row))
-                     (list (erlang/element 2 r) (erlang/element 3 r) (erlang/element 4 r)))
+      (is (ec.core.compare/equivalent? (list (ec.core.tuple/element-at-1 2 row) (ec.core.tuple/element-at-1 3 row) (ec.core.tuple/element-at-1 4 row))
+                     (list (ec.core.tuple/element-at-1 2 r) (ec.core.tuple/element-at-1 3 r) (ec.core.tuple/element-at-1 4 r)))
           (str "require-style verdicts agree with import-style: " label))
-      (is (erlang/== (erlang/element 4 r) (erlang/element 5 r))
+      (is (ec.core.compare/equivalent? (ec.core.tuple/element-at-1 4 r) (ec.core.tuple/element-at-1 5 r))
           (str "require-style guard and body agree: " label)))))
 
 (deftest guards-pinned-answers-the-live-macros-in-a-cold-child
@@ -515,31 +515,31 @@
     (let [dir (tmp-dir)
           out (str dir "/prod")
           body (fixture)
-          here (erlang/element 1 (Code/eval_string (str body "out")))
+          here (ec.core.tuple/element-at-1 1 (Code/eval_string (str body "out")))
           obs (observation here)]
       ; THE DIFFERENTIAL needs a big enough observation to mean something.
       (is (< 100 (count here)) "the observation is a real term, not an empty one")
       ; THE ABSOLUTE TABLE, on the live run first.
       (let [rows (first obs)]
-        (is (erlang/== 35 (count rows)) "every corpus row is present")
+        (is (ec.core.compare/equivalent? 35 (count rows)) "every corpus row is present")
         (doseq [e expected-rows] (check-row e rows))
         (check-required rows (second obs))
         ; SINGLE EVALUATION: the argument is read ONCE outside a guard. Without
         ; the bind, `is_bl_map(bump.())` would run `bump` once per test in the
         ; expansion (four times).
-        (is (erlang/== (list true 1) (nth obs 2)) "is_bl_map reads its argument once")
-        (is (erlang/== (list false 1) (nth obs 3)) "is_data_tuple reads its argument once")
-        (is (erlang/== (list true 2) (nth obs 4)) "two expansions read two arguments, once each"))
+        (is (ec.core.compare/equivalent? (list true 1) (nth obs 2)) "is_bl_map reads its argument once")
+        (is (ec.core.compare/equivalent? (list false 1) (nth obs 3)) "is_data_tuple reads its argument once")
+        (is (ec.core.compare/equivalent? (list true 2) (nth obs 4)) "two expansions read two arguments, once each"))
       ; THE PINNED BEAM at the PRODUCTION atom, written but NOT loaded here.
       (BeamLisp.AOT/compile_host_file (guards-source)
         (list (t2 :module live) (t2 :output_dir out) (t2 :load? false)
               (t2 :macro_exports (macro-exports))))
       (is (File/exists? (Path/join out (str live ".beam"))))
-      (is (erlang/function_exported live :internal_tuple_tags 0)
+      (is (ec.runtime.invoke/exported? live :internal_tuple_tags 0)
           "the live module was never substituted mid-flight")
       (let [r (child-run "elixir" (concat (child-code-args out) (list "-e" (child-tail body))))
-            text (erlang/element 1 r)]
-        (is (zero? (erlang/element 2 r)) (str "the cold child exited " (erlang/element 2 r) ":\n" text))
+            text (ec.core.tuple/element-at-1 1 r)]
+        (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "the cold child exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
         (is (includes? text (str "observed=" here))
             "the PINNED macros answer exactly as the LIVE ones, value for value")
         (is (includes? text (str "which=" out "/Elixir.BeamLisp.Guards.beam"))
@@ -574,8 +574,8 @@
       (let [r (child-run "elixir" (concat (child-code-args out)
                                  (list "-e" (str "IO.puts(\"which=\" <> List.to_string(:code.which(BeamLisp.Guards)))\n"
                                                  "IO.puts(\"macros=\" <> inspect(BeamLisp.Guards.__info__(:macros)))"))))
-            text (erlang/element 1 r)]
-        (is (zero? (erlang/element 2 r)) text)
+            text (ec.core.tuple/element-at-1 1 r)]
+        (is (zero? (ec.core.tuple/element-at-1 2 r)) text)
         (is (includes? text (Path/join out (str live ".beam")))
             "the code server resolves the PINNED beam, not the live one")
         (is (includes? text "macros=[is_bl_map: 1, is_data_tuple: 1, is_ref_type: 1]") text))
@@ -586,16 +586,16 @@
         (File/write! source
           "defmodule GuardConsumer do\n  import BeamLisp.Guards, only: [is_bl_map: 1]\n  def classify(v) when is_bl_map(v), do: :plain\n  def classify(_), do: :struct\nend\n")
         (let [r (child-run "elixirc" (concat (child-code-args out) (list "-o" rec source)))
-              text (erlang/element 1 r)]
-          (is (zero? (erlang/element 2 r)) (str "elixirc exited " (erlang/element 2 r) ":\n" text))
+              text (ec.core.tuple/element-at-1 1 r)]
+          (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "elixirc exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
           (is (File/exists? (Path/join rec "Elixir.GuardConsumer.beam"))
               "a guard clause compiles against the pinned macro before boot"))
         ; (3) The emitted guard executes: a plain map passes, a struct does not.
         (File/write! script
           "IO.puts(\"plain=\" <> inspect(GuardConsumer.classify(%{})))\nIO.puts(\"struct=\" <> inspect(GuardConsumer.classify(%URI{})))\nIO.puts(\"which=\" <> List.to_string(:code.which(GuardConsumer)))\n")
         (let [r (child-run "elixir" (concat (child-code-args out) (list "-pa" rec script)))
-              text (erlang/element 1 r)]
-          (is (zero? (erlang/element 2 r)) (str "the guard child exited " (erlang/element 2 r) ":\n" text))
+              text (ec.core.tuple/element-at-1 1 r)]
+          (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "the guard child exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
           (is (includes? text (str "which=" rec "/Elixir.GuardConsumer.beam"))
               "the fixture beam is what runs")
           (is (includes? text "plain=:plain") "a plain map passes the guard")
@@ -607,9 +607,9 @@
 (defn- ext-of
   "The `{:extfunc, mod, fun, arity}` of a call instruction, or nil."
   [ins]
-  (if (and (erlang/is_tuple ins) (erlang/> (erlang/tuple_size ins) 2))
-    (let [e (erlang/element 3 ins)]
-      (if (and (erlang/is_tuple e) (erlang/== :extfunc (erlang/element 1 e))) e nil))
+  (if (and (ec.core.type/tuple? ins) (ec.core.compare/> (ec.core.tuple/size ins) 2))
+    (let [e (ec.core.tuple/element-at-1 3 ins)]
+      (if (and (ec.core.type/tuple? e) (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 e))) e nil))
     nil))
 
 (defn- remote-mods
@@ -620,13 +620,13 @@
       (Enum/filter
         (Enum/map
           (Enum/flat_map
-            (Enum/filter (erlang/element 6 (erlang/apply :beam_disasm :file
-                                                         (list (erlang/binary_to_list path))))
-                         (fn [f] (erlang/== :function (erlang/element 1 f))))
-            (fn [f] (erlang/element 5 f)))
+            (Enum/filter (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file
+                                                         (list (ec.data.bytes/to-list path))))
+                         (fn [f] (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))))
+            (fn [f] (ec.core.tuple/element-at-1 5 f)))
           ext-of)
         (fn [x] (not (nil? x))))
-      (fn [t] (erlang/element 2 t)))))
+      (fn [t] (ec.core.tuple/element-at-1 2 t)))))
 
 (defn- ns-deps
   "Every remote target module in the beam that is a beam-lisp NAMESPACE
@@ -642,22 +642,22 @@
    file does not define would compile to."
   [ins]
   (cond
-    (not (erlang/is_tuple ins)) false
-    (not (erlang/== :call_ext (erlang/element 1 ins))) false
-    (not (erlang/is_tuple (erlang/element 3 ins))) false
-    (not (erlang/== :extfunc (erlang/element 1 (erlang/element 3 ins)))) false
-    :else (and (erlang/== :Elixir.BeamLisp.Env (erlang/element 2 (erlang/element 3 ins)))
-               (erlang/== :fetch! (erlang/element 3 (erlang/element 3 ins))))))
+    (not (ec.core.type/tuple? ins)) false
+    (not (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))) false
+    (not (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins))) false
+    (not (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 3 ins)))) false
+    :else (and (ec.core.compare/equivalent? :Elixir.BeamLisp.Env (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
+               (ec.core.compare/equivalent? :fetch! (ec.core.tuple/element-at-1 3 (ec.core.tuple/element-at-1 3 ins))))))
 
 (defn- env-fetch-sites [path]
-  (let [fns (erlang/element 6 (erlang/apply :beam_disasm :file (list (erlang/binary_to_list path))))]
+  (let [fns (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
     (reduce
       (fn [acc f]
-        (if (erlang/== :function (erlang/element 1 f))
-          (let [nm (erlang/element 2 f)
-                ar (erlang/element 3 f)]
+        (if (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))
+          (let [nm (ec.core.tuple/element-at-1 2 f)
+                ar (ec.core.tuple/element-at-1 3 f)]
             (reduce (fn [a ins] (if (env-fetch-ins? ins) (cons (tuple nm ar) a) a))
-                    acc (erlang/element 5 f)))
+                    acc (ec.core.tuple/element-at-1 5 f)))
           acc))
       ()
       fns)))
@@ -667,9 +667,9 @@
     (let [dir (tmp-dir)]
       (compile-probe dir)
       (let [path (Path/join dir (str probe ".beam"))]
-        (is (erlang/== (list) (ns-deps path))
+        (is (ec.core.compare/equivalent? (list) (ns-deps path))
             "no Elixir.BeamLisp.Ns.* target: nothing here is `(list …)`/`(tuple …)`/`str`")
-        (is (erlang/== (list) (env-fetch-sites path))
+        (is (ec.core.compare/equivalent? (list) (env-fetch-sites path))
             "no `BeamLisp.Env.fetch!/2` call site: every name is a direct call")
         ; THE WHOLE REMOTE SET, pinned: the runtime, the stdlib, and the ONE
         ; Elixir-internal normalizer a MACRO implementer needs — which runs only
@@ -677,9 +677,9 @@
         ; module's OWN atom is excluded because the pinned emitter retargets the
         ; file's sibling calls (shim → pinned) as direct calls, so the beam calls
         ; ITSELF; nothing else may appear.
-        (is (erlang/== (list :"Elixir.Macro.Env" :elixir_env :erlang :lists)
+        (is (ec.core.compare/equivalent? (list :"Elixir.Macro.Env" :elixir_env :erlang :lists)
                        (lists/sort (Enum/reject (remote-mods path)
-                                                (fn [m] (erlang/== m probe)))))
+                                                (fn [m] (ec.core.compare/equivalent? m probe)))))
             (str "the beam's remote modules (besides itself) are :erlang, :lists, "
                  ":elixir_env, Macro.Env; got " (pr-str (lists/sort (remote-mods path))))))
       (File/rm_rf! dir))))

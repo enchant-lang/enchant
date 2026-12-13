@@ -810,6 +810,7 @@ pub fn http_request_stream(
     body: Vec<u8>,
     timeout_ms: u64,
     verify_peer: bool,
+    once: bool,
 ) -> u64 {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -967,11 +968,14 @@ pub fn http_request_stream(
         // OTP :httpc streams 200/206 responses via :stream_start/:stream/:stream_end,
         // and delivers non-2xx responses whole as [rid [[ver code reason] hs body]].
         if status == 200 || status == 206 {
-            send_msg(Value::tuple(vec![
-                Value::reference(rid),
-                Value::keyword("stream_start"),
-                hdrs_val,
-            ]));
+            // `{:stream {:self :once}}` callers receive a handler as the 4th
+            // element and pass it to `httpc/stream_next`; the request id
+            // serves as that handler (delivery is push, the call is a no-op).
+            let mut start = vec![Value::reference(rid), Value::keyword("stream_start"), hdrs_val];
+            if once {
+                start.push(Value::reference(rid));
+            }
+            send_msg(Value::tuple(start));
 
             if chunked {
                 // Incremental chunked transfer-encoding decoder
@@ -1107,4 +1111,142 @@ pub fn http_request_stream(
     });
 
     rid
+}
+
+// ── AES-256-GCM through the host libcrypto (`ec.crypto/aes-256-gcm-*`) ──
+//
+// The same lazily-loaded OpenSSL 3 that serves HTTPS also owns the AEAD, so
+// sealed credential stores get a constant-time, audited cipher without a new
+// crate. `load_openssl` maps libcrypto RTLD_GLOBAL; the EVP symbols then
+// resolve through the default namespace.
+
+struct EvpApi {
+    ctx_new: unsafe extern "C" fn() -> *mut c_void,
+    ctx_free: unsafe extern "C" fn(*mut c_void),
+    aes_256_gcm: unsafe extern "C" fn() -> *const c_void,
+    cipher_init_ex: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void, *const u8, *const u8, c_int) -> c_int,
+    cipher_update: unsafe extern "C" fn(*mut c_void, *mut u8, *mut c_int, *const u8, c_int) -> c_int,
+    cipher_final_ex: unsafe extern "C" fn(*mut c_void, *mut u8, *mut c_int) -> c_int,
+    ctx_ctrl: unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) -> c_int,
+}
+
+unsafe impl Send for EvpApi {}
+unsafe impl Sync for EvpApi {}
+
+static EVP_API: OnceLock<Result<EvpApi, String>> = OnceLock::new();
+
+const EVP_CTRL_GCM_SET_IVLEN: c_int = 0x9;
+const EVP_CTRL_GCM_GET_TAG: c_int = 0x10;
+const EVP_CTRL_GCM_SET_TAG: c_int = 0x11;
+
+fn load_evp() -> Result<&'static EvpApi, String> {
+    EVP_API
+        .get_or_init(|| unsafe {
+            load_openssl()?;
+            macro_rules! sym {
+                ($name:literal) => {{
+                    let cname = CString::new($name).unwrap();
+                    let p = dlsym(std::ptr::null_mut(), cname.as_ptr());
+                    if p.is_null() {
+                        return Err(format!("crypto: missing libcrypto symbol {}", $name));
+                    }
+                    std::mem::transmute(p)
+                }};
+            }
+            Ok(EvpApi {
+                ctx_new: sym!("EVP_CIPHER_CTX_new"),
+                ctx_free: sym!("EVP_CIPHER_CTX_free"),
+                aes_256_gcm: sym!("EVP_aes_256_gcm"),
+                cipher_init_ex: sym!("EVP_CipherInit_ex"),
+                cipher_update: sym!("EVP_CipherUpdate"),
+                cipher_final_ex: sym!("EVP_CipherFinal_ex"),
+                ctx_ctrl: sym!("EVP_CIPHER_CTX_ctrl"),
+            })
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+/// AES-256-GCM. Encrypt → `Ok(Some((ciphertext, tag16)))`. Decrypt (with
+/// `tag`) → `Ok(Some((plaintext, [])))`, or `Ok(None)` when authentication
+/// fails; plaintext is never released before the tag verifies.
+pub fn aes_256_gcm(
+    encrypt: bool,
+    key: &[u8],
+    iv: &[u8],
+    aad: &[u8],
+    data: &[u8],
+    tag: Option<&[u8]>,
+) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+    if key.len() != 32 {
+        return Err("aes-256-gcm: key must be 32 bytes".into());
+    }
+    if iv.is_empty() || iv.len() > 64 {
+        return Err("aes-256-gcm: iv must be 1..64 bytes".into());
+    }
+    if !encrypt && tag.map(|t| t.len() != 16).unwrap_or(true) {
+        return Err("aes-256-gcm: decrypt needs a 16-byte tag".into());
+    }
+    if data.len() > i32::MAX as usize || aad.len() > i32::MAX as usize {
+        return Err("aes-256-gcm: input too large".into());
+    }
+    let api = load_evp()?;
+    unsafe {
+        let ctx = (api.ctx_new)();
+        if ctx.is_null() {
+            return Err("aes-256-gcm: EVP_CIPHER_CTX_new failed".into());
+        }
+        struct Guard<'a>(&'a EvpApi, *mut c_void);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                unsafe { (self.0.ctx_free)(self.1) }
+            }
+        }
+        let _g = Guard(api, ctx);
+        let enc = if encrypt { 1 } else { 0 };
+        let null = std::ptr::null();
+        if (api.cipher_init_ex)(ctx, (api.aes_256_gcm)(), std::ptr::null_mut(), null, null, enc) != 1
+            || (api.ctx_ctrl)(ctx, EVP_CTRL_GCM_SET_IVLEN, iv.len() as c_int, std::ptr::null_mut()) != 1
+            || (api.cipher_init_ex)(ctx, null as *const c_void, std::ptr::null_mut(), key.as_ptr(), iv.as_ptr(), enc) != 1
+        {
+            return Err("aes-256-gcm: init failed".into());
+        }
+        let mut outl: c_int = 0;
+        if !aad.is_empty()
+            && (api.cipher_update)(ctx, std::ptr::null_mut(), &mut outl, aad.as_ptr(), aad.len() as c_int) != 1
+        {
+            return Err("aes-256-gcm: aad failed".into());
+        }
+        let mut out = vec![0u8; data.len() + 16];
+        let mut n: c_int = 0;
+        if !data.is_empty()
+            && (api.cipher_update)(ctx, out.as_mut_ptr(), &mut n, data.as_ptr(), data.len() as c_int) != 1
+        {
+            return Err("aes-256-gcm: update failed".into());
+        }
+        if let Some(t) = tag.filter(|_| !encrypt) {
+            let mut tb = [0u8; 16];
+            tb.copy_from_slice(t);
+            if (api.ctx_ctrl)(ctx, EVP_CTRL_GCM_SET_TAG, 16, tb.as_mut_ptr() as *mut c_void) != 1 {
+                return Err("aes-256-gcm: set tag failed".into());
+            }
+        }
+        let mut fl: c_int = 0;
+        if (api.cipher_final_ex)(ctx, out.as_mut_ptr().add(n as usize), &mut fl) != 1 {
+            if encrypt {
+                return Err("aes-256-gcm: final failed".into());
+            }
+            return Ok(None);
+        }
+        out.truncate((n + fl) as usize);
+        if encrypt {
+            let mut tb = vec![0u8; 16];
+            if (api.ctx_ctrl)(ctx, EVP_CTRL_GCM_GET_TAG, 16, tb.as_mut_ptr() as *mut c_void) != 1 {
+                return Err("aes-256-gcm: get tag failed".into());
+            }
+            Ok(Some((out, tb)))
+        } else {
+            Ok(Some((out, Vec::new())))
+        }
+    }
 }

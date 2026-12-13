@@ -57,19 +57,19 @@
    ledger must not be able to lose the guest's key as well."
   [room amount]
   (let [t (proc/tid (ledger-open!))
-        was (erlang/apply :ets :lookup (list t room))
+        was (ec.runtime.invoke/apply :ets :lookup (list t room))
         ;; `lookup` answers a LIST of rows (empty when the room has no charges
         ;; yet), and a row is a tuple keyed by room — so the running total is the
         ;; second element of the first row, or zero.
-        cur (if (and (erlang/is_list was) (not (empty? was)))
+        cur (if (and (ec.core.type/list? was) (not (empty? was)))
               (nth (to-list (first was)) 1)
               0)]
-    (erlang/apply :ets :insert (list t (tuple room (+ amount cur))))
+    (ec.runtime.invoke/apply :ets :insert (list t (tuple room (+ amount cur))))
     room))
 
 (defn charges []
   (let [t (proc/tid (ledger-open!))]
-    (sort (map (fn [r] (to-list r)) (erlang/apply :ets :tab2list (list t))))))
+    (sort (map (fn [r] (to-list r)) (ec.runtime.invoke/apply :ets :tab2list (list t))))))
 
 ;; ── 2. the front desk: one process, its own state, and a wake-up call ──
 ;;
@@ -202,7 +202,7 @@
 
     ;; Now kill the owner. This is the failure the heir exists for, and it is an
     ;; ordinary event: a clerk's process ends.
-    (erlang/exit (proc/owner LEDGER) :kill)
+    (ec.runtime.process/exit (proc/owner LEDGER) :kill)
     (Process/sleep 120)
     (say "after the owner is killed, the ledger is" (if (table/live? (ledger-open!)) "still live" "gone (bad)"))
     (check! (table/live? (ledger-open!)) "the ledger must survive its owner" {})

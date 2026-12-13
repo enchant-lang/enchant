@@ -6,7 +6,7 @@
            [proc.queue-family-root :as root] [reload.generation :as g]
            [reload :as reload] [reload.runtime :as runtime] [reload.execution :as execution] [env]))
 (defn setup []
- (let [path (fixture/directory) app (str "policy-compose-" (erlang/unique_integer (list :positive)))
+ (let [path (fixture/directory) app (str "policy-compose-" (ec.runtime.system/unique-id (list :positive)))
        graph (fixture/prepared path app (fixture/policy-plan))
        journal (d/connect-with (fjall/open (str path "/journal.fjall")))]
   (fixture/ready! graph journal) (fixture/install! graph) (g/with! graph migration/expand!)
@@ -39,10 +39,10 @@
    (finally (g/close! slot (g/selected slot)) (reload/set-enabled! enabled)))))
 (deftest copied-marker-and-genuine-sibling-execution-cannot-borrow-owner-custody
  (let [context (setup) graph (:graph context) journal (:journal context) called (atom 0)
-       parent (erlang/self) notice (erlang/make_ref)]
+       parent (ec.runtime.process/self) notice (ec.runtime.process/make-ref)]
   (is (= :known (reserved context
    (fn []
-    (let [ticket (Process/get :datom.conn/guard-reservation) token (env/capture) fake (erlang/make_ref)
+    (let [ticket (Process/get :datom.conn/guard-reservation) token (env/capture) fake (ec.runtime.process/make-ref)
           custody (root/evidence! graph)]
      (is (= parent (:owner custody)))
      (is (= :original-custodian (root/require-schema-phase! graph)))
@@ -58,8 +58,8 @@
      ;; or manufacture an entered one-shot schema phase for that worker.
      (spawn (fn []
       (env/bind token) (Process/put :datom.conn/guard-reservation ticket)
-      (erlang/send parent [:copied notice
-       {:owned? (execution/owned?) :scope (execution/graph-field 'scope) :pid (erlang/self)
+      (ec.runtime.process/send parent [:copied notice
+       {:owned? (execution/owned?) :scope (execution/graph-field 'scope) :pid (ec.runtime.process/self)
         :kind (fixture/kind (fn [] (migration/with-publication! (fn [] (swap! called inc)))))}])))
      (let [copied (receive [:copied id value] :when (= id notice) value (after 10000 :timeout))]
       (is (= true (:owned? copied)))
@@ -70,9 +70,9 @@
      (is (= custody (root/evidence! graph)))
      (spawn (fn []
       (Process/put :datom.conn/guard-reservation ticket)
-      (erlang/send parent [:sibling notice
+      (ec.runtime.process/send parent [:sibling notice
        (g/with! graph (fn []
-        {:owned? (execution/owned?) :scope (execution/graph-field 'scope) :pid (erlang/self)
+        {:owned? (execution/owned?) :scope (execution/graph-field 'scope) :pid (ec.runtime.process/self)
          :kind (fixture/kind (fn [] (migration/with-publication! (fn [] (swap! called inc)))))}))])))
      (let [sibling (receive [:sibling id value] :when (= id notice) value (after 10000 :timeout))]
       (is (= true (:owned? sibling)))

@@ -17,7 +17,7 @@
  (doseq [root ["../outside" "a/b" "a\\b" "a..b" "" "package.entry"]]
   (is (refused? (fn [] (package/closure "(ns package.entry)" [root]))))))
 (deftest closure-selects-the-requested-literate-namespace-and-shares-parsed-parts
- (let [root (str (System/tmp_dir!) "/package-literate-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/package-literate-" (ec.runtime.system/unique-id (list :positive)))
        document (str root "/package/actual.bl.md")]
   (try
    (File/mkdir_p! (Path/dirname document))
@@ -37,7 +37,7 @@
  (doseq [value [true 1 ""]]
   (is (refused? (fn [] (loading/validate {:package-env value}))))))
 (deftest immutable-package-validates-entry-runtime-and-every-byte
- (let [root (str (System/tmp_dir!) "/application-package-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/application-package-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") output (str root "/release") entry (str root "/main.bl")
        stale (str output ".building-1")
        program "(ns package.entry (:require [package.fixture]))"
@@ -76,7 +76,7 @@
   (list (tuple :stderr_to_stdout true)
         (tuple :env (cons (tuple "BL_DAEMON" "off") env)))))
 (deftest package-consumers-preserve-source-effects-across-fresh-vms
- (let [root (str (System/tmp_dir!) "/package-consumer-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/package-consumer-" (ec.runtime.system/unique-id (list :positive)))
        source (str root "/src") output (str root "/release") entry (str root "/main.bl")
        producer (str root "/producer.bl") consumer (str root "/consumer.bl") marker (str root "/effect")
        program "(ns package.consumer-entry (:require [package.consumer-leaf]))"]

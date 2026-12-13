@@ -5,9 +5,9 @@
            [datom :as d] [datom.conn :as dc] [datom.store :as ds]
            [datom.store-fjall :as fjall] [veritas.model :as vm]))
 (defn await! [predicate]
- (let [deadline (+ (erlang/monotonic_time :millisecond) 10000)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)
-   (when (>= (erlang/monotonic_time :millisecond) deadline)
+   (when (>= (ec.core.time/monotonic-time :millisecond) deadline)
     (throw (ex-info "Original capacity completion did not settle" {:kind :fixture-timeout})))
    (Process/sleep 2) (recur)))))
 (deftest completion-and-release-before-final-bind-recover-original-receipt-without-another-http-effect

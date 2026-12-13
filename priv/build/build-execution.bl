@@ -9,13 +9,13 @@
   [width action publish initial items ordered?]
   (when-not (and (int? width) (<= 1 width 128))
     (throw (ex-info "Build concurrency requires 1 <= jobs <= 128" {})))
-  (let [active (atom {}) owner (erlang/self) ticket (erlang/make_ref)
+  (let [active (atom {}) owner (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
         start! (fn [[index value]]
                  (let [task (BeamLisp.Refs/task_exec
                               (fn []
                                 (let [outcome (try [:ok (action value)]
                                                 (catch error [:error __EXCEPTION_KIND__ error __STACKTRACE__]))]
-                                  (erlang/send owner [:build-completed ticket index outcome])
+                                  (ec.runtime.process/send owner [:build-completed ticket index outcome])
                                   :ok)) :link)]
                    (swap! active assoc index task)))
         indexed (map-indexed (fn [index value] [index value]) items)]
@@ -40,7 +40,7 @@
               (Task/await task :infinity)
               (swap! active dissoc index)
               (if (= :error (first outcome))
-                (erlang/raise (second outcome) (nth outcome 2) (nth outcome 3))
+                (ec.core.condition/raise (second outcome) (nth outcome 2) (nth outcome 3))
                 (recur pending result (assoc ready index (second outcome)) next-index))))))
       (finally
         (doseq [[_ task] @active] (Task/shutdown task :brutal_kill))

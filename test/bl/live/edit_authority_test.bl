@@ -5,7 +5,7 @@
 (def ext (e/build [standard/package]))
 (def source (d/document "notes" [(d/block "a" "first") (d/block "b" "second")]))
 (deftest writer-authorization-durability-reopen-and-package-removal
-  (let [path (str (System/tmp_dir!) "/edit-authority-" (erlang/unique_integer (list :positive)))
+  (let [path (str (System/tmp_dir!) "/edit-authority-" (ec.runtime.system/unique-id (list :positive)))
         conn (datom/connect-with (fjall/open path) a/schema)
         proposal {:id "a1" :basis 0 :digest (p/digest ext) :op {:op "text/apply" :block "a" :from 0 :to 5 :id "mark" :function "text/bold" :args {}}}
         payload {:proposal proposal}]
@@ -32,7 +32,7 @@
             (is (= "client-outdated" (get-in (p/decide (e/build []) upgraded proposal) [:reply :reason])))))
         (finally (datom/close! reopened) (File/rm_rf! path))))))
 (deftest large-values-use-bounded-immutable-parts-and-publish-after-sync
-  (let [path (str (System/tmp_dir!) "/edit-large-" (erlang/unique_integer (list :positive)))
+  (let [path (str (System/tmp_dir!) "/edit-large-" (ec.runtime.system/unique-id (list :positive)))
         source (d/document "large" (mapv (fn [i] (d/block (str "b" i) (Base/encode64 (crypto/strong_rand_bytes 30000)))) (range 3)))
         conn (datom/connect-with (fjall/open path) a/schema)
         initial (p/authority ext source)
@@ -53,7 +53,7 @@
       (try (is (starts-with? (get-in (a/read-state (datom/db conn) "large") [:document :blocks 0 :text]) "!"))
         (finally (datom/close! conn) (File/rm_rf! path))))))
 (deftest prepared-authorities-compose-with-the-final-writer-without-tempid-collisions
- (let [path (str (System/tmp_dir!) "/edit-planned-" (erlang/unique_integer (list :positive)))
+ (let [path (str (System/tmp_dir!) "/edit-planned-" (ec.runtime.system/unique-id (list :positive)))
        conn (datom/connect-with (fjall/open path) (into a/schema [{:db/ident :fixture/id :db/valueType :db.type/string :db/unique :db.unique/identity}
                                                               {:db/ident :fixture/value :db/valueType :db.type/long}]))
        plan (a/initialization-plan ext source)]

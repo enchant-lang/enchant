@@ -17,11 +17,11 @@
  (let [graph (generation/prepare! {:sources {"rank.retention" "(ns rank.retention) (defn answer [] 42)"}})
        jobs (BeamLisp.Env/fetch_exact! "datom.query.rank-query" "jobs")
        worker (BeamLisp.Env/fetch_exact! "datom.query.rank-query" "run-worker")
-       ticket (erlang/make_ref) parent (erlang/self)
+       ticket (ec.runtime.process/make-ref) parent (ec.runtime.process/self)
        _ (jobs)
        pid (generation/with! graph (fn [] (spawn
               (fn []
-               (erlang/send parent [:rank-worker-context (execution/selected-graph-id)
+               (ec.runtime.process/send parent [:rank-worker-context (execution/selected-graph-id)
                                       (execution/graph-field 'scope)])
                (worker :lifetime-fixture nil nil ticket)))))]
   (try
@@ -33,13 +33,13 @@
     (is (seq (ets/match_object :beam_lisp_code_leases
                (tuple (tuple (get selected 0) pid :_) true)))))
    (is (= :waiting (:status (generation/retire! graph))))
-   (erlang/send pid [:rank-start (erlang/make_ref)])
+   (ec.runtime.process/send pid [:rank-start (ec.runtime.process/make-ref)])
    (Process/sleep 20)
    (is (Process/alive? pid))
    ;; Invalid build input is caught only AFTER the actual scheduler ticket is
    ;; published. Before it, no database operation is admitted at all.
-   (erlang/send pid [:rank-start ticket])
+   (ec.runtime.process/send pid [:rank-start ticket])
    (is (down! pid))
    (is (retired? graph))
    (is (empty? (ets/lookup rank/JOBS :lifetime-fixture)))
-   (finally (erlang/exit pid :kill) (generation/retire! graph)))))
+   (finally (ec.runtime.process/exit pid :kill) (generation/retire! graph)))))

@@ -7,7 +7,7 @@
            [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall] [test.support.source-fixtures :as fixtures]))
 (fixtures/effects!)
 (defn- root! []
- (let [path (str (System/get_env "HOME") "/tmp/retained-creator-" (erlang/unique_integer (list :positive)))]
+ (let [path (str (System/get_env "HOME") "/tmp/retained-creator-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! path) path))
 (defn- graph [root revision]
  (let [file (str root "/retained/creator.bl")
@@ -96,7 +96,7 @@
     (generation/retire! old) (generation/retire! other) (File/rm_rf! root)))))
 (deftest unregister-cancels-before-entry-but-accepted-work-keeps-creator-proof
  (let [root (root!) graph (graph root 6) cancelled (registered graph "retained.creator/factory")
-       blocked (registered graph "retained.creator/blocked") parent (erlang/self)
+       blocked (registered graph "retained.creator/blocked") parent (ec.runtime.process/self)
        inventory (generation/with! graph
                    #(callback/register!
                      (fn [connection]
@@ -114,7 +114,7 @@
     (try
      (callback/unregister! blocked)
      (is (= :waiting (:status (generation/retire! graph))))
-     (finally (erlang/send pid :finish)))
+     (finally (ec.runtime.process/send pid :finish)))
     (let [result (task/await work 10000) connection (:connection result)]
      ;; Retirement closes fresh roots; this pre-registered continuation keeps
      ;; the same admitted creator/inventory extent while accepted work drains.

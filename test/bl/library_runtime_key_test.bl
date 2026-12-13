@@ -19,9 +19,9 @@
  "The same BEAM with its attribute list replaced by `(edit attributes)`."
  [bytes edit]
  (let [chunks (elem (beam_lib/all_chunks bytes) 2)
-       attr (erlang/binary_to_list "Attr")
+       attr (ec.data.bytes/to-list "Attr")
        rebuilt (map (fn [chunk] (if (= attr (elem chunk 0))
-                                  (tuple attr (erlang/term_to_binary (edit (erlang/binary_to_term (elem chunk 1)))))
+                                  (tuple attr (ec.data.bytes/term-encode (edit (ec.data.bytes/term-decode (elem chunk 1)))))
                                   chunk)) chunks)]
   (elem (beam_lib/build_module (to-list rebuilt)) 1)))
 

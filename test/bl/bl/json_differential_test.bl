@@ -65,7 +65,7 @@
   (try {:ok (Jason/decode! text)} (catch e {:error (str e)})))
 
 (defn- oracle-otp [text]
-  (try {:ok (erlang/apply :json :decode (list text))} (catch e {:error (str e)})))
+  (try {:ok (ec.runtime.invoke/apply :json :decode (list text))} (catch e {:error (str e)})))
 
 ;; ── the corpus: JSON TEXT, none of it written by my encoder ─────────────────
 ;
@@ -97,11 +97,11 @@
       ; these bytes on the wire; they are not JSON, and OTP's lexer is the thing
       ; that decides so. Written as bytes because the point is that the CODEC
       ; sees them, not the reader of this file.
-      (list (erlang/list_to_binary (list 34 255 34))          ; a bare 0xFF byte
-            (erlang/list_to_binary (list 34 195 34))          ; a truncated 2-byte sequence
-            (erlang/list_to_binary (list 34 237 160 128 34))  ; a UTF-8-encoded SURROGATE (CESU-8)
-            (erlang/list_to_binary (list 34 192 175 34))      ; overlong encoding of "/"
-            (erlang/list_to_binary (list 34 226 130 34)))     ; a truncated 3-byte sequence
+      (list (ec.data.bytes/from-iolist (list 34 255 34))          ; a bare 0xFF byte
+            (ec.data.bytes/from-iolist (list 34 195 34))          ; a truncated 2-byte sequence
+            (ec.data.bytes/from-iolist (list 34 237 160 128 34))  ; a UTF-8-encoded SURROGATE (CESU-8)
+            (ec.data.bytes/from-iolist (list 34 192 175 34))      ; overlong encoding of "/"
+            (ec.data.bytes/from-iolist (list 34 226 130 34)))     ; a truncated 3-byte sequence
       )))
 
 ;; ── values, to drive the encoder side ────────────────────────────────────────
@@ -111,7 +111,7 @@
     (concat
       (list nil true false 0 1 -1 42 1.5 -0.0 0.1 1.0e22 123456789012345678901234567890
             "" "a" "with \"quotes\"" "with \\ backslash" "tab\there" "newline\nhere"
-            "héllo→" "😀" (erlang/list_to_binary (list 0)) "lead null"
+            "héllo→" "😀" (ec.data.bytes/from-iolist (list 0)) "lead null"
             :kw :ns/name (symbol "<=") (symbol "+")
             [] [1 2 3] (list) (list 1 2) (map inc (list 1 2)) (range 3)
             {} {"a" 1} {"b" 2 "a" 1} {:a 1} {1 "one"}
@@ -145,7 +145,7 @@
   ; through its callers. If either oracle changes this, the reason to own it
   ; should be re-derived rather than assumed.
   (is (nil? (Jason/decode! "null")))
-  (is (= :null (erlang/apply :json :decode (list "null"))) "OTP json answers the ATOM null")
+  (is (= :null (ec.runtime.invoke/apply :json :decode (list "null"))) "OTP json answers the ATOM null")
   (is (nil? (j/decode "null")) "bl.json answers nil, like Jason"))
 
 ;; ── 2. my bytes, parsed by parsers I did not write ───────────────────────────
@@ -192,7 +192,7 @@
   ; The failure mode this library exists to kill: the MCP transport caught an
   ; encoder refusal and wrote NO line, which a client cannot tell from a server
   ; still thinking. A refusal must be an ERROR CARRYING THE PATH.
-  (let [r (j/try-encode {"deep" [{"here" (erlang/self)}]})]
+  (let [r (j/try-encode {"deep" [{"here" (ec.runtime.process/self)}]})]
     (is (contains? r :error) "a pid is refused, not silently dropped")
     (is (includes? (:error r) "/deep/0/here") "and the message names where")))
 
@@ -213,13 +213,13 @@
         prefixes (reduce (fn [acc t]
                            (reduce (fn [a k] (conj a (subs t 0 k)))
                                    acc
-                                   (range 0 (erlang/byte_size t))))
+                                   (range 0 (ec.str/byte-size t))))
                          []
                          valid)]
     (is (= 21 (count valid)) "the corpus is the size this test was written against")
     ; the prefix count MUST equal the corpus's total byte length — self-checking,
     ; so a corpus change cannot silently shrink what this walks
-    (is (= (reduce (fn [a t] (+ a (erlang/byte_size t))) 0 valid)
+    (is (= (reduce (fn [a t] (+ a (ec.str/byte-size t))) 0 valid)
            (count prefixes))
         "every non-empty prefix of every document is walked")
     (reduce

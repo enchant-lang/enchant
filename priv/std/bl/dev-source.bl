@@ -33,7 +33,7 @@
 (defn inspect-source
   "Read and outline one source buffer. Tools share one exact parsed summary."
   [mode path src]
-  (when-not (and (string? src) (<= (erlang/byte_size src) max-bytes))
+  (when-not (and (string? src) (<= (ec.str/byte-size src) max-bytes))
     (throw (ex-info "Quick tools read at most 64 KiB from one source" {})))
   (let [digest (Base/encode16 (crypto/hash :sha256 src) (list (tuple :case :lower)))
         namespaces ["bl.dev-source" "reader" "reader-node" "diag"]]
@@ -56,7 +56,7 @@
   (let [bytes (File/open! path (list :read :binary) #(IO/binread % (inc max-bytes)))]
     (cond
       (= :eof bytes) ""
-      (not (and (string? bytes) (<= (erlang/byte_size bytes) max-bytes)))
+      (not (and (string? bytes) (<= (ec.str/byte-size bytes) max-bytes)))
       (throw (ex-info "Quick tools read at most 64 KiB from one source" {}))
       (String/starts_with? bytes "#!") (let [lines (String/split bytes "\n" (list (tuple :parts 2)))]
                                       (if (second lines) (str "\n" (second lines)) ""))
@@ -81,7 +81,7 @@
                       (swap! seen #(vec (remove (fn [item] (= relative (first item))) %))))))
                 {:status :checked})]
     (BeamLisp.ReloadWatcher/start_link
-      (u/kw [:name (tuple :global (tuple :dev-source (erlang/make_ref)))]
+      (u/kw [:name (tuple :global (tuple :dev-source (ec.runtime.process/make-ref)))]
             [:dirs (list directory)] [:on_save saved]))))
 
 (defn- show-summary [mode result]

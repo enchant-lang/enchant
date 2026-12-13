@@ -666,7 +666,7 @@
   "{:params [name…] :guard ANF|nil :body ANF} from a {:fixed arity fname cm}
    descriptor tuple."
   [tup]
-  (let [l (erlang/tuple_to_list tup)
+  (let [l (ec.core.tuple/to-list tup)
         cm (nth l 3)]
     {:params (into [] (map (fn [p] (:name p)) (:params cm)))
      :guard (:guard cm)

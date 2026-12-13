@@ -1,11 +1,11 @@
-//! `ec.bytes/pack` and `ec.bytes/unpack` — fixed-width little-endian struct
+//! `ec.data.bytes/pack` and `ec.data.bytes/unpack` — fixed-width little-endian struct
 //! packing, so Enchant can build and read C structs (KVM, virtio, ELF, cpio,
 //! EROFS) without a byte-at-a-time loop.
 //!
-//! (ec.bytes/pack [:u32 1 :u64 2 :bytes b :zero 16 :pad-to 64])
-//! (ec.bytes/unpack b 0 [:u32 :u64 4 :u16])  ; an integer skips that many bytes
+//! (ec.data.bytes/pack [:u32 1 :u64 2 :bytes b :zero 16 :pad-to 64])
+//! (ec.data.bytes/unpack b 0 [:u32 :u64 4 :u16])  ; an integer skips that many bytes
 //!   -> [u32 u64 u16]
-//! (ec.bytes/u32 b off) and friends read one little-endian field.
+//! (ec.data.bytes/u32 b off) and friends read one little-endian field.
 
 use crate::value::{atom_name, HeapPayload, Value};
 
@@ -59,15 +59,15 @@ fn bytes_of(v: &Value) -> Vec<u8> {
 
 pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let v = match name {
-        "ec.bytes/pack" => {
-            let spec = items(args.first().ok_or("ec.bytes/pack expects a field vector")?);
+        "ec.data.bytes/pack" => {
+            let spec = items(args.first().ok_or("ec.data.bytes/pack expects a field vector")?);
             let mut out: Vec<u8> = Vec::with_capacity(spec.len() * 4);
             let mut i = 0;
             while i < spec.len() {
-                let t = kw(&spec[i]).ok_or_else(|| format!("ec.bytes/pack: field {} is not a keyword", i))?;
-                let arg = spec.get(i + 1).ok_or_else(|| format!("ec.bytes/pack: :{} has no value", t))?;
+                let t = kw(&spec[i]).ok_or_else(|| format!("ec.data.bytes/pack: field {} is not a keyword", i))?;
+                let arg = spec.get(i + 1).ok_or_else(|| format!("ec.data.bytes/pack: :{} has no value", t))?;
                 if let Some(n) = width(&t) {
-                    let x = arg.as_int().ok_or_else(|| format!("ec.bytes/pack: :{} expects an integer", t))?;
+                    let x = arg.as_int().ok_or_else(|| format!("ec.data.bytes/pack: :{} expects an integer", t))?;
                     out.extend_from_slice(&(x as u64).to_le_bytes()[..n]);
                 } else {
                     match t.as_str() {
@@ -84,40 +84,40 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                             let n = out.len().div_ceil(a) * a;
                             out.resize(n, 0);
                         }
-                        _ => return Err(format!("ec.bytes/pack: unknown field type :{}", t)),
+                        _ => return Err(format!("ec.data.bytes/pack: unknown field type :{}", t)),
                     }
                 }
                 i += 2;
             }
             Value::bytes(&out)
         }
-        "ec.bytes/unpack" => {
-            let owned = bytes_of(args.first().ok_or("ec.bytes/unpack expects bytes")?);
+        "ec.data.bytes/unpack" => {
+            let owned = bytes_of(args.first().ok_or("ec.data.bytes/unpack expects bytes")?);
             let raw = &owned[..];
             let mut off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
-            let spec = items(args.get(2).ok_or("ec.bytes/unpack expects a field vector")?);
+            let spec = items(args.get(2).ok_or("ec.data.bytes/unpack expects a field vector")?);
             let mut out = Vec::with_capacity(spec.len());
             for f in spec {
                 if let Some(n) = f.as_int() {
                     off += n.max(0) as usize;
                     continue;
                 }
-                let t = kw(&f).ok_or("ec.bytes/unpack: fields are keywords or skip counts")?;
-                let n = width(&t).ok_or_else(|| format!("ec.bytes/unpack: unknown field type :{}", t))?;
+                let t = kw(&f).ok_or("ec.data.bytes/unpack: fields are keywords or skip counts")?;
+                let n = width(&t).ok_or_else(|| format!("ec.data.bytes/unpack: unknown field type :{}", t))?;
                 out.push(read_int(raw, off, n, t.starts_with('i'))?);
                 off += n;
             }
             Value::vec(out)
         }
         // Byte length of bytes or a string (count on a string counts characters).
-        "ec.bytes/size" => Value::int(bytes_of(args.first().ok_or("ec.bytes/size expects bytes")?).len() as i64),
+        "ec.data.bytes/size" => Value::int(bytes_of(args.first().ok_or("ec.data.bytes/size expects bytes")?).len() as i64),
         // UTF-8 decode (invalid sequences become U+FFFD).
-        "ec.bytes/to-string" => {
-            let raw = bytes_of(args.first().ok_or("ec.bytes/to-string expects bytes")?);
+        "ec.data.bytes/to-string" => {
+            let raw = bytes_of(args.first().ok_or("ec.data.bytes/to-string expects bytes")?);
             Value::string(&String::from_utf8_lossy(&raw))
         }
-        "ec.bytes/u8" | "ec.bytes/u16" | "ec.bytes/u32" | "ec.bytes/u64" | "ec.bytes/i32" | "ec.bytes/i64" => {
-            let t = &name["ec.bytes/".len()..];
+        "ec.data.bytes/u8" | "ec.data.bytes/u16" | "ec.data.bytes/u32" | "ec.data.bytes/u64" | "ec.data.bytes/i32" | "ec.data.bytes/i64" => {
+            let t = &name["ec.data.bytes/".len()..];
             let raw = bytes_of(args.first().ok_or_else(|| format!("{} expects bytes", name))?);
             let off = args.get(1).and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
             read_int(&raw, off, width(t).unwrap(), t.starts_with('i'))?
@@ -128,7 +128,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
 }
 
 fn read_int(raw: &[u8], off: usize, n: usize, signed: bool) -> Result<Value, String> {
-    let s = raw.get(off..off + n).ok_or_else(|| format!("ec.bytes: field at {}+{} beyond {} bytes", off, n, raw.len()))?;
+    let s = raw.get(off..off + n).ok_or_else(|| format!("ec.data.bytes: field at {}+{} beyond {} bytes", off, n, raw.len()))?;
     let mut b = [0u8; 8];
     b[..n].copy_from_slice(s);
     let mut x = u64::from_le_bytes(b) as i64;

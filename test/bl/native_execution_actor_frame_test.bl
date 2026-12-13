@@ -4,7 +4,7 @@
 (defn- graph [notify]
  (try (generation/prepare!
   {:application-id "native-actor-frame" :stable-namespaces #{"reload.execution"}
-   :native-modules #{(String/replace_prefix (Atom/to_string (elem (erlang/fun_info notify :module) 1)) "Elixir." "")}
+   :native-modules #{(String/replace_prefix (Atom/to_string (elem (ec.runtime.invoke/function-info notify :module) 1)) "Elixir." "")}
    :sources {"actor.frame"
     (str "(ns actor.frame (:require [reload.execution :as execution])) "
      "(defserver owner "
@@ -20,7 +20,7 @@
    (throw error))))
 
 (deftest actual-managed-actor-lifecycle-enters-native-frames
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        notify (fn [result]
                 (if (= :nested result)
                  (let [before (BeamLisp.Execution/observe)
@@ -29,7 +29,7 @@
                    {:before before :child (:value (BeamLisp.Execution/invoke! registration []))
                     :after (BeamLisp.Execution/observe)}
                    (finally (BeamLisp.Execution/close! registration))))
-                 (erlang/send parent (tuple :actor-frame-terminated result))))
+                 (ec.runtime.process/send parent (tuple :actor-frame-terminated result))))
        g (graph notify)
        pid (generation/invoke! g "actor.frame/start-owner" [notify])]
   (try

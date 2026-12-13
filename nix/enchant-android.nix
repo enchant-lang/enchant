@@ -18,7 +18,7 @@ let
       (root + "/native/datom_datalog/src")
       (root + "/native/datom_vector/Cargo.toml")
       (root + "/native/datom_vector/src")
-      (root + "/priv/std/ec/compat.ec")
+      (root + "/src/ec/compat.ec")
     ];
   };
   ndkBin = "${sdk}/libexec/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin";

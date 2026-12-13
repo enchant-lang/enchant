@@ -11,7 +11,7 @@
   (q/attach-store! srv c)
   (let [pid (runtime/start! handler)
         pending (q/enqueue! srv {:test/value 31} {:in [60 :seconds]})]
-   (erlang/apply :sys :get_state (list pid))
+   (ec.runtime.invoke/apply :sys :get_state (list pid))
    (dc/close! c)
    (let [replacement (dc/connect-with (fjall/open path) [])
          different (dc/connect-with (fjall/open (ds/fresh-path ".different-queue.fjall")) [])]
@@ -33,11 +33,11 @@
        (is (= true (runtime/ready? srv)))
        (is (= "rebind-generation" (:generation (runtime/status srv))))
        (finally (runtime/stop! srv))))
-     (erlang/register (q/op-name srv) (erlang/self))
+     (ec.runtime.process/register (q/op-name srv) (ec.runtime.process/self))
      (try
       (is (= :owner-transition-authority-required (:kind (runtime/stop! srv)))
           "a custom owner name never grants shared-runtime stop authority")
-      (finally (erlang/unregister (q/op-name srv))))
+      (finally (ec.runtime.process/unregister (q/op-name srv))))
      (finally
       (when (Process/alive? pid) (stop pid))
       (dc/close! replacement) (dc/close! different)))))))

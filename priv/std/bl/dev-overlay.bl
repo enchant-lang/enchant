@@ -75,11 +75,11 @@
    :directory, or nil."
   [path]
   (let [info (file/read_file_info path (list (tuple :time :posix)))]
-    (when (= :ok (erlang/element 1 info))
-      (let [r (erlang/element 2 info) type (erlang/element 3 r)]
+    (when (= :ok (ec.core.tuple/element-at-1 1 info))
+      (let [r (ec.core.tuple/element-at-1 2 info) type (ec.core.tuple/element-at-1 3 r)]
         (cond
-          (= :regular type) [(erlang/element 2 r) (erlang/element 12 r) (erlang/element 6 r) (erlang/element 7 r)
-                             (erlang/element 10 r)]
+          (= :regular type) [(ec.core.tuple/element-at-1 2 r) (ec.core.tuple/element-at-1 12 r) (ec.core.tuple/element-at-1 6 r) (ec.core.tuple/element-at-1 7 r)
+                             (ec.core.tuple/element-at-1 10 r)]
           (= :directory type) :directory
           :else nil)))))
 
@@ -89,7 +89,7 @@
    does."
   [root rel extensions depth out]
   (let [listed (file/list_dir (Path/join root rel))]
-    (if (or (> depth 32) (not= :ok (erlang/element 1 listed)))
+    (if (or (> depth 32) (not= :ok (ec.core.tuple/element-at-1 1 listed)))
       out
       (reduce
         (fn [out entry]
@@ -102,12 +102,12 @@
                   (= :directory s) (walk-sources root child extensions (inc depth) out)
                   (and s (some (fn [ext] (String/ends_with? name ext)) extensions)) (assoc out child s)
                   :else out)))))
-        out (erlang/element 2 listed)))))
+        out (ec.core.tuple/element-at-1 2 listed)))))
 
 (defn- same-bytes? [a b]
   (let [sa (File/stat a) sb (File/stat b)]
-    (and (= :ok (erlang/element 1 sa)) (= :ok (erlang/element 1 sb))
-         (= (:size (erlang/element 2 sa)) (:size (erlang/element 2 sb)))
+    (and (= :ok (ec.core.tuple/element-at-1 1 sa)) (= :ok (ec.core.tuple/element-at-1 1 sb))
+         (= (:size (ec.core.tuple/element-at-1 2 sa)) (:size (ec.core.tuple/element-at-1 2 sb)))
          (= (File/read! a) (File/read! b)))))
 
 (defn- digest [path] (crypto/hash :sha256 (File/read! path)))
@@ -128,7 +128,7 @@
    an earlier call) for files whose settled stamp has not moved. Returns
    [found seen']."
   [root sdk-priv policy seen]
-  (let [now (erlang/system_time :second)
+  (let [now (ec.core.time/system-time :second)
         prior (if (= sdk-priv (:sdk seen)) (:rows seen) {})
         files (reduce (fn [out dir] (walk-sources root dir (:extensions policy) 0 out))
                       {} (:roots policy))
@@ -210,10 +210,10 @@
       ;; The common case: one persistent_term read.
       (when (seq (:failed s)) (throw (blocking-error (:failed s))))
       (when-let [root (and generation
-                           (erlang/function_exported :Elixir.BeamLisp.Env :dev_sdk_overlay_root 0)
+                           (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :dev_sdk_overlay_root 0)
                            (BeamLisp.Env/dev_sdk_overlay_root))]
-        (erlang/apply :global :trans
-          (list (tuple :bl_dev_overlay (erlang/self))
+        (ec.runtime.invoke/apply :global :trans
+          (list (tuple :bl_dev_overlay (ec.runtime.process/self))
             (fn []
               (let [s (state)]
                 (if (= generation (:generation s))

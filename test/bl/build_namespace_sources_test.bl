@@ -80,14 +80,14 @@
         destination (str root "/precompiled.term")
         module :Elixir.BeamLisp.Ns.PackagedIndexFixture
         bytes "compiled-unit-bytes"
-        key (erlang/list_to_tuple (list "compiler" "source-closure"))]
+        key (ec.core.tuple/from-list (list "compiler" "source-closure"))]
     (File/mkdir_p! ebin)
     (try
       (File/write! (str ebin "/" (Atom/to_string module) ".beam") bytes)
       (is (= 1 (build/write-precompiled-index!
                  {"fixture.bl" {:key "compiler" :hash "source-closure" :modules [module]}}
                  ebin destination)))
-      (let [index (erlang/binary_to_term (File/read! destination) (list :safe))
+      (let [index (ec.data.bytes/term-decode (File/read! destination) (list :safe))
             unit (get (:entries index) key)]
         (is (= 1 (:version index)))
         (is (= (list (Atom/to_string module)) (:modules unit)))

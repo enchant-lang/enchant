@@ -2,9 +2,10 @@
 ;; Run tests directly via `./bin/ec test [subcommand]` (`./bin/ec test list`).
 
 {:name "enchant"
- :paths ["priv/boot" "priv/std" "priv/lib" "priv/enchant" "priv/compat" "examples"]
+ :paths ["src" "packages/datom/src" "packages/ui/src" "packages/auth/src" "priv/boot" "priv/std" "priv/lib" "priv/enchant" "priv/compat"]
  :aliases
- {:compat {:extra-paths ["test/fixtures/clojure-compat/clojure"
+ {:examples {:extra-paths ["examples"]}
+  :compat {:extra-paths ["test/fixtures/clojure-compat/clojure"
                          "test/fixtures/clojure-compat/jank-cts"]}
   :test   {:extra-paths ["test/ec"]}}
  :repl

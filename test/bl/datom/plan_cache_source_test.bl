@@ -15,13 +15,13 @@
 
 (defn fixture []
  (let [graph (g/prepare!
-              {:application-id (str "source-plan-cache-" (erlang/unique_integer (list :positive)))
+              {:application-id (str "source-plan-cache-" (ec.runtime.system/unique-id (list :positive)))
                :stable-namespaces #{"datom" "datom.query.engine"}
                :sources {"cache.source" SOURCE}})
        connection (d/connect [{:db/ident :fixture/value :db/valueType :db.type/string}])]
   (d/transact! connection [{:db/id -1 :fixture/value "accepted"}])
   {:graph graph :connection connection :database (d/db connection)
-   :prefix (str "?source-cache-" (erlang/unique_integer (list :positive)) "-")}))
+   :prefix (str "?source-cache-" (ec.runtime.system/unique-id (list :positive)) "-")}))
 
 (defn query [variable]
  [:find (symbol variable) :where ['_ :fixture/value (symbol variable)]])
@@ -57,7 +57,7 @@
    (is (= #{["accepted"]} (source-query f q)))
    (let [refusal (try
                    (g/invoke! (:graph f) "cache.source/callback"
-                    [(erlang/make_fun :erlang :send 2) (erlang/self)])
+                    [(ec.runtime.invoke/capture :erlang :send 2) (ec.runtime.process/self)])
                    nil (catch error (:original error)))]
     (is (= :source_native_target_refused refusal))
     (is (= :none (receive :plan-cache-callback-effect :unexpected (after 0 :none)))))

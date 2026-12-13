@@ -4,7 +4,7 @@
    or a web page takes — painted in the phone's WebView:
 
      (ns people.board
-       (:require [android.loom :refer [defloom]] [loom.ui :as ui]))
+       (:require [android.loom :refer [defloom]] [ui.controls :as ui]))
 
      (defn view [n] (ui/button {:on-click [:inc]} (str \"taps: \" n)))
      (defn on-event [n ev] (if (= ev [:inc]) (+ n 1) n))
@@ -34,7 +34,7 @@
 
    `js` reads the live page from anywhere — a test on the desk included:
      (android.loom/js \"document.querySelector('button').textContent\")"
-  (:require [loom.surface :as surface]
+  (:require [ui.surface :as surface]
             [android.screen]
             [android.app :as app]
             [android.ui :as ui]
@@ -81,19 +81,19 @@
     [(assoc lm :state s) (if js [[:eval js]] [])]))
 
 (defn- webview-message? [msg kind]
-  (and (erlang/is_tuple msg) (= 3 (erlang/tuple_size msg))
-       (= :webview (erlang/element 1 msg)) (= kind (erlang/element 2 msg))))
+  (and (ec.core.type/tuple? msg) (= 3 (ec.core.tuple/size msg))
+       (= :webview (ec.core.tuple/element-at-1 1 msg)) (= kind (ec.core.tuple/element-at-1 2 msg))))
 
 (defn- probe? [msg]
-  (and (erlang/is_tuple msg) (= 4 (erlang/tuple_size msg))
-       (= :loom_probe (erlang/element 1 msg))))
+  (and (ec.core.type/tuple? msg) (= 4 (ec.core.tuple/size msg))
+       (= :loom_probe (ec.core.tuple/element-at-1 1 msg))))
 
 (defn react
   "`[lm' actions]` for message `msg` on loom assigns `lm`."
   [spec lm msg]
   (cond
     (webview-message? msg :message)
-    (let [ev (surface/parse-event (erlang/element 3 msg))
+    (let [ev (surface/parse-event (ec.core.tuple/element-at-1 3 msg))
           r (surface/reserved ev)]
       (case (first r)
         :ready [lm [[:eval (surface/repaint-js (:view spec) (:state lm))]]]
@@ -103,12 +103,12 @@
                   (if from [[:reply from id (nth r 2)]] [])])
         (fold spec lm ev)))
 
-    (webview-message? msg :blocked) [lm [[:open (erlang/element 3 msg)]]]
+    (webview-message? msg :blocked) [lm [[:open (ec.core.tuple/element-at-1 3 msg)]]]
 
     (probe? msg)
-    (let [from (erlang/element 2 msg) id (erlang/element 3 msg)]
+    (let [from (ec.core.tuple/element-at-1 2 msg) id (ec.core.tuple/element-at-1 3 msg)]
       [(assoc lm :pending (assoc (:pending lm) id from))
-       [[:eval (surface/probe-js id (erlang/element 4 msg))]]])
+       [[:eval (surface/probe-js id (ec.core.tuple/element-at-1 4 msg))]]])
 
     :else (fold spec lm msg)))
 
@@ -129,7 +129,7 @@
 (defn- run! [action]
   (case (first action)
     :eval (eval-js! (nth action 1))
-    :reply (erlang/send (nth action 1) [:loom/reply (nth action 2) (nth action 3)])
+    :reply (ec.runtime.process/send (nth action 1) [:loom/reply (nth action 2) (nth action 3)])
     :open (try (open-url! (nth action 1)) (catch _ nil))
     nil))
 
@@ -165,7 +165,7 @@
 (defn emit!
   "Fold `ev` into the loom screen in front, as if the page had sent it."
   [ev]
-  (erlang/send :mob_screen ev)
+  (ec.runtime.process/send :mob_screen ev)
   :ok)
 
 (defn js
@@ -176,8 +176,8 @@
    5000)."
   ([expr] (js expr 5000))
   ([expr ms]
-   (let [id (erlang/unique_integer (list :positive))]
-     (erlang/send :mob_screen (tuple :loom_probe (erlang/self) id expr))
+   (let [id (ec.runtime.system/unique-id (list :positive))]
+     (ec.runtime.process/send :mob_screen (tuple :loom_probe (ec.runtime.process/self) id expr))
      ;; `receive` rebinds: `got` is compared, not matched, so a stale reply
      ;; for an earlier probe that timed out stays in the mailbox
      (receive
@@ -190,4 +190,4 @@
 (defn state
   "The state of the loom screen in front."
   []
-  (:state (:loom (app/assigns (Mob.Screen/get_socket (erlang/whereis :mob_screen))))))
+  (:state (:loom (app/assigns (Mob.Screen/get_socket (ec.runtime.process/lookup :mob_screen))))))

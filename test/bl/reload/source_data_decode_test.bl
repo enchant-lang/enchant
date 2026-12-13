@@ -18,25 +18,25 @@
  (let [generation (fixture)
        data {:tuple (tuple :ok (list 1 2)) :date (Date/from_iso8601! "2026-10-16")
              :plain [1 "two" false nil]}
-       bytes (erlang/term_to_binary data)]
+       bytes (ec.data.bytes/term-encode data)]
   (try
    (is (= data (g/invoke! generation "data.decode.app/decode" [bytes])))
    (is (= data (g/invoke! generation "data.decode.app/slot" [bytes])))
    (is (= data (g/invoke! generation "data.decode.app/value" [(codec/encode data)])))
    (is (= {:ok (tuple :control "id" :status)}
-          (g/invoke! generation "data.decode.app/frame" [(erlang/term_to_binary (tuple :bl 1 :control "id" :status))])))
+          (g/invoke! generation "data.decode.app/frame" [(ec.data.bytes/term-encode (tuple :bl 1 :control "id" :status))])))
    (is (= false (BeamLisp.Env/source_execution_active?)))
    (finally (g/retire! generation)))))
 
 (deftest actual-source-refuses-runtime-etf-tags-before-returning-any-value
  (let [generation (fixture) port (first (erlang/ports))
-       values [(erlang/self) (erlang/make_ref) (fn [] :function)
-               (erlang/make_fun :erlang :abs 1) port]
-       compressed (erlang/term_to_binary (String/duplicate "x" 4096) (list :compressed))]
+       values [(ec.runtime.process/self) (ec.runtime.process/make-ref) (fn [] :function)
+               (ec.runtime.invoke/capture :erlang :abs 1) port]
+       compressed (ec.data.bytes/term-encode (String/duplicate "x" 4096) (list :compressed))]
   (try
-   (is (erlang/is_port port))
+   (is (ec.core.type/port? port))
    (doseq [value values]
-    (let [bytes (erlang/term_to_binary {:nested (tuple :data (list value))})]
+    (let [bytes (ec.data.bytes/term-encode {:nested (tuple :data (list value))})]
      (is (= :unsafe-external-data
             (unsafe-kind #(g/invoke! generation "data.decode.app/decode" [bytes]))))
      (is (= :unsafe-external-data
@@ -44,13 +44,13 @@
    (is (= :unsafe-external-data
           (unsafe-kind #(g/invoke! generation "data.decode.app/decode" [compressed]))))
    (is (= {:error :malformed}
-          (g/invoke! generation "data.decode.app/frame" [(erlang/term_to_binary (tuple :bl 1 :heartbeat (erlang/self)))])))
+          (g/invoke! generation "data.decode.app/frame" [(ec.data.bytes/term-encode (tuple :bl 1 :heartbeat (ec.runtime.process/self)))])))
    (is (= false (BeamLisp.Env/source_execution_active?)))
    (finally (g/retire! generation)))))
 
 (deftest trusted-native-decoder-keeps-compression-function-and-options-abi
- (let [value (String/duplicate "x" 4096) compressed (erlang/term_to_binary value (list :compressed))
-       f (fn [] :native-function) encoded (erlang/term_to_binary f)]
+ (let [value (String/duplicate "x" 4096) compressed (ec.data.bytes/term-encode value (list :compressed))
+       f (fn [] :native-function) encoded (ec.data.bytes/term-encode f)]
   (is (= value (BeamLisp.Env/decode_data_term! compressed)))
   (is (= f (BeamLisp.Env/decode_data_term! encoded)))
   (is (= f (BeamLisp.Env/decode_data_term! encoded (list :safe))))

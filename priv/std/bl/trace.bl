@@ -30,24 +30,24 @@
   [v]
   (cond
     (nil? v) nil
-    (erlang/is_binary v) v
-    (erlang/is_list v) (erlang/list_to_binary v)
-    (erlang/is_atom v) (erlang/atom_to_binary v)
+    (ec.core.type/binary? v) v
+    (ec.core.type/list? v) (ec.data.bytes/from-iolist v)
+    (ec.core.type/atom? v) (ec.data.convert/atom-to-string v)
     :else (str v)))
 
 (defn- starts-with? [s pre]
-  (let [n (erlang/byte_size s) m (erlang/byte_size pre)]
-    (if (erlang/< n m) false
-        (= (erlang/binary_part s 0 m) pre))))
+  (let [n (ec.str/byte-size s) m (ec.str/byte-size pre)]
+    (if (ec.core.compare/< n m) false
+        (= (ec.str/binary-part s 0 m) pre))))
 
 (defn- ends-with? [s suf]
-  (let [n (erlang/byte_size s) m (erlang/byte_size suf)]
-    (if (erlang/< n m) false
-        (= (erlang/binary_part s (erlang/- n m) m) suf))))
+  (let [n (ec.str/byte-size s) m (ec.str/byte-size suf)]
+    (if (ec.core.compare/< n m) false
+        (= (ec.str/binary-part s (ec.core.number/- n m) m) suf))))
 
 (defn- drop-suffix [s suf]
   (if (ends-with? s suf)
-    (erlang/binary_part s 0 (erlang/- (erlang/byte_size s) (erlang/byte_size suf)))
+    (ec.str/binary-part s 0 (ec.core.number/- (ec.str/byte-size s) (ec.str/byte-size suf)))
     s))
 
 (defn- after-marker
@@ -67,8 +67,8 @@
                         (cons (+ c 32) (if (empty? acc) acc (cons 45 acc)))
                         (cons c acc)))
                     (list)
-                    (erlang/binary_to_list seg))]
-    (erlang/list_to_binary (reverse out))))
+                    (ec.data.bytes/to-list seg))]
+    (ec.data.bytes/from-iolist (reverse out))))
 
 (defn- root-and-rel
   "`[root rel]` for a frame path that sits under a source root, else nil. The
@@ -137,12 +137,12 @@
   "A frame's `[file line]`. The BEAM spells the location as a keyword list; a
    BIF frame carries no file, and a frame with no position carries nothing."
   [f]
-  (let [loc (erlang/element 4 f)]
+  (let [loc (ec.core.tuple/element-at-1 4 f)]
     (cond
-      (erlang/is_list loc)
+      (ec.core.type/list? loc)
         (list (as-string (proplists/get_value :file loc nil))
               (proplists/get_value :line loc nil))
-      (erlang/is_map loc)
+      (ec.core.type/map? loc)
         (list (as-string (maps/get loc :file nil)) (maps/get loc :line nil))
       :else (list nil nil))))
 
@@ -155,14 +155,14 @@
    when the frame names no beam-lisp namespace, which the renderer prints as the
    function alone."
   [f]
-  (let [module (erlang/element 1 f)
-        slot (erlang/element 3 f)
+  (let [module (ec.core.tuple/element-at-1 1 f)
+        slot (ec.core.tuple/element-at-1 3 f)
         loc (frame-location f)
         shown (path-of-file (first loc))]
     {:module module
-     :fn (as-string (erlang/element 2 f))
-     :arity (if (erlang/is_integer slot) slot nil)
-     :args (if (erlang/is_integer slot) nil slot)
+     :fn (as-string (ec.core.tuple/element-at-1 2 f))
+     :arity (if (ec.core.type/integer? slot) slot nil)
+     :args (if (ec.core.type/integer? slot) nil slot)
      :file shown
      :line (second loc)
      :ns (or (ns-of-file shown) (module-ns module))}))
@@ -181,6 +181,6 @@
   "A caught exception's frame list as beam-lisp text, one frame per line; an
    empty string when there is nothing to say."
   [frames]
-  (if (or (nil? frames) (not (erlang/is_list frames)) (empty? frames))
+  (if (or (nil? frames) (not (ec.core.type/list? frames)) (empty? frames))
     ""
     (join "\n" (map render-frame (map frame->bl (to-list frames))))))

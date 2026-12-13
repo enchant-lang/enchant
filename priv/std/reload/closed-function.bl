@@ -28,14 +28,14 @@
   (let [[_ fixed variadic] (:elems node)]
    (when-not (= :map (:op fixed)) (refuse! :unproved-function-constructor))
    (let [arities (mapv (fn [[key value]]
-                        (when-not (and (= :lit (:op key)) (erlang/is_integer (:val key))
+                        (when-not (and (= :lit (:op key)) (ec.core.type/integer? (:val key))
                                        (<= 0 (:val key) 255) (= (:val key) (function-arity value)))
                          (refuse! :unproved-function-constructor)) (:val key)) (:pairs fixed))
          minimum (when-not (and (= :lit (:op variadic)) (nil? (:val variadic)))
                    (when-not (and (= :tuple (:op variadic)) (= 2 (count (:elems variadic))))
                     (refuse! :unproved-function-constructor))
                    (let [[key value] (:elems variadic)]
-                    (when-not (and (= :lit (:op key)) (erlang/is_integer (:val key))
+                    (when-not (and (= :lit (:op key)) (ec.core.type/integer? (:val key))
                                    (<= 0 (:val key) 254) (= (inc (:val key)) (function-arity value)))
                      (refuse! :unproved-function-constructor)) (:val key)))]
     (when-not (= (count arities) (count (set arities))) (refuse! :duplicate-callable-arm))
@@ -86,7 +86,7 @@
   (prove-closed! expression)
   (let [fixed (mapv
                (fn [arity]
-                (let [fname (erlang/binary_to_atom name)
+                (let [fname (ec.data.convert/string-to-atom name)
                       names (mapv #(str "declared_argument_" %) (range arity))
                       params (to-list (mapv #(hash-map :pop :pvar :name %) names))
                       args (to-list (mapv #(hash-map :op :var :name % :ann {}) names))]
@@ -96,7 +96,7 @@
                (sort (:arities signature)))
         variadic (when (some? (:variadic-min signature))
                   (let [minimum (:variadic-min signature)
-                        fname (erlang/binary_to_atom (str name "__bl_v"))
+                        fname (ec.data.convert/string-to-atom (str name "__bl_v"))
                         names (mapv #(str "declared_argument_" %) (range minimum))
                         rest-name "declared_remaining_arguments"
                         params (to-list (mapv #(hash-map :pop :pvar :name %) (conj names rest-name)))

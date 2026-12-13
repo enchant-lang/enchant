@@ -44,7 +44,7 @@
 (println (str "now:    " (pr-str (set @seen))))
 
 (println "")
-(println (str "the worker was never restarted: " (pr-str (erlang/is_process_alive worker))))
+(println (str "the worker was never restarted: " (pr-str (ec.runtime.process/alive? worker))))
 (println "it simply started seeing the new definition.")
 
-(erlang/exit worker :kill)
+(ec.runtime.process/exit worker :kill)

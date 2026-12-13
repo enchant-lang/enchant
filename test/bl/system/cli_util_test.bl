@@ -37,7 +37,7 @@
 ; ── expand-targets: PATH arguments → the sources to act on ────────────
 
 (defn- tmp-root []
-  (str (System/tmp_dir!) "/bl_cli_util_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_cli_util_" (ec.runtime.system/unique-id (list :positive))))
 
 (deftest source-file?-knows-the-loader-extensions
   (is (u/source-file? "a.bl"))

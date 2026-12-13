@@ -2,7 +2,7 @@
 //!
 //! Boots REAL `priv/boot/core.bl` (103 KB, 206 real Enchant definitions & macros!)
 //! inside `enchant-native` and verifies **20 Semantic & Compiler Parity Gates**:
-//!   1–14: Core language parity + live OTP 29 BEAM execution
+//!   1–14: Core language parity + native execution
 //!   15:   `defprotocol` + `defrecord` + inline impl + `extend-type`
 //!   16:   Full transducers (`transduce` + `comp` + `filter` + `map` + `take` + `reduced`)
 //!   17:   3-arity `(into [] xform coll)` via booted `core.bl`
@@ -10,15 +10,12 @@
 //!   19:   Option C x86_64 Dynamic NaN-Boxed Copy-and-Patch stencils (vec, CHAMP map, closure, div0)
 //!   20:   Real `aarch64` (ARM64) Copy-and-Patch stencil codegen & `BL rel26` verification
 
-use crate::anf::{AnfArena, Compiler};
-use crate::etf_cerl::EtfCoreEmitter;
 use crate::literate::load_source_bytes;
 use crate::macro_eval::EvalRuntime;
 use crate::mem::MemStats;
 use crate::reader::{Reader, ReaderArena};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
 pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
@@ -66,6 +63,10 @@ pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
     if skipped > 0 {
         println!("  Note: {} forms skipped ({:?})", skipped, skip_reasons);
     }
+
+    // Exercise the same macro environment as run, eval and installed images.
+    let mut rt = EvalRuntime::new(true);
+    rt.boot_standard_env(core_bl_path)?;
 
     fn run_gate(rt: &mut EvalRuntime, name: &str, code: &str, expected: &str) -> Result<(), String> {
         let val = rt.eval_source(code.as_bytes())?;
@@ -170,42 +171,13 @@ pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
         "[27 120]",
     )?;
 
-    // 14. End-to-End: Expand a real .ec module using REAL booted `core.bl` macros -> Flat ANF -> Binary ETF cerl -> LIVE OTP 29 BEAM!
-    let ec_prog = br#"
-(ns track2.booted-macro-beam)
-(defn score [x]
-  (when (> x 0)
-    (cond
-      (< x 10) (+ x 100)
-      :else (* x 2))))
-"#;
-    let mut ra2 = ReaderArena::new();
-    let f2 = Reader::read_all(ec_prog, &mut ra2).map_err(|e| e.msg)?;
-    let exp2 = rt.expand_unit_macros(ec_prog, &mut ra2, &f2)?;
-    let mut aa2 = AnfArena::new();
-    let u2 = Compiler::compile_unit(ec_prog, &ra2, &exp2, &mut aa2);
-    let etf = EtfCoreEmitter::emit_unit_etf(&aa2, &u2, "ec_track2_core_macro");
-    let etf_path = Path::new("/tmp/ec_track2_core_macro.core.etf");
-    fs::write(etf_path, &etf).map_err(|e| e.to_string())?;
-
-    let erl_bin = "/nix/store/n849kp6a9lac3shjw3ycdl1b4sl1kw0l-erlang-29.0.1/bin/erl";
-    if Path::new(erl_bin).exists() {
-        let code = r#"
-            {ok, B} = file:read_file("/tmp/ec_track2_core_macro.core.etf"),
-            C = erlang:binary_to_term(B),
-            {ok, ec_track2_core_macro, Beam} = compile:forms(C, [from_core, binary]),
-            {module, ec_track2_core_macro} = code:load_binary(ec_track2_core_macro, "ec_track2_core_macro.beam", Beam),
-            io:format("TRACK2_OTP29 ~p ~p ~p~n", [ec_track2_core_macro:score(5), ec_track2_core_macro:score(25), ec_track2_core_macro:score(-1)]),
-            init:stop().
-        "#;
-        let out = Command::new(erl_bin).args(["-noshell", "-eval", code]).output().map_err(|e| e.to_string())?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s != "TRACK2_OTP29 105 50 nil" {
-            return Err(format!("Gate 14 OTP 29 mismatch: stdout={} stderr={}", s, String::from_utf8_lossy(&out.stderr)));
-        }
-        let _ = fs::remove_file(etf_path);
-        println!("  [PASS] {:<48} => {} (LIVE OTP 29.0.1 BEAM!)", "14. Booted core.bl macros -> ETF -> OTP 29", s);
-    }
+    run_gate(
+        &mut rt,
+        "14. Native macro expansion and branch execution",
+        "(let [score (fn [x] (when (> x 0) (cond (< x 10) (+ x 100) :else (* x 2))))]
+           [(score 5) (score 25) (score -1)])",
+        "[105 50 nil]",
+    )?;
 
     // 15. Protocols & Records (`defprotocol` + `defrecord` inline impl + `extend-type`)
     run_gate(
@@ -237,9 +209,11 @@ pub fn cmd_boot_core(core_bl_path: &Path) -> Result<(), String> {
     )?;
 
     // 18. Cross-file `(require '[demo.ext :as ext :refer [triple]])` from a real `.ec` module on disk
-    let tmp_ns_root = Path::new("/tmp/enchant_require_test");
+    let tmp_ns_root = std::env::temp_dir().join(format!("enchant-require-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&tmp_ns_root).map_err(|e| e.to_string())?;
     let demo_dir = tmp_ns_root.join("demo");
-    let _ = fs::create_dir_all(&demo_dir);
+    fs::create_dir(&demo_dir).map_err(|e| e.to_string())?;
     fs::write(
         demo_dir.join("ext.ec"),
         "(ns demo.ext)\n(defn add10 [x] (+ x 10))\n(defn triple [x] (* x 3))\n",

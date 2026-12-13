@@ -13,7 +13,7 @@
                                     :migration/grows GROW}}]})
 (defn kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn directory []
- (let [path (str (System/get_env "HOME") "/tmp/dynamic-policy-native-" (erlang/unique_integer (list :positive)))]
+ (let [path (str (System/get_env "HOME") "/tmp/dynamic-policy-native-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! path) path))
 (defn prepared [path app plan]
  (g/prepare! {:application-id app :sources {"phase.fixture"

@@ -38,9 +38,9 @@
     (let [out (tmp-dir)
           _ (File/write! (str out "/beam.out") (beam-lines))
           r (js/build! "diff.corpus" {:paths (list dir) :out out})
-          [jsout jcode] (u/to-list (erlang/tuple_to_list (System/cmd "node" (u/to-list [(str dir "/js-side.mjs") out]))))
+          [jsout jcode] (u/to-list (ec.core.tuple/to-list (System/cmd "node" (u/to-list [(str dir "/js-side.mjs") out]))))
           _ (File/write! (str out "/js.out") jsout)
-          [report code] (u/to-list (erlang/tuple_to_list (System/cmd "node" (u/to-list [(str dir "/compare.mjs") (str out "/beam.out") (str out "/js.out")]))))]
+          [report code] (u/to-list (ec.core.tuple/to-list (System/cmd "node" (u/to-list [(str dir "/compare.mjs") (str out "/beam.out") (str out "/js.out")]))))]
       (is (contains? (set (:modules r)) "rt") "rt is a compiled namespace of the build")
       (is (contains? (set (:modules r)) "core") "core is a compiled namespace of the build")
       (is (not (File/exists? (str out "/core.mjs"))) "no hand-written core.mjs is copied beside the runtime")
@@ -64,10 +64,10 @@
           src (BeamLisp.Ns.Js.Build/core-links-module core leaves)
           linked (set (keep (fn [nm]
                               (let [l (try (BeamLisp.Env/link "core" nm) (catch e :error))]
-                                (when (and (erlang/is_tuple l) (= :ok (erlang/element 1 l))) nm)))
+                                (when (and (ec.core.type/tuple? l) (= :ok (ec.core.tuple/element-at-1 1 l))) nm)))
                             (sort (concat core ["+" "-" "*" "/" "<" ">" "<=" ">=" "==" "="]))))
           link-rows (re-seq #"\n  \[\"([^\"]+)\", R\.tup\(\[R\.kw\(\"([^\"]+)\"\)," src)
-          rest-rows (map (fn [[_ m f a]] [m f (erlang/binary_to_integer a)])
+          rest-rows (map (fn [[_ m f a]] [m f (ec.data.convert/parse-integer a)])
                          (re-seq #"\n  \[\"([^\"]+)\", \"([^\"]+)\", (\d+)\]" src))]
       (is (< 50 (count link-rows)) "LINKS has rows")
       (is (= linked (set (map second link-rows))) "LINKS names are the live core links")
@@ -84,25 +84,25 @@
       ; erlang/== is the BEAM's TERM equality, never core `=`
       (is (contains? leaves "erlang/==/2") "erlang/== has its own leaf")
       (is (= [:leaf "erlang/==/2"] (BeamLisp.Ns.Js.Build/remote-link
-                                     (erlang/binary_to_atom "erlang")
-                                     (erlang/binary_to_atom "==")
+                                     (ec.data.convert/string-to-atom "erlang")
+                                     (ec.data.convert/string-to-atom "==")
                                      2 leaves))
           "the one rule sends erlang/== to its term-equality leaf")
-      (is (erlang/== false (erlang/== [1] (list 1))) "[1] == (1) is false on the BEAM")
-      (is (erlang/== true (= [1] (list 1))) "[1] = (1) is true: BL `=` is sequential equality")
+      (is (ec.core.compare/equivalent? false (ec.core.compare/equivalent? [1] (list 1))) "[1] == (1) is false on the BEAM")
+      (is (ec.core.compare/equivalent? true (= [1] (list 1))) "[1] = (1) is true: BL `=` is sequential equality")
       ; every runtime leaf key is a static leaf: the two linkers share one table
       (doseq [k leaves]
         (let [i (last-index-of k "/") j (index-of k "/")]
           (is (= [:leaf k] (BeamLisp.Ns.Js.Build/remote-link
-                             (erlang/binary_to_atom (subs k 0 j))
-                             (erlang/binary_to_atom (subs k (inc j) i))
-                             (erlang/binary_to_integer (subs k (inc i)))
+                             (ec.data.convert/string-to-atom (subs k 0 j))
+                             (ec.data.convert/string-to-atom (subs k (inc j) i))
+                             (ec.data.convert/parse-integer (subs k (inc i)))
                              leaves))
               (str "runtime leaf " k " is not a static leaf"))))
       ; a compiled-namespace name is resolved by the module table, never a port
       (is (nil? (BeamLisp.Ns.Js.Build/remote-link
-                  (erlang/binary_to_atom "Elixir.BeamLisp.Ns.Core")
-                  (erlang/binary_to_atom "map")
+                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Core")
+                  (ec.data.convert/string-to-atom "map")
                   2 leaves))
           "a compiled-core name is not a leaf port")
       (is (nil? (index-of src "OPS")) "the generated module carries no core-key port table"))))
@@ -118,8 +118,8 @@
 (defn- reader-canon [x]
   (cond
     (nil? x) "nil"
-    (erlang/is_tuple x) (str "{" (join " " (map reader-canon (erlang/tuple_to_list x))) "}")
-    (erlang/is_list x) (str "(" (join " " (map reader-canon x)) ")")
+    (ec.core.type/tuple? x) (str "{" (join " " (map reader-canon (ec.core.tuple/to-list x))) "}")
+    (ec.core.type/list? x) (str "(" (join " " (map reader-canon x)) ")")
     (vector? x) (str "[" (join " " (map reader-canon x)) "]")
     (map? x) (str "{" (join ", " (sort (map (fn [[k v]] (str (reader-canon k) " " (reader-canon v))) x))) "}")
     (string? x) (str "\"" (join "," (map str (unicode/characters_to_list x))) "\"")
@@ -134,7 +134,7 @@
           _ (js/build! "reader" {:paths (list) :out out})
           beam (join "\n" (map (fn [p] (str p "\t" (reader-canon (BeamLisp.Ns.Reader/read_all (File/read! p))))) files))
           _ (File/write! (str out "/beam.out") beam)
-          [jsout jcode] (u/to-list (erlang/tuple_to_list
+          [jsout jcode] (u/to-list (ec.core.tuple/to-list
                                      (System/cmd "node" (u/to-list (concat ["test/js/reader/js-side.mjs" out] files)))))
           _ (File/write! (str out "/js.out") jsout)]
       (is (= 0 jcode) jsout)
@@ -144,7 +144,7 @@
             (when (not= a b)
               (let [off (binary/longest_common_prefix (list a b))
                     start (max 0 (- off 60))
-                    cut (fn [s] (erlang/binary_part s start (min 180 (- (erlang/byte_size s) start))))]
+                    cut (fn [s] (ec.str/binary-part s start (min 180 (- (ec.str/byte-size s) start))))]
                 (println (str "reader mismatch at byte " off "\nBEAM: " (cut a) "\nJS:   " (cut b)))))))
         (is (= beam got) "every file reads to the same forms"))
       (File/rm_rf! out))))
@@ -161,7 +161,7 @@
                  (str i "\t"
                       (try (let [v (BeamLisp.Compiler/eval_form f (BeamLisp.Compiler/new_env "eval-user"))]
                              (cond (fn? v) "#fn"
-                                   (and (erlang/is_tuple v) (= :$macro (erlang/element 1 v))) "#macro"
+                                   (and (ec.core.type/tuple? v) (= :$macro (ec.core.tuple/element-at-1 1 v))) "#macro"
                                    :else (pr-str v)))
                            (catch e (str "#error " (ex-message e))))))
                (BeamLisp.Ns.Reader/read_string (File/read! corpus) "corpus"))))
@@ -178,9 +178,9 @@
                                   :stub "lower" :with "reader" :host "run"})]
       (doseq [corpus ["test/js/eval/corpus.bl" "test/js/eval/lazy.bl" "test/js/eval/leaves.bl"]]
         (let [_ (File/write! (str out "/beam.out") (beam-eval-lines corpus))
-              [jsout jcode] (u/to-list (erlang/tuple_to_list (System/cmd "node" (u/to-list ["test/js/eval/js-side.mjs" out corpus "."]))))
+              [jsout jcode] (u/to-list (ec.core.tuple/to-list (System/cmd "node" (u/to-list ["test/js/eval/js-side.mjs" out corpus "."]))))
               _ (File/write! (str out "/js.out") jsout)
-              [report code] (u/to-list (erlang/tuple_to_list (System/cmd "node" (u/to-list ["test/js/diff/compare.mjs" (str out "/beam.out") (str out "/js.out")]))))]
+              [report code] (u/to-list (ec.core.tuple/to-list (System/cmd "node" (u/to-list ["test/js/diff/compare.mjs" (str out "/beam.out") (str out "/js.out")]))))]
           (is (= 0 jcode) (str corpus ": " jsout))
           (is (= 0 code) (str corpus ": " report))))
       (File/rm_rf! out))))

@@ -160,7 +160,7 @@ impl FactTable {
 ///   ==>
 /// `(loop [ys xs total init]
 ///    (if (empty? ys) total
-///      (recur (erlang/tl ys) (+ total (let [x (erlang/hd ys)] body)))))`
+///      (recur (ec.core.seq/rest ys) (+ total (let [x (ec.core.seq/first ys)] body)))))`
 fn try_fuse_reduce_mapv(arena: &mut AnfArena, node_id: NodeId) -> Option<(NodeId, u16)> {
     let span = arena.span(node_id);
     let AnfNode::Call {
@@ -235,22 +235,22 @@ fn try_fuse_reduce_mapv(arena: &mut AnfArena, node_id: NodeId) -> Option<(NodeId
     let (ec_s, ec_l) = arena.push_children(&[ys_var]);
     let is_empty = arena.push(AnfNode::Call { callee: empty_g, args_start: ec_s, args_len: ec_l }, span);
 
-    // (erlang/hd ys) and (erlang/tl ys)
-    let erl = arena.intern_sym("erlang");
-    let hd_s = arena.intern_sym("hd");
-    let tl_s = arena.intern_sym("tl");
+    // (ec.core.seq/first ys) and (ec.core.seq/rest ys)
+    let seq = arena.intern_sym("ec.core.seq");
+    let hd_s = arena.intern_sym("first");
+    let tl_s = arena.intern_sym("rest");
     let (h_s, h_l) = arena.push_children(&[ys_var]);
     let hd_call = arena.push(
-        AnfNode::Remote { mod_sym: erl, fun_sym: hd_s, args_start: h_s, args_len: h_l },
+        AnfNode::Remote { mod_sym: seq, fun_sym: hd_s, args_start: h_s, args_len: h_l },
         span,
     );
     let (t_s, t_l) = arena.push_children(&[ys_var]);
     let tl_call = arena.push(
-        AnfNode::Remote { mod_sym: erl, fun_sym: tl_s, args_start: t_s, args_len: t_l },
+        AnfNode::Remote { mod_sym: seq, fun_sym: tl_s, args_start: t_s, args_len: t_l },
         span,
     );
 
-    // (+ acc (let [x (erlang/hd ys)] remapped_body))
+    // (+ acc (let [x (ec.core.seq/first ys)] remapped_body))
     let mapped_val = arena.push(
         AnfNode::Let {
             sym: x_sym,
@@ -350,14 +350,14 @@ fn infer_param_tags_from_uses(arena: &AnfArena, id: NodeId, slot_tags: &mut [Val
         }
         AnfNode::Remote { mod_sym, fun_sym, args_start, args_len } => {
             let args = arena.child_slice(args_start, args_len).to_vec();
-            if arena.sym_str(mod_sym) == "erlang" {
-                match arena.sym_str(fun_sym) {
-                    "hd" | "tl" if args.len() == 1 => {
+            {
+                match (arena.sym_str(mod_sym), arena.sym_str(fun_sym)) {
+                    ("ec.core.seq", "first" | "rest") if args.len() == 1 => {
                         if let AnfNode::Var { slot, .. } = arena.node(args[0]) {
                             set_if_unknown(slot_tags, slot, ValTag::ByteSlice);
                         }
                     }
-                    "rem" if args.len() == 2 => {
+                    ("ec.core.number", "rem") if args.len() == 2 => {
                         if let AnfNode::Var { slot, .. } = arena.node(args[0]) {
                             set_if_unknown(slot_tags, slot, ValTag::Int);
                         }
@@ -486,15 +486,13 @@ fn infer_node(
                 let af = infer_node(arena, *a, self_name, slot_tags, facts, self_calls);
                 pure &= af.pure;
             }
-            if arena.sym_str(mod_sym) == "erlang" {
-                match arena.sym_str(fun_sym) {
-                    "hd" | "rem" => NodeFact { tag: ValTag::Int, pure, raise_free: false },
-                    "bit-and" | "bit-or" | "bit-xor" | "bit-shift-left" | "bit-shift-right" => NodeFact { tag: ValTag::Int, pure, raise_free: true },
-                    "tl" => NodeFact { tag: ValTag::ByteSlice, pure, raise_free: false },
+            {
+                match (arena.sym_str(mod_sym), arena.sym_str(fun_sym)) {
+                    ("ec.core.seq", "first") | ("ec.core.number", "rem") => NodeFact { tag: ValTag::Int, pure, raise_free: false },
+                    ("ec.core.number", "bit-and" | "bit-or" | "bit-xor" | "shift-left" | "shift-right") => NodeFact { tag: ValTag::Int, pure, raise_free: true },
+                    ("ec.core.seq", "rest") => NodeFact { tag: ValTag::ByteSlice, pure, raise_free: false },
                     _ => NodeFact { tag: ValTag::Unknown, pure: false, raise_free: false },
                 }
-            } else {
-                NodeFact { tag: ValTag::Unknown, pure: false, raise_free: false }
             }
         }
         AnfNode::Call { callee, args_start, args_len } => {

@@ -139,7 +139,7 @@
                 [1 :tags #{:a :b} 3 true]
                 [1 :kw :db.type/ref 4 false]
                 [1 :maybe nil 5 true]
-                [1 :big (erlang/bsl 1 70) 5 true]]
+                [1 :big (ec.core.number/shift-left 1 70) 5 true]]
             _ (write-datoms store :eavt ds)
             lo (datom.index/key-prefix :eavt 1)
             hi (datom.index/prefix-end lo)
@@ -153,7 +153,7 @@
         (is (= #{:a :b} (get (by-a fast) :tags)))
         (is (= :db.type/ref (get (by-a fast) :kw)))
         (is (nil? (get (by-a fast) :maybe)))
-        (is (= (erlang/bsl 1 70) (get (by-a fast) :big)))))))
+        (is (= (ec.core.number/shift-left 1 70) (get (by-a fast) :big)))))))
 
 (deftest scan-reads-a-row-the-packed-lane-could-not-hold
   ; A datom the lane cannot pack (an entity that is a bignum) rides the slot's
@@ -163,7 +163,7 @@
   (let [store (fresh-store)]
     (if (nil? store)
       (is true "fjall backend absent")
-      (let [big (erlang/bsl 1 70)
+      (let [big (ec.core.number/shift-left 1 70)
             ds [[big :person/name "Huge" 1 true]
                 [2 :person/name "Small" 2 true]]
             _ (write-datoms store :eavt ds)
@@ -213,7 +213,7 @@
             _ (doseq [d legacy]
                 ; exactly what the pre-lane store wrote: the datom as ETF
                 (datom.store-fjall/fjall-put
-                  (:handle store) (datom.index/key-for :eavt d) (erlang/term_to_binary d)))
+                  (:handle store) (datom.index/key-for :eavt d) (ec.data.bytes/term-encode d)))
             _ (write-datoms store :eavt packed)
             lo (datom.index/key-prefix :eavt 5)
             hi (datom.index/prefix-end lo)

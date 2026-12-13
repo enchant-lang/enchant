@@ -15,7 +15,7 @@
 (ns bench.cache-boundary
   (:require [datom.store-fjall :as fj]))
 
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 (defn- stats [] (BeamLisp.LazyMemo/stats))
 (defn- delta [s0 s1 k] (- (get s1 k 0) (get s0 k 0)))
 (defn- row [& parts] (println (str "  " (join "  |  " (to-list (mapv str parts))))))
@@ -57,7 +57,7 @@
 
 ;; ── P4/P5: the fjall boundary ──────────────────────────────────────────────
 
-(defn- value-of [i] (erlang/term_to_binary {:e i :a :probe/attr :v (str "value-" i) :tx i}))
+(defn- value-of [i] (ec.data.bytes/term-encode {:e i :a :probe/attr :v (str "value-" i) :tx i}))
 (defn- key-of [i] (str "k" i))
 
 (defn load-kv [handle n]
@@ -66,12 +66,12 @@
   (fj/fjall-sync handle))
 
 (defn probe-range [handle n]
-  (let [_ (erlang/apply :erlang :garbage_collect (list))
-        mem0 (erlang/apply :erlang :memory (list :total))
+  (let [_ (ec.runtime.invoke/apply :ec.runtime.system :collect (list))
+        mem0 (ec.runtime.invoke/apply :ec.runtime.system :memory (list :total))
         t0 (now-us)
         pairs (fj/fjall-range handle nil nil)
         t1 (now-us)
-        mem1 (erlang/apply :erlang :memory (list :total))
+        mem1 (ec.runtime.invoke/apply :ec.runtime.system :memory (list :total))
         cnt (count pairs)]
     {:rows cnt :of n
      :ms (/ (* 1.0 (- t1 t0)) 1000.0)
@@ -96,11 +96,11 @@
                    (doseq [_ (range 40)]
                      (fj/fjall-range handle nil nil))
                    (reset! done true)))
-        _ (loop [] (if (deref started) nil (do (erlang/apply :timer :sleep (list 1)) (recur))))
-        _ (erlang/apply :timer :sleep (list 50))
+        _ (loop [] (if (deref started) nil (do (ec.runtime.invoke/apply :timer :sleep (list 1)) (recur))))
+        _ (ec.runtime.invoke/apply :timer :sleep (list 50))
         loaded (sort (gets))
-        queues (erlang/apply :erlang :statistics (list :run_queue_lengths_all))
-        _ (loop [] (if (deref done) nil (do (erlang/apply :timer :sleep (list 5)) (recur))))]
+        queues (ec.runtime.invoke/apply :ec.runtime.system :statistics (list :run_queue_lengths_all))
+        _ (loop [] (if (deref done) nil (do (ec.runtime.invoke/apply :timer :sleep (list 5)) (recur))))]
     {:n n-gets
      :get-us-p50-idle (pct idle 50) :get-us-p99-idle (pct idle 99)
      :get-us-p50-loaded (pct loaded 50) :get-us-p99-loaded (pct loaded 99)

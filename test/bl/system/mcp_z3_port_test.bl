@@ -64,7 +64,7 @@
   ;; in BeamLisp.Z3Port, which is where the cache reads it from.
   (is (BeamLisp.Z3Port/alive? (BeamLisp.Z3Port/open)) "a port opened here is alive")
   (let [orphan (atom nil)
-        owner (erlang/spawn (fn [] (reset! orphan (BeamLisp.Z3Port/open))))]
+        owner (ec.runtime.process/start (fn [] (reset! orphan (BeamLisp.Z3Port/open))))]
     (is (until (fn [] (not (Process/alive? owner)))) "the owner exited")
     (is (until (fn [] (not (BeamLisp.Z3Port/alive? @orphan))))
         "and took the port with it — this is why a cache must ask")))
@@ -88,7 +88,7 @@
   ; pass without ever opening a port.
   (let [src account
         verdict (atom nil)
-        owner (erlang/spawn (fn []
+        owner (ec.runtime.process/start (fn []
                               (reset! verdict
                                       (get (tools/code-verify-handler {"source" src})
                                            :verdict))))]

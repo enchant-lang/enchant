@@ -15,9 +15,9 @@
   (and (map? n) (or (contains? n :op) (contains? n :pats) (contains? n :pop))))
 
 (defn- earlier [a b]
-  (cond (nil? a) b (nil? b) a (erlang/< a b) a :else b))
+  (cond (nil? a) b (nil? b) a (ec.core.compare/< a b) a :else b))
 (defn- later [a b]
-  (cond (nil? a) b (nil? b) a (erlang/> a b) a :else b))
+  (cond (nil? a) b (nil? b) a (ec.core.compare/> a b) a :else b))
 
 (defn- combine [children]
   (reduce (fn [a c]
@@ -39,7 +39,7 @@
                                     (and (= k :name)
                                          (or (= :var (:op x)) (= :let (:op x)) (= :pvar (:pop x))))
                                     [{:hash :local :size 0} state]
-                                    (= k :val) [{:hash (erlang/phash2 [:literal v]) :size 0} state]
+                                    (= k :val) [{:hash (ec.io.crypto/term-hash [:literal v]) :size 0} state]
                                     :else (fold v state))]
                               [(conj out [k hint]) state]))
                           [[] state] (dissoc x :ann))
@@ -58,7 +58,7 @@
                         (list? x) [:list (mapv :hash children)]
                         (vector? x) [:vector (mapv :hash children)]
                         :else [:value x])
-                hash (erlang/phash2 shape)
+                hash (ec.io.crypto/term-hash shape)
                 state (if (and node? (>= size (if lo min-size (max min-size unpositioned-resolution))))
                         (update state :groups
                           (fn [groups]

@@ -51,7 +51,7 @@
 
 (h "A changefeed for notes near a query vector")
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 (def query-vec (vec-for 1.0 0.0 0.0))     ; the "work" direction
 
 (def w
@@ -63,7 +63,7 @@
     [query-vec]
     (fn [d]
       (doseq [row (:added d)]
-        (erlang/send parent [:near (first row) (second row)])))))
+        (ec.runtime.process/send parent [:near (first row) (second row)])))))
 
 (Process/sleep 30)
 

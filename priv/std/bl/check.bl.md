@@ -37,7 +37,7 @@ to create one; that first run is a measurement, not a verdict.
 
 ```beam-lisp
 (ns bl.check
-  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [deodorant] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance]))
+  (:require [bl.util :as u] [bl.lint :as lint] [bl.fix :as fix] [ec.code.smell] [lsp] [typed] [data.single-flight :as flight] [data.bounded-cache :as cache] [runtime.activity :as activity] [data.provenance :as provenance]))
 ```
 
 ## Which sources a check reads
@@ -133,7 +133,7 @@ keeps the cost one analysis per file instead of one per function.
                     (BeamLisp.Loader/ensure_loaded namespace))))
             _ (lsp/ready-document!)
             _ (cache/ready! :bl.check.metrics)
-            rules (vec (deodorant/all-rules))
+            rules (vec (ec.code.smell/all-rules))
             ns (u/ns-of src)
             forms (atom nil)
             revision (provenance/definition-revision)

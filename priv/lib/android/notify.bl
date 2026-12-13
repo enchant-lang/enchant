@@ -123,7 +123,7 @@
     (jvm/call intent :put-extra "action" (str action-id))
     (let [pi (jvm/static "android.app.PendingIntent" :get-broadcast ctx request-code intent
                          ;; FLAG_UPDATE_CURRENT | FLAG_MUTABLE (needed for RemoteInput)
-                         (erlang/bor 134217728 33554432))]
+                         (ec.core.number/bit-or 134217728 33554432))]
       (jvm/release intent)
       pi)))
 
@@ -151,7 +151,7 @@
         (jvm/call s :set-conversation-title (:conversation m))
         (jvm/call s :set-group-conversation (boolean (:group? m))))
       (doseq [msg (:messages m)]
-        (jvm/call s :add-message (:text msg) (jvm/long (or (:at msg) (erlang/system_time :millisecond)))
+        (jvm/call s :add-message (:text msg) (jvm/long (or (:at msg) (ec.core.time/system-time :millisecond)))
                   (person (:from msg))))
       (jvm/call builder :set-style s))
 
@@ -184,9 +184,9 @@
     (jvm/call b :set-auto-cancel (not= false (:auto-cancel? n)))
     (when (:style n) (apply-style! b (:style n)))
     ;; tapping the body is the action \"tap\"
-    (jvm/call b :set-content-intent (pending-broadcast nid "tap" (erlang/phash2 [nid "tap"])))
+    (jvm/call b :set-content-intent (pending-broadcast nid "tap" (ec.io.crypto/term-hash [nid "tap"])))
     (doseq [[i a] (map-indexed (fn [i a] [i a]) (:actions n))]
-      (let [pi (pending-broadcast nid (name (:id a)) (erlang/phash2 [nid (:id a) i]))
+      (let [pi (pending-broadcast nid (name (:id a)) (ec.io.crypto/term-hash [nid (:id a) i]))
             ab (jvm/new "android.app.Notification$Action$Builder" (icon-id nil) (:title a) pi)]
         (when (:reply? a)
           (let [rib (jvm/new "android.app.RemoteInput$Builder" "bl_reply")]

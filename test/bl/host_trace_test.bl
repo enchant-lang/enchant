@@ -27,10 +27,10 @@
 
 (ns host.trace.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_trace_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_trace_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- trace-source [] (Path/join (BeamLisp/cwd) "priv/host/trace.bl"))
 
@@ -43,7 +43,7 @@
 
 (defn- load-pinned [mod path]
   (do (drop! mod)
-      (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+      (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       mod))
 
 ; Compile the pinned source at `mod` and publish ONLY the pinned beam: the
@@ -65,9 +65,9 @@
 (defn- ext-of
   "The `{:extfunc, mod, fun, arity}` of a call instruction, or nil."
   [ins]
-  (if (and (erlang/is_tuple ins) (erlang/> (erlang/tuple_size ins) 2))
-    (let [e (erlang/element 3 ins)]
-      (if (and (erlang/is_tuple e) (erlang/== :extfunc (erlang/element 1 e))) e nil))
+  (if (and (ec.core.type/tuple? ins) (ec.core.compare/> (ec.core.tuple/size ins) 2))
+    (let [e (ec.core.tuple/element-at-1 3 ins)]
+      (if (and (ec.core.type/tuple? e) (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 e))) e nil))
     nil))
 
 (defn- remote-mods
@@ -79,12 +79,12 @@
         (Enum/map
           (Enum/flat_map
             (Enum/filter
-              (erlang/element 6 (erlang/apply :beam_disasm :file (list (erlang/binary_to_list path))))
-              (fn [f] (erlang/== :function (erlang/element 1 f))))
-            (fn [f] (erlang/element 5 f)))
+              (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))
+              (fn [f] (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))))
+            (fn [f] (ec.core.tuple/element-at-1 5 f)))
           ext-of)
         (fn [x] (not (nil? x))))
-      (fn [t] (erlang/element 2 t)))))
+      (fn [t] (ec.core.tuple/element-at-1 2 t)))))
 
 (defn- bl-deps
   "Every `Elixir.BeamLisp.*` remote target, minus the beam's own atom (its
@@ -93,29 +93,29 @@
   (Enum/reject
     (Enum/filter (remote-mods path)
                  (fn [m] (String/starts_with? (Atom/to_string m) "Elixir.BeamLisp.")))
-    (fn [m] (erlang/== m mod))))
+    (fn [m] (ec.core.compare/equivalent? m mod))))
 
 (defn- env-fetch-ins?
   "A call instruction into `BeamLisp.Env.fetch!/2` — the var lookup a name this
    file does not define would compile to."
   [ins]
   (cond
-    (not (erlang/is_tuple ins)) false
-    (not (erlang/== :call_ext (erlang/element 1 ins))) false
-    (not (erlang/is_tuple (erlang/element 3 ins))) false
-    (not (erlang/== :extfunc (erlang/element 1 (erlang/element 3 ins)))) false
-    :else (and (erlang/== :Elixir.BeamLisp.Env (erlang/element 2 (erlang/element 3 ins)))
-               (erlang/== :fetch! (erlang/element 3 (erlang/element 3 ins))))))
+    (not (ec.core.type/tuple? ins)) false
+    (not (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))) false
+    (not (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins))) false
+    (not (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 3 ins)))) false
+    :else (and (ec.core.compare/equivalent? :Elixir.BeamLisp.Env (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
+               (ec.core.compare/equivalent? :fetch! (ec.core.tuple/element-at-1 3 (ec.core.tuple/element-at-1 3 ins))))))
 
 (defn- env-fetch-sites [path]
-  (let [fns (erlang/element 6 (erlang/apply :beam_disasm :file (list (erlang/binary_to_list path))))]
+  (let [fns (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
     (reduce
       (fn [acc f]
-        (if (erlang/== :function (erlang/element 1 f))
+        (if (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))
           (reduce (fn [a ins] (if (env-fetch-ins? ins)
-                                (cons (tuple (erlang/element 2 f) (erlang/element 3 f)) a)
+                                (cons (tuple (ec.core.tuple/element-at-1 2 f) (ec.core.tuple/element-at-1 3 f)) a)
                                 a))
-                  acc (erlang/element 5 f))
+                  acc (ec.core.tuple/element-at-1 5 f))
           acc))
       ()
       fns)))
@@ -127,31 +127,31 @@
     (let [dir (tmp-dir)]
       (let [m (compile-probe dir)]
         ; NO SHIM: the compile's namespace module is gone; the pinned beam answers.
-        (is (erlang/== :non_existing (erlang/apply :code :which (list shim))))
+        (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
         ; THE PUBLIC ABI, present at both arities.
-        (is (erlang/function_exported m :trace 3))
-        (is (erlang/function_exported m :trace 4))
-        (is (erlang/function_exported m :untrace 2))
+        (is (ec.runtime.invoke/exported? m :trace 3))
+        (is (ec.runtime.invoke/exported? m :trace 4))
+        (is (ec.runtime.invoke/exported? m :untrace 2))
         ; FUNCTIONS-ONLY, exactly as the live module is: no `defstruct` surface
         ; (`__struct__/0`) and no synthesized `__info__/1`.
-        (is (not (erlang/function_exported m :__struct__ 0)))
-        (is (not (erlang/function_exported m :__info__ 1)))
+        (is (not (ec.runtime.invoke/exported? m :__struct__ 0)))
+        (is (not (ec.runtime.invoke/exported? m :__info__ 1)))
         ; EVERY live export is present (`__info__/1` excluded by name: the live
         ; Elixir module has it, a pinned functions-only beam does not) …
-        (is (every? (fn [e] (or (erlang/== :__info__ (erlang/element 1 e))
-                                (erlang/function_exported m (erlang/element 1 e) (erlang/element 2 e))))
-                    (erlang/apply live :module_info (list :exports)))
+        (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e))
+                                (ec.runtime.invoke/exported? m (ec.core.tuple/element-at-1 1 e) (ec.core.tuple/element-at-1 2 e))))
+                    (ec.runtime.invoke/apply live :module_info (list :exports)))
             "the pinned ABI covers every live export")
         ; … AND NOTHING ELSE: an `defn-` helper WOULD be exported here (a pinned
         ; module's surface IS the file's top-level defns), so this is the clause
         ; that says every helper is a local closure.
-        (is (erlang/== (list (tuple :module_info 0) (tuple :module_info 1)
+        (is (ec.core.compare/equivalent? (list (tuple :module_info 0) (tuple :module_info 1)
                              (tuple :trace 3) (tuple :trace 4) (tuple :untrace 2))
-                       (lists/sort (erlang/apply m :module_info (list :exports))))
+                       (lists/sort (ec.runtime.invoke/apply m :module_info (list :exports))))
             "the pinned export list is exactly the live module's, minus __info__/1"))
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes.
       (let [dir2 (tmp-dir)]
-        (is (erlang/== (File/read! (Path/join dir "Elixir.BeamLisp.HostTraceProbe.beam"))
+        (is (ec.core.compare/equivalent? (File/read! (Path/join dir "Elixir.BeamLisp.HostTraceProbe.beam"))
                        (File/read! (elem (BeamLisp.AOT/compile_host_file
                                            (trace-source)
                                            (to-list (list (t2 :module probe)
@@ -172,7 +172,7 @@
         ; runtime — the pinned host files' one forbidden dependency, and the
         ; reason `(str …)` is not used anywhere above (it is variadic, so it
         ; cannot be linked, so every call to it becomes such a site).
-        (is (erlang/== (list) (env-fetch-sites path))
+        (is (ec.core.compare/equivalent? (list) (env-fetch-sites path))
             "no `BeamLisp.Env.fetch!/2` call site: every name is a direct call")
         ; THE WHOLE BEAM-LISP SET, pinned. `Env` is the shared vars table the
         ; active-trace cell lives in; `Ns.Core`/`Ns.Rt` are the language runtime
@@ -180,7 +180,7 @@
         ; into; `ExInfo` is what `throw` normalizes a non-exception payload
         ; through in `safe_call`. Nothing else may appear — a new dependency
         ; here is a new coupling of a post-boot host leaf to the runtime.
-        (is (erlang/== (list :"Elixir.BeamLisp.Env" :"Elixir.BeamLisp.ExInfo"
+        (is (ec.core.compare/equivalent? (list :"Elixir.BeamLisp.Env" :"Elixir.BeamLisp.ExInfo"
                              :"Elixir.BeamLisp.Ns.Core" :"Elixir.BeamLisp.Ns.Rt")
                        (lists/sort (bl-deps path probe)))
             (str "the beam-lisp dependency set is exactly Env/ExInfo/Ns.Core/Ns.Rt; got "
@@ -330,9 +330,9 @@
   "The three node-global things a trace could leak: this process's trace flags,
    the node tracer, and the active-trace cell in the shared vars table."
   []
-  (erlang/apply :code :ensure_loaded (list :dbg))
-  (tuple (erlang/apply :erlang :trace_info (list (erlang/self) :flags))
-         (erlang/apply :dbg :get_tracer (list))
+  (ec.runtime.invoke/apply :code :ensure_loaded (list :dbg))
+  (tuple (ec.runtime.invoke/apply :erlang :trace_info (list (ec.runtime.process/self) :flags))
+         (ec.runtime.invoke/apply :dbg :get_tracer (list))
          (BeamLisp.Env/lookup :beam_lisp_trace_state)))
 
 ; ── the differential, and the isolation that makes it safe ───────────────
@@ -345,13 +345,13 @@
       (File/mkdir_p! out-dir)
       ; (1) THE PARENT IS CLEAN BEFORE ANYTHING RUNS — the precondition that
       ; makes the closing assertion mean something.
-      (let [flags (erlang/element 1 before)
-            tracer (erlang/element 2 before)
-            cell (erlang/element 3 before)]
-        (is (erlang/== (tuple :flags (list)) flags)
+      (let [flags (ec.core.tuple/element-at-1 1 before)
+            tracer (ec.core.tuple/element-at-1 2 before)
+            cell (ec.core.tuple/element-at-1 3 before)]
+        (is (ec.core.compare/equivalent? (tuple :flags (list)) flags)
             "this vm carries no trace flags before the children run")
-        (is (not (erlang/is_pid tracer)) "…and no node tracer")
-        (is (erlang/== :error cell) "…and no active-trace cell"))
+        (is (not (ec.runtime.process/process? tracer)) "…and no node tracer")
+        (is (ec.core.compare/equivalent? :error cell) "…and no active-trace cell"))
       (is (not (includes? (Elixir.List/to_string (code/which live)) out-dir))
           "the live module is the one this vm booted with")
 
@@ -361,7 +361,7 @@
                   (to-list (list (t2 :module live) (t2 :output_dir out-dir) (t2 :load? false))))
             beam (elem res 1)]
         (is (File/exists? beam))
-        (is (erlang/function_exported live :trace 4)
+        (is (ec.runtime.invoke/exported? live :trace 4)
             "the live module was never substituted mid-flight")
 
         ; (3) THE TWO CHILDREN.
@@ -371,8 +371,8 @@
               pt (elem pc 0)
               lstatus (elem lc 1)
               pstatus (elem pc 1)]
-          (is (erlang/== 0 lstatus) (str "the live child exited " lstatus ":\n" lt))
-          (is (erlang/== 0 pstatus) (str "the pinned child exited " pstatus ":\n" pt))
+          (is (ec.core.compare/equivalent? 0 lstatus) (str "the live child exited " lstatus ":\n" lt))
+          (is (ec.core.compare/equivalent? 0 pstatus) (str "the pinned child exited " pstatus ":\n" pt))
           (is (includes? lt "CHILD live"))
           (is (includes? pt "CHILD pinned"))
 
@@ -381,31 +381,31 @@
             ; (3a) THE SAME OBSERVATION, mark for mark — with `G.which` masked,
             ; because naming the beam that answered is the one thing that MUST
             ; differ (asserted, exactly, below).
-            (is (erlang/== (sort (keys lm)) (sort (keys pm)))
+            (is (ec.core.compare/equivalent? (sort (keys lm)) (sort (keys pm)))
                 "both children produced the same set of marks")
-            (is (erlang/== (assoc lm "G.which" "masked") (assoc pm "G.which" "masked"))
+            (is (ec.core.compare/equivalent? (assoc lm "G.which" "masked") (assoc pm "G.which" "masked"))
                 (str "the PINNED module answers the LIVE module's observation, value for value.\n"
                      "live:\n" (pr-str lm) "\npinned:\n" (pr-str pm)))
 
             ; (3b) THE PROOF THAT THE PINNED BYTES RAN — and that the live child
             ; ran the live module, so the differential is not a tautology.
-            (is (erlang/== beam (get pm "G.which"))
+            (is (ec.core.compare/equivalent? beam (get pm "G.which"))
                 (str "the pinned child's Trace module IS the beam compiled from priv/host/trace.bl\n"
                      "beam:  " (pr-str beam) "\npinned which: " (pr-str (get pm "G.which"))
                      "\nlive which:   " (pr-str (get lm "G.which"))))
-            (is (not (erlang/== beam (get lm "G.which")))
+            (is (not (ec.core.compare/equivalent? beam (get lm "G.which")))
                 "the live child answered from its own beam")
 
             ; (3c) THE ABSOLUTE VALUES. Equality between the two runs is not
             ; enough on its own: both could be wrong the same way. These pin the
             ; rails the module exists for.
-            (is (erlang/== "2" (get lm "A.count")) "a trace delivers each matching call")
-            (is (erlang/== "2" (get lm "A.after")) "untrace stops the delivery")
-            (is (erlang/== (pr-str :error) (get lm "A.state2"))
+            (is (ec.core.compare/equivalent? "2" (get lm "A.count")) "a trace delivers each matching call")
+            (is (ec.core.compare/equivalent? "2" (get lm "A.after")) "untrace stops the delivery")
+            (is (ec.core.compare/equivalent? (pr-str :error) (get lm "A.state2"))
                 "untrace clears the active-trace cell")
-            (is (erlang/== "{:flags, []}" (get lm "A.flags2"))
+            (is (ec.core.compare/equivalent? "{:flags, []}" (get lm "A.flags2"))
                 "untrace leaves this process with no trace flags")
-            (is (erlang/== "true" (get lm "A.tracer2"))
+            (is (ec.core.compare/equivalent? "true" (get lm "A.tracer2"))
                 "untrace stops the node tracer")
             (is (includes? (get lm "A.shape") ":work, [1]")
                 "the handler receives the `{:trace pid :call {mod fun args}}` event")
@@ -415,20 +415,20 @@
                 "…naming the exact {module, function, arity} triple installed")
             (is (includes? (get lm "B.active") "a trace is already active (untrace first)")
                 "a second trace is refused")
-            (is (erlang/== "2" (get lm "B.count")) "the refused trace armed nothing")
-            (is (erlang/== "3" (get lm "C.cap3")) "`{:max-calls n}` caps the handler at n calls")
+            (is (ec.core.compare/equivalent? "2" (get lm "B.count")) "the refused trace armed nothing")
+            (is (ec.core.compare/equivalent? "3" (get lm "C.cap3")) "`{:max-calls n}` caps the handler at n calls")
             (is (includes? (get lm "C.state") "active: false")
                 "hitting the cap marks the trace inactive, not deleted")
-            (is (erlang/== "1000" (get lm "D.cap1000"))
+            (is (ec.core.compare/equivalent? "1000" (get lm "D.cap1000"))
                 "the DEFAULT cap holds under 1500 calls: bounded, exactly 1000 events")
-            (is (erlang/== "false" (get lm "D.active"))
+            (is (ec.core.compare/equivalent? "false" (get lm "D.active"))
                 "…and the cap cleared the pattern, so the state is inactive")
-            (is (erlang/== "1000" (get lm "D.after")) "no event arrives after untrace")
-            (is (erlang/== "20" (get lm "E.fallback"))
+            (is (ec.core.compare/equivalent? "1000" (get lm "D.after")) "no event arrives after untrace")
+            (is (ec.core.compare/equivalent? "20" (get lm "E.fallback"))
                 "a name not in the CALL-time namespace resolves in the namespace that links it")
-            (is (erlang/== "4" (get lm "F.raised"))
+            (is (ec.core.compare/equivalent? "4" (get lm "F.raised"))
                 "a raising handler does not stop the trace")
-            (is (erlang/== 4 (boom-lines lt))
+            (is (ec.core.compare/equivalent? 4 (boom-lines lt))
                 "…and each failure is REPORTED, once per call")
             (is (includes? (get lm "G.noresolve") "does not resolve to a defined function in trace.scenario")
                 "an unresolvable name raises")
@@ -436,18 +436,18 @@
                 "a non-function handler raises")
             (is (includes? (get lm "G.badname") "no function clause matching in BeamLisp.Trace.trace/3")
                 "a name of the wrong shape is a FunctionClauseError naming trace/3")
-            (is (erlang/== "{:flags, []}" (get lm "Z.flags")) "the scenario ends with no trace flags")
-            (is (erlang/== "true" (get lm "Z.tracer")) "…and no node tracer")
-            (is (erlang/== (pr-str :error) (get lm "Z.state")) "…and no active-trace cell"))))
+            (is (ec.core.compare/equivalent? "{:flags, []}" (get lm "Z.flags")) "the scenario ends with no trace flags")
+            (is (ec.core.compare/equivalent? "true" (get lm "Z.tracer")) "…and no node tracer")
+            (is (ec.core.compare/equivalent? (pr-str :error) (get lm "Z.state")) "…and no active-trace cell"))))
 
       ; (4) NO LEAK INTO THIS VM. The children's `:dbg` state died with their
       ; processes: this node's flags, tracer and trace cell are byte-identical
       ; to the frame taken before either child started.
       (let [after (parent-frame)]
-        (is (erlang/== before after)
+        (is (ec.core.compare/equivalent? before after)
             (str "the children left this vm's :dbg state untouched.\nbefore: "
                  (pr-str before) "\nafter:  " (pr-str after))))
-      (is (erlang/== :error (BeamLisp.Env/lookup :beam_lisp_trace_state))
+      (is (ec.core.compare/equivalent? :error (BeamLisp.Env/lookup :beam_lisp_trace_state))
           "no active trace survives in this vm's vars table")
       (is (not (includes? (Elixir.List/to_string (code/which live)) out-dir))
           "and this vm still runs the live module, not the pinned beam")

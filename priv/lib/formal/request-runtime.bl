@@ -11,11 +11,11 @@
 (defn- execute-with
  ([original invoke] (execute-with original invoke answer/recheck :request))
  ([original invoke recheck method]
- (let [fresh (request/check! original) borrower (erlang/self)
+ (let [fresh (request/check! original) borrower (ec.runtime.process/self)
        lease (atom {:active true :used false}) returned (atom nil)
        fallback
        (fn []
-        (when-not (and (= borrower (erlang/self)) (:active @lease) (not (:used @lease)))
+        (when-not (and (= borrower (ec.runtime.process/self)) (:active @lease) (not (:used @lease)))
          (throw (ex-info "formal request fallback is expired, foreign-process or already used" {:kind :fallback-lease})))
         (swap! lease assoc :used true)
         (let [response (invoke fresh)]
@@ -111,7 +111,7 @@
         ;; Calls that use the client's timeout mirror get a local copy of the
         ;; actual settings. The owner remains authoritative for every exchange.
         owned (merge session (:adapter actual) {:identity (:identity actual)})
-        borrower (erlang/self) lease (atom {:active true :used false})
+        borrower (ec.runtime.process/self) lease (atom {:active true :used false})
         before! (fn []
                   (let [now (backend/context-configuration owned) context (:context now)]
                    (when-not (and (= (:owner captured) (:owner context))
@@ -126,7 +126,7 @@
                  (when-not (backend/context-matches? owned captured)
                   (context-error! "actual owner context changed during execution")))
         execute (fn []
-                  (when-not (and (= borrower (erlang/self)) (:active @lease) (not (:used @lease)))
+                  (when-not (and (= borrower (ec.runtime.process/self)) (:active @lease) (not (:used @lease)))
                    (throw (ex-info "formal retained execution is expired, foreign-process or already used"
                                    {:kind :retained-request-lease})))
                   (swap! lease assoc :used true)

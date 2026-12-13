@@ -31,7 +31,7 @@
 ;; Events for a controller: ASCII GS + EDN + newline on stdout, interleaved
 ;; with the guest's console output.
 (defn emit! [m]
-  (ec.kvm/write 1 (ec.bytes/pack [:u8 29 :bytes (pr-str m) :u8 10])))
+  (ec.kvm/write 1 (ec.data.bytes/pack [:u8 29 :bytes (pr-str m) :u8 10])))
 
 (defn since-start-ms [vm]
   (/ (- (now-us) (second (first (:marks vm)))) 1000.0))
@@ -44,15 +44,15 @@
         _ (when-not (= 12 (ec.kvm/ioctl kvm k/GET-API-VERSION 0)) (throw (ex-info "KVM API is not 12" {})))
         vmfd (k/call! kvm k/CREATE-VM 0 "KVM_CREATE_VM")
         _ (k/call! vmfd k/SET-TSS-ADDR TSS-ADDR "KVM_SET_TSS_ADDR")
-        _ (k/call-struct! vmfd k/SET-IDENTITY-MAP-ADDR (ec.bytes/pack [:u64 IDENTITY-MAP-ADDR]) "SET_IDENTITY_MAP_ADDR")
+        _ (k/call-struct! vmfd k/SET-IDENTITY-MAP-ADDR (ec.data.bytes/pack [:u64 IDENTITY-MAP-ADDR]) "SET_IDENTITY_MAP_ADDR")
         _ (k/call! vmfd k/CREATE-IRQCHIP 0 "KVM_CREATE_IRQCHIP")
-        _ (k/call-struct! vmfd k/CREATE-PIT2 (ec.bytes/pack [:u32 0 :zero 60]) "KVM_CREATE_PIT2")
+        _ (k/call-struct! vmfd k/CREATE-PIT2 (ec.data.bytes/pack [:u32 0 :zero 60]) "KVM_CREATE_PIT2")
         size (* mem-mib MiB)]
     {:kvm kvm :vm vmfd :mem-size size :marks [[:start t0]]}))
 
 (defn attach-memory! [vm mem]
   (k/call-struct! (:vm vm) k/SET-USER-MEMORY-REGION
-                  (ec.bytes/pack [:u32 0 :u32 0 :u64 0 :u64 (:mem-size vm) :u64 (ec.kvm/mem-addr mem)])
+                  (ec.data.bytes/pack [:u32 0 :u32 0 :u64 0 :u64 (:mem-size vm) :u64 (ec.kvm/mem-addr mem)])
                   "SET_USER_MEMORY_REGION")
   (assoc vm :mem mem))
 
@@ -63,7 +63,7 @@
     (assoc vm :vcpu vcpu :run run)))
 
 (defn irq! [vm line level]
-  (k/call-struct! (:vm vm) k/IRQ-LINE (ec.bytes/pack [:u32 line :u32 level]) "KVM_IRQ_LINE"))
+  (k/call-struct! (:vm vm) k/IRQ-LINE (ec.data.bytes/pack [:u32 line :u32 level]) "KVM_IRQ_LINE"))
 
 (defn pulse-irq! [vm line]
   (irq! vm line 1)
@@ -77,13 +77,13 @@
 (defn console-flush! [vm]
   (let [[u out] (uart/drain-out (:uart vm))]
     (when (seq out)
-      (when (:echo vm) (ec.kvm/write 1 (ec.bytes/pack (vec (mapcat (fn [b] [:u8 b]) out))))))
+      (when (:echo vm) (ec.kvm/write 1 (ec.data.bytes/pack (vec (mapcat (fn [b] [:u8 b]) out))))))
     (assoc vm :uart u :console (into (:console vm []) out))))
 
 (defn watch-marker [vm]
   (let [{:keys [marker console marker-seen]} vm]
     (if (and marker (not marker-seen) (>= (count console) (count marker)))
-      (let [tail (ec.bytes/to-string (ec.bytes/pack (vec (mapcat (fn [b] [:u8 b]) (take-last (+ (count marker) 64) console)))))]
+      (let [tail (ec.data.bytes/to-string (ec.data.bytes/pack (vec (mapcat (fn [b] [:u8 b]) (take-last (+ (count marker) 64) console)))))]
         (if (str/includes? tail marker)
           (-> vm (assoc :marker-seen true) (mark :ready))
           vm))
@@ -119,7 +119,7 @@
 
       ;; Everything else: writes are ignored, reads see an empty bus.
       (= dir 0)
-      (do (ec.kvm/mem-write! run doff (ec.bytes/pack (vec (mapcat (fn [_] [:u8 0xff]) (range (* size cnt))))))
+      (do (ec.kvm/mem-write! run doff (ec.data.bytes/pack (vec (mapcat (fn [_] [:u8 0xff]) (range (* size cnt))))))
           vm)
 
       :else vm)))
@@ -187,8 +187,8 @@
     (assoc vm :devs (vec devs)
            :mmio (mapv virtio/mmio-region (range (count devs)))
            :irq! (fn [line]
-                   (k/call-struct! vmfd k/IRQ-LINE (ec.bytes/pack [:u32 line :u32 1]) "IRQ_LINE")
-                   (k/call-struct! vmfd k/IRQ-LINE (ec.bytes/pack [:u32 line :u32 0]) "IRQ_LINE")))))
+                   (k/call-struct! vmfd k/IRQ-LINE (ec.data.bytes/pack [:u32 line :u32 1]) "IRQ_LINE")
+                   (k/call-struct! vmfd k/IRQ-LINE (ec.data.bytes/pack [:u32 line :u32 0]) "IRQ_LINE")))))
 
 (defn boot-vm [{:keys [kernel initrd cmdline mem-mib echo marker devs]}]
   (let [devs (vec devs)
@@ -271,13 +271,13 @@
                  {:path "sys" :mode (cpio/dir 0x1ed)}
                  {:path "dev" :mode (cpio/dir 0x1ed)}
                  {:path "bin/busybox" :mode (cpio/reg 0x1ed) :data (cpio/file-bytes busybox)}
-                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.fs/read init) AGENT-INIT)}]))
+                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.io.fs/read init) AGENT-INIT)}]))
 
 (def RS 30) ; ASCII record separator
-(def RS-STR (ec.bytes/to-string (ec.bytes/pack [:u8 RS])))
+(def RS-STR (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 RS])))
 
 (defn count-results [vm out]
-  (let [n (count (filter (fn [b] (= b RS)) (ec.bytes/to-list (ec.bytes/pack [:bytes out]))))]
+  (let [n (count (filter (fn [b] (= b RS)) (ec.data.bytes/to-list (ec.data.bytes/pack [:bytes out]))))]
     (if (and (pos? n) (:agent-ready vm) (not (:awaiting-ready vm)))
       (let [vm (update vm :results (fnil + 0) n)
             vm (if (:first-result vm)
@@ -292,17 +292,17 @@
 
 (defn on-console-output [vm out]
   (ec.kvm/write 1 out)
-  (if (and (not (:agent-ready vm)) (str/includes? (ec.bytes/to-string out) (str RS-STR "READY")))
+  (if (and (not (:agent-ready vm)) (str/includes? (ec.data.bytes/to-string out) (str RS-STR "READY")))
     (let [vm (-> vm (assoc :agent-ready true) (mark :ready))]
       (emit! {:ev :ready :ms (since-start-ms vm)})
       (cond
         ;; Warm the guest page cache first, so the snapshot carries it.
         (and (:warm vm) (:snapshot-on-ready vm))
         (-> vm (assoc :awaiting-warm true)
-            (dev/console-send (console-idx vm) (ec.bytes/pack [:bytes (str (:warm vm) " >/dev/null 2>&1\n")])))
+            (dev/console-send (console-idx vm) (ec.data.bytes/pack [:bytes (str (:warm vm) " >/dev/null 2>&1\n")])))
         (:snapshot-on-ready vm) (assoc vm :want-snapshot (:snapshot-on-ready vm))
         :else vm))
-    (if (and (:awaiting-warm vm) (str/includes? (ec.bytes/to-string out) RS-STR))
+    (if (and (:awaiting-warm vm) (str/includes? (ec.data.bytes/to-string out) RS-STR))
       (-> vm (dissoc :awaiting-warm) (mark :warmed) (assoc :want-snapshot (:snapshot-on-ready vm)))
       (count-results vm out))))
 
@@ -317,7 +317,7 @@
         vm (if vi (assoc-in vm [:devs vi :vring-bases] (vsock/vring-bases (get-in vm [:devs vi]))) vm)
         r (snap/save! vm dir {:cmdline (:cmdline vm)})
         _ (when (and vi (get-in vm [:devs vi :running]))
-            (ec.kvm/ioctl (get-in vm [:devs vi :vhost]) vsock/SET-RUNNING (ec.bytes/pack [:i32 1])))
+            (ec.kvm/ioctl (get-in vm [:devs vi :vhost]) vsock/SET-RUNNING (ec.data.bytes/pack [:i32 1])))
         vm (-> vm (dissoc :want-snapshot) (mark :snapshot))]
     (emit! (assoc r :ev :snapshot))
     (if (:exit-after-snapshot vm) (assoc vm :stop :snapshotted) vm)))
@@ -347,8 +347,8 @@
     (cond
       (= b :eof) (if (:exit-after-results vm) vm (assoc vm :stop :stdin-closed))
       (zero? (count b)) vm
-      (= (ec.bytes/u8 b 0) GS) (reduce control vm
-                                       (str/split-lines (ec.bytes/to-string (ec.bytes/part b 1 (dec (count b))))))
+      (= (ec.data.bytes/u8 b 0) GS) (reduce control vm
+                                       (str/split-lines (ec.data.bytes/to-string (ec.data.bytes/part b 1 (dec (count b))))))
       :else (dev/console-send vm (console-idx vm) b))))
 
 (defn serve-loop [vm opts]
@@ -424,13 +424,13 @@
                (let [b (ec.kvm/read 0 4096)]
                  (if (zero? (count b))
                    nil
-                   (let [acc (str acc (ec.bytes/to-string b))]
+                   (let [acc (str acc (ec.data.bytes/to-string b))]
                      (if (str/includes? acc "\n") acc (recur acc))))))]
     (when line
       (let [i (str/index-of line "\n")
             first-line (subs line 0 i)
             rest-input (subs line (inc i))
-            [cmd dir & kvs] (str/split (str/trim (str/replace first-line (ec.bytes/to-string (ec.bytes/pack [:u8 29])) "")) #" ")
+            [cmd dir & kvs] (str/split (str/trim (str/replace first-line (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 29])) "")) #" ")
             over (into {} (keep (fn [kv] (let [[k v] (str/split kv #"=" 2)]
                                            (case k "cid" [:cid (read-string v)] "work" [:work v] "profile" [:profile v] nil)))
                                 kvs))]
@@ -438,7 +438,7 @@
           (let [vm (restore-vm dir over)
                 ;; input that arrived with the restore line goes straight to the guest
                 vm (if (pos? (count rest-input))
-                     (dev/console-send vm (console-idx vm) (ec.bytes/pack [:bytes rest-input]))
+                     (dev/console-send vm (console-idx vm) (ec.data.bytes/pack [:bytes rest-input]))
                      vm)]
             (serve-loop vm opts)))))))
 
@@ -471,7 +471,7 @@
 (defn report [vm] (doseq [l (report-lines vm)] (println l)))
 
 (defn report-stderr [vm]
-  (ec.kvm/write 2 (ec.bytes/pack [:bytes (str (str/join "\n" (report-lines vm)) "\n")])))
+  (ec.kvm/write 2 (ec.data.bytes/pack [:bytes (str (str/join "\n" (report-lines vm)) "\n")])))
 
 (defn arg-map [args]
   (into {} (map (fn [[k v]] [(keyword (str/replace k #"^:" "")) v]) (partition 2 args))))
@@ -480,7 +480,7 @@
 
 (defn profile-links [paths]
   (mapcat (fn [p]
-            (let [[ok entries] (ec.fs/ls-stat (str p "/bin"))]
+            (let [[ok entries] (ec.io.fs/ls-stat (str p "/bin"))]
               (if (= ok :ok)
                 (map (fn [e] [:symlink (str "profile/bin/" (:name e)) (str p "/bin/" (:name e))]) entries)
                 [])))
@@ -520,11 +520,11 @@
 ;;   template :out DIR :paths "..." :ec PATH :ec-deps "..." :kernel K :busybox B [:warm CMD] [:mem MiB]
 (defn cmd-template [opts]
   (let [out (:out opts)
-        _ (ec.fs/mkdir-p out)
+        _ (ec.io.fs/mkdir-p out)
         split (fn [s] (remove str/blank? (str/split (or s "") #" ")))
         paths (split (:paths opts))
         cacert (first (filter (fn [p] (str/includes? p "cacert")) paths))
-        relay (ec.fs/read (str (ec.sys/cwd) "/ecvm/relay.ec"))
+        relay (ec.io.fs/read (str (ec.sys/cwd) "/ecvm/relay.ec"))
         specs (concat (erofs/closure-specs (concat paths (split (:ec-deps opts))))
                       (when (:ec opts) [[:tree (:ec opts) "opt/ec/bin/ec"]
                                         [:symlink "profile/bin/ec" "/store/opt/ec/bin/ec"]])

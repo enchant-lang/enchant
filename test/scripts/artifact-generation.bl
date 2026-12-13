@@ -8,13 +8,13 @@
                   (when (and (String/starts_with? name "Elixir.BeamLisp.")
                              (not (String/starts_with? name "Elixir.BeamLisp.Eval"))
                              (not= (list :mutable-forwarder)
-                                   (Keyword/get (erlang/apply module :module_info (list :attributes)) :bl_aot_artifact_role)))
-                   [module (erlang/apply module :module_info (list :md5))])))
+                                   (Keyword/get (ec.runtime.invoke/apply module :module_info (list :attributes)) :bl_aot_artifact_role)))
+                   [module (ec.runtime.invoke/apply module :module_info (list :md5))])))
                 (code/all_loaded))))
 
 (let [before (stable-identities)
       captured (BeamLisp.Env/capture)
-      started (erlang/monotonic_time :millisecond)
+      started (ec.core.time/monotonic-time :millisecond)
       result (seed/produce-artifacts
                (cond-> {:out (System/get_env "BL_GENERATION_OUTPUT")}
                  (System/get_env "BL_GENERATION_UNIT_STORE")
@@ -31,8 +31,8 @@
  (assert (= false (:self-reproduction-qualified result)))
  (assert (= captured (BeamLisp.Env/capture)))
  (doseq [[module digest] before] (assert (= digest (get after module))))
- (File/write! (str (System/get_env "BL_GENERATION_OUTPUT") ".receipt.term") (erlang/term_to_binary result))
+ (File/write! (str (System/get_env "BL_GENERATION_OUTPUT") ".receipt.term") (ec.data.bytes/term-encode result))
  (println "COMPILER-UNIT-RESULT" (Jason/encode! (select-keys result [:compiled :cached :modules])))
  (println "ARTIFACT-GENERATION" (pr-str {:modules (:modules result) :units (count (:units result))
                                        :producer-unchanged true
-                                       :milliseconds (- (erlang/monotonic_time :millisecond) started)})))
+                                       :milliseconds (- (ec.core.time/monotonic-time :millisecond) started)})))

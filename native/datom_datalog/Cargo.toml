@@ -6,14 +6,7 @@ edition = "2021"
 [lib]
 name = "datom_datalog"
 path = "src/lib.rs"
-crate-type = ["rlib", "cdylib"]
-
-[dependencies]
-rustler = { version = "0.38", optional = true }
-
-[features]
-default = ["nif"]
-nif = ["dep:rustler"]
+crate-type = ["rlib"]
 
 [profile.release]
 # The fixpoint loop is the hot path — tuple joins, hash probes, set

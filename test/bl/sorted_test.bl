@@ -46,7 +46,7 @@
 (defn- mkeys [m] (BeamLisp.Sorted/map_keys m))
 (defn- mvals [m] (BeamLisp.Sorted/map_vals m))
 
-(defn- entry-keys [entries] (map (fn [e] (erlang/element 1 e)) entries))
+(defn- entry-keys [entries] (map (fn [e] (ec.core.tuple/element-at-1 1 e)) entries))
 
 ; The refusal contract, both halves: the CLASS is the live exception struct's
 ; module atom (`:Elixir.ArgumentError` — a bare `ArgumentError` is a var and
@@ -57,7 +57,7 @@
   (try
     (do (f) false)
     (catch e
-      (and (erlang/== class (erlang/map_get :__struct__ e))
+      (and (ec.core.compare/equivalent? class (ec.core.map/lookup :__struct__ e))
            (includes? (str (ex-message e)) needle)))))
 
 ; ══ key encoding reproduces Clojure's compare order ════════════════════════
@@ -88,7 +88,7 @@
   ; between the keywords `:a` and `:z` by atom name.
   (let [lst (stl (BeamLisp.Sorted/set_new (list :a true :z false)))
         boolpos (filter (fn [i] (let [x (Enum/at lst i)]
-                                  (or (erlang/== x true) (erlang/== x false))))
+                                  (or (ec.core.compare/equivalent? x true) (ec.core.compare/equivalent? x false))))
                         (range 4))]
     (is (= boolpos (list 0 1)) (str "booleans must group, got: " lst))))
 

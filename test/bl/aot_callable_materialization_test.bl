@@ -3,11 +3,11 @@
 (defn- original [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error))
     (maps/get :original error) error))))
-(defn- function-module [value] (elem (erlang/fun_info value :module) 1))
+(defn- function-module [value] (elem (ec.runtime.invoke/function-info value :module) 1))
 (defn- fixture [action]
- (let [namespace (str "callable.materialized" (erlang/unique_integer (list :positive)))
+ (let [namespace (str "callable.materialized" (ec.runtime.system/unique-id (list :positive)))
        root (str (System/get_env "HOME") "/tmp/" namespace)
        source (str "(ns " namespace ")
                     (def initialization-sentinel
@@ -47,7 +47,7 @@
                          (list (tuple :file file) (tuple :output_dir out) (tuple :mark_loaded? true)))))
          _ (reset! modules (Enum/map beams #(elem % 0)))
          shim (BeamLisp.Emit/module_for namespace)
-         definitions (erlang/apply shim :__bl_ns_defs__ (list))
+         definitions (ec.runtime.invoke/apply shim :__bl_ns_defs__ (list))
          provider (elem (first (Map/fetch! definitions "public-one")) 4)]
     (action {:namespace namespace :view view :shim shim :provider provider :definitions definitions}))
    (finally
@@ -67,12 +67,12 @@
            guarded (BeamLisp.Env/fetch_exact! ns "private-guarded")
            old (BeamLisp.Env/fetch_exact! ns "remembered-public")]
       (is (= 1 (Process/get :callable-materialization-initializations)))
-      (is (= :external (elem (erlang/fun_info public :type) 1)))
+      (is (= :external (elem (ec.runtime.invoke/function-info public :type) 1)))
       (is (= provider (function-module public)))
-      (is (= :public-one (elem (erlang/fun_info public :name) 1)))
-      (is (= 1 (elem (erlang/fun_info public :arity) 1)))
+      (is (= :public-one (elem (ec.runtime.invoke/function-info public :name) 1)))
+      (is (= 1 (elem (ec.runtime.invoke/function-info public :arity) 1)))
       (is (= 5 (public 4)))
-      (is (= :local (elem (erlang/fun_info private :type) 1)))
+      (is (= :local (elem (ec.runtime.invoke/function-info private :type) 1)))
       (is (= provider (function-module private)))
       (is (= 6 (private 4)))
       (is (= [3 4] ((BeamLisp.Env/fetch_exact! ns "internal-map") [1 2])))
@@ -91,7 +91,7 @@
        (is (= [4 2] (rest 4 5 6)))
        (doseq [arm (vals (elem many 1))]
         (is (= provider (function-module arm)))
-        (is (= :local (elem (erlang/fun_info arm :type) 1)))))
+        (is (= :local (elem (ec.runtime.invoke/function-info arm :type) 1)))))
       (is (= 7 (BeamLisp.Env/fetch_exact! ns "overwritten")))
       (is (= :state ((BeamLisp.Env/fetch_exact! ns "callable-state"))))
       (is (= :private-state ((BeamLisp.Env/fetch_exact! ns "private-state"))))
@@ -99,7 +99,7 @@
       (doseq [[name answer] [["alias-public" :alias-public] ["alias-private" :alias-private] ["alias-per-env" :alias-per-env]]]
        (let [value (BeamLisp.Env/fetch_exact! ns name)]
         (is (= (:shim f) (function-module value)))
-        (is (= :external (elem (erlang/fun_info value :type) 1)))
+        (is (= :external (elem (ec.runtime.invoke/function-info value :type) 1)))
         (is (= answer (value)))))
       ;; An existing reference is neither rewritten nor silently adopted.
       (is (= (:shim f) (function-module old)))
@@ -116,13 +116,13 @@
      (BeamLisp.Env/with_env view
       (fn []
        (is (= :error (BeamLisp.Env/lookup (tuple (:namespace f) "public-one"))))
-       (erlang/apply (:shim f) :__bl_init__ (list))
+       (ec.runtime.invoke/apply (:shim f) :__bl_init__ (list))
        (let [public (BeamLisp.Env/fetch_exact! (:namespace f) "public-one")
              private (BeamLisp.Env/fetch_exact! (:namespace f) "private-one")]
         (is (= (:provider f) (function-module public)))
         (is (= (:provider f) (function-module private)))
-        (is (= :external (elem (erlang/fun_info public :type) 1)))
-        (is (= :local (elem (erlang/fun_info private :type) 1)))
+        (is (= :external (elem (ec.runtime.invoke/function-info public :type) 1)))
+        (is (= :local (elem (ec.runtime.invoke/function-info private :type) 1)))
         (is (= 5 (public 4)))
         (is (= 6 (private 4)))
         (is (= 7 (BeamLisp.Env/fetch_exact! (:namespace f) "overwritten")))
@@ -131,13 +131,13 @@
         (doseq [[name answer] [["alias-public" :alias-public] ["alias-private" :alias-private] ["alias-per-env" :alias-per-env]]]
          (let [value (BeamLisp.Env/fetch_exact! (:namespace f) name)]
           (is (= (:shim f) (function-module value)))
-          (is (= :external (elem (erlang/fun_info value :type) 1)))
+          (is (= :external (elem (ec.runtime.invoke/function-info value :type) 1)))
           (is (= answer (value)))))
         (is (= 2 (Process/get :callable-materialization-initializations))))))
      (finally (BeamLisp.Env/destroy view)))))))
 
 (deftest compile-only-production-constructs-no-value-initializers
- (let [namespace (str "callable.staged" (erlang/unique_integer (list :positive)))
+ (let [namespace (str "callable.staged" (ec.runtime.system/unique-id (list :positive)))
        root (str (System/get_env "HOME") "/tmp/" namespace)
        source (str "(ns " namespace ") "
                    "(def sentinel (Process/put :callable-staged-initializations :ran)) "
@@ -156,12 +156,12 @@
       (is (= :error (BeamLisp.Env/lookup (tuple namespace "sentinel"))))
       (is (= :error (BeamLisp.Env/lookup (tuple namespace "answer"))))
       (is (= false (BeamLisp.Env/loaded_ns? namespace)))
-      (erlang/apply shim :__bl_init__ (list))
+      (ec.runtime.invoke/apply shim :__bl_init__ (list))
       (is (= :ran (Process/get :callable-staged-initializations)))
       (let [value (BeamLisp.Env/fetch_exact! namespace "answer")
-            definition (first (Map/fetch! (erlang/apply shim :__bl_ns_defs__ (list)) "answer"))]
+            definition (first (Map/fetch! (ec.runtime.invoke/apply shim :__bl_ns_defs__ (list)) "answer"))]
        (is (= (elem definition 4) (function-module value)))
-       (is (= :external (elem (erlang/fun_info value :type) 1)))
+       (is (= :external (elem (ec.runtime.invoke/function-info value :type) 1)))
        (is (= 42 (value)))))))
    (finally
     (BeamLisp.Env/destroy view)
@@ -197,4 +197,4 @@
   (is (= 0 (:failed receipt)))
   (is (= 0 (:factory-executions receipt)))
   (is (pos? (:core-definitions receipt)))
-  (is (erlang/function_exported :Elixir.BeamLisp.AOT :assert_bootstrap_callable_materialization! 0))))
+  (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :assert_bootstrap_callable_materialization! 0))))

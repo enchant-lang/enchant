@@ -3,20 +3,20 @@
 (deftest native-owner-observation-does-not-invert-the-module-to-env-lock-order
   (let [modules (list :Elixir.BeamLisp.Ns.Core)
         handle (BeamLisp.Env/retain_code! modules)
-        parent (erlang/self) ticket (erlang/make_ref)]
+        parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)]
     (try
       (let [answer
             (BeamLisp.Env/with_module_locks modules
               (fn []
-                (erlang/spawn
+                (ec.runtime.process/start
                   (fn []
                     (let [live (Agent/get :Elixir.BeamLisp.Env
                                  (fn [_] (BeamLisp.Env/code_lease_active? handle)))]
-                      (erlang/send parent (tuple :observed ticket live)))))
-                (let [timer (erlang/start_timer 2000 (erlang/self) :observation-timeout)]
+                      (ec.runtime.process/send parent (tuple :observed ticket live)))))
+                (let [timer (erlang/start_timer 2000 (ec.runtime.process/self) :observation-timeout)]
                   (receive
                     [:observed observed live] :when (= observed ticket)
-                    (do (erlang/cancel_timer timer) live)
+                    (do (ec.runtime.timer/cancel timer) live)
                     [:timeout expired :observation-timeout] :when (= expired timer) :timed-out))))]
         (is (= true answer) "Env can observe while another process holds the module fence"))
       (finally (BeamLisp.Env/release_code! handle)))
@@ -40,16 +40,16 @@
  (handle-call :get [_ state] (reply state state)))
 
 (defn- contended-owner-turn [capacity?]
- (let [parent (erlang/self) tag (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)
        env (Process/whereis :Elixir.BeamLisp.Env)
        module (BeamLisp.Server/module_for "code-lease-observation-test" "fenced-start")
        created (atom nil)
        pattern (tuple :Elixir.BeamLisp.Env :try_with_custody_locks 2)
-       holder (erlang/spawn (fn []
+       holder (ec.runtime.process/start (fn []
          (let [hold (fn []
-                      (erlang/send parent [tag :held])
+                      (ec.runtime.process/send parent [tag :held])
                       (receive [seen :ask-owner] :when (= seen tag) :ok)
-                      (erlang/send parent
+                      (ec.runtime.process/send parent
                         [tag :owner (Agent/get :Elixir.BeamLisp.Env (fn [_] :owner-alive) 5000)]))]
           (if capacity?
             (BeamLisp.Env/with_local_lock :bl_code_lease_capacity_held :bl_code_lease_capacity_lock hold)
@@ -59,27 +59,27 @@
    (is (= :held (receive [seen value] :when (= seen tag) value (after 5000 :timeout))))
    (erlang/trace_pattern pattern true (list :local))
    (erlang/trace env true (list :call :arity))
-   (reset! contender (erlang/spawn (fn []
+   (reset! contender (ec.runtime.process/start (fn []
      (let [pid (start module :fenced-value)]
-       (erlang/send parent [tag :finished pid])))))
+       (ec.runtime.process/send parent [tag :finished pid])))))
    (is (= :attempted
      (receive [:trace pid :call [module function arity]]
       :when (and (= pid env) (= module :Elixir.BeamLisp.Env)
                  (= function :try_with_custody_locks) (= arity 2)) :attempted
       (after 5000 :timeout))))
-   (erlang/send holder [tag :ask-owner])
+   (ec.runtime.process/send holder [tag :ask-owner])
    (is (= :owner-alive
      (receive [seen :owner value] :when (= seen tag) value (after 6000 :timeout))))
    (reset! created
      (receive [seen :finished value] :when (= seen tag) value (after 6000 nil)))
-   (is (erlang/is_pid @created))
-   (when (erlang/is_pid @created) (is (= :fenced-value (call @created :get))))
+   (is (ec.runtime.process/process? @created))
+   (when (ec.runtime.process/process? @created) (is (= :fenced-value (call @created :get))))
    (finally
     (when (and @created (Process/alive? @created)) (stop @created))
     (erlang/trace env false (list :call))
     (erlang/trace_pattern pattern false (list :local))
     (doseq [pid [holder @contender]]
-     (when (and pid (Process/alive? pid)) (erlang/exit pid :kill)))))))
+     (when (and pid (Process/alive? pid)) (ec.runtime.process/exit pid :kill)))))))
 
 (deftest private-owner-retries-module-contention-outside-its-turn
  (contended-owner-turn false))

@@ -27,12 +27,12 @@
 
 (defn- measure [label rows f]
   (reset! rows 0)
-  (let [started (erlang/monotonic_time :millisecond)
-        before (elem (erlang/process_info (erlang/self) :reductions) 1)
+  (let [started (ec.core.time/monotonic-time :millisecond)
+        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         result (f)]
     {:path label :values result :history-rows @rows
-     :ms (- (erlang/monotonic_time :millisecond) started)
-     :reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) before)}))
+     :ms (- (ec.core.time/monotonic-time :millisecond) started)
+     :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)}))
 
 (let [n (Integer/parse (or (System/get_env "HERA_REPRO_VERSIONS") "2048"))
       versions (elem n 0)

@@ -42,7 +42,7 @@
                                          (let [ts (mapv first (d/q '[:find ?t :where [?e :task/title ?t]] m))]
                                            [:main (str "n=" (count ts))]))))]]}
         init {:app application :me "viewer" :route "/" :shared conn :observe [conn]
-              :sid (str "narrow-" (erlang/unique_integer (list :positive))) :mounted? false}
+              :sid (str "narrow-" (ec.runtime.system/unique-id (list :positive))) :mounted? false}
         ws ((:init app/ws-handlers) init)
         pid (get-in ws [1 :srv])]
     (try
@@ -99,7 +99,7 @@
         (d/transact! conn [{:db/id -1 :audit/note "between-ssr-and-ws"}])
         (let [ws ((:init app/ws-handlers)
                   {:app application :me "alice" :route "/board" :shared conn :observe [conn]
-                   :sid (str "ssr-ok-" (erlang/unique_integer (list :positive)))
+                   :sid (str "ssr-ok-" (ec.runtime.system/unique-id (list :positive)))
                    :mounted? false :ssr-id ssr-id})
               pid (get-in ws [1 :srv])
               frames (drain)]
@@ -121,7 +121,7 @@
         (d/transact! conn [{:db/id -1 :task/title "Changed before WS"}])
         (let [ws ((:init app/ws-handlers)
                   {:app application :me "alice" :route "/board" :shared conn :observe [conn]
-                   :sid (str "ssr-stale-" (erlang/unique_integer (list :positive)))
+                   :sid (str "ssr-stale-" (ec.runtime.system/unique-id (list :positive)))
                    :mounted? false :ssr-id ssr-id})
               pid (get-in ws [1 :srv])
               frames (drain)]
@@ -136,7 +136,7 @@
             ssr-id (extract-ssr-id html)
             ws ((:init app/ws-handlers)
                 {:app application :me "bob" :route "/board" :shared conn :observe [conn]
-                 :sid (str "ssr-other-" (erlang/unique_integer (list :positive)))
+                 :sid (str "ssr-other-" (ec.runtime.system/unique-id (list :positive)))
                  :mounted? false :ssr-id ssr-id})
             pid (get-in ws [1 :srv])
             frames (drain)]
@@ -160,7 +160,7 @@
         (is (= 1 @renders))
         (let [ws ((:init app/ws-handlers)
                   {:app custom-app :me "alice" :route "/board" :shared conn :observe [conn]
-                   :sid (str "ssr-custom-" (erlang/unique_integer (list :positive)))
+                   :sid (str "ssr-custom-" (ec.runtime.system/unique-id (list :positive)))
                    :mounted? false :ssr-id ssr-id})
               pid (get-in ws [1 :srv])
               frames (drain)]

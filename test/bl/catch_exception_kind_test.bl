@@ -19,27 +19,27 @@
 
 (ns catch.exception-kind.test)
 
-(defn- exit-pair [v] (erlang/list_to_tuple (list :exit v)))
+(defn- exit-pair [v] (ec.core.tuple/from-list (list :exit v)))
 
 (deftest raw-kinds
   (testing "each raw class reports itself"
-    (is (= :throw (try (erlang/throw :x) (catch e __EXCEPTION_KIND__))))
-    (is (= :error (try (erlang/error :x) (catch e __EXCEPTION_KIND__))))
-    (is (= :exit  (try (erlang/exit :x)  (catch e __EXCEPTION_KIND__))))))
+    (is (= :throw (try (ec.core.condition/throw :x) (catch e __EXCEPTION_KIND__))))
+    (is (= :error (try (ec.core.condition/error :x) (catch e __EXCEPTION_KIND__))))
+    (is (= :exit  (try (ec.runtime.process/exit :x)  (catch e __EXCEPTION_KIND__))))))
 
 (deftest same-normalized-value-different-kind
   (testing "a thrown struct and a raised struct fold to the SAME value; only the kind differs"
     (let [ex (Elixir.RuntimeError/exception "boom")
-          thrown (try (erlang/throw ex) (catch e [__EXCEPTION_KIND__ e]))
-          raised (try (erlang/error ex) (catch e [__EXCEPTION_KIND__ e]))]
+          thrown (try (ec.core.condition/throw ex) (catch e [__EXCEPTION_KIND__ e]))
+          raised (try (ec.core.condition/error ex) (catch e [__EXCEPTION_KIND__ e]))]
       (is (= ex (second thrown)))
       (is (= ex (second raised)))
       (is (= (second thrown) (second raised)))
       (is (= :throw (first thrown)))
       (is (= :error (first raised)))))
   (testing "a thrown {:exit, v} pair and a real exit fold alike; only the kind differs"
-    (let [thrown (try (erlang/throw (exit-pair 7)) (catch e [__EXCEPTION_KIND__ e]))
-          exited (try (erlang/exit 7) (catch e [__EXCEPTION_KIND__ e]))]
+    (let [thrown (try (ec.core.condition/throw (exit-pair 7)) (catch e [__EXCEPTION_KIND__ e]))
+          exited (try (ec.runtime.process/exit 7) (catch e [__EXCEPTION_KIND__ e]))]
       (is (= (exit-pair 7) (second thrown)))
       (is (= (exit-pair 7) (second exited)))
       (is (= (second thrown) (second exited)))
@@ -53,15 +53,15 @@
       (is (= :error (first r)))
       (is (= 1 (get (second r) :boom)))))
   (testing "a typed catch that matches nothing re-raises; the outer kind is the original"
-    (is (= :error (try (try (erlang/error :plain)
+    (is (= :error (try (try (ec.core.condition/error :plain)
                          (catch BeamLisp.ExInfo e :caught))
                     (catch outer __EXCEPTION_KIND__))))))
 
 (deftest nested-scope
   (testing "an inner handler shadows the outer kind; the outer is restored after"
-    (let [r (try (erlang/throw :outer)
+    (let [r (try (ec.core.condition/throw :outer)
               (catch e
-                [(try (erlang/error :inner) (catch e2 __EXCEPTION_KIND__))
+                [(try (ec.core.condition/error :inner) (catch e2 __EXCEPTION_KIND__))
                  __EXCEPTION_KIND__]))]
       (is (= :error (first r)))
       (is (= :throw (second r))))))
@@ -69,14 +69,14 @@
 (deftest finally-untouched
   (testing "finally runs, and the handler still reports the raw kind"
     (let [a (atom 0)
-          k (try (erlang/error :x)
+          k (try (ec.core.condition/error :x)
               (catch e __EXCEPTION_KIND__)
               (finally (swap! a inc)))]
       (is (= :error k))
       (is (= 1 (deref a)))))
   (testing "finally runs on the propagating path too, and the re-raised kind is intact"
     (let [a (atom 0)
-          r (try (try (erlang/throw :t)
+          r (try (try (ec.core.condition/throw :t)
                    (catch BeamLisp.ExInfo e :caught)
                    (finally (swap! a inc)))
               (catch e __EXCEPTION_KIND__))]
@@ -85,9 +85,9 @@
 
 (deftest compiler-image
   (testing "the compiler that compiled this file is the one on the code path, built from the CURRENT source"
-    (let [ebin (Path/dirname (erlang/list_to_binary (code/which :Elixir.BeamLisp.Ns.Compiler)))
-          which (erlang/apply :code :which (list :"Elixir.BeamLisp.Ns.Compiler"))
-          path (if (erlang/is_list which) (erlang/list_to_binary which) "")
+    (let [ebin (Path/dirname (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp.Ns.Compiler)))
+          which (ec.runtime.invoke/apply :code :which (list :"Elixir.BeamLisp.Ns.Compiler"))
+          path (if (ec.core.type/list? which) (ec.data.bytes/from-iolist which) "")
           prov (BeamLisp.AOT/beam_provenance :"Elixir.BeamLisp.Ns.Compiler")
           live-hash (BeamLisp.AOT/ns_closure_hash "compiler")]
       ; an empty BL_EBIN would make the containment test vacuous, so require it
@@ -99,6 +99,6 @@
       ; hash, so this is exactly the assertion a stale compiler breaks.
       (is (some? prov))
       (is (some? live-hash))
-      (is (= (erlang/element 1 prov) live-hash)))))
+      (is (= (ec.core.tuple/element-at-1 1 prov) live-hash)))))
 
 (run-tests)

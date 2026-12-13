@@ -19,15 +19,15 @@
    `(char N)` to name a codepoint a reader literal can't spell, e.g. `\\,`)."
   [x]
   (cond
-    (erlang/is_integer x) x
-    (and (erlang/is_binary x) (= 1 (String/length x))) (first (String/to_charlist x))
+    (ec.core.type/integer? x) x
+    (and (ec.core.type/binary? x) (= 1 (String/length x))) (first (String/to_charlist x))
     :else (throw (ex-info "char: not coercible to a character" {:value x}))))
 
 (defn char?
   "True when `x` is a character, an integer in the Unicode codepoint range.
    (beam-lisp represents characters as their codepoints.)"
   [x]
-  (and (erlang/is_integer x) (>= x 0) (<= x 1114111)))
+  (and (ec.core.type/integer? x) (>= x 0) (<= x 1114111)))
 
 ;; (integer?/true?/false?/boolean?/double?/pos-int?/neg-int?/nat-int? and a
 ;; variadic conj now live in core itself.)
@@ -69,7 +69,7 @@
    and `key`/`val` read either, so both count here."
   [x]
   (or (and (vector? x) (= 2 (count x)))
-      (and (erlang/is_tuple x) (= 2 (erlang/tuple_size x)))))
+      (and (ec.core.type/tuple? x) (= 2 (ec.core.tuple/size x)))))
 
 (defn record?
   "True when `x` is a defrecord instance."

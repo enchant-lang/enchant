@@ -1,11 +1,11 @@
 (ns supervisor-start-context-test (:require [proc.instance :as instance] [env]))
 (defserver scoped-child
  (init [_]
-  (instance/register! :supervisor-start-context/child (erlang/self))
+  (instance/register! :supervisor-start-context/child (ec.runtime.process/self))
   (ok (env/current)))
  (handle-call :scope [_ state] (reply state state)))
 (defn child [sup]
- (some (fn [row] (let [pid (elem row 1)] (when (erlang/is_pid pid) pid))) (Supervisor/which_children sup)))
+ (some (fn [row] (let [pid (elem row 1)] (when (ec.runtime.process/process? pid) pid))) (Supervisor/which_children sup)))
 (defn replacement [sup old]
  (loop [left 200]
   (let [pid (child sup)]
@@ -17,9 +17,9 @@
        ;; A real child spec captures its creator's native context. Construct it
        ;; at each owner startup instead of reusing one global captured context.
        start (fn []
-               (erlang/apply module :start_link
+               (ec.runtime.invoke/apply module :start_link
                  (list {:strategy :one-for-one :children
-                   (list (erlang/apply module :server
+                   (list (ec.runtime.invoke/apply module :server
                      (list :child scoped-child nil {:restart :permanent})))})))]
   (try
    (let [sa (env/with-env a start)
@@ -34,7 +34,7 @@
      (is (= pb (env/with-env b #(instance/whereis :supervisor-start-context/child))))
      (Process/exit pa :kill)
      (let [next (replacement sa pa)]
-      (is (erlang/is_pid next))
+      (is (ec.runtime.process/process? next))
       (when next
        (is (= a (call next :scope)))
        (is (= next (env/with-env a #(instance/whereis :supervisor-start-context/child))))))
@@ -43,12 +43,12 @@
     (env/destroy a) (env/destroy b)))))
 (deftest source-copy-cannot-impersonate-original-native-start-boundary
  (let [source (Path/join (BeamLisp/cwd) "priv/host/supervisor.bl")
-       output (str (System/tmp_dir!) "/supervisor-start-context-" (erlang/unique_integer (list :positive)))
+       output (str (System/tmp_dir!) "/supervisor-start-context-" (ec.runtime.system/unique-id (list :positive)))
        probe :Elixir.BeamLisp.SupervisorStartContextProbe
        compiled (BeamLisp.AOT/compile_host_file source
                  (list (tuple :module probe) (tuple :output_dir output) (tuple :file source)
                        (tuple :source_hash (crypto/hash :sha256 (File/read! source))) (tuple :load? false)))]
-  (code/load_binary probe (erlang/binary_to_list (elem compiled 1)) (File/read! (elem compiled 1)))
+  (code/load_binary probe (ec.data.bytes/to-list (elem compiled 1)) (File/read! (elem compiled 1)))
   (try
    (is (= :native_original_start_boundary_required
           (try (exercise probe) :unexpected-start

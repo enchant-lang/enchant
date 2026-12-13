@@ -1,7 +1,7 @@
 (ns execution.clause-identity-test)
 
 (deftest actual-clause-identities-do-not-depend-on-vm-atom-creation-order
- (let [paths (Enum/flat_map (code/get_path) (fn [p] (list "-pa" (erlang/list_to_binary p))))
+ (let [paths (Enum/flat_map (code/get_path) (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))))
        script (str
         "names = Enum.map(1..15, &(\"history_execution_literal_atom_\" <> Integer.to_string(&1)))\n"
         "order = if System.argv() == [\"reverse\"], do: Enum.reverse(names), else: names\n"
@@ -17,7 +17,7 @@
         "IO.puts(\"HISTORY-CLAUSE-IDENTITIES \" <> encoded)\n")
        results (mapv
                  (fn [order]
-                  (let [[output status] (System/cmd "elixir" (erlang/++ paths (list "-e" script "--" order))
+                  (let [[output status] (System/cmd "elixir" (ec.core.seq/append paths (list "-e" script "--" order))
                                           (list (tuple :stderr_to_stdout true)
                                            (tuple :env (list (tuple "BL_DAEMON" "off")
                                                              (tuple "BL_ROOT" (Path/dirname (BeamLisp.Tiers/priv_root)))))))

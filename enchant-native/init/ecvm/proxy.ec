@@ -95,7 +95,7 @@
         (nil? data) px
         (= :pipe (:phase c)) (if (= :closed (ec.unix/write (:peer c) data)) (close-conn px fd) px)
         :else
-        (let [buf (str (:buf c) (ec.bytes/to-string data))
+        (let [buf (str (:buf c) (ec.data.bytes/to-string data))
               px (assoc-in px [:conns fd :buf] buf)]
           (cond
             (str/includes? buf "\r\n\r\n") (decide px fd policy-of on-fact)

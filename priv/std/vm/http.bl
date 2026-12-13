@@ -109,7 +109,7 @@
    a worse answer than a lookup that misses."
   [s]
   (try
-    (erlang/apply (erlang/binary_to_atom "Elixir.URI") :decode (list s))
+    (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.URI") :decode (list s))
     (catch e s)))
 
 (defn- op-route
@@ -142,7 +142,7 @@
 
 ;; ── the index face ──────────────────────────────────────────────────────────
 
-(defn- to-int [n] (if (erlang/is_integer n) n 0))
+(defn- to-int [n] (if (ec.core.type/integer? n) n 0))
 
 (defn- index-stats [s]
   (if (and (map? s) (not (contains? s :__struct__)))
@@ -190,7 +190,7 @@
 
 (defn- session-token [opts]
   (let [t (get opts :token)]
-    (if (erlang/is_binary t) (String/downcase (Base/encode16 t)) "")))
+    (if (ec.core.type/binary? t) (String/downcase (Base/encode16 t)) "")))
 
 (defn- token-match?
   "Constant-time compare of a PRESENTED token against the session's. Shared by
@@ -200,10 +200,10 @@
    embedded TOKEN)."
   [opts given]
   (let [want (session-token opts)]
-    (and (erlang/is_binary want) (> (erlang/byte_size want) 0)
-         (erlang/is_binary given)
-         (= (erlang/byte_size want) (erlang/byte_size given))
-         (erlang/apply :crypto :hash_equals (list want given)))))
+    (and (ec.core.type/binary? want) (> (ec.str/byte-size want) 0)
+         (ec.core.type/binary? given)
+         (= (ec.str/byte-size want) (ec.str/byte-size given))
+         (ec.runtime.invoke/apply :crypto :hash_equals (list want given)))))
 
 (defn- token-ok? [conn opts]
   (token-match? opts (or (web/req-header conn "x-bl-token") "")))
@@ -271,7 +271,7 @@
                        (fn [] (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "bl.cli" "run-argv")
                                                   (to-list [(to-list [name])]))))))
         result (:result cap)
-        exit (if (erlang/is_integer result) result (if (and (map? result) (contains? result :error)) 1 0))]
+        exit (if (ec.core.type/integer? result) result (if (and (map? result) (contains? result :error)) 1 0))]
     {:exit exit :output (:output cap)}))
 
 ;; ── MCP over HTTP ───────────────────────────────────────────────────────────
@@ -301,11 +301,11 @@
 
 (defn- mcp-state [opts]
   (let [key (tuple :vm-http :mcp-state (or (get opts :tree-id) "default"))
-        cached (erlang/apply :persistent_term :get (list key nil))]
+        cached (ec.runtime.invoke/apply :persistent_term :get (list key nil))]
     (if (nil? cached)
       (do (BeamLisp.Loader/ensure_loaded "mcp.server")
           (let [state (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "mcp.server" "state") (to-list []))]
-            (erlang/apply :persistent_term :put (list key state))
+            (ec.runtime.invoke/apply :persistent_term :put (list key state))
             state))
       cached)))
 
@@ -320,15 +320,15 @@
         (String/replace "'" "&#39;"))))
 
 (defn- uptime [ms]
-  (if (erlang/is_integer ms)
+  (if (ec.core.type/integer? ms)
     (let [s (quot ms 1000)]
       (if (< s 60) (str s "s") (str (quot s 60) "m " (rem s 60) "s")))
     "?"))
 
 (defn- short [key]
   (cond (nil? key) "(none)"
-        (and (erlang/is_binary key) (> (erlang/byte_size key) 16))
-          (str (erlang/apply :binary :part (list key 0 16)) "…")
+        (and (ec.core.type/binary? key) (> (ec.str/byte-size key) 16))
+          (str (ec.runtime.invoke/apply :binary :part (list key 0 16)) "…")
         :else key))
 
 ;; ── the dashboard ───────────────────────────────────────────────────────────
@@ -359,7 +359,7 @@
                   (str "<tr><td class=\"name\">" (esc (:name p)) "</td>"
                        "<td class=\"port\">" (:port p) "</td>"
                        "<td class=\"note\"><a href=\"" (esc (:url p)) "\">" (esc (:url p)) "</a><br>"
-                       (esc (erlang/apply :filename :basename (list (:root p)))) " · pid " (:pid p) "</td></tr>"))
+                       (esc (ec.runtime.invoke/apply :filename :basename (list (:root p)))) " · pid " (:pid p) "</td></tr>"))
                 ports))
          "</table>")))
 
@@ -370,7 +370,7 @@
     ;; is OVERRIDDEN or vendored into a tree, and a runtime compile resolves a
     ;; bare core name against the loading env — where it is not there. Measured:
     ;; the dashboard 500s (`undefined var: vm.http/round`) on every override.
-    (let [pct (min 100 (erlang/round (* (/ done (max total 1)) 100)))]
+    (let [pct (min 100 (ec.core.number/round (* (/ done (max total 1)) 100)))]
       (str "<div class=\"bar\"><i style=\"width:" pct "%\"></i></div> <span class=\"note\">" pct "%</span>"))))
 
 (defn- index-pane [root]

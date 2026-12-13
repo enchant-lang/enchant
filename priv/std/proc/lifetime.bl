@@ -23,14 +23,14 @@
 
 (defn- run-registration! [owner cleanup reply ticket completion]
   (let [watch (Process/monitor owner)]
-    (erlang/send reply [ticket (erlang/self) :armed])
+    (ec.runtime.process/send reply [ticket (ec.runtime.process/self) :armed])
     (receive
       [:DOWN ref :process dead _] :when (and (= ref watch) (= dead owner))
         (dispose! completion cleanup)
       [:release token caller] :when (= token ticket)
         (do (Process/demonitor watch (list :flush))
             (dispose! completion cleanup)
-            (erlang/send caller [ticket (erlang/self) :disposed])))))
+            (ec.runtime.process/send caller [ticket (ec.runtime.process/self) :disposed])))))
 
 (defn- await-registration [ticket pid completion]
   (receive
@@ -55,11 +55,11 @@
    managed graph until cleanup finishes. Cleanup must be bounded/idempotent;
    this is for local resource release, never retrying external effects."
   [owner cleanup]
-  (when-not (and (erlang/is_pid owner) (= (erlang/node owner) (erlang/node))
+  (when-not (and (ec.runtime.process/process? owner) (= (ec.runtime.system/node owner) (ec.runtime.system/node))
                 (fn? cleanup))
     (throw (ex-info "Cleanup requires a local owner and function"
              {:kind :invalid-lifetime-owner})))
-  (let [reply (erlang/alias) ticket (erlang/make_ref)
+  (let [reply (ec.runtime.process/create-alias) ticket (ec.runtime.process/make-ref)
         completion (atom {:status :armed})
         pid (spawn (fn [] (run-registration! owner cleanup reply ticket completion)))]
     (try
@@ -67,7 +67,7 @@
       ;; never claims cancellation while cleanup may already be running.
       (await-registration ticket pid completion)
       (finally
-        (erlang/unalias reply)
+        (ec.runtime.process/unalias reply)
         (flush-reply! ticket pid :armed)))))
 
 (defn release!
@@ -76,15 +76,15 @@
   [registration]
   (let [pid (:pid registration) ticket (:ticket registration)
         completion (:completion registration)]
-    (when-not (and (erlang/is_pid pid) (erlang/is_reference ticket)
-                  (erlang/is_map completion)
+    (when-not (and (ec.runtime.process/process? pid) (ec.runtime.process/ref? ticket)
+                  (ec.core.type/map? completion)
                   (= :Elixir.BeamLisp.Atom (maps/get :__struct__ completion nil)))
       (throw (ex-info "Invalid cleanup registration" {:kind :invalid-lifetime-registration})))
-    (let [watch (Process/monitor pid) reply (erlang/alias)]
+    (let [watch (Process/monitor pid) reply (ec.runtime.process/create-alias)]
       (try
-        (erlang/send pid [:release ticket reply])
+        (ec.runtime.process/send pid [:release ticket reply])
         (await-release ticket pid completion watch)
         (finally
-          (erlang/unalias reply)
+          (ec.runtime.process/unalias reply)
           (Process/demonitor watch (list :flush))
           (flush-reply! ticket pid :disposed))))))

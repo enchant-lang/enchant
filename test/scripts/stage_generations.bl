@@ -20,7 +20,7 @@
 (defn- manifest! [seed data]
  (File/write! (Path/join seed "manifest.term") (io_lib/format (String/to_charlist "~tp.~n") (list data))))
 (let [repo (Path/expand ".")
-      root (Path/join (System/tmp_dir!) (str "bl-stage-generations-" (erlang/unique_integer (list :positive))))
+      root (Path/join (System/tmp_dir!) (str "bl-stage-generations-" (ec.runtime.system/unique-id (list :positive))))
       seed (Path/join root "seed") dest (Path/join root "build")
       current (String/duplicate "a" 64) build (String/duplicate "b" 64)
       old (String/duplicate "c" 64) sdk (String/duplicate "d" 64)]

@@ -1,15 +1,15 @@
 (ns proc.admission-test (:require [proc.admission :as admission]))
 (deftest expired-and-dead-work-never-start
  (let [ran (atom 0) action (fn [] (swap! ran inc))
-       owner (erlang/spawn (fn [] (receive :stop :ok)))
+       owner (ec.runtime.process/start (fn [] (receive :stop :ok)))
        dead (admission/token owner 60000)]
-  (erlang/exit owner :kill)
+  (ec.runtime.process/exit owner :kill)
   (Process/sleep 5)
   (is (= :cancelled (admission/run dead action)))
-  (is (= :cancelled (admission/run (admission/token (erlang/self) 0) action)))
+  (is (= :cancelled (admission/run (admission/token (ec.runtime.process/self) 0) action)))
   (is (= 0 @ran))))
 (deftest accepted-action-drains-and-restores-context
- (let [request (admission/token (erlang/self) 60000)]
+ (let [request (admission/token (ec.runtime.process/self) 60000)]
   (admission/with-request request
    (fn []
     (is (= :done (admission/run request (fn []
@@ -18,14 +18,14 @@
   (is (nil? (Process/get :bl_admission)))))
 (deftest loader-declines-expired-budget-before-effects
  (let [ran (atom 0)]
-  (is (= :cancelled (admission/with-request (admission/token (erlang/self) 0)
+  (is (= :cancelled (admission/with-request (admission/token (ec.runtime.process/self) 0)
                       (fn [] (BeamLisp.Loader.Server/run (fn [] (swap! ran inc)))))))
   (is (= 0 @ran))
-  (is (= :done (admission/with-request (admission/token (erlang/self) 60000)
+  (is (= :done (admission/with-request (admission/token (ec.runtime.process/self) 60000)
                  (fn [] (BeamLisp.Loader.Server/run
                            (fn [] (is (nil? (Process/get :bl_admission))) :done))))))))
 (deftest failure-and-conveyance-restore-worker-request
- (let [request (admission/token (erlang/self) 60000)
+ (let [request (admission/token (ec.runtime.process/self) 60000)
        worker (Agent/start_link (fn [] nil)) pid (elem worker 1)]
   (try
    (admission/with-request request
@@ -37,8 +37,8 @@
    (finally (Agent/stop pid)))))
 
 (deftest local-and-inherited-admission-are-both-required
- (let [local (admission/token (erlang/self) 60000)
-       expired (admission/token (erlang/self) 0) ran (atom 0)]
+ (let [local (admission/token (ec.runtime.process/self) 60000)
+       expired (admission/token (ec.runtime.process/self) 0) ran (atom 0)]
   (is (= :cancelled (admission/run local expired (fn [] (swap! ran inc)))))
   (is (= :cancelled (admission/run expired local (fn [] (swap! ran inc)))))
   (is (= 0 @ran))
@@ -48,8 +48,8 @@
 (deftest cooperative-checkpoints-unwind-private-work-after-owner-death
  (let [owner (spawn (fn [] (receive :stop :ok))) token (admission/token owner 10000)]
   (is (= :ok (admission/with-request token admission/check!)))
-  (let [ref (erlang/monitor :process owner)]
-   (erlang/send owner :stop)
+  (let [ref (ec.runtime.process/watch :process owner)]
+   (ec.runtime.process/send owner :stop)
    (receive [:DOWN seen :process _ _] :when (= ref seen) :ok))
   (is (= :cancelled (try (admission/with-request token admission/check!) :wrong (catch _ :cancelled))))
   (is (= :ok (admission/check!)))))

@@ -28,7 +28,7 @@
         publication (when publication (assoc publication :bodies (:bodies definition)))
         mod (:module publication)
         defs (when (and (seq entries)
-                       (every? (fn [e] (and (tuple? e) (= 5 (erlang/tuple_size e))
+                       (every? (fn [e] (and (tuple? e) (= 5 (ec.core.tuple/size e))
                                             (map? (elem e 3)) (= :defn-clause (:op (elem e 3))))) entries))
                (mapv (fn [e] (elem e 3)) entries))
         actual (BeamLisp.Env/peek_binding_initialized ns name true)
@@ -44,10 +44,10 @@
               (= entries (:entries definition))
               (tuple? actual) (= :ok (elem actual 0))
               (BeamLisp.AOT/published_callable_matches? (elem actual 1) entries mod)
-              (= (:md5 publication) (erlang/apply mod :module_info (list :md5)))
+              (= (:md5 publication) (ec.runtime.invoke/apply mod :module_info (list :md5)))
               (every? (fn [entry]
                         (let [body (elem entry 4) expected (get (:bodies publication) body)]
-                         (and expected (= expected (erlang/apply body :module_info (list :md5)))))) entries))
+                         (and expected (= expected (ec.runtime.invoke/apply body :module_info (list :md5)))))) entries))
         execution (when (and valid (= 2 (:version definition)))
                   ;; Env rows are mutable. Rebind descriptors to loaded artifact
                   ;; attributes instead of trusting a caller-replaced receipt.
@@ -66,8 +66,8 @@
   authority is returned. snapshot retains the legacy nil-on-decline interface."
  [ns name]
  (try
-  (when-not (and (erlang/is_binary ns) (erlang/is_binary name)
-                 (<= (erlang/byte_size ns) 4096) (<= (erlang/byte_size name) 4096))
+  (when-not (and (ec.core.type/binary? ns) (ec.core.type/binary? name)
+                 (<= (ec.str/byte-size ns) 4096) (<= (ec.str/byte-size name) 4096))
    (throw (ex-info "Invalid publication reference" {:kind :invalid-publication-reference})))
   (let [first (snapshot-once ns name)
         saved (if (= :retry first) (snapshot-once ns name) first)

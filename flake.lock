@@ -1,22 +1,5 @@
 {
   "nodes": {
-    "elixir-src": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1787911375,
-        "narHash": "sha256-Z/lAmD3wyiTnX2e7n2gHELkTpZ3AgGSjqNmvDxCH91g=",
-        "owner": "elixir-lang",
-        "repo": "elixir",
-        "rev": "759443e724f55bf58e71c0603644e99058918d52",
-        "type": "github"
-      },
-      "original": {
-        "owner": "elixir-lang",
-        "ref": "v1.20.4",
-        "repo": "elixir",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1791594108,
@@ -33,31 +16,12 @@
         "type": "github"
       }
     },
-    "otp-src": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1779804512,
-        "narHash": "sha256-0I82VBCgA8KfdNYkNWyqcH+f0Kc6al11BAErtxfVDZo=",
-        "owner": "erlang",
-        "repo": "otp",
-        "rev": "f26c7e590c5d1b3afa0dee38093442df117822e3",
-        "type": "github"
-      },
-      "original": {
-        "owner": "erlang",
-        "ref": "OTP-29.0.1",
-        "repo": "otp",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
-        "elixir-src": "elixir-src",
         "nixpkgs": "nixpkgs",
         "nixpkgs-rust": [
           "nixpkgs"
-        ],
-        "otp-src": "otp-src"
+        ]
       }
     }
   },

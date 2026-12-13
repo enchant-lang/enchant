@@ -9,9 +9,9 @@
   (gen_tcp/send s (str "GET /ws/?q=visible&live-sid=" sid "&live-mounted=" mounted
     " HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")) s))
 (defn until [socket marker ms]
- (let [end (+ (erlang/monotonic_time :millisecond) ms)]
+ (let [end (+ (ec.core.time/monotonic-time :millisecond) ms)]
   (loop [bytes ""]
-   (if (or (String/contains? bytes marker) (>= (erlang/monotonic_time :millisecond) end)) bytes
+   (if (or (String/contains? bytes marker) (>= (ec.core.time/monotonic-time :millisecond) end)) bytes
     (let [received (gen_tcp/recv socket 0 100)]
      (if (= :ok (elem received 0)) (recur (str bytes (elem received 1)))
       (if (= :timeout (elem received 1)) (recur bytes) bytes)))))))
@@ -23,7 +23,7 @@
                                              [:input {:value (get-in ctx [:locals :draft] "original")} ]])]]}
        server (elem (web/serve {:port port :ip (tuple 127 0 0 1) :log :off
                                :plug (fn [request] (app/router application request))}) 1)
-       sid (str "lost-initial-wire-" (erlang/unique_integer (list :positive)))
+       sid (str "lost-initial-wire-" (ec.runtime.system/unique-id (list :positive)))
        sockets (atom []) pid (atom nil)]
   (try
    (let [first (connect port sid "0") _ (swap! sockets conj first)

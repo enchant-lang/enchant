@@ -23,7 +23,7 @@
 ; authenticated identity — you cannot post as someone else.
 
 (ns hearth
-  (:require [loom.ui :as ui] [loom.box :as b] [loom.token :as s] [live.hiccup :as h]
+  (:require [ui.controls :as ui] [ui.box :as b] [ui.token :as s] [live.hiccup :as h]
             [live.socket :as sock] [datom] [interop] [web]))
 
 ;; ══════════════════════════════════════════════════════════════════════
@@ -73,7 +73,7 @@
 ;; ══════════════════════════════════════════════════════════════════════
 
 (defn- avatar [who]
-  (let [hue (rem (erlang/phash2 who) 360)]
+  (let [hue (rem (ec.io.crypto/term-hash who) 360)]
     [:div {:style (str "width:34px;height:34px;flex:0 0 34px;border-radius:9999px;"
                        "display:flex;align-items:center;justify-content:center;"
                        "font-weight:700;font-size:14px;color:#12100e;"
@@ -168,7 +168,7 @@
   (let [text (:value payload)]
     (when (and text (not= (String/trim text) ""))
       [{:db/id -1
-        :msg/id (str "m" (erlang/unique_integer (list :positive :monotonic)))
+        :msg/id (str "m" (ec.runtime.system/unique-id (list :positive :monotonic)))
         :msg/room (:room payload)
         :msg/who principal
         :msg/text (String/trim text)
@@ -212,7 +212,7 @@
 (defn- ws-init [principal]
   ;; start the live socket with THIS process as its sink
   (let [srv (start-link board-socket
-              {:shared world :sink (erlang/self)
+              {:shared world :sink (ec.runtime.process/self)
                :locals {:me principal}
                :auth {:fn (fn [_op _payload _pr] {:verdict :allow}) :principal principal}})]
     [:ok {:srv srv :principal principal}]))

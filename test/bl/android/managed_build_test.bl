@@ -3,7 +3,7 @@
 ;; This file exercises the real selected SDK's public managed producer. The
 ;; prerequisite inventory keeps it on a host with its actual Nix daemon.
 (defn scratch []
- (let [root (Path/join (System/tmp_dir!) (str "android-managed-" (erlang/unique_integer (list :positive))))]
+ (let [root (Path/join (System/tmp_dir!) (str "android-managed-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! root) root))
 (defn manifest [result namespace]
  (File/read! (Path/join (:product result) (str "units/" namespace "/artifact-unit.term"))))

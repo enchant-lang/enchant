@@ -53,15 +53,15 @@
 (deftest spawn-and-future-convey-only-the-registered-context
   (diag/with-options {:sink (fn [_] nil)}
     (diag/with-context {:diagnostics/operation-id "op_child"}
-      (erlang/put :private_fixture "secret")
+      (ec.runtime.process/pdict-put :private_fixture "secret")
       (try
         (is (= "op_child" (:diagnostics/operation-id @(future (diag/context)))))
-        (let [parent (erlang/self)]
-          (spawn #(erlang/send parent [:child (diag/context) (erlang/get :private_fixture)]))
+        (let [parent (ec.runtime.process/self)]
+          (spawn #(ec.runtime.process/send parent [:child (diag/context) (ec.runtime.process/pdict-get :private_fixture)]))
           (receive [:child ctx other]
             (do (is (= "op_child" (:diagnostics/operation-id ctx))) (is (= :undefined other)))
             (after 2000 (is false "child did not reply"))))
-        (finally (erlang/erase :private_fixture))))))
+        (finally (ec.runtime.process/clear-local :private_fixture))))))
 
 (deftest proc-events-and-safe-tick-errors
   (let [seen (atom [])]

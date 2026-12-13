@@ -40,12 +40,12 @@
    Sending exit signals is not a receipt that their targets have exited."
   [workers action]
   (let [watches (mapv (fn [pid] [pid (Process/monitor pid)]) (vec (set workers)))
-        deadline (+ (erlang/monotonic_time :millisecond) 5000)]
+        deadline (+ (ec.core.time/monotonic-time :millisecond) 5000)]
     (try
       (action)
       (every? true?
         (mapv (fn [[pid watch]]
-                (let [remaining (max 0 (- deadline (erlang/monotonic_time :millisecond)))]
+                (let [remaining (max 0 (- deadline (ec.core.time/monotonic-time :millisecond)))]
                   (receive
                     [:DOWN seen :process stopped _] :when (and (= watch seen) (= pid stopped)) true
                     (after remaining false)))) watches))
@@ -120,7 +120,7 @@
       (is (= :block (get (first rows) :lag)) "the lag policy is IN the row")
       (is (= :requeue (get (first rows) :on-error))))
     (let [ws (vec (get (pipeline/pipeline-row :line :check) :workers))]
-      (is (every? (fn [p] (erlang/is_pid p)) ws) "the workers are listed BY PID")
+      (is (every? (fn [p] (ec.runtime.process/process? p)) ws) "the workers are listed BY PID")
       (is (= 2 (count ws)) "one pid per worker the stage declared")
       ;; the pipeline has DRAINED by now, so these are dead pids — which is
       ;; itself the point: the row keeps naming the process, and what the VM
@@ -344,7 +344,7 @@
   (let [s (start line nil {})]
     (is (await (fn [] (= 20 (cell :line :cook :out))) 8000) "the line drains")
     (let [workers (vec (get (pipeline/pipeline-row :line :check) :workers))
-          size (erlang/apply :ets :info (list :bl_pipeline :size))]
+          size (ec.runtime.invoke/apply :ets :info (list :bl_pipeline :size))]
       (is (await-worker-exits workers #(stop s)) "the worker exits are observed")
       (is (seq (pipeline/pipeline-of :line))
           "the rows are still there with the pipeline GONE: a fact, not a call")
@@ -354,7 +354,7 @@
       ;; a reader never writes: fifty reads change neither the rows nor the table
       (doseq [_ (range 50)] (pipeline/pipeline-rows))
       (is (= 20 (cell :line :cook :out)) "…and fifty renders changed nothing")
-      (is (= size (erlang/apply :ets :info (list :bl_pipeline :size)))
+      (is (= size (ec.runtime.invoke/apply :ets :info (list :bl_pipeline :size)))
           "…not even the number of rows"))))
 
 ;; ── declarations ────────────────────────────────────────────────────────
@@ -438,7 +438,7 @@
         (reset! release true)
         (doseq [dist (:dists topo)] (try (erlang/resume_process dist) (catch _ nil)))
         (pipeline/stop-topology topo)
-        (doseq [pid owned] (when (Process/alive? pid) (erlang/exit pid :kill)))))))
+        (doseq [pid owned] (when (Process/alive? pid) (ec.runtime.process/exit pid :kill)))))))
 
 (deftest stopping-keeps-a-borrowed-input-producer-alive
   (let [release (atom false)
@@ -457,4 +457,4 @@
         (reset! release true)
         (pipeline/stop-topology topo)
         (doseq [pid (conj owned input)]
-          (when (Process/alive? pid) (erlang/exit pid :kill)))))))
+          (when (Process/alive? pid) (ec.runtime.process/exit pid :kill)))))))

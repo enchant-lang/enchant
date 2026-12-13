@@ -538,13 +538,13 @@ pub enum HeapPayload {
     Reduced(Value),
     /// Persistent set value.
     Set(Arc<ChampNode>),
-    /// Native Enchant actor PID (`ec.proc/spawn`, `ec.proc/self`).
+    /// Native Enchant actor PID (`ec.runtime.process/spawn`, `ec.runtime.process/self`).
     Pid(u64),
-    /// Unique opaque reference (`ec.proc/make-ref`, monitor ref, timer ref).
+    /// Unique opaque reference (`ec.runtime.process/make-ref`, monitor ref, timer ref).
     Ref(u64),
-    /// OS executable port handle (`ec.proc/port-open`).
+    /// OS executable port handle (`ec.runtime.process/port-open`).
     Port(u64),
-    /// Native AF_UNIX or TCP socket handle (`ec.net/listen`, `ec.net/connect`).
+    /// Native AF_UNIX or TCP socket handle (`ec.io.net/listen`, `ec.io.net/connect`).
     Socket(u64),
     /// Compiled Enchant regex pattern (`#"..."`, `ec.re/compile`).
     Regex(Arc<String>),
@@ -571,6 +571,7 @@ pub enum LazyState {
 
 // ============================================================================
 // Counted generational atom handles. The hub owns payloads and watches.
+#[path = "value/ownership.rs"]
 mod ownership;
 
 pub fn collect_atom_cycles() -> usize {
@@ -3459,7 +3460,7 @@ pub fn cmp_clojure_checked(a: &Value, b: &Value) -> Result<std::cmp::Ordering, S
 /// - Keywords & Symbols: `(namespace, name)` with `None < Some`
 /// - Vectors: compared by count first, then element-by-element
 /// - Strings: UTF-8 lexicographic order
-/// - Falls back to `cmp_erlang_term`.
+/// - Falls back to `compare_terms`.
 pub fn cmp_clojure(a: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let a = a.unwrap_meta();
@@ -3517,10 +3518,10 @@ pub fn cmp_clojure(a: &Value, b: &Value) -> std::cmp::Ordering {
         }
         return Ordering::Equal;
     }
-    cmp_erlang_term(a, b)
+    compare_terms(a, b)
 }
 
-pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
+pub fn compare_terms(a: &Value, b: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     if a == b {
         return Ordering::Equal;
@@ -3557,14 +3558,67 @@ pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
                 return sa.len().cmp(&sb.len());
             }
             for (x, y) in sa.iter().zip(sb.iter()) {
-                let c = cmp_erlang_term(x, y);
+                let c = compare_terms(x, y);
                 if c != Ordering::Equal {
                     return c;
                 }
             }
             Ordering::Equal
         }
-        6 => a.map_len().cmp(&b.map_len()),
+        6 => {
+            // Erlang map order: size, then the keys in term order, then the
+            // values in that key order. Size alone made every two same-sized
+            // maps "equal", so ordered tables keyed by maps collided.
+            let (a, b) = (a.unwrap_meta(), b.unwrap_meta());
+            let is_set = |v: &Value| {
+                matches!(v.as_heap().map(|h| &h.payload),
+                         Some(HeapPayload::Set(_)) | Some(HeapPayload::SortedSet { .. }))
+            };
+            if is_set(a) || is_set(b) {
+                if is_set(a) != is_set(b) {
+                    return is_set(a).cmp(&is_set(b));
+                }
+                let mut xa = a.set_elems();
+                let mut xb = b.set_elems();
+                if xa.len() != xb.len() {
+                    return xa.len().cmp(&xb.len());
+                }
+                xa.sort_by(compare_terms);
+                xb.sort_by(compare_terms);
+                for (x, y) in xa.iter().zip(xb.iter()) {
+                    let c = compare_terms(x, y);
+                    if c != Ordering::Equal {
+                        return c;
+                    }
+                }
+                return Ordering::Equal;
+            }
+            let la = a.map_len();
+            let lb = b.map_len();
+            if la != lb {
+                return la.cmp(&lb);
+            }
+            let sorted = |v: &Value| -> Vec<(Value, Value)> {
+                let mut es = v.map_entries();
+                es.sort_by(|x, y| compare_terms(&x.0, &y.0));
+                es
+            };
+            let ea = sorted(a);
+            let eb = sorted(b);
+            for ((ka, _), (kb, _)) in ea.iter().zip(eb.iter()) {
+                let c = compare_terms(ka, kb);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            for ((_, va), (_, vb)) in ea.iter().zip(eb.iter()) {
+                let c = compare_terms(va, vb);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            Ordering::Equal
+        }
         7 => {
             let collect_seq = |v: &Value| -> Vec<Value> {
                 let mut out = Vec::new();
@@ -3587,7 +3641,7 @@ pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
             let xa = collect_seq(a);
             let xb = collect_seq(b);
             for (x, y) in xa.iter().zip(xb.iter()) {
-                let c = cmp_erlang_term(x, y);
+                let c = compare_terms(x, y);
                 if c != Ordering::Equal {
                     return c;
                 }
@@ -3622,7 +3676,7 @@ pub struct OrdValue(pub Value);
 
 impl PartialEq for OrdValue {
     fn eq(&self, other: &Self) -> bool {
-        cmp_erlang_term(&self.0, &other.0) == std::cmp::Ordering::Equal
+        compare_terms(&self.0, &other.0) == std::cmp::Ordering::Equal
     }
 }
 impl Eq for OrdValue {}
@@ -3633,7 +3687,7 @@ impl PartialOrd for OrdValue {
 }
 impl Ord for OrdValue {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        cmp_erlang_term(&self.0, &other.0)
+        compare_terms(&self.0, &other.0)
     }
 }
 
@@ -3643,22 +3697,31 @@ mod short_str_ord_tests {
     use std::cmp::Ordering;
 
     #[test]
+    fn same_sized_maps_order_by_keys_then_values() {
+        let m = |k: &str, v: i64| Value::empty_map().map_assoc(Value::keyword(k), Value::int(v));
+        assert_eq!(compare_terms(&m("a", 1), &m("a", 1)), Ordering::Equal);
+        assert_eq!(compare_terms(&m("a", 1), &m("a", 2)), Ordering::Less);
+        assert_eq!(compare_terms(&m("a", 9), &m("b", 1)), Ordering::Less);
+        assert_ne!(OrdValue(m("a", 1)), OrdValue(m("b", 1)));
+    }
+
+    #[test]
     fn short_str_lexicographic_order() {
         // Inline ShortStr (<= 5 bytes) vs inline ShortStr
-        assert_eq!(cmp_erlang_term(&Value::string("ab"), &Value::string("b")), Ordering::Less);
-        assert_eq!(cmp_erlang_term(&Value::string("b"), &Value::string("ab")), Ordering::Greater);
-        assert_eq!(cmp_erlang_term(&Value::string(""), &Value::string("a")), Ordering::Less);
-        assert_eq!(cmp_erlang_term(&Value::string("."), &Value::string("..")), Ordering::Less);
-        assert_eq!(cmp_erlang_term(&Value::string("abcde"), &Value::string("abcde")), Ordering::Equal);
+        assert_eq!(compare_terms(&Value::string("ab"), &Value::string("b")), Ordering::Less);
+        assert_eq!(compare_terms(&Value::string("b"), &Value::string("ab")), Ordering::Greater);
+        assert_eq!(compare_terms(&Value::string(""), &Value::string("a")), Ordering::Less);
+        assert_eq!(compare_terms(&Value::string("."), &Value::string("..")), Ordering::Less);
+        assert_eq!(compare_terms(&Value::string("abcde"), &Value::string("abcde")), Ordering::Equal);
     }
 
     #[test]
     fn short_str_vs_heap_str_order() {
         // Inline ShortStr (<= 5 bytes) vs HeapPayload::Str (>= 6 bytes)
-        assert_eq!(cmp_erlang_term(&Value::string("els"), &Value::string("els.ec")), Ordering::Less);
-        assert_eq!(cmp_erlang_term(&Value::string("els.ec"), &Value::string("els")), Ordering::Greater);
-        assert_eq!(cmp_erlang_term(&Value::string("z"), &Value::string("abcdef")), Ordering::Greater);
-        assert_eq!(cmp_erlang_term(&Value::string("abcdef"), &Value::string("z")), Ordering::Less);
+        assert_eq!(compare_terms(&Value::string("els"), &Value::string("els.ec")), Ordering::Less);
+        assert_eq!(compare_terms(&Value::string("els.ec"), &Value::string("els")), Ordering::Greater);
+        assert_eq!(compare_terms(&Value::string("z"), &Value::string("abcdef")), Ordering::Greater);
+        assert_eq!(compare_terms(&Value::string("abcdef"), &Value::string("z")), Ordering::Less);
 
         // Sorting a mixed vector of short and heap strings matches Rust &str ordering
         let mut names = vec!["README.md", "els.ec", ".", "..", "els", "a", "ab", "b", "build.sh"];

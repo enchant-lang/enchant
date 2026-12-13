@@ -114,7 +114,7 @@
   (is (= :Elixir.BeamLisp.ExInfo (:reason evidence)))
   (is (<= 1 (count frames) 8))
   (is (every? #(= #{:module :function :arity} (set (keys %))) frames))
-  (is (every? #(and (erlang/is_atom (:module %)) (erlang/is_atom (:function %))
+  (is (every? #(and (ec.core.type/atom? (:module %)) (ec.core.type/atom? (:function %))
                     (int? (:arity %)) (<= 0 (:arity %))) frames))
   (is (= r (BeamLisp.CompilerData/check_first_order! r))))
  (let [r (o/check [{:id 'budget :body (a/lit 42)}] protocol {:max-states 1})]

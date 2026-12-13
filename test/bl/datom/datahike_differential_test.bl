@@ -56,7 +56,7 @@
 ;; ── the driver: the real datahike.api shim (W1 replaced the W0 hand-translation) ──
 
 (defn- build-conn [schema txes]
-  (let [cfg {:store {:backend :memory :id (str "diff-" (erlang/unique_integer (list :positive)))}}
+  (let [cfg {:store {:backend :memory :id (str "diff-" (ec.runtime.system/unique-id (list :positive)))}}
         _ (d/create-database cfg)
         c (d/connect cfg)]
     (when (seq schema) (d/transact c (into [] schema)))

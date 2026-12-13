@@ -2,7 +2,6 @@
 //! and Proof Certificate Driver (`enchant-native horizons <repo_root>`).
 
 use crate::anf::{AnfArena, Compiler};
-use crate::etf_cerl::EtfCoreEmitter;
 use crate::facts::FactTable;
 use crate::gpu_ptx::{emit_enchant_ptx, run_gpu_ptx_bench};
 use crate::image::{write_image, MappedImage};
@@ -21,7 +20,6 @@ use crate::vm::{compile_bytecode, Vm};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
 fn comb(n: usize, k: usize) -> i64 {
@@ -93,20 +91,6 @@ fn time_ms(iters: usize, mut f: impl FnMut() -> i64) -> f64 {
     samples[samples.len() / 2]
 }
 
-fn find_erl() -> Option<String> {
-    let candidates = [
-        "/nix/store/n849kp6a9lac3shjw3ycdl1b4sl1kw0l-erlang-29.0.1/bin/erl",
-        "/nix/store/d52awzhdj4qkvlk4w1naav78hanqcfk4-erlang-29.0/bin/erl",
-        "erl",
-    ];
-    for c in candidates {
-        if Path::new(c).exists() {
-            return Some(c.to_string());
-        }
-    }
-    None
-}
-
 pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     let en_root = repo_root.join("enchant-native");
     let tmp_dir = en_root.join("evidence");
@@ -117,9 +101,9 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     println!("=============================================================================\n");
 
     // =========================================================================
-    // HORIZON 1 (Phase 1.5): User Hygienic Macros + Binary ETF cerl + Real OTP 29 + JS
+    // HORIZON 1 (Phase 1.5): User Hygienic Macros + JS
     // =========================================================================
-    println!("--- [HORIZON 1 / Phase 1.5] User Hygienic Macros + Binary ETF cerl + Live OTP 29 BEAM + JS ---");
+    println!("--- [HORIZON 1 / Phase 1.5] User Hygienic Macros + JS ---");
     let macro_path = en_root.join("examples/macros_demo.ec");
     let macro_src = load_source_bytes(&macro_path)?;
     let t_h1 = Instant::now();
@@ -132,7 +116,6 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     let macro_facts = FactTable::analyze_and_optimize(&mut a_arena, &macro_unit.defs);
     let macro_bc = compile_bytecode(&a_arena, &macro_unit);
     let macro_jit = jit_compile_fn(&a_arena, &macro_facts.summaries[0])?;
-    let macro_etf = EtfCoreEmitter::emit_unit_etf(&a_arena, &macro_unit, "ec_macros_demo");
     let macro_js = JsEmitter::emit_unit(&a_arena, &macro_unit);
     let h1_ms = t_h1.elapsed().as_secs_f64() * 1000.0;
 
@@ -150,12 +133,10 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     assert_eq!(vm_macro_val, 217, "Tier-0 macro hygiene mismatch");
     assert_eq!(jit_macro_val, 217, "Tier-1 JIT macro hygiene mismatch");
 
-    let macro_etf_path = tmp_dir.join("ec_macros_demo.core.etf");
-    fs::write(&macro_etf_path, &macro_etf).map_err(|e| e.to_string())?;
     let macro_js_path = tmp_dir.join("ec_macros_demo.mjs");
     fs::write(&macro_js_path, &macro_js).map_err(|e| e.to_string())?;
 
-    // Also emit binary ETF cerl for unmodified `kernels.bl`!
+    // Also emit JavaScript for unmodified `kernels.bl`!
     let kernels_path = repo_root.join("research/checked-tiles/speed/kernels.bl");
     let compiler_bl_path = repo_root.join("priv/boot/compiler.bl");
     let k_src = load_source_bytes(&kernels_path)?;
@@ -165,83 +146,19 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
     let mut ka_arena = AnfArena::new();
     let k_unit = Compiler::compile_unit(&k_src, &kr_arena, &k_forms, &mut ka_arena);
     let k_facts = FactTable::analyze_and_optimize(&mut ka_arena, &k_unit.defs);
-    let k_etf = EtfCoreEmitter::emit_unit_etf(&ka_arena, &k_unit, "ec_kernels_beam");
     let k_js = JsEmitter::emit_unit(&ka_arena, &k_unit);
-    let k_etf_path = tmp_dir.join("ec_kernels_beam.core.etf");
-    fs::write(&k_etf_path, &k_etf).map_err(|e| e.to_string())?;
-    let k_js_path = tmp_dir.join("ec_kernels_beam.mjs");
+    let k_js_path = tmp_dir.join("ec_kernels.mjs");
     fs::write(&k_js_path, &k_js).map_err(|e| e.to_string())?;
-
-    // LIVE OTP 29.0.1 BEAM VERIFICATION of our emitted binary ETF cerl terms!
-    let mut otp_verified = false;
-    let mut otp_summary = String::from("erl not found");
-    if let Some(erl_bin) = find_erl() {
-        let erl_code = format!(
-            r#"
-            {{ok, B1}} = file:read_file("{}"),
-            C1 = erlang:binary_to_term(B1),
-            {{ok, ec_macros_demo, Beam1}} = compile:forms(C1, [from_core, binary]),
-            {{module, ec_macros_demo}} = code:load_binary(ec_macros_demo, "ec_macros_demo.beam", Beam1),
-            R1 = ec_macros_demo:compute_macro_kernel(5, 7),
-            {{ok, B2}} = file:read_file("{}"),
-            C2 = erlang:binary_to_term(B2),
-            {{ok, ec_kernels_beam, Beam2}} = compile:forms(C2, [from_core, binary]),
-            {{module, ec_kernels_beam}} = code:load_binary(ec_kernels_beam, "ec_kernels_beam.beam", Beam2),
-            R2 = ec_kernels_beam:serial(32768, 17),
-            R3 = ec_kernels_beam:tree(15, 17),
-            R4 = ec_kernels_beam:moments(15, 17),
-            io:format("OTP29_OK ~p ~p ~p ~p ~p ~p~n", [R1, R2, R3, R4, byte_size(Beam1), byte_size(Beam2)]),
-            init:stop().
-            "#,
-            macro_etf_path.display(),
-            k_etf_path.display()
-        );
-        let out = Command::new(&erl_bin)
-            .args(["-noshell", "-eval", &erl_code])
-            .output()
-            .map_err(|e| format!("spawn erl: {}", e))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() && stdout.starts_with("OTP29_OK ") {
-            let parts: Vec<&str> = stdout.split_whitespace().collect();
-            let r1: i64 = parts[1].parse().unwrap_or(-1);
-            let r2: i64 = parts[2].parse().unwrap_or(-1);
-            let r3: i64 = parts[3].parse().unwrap_or(-1);
-            let r4: i64 = parts[4].parse().unwrap_or(-1);
-            let beam1_sz: usize = parts[5].parse().unwrap_or(0);
-            let beam2_sz: usize = parts[6].parse().unwrap_or(0);
-            assert_eq!(r1, 217, "OTP 29 macro result mismatch");
-            assert_eq!(r2, oracle_serial(32768, 17), "OTP 29 serial mismatch");
-            assert_eq!(r3, oracle_tree(15, 17), "OTP 29 tree mismatch");
-            assert_eq!(r4, oracle_tree(15, 17), "OTP 29 moments mismatch");
-            otp_verified = true;
-            otp_summary = format!(
-                "VERIFIED LIVE on OTP 29.0.1! macro=217, serial={}, tree={}, moments={} (.beam sizes: {} B / {} B)",
-                r2, r3, r4, beam1_sz, beam2_sz
-            );
-        } else {
-            return Err(format!(
-                "OTP 29 verification failed: stdout={} stderr={}",
-                stdout,
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        }
-    }
 
     println!(
         "  User defmacro expansions: {} (hygienic auto-gensym + syntax-quote) in {:.3} ms",
         macro_rt.macro_expansions, h1_ms
     );
     println!(
-        "  Cross-target macro check (compute_macro_kernel 5 7): Tier-0={} | Tier-1 JIT={} | OTP 29 BEAM=217 | JS={} B",
+        "  Cross-target macro check (compute_macro_kernel 5 7): Tier-0={} | Tier-1 JIT={} | JS={} B",
         vm_macro_val,
         jit_macro_val,
         macro_js.len()
-    );
-    println!(
-        "  Binary ETF cerl: {} B (macros) + {} B (kernels) -> {}",
-        macro_etf.len(),
-        k_etf.len(),
-        otp_summary
     );
     println!(
         "  JavaScript ES-module from SAME flat bl-ANF: {} B (kernels -> {})",
@@ -485,7 +402,7 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
                 t_avx2_16m_pipe,
                 (16.777216 / t_avx2_16m_pipe)
             );
-            println!("    5-TARGET DIFFERENTIAL ORACLE (Tier-0 VM == x86_64 JIT == AVX2 SIMD == OTP 29 BEAM == NVIDIA GTX 1660 Ti): 100% BIT-EXACT!");
+            println!("    4-TARGET DIFFERENTIAL ORACLE (Tier-0 VM == x86_64 JIT == AVX2 SIMD == NVIDIA GTX 1660 Ti): 100% BIT-EXACT!");
             format!(
                 r#"{{"available":true,"device":"{}","ptx_sha256":"{}","ptx_compile_ms":{:.3},"grade_32k_ms":{:.5},"pipe_32k_ms":{:.5},"grade_16m_ms":{:.3},"grade_16m_gbps":{:.2},"pipe_16m_ms":{:.3},"pipe_16m_gbps":{:.2},"avx2_16m_grade_ms":{:.3},"avx2_16m_pipe_ms":{:.3}}}"#,
                 g.device_name,
@@ -518,9 +435,6 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
   "horizon_1": {{
     "user_macro_expansions": {},
     "macro_hygiene_verified": true,
-    "otp29_beam_etf_verified": {},
-    "macros_etf_sha256": "{}",
-    "kernels_etf_sha256": "{}",
     "kernels_js_bytes": {}
   }},
   "horizon_2": {{
@@ -565,9 +479,6 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
 }}
 "#,
         macro_rt.macro_expansions,
-        otp_verified,
-        sha256_hex(&macro_etf),
-        sha256_hex(&k_etf),
         k_js.len(),
         bend_wins,
         t_serial,

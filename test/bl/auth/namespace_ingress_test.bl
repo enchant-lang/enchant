@@ -33,7 +33,7 @@
   (is (= :denied (handler (request "work-user-id" "unknown")))))
  (is (nil? (identity/current))))
 (deftest provider-migration-does-not-change-the-application-principal-mapping
- (let [file (str (System/tmp_dir!) "/auth-ingress-" (erlang/unique_integer (list :positive)) ".json")
+ (let [file (str (System/tmp_dir!) "/auth-ingress-" (ec.runtime.system/unique-id (list :positive)) ".json")
        seen (atom [])
        handler (ingress/configured
                  {:settings-file file :application "qa-app" :server-port 9999

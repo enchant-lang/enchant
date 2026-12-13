@@ -10,7 +10,7 @@
  {:namespace 'client :revision 'current :file "client.bl"
   :source (str "(ns client) (import-world 'query 'current :only [query]) " source)})
 (defn- execute [program]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ContextualQuery." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ContextualQuery." (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 
 (deftest vector-query-is-hygienic-fused-and-does-not-link-compile-time-helpers-at-runtime
@@ -42,8 +42,8 @@
                 ['client 'current])]
   (try
    (is (= '(4 6) (execute program)))
-   (is (= 6 (erlang/get key)))
-   (finally (erlang/erase key)))))
+   (is (= 6 (ec.runtime.process/pdict-get key)))
+   (finally (ec.runtime.process/clear-local key)))))
 
 (deftest query-binder-can-be-renamed-through-an-archived-macro-without-provider-source
  (let [library (x/decode-phase-library (x/encode-phase-library (x/phase-library [(provider)])))
@@ -65,10 +65,10 @@
                            "[:select (do " (event "(erlang/+ row 5)") " row)])"))]
                 ['client 'current])]
   (try
-   (erlang/put key 1)
+   (ec.runtime.process/pdict-put key 1)
    (is (= '(2 3) (execute program)))
-   (is (= 112738 (erlang/get key)))
-   (finally (erlang/erase key)))))
+   (is (= 112738 (ec.runtime.process/pdict-get key)))
+   (finally (ec.runtime.process/clear-local key)))))
 
 (deftest malformed-query-clauses-refuse-during-expansion
  ;; Provider IO is a prerequisite, never an acceptable syntax-refusal cause.

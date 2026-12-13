@@ -123,7 +123,7 @@
 
 (defn- with-unit [exec f]
   (let [prev (System/get_env "XDG_CONFIG_HOME")
-        cfg (str "/tmp/bl-unit-test-" (erlang/unique_integer (list :positive)))]
+        cfg (str "/tmp/bl-unit-test-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! (str cfg "/systemd/user"))
     (when exec
       (File/write! (str cfg "/systemd/user/bl-gateway.service")

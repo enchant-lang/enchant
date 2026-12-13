@@ -527,7 +527,7 @@
     } catch (_) {}
   };
 
-  // Load Enchant-compiled loom.motif.dock physics ES module asynchronously
+  // Load Enchant-compiled ui.patterns.dock physics ES module asynchronously
   import('/__loom-pin/dock-physics.mjs').then((m) => { state.dockPhysicsMod = m; }).catch(() => {});
 
   const dockPhysics = () => {
@@ -855,12 +855,6 @@
   };
 
   const pushCurrentToBatch = () => {
-    if (state.batch.length >= 5) {
-      showToast('A batch holds up to 5 pins — send this batch first!', true);
-      state.panel = 'batch';
-      render();
-      return;
-    }
     const pin = buildCurrentPin();
     const el = state.selected;
     const r = el && el !== document.body ? el.getBoundingClientRect() : null;
@@ -1154,6 +1148,7 @@
                           ${item.pins.slice(0, 5).map((p) =>
                             `<div><strong>#${p.index} [${esc(p.tag)}]</strong> ${esc(p.note || p.element)}</div>`
                           ).join('')}
+                          ${item.pins.length > 5 ? `<div class="lp-hist-more">+ ${item.pins.length - 5} more</div>` : ''}
                         </div>` : ''}
                       ${Array.isArray(item.replies) && item.replies.length ? `
                         <div class="lp-hist-replies">
@@ -1354,7 +1349,7 @@
     // Apply current edge/position immediately after render
     positionDockAndPanel();
 
-    // Force-responsive drag & throw via Enchant-compiled loom.motif.dock physics
+    // Force-responsive drag & throw via Enchant-compiled ui.patterns.dock physics
     const handleEl = root.querySelector('[data-act="drag-handle"]');
     const dockEl = root.querySelector('.lp-dock');
     if (handleEl && dockEl) {

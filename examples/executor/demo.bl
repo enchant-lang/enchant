@@ -43,7 +43,7 @@
 ;; root removes the collision: no run touches another's state.
 (def demo
   (str (System/tmp_dir!) "/bl-exec-demo-"
-       (erlang/list_to_binary (os/getpid)) "-"
+       (ec.data.bytes/from-iolist (os/getpid)) "-"
        (System/system_time :millisecond)))
 (File/mkdir_p! demo)
 

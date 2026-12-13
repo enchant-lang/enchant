@@ -11,9 +11,9 @@
  (when-not ok (throw (ex-info (str "formal.certificate: " message) {}))))
 (defn- digest [data]
  (identity/hash [:formal/certificate data]))
-(defn- gcd [a b] (loop [a (abs a) b (abs b)] (if (= b 0) a (recur b (erlang/rem a b)))))
+(defn- gcd [a b] (loop [a (abs a) b (abs b)] (if (= b 0) a (recur b (ec.core.number/rem a b)))))
 (defn- floor-div [a b]
- (let [q (erlang/div a b)] (if (< (erlang/rem a b) 0) (dec q) q)))
+ (let [q (ec.core.number/quot a b)] (if (< (ec.core.number/rem a b) 0) (dec q) q)))
 (defn- coefficients [a b scale]
  (into {} (remove (fn [[_ n]] (= n 0))
   (reduce (fn [out [x n]] (update out x (fn [old] (+ (or old 0) (* scale n))))) a b))))
@@ -39,14 +39,14 @@
     (let [a (affine (first args) ground?) b (affine (second args) ground?)
           _ (require! (and (empty? (:coeff a)) (empty? (:coeff b)) (not= 0 (:constant b)))
                       "only ground nonzero Euclidean division is checked")
-          x (:constant a) y (:constant b) q (erlang/div x y) r (erlang/rem x y)
+          x (:constant a) y (:constant b) q (ec.core.number/quot x y) r (ec.core.number/rem x y)
           quotient (if (< r 0) (if (> y 0) (dec q) (inc q)) q)]
      {:coeff {} :constant (if (= :div op) quotient (- x (* y quotient)))})
     (throw (ex-info "formal.certificate: operation outside the linear Int fragment" {:operation op}))))))
 (defn- tighten [row]
  (let [g (reduce (fn [g [_ n]] (gcd g n)) 0 (:coeff row))]
   (if (<= g 1) row
-   {:coeff (into {} (map (fn [[x n]] [x (erlang/div n g)]) (:coeff row)))
+   {:coeff (into {} (map (fn [[x n]] [x (ec.core.number/quot n g)]) (:coeff row)))
     :bound (floor-div (:bound row) g)})))
 (defn- relation [a b strict? ground?]
  (let [difference (affine-add (affine a ground?) (affine b ground?) -1)]
@@ -208,7 +208,7 @@
                             (fn [sum entry]
                              (let [[id weight] entry]
                               (require! (and (vector? entry) (= 2 (count entry)) (int? weight)
-                                             (pos? weight) (< weight (erlang/bsl 1 (:weight-bits limits)))) "weights must be positive bounded integers")
+                                             (pos? weight) (< weight (ec.core.number/shift-left 1 (:weight-bits limits)))) "weights must be positive bounded integers")
                               (let [row (inequality prepared assignment id)]
                                {:coeff (coefficients (:coeff sum) (:coeff row) weight)
                                 :bound (+ (:bound sum) (* weight (:bound row)))})))

@@ -22,7 +22,7 @@
                  {:elapsed-us 1000000 :rows 1 :basis -1}]]
   (is (not (:build? (observations 120 (fn [_] sample)))))))
 (deftest definitions-and-stores-do-not-share-observed-work
- (let [key [:demand-test (erlang/unique_integer (list :positive))]
+ (let [key [:demand-test (ec.runtime.system/unique-id (list :positive))]
        query '[:find ?e :where [?e :x/name ?n]]]
   (demand/watch! key query [] :a)
   (doseq [_ (range 120)] (demand/record-scan! key query [] expensive))

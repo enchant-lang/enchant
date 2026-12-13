@@ -264,7 +264,7 @@
                :next (fn [s [id p]] (assoc-in s [:made id] p))
                :run  (fn [w [id p]] (fd/move! (:drive w) id p))}
       :edit   {:args (vm/pick (fn [s] (filter (fn [i] (starts-with? i "f")) (ids-of s))))
-               :run  (fn [w id] (fd/edit! (:drive w) id (str id (erlang/unique_integer))))}
+               :run  (fn [w id] (fd/edit! (:drive w) id (str id (ec.runtime.system/unique-id))))}
       :trash  {:args (vm/pick ids-of)
                :run  (fn [w id] (fd/trash! (:drive w) id))}
       :untrash {:args (vm/pick ids-of)

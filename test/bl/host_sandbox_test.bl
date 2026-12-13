@@ -33,10 +33,10 @@
 
 (ns host.sandbox.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_sandbox_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_sandbox_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- sandbox-source [] (Path/join (BeamLisp/cwd) "priv/host/sandbox.bl"))
 (defn- ex-unit-case-source [] (Path/join (BeamLisp/cwd) "priv/host/ex_unit_case.bl"))
@@ -65,7 +65,7 @@
 
 (defn- load-pinned [mod path]
   (do (drop! mod)
-      (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+      (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       mod))
 
 ; Compile the pinned source at the probe atom and publish ONLY the pinned beam:
@@ -73,19 +73,19 @@
 ; pinned bytes with no namespace behind them.
 (defn- compile-sandbox [dir]
   (let [res (BeamLisp.AOT/compile_host_file (sandbox-source) (sandbox-opts dir))
-        m (load-pinned sandbox-probe (erlang/element 2 res))]
+        m (load-pinned sandbox-probe (ec.core.tuple/element-at-1 2 res))]
     (drop! sandbox-shim)
     m))
 
 (defn- compile-euc-probe [dir]
   (let [res (BeamLisp.AOT/compile_host_file (ex-unit-case-source) (euc-probe-opts dir))
-        m (load-pinned euc-probe (erlang/element 2 res))]
+        m (load-pinned euc-probe (ec.core.tuple/element-at-1 2 res))]
     (drop! euc-shim)
     m))
 
-(defn- struct-tag [x] (if (erlang/is_map x) (maps/get :__struct__ x) nil))
+(defn- struct-tag [x] (if (ec.core.type/map? x) (maps/get :__struct__ x) nil))
 
-(defn- ok-value [r] (erlang/element 2 r))
+(defn- ok-value [r] (ec.core.tuple/element-at-1 2 r))
 
 (defn- raised-shape
   "The observable shape of `f`'s raise: the exception's struct tag, its
@@ -94,8 +94,8 @@
   (try
     (do (f) :no-raise)
     (catch e (list (struct-tag e)
-                   (if (erlang/is_map_key :function e) (maps/get :function e) nil)
-                   (if (erlang/is_map_key :arity e) (maps/get :arity e) nil)
+                   (if (ec.core.map/has-key? :function e) (maps/get :function e) nil)
+                   (if (ec.core.map/has-key? :arity e) (maps/get :arity e) nil)
                    (ex-message e)))))
 
 ; ── the Sandbox surface ──────────────────────────────────────────────────
@@ -113,24 +113,24 @@
     (let [dir (tmp-dir)]
       (let [m (compile-sandbox dir)]
         ; NO SHIM: the compile's namespace module is gone; the pinned beam answers.
-        (is (erlang/== :non_existing (erlang/apply :code :which (list sandbox-shim))))
+        (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list sandbox-shim))))
         ; THE PUBLIC ABI, pinned absolutely.
-        (is (erlang/== pinned-exports
-                       (lists/sort (erlang/apply m :module_info (list :exports))))
+        (is (ec.core.compare/equivalent? pinned-exports
+                       (lists/sort (ec.runtime.invoke/apply m :module_info (list :exports))))
             "the pinned module is the live module's public API and nothing else")
         ; EVERY LIVE EXPORT is present, `__info__/1` excepted by name — the ONE
         ; documented divergence for a functions-only pinned module.
-        (is (every? (fn [e] (or (erlang/== :__info__ (erlang/element 1 e))
-                                (erlang/function_exported m (erlang/element 1 e)
-                                                          (erlang/element 2 e))))
-                    (erlang/apply live-sandbox :module_info (list :exports)))
+        (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e))
+                                (ec.runtime.invoke/exported? m (ec.core.tuple/element-at-1 1 e)
+                                                          (ec.core.tuple/element-at-1 2 e))))
+                    (ec.runtime.invoke/apply live-sandbox :module_info (list :exports)))
             "the pinned ABI covers every live export")
         ; REPRODUCIBLE: a rebuild of the same source is the same bytes, so the
         ; beam can be committed into the seed and re-derived.
         (let [dir2 (tmp-dir)]
-          (is (erlang/== (File/read! (erlang/element 2 (BeamLisp.AOT/compile_host_file
+          (is (ec.core.compare/equivalent? (File/read! (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file
                                                          (sandbox-source) (sandbox-opts dir))))
-                         (File/read! (erlang/element 2 (BeamLisp.AOT/compile_host_file
+                         (File/read! (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file
                                                          (sandbox-source) (sandbox-opts dir2))))))
           (File/rm_rf! dir2)))
       (File/rm_rf! dir))))
@@ -139,36 +139,36 @@
 
 (defn- guard-cases []
   (list
-    (erlang/list_to_tuple (list :warm! 2 (fn [m] (erlang/apply m :warm! (list "x" (list))))))
-    (erlang/list_to_tuple (list :warm! 2 (fn [m] (erlang/apply m :warm! (list :x :notlist)))))
-    (erlang/list_to_tuple (list :base! 1 (fn [m] (erlang/apply m :base! (list "x")))))
-    (erlang/list_to_tuple (list :load_ns 1 (fn [m] (erlang/apply m :load_ns (list :x)))))
-    (erlang/list_to_tuple (list :eval 1 (fn [m] (erlang/apply m :eval (list :x)))))))
+    (ec.core.tuple/from-list (list :warm! 2 (fn [m] (ec.runtime.invoke/apply m :warm! (list "x" (list))))))
+    (ec.core.tuple/from-list (list :warm! 2 (fn [m] (ec.runtime.invoke/apply m :warm! (list :x :notlist)))))
+    (ec.core.tuple/from-list (list :base! 1 (fn [m] (ec.runtime.invoke/apply m :base! (list "x")))))
+    (ec.core.tuple/from-list (list :load_ns 1 (fn [m] (ec.runtime.invoke/apply m :load_ns (list :x)))))
+    (ec.core.tuple/from-list (list :eval 1 (fn [m] (ec.runtime.invoke/apply m :eval (list :x)))))))
 
 (deftest sandbox-pinned-reports-the-live-guard-failures
   (testing "`is_atom`/`is_binary` rejection is the same FunctionClauseError"
     (let [dir (tmp-dir)
           m (compile-sandbox dir)]
       (doseq [c (guard-cases)]
-        (let [fun (erlang/element 1 c)
-              arity (erlang/element 2 c)
-              call (erlang/element 3 c)
+        (let [fun (ec.core.tuple/element-at-1 1 c)
+              arity (ec.core.tuple/element-at-1 2 c)
+              call (ec.core.tuple/element-at-1 3 c)
               pinned (raised-shape (fn [] (call m)))
               live (raised-shape (fn [] (call live-sandbox)))]
-          (is (erlang/== :Elixir.FunctionClauseError (first pinned))
-              (str (erlang/atom_to_list fun) ": class"))
-          (is (erlang/== (first live) (first pinned))
-              (str (erlang/atom_to_list fun) ": the same class as live"))
-          (is (erlang/== (list fun arity) (list (nth pinned 1) (nth pinned 2)))
-              (str (erlang/atom_to_list fun) ": names the function and arity"))
-          (is (erlang/== (list (nth live 1) (nth live 2)) (list (nth pinned 1) (nth pinned 2)))
-              (str (erlang/atom_to_list fun) ": function/arity match live"))))
+          (is (ec.core.compare/equivalent? :Elixir.FunctionClauseError (first pinned))
+              (str (ec.data.convert/atom-to-list fun) ": class"))
+          (is (ec.core.compare/equivalent? (first live) (first pinned))
+              (str (ec.data.convert/atom-to-list fun) ": the same class as live"))
+          (is (ec.core.compare/equivalent? (list fun arity) (list (nth pinned 1) (nth pinned 2)))
+              (str (ec.data.convert/atom-to-list fun) ": names the function and arity"))
+          (is (ec.core.compare/equivalent? (list (nth live 1) (nth live 2)) (list (nth pinned 1) (nth pinned 2)))
+              (str (ec.data.convert/atom-to-list fun) ": function/arity match live"))))
       ; `base!/1`'s MISS is a RuntimeError whose message is reproduced byte for
       ; byte, because a caller's `rescue` reads it.
-      (let [pinned (raised-shape (fn [] (erlang/apply m :base! (list :never_warmed))))
-            live (raised-shape (fn [] (erlang/apply live-sandbox :base! (list :never_warmed))))]
-        (is (erlang/== :Elixir.RuntimeError (first pinned)))
-        (is (erlang/== (nth live 3) (nth pinned 3))
+      (let [pinned (raised-shape (fn [] (ec.runtime.invoke/apply m :base! (list :never_warmed))))
+            live (raised-shape (fn [] (ec.runtime.invoke/apply live-sandbox :base! (list :never_warmed))))]
+        (is (ec.core.compare/equivalent? :Elixir.RuntimeError (first pinned)))
+        (is (ec.core.compare/equivalent? (nth live 3) (nth pinned 3))
             "the no-warm-base message is the live one, byte for byte"))
       (File/rm_rf! dir))))
 
@@ -182,24 +182,24 @@
   [mod]
   (BeamLisp.Env/isolated
     (fn []
-      (let [base (erlang/apply mod :warm! (list :sandbox_fork_math (list (math-fixture))))
-            env (erlang/apply mod :checkout (list base))
+      (let [base (ec.runtime.invoke/apply mod :warm! (list :sandbox_fork_math (list (math-fixture))))
+            env (ec.runtime.invoke/apply mod :checkout (list base))
             seen (ok-value (BeamLisp.Env/fetch "fixture.aot.math" "answer"))]
         (BeamLisp.Env/intern "fixture.aot.math" "answer" 43)
         (let [shadow (ok-value (BeamLisp.Env/fetch "fixture.aot.math" "answer"))]
-          (erlang/apply mod :checkin (list env))
+          (ec.runtime.invoke/apply mod :checkin (list env))
           ; the base was never written through the fork, and warm! is idempotent
-          (let [base2 (erlang/apply mod :warm! (list :sandbox_fork_math (list "ignored")))
-                env2 (erlang/apply mod :checkout (list base))
+          (let [base2 (ec.runtime.invoke/apply mod :warm! (list :sandbox_fork_math (list "ignored")))
+                env2 (ec.runtime.invoke/apply mod :checkout (list base))
                 fresh (ok-value (BeamLisp.Env/fetch "fixture.aot.math" "answer"))]
-            (erlang/apply mod :eval (list "(ns pinned.cold) (def x 7)"))
+            (ec.runtime.invoke/apply mod :eval (list "(ns pinned.cold) (def x 7)"))
             (let [cold (ok-value (BeamLisp.Env/fetch "pinned.cold" "x"))]
-              (erlang/apply mod :checkin (list env2))
+              (ec.runtime.invoke/apply mod :checkin (list env2))
               ; a COLD fork sees the prelude only
-              (let [env3 (erlang/apply mod :checkout (list))
+              (let [env3 (ec.runtime.invoke/apply mod :checkout (list))
                     cold-see (BeamLisp.Env/fetch "fixture.aot.math" "answer")
-                    _ (erlang/apply mod :checkin (list env3))]
-                (list seen shadow (erlang/== base base2) fresh cold cold-see)))))))))
+                    _ (ec.runtime.invoke/apply mod :checkin (list env3))]
+                (list seen shadow (ec.core.compare/equivalent? base base2) fresh cold cold-see)))))))))
 
 (defn- fn-source-observation
   "The zero-arg-function source dispatch: the fn runs INSIDE the base env, so a
@@ -207,12 +207,12 @@
   [mod]
   (BeamLisp.Env/isolated
     (fn []
-      (erlang/apply mod :warm!
+      (ec.runtime.invoke/apply mod :warm!
                     (list :sandbox_fn_source
-                          (list (fn [] (erlang/apply mod :eval (list "(ns fn.src) (def y 5)"))))))
-      (let [env (erlang/apply mod :checkout (list :sandbox_fn_source))
+                          (list (fn [] (ec.runtime.invoke/apply mod :eval (list "(ns fn.src) (def y 5)"))))))
+      (let [env (ec.runtime.invoke/apply mod :checkout (list :sandbox_fn_source))
             y (ok-value (BeamLisp.Env/fetch "fn.src" "y"))]
-        (erlang/apply mod :checkin (list env))
+        (ec.runtime.invoke/apply mod :checkin (list env))
         y))))
 
 (deftest sandbox-pinned-fork-semantics
@@ -220,15 +220,15 @@
     (let [dir (tmp-dir)
           m (compile-sandbox dir)]
       (let [observed (fork-observation m)]
-       (is (erlang/== (list 42 43 true 42 7 :error) observed)
+       (is (ec.core.compare/equivalent? (list 42 43 true 42 7 :error) observed)
            (str "fork truth table: base, local shadow, untouched base, cold prelude: "
                 (pr-str observed))))
-      (is (erlang/== (fork-observation live-sandbox) (fork-observation m))
+      (is (ec.core.compare/equivalent? (fork-observation live-sandbox) (fork-observation m))
           "live and pinned agree on every fork reading")
-      (is (erlang/== 5 (fn-source-observation m)) "the fn source is called inside the base")
-      (is (erlang/== (fn-source-observation live-sandbox) (fn-source-observation m)))
+      (is (ec.core.compare/equivalent? 5 (fn-source-observation m)) "the fn source is called inside the base")
+      (is (ec.core.compare/equivalent? (fn-source-observation live-sandbox) (fn-source-observation m)))
       ; the live module was never substituted mid-flight
-      (is (erlang/function_exported live-sandbox :warm! 2))
+      (is (ec.runtime.invoke/exported? live-sandbox :warm! 2))
       (File/rm_rf! dir))))
 
 ; ── the dependency contract, read off the beam ──────────────────────────
@@ -236,19 +236,19 @@
 (defn- remote-mods
   "Every remote module the beam calls."
   [path]
-  (let [funs (erlang/element 6 (erlang/apply :beam_disasm :file
-                                             (list (erlang/binary_to_list path))))]
+  (let [funs (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file
+                                             (list (ec.data.bytes/to-list path))))]
     (Enum/uniq
       (Enum/flat_map
-        (Enum/filter funs (fn [f] (erlang/== :function (erlang/element 1 f))))
+        (Enum/filter funs (fn [f] (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))))
         (fn [f]
-          (Enum/flat_map (erlang/element 5 f)
+          (Enum/flat_map (ec.core.tuple/element-at-1 5 f)
             (fn [ins]
-              (if (and (erlang/is_tuple ins)
-                       (erlang/> (erlang/tuple_size ins) 2)
-                       (erlang/== :call_ext (erlang/element 1 ins))
-                       (erlang/is_tuple (erlang/element 3 ins)))
-                (list (erlang/element 2 (erlang/element 3 ins)))
+              (if (and (ec.core.type/tuple? ins)
+                       (ec.core.compare/> (ec.core.tuple/size ins) 2)
+                       (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))
+                       (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins)))
+                (list (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
                 (list)))))))))
 
 (defn- ns-deps
@@ -268,13 +268,13 @@
       ; `priv/host/reload_watcher.bl` makes. Its whole remote set is pinned, so a
       ; dependency added by accident is a test failure, not a silent new edge.
       (compile-sandbox dir)
-      (is (erlang/== (lists/sort (list :erlang :"Elixir.BeamLisp" :"Elixir.BeamLisp.Compiler"
+      (is (ec.core.compare/equivalent? (lists/sort (list :erlang :"Elixir.BeamLisp" :"Elixir.BeamLisp.Compiler"
                                        :"Elixir.BeamLisp.Env" :"Elixir.BeamLisp.Loader"
                                        :"Elixir.BeamLisp.Ns.Core" :"Elixir.File"
                                        :"Elixir.FunctionClauseError" :"Elixir.Kernel"
                                        :"Elixir.Path" :"Elixir.RuntimeError"))
                      (lists/sort (Enum/reject (remote-mods (Path/join dir (str sandbox-probe ".beam")))
-                                              (fn [m] (erlang/== m sandbox-probe)))))
+                                              (fn [m] (ec.core.compare/equivalent? m sandbox-probe)))))
           (str "the sandbox beam's remote modules; got "
                (pr-str (lists/sort (remote-mods (Path/join dir (str sandbox-probe ".beam")))))))
       ; EXUNITCASE is boot-safe: NO `BeamLisp.Ns.*` target at all, so the beam
@@ -282,11 +282,11 @@
       ; before the language is booted.
       (compile-euc-probe dir)
       (let [path (Path/join dir (str euc-probe ".beam"))]
-        (is (erlang/== (list) (ns-deps path))
+        (is (ec.core.compare/equivalent? (list) (ns-deps path))
             "no `Elixir.BeamLisp.Ns.*` target: the AST is built from :erlang alone")
-        (is (erlang/== (lists/sort (list :erlang :"Elixir.FunctionClauseError" :"Elixir.Keyword"))
+        (is (ec.core.compare/equivalent? (lists/sort (list :erlang :"Elixir.FunctionClauseError" :"Elixir.Keyword"))
                        (lists/sort (Enum/reject (remote-mods path)
-                                                (fn [m] (erlang/== m euc-probe)))))
+                                                (fn [m] (ec.core.compare/equivalent? m euc-probe)))))
             (str "the ExUnitCase beam's remote modules; got "
                  (pr-str (lists/sort (remote-mods path))))))
       (File/rm_rf! dir))))
@@ -298,9 +298,9 @@
    exact bytes a child must reproduce from the pinned beam."
   [mod opts]
   (Base/encode64
-    (erlang/term_to_binary
-      (erlang/apply mod :"MACRO-__using__"
-                    (list (erlang/apply :Elixir.Macro.Env :__struct__ (list)) opts)))))
+    (ec.data.bytes/term-encode
+      (ec.runtime.invoke/apply mod :"MACRO-__using__"
+                    (list (ec.runtime.invoke/apply :Elixir.Macro.Env :__struct__ (list)) opts)))))
 
 (defn- expansion-optss []
   (list (list (t2 :warm (t2 :my_app (list))) (t2 :async false))
@@ -312,41 +312,41 @@
   (testing "resolve_base/1, the macro surface, and the export coverage"
     (let [dir (tmp-dir)
           m (compile-euc-probe dir)]
-      (is (erlang/== :non_existing (erlang/apply :code :which (list euc-shim))))
+      (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list euc-shim))))
       ; THE PUBLIC MACROS: `:macro_exports` synthesizes `__info__(:macros)`, the
       ; entry `require`/`use` read before they will expand anything.
-      (is (erlang/== (list (t2 :__using__ 1)) (erlang/apply m :__info__ (list :macros))))
-      (is (erlang/== (erlang/apply live-euc :__info__ (list :macros))
-                     (erlang/apply m :__info__ (list :macros)))
+      (is (ec.core.compare/equivalent? (list (t2 :__using__ 1)) (ec.runtime.invoke/apply m :__info__ (list :macros))))
+      (is (ec.core.compare/equivalent? (ec.runtime.invoke/apply live-euc :__info__ (list :macros))
+                     (ec.runtime.invoke/apply m :__info__ (list :macros)))
           "`__info__(:macros)` is the live module's")
-      (is (erlang/function_exported m :"MACRO-__using__" 2))
-      (is (not (Enum/member? (erlang/apply m :__info__ (list :functions))
+      (is (ec.runtime.invoke/exported? m :"MACRO-__using__" 2))
+      (is (not (Enum/member? (ec.runtime.invoke/apply m :__info__ (list :functions))
                              (t2 :"MACRO-__using__" 2)))
           "the implementer is NOT advertised as a function, as in Elixir")
-      (is (erlang/== nil (erlang/apply m :__info__ (list :struct)))
+      (is (ec.core.compare/equivalent? nil (ec.runtime.invoke/apply m :__info__ (list :struct)))
           "no struct surface, exactly as the live module has none")
-      (is (every? (fn [e] (erlang/function_exported m (erlang/element 1 e) (erlang/element 2 e)))
-                  (erlang/apply live-euc :module_info (list :exports)))
+      (is (every? (fn [e] (ec.runtime.invoke/exported? m (ec.core.tuple/element-at-1 1 e) (ec.core.tuple/element-at-1 2 e)))
+                  (ec.runtime.invoke/apply live-euc :module_info (list :exports)))
           "the pinned ABI covers every live export")
       ; `resolve_base/1`: nil, a warmed NAME, and a `{name, sources}` pair.
-      (is (erlang/== :global (erlang/apply m :resolve_base (list nil))))
-      (is (erlang/== :global (erlang/apply live-euc :resolve_base (list nil))))
+      (is (ec.core.compare/equivalent? :global (ec.runtime.invoke/apply m :resolve_base (list nil))))
+      (is (ec.core.compare/equivalent? :global (ec.runtime.invoke/apply live-euc :resolve_base (list nil))))
       (BeamLisp.Env/isolated
         (fn []
-          (let [warmed (erlang/apply m :resolve_base
+          (let [warmed (ec.runtime.invoke/apply m :resolve_base
                                      (list (t2 :sandbox_euc_base (list (math-fixture)))))]
-            (is (erlang/== warmed (erlang/apply m :resolve_base (list :sandbox_euc_base)))
+            (is (ec.core.compare/equivalent? warmed (ec.runtime.invoke/apply m :resolve_base (list :sandbox_euc_base)))
                 "a warmed NAME resolves to the base the pair built")
-            (is (erlang/== warmed (erlang/apply live-euc :resolve_base
+            (is (ec.core.compare/equivalent? warmed (ec.runtime.invoke/apply live-euc :resolve_base
                                                 (list (t2 :sandbox_euc_base (list (math-fixture))))))
                 "and to the same base the live module answers with"))))
       ; A bad argument is the live FunctionClauseError.
-      (is (erlang/== (list :Elixir.FunctionClauseError :resolve_base 1)
-                     (let [s (raised-shape (fn [] (erlang/apply m :resolve_base (list "x"))))]
+      (is (ec.core.compare/equivalent? (list :Elixir.FunctionClauseError :resolve_base 1)
+                     (let [s (raised-shape (fn [] (ec.runtime.invoke/apply m :resolve_base (list "x"))))]
                        (list (first s) (nth s 1) (nth s 2)))))
-      (is (erlang/== (let [s (raised-shape (fn [] (erlang/apply live-euc :resolve_base (list "x"))))]
+      (is (ec.core.compare/equivalent? (let [s (raised-shape (fn [] (ec.runtime.invoke/apply live-euc :resolve_base (list "x"))))]
                        (list (first s) (nth s 1) (nth s 2)))
-                     (let [s (raised-shape (fn [] (erlang/apply m :resolve_base (list "x"))))]
+                     (let [s (raised-shape (fn [] (ec.runtime.invoke/apply m :resolve_base (list "x"))))]
                        (list (first s) (nth s 1) (nth s 2)))))
       (File/rm_rf! dir))))
 
@@ -356,7 +356,7 @@
   "This VM's whole code path as `-pa` args, with `pinned` LAST so it lands
    FIRST: `-pa` PREPENDS, so the last one named wins."
   [pinned]
-  (to-list (concat (mapcat (fn [p] (list "-pa" (erlang/list_to_binary p))) (code/get_path))
+  (to-list (concat (mapcat (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))) (code/get_path))
                    (list "-pa" pinned))))
 
 (defn- cmd-opts [payload fixture]
@@ -410,22 +410,22 @@
       ; THE PINNED BEAM at the PRODUCTION atom, written but NOT loaded here.
       (BeamLisp.AOT/compile_host_file (ex-unit-case-source) (euc-live-opts out))
       (is (File/exists? (Path/join out "Elixir.BeamLisp.ExUnitCase.beam")))
-      (is (erlang/function_exported live-euc :resolve_base 1)
+      (is (ec.runtime.invoke/exported? live-euc :resolve_base 1)
           "the live module was never substituted mid-flight")
-      (let [payload (Base/encode64 (erlang/term_to_binary optss))
+      (let [payload (Base/encode64 (ec.data.bytes/term-encode optss))
             r (child-run "elixir" (concat (child-code-args out) (list "-e" (child-script)))
                          payload (math-fixture))
-            text (erlang/element 1 r)]
-        (is (zero? (erlang/element 2 r)) (str "the cold child exited " (erlang/element 2 r) ":\n" text))
+            text (ec.core.tuple/element-at-1 1 r)]
+        (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "the cold child exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
         (is (includes? text (str "which=" out "/Elixir.BeamLisp.ExUnitCase.beam"))
             "from the pinned beam: the child's ONLY added code path entry")
         (is (includes? text "macros=[__using__: 1]") "the child's module advertises the macro")
         ; THE DIFFERENTIAL: every expansion, term for term.
         (loop [os optss es expected i 0]
           (when (not (empty? os))
-            (is (includes? text (str "observed" (erlang/integer_to_binary i) "=" (first es)))
+            (is (includes? text (str "observed" (ec.data.convert/format-integer i) "=" (first es)))
                 (str "opts " (pr-str (first os)) ": the pinned expansion is the live one"))
-            (recur (rest os) (rest es) (erlang/+ i 1))))
+            (recur (rest os) (rest es) (ec.core.number/+ i 1))))
         (is (includes? text "consumer=ok")
             (str "a real ExUnit module `use`s the pinned expansion and its tests pass:\n" text)))
       (File/rm_rf! dir))))

@@ -29,9 +29,9 @@
     (is (= 1 (get-in s [:query :examined])))
     (is (get-in s [:query :indexed]))
     (is (not (some (fn [r] (= (pr-str other) (:id r))) (:resources s)))))
-   (erlang/send p :stop)
+   (ec.runtime.process/send p :stop)
    (is (wait-for (fn [] (= 1 (:total (observation/snapshot captured))))))
-   (finally (doseq [pid [p q other]] (when (Process/alive? pid) (erlang/exit pid :kill)))))))
+   (finally (doseq [pid [p q other]] (when (Process/alive? pid) (ec.runtime.process/exit pid :kill)))))))
 (deftest history-pressure-cannot-evict-active-work
  (let [old {:id "old" :status :running} cancelling {:id "cancel" :status :cancelling}
        completed (mapv (fn [n] {:id n :status :done}) (range 40))

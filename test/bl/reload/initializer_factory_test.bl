@@ -21,12 +21,12 @@
    (is (= [14 1 :ok] (generation/invoke! old "factory.router/run" [10])))
    (is (= [15 2 :ok] (generation/invoke! fresh "factory.router/run" [10])))
    (is (not= (:digest old) (:digest fresh)))
-   (is (some #(String/starts_with? (erlang/atom_to_binary % :utf8) "Elixir.BeamLisp.Eval.") (:modules old)))
+   (is (some #(String/starts_with? (ec.data.convert/atom-to-string % :utf8) "Elixir.BeamLisp.Eval.") (:modules old)))
    (finally (generation/retire! old) (generation/retire! fresh)))))
 
 (deftest unknown-effectful-recursive-and-dynamic-factories-never-run
  (let [path (str (System/get_env "HOME") "/tmp/initializer-must-not-run-"
-                 (erlang/unique_integer (list :positive)))
+                 (ec.runtime.system/unique-id (list :positive)))
        refuse-source (fn [body]
                        (refused #(generation/prepare!
                          {:sources {"factory.refuse" (str "(ns factory.refuse) " body)}
@@ -71,7 +71,7 @@
 
 (deftest fixed-runtime-discovery-follows-source-location
  (let [root (str (System/get_env "HOME") "/tmp/generation-source-"
-                 (erlang/unique_integer (list :positive)))]
+                 (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! (str root "/generation"))
   (File/write! (str root "/generation/discovered.bl")
     "(ns generation.discovered (:require [live.app :as app])) (app/defscreen run [] :ready)")

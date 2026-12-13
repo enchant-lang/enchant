@@ -46,7 +46,7 @@
    BEAM_LISP_AOT_CACHE_DIR, the previous values restored, and everything this
    test created removed — so a run cannot read or leave another test's state."
   [f]
-  (let [tag (erlang/unique_integer (list :positive))
+  (let [tag (ec.runtime.system/unique-id (list :positive))
         cache-dir (str (System/tmp_dir!) "/bl_aot_cache_test_" tag)
         out-a (str (System/tmp_dir!) "/bl_aot_cache_out_a_" tag)
         out-b (str (System/tmp_dir!) "/bl_aot_cache_out_b_" tag)
@@ -71,7 +71,7 @@
 (defn- aot-opts
   "The `output_dir` keyword list `BeamLisp.AOT/compile_source` takes."
   [out]
-  (list (erlang/list_to_tuple (list :output_dir out))))
+  (list (ec.core.tuple/from-list (list :output_dir out))))
 
 (defn- beam-name
   "The beam file for a module atom, as the cache and the build name it."
@@ -209,7 +209,7 @@
 
         ; A legacy entry carries no version/digests: on-disk input, never trusted.
         (File/write! (Path/join entry "manifest.term")
-                     (erlang/term_to_binary {:modules (list mod)}))
+                     (ec.data.bytes/term-encode {:modules (list mod)}))
         (is (= :miss (BeamLisp.AOTCache/fetch "integrity" "entry" out-b)))
         (is (= :ok (BeamLisp.AOTCache/store "integrity" "entry" out-a (list mod))))
         (is (= :ok (elem (BeamLisp.AOTCache/fetch "integrity" "entry" out-b) 0)))))))
@@ -242,11 +242,11 @@
 (deftest run-init-modules-invokes-bl-init-on-shims-only
   (with-hermetic
     (fn [_]
-      (let [n (erlang/unique_integer (list :positive))
+      (let [n (ec.runtime.system/unique-id (list :positive))
             shim (str "Elixir.BeamLisp.Ns.Spike" n)
             companion (str "Elixir.BeamLisp.Ns.Init.Spike" n)
-            shim-mod (erlang/binary_to_atom shim :utf8)
-            companion-mod (erlang/binary_to_atom companion :utf8)]
+            shim-mod (ec.data.convert/string-to-atom shim :utf8)
+            companion-mod (ec.data.convert/string-to-atom companion :utf8)]
         (Code/compile_string
           (str "defmodule " shim " do\n  def __bl_init__, do: send(self(), :init_ran)\nend\n"))
         ; The companion shape: holds __bl_init_values__, NOT __bl_init__ —

@@ -9,7 +9,7 @@
                   (fn [namespace]
                    (let [module (BeamLisp.Emit/module_for namespace)]
                     (Code/ensure_loaded? module)
-                    (tuple namespace (erlang/apply module :__bl_ns_defs__ (list)))))))
+                    (tuple namespace (ec.runtime.invoke/apply module :__bl_ns_defs__ (list)))))))
        violations
        (Enum/flat_map (Enum/sort names)
         (fn [namespace]

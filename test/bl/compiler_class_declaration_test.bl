@@ -1,12 +1,12 @@
 (ns compiler-class-declaration-test
  (:require [compiler :as compiler] [reader-node :as rn] [lower :as lower]))
 
-(defn- namespace! [] (str "class.source.n" (erlang/unique_integer (list :positive))))
+(defn- namespace! [] (str "class.source.n" (ec.runtime.system/unique-id (list :positive))))
 (defn- form [source] (first (BeamLisp.Reader/read_string source "class-declaration.bl")))
 (defn- refused? [action] (try (action) false (catch _ true)))
 
 (deftest class-source-projects-original-descriptor-and-all-generated-bindings-without-effects
- (erlang/erase :class-source-effect)
+ (ec.runtime.process/clear-local :class-source-effect)
  (try
   (let [namespace (namespace!) env (compiler/new-env namespace)
         source (compiler/class-declaration-source
@@ -21,10 +21,10 @@
    (is (= [:type :positional-constructor :map-constructor] (vec (map :role (:bindings source)))))
    (is (= :record (BeamLisp.Record/declaration_kind descriptor namespace "Packet")))
    (is (= 2 (count (:protocol-forms source))))
-   (is (= :undefined (erlang/get :class-source-effect)))
+   (is (= :undefined (ec.runtime.process/pdict-get :class-source-effect)))
    (is (nil? (BeamLisp.Record/info module)))
-   (is (not (erlang/module_loaded module))))
-  (finally (erlang/erase :class-source-effect))))
+   (is (not (ec.runtime.invoke/loaded? module))))
+  (finally (ec.runtime.process/clear-local :class-source-effect))))
 
 (deftest ordinary-class-compilation-and-source-projection-use-the-same-scaffold
  (doseq [[head kind names] [["defrecord" :record ['Packet '->Packet 'map->Packet]]
@@ -40,7 +40,7 @@
    (is (= names (vec (map :name (:bindings source)))))
    (is (= :publish_declaration! (:fun (:init node))))
    (is (= :Elixir.BeamLisp.Record (:mod (:init node))))
-   (is (not (erlang/module_loaded (:name descriptor)))))))
+   (is (not (ec.runtime.invoke/loaded? (:name descriptor)))))))
 
 (deftest prelinking-publishes-only-the-same-compiler-owned-type-metadata
  (let [scope (BeamLisp.Env/fork) namespace (namespace!) env (compiler/new-env namespace)
@@ -55,7 +55,7 @@
      (is (= :error (BeamLisp.Env/lookup (tuple namespace "Packet"))))
      (is (= :error (BeamLisp.Env/lookup (tuple namespace "->Packet"))))
      (is (nil? (BeamLisp.Record/info (get-in source [:descriptor :name]))))
-     (is (not (erlang/module_loaded (get-in source [:descriptor :name]))))))
+     (is (not (ec.runtime.invoke/loaded? (get-in source [:descriptor :name]))))))
    (finally (BeamLisp.Env/destroy scope)))))
 
 (deftest class-header-validation-is-shared-before-publication-or-prelinking
@@ -105,6 +105,6 @@
   (is (= (BeamLisp.Record/declaration_descriptor namespace "Packet" :record (list "payload") module) (:descriptor source)))
   (is (= :record (BeamLisp.Record/declaration_kind (:descriptor source) namespace "Packet")))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (erlang/module_loaded module)))
+  (is (not (ec.runtime.invoke/loaded? module)))
   (doseq [target [true false "Module" 42]]
    (is (refused? #(compiler/class-declaration-source reader env target))))))

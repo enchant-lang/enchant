@@ -37,6 +37,7 @@ const TIOCGWINSZ: c_ulong = 0x5413;
 const TIOCSWINSZ: c_ulong = 0x5414;
 
 const POLLIN: i16 = 0x0001;
+const POLLOUT: i16 = 0x0004;
 const POLLHUP: i16 = 0x0010;
 const POLLERR: i16 = 0x0008;
 
@@ -133,6 +134,8 @@ struct SockAddrUn {
 }
 
 extern "C" {
+    fn getpeername(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
+    fn getsockname(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
     #[cfg(not(target_os = "android"))]
     fn __errno_location() -> *mut c_int;
     #[cfg(target_os = "android")]
@@ -171,7 +174,7 @@ extern "C" {
     fn bind(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn listen(sockfd: c_int, backlog: c_int) -> c_int;
     fn accept4(sockfd: c_int, addr: *mut c_void, addrlen: *mut u32, flags: c_int) -> c_int;
-    fn connect(sockfd: c_int, addr: *const SockAddrUn, addrlen: u32) -> c_int;
+    fn connect(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
     fn chmod(path: *const c_char, mode: c_uint) -> c_int;
     fn setsockopt(sockfd: c_int, level: c_int, optname: c_int, optval: *const c_void, optlen: u32) -> c_int;
@@ -198,6 +201,8 @@ fn set_nonblock(fd: c_int, nb: bool) {
 
 fn write_all_fd(fd: c_int, mut data: &[u8]) -> Result<usize, c_int> {
     let total = data.len();
+    // Backpressure budget: wait for POLLOUT (up to 30 × 1 s) instead of
+    // spinning, so a large reply to a slow reader is delivered, not cut off.
     let mut spins = 0u32;
     while !data.is_empty() {
         let n = unsafe { write(fd, data.as_ptr() as *const c_void, data.len()) };
@@ -211,9 +216,10 @@ fn write_all_fd(fd: c_int, mut data: &[u8]) -> Result<usize, c_int> {
             if e == EINTR {
                 continue;
             }
-            if e == EAGAIN && spins < 200 {
+            if e == EAGAIN && spins < 30 {
                 spins += 1;
-                std::thread::sleep(std::time::Duration::from_micros(250));
+                let mut p = PollFd { fd, events: POLLOUT, revents: 0 };
+                unsafe { poll(&mut p, 1, 1000) };
                 continue;
             }
             return Err(e);
@@ -1486,7 +1492,7 @@ fn connect_unix_addr(
     if fd < 0 {
         return Err(format!("unix socket failed: errno={}", errno()));
     }
-    if unsafe { connect(fd, &addr, len) } != 0 {
+    if unsafe { connect(fd, &addr as *const SockAddrUn as *const c_void, len) } != 0 {
         let e = errno();
         const EINPROGRESS: c_int = 115;
         if !(nonblocking && (e == EINPROGRESS || e == EAGAIN)) {
@@ -2013,7 +2019,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if fd < 0 {
                 return Err(format!("handoff socket failed: errno={}", errno()));
             }
-            if unsafe { connect(fd, &sa, sa_len) } != 0 {
+            if unsafe { connect(fd, &sa as *const SockAddrUn as *const c_void, sa_len) } != 0 {
                 let e = errno();
                 unsafe { close(fd); }
                 return Err(format!("handoff connect({}) failed: errno={}", sock_path, e));
@@ -2116,6 +2122,39 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 Value::int(fd as i64)
             }
         }
+        "ec.tcp/peer-uid" => {
+            // The uid owning the other end of a loopback IPv4 connection, from
+            // /proc/net/tcp: the row whose local = our peer and remote = us, in
+            // ESTABLISHED (01). Exactly one row or nil; never a guess.
+            let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/peer-uid expects fd")? as c_int;
+            let mut me = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8] };
+            let mut peer = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8] };
+            let mut l1 = std::mem::size_of::<SockAddrIn>() as u32;
+            let mut l2 = l1;
+            let ok = unsafe {
+                getsockname(fd, &mut me as *mut _ as *mut c_void, &mut l1) == 0
+                    && getpeername(fd, &mut peer as *mut _ as *mut c_void, &mut l2) == 0
+            };
+            if !ok || me.sin_family != AF_INET as u16 || peer.sin_family != AF_INET as u16 {
+                Value::nil()
+            } else {
+                // /proc prints addr as the raw u32 in host order, port as host-order hex.
+                let key = |a: u32, p: u16| format!("{:08X}:{:04X}", a, u16::from_be(p));
+                let want_local = key(peer.sin_addr, peer.sin_port);
+                let want_remote = key(me.sin_addr, me.sin_port);
+                let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+                let mut found: Vec<i64> = Vec::new();
+                for line in table.lines().skip(1) {
+                    let f: Vec<&str> = line.split_whitespace().collect();
+                    if f.len() > 7 && f[1] == want_local && f[2] == want_remote && f[3] == "01" {
+                        if let Ok(uid) = f[7].parse::<i64>() {
+                            found.push(uid);
+                        }
+                    }
+                }
+                if found.len() == 1 { Value::int(found[0]) } else { Value::nil() }
+            }
+        }
         "ec.tcp/accept" => {
             let lfd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/accept expects fd")? as c_int;
             let cfd = unsafe { accept4(lfd, ptr::null_mut(), ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
@@ -2136,7 +2175,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     sin_addr: parse_ipv4(&host),
                     sin_zero: [0u8; 8],
                 };
-                if connect(fd, &sa as *const SockAddrIn as *const SockAddrUn, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
+                if connect(fd, &sa as *const SockAddrIn as *const c_void, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
                     let e = errno();
                     close(fd);
                     return Err(format!("tcp connect({}:{}) failed: errno={}", host, port, e));

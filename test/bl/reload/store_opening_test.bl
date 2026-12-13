@@ -11,7 +11,7 @@
  (generation/with! g #(conn/with-guard-reservation! receipts action)))
 (defn- inventory [g c] (generation/with! g #(conn/guard-association-inventory! c)))
 (defn- openings []
- (Agent/get (erlang/whereis conn/REGISTRY) (fn [cells] (get cells :datom.conn/store-openings {})) 30000))
+ (Agent/get (ec.runtime.process/lookup conn/REGISTRY) (fn [cells] (get cells :datom.conn/store-openings {})) 30000))
 (defn- await [predicate]
  (loop [left 2000] (cond (predicate) true (zero? left) false
                    :else (do (Process/sleep 5) (recur (dec left))))))
@@ -75,11 +75,11 @@
    (finally (ets-store/close raw) (generation/retire! g)))))
 
 (deftest pending-native-opening-phase-refuses-before-any-counted-activation
- (let [g (graph "opening-pending" 1) raw-name :opening-phase-fixture parent (erlang/self)
+ (let [g (graph "opening-pending" 1) raw-name :opening-phase-fixture parent (ec.runtime.process/self)
        receipt (atom nil) begin (BeamLisp.Env/fetch_exact! "datom.store-opening" "begin!")
        child (spawn (fn []
          (generation/with! g (fn [] (reset! receipt (begin :ets raw-name nil))
-                                   (erlang/send parent :pending-opening-armed)
+                                   (ec.runtime.process/send parent :pending-opening-armed)
                                    (receive :complete-opening nil (after 10000 nil))))))
        mutations (atom 0)]
   (is (receive :pending-opening-armed true (after 10000 false)))

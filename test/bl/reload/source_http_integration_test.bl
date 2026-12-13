@@ -7,7 +7,7 @@
 (defn- target []
  (let [f (BeamLisp.AOT/sdk_named_constructor! "reload.source-guard" "http-request!" 1)]
   (BeamLisp.AOT/sdk_callable_evidence! f)
-  {:module (elem (erlang/fun_info f :module) 1) :function (elem (erlang/fun_info f :name) 1)}))
+  {:module (elem (ec.runtime.invoke/function-info f :module) 1) :function (elem (ec.runtime.invoke/function-info f :name) 1)}))
 (defn- specialize [source]
  (let [form (first (BeamLisp.Reader/read_string source))
        actual (BeamLisp.Compiler/compile form (BeamLisp.Compiler/new_env "http.guard-compiler-fixture"))
@@ -24,7 +24,7 @@
   (is (= 0 (:changes quoted)))
   (is (= :lit (:op (:expression quoted))))))
 (defn- graph [source native]
- (g/prepare! {:application-id (str "http-guard-" (erlang/unique_integer (list :positive)))
+ (g/prepare! {:application-id (str "http-guard-" (ec.runtime.system/unique-id (list :positive)))
               :sources {"http.guard-fixture" source} :native-modules native}))
 (defn- listener []
  (let [opened (gen_tcp/listen 0 (list :binary (tuple :active false)
@@ -34,7 +34,7 @@
    {:socket socket :url (str "http://127.0.0.1:" (elem (inet/port socket) 1) "/fixture")})))
 (deftest actual-fixed-data-http-succeeds-and-source-body-generator-refuses-before-network
  (Application/ensure_all_started :inets)
- (let [positive (listener) negative (listener) parent (erlang/self)
+ (let [positive (listener) negative (listener) parent (ec.runtime.process/self)
        worker (spawn (fn []
                  (let [accepted (gen_tcp/accept (:socket positive) 5000)]
                   (when (= :ok (elem accepted 0))
@@ -42,7 +42,7 @@
                     (try
                      (gen_tcp/recv socket 0 2000)
                      (gen_tcp/send socket "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                     (erlang/send parent :http-fixture-accepted)
+                     (ec.runtime.process/send parent :http-fixture-accepted)
                      (finally (gen_tcp/close socket))))))))
        graph (graph (str "(ns http.guard-fixture) "
                  "(defn get [url] (httpc/request :get (tuple (String/to_charlist url) (list)) "
@@ -51,7 +51,7 @@
                  "(tuple (String/to_charlist url) (list) \"text/plain\" "
                  "(tuple (fn [_] (File/write! marker \"must-not-run\")) nil)) "
                  "(list (tuple :timeout 1000)) (list)))") #{"httpc" "String" "File"})
-       marker (str (System/get_env "HOME") "/tmp/http-guard-" (erlang/unique_integer (list :positive)))]
+       marker (str (System/get_env "HOME") "/tmp/http-guard-" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (let [response (g/with! graph #(g/invoke! graph "http.guard-fixture/get" [(:url positive)]))]
     (is (= :ok (elem response 0)))

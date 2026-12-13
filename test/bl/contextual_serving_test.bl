@@ -8,7 +8,7 @@
   (catch error (or (BeamLisp.ExInfo/ex_original error) (:kind (ex-data error))))))
 
 (defn- fixture [module offset action]
- (let [dir (Path/join (System/tmp_dir!) (str "canonical-serving-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "canonical-serving-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! dir)
   (try
    (File/write! (Path/join dir "main.bl")
@@ -92,26 +92,26 @@
 (deftest dead-callback-owner-releases-the-real-canonical-graph
  (fixture :Elixir.CanonicalServingOwnerDeath 40
   (fn [captured refs]
-   (let [g (initialize! captured) parent (erlang/self)
-         worker (erlang/spawn
+   (let [g (initialize! captured) parent (ec.runtime.process/self)
+         worker (ec.runtime.process/start
                   (fn []
                    (let [closure (generation/invoke! g (get refs 'make) [40])
                          held (generation/with! g #(callback/register! closure))]
-                    (erlang/send parent [:owned-callback held])
+                    (ec.runtime.process/send parent [:owned-callback held])
                     (receive :stop nil))))
          watch (Process/monitor worker)]
     (try
      (let [held (receive [:owned-callback held] held (after 15000 (throw :callback-owner-timeout)))]
       (is (= 42 (callback/invoke! held [2])))
       (is (= :waiting (:status (generation/retire! g))))
-      (erlang/send worker :stop)
+      (ec.runtime.process/send worker :stop)
       (is (= :normal (receive [:DOWN seen :process pid result] :when (and (= seen watch) (= pid worker)) result
                       (after 15000 :timeout))))
       (is (= :cancelled (callback/invoke! held [2])))
       (is (= :retired (:status (generation/retire! g)))))
      (finally
       (when (Process/alive? worker)
-       (erlang/exit worker :kill)
+       (ec.runtime.process/exit worker :kill)
        (receive [:DOWN seen :process _ _] :when (= seen watch) nil (after 5000 nil)))
       (Process/demonitor watch (list :flush))
       (generation/retire! g)))))))

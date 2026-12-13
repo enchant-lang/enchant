@@ -74,10 +74,10 @@
 (ns host.reload_watcher.test
   (:require [reload]))
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (let [d (str (System/tmp_dir) "/bl_host_rw_" (erlang/unique_integer (list :positive)))]
+  (let [d (str (System/tmp_dir) "/bl_host_rw_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! d)
     d))
 
@@ -115,21 +115,21 @@
    dropped first, so every call below runs against the pinned code alone."
   [mod dir]
   (let [res (BeamLisp.AOT/compile_host_file (src) (seed-opts mod dir))
-        path (erlang/element 2 res)]
+        path (ec.core.tuple/element-at-1 2 res)]
     (drop! mod)
-    (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+    (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
     (drop! shim)
     mod))
 
 (defn- exports [mod]
-  (Enum/sort (erlang/apply mod :module_info (list :exports))))
+  (Enum/sort (ec.runtime.invoke/apply mod :module_info (list :exports))))
 
 (defn- functional-exports
   "What a pinned beam's surface is measured against: `__info__/1` is generated
    by the Elixir compiler for every Elixir module and is NOT part of the ABI a
    pinned (functions-only) port carries."
   [mod]
-  (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (erlang/element 1 e)))) (exports mod))))
+  (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e)))) (exports mod))))
 
 ; ── normalization ─────────────────────────────────────────────────────────
 
@@ -141,24 +141,24 @@
    pid, a ref and two closures at once."
   [v]
   (cond
-    (erlang/is_pid v) :pid
-    (erlang/is_reference v) :ref
-    (erlang/is_function v) (tuple :fun (erlang/fun_info v :arity))
-    (erlang/== v probe) live
-    (erlang/is_map v)
+    (ec.runtime.process/process? v) :pid
+    (ec.runtime.process/ref? v) :ref
+    (ec.core.type/fn? v) (tuple :fun (ec.runtime.invoke/function-info v :arity))
+    (ec.core.compare/equivalent? v probe) live
+    (ec.core.type/map? v)
     (maps/from_list
       (Enum/map (maps/to_list v)
-        (fn [pair] (tuple (norm (erlang/element 1 pair)) (norm (erlang/element 2 pair))))))
-    (erlang/is_tuple v)
-    (erlang/list_to_tuple (Enum/map (erlang/tuple_to_list v) (fn [x] (norm x))))
-    (erlang/is_list v) (Enum/map v (fn [x] (norm x)))
-    (erlang/is_binary v)
+        (fn [pair] (tuple (norm (ec.core.tuple/element-at-1 1 pair)) (norm (ec.core.tuple/element-at-1 2 pair))))))
+    (ec.core.type/tuple? v)
+    (ec.core.tuple/from-list (Enum/map (ec.core.tuple/to-list v) (fn [x] (norm x))))
+    (ec.core.type/list? v) (Enum/map v (fn [x] (norm x)))
+    (ec.core.type/binary? v)
     (String/replace
       (String/replace
         (String/replace v "BeamLisp.HostReloadWatcherProbe" "BeamLisp.ReloadWatcher")
         "hrwl." "hrw.")
       "hrwp." "hrw.")
-    (erlang/is_atom v)
+    (ec.core.type/atom? v)
     (let [s (Atom/to_string v)]
       (cond
         (String/starts_with? s "hrwl.") (String/to_atom (String/replace s "hrwl." "hrw."))
@@ -179,16 +179,16 @@
    collects them (`[GenServer]`), a pinned host records the bare atom
    (`GenServer`). `nil` when the module carries no such attribute."
   [mod]
-  (let [v (first (map (fn [a] (erlang/element 2 a))
-                      (filter (fn [a] (erlang/== :behaviour (erlang/element 1 a)))
-                              (erlang/apply mod :module_info (list :attributes)))))]
+  (let [v (first (map (fn [a] (ec.core.tuple/element-at-1 2 a))
+                      (filter (fn [a] (ec.core.compare/equivalent? :behaviour (ec.core.tuple/element-at-1 1 a)))
+                              (ec.runtime.invoke/apply mod :module_info (list :attributes)))))]
     (cond
-      (erlang/== nil v) nil
-      (erlang/is_list v) v
+      (ec.core.compare/equivalent? nil v) nil
+      (ec.core.type/list? v) v
       :else (list v))))
 
-(defn- state-of [name] (erlang/apply :sys :get_state (list name)))
-(defn- event-count [name] (erlang/apply :gen_server :call (list name :event_count)))
+(defn- state-of [name] (ec.runtime.invoke/apply :sys :get_state (list name)))
+(defn- event-count [name] (ec.runtime.invoke/apply :gen_server :call (list name :event_count)))
 
 (defn- bump
   "Deliver ONE synthetic `{:file_event, fs, {path, events}}` from the watcher's
@@ -196,7 +196,7 @@
    sender cannot be faked."
   [name path event]
   (let [fs (maps/get :fs (state-of name))]
-    (erlang/send name (tuple :file_event fs (tuple path (list event))))))
+    (ec.runtime.process/send name (tuple :file_event fs (tuple path (list event))))))
 
 (defn- burst [name path]
   (doseq [ev (list :created :modified :modified :attrib :closed)]
@@ -214,15 +214,15 @@
   (loop [applied [] results []]
     (receive
       m (cond
-          (and (erlang/is_tuple m)
-               (erlang/== 2 (erlang/tuple_size m))
-               (erlang/== :applied (erlang/element 1 m)))
-          (recur (conj applied (erlang/element 2 m)) results)
+          (and (ec.core.type/tuple? m)
+               (ec.core.compare/equivalent? 2 (ec.core.tuple/size m))
+               (ec.core.compare/equivalent? :applied (ec.core.tuple/element-at-1 1 m)))
+          (recur (conj applied (ec.core.tuple/element-at-1 2 m)) results)
 
-          (and (erlang/is_tuple m)
-               (erlang/== 2 (erlang/tuple_size m))
-               (erlang/== :result (erlang/element 1 m)))
-          (recur applied (conj results (erlang/element 2 m)))
+          (and (ec.core.type/tuple? m)
+               (ec.core.compare/equivalent? 2 (ec.core.tuple/size m))
+               (ec.core.compare/equivalent? :result (ec.core.tuple/element-at-1 1 m)))
+          (recur applied (conj results (ec.core.tuple/element-at-1 2 m)))
 
           :else (recur applied results))
       (after 0 {:applied applied :result results}))))
@@ -233,10 +233,10 @@
   [tag]
   (loop [acc []]
     (receive
-      m (if (and (erlang/is_tuple m)
-                 (erlang/== 2 (erlang/tuple_size m))
-                 (erlang/== tag (erlang/element 1 m)))
-          (recur (conj acc (erlang/element 2 m)))
+      m (if (and (ec.core.type/tuple? m)
+                 (ec.core.compare/equivalent? 2 (ec.core.tuple/size m))
+                 (ec.core.compare/equivalent? tag (ec.core.tuple/element-at-1 1 m)))
+          (recur (conj acc (ec.core.tuple/element-at-1 2 m)))
           (recur acc))
       (after 0 acc))))
 
@@ -264,8 +264,8 @@
    a path that EXISTS on disk (so a flush applies it) and `gone` one that does
    not (so a flush reports `:removed`)."
   [mod real gone]
-  (let [me (erlang/self)
-        rec (fn [_s _p _c] (erlang/send me (tuple :cb-applied :x)) {:status :applied :applied (list) :errors (list)})
+  (let [me (ec.runtime.process/self)
+        rec (fn [_s _p _c] (ec.runtime.process/send me (tuple :cb-applied :x)) {:status :applied :applied (list) :errors (list)})
         st (cb-state rec me :refSENT)
         watched (tuple :file_event :fsSENTINEL (tuple real (list :modified)))
         ignored (tuple :file_event :fsSENTINEL (tuple "/tmp/cb/ignored.txt" (list :modified)))
@@ -275,34 +275,34 @@
         down-other (tuple :DOWN :otherRef :process me :killed)]
     (list
       ; handle_call
-      (obs (fn [] (erlang/apply mod :handle_call (list :event_count nil (assoc st :event_count 7)))))
-      (obs (fn [] (erlang/apply mod :handle_call (list :drain nil (assoc st :pending (maps/put real true (maps/new)))))))
-      (obs (fn [] (erlang/apply mod :handle_call (list :bogus nil st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_call (list :event_count nil (assoc st :event_count 7)))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_call (list :drain nil (assoc st :pending (maps/put real true (maps/new)))))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_call (list :bogus nil st))))
       ; handle_info — a watched path is recorded, the count rises, the owner is pinged
-      (obs (fn [] (erlang/apply mod :handle_info (list watched st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list watched st))))
       ; an ignored suffix is counted but never recorded
-      (obs (fn [] (erlang/apply mod :handle_info (list ignored st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list ignored st))))
       ; a foreign filesystem pid is not ours -> catch-all
-      (obs (fn [] (erlang/apply mod :handle_info (list foreign st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list foreign st))))
       ; the backend stopping is a no-op
-      (obs (fn [] (erlang/apply mod :handle_info (list stop st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list stop st))))
       ; a held path flushes on :flush_pending
-      (obs (fn [] (erlang/apply mod :handle_info (list :flush_pending (assoc st :pending (maps/put real true (maps/new)))))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list :flush_pending (assoc st :pending (maps/put real true (maps/new)))))))
       ; a DELETED path flushes as :removed
-      (obs (fn [] (erlang/apply mod :handle_info (list :flush_pending (assoc st :pending (maps/put gone true (maps/new)))))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list :flush_pending (assoc st :pending (maps/put gone true (maps/new)))))))
       ; the owner's DOWN flushes and drops the pid + ref
-      (obs (fn [] (erlang/apply mod :handle_info (list down (assoc st :pending (maps/put real true (maps/new)))))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list down (assoc st :pending (maps/put real true (maps/new)))))))
       ; another ref's DOWN falls through to the catch-all
-      (obs (fn [] (erlang/apply mod :handle_info (list down-other st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list down-other st))))
       ; anything else is ignored
-      (obs (fn [] (erlang/apply mod :handle_info (list :whatever st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_info (list :whatever st))))
       ; the generated defaults
-      (obs (fn [] (erlang/apply mod :code_change (list :old :st :extra))))
-      (obs (fn [] (erlang/apply mod :handle_cast (list :msg :st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :code_change (list :old :st :extra))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :handle_cast (list :msg :st))))
       ; terminate with no children is a no-op
-      (obs (fn [] (erlang/apply mod :terminate (list :normal st))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :terminate (list :normal st))))
       ; child_spec
-      (obs (fn [] (erlang/apply mod :child_spec (list :arg)))))))
+      (obs (fn [] (ec.runtime.invoke/apply mod :child_spec (list :arg)))))))
 
 ; ── the live GenServer corpus ────────────────────────────────────────────
 
@@ -318,30 +318,30 @@
    touched (so the real inotify backend contributes nothing); the files live in
    `files-dir`. Every process started here is STOPPED before the block returns."
   [mod name watch-dir files-dir]
-  (let [me (erlang/self)
+  (let [me (ec.runtime.process/self)
         applyf (fn [_s p _c]
-                 (erlang/send me (tuple :applied p))
+                 (ec.runtime.process/send me (tuple :applied p))
                  {:status :applied :applied (list) :errors (list)})
-        onres (fn [r] (erlang/send me (tuple :result r)))
+        onres (fn [r] (ec.runtime.process/send me (tuple :result r)))
         f1 (Path/join files-dir "rf1.bl")
         f2 (Path/join files-dir "rf2.txt")
         f3 (Path/join files-dir "rf3.bl")]
     (File/write! f1 "(ns rt.one)\n(defn v [] 1)\n")
     (File/write! f2 "plain text, never watched")
     (File/write! f3 "(ns rt.three)\n(defn v [] 3)\n")
-    (let [started (erlang/apply mod :start_link (list (server-opts name watch-dir applyf onres)))]
-      (let [idle (erlang/apply mod :drain (list name))
+    (let [started (ec.runtime.invoke/apply mod :start_link (list (server-opts name watch-dir applyf onres)))]
+      (let [idle (ec.runtime.invoke/apply mod :drain (list name))
             st-keys (Enum/sort (maps/keys (state-of name)))
             st-pinned (norm (state-of name))
             _ (burst name f1)
-            drain1 (erlang/apply mod :drain (list name))
+            drain1 (ec.runtime.invoke/apply mod :drain (list name))
             m1 (collect)
             applied1 (maps/get :applied m1)
             res1 (maps/get :result m1)
             ec1 (event-count name)
             ; an unwatched suffix is counted, never applied
             _ (bump name f2 :modified)
-            _ (erlang/apply mod :drain (list name))
+            _ (ec.runtime.invoke/apply mod :drain (list name))
             m2 (collect)
             applied2 (maps/get :applied m2)
             ec2 (event-count name)
@@ -349,21 +349,21 @@
             _ (File/rm! f1)
             _ (bump name f1 :attrib)
             _ (bump name f1 :deleted)
-            _ (erlang/apply mod :drain (list name))
+            _ (ec.runtime.invoke/apply mod :drain (list name))
             m3 (collect)
             removed (maps/get :result m3)
             applied3 (maps/get :applied m3)
             ; the quiet-window owner dies: what it held is applied NOW
             _ (bump name f3 :modified)
             _ (Process/sleep 40)
-            _ (erlang/exit (maps/get :debounce (state-of name)) :kill)
+            _ (ec.runtime.process/exit (maps/get :debounce (state-of name)) :kill)
             _ (Process/sleep 250)
             applied4 (maps/get :applied (collect))
             after-down (norm (state-of name))
             ; sync/2 waits for a real event and then drains
             sync-task (Task/async
                         (fn []
-                          (erlang/apply mod :sync
+                          (ec.runtime.invoke/apply mod :sync
                             (list name (list (t2 :events 1) (t2 :timeout 4000))))))
             _ (Process/sleep 120)
             _ (bump name f3 :modified)
@@ -373,10 +373,10 @@
             ; whose terminate callback is what stops them.
             fs-pid (maps/get :fs (state-of name))
             db-pid (maps/get :debounce (state-of name))]
-        (let [stopped (erlang/apply :gen_server :stop (list name :normal 2000))
+        (let [stopped (ec.runtime.invoke/apply :gen_server :stop (list name :normal 2000))
               _ (Process/sleep 100)
-              fs-dead (erlang/== false (Process/alive? fs-pid))
-              db-dead (erlang/== false (Process/alive? db-pid))]
+              fs-dead (ec.core.compare/equivalent? false (Process/alive? fs-pid))
+              db-dead (ec.core.compare/equivalent? false (Process/alive? db-pid))]
           (list (norm started)
                 idle st-keys st-pinned
                 drain1 applied1 res1 ec1
@@ -397,16 +397,16 @@
   (reload/abort)
   (let [one (str p ".one")
         two (str p ".two")
-        a (obs (fn [] (erlang/apply mod :apply_change (list (str "(ns " one ")\n(defn v [] :first)\n")))))
+        a (obs (fn [] (ec.runtime.invoke/apply mod :apply_change (list (str "(ns " one ")\n(defn v [] :first)\n")))))
         v1 (obs (fn [] (BeamLisp/eval (str "(" one "/v)"))))
-        b (obs (fn [] (erlang/apply mod :apply_change (list (str "(ns " one ")\n(defn v [] :second)\n") "label"))))
+        b (obs (fn [] (ec.runtime.invoke/apply mod :apply_change (list (str "(ns " one ")\n(defn v [] :second)\n") "label"))))
         v2 (obs (fn [] (BeamLisp/eval (str "(" one "/v)"))))
-        staged (obs (fn [] (erlang/apply mod :apply_change
+        staged (obs (fn [] (ec.runtime.invoke/apply mod :apply_change
                            (list (str "(ns " two ")\n(defn w [] 9)\n") "label" false))))
         v4 (obs (fn [] (BeamLisp/eval (str "(" two "/w)"))))
         committed (obs (fn [] (reload/commit)))
         v5 (obs (fn [] (BeamLisp/eval (str "(" two "/w)"))))
-        held (obs (fn [] (erlang/apply mod :apply_change
+        held (obs (fn [] (ec.runtime.invoke/apply mod :apply_change
                             (list (str "(ns " one ")\n(defn v [] (nothing-defined-here))\n") "label" true))))
         v3 (obs (fn [] (BeamLisp/eval (str "(" one "/v)"))))]
     (reload/abort)
@@ -418,7 +418,7 @@
   "This VM's whole code path as `-pa` args, with `pinned` LAST so it lands
    FIRST: `-pa` PREPENDS, so the last one named wins."
   [pinned]
-  (concat (mapcat (fn [p] (list "-pa" (erlang/list_to_binary p))) (code/get_path))
+  (concat (mapcat (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))) (code/get_path))
           (list "-pa" pinned)))
 
 (defn- boot-script
@@ -458,7 +458,7 @@
     "IO.puts(\"ok\")\n"))
 
 (defn- count-lines [text want]
-  (count (filter (fn [l] (erlang/== l want)) (String/split text "\n"))))
+  (count (filter (fn [l] (ec.core.compare/equivalent? l want)) (String/split text "\n"))))
 
 ; ── the surface: exactly the live module's public functions ──────────────
 
@@ -467,57 +467,57 @@
     (let [dir (tmp-dir)]
       (compile-at probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (erlang/apply :code :which (list shim))))
+      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
 
       ; the production module must be LOADED for its surface to be readable
       (code/ensure_loaded live)
-      (is (erlang/function_exported live :start_link 1) "the production module is loaded")
+      (is (ec.runtime.invoke/exported? live :start_link 1) "the production module is loaded")
 
       ; Every production function remains present at the probe atom, and the
       ; probe exports NOTHING the live module does not (minus `__info__/1`,
       ; which a pinned functions-only beam never has).
-      (is (= (list) (filter (fn [e] (not (erlang/function_exported probe (erlang/element 1 e) (erlang/element 2 e))))
+      (is (= (list) (filter (fn [e] (not (ec.runtime.invoke/exported? probe (ec.core.tuple/element-at-1 1 e) (ec.core.tuple/element-at-1 2 e))))
                         (functional-exports live)))
           "the pinned beam reproduces every production function")
       (is (= (functional-exports live) (exports probe))
           "the pinned export surface equals the live module's minus __info__/1")
 
       ; The GenServer API, the public controls and the reload seam, by name.
-      (is (erlang/function_exported probe :start_link 1))
-      (is (erlang/function_exported probe :child_spec 1))
-      (is (erlang/function_exported probe :init 1))
-      (is (erlang/function_exported probe :handle_call 3))
-      (is (erlang/function_exported probe :handle_info 2))
-      (is (erlang/function_exported probe :handle_cast 2))
-      (is (erlang/function_exported probe :code_change 3))
-      (is (erlang/function_exported probe :terminate 2))
-      (is (erlang/function_exported probe :drain 0))
-      (is (erlang/function_exported probe :drain 1))
-      (is (erlang/function_exported probe :sync 0))
-      (is (erlang/function_exported probe :sync 1))
-      (is (erlang/function_exported probe :sync 2))
-      (is (erlang/function_exported probe :apply_change 1))
-      (is (erlang/function_exported probe :apply_change 2))
-      (is (erlang/function_exported probe :apply_change 3))
+      (is (ec.runtime.invoke/exported? probe :start_link 1))
+      (is (ec.runtime.invoke/exported? probe :child_spec 1))
+      (is (ec.runtime.invoke/exported? probe :init 1))
+      (is (ec.runtime.invoke/exported? probe :handle_call 3))
+      (is (ec.runtime.invoke/exported? probe :handle_info 2))
+      (is (ec.runtime.invoke/exported? probe :handle_cast 2))
+      (is (ec.runtime.invoke/exported? probe :code_change 3))
+      (is (ec.runtime.invoke/exported? probe :terminate 2))
+      (is (ec.runtime.invoke/exported? probe :drain 0))
+      (is (ec.runtime.invoke/exported? probe :drain 1))
+      (is (ec.runtime.invoke/exported? probe :sync 0))
+      (is (ec.runtime.invoke/exported? probe :sync 1))
+      (is (ec.runtime.invoke/exported? probe :sync 2))
+      (is (ec.runtime.invoke/exported? probe :apply_change 1))
+      (is (ec.runtime.invoke/exported? probe :apply_change 2))
+      (is (ec.runtime.invoke/exported? probe :apply_change 3))
 
       ; THE LIVE MODULE'S PRIVATE HELPERS ARE NOT EXPORTS, and a pinned module
       ; exports exactly its file's top-level defns — so none of them may appear.
-      (is (not (erlang/function_exported probe :wait_for_events 3)))
-      (is (not (erlang/function_exported probe :defer 2)))
-      (is (not (erlang/function_exported probe :arm 1)))
-      (is (not (erlang/function_exported probe :start_debounce 1)))
-      (is (not (erlang/function_exported probe :stop 1)))
-      (is (not (erlang/function_exported probe :flush 1)))
-      (is (not (erlang/function_exported probe :notify 3)))
-      (is (not (erlang/function_exported probe :handle_bl_change 2)))
-      (is (not (erlang/function_exported probe :watches? 1)))
-      (is (not (erlang/function_exported probe :file_source 1)))
-      (is (not (erlang/function_exported probe :escape_bl_string 1)))
+      (is (not (ec.runtime.invoke/exported? probe :wait_for_events 3)))
+      (is (not (ec.runtime.invoke/exported? probe :defer 2)))
+      (is (not (ec.runtime.invoke/exported? probe :arm 1)))
+      (is (not (ec.runtime.invoke/exported? probe :start_debounce 1)))
+      (is (not (ec.runtime.invoke/exported? probe :stop 1)))
+      (is (not (ec.runtime.invoke/exported? probe :flush 1)))
+      (is (not (ec.runtime.invoke/exported? probe :notify 3)))
+      (is (not (ec.runtime.invoke/exported? probe :handle_bl_change 2)))
+      (is (not (ec.runtime.invoke/exported? probe :watches? 1)))
+      (is (not (ec.runtime.invoke/exported? probe :file_source 1)))
+      (is (not (ec.runtime.invoke/exported? probe :escape_bl_string 1)))
 
       ; FUNCTIONS-ONLY: no struct surface.
-      (is (not (erlang/function_exported probe :__struct__ 0)))
-      (is (not (erlang/function_exported probe :__struct__ 1)))
-      (is (not (erlang/function_exported probe :__info__ 1)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
+      (is (not (ec.runtime.invoke/exported? probe :__struct__ 1)))
+      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
 
       ; THE BEHAVIOUR: the live beam records `-behaviour(GenServer)` because
       ; `use GenServer` does, and the pinned entry carries it as `:behaviour`.
@@ -533,11 +533,11 @@
         (is (= (src) (Keyword/fetch! opts :file)))
         (is (= false (Keyword/fetch! opts :load?)))
         (is (= :"Elixir.GenServer" (Keyword/fetch! opts :behaviour)))
-        (is (erlang/is_binary (Keyword/fetch! opts :source_hash))))
+        (is (ec.core.type/binary? (Keyword/fetch! opts :source_hash))))
 
       ; REPRODUCIBLE: the same source compiled again is the same bytes.
       (let [again (tmp-dir)
-            again-beam (erlang/element 2 (BeamLisp.AOT/compile_host_file (src) (seed-opts probe again)))]
+            again-beam (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file (src) (seed-opts probe again)))]
         (is (= (File/read! (Path/join dir "Elixir.BeamLisp.HostReloadWatcherProbe.beam"))
                (File/read! again-beam))
             "a rebuild of priv/host/reload_watcher.bl is the same beam")
@@ -566,91 +566,91 @@
 
       ; a watched path is RECORDED, the count rises, and the armed owner is
       ; pinged; an ignored suffix is COUNTED but never recorded.
-      (let [st (cb-state (fn [_ _ _] nil) (erlang/self) :refSENT)
-            w (erlang/apply probe :handle_info (list (tuple :file_event :fsSENTINEL (tuple real (list :modified))) st))
-            ws (erlang/element 2 w)
-            i (erlang/apply probe :handle_info (list (tuple :file_event :fsSENTINEL (tuple "/tmp/cb/x.txt" (list :modified))) st))
-            is- (erlang/element 2 i)]
-        (is (erlang/== :noreply (erlang/element 1 w)))
-        (is (erlang/== 1 (maps/get :event_count ws)))
-        (is (erlang/== true (maps/get real (maps/get :pending ws))) "a watched path is pending")
-        (is (some (fn [p] (erlang/== p (erlang/self))) (collect-tag :"reload/activity"))
+      (let [st (cb-state (fn [_ _ _] nil) (ec.runtime.process/self) :refSENT)
+            w (ec.runtime.invoke/apply probe :handle_info (list (tuple :file_event :fsSENTINEL (tuple real (list :modified))) st))
+            ws (ec.core.tuple/element-at-1 2 w)
+            i (ec.runtime.invoke/apply probe :handle_info (list (tuple :file_event :fsSENTINEL (tuple "/tmp/cb/x.txt" (list :modified))) st))
+            is- (ec.core.tuple/element-at-1 2 i)]
+        (is (ec.core.compare/equivalent? :noreply (ec.core.tuple/element-at-1 1 w)))
+        (is (ec.core.compare/equivalent? 1 (maps/get :event_count ws)))
+        (is (ec.core.compare/equivalent? true (maps/get real (maps/get :pending ws))) "a watched path is pending")
+        (is (some (fn [p] (ec.core.compare/equivalent? p (ec.runtime.process/self))) (collect-tag :"reload/activity"))
             "the armed owner was pinged")
-        (is (erlang/== :noreply (erlang/element 1 i)))
-        (is (erlang/== 1 (maps/get :event_count is-)))
+        (is (ec.core.compare/equivalent? :noreply (ec.core.tuple/element-at-1 1 i)))
+        (is (ec.core.compare/equivalent? 1 (maps/get :event_count is-)))
         (is (= (maps/new) (maps/get :pending is-)) "an unwatched suffix is never pending"))
 
       ; a foreign filesystem pid is not ours: the catch-all leaves the state alone
-      (let [st (cb-state (fn [_ _ _] nil) (erlang/self) :refSENT)
-            r (erlang/apply probe :handle_info (list (tuple :file_event :otherFs (tuple real (list :modified))) st))]
+      (let [st (cb-state (fn [_ _ _] nil) (ec.runtime.process/self) :refSENT)
+            r (ec.runtime.invoke/apply probe :handle_info (list (tuple :file_event :otherFs (tuple real (list :modified))) st))]
         (is (= (tuple :noreply st) r) "a foreign fs event is ignored"))
 
       ; :drain flushes the held path, empties the pending set and replies the
       ; settled status
-      (let [st (cb-state (fn [_ _ _] {:status :applied :applied (list) :errors (list)}) (erlang/self) :refSENT)
+      (let [st (cb-state (fn [_ _ _] {:status :applied :applied (list) :errors (list)}) (ec.runtime.process/self) :refSENT)
             st1 (assoc st :pending (maps/put real true (maps/new)))
-            r (erlang/apply probe :handle_call (list :drain nil st1))
-            st2 (erlang/element 3 r)]
-        (is (erlang/== :reply (erlang/element 1 r)))
+            r (ec.runtime.invoke/apply probe :handle_call (list :drain nil st1))
+            st2 (ec.core.tuple/element-at-1 3 r)]
+        (is (ec.core.compare/equivalent? :reply (ec.core.tuple/element-at-1 1 r)))
         (is (= (maps/new) (maps/get :pending st2)) "the pending set is emptied")
-        (is (erlang/== :applied (maps/get :status (nth r 1))) "the flush's status is the reply")
-        (is (erlang/== real (maps/get :path (nth r 1)))))
+        (is (ec.core.compare/equivalent? :applied (maps/get :status (nth r 1))) "the flush's status is the reply")
+        (is (ec.core.compare/equivalent? real (maps/get :path (nth r 1)))))
 
       ; :event_count replies the fabricated count, state untouched
-      (let [st (assoc (cb-state (fn [_ _ _] nil) (erlang/self) :refSENT) :event_count 7)
-            r (erlang/apply probe :handle_call (list :event_count nil st))]
+      (let [st (assoc (cb-state (fn [_ _ _] nil) (ec.runtime.process/self) :refSENT) :event_count 7)
+            r (ec.runtime.invoke/apply probe :handle_call (list :event_count nil st))]
         (is (= (tuple :reply 7 st) r)))
 
       ; an unknown call is the live FunctionClauseError, naming this module
-      (let [r (obs (fn [] (erlang/apply probe :handle_call (list :bogus nil (cb-state (fn [_ _ _] nil) (erlang/self) :refSENT)))))]
-        (is (erlang/== :caught (nth r 0)))
-        (is (erlang/== :"Elixir.FunctionClauseError" (maps/get :__struct__ (nth r 1) nil)))
-        (is (erlang/== live (maps/get :module (nth r 1) nil))))
+      (let [r (obs (fn [] (ec.runtime.invoke/apply probe :handle_call (list :bogus nil (cb-state (fn [_ _ _] nil) (ec.runtime.process/self) :refSENT)))))]
+        (is (ec.core.compare/equivalent? :caught (nth r 0)))
+        (is (ec.core.compare/equivalent? :"Elixir.FunctionClauseError" (maps/get :__struct__ (nth r 1) nil)))
+        (is (ec.core.compare/equivalent? live (maps/get :module (nth r 1) nil))))
 
       ; a DELETED path flushes as :removed, tagged with its path, nothing staged
-      (let [me (erlang/self)
-            onres (fn [r] (erlang/send me (tuple :cb-result r)))
+      (let [me (ec.runtime.process/self)
+            onres (fn [r] (ec.runtime.process/send me (tuple :cb-result r)))
             st (cb-state (fn [_ _ _] nil) me :refSENT)
             st1 (assoc (assoc st :on_result onres) :pending (maps/put gone true (maps/new)))]
-        (erlang/apply probe :handle_info (list :flush_pending st1))
+        (ec.runtime.invoke/apply probe :handle_info (list :flush_pending st1))
         (let [results (collect-tag :cb-result)]
           (is (= 1 (count results)))
-          (is (erlang/== :removed (maps/get :status (nth results 0))))
-          (is (erlang/== gone (maps/get :path (nth results 0))))
+          (is (ec.core.compare/equivalent? :removed (maps/get :status (nth results 0))))
+          (is (ec.core.compare/equivalent? gone (maps/get :path (nth results 0))))
           (is (= (list) (maps/get :applied (nth results 0))))))
 
       ; the owner's DOWN flushes its held paths and drops the pid + ref
-      (let [st (cb-state (fn [_ _ _] nil) (erlang/self) :refSENT)
+      (let [st (cb-state (fn [_ _ _] nil) (ec.runtime.process/self) :refSENT)
             st1 (assoc st :pending (maps/put gone true (maps/new)))
-            r (erlang/apply probe :handle_info (list (tuple :DOWN :refSENT :process (erlang/self) :killed) st1))
-            st2 (erlang/element 2 r)]
-        (is (erlang/== :noreply (erlang/element 1 r)))
-        (is (erlang/== nil (maps/get :debounce st2)))
-        (is (erlang/== nil (maps/get :debounce_ref st2)))
+            r (ec.runtime.invoke/apply probe :handle_info (list (tuple :DOWN :refSENT :process (ec.runtime.process/self) :killed) st1))
+            st2 (ec.core.tuple/element-at-1 2 r)]
+        (is (ec.core.compare/equivalent? :noreply (ec.core.tuple/element-at-1 1 r)))
+        (is (ec.core.compare/equivalent? nil (maps/get :debounce st2)))
+        (is (ec.core.compare/equivalent? nil (maps/get :debounce_ref st2)))
         (is (= (maps/new) (maps/get :pending st2)) "the dead owner's paths were flushed"))
 
       ; another ref's DOWN falls through to the catch-all, state untouched
-      (let [st (cb-state (fn [_ _ _] nil) (erlang/self) :refSENT)
-            r (erlang/apply probe :handle_info (list (tuple :DOWN :otherRef :process (erlang/self) :killed) st))]
+      (let [st (cb-state (fn [_ _ _] nil) (ec.runtime.process/self) :refSENT)
+            r (ec.runtime.invoke/apply probe :handle_info (list (tuple :DOWN :otherRef :process (ec.runtime.process/self) :killed) st))]
         (is (= (tuple :noreply st) r)))
 
       ; code_change answers {:ok, state}; anything else is ignored
-      (is (= [:ok (tuple :ok :st)] (obs (fn [] (erlang/apply probe :code_change (list :old :st :extra))))))
-      (is (= (tuple :noreply :st) (erlang/apply probe :handle_info (list :whatever :st))))
+      (is (= [:ok (tuple :ok :st)] (obs (fn [] (ec.runtime.invoke/apply probe :code_change (list :old :st :extra))))))
+      (is (= (tuple :noreply :st) (ec.runtime.invoke/apply probe :handle_info (list :whatever :st))))
 
       ; terminate with no children is a no-op
-      (is (erlang/== :ok (erlang/apply probe :terminate (list :normal (cb-state (fn [_ _ _] nil) nil nil)))))
+      (is (ec.core.compare/equivalent? :ok (ec.runtime.invoke/apply probe :terminate (list :normal (cb-state (fn [_ _ _] nil) nil nil)))))
 
       ; the default handle_cast raises the macro's RuntimeError
-      (let [r (obs (fn [] (erlang/apply probe :handle_cast (list :msg :st))))]
-        (is (erlang/== :caught (nth r 0)))
-        (is (erlang/== :"Elixir.RuntimeError" (maps/get :__struct__ (nth r 1) nil)))
-        (is (erlang/== true (String/ends_with? (maps/get :message (nth r 1) "")
+      (let [r (obs (fn [] (ec.runtime.invoke/apply probe :handle_cast (list :msg :st))))]
+        (is (ec.core.compare/equivalent? :caught (nth r 0)))
+        (is (ec.core.compare/equivalent? :"Elixir.RuntimeError" (maps/get :__struct__ (nth r 1) nil)))
+        (is (ec.core.compare/equivalent? true (String/ends_with? (maps/get :message (nth r 1) "")
                                                "but no handle_cast/2 clause was provided"))))
 
       ; child_spec names THIS module and starts it through start_link/1
-      (let [cs (erlang/apply probe :child_spec (list :arg))]
-        (is (erlang/== live (norm (maps/get :id cs))) "child_spec's id is this module")
+      (let [cs (ec.runtime.invoke/apply probe :child_spec (list :arg))]
+        (is (ec.core.compare/equivalent? live (norm (maps/get :id cs))) "child_spec's id is this module")
         (is (= (tuple live :start_link (list :arg)) (norm (maps/get :start cs)))))
 
       (File/rm_rf! dir))))
@@ -685,9 +685,9 @@
             f1 (Path/join files "rf1.bl")
             f3 (Path/join files "rf3.bl")]
         ; start + an idle drain + the state's key set
-        (is (erlang/== :ok (erlang/element 1 (nth run 0))))
-        (is (erlang/== :pid (erlang/element 2 (nth run 0))))
-        (is (erlang/== :idle (nth run 1)) "an untouched watcher settles to :idle")
+        (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 (nth run 0))))
+        (is (ec.core.compare/equivalent? :pid (ec.core.tuple/element-at-1 2 (nth run 0))))
+        (is (ec.core.compare/equivalent? :idle (nth run 1)) "an untouched watcher settles to :idle")
         (is (= (list :apply :auto_commit :debounce :debounce_ref :debounce_warned :event_count
                      :fs :last :on_change :on_result :on_save :pending :quiet_ms)
                (nth run 2))
@@ -695,14 +695,14 @@
 
         ; 5 events, ONE apply, and the path is the settled one
         (is (= [f1] (nth run 5)) "a five-event burst applies exactly once")
-        (is (erlang/== 5 (nth run 7)) "every event is counted")
+        (is (ec.core.compare/equivalent? 5 (nth run 7)) "every event is counted")
         (is (= [(nth run 4)] (nth run 6))
             "the drain answers the settled status the subscriber saw")
-        (is (erlang/== f1 (maps/get :path (nth run 4))) "…tagged with the saved path")
+        (is (ec.core.compare/equivalent? f1 (maps/get :path (nth run 4))) "…tagged with the saved path")
 
         ; an unwatched suffix: counted, never applied
         (is (= [] (nth run 8)) "a .txt save is never applied")
-        (is (erlang/== 6 (nth run 9)))
+        (is (ec.core.compare/equivalent? 6 (nth run 9)))
 
         ; a deleted file: :removed once, nothing staged
         (is (= [{:status :removed :path f1 :applied (list) :errors (list)}] (nth run 10)))
@@ -710,18 +710,18 @@
 
         ; the dead owner's held path was applied
         (is (= [f3] (nth run 12)))
-        (is (erlang/== nil (maps/get :debounce (nth run 13))))
-        (is (erlang/== nil (maps/get :debounce_ref (nth run 13))))
+        (is (ec.core.compare/equivalent? nil (maps/get :debounce (nth run 13))))
+        (is (ec.core.compare/equivalent? nil (maps/get :debounce_ref (nth run 13))))
         (is (= (maps/new) (maps/get :pending (nth run 13))))
 
         ; sync waited for the event and drained
-        (is (erlang/== :applied (maps/get :status (nth run 14))))
-        (is (erlang/== f3 (maps/get :path (nth run 14))))
+        (is (ec.core.compare/equivalent? :applied (maps/get :status (nth run 14))))
+        (is (ec.core.compare/equivalent? f3 (maps/get :path (nth run 14))))
 
         ; terminate is :ok, and BOTH children are gone
-        (is (erlang/== :ok (nth run 15)))
-        (is (erlang/== true (nth run 16)) "the FileSystem worker was stopped")
-        (is (erlang/== true (nth run 17)) "the quiet-window owner was stopped")
+        (is (ec.core.compare/equivalent? :ok (nth run 15)))
+        (is (ec.core.compare/equivalent? true (nth run 16)) "the FileSystem worker was stopped")
+        (is (ec.core.compare/equivalent? true (nth run 17)) "the quiet-window owner was stopped")
         (is (nil? (Process/whereis probe-name)) "the watcher itself is gone"))
       (File/rm_rf! dir))))
 
@@ -740,15 +740,15 @@
 
       ; the pinned run's own readings
       (let [run (reload-corpus probe "hrwe")]
-        (is (erlang/== :applied (maps/get :status (nth (nth run 0) 1))) "a coherent edit lands")
-        (is (erlang/== :first (nth (nth run 1) 1)))
-        (is (erlang/== :second (nth (nth run 3) 1)) "a second edit swaps the running fn")
-        (is (erlang/== :staged (maps/get :status (nth (nth run 4) 1))) "commit? false stages")
-        (is (erlang/== :caught (nth (nth run 5) 0)) "the staged ns is not live yet")
-        (is (erlang/== :applied (maps/get :status (nth (nth run 6) 1))) "an explicit commit applies it")
-        (is (erlang/== 9 (nth (nth run 7) 1)))
-        (is (erlang/== :held (maps/get :status (nth (nth run 8) 1))) "an incoherent edit is HELD")
-        (is (erlang/== :second (nth (nth run 9) 1)) "old code serves through the hold"))
+        (is (ec.core.compare/equivalent? :applied (maps/get :status (nth (nth run 0) 1))) "a coherent edit lands")
+        (is (ec.core.compare/equivalent? :first (nth (nth run 1) 1)))
+        (is (ec.core.compare/equivalent? :second (nth (nth run 3) 1)) "a second edit swaps the running fn")
+        (is (ec.core.compare/equivalent? :staged (maps/get :status (nth (nth run 4) 1))) "commit? false stages")
+        (is (ec.core.compare/equivalent? :caught (nth (nth run 5) 0)) "the staged ns is not live yet")
+        (is (ec.core.compare/equivalent? :applied (maps/get :status (nth (nth run 6) 1))) "an explicit commit applies it")
+        (is (ec.core.compare/equivalent? 9 (nth (nth run 7) 1)))
+        (is (ec.core.compare/equivalent? :held (maps/get :status (nth (nth run 8) 1))) "an incoherent edit is HELD")
+        (is (ec.core.compare/equivalent? :second (nth (nth run 9) 1)) "old code serves through the hold"))
       (File/rm_rf! dir))))
 
 ; ── the pinned beam AT the production atom, restored afterwards ──────────
@@ -758,26 +758,26 @@
     (let [dir (tmp-dir)
           out (str dir "/prod")
           beam (Path/join out (str live ".beam"))
-          orig-path (erlang/apply :code :which (list live))
-          orig-bin (File/read! (erlang/list_to_binary orig-path))]
+          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))]
       (is (not= :non_existing orig-path) "precondition: the live beam is a readable file")
 
       ; `:load? false` writes the beam at the production atom WITHOUT
       ; substituting the live module mid-flight.
       (BeamLisp.AOT/compile_host_file (src) (seed-opts live out))
       (is (File/exists? beam))
-      (is (= orig-path (erlang/apply :code :which (list live)))
+      (is (= orig-path (ec.runtime.invoke/apply :code :which (list live)))
           "the compile never substituted the production module")
 
       (try
         (drop! live)
-        (code/load_binary live (erlang/binary_to_list beam) (File/read! beam))
-        (is (= (erlang/binary_to_list beam) (erlang/apply :code :which (list live)))
+        (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
+        (is (= (ec.data.bytes/to-list beam) (ec.runtime.invoke/apply :code :which (list live)))
             "the test beam now owns the production atom")
-        (is (erlang/function_exported live :handle_info 2))
+        (is (ec.runtime.invoke/exported? live :handle_info 2))
 
         ; THE DISPATCH, ON THE PINNED BEAM.
-        (is (erlang/== :applied (maps/get :status (nth (nth (reload-corpus live "hrws") 0) 1))))
+        (is (ec.core.compare/equivalent? :applied (maps/get :status (nth (nth (reload-corpus live "hrws") 0) 1))))
 
         ; A REAL SERVER, ON THE PINNED BEAM.
         (let [watch (Path/join dir "watch")
@@ -786,18 +786,18 @@
           (File/mkdir_p! watch)
           (File/mkdir_p! files)
           (let [run (server-run live live-name watch files)]
-            (is (erlang/== :ok (erlang/element 1 (nth run 0))))
+            (is (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 (nth run 0))))
             (is (= [f1] (nth run 5)) "the pinned beam applies a burst once")
-            (is (erlang/== true (nth run 16)))
-            (is (erlang/== true (nth run 17)))))
+            (is (ec.core.compare/equivalent? true (nth run 16)))
+            (is (ec.core.compare/equivalent? true (nth run 17)))))
 
         (finally
           (drop! live)
           (code/load_binary live orig-path orig-bin)))
 
       ; RESTORED: the live beam owns the atom and answers again.
-      (is (= orig-path (erlang/apply :code :which (list live))))
-      (is (erlang/== :applied (maps/get :status (nth (nth (reload-corpus live "hrws") 0) 1))))
+      (is (= orig-path (ec.runtime.invoke/apply :code :which (list live))))
+      (is (ec.core.compare/equivalent? :applied (maps/get :status (nth (nth (reload-corpus live "hrws") 0) 1))))
       (is (nil? (Process/whereis live-name)))
       (File/rm_rf! dir))))
 
@@ -820,20 +820,20 @@
                           (to-list [(tuple :stderr_to_stdout true)
                                     (tuple :env (list (tuple "BL_RW_WATCH_DIR" watch)
                                                       (tuple "BL_RW_PROBE_DIR" out)))]))
-            text (erlang/element 1 r)]
-        (is (zero? (erlang/element 2 r)) (str "the child VM exited " (erlang/element 2 r) ":\n" text))
+            text (ec.core.tuple/element-at-1 1 r)]
+        (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "the child VM exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
 
         ; BOTH modules, and each folded its truncate+write save into ONE flush.
-        (is (erlang/== 1 (count-lines text "applied:live:save_live.bl")) text)
-        (is (erlang/== 1 (count-lines text "applied:probe:save_probe.bl")) text)
+        (is (ec.core.compare/equivalent? 1 (count-lines text "applied:live:save_live.bl")) text)
+        (is (ec.core.compare/equivalent? 1 (count-lines text "applied:probe:save_probe.bl")) text)
 
         ; The unwatched suffix was never applied by either.
-        (is (erlang/== 0 (count-lines text "applied:live:ignored_live.txt")) text)
-        (is (erlang/== 0 (count-lines text "applied:probe:ignored_probe.txt")) text)
+        (is (ec.core.compare/equivalent? 0 (count-lines text "applied:live:ignored_live.txt")) text)
+        (is (ec.core.compare/equivalent? 0 (count-lines text "applied:probe:ignored_probe.txt")) text)
 
         ; Both runs finished cleanly.
-        (is (erlang/== 1 (count-lines text "done:live")) text)
-        (is (erlang/== 1 (count-lines text "done:probe")) text)
-        (is (erlang/== 1 (count-lines text "ok")) text))
+        (is (ec.core.compare/equivalent? 1 (count-lines text "done:live")) text)
+        (is (ec.core.compare/equivalent? 1 (count-lines text "done:probe")) text)
+        (is (ec.core.compare/equivalent? 1 (count-lines text "ok")) text))
 
       (File/rm_rf! dir))))

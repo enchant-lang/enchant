@@ -11,7 +11,7 @@
   (:require [bl.test :as t] [bl.cli :as cli] [bl.util :as u]))
 
 (defn- scratch [f]
-  (let [root (str (System/tmp_dir!) "/bl_testverb_" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir!) "/bl_testverb_" (ec.runtime.system/unique-id (list :positive)))]
     (try
       (File/mkdir_p! root)
       (f root)
@@ -25,10 +25,10 @@
 
 (defn- capture [f]
   (let [prev (Process/group_leader)
-        dev (erlang/element 2 (StringIO/open ""))]
-    (Process/group_leader (erlang/self) dev)
-    (let [r (try (f) (finally (Process/group_leader (erlang/self) prev)))]
-      (list r (erlang/element 2 (StringIO/contents dev))))))
+        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+    (Process/group_leader (ec.runtime.process/self) dev)
+    (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
+      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
 
 (defn- run-in [dir argv]
   (BeamLisp/with_cwd dir

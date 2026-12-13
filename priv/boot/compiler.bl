@@ -39,9 +39,9 @@
    tail position — the last thing its enclosing body does — which is where
    `recur` is allowed."
   [ns]
-  (let [grant (BeamLisp.Env/lookup (erlang/list_to_tuple (list :js-interop ns)))]
+  (let [grant (BeamLisp.Env/lookup (ec.core.tuple/from-list (list :js-interop ns)))]
     {:ns ns :locals {} :recur nil :tail true :target :beam
-     :js-interop (and (erlang/is_tuple grant) (= true (erlang/element 2 grant)))}))
+     :js-interop (and (ec.core.type/tuple? grant) (= true (ec.core.tuple/element-at-1 2 grant)))}))
 
 (defn- position-key? [k]
   (case k :line true :col true :file true :offset true :end-line true :end-col true :end-offset true false))
@@ -50,8 +50,8 @@
   "Whether every key of map `m` is a reader location key."
   [m]
   (loop [it (maps/next (maps/iterator m))]
-    (cond (erlang/=:= :none it) true
-          (position-key? (erlang/element 1 it)) (recur (maps/next (erlang/element 3 it)))
+    (cond (ec.core.compare/= :none it) true
+          (position-key? (ec.core.tuple/element-at-1 1 it)) (recur (maps/next (ec.core.tuple/element-at-1 3 it)))
           :else false)))
 
 (defn- author-meta
@@ -61,7 +61,7 @@
    A map of locations only, what the reader attaches to most forms, has no
    author keys at all and is answered without rebuilding it."
   [m]
-  (if (erlang/is_map m)
+  (if (ec.core.type/map? m)
     (if (positions-only? m) {} (maps/without (list :line :col :file :offset :end-line :end-col :end-offset) m))
     {}))
 
@@ -73,8 +73,8 @@
    answer to 'where did this come from' is nowhere."
   ([node m] (with-ann node m nil))
   ([node m env-file]
-  (if (and (erlang/is_map m)
-           (erlang/is_integer (maps/get :line m 0))
+  (if (and (ec.core.type/map? m)
+           (ec.core.type/integer? (maps/get :line m 0))
            (pos? (maps/get :line m 0)))
     ; Carry the FULL source span the reader recorded: :line and :file feed the
     ; cerl line annotation (runtime stack frames); :col is the column the reader
@@ -89,8 +89,8 @@
           ; meta lacks it (in-memory read_string has no file; a real load does).
           file (or (maps/get :file m nil) env-file)
           base {:line (maps/get :line m) :file file}
-          with-col (if (erlang/is_integer col) (assoc base :col col) base)
-          with-span (if (and (erlang/is_integer end-line) (erlang/is_integer end-col))
+          with-col (if (ec.core.type/integer? col) (assoc base :col col) base)
+          with-span (if (and (ec.core.type/integer? end-line) (ec.core.type/integer? end-col))
                       (assoc with-col :end-line end-line :end-col end-col)
                       with-col)]
       ; MERGE onto any :ann the node already carries: a node built by a
@@ -110,15 +110,15 @@
    file); a form with no position leaves the env untouched, and compiles
    exactly as before."
   [env m]
-  (if (erlang/is_map m)
+  (if (ec.core.type/map? m)
     ; A macro can attach a metadata map that carries only SOME position keys
     ; (e.g. `(with-meta form {:line 1})` — a line, no file), so read each key
     ; with a nil default rather than the 2-arg `maps/get`, which raises on a
     ; missing key. An absent or non-sane value simply leaves the env untouched.
     (let [line (maps/get :line m nil)
           file (maps/get :file m nil)
-          e1 (if (and (erlang/is_integer line) (pos? line)) (assoc env :line line) env)]
-      (if (erlang/is_binary file) (assoc e1 :file file) e1))
+          e1 (if (and (ec.core.type/integer? line) (pos? line)) (assoc env :line line) env)]
+      (if (ec.core.type/binary? file) (assoc e1 :file file) e1))
     env))
 
 (defn- compile-error
@@ -137,28 +137,28 @@
    `form` (optional) is the reader node the error is about."
   ([env message] (compile-error env message nil))
   ([env message form]
-   (erlang/error
+   (ec.core.condition/error
      (BeamLisp.CompileError/exception
        (apply list
          (concat
-           (list (erlang/list_to_tuple (list :message message)))
-           (if (some? (:file env)) (list (erlang/list_to_tuple (list :file (:file env)))) (list))
-           (if (some? (:line env)) (list (erlang/list_to_tuple (list :line (:line env)))) (list))
-           (if (some? form) (list (erlang/list_to_tuple (list :form form))) (list))))))))
+           (list (ec.core.tuple/from-list (list :message message)))
+           (if (some? (:file env)) (list (ec.core.tuple/from-list (list :file (:file env)))) (list))
+           (if (some? (:line env)) (list (ec.core.tuple/from-list (list :line (:line env)))) (list))
+           (if (some? form) (list (ec.core.tuple/from-list (list :form form))) (list))))))))
 
 (defn- checked-context-env [env]
   ;; Presence selects contextual compilation, even when malformed data is
   ;; falsey. No public entry may turn an invalid table into ambient lookup.
   (when (maps/is_key :contextual-bindings env)
     (let [references (:contextual-bindings env)]
-      (when-not (and (erlang/is_map references) (not (maps/is_key :__struct__ references)))
+      (when-not (and (ec.core.type/map? references) (not (maps/is_key :__struct__ references)))
         (compile-error env "Invalid contextual reference table"))))
   ;; This setting is internal to one compile. Browser, managed, and
   ;; contextual entry points select their bindings independently.
-  (if (and (erlang/=:= :beam (maps/get :target env :beam))
+  (if (and (ec.core.compare/= :beam (maps/get :target env :beam))
            (not (:managed-source env))
            (not (maps/is_key :contextual-bindings env))
-           (erlang/function_exported :Elixir.BeamLisp.Env :sealed? 0)
+           (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :sealed? 0)
            (BeamLisp.Env/sealed?))
     (maps/put :sealed-linking? true env)
     (maps/remove :sealed-linking? env)))
@@ -173,7 +173,7 @@
                 (and (some? (:file env)) (some? (:line env))) (str (:file env) ":" (:line env) ": ")
                 (some? (:line env)) (str (:line env) ": ")
                 :else "")
-        device (let [d (erlang/get :bl-compile-warnings)]
+        device (let [d (ec.runtime.process/pdict-get :bl-compile-warnings)]
                  (if (= d :undefined) :standard_error d))]
     (io/put_chars device (str "warning: " where message "\n"))))
 
@@ -187,9 +187,9 @@
   (when (and (= module :json) (contains? #{:encode :decode} fun) (= 1 argc)
              (not= "bl.json" (:ns env)))
     (compile-warning! env
-      (str "json/" (erlang/atom_to_binary fun) " is OTP's :json, which cannot encode beam-lisp "
+      (str "json/" (ec.data.convert/atom-to-string fun) " is OTP's :json, which cannot encode beam-lisp "
            "vectors, sets or keywords. Use bl.json: (:require [bl.json :as json]), or call "
-           "(erlang/apply :json :" (erlang/atom_to_binary fun) " ...) to keep OTP's on purpose."))))
+           "(erlang/apply :json :" (ec.data.convert/atom-to-string fun) " ...) to keep OTP's on purpose."))))
 
 (defn- local?
   "Say whether `name` is bound locally in this environment (a parameter or a
@@ -345,15 +345,15 @@
   "Start this process's fresh-name counter over. Call once per compilation
    unit; the emitted names are then a function of the unit's source alone."
   []
-  (erlang/put (kernel-fresh-key-literal) 0)
+  (ec.runtime.process/pdict-put (kernel-fresh-key-literal) 0)
   nil)
 
 (defn- next-fresh!
   "The next number from this process's fresh-name counter (1, 2, 3 …)."
   []
-  (let [cur (erlang/get (kernel-fresh-key-literal))
-        n (erlang/+ (if (erlang/=:= cur :undefined) 0 cur) 1)]
-    (erlang/put (kernel-fresh-key-literal) n)
+  (let [cur (ec.runtime.process/pdict-get (kernel-fresh-key-literal))
+        n (ec.core.number/+ (if (ec.core.compare/= cur :undefined) 0 cur) 1)]
+    (ec.runtime.process/pdict-put (kernel-fresh-key-literal) n)
     n))
 
 (defn- fresh-var
@@ -397,7 +397,7 @@
    how a qualified name's prefix signals an Elixir module (`String/upcase`)
    rather than an Erlang one (`lists/reverse`)."
   [s]
-  (let [c (first (erlang/binary_to_list s))]
+  (let [c (first (ec.data.bytes/to-list s))]
     (and (>= c 65) (<= c 90))))
 
 (defn- split-slash
@@ -405,7 +405,7 @@
    Preserve the UTF-8 spelling of the alias and member around the ASCII delimiter."
   [name]
   (let [parts (binary/split name "/")]
-    [(erlang/hd parts) (erlang/hd (erlang/tl parts))]))
+    [(ec.core.seq/first parts) (ec.core.seq/first (ec.core.seq/rest parts))]))
 
 (defn- split-dots
   "Split a dotted name like A.B.C into its parts at each `.` (here: A, B, C).
@@ -429,10 +429,10 @@
    Erlang module and becomes the bare atom `:lists`."
   [prefix]
   (if (and (uppercase-first? prefix)
-           (not (and (>= (erlang/byte_size prefix) 7)
-                     (= "Elixir." (erlang/binary_part prefix 0 7)))))
-    (erlang/binary_to_atom (str "Elixir." prefix))
-    (erlang/binary_to_atom prefix)))
+           (not (and (>= (ec.str/byte-size prefix) 7)
+                     (= "Elixir." (ec.str/binary-part prefix 0 7)))))
+    (ec.data.convert/string-to-atom (str "Elixir." prefix))
+    (ec.data.convert/string-to-atom prefix)))
 
 (defn- module-label
   "Render a host-module atom the way `inspect` does, for the caps error.
@@ -440,10 +440,10 @@
    stripped); an Erlang module atom `os` prints as `:os` (a leading colon).
    This avoids depending on `Kernel/inspect` inside the tier-0 compiler ns."
   [module]
-  (let [s (erlang/atom_to_binary module)]
-    (if (and (> (erlang/byte_size s) 7)
-             (= "Elixir." (erlang/binary_part s 0 7)))
-      (erlang/binary_part s 7 (- (erlang/byte_size s) 7))
+  (let [s (ec.data.convert/atom-to-string module)]
+    (if (and (> (ec.str/byte-size s) 7)
+             (= "Elixir." (ec.str/binary-part s 0 7)))
+      (ec.str/binary-part s 7 (- (ec.str/byte-size s) 7))
       (str ":" s))))
 
 (defn- gate-remote!
@@ -467,7 +467,7 @@
   "`.name` → `\"name\"` for a Java-method-shaped head: a leading `.`, not the
    `.-` field form, not the lone `.`, and a letter after the dot."
   [s]
-  (if (and (> (count s) 1) (= 46 (first (erlang/binary_to_list s))) (not= 45 (second (erlang/binary_to_list s))))
+  (if (and (> (count s) 1) (= 46 (first (ec.data.bytes/to-list s))) (not= 45 (second (ec.data.bytes/to-list s))))
     (subs s 1)
     nil))
 
@@ -476,7 +476,7 @@
    manifest class; nil otherwise."
   [env s]
   (let [n (count s)]
-    (if (and (> n 1) (= 46 (lists/last (erlang/binary_to_list s))) (uppercase-first? s))
+    (if (and (> n 1) (= 46 (lists/last (ec.data.bytes/to-list s))) (uppercase-first? s))
       (java-class-of env (subs s 0 (dec n)))
       nil)))
 
@@ -517,7 +517,7 @@
    `:import`ed short name (`BigDecimal` → `java.math.BigDecimal`) or a
    spelled-out qualified class that the manifest knows (`java.math.BigDecimal`)."
   [env prefix]
-  (or (let [t (BeamLisp.Env/import_target (:ns env) prefix)] (if (erlang/is_binary t) t nil))
+  (or (let [t (BeamLisp.Env/import_target (:ns env) prefix)] (if (ec.core.type/binary? t) t nil))
       ; java.lang is imported everywhere in Clojure without a clause. The
       ; names are a FIXED set here (not a manifest question) so the boot
       ; compiler's own build — where the lib tier is not loadable yet — never
@@ -568,7 +568,7 @@
   "Closed contextual-profile escape grammar. Source expansion and native
    target selection share it; ambient aliases/imports never extend this set."
   [name]
-  (and (erlang/is_binary name)
+  (and (ec.core.type/binary? name)
        (or (starts-with? name "erlang/")
            ;; Fully qualified physical names carry no ambient alias lookup.
            ;; Recognition grants no execution authority: the Source dispatcher
@@ -593,8 +593,8 @@
     (cond
       (:contextual-bindings env)
         (if (contextual-native-name? name)
-          (gate-remote! env (if (= "erlang" prefix) :erlang (erlang/binary_to_atom prefix))
-                            (erlang/binary_to_atom member))
+          (gate-remote! env (if (= "erlang" prefix) :erlang (ec.data.convert/string-to-atom prefix))
+                            (ec.data.convert/string-to-atom member))
           (compile-error env "Unlinked qualifier in contextual compilation"))
       ; an alias or an existing beam-lisp namespace resolves to a VAR — not a
       ; host escape — so it is never capability-gated.
@@ -603,7 +603,7 @@
       ; resolves through the interop manifest — to a beam-lisp var or a
       ; constant — and never to a host module. A class the manifest does not
       ; know, or a static it does not list, is refused HERE with the list.
-      (erlang/is_binary (java-class-of env prefix))
+      (ec.core.type/binary? (java-class-of env prefix))
         (let [class (java-class-of env prefix)
               answer (java-manifest "static-target" (list class member))]
           (if (nil? answer)
@@ -614,7 +614,7 @@
       ; pass through the compile-time capability gate before resolving.
       (uppercase-first? prefix)
         (gate-remote! env (module-atom prefix)
-                          (erlang/binary_to_atom member))
+                          (ec.data.convert/string-to-atom member))
       (BeamLisp.Env/ns_exists? prefix) (list :var prefix member)
       ; A resolvable lowercase prefix is a BL namespace even before its first
       ; use. Record the same deferred dependency an aliased require would,
@@ -625,8 +625,8 @@
       (BeamLisp.Loader/resolvable? prefix)
         (do (BeamLisp.Loader/declare_require prefix prefix (list))
             (list :var prefix member))
-      :else (gate-remote! env (erlang/binary_to_atom prefix)
-                              (erlang/binary_to_atom member)))))
+      :else (gate-remote! env (ec.data.convert/string-to-atom prefix)
+                              (ec.data.convert/string-to-atom member)))))
 
 ; ─────────────────────────────────────────────────────────────────────────────
 ; Compiling a symbol
@@ -643,11 +643,11 @@
    public one has no such flag. Mirrors the genesis `private_var?`."
   [ns name]
   (let [m (BeamLisp.Env/meta ns name)]
-    (or (and (erlang/function_exported :Elixir.BeamLisp.AOT :sdk_declaration_kind 2)
+    (or (and (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :sdk_declaration_kind 2)
              (contains? #{:private :unavailable} (BeamLisp.AOT/sdk_declaration_kind ns name)))
-        (and (erlang/is_tuple m)
-             (= :ok (erlang/element 1 m))
-             (= :private (metadata-visibility (erlang/element 2 m)))))))
+        (and (ec.core.type/tuple? m)
+             (= :ok (ec.core.tuple/element-at-1 1 m))
+             (= :private (metadata-visibility (ec.core.tuple/element-at-1 2 m)))))))
 
 (defn- reject-private!
   "Stop compiling with a clear error when `target-ns/var` is a PRIVATE var
@@ -672,10 +672,10 @@
    never evidence that a generated name is public."
   [env target sym]
   (when-not (= target (:ns env))
-    (let [constructor (when (erlang/function_exported :Elixir.BeamLisp.AOT :sdk_constructor_declaration_kind 2)
+    (let [constructor (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :sdk_constructor_declaration_kind 2)
                         (BeamLisp.AOT/sdk_constructor_declaration_kind target sym))
           checked (or constructor
-                    (when (erlang/function_exported :Elixir.BeamLisp.AOT :sdk_declaration_kind 2)
+                    (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :sdk_declaration_kind 2)
                       (BeamLisp.AOT/sdk_declaration_kind target sym)))]
       (cond
         (= :unavailable checked) (compile-error env (str "SDK declaration metadata is unavailable for " target "/" sym))
@@ -706,7 +706,7 @@
 (defn- js-path [name env]
   (let [path (subs name 3)]
     (when-not (every? (fn [part]
-                         (let [chars (erlang/binary_to_list part)
+                         (let [chars (ec.data.bytes/to-list part)
                                start? (fn [c] (or (= c 36) (= c 95) (and (>= c 65) (<= c 90)) (and (>= c 97) (<= c 122))))]
                            (and (seq chars) (start? (first chars))
                                 (every? (fn [c] (or (start? c) (and (>= c 48) (<= c 57)))) (rest chars)))))
@@ -733,7 +733,7 @@
     ; fn's own name stores the self-application NODE directly
     (local? env name)
       (let [lv (local-var env name)
-            node (if (erlang/is_binary lv) (a/var lv) lv)
+            node (if (ec.core.type/binary? lv) (a/var lv) lv)
             reference (get-in env [:contextual-bindings name :reference])]
         (if reference (assoc-in node [:ann :binding-reference] reference) node))
     (contains? (:contextual-bindings env) name)
@@ -750,7 +750,7 @@
       (assoc (js-node :global (list) env) :path (js-path name env))
     ; an imported Java class as a VALUE (`(instance? BigDecimal x)`): its
     ; beam-lisp type identity, folded in — the same value `(type x)` answers
-    (erlang/is_binary (java-value-class env name))
+    (ec.core.type/binary? (java-value-class env name))
       (let [class (java-value-class env name)
             answer (java-manifest "type-target" (list class))]
         (if (nil? answer)
@@ -777,7 +777,7 @@
         (reject-private-static! env (first ref) (second ref))
         (a/global-exact (first ref) (second ref)))
     :else
-      (let [reference (when (erlang/function_exported :Elixir.BeamLisp.AOT :sdk_constructor_binding_reference 2)
+      (let [reference (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :sdk_constructor_binding_reference 2)
                         (BeamLisp.AOT/sdk_constructor_binding_reference (:ns env) name))]
         ;; The producer already owns Source resolution. Preserve its answer in
         ;; ANF instead of making a phase consumer repeat inherited-name lookup.
@@ -807,15 +807,15 @@
   [k]
   (let [n (rn/node-form k)
         tag (rn/node-tag n)]
-    (or (erlang/=:= :keyword tag)
-        (and (erlang/=:= :scalar tag)
-             (or (erlang/is_integer n) (erlang/is_binary n) (erlang/is_atom n)))
-        (and (erlang/=:= :list tag)
+    (or (ec.core.compare/= :keyword tag)
+        (and (ec.core.compare/= :scalar tag)
+             (or (ec.core.type/integer? n) (ec.core.type/binary? n) (ec.core.type/atom? n)))
+        (and (ec.core.compare/= :list tag)
              (let [items (rn/node-items n)]
                (and (= 2 (count items))
-                    (erlang/=:= :symbol (rn/node-tag (rn/node-form (first items))))
+                    (ec.core.compare/= :symbol (rn/node-tag (rn/node-form (first items))))
                     (= "quote" (rn/node-name (rn/node-form (first items))))
-                    (erlang/=:= :symbol (rn/node-tag (rn/node-form (second items))))))))))
+                    (ec.core.compare/= :symbol (rn/node-tag (rn/node-form (second items))))))))))
 
 (defn- compile-map
   "Turn a map literal like {:a 1} into the tree that builds a beam-lisp map.
@@ -825,9 +825,9 @@
    it must be invisible to the map too). The result is Elixir's map syntax
    `%{k => v, ...}` with each key and value compiled."
   [pairs env]
-  (if (every? (fn [pair] (self-keyed-literal? (first (erlang/tuple_to_list pair)))) pairs)
+  (if (every? (fn [pair] (self-keyed-literal? (first (ec.core.tuple/to-list pair)))) pairs)
     (let [entries (apply list (map (fn [pair]
-                                  (let [kv (erlang/tuple_to_list pair)
+                                  (let [kv (ec.core.tuple/to-list pair)
                                         k (compile-node (first kv) env)
                                         v (compile-node (second kv) env)]
                                     [(a/remote (kernel-mod-rt-literal) :hash_key (list k))
@@ -839,7 +839,7 @@
     ; stored representative (rt.bl, "stored representatives")
     (a/remote (kernel-mod-rt-literal) :map_lit
               (list (anf-list (apply list (mapcat (fn [pair]
-                                                    (let [kv (erlang/tuple_to_list pair)]
+                                                    (let [kv (ec.core.tuple/to-list pair)]
                                                       [(compile-node (first kv) env)
                                                        (compile-node (second kv) env)]))
                                                   pairs)))))))
@@ -879,7 +879,7 @@
    `linked-call/2` gone from the shim before gen-N+1 exists."
   ([link-info arg-nodes] (linked-call link-info arg-nodes nil))
   ([link-info arg-nodes env]
-  (let [parts (erlang/tuple_to_list link-info)
+  (let [parts (ec.core.tuple/to-list link-info)
         mod (first parts)
         fixed (second parts)
         variadic (nth parts 2)
@@ -898,9 +898,9 @@
            (contains? (kernel-num-bifs-literal) (get fixed arity)))
         (let [fname (get fixed arity)
               bif (get (kernel-num-bifs-literal) fname)
-              line (if (erlang/is_map env) (:line env) nil)
-              file (if (erlang/is_map env) (:file env) nil)
-              at (fn [node] (if (erlang/is_integer line) (with-ann node {:line line :file file} file) node))]
+              line (if (ec.core.type/map? env) (:line env) nil)
+              file (if (ec.core.type/map? env) (:file env) nil)
+              at (fn [node] (if (ec.core.type/integer? line) (with-ann node {:line line :file file} file) node))]
           (at (a/arith fname bif arg-nodes)))
       ; a fixed arity match: Module.fname(args)
       (contains? fixed arity)
@@ -908,9 +908,9 @@
           (a/remote mod fname arg-nodes))
       ; a variadic match {min, fname}: pass the first `min` args plus the rest
       ; collected into a list — Module.fname(a1, ..., amin, [rest...])
-      (and (erlang/is_tuple variadic)
-           (>= arity (first (erlang/tuple_to_list variadic))))
-        (let [vparts (erlang/tuple_to_list variadic)
+      (and (ec.core.type/tuple? variadic)
+           (>= arity (first (ec.core.tuple/to-list variadic))))
+        (let [vparts (ec.core.tuple/to-list variadic)
               min (first vparts)
               fname (second vparts)
               fixed-args (apply list (take min arg-nodes))
@@ -926,28 +926,28 @@
    the `$blfn` tag `Emit/fn_value` builds), else nil."
   [v]
   (let [arm (fn [f n]
-              (when (and (erlang/is_function f n)
-                         (= :external (erlang/element 2 (erlang/fun_info f :type))))
-                (list (erlang/element 2 (erlang/fun_info f :module))
-                      (erlang/element 2 (erlang/fun_info f :name)))))]
+              (when (and (ec.core.type/fn? f n)
+                         (= :external (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/function-info f :type))))
+                (list (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/function-info f :module))
+                      (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/function-info f :name)))))]
     (cond
-      (erlang/is_function v)
-        (let [n (erlang/element 2 (erlang/fun_info v :arity)) mf (arm v n)]
+      (ec.core.type/fn? v)
+        (let [n (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/function-info v :arity)) mf (arm v n)]
           (when mf (tuple (first mf) {n (second mf)} nil)))
-      (and (erlang/is_tuple v) (= 3 (erlang/tuple_size v))
-           (= (erlang/binary_to_atom "$blfn") (erlang/element 1 v))
-           (erlang/is_map (erlang/element 2 v)))
-        (let [fixed (maps/to_list (erlang/element 2 v))
-              vrest (erlang/element 3 v)
-              arms (map (fn [pair] (arm (erlang/element 2 pair) (erlang/element 1 pair))) fixed)
-              varm (when (and (erlang/is_tuple vrest) (= 2 (erlang/tuple_size vrest)))
-                     (arm (erlang/element 2 vrest) (inc (erlang/element 1 vrest))))
+      (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v))
+           (= (ec.data.convert/string-to-atom "$blfn") (ec.core.tuple/element-at-1 1 v))
+           (ec.core.type/map? (ec.core.tuple/element-at-1 2 v)))
+        (let [fixed (maps/to_list (ec.core.tuple/element-at-1 2 v))
+              vrest (ec.core.tuple/element-at-1 3 v)
+              arms (map (fn [pair] (arm (ec.core.tuple/element-at-1 2 pair) (ec.core.tuple/element-at-1 1 pair))) fixed)
+              varm (when (and (ec.core.type/tuple? vrest) (= 2 (ec.core.tuple/size vrest)))
+                     (arm (ec.core.tuple/element-at-1 2 vrest) (inc (ec.core.tuple/element-at-1 1 vrest))))
               mods (distinct (map first (if varm (cons varm arms) arms)))]
           (when (and (every? some? arms) (or (nil? vrest) (some? varm)) (= 1 (count mods)))
             (tuple (first mods)
-                   (reduce (fn [m pair] (assoc m (erlang/element 1 (first pair)) (second (second pair))))
+                   (reduce (fn [m pair] (assoc m (ec.core.tuple/element-at-1 1 (first pair)) (second (second pair))))
                            {} (map list fixed arms))
-                   (when varm (tuple (erlang/element 1 vrest) (second varm))))))
+                   (when varm (tuple (ec.core.tuple/element-at-1 1 vrest) (second varm))))))
       :else nil)))
 
 (defn- sealed-call
@@ -959,9 +959,9 @@
    when the arity does not match. The answer comes from the var the runtime
    fetch would select (`Env/sealed_value`), which sealing makes immutable."
   [callee arg-nodes env]
-  (when (and (maps/get :sealed-linking? env false) (erlang/=:= :global (:op callee)))
+  (when (and (maps/get :sealed-linking? env false) (ec.core.compare/= :global (:op callee)))
     (let [r (BeamLisp.Env/sealed_value (:ns callee) (:name callee) (= :exact (:lookup callee)))
-          info (when (erlang/is_tuple r) (sealed-link-info (erlang/element 2 r)))]
+          info (when (ec.core.type/tuple? r) (sealed-link-info (ec.core.tuple/element-at-1 2 r)))]
       (when info (linked-call info arg-nodes env)))))
 
 (defn- core-qualified
@@ -978,9 +978,9 @@
   "The expanding fn of a tagged macro value `v` — `{:\"$macro\", fn}` — or nil
    when `v` is anything else."
   [v]
-  (when (and (erlang/is_tuple v) (>= (erlang/tuple_size v) 2)
-             (= (erlang/binary_to_atom "$macro") (erlang/element 1 v)))
-    (erlang/element 2 v)))
+  (when (and (ec.core.type/tuple? v) (>= (ec.core.tuple/size v) 2)
+             (= (ec.data.convert/string-to-atom "$macro") (ec.core.tuple/element-at-1 1 v)))
+    (ec.core.tuple/element-at-1 2 v)))
 
 (defn- name-provider
   "The `[provider-ns member]` a name would be resolved from when that provider
@@ -1027,10 +1027,10 @@
   ; `peek`, not `fetch`: probing whether a name is a macro at COMPILE time must
   ; not materialize a `^:per-env` value. A per-env descriptor is never a macro,
   ; so it correctly falls through. Mirrors genesis `macro_for`.
-  (let [staged (if (erlang/function_exported :Elixir.BeamLisp.AOT :staged_macro_lookup 2)
+  (let [staged (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :staged_macro_lookup 2)
                  (BeamLisp.AOT/staged_macro_lookup ns name) :inactive)]
-  (if (and (erlang/is_tuple staged) (= :active (erlang/element 1 staged)))
-   (erlang/element 2 staged)
+  (if (and (ec.core.type/tuple? staged) (= :active (ec.core.tuple/element-at-1 1 staged)))
+   (ec.core.tuple/element-at-1 2 staged)
   (let [q (core-qualified name)
         pv (name-provider ns name)
         pending (and (some? pv) (not= (first pv) ns)
@@ -1046,8 +1046,8 @@
       (do
         (when pending (BeamLisp.Loader/maybe_load_macro (first pv) (second pv)))
         (let [r (BeamLisp.Env/peek ns q)]
-          (when (and (erlang/is_tuple r) (= :ok (erlang/element 1 r)))
-            (macro-value (erlang/element 2 r))))))))))
+          (when (and (ec.core.type/tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
+            (macro-value (ec.core.tuple/element-at-1 2 r))))))))))
 
 (defn- macro?
   "Say whether `name` names a macro visible in this environment's namespace.
@@ -1057,7 +1057,7 @@
    — that is what makes `when`, `and`, `->`, and the rest work. Looked up
    through the same name normalization calls use."
   [env name]
-  (let [kind (if (erlang/function_exported :Elixir.BeamLisp.AOT :staged_macro_kind 2)
+  (let [kind (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :staged_macro_kind 2)
                (BeamLisp.AOT/staged_macro_kind (:ns env) name) :inactive)]
    (if (= :inactive kind) (some? (macro-lookup (:ns env) name)) (= :macro kind))))
 
@@ -1066,7 +1066,7 @@
    macro, else nil: the same staged-kind decision, answered with the function
    so the compiler looks the head up once."
   [env name]
-  (let [kind (if (erlang/function_exported :Elixir.BeamLisp.AOT :staged_macro_kind 2)
+  (let [kind (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :staged_macro_kind 2)
                (BeamLisp.AOT/staged_macro_kind (:ns env) name) :inactive)]
    (when (or (= :inactive kind) (= :macro kind)) (macro-lookup (:ns env) name))))
 
@@ -1081,10 +1081,10 @@
   [name]
   (cond
     (has-slash? name) nil
-    (and (> (erlang/byte_size name) 2) (= ".-" (erlang/binary_part name 0 2)))
-      (erlang/binary_part name 2 (- (erlang/byte_size name) 2))
-    (and (> (erlang/byte_size name) 1) (= "." (erlang/binary_part name 0 1)))
-      (erlang/binary_part name 1 (dec (erlang/byte_size name)))
+    (and (> (ec.str/byte-size name) 2) (= ".-" (ec.str/binary-part name 0 2)))
+      (ec.str/binary-part name 2 (- (ec.str/byte-size name) 2))
+    (and (> (ec.str/byte-size name) 1) (= "." (ec.str/binary-part name 0 1)))
+      (ec.str/binary-part name 1 (dec (ec.str/byte-size name)))
     :else nil))
 
 ; The arities `RT.invoke/2` accepts for each callable KIND — the one table, in
@@ -1156,7 +1156,7 @@
     true
     (let [k (tuple :"$bl_boot_ns_set" :set)
           cached (Process/get k nil)]
-      (if (erlang/== nil cached)
+      (if (ec.core.compare/equivalent? nil cached)
         (let [tier (set (BeamLisp.Tiers/boot_namespaces))]
           (Process/put k tier)
           (contains? tier ns))
@@ -1175,7 +1175,7 @@
   [owner node env]
   (if (or (nil? owner)
           (= owner (:ns env))
-          (and (erlang/function_exported :Elixir.BeamLisp.AOT :constructor_metadata_compiling? 0)
+          (and (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :constructor_metadata_compiling? 0)
                (BeamLisp.AOT/constructor_metadata_compiling?))
           (boot-ns? owner))
     node
@@ -1209,14 +1209,14 @@
       (= tag :map)
         (let [pairs (rn/node-items form)
               keys (map (fn [pair]
-                          (let [k (rn/node-form (erlang/element 1 pair))]
+                          (let [k (rn/node-form (ec.core.tuple/element-at-1 1 pair))]
                             (cond (= :keyword (rn/node-tag k)) (rn/node-name k)
                                   (string? k) k
                                   :else (compile-error env "#js object keys must be literal keywords or strings")))) pairs)]
           (when-not (= (count keys) (count (distinct keys)))
             (compile-error env "duplicate #js object property"))
           (assoc (js-node :object
-                    (compile-each-notail (map (fn [p] (erlang/element 2 p)) pairs) env) env)
+                    (compile-each-notail (map (fn [p] (ec.core.tuple/element-at-1 2 p)) pairs) env) env)
                  :keys (vec keys)))
       :else (compile-error env "js/native requires a map or vector"))))
 
@@ -1265,7 +1265,7 @@
   (and (string? name) (not (has-slash? name)) (not (local? env name))
        (not (contains? (:contextual-bindings env) name))
        (let [lo (BeamLisp.Env/link_owner (:ns env) (core-qualified name))]
-         (and (erlang/is_tuple lo) (= 3 (erlang/tuple_size lo)) (= "core" (erlang/element 2 lo))))))
+         (and (ec.core.type/tuple? lo) (= 3 (ec.core.tuple/size lo)) (= "core" (ec.core.tuple/element-at-1 2 lo))))))
 
 (defn- tuple-construction-elements
   "The element forms of a call that only builds a tuple from them, or nil:
@@ -1274,7 +1274,7 @@
   [name args env]
   (cond
     (and (= name "tuple") (core-function-name? env "tuple")) (vec args)
-    (and (= name "erlang/list_to_tuple") (= 1 (count args)))
+    (and (= name "ec.core.tuple/from-list") (= 1 (count args)))
       (let [arg (rn/node-form (first args))]
         (when (= :list (rn/node-tag arg))
           (let [items (rn/node-items arg) h (when (seq items) (rn/node-form (first items)))]
@@ -1304,7 +1304,7 @@
         args (rest items)
         ; call arguments are never in tail position — a recur inside an
         ; argument is an error, so compile them with tail turned off
-        name (when (erlang/=:= :symbol (rn/node-tag head)) (rn/node-name head))
+        name (when (ec.core.compare/= :symbol (rn/node-tag head)) (rn/node-name head))
         native? (and (some? name)
                      (or (= name "js/native") (= name "js/undefined?")
                          (and (or (= :js (:target env)) (:js-interop env))
@@ -1326,7 +1326,7 @@
       ; which is the whole reason to refuse it here: no stack, no arity
       ; guessing, a file:line in the message, and the SAME sentence the
       ; runtime raises for a head it could not see through.
-      (erlang/=:= tag :scalar)
+      (ec.core.compare/= tag :scalar)
         (compile-error env
                        (BeamLisp.Ns.Rt/call_shape_error (rn/node-form head) (count args))
                        (first items))
@@ -1342,11 +1342,11 @@
                        (first items))
 
       ; (:keyword m ...) — the keyword looks itself up in its argument
-      (erlang/=:= tag :keyword)
+      (ec.core.compare/= tag :keyword)
         (anf-invoke (a/lit (BeamLisp.AtomGuard/to_atom (rn/node-name head))) arg-nodes)
 
       ; (Module/fun args), (alias/var args), or (ns/var args)
-      (and (erlang/=:= tag :symbol) (has-slash? (rn/node-name head)))
+      (and (ec.core.compare/= tag :symbol) (has-slash? (rn/node-name head)))
         (let [tgt (slash-target env (rn/node-name head))]
           (cond
             ; `(BigDecimal/valueOf x)`: call the manifest's fn; a constant
@@ -1383,7 +1383,7 @@
               (let [link (BeamLisp.Env/link (:ns env) (core-qualified (rn/node-name head)))
                     info (if (= link :error)
                            (declared-link env tns tvar)
-                           (second (erlang/tuple_to_list link)))
+                           (second (ec.core.tuple/to-list link)))
                     direct (if (nil? info) nil (linked-call info arg-nodes env))]
                 (if (some? direct)
                   (ready-guard tns direct env)
@@ -1396,7 +1396,7 @@
       ; field branch so `(.add a b)` is decimal addition, while a name the
       ; manifest does not list falls through: with one arg it is the field
       ; read it always was; with more it is an error naming the method.
-      (and (erlang/=:= tag :symbol) (java-method-name (rn/node-name head))
+      (and (ec.core.compare/= tag :symbol) (java-method-name (rn/node-name head))
            (not (empty? args))
            (or (some? (java-manifest "method-target" (list (java-method-name (rn/node-name head)))))
                (not= 1 (count args))))
@@ -1407,7 +1407,7 @@
             (compile-error env (java-manifest "explain-method" (list mname)))))
 
       ; (Class. args…) — a Java constructor through the manifest.
-      (and (erlang/=:= tag :symbol) (java-ctor-class env (rn/node-name head)))
+      (and (ec.core.compare/= tag :symbol) (java-ctor-class env (rn/node-name head)))
         (let [class (java-ctor-class env (rn/node-name head))
               answer (java-manifest "ctor-target" (list class))]
           (if (nil? answer)
@@ -1418,16 +1418,16 @@
       ; off a deftype instance. Records have no field surface (keyword lookup
       ; is their access path), so this reaches only deftype values, via
       ; Record.deftype_field.
-      (and (erlang/=:= tag :symbol) (= 1 (count args))
+      (and (ec.core.compare/= tag :symbol) (= 1 (count args))
            (deftype-field-name (rn/node-name head)))
         (a/remote (kernel-mod-record-literal) :deftype_field
                   (list (first arg-nodes)
-                        (a/lit (erlang/binary_to_atom (deftype-field-name (rn/node-name head))))))
+                        (a/lit (ec.data.convert/string-to-atom (deftype-field-name (rn/node-name head))))))
 
       ; Lexical binding decides call identity. A local is invoked regardless
       ; of its value's type or arity; failure cannot select an ambient global.
       ; This rule is shared by ordinary, bootstrap and contextual compilation.
-      (erlang/=:= tag :symbol)
+      (ec.core.compare/= tag :symbol)
         (let [name (rn/node-name head)]
           (if (local? env name)
             (let [local-node (compile-symbol name env)
@@ -1442,12 +1442,12 @@
                   lo (BeamLisp.Env/link_owner (:ns env) (core-qualified name))
                   ;; A refer from a provider with no rows yet: its declared
                   ;; interface, so loading it later cannot change this call (D).
-                  lo (if (erlang/== :error lo) (declared-refer-link env name) lo)
-                  direct (if (erlang/== :error lo)
+                  lo (if (ec.core.compare/equivalent? :error lo) (declared-refer-link env name) lo)
+                  direct (if (ec.core.compare/equivalent? :error lo)
                            nil
-                           (linked-call (erlang/element 3 lo) arg-nodes env))]
+                           (linked-call (ec.core.tuple/element-at-1 3 lo) arg-nodes env))]
               (if (some? direct)
-                (ready-guard (erlang/element 2 lo) direct env)
+                (ready-guard (ec.core.tuple/element-at-1 2 lo) direct env)
                 (let [callee (compile-symbol name env)]
                   (or (sealed-call callee arg-nodes env) (anf-invoke callee arg-nodes))))))))
 
@@ -1479,7 +1479,7 @@
    `proc/defserver`) are real code, so this is a warning, not an error. Written
    to stderr once per definition. `kind` is the defining form (`defn`, …)."
   [kind name env]
-  (when (and (erlang/is_binary name) (contains? (kernel-special-forms-literal) name)
+  (when (and (ec.core.type/binary? name) (contains? (kernel-special-forms-literal) name)
              ; the toolchain's own qualified-only definitions (`anf/var`,
              ; `multi/satisfies?`, `proc/defserver`) are known and intended
              (not (contains? #{"anf" "proc" "proc.server" "host.multi" "host.emit"} (:ns env))))
@@ -1559,7 +1559,7 @@
    that names the form, not a crash inside the reader-node accessors."
   [head bindings-form env]
   (let [form (rn/node-form bindings-form)]
-    (if (and (erlang/is_tuple form) (= :vector (rn/node-tag form)))
+    (if (and (ec.core.type/tuple? form) (= :vector (rn/node-tag form)))
       (rn/node-items form)
       (compile-error env
         (str "`" head "` is a special form; it expects a binding vector, got "
@@ -1662,13 +1662,13 @@
            (= "as" (rn/node-name (rn/node-form (first items)))))
         (cond
           (nil? (second items))
-            (erlang/error
+            (ec.core.condition/error
               (RuntimeError/exception "\" :as \" in a vector binding must be followed by a name"))
           (not (empty? (rest (rest items))))
-            (erlang/error
+            (ec.core.condition/error
               (RuntimeError/exception "\" :as \" in a vector binding must be its last two elements ([... :as name])"))
           (not= :symbol (rn/node-tag (rn/node-form (second items))))
-            (erlang/error
+            (ec.core.condition/error
               (RuntimeError/exception "\" :as \" in a vector binding must name a symbol"))
           :else
             (let [name (rn/node-name (rn/node-form (second items)))
@@ -1702,12 +1702,12 @@
 (defn- kv-key
   "The key node of a map-node key/value pair (a 2-tuple)."
   [pair]
-  (first (erlang/tuple_to_list pair)))
+  (first (ec.core.tuple/to-list pair)))
 
 (defn- kv-val
   "The value node of a map-node key/value pair (a 2-tuple)."
   [pair]
-  (second (erlang/tuple_to_list pair)))
+  (second (ec.core.tuple/to-list pair)))
 
 (defn- keys-directive?
   "Whether a keyword name is a `:keys` directive — bare `keys`, or namespaced
@@ -1758,7 +1758,7 @@
               (let [kw-ns (directive-namespace (rn/node-name k))]
                 (reduce (fn [a2 sym]
                           (let [name (rn/node-name (rn/node-form sym))
-                                key-atom (erlang/binary_to_atom
+                                key-atom (ec.data.convert/string-to-atom
                                            (if (nil? kw-ns) name (str kw-ns "/" name)))
                                 default (get ors name)
                                 default-node (if (nil? default) (a/lit nil) (compile-node default (:env a2)))
@@ -1802,7 +1802,7 @@
                     default (get ors name)
                     default-node (if (nil? default) (a/lit nil) (compile-node default (:env acc)))
                     r (destructure-symbol name
-                         (rt-get-node whole-var (erlang/binary_to_atom (rn/node-name k)) default-node)
+                         (rt-get-node whole-var (ec.data.convert/string-to-atom (rn/node-name k)) default-node)
                          (:env acc))]
                 {:steps (concat (:steps acc) (:steps r)) :env (:env r)})
             ; `{local :key}` / `{[a b] :pair}` — a binding pattern in the key
@@ -1812,7 +1812,7 @@
             :else
               (let [key-node (rn/node-form v)
                     key-node-val (if (= :keyword (rn/node-tag key-node))
-                                   (a/lit (erlang/binary_to_atom (rn/node-name key-node)))
+                                   (a/lit (ec.data.convert/string-to-atom (rn/node-name key-node)))
                                    (compile-node v (:env acc)))
                     pat-node (rn/node-form (kv-key pair))]
                 ; When the binding pattern is a plain symbol (`{x 'k :or {x 9}}`
@@ -1938,7 +1938,7 @@
         ; engine then reads trust and location from the IR, with no second pass
         ; over the surface form. Lowering ignores unknown :ann keys.
         bmeta (rn/node-pos bindings-form)
-        decreasing (when (and (erlang/is_map bmeta) (maps/is_key :decreasing bmeta))
+        decreasing (when (and (ec.core.type/map? bmeta) (maps/is_key :decreasing bmeta))
                      (maps/get :decreasing bmeta))]
     (if (nil? decreasing)
       app
@@ -2024,7 +2024,7 @@
         (let [name (rn/node-name f) var (fresh-var name)]
           (list (list (a/pvar var)) (put-local env name var)))
       (= tag :keyword)
-        (list (list (a/plit (erlang/binary_to_atom (rn/node-name f)))) env)
+        (list (list (a/plit (ec.data.convert/string-to-atom (rn/node-name f)))) env)
       (= tag :vector)
         (let [pr (pattern-product (rn/node-items f) env)
               combos (first pr)
@@ -2059,7 +2059,7 @@
                                         ; map-pattern keys are :lit EXPRESSION
                                         ; nodes (norm-pattern's encoding:
                                         ; normalise of the key form), not plit
-                                        (a/lit (erlang/binary_to_atom (rn/node-name k)))))
+                                        (a/lit (ec.data.convert/string-to-atom (rn/node-name k)))))
                                     kvs))
               pr (pattern-product (apply list (map (fn [value] (kv-val value)) kvs)) env)
               combos (first pr)]
@@ -2236,7 +2236,7 @@
                 ; (imported, or `java.`/`clojure.lang.`-qualified) but is not in
                 ; the table is refused with the table's list.
                 imported (when-not (:contextual-bindings env)
-                           (let [t (BeamLisp.Env/import_target (:ns env) name)] (if (erlang/is_binary t) t nil)))
+                           (let [t (BeamLisp.Env/import_target (:ns env) name)] (if (ec.core.type/binary? t) t nil)))
                 java-ish? (or (some? imported) (java-spelled? name)
                               (contains? #{"Exception" "Throwable" "RuntimeException" "ExceptionInfo"
                                            "NumberFormatException" "ArithmeticException"
@@ -2247,12 +2247,12 @@
                 ; the module the type names, as its BEAM atom
                 mod-atom (cond
                            (nil? jmatch) (module-atom name)
-                           (erlang/is_atom jmatch) jmatch
+                           (ec.core.type/atom? jmatch) jmatch
                            :else nil)
                 struct-test (fn [m]
                               (anf-and2 (anf-and2 (a/remote (kernel-mod-erlang-literal) :is_map (list (a/var e-var)))
                                                   (a/remote (kernel-mod-erlang-literal) :is_map_key (list (a/lit :__struct__) (a/var e-var))))
-                                        (a/remote (kernel-mod-erlang-literal) (erlang/binary_to_atom "=:=")
+                                        (a/remote (kernel-mod-erlang-literal) (ec.data.convert/string-to-atom "=:=")
                                                   (list (a/remote (kernel-mod-erlang-literal) :map_get (list (a/lit :__struct__) (a/var e-var)))
                                                         (a/lit m)))))
                 ; `is_struct(e, Mod)` is a Kernel guard, not an :erlang BIF, so
@@ -2262,10 +2262,10 @@
                        (= jmatch :any) (a/lit true)
                        (some? mod-atom) (struct-test mod-atom)
                        ; [:ex-info type]: an ExInfo whose data carries :type
-                       :else (anf-and2 (struct-test (erlang/binary_to_atom "Elixir.BeamLisp.ExInfo"))
-                                       (a/remote (kernel-mod-erlang-literal) (erlang/binary_to_atom "=:=")
+                       :else (anf-and2 (struct-test (ec.data.convert/string-to-atom "Elixir.BeamLisp.ExInfo"))
+                                       (a/remote (kernel-mod-erlang-literal) (ec.data.convert/string-to-atom "=:=")
                                                  (list (a/remote (kernel-mod-rt-literal) :get
-                                                                 (list (a/remote (erlang/binary_to_atom "Elixir.BeamLisp.ExInfo") :ex_data (list (a/var e-var)))
+                                                                 (list (a/remote (ec.data.convert/string-to-atom "Elixir.BeamLisp.ExInfo") :ex_data (list (a/var e-var)))
                                                                        (a/lit :type) (a/lit nil)))
                                                        (a/lit (second jmatch))))))
                 handler (catch-handler-node e-name handler-forms e-var kind-var env)]
@@ -2519,9 +2519,9 @@
       ; are filtered only for those: a list wrapper, the common case, skips it.
       :meta
         (let [base (datum-in (rn/node-form form) code?)
-              m (when (or (vector? base) (erlang/=:= :symbol (rn/node-tag base))) (rn/node-pos form))
-              author (if (erlang/is_map m) (author-meta m) {})]
-          (if (and (erlang/is_map author)
+              m (when (or (vector? base) (ec.core.compare/= :symbol (rn/node-tag base))) (rn/node-pos form))
+              author (if (ec.core.type/map? m) (author-meta m) {})]
+          (if (and (ec.core.type/map? author)
                    (pos? (maps/size author)))
             ; Reader metadata values are reader forms, just like collection
             ; elements. Normalize them at the same data boundary: retaining a
@@ -2530,18 +2530,18 @@
             (BeamLisp.FormMeta/with_meta base
               (maps/from_list
                 (Enum/map (maps/to_list author)
-                  (fn [pair] (erlang/list_to_tuple
-                               (list (erlang/element 1 pair)
-                                     (datum-in (erlang/element 2 pair) code?)))))))
+                  (fn [pair] (ec.core.tuple/from-list
+                               (list (ec.core.tuple/element-at-1 1 pair)
+                                     (datum-in (ec.core.tuple/element-at-1 2 pair) code?)))))))
             base))
       :symbol form
-      :keyword (erlang/binary_to_atom (rn/node-name form))
+      :keyword (ec.data.convert/string-to-atom (rn/node-name form))
       :list (Enum/map (rn/node-items form) (fn [value] (datum-in value code?)))
       :vector (BeamLisp.Vector/new (Enum/map (rn/node-items form) (fn [value] (datum-in value code?))))
       :set (let [members (Enum/map (rn/node-items form) (fn [value] (datum-in value code?)))]
              ; as CODE the members are kept exactly (BeamLisp.Set/new_exact);
              ; JS and an older host floor have no exact set and key them
-             (if (and code? (erlang/function_exported :Elixir.BeamLisp.Set :new_exact 1))
+             (if (and code? (ec.runtime.invoke/exported? :Elixir.BeamLisp.Set :new_exact 1))
                (BeamLisp.Set/new_exact members)
                (BeamLisp.Set/new members)))
       :map
@@ -2553,12 +2553,12 @@
           (maps/from_list
             (Enum/map (rn/node-items form)
               (fn [pair]
-                (let [kv (erlang/tuple_to_list pair)]
-                  (erlang/list_to_tuple
+                (let [kv (ec.core.tuple/to-list pair)]
+                  (ec.core.tuple/from-list
                     (list (datum-in (first kv) code?) (datum-in (second kv) code?)))))))
           (Enum/reduce (rn/node-items form) (maps/new)
             (fn [pair acc]
-              (let [kv (erlang/tuple_to_list pair)]
+              (let [kv (ec.core.tuple/to-list pair)]
                 (BeamLisp.Ns.Rt/key_put acc (datum-in (first kv) code?) (datum-in (second kv) code?))))))
       form))
 
@@ -2674,12 +2674,12 @@
 (defn- g-eq3
   "Strict equality `a =:= b` between guard nodes."
   [a b]
-  (a/remote (kernel-mod-erlang-literal) (erlang/binary_to_atom "=:=" ) (list a b)))
+  (a/remote (kernel-mod-erlang-literal) (ec.data.convert/string-to-atom "=:=" ) (list a b)))
 
 (defn- g-ne3
   "Strict inequality `a =/= b` between guard nodes."
   [a b]
-  (a/remote (kernel-mod-erlang-literal) (erlang/binary_to_atom "=/=") (list a b)))
+  (a/remote (kernel-mod-erlang-literal) (ec.data.convert/string-to-atom "=/=") (list a b)))
 
 (defn- guard-special
   "Expand a guard predicate that no single Erlang BIF captures into a
@@ -2688,9 +2688,9 @@
   [tag args]
   (let [x (first args)]
     (cond
-      (= tag :guard_nil) (erl-call :erlang (erlang/binary_to_atom "=:=") (list x (a/lit nil)))
-      (= tag :guard_some) (erl-call :erlang (erlang/binary_to_atom "=/=") (list x (a/lit nil)))
-      (= tag :guard_true) (erl-call :erlang (erlang/binary_to_atom "=:=") (list x (a/lit true)))
+      (= tag :guard_nil) (erl-call :erlang (ec.data.convert/string-to-atom "=:=") (list x (a/lit nil)))
+      (= tag :guard_some) (erl-call :erlang (ec.data.convert/string-to-atom "=/=") (list x (a/lit nil)))
+      (= tag :guard_true) (erl-call :erlang (ec.data.convert/string-to-atom "=:=") (list x (a/lit true)))
       ; A guard cannot call the numeric tower, so a decimal is not positive
       ; in a guard; the function forms (`RT.pos?` → `Num.pos?`) agree by being
       ; the same term comparison, and a decimal there dispatches by struct.
@@ -2714,19 +2714,19 @@
                      (g-and (erl-call :erlang :==
                                       (list (erl-call :erlang :tuple_size (list x)) (a/lit 3)))
                             (g-in-list (erl-call :erlang :element (list (a/lit 1) x))
-                                       (list (erlang/binary_to_atom "$blfn")
-                                             (erlang/binary_to_atom "$remote"))))))
+                                       (list (ec.data.convert/string-to-atom "$blfn")
+                                             (ec.data.convert/string-to-atom "$remote"))))))
       (= tag :guard_map)
         ; a plain map that is not one of the wrapper structs
         (let [wrapper-atoms (list (kernel-mod-vector-literal)
                                   (kernel-mod-set-literal)
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.LazySeq")
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.Sorted.SortedSet")
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.Atom")
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.Volatile")
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.Promise")
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.Future")
-                                  (erlang/binary_to_atom "Elixir.BeamLisp.Reduced"))
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.LazySeq")
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Sorted.SortedSet")
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Atom")
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Volatile")
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Promise")
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Future")
+                                  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Reduced"))
               has-struct (erl-call :erlang :is_map_key (list (a/lit :__struct__) x))
               struct-val (erl-call :erlang :map_get (list (a/lit :__struct__) x))
               in-wrappers (g-in-list struct-val wrapper-atoms)]
@@ -2814,7 +2814,7 @@
         (if (local? env (rn/node-name f))
           (compile-symbol (rn/node-name f) env)
           (compile-error env (str "`" (rn/node-name f) "` is not bound by this clause's pattern")))
-      (= tag :keyword) (a/lit (erlang/binary_to_atom (rn/node-name f)))
+      (= tag :keyword) (a/lit (ec.data.convert/string-to-atom (rn/node-name f)))
       (= tag :list) (compile-guard-list (rn/node-items f) env)
       :else (a/lit f))))
 
@@ -2853,7 +2853,7 @@
         ; exactly one form may follow `&` — a name or one pattern
         (if (and (some? (second ps)) (empty? (rest (rest ps))))
           [(reverse fixed) (second ps)]
-          (erlang/error (RuntimeError/exception "& in params must be followed by exactly one parameter")))
+          (ec.core.condition/error (RuntimeError/exception "& in params must be followed by exactly one parameter")))
       :else (recur (rest ps) (cons (first ps) fixed)))))
 
 (defn- check-rest-pattern!
@@ -2864,7 +2864,7 @@
    feature, so refuse loudly like the genesis Elixir compiler did."
   [rest-form]
   (when (= :map (rn/node-tag (rn/node-form rest-form)))
-    (erlang/error
+    (ec.core.condition/error
       (RuntimeError/exception "& rest pattern cannot be a map: the rest is a positional seq; use a vector pattern (& [a b]) or destructure the map as a fixed param"))))
 
 (defn- bind-param
@@ -3029,7 +3029,7 @@
                ; surfaces deep inside node-items as `tuple_to_list("n")`, which
                ; names neither the function nor the clause, and reads like a
                ; reader or compiler bug in files that are innocent.
-               (when-not (erlang/is_tuple clause-form)
+               (when-not (ec.core.type/tuple? clause-form)
                  (compile-error env (str "defn clause must be a list, got " (pr-str clause-form)
                                         " — the clauses are " (pr-str (map (fn [arg] (rn/node-form arg)) args)))))
                (let [items (rn/node-items clause-form)
@@ -3088,7 +3088,7 @@
                                          (self-apply (get self-map variadic-shape)
                                                      (a/fnn (apply list (get by-shape variadic-shape)))))))]
         ; the whole value is the tuple {:"$blfn", %{...}, variadic}
-        (a/tup (list (a/lit (erlang/binary_to_atom "$blfn"))
+        (a/tup (list (a/lit (ec.data.convert/string-to-atom "$blfn"))
                      (a/mapp fixed-entries)
                      variadic-node))))))
 
@@ -3202,7 +3202,7 @@
             ; `peek`: resolving a syntax-quote name at COMPILE time must not
             ; materialize a `^:per-env` value — only test whether it binds.
             r (BeamLisp.Env/peek ns name)]
-        (if (and (erlang/is_tuple r) (= :ok (erlang/element 1 r)))
+        (if (and (ec.core.type/tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
           (let [owner (owner-ns ns name)]
             (str (if (= owner "core") "clojure.core" owner) "/" name))
           name))))
@@ -3278,7 +3278,7 @@
       ; sense only as a list item — synq-list's splice-form? branch). The
       ; genesis Elixir compiler raised this; the port dropped it.
       (= :splice tag)
-        (erlang/error
+        (ec.core.condition/error
           (RuntimeError/exception "~@ is only valid inside a syntax-quoted list or vector"))
       ; a NESTED syntax-quote gets its OWN fresh gensym map: its `x#` symbols
       ; must be independent of the enclosing template's, so two sibling nested
@@ -3313,7 +3313,7 @@
               g2 (second rg)]
           (list (a/lit (rn/->tuple (list :symbol (qualify-synq resolved env)))) g2))
       (= tag :keyword)
-        (list (a/lit (erlang/binary_to_atom (rn/node-name f))) g)
+        (list (a/lit (ec.data.convert/string-to-atom (rn/node-name f))) g)
       :else (list (a/lit f) g))))
 
 (defn- compile-syntax-quote
@@ -3369,7 +3369,7 @@
   [form env]
   (let [f (rn/node-form form)]
     (cond
-      (= :keyword (rn/node-tag f)) (erlang/binary_to_atom (rn/node-name f))
+      (= :keyword (rn/node-tag f)) (ec.data.convert/string-to-atom (rn/node-name f))
       (= :symbol (rn/node-tag f))
         (let [name (rn/node-name f)
               ; `peek`: resolving a type-tag symbol at COMPILE time must not
@@ -3379,12 +3379,12 @@
               descriptor (when (and (tuple? declaration) (= :ok (elem declaration 0))) (elem declaration 1))
               declared? (when descriptor (BeamLisp.Record/declaration_kind descriptor (first target) (second target)))
               r (BeamLisp.Env/peek (:ns env) name)
-              bound-class (when (and (erlang/is_tuple r) (= :ok (erlang/element 1 r))
-                                     (erlang/is_atom (erlang/element 2 r))
-                                     (not (nil? (erlang/element 2 r)))
-                                     (or (BeamLisp.Record/record_module? (erlang/element 2 r))
-                                         (BeamLisp.Record/deftype_module? (erlang/element 2 r))))
-                            (erlang/element 2 r))]
+              bound-class (when (and (ec.core.type/tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r))
+                                     (ec.core.type/atom? (ec.core.tuple/element-at-1 2 r))
+                                     (not (nil? (ec.core.tuple/element-at-1 2 r)))
+                                     (or (BeamLisp.Record/record_module? (ec.core.tuple/element-at-1 2 r))
+                                         (BeamLisp.Record/deftype_module? (ec.core.tuple/element-at-1 2 r))))
+                            (ec.core.tuple/element-at-1 2 r))]
           ;; Only a later explicit binding to ANOTHER class module wins over
           ;; prelink metadata. A nil/non-class binding (e.g. the SDK
           ;; constructor view's nil mask) must not demote a declared type to
@@ -3393,7 +3393,7 @@
           (cond
             (and declared? (or (nil? bound-class) (= (:name descriptor) bound-class))) (:name descriptor)
             bound-class bound-class
-            :else (erlang/binary_to_atom name)))
+            :else (ec.data.convert/string-to-atom name)))
       :else (compile-error env "expected a type tag (keyword) or struct module"))))
 
 (defn- protocol-impl
@@ -3403,15 +3403,15 @@
   (let [f (rn/node-form form)
         items (rn/node-items f)
         m (rn/node-name (rn/node-form (first items)))]
-    (erlang/list_to_tuple
+    (ec.core.tuple/from-list
       (list m (compile-fn (apply list (parse-fn-clauses-as-args (rest items))) env)))))
 
 (defn- protocol-impl-pair
   "protocol-impl's result as an a/mapp pair: [(a/lit name) fn-node]."
   [form env]
   (let [p (protocol-impl form env)]
-    [(a/lit (first (erlang/tuple_to_list p)))
-   (second (erlang/tuple_to_list p))]))
+    [(a/lit (first (ec.core.tuple/to-list p)))
+   (second (ec.core.tuple/to-list p))]))
 
 (defn- impls-map
   "The method-implementations map node for a group of (name [args] body) forms."
@@ -3455,7 +3455,7 @@
   (let [name (rn/node-name (rn/node-form name-form))
         _ (warn-special-name! "defmulti" name env)
         has-doc (and (> (count more) 1)
-                     (erlang/is_binary (rn/node-form (first more))))
+                     (ec.core.type/binary? (rn/node-form (first more))))
         doc (when has-doc (rn/node-form (first more)))
         dispatch (if has-doc (second more) (first more))
         define-node (a/remote (kernel-mod-multi-literal) :define_multi
@@ -3483,7 +3483,7 @@
         ; docstring: capture it, drop it from the method list, and store it as
         ; var metadata so `(doc Proto)` / `Env.meta` resolve it like a defn.
         has-doc (and (not (empty? method-forms))
-                     (erlang/is_binary (rn/node-form (first method-forms))))
+                     (ec.core.type/binary? (rn/node-form (first method-forms))))
         doc (when has-doc (rn/node-form (first method-forms)))
         methods (if has-doc (rest method-forms) method-forms)
         method-names (apply list
@@ -3605,13 +3605,13 @@
                             ; raised this; the port dropped it).
                             (let [sf-form (rn/node-form sf)]
                               (if (and (= :list (rn/node-tag sf-form))
-                                       (erlang/=:= 2 (count (rn/node-items sf-form)))
+                                       (ec.core.compare/= 2 (count (rn/node-items sf-form)))
                                        (= :symbol (rn/node-tag (rn/node-form (first (rn/node-items sf-form)))))
-                                       (erlang/is_integer (rn/node-form (second (rn/node-items sf-form)))))
-                                (erlang/list_to_tuple
+                                       (ec.core.type/integer? (rn/node-form (second (rn/node-items sf-form)))))
+                                (ec.core.tuple/from-list
                                   (list (rn/node-name (rn/node-form (first (rn/node-items sf-form))))
                                         (rn/node-form (second (rn/node-items sf-form)))))
-                                (erlang/error
+                                (ec.core.condition/error
                                   (RuntimeError/exception
                                     (str "defnative: expected (fn-name arity), got "
                                          (pr-str (rn/form sf))))))))
@@ -3895,7 +3895,7 @@
     (concat checks (list (server-defn-clause :__bl_contract__ (list) nil (a/lit metadata))))))
 
 (defn- server-client-defs [mod env]
-  (let [gs (erlang/binary_to_atom "Elixir.GenServer")
+  (let [gs (ec.data.convert/string-to-atom "Elixir.GenServer")
         remote (fn [m f xs] (a/remote m f (apply list (map (fn [name] (a/var name)) xs))))
         clause (fn [f ps body] (server-defn-clause f ps nil body))]
     (concat (list
@@ -3948,8 +3948,8 @@
                            (let [cb-name (rn/node-name (rn/node-form (first (rn/node-items (rn/node-form clause)))))
                                  cb (BeamLisp.Server/callback cb-name)
                                  _ (when-not cb (compile-error env (str "Unknown defserver callback: " cb-name)))]
-                             (list (first (erlang/tuple_to_list cb))
-                                   (server-clause-defs clause (first (erlang/tuple_to_list cb)) (nth (erlang/tuple_to_list cb) 2) (dissoc env :aot-normal-declaration-token) mod))))
+                             (list (first (ec.core.tuple/to-list cb))
+                                   (server-clause-defs clause (first (ec.core.tuple/to-list cb)) (nth (ec.core.tuple/to-list cb) 2) (dissoc env :aot-normal-declaration-token) mod))))
                          (reverse (:cbs parts)))
         inv-defs (mapcat (fn [c] (server-clause-defs c :__invariant__ :vector (dissoc env :aot-normal-declaration-token) mod)) (reverse (:inv parts)))
         grouped (reduce (fn [m cd] (assoc m (first cd) (concat (get m (first cd) (list)) (second cd)))) {} clause-defs)
@@ -4117,13 +4117,13 @@
                      (concat (list (a/remote (kernel-mod-env-literal) :declare_ns (list nsvar))
                                    (a/remote (kernel-mod-env-literal) :in_ns (list nsvar))
                                    (a/remote (kernel-mod-env-literal) :put_key
-                                     (list (a/lit (erlang/list_to_tuple (list :js-interop name))) (a/lit js?))))
+                                     (list (a/lit (ec.core.tuple/from-list (list :js-interop name))) (a/lit js?))))
                              loads
                              aliases
                              refers
                              import-ops
                              exclude-ops
-                             (list (a/remote (erlang/binary_to_atom "Elixir.String") :to_atom
+                             (list (a/remote (ec.data.convert/string-to-atom "Elixir.String") :to_atom
                                              (list nsvar)))))))))
 
 (defn- compile-def
@@ -4158,7 +4158,7 @@
    THUNK instead of a value, so each consuming namespace materializes its own
    instance on first read. Mirrors genesis `per_env_attr?`."
   [author]
-  (and (erlang/is_map author)
+  (and (ec.core.type/map? author)
        (= true (maps/get :per-env author false))))
 
 (defn- compile-per-env-def
@@ -4207,8 +4207,8 @@
         rest-form (second sv)
         variadic? (some? rest-form)
         fname (if variadic?
-                (erlang/binary_to_atom (str name "__bl_v"))
-                (erlang/binary_to_atom name))
+                (ec.data.convert/string-to-atom (str name "__bl_v"))
+                (ec.data.convert/string-to-atom name))
         fixed-built (reduce (fn [acc pform]
                               (let [b (bind-param pform (:env acc))]
                                 {:params (cons (:param b) (:params acc))
@@ -4269,7 +4269,7 @@
                                      guard-node body-node env)
         kind (if variadic? :variadic :fixed)]
     ; entry shape Link.defvar wants: {kind, fixed-count, fname, clause-node}
-    (erlang/list_to_tuple (list kind fixed-count fname clause-node))))
+    (ec.core.tuple/from-list (list kind fixed-count fname clause-node))))
 
 (defn- macro-fn-form
   "Build the anonymous-fn form for a macro's clauses.
@@ -4299,7 +4299,7 @@
  ;; Publication and inert Source projection share the original datum-macro ABI.
  (let [name-form (first args) name (rn/node-name (rn/node-form name-form))
        more (rest args)
-       has-doc (and (seq more) (erlang/is_binary (rn/node-form (first more))) (seq (rest more)))
+       has-doc (and (seq more) (ec.core.type/binary? (rn/node-form (first more))) (seq (rest more)))
        doc (when has-doc (rn/node-form (first more)))
        author (name-author-meta name-form)]
   (when (per-env-attr? author)
@@ -4314,7 +4314,7 @@
        _ (warn-special-name! "defmacro" name env)
        header (macro-header args env)
        fn-node (compile-fn* (apply list (macro-fn-form (:clauses header))) true env)
-       macro-val (a/tup (list (a/lit (erlang/binary_to_atom "$macro")) fn-node))
+       macro-val (a/tup (list (a/lit (ec.data.convert/string-to-atom "$macro")) fn-node))
        intern-node (a/remote (kernel-mod-env-literal) :intern (list (a/lit (:ns env)) (a/lit name) macro-val))
        meta (:metadata header)]
   (if (nil? meta) intern-node
@@ -4346,7 +4346,7 @@
    wrapper), so the metadata is still present."
   [name-node]
   (let [m (rn/node-pos name-node)]
-    (if (erlang/is_map m)
+    (if (ec.core.type/map? m)
       (author-meta m)
       {})))
 
@@ -4359,13 +4359,13 @@
    metadata."
   [doc private? author]
   (let [author-entries (map (fn [k]
-                              (erlang/list_to_tuple
+                              (ec.core.tuple/from-list
                                 (list k (lower-meta-value (maps/get k author)))))
                             (maps/keys author))
         doc-entries (if (nil? doc) (list)
-                      (list (erlang/list_to_tuple (list :doc doc))))
+                      (list (ec.core.tuple/from-list (list :doc doc))))
         private-entries (if private?
-                          (list (erlang/list_to_tuple (list :private true)))
+                          (list (ec.core.tuple/from-list (list :private true)))
                           (list))
         entries (concat author-entries doc-entries private-entries)]
     (if (empty? entries) nil (maps/from_list (to-list entries)))))
@@ -4380,8 +4380,8 @@
    already a value. Used to decide whether a metadata value must first be
    turned into DATA (`datum`) before it is escaped into AST."
   [v]
-  (and (erlang/is_tuple v)
-       (erlang/is_atom (first (erlang/tuple_to_list v)))))
+  (and (ec.core.type/tuple? v)
+       (ec.core.type/atom? (first (ec.core.tuple/to-list v)))))
 
 (defn- strip-one-quote
   "Strip exactly ONE `quote` layer from a datum, matching genesis `unquote_data`.
@@ -4391,11 +4391,11 @@
    literally' — not content, so remove it. A datum that is not a two-element
    `(quote x)` list is returned unchanged."
   [data]
-  (if (and (erlang/is_list data)
+  (if (and (ec.core.type/list? data)
            (= 2 (count data))
-           (erlang/is_tuple (first data))
-           (= :symbol (first (erlang/tuple_to_list (first data))))
-           (= "quote" (second (erlang/tuple_to_list (first data)))))
+           (ec.core.type/tuple? (first data))
+           (= :symbol (first (ec.core.tuple/to-list (first data))))
+           (= "quote" (second (ec.core.tuple/to-list (first data)))))
     (second data)
     data))
 
@@ -4413,8 +4413,8 @@
   (maps/from_list
     (apply list
       (map (fn [pair]
-             (erlang/list_to_tuple
-               (list (erlang/binary_to_atom (rn/node-name (rn/node-form (kv-key pair))))
+             (ec.core.tuple/from-list
+               (list (ec.data.convert/string-to-atom (rn/node-name (rn/node-form (kv-key pair))))
                      (kv-val pair))))
            (rn/node-items map-node)))))
 
@@ -4436,17 +4436,17 @@
   (let [shapes (distinct (map (fn [c] (clause-shape (:params c))) clauses))
         fixed (reduce (fn [m sh]
                         (if (= :fixed (first sh))
-                          (assoc m (second sh) (erlang/binary_to_atom name))
+                          (assoc m (second sh) (ec.data.convert/string-to-atom name))
                           m))
                       {} shapes)
         variadic (some (fn [sh]
-                         (when (= :variadic (first sh)) (erlang/list_to_tuple (list (second sh) (erlang/binary_to_atom (str name "__bl_v"))))))
+                         (when (= :variadic (first sh)) (ec.core.tuple/from-list (list (second sh) (ec.data.convert/string-to-atom (str name "__bl_v"))))))
                        shapes)]
-    (erlang/list_to_tuple (list mod fixed variadic))))
+    (ec.core.tuple/from-list (list mod fixed variadic))))
 
 (defn- value-header [args]
   (let [more (rest args)
-        has-doc (and (= 2 (count more)) (erlang/is_binary (rn/node-form (first more))))]
+        has-doc (and (= 2 (count more)) (ec.core.type/binary? (rn/node-form (first more))))]
     {:name (rn/node-name (rn/node-form (first args))) :name-form (first args)
      :doc (when has-doc (rn/node-form (first more)))
      :value-form (if has-doc (second more) (first more))
@@ -4454,7 +4454,7 @@
 
 (defn- function-header [args]
   (let [more (rest args)
-        has-doc (and (not (empty? more)) (erlang/is_binary (rn/node-form (first more))) (not (empty? (rest more))))
+        has-doc (and (not (empty? more)) (ec.core.type/binary? (rn/node-form (first more))) (not (empty? (rest more))))
         after-doc (if has-doc (rest more) more)
         has-attr (and (seq after-doc) (= :map (rn/node-tag (rn/node-form (first after-doc)))))
         attrs (if has-attr (attr-kvs->map (rn/node-form (first after-doc))) {})]
@@ -4471,7 +4471,7 @@
       (compile-error env (str kind " " name ": ^:per-env is only valid on a `def` value, not a function")))
     (cond
       (empty? clauses) (compile-error env (str kind " " name ": expected at least one parameter vector"))
-      (erlang/is_binary (rn/node-form (first clauses)))
+      (ec.core.type/binary? (rn/node-form (first clauses)))
         (compile-error env (str kind " " name ": expected a parameter vector, got a string literal (a docstring must be followed by clauses)"))
       :else nil)
     (assoc header :metadata (var-meta-map (:doc header) private? author))))
@@ -4481,7 +4481,7 @@
    the same peeling `compile-defn*` does, factored so the two agree."
   [args env]
   (let [after-attr (:clauses (function-header args))]
-    (if (or (empty? after-attr) (erlang/is_binary (rn/node-form (first after-attr))))
+    (if (or (empty? after-attr) (ec.core.type/binary? (rn/node-form (first after-attr))))
       nil
       (parse-fn-clauses after-attr env))))
 
@@ -4506,7 +4506,7 @@
   [provider dirs]
   (try
     (reduce (fn [found dir]
-              (if (erlang/is_binary found) found
+              (if (ec.core.type/binary? found) found
                 (BeamLisp.Loader/with_search_dir dir (fn [] (BeamLisp.Loader/source_content provider)))))
             nil dirs)
     (catch _ nil)))
@@ -4525,7 +4525,7 @@
         named (fn [items]
                 (when (and (not (empty? (rest items))) (= :symbol (rn/node-tag (rn/node-form (second items)))))
                   (rn/node-name (rn/node-form (second items)))))]
-    (if-not (erlang/is_list forms) {}
+    (if-not (ec.core.type/list? forms) {}
       (second
         (reduce
           (fn [state form]
@@ -4549,12 +4549,12 @@
    the exact bytes (never by name or mtime alone), or nil without a source."
   [provider dirs]
   (let [content (provider-source provider dirs)]
-    (when (erlang/is_binary content)
+    (when (ec.core.type/binary? content)
       (let [k (tuple :"$bl_declared_links" provider)
-            digest (erlang/md5 content)
+            digest (ec.io.crypto/sha256 content)
             hit (Process/get k nil)]
-        (if (and (erlang/is_tuple hit) (= digest (erlang/element 1 hit)))
-          (erlang/element 2 hit)
+        (if (and (ec.core.type/tuple? hit) (= digest (ec.core.tuple/element-at-1 1 hit)))
+          (ec.core.tuple/element-at-1 2 hit)
           (let [links (try (scan-declared-links provider content) (catch _ {}))]
             (Process/put k (tuple digest links))
             links))))))
@@ -4590,11 +4590,11 @@
    the fetched global it always was."
   [env provider member]
   (when (and (not (:managed-source env))
-             (erlang/is_binary provider) (not= provider (:ns env))
+             (ec.core.type/binary? provider) (not= provider (:ns env))
              (not (boot-ns? provider))
              (not (BeamLisp.Env/loaded_ns? provider)))
     (let [dirs (BeamLisp.Env/deferred_dirs provider)]
-      (when (and (erlang/is_list dirs)
+      (when (and (ec.core.type/list? dirs)
                  ;; A provider that will load into a realm's own module has no
                  ;; name yet: `Link/module_for` answers for a namespace the realm
                  ;; has not recorded, i.e. the PLATFORM's name, and the baked direct
@@ -4603,14 +4603,14 @@
                  (not (realm-local-provider? provider dirs))
                  (= :error (BeamLisp.Env/lookup (tuple provider member))))
         (let [links (declared-links provider dirs)]
-          (when (erlang/is_map links) (get links member)))))))
+          (when (ec.core.type/map? links) (get links member)))))))
 
 (defn- declared-refer-link
   "`link_owner`'s `{:ok provider info}` for a bare `name` the current namespace
    `:refer`s from a provider whose link rows do not exist yet, or :error."
   [env name]
   (let [src (BeamLisp.Env/refer_source (:ns env) name)
-        info (when (and (erlang/is_binary src) (not (contains? #{"core" "sugar"} src))
+        info (when (and (ec.core.type/binary? src) (not (contains? #{"core" "sugar"} src))
                         (= :error (BeamLisp.Env/lookup (tuple (:ns env) name))))
                (declared-link env src name))]
     (if (nil? info) :error (tuple :ok src info))))
@@ -4733,7 +4733,7 @@
   (loop [form form env (checked-context-env env)]
    (if (= :meta (rn/node-tag form))
     (let [metadata (rn/node-pos form)
-          author (if (erlang/is_map metadata) (maps/remove :tag (author-meta metadata)) {})]
+          author (if (ec.core.type/map? metadata) (maps/remove :tag (author-meta metadata)) {})]
      (when (seq author)
       (compile-error (pos-env env metadata) "Function declaration result metadata requires expression compilation"))
      (recur (rn/node-form form) (pos-env env metadata)))
@@ -4749,7 +4749,7 @@
   logical names stay unchanged. Native/artifact custody is a separate obligation."
  ([form env] (class-declaration-source form env nil))
  ([form env module]
- (when-not (or (nil? module) (and (erlang/is_atom module) (not (contains? #{true false} module))))
+ (when-not (or (nil? module) (and (ec.core.type/atom? module) (not (contains? #{true false} module))))
   (compile-error env "Class Declaration Source requires an atom physical target"))
  (let [source (declaration-input form env) head (:head source) args (:args source)
        env (:env source)]
@@ -4821,7 +4821,7 @@
    (prepare-function-declaration form env (BeamLisp.Link/module_for (:ns env))))
   ([form env module]
    (let [source (declaration-input form env) head (:head source) env (:env source)]
-    (when-not (and (erlang/is_atom module) (not (contains? #{nil true false} module)))
+    (when-not (and (ec.core.type/atom? module) (not (contains? #{nil true false} module)))
       (compile-error env "Function declaration requires a physical module atom"))
     (when-not (and (contains? #{"defn" "defn-"} head) (empty? (:locals env)))
       (compile-error env "Function declaration requires a top-level defn or defn-"))
@@ -4833,13 +4833,13 @@
   ;; spelling or definition-body presence is used.
   (let [author (name-author-meta (first args))
         remaining (rest args)
-        remaining (if (and (seq remaining) (erlang/is_binary (rn/node-form (first remaining)))
+        remaining (if (and (seq remaining) (ec.core.type/binary? (rn/node-form (first remaining)))
                            (seq (rest remaining))) (rest remaining) remaining)
         attrs (if (and (contains? #{"defn" "defn-"} head) (seq remaining)
                        (= :map (rn/node-tag (rn/node-form (first remaining)))))
                 (attr-kvs->map (rn/node-form (first remaining))) {})
         metadata (var-meta-map nil (= "defn-" head) (maps/merge author attrs))]
-    (cond (and (erlang/is_map metadata) (= true (maps/get :private metadata false))) :private
+    (cond (and (ec.core.type/map? metadata) (= true (maps/get :private metadata false))) :private
           (= "defmacro" head) :macro
           (= "def" head) (if (per-env-attr? author) :public :value)
           :else :public)))
@@ -4847,7 +4847,7 @@
 (defn- normal-declaration-node [head args node env]
   (let [collector (Process/get :bl_definition_collector)
         token (Map/get env :aot-normal-declaration-token)]
-    (if (and (erlang/is_integer token) collector
+    (if (and (ec.core.type/integer? token) collector
              (= token (Map/get collector :declaration-token))
              (= (BeamLisp.Env/env_id) (Map/get collector :env)))
       (let [name (rn/node-name (rn/node-form (first args)))
@@ -4870,36 +4870,36 @@
   "Compile a special form by name."
   [head args env]
   (cond
-    (erlang/=:= head "if") (compile-if (first args) (second args)
+    (ec.core.compare/= head "if") (compile-if (first args) (second args)
                               (when (>= (count args) 3) (nth args 2)) env)
-    (erlang/=:= head "do") (compile-body args env)
-    (erlang/=:= head "throw") (compile-throw (first args) env)
-    (erlang/=:= head "try") (compile-try args env)
-    (erlang/=:= head "receive") (compile-receive args env)
-    (erlang/=:= head "quote") (compile-quote (first args))
-    (erlang/=:= head "var") (compile-var (first args) env)
-    (erlang/=:= head "syntax-quote") (compile-syntax-quote (first args) env)
-    (erlang/=:= head "ns") (compile-ns (first args) (rest args) env)
-    (erlang/=:= head "def") (normal-declaration-node head args (compile-def args env) env)
-    (erlang/=:= head "defn") (normal-declaration-node head args (compile-defn* args false env) env)
-    (erlang/=:= head "defn-") (normal-declaration-node head args (compile-defn* args true env) env)
-    (erlang/=:= head "defmacro") (normal-declaration-node head args (compile-defmacro args env) env)
-    (erlang/=:= head "defmulti") (compile-defmulti (first args) (rest args) env)
-    (erlang/=:= head "defmethod") (compile-defmethod (first args) (second args) (rest (rest args)) env)
-    (erlang/=:= head "defprotocol") (compile-defprotocol (first args) (rest args) env)
-    (erlang/=:= head "extend-type")
+    (ec.core.compare/= head "do") (compile-body args env)
+    (ec.core.compare/= head "throw") (compile-throw (first args) env)
+    (ec.core.compare/= head "try") (compile-try args env)
+    (ec.core.compare/= head "receive") (compile-receive args env)
+    (ec.core.compare/= head "quote") (compile-quote (first args))
+    (ec.core.compare/= head "var") (compile-var (first args) env)
+    (ec.core.compare/= head "syntax-quote") (compile-syntax-quote (first args) env)
+    (ec.core.compare/= head "ns") (compile-ns (first args) (rest args) env)
+    (ec.core.compare/= head "def") (normal-declaration-node head args (compile-def args env) env)
+    (ec.core.compare/= head "defn") (normal-declaration-node head args (compile-defn* args false env) env)
+    (ec.core.compare/= head "defn-") (normal-declaration-node head args (compile-defn* args true env) env)
+    (ec.core.compare/= head "defmacro") (normal-declaration-node head args (compile-defmacro args env) env)
+    (ec.core.compare/= head "defmulti") (compile-defmulti (first args) (rest args) env)
+    (ec.core.compare/= head "defmethod") (compile-defmethod (first args) (second args) (rest (rest args)) env)
+    (ec.core.compare/= head "defprotocol") (compile-defprotocol (first args) (rest args) env)
+    (ec.core.compare/= head "extend-type")
       (compile-extend-type (first args) (second args) (rest (rest args)) env)
-    (erlang/=:= head "satisfies?") (compile-satisfies? (first args) (second args) env)
-    (erlang/=:= head "extend-protocol") (compile-extend-protocol (first args) (rest args) env)
-    (erlang/=:= head "defrecord") (normal-declaration-node head args (compile-defrecord (first args) (second args) (rest (rest args)) :record env) env)
-    (erlang/=:= head "deftype") (normal-declaration-node head args (compile-defrecord (first args) (second args) (rest (rest args)) :deftype env) env)
-    (erlang/=:= head "reify") (compile-reify args env)
-    (erlang/=:= head "defnative") (compile-defnative (first args) (rest args) env)
-    (erlang/=:= head "defserver") (normal-declaration-node head args (compile-defserver (first args) (rest args) env) env)
-    (or (erlang/=:= head "let") (erlang/=:= head "let*")) (compile-let head (first args) (rest args) env)
-    (or (erlang/=:= head "loop") (erlang/=:= head "loop*")) (compile-loop head (first args) (rest args) env)
-    (or (erlang/=:= head "fn") (erlang/=:= head "fn*")) (compile-fn args env)
-    (erlang/=:= head "recur") (compile-recur args env)
+    (ec.core.compare/= head "satisfies?") (compile-satisfies? (first args) (second args) env)
+    (ec.core.compare/= head "extend-protocol") (compile-extend-protocol (first args) (rest args) env)
+    (ec.core.compare/= head "defrecord") (normal-declaration-node head args (compile-defrecord (first args) (second args) (rest (rest args)) :record env) env)
+    (ec.core.compare/= head "deftype") (normal-declaration-node head args (compile-defrecord (first args) (second args) (rest (rest args)) :deftype env) env)
+    (ec.core.compare/= head "reify") (compile-reify args env)
+    (ec.core.compare/= head "defnative") (compile-defnative (first args) (rest args) env)
+    (ec.core.compare/= head "defserver") (normal-declaration-node head args (compile-defserver (first args) (rest args) env) env)
+    (or (ec.core.compare/= head "let") (ec.core.compare/= head "let*")) (compile-let head (first args) (rest args) env)
+    (or (ec.core.compare/= head "loop") (ec.core.compare/= head "loop*")) (compile-loop head (first args) (rest args) env)
+    (or (ec.core.compare/= head "fn") (ec.core.compare/= head "fn*")) (compile-fn args env)
+    (ec.core.compare/= head "recur") (compile-recur args env)
     :else (compile-error env (str "unknown special form `" head "`"))))
 
 (defn- data->form
@@ -4925,13 +4925,13 @@
     ; a reader node is a tuple whose head names its kind. A symbol node is
     ; already form-shaped; a meta wrapper rebuilds its inner form; any other
     ; tuple is an opaque literal value and passes through unchanged.
-    (erlang/is_tuple d)
-      (let [h (erlang/element 1 d)]
+    (ec.core.type/tuple? d)
+      (let [h (ec.core.tuple/element-at-1 1 d)]
         (cond
-          (erlang/=:= h :symbol) d
-          (erlang/=:= h :meta)
-            (let [f (erlang/element 2 d)
-                  m (erlang/element 3 d)]
+          (ec.core.compare/= h :symbol) d
+          (ec.core.compare/= h :meta)
+            (let [f (ec.core.tuple/element-at-1 2 d)
+                  m (ec.core.tuple/element-at-1 3 d)]
               (if (nil? m)
                 (data->form f)
                 (rn/meta-node (data->form f) (metadata-data->forms m))))
@@ -4939,11 +4939,11 @@
 
     ; a vector: rebuild the items, then re-wrap author metadata if present
     (vector? d)
-      (let [vform (erlang/list_to_tuple
+      (let [vform (ec.core.tuple/from-list
                     (list :vector
                           (lists/map (fn [value] (data->form value)) (BeamLisp.Vector/to_list d))))
             m (maps/get :meta d nil)]
-        (if (and (erlang/is_map m) (pos? (erlang/map_size m)))
+        (if (and (ec.core.type/map? m) (pos? (ec.core.map/size m)))
           (rn/meta-node vform (metadata-data->forms m))
           vform))
 
@@ -4952,12 +4952,12 @@
     ; table, so an unsorted set literal made two generations of one source emit
     ; different literal tables (measured: AOT's pure-core-name set).
     (set? d)
-      (erlang/list_to_tuple (list :set
+      (ec.core.tuple/from-list (list :set
                         (lists/sort
                           (lists/map (fn [value] (data->form value)) (BeamLisp.Set/to_list d)))))
 
-    (erlang/is_list d)
-      (erlang/list_to_tuple (list :list (lists/map (fn [value] (data->form value)) d)))
+    (ec.core.type/list? d)
+      (ec.core.tuple/from-list (list :list (lists/map (fn [value] (data->form value)) d)))
 
     ; a plain map (not one of the struct-backed values vector?/set? caught).
     ; SORTED by the reader-form key: an Erlang map enumerates atom keys in
@@ -4966,19 +4966,19 @@
     ; emitted `%{}` literal (hence the beam) depend on build history rather
     ; than on the source. Map semantics are unaffected by entry order.
     (map? d)
-      (erlang/list_to_tuple
+      (ec.core.tuple/from-list
         (list :map
               (lists/sort
-                (fn [a b] (erlang/=< (erlang/element 1 a) (erlang/element 1 b)))
+                (fn [a b] (ec.core.compare/<= (ec.core.tuple/element-at-1 1 a) (ec.core.tuple/element-at-1 1 b)))
                 (Enum/map (maps/to_list d)
                   (fn [kv]
-                    (erlang/list_to_tuple
-                      (list (data->form (erlang/element 1 kv))
-                            (data->form (erlang/element 2 kv)))))))))
+                    (ec.core.tuple/from-list
+                      (list (data->form (ec.core.tuple/element-at-1 1 kv))
+                            (data->form (ec.core.tuple/element-at-1 2 kv)))))))))
 
     ; a keyword is an atom other than nil/true/false; its node carries the name
-    (and (erlang/is_atom d) (some? d) (not= d true) (not= d false))
-      (erlang/list_to_tuple (list :keyword (erlang/atom_to_binary d)))
+    (and (ec.core.type/atom? d) (some? d) (not= d true) (not= d false))
+      (ec.core.tuple/from-list (list :keyword (ec.data.convert/atom-to-string d)))
 
     :else d))
 
@@ -4992,9 +4992,9 @@
   (maps/from_list
     (Enum/map (maps/to_list m)
       (fn [pair]
-        (erlang/list_to_tuple
-          (list (erlang/element 1 pair)
-                (data->form (erlang/element 2 pair))))))))
+        (ec.core.tuple/from-list
+          (list (ec.core.tuple/element-at-1 1 pair)
+                (data->form (ec.core.tuple/element-at-1 2 pair))))))))
 
 (defn- macro-env
   "The `&env` a macro sees: the call site's locals as data.
@@ -5008,15 +5008,15 @@
    Expansions in one scope see the same locals, so the last locals map and
    its `&env` are kept in this process and reused while the locals are equal."
   [env]
-  (let [locals (:locals env) last (erlang/get :bl_compiler_macro_env)]
-    (if (and (erlang/is_tuple last) (erlang/=:= locals (erlang/element 1 last)))
-      (erlang/element 2 last)
+  (let [locals (:locals env) last (ec.runtime.process/pdict-get :bl_compiler_macro_env)]
+    (if (and (ec.core.type/tuple? last) (ec.core.compare/= locals (ec.core.tuple/element-at-1 1 last)))
+      (ec.core.tuple/element-at-1 2 last)
       (let [data (maps/from_list
                    (apply list
                      (map (fn [name]
-                            (erlang/list_to_tuple (list (rn/sym-node name) name)))
+                            (ec.core.tuple/from-list (list (rn/sym-node name) name)))
                           (maps/keys locals))))]
-        (erlang/put :bl_compiler_macro_env (erlang/list_to_tuple (list locals data)))
+        (ec.runtime.process/pdict-put :bl_compiler_macro_env (ec.core.tuple/from-list (list locals data)))
         data))))
 
 ; ── gensym canonicalisation ──────────────────────────────────────────────────
@@ -5050,7 +5050,7 @@
 
 (defn- gensym-digits? [digits]
   (loop [offset 0]
-    (if (= offset (erlang/byte_size digits)) true
+    (if (= offset (ec.str/byte-size digits)) true
       (let [digit (binary/at digits offset)]
         (if (and (>= digit 48) (<= digit 57)) (recur (inc offset)) false)))))
 
@@ -5063,7 +5063,7 @@
   ;; first: it is the same `__auto` (optionally plus one terminal LF) that the
   ;; byte-offset test requires, without measuring or slicing the name.
   (when (or (String/ends_with? name "__auto") (String/ends_with? name "__auto\n"))
-  (let [size (erlang/byte_size name)
+  (let [size (ec.str/byte-size name)
         ;; The anchored pattern accepts exactly one terminal LF; its dot
         ;; excludes LF inside the nonempty base. All offsets count bytes.
         end (if (and (> size 0) (= 10 (binary/at name (dec size)))) (dec size) size)]
@@ -5074,11 +5074,11 @@
           (let [last-position (elem (lists/last matches) 0)
                 ;; matches is non-overlapping. An odd underscore run leaves
                 ;; one overlapping delimiter to the right of its last match.
-                position (if (and (< (+ last-position 2) (erlang/byte_size body))
+                position (if (and (< (+ last-position 2) (ec.str/byte-size body))
                                   (= 95 (binary/at body (+ last-position 2))))
                            (inc last-position) last-position)
                 digits-offset (+ position 2)
-                digits-size (- (erlang/byte_size body) digits-offset)]
+                digits-size (- (ec.str/byte-size body) digits-offset)]
             (when (and (> position 0) (> digits-size 0)
                        (= :nomatch (binary/match (binary/part body 0 position) "\n"))
                        (gensym-digits? (binary/part body digits-offset digits-size)))
@@ -5100,10 +5100,10 @@
    expands a macro, everything `expand-macro` reaches must already be a real
    definition — a `declare`d placeholder would be called for real."
   [node m]
-  (if (and (erlang/is_tuple node) (erlang/=:= :meta (erlang/element 1 node)))
+  (if (and (ec.core.type/tuple? node) (ec.core.compare/= :meta (ec.core.tuple/element-at-1 1 node)))
     ; a positioned node: renumber what is inside, keep the position
-    (let [inner (renumber (erlang/element 2 node) m)
-          ren (erlang/element 1 inner)]
+    (let [inner (renumber (ec.core.tuple/element-at-1 2 node) m)
+          ren (ec.core.tuple/element-at-1 1 inner)]
       ; Only a NODE can carry a position. A macro may splice a bare VALUE into
       ; its expansion — `(list "def" "value")` is such a value once evaluated
       ; — and a value has no :meta wrapper to keep. Re-wrapping it here built
@@ -5114,52 +5114,52 @@
       ;; "unchanged" is claimed only where rebuilding would give back an equal
       ;; node: a 3-element wrapper around an unchanged node.
       (cond
-        (and (not (erlang/element 3 inner)) (erlang/is_tuple ren) (erlang/=:= 3 (erlang/tuple_size node)))
-          (tuple node (erlang/element 2 inner) false)
-        (erlang/is_tuple ren)
-          (tuple (rn/meta-node ren (erlang/element 3 node)) (erlang/element 2 inner) true)
-        :else (tuple ren (erlang/element 2 inner) true)))
+        (and (not (ec.core.tuple/element-at-1 3 inner)) (ec.core.type/tuple? ren) (ec.core.compare/= 3 (ec.core.tuple/size node)))
+          (tuple node (ec.core.tuple/element-at-1 2 inner) false)
+        (ec.core.type/tuple? ren)
+          (tuple (rn/meta-node ren (ec.core.tuple/element-at-1 3 node)) (ec.core.tuple/element-at-1 2 inner) true)
+        :else (tuple ren (ec.core.tuple/element-at-1 2 inner) true)))
     (let [tag (rn/node-tag node)]
       (cond
-        (erlang/=:= tag :symbol)
+        (ec.core.compare/= tag :symbol)
           (let [name (rn/node-name node)
                 base (gensym-base name)]
             (if (nil? base)
               (tuple node m false)
               (if (contains? m name)
-                (tuple (erlang/list_to_tuple (list :symbol (get m name))) m true)
+                (tuple (ec.core.tuple/from-list (list :symbol (get m name))) m true)
                 (let [new (str base "__" (next-fresh!) "__c")]
-                  (tuple (erlang/list_to_tuple (list :symbol new)) (assoc m name new) true)))))
+                  (tuple (ec.core.tuple/from-list (list :symbol new)) (assoc m name new) true)))))
         ; a (quote …) form is DATA: renaming symbols inside it changes the
         ; value the quote yields, not just hygiene. Leave it untouched.
-        (and (erlang/=:= tag :list)
+        (and (ec.core.compare/= tag :list)
              (let [items (rn/node-items node)]
                (and (not (empty? items))
-                    (erlang/=:= :symbol (rn/node-tag (rn/node-form (first items))))
-                    (erlang/=:= "quote" (rn/node-name (rn/node-form (first items)))))))
+                    (ec.core.compare/= :symbol (rn/node-tag (rn/node-form (first items))))
+                    (ec.core.compare/= "quote" (rn/node-name (rn/node-form (first items)))))))
           (tuple node m false)
-        (or (erlang/=:= tag :list) (erlang/=:= tag :vector) (erlang/=:= tag :set))
+        (or (ec.core.compare/= tag :list) (ec.core.compare/= tag :vector) (ec.core.compare/= tag :set))
           (loop [items (rn/node-items node) result (list) names m changed false]
-            (if (erlang/== items (list))
-              (if (or changed (not (erlang/=:= 2 (erlang/tuple_size node))))
-                (tuple (erlang/list_to_tuple (list tag (lists/reverse result))) names true)
+            (if (ec.core.compare/equivalent? items (list))
+              (if (or changed (not (ec.core.compare/= 2 (ec.core.tuple/size node))))
+                (tuple (ec.core.tuple/from-list (list tag (lists/reverse result))) names true)
                 (tuple node names false))
-              (let [child (renumber (erlang/hd items) names)]
-                (recur (erlang/tl items) (cons (erlang/element 1 child) result)
-                       (erlang/element 2 child) (or changed (erlang/element 3 child))))))
-        (erlang/=:= tag :map)
+              (let [child (renumber (ec.core.seq/first items) names)]
+                (recur (ec.core.seq/rest items) (cons (ec.core.tuple/element-at-1 1 child) result)
+                       (ec.core.tuple/element-at-1 2 child) (or changed (ec.core.tuple/element-at-1 3 child))))))
+        (ec.core.compare/= tag :map)
           (loop [pairs (rn/node-items node) result (list) names m changed false]
-            (if (erlang/== pairs (list))
-              (if (or changed (not (erlang/=:= 2 (erlang/tuple_size node))))
-                (tuple (erlang/list_to_tuple (list :map (lists/reverse result))) names true)
+            (if (ec.core.compare/equivalent? pairs (list))
+              (if (or changed (not (ec.core.compare/= 2 (ec.core.tuple/size node))))
+                (tuple (ec.core.tuple/from-list (list :map (lists/reverse result))) names true)
                 (tuple node names false))
-              (let [pair (erlang/hd pairs)
+              (let [pair (ec.core.seq/first pairs)
                     k (renumber (kv-key pair) names)
-                    v (renumber (kv-val pair) (erlang/element 2 k))
-                    entry (erlang/list_to_tuple (list (erlang/element 1 k) (erlang/element 1 v)))]
-                (recur (erlang/tl pairs) (cons entry result) (erlang/element 2 v)
-                       (or changed (erlang/element 3 k) (erlang/element 3 v)
-                           (not (erlang/=:= 2 (erlang/tuple_size pair))))))))
+                    v (renumber (kv-val pair) (ec.core.tuple/element-at-1 2 k))
+                    entry (ec.core.tuple/from-list (list (ec.core.tuple/element-at-1 1 k) (ec.core.tuple/element-at-1 1 v)))]
+                (recur (ec.core.seq/rest pairs) (cons entry result) (ec.core.tuple/element-at-1 2 v)
+                       (or changed (ec.core.tuple/element-at-1 3 k) (ec.core.tuple/element-at-1 3 v)
+                           (not (ec.core.compare/= 2 (ec.core.tuple/size pair))))))))
         :else (tuple node m false)))))
 
 (defn- canonical-gensyms
@@ -5176,7 +5176,7 @@
    name (`__c`) is never in the map's domain, so a nested re-expansion of an
    already-canonical form passes it through unchanged."
   [form]
-  (erlang/element 1 (renumber form {})))
+  (ec.core.tuple/element-at-1 1 (renumber form {})))
 
 (defn datum-macro-result
  "Bounded datum-v1 result conversion, sharing ordinary Reader conversion and
@@ -5200,7 +5200,7 @@
   [macro-fn form args env]
   (datum-macro-result
     (BeamLisp.Ns.Rt/invoke macro-fn
-      (erlang/++ (list (macro-datum form) (macro-env env))
+      (ec.core.seq/append (list (macro-datum form) (macro-env env))
                  (Enum/map args (fn [value] (macro-datum value)))))))
 
 
@@ -5241,7 +5241,7 @@
     (let [inner (rn/node-form form)
           metadata (rn/node-pos form)
           expanded (macroexpand-1-env inner (pos-env env metadata))]
-      (if (erlang/== inner expanded) form (rn/meta-node expanded metadata)))
+      (if (ec.core.compare/equivalent? inner expanded) form (rn/meta-node expanded metadata)))
   (let [items (when (= :list (rn/node-tag form)) (rn/node-items form))]
     (if (and (some? items)
              (not (empty? items))
@@ -5285,11 +5285,11 @@
             ; position keys, so a hint naming a class this language does not
             ; have is not compiled as an expression and does not survive as
             ; metadata that a `=` on the value would then see.
-            author (if (erlang/is_map m)
+            author (if (ec.core.type/map? m)
                      (maps/remove :tag (author-meta m))
                      {})
             inner-node (with-ann (compile-node inner penv) m (:file penv))]
-        (if (or (not (erlang/is_map author)) (zero? (erlang/map_size author)))
+        (if (or (not (ec.core.type/map? author)) (zero? (ec.core.map/size author)))
           inner-node
           (let [author-map (a/mapp
                              (apply list
@@ -5317,7 +5317,7 @@
     ; time and build the record from the given (known) fields via
     ; Record.literal — the same runtime entry the genesis compiler uses.
     :record
-      (let [parts (erlang/tuple_to_list (rn/node-form form))
+      (let [parts (ec.core.tuple/to-list (rn/node-form form))
             rec-name (second parts)
             kvs (nth parts 2)]
         (a/remote (kernel-mod-record-literal) :literal
@@ -5337,7 +5337,7 @@
         (if (empty? items)
           (a/empty-list-node)
           (let [head (rn/node-form (first items))
-                name (when (erlang/=:= :symbol (rn/node-tag head)) (rn/node-name head))]
+                name (when (ec.core.compare/= :symbol (rn/node-tag head)) (rn/node-name head))]
             (cond
               ; a special form has its own rule
               (and (some? name) (contains? (kernel-special-forms-literal) name))
@@ -5350,7 +5350,7 @@
               (let [macro-fn (when (and (some? name) (not (local? env name))) (call-macro-fn env name))]
                 (cond
                   (nil? macro-fn) (compile-call items env)
-                  (erlang/=:= :symbol (rn/node-tag (first items)))
+                  (ec.core.compare/= :symbol (rn/node-tag (first items)))
                     (compile-node (expand-macro macro-fn form (rest items) env) env)
                   :else (compile-node (macroexpand-1-env form env) env)))))))
 
@@ -5367,13 +5367,13 @@
   "Run one nested compilation with independent names and restore the caller's
    counter on every exit. The callback executes outside metadata custody."
   [action]
-  (let [key (kernel-fresh-key-literal) previous (erlang/get key)]
+  (let [key (kernel-fresh-key-literal) previous (ec.runtime.process/pdict-get key)]
     (try
       (reset-fresh!)
-      (erlang/apply action (list))
+      (ec.runtime.invoke/apply action (list))
       (finally
-        (if (erlang/=:= :undefined previous) (erlang/erase key)
-          (erlang/put key previous))))))
+        (if (ec.core.compare/= :undefined previous) (ec.runtime.process/clear-local key)
+          (ec.runtime.process/pdict-put key previous))))))
 
 (defn- compile-contextual-entry [form env kind]
  (if (= :expression kind) (compile form env)
@@ -5394,12 +5394,12 @@
   (with-fresh-names
    (fn []
     (let [env (checked-context-env (assoc env :contextual-bindings references))
-          _ (when-not (erlang/is_list links) (compile-error env "Invalid contextual unit links"))
+          _ (when-not (ec.core.type/list? links) (compile-error env "Invalid contextual unit links"))
           ;; Validate the complete table before compiling any initializer.
           _ (Enum/reduce links #{}
               (fn [link seen]
-               (when-not (and (erlang/is_tuple link) (= 2 (erlang/tuple_size link))
-                              (erlang/is_binary (elem link 0)))
+               (when-not (and (ec.core.type/tuple? link) (= 2 (ec.core.tuple/size link))
+                              (ec.core.type/binary? (elem link 0)))
                 (compile-error env "Invalid contextual unit link"))
                (let [name (elem link 0) selected (get references name)]
                 (when-not (and selected (not (contains? seen name)) (not (local? env name))
@@ -5436,8 +5436,8 @@
  ([form env references links parameters kind]
  (when-not (contains? #{:expression :datum-macro} kind)
   (compile-error env "Invalid contextual callable kind"))
- (when-not (and (erlang/is_list parameters) (<= (count parameters) 255)
-                (every? #(erlang/is_binary %) parameters) (= parameters (Enum/uniq parameters)))
+ (when-not (and (ec.core.type/list? parameters) (<= (count parameters) 255)
+                (every? #(ec.core.type/binary? %) parameters) (= parameters (Enum/uniq parameters)))
   (compile-error env "Invalid contextual callable parameters"))
  (let [locals (Map/new (Enum/map parameters #(tuple % %)))
        unit (prepare-contextual-unit form (assoc env :locals locals) references links kind)
@@ -5499,20 +5499,20 @@
          state (unit-node-dependencies node)))
 
 (defn- class-binding-link? [value]
- (and (erlang/is_map value) (= :class-binding (:kind value))))
+ (and (ec.core.type/map? value) (= :class-binding (:kind value))))
 
 (defn- class-link-row [name selected data env]
- (when-not (and (erlang/=:= 1 (:version data))
+ (when-not (and (ec.core.compare/= 1 (:version data))
                 (= #{:version :kind :form :namespace :module :role} (set (keys data)))
-                (erlang/is_binary (:namespace data))
-                (erlang/is_atom (:module data)) (not (contains? #{nil true false} (:module data)))
+                (ec.core.type/binary? (:namespace data))
+                (ec.core.type/atom? (:module data)) (not (contains? #{nil true false} (:module data)))
                 (= (:namespace data) (str (get-in selected [:declaration :namespace]))))
   (compile-error env "Invalid selected class binding link"))
  (let [source (class-declaration-source (:form data) (assoc env :ns (:namespace data)) (:module data))
        binding (first (filter #(= (:role data) (:role %)) (:bindings source)))
        declaration (:declaration selected) path (:path declaration)
        ordinal (first (filter #(= (:role data) (:role (elem % 0))) (Enum/with_index (:bindings source))))]
-  (when-not (and binding (erlang/is_list path) (<= 1 (count path) 128)
+  (when-not (and binding (ec.core.type/list? path) (<= 1 (count path) 128)
                  (every? #(and (int? %) (<= 0 % 1073741823)) path)
                  (= (last path) (elem ordinal 1))
                  (= (:name binding) (:name declaration))
@@ -5525,7 +5525,7 @@
 
 (defn- class-link-groups [rows env]
  (let [groups (Enum/group_by (Enum/filter rows #(= :class-slot (:kind %))) (fn [row] (:class-module row)))]
-  (when (> (erlang/map_size groups) 128) (compile-error env "Too many contextual classes"))
+  (when (> (ec.core.map/size groups) 128) (compile-error env "Too many contextual classes"))
   (Map/new (Enum/map (Enum/sort_by (Map/to_list groups) #(Atom/to_string (elem % 0)))
    (fn [entry]
     (let [module (elem entry 0) members (elem entry 1) first-row (first members)
@@ -5564,13 +5564,13 @@
  (with-fresh-names
   (fn []
    (let [env (checked-context-env (assoc env :contextual-bindings references))
-         _ (when-not (and (erlang/is_list links) (erlang/is_list events))
+         _ (when-not (and (ec.core.type/list? links) (ec.core.type/list? events))
              (compile-error env "Runtime initialization requires finite eager lists"))
          _ (BeamLisp.CompilerData/check_reader_data! (list links events))
          rows (Enum/map links
                 (fn [link]
-                 (when-not (and (erlang/is_tuple link) (= 2 (erlang/tuple_size link))
-                                (erlang/is_binary (elem link 0)) (not= "" (elem link 0)))
+                 (when-not (and (ec.core.type/tuple? link) (= 2 (ec.core.tuple/size link))
+                                (ec.core.type/binary? (elem link 0)) (not= "" (elem link 0)))
                   (compile-error env "Invalid runtime initialization link"))
                  (let [name (elem link 0) descriptor (get references name)
                        reader (rn/node-form (elem link 1))
@@ -5592,7 +5592,7 @@
          classes (class-link-groups rows env)
          table (Map/new (Enum/map rows #(tuple (:reference %) %)))
          names (Map/new (Enum/map rows #(tuple (:name %) (:reference %))))
-         _ (when-not (and (erlang/is_list events) (= (count rows) (erlang/map_size table)) (= (count rows) (erlang/map_size names)))
+         _ (when-not (and (ec.core.type/list? events) (= (count rows) (ec.core.map/size table)) (= (count rows) (ec.core.map/size names)))
              (compile-error env "Invalid runtime initialization table"))
          state (reduce
                  (fn [state event]
@@ -5627,7 +5627,7 @@
   Export names are compiler-internal selected names derived by the catalog;
   values stay in the same lexical unit as their private dependencies."
  [form env references links exports events]
- (when-not (and (erlang/is_list exports) (= (count exports) (count (Enum/uniq exports))))
+ (when-not (and (ec.core.type/list? exports) (= (count exports) (count (Enum/uniq exports))))
   (compile-error env "Invalid contextual export table"))
  (let [prepared (prepare-ordered-program-unit env references links events) unit (:unit prepared)
        targets (Map/new (Enum/map (:initializers unit) (fn [link] (tuple (:name link) (:reference link)))))
@@ -5660,7 +5660,7 @@
   The runtime adapter calls the factory and invokes its entry; it never
   recompiles Source, looks up a mutable var or initializes an export on call."
  [unit module]
- (when-not (and (erlang/is_atom module) (not (contains? #{nil true false} module)))
+ (when-not (and (ec.core.type/atom? module) (not (contains? #{nil true false} module)))
   (throw (ex-info "Invalid contextual unit module" {:kind :invalid-contextual-unit})))
  (let [instance (a/remote module :__bl_unit__ (list))
        entry (a/remote :maps :get (list (a/lit :entry) instance))]
@@ -5714,7 +5714,7 @@
 (defn- assert-native-evaluation! []
  ;; Old coherent recovery has no Source ingress helper. Current managed graphs
  ;; require it before preparation; this compatibility edge grants no Source.
- (when (erlang/function_exported :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
+ (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
   (BeamLisp.Env/assert_native_framework_execution!)))
 
 (defn eval_form
@@ -5729,7 +5729,7 @@
   (assert-native-evaluation!)
   (let [node (compile form env)
         n (System/unique_integer (list :positive))
-        modname (erlang/binary_to_atom (str "Elixir.BeamLisp.Eval.M" n))]
+        modname (ec.data.convert/string-to-atom (str "Elixir.BeamLisp.Eval.M" n))]
     (lower/eval-anf modname node)))
 
 (defn eval_form_record
@@ -5739,7 +5739,7 @@
   (assert-native-evaluation!)
   (let [node (compile form env)
         n (System/unique_integer (list :positive))
-        modname (erlang/binary_to_atom (str "Elixir.BeamLisp.Eval.M" n))
+        modname (ec.data.convert/string-to-atom (str "Elixir.BeamLisp.Eval.M" n))
         r (lower/eval-anf-record modname node)]
     {:value (:value r) :beam (:beam r) :module modname}))
 
@@ -5749,7 +5749,7 @@
   ; defs evaluated above may sit behind their shim's forwarding handler
   ; (Link/defvar skips per-def shim rebuilds, BUG-112): export them now, one
   ; rebuild per namespace for the whole source
-  (when (erlang/function_exported :Elixir.BeamLisp.Link :settle 0)
+  (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.Link :settle 0)
     (BeamLisp.Link/settle)))
 
 (defn eval_string_forms

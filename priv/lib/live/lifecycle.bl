@@ -10,8 +10,8 @@
  (let [starter (:starter evidence)]
   (when-not (and (map? starter) (= pid (:child starter))
                  (= (:module evidence) (:module starter))
-                 (erlang/is_pid (:creator starter)) (erlang/is_reference (:attempt starter))
-                 (erlang/is_reference (:ticket starter)))
+                 (ec.runtime.process/process? (:creator starter)) (ec.runtime.process/ref? (:attempt starter))
+                 (ec.runtime.process/ref? (:ticket starter)))
    (refuse :owner-starter-authority-unavailable)) starter))
 (defn- owned [graph]
  (let [result (inventory/snapshot (:application-id graph) 100 10000)]
@@ -26,7 +26,7 @@
                                (:creator (starter-of (:pid entry) evidence))))])))
     (:participants result)))))
 (defn- collect-children [graph before]
- (let [after (owned graph) parent (erlang/self)]
+ (let [after (owned graph) parent (ec.runtime.process/self)]
   (vec (keep (fn [[pid record]]
     (when-not (contains? before pid)
      (when-not (= :server (:kind record)) (refuse :background-supervisor-drain-contract-required))
@@ -61,7 +61,7 @@
  [graph reference args]
  (when-not (and (reference? reference) (vector? args) (<= (count args) 32))
   (refuse :invalid-owned-invocation))
- (global/trans (tuple (tuple :live.lifecycle/cold-invocation (:application-id graph)) (erlang/self))
+ (global/trans (tuple (tuple :live.lifecycle/cold-invocation (:application-id graph)) (ec.runtime.process/self))
   (fn []
    (when-not (zero? (:serving-slots (generation/evidence graph)))
     (refuse :cold-invocation-required))
@@ -72,7 +72,7 @@
        (let [value (generation/invoke! graph reference args) after (owned graph)
              fresh (vec (keep (fn [[pid record]] (when-not (contains? before pid) record)) after))]
         (when-not (and (zero? (:serving-slots (generation/evidence graph)))
-                       (every? #(and (= :server (:kind %)) (= (erlang/self) (:parent %))) fresh))
+                       (every? #(and (= :server (:kind %)) (= (ec.runtime.process/self) (:parent %))) fresh))
          (refuse :unsupported-concurrent-construction))
         {:status :returned :value value :ownership :observed :owners fresh})
        (catch _
@@ -129,20 +129,20 @@
   infer physical provider cancellation or retry safety from a stop request."
  [records timeout-ms]
  (when-not (and (vector? records) (<= (count records) 10000)
-                (erlang/is_integer timeout-ms) (<= 1 timeout-ms 30000))
+                (ec.core.type/integer? timeout-ms) (<= 1 timeout-ms 30000))
   (refuse :invalid-background-drain))
  ;; Validate the entire finite inventory BEFORE sending even one stop. A
  ;; journal turn waits on at most one live child, so timeout bounds the turn;
  ;; following turns resume the same captured inventory without killing work.
  (let [live (vec (filter (fn [record]
     (let [pid (:pid record)]
-     (when-not (erlang/is_pid pid) (refuse :invalid-background-owner))
+     (when-not (ec.runtime.process/process? pid) (refuse :invalid-background-owner))
      (when (Process/alive? pid)
       (let [actual (generation/owner-evidence pid)]
        (when-not (and (= :server (:kind record))
                       (= (select-keys record [:application-id :generation :module :ticket :kind])
                          (select-keys actual [:application-id :generation :module :ticket :kind]))
-                      (= (erlang/self) (:parent record))
+                      (= (ec.runtime.process/self) (:parent record))
                       (= (:starter record) (:starter actual))
                       (= (:parent record) (:creator (starter-of pid actual))))
         (refuse :background-owner-authority-changed)))

@@ -10,7 +10,7 @@
 (defn- ambient-generation [pid]
  ;; sys snapshots the dictionary between OTP turns. Process.info can sample a
  ;; legitimate temporary handler context and cannot prove the ambient scope.
- (Keyword/get (first (elem (erlang/apply :sys :get_status (list pid)) 3)) :bl_generation))
+ (Keyword/get (first (elem (ec.runtime.invoke/apply :sys :get_status (list pid)) 3)) :bl_generation))
 (def SOURCE
  "(ns queue.lifetime (:require [proc.queue-runtime :as runtime] [reload.state :as state]))
   (defn handler []
@@ -73,7 +73,7 @@
      ;; The copied transition executes inside the real SDK owner, with its
      ;; actual state and handler leases. Failure restores that same state.
      (let [transition (fn [probe]
-                       (erlang/apply :sys :replace_state
+                       (ec.runtime.invoke/apply :sys :replace_state
                         (list @p
                          (fn [st]
                           (try
@@ -91,7 +91,7 @@
       (is (= {:caught :unsealed-reconcile-handler} @outcome))
       (is (= (:digest old) (:generation (runtime/status srv))))
       (is (= (:digest old) (:generation (queue/declaration srv))))
-      (is (nil? (get-in (erlang/apply :sys :get_state (list @p)) [:queue :handlers (:digest fresh)])))
+      (is (nil? (get-in (ec.runtime.invoke/apply :sys :get_state (list @p)) [:queue :handlers (:digest fresh)])))
       (is (= before (runtime/owner-evidence srv)))
       (transition good)
       (is (= :applied (:status @outcome)))
@@ -126,7 +126,7 @@
     (reset! p (runtime/start! a))
     (let [before (runtime/owner-evidence srv)
           native (framework/owner-evidence @p)
-          raw (erlang/apply :sys :get_state (list @p))
+          raw (ec.runtime.invoke/apply :sys :get_state (list @p))
           old-handler (get-in raw [:queue :handlers (:digest old)])
           pending (generation/with! old
                     #(queue/enqueue! :imports {:test/id "old"} {:in [3600 :seconds]}))]
@@ -166,7 +166,7 @@
 (deftest queue-handler-retirement-cannot-cross-a-paused-writer-admission
  (let [app "queue-writer-retirement" old (graph app 1) fresh (graph app 2)
        c (d/connect []) p (atom nil) caller (atom nil) retiring (atom nil)
-       parent (erlang/self) ticket (erlang/make_ref) accepted (atom nil) retired (atom nil)
+       parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref) accepted (atom nil) retired (atom nil)
        slot (generation/slot)]
   (try
    (generation/with! old #(state/bind! {:lifetime/instance (atom :barrier)}))
@@ -176,14 +176,14 @@
     (reset! p (runtime/start! a))
     (is (= :applied (:status (generation/publish! slot nil old))))
     (is (= :applied (:status (runtime/activate! srv (:digest old) b))))
-    (let [held (get-in (erlang/apply :sys :get_state (list @p)) [:queue :handlers (:digest old)])]
+    (let [held (get-in (ec.runtime.invoke/apply :sys :get_state (list @p)) [:queue :handlers (:digest old)])]
      (reset! caller
       (generation/with! old
        #(spawn (fn []
                  (reset! accepted
                   (dc/serialized! c
                    (fn []
-                    (erlang/send parent [:writer-selected ticket])
+                    (ec.runtime.process/send parent [:writer-selected ticket])
                     (receive :commit-admission
                      (queue/enqueue! :imports {:test/id "barrier"} {:in [3600 :seconds]})
                      (after 10000 (throw (ex-info "Barrier release missing" {})))))))))))
@@ -195,7 +195,7 @@
      (is (= :applied (:status (generation/publish! slot (:digest old) fresh))))
      (is (nil? @retired))
      (is (BeamLisp.Env/code_lease_active? (:lease held)))
-     (erlang/send (:writer c) :commit-admission)
+     (ec.runtime.process/send (:writer c) :commit-admission)
      (is (await #(some? @accepted)))
      (is (await #(some? @retired)))
      (is (= :waiting (:status @retired)))
@@ -209,7 +209,7 @@
      (is (await #(= :retired (:status (generation/retire! old)))))
      (is (Process/alive? @p))))
    (finally
-    (erlang/send (:writer c) :commit-admission)
+    (ec.runtime.process/send (:writer c) :commit-admission)
     (when @caller (await #(not (Process/alive? @caller))))
     (when @retiring (await #(not (Process/alive? @retiring))))
     (when (and @p (Process/alive? @p)) (GenServer/stop @p))
@@ -218,10 +218,10 @@
 
 (deftest shared-sdk-queue-follows-real-initializer-and-refuses-forged-class-or-init-authority
  (let [app "queue-initializer-lifetime" graph (graph app 1) c (d/connect [])
-       parent (erlang/self) ticket (erlang/make_ref)
+       parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        initializer (spawn (fn []
                             (generation/with! graph #(state/bind! {:lifetime/instance (atom :live)}))
-                            (erlang/send parent [:queue-initializer-ready ticket])
+                            (ec.runtime.process/send parent [:queue-initializer-ready ticket])
                             (receive :finish :ok)))
        p (atom nil) srv (queue/scoped-server app :imports)
        global-source "(ns queue.fake.owner) (defserver actor (init [counter] (swap! counter inc) (ok nil)))"
@@ -232,7 +232,7 @@
    (reset! p (runtime/start! (handler graph)))
    (let [native (BeamLisp.Env/framework_owner_evidence @p)]
     (is (= initializer (:initializer native)))
-    (erlang/send @p [:DOWN (:monitor native) :process initializer :forged])
+    (ec.runtime.process/send @p [:DOWN (:monitor native) :process initializer :forged])
     (is (= (:digest graph) (:generation (runtime/status srv))))
     (is (= :valid (:status (inventory/snapshot app)))))
    ;; No caller-supplied owner PID or copied scope can manufacture SDK init.

@@ -44,12 +44,12 @@
 
 (deftest atomic-consumption-returns-one-winner-and-refuses-invalid-values
  (let [key :generation-state-consumption cell (state/cell! key {:code :pending})
-       parent (erlang/self)
+       parent (ec.runtime.process/self)
        consume (fn [] (state/get-and-update! key {} (fn [m] (tuple (:code m) (dissoc m :code)))))
        token (env/capture)
-       workers (mapv (fn [_] (erlang/spawn (fn []
+       workers (mapv (fn [_] (ec.runtime.process/start (fn []
                               (env/bind token)
-                              (erlang/send parent [:consumed (consume)])))) (range 16))]
+                              (ec.runtime.process/send parent [:consumed (consume)])))) (range 16))]
   (try
    (let [answers (mapv (fn [_] (receive [:consumed value] value (after 2000 :timeout))) workers)]
     (is (= 1 (count (filter #{:pending} answers))))

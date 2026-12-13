@@ -5,13 +5,13 @@
 (defn packet [rows] {:formal/data-graph 1 :profile graph/profile :root (dec (count rows)) :nodes rows})
 (defn raw-float [bits]
  (BeamLisp.Env/decode_data_term!
-  (erlang/list_to_binary (to-list (concat [131 70] (mapv #(erlang/band 255 (erlang/bsr bits (* 8 %))) (reverse (range 8))))))
+  (ec.data.bytes/from-iolist (to-list (concat [131 70] (mapv #(ec.core.number/bit-and 255 (ec.core.number/shift-right bits (* 8 %))) (reverse (range 8))))))
   (list :safe)))
 (defn exact? [a b] (= (identity/bytes a) (identity/bytes b)))
 (def negative-zero (raw-float 9223372036854775808))
 (def fixtures
  [nil true false -348092349820349823409832498234 0 1 1.0 0.0 negative-zero "" "λ / bytes"
-  (erlang/list_to_binary (list 0 255)) :graph-test 'foo/bar [] (list) #{} {} (tuple)
+  (ec.data.bytes/from-iolist (list 0 255)) :graph-test 'foo/bar [] (list) #{} {} (tuple)
   [1 1.0 0.0 negative-zero nil true :graph-test 'foo/bar]
   (list :graph-test [false nil]) (tuple 1 1.0 "x") #{:a :b :c} {:b [2 2] :a [1 1]}])
 (deftest every-public-kind-roundtrips-exactly-and-reencodes-canonically
@@ -44,7 +44,7 @@
               (packet [["int" 1.0]]) (packet [["bool" 0]]) (packet [["nil" false]])
               (packet [["new-op" nil]]) (packet [["binary" :bytes]])
               (packet [["keyword" "true"]]) (packet [["keyword" "nil"]])
-              (packet [["keyword" (erlang/list_to_binary (list 255))]])
+              (packet [["keyword" (ec.data.bytes/from-iolist (list 255))]])
               (packet [["int" 0] ["int" 0] ["vector" [0 1]]])
               (packet [["int" 0] ["int" 1]])
               (packet [["int" 1] ["set" [0 0]]])
@@ -55,7 +55,7 @@
   (let [swapped (assoc g :nodes [(nth rows 1) (nth rows 0) ["vector" [1 0]]])]
    (is (refused? #(graph/check! swapped))))))
 (deftest runtime-machinery-and-implicit-metadata-are-outside-public-graphs
- (doseq [x [(fn [] 1) (atom 0) (erlang/self) (erlang/make_ref) (with-meta [1] {:secret true})
+ (doseq [x [(fn [] 1) (atom 0) (ec.runtime.process/self) (ec.runtime.process/make-ref) (with-meta [1] {:secret true})
             (sorted-map :a 1) (sorted-set 1 2) (tuple :meta 1 {}) (tuple :"$remote" :x :y 0)
             (assoc {} :__struct__ :not-a-public-record)]]
   (is (refused? #(graph/encode x))))
@@ -67,13 +67,13 @@
        g (packet [["keyword" name]])]
   (is (= :checked-data-graph (:status (graph/check! g))))
   (is (refused? #(graph/decode! g)))
-  (let [before (erlang/system_info :atom_count)]
+  (let [before (ec.runtime.system/info :atom_count)]
    (doseq [i (range 40)] (is (refused? #(graph/decode! (packet [["keyword" (str name "." i)]])))))
-   (is (= before (erlang/system_info :atom_count))))))
+   (is (= before (ec.runtime.system/info :atom_count))))))
 (deftest nonfinite-and-noncanonical-float-envelopes-are-refused
- (doseq [p ["" (erlang/list_to_binary (list 131 97 0))
-            (erlang/list_to_binary (list 131 70 127 240 0 0 0 0 0 0))
-            (erlang/list_to_binary (list 131 70 127 248 0 0 0 0 0 0))]]
+ (doseq [p ["" (ec.data.bytes/from-iolist (list 131 97 0))
+            (ec.data.bytes/from-iolist (list 131 70 127 240 0 0 0 0 0 0))
+            (ec.data.bytes/from-iolist (list 131 70 127 248 0 0 0 0 0 0))]]
   (is (refused? #(graph/check! (packet [["float64" p]]))))))
 (deftest expansion-and-structural-budgets-have-independent-boundaries
  (let [rows (vec (concat [["binary" "x"]] (map (fn [i] ["vector" [i i]]) (range 20))))
@@ -137,5 +137,5 @@
  (is (= "formal.data-graph: closed versioned graph required"
         (refusal-reason #(graph/check! (assoc (packet [["keyword" (String/duplicate "x" 1048576)]]) :extra nil)))))
  (let [g (graph/encode 0) forged (maps/put (tuple :meta :root {:hidden true}) (:root g) g)]
-  (is (= 5 (erlang/map_size forged)))
+  (is (= 5 (ec.core.map/size forged)))
   (is (refused? #(graph/check! forged)))))

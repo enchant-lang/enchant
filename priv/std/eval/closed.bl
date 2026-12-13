@@ -17,28 +17,28 @@
  ;; Error data is untrusted too. Never call Exception.message/Inspect or a
  ;; protocol on a thrown value, and never return arbitrary host ex-data.
  [error fallback]
- (let [raw (ex-data error) info (if (erlang/is_map raw) raw {})
+ (let [raw (ex-data error) info (if (ec.core.type/map? raw) raw {})
        kind (maps/get :kind info nil) detail (maps/get :detail info nil)
-       message (when (erlang/is_map error) (maps/get :message error nil))
-       tag (when (erlang/is_map error) (maps/get :__struct__ error nil))]
-  {:kind (if (and (erlang/is_atom kind) (not (erlang/== nil kind))) kind fallback)
+       message (when (ec.core.type/map? error) (maps/get :message error nil))
+       tag (when (ec.core.type/map? error) (maps/get :__struct__ error nil))]
+  {:kind (if (and (ec.core.type/atom? kind) (not (ec.core.compare/equivalent? nil kind))) kind fallback)
    :detail (cond
-             (erlang/is_binary detail) (String/slice detail 0 1024)
-             (or (erlang/is_atom detail) (and (erlang/is_number detail) (<= (erlang/external_size detail) 1024)))
-              (if (erlang/== nil detail)
-               (if (erlang/is_binary message) (String/slice message 0 1024)
-                {:exception (if (erlang/is_atom tag) tag :unknown)}) detail)
+             (ec.core.type/binary? detail) (String/slice detail 0 1024)
+             (or (ec.core.type/atom? detail) (and (ec.core.type/number? detail) (<= (ec.data.bytes/encoded-size detail) 1024)))
+              (if (ec.core.compare/equivalent? nil detail)
+               (if (ec.core.type/binary? message) (String/slice message 0 1024)
+                {:exception (if (ec.core.type/atom? tag) tag :unknown)}) detail)
              :else :opaque-error-detail)}))
 
-(defn- truthy? [value] (and (not (erlang/== nil value)) (not (erlang/== false value))))
+(defn- truthy? [value] (and (not (ec.core.compare/equivalent? nil value)) (not (ec.core.compare/equivalent? false value))))
 
 (defn- options! [options]
- (when-not (and (erlang/is_map options) (not (erlang/is_map_key :__struct__ options)))
+ (when-not (and (ec.core.type/map? options) (not (ec.core.map/has-key? :__struct__ options)))
   (fail! :invalid-policy nil))
  (let [policy (merge DEFAULTS options) operations (get policy :operations {})]
   (when-not (and (map? operations)
                  (every? (fn [[name op]]
-                           (and (string? name) (<= (erlang/byte_size name) 256)
+                           (and (string? name) (<= (ec.str/byte-size name) 256)
                                 (not (contains? syntax/PURE-NAMES (syntax/canonical-name name)))
                                 (or (fn? op) (and (map? op) (fn? (:fn op)))))) operations)
                  (or (nil? (:before-worker policy)) (fn? (:before-worker policy)))
@@ -74,21 +74,21 @@
           (cap [kind payload]
             (when (>= (count (worker-get :capabilities)) (:max-capabilities policy)) (fail! :capability-limit nil))
             (when (and (= :regex kind) (> (worker-update! :regexes inc) (:max-regexes policy))) (fail! :regex-limit nil))
-            (let [id (erlang/make_ref)]
+            (let [id (ec.runtime.process/make-ref)]
              (worker-update! :capabilities assoc id (assoc payload :kind kind)) (tuple :closed-expression id)))
           (named-cap [kind name]
             (or (get (worker-get :named) [kind name])
                 (let [value (cap kind {:name name})] (worker-update! :named assoc [kind name] value) value)))
           (descriptor [value]
-            (when (and (erlang/is_tuple value) (= 2 (erlang/tuple_size value))
-                       (erlang/== :closed-expression (elem value 0)) (erlang/is_reference (elem value 1)))
+            (when (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value))
+                       (ec.core.compare/equivalent? :closed-expression (elem value 0)) (ec.runtime.process/ref? (elem value 1)))
              (or (get (worker-get :capabilities) (elem value 1)) (fail! :foreign-capability nil))))
           (first-order! [value]
             (data/check! value {:max-nodes (:max-data-nodes policy) :max-bytes (:max-data-bytes policy)}))
           (map-key! [key]
-            (when (erlang/== :__struct__ key) (fail! :foreign-struct nil)) key)
+            (when (ec.core.compare/equivalent? :__struct__ key) (fail! :foreign-struct nil)) key)
           (emit! [text]
-            (when (> (+ (erlang/byte_size (worker-get :output)) (erlang/byte_size text)) (:max-output-bytes policy))
+            (when (> (+ (ec.str/byte-size (worker-get :output)) (ec.str/byte-size text)) (:max-output-bytes policy))
              (fail! :output-limit nil))
             (worker-update! :output str text) nil)
           (sequence-cap [f] (cap :sequence {:pull f :state :pending}))
@@ -97,13 +97,13 @@
              (cond
               (and d (= :sequence (:kind d))) value
               d (fail! :expected-sequence (:kind d))
-              (erlang/== nil value) nil
-              (erlang/is_list value)
-               (when-not (erlang/== (list) value)
-                (sequence-cap (fn [] [(erlang/hd value) (erlang/tl value)])))
+              (ec.core.compare/equivalent? nil value) nil
+              (ec.core.type/list? value)
+               (when-not (ec.core.compare/equivalent? (list) value)
+                (sequence-cap (fn [] [(ec.core.seq/first value) (ec.core.seq/rest value)])))
               (vector? value) (sequence-of (BeamLisp.Vector/to_list value))
               (set? value) (sequence-of (BeamLisp.Set/to_list value))
-              (and (erlang/is_map value) (not (erlang/is_map_key :__struct__ value)))
+              (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value)))
                (sequence-of (mapv (fn [[k v]] [k v]) value))
               (string? value) (sequence-of (String/codepoints value))
               :else (fail! :expected-sequence nil))))
@@ -130,14 +130,14 @@
              (cond
               (vector? value) (mapv #(export % (inc depth)) value)
               (set? value) (BeamLisp.Set/new (to-list (mapv #(export % (inc depth)) (BeamLisp.Set/to_list value))))
-              (erlang/is_list value) (to-list (mapv #(export % (inc depth)) value))
-              (and (erlang/is_map value) (not (erlang/is_map_key :__struct__ value)))
+              (ec.core.type/list? value) (to-list (mapv #(export % (inc depth)) value))
+              (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value)))
                (into {} (map (fn [[k v]] [(map-key! (export k (inc depth))) (export v (inc depth))]) value))
               :else value)))
           (printed [value readable?]
             (let [v (first-order! (export value 0))
                   text (if (and (not readable?) (string? v)) v (BeamLisp.Ns.Rt/print_str v))]
-             (when (> (erlang/byte_size text) (:max-output-bytes policy)) (fail! :output-limit nil)) text))
+             (when (> (ec.str/byte-size text) (:max-output-bytes policy)) (fail! :output-limit nil)) text))
           (quoted [node]
             (step!)
             (let [form (rn/node-form node) items (syntax/children node)]
@@ -166,18 +166,18 @@
               :host
                (let [name (:name d) entry (get (:operations policy) name)
                      f (if (map? entry) (:fn entry) entry)
-                     read? (and (map? entry) (erlang/== :read (:effect entry)))
+                     read? (and (map? entry) (ec.core.compare/equivalent? :read (:effect entry)))
                      data-arguments (mapv #(first-order! (export % 0)) arguments)
                      previous @operation-state]
                 ;; A safe intermediate write result is not a delivered cell
                 ;; result. Preserve the last unknown operation through a later
                 ;; read/pure tail failure or lost final reply; never auto-replay.
-                (when (or (not read?) (nil? previous) (erlang/== :read (:effect previous)))
+                (when (or (not read?) (nil? previous) (ec.core.compare/equivalent? :read (:effect previous)))
                  (reset! operation-state {:operation name :effect (if read? :read :unknown) :status :submitted}))
                 (let [result (query-functions/with-only #(apply f data-arguments))]
                  (first-order! result)
                  (if read?
-                  (when (erlang/== :read (:effect @operation-state)) (reset! operation-state nil))
+                  (when (ec.core.compare/equivalent? :read (:effect @operation-state)) (reset! operation-state nil))
                   (reset! operation-state {:operation name :effect :unknown :status :result-verified}))
                  result))
               :closure
@@ -252,14 +252,14 @@
           (match-shape [result]
             (cond (nil? result) nil (= 1 (count result)) (first result) :else (vec result)))
           (number! [value]
-            (when-not (and (erlang/is_number value) (<= (erlang/external_size value) 1024))
+            (when-not (and (ec.core.type/number? value) (<= (ec.data.bytes/encoded-size value) 1024))
              (fail! :numeric-limit nil)) value)
           (arity! [arguments choices]
             (when-not (contains? choices (count arguments)) (fail! :arity nil)))
           (format-text [template arguments]
             (when-not (string? template) (fail! :format nil))
             (loop [chars (String/codepoints template) args arguments result ""]
-             (when (> (erlang/byte_size result) (:max-output-bytes policy)) (fail! :output-limit nil))
+             (when (> (ec.str/byte-size result) (:max-output-bytes policy)) (fail! :output-limit nil))
              (if (empty? chars)
               (do (when (seq args) (fail! :arity :format)) result)
               (if (not= "%" (first chars)) (recur (rest chars) args (str result (first chars)))
@@ -269,28 +269,28 @@
                  (contains? #{"s" "d"} directive)
                   (do (when (empty? args) (fail! :arity :format))
                       (let [text (if (= "s" directive) (printed (first args) false)
-                                   (do (when-not (erlang/is_integer (first args)) (fail! :format :integer-required))
-                                       (erlang/integer_to_binary (first args))))]
+                                   (do (when-not (ec.core.type/integer? (first args)) (fail! :format :integer-required))
+                                       (ec.data.convert/format-integer (first args))))]
                        (recur (drop 2 chars) (rest args) (str result text))))
                  :else (fail! :unsupported-format directive)))))))
           (primitive [name args]
             (step!)
             (let [a (first args) b (second args) c (nth args 2 nil)]
              (case name
-              "+" (reduce (fn [x y] (number! (erlang/+ (number! x) (number! y)))) 0 args)
-              "*" (reduce (fn [x y] (number! (erlang/* (number! x) (number! y)))) 1 args)
+              "+" (reduce (fn [x y] (number! (ec.core.number/+ (number! x) (number! y)))) 0 args)
+              "*" (reduce (fn [x y] (number! (ec.core.number/* (number! x) (number! y)))) 1 args)
               "-" (do (when (empty? args) (fail! :arity name))
-                       (if (= 1 (count args)) (number! (erlang/- (number! a)))
-                        (reduce (fn [x y] (number! (erlang/- (number! x) (number! y)))) a (rest args))))
+                       (if (= 1 (count args)) (number! (ec.core.number/- (number! a)))
+                        (reduce (fn [x y] (number! (ec.core.number/- (number! x) (number! y)))) a (rest args))))
               "/" (do (when (empty? args) (fail! :arity name))
-                       (reduce (fn [x y] (number! (erlang// (number! x) (number! y))))
+                       (reduce (fn [x y] (number! (ec.core.number// (number! x) (number! y))))
                                (if (= 1 (count args)) 1 a) (if (= 1 (count args)) args (rest args))))
-              "inc" (do (arity! args #{1}) (number! (erlang/+ (number! a) 1)))
-              "dec" (do (arity! args #{1}) (number! (erlang/- (number! a) 1)))
-              "quot" (do (arity! args #{2}) (erlang/div (number! a) (number! b)))
-              "rem" (do (arity! args #{2}) (erlang/rem (number! a) (number! b)))
+              "inc" (do (arity! args #{1}) (number! (ec.core.number/+ (number! a) 1)))
+              "dec" (do (arity! args #{1}) (number! (ec.core.number/- (number! a) 1)))
+              "quot" (do (arity! args #{2}) (ec.core.number/quot (number! a) (number! b)))
+              "rem" (do (arity! args #{2}) (ec.core.number/rem (number! a) (number! b)))
               "mod" (do (arity! args #{2}) (mod (number! a) (number! b)))
-              "abs" (do (arity! args #{1}) (erlang/abs (number! a)))
+              "abs" (do (arity! args #{1}) (ec.core.number/abs (number! a)))
               "min" (reduce min args) "max" (reduce max args)
               "=" (every? #(= (first-order! (export a 0)) (first-order! (export % 0))) (rest args))
               "not=" (not (primitive "=" args))
@@ -299,11 +299,11 @@
               ">" (every? (fn [[x y]] (> x y)) (partition 2 1 args))
               ">=" (every? (fn [[x y]] (>= x y)) (partition 2 1 args))
               "not" (not (truthy? a)) "boolean" (truthy? a)
-              "nil?" (erlang/== nil a) "some?" (not (erlang/== nil a))
-              "true?" (erlang/== true a) "false?" (erlang/== false a)
-              "number?" (erlang/is_number a) "int?" (erlang/is_integer a) "string?" (erlang/is_binary a)
+              "nil?" (ec.core.compare/equivalent? nil a) "some?" (not (ec.core.compare/equivalent? nil a))
+              "true?" (ec.core.compare/equivalent? true a) "false?" (ec.core.compare/equivalent? false a)
+              "number?" (ec.core.type/number? a) "int?" (ec.core.type/integer? a) "string?" (ec.core.type/binary? a)
               "keyword?" (keyword? a) "symbol?" (symbol? a) "vector?" (vector? a)
-              "map?" (map? a) "list?" (erlang/is_list a)
+              "map?" (map? a) "list?" (ec.core.type/list? a)
               "coll?" (boolean (or (= :sequence (:kind (descriptor a))) (coll? a)))
               "fn?" (contains? #{:primitive :host :closure :composed} (:kind (descriptor a)))
               "identity" a
@@ -365,7 +365,7 @@
                                             (if (truthy? (invoke a [(first next)])) (recur (second next)) false) true))
               "apply" (do (when (< (count args) 2) (fail! :arity name))
                           (invoke a (into (vec (butlast (rest args))) (realize (last args)))))
-              "str" (apply str (mapv #(if (erlang/== nil %) "" (printed % false)) args))
+              "str" (apply str (mapv #(if (ec.core.compare/equivalent? nil %) "" (printed % false)) args))
               "format" (do (when (empty? args) (fail! :arity name)) (format-text a (rest args)))
               "pr-str" (join " " (mapv #(printed % true) args))
               "println" (emit! (str (join " " (mapv #(printed % false) args)) "\n"))
@@ -458,7 +458,7 @@
          forms (syntax/forms! source (keys (:operations policy)))
          outcome (fence/fence-fn (:timeout-ms policy)
                    (fn []
-                    (erlang/process_flag :max_heap_size {:size (:max-heap-words policy) :kill true :error_logger false :include_shared_binaries true})
+                    (ec.runtime.process/set-flag :max_heap_size {:size (:max-heap-words policy) :kill true :error_logger false :include_shared_binaries true})
                     (when-let [bind (:before-worker policy)] (bind))
                     (try (interpret! forms policy operation-state)
                          (catch e (merge {:status :error :stdout "" :printed ""} (failure e :evaluation-error))))))]

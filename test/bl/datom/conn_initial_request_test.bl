@@ -17,7 +17,7 @@
        request (conn/prepare-lifetime-request! c)]
   (try
    (is (= :datom.conn/lifetime-request (elem request 0)))
-   (is (= (erlang/self) (elem request 2)))
+   (is (= (ec.runtime.process/self) (elem request 2)))
    (is (= (BeamLisp.Env/env_id) (elem request 3)))
    (is (= before (elem request 4)))
    (is (= :invalid-connection-borrow-request
@@ -35,8 +35,8 @@
    (finally (cleanup! request c)))))
 
 (deftest only-original-native-pid-and-env-can-create-the-initial-borrow
- (let [c (connection) request (conn/prepare-lifetime-request! c) sink (erlang/self)
-       worker (spawn-monitor (fn [] (erlang/send sink [:wrong-request-caller
+ (let [c (connection) request (conn/prepare-lifetime-request! c) sink (ec.runtime.process/self)
+       worker (spawn-monitor (fn [] (ec.runtime.process/send sink [:wrong-request-caller
                                       (kind #(conn/commit-lifetime-request! request))])))]
   (try
    (is (= :connection-borrow-request-caller
@@ -51,19 +51,19 @@
     (Process/demonitor (elem worker 1) (list :flush)) (cleanup! request c)))))
 
 (deftest different-custodian-fences-before-original-delayed-commit
- (let [c (connection) sink (erlang/self)
+ (let [c (connection) sink (ec.runtime.process/self)
        worker (spawn-monitor
         (fn []
          (let [request (conn/prepare-lifetime-request! c)]
-          (erlang/send sink [:prepared-request request])
+          (ec.runtime.process/send sink [:prepared-request request])
           (receive :commit
-           (erlang/send sink [:late-commit (kind #(conn/commit-lifetime-request! request))])))))
+           (ec.runtime.process/send sink [:late-commit (kind #(conn/commit-lifetime-request! request))])))))
        request (receive [:prepared-request r] r (after 5000 nil))]
   (try
    (is (some? request))
    (is (= :closed (:status (conn/fence-lifetime-request! request))))
    (is (= :closed (:status (conn/fence-lifetime-request! request))))
-   (erlang/send (elem worker 0) :commit)
+   (ec.runtime.process/send (elem worker 0) :commit)
    (is (= :connection-borrow-request-closed
           (receive [:late-commit k] k (after 5000 :timeout))))
    (down! (elem worker 0) (elem worker 1))
@@ -72,12 +72,12 @@
    (finally (Process/demonitor (elem worker 1) (list :flush)) (conn/close! c)))))
 
 (deftest different-custodian-recovers-only-actual-issued-cap-after-owner-exit
- (let [c (connection) sink (erlang/self)
+ (let [c (connection) sink (ec.runtime.process/self)
        worker (spawn-monitor
         (fn []
          (let [request (conn/prepare-lifetime-request! c)
                receipt (conn/commit-lifetime-request! request)]
-          (erlang/send sink [:committed-request request receipt]))))
+          (ec.runtime.process/send sink [:committed-request request receipt]))))
        result (receive [:committed-request r receipt] [r receipt] (after 5000 nil))
        request (first result) receipt (second result)]
   (try
@@ -99,9 +99,9 @@
        receipt (conn/commit-lifetime-request! request)
        evidence (elem request 4)
        edited-connection (maps/put :schema (atom {}) c)
-       edited-request (erlang/setelement 5 request (assoc evidence :connection edited-connection))
-       edited-custody (erlang/setelement 5 request
-                       (assoc-in evidence [:custody :ticket] (erlang/make_ref)))]
+       edited-request (ec.core.tuple/replace-at-1 5 request (assoc evidence :connection edited-connection))
+       edited-custody (ec.core.tuple/replace-at-1 5 request
+                       (assoc-in evidence [:custody :ticket] (ec.runtime.process/make-ref)))]
   (try
    (is (= :connection-borrow-unavailable (kind #(conn/prepare-lifetime-request! edited-connection))))
    (is (= :connection-borrow-request-unknown (kind #(conn/fence-lifetime-request! edited-request))))

@@ -7,7 +7,7 @@
        _ (BeamLisp.Execution/close! warm)
        baseline (ets/info :beam_lisp_source_lease_domains :size)]
   (let [source (BeamLisp.Execution/register! (fn [] 42))
-        offers (mapv (fn [_] (BeamLisp.Execution/prepare-handoff! source (erlang/self))) [1 2 3])]
+        offers (mapv (fn [_] (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self))) [1 2 3])]
    (try
     ;; One source, three inactive offers, one shared context + its index.
     (is (= (+ baseline 6) (ets/info :beam_lisp_source_lease_domains :size)))
@@ -18,8 +18,8 @@
     (finally (BeamLisp.Execution/close! source)
      (doseq [offer offers] (BeamLisp.Execution/close! (:accepted offer))))))
   (let [source (BeamLisp.Execution/register! (fn [] 42))
-        first (BeamLisp.Execution/prepare-handoff! source (erlang/self))
-        other (BeamLisp.Execution/prepare-handoff! source (erlang/self))]
+        first (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self))
+        other (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self))]
    (try
     (is (= :accepted (:status (BeamLisp.Execution/accept-handoff! first))))
     (is (= nil (BeamLisp.Env/execution_registration_state (:accepted other))))
@@ -30,7 +30,7 @@
     (finally (BeamLisp.Execution/close! source) (BeamLisp.Execution/close! (:accepted first))
              (BeamLisp.Execution/close! (:accepted other)))))
   (let [source (BeamLisp.Execution/register! (fn [] 41))
-        offer (BeamLisp.Execution/prepare-handoff! source (erlang/self))]
+        offer (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self))]
    (try
     (is (= {:status :completed :value 41} (BeamLisp.Execution/invoke! source [])))
     (is (= :active (:status (BeamLisp.Execution/observe source))))

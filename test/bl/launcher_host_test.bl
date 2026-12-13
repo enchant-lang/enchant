@@ -47,10 +47,10 @@
 
 (ns host.launcher.test)
 
-(defn- t2 [k v] (erlang/list_to_tuple (list k v)))
+(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
-  (str (System/tmp_dir!) "/bl_host_launcher_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_host_launcher_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- launcher-source [] (Path/join (BeamLisp/cwd) "priv/host/launcher.bl"))
 
@@ -62,7 +62,7 @@
 
 (defn- load-beam! [mod path]
   (drop! mod)
-  (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+  (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
   mod)
 
 (defn- pinned-beam-path [dir]
@@ -92,13 +92,13 @@
     (compile-pinned probe probe-dir)))
 
 (defn- beam-atoms [path]
-  (let [chunks (erlang/apply :beam_lib :chunks
-                             (list (erlang/binary_to_list path) (list :atoms)))
-        pairs (erlang/element 2 (first (erlang/element 2 (erlang/element 2 chunks))))]
-    (map (fn [pair] (erlang/element 2 pair)) pairs)))
+  (let [chunks (ec.runtime.invoke/apply :beam_lib :chunks
+                             (list (ec.data.bytes/to-list path) (list :atoms)))
+        pairs (ec.core.tuple/element-at-1 2 (first (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 chunks))))]
+    (map (fn [pair] (ec.core.tuple/element-at-1 2 pair)) pairs)))
 
 (defn- has-atom? [atoms name]
-  (some (fn [a] (erlang/== a (erlang/binary_to_atom name :utf8))) atoms))
+  (some (fn [a] (ec.core.compare/equivalent? a (ec.data.convert/string-to-atom name :utf8))) atoms))
 
 ; ── the surface: the trampoline contract ────────────────────────────────────
 
@@ -111,22 +111,22 @@
 
     ; THE TRAMPOLINE. An Erlang/Elixir entry point reaches the launcher by
     ; name: `main/0` (this VM's argv) and `main/1` (an explicit one).
-    (is (erlang/function_exported probe :main 0))
-    (is (erlang/function_exported probe :main 1))
+    (is (ec.runtime.invoke/exported? probe :main 0))
+    (is (ec.runtime.invoke/exported? probe :main 1))
     ; The seam-taking flow and the child VM's rebuild entry.
-    (is (erlang/function_exported probe :boot 2))
-    (is (erlang/function_exported probe :rebuild_tier 0))
+    (is (ec.runtime.invoke/exported? probe :boot 2))
+    (is (ec.runtime.invoke/exported? probe :rebuild_tier 0))
 
     ; A pinned module is functions-only: no synthesized struct pair and no
     ; Elixir compiler introspection export.
-    (is (not (erlang/function_exported probe :__struct__ 0)))
-    (is (not (erlang/function_exported probe :__struct__ 1)))
-    (is (not (erlang/function_exported probe :__info__ 1)))
+    (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
+    (is (not (ec.runtime.invoke/exported? probe :__struct__ 1)))
+    (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
 
     ; The child's program is a trampoline to `rebuild_tier/0`, never a program
     ; body: a NAME cannot be truncated by a shell quote.
     (is (= "BeamLisp.Launcher.rebuild_tier()"
-           (erlang/apply probe :build_program (list))))))
+           (ec.runtime.invoke/apply probe :build_program (list))))))
 
 (deftest launcher-pinned-rebuild-is-the-same-beam
   (testing "the same source compiled twice is the same bytes"
@@ -176,38 +176,38 @@
 (deftest launcher-provisioning-verb-is-exactly-deps
   (testing "the one verb allowed to boot without the application, matched at first position"
     (let [p (pinned!)]
-      (is (erlang/apply p :provisioning_argv? (list (list "deps" "fetch"))))
-      (is (erlang/apply p :provisioning_argv? (list (list "deps"))))
-      (is (erlang/apply p :provisioning_argv? (list (list "--cold" "deps" "fetch"))))
-      (is (erlang/apply p :provisioning_argv? (list (list "--cold" "deps" "compile"))))
-      (is (not (erlang/apply p :provisioning_argv? (list (list "--" "deps")))))
-      (is (not (erlang/apply p :provisioning_argv? (list (list "--cold" "version" "deps")))))
-      (is (not (erlang/apply p :provisioning_argv? (list (list "version")))))
-      (is (not (erlang/apply p :provisioning_argv? (list (list)))) "empty argv is no verb")
-      (is (not (erlang/apply p :provisioning_argv? (list (list "depsomething")))))
-      (is (not (erlang/apply p :provisioning_argv? (list (list "version" "deps"))))
+      (is (ec.runtime.invoke/apply p :provisioning_argv? (list (list "deps" "fetch"))))
+      (is (ec.runtime.invoke/apply p :provisioning_argv? (list (list "deps"))))
+      (is (ec.runtime.invoke/apply p :provisioning_argv? (list (list "--cold" "deps" "fetch"))))
+      (is (ec.runtime.invoke/apply p :provisioning_argv? (list (list "--cold" "deps" "compile"))))
+      (is (not (ec.runtime.invoke/apply p :provisioning_argv? (list (list "--" "deps")))))
+      (is (not (ec.runtime.invoke/apply p :provisioning_argv? (list (list "--cold" "version" "deps")))))
+      (is (not (ec.runtime.invoke/apply p :provisioning_argv? (list (list "version")))))
+      (is (not (ec.runtime.invoke/apply p :provisioning_argv? (list (list)))) "empty argv is no verb")
+      (is (not (ec.runtime.invoke/apply p :provisioning_argv? (list (list "depsomething")))))
+      (is (not (ec.runtime.invoke/apply p :provisioning_argv? (list (list "version" "deps"))))
           "`deps` not first is not the provisioning verb"))))
 
 (deftest launcher-boot-module-atoms-are-the-live-tree-s
   (testing "each boot namespace maps to the module atom its beam is emitted at"
     (let [p (pinned!)]
       (is (= :"Elixir.BeamLisp.Ns.Reader-node"
-             (erlang/apply p :tier_module (list "reader-node"))))
+             (ec.runtime.invoke/apply p :tier_module (list "reader-node"))))
       (is (= :"Elixir.BeamLisp.Ns.Rt"
-             (erlang/apply p :tier_module (list "rt"))))
+             (ec.runtime.invoke/apply p :tier_module (list "rt"))))
       (is (= :"Elixir.BeamLisp.Ns.Body.Reader-node"
-             (erlang/apply p :tier_module (list "body.reader-node"))))
+             (ec.runtime.invoke/apply p :tier_module (list "body.reader-node"))))
       (is (= :"Elixir.BeamLisp.Ns.Multi"
-             (erlang/apply p :tier_module (list "multi"))))
+             (ec.runtime.invoke/apply p :tier_module (list "multi"))))
 
       ; THE DIFFERENTIAL: for every boot namespace the LIVE tier reports, the
       ; derived atom resolves to a beam on this VM's code path. A drift in the
       ; naming rule (or in the tier) shows up here, before the launcher ever
       ; runs it.
       (doseq [ns (BeamLisp.Tiers/boot_namespaces)]
-        (let [mod (erlang/apply p :tier_module (list ns))]
-          (is (erlang/is_atom mod) ns)
-          (is (not (erlang/== :non_existing (code/which mod)))
+        (let [mod (ec.runtime.invoke/apply p :tier_module (list ns))]
+          (is (ec.core.type/atom? mod) ns)
+          (is (not (ec.core.compare/equivalent? :non_existing (code/which mod)))
               (str "a beam exists for " mod)))))))
 
 (deftest launcher-provenance-and-tier-verdict
@@ -215,29 +215,29 @@
     (let [p (pinned!)]
       ; `{hash, key}` is what `AOT.beam_provenance/1` answers; the map shape is
       ; the older clause; anything else is unanswerable.
-      (is (= "K" (erlang/apply p :provenance_key (list (t2 "hash" "K")))))
-      (is (= "K" (erlang/apply p :provenance_key (list {:key "K"}))))
-      (is (nil? (erlang/apply p :provenance_key (list nil))))
-      (is (nil? (erlang/apply p :provenance_key (list (t2 "hash" :not-a-key)))))
-      (is (nil? (erlang/apply p :provenance_key (list :whatever))))
+      (is (= "K" (ec.runtime.invoke/apply p :provenance_key (list (t2 "hash" "K")))))
+      (is (= "K" (ec.runtime.invoke/apply p :provenance_key (list {:key "K"}))))
+      (is (nil? (ec.runtime.invoke/apply p :provenance_key (list nil))))
+      (is (nil? (ec.runtime.invoke/apply p :provenance_key (list (t2 "hash" :not-a-key)))))
+      (is (nil? (ec.runtime.invoke/apply p :provenance_key (list :whatever))))
 
       ; ONE generation is the whole question: a single mismatched beam is not
       ; current.
-      (is (erlang/apply p :tier_current?
+      (is (ec.runtime.invoke/apply p :tier_current?
             (list (list (t2 "reader" (t2 "h" "K")) (t2 "rt" (t2 "h" "K"))) "K")))
-      (is (not (erlang/apply p :tier_current?
+      (is (not (ec.runtime.invoke/apply p :tier_current?
                  (list (list (t2 "reader" (t2 "h" "K")) (t2 "rt" (t2 "h" "OLD"))) "K"))))
-      (is (not (erlang/apply p :tier_current? (list (list (t2 "reader" nil)) "K")))
+      (is (not (ec.runtime.invoke/apply p :tier_current? (list (list (t2 "reader" nil)) "K")))
           "an unanswerable provenance is not a yes")
-      (is (erlang/apply p :tier_current? (list (list) "K"))
+      (is (ec.runtime.invoke/apply p :tier_current? (list (list) "K"))
           "no boot namespaces is vacuously current")
 
       ; A tree with no seed has nothing to compare against; an unanswerable
       ; provenance question rebuilds, which is always the safe direction.
-      (is (erlang/apply p :tier_verdict (list nil true (list) "K")))
-      (is (not (erlang/apply p :tier_verdict
+      (is (ec.runtime.invoke/apply p :tier_verdict (list nil true (list) "K")))
+      (is (not (ec.runtime.invoke/apply p :tier_verdict
                  (list {:x 1} false (list (t2 "reader" nil)) "K"))))
-      (is (erlang/apply p :tier_verdict
+      (is (ec.runtime.invoke/apply p :tier_verdict
             (list {:x 1} true (list (t2 "reader" (t2 "h" "K"))) "K"))))))
 
 ; ── the preboot run: a language-less child VM ───────────────────────────────
@@ -321,11 +321,11 @@
       :ok))
 
 (defn- log! [entry]
-  (Process/put :calls (erlang/++ (Process/get :calls) (list entry)))
+  (Process/put :calls (ec.core.seq/append (Process/get :calls) (list entry)))
   entry)
 
 (defn- cmd-log! [exe args opts]
-  (Process/put :cmd-calls (erlang/++ (Process/get :cmd-calls) (list (list exe args opts)))))
+  (Process/put :cmd-calls (ec.core.seq/append (Process/get :cmd-calls) (list (list exe args opts)))))
 
 (defn- env-fn [extra]
   (fn [name] (get (merge {"BL_EBIN" "/tmp/bl/ebin" "BL_ROOT" "/tmp/bl"} extra) name)))
@@ -334,7 +334,7 @@
   (merge
     {:get_env (env-fn {})
      :stderr (fn [msg] (log! (list :stderr msg)))
-     :halt (fn [code] (log! (list :halt code)) (erlang/throw (t2 :halted code)))
+     :halt (fn [code] (log! (list :halt code)) (ec.core.condition/throw (t2 :halted code)))
      :cmd (fn [exe args opts] (cmd-log! exe args opts) (t2 (list) 0))
      :code_path (fn [] (list "/pa/one" "/pa/two"))
      :find_executable (fn [name] "/usr/bin/elixir")
@@ -354,7 +354,7 @@
 (defn- run-boot [argv over]
   (reset-log!)
   (try
-    (erlang/apply (pinned!) :boot (list argv (base-seams over)))
+    (ec.runtime.invoke/apply (pinned!) :boot (list argv (base-seams over)))
     (catch e e)))
 
 (deftest launcher-flow-serves-a-warm-tree
@@ -421,7 +421,7 @@
                          :cmd (fn [exe args opts]
                                 (cmd-log! exe args opts)
                                 (swap! n inc)
-                                (t2 (list) (if (erlang/== 1 (deref n)) 0 2)))})]
+                                (t2 (list) (if (ec.core.compare/equivalent? 1 (deref n)) 0 2)))})]
       (is (= (t2 :halted 2) out) "the re-exec's status is the exit code")
       (is (= (list (list :install-hosts "/tmp/bl/ebin")
                    (list :stderr "bl: the boot tier in build/ is not this tree's generation; rebuilding it as a unit")
@@ -429,7 +429,7 @@
              (Process/get :calls)))
 
       (let [calls (Process/get :cmd-calls)]
-        (is (= 2 (erlang/length calls)) "exactly one rebuild and one re-exec")
+        (is (= 2 (ec.core.seq/count calls)) "exactly one rebuild and one re-exec")
 
         (let [child (first calls)]
           (is (= "/usr/bin/elixir" (first child)))
@@ -438,12 +438,12 @@
                        "--" "/tmp/bl/ebin")
                  (second child))
               "the child gets this VM's whole code path, the trampoline, and the ebin")
-          (is (some (fn [o] (erlang/== o (t2 :stderr_to_stdout true))) (nth child 2))))
+          (is (some (fn [o] (ec.core.compare/equivalent? o (t2 :stderr_to_stdout true))) (nth child 2))))
 
         (let [again (second calls)]
           (is (= "/tmp/bl/bin/bl" (first again)))
           (is (= (list "version") (second again)))
-          (is (some (fn [o] (erlang/== o (t2 :env (list (t2 "BL_BOOT_REEXECED" "1")))))
+          (is (some (fn [o] (ec.core.compare/equivalent? o (t2 :env (list (t2 "BL_BOOT_REEXECED" "1")))))
                     (nth again 2))
               "the re-exec is marked so a second stale verdict refuses"))))))
 
@@ -458,7 +458,7 @@
                    (list :stderr "bl: the boot tier does not rebuild from source (exit 3); this image is unusable")
                    (list :halt 70))
              (Process/get :calls)))
-      (is (= 1 (erlang/length (Process/get :cmd-calls))) "no re-exec after a failed rebuild"))))
+      (is (= 1 (ec.core.seq/count (Process/get :cmd-calls))) "no re-exec after a failed rebuild"))))
 
 (deftest launcher-flow-refuses-a-second-stale-verdict
   (testing "a tree still stale after a rebuild refuses another restart, exit 70"
@@ -471,14 +471,14 @@
                    (list :stderr "bl: boot tier is still stale after a rebuild; refusing another restart")
                    (list :halt 70))
              (Process/get :calls)))
-      (is (= 1 (erlang/length (Process/get :cmd-calls))) "the guard fires before the re-exec"))))
+      (is (= 1 (ec.core.seq/count (Process/get :cmd-calls))) "the guard fires before the re-exec"))))
 
 ; ── a rebuild child first accepts a compatible installed floor ───────────────
 
 (defn- run-rebuild-child [over]
   (reset-log!)
   (try
-    (erlang/apply (pinned!) :rebuild_tier_at
+    (ec.runtime.invoke/apply (pinned!) :rebuild_tier_at
       (list "/home/user/tmp/launcher/ebin" "/home/user/tmp/launcher"
         (base-seams
           (merge {:manifest (fn [] {"compiler_key" "K"})
@@ -533,7 +533,7 @@
     (let [out (run-rebuild-child
                 {:install_floor (fn [ebin]
                                   (log! (list :install-floor ebin))
-                                  (erlang/throw :corrupt-seed))
+                                  (ec.core.condition/throw :corrupt-seed))
                  :manifest (fn [] (log! :unexpected-manifest) {"compiler_key" "K"})})]
       (is (= :corrupt-seed out))
       (is (= (list (list :install-floor "/home/user/tmp/launcher/ebin"))

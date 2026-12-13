@@ -67,7 +67,11 @@ jobs:
         run: cargo test --locked --release --manifest-path enchant-native/Cargo.toml --bin enchant-native --test cli
       - name: Run the Enchant tests with the checkout's native compiler
         run: |
-          ./bin/ec eval '(assert (:available (ec.gpu/info)) "Vulkan driver unavailable")'
+          ./bin/ec eval '(assert (:available (ec.compute.gpu/info)) "Vulkan driver unavailable")'
+          ./bin/ec migrate --to native-v1 --check --json
+          ./bin/ec migrate --to native-v1 --check --json examples test/ec test/bl
+          ./bin/ec gate --json src/ec
+          ./bin/ec verify --deep src/ec
           ./bin/ec test all --json
       - name: Check native version accounting
         run: /usr/bin/python3 test/scripts/test_bump_version.py
@@ -75,3 +79,22 @@ jobs:
         run: python3 test/scripts/continuity_crash.py
       - name: Replay and publish from the native Continuity desk in Chromium
         run: node test/browser/continuity-native.cjs
+      - name: Assemble and rehearse the tested native installation
+        run: |
+          set -euo pipefail
+          scripts/package-enchant "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant"
+          rustc --edition 2021 scripts/check-native-calls.rs -o "$RUNNER_TEMP/check-native-calls"
+          "$RUNNER_TEMP/check-native-calls" "$RUNNER_TEMP/enchant/share/enchant-native" test/ec examples
+          scripts/qualify-enchant "$RUNNER_TEMP/enchant"
+          bash test/scripts/smell_migration.sh "$RUNNER_TEMP/enchant"
+          cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant/bin/ec"
+          mkdir dist
+          tar -C "$RUNNER_TEMP" -czf dist/enchant-linux-x86_64.tar.gz enchant
+          printf '%s\n' "$GITHUB_SHA" >dist/revision
+          (cd dist && sha256sum enchant-linux-x86_64.tar.gz revision >SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: enchant-linux-x86_64-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

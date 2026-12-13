@@ -62,9 +62,9 @@ hundreds sit in compressed swap.
   (cond
     (nil? s) "-"
     (< s 60) (str s "s")
-    (< s 3600) (str (erlang/div s 60) "m")
-    (< s 86400) (str (erlang/div s 3600) "h")
-    :else (let [d (erlang/div s 86400) h (erlang/div (rem s 86400) 3600)]
+    (< s 3600) (str (ec.core.number/quot s 60) "m")
+    (< s 86400) (str (ec.core.number/quot s 3600) "h")
+    :else (let [d (ec.core.number/quot s 86400) h (ec.core.number/quot (rem s 86400) 3600)]
             (if (= h 0) (str d "d") (str d "d" h "h")))))
 
 (defn human-kb
@@ -73,8 +73,8 @@ hundreds sit in compressed swap.
   (cond
     (nil? kb) "-"
     (< kb 1024) (str kb "K")
-    (< kb 1048576) (str (erlang/div kb 1024) "M")
-    :else (str (/ (erlang/round (* 10 (/ kb 1048576.0))) 10.0) "G")))
+    (< kb 1048576) (str (ec.core.number/quot kb 1024) "M")
+    :else (str (/ (ec.core.number/round (* 10 (/ kb 1048576.0))) 10.0) "G")))
 ```
 
 ```bl-result human-age
@@ -299,11 +299,11 @@ past 4 MiB the launcher keeps it as `.log.1` and starts a fresh one.
   (let [now (:size (File/stat! path))]
     (cond
       (> now size)
-      (let [f (erlang/apply :file :open (list (erlang/binary_to_list path) (to-list [:read :binary])))]
-        (erlang/apply :file :position (list (elem f 1) size))
-        (let [data (erlang/apply :file :read (list (elem f 1) (- now size)))]
+      (let [f (ec.runtime.invoke/apply :file :open (list (ec.data.bytes/to-list path) (to-list [:read :binary])))]
+        (ec.runtime.invoke/apply :file :position (list (elem f 1) size))
+        (let [data (ec.runtime.invoke/apply :file :read (list (elem f 1) (- now size)))]
           (when (= :ok (elem data 0)) (IO/write (elem data 1)))
-          (erlang/apply :file :close (list (elem f 1))))
+          (ec.runtime.invoke/apply :file :close (list (elem f 1))))
         (follow! path now))
       :else (do (Process/sleep 500) (follow! path (if (< now size) 0 size))))))
 
@@ -320,7 +320,7 @@ past 4 MiB the launcher keeps it as `.log.1` and starts a fresh one.
                 1)
             (let [text (File/read! path)]
               (u/each println (to-list (tail-lines text (or (:lines st) DEFAULT-LOG-LINES))))
-              (when (:follow st) (follow! path (erlang/byte_size text)))
+              (when (:follow st) (follow! path (ec.str/byte-size text)))
               0)))))))
 ```
 

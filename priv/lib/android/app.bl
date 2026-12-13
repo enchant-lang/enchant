@@ -30,9 +30,9 @@
    {:type :stack :name nm :root (module root) :title title}))
 
 (defn- ok-started [r]
-  (if (or (= :ok r) (= :ok (erlang/element 1 r))) :ok r))
+  (if (or (= :ok r) (= :ok (ec.core.tuple/element-at-1 1 r))) :ok r))
 
-(defn- start-link [m] (ok-started (erlang/apply m :start_link (list))))
+(defn- start-link [m] (ok-started (ec.runtime.invoke/apply m :start_link (list))))
 
 (defn dist!
   "Join distribution as `<node>` so the desk can reach this phone (mob waits for
@@ -59,11 +59,11 @@
      ;; Mob 0.9.27 starts plugin applications and lifecycle together via start/0.
      ;; Older releases expose the lifecycle startup directly.
      (let [plugins :Elixir.Mob.Plugins]
-       (if (erlang/function_exported plugins :start 0)
-         (erlang/apply plugins :start (list))
-         (erlang/apply plugins :start_lifecycle (list))))
-     (when (erlang/function_exported m :on-start 0)
-       (erlang/apply m :on-start (list)))
+       (if (ec.runtime.invoke/exported? plugins :start 0)
+         (ec.runtime.invoke/apply plugins :start (list))
+         (ec.runtime.invoke/apply plugins :start_lifecycle (list))))
+     (when (ec.runtime.invoke/exported? m :on-start 0)
+       (ec.runtime.invoke/apply m :on-start (list)))
      ; The desk's door: `bl android up` launches with a dist port, and this
      ; joins as `<otp-app>_android[_suffix]@127.0.0.1`. mob waits for EPMD and
      ; skips quietly when there is none (a phone off the cable), and never

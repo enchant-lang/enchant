@@ -11,7 +11,7 @@
                      :routes [["/" (fn [ctx] [:main (:me ctx)])]]}
         conn (datom/connect [])
         started (start app/app-socket {:view app/dispatch :shared conn
-                                       :sink (erlang/self) :me "alice"
+                                       :sink (ec.runtime.process/self) :me "alice"
                                        :locals {:app application :me "alice" :route "/"}})
         pid (if (map? started) (:pid started) started)]
     (try
@@ -51,7 +51,7 @@
         view (fn [db _ _]
                [:main (str (count (datom/q '[:find ?title :where [_ :item/title ?title]] db)))])
         started (start app/app-socket {:view view :shared conn :observe []
-                                       :sink (erlang/self) :locals {}})
+                                       :sink (ec.runtime.process/self) :locals {}})
         pid (if (map? started) (:pid started) started)]
     (try
       (flush-frames)
@@ -89,7 +89,7 @@
 (deftest app-wire-settlement-forces-the-latest-local-projection-before-ack
  (let [conn (datom/connect []) basis (datom/basis-t (datom/db conn))
        started (start app/app-socket {:view (fn [_ _ locals] [:p (:draft locals "empty")])
-          :shared conn :sink (erlang/self) :locals {}})
+          :shared conn :sink (ec.runtime.process/self) :locals {}})
        pid (if (map? started) (:pid started) started)
        handle (get app/ws-handlers :handle-in)]
   (try

@@ -1,7 +1,7 @@
 (ns qualified-namespace-staging-test)
 
 (defn- fixture [action]
- (let [id (str "qualifiedlazy" (erlang/unique_integer (list :positive)))
+ (let [id (str "qualifiedlazy" (ec.runtime.system/unique-id (list :positive)))
        dir (str (System/get_env "HOME") "/tmp/" id) token (BeamLisp.Env/capture)]
   (File/mkdir_p! dir)
   (try (BeamLisp.Loader/with_ambient_dirs (list dir) (fn [] (action dir id)))
@@ -62,9 +62,9 @@
      (is (seq beams))
      (is (= false (BeamLisp.Env/loaded_ns? provider)))
      (is (= false (File/exists? flag)))
-     (erlang/apply module :__bl_init__ (list))
+     (ec.runtime.invoke/apply module :__bl_init__ (list))
      (is (= false (BeamLisp.Env/loaded_ns? provider)))
-     (is (= 42 (erlang/apply module :run (list))))
+     (is (= 42 (ec.runtime.invoke/apply module :run (list))))
      (is (= "+" (File/read! flag))))))))
 
 (deftest fully-qualified-private-names-refuse-from-source-metadata-before-initialization

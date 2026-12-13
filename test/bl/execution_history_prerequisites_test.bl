@@ -25,7 +25,7 @@
        template (Path/join root "test/fixtures/Elixir.BeamLisp.Native.Datom.StoreFjall.erl")
        before "(= :module_info (elem entry 0))"
        after "(or (= :module_info (elem entry 0)) (= (tuple :fjall_resolve_prefixes 2) entry))"
-       directory (Path/join (System/tmp_dir!) (str "history-fixture-abi-" (erlang/unique_integer (list :positive))))
+       directory (Path/join (System/tmp_dir!) (str "history-fixture-abi-" (ec.runtime.system/unique-id (list :positive))))
        scope (BeamLisp.Env/fork (BeamLisp.Env/env_id))]
   (try
    (is (fj/available?) "the actual native backend is required")
@@ -38,8 +38,8 @@
    (BeamLisp.Env/with_env scope
     (fn []
      (let [native :Elixir.BeamLisp.Native.Datom.StoreFjall
-           original-md5 (erlang/apply native :module_info (list :md5))
-           expected (set (remove #(= :module_info (elem % 0)) (erlang/apply native :module_info (list :exports))))
+           original-md5 (ec.runtime.invoke/apply native :module_info (list :md5))
+           expected (set (remove #(= :module_info (elem % 0)) (ec.runtime.invoke/apply native :module_info (list :exports))))
            good (generate-fixture source "history.fixture.good" template directory)
            beam (Path/join good "Elixir.BeamLisp.Native.Datom.StoreFjall.beam")
            chunks (beam_lib/chunks (String/to_charlist beam) (list :exports))
@@ -57,7 +57,7 @@
       (is (includes? (elem changed 0) "LOAD-FAILED"))
       (is (includes? (elem changed 0) "fjall_resolve_prefixes/2"))
       (is (not (includes? (elem changed 0) "CHILD-DONE")))
-      (is (= original-md5 (erlang/apply native :module_info (list :md5)))))))
+      (is (= original-md5 (ec.runtime.invoke/apply native :module_info (list :md5)))))))
    (finally (BeamLisp.Env/destroy scope) (File/rm_rf! directory)))))
 
 (deftest E63-historical-test-guards-compile-before-their-bodies-run

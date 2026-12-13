@@ -19,7 +19,7 @@
   (fn [] (loop [acc [] n 0] (if (> n elements) (count acc) (recur (conj acc n) (inc n))))))
 
 (defn- down-reason [pid ms]
-  (erlang/monitor :process pid)
+  (ec.runtime.process/watch :process pid)
   (receive [:DOWN _r :process _p reason] reason (after ms :alive)))
 
 (deftest a-forked-env-keeps-the-heap-bound-it-was-given
@@ -48,9 +48,9 @@
         sibs (doall (map (fn [_] (vmc/serve vm :s (fn [] (Process/sleep 4000)))) (range 3)))
         hog (vmc/serve vm :hog (hog-fn 30000000))]
     (down-reason hog 20000)
-    (is (= 3 (count (filter erlang/is_process_alive sibs))) "siblings untouched")
+    (is (= 3 (count (filter ec.runtime.process/alive? sibs))) "siblings untouched")
     (is (= 3 (count (owner/procs "heap@sib"))) "and the registry kept exactly them")
-    (doseq [p sibs] (erlang/exit p :kill))))
+    (doseq [p sibs] (ec.runtime.process/exit p :kill))))
 
 (deftest an-uncapped-realm-is-left-alone
   (owner/start)

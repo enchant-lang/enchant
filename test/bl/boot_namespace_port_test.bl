@@ -78,14 +78,14 @@
 
 (deftest provenance-loads-a-cold-namespace-before-testing-its-export
   (let [root (str (System/tmp_dir!) "/bl-cold-provenance-"
-                  (erlang/unique_integer (list :positive)))
+                  (ec.runtime.system/unique-id (list :positive)))
         _ (File/mkdir_p! root)
         pair (first (Code/compile_string
                       (str "defmodule BeamLisp.ColdProvenanceFixture do\n"
                            "  def __bl_provenance__, do: {\"source\", \"generation\"}\n"
                            "end\n")))
-        module (erlang/element 1 pair)
-        beam (erlang/element 2 pair)]
+        module (ec.core.tuple/element-at-1 1 pair)
+        beam (ec.core.tuple/element-at-1 2 pair)]
     (code/purge module)
     (code/delete module)
     (File/write! (Path/join root (str (Atom/to_string module) ".beam")) beam)
@@ -112,7 +112,7 @@
 (deftest the-seed-inventory-is-the-boot-dirs-file-basenames-plus-multi
   (BeamLisp/init)
   (let [root (str (System/tmp_dir!) "/bl-seed-names-"
-                  (erlang/unique_integer (list :positive)))]
+                  (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     (try
       (File/write! (Path/join root "different-file.bl") "(ns sample-boot)\n(def value 1)\n")

@@ -8,7 +8,7 @@
 (def subject (qg/prepare (q/sat {:assumptions [(t/eq x (t/int 7))]
                                :observe {"next" (t/add x (t/int 1))}})))
 (defn- counted [action]
- (let [module (elem (erlang/fun_info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
+ (let [module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [value (action) calls (elem (erlang/trace_info pattern :call_count) 1)] {:value value :calls calls})
@@ -146,7 +146,7 @@
 (deftest real-owner-admission-refusal-precedes-worker-and-normalizer-calls
  (let [expression (t/eq (t/mul (t/real 1 3) (t/real 2 5)) (t/real 2 15))
        request (qg/prepare (q/sat {:assumptions [expression]}))
-       module (elem (erlang/fun_info t/rational :module) 1) pattern (tuple module :rational 2)]
+       module (elem (ec.runtime.invoke/function-info t/rational :module) 1) pattern (tuple module :rational 2)]
   (backend/with-session (assoc options :backend :z3)
    (fn [session]
     (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))

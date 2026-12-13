@@ -39,14 +39,14 @@
   "Mark THIS process as belonging to VM `vm` — the router calls this before it
    runs a request's body, so a scoped effect inside the body knows its VM."
   [vm]
-  (erlang/put PDICT-KEY vm))
+  (ec.runtime.process/pdict-put PDICT-KEY vm))
 
 (defn current
   "The VM id bound in this process, or nil at manager/global scope."
   []
   ;; erlang/get's miss is the atom :undefined, not nil — normalize it so
   ;; callers test a single absence value.
-  (let [v (erlang/get PDICT-KEY)]
+  (let [v (ec.runtime.process/pdict-get PDICT-KEY)]
     (if (= v :undefined) nil v)))
 
 (defn with-vm
@@ -59,8 +59,8 @@
       (thunk)
       (finally
         (if (nil? prev)
-          (erlang/erase PDICT-KEY)
-          (erlang/put PDICT-KEY prev))))))
+          (ec.runtime.process/clear-local PDICT-KEY)
+          (ec.runtime.process/pdict-put PDICT-KEY prev))))))
 
 (defn halt
   "End the CURRENT VM: tear down exactly its process set and hand back an exit

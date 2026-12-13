@@ -70,7 +70,7 @@
 (defn- uniform
   "An int in [0, n) and the next rng."
   [n g]
-  (let [r (rand/uniform_s n g)] [(- (erlang/element 1 r) 1) (erlang/element 2 r)]))
+  (let [r (rand/uniform_s n g)] [(- (ec.core.tuple/element-at-1 1 r) 1) (ec.core.tuple/element-at-1 2 r)]))
 
 ;; ── argument generators ─────────────────────────────────────────────────────
 ;; An arg generator is `(fn [state rng] → [value rng'])`, or a map
@@ -338,10 +338,10 @@
    (let [seed (get opts :seed 0)
          n (get opts :histories 100)
          max-len (get opts :max-len 30)
-         deadline (if (some? (:budget-ms opts)) (+ (erlang/monotonic_time :millisecond) (:budget-ms opts)) nil)
+         deadline (if (some? (:budget-ms opts)) (+ (ec.core.time/monotonic-time :millisecond) (:budget-ms opts)) nil)
          cmd-names (into #{} (keys (:commands m)))]
      (loop [i 0 g (rng seed) seen []]
-       (let [out-of-time (and (some? deadline) (> (erlang/monotonic_time :millisecond) deadline))]
+       (let [out-of-time (and (some? deadline) (> (ec.core.time/monotonic-time :millisecond) deadline))]
          (if (or (>= i n) out-of-time)
            (let [cov (coverage seen)
                  missing (into [] (sort (filter (fn [c] (not (contains? cov c))) cmd-names)))]
@@ -410,12 +410,12 @@
 
 (def ^:private MAX-BODY (* 1024 1024))
 (def ^:private LOG-LIMIT 500)
-(def ^:private LOOPBACK (erlang/list_to_tuple (list 127 0 0 1)))
-(def ^:private URIMod (erlang/binary_to_atom "Elixir.URI"))
-(def ^:private ConnMod (erlang/binary_to_atom "Elixir.Plug.Conn"))
-(def ^:private TI (erlang/binary_to_atom "Elixir.ThousandIsland"))
+(def ^:private LOOPBACK (ec.core.tuple/from-list (list 127 0 0 1)))
+(def ^:private URIMod (ec.data.convert/string-to-atom "Elixir.URI"))
+(def ^:private ConnMod (ec.data.convert/string-to-atom "Elixir.Plug.Conn"))
+(def ^:private TI (ec.data.convert/string-to-atom "Elixir.ThousandIsland"))
 
-(defn- tuple2 [a b] (erlang/list_to_tuple (list a b)))
+(defn- tuple2 [a b] (ec.core.tuple/from-list (list a b)))
 
 (defn- segments [p] (into [] (filter (fn [s] (not= "" s)) (String/split p "/"))))
 
@@ -423,7 +423,7 @@
   "Percent-decode one PATH segment ('+' stays '+'); a malformed escape is kept
    as sent rather than raised — a lookup that misses beats a 500."
   [s]
-  (try (erlang/apply URIMod :decode (list s)) (catch _ s)))
+  (try (ec.runtime.invoke/apply URIMod :decode (list s)) (catch _ s)))
 
 (defn- match-path
   "Params ({\"id\" \"12\"}) when `segs` fit `pattern-segs`, else nil. A `:name`
@@ -455,8 +455,8 @@
          (filter (fn [s] (not= "" s)) (String/split qs "&")))))
 
 (defn- req-headers [conn]
-  (into {} (map (fn [kv] [(erlang/element 1 kv) (erlang/element 2 kv)])
-                (erlang/map_get :req_headers conn))))
+  (into {} (map (fn [kv] [(ec.core.tuple/element-at-1 1 kv) (ec.core.tuple/element-at-1 2 kv)])
+                (ec.core.map/lookup :req_headers conn))))
 
 (defn- read-limited
   "[:ok body conn] or [:too-large conn]: the body read in bounded chunks, so an
@@ -464,11 +464,11 @@
   [conn limit]
   (let [opts (list (tuple2 :length 65536))]
     (loop [conn conn acc [] size 0]
-      (let [res (erlang/apply ConnMod :read_body (list conn opts))
-            tag (erlang/element 1 res)
-            chunk (erlang/element 2 res)
-            size (+ size (erlang/byte_size chunk))
-            conn2 (erlang/element 3 res)]
+      (let [res (ec.runtime.invoke/apply ConnMod :read_body (list conn opts))
+            tag (ec.core.tuple/element-at-1 1 res)
+            chunk (ec.core.tuple/element-at-1 2 res)
+            size (+ size (ec.str/byte-size chunk))
+            conn2 (ec.core.tuple/element-at-1 3 res)]
         (cond
           (> size limit) [:too-large conn2]
           (= tag :ok) [:ok (apply str (conj acc chunk)) conn2]
@@ -510,7 +510,7 @@
     (cond
       ;; {:raw bytes :content-type s}: bytes as they are, for a blob download
       (some? (:raw resp))
-        (erlang/apply ConnMod :send_resp
+        (ec.runtime.invoke/apply ConnMod :send_resp
           (list (if (has-header? (get resp :headers) "content-type")
                   conn
                   (web/resp-header conn "content-type" (get resp :content-type "application/octet-stream")))
@@ -617,15 +617,15 @@
    (Application/ensure_all_started :bandit)
    (let [initial (if (contains? opts :state) (:state opts) (initial-state m))
          ip (get opts :ip LOOPBACK)
-         agent (erlang/element 2 (Agent/start_link (fn [] {:state initial :log []})))
+         agent (ec.core.tuple/element-at-1 2 (Agent/start_link (fn [] {:state initial :log []})))
          started (web/serve {:port (get opts :port 0) :ip ip :log :off
                              :plug (fn [conn] (handle m agent opts conn))})]
-     (when (not= :ok (erlang/element 1 started))
+     (when (not= :ok (ec.core.tuple/element-at-1 1 started))
        (Agent/stop agent)
-       (throw (ex-info "veritas.model/serve: could not bind" {:reason (erlang/element 2 started)})))
-     (let [sup (erlang/element 2 started)
-           bound (erlang/element 2 (erlang/element 2 (erlang/apply TI :listener_info (list sup))))]
-       {:url (str "http://" (join "." (map str (erlang/tuple_to_list ip))) ":" bound)
+       (throw (ex-info "veritas.model/serve: could not bind" {:reason (ec.core.tuple/element-at-1 2 started)})))
+     (let [sup (ec.core.tuple/element-at-1 2 started)
+           bound (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/apply TI :listener_info (list sup))))]
+       {:url (str "http://" (join "." (map str (ec.core.tuple/to-list ip))) ":" bound)
         :port bound
         :stop (fn [] (Supervisor/stop sup) (Agent/stop agent) :ok)
         :state (fn [] (:state (Agent/get agent (fn [h] h))))
@@ -649,23 +649,23 @@
    For tests and rehearsals — any HTTP client works against `:url`."
   ([server method path] (request server method path nil))
   ([server method path body]
-   (erlang/apply :application :ensure_all_started (list :inets))
-   (let [url (erlang/binary_to_list (str (:url server) path))
+   (ec.runtime.invoke/apply :application :ensure_all_started (list :inets))
+   (let [url (ec.data.bytes/to-list (str (:url server) path))
          payload (cond (string? body) body (nil? body) "" :else (bl.json/encode body))
          ; :httpc wants a body tuple for methods that carry one, even when empty
          bodyless (and (nil? body) (contains? #{:get :head :delete :options} method))
          req (if bodyless
                (tuple2 url (list))
-               (erlang/list_to_tuple (list url (list) (erlang/binary_to_list "application/json") payload)))
-         r (erlang/apply :httpc :request
+               (ec.core.tuple/from-list (list url (list) (ec.data.bytes/to-list "application/json") payload)))
+         r (ec.runtime.invoke/apply :httpc :request
              (list method req (list) (list (tuple2 :body_format :binary))))]
-     (if (not= :ok (erlang/element 1 r))
-       (throw (ex-info "veritas.model/request failed" {:reason (pr-str (erlang/element 2 r))}))
-       (let [resp (erlang/element 2 r)
-             raw (erlang/element 3 resp)]
-         {:status (erlang/element 2 (erlang/element 1 resp))
-          :headers (into {} (map (fn [kv] [(erlang/list_to_binary (erlang/element 1 kv))
-                                           (erlang/list_to_binary (erlang/element 2 kv))])
-                                 (erlang/element 2 resp)))
+     (if (not= :ok (ec.core.tuple/element-at-1 1 r))
+       (throw (ex-info "veritas.model/request failed" {:reason (pr-str (ec.core.tuple/element-at-1 2 r))}))
+       (let [resp (ec.core.tuple/element-at-1 2 r)
+             raw (ec.core.tuple/element-at-1 3 resp)]
+         {:status (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 1 resp))
+          :headers (into {} (map (fn [kv] [(ec.data.bytes/from-iolist (ec.core.tuple/element-at-1 1 kv))
+                                           (ec.data.bytes/from-iolist (ec.core.tuple/element-at-1 2 kv))])
+                                 (ec.core.tuple/element-at-1 2 resp)))
           :body (if (= "" raw) nil (bl.json/decode raw))})))))
 

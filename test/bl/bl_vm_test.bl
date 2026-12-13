@@ -92,7 +92,7 @@
 
 (defn- with-runtime [f]
   (let [prev (System/get_env "XDG_RUNTIME_DIR")
-        rt (str "/tmp/bl-vmverb-test-" (erlang/apply :erlang :unique_integer (list (to-list [:positive]))))]
+        rt (str "/tmp/bl-vmverb-test-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! rt)
     (System/put_env "XDG_RUNTIME_DIR" rt)
     (try (f rt)
@@ -108,7 +108,7 @@
           (File/mkdir_p! (str root "/priv/boot"))
           (File/write! (str root "/priv/boot/core.bl") "")
           (let [listener (:ok (session/start root))]
-            (erlang/apply :timer :sleep (list 300))
+            (ec.runtime.invoke/apply :timer :sleep (list 300))
             (let [recs (registry/all)]
               (is (= 1 (count recs)) "exactly one record for this VM")
               (is (= :warm (:role (first recs))))

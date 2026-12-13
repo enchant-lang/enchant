@@ -7,7 +7,7 @@
  (let [graph (execution/selected-graph-id)
        id (if graph (execution/graph-field 'application-id) (Process/get :bl_application_identity))]
   (when (or graph id)
-   (when-not (and (string? id) (<= 1 (erlang/byte_size id) 128))
+   (when-not (and (string? id) (<= 1 (ec.str/byte-size id) 128))
     (throw (ex-info "Managed process identity requires an application instance"
              {:kind :missing-application-id})))
    id)))
@@ -49,7 +49,7 @@
  "Register an already-owned local process. A conflict refuses and leaves the
   existing registration intact. This never transfers lifecycle authority."
  [logical pid]
- (when-not (and (erlang/is_pid pid) (= (erlang/node pid) (erlang/node)) (Process/alive? pid))
+ (when-not (and (ec.runtime.process/process? pid) (= (ec.runtime.system/node pid) (ec.runtime.system/node)) (Process/alive? pid))
   (throw (ex-info "Process registration requires a live local owner" {:kind :invalid-instance-owner})))
  (let [reference (name logical)]
   (if (tuple? reference)

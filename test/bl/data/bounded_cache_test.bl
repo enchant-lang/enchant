@@ -58,11 +58,11 @@
 
 (deftest reference-identities-do-not-collide-with-forged-container-keys
   (cache/clear! NAME)
-  (let [a (erlang/make_ref) b (erlang/make_ref)]
+  (let [a (ec.runtime.process/make-ref) b (ec.runtime.process/make-ref)]
     (is (cache/put! NAME {:store a} 1 :a))
     (is (= :a (:value (cache/lookup NAME {:store a} 1))))
     (is (not (:hit? (cache/lookup NAME {:store b} 1))))
-    (is (not= (cache/key-data a 0) (cache/key-data (tuple :reference (erlang/node) (erlang/ref_to_list a)) 0)))
+    (is (not= (cache/key-data a 0) (cache/key-data (tuple :reference (ec.runtime.system/node) (ec.runtime.process/id-chars a)) 0)))
     (is (nil? (cache/footprint a)))
     (is (not (cache/put! NAME :opaque 1 a)))))
 
@@ -73,20 +73,20 @@
 
 (deftest cache-owner-survives-the-reader-that-created-it
   (let [name :navigation_cache_transient_reader
-        parent (erlang/self)
+        parent (ec.runtime.process/self)
         pid (spawn (fn []
                      ;; This reader still creates the named owner. Prepare it
                      ;; before capturing validity evidence, as ready! requires.
                      (let [ready (cache/ready! name)
                            admitted (cache/put! name :key 1 "survives")]
-                      (erlang/send parent (tuple :cache-reader-done ready admitted)))
+                      (ec.runtime.process/send parent (tuple :cache-reader-done ready admitted)))
                           (receive :finish nil (after 5000 nil))))
-        monitor (erlang/monitor :process pid)]
+        monitor (ec.runtime.process/watch :process pid)]
     (receive [:cache-reader-done ready admitted]
       (do (is ready "the creating reader initializes the owner")
           (is admitted "lifetime checks require a positively admitted entry"))
       (after 5000 (assert false "reader timed out")))
-    (erlang/exit pid :kill)
+    (ec.runtime.process/exit pid :kill)
     (receive [:DOWN ref :process dead why]
       (is (= [monitor pid :killed] [ref dead why]))
       (after 5000 (assert false "reader did not terminate")))
@@ -115,7 +115,7 @@
 (deftest computation-errors-propagate-and-opaque-results-only-bypass-cache
   (cache/clear! NAME)
   (is (= :threw (try (cache/value NAME :error 1 (fn [] (throw :boom))) (catch _ :threw))))
-  (let [v (erlang/make_ref) calls (atom 0)
+  (let [v (ec.runtime.process/make-ref) calls (atom 0)
         read (fn [] (cache/value NAME :opaque 1 (fn [] (swap! calls inc) v)))]
     (is (= v (read)))
     (is (= v (read)))
@@ -132,17 +132,17 @@
         v (binary/copy "x" budget/MAX-ENTRY)]
     (is (not (cache/put! name :large 1 v)))
     (is (nil? (Process/whereis name)))
-    (is (not (cache/put! name :opaque 1 (erlang/make_ref))))
+    (is (not (cache/put! name :opaque 1 (ec.runtime.process/make-ref))))
     (is (nil? (Process/whereis name)))))
 
 (deftest successful-computation-does-not-wait-for-a-suspended-cache-owner
   (let [name :navigation_suspended_optional_cache
         _ (cache/put! name :existing 1 :cached)
-        pid (Process/whereis name) parent (erlang/self)]
+        pid (Process/whereis name) parent (ec.runtime.process/self)]
     (erlang/suspend_process pid)
     (try
       (is (= :cached (:value (cache/lookup name :existing 1))))
-      (spawn (fn [] (erlang/send parent
+      (spawn (fn [] (ec.runtime.process/send parent
                        (tuple :cache-independent-answer
                               (cache/value name :new 1 (fn [] :answer))))))
       ;; The cache owner stays suspended until the read returns. A five-second
@@ -155,19 +155,19 @@
 (deftest owner-charges-the-validated-immutable-entry
   (cache/clear! NAME)
   (doseq [n (range 50)] (cache/put! NAME n 1 {:row n :data (str n)}))
-  (let [stored (filter (fn [row] (= 3 (erlang/tuple_size row))) (ets/tab2list NAME))]
+  (let [stored (filter (fn [row] (= 3 (ec.core.tuple/size row))) (ets/tab2list NAME))]
     (is (= (:bytes (cache/stats NAME))
            (reduce (fn [n entry] (+ n (cache/footprint entry))) 0 stored)))))
 
 (deftest bounded-fingerprints-preserve-typed-provenance
-  (let [a (erlang/make_ref) b (erlang/make_ref)
+  (let [a (ec.runtime.process/make-ref) b (ec.runtime.process/make-ref)
         key {:principal "alice" :store a :schema {:version 1}}]
-    (is (= 32 (erlang/byte_size (cache/fingerprint key))))
+    (is (= 32 (ec.str/byte-size (cache/fingerprint key))))
     (is (= (cache/fingerprint key) (cache/fingerprint key)))
     (is (not= (cache/fingerprint key) (cache/fingerprint (assoc key :principal "bob"))))
     (is (not= (cache/fingerprint key) (cache/fingerprint (assoc key :store b))))
     (is (not= (cache/fingerprint a)
-              (cache/fingerprint (tuple :reference (erlang/node) (erlang/ref_to_list a)))))
+              (cache/fingerprint (tuple :reference (ec.runtime.system/node) (ec.runtime.process/id-chars a)))))
     (is (not= (cache/fingerprint 1) (cache/fingerprint 1.0)))
     (is (nil? (cache/fingerprint {:opaque (fn [] nil)})))
     (is (nil? (cache/fingerprint (binary/copy "x" 1048576))))))
@@ -218,10 +218,10 @@
       (is (not (cache/put! name :pending 1 payload)))
       (doseq [n (range 100)]
         (is (not (cache/put! name n 1 payload))))
-      (is (<= (second (erlang/process_info pid :message_queue_len)) 3))
+      (is (<= (second (ec.runtime.process/info pid :message_queue_len)) 3))
       (is (= {:size 1 :bytes (:bytes (cache/stats name))} (cache/stats name)))
       (is (= :answer (cache/value name :answer 1 (fn [] :answer))))
-      (is (<= (second (erlang/process_info pid :message_queue_len)) 3))
+      (is (<= (second (ec.runtime.process/info pid :message_queue_len)) 3))
       (finally (erlang/resume_process pid)))
     ;; A synchronous clear is ordered behind the queued publication and must
     ;; retain the gate/stats metadata while deleting all real entries.
@@ -231,23 +231,23 @@
     (is (= :retained (:value (cache/lookup name :after-clear 2))))))
 
 (defn fingerprint-reductions [f n]
-  (let [start (second (erlang/process_info (erlang/self) :reductions))]
+  (let [start (second (ec.runtime.process/info (ec.runtime.process/self) :reductions))]
     (doseq [_ (range n)] (f))
-    (- (second (erlang/process_info (erlang/self) :reductions)) start)))
+    (- (second (ec.runtime.process/info (ec.runtime.process/self) :reductions)) start)))
 
 (deftest repeated-large-provenance-hashes-avoid-rewalking-retained-footprints
   (let [schema (into {} (mapv (fn [i] [(str "attribute" i)
                                       {:type :long :indexed true :cardinality :one :name (str i)}])
                                (range 128)))
-        context [(erlang/make_ref) schema 42 :current]
+        context [(ec.runtime.process/make-ref) schema 42 :current]
         baseline (fn []
                    (when-let [data (cache/key-data context 0)]
                      (when-let [weight (cache/footprint data)]
                        (when (<= weight 1048576)
-                         (crypto/hash :sha256 (erlang/term_to_binary data))))))
+                         (crypto/hash :sha256 (ec.data.bytes/term-encode data))))))
         optimized (fn [] (cache/fingerprint context))]
     (is (= (baseline) (optimized)))
-    (is (= 32 (erlang/byte_size (optimized))))
+    (is (= 32 (ec.str/byte-size (optimized))))
     (doseq [_ (range 3)] (baseline) (optimized))
     (let [a (fingerprint-reductions baseline 8) b (fingerprint-reductions optimized 8)]
       (println "large-provenance-fingerprint-reductions" a b)
@@ -262,7 +262,7 @@
         before (cache/stats :data.cache.fingerprints)
         parent (binary/copy "x" 16777216)
         slice (binary/part parent 0 256)]
-    (is (= 32 (erlang/byte_size digest)))
+    (is (= 32 (ec.str/byte-size digest)))
     (is (= 1 (:size before)))
     (is (> (binary/referenced_byte_size slice) 1048576))
     (is (= digest (cache/fingerprint [schema slice])))
@@ -284,15 +284,15 @@
                                                 (tuple :atom false) (tuple :atom nil) (tuple :binary "x")])])})
         nest (fn [n] (loop [left n value :leaf]
                         (if (zero? left) value (recur (dec left) (tuple value)))))
-        improper (erlang/binary_to_term (erlang/list_to_binary (list 131 108 0 0 0 1 97 1 97 2)))]
-    (is (erlang/=:= expected (cache/key-data input 0)))
+        improper (ec.data.bytes/term-decode (ec.data.bytes/from-iolist (list 131 108 0 0 0 1 97 1 97 2)))]
+    (is (ec.core.compare/= expected (cache/key-data input 0)))
     (is (some? (cache/key-data (nest 128) 0)))
     (is (nil? (cache/key-data (nest 129) 0)))
     (is (some? (cache/footprint (nest 128))))
     (is (nil? (cache/footprint (nest 129))))
     (is (nil? (cache/key-data improper 0)))
     (is (nil? (cache/footprint improper)))
-    (doseq [value [(erlang/self) (erlang/make_ref) (fn [] nil)]]
+    (doseq [value [(ec.runtime.process/self) (ec.runtime.process/make-ref) (fn [] nil)]]
       (is (nil? (cache/footprint {:items (list (tuple value))}))))))
 
 (deftest finite-footprint-keeps-exact-charge-and-repeated-parent-accounting
@@ -300,6 +300,6 @@
         slice (binary/part parent 0 256)]
     (doseq [[value extra] [[{:items (list (tuple 1 1.0 false nil "x"))} 0]
                          [(tuple slice slice) (* 2 (- (binary/referenced_byte_size slice) 256))]]]
-      (is (= (+ 256 (* 2 (+ (* (erlang/system_info :wordsize) (erts_debug/flat_size value))
-                              (erlang/external_size value) extra)))
+      (is (= (+ 256 (* 2 (+ (* (ec.runtime.system/info :wordsize) (erts_debug/flat_size value))
+                              (ec.data.bytes/encoded-size value) extra)))
              (cache/footprint value))))))

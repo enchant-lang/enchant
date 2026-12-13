@@ -31,7 +31,7 @@
 ; `datom/file` hashes the bytes NOW, in this process, and returns a DFile
 ; still carrying its `:body`. The pipeline uploads the body before the
 ; commit and records the descriptor alone.
-(def png (erlang/list_to_binary (to-list (mapv (fn [i] (rem i 256)) (range 0 4096)))))
+(def png (ec.data.bytes/from-iolist (to-list (mapv (fn [i] (rem i 256)) (range 0 4096)))))
 (def r1 (datom/transact! conn [{:db/id -1 :doc/title "cat.png"
                                 :doc/attachment (datom/file png {:media-type "image/png"})}]))
 (def cat (get (:tempids r1) -1))
@@ -48,7 +48,7 @@
 ; must not flow through it. `put-file!` uploads in the CALLER's process, so
 ; a hundred callers upload in parallel and the writer sees 50-byte
 ; descriptors.
-(def big (erlang/list_to_binary (to-list (mapv (fn [i] (rem (* i 7) 256)) (range 0 262144)))))
+(def big (ec.data.bytes/from-iolist (to-list (mapv (fn [i] (rem (* i 7) 256)) (range 0 262144)))))
 (def desc (datom/put-file! conn big {:media-type "application/octet-stream"}))
 (show "descriptor returned, no body:" desc)
 (def r2 (datom/transact! conn [{:db/id -1 :doc/title "big.bin" :doc/attachment desc}]))

@@ -11,36 +11,36 @@
            (neg? (swap! (:bytes limits) - bytes)))
   (refuse :managed-native-data-budget)))
 (defn- scalar? [v]
- (or (erlang/== v nil) (erlang/is_atom v)
-     (erlang/is_number v) (erlang/is_binary v)))
+ (or (ec.core.compare/equivalent? v nil) (ec.core.type/atom? v)
+     (ec.core.type/number? v) (ec.core.type/binary? v)))
 (defn- data!
  "One request shares one node/byte/depth budget, including repeated binaries.
   Native tuples are only transport carriers, never executable/capability grants."
  [value limits]
  (letfn [(walk [v depth]
           (when (> depth 64) (refuse :managed-native-data-budget))
-          (account! limits (if (erlang/is_binary v) (erlang/byte_size v) 8))
+          (account! limits (if (ec.core.type/binary? v) (ec.str/byte-size v) 8))
           (cond
            (scalar? v) :valid
-           (erlang/is_list v)
+           (ec.core.type/list? v)
             (loop [tail v]
-             (when-not (erlang/== tail (list))
-              (when-not (erlang/is_list tail) (refuse :invalid-managed-native-data))
-              (walk (erlang/hd tail) (inc depth))
-              (recur (erlang/tl tail))))
-           (erlang/is_tuple v)
+             (when-not (ec.core.compare/equivalent? tail (list))
+              (when-not (ec.core.type/list? tail) (refuse :invalid-managed-native-data))
+              (walk (ec.core.seq/first tail) (inc depth))
+              (recur (ec.core.seq/rest tail))))
+           (ec.core.type/tuple? v)
             (do
-             (when (and (erlang/== 3 (erlang/tuple_size v))
-                        (erlang/== :"$blfn" (erlang/element 1 v)))
+             (when (and (ec.core.compare/equivalent? 3 (ec.core.tuple/size v))
+                        (ec.core.compare/equivalent? :"$blfn" (ec.core.tuple/element-at-1 1 v)))
               (refuse :unowned-managed-native-capability))
              (loop [i 1]
-              (when (<= i (erlang/tuple_size v))
-               (walk (erlang/element i v) (inc depth)) (recur (inc i)))))
-           (erlang/is_map v)
+              (when (<= i (ec.core.tuple/size v))
+               (walk (ec.core.tuple/element-at-1 i v) (inc depth)) (recur (inc i)))))
+           (ec.core.type/map? v)
             (if (maps/is_key :__struct__ v)
              (let [tag (maps/get :__struct__ v)]
-              (when-not (or (erlang/== :Elixir.BeamLisp.Vector tag)
-                            (erlang/== :Elixir.BeamLisp.Set tag))
+              (when-not (or (ec.core.compare/equivalent? :Elixir.BeamLisp.Vector tag)
+                            (ec.core.compare/equivalent? :Elixir.BeamLisp.Set tag))
                (refuse :unowned-managed-native-capability))
               ;; Reuse the native raw canonical-storage checker, never Vector/
               ;; Set/Enumerable methods. Forged tags/storage still refuse.
@@ -54,39 +54,39 @@
                (swap! (:bytes limits) - (:bytes cost))))
              (loop [it (maps/iterator v)]
               (let [part (maps/next it)]
-               (when-not (erlang/== :none part)
-                (walk (erlang/element 1 part) (inc depth))
-                (walk (erlang/element 2 part) (inc depth))
-                (recur (erlang/element 3 part))))))
+               (when-not (ec.core.compare/equivalent? :none part)
+                (walk (ec.core.tuple/element-at-1 1 part) (inc depth))
+                (walk (ec.core.tuple/element-at-1 2 part) (inc depth))
+                (recur (ec.core.tuple/element-at-1 3 part))))))
            :else (refuse :unowned-managed-native-capability)))]
   (walk value 0) :valid))
 (defn- arity! [args]
  ;; Never call length/count/Enumerable on an unchecked or unbounded term.
  (loop [tail args n 0]
   (cond
-   (erlang/== tail (list)) n
-   (or (not (erlang/is_list tail)) (>= n 5))
+   (ec.core.compare/equivalent? tail (list)) n
+   (or (not (ec.core.type/list? tail)) (>= n 5))
     (refuse :invalid-managed-http-arity)
-   :else (recur (erlang/tl tail) (inc n)))))
+   :else (recur (ec.core.seq/rest tail) (inc n)))))
 (defn- options! [options limits]
  (loop [tail options left 128]
-  (when-not (erlang/== tail (list))
-   (when-not (erlang/is_list tail) (refuse :invalid-managed-http-options))
+  (when-not (ec.core.compare/equivalent? tail (list))
+   (when-not (ec.core.type/list? tail) (refuse :invalid-managed-http-options))
    (when (zero? left) (refuse :managed-native-data-budget))
    (account! limits 16)
-   (let [entry (erlang/hd tail)]
-    (when-not (and (erlang/is_tuple entry)
-                   (erlang/== 2 (erlang/tuple_size entry))
-                   (erlang/is_atom (erlang/element 1 entry)))
+   (let [entry (ec.core.seq/first tail)]
+    (when-not (and (ec.core.type/tuple? entry)
+                   (ec.core.compare/equivalent? 2 (ec.core.tuple/size entry))
+                   (ec.core.type/atom? (ec.core.tuple/element-at-1 1 entry)))
      (refuse :invalid-managed-http-options))
-    (let [key (erlang/element 1 entry) value (erlang/element 2 entry)]
-     (if (erlang/== :receiver key)
+    (let [key (ec.core.tuple/element-at-1 1 entry) value (ec.core.tuple/element-at-1 2 entry)]
+     (if (ec.core.compare/equivalent? :receiver key)
       ;; Native aliases, foreign PIDs, Fn and MFA receivers need a separately
       ;; retained SDK owner. Only this caller's actual PID is supported here.
-      (when-not (erlang/== (erlang/self) value)
+      (when-not (ec.core.compare/equivalent? (ec.runtime.process/self) value)
        (refuse :unowned-http-callback))
       (data! value limits)))
-    (recur (erlang/tl tail) (dec left)))))
+    (recur (ec.core.seq/rest tail) (dec left)))))
  :valid)
 (defn validate-http!
  "Read-only component seam. Fixed finite data/same-caller transport only.
@@ -96,9 +96,9 @@
  (let [n (arity! args) limits (budget)]
   ;; Arity has proved a proper list of at most five elements.
   (case n
-   1 (data! (erlang/hd args) limits)
-   2 (do (data! (erlang/hd args) limits)
-         (data! (erlang/hd (erlang/tl args)) limits))
+   1 (data! (ec.core.seq/first args) limits)
+   2 (do (data! (ec.core.seq/first args) limits)
+         (data! (ec.core.seq/first (ec.core.seq/rest args)) limits))
    4 (do (doseq [v (take 3 args)] (data! v limits))
          (options! (nth args 3) limits))
    5 (do (doseq [v (take 3 args)] (data! v limits))
@@ -109,7 +109,7 @@
  (BeamLisp.Env/assert_execution_context!)
  (when-not (execution/owned?) (refuse :managed-source-execution-required))
  (let [g (generation/attested-prepared! (execution/current))
-       name (String/replace_prefix (erlang/atom_to_binary module :utf8) "Elixir." "")]
+       name (String/replace_prefix (ec.data.convert/atom-to-string module :utf8) "Elixir." "")]
   (when-not (contains? (:native-modules g) name)
    (refuse :undeclared-native-target))))
 (defn http-request!
@@ -118,4 +118,4 @@
  [args]
  (native-grant! :httpc)
  (validate-http! args)
- (erlang/apply :httpc :request args))
+ (ec.runtime.invoke/apply :httpc :request args))

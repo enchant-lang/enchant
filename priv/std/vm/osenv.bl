@@ -31,7 +31,7 @@
 (defn overlay
   "The env overlay bound in THIS process, or an empty map when none."
   []
-  (let [v (erlang/get PDICT-KEY)]
+  (let [v (ec.runtime.process/pdict-get PDICT-KEY)]
     (if (= v :undefined) {} v)))
 
 (defn get
@@ -53,9 +53,9 @@
            (not (every? (fn [[key value]]
                           (and (string? key) (not (empty? key))
                                (not (String/contains? key "="))
-                               (not (String/contains? key (erlang/list_to_binary (to-list [0]))))
+                               (not (String/contains? key (ec.data.bytes/from-iolist (to-list [0]))))
                                (or (nil? value) (and (string? value)
-                                    (not (String/contains? value (erlang/list_to_binary (to-list [0])))))))) overlay)))
+                                    (not (String/contains? value (ec.data.bytes/from-iolist (to-list [0])))))))) overlay)))
   (throw (ex-info "invalid command environment overlay" {:reason :invalid-osenv-overlay})))
  overlay)
 
@@ -67,11 +67,11 @@
    invisible to every other command — this is the process-local conveyance the
    node-global System.put_env could not give."
   [env thunk]
-  (let [env (validate env) prev (erlang/get PDICT-KEY)]
-    (erlang/put PDICT-KEY env)
+  (let [env (validate env) prev (ec.runtime.process/pdict-get PDICT-KEY)]
+    (ec.runtime.process/pdict-put PDICT-KEY env)
     (try
       (thunk)
       (finally
         (if (= prev :undefined)
-          (erlang/erase PDICT-KEY)
-          (erlang/put PDICT-KEY prev))))))
+          (ec.runtime.process/clear-local PDICT-KEY)
+          (ec.runtime.process/pdict-put PDICT-KEY prev))))))

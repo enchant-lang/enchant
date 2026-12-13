@@ -1,14 +1,14 @@
 (ns test.ec.runtime.gpu-live-dom-and-mpk-daemon-test
-  (:require [ec.gpu-daemon   :as gd]
-            [ec.gpu-live-dom :as gld]
-            [ec.workbench    :as wb]))
+  (:require [ec.compute.gpu.daemon   :as gd]
+            [ec.display.web.gpu :as gld]
+            [ec.dev.test]))
 
 ;; ============================================================================
 ;; Production Tests — Frontiers 24 & 25:
-;;   1. Frontier 24: `ec.gpu-live-dom` — GPU-resident `OpAtomicIAdd` GROUP BY SUM
+;;   1. Frontier 24: `ec.display.web.gpu` — GPU-resident `OpAtomicIAdd` GROUP BY SUM
 ;;      streaming minimal HTML patches over `io_uring` HTTP + validated `/putback`
 ;;      + bitemporal `/as-of/:tx` time-travel!
-;;   2. Frontier 25: `ec.gpu-daemon/start-mpk-gpu-daemon!` — Multi-tenant
+;;   2. Frontier 25: `ec.compute.gpu.daemon/start-mpk-gpu-daemon!` — Multi-tenant
 ;;      Pin-Once, Seal-Forever hardware-MPK zero-copy GPU ring pool inside
 ;;      a persistent `io_uring` HTTP sidecar!
 ;; ============================================================================
@@ -31,18 +31,18 @@
           good (gld/putback-lens! app 12000)
           t1   (gld/as-of-tx app 1)
           t3   (gld/as-of-tx app 3)]
-      (wb/assert-eq! "SSR 200 with lens"
+      (ec.dev.test/assert-eq! "SSR 200 with lens"
                      [(:status ssr) (ec.str/contains? (:body ssr) "data-ec-lens=\"alert-threshold\"")]
                      [200 true])
-      (wb/assert-eq! "GPU delta HTTP 200" (:status d1) 200)
-      (wb/assert-eq! "GPU :eu total exact" (nth (:totals d1) 0) (+ (nth (:init-cpu app) 0) 500))
-      (wb/assert-eq! "GPU :us total exact" (nth (:totals d1) 1) (- (nth (:init-cpu app) 1) 200))
-      (wb/assert-eq! "HTML patch includes eu" (ec.str/contains? (:dom-patch d1) "data-ec-group=\"eu\"") true)
-      (wb/assert-eq! "HTML patch omits untouched apac" (ec.str/contains? (:dom-patch d1) "data-ec-group=\"apac\"") false)
-      (wb/assert-eq! "invalid putback rejected 422" (:status bad) 422)
-      (wb/assert-eq! "valid putback committed 200"  (:status good) 200)
-      (wb/assert-eq! "as-of tx=1 had 5000"  (:threshold t1) 5000)
-      (wb/assert-eq! "as-of tx=3 has 12000" (:threshold t3) 12000)
+      (ec.dev.test/assert-eq! "GPU delta HTTP 200" (:status d1) 200)
+      (ec.dev.test/assert-eq! "GPU :eu total exact" (nth (:totals d1) 0) (+ (nth (:init-cpu app) 0) 500))
+      (ec.dev.test/assert-eq! "GPU :us total exact" (nth (:totals d1) 1) (- (nth (:init-cpu app) 1) 200))
+      (ec.dev.test/assert-eq! "HTML patch includes eu" (ec.str/contains? (:dom-patch d1) "data-ec-group=\"eu\"") true)
+      (ec.dev.test/assert-eq! "HTML patch omits untouched apac" (ec.str/contains? (:dom-patch d1) "data-ec-group=\"apac\"") false)
+      (ec.dev.test/assert-eq! "invalid putback rejected 422" (:status bad) 422)
+      (ec.dev.test/assert-eq! "valid putback committed 200"  (:status good) 200)
+      (ec.dev.test/assert-eq! "as-of tx=1 had 5000"  (:threshold t1) 5000)
+      (ec.dev.test/assert-eq! "as-of tx=3 has 12000" (:threshold t3) 12000)
       (println (str "[gpu_live_dom_and_mpk_daemon_test] F24 PASS | gpu?=" (:gpu? app)
                     " | reactor=" (:reactor app)
                     " | OpAtomicIAdd dispatch=" (:dispatch-us d1) " us"
@@ -62,13 +62,13 @@
             pb (:pkey (get (:tenants daemon) "beta"))]
         (when (and (:hw-mpk (get (:tenants daemon) "alpha"))
                    (:hw-mpk (get (:tenants daemon) "beta")))
-          (wb/assert-eq! "distinct hardware pkeys per tenant" (not= pa pb) true))))
+          (ec.dev.test/assert-eq! "distinct hardware pkeys per tenant" (not= pa pb) true))))
     (let [ra (gd/tenant-dma! daemon "alpha" 3.0)
           rb (gd/tenant-dma! daemon "beta"  9.0)
           rc (gd/tenant-dma! daemon "ghost" 1.0)]
-      (wb/assert-eq! "alpha DMA 200 & exact" [(:status ra) (:exact-match ra)] [200 true])
-      (wb/assert-eq! "beta DMA 200 & exact"  [(:status rb) (:exact-match rb)] [200 true])
-      (wb/assert-eq! "unknown tenant 404"    (:status rc) 404)
+      (ec.dev.test/assert-eq! "alpha DMA 200 & exact" [(:status ra) (:exact-match ra)] [200 true])
+      (ec.dev.test/assert-eq! "beta DMA 200 & exact"  [(:status rb) (:exact-match rb)] [200 true])
+      (ec.dev.test/assert-eq! "unknown tenant 404"    (:status rc) 404)
       (println (str "[gpu_live_dom_and_mpk_daemon_test] F25 PASS | gpu?=" (:gpu? daemon)
                     " | pkeys=" (:pkey ra) "/" (:pkey rb)
                     " | hw-mpk=" (:hw-mpk ra)

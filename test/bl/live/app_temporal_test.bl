@@ -2,9 +2,9 @@
  (:require [live.app :as app] [live.temporal :as temporal] [connector.clock :as clock] [datom]))
 (defn- flush [] (receive _ (flush) (after 0 nil)))
 (defn- await! [f]
- (let [until (+ (erlang/monotonic_time :millisecond) 2000)]
+ (let [until (+ (ec.core.time/monotonic-time :millisecond) 2000)]
   (loop [] (if-let [result (f)] result
-   (do (when (>= (erlang/monotonic_time :millisecond) until) (throw "Native temporal projection did not settle"))
+   (do (when (>= (ec.core.time/monotonic-time :millisecond) until) (throw "Native temporal projection did not settle"))
        (Process/sleep 1) (recur))))))
 (defn- fixture [c]
  (let [conn (datom/connect [{:db/ident :temporal/allowed :db/valueType :db.type/boolean}
@@ -21,7 +21,7 @@
           (let [db (get-in ctx [:worlds :clock]) due (when db (:temporal/deadline (datom/entity db 1)))]
            [:main (cond (nil? db) "denied" (< (clock/now c) due) "open" :else "expired")]))]
                  ["/quiet" (fn [_] [:main "quiet"])]]}
-       started (start app/app-socket {:view app/dispatch :shared conn :sink (erlang/self)
+       started (start app/app-socket {:view app/dispatch :shared conn :sink (ec.runtime.process/self)
                                      :me "alice" :locals {:app application :me "alice" :route "/clock"}})
        pid (if (map? started) (:pid started) started)]
   {:conn conn :pid pid :renders renders}))
@@ -38,9 +38,9 @@
    (is (vector? (receive [:patch ops] ops (after 2000 nil))))
    (is (= 200 (:deadline (temporal/status (:temporal (call pid [:state]))))))
    (let [before @(:renders f)]
-    (erlang/apply :sys :suspend (list pid 1000))
+    (ec.runtime.invoke/apply :sys :suspend (list pid 1000))
     (try (doseq [_ (range 20)] (clock/advance! c 1))
-      (finally (erlang/apply :sys :resume (list pid 1000))))
+      (finally (ec.runtime.invoke/apply :sys :resume (list pid 1000))))
     (await! #(> @(:renders f) before))
     (call pid [:state])
     (is (= (inc before) @(:renders f))))
@@ -50,7 +50,7 @@
    (datom/transact! conn [[:db/add 1 :temporal/allowed false]])
    (is (vector? (receive [:patch ops] ops (after 2000 nil))))
    (is (nil? (:deadline (temporal/status (:temporal (call pid [:state]))))))
-   (is (= :denied (call pid [:live/attach (erlang/self) "other"])))
+   (is (= :denied (call pid [:live/attach (ec.runtime.process/self) "other"])))
    (finally (stop pid) (datom/close! conn) (flush)))
   (is (not (Process/alive? pid)))))
 (deftest actual-app-owns-one-real-deadline-through-navigation-and-stop
@@ -63,16 +63,16 @@
     (is (some? timer))
     (is (vector? (receive [:patch ops] ops (after 2000 nil))))
     (is (nil? (:deadline (temporal/status (:temporal (call pid [:state]))))))
-    (is (= false (erlang/read_timer timer))))
+    (is (= false (ec.runtime.timer/remaining timer))))
    (datom/transact! conn [[:db/add 1 :temporal/deadline (+ (clock/now c) 60000)]])
    (is (vector? (receive [:patch ops] ops (after 2000 nil))))
    (let [timer (get-in (call pid [:state]) [:temporal :timer])]
     (call pid [:event [:navigate "/missing"]])
-    (is (= false (erlang/read_timer timer)))
+    (is (= false (ec.runtime.timer/remaining timer)))
     (is (nil? (:deadline (temporal/status (:temporal (call pid [:state])))))))
    (call pid [:event [:navigate "/clock"]])
    (reset! stop-timer (get-in (call pid [:state]) [:temporal :timer]))
    (is (some? @stop-timer))
    (finally (stop pid) (datom/close! conn) (flush)))
   (is (not (Process/alive? pid)))
-  (is (= false (erlang/read_timer @stop-timer)))))
+  (is (= false (ec.runtime.timer/remaining @stop-timer)))))

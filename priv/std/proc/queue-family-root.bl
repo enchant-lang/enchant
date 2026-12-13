@@ -38,7 +38,7 @@
  (let [root (get-in g [:resources :data-root])
        relative (get-in g [:resources :managed-root-journal])]
   (when-not (and (string? root) (= root (Path/expand root)) (not= root "/")
-                 (string? relative) (<= 1 (erlang/byte_size relative) 4096)
+                 (string? relative) (<= 1 (ec.str/byte-size relative) 4096)
                  (not (String/starts_with? relative "/"))
                  (= (str root "/" relative) (Path/expand (str root "/" relative))))
    (refuse :queue-root-journal-required))
@@ -49,12 +49,12 @@
  (let [paths (get-in g [:resources :managed-root-store-paths])
        journal-id (get-in g [:resources :managed-root-journal-id])
        declared (declared-path g)]
-  (when-not (and (erlang/is_map paths) (not (erlang/is_map_key :__struct__ paths))
+  (when-not (and (ec.core.type/map? paths) (not (ec.core.map/has-key? :__struct__ paths))
                  (<= 1 (count paths) 32) (string? journal-id)
                  (= (get paths journal-id) (get-in g [:resources :managed-root-journal]))
                  (every? (fn [[id relative]]
-                   (and (string? id) (<= 1 (erlang/byte_size id) 128)
-                        (string? relative) (<= 1 (erlang/byte_size relative) 4096)
+                   (and (string? id) (<= 1 (ec.str/byte-size id) 128)
+                        (string? relative) (<= 1 (ec.str/byte-size relative) 4096)
                         (not (String/starts_with? relative "/"))
                         (= (str (:root declared) "/" relative)
                            (Path/expand (str (:root declared) "/" relative))))) paths)
@@ -70,11 +70,11 @@
  (let [evidence (conn/creation-evidence! connection)
        store (:store (:connection evidence)) custody (:custody evidence)]
   (directory-ancestors! (Path/dirname path))
-  (when-not (and (erlang/is_map store)
+  (when-not (and (ec.core.type/map? store)
                  (= fjall/FjallStore (maps/get :__struct__ store nil))
                  (BeamLisp.AOT/sdk_generated_class? (maps/get :__struct__ store nil))
                  (= path (maps/get :path store nil))
-                 (= (erlang/self) (:owner custody)) (nil? (:origin custody))
+                 (= (ec.runtime.process/self) (:owner custody)) (nil? (:origin custody))
                  (nil? (:creator evidence)))
    (refuse :queue-root-native-journal-required))
   evidence))
@@ -84,7 +84,7 @@
                    :resource (:resource evidence) :lifetime (:lifetime evidence)})))
 (defn- native-declared! [g declared]
  (let [paths (declared-store-paths g) root (:root (declared-path g))]
-  (when-not (and (erlang/is_map declared) (not (erlang/is_map_key :__struct__ declared))
+  (when-not (and (ec.core.type/map? declared) (not (ec.core.map/has-key? :__struct__ declared))
                  (= (set (keys paths)) (set (keys declared))))
    (refuse :queue-root-declared-handles-required))
   (into {} (map (fn [[id relative]]
@@ -110,9 +110,9 @@
     (unpublished! g)
     (let [key (:cache-key g) prior (get @roots key)
           row (merge evidence {:generation-id (generation-id g) :application-id (:application-id g)
-                               :phase :enrolled :owner (erlang/self) :ticket (erlang/make_ref)
+                               :phase :enrolled :owner (ec.runtime.process/self) :ticket (ec.runtime.process/make-ref)
                                :declared declared :declared-evidence native-declared
-                               :incarnation (sha256-hex (erlang/term_to_binary
+                               :incarnation (sha256-hex (ec.data.bytes/term-encode
                                   [(:application-id g) (:resource evidence) (:custody evidence)]))})]
      (store-roots!
       (fn [all]
@@ -174,7 +174,7 @@
    (let [old (get @roots (:cache-key previous))
          native (when old (native-journal! candidate (:journal old)))]
     (when-not (and old (= (generation-id previous) (:generation-id old)) (= :ready (:phase old))
-                   (= (erlang/self) (:owner old))
+                   (= (ec.runtime.process/self) (:owner old))
                    (= (:custody old) (:custody native)) (= (:lifetime old) (:lifetime native)))
      (refuse :queue-root-stale-custody))
     (when-not (= (:declared-evidence old) (native-declared! candidate (:declared old)))
@@ -188,7 +188,7 @@
       :already-inherited)
      (do
       (unpublished! candidate)
-      (let [next (assoc old :generation-id (generation-id candidate) :phase :enrolled :ticket (erlang/make_ref))]
+      (let [next (assoc old :generation-id (generation-id candidate) :phase :enrolled :ticket (ec.runtime.process/make-ref))]
        (store-roots!
         (fn [all]
          (when (contains? all (:cache-key candidate)) (refuse :queue-root-already-enrolled))
@@ -207,7 +207,7 @@
   (fn []
    (let [key (:cache-key g) row (get @roots key)]
     (when-not (and row (= (generation-id g) (:generation-id row))
-                   (= (erlang/self) (:owner row)) (= :enrolled (:phase row)))
+                   (= (ec.runtime.process/self) (:owner row)) (= :enrolled (:phase row)))
      (refuse :queue-root-initializer-phase-conflict))
     (native-journal! g (:journal row))
     (store-roots! (fn [all]
@@ -224,7 +224,7 @@
   (fn []
    (let [key (:cache-key g) row (get @roots key) runtime (:runtime @(:state g))]
     (when-not (and row (= (generation-id g) (:generation-id row))
-                   (= (erlang/self) (:owner row)) (= :entered (:phase row))
+                   (= (ec.runtime.process/self) (:owner row)) (= :entered (:phase row))
                    (or (nil? runtime) (= (:owner row) (:owner runtime))))
      (refuse :queue-root-initializer-phase-conflict))
     (native-journal! g (:journal row))
@@ -243,7 +243,7 @@
   (fn []
    (let [key (:cache-key g) row (get @roots key)]
     (when-not (and row (= (generation-id g) (:generation-id row))
-                   (= (erlang/self) (:owner row)) (= :enrolled (:phase row)))
+                   (= (ec.runtime.process/self) (:owner row)) (= :enrolled (:phase row)))
      (refuse :queue-root-custody-still-active))
     (native-journal! g (:journal row))
     (store-roots! (fn [all]
@@ -251,11 +251,11 @@
       (dissoc all key)))
     :revoked))))
 (defn- remember-native-retirement! [g row]
- (let [resource-key (erlang/term_to_binary (get-in row [:resource :handle]))
+ (let [resource-key (ec.data.bytes/term-encode (get-in row [:resource :handle]))
        receipt (generation/native-retirement-outcome g)
        note {:owner (:owner row) :application-id (:application-id row)
              :root (:root row) :path (:path row) :incarnation (:incarnation row)
-             :resource-key resource-key :graphs [(erlang/term_to_binary (:identity receipt))]}]
+             :resource-key resource-key :graphs [(ec.data.bytes/term-encode (:identity receipt))]}]
   (swap! retired-native-roots
    (fn [notes]
     (let [prior (get notes resource-key)]
@@ -333,7 +333,7 @@
  (select-keys row [:ticket :generation-id :application-id :owner :root :path
                    :resource :lifetime :custody :incarnation :declared-evidence]))
 (defn- phase-spec! [spec]
- (when-not (and (erlang/is_map spec) (not (erlang/is_map_key :__struct__ spec))
+ (when-not (and (ec.core.type/map? spec) (not (ec.core.map/has-key? :__struct__ spec))
                 (= #{:operation :phase} (set (keys spec)))
                 (= :additive-schema-expand-publication (:phase spec))
                 (string? (:operation spec))
@@ -366,12 +366,12 @@
    (let [validate (BeamLisp.Env/sdk_callable! "datom.migration-policy" "successor!" 2)
          _ (validate old raw)
          publication (generation/schema-publication-evidence! previous)
-         ticket (erlang/make_ref)
+         ticket (ec.runtime.process/make-ref)
          key (locked candidate
           (fn []
            (let [root (get @roots (:cache-key candidate)) prior (get @roots (:cache-key previous))
                  identity [:application-id :root :resource :lifetime :custody :incarnation :owner :declared-evidence]]
-            (when-not (and root prior (= (erlang/self) (:owner root) (:owner prior))
+            (when-not (and root prior (= (ec.runtime.process/self) (:owner root) (:owner prior))
                            (Process/alive? (:owner root)) (= :ready (:phase prior))
                            (contains? #{:entered :ready} (:phase root))
                            (= (select-keys root identity) (select-keys prior identity)))
@@ -427,7 +427,7 @@
   (fn []
    (let [root (get @roots (:cache-key g))
          _ (when-not (and root (= (generation-id g) (:generation-id root))
-                          (= :ready (:phase root)) (= (erlang/self) (:owner root))
+                          (= :ready (:phase root)) (= (ec.runtime.process/self) (:owner root))
                           (Process/alive? (:owner root)))
              (refuse :queue-root-phase-custodian-required))
          _ (when (succession-held? root) (refuse :queue-root-policy-succession-unconfirmed))
@@ -436,7 +436,7 @@
          _ (when-not (= (:declared-evidence root) (native-declared! g (:declared root)))
              (refuse :queue-root-stale-custody))
          receipt (phase-worker! worker (:owner root))
-         key [(:ticket root) (:operation spec)] ticket (erlang/make_ref)
+         key [(:ticket root) (:operation spec)] ticket (ec.runtime.process/make-ref)
          row {:ticket ticket :key key :root (phase-root-id root)
               :generation (generation-id g) :worker worker :worker-receipt receipt
               :spec spec :state :issued}]
@@ -453,7 +453,7 @@
   (when-not (and row root (= ticket (:ticket row)) (contains? states (:state row))
                  (= (generation-id g) (:generation row))
                  (= (phase-root-id root) (:root row)) (= :ready (:phase root))
-                 (= (erlang/self) (:worker row)) (Process/alive? (:owner root)))
+                 (= (ec.runtime.process/self) (:worker row)) (Process/alive? (:owner root)))
    (refuse :queue-root-schema-phase-authority-required))
   ;; Check ALL enrolled native Conn lifetimes/custody, not only journal path.
   (doseq [[id original] (:declared-evidence root)]
@@ -461,7 +461,7 @@
     (when-not (= (select-keys original [:resource :lifetime :custody])
                  (select-keys actual [:resource :lifetime :custody]))
      (refuse :queue-root-stale-custody))))
-  (when-not (= (:worker-receipt row) (phase-worker! (erlang/self) (:owner root)))
+  (when-not (= (:worker-receipt row) (phase-worker! (ec.runtime.process/self) (:owner root)))
    (refuse :queue-root-schema-phase-worker-changed)) row))
 (defn schema-phase-admission!
  "Native parked worker's read-only arming preflight. Selects an existing exact
@@ -487,7 +487,7 @@
    (fn []
     (when (succession-held? root) (refuse :queue-root-policy-succession-unconfirmed))
     (policy-publication-target! g root)
-    (if (= (erlang/self) (:owner root)) :original-custodian
+    (if (= (ec.runtime.process/self) (:owner root)) :original-custodian
      (let [selector (Process/get SCHEMA-PHASE)]
       (when-not (and (vector? selector) (= 2 (count selector)))
        (refuse :queue-root-schema-phase-authority-required))
@@ -499,7 +499,7 @@
   releases a phase/reservation. The action does not issue authority."
  [g spec ticket action]
  (origin-free!) (phase-spec! spec) (generation/attested-prepared! g)
- (when-not (and (erlang/is_reference ticket) (erlang/is_function action 0)
+ (when-not (and (ec.runtime.process/ref? ticket) (ec.core.type/fn? action 0)
                 (nil? (Process/get SCHEMA-PHASE)))
   (refuse :queue-root-schema-phase-authority-required))
  (let [root (get @roots (:cache-key g)) key [(:ticket root) (:operation spec)]]
@@ -534,7 +534,7 @@
   (fn []
    (let [root (get @roots (:cache-key candidate))
          row (last (get @schema-successions (succession-key root)))]
-    (when-not (and root (= (erlang/self) (:owner root)) (Process/alive? (:owner root))
+    (when-not (and root (= (ec.runtime.process/self) (:owner root)) (Process/alive? (:owner root))
                    (= :issued (:state row)) (= (:cache-key candidate) (:candidate row))
                    (= (:cache-key previous) (:previous row)) (= publication (:publication row)))
      (refuse :queue-root-policy-succession-required))
@@ -594,11 +594,11 @@
                      (and (= (:resource actual) (:resource row))
                           (= (:lifetime actual) (:lifetime row))
                           (= (:custody actual) (:custody row))
-                          (= (erlang/self) (:owner row))
+                          (= (ec.runtime.process/self) (:owner row))
                           (contains? #{:enrolled :entered :ready} (:phase row)))) @roots)
        identities (set (map #(select-keys (second %) [:application-id :root :path :resource :lifetime :custody :owner :incarnation]) candidates))]
   (when-not (and (= 1 (count identities)) (= :open @(:lifetime actual))
-                 (= (erlang/self) (get-in actual [:custody :owner]))
+                 (= (ec.runtime.process/self) (get-in actual [:custody :owner]))
                  (nil? (get-in actual [:custody :origin])) (nil? (:creator actual)))
    (refuse :native-command-root-custody-required))
   (assoc (first identities) :declared-evidence (:declared-evidence (second (first candidates))))))
@@ -608,13 +608,13 @@
  ;; flags, names, path equality or caller-supplied prior-VM objects.
  (BeamLisp.Env/assert_native_framework_execution!) (origin-free!)
  (let [actual (conn/creation-evidence! connection)
-       key (erlang/term_to_binary (get-in actual [:resource :handle]))
+       key (ec.data.bytes/term-encode (get-in actual [:resource :handle]))
        note (get @retired-native-roots key)]
-  (when-not (and note (= (erlang/self) (:owner note) (get-in actual [:custody :owner]))
+  (when-not (and note (= (ec.runtime.process/self) (:owner note) (get-in actual [:custody :owner]))
                  (nil? (:creator actual)) (nil? (get-in actual [:custody :origin]))
                  (= (:path note) (get-in actual [:resource :path]))
                  (= :open @(:lifetime actual)) (seq (:graphs note))
-                 (not-any? #(= key (erlang/term_to_binary (get-in (second %) [:resource :handle]))) @roots)
+                 (not-any? #(= key (ec.data.bytes/term-encode (get-in (second %) [:resource :handle]))) @roots)
                  (not-any? #(= (:incarnation note) (get-in (second %) [:root :incarnation])) @schema-phases)
                  (not (contains? @schema-successions [(:application-id note) (:incarnation note)])))
    (refuse :queue-root-known-native-retirement-required)) note))

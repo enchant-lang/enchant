@@ -10,7 +10,7 @@
 
 (defn- reads [] (elem (erlang/trace_info uncached :call_count) 1))
 
-(defn- scratch [] (Path/join (System/tmp_dir!) (str "bl-sdk-file-digest-" (erlang/unique_integer (list :positive)))))
+(defn- scratch [] (Path/join (System/tmp_dir!) (str "bl-sdk-file-digest-" (ec.runtime.system/unique-id (list :positive)))))
 
 (deftest an-unsettled-file-is-hashed-every-time
  (let [root (scratch) path (Path/join root "artifact.beam")]

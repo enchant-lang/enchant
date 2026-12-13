@@ -54,7 +54,7 @@
    rather than the repo it lives in."
   [dir out]
   (let [done (atom false) token (BeamLisp.Env/capture)
-        owner (erlang/spawn (fn []
+        owner (ec.runtime.process/start (fn []
                               (BeamLisp.Env/bind token)
                               (BeamLisp/with_cwd dir
                                 (fn [] (reset! out (tools/conn))))
@@ -70,7 +70,7 @@
    rather than closed over: a spawned process resolves no test-file var."
   [dir out]
   (let [done (atom false) token (BeamLisp.Env/capture)
-        owner (erlang/spawn (fn []
+        owner (ec.runtime.process/start (fn []
                               (BeamLisp.Env/bind token)
                               (BeamLisp/with_cwd dir
                                 (fn [] (reset! out (server/state))))

@@ -42,7 +42,7 @@
   (is (= 4 (z3/pool-size)))
   (let [g good
         b buggy
-        parent (erlang/self)
+        parent (ec.runtime.process/self)
         verdict (fn [src] (get (tools/code-verify-handler {"source" src}) :verdict))
         ;; A COUNT of mismatches is not a counterexample. The first wrong answer each
         ;; worker sees is carried out with the question it was asked and the verdict it
@@ -51,7 +51,7 @@
         worker (fn [i]
                  (loop [n 0 bad 0 first-bad nil]
                    (if (= n 12)
-                     (erlang/send parent [:done i bad first-bad])
+                     (ec.runtime.process/send parent [:done i bad first-bad])
                      (let [h (try (verdict g) (catch e (str "ERR " (pr-str e))))
                            v (try (verdict b) (catch e (str "ERR " (pr-str e))))
                            h-bad (not= h "holds")
@@ -89,7 +89,7 @@
   (let [pids (z3pool/solvers)
         victim (first pids)]
     (is (= 4 (count pids)) "four solvers")
-    (erlang/exit victim :kill)
+    (ec.runtime.process/exit victim :kill)
     (is (until (fn [] (let [now (z3pool/solvers)]
                         (and (= 4 (count now))
                              (not (some (fn [p] (= p victim)) now))))))

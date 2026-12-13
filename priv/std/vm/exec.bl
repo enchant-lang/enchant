@@ -28,19 +28,19 @@
 ;; belong to the sequencer, not waiting callers: submitted effectful work drains
 ;; even if its caller dies. Sequencer death clears every outstanding ticket.
 (defn- live-order [order tickets]
-  (let [head (erlang/apply :queue :peek (list order))]
+  (let [head (ec.runtime.invoke/apply :queue :peek (list order))]
     (if (or (= :empty head) (contains? tickets (elem head 1)))
       order
-      (live-order (erlang/apply :queue :drop (list order)) tickets))))
+      (live-order (ec.runtime.invoke/apply :queue :drop (list order)) tickets))))
 
 (defn- publish [st]
   (let [tickets (:tickets st)
         order (live-order (:order st) tickets)
-        head (erlang/apply :queue :peek (list order))
+        head (ec.runtime.invoke/apply :queue :peek (list order))
         frame (if (:uncertain? st)
                 {:argv (to-list ["recovering progress"]) :since_ms nil :cwd nil}
                 (when (not= :empty head) (:frame (get tickets (elem head 1)))))]
-    (erlang/apply :ets :insert
+    (ec.runtime.invoke/apply :ets :insert
       (list TABLE (tuple :state {:busy frame :queued (+ (count tickets) (if (:uncertain? st) 1 0))
                                 :complete? (not (:uncertain? st))})))
     (assoc st :order order)))
@@ -50,30 +50,30 @@
 
 (defserver progress
   (init [_]
-    (erlang/apply :ets :new
+    (ec.runtime.invoke/apply :ets :new
       (list TABLE (to-list [:set :protected :named_table (tuple :read_concurrency true)])))
-    (ok (publish {:owner nil :owner-ref nil :uncertain? (some? (Process/whereis OWNER)) :tickets {} :order (erlang/apply :queue :new (list))})))
+    (ok (publish {:owner nil :owner-ref nil :uncertain? (some? (Process/whereis OWNER)) :tickets {} :order (ec.runtime.invoke/apply :queue :new (list))})))
   (handle-call [:attach pid] [from st]
     (if (= pid (:owner st))
       (reply :ok st)
-      (let [generation (erlang/monitor :process pid)
+      (let [generation (ec.runtime.process/watch :process pid)
             uncertain? (not= pid (elem from 0))]
-        (when (:owner-ref st) (erlang/demonitor (:owner-ref st) (list :flush)))
+        (when (:owner-ref st) (ec.runtime.process/unwatch (:owner-ref st) (list :flush)))
         ;; A fresh observer cannot infer that an existing sequencer is idle.
         ;; Its FIFO barrier passes only after previously accepted work drains.
         (when uncertain?
-          (GenServer/cast pid [:tracker-generation generation (erlang/self)]))
+          (GenServer/cast pid [:tracker-generation generation (ec.runtime.process/self)]))
         (reply :ok (publish {:owner pid :owner-ref generation :uncertain? uncertain?
-                             :tickets {} :order (erlang/apply :queue :new (list))})))))
+                             :tickets {} :order (ec.runtime.invoke/apply :queue :new (list))})))))
   (handle-call [:submit owner kind thunk frame] [from st]
     (if (= owner (:owner st))
-      (let [ref (erlang/make_ref)
+      (let [ref (ec.runtime.process/make-ref)
             next (publish (assoc st :tickets (assoc (:tickets st) ref {:frame frame :from from})
-                                   :order (erlang/apply :queue :in (list ref (:order st)))))]
+                                   :order (ec.runtime.invoke/apply :queue :in (list ref (:order st)))))]
         ;; Forward the original reply address. The tracker never waits for user
         ;; work; the sequencer requests asynchronous retirement before replying.
         ;; Status may briefly retain a completed ticket until that cast is handled.
-        (erlang/send owner (tuple :"$gen_call" from [kind ref thunk]))
+        (ec.runtime.process/send owner (tuple :"$gen_call" from [kind ref thunk]))
         (noreply next))
       (reply {:error "sequencer changed before submission"} st)))
   (handle-call [:leave ref] [_from st]
@@ -89,13 +89,13 @@
       (do
         (doseq [ticket (vals (:tickets st))]
           (GenServer/reply (:from ticket) {:error "sequencer stopped; accepted work may have run" :outcome :unknown}))
-        (noreply (publish {:owner nil :owner-ref nil :tickets {} :order (erlang/apply :queue :new (list))})))
+        (noreply (publish {:owner nil :owner-ref nil :tickets {} :order (ec.runtime.invoke/apply :queue :new (list))})))
       (noreply st))))
 
 (defn- progress-pid []
   (or (Process/whereis PROGRESS)
       (let [p (try (core/start progress nil {:name PROGRESS}) (catch _ nil))]
-        (if (erlang/is_pid p) p (Process/whereis PROGRESS)))))
+        (if (ec.runtime.process/process? p) p (Process/whereis PROGRESS)))))
 
 (defn- unavailable-state []
   (if (Process/whereis OWNER)
@@ -109,18 +109,18 @@
    passes; :complete? distinguishes that state. A cold observation starts nothing."
   []
   (try
-    (let [rows (erlang/apply :ets :lookup (list TABLE :state))]
+    (let [rows (ec.runtime.invoke/apply :ets :lookup (list TABLE :state))]
       (if (empty? rows) (unavailable-state) (elem (first rows) 1)))
     (catch _ (unavailable-state))))
 
 (defn- submit [owner kind label thunk]
-  (when (= owner (erlang/self))
+  (when (= owner (ec.runtime.process/self))
     (throw (ex-info "sequencer submission cannot wait on itself" {:kind :invalid-config})))
   (try
     (let [tracker (progress-pid)]
       (call tracker [:attach owner])
       (call tracker [:submit owner kind thunk
-                     {:since_ms (erlang/system_time :millisecond)
+                     {:since_ms (ec.core.time/system-time :millisecond)
                       :argv (to-list [label]) :cwd (BeamLisp/cwd)}] :infinity))
     (catch _ {:error "progress observer unavailable; accepted work may still drain"
               :outcome :unknown})))
@@ -137,11 +137,11 @@
 
 (defserver seq
   (init [_]
-    (call (progress-pid) [:attach (erlang/self)])
+    (call (progress-pid) [:attach (ec.runtime.process/self)])
     (ok {}))
 
   (handle-cast [:tracker-generation generation tracker] [st]
-    (GenServer/cast tracker [:tracker-ready generation (erlang/self)])
+    (GenServer/cast tracker [:tracker-ready generation (ec.runtime.process/self)])
     (noreply st))
 
   ;; a reload commit: run on this mailbox so it never interleaves with a
@@ -154,16 +154,16 @@
   ;; happen in the process that PRINTS — this one — which is why it lives here.
   (handle-call [:run-capture ticket thunk] [_from st]
     (try
-      (let [io (elem (erlang/apply :"Elixir.StringIO" :open (list "")) 1)
-            prev (erlang/group_leader)]
+      (let [io (elem (ec.runtime.invoke/apply :"Elixir.StringIO" :open (list "")) 1)
+            prev (ec.runtime.process/io-leader)]
         (try
-          (erlang/group_leader io (erlang/self))
+          (ec.runtime.process/io-leader io (ec.runtime.process/self))
           (let [result (run-guarded thunk)
-                output (elem (erlang/apply :"Elixir.StringIO" :contents (list io)) 1)]
+                output (elem (ec.runtime.invoke/apply :"Elixir.StringIO" :contents (list io)) 1)]
             (reply {:result result :output output} st))
           (finally
-            (erlang/group_leader prev (erlang/self))
-            (erlang/apply :"Elixir.StringIO" :close (list io)))))
+            (ec.runtime.process/io-leader prev (ec.runtime.process/self))
+            (ec.runtime.invoke/apply :"Elixir.StringIO" :close (list io)))))
       (finally (retire ticket)))))
 
 (defn- run-guarded [thunk]
@@ -177,13 +177,13 @@
   []
   (or (Process/whereis OWNER)
       (let [p (try (core/start seq nil {:name OWNER}) (catch _ nil))]
-        (if (erlang/is_pid p) p (Process/whereis OWNER)))))
+        (if (ec.runtime.process/process? p) p (Process/whereis OWNER)))))
 
 (defn- conveyed [thunk]
   ;; Capture at submission, never at sequencer startup. Env restores the worker's
   ;; registered scopes in finally, so one request cannot retain another's sink.
   (let [action (env/convey (fn [_] (thunk)))]
-    (fn [] (erlang/apply action (list nil)))))
+    (fn [] (ec.runtime.invoke/apply action (list nil)))))
 
 (defn run-reload
   "Run `thunk` on the sequencer — the turn a dashboard intent also takes — so a

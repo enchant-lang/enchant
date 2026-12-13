@@ -22,6 +22,13 @@
 ;   event   → :assign mutates locals (re-render now) | :intent authorizes then
 ;             transacts shared (DOES NOT render; the commit path re-renders)
 ;
+; A view that throws never ends the session. Every projection goes through
+; `project`: a render that raises keeps the last tree the viewer holds, tells
+; the page [:fault phase] (a category, never the exception's text), and emits
+; :live.view/failed. The next render that succeeds clears it with [:fault nil].
+; Locals the failing event set are kept, so the viewer can undo the gesture
+; (clear the field) and the page draws again.
+;
 ; The inversion that is the concurrency model: a LOCAL mutation renders here;
 ; a FACT mutation renders everywhere, through the log. So N viewers converge
 ; on one committed fact, and a dropped patch is replayable from the basis.
@@ -45,7 +52,8 @@
             [datom.attr-basis]
             [datom.attr-marks]
             [auth]
-            [loom.token :as t]))
+            [diagnostics :as diag]
+            [ui.token :as t]))
 
 ;; ── the event vocabulary (closed, refused by name) ──────────────────
 ;;
@@ -240,12 +248,47 @@
     (measure/phase :realize (t/realize tree))))
 
 (defn- push! [state msg]
-  (erlang/send (:sink state) msg)
+  (ec.runtime.process/send (:sink state) msg)
   state)
+
+;; ── a view that throws ──────────────────────────────────────────────
+
+(def fault-page
+  "What a first paint shows when the view raises before any good tree exists."
+  [:div {:data-live-fault ""} [:p "This page could not be drawn. Change what you just did, or reload."]])
+
+(defn- fault-why [e]
+  ;; for the opt-in dev tap only; never shipped to the page or the logs
+  (let [m (try (ex-message e) (catch _ nil))
+        s (if (string? m) m (pr-str e))]
+    (if (> (count s) 400) (str (subs s 0 400) "…") s)))
+
+(declare render-tracked)
+
+(defn- project
+  "Render, or say why not: [:ok tree tracked-state] or [:fault phase why]. The one guard
+   every projection passes through (mount, commit, attach, remount)."
+  [state phase]
+  (try (let [[tree tracked] (render-tracked state)] [:ok tree tracked])
+    (catch e
+      (diag/emit! :live.view/failed (merge {:live.view/phase phase} (diag/safe-error e)))
+      [:fault phase (fault-why e)])))
+
+(defn- faulted
+  "Keep the last good tree; tell the page once per change of phase."
+  [state r]
+  (let [phase (nth r 1)
+        st (if (= phase (:fault state)) state (push! state [:fault (name phase)]))]
+    (assoc st :fault phase :fault-why (nth r 2))))
+
+(defn- recovered [state]
+  (if (some? (:fault state))
+    (dissoc (push! state [:fault nil]) :fault :fault-why)
+    state))
 
 ;; ── the stylesheet keeps up with the tree ───────────────────────────
 ;;
-;; A view registers its classes in the render process's sheet (loom.token/sx);
+;; A view registers its classes in the render process's sheet (ui.token/sx);
 ;; the page's <style> holds what the app's WARM renders reached. A patch ships
 ;; class NAMES, so a render that reaches a class the warm never did — a route
 ;; the warm list omits, a state no fixture showed — would paint unstyled. The
@@ -291,7 +334,7 @@
 ;; caused it (nil for an observed commit). The socket never knows who reads
 ;; the tap — a dashboard, a timeline, a test recorder. Without :tap this is a
 ;; no-op, so a production socket pays nothing.
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 
 (defn- basis-of [state]
   (try (datom.db/basis-t (datom/db (:shared state))) (catch _ nil)))
@@ -387,7 +430,7 @@
                                                                    (> (datom.attr-basis/basis-t-for s a bt1) bt0)))
                                                             desired)))]
                                       (when missed?
-                                        (erlang/send (erlang/self) [:datom/changed bt1 #{}])))))))))
+                                        (ec.runtime.process/send (ec.runtime.process/self) [:datom/changed bt1 #{}])))))))))
                         (assoc subs sid desired)))))
                 {}
                 conns)]
@@ -445,7 +488,7 @@
                       :shipped (or (:shipped handoff) #{})
                       :base (:base handoff)}
                      (when (some? sink)
-                       {:sink-mon (erlang/monitor :process sink)}))
+                       {:sink-mon (ec.runtime.process/watch :process sink)}))
         state2 (apply-read-subs state (:reads handoff) (:bases handoff))
         state3 (push! state2 (hydrate-frame (:text-layout handoff)))]
     (tap! state3 {:kind :mount :ops [] :tree tree
@@ -460,10 +503,13 @@
   (let [sink (:sink opts)
         state (merge {:locals {} :attached? true} opts
                      (when (some? sink)
-                       {:sink-mon (erlang/monitor :process sink)}))
+                       {:sink-mon (ec.runtime.process/watch :process sink)}))
         t0 (now-us)
-        [tree state1] (render-tracked state)
-        state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))]
+        r (project state :mount)
+        state1 (if (= :ok (first r)) (nth r 2) state)
+        tree (if (= :ok (first r)) (second r) fault-page)
+        state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))
+        state2 (if (= :ok (first r)) state2 (faulted state2 r))]
     (tap! state2 {:kind :mount :ops [] :tree tree
                   :ms (/ (- (now-us) t0) 1000.0)})))
 
@@ -477,8 +523,11 @@
   (if (not (get state :attached? true))
     state
     (let [t0 (now-us)
-          [tree state1] (render-tracked state)
-          state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))]
+          r (project state :remount)
+          state1 (if (= :ok (first r)) (nth r 2) state)
+          tree (if (= :ok (first r)) (second r) (or (:tree state) fault-page))
+          state2 (push! (ship-css! (assoc state1 :tree tree)) (mount-frame tree))
+          state2 (if (= :ok (first r)) (recovered state2) (faulted state2 r))]
       (tap! state2 {:kind :mount :ops [] :tree tree
                     :ms (/ (- (now-us) t0) 1000.0)}))))
 
@@ -495,7 +544,7 @@
     (let [ms (or (:resume-ms state) DEFAULT-RESUME-MS)]
       (assoc state
              :attached? false :sink nil :sink-mon nil
-             :grace (erlang/send_after ms (erlang/self) (tuple :live/expire))))
+             :grace (ec.runtime.timer/send-after ms (ec.runtime.process/self) (tuple :live/expire))))
     state))
 
 (defn attach
@@ -511,12 +560,15 @@
   [state sink me & [mounted?]]
   (if (not= me (:me state))
     [:denied state]
-    (let [state (if-let [ref (:sink-mon state)] (do (erlang/demonitor ref) state) state)
-          state (if-let [g (:grace state)] (do (erlang/cancel_timer g) state) state)
+    (let [state (if-let [ref (:sink-mon state)] (do (ec.runtime.process/unwatch ref) state) state)
+          state (if-let [g (:grace state)] (do (ec.runtime.timer/cancel g) state) state)
           state (assoc state :attached? true :sink sink :grace nil
-                             :sink-mon (erlang/monitor :process sink))
-          [next state1] (render-tracked state)
-          ops (measure/phase :diff (diff/diff (:tree state1) next))
+                             :sink-mon (ec.runtime.process/watch :process sink))
+          r (project state :attach)
+          state1 (if (= :ok (first r)) (nth r 2) state)
+          next (if (= :ok (first r)) (second r) (or (:tree state) fault-page))
+          ops (measure/phase :diff (diff/diff (:tree state) next))
+          state1 (if (= :ok (first r)) (recovered state1) (faulted state1 r))
           ;; No initial delivery is known: do not reuse the old transport's
           ;; style receipt any more than its supposed client tree.
           state2 (measure/phase :styles
@@ -532,9 +584,9 @@
   "This process's messages as a list. `erlang/process_info` answers the raw
    Erlang 2-tuple `{:messages, [...]}`, so the list is its SECOND element."
   []
-  (let [r (erlang/process_info (erlang/self) :messages)]
-    (if (and (erlang/is_tuple r) (= :messages (erlang/element 1 r)))
-      (erlang/element 2 r)
+  (let [r (ec.runtime.process/info (ec.runtime.process/self) :messages)]
+    (if (and (ec.core.type/tuple? r) (= :messages (ec.core.tuple/element-at-1 1 r)))
+      (ec.core.tuple/element-at-1 2 r)
       [])))
 
 (defn- msg-head
@@ -543,7 +595,7 @@
    in-process callers may hand over a vector — accept both."
   [m]
   (cond
-    (erlang/is_tuple m) (erlang/element 1 m)
+    (ec.core.type/tuple? m) (ec.core.tuple/element-at-1 1 m)
     (seqish? m) (first m)
     :else nil))
 
@@ -556,8 +608,8 @@
    unwrap too — a peek that reads the raw message finds no event, so every
    keystroke renders, which is exactly the bug this helper exists to prevent."
   [m]
-  (if (and (erlang/is_tuple m) (= :"$gen_cast" (erlang/element 1 m)))
-    (erlang/element 2 m)
+  (if (and (ec.core.type/tuple? m) (= :"$gen_cast" (ec.core.tuple/element-at-1 1 m)))
+    (ec.core.tuple/element-at-1 2 m)
     m))
 
 (defn- projection-message [m]
@@ -567,7 +619,7 @@
       (= head :"$gen_cast")
         (let [body (cast-body m)]
           (if (= :event (msg-head body))
-            (let [ev (normalize-event (erlang/element 2 body))]
+            (let [ev (normalize-event (ec.core.tuple/element-at-1 2 body))]
               ;; Compound gestures may write, refuse, or read locals. Treat the
               ;; whole gesture as a barrier instead of peeking into its steps.
               (if (event-term? ev) ev [:barrier]))
@@ -624,12 +676,16 @@
           (and coalesce? (projection-queued? [:commit])))
     state
     (let [t0 (now-us)
-          [next state1] (render-tracked state)
-          ops (measure/phase :diff (diff/diff (:tree state1) next))
-          ms (/ (- (now-us) t0) 1000.0)
-          state2 (measure/phase :styles (ship-css! (assoc state1 :tree next)))]
-      (when (seq ops) (push! state2 [:patch ops]))
-      (tap! state2 {:kind :commit :ops (into [] ops) :tree next :ms ms})))))
+          r (project state :commit)]
+      (if (= :fault (first r))
+        (tap! (faulted state r) {:kind :fault :ops [] :tree (:tree state) :why (nth r 2)
+                                 :ms (/ (- (now-us) t0) 1000.0)})
+        (let [next (second r)
+              ops (measure/phase :diff (diff/diff (:tree state) next))
+              ms (/ (- (now-us) t0) 1000.0)
+              state2 (measure/phase :styles (ship-css! (assoc (recovered (nth r 2)) :tree next)))]
+          (when (seq ops) (push! state2 [:patch ops]))
+          (tap! state2 {:kind :commit :ops (into [] ops) :tree next :ms ms})))))))
 
 (defn settle
  "An ordered transport barrier, with the current projection before its reply.
@@ -661,7 +717,7 @@
       (auth/authorize (:root auth-info) (:token auth-info)
                       (auth/context
                         {:facts (into [["operation" (name op)]
-                                       ["time" {:date (erlang/system_time :second)}]]
+                                       ["time" {:date (ec.core.time/system-time :second)}]]
                                       (or (:facts auth-info) []))
                          :checks (or (:checks auth-info) [])
                          :policies (or (:policies auth-info) [(auth/allow [])])}))))
@@ -762,7 +818,7 @@
                   (nil? out) {:ok state :committed false}
                   ;; Direct writers already applied their action or verified its
                   ;; receipt. JSON cannot forge a tuple for this selected world.
-                  (and (erlang/is_tuple out) (= 2 (erlang/tuple_size out))
+                  (and (ec.core.type/tuple? out) (= 2 (ec.core.tuple/size out))
                        (= :live.socket/completed (elem out 0)))
                   (do
                     (when-not (= conn (elem out 1))
@@ -944,7 +1000,9 @@
                  st (if key (push! st [:ack key]) st)]
              (if (:committed result) st (on-commit st false)))))
 
-     :else (throw (str "live: unknown event " (pr-str ev)))))
+     ;; a term outside the vocabulary is refused, never fatal: it arrives
+     ;; from the wire, and a session must not end because a page sent junk
+     :else (assoc (push! state [:denied (str "Not an event this page knows: " (pr-str ev))]) :denied-last true)))
 
 ;; ── session conn: the per-socket in-memory world ────────────────────
 

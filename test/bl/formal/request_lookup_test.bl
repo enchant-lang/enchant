@@ -5,7 +5,7 @@
            [formal.retained-composition :as composition] [formal.question-graph :as qg]))
 
 (defn- counted [function name arity action]
- (let [module (elem (erlang/fun_info function :module) 1) pattern (tuple module name arity)]
+ (let [module (elem (ec.runtime.invoke/function-info function :module) 1) pattern (tuple module name arity)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try (let [result (action) calls (elem (erlang/trace_info pattern :call_count) 1)] {:result result :calls calls})
    (finally (erlang/trace_pattern pattern false (list :local :call_count))))))
@@ -27,7 +27,7 @@
  (vec (distinct (mapcat (fn [entry]
                          (keep (fn [[tag name]]
                                  (when (= "keyword" tag)
-                                  (try (erlang/binary_to_existing_atom name :utf8) nil (catch _ name))))
+                                  (try (ec.data.convert/string-to-existing-atom name :utf8) nil (catch _ name))))
                                (get-in entry ["packet" "nodes"]))) (get corpus "rows")))))
 (when (seq missing-protocol-names)
  (throw (ex-info (str "Outer packet vocabulary is not loaded: " missing-protocol-names) {:missing missing-protocol-names})))

@@ -129,7 +129,7 @@
       (swap! hauls conj room)
       (cond
         (and (= 1 n) (= :kill (:demo/mode job)))
-          (do (reset! first-worker (erlang/self))
+          (do (reset! first-worker (ec.runtime.process/self))
               (wait-until (fn [] false) 20000))     ; wait to be KILLED mid-flight
         (and (= 1 n) (= :slow (:demo/mode job)))
           (Process/sleep 1600))                      ; outlive the lease, then report
@@ -166,7 +166,7 @@
   (check! (wait-until (fn [] (some? @first-worker)) 5000)
           "the first worker started and published its pid" {})
   (say "the first worker is" @first-worker)
-  (erlang/exit @first-worker :kill)
+  (ec.runtime.process/exit @first-worker :kill)
   (Process/sleep 100)
   (say "the store, right after the kill" (queue/stats :lifeline))
   (check! (= :running (:job/state (job-of :lifeline (:db/id j))))

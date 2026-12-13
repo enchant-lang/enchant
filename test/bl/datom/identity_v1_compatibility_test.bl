@@ -13,7 +13,7 @@
   "map-and-set" {:flags #{:read :write} :active false :optional nil}})
 
 (def context {:tenant "synthetic" :items (list 1 [2 9007199254740994])})
-(def key (erlang/list_to_binary (to-list (range 32))))
+(def key (ec.data.bytes/from-iolist (to-list (range 32))))
 (def key-id "synthetic-fixture-key")
 (def plain "Datom identity v1 compatibility fixture")
 

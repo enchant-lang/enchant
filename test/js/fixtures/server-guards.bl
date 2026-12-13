@@ -37,8 +37,8 @@
  (check (= 'provider/perform (symbol "provider/perform")) "compiled core lost a qualified symbol name")
  (check (= 'provider/perform (symbol 'provider/perform)) "compiled core changed an existing symbol")
  (check (= (symbol "provider" "perform") (symbol "provider/perform")) "symbol constructors disagree")
- (let [a (erlang/make_ref) b (erlang/make_ref)]
-  (check (erlang/is_reference a) "missing native reference identity")
+ (let [a (ec.runtime.process/make-ref) b (ec.runtime.process/make-ref)]
+  (check (ec.runtime.process/ref? a) "missing native reference identity")
   (check (not (identical? a b)) "reference identities collided")
   (check (= [nil false :missing {:a 1}]
             [(get-in {:a {:b nil}} [:a :b] :missing)

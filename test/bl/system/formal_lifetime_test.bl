@@ -6,10 +6,10 @@
            [formal.query :as q] [formal.logic :as logic] [bl.json :as json]))
 
 (defn- until [pred]
- (let [deadline (+ (erlang/monotonic_time :millisecond) 3000)]
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 3000)]
   (loop []
    (if (pred) true
-    (if (>= (erlang/monotonic_time :millisecond) deadline) false
+    (if (>= (ec.core.time/monotonic-time :millisecond) deadline) false
      (do (Process/sleep 10) (recur)))))))
 (defn- os-alive? [pid] (File/exists? (str "/proc/" pid)))
 (defn- force-stop [session]
@@ -17,7 +17,7 @@
 (defn- outcome [f]
  (try {:value (f)} (catch error {:exception-kind __EXCEPTION_KIND__ :error error :data (ex-data error)})))
 (defn- with-fixture [mode f]
- (let [dir (Path/join (System/tmp_dir!) (str "bl-formal-lifetime-" (erlang/unique_integer (list :positive))))
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-formal-lifetime-" (ec.runtime.system/unique-id (list :positive))))
        worker (Path/join dir mode)
        python (System/find_executable "python3")]
   (when-not python (throw (ex-info "formal lifetime fixture requires Python 3" {})))
@@ -32,11 +32,11 @@
    (finally (File/rm_rf! dir)))))
 
 (deftest exactly-one-complete-uncompressed-etf-term-is-required
- (let [valid (erlang/term_to_binary (tuple :hello))
-       trailing (erlang/iolist_to_binary (list valid "unconsumed"))]
+ (let [valid (ec.data.bytes/term-encode (tuple :hello))
+       trailing (ec.data.bytes/from-iolist (list valid "unconsumed"))]
   (is (= (tuple :hello) (backend/decode-frame valid)))
-  (doseq [bytes ["" "x" (erlang/list_to_binary (list 131 255)) trailing
-                 (erlang/term_to_binary (String/duplicate "x" 4000) (list :compressed))
+  (doseq [bytes ["" "x" (ec.data.bytes/from-iolist (list 131 255)) trailing
+                 (ec.data.bytes/term-encode (String/duplicate "x" 4000) (list :compressed))
                  (String/duplicate "x" 1048577)]]
    (let [result (outcome #(backend/decode-frame bytes))]
     (is (= :invalid-frame (get-in result [:data :kind])) (pr-str result))))))
@@ -124,11 +124,11 @@
 
 (deftest borrower-death-while-idle-retires-either-real-native-worker
  (doseq [engine [:z3 :oxiz]]
-  (let [parent (erlang/self)
-        borrower (erlang/spawn
+  (let [parent (ec.runtime.process/self)
+        borrower (ec.runtime.process/start
                    (fn [] (backend/with-session {:backend engine}
                      (fn [session]
-                      (erlang/send parent [:idle session])
+                      (ec.runtime.process/send parent [:idle session])
                       (receive :finish :ok (after 5000 :abandoned))))))
         session (receive [:idle value] value (after 3000 nil))]
    (try
@@ -141,16 +141,16 @@
 (deftest borrower-death-during-a-pending-exchange-closes-the-port
  (with-fixture "query-hang"
   (fn [opts recorded]
-   (let [parent (erlang/self)
-         borrower (erlang/spawn
+   (let [parent (ec.runtime.process/self)
+         borrower (ec.runtime.process/start
                     (fn [] (backend/with-session opts
                       (fn [session]
-                       (erlang/send parent [:started session])
+                       (ec.runtime.process/send parent [:started session])
                        (receive :go (backend/scope! session [] [] []) (after 3000 :abandoned))))))
          session (receive [:started value] value (after 3000 nil))]
     (try
      (is (some? session))
-     (erlang/send borrower :go)
+     (ec.runtime.process/send borrower :go)
      (is (until #(= 2 (get (recorded) "packets"))))
      (Process/exit borrower :kill)
      (is (until #(not (Process/alive? (:pid session)))))

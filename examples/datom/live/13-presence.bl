@@ -48,7 +48,7 @@
   ; a viewer process joins the document's presence group and holds it open
   (spawn
     (fn []
-      (pg/join :presence doc-topic (erlang/self))
+      (pg/join :presence doc-topic (ec.runtime.process/self))
       ; also subscribe to the DATA feed, to prove the two coexist
       (datom/listen! conn {:attrs #{:doc/body}})
       (receive
@@ -80,14 +80,14 @@
                                (datom/db conn)))))
 
 ; a viewer leaves — presence updates itself, no datom involved
-(erlang/send bob :leave)
+(ec.runtime.process/send bob :leave)
 (Process/sleep 100)
 (println (str "  after bob closes the tab: " (who-is-here "doc:42")
               "   (presence shrank — no write, no log entry)"))
 
 ; and if a viewer's process simply DIES, presence still updates: membership
 ; is tied to the process, not to a fact someone must remember to retract.
-(erlang/exit alice :kill)
+(ec.runtime.process/exit alice :kill)
 (Process/sleep 100)
 (println (str "  after alice's process crashes: " (who-is-here "doc:42")
               "   (gone automatically — ephemeral state, not a durable fact)"))

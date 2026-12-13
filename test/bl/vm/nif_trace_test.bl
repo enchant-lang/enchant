@@ -16,14 +16,14 @@
 
 (defn- tmp-path []
   (str "/tmp/nif-trace-test-"
-       (erlang/apply :erlang :unique_integer (list (list :positive)))
+       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive)))
        ".log"))
 
 (defn- read-file [path]
-  (elem (erlang/apply :file :read_file (list (erlang/binary_to_list path))) 1))
+  (elem (ec.runtime.invoke/apply :file :read_file (list (ec.data.bytes/to-list path))) 1))
 
 (defn- contains-bytes? [haystack needle]
-  (not (= :nomatch (erlang/apply :binary :match (list haystack needle)))))
+  (not (= :nomatch (ec.runtime.invoke/apply :binary :match (list haystack needle)))))
 
 (deftest records-the-calls-the-module-makes
   (testing "a recording names each traced call by function/arity"
@@ -50,8 +50,8 @@
       (nt/stop rec)
       (let [txt (read-file path)
             ; three create/1 lines survive the close round-trip
-            lines (erlang/apply :binary :matches (list txt "create/1"))]
-        (is (erlang/>= (count lines) 3)
+            lines (ec.runtime.invoke/apply :binary :matches (list txt "create/1"))]
+        (is (ec.core.compare/>= (count lines) 3)
             "all three create/1 calls made before stop are recorded")))))
 
 (deftest env-entry-is-inert-when-unset

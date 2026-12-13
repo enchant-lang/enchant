@@ -2,8 +2,8 @@
 (ns namespace-incremental-integration-test (:require [build-plan :as bp]))
 
 (defn- fixture [f]
-  (let [dir (str (System/tmp_dir!) "/bl-demand-integration-" (erlang/unique_integer (list :positive)))
-        prefix (str "demandintegration" (erlang/unique_integer (list :positive)))]
+  (let [dir (str (System/tmp_dir!) "/bl-demand-integration-" (ec.runtime.system/unique-id (list :positive)))
+        prefix (str "demandintegration" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! dir)
     (try (BeamLisp.Loader/with_ambient_dirs (list dir) (fn [] (f dir prefix)))
       (finally (File/rm_rf! dir)))))
@@ -89,9 +89,9 @@
               beams (BeamLisp.AOT/compile_source src (list (tuple :output_dir out)))
               mod (BeamLisp.Link/module_for consumer)]
           (is (seq beams))
-          (erlang/apply mod :__bl_init__ (list))
+          (ec.runtime.invoke/apply mod :__bl_init__ (list))
           (is (not (File/exists? flag)))
-          (is (= 9 (erlang/apply mod :result (list))))
+          (is (= 9 (ec.runtime.invoke/apply mod :result (list))))
           (is (= "ran" (File/read! flag))))))))
 
 (deftest macro-helper-and-foreign-helper-edits-invalidate-expanded-consumers

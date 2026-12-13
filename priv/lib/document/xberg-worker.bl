@@ -90,16 +90,16 @@
    for an app sitting in it). The explicit conversion is the difference between
    a loaded carrier and a refusal that looks like a missing file."
   [rt]
-  (erlang/apply :code :add_pathsa
-                (list (to-list (map (fn [d] (erlang/binary_to_list d)) (ebin-dirs rt)))))
+  (ec.runtime.invoke/apply :code :add_pathsa
+                (list (to-list (map (fn [d] (ec.data.bytes/to-list d)) (ebin-dirs rt)))))
   ;; `application:load/1`, NOT `ensure_all_started/1`: the carrier ships the
   ;; engine and its compile-time deps, and `jason`/`rustler` list `decimal` and
   ;; `eex` — apps the CARRIER does not hold and a drop's VM does not have on its
   ;; path. Asking to START the tree makes a loadable carrier fail on an app it
   ;; never calls. Loading is what `code:priv_dir(:xberg)` — and so the NIF
   ;; lookup — actually needs; the call is the proof.
-  (try (erlang/apply :application :load (list :xberg)) (catch _ :ok))
-  (if (erlang/== true (xb/available?))
+  (try (ec.runtime.invoke/apply :application :load (list :xberg)) (catch _ :ok))
+  (if (ec.core.compare/equivalent? true (xb/available?))
     :ok
     {:error (str "the carrier at " rt " loaded but the binding is not callable"
                  " (no libxberg_nif … .so under xberg/priv/native?)")}))
@@ -119,33 +119,33 @@
   (cond
     (keyword? k) (name k)
     (string? k) k
-    (erlang/is_atom k) (erlang/atom_to_binary k)
+    (ec.core.type/atom? k) (ec.data.convert/atom-to-string k)
     :else (str k)))
 
 (defn wire [v]
   (cond
     (nil? v) nil
-    (or (string? v) (number? v) (erlang/== true v) (erlang/== false v)) v
-    (erlang/is_tuple v)
-    (let [parts (into [] (map wire) (erlang/tuple_to_list v))]
-      (if (erlang/== 2 (erlang/tuple_size v))
+    (or (string? v) (number? v) (ec.core.compare/equivalent? true v) (ec.core.compare/equivalent? false v)) v
+    (ec.core.type/tuple? v)
+    (let [parts (into [] (map wire) (ec.core.tuple/to-list v))]
+      (if (ec.core.compare/equivalent? 2 (ec.core.tuple/size v))
         {:__enum__ parts}
         parts))
     (keyword? v) (name v)
     (map? v) (reduce (fn [acc k]
-                       (if (erlang/== "__struct__" (key-name k))
+                       (if (ec.core.compare/equivalent? "__struct__" (key-name k))
                          acc
                          (assoc acc (key-name k) (wire (get v k)))))
                      {} (keys v))
     ;; Elixir NIF structs are native maps, not Lisp maps. Stringifying them
     ;; drops nested chunk offsets and can leak inspected document bodies.
-    (erlang/is_map v)
+    (ec.core.type/map? v)
     (reduce (fn [acc pair]
-              (let [k (key-name (erlang/element 1 pair))]
+              (let [k (key-name (ec.core.tuple/element-at-1 1 pair))]
                 (if (= "__struct__" k) acc
-                  (assoc acc k (wire (erlang/element 2 pair))))))
+                  (assoc acc k (wire (ec.core.tuple/element-at-1 2 pair))))))
             {} (maps/to_list v))
-    (erlang/is_atom v) (erlang/atom_to_binary v)
+    (ec.core.type/atom? v) (ec.data.convert/atom-to-string v)
     (or (vector? v) (list? v) (set? v)) (into [] (map wire) (to-list v))
     :else (str v)))
 
@@ -180,7 +180,7 @@
 ;; ── the one behavior: read the document, say what the engine said ───────────
 
 (defn- positive-env [key fallback]
-  (try (let [n (erlang/binary_to_integer (or (System/get_env key) ""))]
+  (try (let [n (ec.data.convert/parse-integer (or (System/get_env key) ""))]
          (if (pos? n) n fallback))
        (catch _ fallback)))
 
@@ -268,7 +268,7 @@
                 (if (contains? loaded :error)
                   (werr :runtime (get loaded :error) {:runtime (get rt :ok)})
                   (let [reqm (get req :ok)]
-                    (if (erlang/== "caps" (str (get reqm :kind)))
+                    (if (ec.core.compare/equivalent? "caps" (str (get reqm :kind)))
                       (caps-response reqm)
                       (let [r (try (extract-request reqm)
                                    (catch e {:error {:xberg :call

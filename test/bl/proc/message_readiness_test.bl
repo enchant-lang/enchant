@@ -16,7 +16,7 @@
    (defn check-state [s] (and (erlang/is_map s) (erlang/is_integer (maps/get :orders s nil))
                             (erlang/is_integer (maps/get :gross-cents s nil))))"})
 (defn- with-graph [action]
- (let [graph (g/prepare! {:application-id (str "message-readiness-" (erlang/unique_integer (list :positive)))
+ (let [graph (g/prepare! {:application-id (str "message-readiness-" (ec.runtime.system/unique-id (list :positive)))
                          :native-modules #{"erlang" "maps" "SourceEffectObserverFixture"}
                          :stable-namespaces #{"datom.query.read-only"} :sources SOURCES})]
   (try
@@ -26,23 +26,23 @@
    (finally (g/retire! graph)))))
 (defn- reason [action] (try (action) nil (catch error (:reason (ex-data error)))))
 (defn- ready-calls [namespace action]
- (let [parent (erlang/self) token (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) token (ec.runtime.process/make-ref)
        tracer (spawn (fn [] (loop [count 0]
         (receive
          [:trace _ :call _ :ready-call] (recur (inc count))
-         [:finish seen] :when (= token seen) (erlang/send parent [:observed token count])
+         [:finish seen] :when (= token seen) (ec.runtime.process/send parent [:observed token count])
          _ (recur count)))))
        pattern (tuple :Elixir.BeamLisp.Loader :ensure_ready 1)]
   (is (= 1 (erlang/trace_pattern pattern
     (list (tuple (list namespace) (list) (list (tuple :message :ready-call)))) (list :local))))
-  (erlang/trace (erlang/self) true (list :call :arity :set_on_spawn (tuple :tracer tracer)))
+  (erlang/trace (ec.runtime.process/self) true (list :call :arity :set_on_spawn (tuple :tracer tracer)))
   (try
    (let [result (action) barrier (erlang/trace_delivered :all)]
     (receive [:trace_delivered :all seen] :when (= barrier seen) nil (after 5000 (throw :trace-timeout)))
-    (erlang/send tracer [:finish token])
+    (ec.runtime.process/send tracer [:finish token])
     {:result result :calls (receive [:observed seen count] :when (= token seen) count (after 5000 :trace-timeout))})
    (finally
-    (erlang/trace (erlang/self) false (list :call :arity :set_on_spawn))
+    (erlang/trace (ec.runtime.process/self) false (list :call :arity :set_on_spawn))
     (erlang/trace_pattern pattern false (list :local))
     (when (Process/alive? tracer) (Process/exit tracer :kill))))))
 (deftest exact-already-ready-prelude-is-observed-without-executing-the-loader-or-callback

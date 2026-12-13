@@ -1,17 +1,17 @@
 (ns execution.solver-lifetime-test)
 
 (defn- foreign-call [action]
- (let [parent (erlang/self) tag (erlang/make_ref)
+ (let [parent (ec.runtime.process/self) tag (ec.runtime.process/make-ref)
        [pid monitor] (spawn-monitor
                        (fn []
                         (System/put_env "BL_Z3_READ_TIMEOUT" "50")
-                        (erlang/send parent
+                        (ec.runtime.process/send parent
                          [tag (try (action) :accepted
                                 (catch error (BeamLisp.ExInfo/ex_original error)))])))]
   (try
    (receive [seen result] :when (= seen tag) result (after 2000 :missing-foreign-result))
    (finally
-    (when (Process/alive? pid) (erlang/exit pid :kill))
+    (when (Process/alive? pid) (ec.runtime.process/exit pid :kill))
     (Process/demonitor monitor (list :flush))))))
 
 (deftest every-effectful-port-entry-refuses-a-foreign-owner-before-writing-or-closing
@@ -34,10 +34,10 @@
     (finally (BeamLisp.Z3Port/close port))))))
 
 (defn- with-fake-port [script action]
- (let [port (erlang/open_port (tuple :spawn_executable "/bin/sh")
+ (let [port (ec.runtime.process/open-port (tuple :spawn_executable "/bin/sh")
               (list :binary :stream :use_stdio (tuple :args (list "-c" script))))]
   (try (action port)
-   (finally (when (BeamLisp.Z3Port/alive? port) (erlang/port_close port))))))
+   (finally (when (BeamLisp.Z3Port/alive? port) (ec.runtime.process/port-close port))))))
 
 (deftest transport-chunks-cannot-renew-the-command-deadline-and-an-incomplete-frame-retires
  (let [before (System/get_env "BL_Z3_READ_TIMEOUT")]
@@ -50,9 +50,9 @@
          " *) for i in 1 2 3 4 5 6 7 8; do printf 'progress\\n'; sleep 0.02; done ;;\n"
          "esac\ndone\n")
     (fn [port]
-     (let [started (erlang/monotonic_time :millisecond)
+     (let [started (ec.core.time/monotonic-time :millisecond)
            result (BeamLisp.Z3Port/raw_command port "(chatter)")
-           elapsed (- (erlang/monotonic_time :millisecond) started)]
+           elapsed (- (ec.core.time/monotonic-time :millisecond) started)]
       (is (= false (:ok result)))
       (is (< elapsed 150) (str "frame took " elapsed "ms for a40ms budget"))
       (is (= false (BeamLisp.Z3Port/alive? port)))
@@ -109,12 +109,12 @@
   (fn []
    (with-fake-port "IFS= read -r line\nexit 0\n"
     (fn [port]
-     (let [tag (erlang/make_ref) started (erlang/monotonic_time :millisecond)]
-      (erlang/send (erlang/self) [tag :unrelated])
+     (let [tag (ec.runtime.process/make-ref) started (ec.core.time/monotonic-time :millisecond)]
+      (ec.runtime.process/send (ec.runtime.process/self) [tag :unrelated])
       (let [result (BeamLisp.Z3Port/raw_command port "(close-before-ack)")]
        (is (= false (:ok result)))
        (is (= "z3 exited before acknowledgement" (:error result)))
-       (is (< (- (erlang/monotonic_time :millisecond) started) 1000))
+       (is (< (- (ec.core.time/monotonic-time :millisecond) started) 1000))
        (is (= false (BeamLisp.Z3Port/alive? port)))
        (is (receive [seen :unrelated] :when (= seen tag) true (after 0 false))))))))))
 
@@ -126,8 +126,8 @@
    (with-fake-port "while IFS= read -r line; do :; done\n"
     (fn [port]
      (when (= kind :model)
-      (erlang/send (erlang/self) (tuple port (tuple :data "sat\n"))))
-     (erlang/send (erlang/self) (tuple port (tuple :data oversized)))
+      (ec.runtime.process/send (ec.runtime.process/self) (tuple port (tuple :data "sat\n"))))
+     (ec.runtime.process/send (ec.runtime.process/self) (tuple port (tuple :data oversized)))
      (let [error (try
                   (case kind
                    :command (BeamLisp.Z3Port/raw_command port "(query)")

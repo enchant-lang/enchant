@@ -17,7 +17,7 @@
 ;; A cache test owns its cache: a fresh directory per run, so "first analyze
 ;; is a miss" is about THIS run, not about whoever ran the suite last week
 ;; against the shared /tmp/blanalysis.
-(def cache-root (str (System/tmp_dir!) "/blanalysis_test_" (erlang/unique_integer (list :positive))))
+(def cache-root (str (System/tmp_dir!) "/blanalysis_test_" (ec.runtime.system/unique-id (list :positive))))
 (File/rm_rf! cache-root)
 (System/put_env "BLANALYSIS_DIR" cache-root)
 
@@ -41,7 +41,7 @@
   ;; never read each other's artifacts. `BLANALYSIS_DIR` still wins — tests and
   ;; builds point it at a throwaway directory, and this suite is the proof.
   (let [saved (System/get_env "BLANALYSIS_DIR")
-        tree (str (System/tmp_dir!) "/bl_project_" (erlang/unique_integer (list :positive)))]
+        tree (str (System/tmp_dir!) "/bl_project_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str tree "/src/inner"))
     (File/write! (str tree "/mix.exs") "")          ; what makes it a project
     (System/delete_env "BLANALYSIS_DIR")
@@ -68,7 +68,7 @@
   ;; fallback keeps climbing, and the last directory above every corpus on the box
   ;; is `/` — the one place a cache must never land.
   (let [saved (System/get_env "BLANALYSIS_DIR")
-        loose (str (System/tmp_dir!) "/bl_loose_" (erlang/unique_integer (list :positive)))]
+        loose (str (System/tmp_dir!) "/bl_loose_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str loose "/deep/deeper"))
     (System/delete_env "BLANALYSIS_DIR")
     (try
@@ -93,9 +93,9 @@
   ;; project tier, the host tier, and the older per-call `BLANALYSIS_DIR`.
   (let [saved-new (System/get_env "BL_CACHE_DIR")
         saved-old (System/get_env "BLANALYSIS_DIR")
-        tree (str (System/tmp_dir!) "/bl_moved_" (erlang/unique_integer (list :positive)))
-        abs  (str (System/tmp_dir!) "/bl_moved_abs_" (erlang/unique_integer (list :positive)))
-        rel  (str "bl_moved_rel_" (erlang/unique_integer (list :positive)))]
+        tree (str (System/tmp_dir!) "/bl_moved_" (ec.runtime.system/unique-id (list :positive)))
+        abs  (str (System/tmp_dir!) "/bl_moved_abs_" (ec.runtime.system/unique-id (list :positive)))
+        rel  (str "bl_moved_rel_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str tree "/src"))
     (File/write! (str tree "/mix.exs") "")
     (try
@@ -132,8 +132,8 @@
   ;; directory should be is the portable way to make the mkdir fail.
   (let [saved-env (System/get_env "BLANALYSIS_DIR")
         saved-xdg (System/get_env "XDG_CACHE_HOME")
-        tree (str (System/tmp_dir!) "/bl_ro_" (erlang/unique_integer (list :positive)))
-        xdg  (str (System/tmp_dir!) "/bl_xdg_" (erlang/unique_integer (list :positive)))]
+        tree (str (System/tmp_dir!) "/bl_ro_" (ec.runtime.system/unique-id (list :positive)))
+        xdg  (str (System/tmp_dir!) "/bl_xdg_" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p tree)
     (File/write! (str tree "/mix.exs") "")
     (File/write! (str tree "/.local") "a file where the cache directory has to be")

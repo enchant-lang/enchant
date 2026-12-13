@@ -7,9 +7,9 @@
 ; ONE small app that exercises the WHOLE stack we built, so you can see how
 ; the backend and the frontend are the same program:
 ;
-;   • BRAND        a theme installed as a VALUE (loom.token) — Pulse purple
+;   • BRAND        a theme installed as a VALUE (ui.token) — Pulse purple
 ;   • DESIGN       the page is built from the accessible component vocabulary
-;                  (loom.ui): cards, headings, fields, buttons, badges
+;                  (ui.controls): cards, headings, fields, buttons, badges
 ;   • SHARED WORLD durable team check-ins live in a datom database (the facts)
 ;   • AUTH         each socket carries a principal; an intent is authorized
 ;                  and stamped with WHO acted — the write cannot lie about it
@@ -27,7 +27,7 @@
 ; database. That is the whole idea.
 
 (ns example.live.pulse
-  (:require [loom.ui :as ui] [loom.box :as b] [loom.token :as s] [live.hiccup :as h]
+  (:require [ui.controls :as ui] [ui.box :as b] [ui.token :as s] [live.hiccup :as h]
             [live.socket :as sock] [datom]))
 
 ;; ════════════════════════════════════════════════════════════════════
@@ -146,7 +146,7 @@
 (defn do-checkin [conn payload principal]
   (let [note (:note payload "checked in")]
     [{:db/id -1
-      :checkin/id (str "c" (erlang/unique_integer (list :positive :monotonic)))
+      :checkin/id (str "c" (ec.runtime.system/unique-id (list :positive :monotonic)))
       :checkin/who principal
       :checkin/mood (:mood payload)
       :checkin/note note}]))
@@ -167,23 +167,23 @@
     (fn []
       (loop []
         (receive
-          [:mount html] (do (erlang/send sink-to [label :mount html]) (recur))
-          [:patch ops]  (do (erlang/send sink-to [label :patch ops]) (recur))
+          [:mount html] (do (ec.runtime.process/send sink-to [label :mount html]) (recur))
+          [:patch ops]  (do (ec.runtime.process/send sink-to [label :patch ops]) (recur))
           (after 3000 nil))))))
 
 ;; Wait for a labelled message of a given kind. A non-matching message is
 ;; REQUEUED (sent back to self) so a concurrent viewer's message is never
 ;; dropped — this is what makes the two-tab collection race-free.
 (defn- await-from [label kind ms]
-  (let [me (erlang/self)]
+  (let [me (ec.runtime.process/self)]
     (receive
       [l k v] (if (and (= l label) (= k kind))
                 v
-                (do (erlang/send me [l k v]) (Process/sleep 5) (await-from label kind ms)))
+                (do (ec.runtime.process/send me [l k v]) (Process/sleep 5) (await-from label kind ms)))
       (after ms :none))))
 
 (let [team (open-team)
-      me (erlang/self)
+      me (ec.runtime.process/self)
       ;; two viewers: Ada and Bo, each a real socket with their own identity
       ada-sink (collector :ada me)
       bo-sink  (collector :bo me)

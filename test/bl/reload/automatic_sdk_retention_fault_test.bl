@@ -8,7 +8,7 @@
 (defn error-value [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error))
     (maps/get :original error) error))))
 (deftest raw-source-context-writes-refuse-before-execution
  (is (= :unmanaged-compiled-producer
@@ -25,31 +25,31 @@
              (defn prepare! [] (SourceSdkFaultFixture/prepare))
              (defn marker [] :old)"}})
        initial (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)
-       row (erlang/hd initial) proof (erlang/element 2 row)
+       row (ec.core.seq/first initial) proof (ec.core.tuple/element-at-1 2 row)
        owner (:owner proof) lease (:lease proof)]
   (try
-   (is (= 1 (erlang/length initial)))
-   (is (erlang/is_pid owner))
+   (is (= 1 (ec.core.seq/count initial)))
+   (is (ec.runtime.process/process? owner))
    (is (Process/alive? owner))
    (is (BeamLisp.Env/code_lease_active? lease))
    (is (= :execution_origin_context_mismatch
           (error-value #(g/invoke! a "automatic.sdk.fault/clear!" []))))
-   (is (erlang/== initial (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)))
+   (is (ec.core.compare/equivalent? initial (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)))
    (is (= :old (g/invoke! a "automatic.sdk.fault/marker" [])))
    ;; Exact native owner returns its actual lease in this disposable test VM.
    ;; Deleting just a public row would not prove the physical lifetime missing.
    (Agent/get owner
     (fn [_]
-     (when-not (erlang/== (list row) (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease))
+     (when-not (ec.core.compare/equivalent? (list row) (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease))
       (throw :fixture-sdk-owner-changed))
      (BeamLisp.Env/release_code! lease)
      (ets/delete_object :beam_lisp_vars row)
      :returned) 30000)
    (is (not (BeamLisp.Env/code_lease_active? lease)))
-   (is (erlang/== (list) (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)))
+   (is (ec.core.compare/equivalent? (list) (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)))
    (is (= :unretained_sdk_runtime_before_source
           (error-value #(g/invoke! a "automatic.sdk.fault/prepare!" []))))
-   (is (erlang/== (list) (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)))
+   (is (ec.core.compare/equivalent? (list) (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease)))
    (is (= :old (g/invoke! a "automatic.sdk.fault/marker" [])))
    (finally
     ;; This is genuinely unmanaged after invoke!'s finally restores its origin.

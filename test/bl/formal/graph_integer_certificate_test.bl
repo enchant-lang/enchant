@@ -112,7 +112,7 @@
  (swap! entered conj :resources)
  (persist!)
  (let [r (theorem 1) candidate (linear-candidate r)
-       module (elem (erlang/fun_info policy/with-question :module) 1) pattern (tuple module :with-question 3)]
+       module (elem (ec.runtime.invoke/function-info policy/with-question :module) 1) pattern (tuple module :with-question 3)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (is (= :incomplete (:status (kernel/check r candidate {:work-units 0}))))
@@ -124,7 +124,7 @@
                 (t/eq (t/real 1 2) (t/real 1 2))]]
   (let [r (prepared (q/prove claim))]
    (is (= :rejected (:status (kernel/check r (kernel/candidate r {:root 0 :nodes [[:boolean]]})))))))
- (let [large (erlang/bsl 1 127) product (t/mul x (t/int large))
+ (let [large (ec.core.number/shift-left 1 127) product (t/mul x (t/int large))
        r (prepared (q/prove (t/eq (t/mul product (t/int 2)) (t/int 0))))]
   (doseq [budget [2000000 20000000]]
    (is (= :incomplete (:status (kernel/check r (kernel/candidate r {:root 0 :nodes [[:boolean]]}) {:work-units budget})))))))
@@ -143,7 +143,7 @@
  (swap! entered conj :no-native)
  (persist!)
  (let [r (theorem 1) c (linear-candidate r)
-       module (elem (erlang/fun_info backend/invoke :module) 1) pattern (tuple module :exchange! 4)
+       module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)
        calls (atom 0) deny (fn [& _] (swap! calls inc) (throw :must-not-query))]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try

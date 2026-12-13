@@ -11,7 +11,7 @@
 (deftest public-frame-list-raises-and-internal-raw-rethrows-survive-in-a-child-vm
   ;; A compiler regression at this boundary can crash ERTS. Keep the parent
   ;; test VM alive so a SIGSEGV is reported as a failed assertion.
-  (let [dir (Path/join (System/tmp_dir!) (str "public-raise-" (erlang/unique_integer (list :positive))))
+  (let [dir (Path/join (System/tmp_dir!) (str "public-raise-" (ec.runtime.system/unique-id (list :positive))))
         script (Path/join dir "verify.exs")
         sources (list
           (source-for ":throw" "(= :replayed value)")
@@ -33,12 +33,12 @@
     (try
       (File/mkdir_p! dir) (File/write! script program)
       (let [args (concat (list "-k" "10" "300" "elixir")
-                   (mapcat (fn [path] (list "-pa" (erlang/list_to_binary path))) (code/get_path))
+                   (mapcat (fn [path] (list "-pa" (ec.data.bytes/from-iolist path))) (code/get_path))
                    (list script))
             result (System/cmd "timeout" (to-list args) (list (tuple :stderr_to_stdout true)
                     (tuple :cd dir)
                     (tuple :env (list
-                     (tuple "BL_ROOT" (Path/dirname (Path/dirname (erlang/list_to_binary (code/which :Elixir.BeamLisp)))))
+                     (tuple "BL_ROOT" (Path/dirname (Path/dirname (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp)))))
                      (tuple "BEAM_LISP_PATH" nil) (tuple "BL_DAEMON" "off")))))]
         (is (= 0 (elem result 1)) (elem result 0))
         (is (includes? (elem result 0) "PUBLIC_RAISE_SAFETY_OK") (elem result 0)))

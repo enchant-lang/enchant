@@ -22,7 +22,7 @@
         authorized (atom nil)
         performed (atom nil)
         state (socket/mount
-                {:shared conn :sink (erlang/self)
+                {:shared conn :sink (ec.runtime.process/self)
                  :view (fn [_ _ _] [:div "view"])
                  :locals {:draft {:title "old rendered value"}}
                  :auth {:principal "curator"
@@ -50,7 +50,7 @@
         called (atom false)
         authorized (atom nil)
         state (socket/mount
-                {:shared conn :sink (erlang/self)
+                {:shared conn :sink (ec.runtime.process/self)
                  :view (fn [_ _ _] [:div "view"])
                  :locals {:draft "current"}
                  :auth {:principal "curator"

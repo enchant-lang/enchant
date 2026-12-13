@@ -44,7 +44,7 @@
     (datom/transact! shared [{:db/id -1 :task/slug "a" :task/title "First"}
                              {:db/id -2 :task/slug "b" :task/title "Second"}])
     (let [st (s/mount {:view board :shared shared :session sess
-                       :sink (erlang/self) :intents {}})]
+                       :sink (ec.runtime.process/self) :intents {}})]
       (let [[tag html] (drain 200)]
         (is (= :mount tag))
         (is (includes? html "data-in-cart=\"no\"")))
@@ -61,13 +61,13 @@
 ;; ── self-cleaning: the session table dies with the socket process ───
 
 (deftest session-conn-dies-with-owner
-  (let [me (erlang/self)
+  (let [me (ec.runtime.process/self)
         pid (spawn
               (fn []
                 (let [sess (s/open-session cart-schema)
                       tbl (:table (:store sess))]
                   (datom/transact! sess [{:db/id -1 :cart/slug "x"}])
-                  (erlang/send me [:tbl tbl])
+                  (ec.runtime.process/send me [:tbl tbl])
                   (receive [:die] nil (after 5000 nil)))))
         tbl (receive [:tbl t] t (after 1000 nil))]
     ; while the owner lives, the table holds the session's datoms (a commit
@@ -76,7 +76,7 @@
     (is (> (ets/info tbl :size) 0) "session table holds data while owner lives")
     (is (= pid (ets/info tbl :owner)) "the socket process owns the table")
     ; kill the owner → the ETS table is reclaimed, no teardown code
-    (erlang/send pid [:die])
+    (ec.runtime.process/send pid [:die])
     (Process/sleep 150)
     (is (not (Process/alive? pid)))
     (is (= :undefined (ets/info tbl :size))
@@ -90,7 +90,7 @@
     (datom/transact! shared [{:db/id -1 :task/slug "a" :task/title "Only"}])
     (datom/transact! sess [{:db/id -1 :cart/slug "a"}])
     (let [st (s/mount {:view board :shared shared :session sess
-                       :sink (erlang/self) :intents {}})]
+                       :sink (ec.runtime.process/self) :intents {}})]
       (let [[_ html] (drain 200)]
         ; the cart flag is already "yes" at mount — both worlds read at once
         (is (includes? html "data-in-cart=\"yes\""))))))

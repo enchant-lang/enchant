@@ -39,7 +39,7 @@
 ; and a leftover from a killed run cannot be adopted.
 (def fixture-root
   (str (System/tmp_dir!) "/bl_drop_format_test_"
-       (erlang/unique_integer (list :positive))))
+       (ec.runtime.system/unique-id (list :positive))))
 
 ; Where a real drop lives, when one happens to be on this machine: a worktree
 ; has no `bl` of its own, so BL_COMPOUND wins when it is set.
@@ -60,14 +60,14 @@
 (defn- hex->bytes [hex] (Base/decode16! (String/upcase hex)))
 
 (defn- write-temp [text]
-  (let [p (fixture (str "slice-" (erlang/byte_size text)))]
+  (let [p (fixture (str "slice-" (ec.str/byte-size text)))]
     (File/write! p text)
     p))
 
 (defn- beam-lisp-sha
   "The streaming hasher's answer, the same path `verify` hashes the payload by."
   [text]
-  (d/sha256-hex-of (write-temp text) 0 (erlang/byte_size text)))
+  (d/sha256-hex-of (write-temp text) 0 (ec.str/byte-size text)))
 
 (defn- trailer-for [offset len sha-hex]
   (d/encode-trailer {:offset offset :len len
@@ -77,7 +77,7 @@
 
 (deftest a-real-trailer-decodes-to-its-fields-and-re-encodes-to-the-same-bytes
   (let [golden (hex->bytes golden-trailer)]
-    (is (= 56 (erlang/byte_size golden)))
+    (is (= 56 (ec.str/byte-size golden)))
 
     (let [t (d/parse-trailer golden)]
       (is (= golden-offset (:offset t)))
@@ -114,19 +114,19 @@
   (fresh!)
   (let [payload "hello payload"
         sha (d/sha256-hex-of "/dev/null" 0 0)]
-    (is (erlang/is_binary sha) "hashing an empty slice must work")
+    (is (ec.core.type/binary? sha) "hashing an empty slice must work")
 
     ; A synthesised compound: 3 bytes of launcher, a payload, our own trailer.
     (let [launcher "LCH"
           digest (beam-lisp-sha payload)
           good (fixture "good.bl")
-          trailer (trailer-for (erlang/byte_size launcher) (erlang/byte_size payload) digest)]
+          trailer (trailer-for (ec.str/byte-size launcher) (ec.str/byte-size payload) digest)]
       (File/write! good (str launcher payload trailer))
 
       (let [c (d/compound good)]
-        (is (= (+ (erlang/byte_size launcher) (erlang/byte_size payload) 56) (:size c)))
-        (is (= (erlang/byte_size launcher) (get-in c [:launcher :len])))
-        (is (= (erlang/byte_size launcher) (get-in c [:payload :offset]))))
+        (is (= (+ (ec.str/byte-size launcher) (ec.str/byte-size payload) 56) (:size c)))
+        (is (= (ec.str/byte-size launcher) (get-in c [:launcher :len])))
+        (is (= (ec.str/byte-size launcher) (get-in c [:payload :offset]))))
 
       (let [v (d/verify good)]
         (is (:ok? v) (str "a well-formed compound must verify: " (pr-str v)))
@@ -138,7 +138,7 @@
       ; so the compound still parses and only the arithmetic is wrong.
       (let [cut (fixture "cut.bl")]
         (File/write! cut (str (binary/part (File/read! good) 0
-                                           (+ (erlang/byte_size launcher) 4))
+                                           (+ (ec.str/byte-size launcher) 4))
                               trailer))
         (let [vcut (d/verify cut)]
           (is (not (:ok? vcut)))
@@ -167,7 +167,7 @@
       (let [v (d/verify real)]
         (is (:ok? v) (str "verify failed: " (pr-str v)))
         (is (= "linux/x86_64" (:target v)))
-        (is (= (erlang/byte_size (File/read! real)) (:size v)))))
+        (is (= (ec.str/byte-size (File/read! real)) (:size v)))))
 
     ; The golden vectors need no file; failing here would be a false alarm and
     ; passing silently would be a lie, so the suite says which it is.

@@ -32,7 +32,7 @@
         ; host-sources mapping's filenames, in the table's own order — so a
         ; consumer selects host beams by the list, not by a name prefix. The
         ; list is what lets a pinned leaf outside `Elixir.BeamLisp.*` be staged.
-        (is (erlang/is_list (get manifest "hosts"))
+        (is (ec.core.type/list? (get manifest "hosts"))
             "the manifest inventory is a plain Erlang list, not a BL Vector")
         (is (= (seed/host-names hosts) (get manifest "hosts"))
             (str "the manifest's `hosts` list is the mapping's filenames in table order, got "
@@ -50,9 +50,9 @@
           "the published Decimal beam exports the MACRO-is_decimal/2 implementer")
       (is (s/has? (s/beam-exports decimal-beam) (tuple :seeded-probe 1))
           "and the fixture's own defn, so the beam read here is the one this run compiled")
-      (is (erlang/== (list (tuple :is_decimal 1))
+      (is (ec.core.compare/equivalent? (list (tuple :is_decimal 1))
                      (s/with-swapped-module :"Elixir.BeamLisp.Decimal" decimal-beam
-                       (fn [m] (erlang/apply m :__info__ (list :macros)))))
+                       (fn [m] (ec.runtime.invoke/apply m :__info__ (list :macros)))))
           "and advertises it through __info__(:macros), so `require BeamLisp.Decimal` expands is_decimal/1"))
     (let [c (s/seed-check! {:root root :out out :host hd})]
       (is (:ok? c) (str "a floor generated from this source is current: " (pr-str (:moved c))))

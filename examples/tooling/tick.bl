@@ -77,7 +77,7 @@
 (println "== a debounce ==")
 (let [s (start debounced nil {})]
   (doseq [_ (range 10)]
-    (erlang/send s [:activity])
+    (ec.runtime.process/send s [:activity])
     (Process/sleep 20))
   (println (str "   200ms of activity, period 150ms  →  " (call s :fires) " fires"))
   (check! (= 0 (call s :fires)) "nothing fired while the burst was still arriving" {})

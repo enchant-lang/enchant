@@ -2,7 +2,7 @@
  (:require [bl.world :as world] [expand :as expand] [bl.cli :as cli]))
 
 (defn- fixture [action]
- (let [dir (Path/join (System/tmp_dir!) (str "bl-world-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-world-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try (action dir) (finally (File/rm_rf! dir)))))
 (defn- write-manifest [dir manifest]
@@ -17,9 +17,9 @@
 (defn- capture [action]
  (let [previous (Process/group_leader) device (elem (StringIO/open "") 1)]
   (try
-   (Process/group_leader (erlang/self) device)
+   (Process/group_leader (ec.runtime.process/self) device)
    (let [value (action)] [value (elem (StringIO/contents device) 1)])
-   (finally (Process/group_leader (erlang/self) previous) (StringIO/close device)))))
+   (finally (Process/group_leader (ec.runtime.process/self) previous) (StringIO/close device)))))
 
 (deftest ordinary-cli-prepares-the-quoted-world-bracket-showcase
  (let [path "test/fixtures/contextual-validation/world.bl"
@@ -51,13 +51,13 @@
          path (write-manifest dir (manifest [(client)] ["validation.phase"]))
          prepared (world/prepare path)
          module :Elixir.WorldCliArchiveFixture
-         _ (assert (= false (erlang/module_loaded module)))
+         _ (assert (= false (ec.runtime.invoke/loaded? module)))
          pair (world/artifact prepared module)
          attrs (Keyword/get (elem (elem (beam_lib/chunks (elem pair 1) (list :attributes)) 1) 1) :attributes)
-         bindings (erlang/binary_to_term (BeamLisp.AOT/normalized_attribute attrs :bl_contextual_bindings) (list :safe))]
+         bindings (ec.data.bytes/term-decode (BeamLisp.AOT/normalized_attribute attrs :bl_contextual_bindings) (list :safe))]
     (is (= false (File/exists? (Path/join dir "validation.bl"))))
     (is (= [42 99 42] (world/execute prepared [])))
-    (is (= false (erlang/module_loaded module)))
+    (is (= false (ec.runtime.invoke/loaded? module)))
     (is (= module (elem pair 0)))
     (is (= (get-in prepared [:facts :snapshot]) (:snapshot bindings)))
     (is (= 3 (count (:expansions bindings))))))))
@@ -70,7 +70,7 @@
          result (capture #(cli/run-argv (list "world" "run" path)))]
     (is (= 0 (first result)))
     (is (= (second row) (second result)))))
-  (finally (erlang/erase :contextual-cleanup-log))))
+  (finally (ec.runtime.process/clear-local :contextual-cleanup-log))))
 
 (deftest checking-and-emitting-never-run-the-native-program
  (fixture
@@ -81,7 +81,7 @@
     (is (= "proved" (:phase-check (world/describe prepared))))
     (is (= "" preparation-output))
     (is (= "" emission-output))
-    (is (= false (erlang/module_loaded (elem pair 0))))
+    (is (= false (ec.runtime.invoke/loaded? (elem pair 0))))
     (let [[value output] (capture #(try (world/execute prepared ["argument"])
                                    (catch error (BeamLisp.ExInfo/ex_original error))))]
      (is (= :world-cli-effect value))
@@ -120,7 +120,7 @@
     (File/write! (Path/join dir "main.bl") "(ns showcase) 99")
     (is (= :world-input-changed (kind-of #(world/execute prepared []))))
     (is (= :world-input-changed (kind-of #(world/artifact prepared :Elixir.WorldCliChangedFixture))))
-    (is (= false (erlang/module_loaded :Elixir.WorldCliChangedFixture)))))))
+    (is (= false (ec.runtime.invoke/loaded? :Elixir.WorldCliChangedFixture)))))))
 
 (deftest captured-file-bytes-use-the-existing-literate-and-shebang-adapter
  (fixture
@@ -141,10 +141,10 @@
  (fixture
   (fn [dir]
    (let [path (Path/join dir "world.bl")]
-    (erlang/erase :world-cli-manifest-effect)
+    (ec.runtime.process/clear-local :world-cli-manifest-effect)
     (File/write! path "(erlang/put :world-cli-manifest-effect true)")
     (is (= :constructor-machine-refused (kind-of #(world/read-manifest path))))
-    (is (= :undefined (erlang/get :world-cli-manifest-effect)))
+    (is (= :undefined (ec.runtime.process/pdict-get :world-cli-manifest-effect)))
     (doseq [text ["42" "(fn [] 42)" "ambient-world-manifest" "{:version 1}" (str (String/duplicate " " 65536) "42")]]
      (File/write! path text)
      (is (thrown? (world/read-manifest path))))))))

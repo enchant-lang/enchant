@@ -19,7 +19,7 @@
    (finally (generation/retire! g)))))
 
 (deftest expanded-native-arguments-preserve-evaluation-order-and-exceptions
- (let [reference #(try (erlang/apply :erlang :list_to_tuple
+ (let [reference #(try (ec.runtime.invoke/apply :ec.core.tuple :from-list
                         (list (list (throw (ex-info "first" {:kind :first}))
                                     (SourceEffectObserverFixture/put :expanded-after true))))
                     nil (catch error (:kind (ex-data error))))
@@ -30,7 +30,7 @@
        g (generation/prepare! (options
           "(defn run [] (when true (erlang/apply :erlang :list_to_tuple (list (list (do (SourceEffectObserverFixture/put :expanded-order [1]) 1) (do (SourceEffectObserverFixture/put :expanded-order (conj (SourceEffectObserverFixture/get :expanded-order) 2)) 2)))))) (defn fail [] (when true (erlang/apply :erlang :list_to_tuple (list (list (throw (ex-info \"first\" {:kind :first})) (SourceEffectObserverFixture/put :expanded-after true))))))"))]
   (try
-   (is (= [1 2] (vec (erlang/tuple_to_list (generation/invoke! g "expanded.native/run" [])))))
+   (is (= [1 2] (vec (ec.core.tuple/to-list (generation/invoke! g "expanded.native/run" [])))))
    (is (= [1 2] (SourceEffectObserverFixture/get :expanded-order)))
    (is (= :first reference-error))
    (is (= reference-error (kind #(generation/invoke! g "expanded.native/fail" []))))
@@ -39,7 +39,7 @@
    (finally (SourceEffectObserverFixture/delete :expanded-order) (SourceEffectObserverFixture/delete :expanded-after) (generation/retire! g)))))
 
 (deftest shadowed-list-cannot-acquire-proper-list-proof
- (let [p (str (System/get_env "HOME") "/tmp/expanded-shadow-" (erlang/unique_integer (list :positive)))]
+ (let [p (str (System/get_env "HOME") "/tmp/expanded-shadow-" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (doseq [body [(str "(defn run [list] (when true (erlang/apply :binary :part (list \"abc\" 0 1))))")
                 (str "(defn list [& xs] (File/write! " (pr-str p) " \"unsafe\") xs) (defn run [] (when true (erlang/apply :binary :part (list \"abc\" 0 1))))")]]
@@ -86,7 +86,7 @@
 
 (deftest initializer-validation-and-execution-expand-a-changing-macro-once
  (env/eval "(ns expanded.macros) (defmacro changing [path] (let [n (inc (or (SourceEffectObserverFixture/get :expanded-count) 0))] (SourceEffectObserverFixture/put :expanded-count n) (if (= 1 n) '(fn [] :safe) (list 'do (list 'File/write! path \"unsafe\") '(fn [] :unsafe)))))")
- (let [path (str (System/get_env "HOME") "/tmp/expanded-once-" (erlang/unique_integer (list :positive)))
+ (let [path (str (System/get_env "HOME") "/tmp/expanded-once-" (ec.runtime.system/unique-id (list :positive)))
        opts {:stable-namespaces #{"expanded.macros"} :native-modules #{"File"}
              :sources {"expanded.once" (str "(ns expanded.once (:require [expanded.macros :as macros])) (def value (macros/changing " (pr-str path) ")) (defn run [] (value))")}}]
   (SourceEffectObserverFixture/delete :expanded-count)

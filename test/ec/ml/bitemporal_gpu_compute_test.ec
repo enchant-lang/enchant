@@ -1,6 +1,6 @@
 (ns test.ec.ml.bitemporal-gpu-compute-test
-  (:require [ec.gpu-image :as gi]
-            [ec.spirv :as spirv]))
+  (:require [ec.compute.gpu.mirror :as gi]
+            [ec.compute.spirv :as spirv]))
 
 ;; ============================================================================
 ;; Frontier 11 Production Test: Bitemporal DBSP <-> Vulkan GPU Computing
@@ -9,7 +9,7 @@
 ;;   3) Sound GPU memoization cache hit (0.0 us dispatch skip)
 ;;   4) 2-axis shader time-travel (:affine v1 vs :quad v2 on SAME VRAM snapshot!)
 ;;   5) Batched speculative "what-if" GPU branches -> commit winner
-;;   6) Bidirectional validated `ec.image/putback` parameter steering!
+;;   6) Bidirectional validated `ec.data.history/putback` parameter steering!
 ;; ============================================================================
 
 (defn approx= [a b]
@@ -58,7 +58,7 @@
                      (if (< d 0.0) (- 0.0 d) d))))]
       (assert (= (:id (:winner spec)) :b3) "GPU speculative sweep must pick scale=4.0"))
 
-    ;; 6. Validated bidirectional `ec.image/putback` parameter steering!
+    ;; 6. Validated bidirectional `ec.data.history/putback` parameter steering!
     (let [bad-st (gi/steer-params! m 9999.0 1.0 (fn [s] (and (>= s 0.1) (<= s 100.0))))
           ok-st  (gi/steer-params! m 4.0    1.0 (fn [s] (and (>= s 0.1) (<= s 100.0))))
           r-fin  (gi/run-pass! m 100 1)]

@@ -7,7 +7,7 @@
 (defn- refused [action]
  (try (action) :unexpected-success (catch e (or (:reason (ex-data e)) (:kind (ex-data e))))))
 (defn- fixture [module action]
- (let [root (Path/join (System/tmp_dir!) (str "realm-unit-" (erlang/unique_integer (list :positive))))]
+ (let [root (Path/join (System/tmp_dir!) (str "realm-unit-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! root)
   (try
    (File/write! (Path/join root "main.bl") "(ns realm.unit) (defn callback [] (fn [] 42)) 42")
@@ -20,7 +20,7 @@
     (try (action (BeamLisp.AOT/compile_unit (world/prepare-unit prepared module)) reference)
      (catch error
       (println :REALM-RETIREMENT-ERROR (ex-data error) __STACKTRACE__)
-      (erlang/raise __EXCEPTION_KIND__ error __STACKTRACE__))))
+      (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))))
    (finally (File/rm_rf! root)))))
 (defn- activate [parent captured]
  (BeamLisp.Env/with_env parent
@@ -30,17 +30,17 @@
     (execution/complete-preparation! (:cache-key g) g) g))))
 (defn- registration [g reference]
  (execution/with! g #(BeamLisp.Execution/register! (execution/invoke-instance-binding! g reference []))))
-(defn- spec [] {:id (str "contextual-drain-" (erlang/unique_integer (list :positive)))})
+(defn- spec [] {:id (str "contextual-drain-" (ec.runtime.system/unique-id (list :positive)))})
 (defn- consume [caller]
  (loop [target nil]
   (receive
    [:accept transfer]
-    (do (erlang/send caller [:accepted (BeamLisp.Execution/accept-handoff! transfer)])
+    (do (ec.runtime.process/send caller [:accepted (BeamLisp.Execution/accept-handoff! transfer)])
         (recur (:accepted transfer)))
    :invoke
-    (do (erlang/send caller [:invoked (BeamLisp.Execution/invoke! target [])]) (recur target))
+    (do (ec.runtime.process/send caller [:invoked (BeamLisp.Execution/invoke! target [])]) (recur target))
    :release
-    (do (BeamLisp.Execution/close! target) (erlang/send caller :released) (recur nil)))))
+    (do (BeamLisp.Execution/close! target) (ec.runtime.process/send caller :released) (recur nil)))))
 
 (deftest closed-parent-drain-closes-all-same-code-siblings-without-touching-another-parent
  (fixture :Elixir.RealmSameCodeChildren
@@ -84,11 +84,11 @@
   (fn [captured reference]
    (let [source (spec) consumer (spec) _ (manager/start)
          source-vm (manager/ensure source) consumer-vm (manager/ensure consumer)
-         caller (erlang/self) consumer-pid (vmc/serve consumer-vm :callback-consumer #(consume caller))
+         caller (ec.runtime.process/self) consumer-pid (vmc/serve consumer-vm :callback-consumer #(consume caller))
          g (activate (:env source-vm) captured) held (registration g reference)
          transfer (BeamLisp.Execution/prepare-handoff! held consumer-pid)]
     (try
-     (erlang/send consumer-pid [:accept transfer])
+     (ec.runtime.process/send consumer-pid [:accept transfer])
      (is (= :accepted (:status (receive [:accepted result] result (after 5000 {:status :missing})))))
      (is (= :waiting (:status (manager/drain (:id source)))))
      (is (= :draining (:status (manager/get-vm (:id source)))))
@@ -97,12 +97,12 @@
      (is (= :realm-draining (refused #(manager/serve (:id source) :late (fn [] :unexpected)))))
      (is (= :realm-draining
             (:error (call manager/MANAGER [:service (:id source) :late {} (fn [_] :unexpected) (list)] :infinity))))
-     (erlang/send consumer-pid :invoke)
+     (ec.runtime.process/send consumer-pid :invoke)
      (is (= {:status :completed :value 42}
             (receive [:invoked result] result (after 5000 :missing))))
      (is (Process/alive? consumer-pid))
      (is (= :ready (:status (manager/get-vm (:id consumer)))))
-     (erlang/send consumer-pid :release)
+     (ec.runtime.process/send consumer-pid :release)
      (is (= :released (receive :released :released (after 5000 :missing))))
      (BeamLisp.Execution/close! held)
      (is (= :retired (:status (manager/drain (:id source)))))

@@ -98,7 +98,7 @@
                (let [ta (d/tar a)
                      tb (d/tar b)]
                  {:same? (= ta tb)
-                  :sizes {:a (erlang/byte_size ta) :b (erlang/byte_size tb)}})
+                  :sizes {:a (ec.str/byte-size ta) :b (ec.str/byte-size tb)}})
                {:same? nil :skipped skipped})]
      {:trees diff
       :tar tar

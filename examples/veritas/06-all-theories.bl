@@ -14,6 +14,6 @@
   (show "Rest returns a list" (v/exists options "c" (v/coll-of 0 3) '(vector? (rest c))))
   (show "Unicode prefix" (v/for-all options "s" (v/text-of "é") '(String/starts_with? s "é")))
   (show "Float interval needs its runtime model" (v/for-all options "x" (v/real-of 0.0 1.0) '(>= x 0)))
-  (show "Grapheme bounds use runtime tests" (v/for-all options "s" (v/string-of "" 1 2) '(>= (count s) 1))))))
+  (show "Grapheme bounds use runtime tests" (v/for-all options "s" (v/string-of "" 1 2) '(>= (count s) 1)))))
 (println "A solver claim has an unchecked certificate. A witness is replayed in BL.")
 (println "Collection length models erase elements. BL graphemes and SMT code points remain different.")

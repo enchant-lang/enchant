@@ -8,7 +8,7 @@
 (ns datom.read-tax.test
   (:require [datom.conn] [datom.db] [datom.index] [datom.time]))
 
-(defn- reds [] (erlang/element 2 (erlang/process_info (erlang/self) :reductions)))
+(defn- reds [] (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)))
 
 (defn- fixture
   "`n` entities, a name + a cardinality-one `:e/state` updated 5 times each:

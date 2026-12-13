@@ -2,7 +2,7 @@
   (:require [browser.page :as page]))
 
 (deftest evaluation-retains-the-browser-diagnostic-and-waits-do-not-hide-errors
-  (let [root (str "/tmp/bl-evaluation-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-evaluation-test-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width 640 :height 480
                        :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                                 "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")

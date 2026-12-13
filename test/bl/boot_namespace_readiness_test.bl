@@ -11,11 +11,11 @@
     (into (if (and (= :remote (:op tree)) (= :Elixir.BeamLisp.Loader (:mod tree))
                    (= :ensure_ready (:fun tree))) [(:val (first (:args tree)))] [])
       (mapcat guards (vals (dissoc tree :ann)))))
-  (erlang/is_list tree) (vec (mapcat guards tree))
-  (tuple? tree) (guards (erlang/tuple_to_list tree))
+  (ec.core.type/list? tree) (vec (mapcat guards tree))
+  (tuple? tree) (guards (ec.core.tuple/to-list tree))
   :else []))
 (defn- fixture [action]
- (let [id (str "bootcallee" (erlang/unique_integer (list :positive)))
+ (let [id (str "bootcallee" (ec.runtime.system/unique-id (list :positive)))
        dir (str (System/get_env "HOME") "/tmp/" id) token (BeamLisp.Env/capture)]
   (File/mkdir_p! dir)
   (try (BeamLisp.Loader/with_ambient_dirs (list dir) #(action dir id))
@@ -61,8 +61,8 @@
                  (list (tuple :output_dir (str dir "/ebin")) (tuple :stage-sdk? true)))
           module (BeamLisp.Link/module_for staged)]
      (is (seq beams))
-     (erlang/apply module :__bl_init__ (list))
-     (let [compiled (erlang/apply module :pattern (list))]
+     (ec.runtime.invoke/apply module :__bl_init__ (list))
+     (let [compiled (ec.runtime.invoke/apply module :pattern (list))]
       (is (= "a+(b)?" (:source compiled)))
       (is (= ["aaab" "b"] (vec (Regex/run compiled "aaab"))))))))))
 

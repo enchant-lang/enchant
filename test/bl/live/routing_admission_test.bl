@@ -4,7 +4,7 @@
 
 (defn- graph [version control calls]
  (let [root (str (System/get_env "HOME") "/tmp/live-routing-admission-"
-                 (erlang/unique_integer (list :positive)))
+                 (ec.runtime.system/unique-id (list :positive)))
        file (str root "/admitted/sample.bl")]
   (try
    (File/mkdir_p! (Path/dirname file))

@@ -16,6 +16,6 @@
  ;; Warm the actual writer/Store/BlobStore/SDK routes before measuring atoms.
  ;; This is a resource-growth regression, not a timing or throughput benchmark.
  (dotimes [_ 16] (open-close!))
- (let [before (erlang/system_info :atom_count)]
+ (let [before (ec.runtime.system/info :atom_count)]
   (dotimes [_ 128] (open-close!))
-  (is (= before (erlang/system_info :atom_count)))))
+  (is (= before (ec.runtime.system/info :atom_count)))))

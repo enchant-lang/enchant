@@ -1,7 +1,7 @@
 (ns reload.native-grant-loading-test (:require [reload.generation :as g]))
 
 (deftest an-explicit-native-grant-loads-and-freezes-its-cold-module
- (let [suffix (str (erlang/unique_integer (list :positive)))
+ (let [suffix (str (ec.runtime.system/unique-id (list :positive)))
        name (str "NativeGrantFixture" suffix) module (String/to_atom (str "Elixir." name))
        directory (Path/join (System/tmp_dir!) (str "bl-native-grant-" suffix))
        path (Path/join directory (str (Atom/to_string module) ".beam"))

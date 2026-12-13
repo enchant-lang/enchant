@@ -42,9 +42,9 @@
   (let [compiler (BeamLisp.AOTCache/compiler_key)
         build (BeamLisp.AOTCache/build_key)]
     (is (string? compiler))
-    (is (= 64 (erlang/byte_size compiler)))
+    (is (= 64 (ec.str/byte-size compiler)))
     (is (string? build))
-    (is (= 64 (erlang/byte_size build)))
+    (is (= 64 (ec.str/byte-size build)))
     (is (not= build compiler))
     ; Recomputing from the same tree yields the same keys: a key is a function
     ; of the bytes, never of time.
@@ -116,7 +116,7 @@
                  (second)
                  (String/split "(defn- ")
                  (first))]
-    (is (> (erlang/byte_size body) 100)
+    (is (> (ec.str/byte-size body) 100)
         "the body of compute_compiler_key was located in the source")
     (is (not (includes? body ":vsn"))
         "compute_compiler_key must not read the app version into the toolchain key")
@@ -141,7 +141,7 @@
   ; the very same path under the default priv root is NOT the build tier — which
   ; is the bug a missing/ignored root would reintroduce.
   (let [tmp (str (System/tmp_dir!) "/bl_tier_key_stage_"
-                 (erlang/unique_integer (list :positive)))
+                 (ec.runtime.system/unique-id (list :positive)))
         staged (Path/join tmp "staged")
         compiler (BeamLisp.AOTCache/compiler_key)
         build (BeamLisp.AOTCache/build_key)]
@@ -167,7 +167,7 @@
   ; released image's toolchain sources would read as ordinary and their beams
   ; would lose the tier key the drift gate checks.
   (let [tmp (str (System/tmp_dir!) "/bl_tier_key_link_"
-                 (erlang/unique_integer (list :positive)))
+                 (ec.runtime.system/unique-id (list :positive)))
         img (Path/join tmp "beam_lisp-0.1.0")
         priv (BeamLisp.Tiers/priv_root)
         compiler (BeamLisp.AOTCache/compiler_key)

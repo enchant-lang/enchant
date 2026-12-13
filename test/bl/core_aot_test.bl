@@ -14,7 +14,7 @@
 
 (deftest core-beam-loads-and-runs
   (testing "a Core-compiled namespace beam persists, loads, and runs"
-    (let [dir (str (System/tmp_dir!) "/bl_core_aot_" (erlang/unique_integer (list :positive)))
+    (let [dir (str (System/tmp_dir!) "/bl_core_aot_" (ec.runtime.system/unique-id (list :positive)))
           desc (a/module :bl_ca_body
                  [(dclause :ca-cube [(a/pvar "n")] nil
                     (a/remote :erlang :* [(a/var "n") (a/remote :erlang :* [(a/var "n") (a/var "n")])]) {})]
@@ -25,9 +25,9 @@
           beam (elem built 1)
           path (sc/write-beam! dir module beam)]
       ; load the on-disk beam fresh and call it
-      (code/load_binary module (erlang/binary_to_list path) (File/read! path))
-      (is (= 27 (erlang/apply module :ca-cube (list 3))))
-      (is (erlang/is_binary beam))
+      (code/load_binary module (ec.data.bytes/to-list path) (File/read! path))
+      (is (= 27 (ec.runtime.invoke/apply module :ca-cube (list 3))))
+      (is (ec.core.type/binary? beam))
       (File/rm_rf! dir))))
 
 (deftest core-beam-is-reproducible
@@ -57,12 +57,12 @@
   (testing "guarded clauses, explicit init/provenance, attrs, and module_info"
     (let [d (complete-descriptor) built (sc/descriptor->beam d)
           mod (elem built 0) beam (elem built 1)]
-      (code/load_binary mod (erlang/binary_to_list "descriptor.core") beam)
-      (is (= :positive (erlang/apply mod :choose (list 2))))
-      (is (= :other (erlang/apply mod :choose (list -1))))
-      (is (= :initialized (erlang/apply mod :__bl_init__ (list))))
-      (is (= {:source "demo.bl" :digest {:sha 1}} (erlang/apply mod :__bl_provenance__ (list))))
-      (is (some (fn [e] (= :bl_freshness (elem e 0))) (erlang/apply mod :module_info (list :attributes)))))))
+      (code/load_binary mod (ec.data.bytes/to-list "descriptor.core") beam)
+      (is (= :positive (ec.runtime.invoke/apply mod :choose (list 2))))
+      (is (= :other (ec.runtime.invoke/apply mod :choose (list -1))))
+      (is (= :initialized (ec.runtime.invoke/apply mod :__bl_init__ (list))))
+      (is (= {:source "demo.bl" :digest {:sha 1}} (ec.runtime.invoke/apply mod :__bl_provenance__ (list))))
+      (is (some (fn [e] (= :bl_freshness (elem e 0))) (ec.runtime.invoke/apply mod :module_info (list :attributes)))))))
 
 (deftest descriptor-boundary-rejects-malformed-input
   (testing "schema, quoted payload, exports, reserved names, and paths"
@@ -75,13 +75,13 @@
 (deftest descriptor-rejects-live-runtime-values
   (testing "thunks and resource identities never become Core literals"
     (is (thrown-with-msg? "literal" (a/module :bad_literal [(dclause :f [] nil (a/lit (fn [] :effect)) {})] [[:f 0]] [])))
-    (is (thrown-with-msg? "literal" (a/module :bad_reference [(dclause :f [] nil (a/lit (erlang/make_ref)) {})] [[:f 0]] [])))))
+    (is (thrown-with-msg? "literal" (a/module :bad_reference [(dclause :f [] nil (a/lit (ec.runtime.process/make-ref)) {})] [[:f 0]] [])))))
 
 (deftest descriptor-emission-is-byte-deterministic
   (let [d (complete-descriptor)
         b1 (elem (sc/descriptor->beam d) 1)
         b2 (elem (sc/descriptor->beam d) 1)]
     (is (= b1 b2))
-    (is (< 0 (erlang/byte_size b1)))))
+    (is (< 0 (ec.str/byte-size b1)))))
 
 (run-tests)

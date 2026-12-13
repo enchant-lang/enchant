@@ -3,18 +3,18 @@
             [diagnostics.otp :as otp] [proc.fence :as fence]))
 
 (deftest concurrent-producers-reserve-free-admission-credits
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         c (delivery/open! 8192 (fn [_] (Process/sleep 60000)))
         workers (mapv (fn [_]
                         (spawn (fn []
-                                 (erlang/send parent [:ready (erlang/self)])
+                                 (ec.runtime.process/send parent [:ready (ec.runtime.process/self)])
                                  (receive :go
-                                   (erlang/send parent
+                                   (ec.runtime.process/send parent
                                      [:submitted (frequencies (mapv (fn [_] (delivery/submit! c {})) (range 100)))])))))
                       (range 32))]
     (try
       (doseq [_ workers] (receive [:ready _] nil (after 10000 (is false "producer did not start"))))
-      (doseq [pid workers] (erlang/send pid :go))
+      (doseq [pid workers] (ec.runtime.process/send pid :go))
       (doseq [_ workers]
         (receive [:submitted counts] (is (= {:accepted 100} counts))
                  (after 10000 (is false "producer did not finish"))))
@@ -23,7 +23,7 @@
       (is (= 0 (:dropped (delivery/stats c))))
       (is (= 0 (:saturated-dropped (delivery/stats c))))
       (finally
-        (doseq [pid workers] (when (erlang/is_process_alive pid) (erlang/exit pid :kill)))
+        (doseq [pid workers] (when (ec.runtime.process/alive? pid) (ec.runtime.process/exit pid :kill)))
         (delivery/close! c 0)))))
 
 (deftest invalid-field-health-names-schema-fields-without-rejected-values
@@ -34,8 +34,8 @@
     (is (not (String/contains? (pr-str (diag/health)) "PRIVATE_DOCUMENT")))))
 
 (deftest overload-is-bounded-even-when-writer-blocks
-  (let [parent (erlang/self)
-        c (delivery/open! 2 (fn [_] (erlang/send parent :writing) (Process/sleep 60000)))]
+  (let [parent (ec.runtime.process/self)
+        c (delivery/open! 2 (fn [_] (ec.runtime.process/send parent :writing) (Process/sleep 60000)))]
     (try
       (is (= :accepted (delivery/submit! c {})))
       (receive :writing nil (after 2000 (is false)))
@@ -46,9 +46,9 @@
       (finally (delivery/close! c 0)))))
 
 (deftest writer-failure-is-counted-and-next-record-runs
-  (let [parent (erlang/self) c (delivery/open! 2 (fn [v] (if (= v :bad)
+  (let [parent (ec.runtime.process/self) c (delivery/open! 2 (fn [v] (if (= v :bad)
                                                   (throw (ex-info "secret" {}))
-                                                  (erlang/send parent :written))))]
+                                                  (ec.runtime.process/send parent :written))))]
     (try
       (is (= :accepted (delivery/submit! c :bad)))
       (loop [remaining 100]
@@ -63,23 +63,23 @@
       (finally (delivery/close! c 0)))))
 
 (deftest logger-projects-and-never-runs-report-callbacks
-  (let [called (atom false) token (erlang/make_ref)
+  (let [called (atom false) token (ec.runtime.process/make-ref)
         config {:token token :events {:example/done {:fields {:example/count :count}}}}
         raw {:level :error :msg (tuple :report {:body "secret"})
              :meta {:report_cb (fn [_] (reset! called true) "secret") :secret "secret"}}
         safe (otp/redact-report raw config)]
     (is (not @called))
     (is (not (String/contains? (pr-str safe) "secret")))
-    (is (= :diagnostics.otp/report-observed (:diagnostics/event (erlang/element 2 (:msg safe)))))
+    (is (= :diagnostics.otp/report-observed (:diagnostics/event (ec.core.tuple/element-at-1 2 (:msg safe)))))
     (let [trusted (otp/redact-report
                     {:msg (tuple :report {:diagnostics/event :example/done :example/count 4 :body "secret"})
                      :meta {:bl_diagnostics_token token :secret "secret"}} config)
-          record (erlang/element 2 (:msg trusted))
+          record (ec.core.tuple/element-at-1 2 (:msg trusted))
           line (otp/format-record record (:events config))]
       (is (= 4 (:example/count record)))
       (is (not (String/contains? line "secret")))
       (is (= 4 (get (Jason/decode! (String/trim line)) "example/count")))
-      (is (<= (erlang/byte_size line) 8192)))))
+      (is (<= (ec.str/byte-size line) 8192)))))
 
 (deftest lazy-fields-and-detached-context
   (let [calls (atom 0)]
@@ -100,8 +100,8 @@
   (is (thrown? (fence/fence -1 :never))))
 
 (deftest installed-handler-uses-bounded-delivery
-  (let [parent (erlang/self) primary (logger/get_primary_config)
-        c (otp/install! {:writer #(erlang/send parent [:record %]) :capacity 4})]
+  (let [parent (ec.runtime.process/self) primary (logger/get_primary_config)
+        c (otp/install! {:writer #(ec.runtime.process/send parent [:record %]) :capacity 4})]
     (try
       (is (otp/ready?))
       (diag/emit! :diagnostics.span/started {})
@@ -122,7 +122,7 @@
                       {:diagnostics/event :example/large :diagnostics/span-name :example/span :diagnostics/event-id "event_fixture"
                        :diagnostics/operation-id "operation_fixture"})
         line (otp/format-record record events)]
-    (is (<= (erlang/byte_size line) 8192))
+    (is (<= (ec.str/byte-size line) 8192))
     (is (= true (get (Jason/decode! (String/trim line)) "diagnostics/truncated")))
     (is (= "event_fixture" (get (Jason/decode! (String/trim line)) "diagnostics/event-id")))
     (is (= "operation_fixture" (get (Jason/decode! (String/trim line)) "diagnostics/operation-id")))))

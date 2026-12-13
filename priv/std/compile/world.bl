@@ -10,7 +10,7 @@
  (throw (ex-info "Invalid compilation world" {:kind kind :detail detail})))
 
 (defn- rows! [value]
- (when-not (or (vector? value) (erlang/is_list value)) (refuse! :world-file-table nil))
+ (when-not (or (vector? value) (ec.core.type/list? value)) (refuse! :world-file-table nil))
  (let [rows (BeamLisp.CompilerData/eager_to_list value)]
   (when (> (count rows) 128) (refuse! :world-file-budget nil)) rows))
 
@@ -21,7 +21,7 @@
   (let [file (File/open! path (list :read :binary))
         bytes (try (IO/binread file (+ limit 1)) (finally (File/close file)))
         bytes (if (= :eof bytes) "" bytes)]
-   (when-not (and (erlang/is_binary bytes) (<= (erlang/byte_size bytes) limit))
+   (when-not (and (ec.core.type/binary? bytes) (<= (ec.str/byte-size bytes) limit))
     (refuse! :world-file-size path)) bytes)))
 
 (defn- digest [bytes] (crypto/hash :sha256 bytes))
@@ -38,22 +38,22 @@
        node (:node (expand/compile-expression source path
                     {:selection (binding/select [world] []) :world (:key world) :namespace 'world-manifest}))
        value (BeamLisp.AOT/interpret_constructor! node {} {})]
-  (when-not (and (erlang/is_map value) (not (contains? value :__struct__))
+  (when-not (and (ec.core.type/map? value) (not (contains? value :__struct__))
                  (= #{:version :profile :entry :sources :libraries} (set (keys value)))
                  (= 1 (:version value)) (= 'syntax-v1 (:profile value))
                  (vector? (:entry value)) (= 2 (count (:entry value)))
                  (every? (fn [value] (symbol? value)) (:entry value)))
    (refuse! :world-manifest nil))
-  {:manifest value :input {:path path :digest (digest source) :bytes (erlang/byte_size source)}}))
+  {:manifest value :input {:path path :digest (digest source) :bytes (ec.str/byte-size source)}}))
 
 (defn- entry-declaration! [prepared]
- (let [declaration (:declaration prepared) entries (when (erlang/is_map declaration) (:entries declaration))
-       entry (when (and (erlang/is_list entries) (= 1 (erlang/length entries))) (first entries))
-       clause (when (and (erlang/is_tuple entry) (= 4 (erlang/tuple_size entry))) (elem entry 3))]
-  (when-not (and (erlang/is_map declaration) (= 1 (:version declaration)) (= :function-declaration (:kind declaration))
+ (let [declaration (:declaration prepared) entries (when (ec.core.type/map? declaration) (:entries declaration))
+       entry (when (and (ec.core.type/list? entries) (= 1 (ec.core.seq/count entries))) (first entries))
+       clause (when (and (ec.core.type/tuple? entry) (= 4 (ec.core.tuple/size entry))) (elem entry 3))]
+  (when-not (and (ec.core.type/map? declaration) (= 1 (:version declaration)) (= :function-declaration (:kind declaration))
                  (= (str (first (get-in prepared [:manifest :entry]))) (:namespace declaration))
                  (= "run" (:name declaration)) (nil? (:metadata declaration))
-                 (erlang/is_map clause) entry (= :fixed (elem entry 0)) (= 0 (elem entry 1)) (= :run (elem entry 2))
+                 (ec.core.type/map? clause) entry (= :fixed (elem entry 0)) (= 0 (elem entry 1)) (= :run (elem entry 2))
                  (= :defn-clause (:op clause)) (= :run (:fname clause))
                  (= (list) (:params clause)) (nil? (:guard clause))
                  (= (get-in prepared [:program :node]) (:body clause))
@@ -88,33 +88,33 @@
        base (Path/dirname (get-in read [:input :path]))
        sources (rows! (:sources manifest)) libraries (rows! (:libraries manifest))
        _ (when (> (+ (count sources) (count libraries)) 128) (refuse! :world-file-budget nil))
-       sdk-inputs (Enum/map (Enum/filter libraries #(erlang/is_map %)) sdk/capture)
-       archives (Enum/reject libraries #(erlang/is_map %))
+       sdk-inputs (Enum/map (Enum/filter libraries #(ec.core.type/map? %)) sdk/capture)
+       archives (Enum/reject libraries #(ec.core.type/map? %))
        sdk-bytes (Enum/reduce sdk-inputs 0
-                   (fn [input total] (+ total (erlang/byte_size (get-in input [:source :source])))))
+                   (fn [input total] (+ total (ec.str/byte-size (get-in input [:source :source])))))
        remaining (- 16777216 (+ (get-in read [:input :bytes]) sdk-bytes))
        _ (when (< remaining 0) (refuse! :world-file-size :sdk-forwarding-source))
        source-capture
        (Enum/map_reduce sources remaining
         (fn [row remaining]
-         (when-not (and (erlang/is_map row) (not (contains? row :__struct__))
+         (when-not (and (ec.core.type/map? row) (not (contains? row :__struct__))
                         (= #{:namespace :revision :file} (set (keys row)))
                         (symbol? (:namespace row)) (symbol? (:revision row))
-                        (erlang/is_binary (:file row)) (not= "" (:file row)))
+                        (ec.core.type/binary? (:file row)) (not= "" (:file row)))
           (refuse! :world-source-row nil))
          (let [path (Path/expand (:file row) base) bytes (bytes! path remaining)]
-          (tuple {:input {:path path :digest (digest bytes) :bytes (erlang/byte_size bytes)}
+          (tuple {:input {:path path :digest (digest bytes) :bytes (ec.str/byte-size bytes)}
                   :source (assoc row :source (BeamLisp.Loader/doc_content path bytes))}
-                 (- remaining (erlang/byte_size bytes))))))
+                 (- remaining (ec.str/byte-size bytes))))))
        source-inputs (elem source-capture 0)
        archive-capture
        (Enum/map_reduce archives (elem source-capture 1)
         (fn [file remaining]
-         (when-not (and (erlang/is_binary file) (not= "" file)) (refuse! :world-library-row nil))
+         (when-not (and (ec.core.type/binary? file) (not= "" file)) (refuse! :world-library-row nil))
          (let [path (Path/expand file base) bytes (bytes! path remaining)]
-          (tuple {:input {:path path :digest (digest bytes) :bytes (erlang/byte_size bytes)}
+          (tuple {:input {:path path :digest (digest bytes) :bytes (ec.str/byte-size bytes)}
                   :library-bytes bytes}
-                 (- remaining (erlang/byte_size bytes))))))
+                 (- remaining (ec.str/byte-size bytes))))))
        archive-inputs (elem archive-capture 0)
        inputs (cons (:input read) (Enum/map (Enum/concat source-inputs archive-inputs) #(:input %)))
        captured-sources (Enum/concat (Enum/map source-inputs #(:source %)) (Enum/map sdk-inputs #(:source %)))
@@ -181,13 +181,13 @@
    (list {:op :defn-clause :fname :__bl_unit__ :params (list) :guard nil
           :body (:expression (source-producer/specialize-unit (:unit program) {:native-modules #{"erlang"}})) :ann {}})
    (list [:__bl_unit__ 0])
-   (cons [:bl_contextual_bindings (erlang/term_to_binary bindings (list :deterministic))] attrs))))
+   (cons [:bl_contextual_bindings (ec.data.bytes/term-encode bindings (list :deterministic))] attrs))))
 
 (defn artifact
  "Emit the admitted factory and contextual metadata without loading the target."
  [prepared module]
  (check-inputs! prepared)
- (when-not (erlang/is_atom module) (refuse! :world-target-module nil))
+ (when-not (ec.core.type/atom? module) (refuse! :world-target-module nil))
  (when (seq (get-in prepared [:program :classes])) (refuse! :contextual-class-unit-required nil))
  (lower/descriptor->beam (program-descriptor prepared module (list)) {}))
 
@@ -216,7 +216,7 @@
    :module (Atom/to_string module) :pipeline (pipeline-identity)}))
 
 (defn- selection-key [selection]
- (Base/encode16 (digest (erlang/term_to_binary selection (list :deterministic)))
+ (Base/encode16 (digest (ec.data.bytes/term-encode selection (list :deterministic)))
                  (list (tuple :case :lower))))
 
 (defn- selection-module [selection]
@@ -243,7 +243,7 @@
   expansion is repeated and neither module is loaded or initialized."
  [prepared module]
  (check-inputs! prepared)
- (when-not (erlang/is_atom module) (refuse! :world-target-module nil))
+ (when-not (ec.core.type/atom? module) (refuse! :world-target-module nil))
  (let [input-selection (selection-identity prepared module)
        key (:compiler-key input-selection)
        _ (when-not (= key (BeamLisp.AOTCache/compiler_key)) (refuse! :world-compiler-changed nil))
@@ -265,13 +265,13 @@
            {:max-nodes 16384 :max-bytes 1048576 :max-depth 64})
        metadata (fn [role]
                   (list [:bl_contextual_unit_version 4] [:bl_compiler_key key] [:bl_source_hash input-key]
-                        [:bl_contextual_unit (erlang/term_to_binary (assoc identity :role role) (list :deterministic))]))
+                        [:bl_contextual_unit (ec.data.bytes/term-encode (assoc identity :role role) (list :deterministic))]))
        runtime (program-descriptor emitted module (metadata :runtime))
        phase (anf/module phase-module
                (list {:op :defn-clause :fname :__bl_phase_identity__ :params (list) :guard nil
                       :body (anf/lit snapshot) :ann {}})
                (list [:__bl_phase_identity__ 0])
-               (erlang/++ (metadata :phase) (list [:bl_contextual_phase_library archive])))
+               (ec.core.seq/append (metadata :phase) (list [:bl_contextual_phase_library archive])))
        inputs (artifact-inputs prepared key)
        unit {:version 1 :kind :prepared-artifact-unit :namespace (str (first (:entry identity)))
              :compiler-key key :inputs inputs :host-spec nil
@@ -300,7 +300,7 @@
  [prepared argv]
  (BeamLisp.Env/assert_native_framework_execution!)
  (check-inputs! prepared)
- (let [module (erlang/binary_to_atom (str "Elixir.BeamLisp.World.Eval" (erlang/unique_integer (list :positive))))
+ (let [module (ec.data.convert/string-to-atom (str "Elixir.BeamLisp.World.Eval" (ec.runtime.system/unique-id (list :positive))))
        unit (prepare-unit prepared module)]
   (BeamLisp.Loader/run_prepared_artifact_unit unit (BeamLisp.CompilerData/eager_to_list argv))))
 

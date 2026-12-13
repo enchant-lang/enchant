@@ -4,7 +4,7 @@
             [dossier.registry :as kit] [dossier.attrs :as attrs]
             [studio.spanned :as tm] [harness.doc :as harness]
             [ec.code.notebook :as book] [ec.code.workspace :as work]
-            [ec.workbench :as wb] [ec.code.syntax :as sx] [ec.code.ops :as ops] [ec.code.history :as hist]))
+            [ec.code.transaction] [ec.code.syntax :as sx] [ec.code.ops :as ops] [ec.code.history :as hist]))
 
 (def catalogue (kit/catalogue-entries))
 
@@ -88,12 +88,12 @@
 
 (defn save! [s]
   (let [path (:path s) src (:src s)]
-    (when-not (and path (= (:saved s) (ec.fs/read path)))
+    (when-not (and path (= (:saved s) (ec.io.fs/read path)))
       (throw "Disk changed. Copy your draft before reopening."))
-    (wb/commit-tx! (wb/stage-write (wb/begin-tx "Save document") path src {:existed true :content (:saved s)}))
+    (ec.code.transaction/commit-tx! (ec.code.transaction/stage-write (ec.code.transaction/begin-tx "Save document") path src {:existed true :content (:saved s)}))
     (let [history (hist/mark-live (:hist s) src :save [])]
       (when (= path ".local/studio/practice.ec.org")
-        (ec.fs/write ".local/studio/practice-saved" (str (count (:records history)) " " (hist/digest src))))
+        (ec.io.fs/write ".local/studio/practice-saved" (str (count (:records history)) " " (hist/digest src))))
       (assoc s :saved src :hist history :note (str "Saved " path)))))
 
 (defn event [s [op x y z payload]]

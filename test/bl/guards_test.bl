@@ -71,7 +71,7 @@
   (env/isolated
     (fn []
       (env/eval (str "(ns guards.src"
-                     (erlang/unique_integer (list :positive))
+                     (ec.runtime.system/unique-id (list :positive))
                      ")\n" src)))))
 
 (defn- compile-error

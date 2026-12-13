@@ -9,7 +9,7 @@
 (deftest supplied-certificates-avoid-native-owners-and-fallbacks-expire
  (let [x (t/variable "evidence.effect" [:bv 2])
        r (prepared (q/prove (t/eq x x)) policy/numeric-word)
-       held (atom nil) module (elem (erlang/fun_info backend/invoke :module) 1)
+       held (atom nil) module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1)
        pattern (tuple module :exchange! 4)]
   (same! 1 (erlang/trace_pattern pattern true (list :local :call_count)))
   (try
@@ -44,11 +44,11 @@
   (same! 1 @calls)
   (is (thrown? (runtime/with-evidence-handler (fn [_ _] {:status :checked}) #(runtime/execute-evidence r))))))
 (deftest evidence-fallbacks-remain-same-process
- (let [r (prepared (q/prove (t/bool true)) policy/numeric-word) parent (erlang/self)
+ (let [r (prepared (q/prove (t/bool true)) policy/numeric-word) parent (ec.runtime.process/self)
        result (runtime/with-evidence-handler
                (fn [original fallback]
-                (erlang/spawn
-                 (fn [] (erlang/send parent [:evidence-foreign (try (fallback) :accepted (catch error (:kind (ex-data error))))])))
+                (ec.runtime.process/start
+                 (fn [] (ec.runtime.process/send parent [:evidence-foreign (try (fallback) :accepted (catch error (:kind (ex-data error))))])))
                 (receive [:evidence-foreign status] (same! :fallback-lease status)
                          (after 3000 (is false "foreign evidence fallback did not return")))
                 (evidence/propose original {:certificate (proof/candidate original)}))

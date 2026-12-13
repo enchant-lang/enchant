@@ -11,7 +11,7 @@
          nodes (loop [todo (Enum/map (get definitions "union") #(:body (elem % 3))) out (list)]
                 (if (empty? todo) out
                  (let [node (first todo)]
-                  (recur (erlang/++ (anf/executable-children node) (rest todo)) (cons node out)))))]
+                  (recur (ec.core.seq/append (anf/executable-children node) (rest todo)) (cons node out)))))]
     (action prepared definitions nodes))
    (finally (BeamLisp.AOT/close_workspace! workspace)))))
 
@@ -19,7 +19,7 @@
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
        file (Path/join root "priv/compat/clojure/set.bl")
        source (File/read! file)
-       directory (Path/join (System/tmp_dir!) (str "set-source-owner-" (erlang/unique_integer (list :positive))))
+       directory (Path/join (System/tmp_dir!) (str "set-source-owner-" (ec.runtime.system/unique-id (list :positive))))
        baseline (Path/join directory "set.bl")
        previous (BeamLisp.Env/capture)
        generations (BeamLisp.Env/namespace_generations (list "clojure.set"))
@@ -57,5 +57,5 @@
        program (expand/program [provider source] ['core.set.client 'current])]
   (is (= #{1 2 3}
          (lower/eval-anf
-          (erlang/binary_to_atom (str "Elixir.CoreSetPhase" (erlang/unique_integer (list :positive))))
+          (ec.data.convert/string-to-atom (str "Elixir.CoreSetPhase" (ec.runtime.system/unique-id (list :positive))))
           (:node program))))))

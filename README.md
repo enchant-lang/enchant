@@ -1,102 +1,117 @@
-# beam-lisp
+# Enchant
 
-> This README was written by a human.
+Enchant runs on a native Rust runtime. Use `.ec` for source or `.ec.org`
+for an Org document with Enchant cells. The reader also accepts legacy
+`.bl` source. The native CLI has no VM fallback.
 
-Welcome to Beam Lisp! Beam Lisp is a language built for the generative era.
+## Start here
 
-## Intro
+Build the CLI once from this checkout. Run these commands from the repository root.
 
-### In short
+```sh
+cargo build --release --locked --manifest-path enchant-native/Cargo.toml --bin enchant-native
+./bin/ec --help
+./bin/ec eval '(+ 40 2)'
+./bin/ec repl
+```
 
-#### If you're into developing software
+Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
+The project manifest is `env.ec`. The default source roots include the
+platform in `src/ec` and Datom, Auth and UI in `packages/<name>/src`.
 
-Beam Lisp provides you the reliability of the BEAM (what WhatsApp and half the world's telecoms use) with the excellent design of Clojure, and the correctness of an SMT solver checking the validity of the program at compile time.
+## Build with Nix
 
-Beam Lisp comes with a rather hefty standard library and is very (very) opinionated. For example, Beam Lisp comes with its own database modelled after the Datomic model and does not support SQL (though you can call Ecto or another Elixir/BEAM SQL library).
+After bootstrapping the CLI, run these from the repository root.
 
-Beam Lisp compiles to the BEAM and to Javascript, dispatching code safely (see the `split` module).
+```sh
+./bin/ec run scripts/build-package.ec -- .#enchant
+./bin/ec run scripts/build-package.ec -- ecvm-kernel ecvm-busybox
+./bin/ec run scripts/build-package.ec -- .#artifact-platform .#command-executor
+```
 
+The script accepts flake installables and maps the two ECVM guest names to
+attributes in `enchant-native/init/ecvm/guest`. ECVM host code runs on Enchant.
+Each build prints store paths without creating a result symlink. From Enchant,
+call `(ec.dev.nix/build! ".#enchant" {:offline true})` to use cached inputs.
+Nix handles evaluation, building and storage. Building works independently of
+the optional `nix.native` codec for editing Nix source.
 
-#### If you're into AI and convoluted arcane speech
+## Find an API
 
-In Beam Lisp, the language *is* the harness, and the harness *is* the runtime, and the runtime *is* the application.
+| Goal | Namespace family |
+| --- | --- |
+| Work with time or handle conditions | `ec.core` |
+| Read files, use sockets or cryptography | `ec.io` |
+| Work with bytes, stores or incremental views | `ec.data` |
+| Coordinate actors and clusters | `ec.concurrent` |
+| Combine components into interactions such as command palettes | `ui.patterns` |
+| Compose buttons, forms and shared components | `ui.controls`, `ui.kit`, `ui.form` |
+| Run desktop, terminal or web interfaces | `ec.display` |
+| Analyze, edit and migrate source | `ec.code` |
+| Test, benchmark or debug | `ec.dev` |
+| Manage processes, memory or compilation | `ec.runtime` |
+| Use accelerators, SIMD or [ONNX inference](native/ports/README.md) | `ec.compute` |
 
-- The harness is a module like regex is a module. You can integrate a harness to any Beam Lisp app with minimal changes
-- 'Tool calls' are not really a thing---harness-like applications in Beam Lisp simply run Beam Lisp code
-- All Beam Lisp applications live inside a single virtual machine and are loaded into sandboxed environments. That means interoperability isn't 'I load a script into an app', it's 'I communicate between modules.'
+Browse namespaces with `ec ask modules ec.io`. Read a function with
+`ec ask doc ec.code.smell/fix-source`. Supply paths to limit the search.
+Discovery reads source without evaluating project code. Host primitives
+may only have namespace declarations. The compatibility layer and the
+standalone `ec.datom` API remain separate.
 
+## Upgrade imports with Smell
 
-### Origin
+Run in the downstream project root using the newly built CLI on PATH.
+Replace `src` with your source directories or omit it to use manifest paths.
 
-Beam Lisp is the backend half of an experiment I started running over three years ago: **what if software could be a blank canvas?**. I needed to make a language that:
+```sh
+ec migrate --to native-v1 src
+ec migrate --to native-v1 --apply src
+ec migrate --to native-v1 --check --json src
+ec gate --json src
+```
 
-1. *Can introspect itself 100,000%*: no-one likes when agents confidently tell you work is done but they just messed it up even more. Beam Lisp can understand the implicit contract behind working code, and make sure new versions don't break the contract (or, if they do, that they explain how we're moving from the old to the new contract).
-2. *Solves concurrency*: Most programming languages are written with the assumption that you have a list of instructions to run *one by one*. In today's world, where web apps serve thousands and agents build social networks with each other unprompted, that assumption of *linear execution* doesn't hold. Most of our prod apps will be *concurrent*, meaning the list of instructions may change mid-way through the program. I bow down to José Valim's work with Elixir, and the amazing team maintaining BEAM, for building platforms that solve concurrency, and I'm just humbly reusing them.
-3. *Is composable with itself*: The language should feel like LEGO blocks that you can compose, but also run separate from each other
-4. *Is feature-complete*: Beam Lisp is opinionated. Although you *can* use any Elixir, Gleam, and Erlang package, Beam Lisp contains its own db (`datom`) and authorisation/authentication layer (`auth`), linter (`deodorant`), etc.
-5. *Is alive*: in most programming languages, when you run a program, all of it is loaded to memory, is run, then exits. In Beam Lisp, you have a runtime in which you keep adding code. That lets you (and agents) experiment so much more smoothly, and let you understand exactly what's happening both when things are going well and when they are not.
+The first command previews changes. For example, `[ec.fs :as fs]` becomes
+`[ec.io.fs :as fs]` and `[deodorant :as s]` becomes `[ec.code.smell :as s]`.
+Smell preserves local aliases when migrating component and display imports.
 
-Beam Lisp is all of that.
+| Previous import | Current import |
+| --- | --- |
+| `loom.kit`, `loom.parts`, `loom.ui` | `ui.kit`, `ui.parts`, `ui.controls` |
+| `loom.motif.*`, `ui.motif.*` | `ui.patterns.*` |
+| `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ec.display`, `ec.display.session`, `ec.display.desktop` |
+| `onnx` | `ec.compute.onnx` |
 
-#### History
+If you maintain a custom browser region driver, update its literal region
+names to `ui/editable` and `ui/quick-add`. Replace explicit package paths in
+your manifest with `packages/ui/src`.
 
-Lisp was a mathematical formalism for writing algorithms, especially symbolic AI algorithms. Lisp was written when compilers where *humans*, and the first Lisp files were literal punch cards.
+Smell also rewrites qualified runtime calls. For example, `erlang/self`
+becomes `ec.runtime.process/self`, and `erlang/element` becomes
+`ec.core.tuple/element-at-1` to preserve its index convention. Smell leaves
+ordinary quoted data, strings and comments intact. Calls without a known
+equivalent stay visible for manual porting. Check for those separately.
 
-Lisp represents what exists in most languages as abstract syntax trees (AST): the data representation that a compiler then turns into computer instructions. In Lisp, the code and the data representation of the code are one and the same.
+```sh
+rustc --edition 2021 scripts/check-native-calls.rs -o target-check-native-calls
+./target-check-native-calls src
+```
 
-This makes one thing particularly easy: loading code into a running program. In lisps, you don't execute a script, you start a virtual machine and load code onto it. This is particularly useful for agents because they can write and test code much closer to the work they're doing. 
+Inspect generated code and imports built dynamically by your application
+separately. Use `ec migrate --undo RECEIPT` with the ID printed by the
+write command. Keep the project's `.enchant/edit-history` directory until
+you are done. Undo refuses to overwrite later edits.
 
-In the generative era, this lack of distinction is powerful.
-- Ever stuck in a loop where code takes a single turn to write, but hours to test? With Beam Lisp, harnesses can make encapsulated light prototypes and test them without having to sideload the whole system every time.
-- When something goes wrong, agents can poke into the running system directly.
+Use `ec fix src` to preview conditional simplifications. Writing requires
+`--apply`. For agents, `ec help --json` lists commands and
+`ec help migrate --json` describes the migration interface.
 
+## Verify a checkout
 
-### Shoutouts
+Run `./bin/ec test all --json` for the native suite and `./bin/ec dev boot-core`
+for compiler and runtime checks. Build a distribution with
+`scripts/package-enchant enchant-native/target/release/enchant-native PREFIX`
+using an empty destination, then run `scripts/qualify-enchant PREFIX`.
 
-With Beam Lisp, you get:
-- **the sturdiness of the BEAM**: Ever wondered how the engineers at Discord, WhatsApp, and at most telecom companies sleep at night? The BEAM is the answer! It's the infrastructure behind several languages (Erlang, Elixir, and Gleam are the most well-known ones).
-- **the wisdom of Clojure**: Go type "Rich Hickey" on Youtube and listen to a couple of his talks. You can feel his thoughtfulness in the way he's designed Clojure. Clojure is the purest description of computer logic, done so cleanly that simple building blocks let you design arbitrarily grandiose codebases.
-- **the friendliness of Elm**: though you won't see Elm in the syntax, it's my love language, back in the old days of hand-coding. Its focus on correctness and simplicity drives a lot of my design decisions. For example, Beam Lisp uses total type inference (and logic solvers) to be more helpful to humans and agents alike.
-
-### What it's for
-
-Use this language to build applications that are safe, scalable, and whose complexity stays in check as you grow.
-
-Use it to build generative applications. beyond chats and agents. Make interfaces that extend the range of what's possible.
-
-## Getting started
-
-Download `bl` from the [releases page](https://github.com/undefine-org/enchant/releases). Each tagged release includes its changelog, checksum and host requirements receipt. The currently qualified binary is Linux x86_64; check its measured glibc and shared-library requirements before installing. The Nix SDK includes its pinned runtime: `nix shell github:undefine-org/enchant#sdk --command bl version`.
-
-Put the downloaded binary in an executable place. Run `bl doctor` to check that all works well. Then use `bl run ...` for running files (try the examples), or `bl`, or point your agent to this repo and the binary, and let it run wild.
-
-Also you can use `bl repl` if you want to get your hands dirty.
-
-## Composable experiences
-
-### Literate programming
-
-In Beam Lisp, you can write `.bl.md` files first-party (and also TODO `.bl.org` files if we share that nerdiness). This is like having a text version of a Jupyter notebook, where you can lay out the code by sections so there is a narrative to your work.
-
-Now, most of those won't be written by us, but by generative AI. Enabling it to write code that way makes your code *self-documenting*, which makes building upon it easier, and reduces the risk of drift when docs, examples, and code are in three different paths.
-
-You can see that for yourself by going to any file that ends in `.bl.md` or `.bl.org` in this repo.
-
-It also makes it a lot more fun to prototype. (TODO When you do `bl watch <file-or-folder>`, you can save and then (a) places that make sense to modify are given IDs and re-saved fast, and there is a generation or sth, and then it re-saves in those IDs. This is the blessed way to run Obsidian)
-
-Notably, `.bl.md` and `.bl.org` is the blessed way that LLMs generate agentic code: by appending to a literate programming file.
-
-
-
-
-## Mindblowers
-
-### Real Babashka/Clojure stdlib runs on the BEAM
-
-Look up the `clojure.*` namespaces, some of them run modified on the BEAM.
-
-Although Beam Lisp isn't intended to be a 'Clojure on the BEAM' (no hard desire to make a comprehensive JVM compat shim), it can still run much of Babashka's supported subset of Clojure.
-
-### Mathematical formalism for concurrent systems
-
-The `proc` namespace family represents a library of patterns for building concurrent systems that subsume the need for many packages you'd have to resort to in other BEAM languages.
+The [historical introduction](docs/history/beam-lisp.md) describes the former
+runtime. VM-specific extensions and tests still in the tree require separate
+porting and are outside the native test results.

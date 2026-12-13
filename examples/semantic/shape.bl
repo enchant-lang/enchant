@@ -96,11 +96,11 @@
    never disagree because they read the same declaration."
   [shape value]
   (cond
-    (= shape :string) (erlang/is_binary value)
-    (= shape :keyword) (erlang/is_binary value)
-    (= shape :integer) (erlang/is_integer value)
-    (= shape :number) (erlang/is_number value)
-    (= shape :boolean) (erlang/is_boolean value)
+    (= shape :string) (ec.core.type/binary? value)
+    (= shape :keyword) (ec.core.type/binary? value)
+    (= shape :integer) (ec.core.type/integer? value)
+    (= shape :number) (ec.core.type/number? value)
+    (= shape :boolean) (ec.core.type/boolean? value)
 
     (map? shape)
       (and (map? value)

@@ -15,7 +15,7 @@
       (BeamLisp.AOT/compile_source source
         (list (tuple :file file) (tuple :output_dir out)))
       (let [paths (Enum/flat_map (code/get_path)
-                    (fn [p] (list "-pa" (erlang/list_to_binary p))))
+                    (fn [p] (list "-pa" (ec.data.bytes/from-iolist p))))
             script (str "m = " (Kernel/inspect mod) "\n"
                         "IO.inspect(Process.whereis(BeamLisp.Env), label: \"BEFORE\")\n"
                         "IO.inspect(apply(m, :value, []), label: \"VALUE\")\n"
@@ -23,7 +23,7 @@
                         "IO.inspect(:ets.whereis(:beam_lisp_vars) != :undefined, label: \"TABLE\")\n"
                         "IO.puts(\"LOADED_FROM=\" <> to_string(:code.which(m)))\n")
             result (System/cmd "elixir"
-                     (erlang/++ paths (list "-pa" out "-e" script))
+                     (ec.core.seq/append paths (list "-pa" out "-e" script))
                      (list (tuple :cd out) (tuple :stderr_to_stdout true)))
             text (elem result 0)]
         (is (= 0 (elem result 1)) text)

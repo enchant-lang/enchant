@@ -73,9 +73,9 @@
 (deftest names-that-only-look-numeric-stay-symbols
   ; a sign followed by a digit and then punctuation is a name, as deodorant's
   ; `+1→inc` smells are
-  (is (= [:symbol "+1→inc"] (vec (erlang/tuple_to_list (read-one "+1→inc")))))
-  (is (= [:symbol "-"] (vec (erlang/tuple_to_list (read-one "-")))))
-  (is (= [:symbol "+x"] (vec (erlang/tuple_to_list (read-one "+x"))))))
+  (is (= [:symbol "+1→inc"] (vec (ec.core.tuple/to-list (read-one "+1→inc")))))
+  (is (= [:symbol "-"] (vec (ec.core.tuple/to-list (read-one "-")))))
+  (is (= [:symbol "+x"] (vec (ec.core.tuple/to-list (read-one "+x"))))))
 
 (deftest evaluates-in-code
   (is (= 54321 0xD431))

@@ -223,7 +223,7 @@
   Unsupported macro/binding contexts remain byte-for-byte unchanged."
  ([source] (specialize source {}))
  ([source options]
- (when-not (and (string? source) (<= (erlang/byte_size source) 1048576))
+ (when-not (and (string? source) (<= (ec.str/byte-size source) 1048576))
   (throw (ex-info "Invalid static call source" {:kind :invalid-source})))
  (let [items (tokens source) nodes (mapv :node items)
        _ (bounded! nodes)

@@ -12,21 +12,21 @@
   "Measure this process's work only. Nested durations are inclusive. The event
    schema admits fixed phase names and numeric costs, never view/query data."
   [phase f]
-  (let [start (erlang/monotonic_time :microsecond)
-        reductions (elem (erlang/process_info (erlang/self) :reductions) 1)]
+  (let [start (ec.core.time/monotonic-time :microsecond)
+        reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
     (try (f)
       (finally
-        (let [us (- (erlang/monotonic_time :microsecond) start)
-              phases (erlang/get NAVIGATION-KEY)]
+        (let [us (- (ec.core.time/monotonic-time :microsecond) start)
+              phases (ec.runtime.process/pdict-get NAVIGATION-KEY)]
           (when (and (map? phases) (contains? PHASE-FIELDS phase))
             (let [field (get PHASE-FIELDS phase)]
-              (erlang/put NAVIGATION-KEY (assoc phases field (+ (get phases field 0) us)))))
+              (ec.runtime.process/pdict-put NAVIGATION-KEY (assoc phases field (+ (get phases field 0) us)))))
           (diag/emit! :live.phase/completed
             {:live.phase/name phase :live.phase/duration-us us
-             :live.phase/reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) reductions)}))))))
+             :live.phase/reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)}))))))
 
 (defn phase-enabled? []
-  (or (map? (erlang/get NAVIGATION-KEY)) (diag/enabled? :live.phase/completed)))
+  (or (map? (ec.runtime.process/pdict-get NAVIGATION-KEY)) (diag/enabled? :live.phase/completed)))
 
 (defmacro phase [name & body]
   ;; Disabled execution allocates no timing closure, IDs, clock samples or
@@ -42,35 +42,35 @@
    transport delivery and browser paint are excluded. Mailbox count
    is a pressure hint, never a duration. Restore collection even if rendering fails."
   [f]
-  (let [previous (erlang/get NAVIGATION-KEY)
-        started (erlang/monotonic_time :microsecond)
-        reductions (elem (erlang/process_info (erlang/self) :reductions) 1)
-        queued (elem (erlang/process_info (erlang/self) :message_queue_len) 1)
-        arrival (erlang/get ARRIVAL-KEY)
-        queue-us (when (and (erlang/is_integer arrival) (<= arrival started)) (- started arrival))
+  (let [previous (ec.runtime.process/pdict-get NAVIGATION-KEY)
+        started (ec.core.time/monotonic-time :microsecond)
+        reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
+        queued (elem (ec.runtime.process/info (ec.runtime.process/self) :message_queue_len) 1)
+        arrival (ec.runtime.process/pdict-get ARRIVAL-KEY)
+        queue-us (when (and (ec.core.type/integer? arrival) (<= arrival started)) (- started arrival))
         finish (fn [outcome]
                  (diag/emit! :live.navigation/completed
-                   (merge (erlang/get NAVIGATION-KEY)
-                     {:live.navigation/duration-us (- (erlang/monotonic_time :microsecond) started)
-                      :live.navigation/reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) reductions)
+                   (merge (ec.runtime.process/pdict-get NAVIGATION-KEY)
+                     {:live.navigation/duration-us (- (ec.core.time/monotonic-time :microsecond) started)
+                      :live.navigation/reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)
                       :live.navigation/mailbox-count queued :live.navigation/outcome outcome
                       :live.navigation/queue-us queue-us})))]
-    (erlang/put NAVIGATION-KEY {})
+    (ec.runtime.process/pdict-put NAVIGATION-KEY {})
     (try
       (let [result (f)] (finish :returned) result)
       (catch e (finish :raised) (throw e))
-      (finally (if (= previous :undefined) (erlang/erase NAVIGATION-KEY)
-                   (erlang/put NAVIGATION-KEY previous))))))
+      (finally (if (= previous :undefined) (ec.runtime.process/clear-local NAVIGATION-KEY)
+                   (ec.runtime.process/pdict-put NAVIGATION-KEY previous))))))
 
 (defn navigation-arrival
   "A trusted same-VM receipt clock. Never taken from browser frame data."
-  [] (when (diag/enabled? :live.navigation/completed) (erlang/monotonic_time :microsecond)))
+  [] (when (diag/enabled? :live.navigation/completed) (ec.core.time/monotonic-time :microsecond)))
 
 (defn with-arrival-fn [arrival f]
-  (let [previous (erlang/get ARRIVAL-KEY)]
-    (erlang/put ARRIVAL-KEY arrival)
-    (try (f) (finally (if (= previous :undefined) (erlang/erase ARRIVAL-KEY)
-                         (erlang/put ARRIVAL-KEY previous))))))
+  (let [previous (ec.runtime.process/pdict-get ARRIVAL-KEY)]
+    (ec.runtime.process/pdict-put ARRIVAL-KEY arrival)
+    (try (f) (finally (if (= previous :undefined) (ec.runtime.process/clear-local ARRIVAL-KEY)
+                         (ec.runtime.process/pdict-put ARRIVAL-KEY previous))))))
 
 (defn navigation-timed
   "Give each navigation fresh server-minted linkage, retaining only trusted

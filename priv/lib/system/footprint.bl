@@ -80,6 +80,7 @@
    [auth-mod :prepare] :R [:auth :prepare] :R
    [:erlang :send] :S [:erlang :spawn] :X
    [rt :println] :W [:Elixir.File :read] :R [:Elixir.File :write] :W
+   [:Elixir.BeamLisp :resolve_path] :R
    [:Elixir.BeamLisp.Ns.Vm.Observation :query] :R [:vm.observation :query] :R
    [:Elixir.BeamLisp.Ns.Vm.Observation :snapshot] :W [:vm.observation :snapshot] :W})
 
@@ -281,7 +282,10 @@
           base))))
 
 ; io ops act on the ambient :io resource, not on an argument.
-(def io-ops #{[rt :println] [:Elixir.File :read] [:Elixir.File :write]})
+;; The compiler inserts resolve_path for these calls. It reads the command's
+;; working directory, which belongs to the same ambient I/O context.
+(def io-ops #{[rt :println] [:Elixir.File :read] [:Elixir.File :write]
+             [:Elixir.BeamLisp :resolve_path]})
 
 ; A var invoked dynamically (RT.invoke of a :global) is opaque UNLESS it is a
 ; known io-by-name primitive.
@@ -541,7 +545,8 @@
    (if (nil? n) {}
      ; the numeric-tower scaffold (system.ir/arith-bif) is its BIF: pure
      (let [n (ir/arith-bif n)
-           o (:op n)]
+           o (:op n)
+           site (ir/call-site n)]
        (cond
          (= o :js) (join-fp {opaque-world :W} (fp-all aliases resolve (:args n)))
          (contains? #{:lit :var :global :enil} o) {}
@@ -550,7 +555,7 @@
          ; RT.invoke → :apply cannot drop the callee or its effect. The
          ; compiled loop/recur/knot :apply control forms read nil here and
          ; fall to the :apply branch below.
-         (ir/call-site n) (fp-call aliases resolve (ir/call-site n))
+         site (fp-call aliases resolve site)
          (= o :apply)
            (cond
              ; a compiled loop scaffold: the self-application is CONTROL, not an

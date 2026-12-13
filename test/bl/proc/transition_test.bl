@@ -56,7 +56,7 @@
   (generation/with! selected #(remember-owner (runtime/start! handler)))))
 (defn- with-fixture [action]
  (let [previous @CASE
-       fixture {:application-id (str "transition-fixture-" (erlang/unique_integer (list :positive)))
+       fixture {:application-id (str "transition-fixture-" (ec.runtime.system/unique-id (list :positive)))
                 :graphs (atom {}) :inputs (atom {}) :actors (atom []) :connections (atom [])}]
   (reset! CASE fixture)
   (try (action)
@@ -72,11 +72,11 @@
 (defn- call-counter! [callback]
  ;; Trace the actual exact compiled export, not a declared model or an effect
  ;; hidden in the converter. The unique sealed module isolates each case.
- (when-not (= :external (elem (erlang/fun_info callback :type) 1))
+ (when-not (= :external (elem (ec.runtime.invoke/function-info callback :type) 1))
   (throw (ex-info "Expected an exact named fixture callback" {})))
- (let [mfa (tuple (elem (erlang/fun_info callback :module) 1)
-                  (elem (erlang/fun_info callback :name) 1)
-                  (elem (erlang/fun_info callback :arity) 1))]
+ (let [mfa (tuple (elem (ec.runtime.invoke/function-info callback :module) 1)
+                  (elem (ec.runtime.invoke/function-info callback :name) 1)
+                  (elem (ec.runtime.invoke/function-info callback :arity) 1))]
   (when-not (= 1 (erlang/trace_pattern mfa true (list :call_count)))
    (throw (ex-info "Native fixture call counter was not installed" {})))
   mfa))
@@ -239,7 +239,7 @@
        old (prepare-handler srv "strict-old" 2 (fn [_] :ok))
        clock-change (under "strict-clock" srv 2
                       #(runtime/prepare srv {:declaration {:of :test/runtime :protocol 2 :concurrency 2 :unique [:test/id]}
-                                              :clock (fn [] (erlang/system_time :millisecond))
+                                              :clock (fn [] (ec.core.time/system-time :millisecond))
                                               :perform (fn [_] :ok)}))
        regression (prepare-handler srv "strict-regression" 1 (fn [_] :ok))]
   (q/attach-store! srv c)

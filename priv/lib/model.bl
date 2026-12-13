@@ -47,9 +47,9 @@
    CALL, because `:filename.basedir/2` reads the variable then and a test (or a
    fetch pointed elsewhere) must be obeyed, not overruled by a load-time value."
   []
-  (erlang/list_to_binary
-    (erlang/apply :filename :basedir
-      (list :user_cache (erlang/binary_to_list "beam_lisp")))))
+  (ec.data.bytes/from-iolist
+    (ec.runtime.invoke/apply :filename :basedir
+      (list :user_cache (ec.data.bytes/to-list "beam_lisp")))))
 
 (defn root
   "The AMBIENT root: `$BEAM_LISP_MODEL_DIR`, else

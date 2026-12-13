@@ -36,7 +36,7 @@
    until the count stops moving."
   []
   (loop [prev -1 i 0]
-    (doseq [p (erlang/processes)] (erlang/garbage_collect p))
+    (doseq [p (ec.runtime.process/list-active)] (ec.runtime.system/collect p))
     (BeamLisp.LazyMemo/collect_cycles)
     (let [now (live)]
       (when (and (not= now prev) (< i 5)) (recur now (inc i))))))
@@ -45,10 +45,10 @@
   "`{:cells n :procs n}` left behind by 20 runs of `f`."
   [f]
   (settle!)
-  (let [c0 (live) p0 (erlang/system_info :process_count)]
+  (let [c0 (live) p0 (ec.runtime.system/info :process_count)]
     (doseq [_ (range 20)] (f))
     (settle!)
-    {:cells (- (live) c0) :procs (- (erlang/system_info :process_count) p0)}))
+    {:cells (- (live) c0) :procs (- (ec.runtime.system/info :process_count) p0)}))
 
 ; The collector calibrates against the running emulator's layout; when it can
 ; prove it, `collector_status` is the empty string and `:cycle_enabled` is true;
@@ -56,10 +56,10 @@
 ; facts must hold together — a status that disagrees with `:cycle_enabled`
 ; would mean the gate is lying about what it proved.
 (def ^:private calibration (BeamLisp.LazyMemo/collector_status))
-(def ^:private collector-on? (erlang/== "" calibration))
+(def ^:private collector-on? (ec.core.compare/equivalent? "" calibration))
 
 (deftest the-collector-reports-its-calibration-honestly
-  (is (erlang/is_binary calibration))
+  (is (ec.core.type/binary? calibration))
   (is (= collector-on? (:cycle_enabled (BeamLisp.LazyMemo/stats)))
       "cycle collection is on exactly when the emulator calibrated"))
 
@@ -103,9 +103,9 @@
                  (fn []
                    (let [a (atom nil)]
                      (reset! a {:me a :v 42})
-                     (receive [:go from] (erlang/send from [:v (:v @(:me @a))])))))]
+                     (receive [:go from] (ec.runtime.process/send from [:v (:v @(:me @a))])))))]
     (doseq [_ (range 3)] (settle!))
-    (erlang/send (:pid holder) [:go (erlang/self)])
+    (ec.runtime.process/send (:pid holder) [:go (ec.runtime.process/self)])
     (is (= [:v 42] (receive [:v x] [:v x] (after 5000 :timeout))))
     (Task/await holder)))
 
@@ -138,6 +138,6 @@
     (is (= 5 @v)))
   (let [xf (fn [] (into [] (comp (map inc) (take 2)) [1 2 3]))
         _ (xf) ; warm: the first call site memoises its var lookup in the pdict
-        d0 (count (erlang/get))]
+        d0 (count (ec.runtime.process/pdict-get))]
     (doseq [_ (range 100)] (xf))
-    (is (= d0 (count (erlang/get))) "a transducer's volatile leaves nothing in the process dictionary")))
+    (is (= d0 (count (ec.runtime.process/pdict-get))) "a transducer's volatile leaves nothing in the process dictionary")))

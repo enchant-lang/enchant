@@ -9,7 +9,7 @@
             [connector.google.fake-drive :as fd]
             [credential.store :as store]))
 
-(defn- tmp-dir [] (str "/tmp/directory-test-" (erlang/unique_integer (list :positive))))
+(defn- tmp-dir [] (str "/tmp/directory-test-" (ec.runtime.system/unique-id (list :positive))))
 
 (defmacro with-fake [[f c] & body]
   `(let [~f (fg/start! {})

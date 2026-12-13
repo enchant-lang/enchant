@@ -10,7 +10,7 @@
            (if (and (= :fixed (elem entry 0)) (= arity (elem entry 1)))
             (reduce (fn [m module] (assoc m [module (elem entry 2) arity] operation)) out
               (distinct (filter some? [(BeamLisp.Emit/module_for namespace)
-                                       (when (> (erlang/tuple_size entry) 4) (elem entry 4))]))) out))
+                                       (when (> (ec.core.tuple/size entry) 4) (elem entry 4))]))) out))
   {} (BeamLisp.Env/ns_definition namespace name)))
 (defn sdk-context
  "Capture exact original SDK function/body identities in the trusted parent
@@ -65,7 +65,7 @@
   (assoc context :result-kind kind :parameters
    (into {} (map (fn [p] [(:name p) {:kind :data :node {:op :var :name (:name p) :ann {}}}]) (:params clause))))))
 (defn- emitted-entry [name clause proof]
- (let [fname (erlang/binary_to_atom name)
+ (let [fname (ec.data.convert/string-to-atom name)
        params (concat (:params clause) [{:pop :pvar :name (:snapshot-name proof)}])]
   (tuple :fixed (count params) fname
     {:op :defn-clause :fname fname :params (to-list params) :guard nil :ann {} :body (:body proof)})))

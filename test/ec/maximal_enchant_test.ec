@@ -1,14 +1,14 @@
 ;; test/ec/maximal_enchant_test.ec — Tests for all 5 Maximal Enchant Frontiers:
 ;; 1. Loop-Invariant Proof-Carrying Tier-1 JIT
-;; 2. Call-#1 Pre-JITted Standalone .ecimg + ec.jit/pre-jit-stats
-;; 3. Egglog/Algebraic Fusion -> AVX2 SIMD Auto-Lowering (ec.simd)
-;; 4. Dogfooded Pure-Enchant CLI (ec.app-cli) & Extensible ec.verify
-;; 5. DBSP Z-Set Incremental Workspace Verifier (ec.incremental-verify)
+;; 2. Call-#1 Pre-JITted Standalone .ecimg + ec.runtime.compiler.jit/pre-jit-stats
+;; 3. Egglog/Algebraic Fusion -> AVX2 SIMD Auto-Lowering (ec.compute.simd)
+;; 4. Dogfooded Pure-Enchant CLI (ec.dev.cli.entry) & Extensible ec.code.verify
+;; 5. DBSP Z-Set Incremental Workspace Verifier (ec.code.verify.incremental)
 (ns test.ec.maximal-enchant
-  (:require [ec.verify :as verify]
-            [ec.simd :as simd]
-            [ec.incremental-verify :as incv]
-            [ec.watch :as watch]
+  (:require [ec.code.verify :as verify]
+            [ec.compute.simd :as simd]
+            [ec.code.verify.incremental :as incv]
+            [ec.dev.watch :as watch]
             [ec.surface.targets :as tui]))
 
 (defn assert-eq [label expected actual]
@@ -19,7 +19,7 @@
   (when-not v
     (throw (str "FAIL [" label "]: expected truthy, got " (pr-str v)))))
 
-;; 1. Pure-Enchant ec.verify/audit-source catches QTT linear buf, IEEE-754 NaN, and div-by-zero
+;; 1. Pure-Enchant ec.code.verify/audit-source catches QTT linear buf, IEEE-754 NaN, and div-by-zero
 (let [bad-src "(ns demo.bad)
                (defn bad-buf []
                  (let [b (ec.buf/new 16)]
@@ -80,8 +80,8 @@
 
 (assert-true "certified-loop-hash runs cleanly" (integer? (certified-loop-hash 42)))
 
-;; 5. Frontier 2: ec.jit/pre-jit-stats returns structured map
-(let [st (ec.jit/pre-jit-stats)]
+;; 5. Frontier 2: ec.runtime.compiler.jit/pre-jit-stats returns structured map
+(let [st (ec.runtime.compiler.jit/pre-jit-stats)]
   (assert-true "pre-jit-stats has compiled-arities" (integer? (:compiled-arities st))))
 
 ;; 6. Frontier 3: Algebraic pipeline fusion -> AVX2 JIT kernel exactness
@@ -91,11 +91,11 @@
   (assert-eq "fused lo = 0.0" 0.0 (:lo fused))
   (assert-eq "fused hi = 100.0" 100.0 (:hi fused)))
 
-(let [buf (ec.simd/alloc-ramp 100 0.0 1.0 0)
+(let [buf (ec.compute.simd/alloc-ramp 100 0.0 1.0 0)
       res (simd/run-fused-sum buf [[:scale 2.0] [:bias 1.0] [:clamp 0.0 50.0]])
       ;; Expected: i=0..24 -> 2*i+1 (sum = 625); i=25..99 (75 items) -> clamped to 50.0 (3750); total = 4375.0
       diff (abs (- (:sum res) 4375.0))]
-  (ec.simd/free buf)
+  (ec.compute.simd/free buf)
   (assert-true "AVX2 fused sum matches exact math" (< diff 1.0e-3)))
 
 ;; 7. Frontier 5: DBSP Z-Set Incremental Workspace Verifier
@@ -115,13 +115,13 @@
 
 
 ;; 8. Symbolic Enchant AST -> 8-wide AVX2 JIT auto-vectorization
-(let [buf (ec.simd/alloc-ramp 100 0.0 1.0 0)
+(let [buf (ec.compute.simd/alloc-ramp 100 0.0 1.0 0)
       res (simd/auto-pipeline-sum buf '(-> x (* 2.0) (+ 1.0) (clamp 0.0 50.0)))
       diff (abs (- (:sum res) 4375.0))]
-  (ec.simd/free buf)
+  (ec.compute.simd/free buf)
   (assert-true "symbolic AST auto-vectorizes to exact AVX2 sum" (< diff 1.0e-3)))
 
-;; 9. DBSP ec.watch incremental filesystem scan + steady-state 0-reverify hit
+;; 9. DBSP ec.dev.watch incremental filesystem scan + steady-state 0-reverify hit
 (let [w0 (watch/new-watcher)
       w1 (watch/scan-and-verify w0 "examples/coreutils")
       _  (assert-true "watch scanned coreutils" (>= (:scanned w1) 2))
@@ -130,7 +130,7 @@
   (assert-eq "steady-state second pass reverified 0 (DBSP O(0) hit)" 0 (:reverified w2)))
 
 
-;; 10. Cluster A: Metadata-driven ^:pure / ^:total proof contracts via ec.verify/audit-source
+;; 10. Cluster A: Metadata-driven ^:pure / ^:total proof contracts via ec.code.verify/audit-source
 (let [rep (verify/audit-source "contracts.ec"
             "(ns c)
              (defn ^:pure bad-p [a] (swap! a inc))
@@ -140,18 +140,18 @@
   (assert-true "metadata ^:pure/^:total violation detected" (contains? rules "TOTALITY_CONTRACT_VIOLATION")))
 
 ;; 11. Cluster A: Multi-core L1-tiled AVX2 auto-dispatch (N=100,000 -> :avx2-par)
-(let [buf (ec.simd/alloc-ramp 100000 0.0 1.0 0)
+(let [buf (ec.compute.simd/alloc-ramp 100000 0.0 1.0 0)
       res (simd/auto-dispatch-sum buf '(-> x (* 2.0) (+ 3.0) (* 0.5) (+ 1.0) (clamp 0.0 50000.0)))]
-  (ec.simd/free buf)
+  (ec.compute.simd/free buf)
   (assert-true "auto-dispatch ran AVX2" (:avx2? res))
   (assert-true "auto-dispatch scaled across >= 1 thread" (>= (:threads res) 1)))
 
 ;; 12. Cluster C: Zero-crate Linux inotify watcher lifecycle
-(let [[st fd] (ec.fs/watch-open)]
+(let [[st fd] (ec.io.fs/watch-open)]
   (when (= st :ok)
-    (let [[wst _wd] (ec.fs/watch-add fd "examples/coreutils")
-          evs (ec.fs/watch-poll fd)]
-      (ec.fs/watch-close fd)
+    (let [[wst _wd] (ec.io.fs/watch-add fd "examples/coreutils")
+          evs (ec.io.fs/watch-poll fd)]
+      (ec.io.fs/watch-close fd)
       (assert-eq "inotify watch-add ok" :ok wst)
       (assert-true "inotify watch-poll returns vec" (vector? evs)))))
 

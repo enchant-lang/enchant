@@ -78,7 +78,7 @@
    death. Timeout, permissions, resource pressure and malformed paths are unknown."
   [sock-path]
   (try
-    (let [r (gen_tcp/connect (tuple :local (erlang/binary_to_list sock-path)) 0
+    (let [r (gen_tcp/connect (tuple :local (ec.data.bytes/to-list sock-path)) 0
               (connect-opts) PROBE-TIMEOUT-MS)]
       (cond
         (= :ok (elem r 0)) (do (gen_tcp/close (elem r 1)) :live)
@@ -97,22 +97,22 @@
 (defn- acquire-owner [path]
   ;; A just-dead acceptor's port helper may still be observing EOF. Wait for OS
   ;; release, never infer release from age or remove the owning lock inode.
-  (let [deadline (+ (erlang/monotonic_time :millisecond) PROBE-TIMEOUT-MS)]
+  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) PROBE-TIMEOUT-MS)]
     (loop []
       (let [r (lease/acquire! path)]
-        (if (and (= :busy (:error r)) (< (erlang/monotonic_time :millisecond) deadline))
+        (if (and (= :busy (:error r)) (< (ec.core.time/monotonic-time :millisecond) deadline))
           (do (Process/sleep LOCK-POLL-MS) (recur)) r)))))
 
 (defn- with-start-lock
   "Serialize bind/cleanup under an OS lease. A paused owner retains ownership;
    process death releases it. Never remove/recreate the persistent lock inode."
   [path f]
-  (let [deadline (+ (erlang/monotonic_time :millisecond) LOCK-WAIT-MS)]
+  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) LOCK-WAIT-MS)]
     (loop []
       (let [r (lease/acquire! path)]
         (if-let [held (:ok r)]
           (try (f) (finally (lease/release! held)))
-          (if (and (= :busy (:error r)) (< (erlang/monotonic_time :millisecond) deadline))
+          (if (and (= :busy (:error r)) (< (ec.core.time/monotonic-time :millisecond) deadline))
             (do (Process/sleep LOCK-POLL-MS) (recur))
             {:error (if (= :busy (:error r)) :start-lock-timeout (:error r))}))))))
 
@@ -140,9 +140,9 @@
                 tree (:tree m)
                 asked (:build m)]
             (cond
-              (not (and (erlang/is_binary given)
-                        (= (erlang/byte_size given) (erlang/byte_size token))
-                        (erlang/apply :crypto :hash_equals (list given token))
+              (not (and (ec.core.type/binary? given)
+                        (= (ec.str/byte-size given) (ec.str/byte-size token))
+                        (ec.runtime.invoke/apply :crypto :hash_equals (list given token))
                         (= tree expect)))
               (frame-send conn (wire/reject :unauthorized "bad token or wrong tree" {}))
 
@@ -163,7 +163,7 @@
               :else
               (do
                 ;; ready — the handshake meta. No queue/busy (PLAN-121): attach.
-                (frame-send conn (wire/ready {:pid (erlang/list_to_binary (erlang/apply :os :getpid (list)))
+                (frame-send conn (wire/ready {:pid (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :os :getpid (list)))
                                               :build mine
                                               :checkout_generation (System/get_env "BL_CHECKOUT_GENERATION")
                                               :queue_depth 0 :busy nil}))
@@ -211,12 +211,12 @@
 (defn new-claim
   "A request's custody claim: one atomics cell, 0 while unclaimed."
   []
-  (erlang/apply :atomics :new (list 1 (to-list [(tuple :signed false)]))))
+  (ec.runtime.invoke/apply :atomics :new (list 1 (to-list [(tuple :signed false)]))))
 
 (defn claim!
   "Take request custody `claim`. True for exactly one caller."
   [claim]
-  (= :ok (erlang/apply :atomics :compare_exchange (list claim 1 0 1))))
+  (= :ok (ec.runtime.invoke/apply :atomics :compare_exchange (list claim 1 0 1))))
 
 (defn arm-cancel!
   "Arm this connection's watcher while a command runs in THIS process. `armed`:
@@ -225,9 +225,9 @@
    this process died by itself, to tell the client. Returns whether a watcher
    was there to arm."
   [armed]
-  (let [w (erlang/get WATCHER)]
-    (if (erlang/is_pid w)
-      (do (erlang/send w (tuple :vm_net_arm armed)) true)
+  (let [w (ec.runtime.process/pdict-get WATCHER)]
+    (if (ec.runtime.process/process? w)
+      (do (ec.runtime.process/send w (tuple :vm_net_arm armed)) true)
       false)))
 
 (defn- await-down [mref ms]
@@ -243,9 +243,9 @@
   [armed worker mref reason down]
   (when (claim! (:claim armed))
     (when-not down
-      (erlang/exit worker reason)
+      (ec.runtime.process/exit worker reason)
       (when-not (await-down mref 1000)
-        (erlang/exit worker :kill)
+        (ec.runtime.process/exit worker :kill)
         (await-down mref 5000)))
     (try ((:cleanup armed)) (catch _ nil))
     true))
@@ -257,8 +257,8 @@
   ;; A plain BEAM process: it runs only SDK namespace code (the poll, the
   ;; handler's cleanup), so it needs no env conveyance or execution registration,
   ;; which cost a request ~0.6 ms of the owned-start protocol.
-  (erlang/spawn (fn []
-           (let [mref (erlang/monitor :process worker)]
+  (ec.runtime.process/start (fn []
+           (let [mref (ec.runtime.process/watch :process worker)]
              ;; `gone`: the client left before the handler armed this watcher (the
              ;; first poll can see it within the first 200 ms); an arm that comes
              ;; after takes the request over at once
@@ -278,16 +278,16 @@
                    (let [a (elem m 1)]
                      (if gone
                        (take-over! a worker mref CLIENT-GONE false)
-                       (recur a (+ (erlang/monotonic_time :millisecond) (:every a)) false)))
+                       (recur a (+ (ec.core.time/monotonic-time :millisecond) (:every a)) false)))
 
                    (client-gone? conn)
                    (if (some? armed)
                      (take-over! armed worker mref CLIENT-GONE false)
-                     (do (erlang/send worker CLIENT-GONE) (recur nil 0 true)))
+                     (do (ec.runtime.process/send worker CLIENT-GONE) (recur nil 0 true)))
 
-                   (and (some? armed) (>= (erlang/monotonic_time :millisecond) next-beat))
+                   (and (some? armed) (>= (ec.core.time/monotonic-time :millisecond) next-beat))
                    (do (try ((:beat armed)) (catch _ nil))
-                       (recur armed (+ (erlang/monotonic_time :millisecond) (:every armed)) false))
+                       (recur armed (+ (ec.core.time/monotonic-time :millisecond) (:every armed)) false))
 
                    :else (recur armed next-beat false))))))))
 
@@ -296,19 +296,19 @@
     (when (some? (:ok req))
       (let [decoded (wire/decode (:ok req))
             frame (:ok decoded)
-            watcher (watch-client conn (erlang/self))]
+            watcher (watch-client conn (ec.runtime.process/self))]
         ;; The watcher owns the socket from here, so it is still open to tell the
         ;; client when this process dies under its command. This process keeps
         ;; reading and writing it (an inet socket serves any process).
         (gen_tcp/controlling_process conn watcher)
-        (erlang/put WATCHER watcher)
+        (ec.runtime.process/pdict-put WATCHER watcher)
         ;; :request → the command handler; :control → status/stop
         (when (some? frame)
           (handler frame (fn [bytes] (frame-send conn bytes))))
-        (erlang/erase WATCHER)
+        (ec.runtime.process/clear-local WATCHER)
         ;; one request per connection (the launcher opens a fresh conn each time)
         (gen_tcp/close conn)
-        (erlang/exit watcher :kill)))))
+        (ec.runtime.process/exit watcher :kill)))))
 
 ;; ── the accept loop (a long-lived process, NOT namespace state) ─────────────
 
@@ -316,31 +316,31 @@
   "Internal handoff worker. Only the transferring parent may release serving.
    Parent death before release ends the worker and closes any transferred socket."
   [parent ticket conn serve]
-  (let [ref (erlang/monitor :process parent)]
+  (let [ref (ec.runtime.process/watch :process parent)]
     (try
       (receive
         [:connection-start received] :when (= received ticket)
-        (do (erlang/demonitor ref (list :flush)) (serve))
+        (do (ec.runtime.process/unwatch ref (list :flush)) (serve))
         [:DOWN received :process _pid _reason] :when (= received ref)
         :parent-stopped)
       (finally
-        (erlang/demonitor ref (list :flush))
+        (ec.runtime.process/unwatch ref (list :flush))
         (gen_tcp/close conn)))))
 
 (defn handoff-connection
   "Internal ownership boundary: serving starts only after a successful transfer.
    The acceptor subscribes to no worker notifications. Failure closes both sides."
   [conn serve]
-  (let [parent (erlang/self) ticket (erlang/make_ref)
+  (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
         worker (spawn (fn [] (await-connection-start parent ticket conn serve)))]
     (try
       (let [result (gen_tcp/controlling_process conn worker)]
         (if (= :ok result)
-          (do (erlang/send worker (tuple :connection-start ticket)) {:ok worker})
-          (do (gen_tcp/close conn) (erlang/exit worker :kill) {:error result})))
+          (do (ec.runtime.process/send worker (tuple :connection-start ticket)) {:ok worker})
+          (do (gen_tcp/close conn) (ec.runtime.process/exit worker :kill) {:error result})))
       (catch error
         (gen_tcp/close conn)
-        (erlang/exit worker :kill)
+        (ec.runtime.process/exit worker :kill)
         (throw error)))))
 
 (defn await-spare-start
@@ -348,10 +348,10 @@
    serves the one connection its accept loop transfers with `ticket`, and ends
    with that loop."
   [parent ticket serve]
-  (let [ref (erlang/monitor :process parent)]
+  (let [ref (ec.runtime.process/watch :process parent)]
     (receive
       [:connection-start received conn] :when (= received ticket)
-      (do (erlang/demonitor ref (list :flush))
+      (do (ec.runtime.process/unwatch ref (list :flush))
           (try (serve conn) (finally (gen_tcp/close conn))))
       [:DOWN received :process _pid _reason] :when (= received ref)
       :parent-stopped)))
@@ -360,7 +360,7 @@
   "An owned connection worker, waiting for the next connection: {:pid :ticket}.
    The owned start (~1 ms) is paid between requests, not inside one (F2)."
   [serve]
-  (let [parent (erlang/self) ticket (erlang/make_ref)]
+  (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)]
     {:pid (spawn (fn [] (await-spare-start parent ticket serve))) :ticket ticket}))
 
 (defn- hand-to-spare
@@ -369,7 +369,7 @@
   [spare conn]
   (and (some? spare)
        (= :ok (try (gen_tcp/controlling_process conn (:pid spare)) (catch _ :failed)))
-       (do (erlang/send (:pid spare) (tuple :connection-start (:ticket spare) conn)) true)))
+       (do (ec.runtime.process/send (:pid spare) (tuple :connection-start (:ticket spare) conn)) true)))
 
 (defn- accept-loop
   ([lsock expect token handler build]
@@ -399,7 +399,7 @@
   [root expect handler paths-map]
   (let [sock-path (:sock paths-map)
         token-path (:token paths-map)
-        charlist (erlang/binary_to_list sock-path)]
+        charlist (ec.data.bytes/to-list sock-path)]
     ;; reaching here means nothing answers: whatever file is at the path is the
     ;; leftover of a daemon that died without unlinking it
     (File/rm sock-path)
@@ -409,12 +409,12 @@
         (let [lsock (elem lr 1)]
           (try
             (File/chmod sock-path 384)  ; 0o600
-            (File/write! token-path (erlang/apply :crypto :strong_rand_bytes (list 32)))
+            (File/write! token-path (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 32)))
             (File/chmod token-path 384)
             ;; Publish endpoint metadata before releasing acceptance. Identity
             ;; and listening-socket lifetime belong to the bound acceptor.
             (let [token (File/read! token-path) build (:build paths-map)
-                  generation (tuple (erlang/apply :os :getpid (list)) (erlang/make_ref))]
+                  generation (tuple (ec.runtime.invoke/apply :os :getpid (list)) (ec.runtime.process/make-ref))]
               (write-meta! (:meta paths-map) root build generation)
               (let [handed (handoff-connection lsock
                              (fn [] (accept-loop lsock expect token handler build)))
@@ -467,7 +467,7 @@
                               bound
                               (catch e
                                 (gen_tcp/close (:lsock listener))
-                                (erlang/exit (:pid listener) :kill)
+                                (ec.runtime.process/exit (:pid listener) :kill)
                                 (lease/release! held)
                                 (throw e)))
                             (do (lease/release! held) bound)))
@@ -478,12 +478,12 @@
 (defn- write-meta!
   "Publish complete endpoint metadata or raise, removing scratch on failure."
   [path root build generation]
-  (let [tmp (str path ".tmp." (erlang/apply :os :getpid (list)))]
+  (let [tmp (str path ".tmp." (ec.runtime.invoke/apply :os :getpid (list)))]
     (try
-      (File/write! tmp (erlang/term_to_binary
-                         {:pid (erlang/list_to_integer (erlang/apply :os :getpid (list)))
+      (File/write! tmp (ec.data.bytes/term-encode
+                         {:pid (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list)))
                           :root root :build build :generation generation
-                          :started_at (erlang/system_time :second)}))
+                          :started_at (ec.core.time/system-time :second)}))
       (File/chmod tmp 384)
       (File/rename! tmp path)
       (finally (File/rm tmp)))))
@@ -493,7 +493,7 @@
    is absent or not one."
   [path]
   (let [r (try (File/read! path) (catch e nil))
-        term (if (erlang/is_binary r) (try (BeamLisp.Env/decode_data_term! r) (catch e nil)) nil)]
+        term (if (ec.core.type/binary? r) (try (BeamLisp.Env/decode_data_term! r) (catch e nil)) nil)]
     (if (and (map? term) (contains? term :build) (contains? term :root)) term nil)))
 
 (defn stop

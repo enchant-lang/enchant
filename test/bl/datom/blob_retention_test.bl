@@ -21,8 +21,8 @@
     (blob/-blob-delete bs sha) (is (not (blob/-blob-has? bs sha)))
     (finally (blob/release! bs pin) (blob/release! bs second) (store/close bs))))))
 (deftest dead-pin-owners-are-pruned-and-other-tier-tokens-cannot-release-them
- (let [bs (fs/open :tmp) other (memory/open) parent (erlang/self)
-       child (spawn-monitor (fn [] (erlang/send parent [:pin (blob/retain! bs)])))]
+ (let [bs (fs/open :tmp) other (memory/open) parent (ec.runtime.process/self)
+       child (spawn-monitor (fn [] (ec.runtime.process/send parent [:pin (blob/retain! bs)])))]
   (try
    (receive [:pin pin]
     (do (let [monitor (elem child 1)]

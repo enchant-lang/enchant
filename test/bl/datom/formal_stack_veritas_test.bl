@@ -21,7 +21,7 @@
             [system.ownership :as own]
             [lsp]
             [codebase]
-            [deodorant]
+            [ec.code.smell]
             [typed]
             [errors]
             [datom.query.engine :as qeng]
@@ -245,13 +245,13 @@
       (finally (datom/close! conn)))))
 
 (deftest deodorant-datalog-autofixes-and-advisories
-  (let [rules (deodorant/every-rule)
+  (let [rules (ec.code.smell/every-rule)
         s-count "(count (datom/datoms db :aevt :item/tag))"
-        fixed-count (deodorant/fix-source rules s-count)
+        fixed-count (ec.code.smell/fix-source rules s-count)
         s-pull "(mapv (fn [e] (datom/pull db [:a :b] e)) ids)"
-        fixed-pull (deodorant/fix-source rules s-pull)
+        fixed-pull (ec.code.smell/fix-source rules s-pull)
         s-auth "(mapv (fn [x] (auth/authorize tok x)) xs)"
-        rep-auth (deodorant/report-source rules s-auth)]
+        rep-auth (ec.code.smell/report-source rules s-auth)]
     (is (= "(datom/count-datoms db :aevt :item/tag)" (trim (:source fixed-count))))
     (is (= "(datom/pull-many db [:a :b] ids)" (trim (:source fixed-pull))))
     (is (pos? (get rep-auth 'datalog/n+1-auth 0)))))
@@ -633,14 +633,14 @@
       (finally (datom/close! conn)))))
 
 (deftest deodorant-new-entity-and-count-q-autofixes
-  (let [rules (deodorant/every-rule)]
+  (let [rules (ec.code.smell/every-rule)]
     (is (= "(first (datom/eids-by db :firm/id fid))"
-           (trim (:source (deodorant/fix-source rules "(:db/id (datom/entity db [:firm/id fid]))")))))
+           (trim (:source (ec.code.smell/fix-source rules "(:db/id (datom/entity db [:firm/id fid]))")))))
     (is (= "(:src/folder (datom/pull db [:src/folder] eid))"
-           (trim (:source (deodorant/fix-source rules "(:src/folder (datom/entity db eid))")))))
+           (trim (:source (ec.code.smell/fix-source rules "(:src/folder (datom/entity db eid))")))))
     (is (= "(:chunk/embedding (datom/pull db [:chunk/embedding] eid))"
-           (trim (:source (deodorant/fix-source rules "(get (datom/entity db eid) :chunk/embedding)")))))
-    (let [fx (:source (deodorant/fix-source rules "(count (datom/q '[:find ?e :where [?e :item/tag :hot]] db))"))]
+           (trim (:source (ec.code.smell/fix-source rules "(get (datom/entity db eid) :chunk/embedding)")))))
+    (let [fx (:source (ec.code.smell/fix-source rules "(count (datom/q '[:find ?e :where [?e :item/tag :hot]] db))"))]
       (is (some? (index-of fx "(count ?e) .")))
       (is (some? (index-of fx "datom/q"))))))
 

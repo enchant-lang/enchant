@@ -12,19 +12,19 @@
   (when-not truth
     (throw (ex-info message data))))
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 (def b (start readings {:max-lag 3}))
 
 (def fast
   (proc.flow/subscribe b :fast
-    (fn [event] (erlang/send parent [:fast event]))
+    (fn [event] (ec.runtime.process/send parent [:fast event]))
     {:demand 1 :on-lag :block :max-lag 3}))
 
 (def slow
   (proc.flow/subscribe b :slow
     (fn [event]
       (Process/sleep 40)
-      (erlang/send parent [:slow event]))
+      (ec.runtime.process/send parent [:slow event]))
     {:demand 1 :on-lag :drop-oldest :max-lag 3}))
 
 (def fast-ref (monitor fast))

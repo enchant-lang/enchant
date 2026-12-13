@@ -30,7 +30,7 @@
 ;; into whatever store the CHECKOUT has — the tests would share state
 ;; with each other and with the developer's own runs.
 (def store-root
-  (str (System/tmp_dir!) "/semantic_test_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/semantic_test_" (ec.runtime.system/unique-id (list :positive))))
 (System/put_env "BLANALYSIS_DIR" store-root)
 
 ;; ── the fixture: two namespaces, two subjects ─────────────────────────
@@ -67,7 +67,7 @@
 
 (defn- scratch []
   (str (System/tmp_dir!) "/code_semantic_test_"
-       (erlang/unique_integer (to-list [:positive]))))
+       (ec.runtime.system/unique-id (to-list [:positive]))))
 
 (defn- fixture!
   "Write the two sources into a scratch dir; returns `{:dir :a :b}`."
@@ -227,7 +227,7 @@
           path (str (:dir f) "/store.bl")]
       (File/write! path (str "(ns fix.store)\n"
                              "(defn store-probe-"
-                             (erlang/unique_integer (list :positive))
+                             (ec.runtime.system/unique-id (list :positive))
                              " [x] x)\n"))
       (let [conn1 (code.semantic/connect)
             r1 (code.semantic/index! conn1 [["fix.store" path]])
@@ -272,7 +272,7 @@
           saved (System/get_env "BEAM_LISP_MODEL_DIR")
           path (str (:dir f) "/warm.bl")
           src (str "(ns fix.warm)\n"
-                   "(defn warm-probe-" (erlang/unique_integer (list :positive)) " [x] x)\n")]
+                   "(defn warm-probe-" (ec.runtime.system/unique-id (list :positive)) " [x] x)\n")]
       (File/write! path src)
       (let [c (code.semantic/connect)
             cold-r (code.semantic/index! c [["fix.warm" path]])

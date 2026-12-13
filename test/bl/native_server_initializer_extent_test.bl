@@ -6,7 +6,7 @@
 
 (defserver phase-probe
  (init []
-  (let [module (elem (erlang/fun_info (fn [] nil) :module) 1)
+  (let [module (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1)
         before (BeamLisp.Env/capture)
         active (BeamLisp.Env/server_initializing? module)
         nested (refused (fn [] (BeamLisp.Env/with_server_execution! module :init
@@ -60,29 +60,29 @@
 
 (defserver draining-probe
  (init [observer]
-  (let [module (elem (erlang/fun_info (fn [] nil) :module) 1)]
-   (erlang/send observer [:native-init-entered (erlang/self) (BeamLisp.Env/server_initializing? module)])
+  (let [module (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1)]
+   (ec.runtime.process/send observer [:native-init-entered (ec.runtime.process/self) (BeamLisp.Env/server_initializing? module)])
    (receive :finish-native-init
-     (erlang/send observer [:native-init-drained (erlang/self) (BeamLisp.Env/server_initializing? module)])
+     (ec.runtime.process/send observer [:native-init-drained (ec.runtime.process/self) (BeamLisp.Env/server_initializing? module)])
      (after 10000 (throw :native-init-drain-timeout)))
    (ok {:module module})))
  (handle-call :active [from st]
   (reply (BeamLisp.Env/server_initializing? (:module st)) st)))
 
 (deftest already-claimed-native-init-drains-after-creator-death
- (let [observer (erlang/self)
+ (let [observer (ec.runtime.process/self)
        starter (spawn #(start draining-probe observer {:timeout 15000}))
        actor (atom nil)]
   (try
    (let [entered (receive [:native-init-entered pid active] [pid active] (after 10000 nil))]
     (reset! actor (first entered))
-    (is (erlang/is_pid @actor))
+    (is (ec.runtime.process/process? @actor))
     (is (= true (second entered)))
-    (let [monitor (erlang/monitor :process starter)]
+    (let [monitor (ec.runtime.process/watch :process starter)]
      (Process/exit starter :kill)
      (is (receive [:DOWN ref :process pid reason] :when (= ref monitor) true (after 10000 false))))
     (is (Process/alive? @actor))
-    (erlang/send @actor :finish-native-init)
+    (ec.runtime.process/send @actor :finish-native-init)
     (let [expected-pid @actor]
      (is (receive [:native-init-drained pid active] :when (= pid expected-pid) active (after 10000 false))))
     (is (= false (call @actor :active))))

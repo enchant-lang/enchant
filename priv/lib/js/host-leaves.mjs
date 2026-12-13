@@ -53,7 +53,7 @@ for (const [cls, mod] of [[Vec, "Vector"], [HSet, "Set"], [Z.LazySeq, "LazySeq"]
                           [R.Atom, "Atom"], [Z.Delay, "Delay"], [Z.SeqCursor, "SeqCursor"]]) {
   Object.defineProperty(cls.prototype, "blStruct", { value: kw("Elixir.BeamLisp." + mod), writable: false });
 }
-R.bindStructProtocol({ isMap: (x) => isMap(x), mapGet: (k, m, d) => mapGet(k, m, d), hasKey: (k, m) => ERLANG["erlang/is_map_key/2"](k, m) });
+R.bindStructProtocol({ isMap: (x) => isMap(x), mapGet: (k, m, d) => mapGet(k, m, d), hasKey: (k, m) => NATIVE_OPERATIONS["ec.core.map/has-key?/2"](k, m) });
 /** `is_map` on the BEAM is true for every struct: a struct IS a map. */
 export const isMap = (x) => x instanceof HMap || (x !== null && typeof x === "object" && x.blStruct instanceof Kw);
 
@@ -78,32 +78,32 @@ function mapGet(k, m, dflt) {
 // ─── Erlang term arithmetic and comparison (`erlang/+` as a VALUE, not an op) ─
 
 const num = (x) => (x instanceof Flt ? x.v : x);
-export const ERLANG = {
-  "erlang/+/2": (a, b) => R.add(a, b),
-  "erlang/-/1": (a) => R.neg(a),
-  "erlang/-/2": (a, b) => R.sub(a, b),
-  "erlang/*/2": (a, b) => R.mul(a, b),
-  "erlang///2": (a, b) => {
+export const NATIVE_OPERATIONS = {
+  "ec.core.number/+/2": (a, b) => R.add(a, b),
+  "ec.core.number/-/1": (a) => R.neg(a),
+  "ec.core.number/-/2": (a, b) => R.sub(a, b),
+  "ec.core.number/*/2": (a, b) => R.mul(a, b),
+  "ec.core.number///2": (a, b) => {
     if (!(exactInteger(a) || a instanceof Flt) || !(exactInteger(b) || b instanceof Flt)) badarith();
     const left = Number(num(a)), right = Number(num(b));
     const quotient = left / right;
     if (!Number.isFinite(left) || !Number.isFinite(right) || !Number.isFinite(quotient)) badarith();
     return R.flt(quotient);
   },
-  "erlang/div/2": (a, b) => R.quot(a, b),
-  "erlang/rem/2": (a, b) => R.rem(a, b),
-  "erlang/abs/1": (a) => (a instanceof Flt ? R.flt(Math.abs(a.v)) : typeof a === "bigint" ? (a < 0n ? -a : a) : Math.abs(a)),
+  "ec.core.number/quot/2": (a, b) => R.quot(a, b),
+  "ec.core.number/rem/2": (a, b) => R.rem(a, b),
+  "ec.core.number/abs/1": (a) => (a instanceof Flt ? R.flt(Math.abs(a.v)) : typeof a === "bigint" ? (a < 0n ? -a : a) : Math.abs(a)),
   // Exact two's-complement complement. An integer operand is a safe Number or
   // a BigInt (rt's integer model); anything else — a Flt, a Dec, a non-integer
   // or unsafe Number, nil, a boolean, a string — is the BEAM's badarg.
   // Complement in BigInt so a 53-bit input keeps every bit (JS `~` coerces a
   // Number to signed 32). R.add folds the result back through the runtime's
   // one safe-range normalize: a fitting BigInt returns as a Number.
-  "erlang/bnot/1": (a) => {
+  "ec.core.number/bit-not/1": (a) => {
     if (!exactInteger(a)) badarg("bnot");
     return R.add(~BigInt(a), 0);
   },
-  "erlang/bsl/2": (a, b) => {
+  "ec.core.number/shift-left/2": (a, b) => {
     if (!exactInteger(a) || !exactInteger(b)) badarith();
     try { return R.add(BigInt(a) << BigInt(b), 0); }
     catch (error) {
@@ -113,58 +113,58 @@ export const ERLANG = {
       throw limit;
     }
   },
-  "erlang/==/2": (a, b) => erlEq(a, b),
-  "erlang//=/2": (a, b) => !erlEq(a, b),
-  "erlang/=/=/2": (a, b) => !R.exactEq(a, b),
-  "erlang/=:=/2": (a, b) => R.exactEq(a, b),
-  "erlang/</2": (a, b) => R.termCompare(a, b) < 0,
-  "erlang/>/2": (a, b) => R.termCompare(a, b) > 0,
-  "erlang/=</2": (a, b) => R.termCompare(a, b) <= 0,
-  "erlang/>=/2": (a, b) => R.termCompare(a, b) >= 0,
-  "erlang/=/2": (a, b) => { if (!R.keyEq(a, b)) { const e = new BLError("no match of right hand side value " + R.printStr(b)); e.blType = kw("Elixir.MatchError"); throw e; } return b; },
-  "erlang/and/2": (a, b) => { if (!bool(a) || !bool(b)) badarg("and"); return a && b; },
-  "erlang/max/2": (a, b) => (R.termCompare(a, b) < 0 ? b : a),
-  "erlang/++/2": (a, b) => { const xs = arr(a); let r = b; for (let i = xs.length - 1; i >= 0; i--) r = new Cons(xs[i], r); return r; },
+  "ec.core.compare/equivalent?/2": (a, b) => erlEq(a, b),
+  "ec.core.compare/not-equivalent?/2": (a, b) => !erlEq(a, b),
+  "ec.core.compare/not=/2": (a, b) => !R.exactEq(a, b),
+  "ec.core.compare/=/2": (a, b) => R.exactEq(a, b),
+  "ec.core.compare/</2": (a, b) => R.termCompare(a, b) < 0,
+  "ec.core.compare/>/2": (a, b) => R.termCompare(a, b) > 0,
+  "ec.core.compare/<=/2": (a, b) => R.termCompare(a, b) <= 0,
+  "ec.core.compare/>=/2": (a, b) => R.termCompare(a, b) >= 0,
+  "ec.core.compare/match!/2": (a, b) => { if (!R.keyEq(a, b)) { const e = new BLError("no match of right hand side value " + R.printStr(b)); e.blType = kw("Elixir.MatchError"); throw e; } return b; },
+  "ec.core.compare/and/2": (a, b) => { if (!bool(a) || !bool(b)) badarg("and"); return a && b; },
+  "ec.core.number/max/2": (a, b) => (R.termCompare(a, b) < 0 ? b : a),
+  "ec.core.seq/append/2": (a, b) => { const xs = arr(a); let r = b; for (let i = xs.length - 1; i >= 0; i--) r = new Cons(xs[i], r); return r; },
 
-  "erlang/is_map/1": isMap,
-  "erlang/is_map_key/2": (k, m) => (k === STRUCT ? structTag(m) !== undefined || (m instanceof HMap && m.has(k)) : m instanceof HMap ? m.has(k) : mapGet(k, m, MISSING) !== MISSING),
-  "erlang/is_binary/1": (x) => typeof x === "string",
-  "erlang/is_boolean/1": bool,
-  "erlang/is_integer/1": (x) => R.isInt(x),
-  "erlang/is_function/1": (x) => typeof x === "function",
+  "ec.core.type/map?/1": isMap,
+  "ec.core.map/has-key?/2": (k, m) => (k === STRUCT ? structTag(m) !== undefined || (m instanceof HMap && m.has(k)) : m instanceof HMap ? m.has(k) : mapGet(k, m, MISSING) !== MISSING),
+  "ec.core.type/binary?/1": (x) => typeof x === "string",
+  "ec.core.type/boolean?/1": bool,
+  "ec.core.type/integer?/1": (x) => R.isInt(x),
+  "ec.core.type/fn?/1": (x) => typeof x === "function",
   // arity: a compiled JS fn's `length` is its fixed arity; a multi-arity
   // dispatcher (`...args`) answers 0 there, so it also accepts any arity
-  "erlang/is_function/2": (x, n) => typeof x === "function" && (x.length === n || x.length === 0),
-  "erlang/is_pid/1": () => false,
-  "erlang/is_port/1": () => false,
-  "erlang/is_reference/1": R.isRef,
-  "erlang/make_ref/0": R.makeRef,
+  "ec.core.type/fn?/2": (x, n) => typeof x === "function" && (x.length === n || x.length === 0),
+  "ec.runtime.process/process?/1": () => false,
+  "ec.core.type/port?/1": () => false,
+  "ec.runtime.process/ref?/1": R.isRef,
+  "ec.runtime.process/make-ref/0": R.makeRef,
 
-  "erlang/make_tuple/2": (n, x) => new Tup(new Array(n).fill(x)),
-  "erlang/setelement/3": (i, t, v) => { if (!(t instanceof Tup) || i < 1 || i > t.items.length) badarg("setelement"); const a = t.items.slice(); a[i - 1] = v; return new Tup(a); },
-  "erlang/integer_to_binary/1": (n) => String(n),
-  "erlang/iolist_to_binary/1": (x) => iolist(x),
-  "erlang/atom_to_binary/2": (a) => (a === null ? "nil" : a === true ? "true" : a === false ? "false" : a.fq),
-  "erlang/binary_to_atom/2": (s) => (s === "nil" ? null : s === "true" ? true : s === "false" ? false : kw(s)),
+  "ec.core.tuple/filled/2": (n, x) => new Tup(new Array(n).fill(x)),
+  "ec.core.tuple/replace-at-1/3": (i, t, v) => { if (!(t instanceof Tup) || i < 1 || i > t.items.length) badarg("setelement"); const a = t.items.slice(); a[i - 1] = v; return new Tup(a); },
+  "ec.data.convert/format-integer/1": (n) => String(n),
+  "ec.data.bytes/from-iolist/1": (x) => iolist(x),
+  "ec.data.convert/atom-to-string/2": (a) => (a === null ? "nil" : a === true ? "true" : a === false ? "false" : a.fq),
+  "ec.data.convert/string-to-atom/2": (s) => (s === "nil" ? null : s === "true" ? true : s === "false" ? false : kw(s)),
 
   // a call through a VALUE (`apply f args`): a JS fn spreads the list; a
   // keyword/map/set/vector called as a fn is core's `invoke`
-  "erlang/apply/2": (f, args) => (typeof f === "function" ? f(...arr(args)) : A.invoke(f, ...arr(args))),
-  "erlang/apply/3": (m, f, args) => applyMFA(m, f, arr(args)),
+  "ec.runtime.invoke/apply/2": (f, args) => (typeof f === "function" ? f(...arr(args)) : A.invoke(f, ...arr(args))),
+  "ec.runtime.invoke/apply/3": (m, f, args) => applyMFA(m, f, arr(args)),
   // `fun M:F/A` as a value: resolved against the leaf table and the self-host
   // module table at CALL time (rt's seed captures its own exports this way)
   // The target is resolved on the FIRST call and kept (a seeded core fn — `+`,
   // `map` — is a make_fun capture, called in every loop); not at creation,
   // because rt's seed captures core functions before core has loaded.
-  "erlang/make_fun/3": (m, f, a) => {
+  "ec.runtime.invoke/capture/3": (m, f, a) => {
     const k = (m instanceof Kw ? m.fq : String(m)) + "/" + (f instanceof Kw ? f.fq : String(f)) + "/" + a;
     let target = null;
     const g = (...xs) => (target ??= resolveKey(k))(...xs);
     Object.defineProperty(g, "length", { value: a });
     return g;
   },
-  "erlang/error/1": (reason) => { throw reason instanceof Error ? reason : Object.assign(new BLError(R.printStr(reason)), { data: reason }); },
-  "erlang/raise/3": (_kind, reason, _stack) => { throw reason; },
+  "ec.core.condition/error/1": (reason) => { throw reason instanceof Error ? reason : Object.assign(new BLError(R.printStr(reason)), { data: reason }); },
+  "ec.core.condition/raise/3": (_kind, reason, _stack) => { throw reason; },
 };
 const erlEq = (a, b) => R.erlEq(a, b);
 
@@ -287,7 +287,7 @@ export const LISTS = {
   "binary/split/2": (s, sep) => { const i = s.indexOf(sep); return i < 0 ? L([s]) : L([s.slice(0, i), s.slice(i + sep.length)]); },
   "maps/get/3": (k, m, d) => mapGet(k, m, d),
   "maps/get/2": (k, m) => { const v = mapGet(k, m, MISSING); if (v === MISSING) { const e = new BLError("key " + R.printStr(k) + " not found"); e.blType = kw("Elixir.KeyError"); throw e; } return v; },
-  "erlang/map_get/2": (k, m) => { const v = mapGet(k, m, MISSING); if (v === MISSING) badarg("map_get " + R.printStr(k)); return v; },
+  "ec.core.map/lookup/2": (k, m) => { const v = mapGet(k, m, MISSING); if (v === MISSING) badarg("map_get " + R.printStr(k)); return v; },
 };
 
 // ─── Elixir String (graphemes, as the BEAM) ─────────────────────────────────
@@ -417,7 +417,6 @@ export const REGEX = {
   "Elixir.String/reverse/1": (s) => graphemes(s).slice().reverse().join(""),
   "Elixir.String/to_charlist/1": (s) => L([...s].map((c) => c.codePointAt(0))),
   "Elixir.List/to_string/1": (l) => iolist(l),
-  "erlang/list_to_binary/1": (l) => iolist(l),
   // clojure.core-ext's `macroexpand-1` reaches the compiler by module: a page
   // that carries it (`--with compiler`, as js.eval) links the real one first;
   // otherwise this names the gap instead of failing the whole build
@@ -487,8 +486,8 @@ export const BEAM_ONLY = Object.fromEntries([
   "Elixir.BeamLisp.Env/assert_native_framework_execution!/0",
   // Sealed BEAM procedures and deferred filesystem Source are guarded in
   // compiler.bl. These capabilities remain BEAM-only if called directly.
-  "Elixir.BeamLisp.Env/sealed_value/3", "erlang/fun_info/2",
-  "Elixir.BeamLisp.Loader/source_content/1", "Elixir.BeamLisp.Loader/with_search_dir/2", "erlang/md5/1",
+  "Elixir.BeamLisp.Env/sealed_value/3", "ec.runtime.invoke/function-info/2",
+  "Elixir.BeamLisp.Loader/source_content/1", "Elixir.BeamLisp.Loader/with_search_dir/2",
   "Elixir.BeamLisp.Record/declaration_descriptor/4",
   "Elixir.BeamLisp.Record/declaration_descriptor/5",
   "Elixir.BeamLisp.Record/declaration_kind/3",
@@ -498,14 +497,14 @@ export const BEAM_ONLY = Object.fromEntries([
   "Elixir.BeamLisp.CompilerData/check_contextual_unit!/1",
   // Execution-entry fingerprints use deterministic ETF and native hashing.
   // JS has text binaries; it cannot supply an authentic ETF byte stream.
-  "erlang/term_to_binary/1", "erlang/term_to_binary/2",
-  "erlang/monitor/2", "erlang/exit/2",
+  "ec.data.bytes/term-encode/1", "ec.data.bytes/term-encode/2",
+  "ec.runtime.process/watch/2", "ec.runtime.process/exit/2",
   "Elixir.Code/ensure_loaded?/1", "crypto/hash/2", "Elixir.Base/encode16/1", "Elixir.Base/encode16/2",
   "Elixir.BeamLisp.Trace/trace/3", "Elixir.BeamLisp.Trace/trace/4", "Elixir.BeamLisp.Trace/untrace/2",
   "Elixir.BeamLisp.Refs/spawn_exec/1", "Elixir.BeamLisp.Refs/spawn_exec/2",
 ].map((k) => [k, beamOnly(k)]));
 
-export const HOST_LEAVES = { ...ERLANG, ...LISTS, ...STRING, ...REGEX, ...IO, ...BEAM_ONLY };
+export const HOST_LEAVES = { ...NATIVE_OPERATIONS, ...LISTS, ...STRING, ...REGEX, ...IO, ...BEAM_ONLY };
 // The helpers portable-leaves.mjs shares (one definition of each).
 export { reOpts, badarg, badarith, exactInteger, beamOnly };
 // (COLLECTIONS, NUMBERS, REFS_ERRORS are merged in below, where they are defined)

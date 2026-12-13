@@ -1,7 +1,7 @@
 (ns browser.upload-test (:require [browser.page :as page] [browser.film :as film]))
 
 (deftest native-file-selection-preserves-real-bytes-and-ordinary-form-data
-  (let [root (str "/tmp/bl-upload-test-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-upload-test-" (ec.runtime.system/unique-id (list :positive)))
         file (str root "/proof.txt")
         p (page/open! {:width 800 :height 600
              :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")

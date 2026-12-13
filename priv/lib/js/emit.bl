@@ -63,7 +63,7 @@
    leading digit gains `$N`; `_` alone never starts a name, so neither
    prefix can collide with a mangled name."
   [s]
-  (let [out (erlang/iolist_to_binary
+  (let [out (ec.data.bytes/from-iolist
               (Enum/map (codepoints s) (fn [c]
                      (if (or (and (>= c 97) (<= c 122)) (and (>= c 65) (<= c 90))
                              (and (>= c 48) (<= c 57)))
@@ -83,13 +83,13 @@
    (`(name :=/=)` is \"=\"), right for `:ns/kw` and wrong for a module or
    function atom — `erlang:'=/='`, `erlang:'/='` must keep every character."
   [a]
-  (erlang/atom_to_binary a))
+  (ec.data.convert/atom-to-string a))
 
 (defn js-escape
   "A JS double-quoted string literal body. Every non-ASCII codepoint is passed
    through as itself (the module is UTF-8); control characters are escaped."
   [s]
-  (erlang/iolist_to_binary
+  (ec.data.bytes/from-iolist
     (Enum/map (codepoints s) (fn [c]
            (cond
              (= c 34) "\\\"" (= c 92) "\\\\" (= c 10) "\\n" (= c 13) "\\r" (= c 9) "\\t"
@@ -105,7 +105,7 @@
    arguments take rt.mjs's fixed-arity `R.callN` (no rest array, no spread)."
   [f invoke args]
   (let [n (count args)
-        tail (erlang/iolist_to_binary (Enum/map args (fn [a] (str ", " a))))]
+        tail (ec.data.bytes/from-iolist (Enum/map args (fn [a] (str ", " a))))]
     (if (< n 4)
       (str "R.call" n "(" f ", " invoke tail ")")
       (str "R.call(" f ", " invoke tail ")"))))
@@ -115,10 +115,10 @@
 (def ^:private st-key :js_emit_state)
 
 (defn reset-state! []
-  (erlang/put st-key {:n 0 :kws {} :kw-order [] :strs {} :str-order [] :sites {} :site-order []}))
+  (ec.runtime.process/pdict-put st-key {:n 0 :kws {} :kw-order [] :strs {} :str-order [] :sites {} :site-order []}))
 
-(defn- st [] (erlang/get st-key))
-(defn- st! [m] (erlang/put st-key m))
+(defn- st [] (ec.runtime.process/pdict-get st-key))
+(defn- st! [m] (ec.runtime.process/pdict-put st-key m))
 
 (defn- tmp []
   (let [s (st) n (inc (:n s))]
@@ -181,19 +181,19 @@
       (nil? v) "null"
       (= v true) "true"
       (= v false) "false"
-      (erlang/is_integer v) (if (and (<= v safe-max) (>= v (- 0 safe-max))) (str v) (str v "n"))
-      (erlang/is_float v) (str r ".flt(" (erlang/float_to_binary v (list :short)) ")")
+      (ec.core.type/integer? v) (if (and (<= v safe-max) (>= v (- 0 safe-max))) (str v) (str v "n"))
+      (ec.core.type/float? v) (str r ".flt(" (ec.data.convert/format-float v (list :short)) ")")
       (= (type v) :Elixir.BeamLisp.Decimal)
         (str r ".dec(" (BeamLisp.Decimal/unscaled v) "n, " (BeamLisp.Decimal/scale v) ")")
-      (erlang/is_binary v) (js-str v)
+      (ec.core.type/binary? v) (js-str v)
       (keyword? v) (kw-js v)
-      (erlang/is_atom v) (kw-js (keyword (erlang/atom_to_binary v)))
-      (symbol? v) (str r ".sym(" (js-str (erlang/element 2 v)) ")")
+      (ec.core.type/atom? v) (kw-js (keyword (ec.data.convert/atom-to-string v)))
+      (symbol? v) (str r ".sym(" (js-str (ec.core.tuple/element-at-1 2 v)) ")")
       (vector? v) (str r ".vec(" (join ", " (mapv lit v)) ")")
       (or (list? v) (seq? v)) (if (empty? v) (str r ".EMPTY") (str r ".list(" (join ", " (mapv lit v)) ")"))
       (set? v) (str r ".hashSet(" (join ", " (mapv lit v)) ")")
       (map? v) (str r ".hashMap(" (join ", " (flat-lines (fn [[k x]] [(lit k) (lit x)]) v)) ")")
-      (erlang/is_tuple v) (str r ".tup([" (join ", " (mapv lit (erlang/tuple_to_list v))) "])")
+      (ec.core.type/tuple? v) (str r ".tup([" (join ", " (mapv lit (ec.core.tuple/to-list v))) "])")
       :else (throw (ex-info (str "js.emit: no JS literal for " (pr-str v)) {:value v}))))))
 
 ; ─── the context ────────────────────────────────────────────────────────────
@@ -347,8 +347,8 @@
                   ctx))
       (and (= :global (:op callee))
            (= "rt" (:ns callee)) (= "eqv" (:name callee)) (= 2 (count (:args cs)))
-           (or (let [n (first (:args cs))] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))
-               (let [n (second (:args cs))] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))))
+           (or (let [n (first (:args cs))] (and (= :lit (:op n)) (let [v (:val n)] (or (ec.core.type/binary? v) (= v true) (= v false) (keyword? v)))))
+               (let [n (second (:args cs))] (and (= :lit (:op n)) (let [v (:val n)] (or (ec.core.type/binary? v) (= v true) (= v false) (keyword? v)))))))
         (let [all (emit-all (:args cs) ctx) [a b] (:vals all)]
           (finish {:lines (:lines all) :val (str "(" a " === " b ")")} ctx))
       (= :global (:op callee)) (call-callable (global-js callee ctx (count (:args cs))) (emit-all (:args cs) ctx) ctx)
@@ -479,7 +479,7 @@
            (let [n (first args)]
              (and (= :lit (:op n))
                   (let [v (:val n)]
-                    (or (erlang/is_integer v) (erlang/is_binary v) (keyword? v) (= v true) (= v false) (nil? v))))))
+                    (or (ec.core.type/integer? v) (ec.core.type/binary? v) (keyword? v) (= v true) (= v false) (nil? v))))))
         (emit (first args) ctx)
       ; `(BeamLisp.Set/new ())` is the singleton empty set constant
       (and (= m :Elixir.BeamLisp.Set) (= f :new) (= 1 (count args))
@@ -488,8 +488,8 @@
       ; `(rt/eqv x "foo")` / `(rt/eqv x true)` / `(rt/eqv x :kw)`: scalar literals only
       ; equal identical JS values (never a LazySeq or collection), so direct === is exact.
       (and (= m rt-mod) (= f :eqv) (= 2 (count args))
-           (or (let [n (first args)] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))
-               (let [n (second args)] (and (= :lit (:op n)) (let [v (:val n)] (or (erlang/is_binary v) (= v true) (= v false) (keyword? v)))))))
+           (or (let [n (first args)] (and (= :lit (:op n)) (let [v (:val n)] (or (ec.core.type/binary? v) (= v true) (= v false) (keyword? v)))))
+               (let [n (second args)] (and (= :lit (:op n)) (let [v (:val n)] (or (ec.core.type/binary? v) (= v true) (= v false) (keyword? v)))))))
         (let [all (emit-all args ctx) [a b] (:vals all)]
           (finish {:lines (:lines all) :val (str "(" a " === " b ")")} ctx))
       (and (:actor ctx) (= m :erlang) (= f :apply) (= 2 (count args)))
@@ -544,7 +544,7 @@
    the eval/boot path (js.eval set-rest-fns!) shares the ONE rule, exported as
    core-links.mjs REST_FNS."
   [s]
-  (erlang/put :js_emit_rest_fns s))
+  (ec.runtime.process/pdict-put :js_emit_rest_fns s))
 
 (def ^:private arith-js
   {:add "R.add" :sub "R.sub" :mul "R.mul" :div "R.div"
@@ -850,14 +850,14 @@
 (defn- js-native-lit? [node]
   (when (= :lit (:op node))
     (let [v (:val node)]
-      (or (nil? v) (= v true) (= v false) (erlang/is_binary v)
-          (and (erlang/is_integer v) (<= v safe-max) (>= v (- 0 safe-max)))))))
+      (or (nil? v) (= v true) (= v false) (ec.core.type/binary? v)
+          (and (ec.core.type/integer? v) (<= v safe-max) (>= v (- 0 safe-max)))))))
 
 (defn- default-native-argument [v node]
   (cond
     (js-native-lit? node) v
-    (and (= :lit (:op node)) (erlang/is_float (:val node)))
-      (erlang/float_to_binary (:val node) (list :short))
+    (and (= :lit (:op node)) (ec.core.type/float? (:val node)))
+      (ec.data.convert/format-float (:val node) (list :short))
     :else (str "J.argument(" v ")")))
 
 (defn- emit-js-args [nodes ctx]

@@ -123,10 +123,10 @@
           "an unknown TIER is refused")
       (is (= before (ledger/histogram))
           "a rejected tier must not partially increment the fragment"))
-    (let [k (str "ledger-unknown-key-" (erlang/unique_integer (list :positive)))]
+    (let [k (str "ledger-unknown-key-" (ec.runtime.system/unique-id (list :positive)))]
       (is (thrown-with-msg? "unknown ledger key" (ledger/record k :oracle "sat"))
           "arbitrary TEXT is refused, not taken as a key")
-      (is (not (try (do (erlang/binary_to_existing_atom k :utf8) true)
+      (is (not (try (do (ec.data.convert/string-to-existing-atom k :utf8) true)
                     (catch e false)))
           "and the refused text was never interned as a persistent atom"))
     (finally (ledger/reset))))
@@ -139,13 +139,13 @@
     (let [workers 8
           per-worker 400
           total (* workers per-worker)
-          parent (erlang/self)
+          parent (ec.runtime.process/self)
           worker (fn [i]
-                   (erlang/spawn
+                   (ec.runtime.process/start
                      (fn []
                        (loop [k 0]
                          (if (= k per-worker)
-                           (erlang/send parent
+                           (ec.runtime.process/send parent
                                         [:done i
                                          (count (ledger/here))
                                          (:count (ledger/cost))])

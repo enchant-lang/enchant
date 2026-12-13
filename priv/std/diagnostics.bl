@@ -18,21 +18,21 @@
 (defn safe-error
   "A bounded category. Never renders an exception, message, args or state."
   [e]
-  (let [data (when (erlang/is_map e) (maps/get :data e nil))
+  (let [data (when (ec.core.type/map? e) (maps/get :data e nil))
         k (cond
-            (erlang/is_map e) (maps/get :kind e (when (erlang/is_map data) (maps/get :kind data nil)))
+            (ec.core.type/map? e) (maps/get :kind e (when (ec.core.type/map? data) (maps/get :kind data nil)))
             (keyword? e) e
-            (and (erlang/is_tuple e) (> (erlang/tuple_size e) 0)) (erlang/element 1 e)
+            (and (ec.core.type/tuple? e) (> (ec.core.tuple/size e) 0)) (ec.core.tuple/element-at-1 1 e)
             :else nil)]
     {:diagnostics/error-kind (if (and (keyword? k) (contains? ERROR-KINDS k)) k :exception)}))
 
 
 (defn- valid-field? [type value]
   (cond
-    (= type :count) (and (erlang/is_integer value) (>= value 0) (<= value 9007199254740991))
+    (= type :count) (and (ec.core.type/integer? value) (>= value 0) (<= value 9007199254740991))
     (= type :flag) (or (= value true) (= value false))
-    (= type :id) (and (string? value) (<= (erlang/byte_size value) 96) (Regex/match? ID-PATTERN value))
-    (= type :namespace) (and (string? value) (<= (erlang/byte_size value) 96)
+    (= type :id) (and (string? value) (<= (ec.str/byte-size value) 96) (Regex/match? ID-PATTERN value))
+    (= type :namespace) (and (string? value) (<= (ec.str/byte-size value) 96)
                              (Regex/match? NAMESPACE-PATTERN value))
     (set? type) (and (keyword? value) (contains? type value))
     :else false))
@@ -49,16 +49,16 @@
                 (do (when (some? v) (health! :invalid-field) (invalid-field! k)) out))))
           {} (take 24 schema)))
 
-(defn- runtime-key [] (tuple :bl_diagnostics_config (erlang/get :bl_env)))
+(defn- runtime-key [] (tuple :bl_diagnostics_config (ec.runtime.process/pdict-get :bl_env)))
 (defn- state []
-  (let [v (erlang/get STATE-KEY)]
-    (if (and (map? v) (= (:environment v) (erlang/get :bl_env)))
+  (let [v (ec.runtime.process/pdict-get STATE-KEY)]
+    (if (and (map? v) (= (:environment v) (ec.runtime.process/pdict-get :bl_env)))
       v (persistent_term/get (runtime-key) {}))))
 
 (defn new-id
   "Generate an execution handle without incorporating caller data."
-  [] (str "d_" (erlang/system_time :nanosecond) "_"
-          (erlang/unique_integer (list :positive :monotonic))))
+  [] (str "d_" (ec.core.time/system-time :nanosecond) "_"
+          (ec.runtime.system/unique-id (list :positive :monotonic))))
 
 (def ^:private LEVELS {:debug 0 :info 1 :notice 2 :warning 3 :error 4 :critical 5})
 (declare BUILTIN-EVENTS)
@@ -138,7 +138,7 @@
                                :diagnostics/schema-version 1
                                :diagnostics/event event
                                :diagnostics/level (:level spec :info)
-                               :diagnostics/at (erlang/system_time :millisecond)})
+                               :diagnostics/at (ec.core.time/system-time :millisecond)})
                 record (if-let [span (:span st)]
                          (merge record {:diagnostics/span-id (:id span)
                                         :diagnostics/span-name (:name span)}
@@ -170,23 +170,23 @@
                                                    (every? (fn [v] (and (keyword? v) (<= (count (str v)) 64))) type))))))
                     (:fields spec {})))
       (throw (ex-info "diagnostics: invalid event schema" {:kind :invalid-config}))))
-  (let [previous (erlang/get STATE-KEY)
+  (let [previous (ec.runtime.process/pdict-get STATE-KEY)
         st (state)]
-    (erlang/put STATE-KEY (merge st (select-keys opts [:sink :min-level]) {:events (merge BUILTIN-EVENTS (:events st {}) (:events opts {}))
-                                       :environment (erlang/get :bl_env) :context (:context st {}) :loss (or (:loss st) (atom 0)) :health (or (:health st) (atom {}))}))
-    (try (f) (finally (if (= previous :undefined) (erlang/erase STATE-KEY)
-                         (erlang/put STATE-KEY previous))))))
+    (ec.runtime.process/pdict-put STATE-KEY (merge st (select-keys opts [:sink :min-level]) {:events (merge BUILTIN-EVENTS (:events st {}) (:events opts {}))
+                                       :environment (ec.runtime.process/pdict-get :bl_env) :context (:context st {}) :loss (or (:loss st) (atom 0)) :health (or (:health st) (atom {}))}))
+    (try (f) (finally (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
+                         (ec.runtime.process/pdict-put STATE-KEY previous))))))
 
 (defmacro with-options [opts & body]
   `(diagnostics/with-options-fn ~opts (fn [] ~@body)))
 
 (defn with-context-fn [ctx f]
-  (let [previous (erlang/get STATE-KEY)
+  (let [previous (ec.runtime.process/pdict-get STATE-KEY)
         st (state)
         allowed (reduce (fn [m k] (assoc m k :id)) {} CONTEXT-KEYS)]
-    (erlang/put STATE-KEY (assoc st :environment (erlang/get :bl_env) :context (merge (apply dissoc (:context st {}) (filter #(and (contains? allowed %) (nil? (get ctx %))) (keys ctx))) (project allowed ctx))))
-    (try (f) (finally (if (= previous :undefined) (erlang/erase STATE-KEY)
-                         (erlang/put STATE-KEY previous))))))
+    (ec.runtime.process/pdict-put STATE-KEY (assoc st :environment (ec.runtime.process/pdict-get :bl_env) :context (merge (apply dissoc (:context st {}) (filter #(and (contains? allowed %) (nil? (get ctx %))) (keys ctx))) (project allowed ctx))))
+    (try (f) (finally (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
+                         (ec.runtime.process/pdict-put STATE-KEY previous))))))
 
 (defmacro with-context [ctx & body]
   `(diagnostics/with-context-fn ~ctx (fn [] ~@body)))
@@ -197,26 +197,26 @@
   (when (or (not (keyword? span-name)) (nil? (namespace span-name))
             (> (count (str span-name)) 128))
     (throw (ex-info "diagnostics: a span name is a bounded qualified keyword" {:kind :invalid-config})))
-  (let [previous (erlang/get STATE-KEY) st (state)
-        span {:id (str "span_" (erlang/unique_integer (list :positive :monotonic)))
+  (let [previous (ec.runtime.process/pdict-get STATE-KEY) st (state)
+        span {:id (str "span_" (ec.runtime.system/unique-id (list :positive :monotonic)))
               :name span-name :parent (get-in st [:span :id])
               :fields (project (:fields (get (:events st) span-name)) fields)}
-        start (erlang/monotonic_time :millisecond)]
-    (erlang/put STATE-KEY (assoc st :environment (erlang/get :bl_env) :span span))
+        start (ec.core.time/monotonic-time :millisecond)]
+    (ec.runtime.process/pdict-put STATE-KEY (assoc st :environment (ec.runtime.process/pdict-get :bl_env) :span span))
     (try
       (emit! :diagnostics.span/started fields)
       (try
         (let [result (f)]
           (emit! :diagnostics.span/ended {:diagnostics/outcome :returned
-                                        :diagnostics/duration-ms (- (erlang/monotonic_time :millisecond) start)})
+                                        :diagnostics/duration-ms (- (ec.core.time/monotonic-time :millisecond) start)})
           result)
         (catch e
           (doseq [frame (code/stack __STACKTRACE__)] (emit! :diagnostics.code/frame frame))
           (emit! :diagnostics.span/ended (merge (safe-error e) {:diagnostics/outcome :raised
-                                      :diagnostics/duration-ms (- (erlang/monotonic_time :millisecond) start)}))
+                                      :diagnostics/duration-ms (- (ec.core.time/monotonic-time :millisecond) start)}))
           (throw e)))
-      (finally (if (= previous :undefined) (erlang/erase STATE-KEY)
-                   (erlang/put STATE-KEY previous))))))
+      (finally (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
+                   (ec.runtime.process/pdict-put STATE-KEY previous))))))
 
 (defmacro with-span [span-name fields & body]
   `(diagnostics/with-span-fn ~span-name ~fields (fn [] ~@body)))
@@ -234,15 +234,15 @@
 
 (defn capture
   "Capture only registered diagnostics state, never the whole process dictionary."
-  [] (assoc (state) :environment (erlang/get :bl_env)))
+  [] (assoc (state) :environment (ec.runtime.process/pdict-get :bl_env)))
 
 (defn with-captured-fn [captured f]
-  (when (or (not (map? captured)) (not= (:environment captured) (erlang/get :bl_env)))
+  (when (or (not (map? captured)) (not= (:environment captured) (ec.runtime.process/pdict-get :bl_env)))
     (throw (ex-info "diagnostics: captured scope belongs to another environment" {:kind :invalid-config})))
-  (let [previous (erlang/get STATE-KEY)]
-    (erlang/put STATE-KEY captured)
-    (try (f) (finally (if (= previous :undefined) (erlang/erase STATE-KEY)
-                         (erlang/put STATE-KEY previous))))))
+  (let [previous (ec.runtime.process/pdict-get STATE-KEY)]
+    (ec.runtime.process/pdict-put STATE-KEY captured)
+    (try (f) (finally (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
+                         (ec.runtime.process/pdict-put STATE-KEY previous))))))
 
 (defn with-linkage-fn
   "Start detached work with projected durable linkage and fresh execution IDs.
@@ -281,16 +281,16 @@
   (when (enabled? :runtime.phase/completed)
     (let [captured (capture)]
       (fn [phase f]
-        (let [previous (erlang/get STATE-KEY)
-              start (erlang/monotonic_time :microsecond)
-              reductions (elem (erlang/process_info (erlang/self) :reductions) 1)]
-          (erlang/put STATE-KEY (assoc captured :environment (erlang/get :bl_env)))
+        (let [previous (ec.runtime.process/pdict-get STATE-KEY)
+              start (ec.core.time/monotonic-time :microsecond)
+              reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
+          (ec.runtime.process/pdict-put STATE-KEY (assoc captured :environment (ec.runtime.process/pdict-get :bl_env)))
           (try (f)
             (finally
               (emit! :runtime.phase/completed
                 {:runtime.phase/name phase
-                 :runtime.phase/namespace (erlang/get :bl_loader_timing_ns)
-                 :runtime.phase/duration-us (- (erlang/monotonic_time :microsecond) start)
-                 :runtime.phase/reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) reductions)})
-              (if (= previous :undefined) (erlang/erase STATE-KEY)
-                  (erlang/put STATE-KEY previous)))))))))
+                 :runtime.phase/namespace (ec.runtime.process/pdict-get :bl_loader_timing_ns)
+                 :runtime.phase/duration-us (- (ec.core.time/monotonic-time :microsecond) start)
+                 :runtime.phase/reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)})
+              (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
+                  (ec.runtime.process/pdict-put STATE-KEY previous)))))))))

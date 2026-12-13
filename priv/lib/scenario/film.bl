@@ -30,6 +30,6 @@
      (let [args (into [worker input "--out" out]
                      (if (:env-file opts) ["--env-file" (Path/expand (:env-file opts))] []))
            result (System/cmd (or (:python opts) "python3") (to-list args))]
-       (when (not= 0 (erlang/element 2 result))
-         (throw (ex-info "Demo export failed" {:diagnostic (erlang/element 1 result)})))
+       (when (not= 0 (ec.core.tuple/element-at-1 2 result))
+         (throw (ex-info "Demo export failed" {:diagnostic (ec.core.tuple/element-at-1 1 result)})))
        (interop/json-> (File/read! (str out "/manifest.json")))))))

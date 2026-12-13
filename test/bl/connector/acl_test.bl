@@ -168,7 +168,7 @@
 
 ;; ═══ Graph through the SERVED fake, the real connector and the keep ═════════
 
-(defn- tmp-dir [] (str "/tmp/acl-test-" (erlang/unique_integer (list :positive))))
+(defn- tmp-dir [] (str "/tmp/acl-test-" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- gk [id] [:graph fg/DRIVE id])
 (defn- gperson [uid] (acl/identity-key :graph fg/TENANT :person uid))

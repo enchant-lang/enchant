@@ -13,12 +13,12 @@
 (deftest unknown-external-keywords-do-not-allocate-permanent-atoms
  (is (= :find (functions/keyword-token "find")))
  (kind (fn [] (functions/keyword-token "__warm_unknown_query_keyword__")))
- (let [before (erlang/system_info :atom_count)]
+ (let [before (ec.runtime.system/info :atom_count)]
   (doseq [index (range 50)]
    (is (= :query-keyword-refused
         (kind (fn [] (functions/keyword-token
-                      (str "__unknown_query_keyword_" index "_" (erlang/unique_integer))))))))
-  (is (= before (erlang/system_info :atom_count)))))
+                      (str "__unknown_query_keyword_" index "_" (ec.runtime.system/unique-id))))))))
+  (is (= before (ec.runtime.system/info :atom_count)))))
 
 (deftest trusted-lexical-queries-and-closed-external-queries-have-distinct-authority
  (let [db (database)

@@ -60,7 +60,7 @@
                  (assoc-in f [:references "ctor" :reference :world] (crypto/hash :sha256 "foreign"))]]
   (doseq [changed variants]
    (is (refused? #(prepare changed (events changed "(ctor 42)") "(ctor 42)"))))
-  (is (not (erlang/module_loaded (:module f))))
+  (is (not (ec.runtime.invoke/loaded? (:module f))))
   (is (nil? (BeamLisp.Record/info (:module f))))))
 
 (deftest class-construction-stays-at-its-source-event-and-cannot-run-early-or-twice
@@ -69,7 +69,7 @@
                                  {:op :initialize :name "type"}) "(ctor 42)")))
   (is (refused? #(prepare f (list {:op :initialize :name "type"} {:op :initialize :name "ctor"}) "type")))
   (is (refused? #(prepare f (list) "type")))
-  (is (not (erlang/module_loaded (:module f))))))
+  (is (not (ec.runtime.invoke/loaded? (:module f))))))
 
 (deftest separate-selected-worlds-with-one-logical-class-name-retain-both-targets
  (let [a (fixture :Elixir.ClassLinkWorldA "defrecord" "[payload]" "a_")
@@ -110,17 +110,17 @@
   (is (= (list) (:classes p)))
   (is (= [:initialize :capture] (vec (map :op (get-in p [:unit :steps])))))
   (is (= 42 ((:entry (execute p))))))
- (erlang/erase :class-link-ordinary)
+ (ec.runtime.process/clear-local :class-link-ordinary)
  (try
   (let [f (fixture :Elixir.ClassLinkOrdinaryValue "deftype" "[payload]" "")
         f (assoc f :references (select-keys (:references f) ["type"])
                    :links (list (tuple "type" (form "(erlang/put :class-link-ordinary :ran)"))))
         p (prepare f (events f "type") "type")]
    (is (= (list) (:classes p)))
-   (is (= :undefined (erlang/get :class-link-ordinary)))
+   (is (= :undefined (ec.runtime.process/pdict-get :class-link-ordinary)))
    (is (= :undefined ((:entry (execute p)))))
-   (is (= :ran (erlang/get :class-link-ordinary))))
-  (finally (erlang/erase :class-link-ordinary))))
+   (is (= :ran (ec.runtime.process/pdict-get :class-link-ordinary))))
+  (finally (ec.runtime.process/clear-local :class-link-ordinary))))
 
 (deftest contextual-protocol-owner-does-not-read-ambient-aliases-or-refers
  (doseq [protocol ["Proto" "class.link.logical/Proto"]]

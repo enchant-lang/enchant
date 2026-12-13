@@ -67,13 +67,13 @@
     (let [module (elem mfa 0)
           function (elem mfa 1)
           args (elem mfa 2)]
-      (erlang/apply :file :write
+      (ec.runtime.invoke/apply :file :write
         (list io
-          (list (erlang/integer_to_binary (erlang/monotonic_time :microsecond))
+          (list (ec.data.convert/format-integer (ec.core.time/monotonic-time :microsecond))
                 " "
-                (erlang/atom_to_binary function :utf8)
+                (ec.data.convert/atom-to-string function :utf8)
                 "/"
-                (erlang/integer_to_binary (count args))
+                (ec.data.convert/format-integer (count args))
                 " "
                 (pr-str module)
                 " pid="
@@ -85,8 +85,8 @@
     ;; A round trip, not a kill: the mailbox is FIFO, so answering this can only
     ;; happen once every earlier trace message has been written. Killing the
     ;; tracer instead would discard everything still queued.
-    (do (erlang/apply :file :close (list io))
-        (erlang/send from (tuple :closed ref)))
+    (do (ec.runtime.invoke/apply :file :close (list io))
+        (ec.runtime.process/send from (tuple :closed ref)))
 
     _other
     (trace-loop io)))
@@ -98,8 +98,8 @@
    to the memo funnel. Returns a handle to pass to `stop`."
   ([path] (start path DEFAULT-MODULE))
   ([path module]
-   (let [parent (erlang/self)
-         ref (erlang/apply :erlang :make_ref (list))
+   (let [parent (ec.runtime.process/self)
+         ref (ec.runtime.invoke/apply :ec.runtime.process :make-ref (list))
          ;; The tracer OPENS THE FILE rather than being handed a descriptor: a
          ;; raw file belongs to the process that opened it (handing it across
          ;; raises :not_on_controlling_process on the first write), and opening
@@ -107,11 +107,11 @@
          ;; message can arrive at a recorder that is not yet listening.
          tracer (spawn
                   (fn []
-                    (let [r (erlang/apply :file :open
-                              (list (erlang/binary_to_list path)
+                    (let [r (ec.runtime.invoke/apply :file :open
+                              (list (ec.data.bytes/to-list path)
                                     (list :write :raw :binary)))
                           io (elem r 1)]
-                      (erlang/send parent (tuple :ready ref))
+                      (ec.runtime.process/send parent (tuple :ready ref))
                       (trace-loop io))))]
      (receive
        [:ready r] :ok
@@ -120,9 +120,9 @@
      ;; which calls produce a message, so only `module` is recorded. Order
      ;; matters: the pattern must be set before the flag, or a call in the gap is
      ;; reported with nothing to match it against.
-     (erlang/apply :erlang :trace_pattern (list (tuple module :_ :_) true (list :local)))
-     (erlang/apply :erlang :trace (list :all true (list :call (tuple :tracer tracer))))
-     (erlang/apply :erlang :trace (list :existing true (list :call (tuple :tracer tracer))))
+     (ec.runtime.invoke/apply :erlang :trace_pattern (list (tuple module :_ :_) true (list :local)))
+     (ec.runtime.invoke/apply :erlang :trace (list :all true (list :call (tuple :tracer tracer))))
+     (ec.runtime.invoke/apply :erlang :trace (list :existing true (list :call (tuple :tracer tracer))))
      {:path path :tracer tracer :module module})))
 
 (defn stop
@@ -133,14 +133,14 @@
   [rec]
   (let [module (:module rec)
         tracer (:tracer rec)]
-    (erlang/apply :erlang :trace_pattern (list (tuple module :_ :_) false (list :local)))
-    (erlang/apply :erlang :trace (list :all false (list :call)))
-    (erlang/apply :erlang :trace (list :existing false (list :call)))
-    (let [ref (erlang/apply :erlang :make_ref (list))]
-      (erlang/send tracer (tuple :close (erlang/self) ref))
+    (ec.runtime.invoke/apply :erlang :trace_pattern (list (tuple module :_ :_) false (list :local)))
+    (ec.runtime.invoke/apply :erlang :trace (list :all false (list :call)))
+    (ec.runtime.invoke/apply :erlang :trace (list :existing false (list :call)))
+    (let [ref (ec.runtime.invoke/apply :ec.runtime.process :make-ref (list))]
+      (ec.runtime.process/send tracer (tuple :close (ec.runtime.process/self) ref))
       (receive
         [:closed r] :ok
-        (after 5000 (erlang/apply :erlang :exit (list tracer :kill))))
+        (after 5000 (ec.runtime.invoke/apply :ec.runtime.process :exit (list tracer :kill))))
       :ok)))
 
 (defn path

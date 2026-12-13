@@ -3,7 +3,7 @@
 (server/defserver timeout-owner
  (init [options] (ok options 5))
  (handle-info :timeout [state]
-  (erlang/send (:owner state) [:observed-init-timeout (:value state)]) (noreply state))
+  (ec.runtime.process/send (:owner state) [:observed-init-timeout (:value state)]) (noreply state))
  (handle-call :state [_ state] (reply state state)))
 (server/defserver hibernate-owner
  (init [value] (ok {:value value} (hibernate)))
@@ -14,8 +14,8 @@
  (handle-call :state [_ state] (reply state state)))
 
 (defn- wait-for [action]
- (let [deadline (+ (erlang/monotonic_time :millisecond) 10000)]
-  (loop [] (cond (action) true (> (erlang/monotonic_time :millisecond) deadline) false
+ (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
+  (loop [] (cond (action) true (> (ec.core.time/monotonic-time :millisecond) deadline) false
                 :else (do (Process/sleep 10) (recur))))))
 (defn- hibernating? [pid]
  (let [info (Process/info pid :current_function)]
@@ -24,7 +24,7 @@
            (= (tuple :current_function (tuple :gen_server :loop_hibernate 4)) info)))))
 
 (deftest timed-init-preserves-the-user-state-and-arms-the-timeout
- (let [pid (start timeout-owner {:value 73 :owner (erlang/self)})]
+ (let [pid (start timeout-owner {:value 73 :owner (ec.runtime.process/self)})]
   (try
    ;; Reading state before the timeout would itself cancel OTP's idle timeout.
    (is (= 73 (receive [:observed-init-timeout value] value (after 10000 :missing-timeout))))

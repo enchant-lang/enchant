@@ -45,11 +45,11 @@
  (throw (ex-info "Closed expression refused" {:kind kind :detail detail})))
 
 (defn keyword-value [name]
- (try (erlang/binary_to_existing_atom name :utf8)
+ (try (ec.data.convert/string-to-existing-atom name :utf8)
       (catch _ (refuse! :unknown-keyword name))))
 
 (defn- source-budget! [source]
- (when-not (and (string? source) (<= (erlang/byte_size source) 65536))
+ (when-not (and (string? source) (<= (ec.str/byte-size source) 65536))
   (refuse! :source-limit 65536))
  ;; Bound nesting and close hash dispatch BEFORE the general reader consults
  ;; ambient data-reader registrations or interns metadata keys. Only sets, fn

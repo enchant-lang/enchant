@@ -54,7 +54,7 @@
    tests would have the second test assert against the first test's already
    loaded vars — green regardless of the loader's behaviour."
   [prefix]
-  (str prefix (erlang/unique_integer (list :positive))))
+  (str prefix (ec.runtime.system/unique-id (list :positive))))
 
 (defn- write-ns!
   "Write `(ns <ns>)` plus `body` to `dir/<ns>.bl` (dotted names become nested
@@ -67,7 +67,7 @@
     path))
 
 (defn- tmp-dir [label]
-  (str (System/tmp_dir!) "/" label "_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/" label "_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- clean-env
   "Run `f` with the ambient configuration the ExUnit `setup` gave each test —
@@ -86,7 +86,7 @@
 (defn- priv-lib-dir
   "The shipped library tier the loader searches (`priv/lib`)."
   []
-  (Path/join (erlang/list_to_binary (erlang/apply :code :priv_dir (list :beam_lisp))) "lib"))
+  (Path/join (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp))) "lib"))
 
 ; ── configured search paths ────────────────────────────────────────────────
 

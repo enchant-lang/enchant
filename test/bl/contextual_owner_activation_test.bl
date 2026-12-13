@@ -3,7 +3,7 @@
            [reload.state :as state] [proc.evolve :as evolve] [reload]))
 
 (defn- fixture [action]
- (let [dir (Path/join (System/tmp_dir!) (str "canonical-owner-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "canonical-owner-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir_p! dir)
   (try
    (File/write! (Path/join dir "main.bl")

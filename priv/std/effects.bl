@@ -43,7 +43,7 @@
   (let [tag (typed/node-tag node)]
     (cond
       (= tag :meta)
-        (eff-walk effects env (second (erlang/tuple_to_list node)))
+        (eff-walk effects env (second (ec.core.tuple/to-list node)))
 
       (contains? #{:vector :set} tag)
         (reduce (fn [e x] (eff-join e (eff-walk effects env x))) :pure
@@ -52,7 +52,7 @@
       (= tag :map)
         (reduce (fn [e p]
                   (eff-join e (eff-walk effects env
-                                        (second (erlang/tuple_to_list p)))))
+                                        (second (ec.core.tuple/to-list p)))))
                 :pure (typed/node-items node))
 
       (= tag :list)
@@ -129,7 +129,7 @@
                   name-node (second items)
                   name  (typed/node-name (typed/node-form name-node))
                   meta  (if (= :meta (typed/node-tag name-node))
-                          (nth (erlang/tuple_to_list name-node) 2)
+                          (nth (ec.core.tuple/to-list name-node) 2)
                           nil)
                   claims-pure (and (map? meta) (= true (:pure meta)))
                   eff (get effects name :unknown)]

@@ -11,7 +11,7 @@
   Revision is a quoted logical label; authenticated provider bytes participate
   in the generated Source digest and therefore the canonical world identity."
  [selection]
- (when-not (and (erlang/is_map selection) (= #{:sdk :revision :only} (set (keys selection)))
+ (when-not (and (ec.core.type/map? selection) (= #{:sdk :revision :only} (set (keys selection)))
                 (symbol? (:sdk selection)) (symbol? (:revision selection))
                 (vector? (:only selection)) (<= 1 (count (:only selection)) 64)
                 (every? symbol? (:only selection))
@@ -19,7 +19,7 @@
   (refuse! :world-sdk-selection))
  (let [bindings (mapv #(BeamLisp.AOT/sdk_binding! (str (:sdk selection)) (str %))
                       (sort-by str (:only selection)))
-       identity (Base/encode16 (crypto/hash :sha256 (erlang/term_to_binary bindings (list :deterministic)))
+       identity (Base/encode16 (crypto/hash :sha256 (ec.data.bytes/term-encode bindings (list :deterministic)))
                               (list (tuple :case :lower)))
        definitions
        (Enum/map bindings

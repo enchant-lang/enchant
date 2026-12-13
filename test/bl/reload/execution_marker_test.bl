@@ -62,22 +62,22 @@
    (finally (callback/unregister! registration) (generation/retire! graph)))))
 
 (deftest accepted-callbacks-can-make-nested-named-calls-after-registration-close
- (let [graph (graph) parent (erlang/self)
+ (let [graph (graph) parent (ec.runtime.process/self)
        registration (generation/with! graph
                       #(callback/register! (generation/invoke! graph "marker.fixture/blocked" [])))
        worker (spawn (fn []
                 (let [result (try (callback/invoke! registration [parent])
                                (catch e (tuple :failed (ex-data e))))]
-                 (erlang/send parent [:marker-finished result]))))]
+                 (ec.runtime.process/send parent [:marker-finished result]))))]
   (try
    (let [entered (receive [:marker-entered pid] pid (after 10000 (throw :missing-marker-entry)))]
     (is (= worker entered))
     (callback/unregister! registration)
     (is (= :waiting (:status (generation/retire! graph))))
-    (erlang/send worker :finish)
+    (ec.runtime.process/send worker :finish)
     (is (= 42 (receive [:marker-finished value] value (after 10000 (throw :missing-marker-completion)))))
     (is (= :retired (:status (generation/retire! graph)))))
    (finally
-    (erlang/send worker :finish)
+    (ec.runtime.process/send worker :finish)
     (callback/unregister! registration)
     (generation/retire! graph)))))

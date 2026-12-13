@@ -2,7 +2,7 @@
 (ns command-ssh-check (:require [proc.command :as command]))
 (defn- assert! [value] (when-not value (throw (ex-info "Native SSH control failed" {}))))
 (let [[ssh] (BeamLisp/argv)
-      input (erlang/iolist_to_binary (to-list (repeat 65536 (erlang/list_to_binary (list 0 1 255 10)))))
+      input (ec.data.bytes/from-iolist (to-list (repeat 65536 (ec.data.bytes/from-iolist (list 0 1 255 10)))))
       base [ssh "-T" "-oBatchMode=yes" "-oStrictHostKeyChecking=yes"
                  "-oIdentitiesOnly=yes" "-oConnectTimeout=3" "-i" "/root/command-key"]
       argv (into base ["-oUserKnownHostsFile=/root/known-hosts" "root@127.0.0.1" "upgrade"])
@@ -14,7 +14,7 @@
  (assert! (= 0 (:exit result)))
  (assert! (= true (:domain-empty result)))
  (assert! (= true (:output-complete result)))
- (assert! (= input (erlang/iolist_to_binary (to-list @out))))
+ (assert! (= input (ec.data.bytes/from-iolist (to-list @out))))
  (let [untrusted (into base ["-oUserKnownHostsFile=/root/empty-known-hosts" "root@127.0.0.1" "upgrade"])
        failed (command/run! (assoc declaration :exec untrusted) {:on-output (fn [_] nil)})]
   (assert! (= :exited (:status failed)))

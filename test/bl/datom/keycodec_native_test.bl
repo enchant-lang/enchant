@@ -42,7 +42,7 @@
 (deftest strings-with-nul-are-escaped-identically
   ;; the escape-nul path: a 0x00 in the payload must become 0x00 0xFF, or two
   ;; keys could collide. Build a string containing a NUL byte.
-  (let [with-nul (erlang/list_to_binary (to-list [97 0 98]))]  ; "a<NUL>b" as a binary
+  (let [with-nul (ec.data.bytes/from-iolist (to-list [97 0 98]))]  ; "a<NUL>b" as a binary
     (is (= (codec/encode-value with-nul) (nat-str with-nul))
         "a string containing NUL escapes identically")))
 
@@ -50,7 +50,7 @@
 
 (deftest keywords-encode-identically
   (doseq [s ["fn" "call" "fn/name" "call/caller" "db/id"]]
-    (let [kw (erlang/binary_to_atom s :utf8)]
+    (let [kw (ec.data.convert/string-to-atom s :utf8)]
       (is (= (codec/encode-value kw) (nat-kw s))
           (str "keyword :" s " native == bl")))))
 

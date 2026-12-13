@@ -67,7 +67,7 @@
   (after 10000 nil)))
 
 (deftest actual-compiler-seals-pure-residual-and-retains-unknown-contributions
- (let [app (str "canonical-proof-" (erlang/unique_integer (list :positive)))
+ (let [app (str "canonical-proof-" (ec.runtime.system/unique-id (list :positive)))
        marker (str (System/get_env "HOME") "/tmp/product-online-20261014/" app "-eager")
        _ (when (File/exists? marker) (File/rm! marker))
        pure (prepare app :new {})
@@ -79,8 +79,8 @@
    (is (= [] (:cell-keys (canonical pure))))
    (is (= (class-of pure) (:original-class (canonical pure))))
    (is (contains? (:server-classes pure) (class-of pure)))
-   (is (erlang/is_function (get (:callables pure) (:reifier (canonical pure))) 4))
-   (is (erlang/is_function (get (:callables pure) (:instance (canonical pure))) 2))
+   (is (ec.core.type/fn? (get (:callables pure) (:reifier (canonical pure))) 4))
+   (is (ec.core.type/fn? (get (:callables pure) (:instance (canonical pure))) 2))
    (is (every? (set (:modules pure))
          (BeamLisp.Env/callback_modules (get (:callables pure) (:reifier (canonical pure))))))
    (is (nil? (canonical effectful)))
@@ -121,7 +121,7 @@
    (finally (g/retire! graph)))))
 
 (deftest canonical-first-order-start-handover-keeps-real-work-and-retires-old-graph
- (let [app (str "canonical-live-" (erlang/unique_integer (list :positive)))
+ (let [app (str "canonical-live-" (ec.runtime.system/unique-id (list :positive)))
        path (str (System/get_env "HOME") "/tmp/product-online-20261014/" app)
        resources {:data-root path :deployment-environment "production"
         :artifact-candidate (sha256-hex "actual-SDK-component-fixture")
@@ -130,12 +130,12 @@
        a (prepare app :old resources) b (prepare app :new resources)
        journal (d/connect-with (fjall/open (str path "/journal.fjall")))
        mirror (d/connect-with (fjall/open (str path "/mirror.fjall")) SCHEMA)
-       token (erlang/make_ref) slot (g/slot) pids (atom []) work (atom nil) plan (atom nil)
+       token (ec.runtime.process/make-ref) slot (g/slot) pids (atom []) work (atom nil) plan (atom nil)
        qa (q/scoped-server app :a) qb (q/scoped-server app :b) stores (atom [])]
   (try
    (is (= :enrolled (root/enroll! a journal {"journal" journal "mirror" mirror})))
    (root/enter-initializer! a)
-   (g/with! a #(g/bind-runtime! {:mirror mirror :control {:sink (erlang/self) :ticket token}}))
+   (g/with! a #(g/bind-runtime! {:mirror mirror :control {:sink (ec.runtime.process/self) :ticket token}}))
    (is (= :ready (root/ready! a)))
    (d/transact! mirror [{:db/id -1 :fixture/tenant "a"} {:db/id -2 :fixture/tenant "b"}])
    (let [pa (start-owner a :a "a") pb (start-owner a :b "b")]
@@ -185,7 +185,7 @@
     (is (= :waiting (:status (transition/retire! @plan))))
     (is (= :waiting (:status (g/retire! a))))
     ;; This exact accepted old callback continues after new Source publication.
-    (erlang/send (:pid @work) [:release token])
+    (ec.runtime.process/send (:pid @work) [:release token])
     (is (await #(= 1 (:done (q/stats qa)))))
     (is (await #(= :retired (:status (transition/retire! @plan)))))
     (is (await #(contains? #{:retired :already-retired} (:status (g/retire! a)))))
@@ -217,7 +217,7 @@
          "a rejected envelope cannot create a durable job"))
     (is (= 1 (:done (q/stats qb)))))
    (finally
-    (when (:pid @work) (erlang/send (:pid @work) [:release token]))
+    (when (:pid @work) (ec.runtime.process/send (:pid @work) [:release token]))
     (when @plan (transition/close! @plan))
     (doseq [pid @pids] (when (Process/alive? pid) (GenServer/stop pid)))
     (g/close! slot (g/selected slot))
@@ -226,10 +226,10 @@
     (d/close! mirror) (d/close! journal)))))
 
 (deftest native-resource-constructor-arguments-preserve-existing-embedded-semantics
- (let [app (str "canonical-opaque-" (erlang/unique_integer (list :positive)))
+ (let [app (str "canonical-opaque-" (ec.runtime.system/unique-id (list :positive)))
        graph (prepare app :new {}) mirror (d/connect SCHEMA) pid (atom nil)]
   (try
-   (g/with! graph #(g/bind-runtime! {:mirror mirror :control {:sink (erlang/self) :ticket (erlang/make_ref)}}))
+   (g/with! graph #(g/bind-runtime! {:mirror mirror :control {:sink (ec.runtime.process/self) :ticket (ec.runtime.process/make-ref)}}))
    (reset! pid (g/invoke! graph "bridge.fixture/start!" [{:queue :opaque :tenant "none" :conn mirror}]))
    (is (Process/alive? @pid))
    (is (nil? (framework/owner-evidence @pid)))
@@ -242,11 +242,11 @@
             (g/retire! graph) (d/close! mirror)))))
 
 (deftest real-owner-down-and-startup-refusal-release-only-pure-handler-bookkeeping
- (let [app (str "canonical-disposal-" (erlang/unique_integer (list :positive)))
+ (let [app (str "canonical-disposal-" (ec.runtime.system/unique-id (list :positive)))
        graph (prepare app :new {}) mirror (d/connect SCHEMA)
        srv (q/scoped-server app :disposal) pid (atom nil) connection (atom nil)]
   (try
-   (g/with! graph #(g/bind-runtime! {:mirror mirror :control {:sink (erlang/self) :ticket (erlang/make_ref)}}))
+   (g/with! graph #(g/bind-runtime! {:mirror mirror :control {:sink (ec.runtime.process/self) :ticket (ec.runtime.process/make-ref)}}))
    (reset! pid (start-owner graph :disposal "none"))
    (reset! connection (q/conn srv))
    (is (= (tuple "proc.queue-runtime" "owner") (:declaration (framework/owner-evidence @pid))))

@@ -17,7 +17,7 @@
   (doseq [d ds]
    (fj/commit-raw! st
     (mapv (fn [idx] [:put (l/key-for 1 idx d)
-                     (if (= idx :eavt) (erlang/term_to_binary d) (slot/encode-slot d))])
+                     (if (= idx :eavt) (ec.data.bytes/term-encode d) (slot/encode-slot d))])
           (index/indexes-for sch (get d 1)))))
   st))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
@@ -90,8 +90,8 @@
  (let [st (seed) raw (slot/encode-slot fact)]
   (try
    (fj/commit-raw! st [[:put (l/key-for 1 :eavt fact)
-    (erlang/iolist_to_binary (list (erlang/binary_part raw 0 17) (l/bytes [2])
-                                  (erlang/binary_part raw 18 (- (erlang/byte_size raw) 18))))]])
+    (ec.data.bytes/from-iolist (list (ec.str/binary-part raw 0 17) (l/bytes [2])
+                                  (ec.str/binary-part raw 18 (- (ec.str/byte-size raw) 18))))]])
    (is (= :offline-invalid-slot (kind #(audit/inspect-store st 1))))
    (finally (s/close st)))))
 
@@ -114,7 +114,7 @@
   (try
    (doseq [d [retraction annotation]]
     (fj/commit-raw! st
-     (mapv (fn [idx] [:put (l/key-for 1 idx d) (erlang/term_to_binary d)])
+     (mapv (fn [idx] [:put (l/key-for 1 idx d) (ec.data.bytes/term-encode d)])
            (index/indexes-for sch (get d 1)))))
    (let [before (raw-rows st) report (audit/inspect-store st 1)]
     (is (= 7 (get (:indexes report) :eavt)))

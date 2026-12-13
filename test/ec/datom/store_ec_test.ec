@@ -58,7 +58,7 @@
 ;; ── 2. Store Conformance Suite (runs identically across every backend) ──────
 
 (defn- key-str [k]
-  (if (string? k) k (ec.bytes/from-iolist [k])))
+  (if (string? k) k (ec.data.bytes/from-iolist [k])))
 
 (defn- run-store-conformance! [label make-store cleanup!]
   (let [s (make-store)]
@@ -120,7 +120,7 @@
 (let [d (fresh-dir "conf-ec")]
   (run-store-conformance! "store-ec"
                           #(store-ec/open d)
-                          (fn [s] (store-ec/close! s) (ec.fs/rm-rf d))))
+                          (fn [s] (store-ec/close! s) (ec.io.fs/rm-rf d))))
 (let [d (fresh-dir "conf-wrap")
       w-ref (atom nil)]
   (run-store-conformance! "custom-wrapper"
@@ -131,7 +131,7 @@
                             (assert (> @(:puts w) 0) "wrapper observed puts")
                             (assert (> @(:commits w) 0) "wrapper observed commits")
                             (ds/-close w)
-                            (ec.fs/rm-rf d))))
+                            (ec.io.fs/rm-rf d))))
 
 ;; ── 3. Durability, Checkpoint, Lock Lifecycle, and Reopen ───────────────────
 
@@ -171,8 +171,8 @@
         (finally
           (datom/close! c2))))
     (finally
-      (ec.fs/rm-rf dir)
-      (ec.fs/rm-rf (str dir ".blobs")))))
+      (ec.io.fs/rm-rf dir)
+      (ec.io.fs/rm-rf (str dir ".blobs")))))
 
 ;; ── 4. Multi-Platform Messenger Workload on Native Datom (`store-ec`) ───────
 
@@ -320,7 +320,7 @@
               "excised message absent from history")
       (datom/close! c2))))
     (finally
-      (ec.fs/rm-rf dir)
-      (ec.fs/rm-rf (str dir ".blobs")))))
+      (ec.io.fs/rm-rf dir)
+      (ec.io.fs/rm-rf (str dir ".blobs")))))
 
 :ok

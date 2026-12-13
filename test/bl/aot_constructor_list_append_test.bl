@@ -8,7 +8,7 @@
 
 (deftest exact-proper-list-append-retains-syntax-and-empty-list-semantics
  (doseq [[left right] [[() ()] [() '(x)] ['(a b) ()] ['(a [1 2]) '(c {:x 3})]]]
-  (is (= (erlang/++ left right)
+  (is (= (ec.core.seq/append left right)
        (BeamLisp.AOT/interpret_constructor! (append-node left right) {} {})))))
 
 (deftest append-refuses-nonlists-and-excessive-combined-output
@@ -20,7 +20,7 @@
                  (append-node (to-list (range 9000)) (to-list (range 9000))) {} {})))))
 
 (deftest copied-list-cells-reserve-the-cumulative-allocation-budget-first
- (let [key (tuple :append-allocation-test (erlang/make_ref))
+ (let [key (tuple :append-allocation-test (ec.runtime.process/make-ref))
        state {:counter-frame key :max-collection 16384 :data-limits {}}]
   (try
    (Process/put key (assoc (BeamLisp.AOT/constructor_counters) :allocation-nodes 1))

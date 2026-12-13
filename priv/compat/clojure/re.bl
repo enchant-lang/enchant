@@ -39,7 +39,7 @@
 (defn regex?
   "True when `x` is a compiled regular-expression pattern (an Elixir `%Regex{}`)."
   [x]
-  (and (erlang/is_map x) (Regex/regex? x)))
+  (and (ec.core.type/map? x) (Regex/regex? x)))
 
 (defn re-pattern
   "Compile `s` into a pattern. Idempotent when `s` is already a pattern, so

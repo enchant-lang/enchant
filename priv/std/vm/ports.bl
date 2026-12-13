@@ -40,22 +40,22 @@
 ;; ── shape helpers ───────────────────────────────────────────────────────────
 
 (defn- to-str [x]
-  (cond (erlang/is_binary x) x
-        (erlang/is_atom x) (erlang/atom_to_binary x :utf8)
-        (erlang/is_list x) (erlang/list_to_binary x)
+  (cond (ec.core.type/binary? x) x
+        (ec.core.type/atom? x) (ec.data.convert/atom-to-string x :utf8)
+        (ec.core.type/list? x) (ec.data.bytes/from-iolist x)
         :else (str x)))
 
 (defn- normalize-hosts
   "Hosts are strings, lowercased and deduped: a Host: header is compared verbatim
    and no caller should guess the case a name was claimed in. Non-strings drop."
   [hosts]
-  (if (or (erlang/is_list hosts) (vector? hosts))
-    (to-list (distinct (map (fn [h] (erlang/apply :string :lowercase (list h)))
-                            (filter erlang/is_binary hosts))))
+  (if (or (ec.core.type/list? hosts) (vector? hosts))
+    (to-list (distinct (map (fn [h] (ec.runtime.invoke/apply :string :lowercase (list h)))
+                            (filter ec.core.type/binary? hosts))))
     (to-list [])))
 
 (defn- os-pid []
-  (erlang/list_to_integer (erlang/apply :os :getpid (list))))
+  (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
 
 (defn- normalize-pid
   "os/getpid answers a CHARLIST; a pid kept in that shape compares unequal to the
@@ -63,8 +63,8 @@
    written. One shape: integers."
   [pid]
   (cond (nil? pid) (os-pid)
-        (erlang/is_integer pid) pid
-        (erlang/is_list pid) (erlang/list_to_integer pid)
+        (ec.core.type/integer? pid) pid
+        (ec.core.type/list? pid) (ec.data.convert/digits-to-integer pid)
         :else pid))
 
 ;; ── liveness ────────────────────────────────────────────────────────────────
@@ -77,7 +77,7 @@
    is RESPECTED, not swept — refusing a port is recoverable, stealing one is not."
   [pid]
   (cond
-    (not (erlang/is_integer pid)) false
+    (not (ec.core.type/integer? pid)) false
     (= pid (os-pid)) true
     (File/dir? "/proc") (File/dir? (str "/proc/" pid))
     :else true))
@@ -109,7 +109,7 @@
   "The claim's filename. Pinned → the name alone (one tree keeps the promise).
    Ephemeral (want=0) → name@tree-id (a session's own address, per-tree)."
   [name want root]
-  (let [safe (erlang/apply :re :replace
+  (let [safe (ec.runtime.invoke/apply :re :replace
                (list (to-str name) "[^A-Za-z0-9_-]" "_"
                      (to-list [:global (tuple :return :binary)])))]
     (if (= want 0) (str safe "@" (paths/tree-id root)) safe)))
@@ -123,7 +123,7 @@
    claim written before hosts existed simply has none."
   [path]
   (let [r (try (File/read! path) (catch e nil))]
-    (if (or (nil? r) (not (erlang/is_binary r)))
+    (if (or (nil? r) (not (ec.core.type/binary? r)))
       nil
       (let [term (try (BeamLisp.Env/decode_data_term! r) (catch e nil))]
         (if (and (map? term) (contains? term :name) (contains? term :port) (contains? term :pid))
@@ -134,10 +134,10 @@
   "Write `claim` to key atomically: term_to_binary → 0600 tmp → rename."
   [dir key claim]
   (let [path (str dir "/" key)
-        tmp (str path ".tmp." (erlang/apply :erlang :unique_integer (list (to-list [:positive]))))]
-    (File/write! tmp (erlang/term_to_binary claim))
+        tmp (str path ".tmp." (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+    (File/write! tmp (ec.data.bytes/term-encode claim))
     (File/chmod tmp 384)   ; 0o600
-    (let [r (erlang/apply :file :rename (list (erlang/binary_to_list tmp) (erlang/binary_to_list path)))]
+    (let [r (ec.runtime.invoke/apply :file :rename (list (ec.data.bytes/to-list tmp) (ec.data.bytes/to-list path)))]
       (if (= :ok r) :ok (do (File/rm tmp) {:error (tuple :write_claim r)})))))
 
 (defn- locked [dir action]
@@ -158,19 +158,19 @@
   [port]
   (let [opts (to-list [:binary (tuple :packet 4) (tuple :active false)
                        (tuple :reuseaddr true) (tuple :ip (tuple 0 0 0 0))])
-        r (erlang/apply :gen_tcp :listen (list port opts))]
+        r (ec.runtime.invoke/apply :gen_tcp :listen (list port opts))]
     (if (= :ok (elem r 0))
       (let [lsock (elem r 1)
-            sn (erlang/apply :inet :sockname (list lsock))
+            sn (ec.runtime.invoke/apply :inet :sockname (list lsock))
             actual (if (= :ok (elem sn 0)) (elem (elem sn 1) 1) port)]
-        (erlang/apply :gen_tcp :close (list lsock))
+        (ec.runtime.invoke/apply :gen_tcp :close (list lsock))
         {:ok actual})
       {:error (elem r 1)})))
 
 (defn- bindable [want]
   (cond
     (= want 0) (probe 0)
-    (and (erlang/is_integer want) (> want 0))
+    (and (ec.core.type/integer? want) (> want 0))
       (let [r (probe want)]
         (if (and (contains? r :ok) (= want (:ok r))) {:ok want} r))
     :else {:error (tuple :bad_port want)}))
@@ -193,11 +193,11 @@
   (let [d (ports-dir)]
     (if (contains? d :ok)
       (let [dir (:ok d)
-            lr (erlang/apply :file :list_dir (list (erlang/binary_to_list dir)))]
+            lr (ec.runtime.invoke/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
         (if (= :ok (elem lr 0))
           (to-list
-            (mapcat (fn [nm] (read-live (str dir "/" (erlang/list_to_binary nm))))
-                    (filter (fn [nm] (not (starts-with? (erlang/list_to_binary nm) ".")))
+            (mapcat (fn [nm] (read-live (str dir "/" (ec.data.bytes/from-iolist nm))))
+                    (filter (fn [nm] (not (starts-with? (ec.data.bytes/from-iolist nm) ".")))
                             (sort (elem lr 1)))))
           (to-list [])))
       (to-list []))))
@@ -211,8 +211,8 @@
   "The live claim answering to `host`, or nil. Matched on the claim's own host
    list, lowercased — Host: headers arrive in whatever case, DNS is case-blind."
   [host]
-  (let [wanted (erlang/apply :string :trim
-                 (list (erlang/apply :string :lowercase (list host))))]
+  (let [wanted (ec.runtime.invoke/apply :string :trim
+                 (list (ec.runtime.invoke/apply :string :lowercase (list host))))]
     (first (filter (fn [c] (some #(= wanted %) (get c :hosts (to-list []))))
                    (list-claims)))))
 
@@ -266,7 +266,7 @@
                      :tree_id (paths/tree-id root)
                      :root root
                      :pid pid
-                     :claimed_at (erlang/system_time :second)}
+                     :claimed_at (ec.core.time/system-time :second)}
               claim (cond-> claim
                       owner (assoc :owner owner :generation generation :lease-path lease-path)
                       realm (assoc :realm-owned true))]
@@ -284,7 +284,7 @@
                   (if (= :ok written)
                     (do
                       (when realm (lease/transfer! descriptor owner))
-                      (when (and owner (nil? realm)) (erlang/put key descriptor))
+                      (when (and owner (nil? realm)) (ec.runtime.process/pdict-put key descriptor))
                       (cond-> {:ok port} owner (assoc :generation generation)))
                     (do (abandon) written)))
                 (catch error
@@ -310,7 +310,7 @@
          pid (normalize-pid (get opts :pid))
          hosts (normalize-hosts (get opts :hosts))
          realm (when-not (:service opts) (BeamLisp.Loader/realm_loader_env))
-         owner (cond (:service opts) (erlang/self)
+         owner (cond (:service opts) (ec.runtime.process/self)
                      realm (BeamLisp.Loader.Server/lane realm))
          d (ports-dir)]
      (if (contains? d :ok)
@@ -362,6 +362,6 @@
                               (let [entry (BeamLisp.Env/lookup key)]
                                 (BeamLisp.Env/delete_key key)
                                 (when (= :ok (elem entry 0)) (elem entry 1)))))
-                          (erlang/erase key))]
+                          (ec.runtime.process/clear-local key))]
               (when (map? held) (lease/release! held))))))))))
      :ok)))

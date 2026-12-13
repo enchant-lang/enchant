@@ -87,7 +87,7 @@
 ; does not survive into a later evaluation.
 (defn- eng [body]
   (BeamLisp.Compiler/eval_string
-    (str "(ns w28e." (erlang/unique_integer (list :positive))
+    (str "(ns w28e." (ec.runtime.system/unique-id (list :positive))
          " (:require [specter.engine :refer :all]))\n" body)
     (BeamLisp.Compiler/new_env "user")))
 

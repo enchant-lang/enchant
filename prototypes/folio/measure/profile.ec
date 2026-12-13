@@ -1,13 +1,13 @@
-(ns profile (:require [lab :as lab] [ec.code.notebook :as f] [ec.ui.web :as web] [ec.ui.live :as live]
-                      [ec.ui.diff :as diff] [loom.motif :as motif] [ec.ui.oracle :as oracle]))
-(defn now [] (ec.time/mono :microsecond))
+(ns profile (:require [lab :as lab] [ec.code.notebook :as f] [ec.display.web :as web] [ec.display.session :as live]
+                      [ec.display.diff :as diff] [ui.patterns :as motif] [ec.display.oracle :as oracle]))
+(defn now [] (ec.core.time/mono :microsecond))
 (def session (live/create-session (lab/spec)))
 (defn sample [before event]
   (let [start (now) _ (live/dispatch! session event) a (now)
         tree (live/render-hiccup session :web) b (now)
         html (:tree (web/compile-tree tree)) c (now)
         ops (diff/wire-ops (diff/diff before html) ec.html/render)
-        json (ec.json/encode ops) d (now)]
+        json (ec.data.json/encode ops) d (now)]
     (println (pr-str [(name (first event)) (- a start) (- b a) (- c b) (- d c)
                       (count json) (count (get @(:history session) :stack))]))
     html))

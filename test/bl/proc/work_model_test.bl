@@ -10,16 +10,16 @@
   (is (contains? labels :snapshot)) (is (contains? labels :work-finished))
   (is (contains? labels :work-force-cancel))))
 (deftest bounded-cancellation-completion-interleavings-preserve-terminal-state
- (let [controller (work/start! {:max-active 1 :history 2}) recipient (erlang/self)]
+ (let [controller (work/start! {:max-active 1 :history 2}) recipient (ec.runtime.process/self)]
   (try
    (doseq [cancel-first [true false] iteration (range 8)]
     (let [id (:id (work/submit! controller {:generation iteration} (fn [context]
-                 (erlang/send recipient [:started (erlang/self)])
+                 (ec.runtime.process/send recipient [:started (ec.runtime.process/self)])
                  (receive :finish :ok) ((:checkpoint context)))))
           worker (receive [:started pid] pid (after 2000 nil))]
       (is (some? worker))
       (when cancel-first (is (:accepted (work/cancel! controller id))))
-      (erlang/send worker :finish)
+      (ec.runtime.process/send worker :finish)
       (is (until (fn [] (some (fn [row] (and (= id (:id row))
              (= (if cancel-first :cancelled :done) (:status row)))) (work/snapshot controller)))))
       (is (= false (:ok (work/cancel! controller id))))

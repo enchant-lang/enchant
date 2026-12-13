@@ -33,11 +33,11 @@
 (deftest simultaneous-requests-share-one-first-answer
  (let [contract (mock/contract-from [["id" "Int"] ["other" "Int"]] ['(>= other 0)])
        server (mock/make-mock {:worker "/unavailable/formal-worker"} contract :id)
-       calls (atom 0) parent (erlang/self)]
+       calls (atom 0) parent (ec.runtime.process/self)]
   (oracle/with-query-handler (changing-handler calls contract)
    (fn []
     (doseq [_ (range 3)]
-     (spawn (fn [] (erlang/send parent [:mock-answer (mock/answer server 7)]))))
+     (spawn (fn [] (ec.runtime.process/send parent [:mock-answer (mock/answer server 7)]))))
     (let [answers (mapv (fn [_] (receive [:mock-answer result] result (after 10000 :timeout))) (range 3))]
      (is (every? #(= true (:ok? %)) answers))
      (is (= [{:id 7 :other 1} {:id 7 :other 1} {:id 7 :other 1}] (mapv :value answers)))

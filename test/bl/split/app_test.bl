@@ -34,8 +34,8 @@
   [stem]
   (BeamLisp.Loader/ensure_loaded stem)
   (let [src (source-of stem)
-        at (erlang/element 1 (binary/match src "(split/defapp "))
-        rest-src (erlang/binary_part src (+ at 14) 64)
+        at (ec.core.tuple/element-at-1 1 (binary/match src "(split/defapp "))
+        rest-src (ec.str/binary-part src (+ at 14) 64)
         nm (first (String/split rest-src))]
     (BeamLisp.Compiler/eval_string (str stem "/" (String/trim nm)))))
 
@@ -122,9 +122,9 @@
 (deftest an-old-answer-never-answers-a-new-question
   (let [a (app-value "groceries")
         pid (core/start a {})
-        slow (erlang/make_ref)]
+        slow (ec.runtime.process/make-ref)]
     ; a stale answer to an earlier call, still in this mailbox
-    (erlang/send (erlang/self) [:split/current slow {:revision 999}])
+    (ec.runtime.process/send (ec.runtime.process/self) [:split/current slow {:revision 999}])
     (testing "call accepts only the answer carrying its own fresh reference"
       (is (= 0 (:revision (core/call pid [:current] :split/current 2000)))))
     (testing "the stale message is still there, untouched"

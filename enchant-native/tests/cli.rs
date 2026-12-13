@@ -72,3 +72,52 @@ fn memory_probe_gates_peak_even_after_release() {
     assert!(String::from_utf8_lossy(&failed.stdout).contains("\"exceeded\":{\"live-atoms\":0}"));
     assert!(passed.status.success());
 }
+
+#[test]
+fn migration_preview_apply_check_and_guarded_undo() {
+    let dir = std::env::temp_dir().join(format!("ec-migrate-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("demo.ec");
+    let original = "(ns demo (:require [ec.fs :as fs]))\n;; ec.fs\n";
+    std::fs::write(&path, original).unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_enchant-native"))
+        .current_dir(&dir).args(args).output().unwrap();
+    let preview = run(&["migrate", "--to", "native-v1", "--json"]);
+    assert!(preview.status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(!run(&["migrate", "--to", "native-v1", "--check"]).status.success());
+    let applied = run(&["migrate", "--to", "native-v1", "--apply", "--json"]);
+    assert!(applied.status.success());
+    let json = String::from_utf8(applied.stdout).unwrap();
+    let receipt = json.split("\"receipt\":\"").nth(1).unwrap().split('"').next().unwrap();
+    let updated = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(updated, original.replacen("ec.fs", "ec.io.fs", 1));
+    assert!(run(&["migrate", "--to", "native-v1", "--check"]).status.success());
+    std::fs::write(&path, ";; user edit").unwrap();
+    assert!(!run(&["migrate", "--undo", receipt]).status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), ";; user edit");
+    std::fs::write(&path, updated).unwrap();
+    assert!(run(&["migrate", "--undo", receipt]).status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn test_files_release_cyclic_atoms_before_the_next_realm() {
+    let dir = std::env::temp_dir().join(format!("ec-test-realms-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let probe = dir.join("b_test.ec");
+    std::fs::write(dir.join("a_test.ec"), "(let [a (atom nil)] (reset! a a) nil)").unwrap();
+    std::fs::write(&probe, r#"(println (str "probe-live=" (:live-atoms (ec.mem/stats))))"#).unwrap();
+    let measure = |path: &Path| {
+        let result = ec(&["test", path.to_str().unwrap(), "--serial", "-v"]);
+        assert!(result.status.success(), "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        output.lines().find_map(|line| line.strip_prefix("probe-live="))
+            .expect("test file ran").trim().parse::<usize>().unwrap()
+    };
+    let baseline = measure(&probe);
+    let after_cycle = measure(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(after_cycle, baseline);
+}

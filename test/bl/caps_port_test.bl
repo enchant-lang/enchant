@@ -205,11 +205,11 @@
   (let [secret (tmp-secret!)]
     (try
       ; A naive deputy serves whoever asks, using its OWN :global authority.
-      (let [naive (erlang/spawn
+      (let [naive (ec.runtime.process/start
                     (fn [] (receive
-                             [:read path from] (erlang/send from [:served (File/read! path)]))))
+                             [:read path from] (ec.runtime.process/send from [:served (File/read! path)]))))
             naive-result (env/isolated (env/fork :global {:caps [:Elixir.String]})
-                           (fn [] (erlang/send naive [:read secret (erlang/self)])
+                           (fn [] (ec.runtime.process/send naive [:read secret (ec.runtime.process/self)])
                                   (receive msg msg (after 1000 :timeout))))]
         ; The capped client could not read the file itself, yet the deputy did
         ; it on their behalf — the classic confused-deputy exposure.
@@ -218,15 +218,15 @@
       ; The fix: the deputy re-enters the CALLER's conveyed env before doing
       ; the work, and reaches the resource through the gated interop path.
       (let [fileread (BeamLisp.Ns.Rt/remote_fun :Elixir.File :read)
-            convey (erlang/spawn
+            convey (ec.runtime.process/start
                      (fn [] (receive
                               [:read path token from]
                               (let [res (try (do (env/bind token)
                                                  [:served (BeamLisp.Ns.Rt/invoke fileread (list path))])
                                              (catch e [:denied (:__struct__ e)]))]
-                                (erlang/send from res)))))]
+                                (ec.runtime.process/send from res)))))]
         (is (= [:denied :Elixir.BeamLisp.CompileError]
                (env/isolated (env/fork :global {:caps [:Elixir.String]})
-                 (fn [] (erlang/send convey [:read secret (env/capture) (erlang/self)])
+                 (fn [] (ec.runtime.process/send convey [:read secret (env/capture) (ec.runtime.process/self)])
                         (receive msg msg (after 1000 :timeout)))))))
       (finally (File/rm secret)))))

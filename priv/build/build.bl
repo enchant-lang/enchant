@@ -163,7 +163,7 @@
                      [(tuple (:key record) (:hash record)) {:modules (to-list names) :digests hashes}])) manifest))
         temporary (str destination ".writing-" (System/unique_integer (list :positive)))]
     (try
-      (File/write! temporary (erlang/term_to_binary {:version 1 :entries entries} (list :deterministic)))
+      (File/write! temporary (ec.data.bytes/term-encode {:version 1 :entries entries} (list :deterministic)))
       (File/rename! temporary destination)
       (finally (File/rm temporary)))
     (count entries)))
@@ -182,8 +182,8 @@
               chunks (map (fn [[name data]]
                             (tuple name
                               (if (= name (String/to_charlist "CInf"))
-                                (erlang/term_to_binary
-                                  (Keyword/put (erlang/binary_to_term data (list :safe)) :source
+                                (ec.data.bytes/term-encode
+                                  (Keyword/put (ec.data.bytes/term-decode data (list :safe)) :source
                                     (String/to_charlist relative)) (list :deterministic))
                                 data))) (elem parsed 2))
               rebuilt (beam_lib/build_module (to-list chunks))
@@ -206,8 +206,8 @@
   (and (map? e)
        (string? (:hash e)) (string? (:key e))
        (let [mods (:modules e)]
-         (and (or (vector? mods) (erlang/is_list mods))
-              (every? (fn [m] (erlang/is_atom m)) mods)))))
+         (and (or (vector? mods) (ec.core.type/list? mods))
+              (every? (fn [m] (ec.core.type/atom? m)) mods)))))
 
 (defn read-manifest
   "The manifest at `path`, or {} when absent/unreadable. Malformed entries
@@ -218,9 +218,9 @@
    written before the log existed, and by `clean` when there is no log."
   [path]
   (let [r (File/read path)]
-    (if (= :ok (erlang/element 1 r))
-      (let [bin (erlang/element 2 r)
-            t (if (= bin "") {} (try (erlang/binary_to_term bin) (catch _ {})))]
+    (if (= :ok (ec.core.tuple/element-at-1 1 r))
+      (let [bin (ec.core.tuple/element-at-1 2 r)
+            t (if (= bin "") {} (try (ec.data.bytes/term-decode bin) (catch _ {})))]
         (if (map? t)
           (reduce (fn [m k] (let [e (get t k)] (if (and (string? k) (entry? e)) (assoc m k e) m)))
                   {} (keys t))
@@ -237,8 +237,8 @@
   ;; checkout READS this file while we write it, and a half-written manifest is a
   ;; build plan nobody can parse. Sibling temp + rename, so a reader sees the old
   ;; manifest or the new one.
-  (let [tmp (str path ".tmp-" (erlang/apply :os :getpid (list)))]
-    (File/write! tmp (erlang/term_to_binary
+  (let [tmp (str path ".tmp-" (ec.runtime.invoke/apply :os :getpid (list)))]
+    (File/write! tmp (ec.data.bytes/term-encode
                        (reduce (fn [acc k] (assoc acc k (update (get m k) :modules vec))) {} (keys m))))
     (File/rename! tmp path)))
 
@@ -301,10 +301,10 @@
 (defn- publish-one [input]
   (let [run (fn [] (build-one-unfenced (:path input) (:key input) (:tkey input)
                     (:closure-key input) (:out input) (:log input) (:prepared input) (:syntax? input)))
-        waiting (erlang/monotonic_time :microsecond)]
-    (global/trans (tuple :bl_build_unit_publication (erlang/self))
-      (fn [] (assoc (run) :lock-wait-us (- (erlang/monotonic_time :microsecond) waiting)))
-      (list (erlang/node)))))
+        waiting (ec.core.time/monotonic-time :microsecond)]
+    (global/trans (tuple :bl_build_unit_publication (ec.runtime.process/self))
+      (fn [] (assoc (run) :lock-wait-us (- (ec.core.time/monotonic-time :microsecond) waiting)))
+      (list (ec.runtime.system/node)))))
 
 ; ── parallel wave ────────────────────────────────────────────────────────────
 
@@ -556,8 +556,8 @@
   "The toolchain's version, as it names itself. Read from `cargo --version`,
    which reports the rustc it drives along with itself."
   []
-  (let [out (erlang/apply :os :cmd (list (erlang/binary_to_list "cargo --version")))]
-    (String/trim (if (erlang/is_binary out) out (erlang/list_to_binary out)))))
+  (let [out (ec.runtime.invoke/apply :os :cmd (list (ec.data.bytes/to-list "cargo --version")))]
+    (String/trim (if (ec.core.type/binary? out) out (ec.data.bytes/from-iolist out)))))
 
 (defn native-key
   "The content key of a crate: its declared inputs' digests in sorted path order,
@@ -668,7 +668,7 @@
                (= (d/sha256-hex-of src 0 (d/file-size src))
                   (d/sha256-hex-of dest 0 (d/file-size dest))))
         dest
-        (let [tmp (str dest ".tmp-" (c/owner-pid) "-" (erlang/unique_integer (list :positive)))]
+        (let [tmp (str dest ".tmp-" (c/owner-pid) "-" (ec.runtime.system/unique-id (list :positive)))]
           (try
             (File/cp! src tmp)
             (File/rename! tmp dest)
@@ -689,7 +689,7 @@
             (File/mkdir_p! (Path/dirname destination))
             (if (= (tuple :ok library) (File/read_link destination))
               true
-              (let [temporary (str destination ".nix-" (c/owner-pid) "-" (erlang/unique_integer (list :positive)))]
+              (let [temporary (str destination ".nix-" (c/owner-pid) "-" (ec.runtime.system/unique-id (list :positive)))]
               (try
                 (File/ln_s! library temporary)
                 (File/rename! temporary destination)
@@ -703,7 +703,7 @@
                                                         (when-let [detail (:detail (ex-data error))] (str "\n" detail)))))))))
 
 (defn- native-one [acc request root log]
-  (if (= "nix" (or (erlang/apply :Elixir.System :get_env (list "BL_NATIVE_PROVIDER")) "nix"))
+  (if (= "nix" (or (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_NATIVE_PROVIDER")) "nix"))
     (native-one-nix acc request root log)
     (assoc acc :errors (conj (:errors acc) "Native production requires Nix; local providers are unsupported"))))
 
@@ -855,11 +855,11 @@
                                 :else [false [(str "beam-lisp AOT: unknown :scope " scope
                                                   " (want :full or :scoped); nothing was pruned")]])
         root (:root opts)
-        jobs (or (:jobs opts) (erlang/system_info :schedulers_online)) log (:log opts)
+        jobs (or (:jobs opts) (ec.runtime.system/info :schedulers_online)) log (:log opts)
         mpath (or (:manifest opts) (manifest-path out))
         lpath (or (:log-path opts) (blog/path-for mpath))
-        run-id (str (erlang/system_time :millisecond))
-        started (blog/run-fact run-id (erlang/system_time :millisecond))
+        run-id (str (ec.core.time/system-time :millisecond))
+        started (blog/run-fact run-id (ec.core.time/system-time :millisecond))
         cache? (and (BeamLisp.AOTCache/enabled?) (not force?))
         ; THE LOG IS THE MEMORY. A build directory written before the log
         ; existed is read from its manifest ONCE — the migration — so adopting

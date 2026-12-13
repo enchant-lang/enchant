@@ -31,7 +31,7 @@
                    (File/write! (Path/join directory (str name ".beam")) bytes)
                    {:module name :sha256 sha})))]
    (File/write! (Path/join directory "artifact-unit.term")
-    (erlang/term_to_binary {:version 1 :namespace (:namespace prepared) :compiler-key key
+    (ec.data.bytes/term-encode {:version 1 :namespace (:namespace prepared) :compiler-key key
                            :inputs inputs :modules members :coverage (:coverage prepared)}))
    ;; Coverage stays exactly what the real runtime compiler emitted. A strict
    ;; compiled-only receiver refuses an incomplete unit; ordinary build callers
@@ -107,7 +107,7 @@
     (when (File/regular? log)
       (blog/write! log (blog/facts-of (dissoc (blog/replay (blog/read-facts log)) :runs :ended)))))
   (File/write! (Path/join out "producer-projection.term")
-    (erlang/term_to_binary (select-keys result
+    (ec.data.bytes/term-encode (select-keys result
       [:manifest :runtime-manifest :profile :out :runtime-out :native-admission])))
   (let [planning (when-not (get request "world")
                    (or (:plan result)

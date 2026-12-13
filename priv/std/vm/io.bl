@@ -18,24 +18,24 @@
 (def CHUNK 65536)
 
 (defn- send-chunks [send-fn id stream seq bin]
-  (if (= 0 (erlang/byte_size bin))
+  (if (= 0 (ec.str/byte-size bin))
     seq
-    (let [take (erlang/min CHUNK (erlang/byte_size bin))
-          chunk (erlang/apply :binary :part (list bin 0 take))
-          rest (erlang/apply :binary :part (list bin take (- (erlang/byte_size bin) take)))
+    (let [take (ec.core.number/min CHUNK (ec.str/byte-size bin))
+          chunk (ec.runtime.invoke/apply :binary :part (list bin 0 take))
+          rest (ec.runtime.invoke/apply :binary :part (list bin take (- (ec.str/byte-size bin) take)))
           frame (if (= stream :stderr) (wire/stderr id seq chunk) (wire/stdout id seq chunk))]
       (send-fn frame)                     ; synchronous = bounded backpressure
       (send-chunks send-fn id stream (+ seq 1) rest))))
 
 (defn- normalize [chars]
   (cond
-    (erlang/is_binary chars) chars
+    (ec.core.type/binary? chars) chars
     ;; chardata, not iodata: io_lib:format("~ts", ["✓"]) yields code points
     ;; above 255, which iolist_to_binary refuses and a daemon would then drop
     ;; the whole request's output on.
-    (erlang/is_list chars) (erlang/apply :unicode :characters_to_binary (list chars))
-    :else (erlang/apply :unicode :characters_to_binary
-            (list (erlang/apply :io_lib :format (list "~p" (list chars)))))))
+    (ec.core.type/list? chars) (ec.runtime.invoke/apply :unicode :characters_to_binary (list chars))
+    :else (ec.runtime.invoke/apply :unicode :characters_to_binary
+            (list (ec.runtime.invoke/apply :io_lib :format (list "~p" (list chars)))))))
 
 (defn request-chars
   "The text a `:put_chars` io request carries, as a binary. FOUR shapes arrive:
@@ -45,28 +45,28 @@
    [x])`) to get the text. Taking the last element of a call form yields the
    ARGUMENT LIST, which is how a daemon answered `(println 1)` with `~ts~n1`."
   [req]
-  (let [n (erlang/tuple_size req)]
+  (let [n (ec.core.tuple/size req)]
     (cond
-      (= n 5) (normalize (erlang/apply (elem req 2) (elem req 3) (elem req 4)))
-      (and (= n 4) (erlang/is_atom (elem req 1)) (erlang/is_atom (elem req 2)))
-      (normalize (erlang/apply (elem req 1) (elem req 2) (elem req 3)))
+      (= n 5) (normalize (ec.runtime.invoke/apply (elem req 2) (elem req 3) (elem req 4)))
+      (and (= n 4) (ec.core.type/atom? (elem req 1)) (ec.core.type/atom? (elem req 2)))
+      (normalize (ec.runtime.invoke/apply (elem req 1) (elem req 2) (elem req 3)))
       :else (normalize (elem req (- n 1))))))
 
 ;; handle one io_request body → {reply new-seq}
 (defn- handle-io [send-fn id seq req stream]
   (cond
     ;; {:put_chars, enc, chars} | {:put_chars, chars}
-    (and (erlang/is_tuple req) (= :put_chars (elem req 0)))
+    (and (ec.core.type/tuple? req) (= :put_chars (elem req 0)))
     (tuple :ok (send-chunks send-fn id stream seq (request-chars req)))
 
     ;; setopts / getopts / geometry — benign replies
-    (and (erlang/is_tuple req) (= :setopts (elem req 0))) (tuple :ok seq)
+    (and (ec.core.type/tuple? req) (= :setopts (elem req 0))) (tuple :ok seq)
     (= req :getopts) (tuple (list (tuple :binary true) (tuple :encoding :unicode)) seq)
-    (and (erlang/is_tuple req) (= :get_geometry (elem req 0)))
+    (and (ec.core.type/tuple? req) (= :get_geometry (elem req 0)))
     (tuple (if (= :columns (elem req 1)) 80 24) seq)
 
     ;; get_line / get_chars → stdin request (kept minimal: EOF for now)
-    (and (erlang/is_tuple req)
+    (and (ec.core.type/tuple? req)
          (contains? #{:get_line :get_chars :get_until} (elem req 0)))
     (tuple :eof seq)
 
@@ -78,20 +78,20 @@
   (receive
     [:io_request from reply-as req]
     (let [r (handle-io send-fn id seq req :stdout)]
-      (erlang/send from (tuple :io_reply reply-as (elem r 0)))
+      (ec.runtime.process/send from (tuple :io_reply reply-as (elem r 0)))
       (io-loop send-fn id (elem r 1)))
 
     ;; a write to :standard_error by a process this proxy leads, routed here by
     ;; the stderr router: same connection, same order as the stdout around it
     [:bl_stderr_request from reply-as req]
     (let [r (handle-io send-fn id seq req :stderr)]
-      (erlang/send from (tuple :io_reply reply-as (elem r 0)))
+      (ec.runtime.process/send from (tuple :io_reply reply-as (elem r 0)))
       (io-loop send-fn id (elem r 1)))
 
     [:finish from ref]
-    (do (erlang/send from (tuple :finished ref seq)) (drain-late-stderr))
+    (do (ec.runtime.process/send from (tuple :finished ref seq)) (drain-late-stderr))
 
-    (after 1800000 (unpublish-proxy! (erlang/self)))))
+    (after 1800000 (unpublish-proxy! (ec.runtime.process/self)))))
 
 ;; ── stderr: one router in front of the VM's :standard_error ────────────────
 ;;
@@ -109,7 +109,7 @@
 (def PT-ROUTER (tuple :vm_io :stderr_router))
 
 (defn- original-stderr []
-  (erlang/apply :persistent_term :get (list PT-ORIGINAL :undefined)))
+  (ec.runtime.invoke/apply :persistent_term :get (list PT-ORIGINAL :undefined)))
 
 (defn- publish-proxy! [pid]
   (when (not (= :undefined (ets/whereis PROXIES)))
@@ -130,54 +130,54 @@
   (receive
     [:bl_stderr_request from reply-as req]
     (let [device (original-stderr)]
-      (if (erlang/is_pid device)
-        (erlang/send device (tuple :io_request from reply-as req))
-        (erlang/send from (tuple :io_reply reply-as :ok)))
+      (if (ec.runtime.process/process? device)
+        (ec.runtime.process/send device (tuple :io_request from reply-as req))
+        (ec.runtime.process/send from (tuple :io_reply reply-as :ok)))
       (drain-late-stderr))
     (after 1000 :ok)))
 
 (defn- route-stderr [original msg]
-  (if (and (erlang/is_tuple msg) (= 4 (erlang/tuple_size msg)) (= :io_request (elem msg 0)))
+  (if (and (ec.core.type/tuple? msg) (= 4 (ec.core.tuple/size msg)) (= :io_request (elem msg 0)))
     (let [from (elem msg 1)
-          gl (if (erlang/is_pid from)
-               (let [info (erlang/process_info from :group_leader)]
-                 (if (erlang/is_tuple info) (elem info 1) :undefined))
+          gl (if (ec.runtime.process/process? from)
+               (let [info (ec.runtime.process/info from :group_leader)]
+                 (if (ec.core.type/tuple? info) (elem info 1) :undefined))
                :undefined)]
-      (if (and (erlang/is_pid gl) (ets/member PROXIES gl))
-        (erlang/send gl (tuple :bl_stderr_request from (elem msg 2) (elem msg 3)))
-        (erlang/send original msg)))
-    (erlang/send original msg)))
+      (if (and (ec.runtime.process/process? gl) (ets/member PROXIES gl))
+        (ec.runtime.process/send gl (tuple :bl_stderr_request from (elem msg 2) (elem msg 3)))
+        (ec.runtime.process/send original msg)))
+    (ec.runtime.process/send original msg)))
 
 (defn- router-loop [original]
   (receive
-    msg (do (try (route-stderr original msg) (catch _ (erlang/send original msg)))
+    msg (do (try (route-stderr original msg) (catch _ (ec.runtime.process/send original msg)))
             (router-loop original))))
 
 (defn install-stderr-router!
   "Put the request-aware router in front of this VM's :standard_error. Idempotent;
    call once when a warm VM starts serving. Returns the router pid."
   []
-  (let [existing (erlang/apply :persistent_term :get (list PT-ROUTER :undefined))]
-    (if (and (erlang/is_pid existing) (erlang/is_process_alive existing)
-             (= existing (erlang/whereis :standard_error)))
+  (let [existing (ec.runtime.invoke/apply :persistent_term :get (list PT-ROUTER :undefined))]
+    (if (and (ec.runtime.process/process? existing) (ec.runtime.process/alive? existing)
+             (= existing (ec.runtime.process/lookup :standard_error)))
       existing
-      (let [original (erlang/whereis :standard_error)
-            parent (erlang/self)
+      (let [original (ec.runtime.process/lookup :standard_error)
+            parent (ec.runtime.process/self)
             router (spawn
                      (fn []
                        (ets/new PROXIES (list :named_table :public :set (tuple :read_concurrency true)))
-                       (erlang/send parent (tuple :bl_stderr_router_ready (erlang/self)))
+                       (ec.runtime.process/send parent (tuple :bl_stderr_router_ready (ec.runtime.process/self)))
                        (router-loop original)))]
         (receive
           [:bl_stderr_router_ready r] :ok
           (after 5000 :ok))
-        (erlang/apply :persistent_term :put (list PT-ORIGINAL original))
-        (erlang/apply :persistent_term :put (list PT-ROUTER router))
+        (ec.runtime.invoke/apply :persistent_term :put (list PT-ORIGINAL original))
+        (ec.runtime.invoke/apply :persistent_term :put (list PT-ROUTER router))
         ;; a process holds one registered name, so the router is known by
         ;; persistent_term and takes only :standard_error
-        (when (erlang/is_pid original)
-          (erlang/unregister :standard_error)
-          (erlang/register :standard_error router))
+        (when (ec.runtime.process/process? original)
+          (ec.runtime.process/unregister :standard_error)
+          (ec.runtime.process/register :standard_error router))
         router))))
 
 (defn start-with-send
@@ -189,7 +189,7 @@
   ;; A plain BEAM process: the proxy runs only this namespace's I/O protocol and
   ;; the request's `send-fn`, never user code, so the owned-start protocol (env
   ;; conveyance, execution registration: ~0.6 ms a request) buys it nothing.
-  (publish-proxy! (erlang/spawn (fn [] (io-loop send-fn id 0)))))
+  (publish-proxy! (ec.runtime.process/start (fn [] (io-loop send-fn id 0)))))
 
 (defn finish
   "Flush marker: tell the proxy no more output is coming; returns the final seq.
@@ -197,8 +197,8 @@
    it still leads go to the VM's own stderr."
   [proxy]
   (unpublish-proxy! proxy)
-  (let [ref (erlang/apply :erlang :make_ref (list))]
-    (erlang/send proxy (tuple :finish (erlang/self) ref))
+  (let [ref (ec.runtime.invoke/apply :ec.runtime.process :make-ref (list))]
+    (ec.runtime.process/send proxy (tuple :finish (ec.runtime.process/self) ref))
     (receive
       [:finished r seq] seq
       (after 5000 0))))

@@ -52,7 +52,7 @@
 
 ; A `BeamLisp.Vector` struct built by hand: `items` is a tuple of elements.
 (defn- vt [pairs]
-  (maps/put :__struct__ :Elixir.BeamLisp.Vector {:items (erlang/list_to_tuple pairs)}))
+  (maps/put :__struct__ :Elixir.BeamLisp.Vector {:items (ec.core.tuple/from-list pairs)}))
 
 ; ── canonical host module ──────────────────────────────────────────────────
 
@@ -62,7 +62,7 @@
   (eval "(defrecord W24Abi [x y])")
   (eval "(defrecord W24Abi [x y])")
   (is (= (maps/put :__struct__ :Elixir.BeamLisp.Record.User.W24Abi {:x nil :y nil})
-         (erlang/apply :Elixir.BeamLisp.Record.User.W24Abi :__struct__ (list))))
+         (ec.runtime.invoke/apply :Elixir.BeamLisp.Record.User.W24Abi :__struct__ (list))))
   (is (= (maps/put :__struct__ :Elixir.BeamLisp.Record.User.W24Abi {:x 1 :y nil})
          (Elixir.Kernel/struct :Elixir.BeamLisp.Record.User.W24Abi {:x 1 :unknown 2})))
   (is (try (do (Elixir.Kernel/struct! :Elixir.BeamLisp.Record.User.W24Abi {:x 1 :unknown 2}) false)
@@ -74,7 +74,7 @@
     (is (not (includes? source "Module/create")))
     (is (not (includes? source "(quote"))))
   (eval "(deftype W24CanonicalType [x])")
-  (is (not (erlang/function_exported :Elixir.BeamLisp.Record.User.W24CanonicalType :__struct__ 0))))
+  (is (not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Record.User.W24CanonicalType :__struct__ 0))))
 
 ; ── constructors ───────────────────────────────────────────────────────────
 

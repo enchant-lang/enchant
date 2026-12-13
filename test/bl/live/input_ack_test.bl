@@ -8,7 +8,7 @@
     (after 0 [])))
 (defn- fixture [conn & [overrides]]
   (socket/mount
-    (merge {:shared conn :sink (erlang/self) :locals {:draft "A"}
+    (merge {:shared conn :sink (ec.runtime.process/self) :locals {:draft "A"}
             :view (fn [_ _ locals] [:input {:value (:draft locals)}])} overrides)))
 
 (deftest mount-negotiates-input-ack-and-patch-precedes-ack
@@ -54,7 +54,7 @@
         queued (tuple :"$gen_cast" (tuple :event [:assign :draft [:from :value]] {:value "newest"}))]
     (try
       (frames)
-      (erlang/send (erlang/self) queued)
+      (ec.runtime.process/send (ec.runtime.process/self) queued)
       (let [after (socket/handle-event state [:assign :draft [:from :value]]
                                       {:value "older" :live/input-id "older-id"} true)]
         (is (= "older" (get-in after [:locals :draft])))

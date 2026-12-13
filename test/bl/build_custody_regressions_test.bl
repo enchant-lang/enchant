@@ -2,7 +2,7 @@
  (:require [claim :as c] [store :as store] [deps-compile :as dc] [selfbuild]))
 
 (defn- fixture [action]
- (let [root (Path/join (System/tmp_dir!) (str "custody-regression-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "custody-regression-" (ec.runtime.system/unique-id (list :positive))))
        prior (System/get_env "XDG_CACHE_HOME")]
   (File/mkdir_p! root)
   (try
@@ -14,14 +14,14 @@
 (defn- custody [path] ((BeamLisp.Env/fetch_exact! "store" "entry-custody") path))
 (defn- handle [path] (Process/get ((BeamLisp.Env/fetch_exact! "claim" "handle-key") path)))
 (defn- down! [worker watch]
- (erlang/exit worker :kill)
+ (ec.runtime.process/exit worker :kill)
  (receive [:DOWN ref :process pid _] :when (and (= ref watch) (= pid worker)) :ok
   (after 5000 (throw :custody-worker-not-down))))
 (defn- with-other-owner [scope action]
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        [worker watch] (spawn-monitor
                       (fn []
-                       (erlang/send parent [:held (:ok? (c/acquire! scope "other owner"))])
+                       (ec.runtime.process/send parent [:held (:ok? (c/acquire! scope "other owner"))])
                        (receive :finish :ok)))]
   (try
    (receive [:held owned] (assert owned) (after 5000 (throw :custody-worker-not-ready)))
@@ -31,12 +31,12 @@
  (is (c/owned? scope))
  (is (= resource (handle scope)))
  (is (= (tuple :ok record) (File/read (c/path-for scope))))
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        [worker watch] (spawn-monitor
                       (fn []
                        (let [r (c/acquire! scope "contender")]
                         (when (:ok? r) (c/release! scope))
-                        (erlang/send parent [:competing (:ok? r)]))))]
+                        (ec.runtime.process/send parent [:competing (:ok? r)]))))]
   (is (= false (receive [:competing accepted] accepted (after 5000 :timeout))))
   (receive [:DOWN ref :process pid _] :when (and (= ref watch) (= pid worker)) :ok
    (after 5000 (throw :contender-not-down)))))

@@ -1,7 +1,7 @@
 (ns runtime-release-test (:require [release :as release]))
 
 (deftest runtime-release-rejects-invalid-selection-before-filesystem-effects
- (let [out (Path/join (System/tmp_dir!) (str "runtime-release-invalid-" (erlang/unique_integer (list :positive))))]
+ (let [out (Path/join (System/tmp_dir!) (str "runtime-release-invalid-" (ec.runtime.system/unique-id (list :positive))))]
   (doseq [[programs entry] [[{} 'main] [{'main "unused"} 'missing]
                             [{"main" "unused"} "main"] [{'bad/name "unused"} 'bad/name]]]
    (is (contains? #{:runtime-release-name :runtime-release-programs}
@@ -10,7 +10,7 @@
    (is (not (File/exists? out))))))
 
 (deftest runtime-release-preserves-existing-and-dangling-outputs
- (let [root (Path/join (System/tmp_dir!) (str "runtime-release-existing-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "runtime-release-existing-" (ec.runtime.system/unique-id (list :positive))))
        out (Path/join root "image") link (Path/join root "link")]
   (File/mkdir_p! out)
   (File/write! (Path/join out "keep") "existing product")

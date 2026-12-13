@@ -27,7 +27,7 @@
 (defn- replacement [supervisor id previous]
  (loop [left 1000]
   (let [pid (child supervisor id)]
-   (cond (and (erlang/is_pid pid) (not= previous pid)) pid
+   (cond (and (ec.runtime.process/process? pid) (not= previous pid)) pid
          (zero? left) nil
          :else (do (Process/sleep 5) (recur (dec left)))))))
 (defn- retirement [graph]
@@ -52,7 +52,7 @@
           id (if (= :pool mode) :w0 :owner)
           first (child supervisor id)
           before (context-inventory graph)]
-     (is (erlang/is_pid first))
+     (is (ec.runtime.process/process? first))
      (is (pos? (count before)))
      (is (= 42 (call first :read)))
      (is (= :waiting (:status (g/retire! graph))))
@@ -62,7 +62,7 @@
      ;; actual supervisor owns the old graph. Native startup reuses its custody.
      (Process/exit first :kill)
      (let [next (replacement supervisor id first)]
-      (is (erlang/is_pid next))
+      (is (ec.runtime.process/process? next))
       (is (= 42 (call next :read))))
      (let [all (vec (distinct (concat before (context-inventory graph))))]
       (Supervisor/stop @root :normal 5000) (reset! root nil)

@@ -177,16 +177,16 @@
   [v path]
   (cond
     (not= v v) (fail path "NaN — JSON has no NaN; send nil, a string, or omit the field")
-    (> (erlang/abs v) max-float) (fail path "Infinity — JSON has no Infinity")
+    (> (ec.core.number/abs v) max-float) (fail path "Infinity — JSON has no Infinity")
     :else (json/encode_float v)))
 
 (defn- symbol-value?
   "A beam-lisp symbol IS a 2-tuple `{:symbol \"name\"}` — there is no struct to
    test for. A tuple that is not one of these has no JSON representation."
   [v]
-  (and (erlang/is_tuple v)
-       (= 2 (erlang/tuple_size v))
-       (= :symbol (erlang/element 1 v))))
+  (and (ec.core.type/tuple? v)
+       (= 2 (ec.core.tuple/size v))
+       (= :symbol (ec.core.tuple/element-at-1 1 v))))
 
 (defn- key-text
   "The TEXT of a JSON object key. JSON keys are strings, and a bl map key may be
@@ -198,8 +198,8 @@
     (string? k) k
     (keyword? k) (str k)
     (symbol-value? k) (str k)
-    (float? k) (erlang/iolist_to_binary (emit-float k path))
-    (number? k) (erlang/iolist_to_binary (json/encode_integer k))
+    (float? k) (ec.data.bytes/from-iolist (emit-float k path))
+    (number? k) (ec.data.bytes/from-iolist (json/encode_integer k))
     :else (fail path (str "an object key of type " (type k)
                           " — JSON object keys are strings, so give this key one"))))
 
@@ -287,7 +287,7 @@
 
 (def wire-registry-key :bl-json-wire-fields)
 
-(defn- wire-table [] (erlang/apply :persistent_term :get (list wire-registry-key {})))
+(defn- wire-table [] (ec.runtime.invoke/apply :persistent_term :get (list wire-registry-key {})))
 
 (defn- wire-name
   "A record module's source-level name — `datom.blob-s3/BlobS3`, not the host's
@@ -296,7 +296,7 @@
   (let [i (BeamLisp.Record/info mod)]
     (if (nil? i)
       (str mod)
-      (str (erlang/element 2 i) "/" (erlang/element 3 i)))))
+      (str (ec.core.tuple/element-at-1 2 i) "/" (ec.core.tuple/element-at-1 3 i)))))
 
 (defn- record-refusal
   "The one message for an undeclared record: what it is, why it is refused, and
@@ -328,7 +328,7 @@
                              ": no such field " (pr-str (first unknown))
                              ", the record has " (pr-str known))
                         {:type record-type :unknown (first unknown)})))
-      (erlang/apply :persistent_term :put
+      (ec.runtime.invoke/apply :persistent_term :put
                     (list wire-registry-key (assoc (wire-table) record-type declared)))
       declared)))
 
@@ -443,11 +443,11 @@
    which is why a refusal lands there rather than being guessed at."
   [v o]
   (if (get o :ascii)
-    (erlang/iolist_to_binary (emit v "" o))
+    (ec.data.bytes/from-iolist (emit v "" o))
     (let [r (try (native/json-encode v) (catch e nil))]
       (if (string? r)
         r
-        (erlang/iolist_to_binary (emit v "" o))))))
+        (ec.data.bytes/from-iolist (emit v "" o))))))
 
 
 ;; ── encode ──────────────────────────────────────────────────────────────────
@@ -497,7 +497,7 @@
    (let [o (normalize-opts opts)]
      (if (zero? (get o :pretty 0))
        (encode-compact v o)
-       (erlang/iolist_to_binary (emit v "" o))))))
+       (ec.data.bytes/from-iolist (emit v "" o))))))
 
 (defn try-encode
   "`encode`, as a result map: `{:ok string}` or `{:error message}`. The total
@@ -522,7 +522,7 @@
       (= mode :keyword) (fn [k] (keyword k))
       (= mode :existing-atom) (fn [k]
                                 (try
-                                  (erlang/binary_to_existing_atom k :utf8)
+                                  (ec.data.convert/string-to-existing-atom k :utf8)
                                   (catch e
                                     (throw (ex-info
                                              (str "bl.json: decode :keys :existing-atom met the new key \""
@@ -540,13 +540,13 @@
   (let [kf (key-fn opts)]
     {:array_start  (fn [old] (list))
      :array_push   (fn [elem acc] (conj acc elem))
-     :array_finish (fn [acc old] (erlang/list_to_tuple (list (vec (reverse acc)) old)))
+     :array_finish (fn [acc old] (ec.core.tuple/from-list (list (vec (reverse acc)) old)))
      :object_start (fn [old] (list))
-     :object_push  (fn [k v acc] (conj acc (erlang/list_to_tuple (list k v))))
+     :object_push  (fn [k v acc] (conj acc (ec.core.tuple/from-list (list k v))))
      ;; assoc in document order, so a repeated key keeps the LAST one — what
      ;; JavaScript, Python, Go and Jason all do.
      :object_finish (fn [acc old]
-                      (erlang/list_to_tuple
+                      (ec.core.tuple/from-list
                         (list (reduce (fn [m kv] (assoc m (kf (first kv)) (second kv)))
                                       {}
                                       (reverse acc))
@@ -555,8 +555,8 @@
 
 (defn- trailing-error
   [rest]
-  (ex-info (str "bl.json: " (erlang/byte_size rest) " trailing bytes after the document: \""
-                (if (> (erlang/byte_size rest) 24) (subs rest 0 24) rest) "\"")
+  (ex-info (str "bl.json: " (ec.str/byte-size rest) " trailing bytes after the document: \""
+                (if (> (ec.str/byte-size rest) 24) (subs rest 0 24) rest) "\"")
            {:trailing rest}))
 
 (defn- decode-failure
@@ -568,15 +568,15 @@
     (cond
       (= :unexpected_end orig)
         "the document ends in the middle of a value"
-      (and (erlang/is_tuple orig) (= :invalid_byte (erlang/element 1 orig)))
-        (let [b (erlang/element 2 orig)]
+      (and (ec.core.type/tuple? orig) (= :invalid_byte (ec.core.tuple/element-at-1 1 orig)))
+        (let [b (ec.core.tuple/element-at-1 2 orig)]
           (str "an unexpected byte " b
                (if (and (>= b 32) (<= b 126))
-                 (str " (\"" (erlang/list_to_binary (list b)) "\")")
+                 (str " (\"" (ec.data.bytes/from-iolist (list b)) "\")")
                  "")
                " — not JSON here"))
-      (and (erlang/is_tuple orig) (= :unexpected_sequence (erlang/element 1 orig)))
-        (str "an unexpected sequence " (erlang/element 2 orig))
+      (and (ec.core.type/tuple? orig) (= :unexpected_sequence (ec.core.tuple/element-at-1 1 orig)))
+        (str "an unexpected sequence " (ec.core.tuple/element-at-1 2 orig))
       :else (str e))))
 
 (defn- otp-decode
@@ -593,9 +593,9 @@
             (catch e
               (throw (ex-info (str "bl.json: " (decode-failure e))
                               {:reason (get e :original)}))))]
-    (let [rest (erlang/element 3 r)]
+    (let [rest (ec.core.tuple/element-at-1 3 r)]
       (if (= "" rest)
-        (erlang/element 1 r)
+        (ec.core.tuple/element-at-1 1 r)
         (throw (trailing-error rest))))))
 
 (defn decode

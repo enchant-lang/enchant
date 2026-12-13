@@ -27,7 +27,7 @@
 (deftest a-raw-jvm-message-is-decoded-once
   (ev/start!)
   (ev/subscribe! [:proxy])
-  (erlang/send :android_events (tuple :android "proxy" "{\"id\":\"cb\",\"method\":\"onClick\",\"args\":[]}"))
+  (ec.runtime.process/send :android_events (tuple :android "proxy" "{\"id\":\"cb\",\"method\":\"onClick\",\"args\":[]}"))
   (is (= "onClick" (get (nth (receive m m (after 1000 nil)) 2) "method")))
   (ev/unsubscribe!))
 

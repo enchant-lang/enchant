@@ -22,7 +22,7 @@
   "Whether two floats agree to a small tolerance — float paths (f32 pack,
    normalisation) never reproduce a decimal exactly."
   [a b]
-  (erlang/< (erlang/abs (- a b)) 0.001))
+  (ec.core.compare/< (ec.core.number/abs (- a b)) 0.001))
 
 ;; ── the value ───────────────────────────────────────────────────────
 
@@ -245,4 +245,4 @@
   (let [conn (datom/connect [{:db/ident :d/emb :db/valueType :db.type/vector}])]
     (is (thrown?
           (datom/transact! conn
-            [{:db/id -1 :d/emb (datom.vector/->DVec 100 (erlang/term_to_binary 1))}])))))
+            [{:db/id -1 :d/emb (datom.vector/->DVec 100 (ec.data.bytes/term-encode 1))}])))))

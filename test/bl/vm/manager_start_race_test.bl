@@ -16,12 +16,12 @@
   System.halt(0)\n")
 
 (deftest concurrent-first-manager-starts-answer-one-pid
- (let [dir (str (System/tmp_dir!) "/vm-manager-race-" (erlang/unique_integer (list :positive)))
+ (let [dir (str (System/tmp_dir!) "/vm-manager-race-" (ec.runtime.system/unique-id (list :positive)))
        runner (str dir "/race.exs")]
   (File/mkdir_p! dir)
   (try
    (File/write! runner runner-source)
-   (let [paths (mapcat #(list "-pa" (erlang/list_to_binary %)) (code/get_path))
+   (let [paths (mapcat #(list "-pa" (ec.data.bytes/from-iolist %)) (code/get_path))
          result (System/cmd "elixir" (to-list (concat paths (list runner)))
                   (list (tuple :stderr_to_stdout true) (tuple :cd dir)))
          text (elem result 0)]

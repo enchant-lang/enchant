@@ -10,7 +10,7 @@
 
 (def RECV-MS 30000)   ; the dashboard's first render builds the model: ~5 s, measured; a short wait read as a failure
 
-(def TOKEN (erlang/apply :crypto :strong_rand_bytes (list 32)))
+(def TOKEN (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 32)))
 (def HEX (String/downcase (Base/encode16 TOKEN)))
 
 (defn- includes? [s sub] (String/contains? s sub))
@@ -113,25 +113,25 @@
 ;; ── over HTTP ───────────────────────────────────────────────────────────────
 
 (defn- request [port method path headers]
-  (let [cs (elem (erlang/apply :gen_tcp :connect
+  (let [cs (elem (ec.runtime.invoke/apply :gen_tcp :connect
                    (list (tuple 127 0 0 1) port
                          (to-list [:binary (tuple :packet :raw) (tuple :active false)]) 3000)) 1)
         hdr (join "" (map (fn [kv] (str (first kv) ": " (second kv) "\r\n")) headers))]
-    (erlang/apply :gen_tcp :send
+    (ec.runtime.invoke/apply :gen_tcp :send
       (list cs (str method " " path " HTTP/1.1\r\n" hdr "content-length: 0\r\nconnection: close\r\n\r\n")))
     (read-all cs "")))
 
 (defn- read-all [cs acc]
-  (let [r (erlang/apply :gen_tcp :recv (list cs 0 RECV-MS))]
-    (if (and (erlang/is_tuple r) (= :ok (elem r 0))) (read-all cs (str acc (elem r 1))) acc)))
+  (let [r (ec.runtime.invoke/apply :gen_tcp :recv (list cs 0 RECV-MS))]
+    (if (and (ec.core.type/tuple? r) (= :ok (elem r 0))) (read-all cs (str acc (elem r 1))) acc)))
 
 (defn- status-of [resp] (second (split (first (split resp "\r\n")) " ")))
 (defn- body-of [resp] (let [p (split resp "\r\n\r\n")] (if (> (count p) 1) (join "\r\n\r\n" (rest p)) "")))
 
-(def PORT (let [p (+ 25000 (rem (erlang/system_time :millisecond) 3000))]
+(def PORT (let [p (+ 25000 (rem (ec.core.time/system-time :millisecond) 3000))]
             (http/serve p {:root (BeamLisp/cwd) :tree-id "t" :token TOKEN
-                           :started-at (erlang/system_time :second)})
-            (erlang/apply :timer :sleep (list 500))
+                           :started-at (ec.core.time/system-time :second)})
+            (ec.runtime.invoke/apply :timer :sleep (list 500))
             p))
 
 (deftest the-machine-page-and-api-answer-on-loopback

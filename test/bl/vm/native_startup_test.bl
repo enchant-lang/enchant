@@ -11,7 +11,7 @@
 (ns vm.native-startup-test)
 
 (deftest empty-startup-keeps-producer-cold-and-new-roots-are-still-discovered
-  (let [root (str (System/tmp_dir!) "/native-startup-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/native-startup-" (ec.runtime.system/unique-id (list :positive)))
         src (Path/join root "src") marker (Path/join root "calls")
         run (fn [] (BeamLisp/with_cwd root
                     (fn [] (BeamLisp.Loader/with_ambient_dirs (list src)

@@ -3,12 +3,12 @@
  "Evaluations of a unit (`compile_source` or `load_unit`) by any process while
   `action` runs. Realm loads run in the realm's lane, not the VM loader."
  [action]
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        drain (fn drain [n]
                (receive [:trace _ _ _] (drain (inc n))
-                        :finish (erlang/send parent [:compiled n])
+                        :finish (ec.runtime.process/send parent [:compiled n])
                         _ (drain n)))
-       tracer (erlang/spawn (fn [] (drain 0)))
+       tracer (ec.runtime.process/start (fn [] (drain 0)))
        patterns [(tuple :Elixir.BeamLisp.AOT :compile_source 2) (tuple :Elixir.BeamLisp.AOT :load_unit 2)]]
   (doseq [p patterns] (erlang/trace_pattern p true (list :local)))
   (erlang/trace :all true (list :call (tuple :tracer tracer)))
@@ -18,7 +18,7 @@
       (doseq [p patterns] (erlang/trace_pattern p false (list :local)))
       (erlang/trace_delivered :all)
       (receive [:trace_delivered _ _] nil (after 5000 (throw :trace-timeout)))
-      (erlang/send tracer :finish)))
+      (ec.runtime.process/send tracer :finish)))
   (receive [:compiled n] n (after 5000 -1))))
 
 (deftest finite-admission-refuses-custom-expansion-and-top-level-effects
@@ -28,10 +28,10 @@
  (is (not (BeamLisp.AOT/local_cacheable_source? "(ns a) (defn a [] (custom.macro/call))"))))
 
 (deftest cached-realm-code-replays-values-in-each-environment
- (let [root (Path/join (System/tmp_dir) (str "realm-aot-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir) (str "realm-aot-" (ec.runtime.system/unique-id (list :positive))))
        ns "realm.cached.fixture"
        file (Path/join root "realm/cached/fixture.bl")
-       key (str "Cache" (erlang/unique_integer (list :positive)))
+       key (str "Cache" (ec.runtime.system/unique-id (list :positive)))
        previous (System/get_env "REALM_AOT_TEST_VALUE")
        run (fn [value restored?]
              (let [e (BeamLisp.Env/fork :global)]
@@ -48,7 +48,7 @@
                      ;; The first realm evaluates; its artifact is published
                      ;; off the request path and the next realm restores it.
                      (when restored?
-                       (is (erlang/function_exported (BeamLisp.Emit/module_for ns) :__bl_init__ 0)))))
+                       (is (ec.runtime.invoke/exported? (BeamLisp.Emit/module_for ns) :__bl_init__ 0)))))
                  (finally (BeamLisp.Env/destroy e)))))]
    (File/mkdir_p! (Path/dirname file))
    (File/write! file "(ns realm.cached.fixture) (def setting (System/get_env \"REALM_AOT_TEST_VALUE\")) (defn answer [] setting)")
@@ -76,9 +76,9 @@
   (is (not (BeamLisp.AOT/local_cacheable_source? source)))))
 
 (deftest literal-generated-realm-code-reuses-bytes-and-replays-each-environment
- (let [root (Path/join (System/tmp_dir!) (str "realm-literal-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "realm-literal-" (ec.runtime.system/unique-id (list :positive))))
        ns "realm.literal.fixture" file (str root "/realm/literal/fixture.bl")
-       key (str "Literal" (erlang/unique_integer (list :positive)))
+       key (str "Literal" (ec.runtime.system/unique-id (list :positive)))
        previous (System/get_env "REALM_LITERAL_SETTING")
        run (fn [value]
              (let [e (BeamLisp.Env/fork :global)]

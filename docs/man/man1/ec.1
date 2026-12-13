@@ -1,4 +1,4 @@
-.TH "EC" "1" "" "Enchant 0.60.19" "Enchant User Manual"
+.TH "EC" "1" "" "Enchant 0.60.41" "Enchant User Manual"
 .SH NAME
 ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .SH SYNOPSIS
@@ -52,7 +52,7 @@ Discover live before editing (Smalltalk style): inspect live namespaces, vars, v
 .IP \(bu 2
 Reload `.ec` changes live with ZERO process restart (`(ec/load path)`, `ec.sys/load\-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant\-native` rebuilds require restarting.
 .IP \(bu 2
-For live UI apps (`ec.ui.*` running with `\-\-repl\-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot "/tmp/ui.png"))`.
+For live UI apps (`ec.display.*` running with `\-\-repl\-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot "/tmp/ui.png"))`.
 .IP \(bu 2
 Promote verified REPL definitions to source with `(ec/edit ...)` and finish with `(ec/verify file true)` / `ec gate` / `ec test`.
 .PP
@@ -85,7 +85,7 @@ Show help (use `<cmd> \-\-help` or `help <cmd>` for details)
 .B \-V, \-\-version
 Print version information
 .SH COMMANDS
-.SS RUN & DEVELOP
+.SS RUN • execute code or project tasks
 .TP
 .B ec run [OPTIONS] <file|expr> [\-\- args...]
 Loads and executes an Enchant/Beam\-Lisp source file (.ec, .ec.org, .bl, .bl.org, .bl.md), an inline expression, or runs against a pre\-built snapshot image. Arguments after `\-\-` are passed directly to the script. For interactive apps/UI, pass `\-\- \-\-repl\-port 7888` so edits apply live via REPL without restarting.
@@ -203,95 +203,11 @@ Emit structured JSON plan or execution summary
 .PP
 Examples:
 .nf
+  ec task list
+  ec task run list
   ec task build
   ec task \-\-plan \-\-json test
   ec demo
-.fi
-.RE
-.TP
-.B ec test [SUBCOMMAND|PATHS...] [OPTIONS]
-Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents.
-.RS
-.TP
-.B all
-
-.TP
-.B compat
-
-.TP
-.B clojure
-
-.TP
-.B clojurescript
-
-.TP
-.B sci
-
-.TP
-.B jank
-
-.TP
-.B jolt
-
-.TP
-.B harness
-
-.TP
-.B core
-
-.TP
-.B compiler
-
-.TP
-.B runtime
-
-.TP
-.B reactive
-
-.TP
-.B ml
-
-.TP
-.B workbench
-
-.TP
-.B list
-
-.RE
-.RS
-.TP
-.B \-\-files
-Expand every individual test file under each suite header
-.TP
-.B \-\-json
-Emit clean structured JSON report (for agents/CI)
-.TP
-.B \-j, \-\-jobs <N>
-Max parallel test worker processes (default: CPU cores up to 8)
-.TP
-.B \-\-serial
-Run all test files sequentially in one process (same as \-j 1)
-.TP
-.B \-v, \-\-verbose
-Stream test stdout instead of capturing (runs serially)
-.TP
-.B \-x, \-\-fail\-fast
-Stop after first failing test file
-.TP
-.B \-\-no\-color
-Disable ANSI colors
-.TP
-.B \-\-core <FILE>
-Path to core.bl prelude
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec test
-  ec test compat
-  ec test clojure sci \-\-json
-  ec test list
 .fi
 .RE
 .TP
@@ -337,176 +253,17 @@ Examples:
   ec watch \-\-git HEAD app.ec
 .fi
 .RE
+.SS DISCOVER • explore code without running it
 .TP
-.B ec probe [OPTIONS] <file>
-Loads a source file in a fresh runtime, optionally evaluates `\-\-expr`, and reports return value, elapsed microseconds, ANF purity ratio, FBIP reuse hits, and peak RSS.
-.RS
-.TP
-.B \-e, \-\-expr <EXPR>
-Evaluate an expression after loading the file
-.TP
-.B \-\-no\-fuel
-Disable default 5M step evaluation fuel cap
-.TP
-.B \-\-json
-Emit structured JSON telemetry
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec probe \-\-json hello.ec
-  ec probe app.ec \-\-expr '(my\-fn 42)'
-.fi
-.RE
-.TP
-.B ec man [\-\-roff] [\-\-out <ec.1>]
-Opens the built\-in ec(1) manual page in `man` when run interactively in a terminal. When piped, redirected, or passed `\-\-roff`/`\-o`, emits raw roff source so you can install it to your MANPATH.
-.RS
-.TP
-.B \-\-roff
-Always print raw roff source to stdout (even on a TTY)
-.TP
-.B \-o, \-\-out <FILE>
-Write the manual page roff source to FILE
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec man
-  ec man \-o ~/.local/share/man/man1/ec.1
-  ec man \-\-roff | man \-l \-
-.fi
-.RE
-.SS CHECK & VERIFY
-.TP
-.B ec check [\-\-json] <paths...>
-Parses, lowers to flat ANF, and runs the fact pass across all files/directories provided.
-.RS
-.TP
-.B \-\-json
-Emit structured JSON diagnostics
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec check app.ec
-  ec check \-\-json src/
-.fi
-.RE
-.TP
-.B ec mem (\-\-pid PID | \-\-probe FILE) [OPTIONS]
-Observe a PID or repeatedly invoke a trusted file's final zero\-argument function. Limits apply to sampled peak growth above the warmed baseline. A breach exits nonzero.
-.RS
-.TP
-.B \-\-pid <PID>
-Read process metrics from procfs
-.TP
-.B \-\-probe <FILE>
-Execute a trusted, quiet workload
-.TP
-.B \-\-collect
-Collect unreachable atom cycles before each probe sample, including baseline
-.TP
-.B \-\-warmup <N>
-Unmeasured probe calls (default 1)
-.TP
-.B \-\-iterations <N>
-Probe calls per window (default 1)
-.TP
-.B \-\-interval\-ms <N>
-PID sampling interval (default 100)
-.TP
-.B \-\-samples <N>
-Windows after baseline (default 1)
-.TP
-.B \-\-max\-growth <KEY=N>
-Maximum peak growth per metric (repeatable)
-.TP
-.B \-\-json
-Emit ec.mem.v1
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec mem \-\-pid 123 \-\-samples 30 \-\-json
-  ec mem \-\-probe tick.ec \-\-iterations 100 \-\-max\-growth live\-atoms=0
-.fi
-.RE
-.TP
-.B ec lint [\-\-json] <paths...>
-Scans ANF definitions for static anti\-patterns such as datalog reads inside loops (`datalog/n+1\-read`).
-.RS
-.TP
-.B \-\-json
-Emit structured JSON findings
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec lint priv/
-  ec lint \-\-json src/
-.fi
-.RE
-.TP
-.B ec verify [OPTIONS] <paths...>
-Verifies purity, borrow eligibility, and (with `\-\-deep`) kernel\-checked loop invariants (IC3/PDR), heap bounds (AARA), QTT linearity, and concolic hazard witnesses.
-.RS
-.TP
-.B \-\-deep
-Run deep IC3/PDR, AARA, QTT, and concolic checks
-.TP
-.B \-\-strict
-Exit non\-zero if any warnings or witnesses are found
-.TP
-.B \-\-emit\-repro
-Emit executable reproducer examples for witnesses (implies \-\-deep)
-.TP
-.B \-\-json
-Emit structured JSON verification report
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec verify \-\-deep \-\-strict app.ec
-  ec verify \-\-json src/
-.fi
-.RE
-.TP
-.B ec gate [OPTIONS] <paths...>
-Runs check, lint, verify, optional overlap radar (when `.ecidx` exists), optional semantic drift (`\-\-git`), and optional execution (`\-\-run`) in a single sub\-5ms invocation.
-.RS
-.TP
-.B \-\-git <REV>
-Run semantic contract\-drift check against git revision
-.TP
-.B \-\-run
-Execute target file(s) via `probe` after static gates pass
-.TP
-.B \-\-no\-radar
-Skip corpus overlap radar check
-.TP
-.B \-\-json
-Emit unified JSON gate report
-.RE
-.RS
-.PP
-Examples:
-.nf
-  ec gate \-\-json app.ec
-  ec gate \-\-git HEAD \-\-run \-\-json app.ec
-.fi
-.RE
-.SS CODE INTELLIGENCE
-.TP
-.B ec ask [OPTIONS] <question|callers|impact|reachable|symbols|dead\-code> [target] [paths...]
+.B ec ask [OPTIONS] <question|modules|doc|callers|impact|reachable|symbols|dead\-code> [target] [paths...]
 Unified code\-intelligence entrypoint. Accepts either a structured graph query (`callers`, `impact`, `reachable`, `symbols`, `dead\-code`) or a free\-form natural\-language search query.
 .RS
+.TP
+.B modules [prefix] [paths...]
+Browse declared namespaces and their source files
+.TP
+.B doc <ns/name> [paths...]
+Show a definition, docstring and location without evaluation
 .TP
 .B callers <target> [paths...]
 Direct callers of a symbol
@@ -541,6 +298,8 @@ Emit structured JSON results
 .PP
 Examples:
 .nf
+  ec ask modules ec
+  ec ask doc ec.code.smell/fix
   ec ask "validate transaction schema" priv/
   ec ask \-\-json impact datom.tx/validate priv/
   ec ask callers core/map priv/boot
@@ -632,7 +391,7 @@ Examples:
 .fi
 .RE
 .TP
-.B ec radar [OPTIONS] <target\-file> [corpus\-paths...]
+.B ec overlap [OPTIONS] <target\-file> [corpus\-paths...]
 Compares definitions in a target file against the indexed corpus to flag near\-duplicate implementations before they land.
 .RS
 .TP
@@ -649,7 +408,7 @@ Emit structured JSON overlap alerts
 .PP
 Examples:
 .nf
-  ec radar \-\-json src/new_feature.ec priv/
+  ec overlap \-\-json src/new_feature.ec priv/
 .fi
 .RE
 .TP
@@ -671,7 +430,317 @@ Examples:
   ec drift old.ec new.ec
 .fi
 .RE
-.SS IMAGES
+.SS CHECK • diagnose, repair and test
+.TP
+.B ec test [SUBCOMMAND|PATHS...] [OPTIONS]
+Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents.
+.RS
+.TP
+.B all
+
+.TP
+.B compat
+
+.TP
+.B clojure
+
+.TP
+.B clojurescript
+
+.TP
+.B sci
+
+.TP
+.B jank
+
+.TP
+.B jolt
+
+.TP
+.B harness
+
+.TP
+.B core
+
+.TP
+.B compiler
+
+.TP
+.B runtime
+
+.TP
+.B reactive
+
+.TP
+.B ml
+
+.TP
+.B workbench
+
+.TP
+.B list
+
+.RE
+.RS
+.TP
+.B \-\-files
+Expand every individual test file under each suite header
+.TP
+.B \-\-json
+Emit clean structured JSON report (for agents/CI)
+.TP
+.B \-j, \-\-jobs <N>
+Max parallel test worker processes (default: CPU cores up to 8)
+.TP
+.B \-\-serial
+Run all test files sequentially in one process (same as \-j 1)
+.TP
+.B \-v, \-\-verbose
+Stream test stdout instead of capturing (runs serially)
+.TP
+.B \-x, \-\-fail\-fast
+Stop after first failing test file
+.TP
+.B \-\-no\-color
+Disable ANSI colors
+.TP
+.B \-\-core <FILE>
+Path to core.bl prelude
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec test
+  ec test compat
+  ec test clojure sci \-\-json
+  ec test list
+.fi
+.RE
+.TP
+.B ec check [\-\-json] <paths...>
+Parses, lowers to flat ANF, and runs the fact pass across all files/directories provided.
+.RS
+.TP
+.B \-\-json
+Emit structured JSON diagnostics
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec check app.ec
+  ec check \-\-json src/
+.fi
+.RE
+.TP
+.B ec lint [\-\-json] <paths...>
+Scans ANF definitions for static anti\-patterns such as datalog reads inside loops (`datalog/n+1\-read`).
+.RS
+.TP
+.B \-\-json
+Emit structured JSON findings
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec lint priv/
+  ec lint \-\-json src/
+.fi
+.RE
+.TP
+.B ec fix [\-\-apply | \-\-check] [\-\-json] [paths...]
+Smell parses source without executing it. Review the preview, then repeat with \-\-apply. Use \-\-check in CI to fail on pending changes.
+.RS
+.TP
+.B \-\-apply
+Write changes after validating the batch
+.TP
+.B \-\-undo <RECEIPT>
+Restore a previous batch unless files changed
+.TP
+.B \-\-check
+Exit 1 when changes are pending
+.TP
+.B \-\-json
+Emit edits and file paths as JSON
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec fix src/
+  ec fix \-\-check \-\-json src/
+.fi
+.RE
+.TP
+.B ec migrate \-\-to native\-v1 [\-\-apply | \-\-check] [\-\-json] [paths...]
+Smell parses source without executing it. Review the preview, then repeat with \-\-apply. Use \-\-check in CI to fail on pending changes.
+.RS
+.TP
+.B \-\-to <VERSION>
+Migration target (native\-v1)
+.TP
+.B \-\-apply
+Write changes after validating the batch
+.TP
+.B \-\-undo <RECEIPT>
+Restore a previous batch unless files changed
+.TP
+.B \-\-check
+Exit 1 when changes are pending
+.TP
+.B \-\-json
+Emit edits and file paths as JSON
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec migrate \-\-to native\-v1 src/
+  ec migrate \-\-to native\-v1 \-\-check \-\-json src/
+.fi
+.RE
+.TP
+.B ec verify [OPTIONS] <paths...>
+Verifies purity, borrow eligibility, and (with `\-\-deep`) kernel\-checked loop invariants (IC3/PDR), heap bounds (AARA), QTT linearity, and concolic hazard witnesses.
+.RS
+.TP
+.B \-\-deep
+Run deep IC3/PDR, AARA, QTT, and concolic checks
+.TP
+.B \-\-strict
+Exit non\-zero if any warnings or witnesses are found
+.TP
+.B \-\-emit\-repro
+Emit executable reproducer examples for witnesses (implies \-\-deep)
+.TP
+.B \-\-json
+Emit structured JSON verification report
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec verify \-\-deep \-\-strict app.ec
+  ec verify \-\-json src/
+.fi
+.RE
+.TP
+.B ec gate [OPTIONS] <paths...>
+Runs check, lint, verify, optional overlap radar (when `.ecidx` exists), optional semantic drift (`\-\-git`), and optional execution (`\-\-run`) in a single sub\-5ms invocation.
+.RS
+.TP
+.B \-\-git <REV>
+Run semantic contract\-drift check against git revision
+.TP
+.B \-\-run
+Execute target file(s) via `probe` after static gates pass
+.TP
+.B \-\-no\-radar
+Skip corpus overlap radar check
+.TP
+.B \-\-json
+Emit unified JSON gate report
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec gate \-\-json app.ec
+  ec gate \-\-git HEAD \-\-run \-\-json app.ec
+.fi
+.RE
+.SS INSPECT • measure a running program
+.TP
+.B ec probe [OPTIONS] <file>
+Loads a source file in a fresh runtime, optionally evaluates `\-\-expr`, and reports return value, elapsed microseconds, ANF purity ratio, FBIP reuse hits, and peak RSS.
+.RS
+.TP
+.B \-e, \-\-expr <EXPR>
+Evaluate an expression after loading the file
+.TP
+.B \-\-no\-fuel
+Disable default 5M step evaluation fuel cap
+.TP
+.B \-\-json
+Emit structured JSON telemetry
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec probe \-\-json hello.ec
+  ec probe app.ec \-\-expr '(my\-fn 42)'
+.fi
+.RE
+.TP
+.B ec memory (\-\-pid PID | \-\-probe FILE) [OPTIONS]
+Observe a PID or repeatedly invoke a trusted file's final zero\-argument function. Limits apply to sampled peak growth above the warmed baseline. A breach exits nonzero.
+.RS
+.TP
+.B \-\-pid <PID>
+Read process metrics from procfs
+.TP
+.B \-\-probe <FILE>
+Execute a trusted, quiet workload
+.TP
+.B \-\-collect
+Collect unreachable atom cycles before each probe sample, including baseline
+.TP
+.B \-\-warmup <N>
+Unmeasured probe calls (default 1)
+.TP
+.B \-\-iterations <N>
+Probe calls per window (default 1)
+.TP
+.B \-\-interval\-ms <N>
+PID sampling interval (default 100)
+.TP
+.B \-\-samples <N>
+Windows after baseline (default 1)
+.TP
+.B \-\-max\-growth <KEY=N>
+Maximum peak growth per metric (repeatable)
+.TP
+.B \-\-json
+Emit ec.mem.v1
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec memory \-\-pid 123 \-\-samples 30 \-\-json
+  ec memory \-\-probe tick.ec \-\-iterations 100 \-\-max\-growth live\-atoms=0
+.fi
+.RE
+.TP
+.B ec bench <reader|corpus|kernels|memory> [ARGS...]
+Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
+.RS
+.TP
+.B reader [priv/boot/reader.bl]
+Matched reader + ANF + Core Erlang benchmark (legacy alias: bench\-reader)
+.TP
+.B corpus [priv]
+Compile full Enchant corpus front\-to\-Core (legacy alias: bench\-corpus)
+.TP
+.B kernels <kernels.bl> <compiler.bl>
+Tier\-0 VM + Tier\-1 x86_64 JIT kernel benchmark (legacy alias: bench\-kernels)
+.TP
+.B memory [priv/boot/reader.bl]
+Perceus FBIP, lazy ANF map view, and 100k actor benchmark (legacy alias: bench\-memory)
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec bench reader priv/boot/reader.bl
+  ec bench corpus priv
+.fi
+.RE
+.SS PACKAGE • distribute an application
 .TP
 .B ec image <build|run|exec> [ARGS...]
 Compiles an Enchant entrypoint into a portable, demand\-paged `.ecimg` bytecode snapshot, or runs/executes expressions inside an existing image. Legacy `run\-image` and `exec\-image` aliases remain supported.
@@ -769,7 +838,60 @@ Examples:
   ec install \-\-dir /usr/local/bin app.ec
 .fi
 .RE
-.SS SERVERS & AGENTS
+.SS CONNECT • editors, agents and shared sessions
+.TP
+.B ec api <command> [OPTIONS]
+Experimental broker for trusted local programs. Start the broker with serve and use settings to manage credentials. Use \-\-station with both commands for a personal Station vault.
+.RS
+.TP
+.B settings [\-\-station | \-\-demo [\-\-managed]]
+Manage connections or try the offline demo
+.TP
+.B serve [\-\-station | \-\-policy FILE]
+Start the broker
+.TP
+.B services [\-\-station]
+List routes and connection status
+.TP
+.B connect NAME [\-\-header H] [\-\-prefix P]
+Read a token from standard input
+.TP
+.B register google FILE
+Import a Google desktop client
+.TP
+.B login google [\-\-env FILE]
+Sign in to Google Calendar
+.TP
+.B disconnect NAME
+Remove a local credential
+.TP
+.B grant ROUTE PROGRAM [\-\-ops LIST]
+Grant methods to a program (default GET)
+.TP
+.B grants
+List program grants
+.TP
+.B revoke ID
+Remove a grant
+.TP
+.B pending
+List unresolved denials
+.TP
+.B log [N]
+Show recent decisions
+.TP
+.B id PID
+Show program identity
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec api settings \-\-demo
+  ec api serve
+  ec api grant github ./app.ec
+.fi
+.RE
 .TP
 .B ec socket\-repl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
 Exposes a shared Enchant REPL over TCP (default 127.0.0.1:1666) or a Unix domain socket (`\-\-socket`) for `nc`, `socat`, `inf\-clojure`, or custom clients.
@@ -803,7 +925,7 @@ Examples:
 .fi
 .RE
 .TP
-.B ec nrepl\-server [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
+.B ec nrepl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
 Zero\-dependency bencode nREPL server supporting `clone`, `close`, `describe`, `eval`, `load\-file`, `ls\-sessions`, `completions`/`complete`, `info`/`lookup`, `interrupt`, and `stdin`. Listens on TCP (default 127.0.0.1:1667, writing `.nrepl\-port`) or a Unix domain socket (`\-\-socket`).
 .RS
 .TP
@@ -835,9 +957,9 @@ Add a module load path (repeatable)
 .PP
 Examples:
 .nf
-  ec nrepl\-server
-  ec nrepl\-server 127.0.0.1:7888
-  ec nrepl\-server \-\-socket /tmp/enchant\-nrepl.sock
+  ec nrepl
+  ec nrepl 127.0.0.1:7888
+  ec nrepl \-\-socket /tmp/enchant\-nrepl.sock
 .fi
 .RE
 .TP
@@ -918,30 +1040,25 @@ Examples:
   ec realm start \-\-root . \-\-entry app.ec
 .fi
 .RE
-.SS BENCHMARKS & INTERNAL
+.SS REFERENCE • manual and compiler tools
 .TP
-.B ec bench <reader|corpus|kernels|memory> [ARGS...]
-Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
+.B ec man [\-\-roff] [\-\-out <ec.1>]
+Opens the built\-in ec(1) manual page in `man` when run interactively in a terminal. When piped, redirected, or passed `\-\-roff`/`\-o`, emits raw roff source so you can install it to your MANPATH.
 .RS
 .TP
-.B reader [priv/boot/reader.bl]
-Matched reader + ANF + Core Erlang benchmark (legacy alias: bench\-reader)
+.B \-\-roff
+Always print raw roff source to stdout (even on a TTY)
 .TP
-.B corpus [priv]
-Compile full Enchant corpus front\-to\-Core (legacy alias: bench\-corpus)
-.TP
-.B kernels <kernels.bl> <compiler.bl>
-Tier\-0 VM + Tier\-1 x86_64 JIT kernel benchmark (legacy alias: bench\-kernels)
-.TP
-.B memory [priv/boot/reader.bl]
-Perceus FBIP, lazy ANF map view, and 100k actor benchmark (legacy alias: bench\-memory)
+.B \-o, \-\-out <FILE>
+Write the manual page roff source to FILE
 .RE
 .RS
 .PP
 Examples:
 .nf
-  ec bench reader priv/boot/reader.bl
-  ec bench corpus priv
+  ec man
+  ec man \-o ~/.local/share/man/man1/ec.1
+  ec man \-\-roff | man \-l \-
 .fi
 .RE
 .TP
@@ -988,7 +1105,7 @@ Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR,
 Override path to priv/boot/core.bl (optional; a copy is embedded in the binary).
 .TP
 .B ENCHANT_COMPAT_EC
-Override path to priv/std/ec/compat.ec (optional; embedded in the binary).
+Override path to src/ec/compat.ec (optional; embedded in the binary).
 .TP
 .B ENCHANT_CLI_NAME
 Display name shown in help and usage output (set to `ec` by bin/ec).

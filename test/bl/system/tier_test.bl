@@ -53,10 +53,10 @@
                                :guard nil :body body :ann {}})
                         (list) (list)))]
     (testing "a module carrying :arith validates"
-      (is (map? (defmod (erlang/binary_to_atom "Elixir.ArithOk")
+      (is (map? (defmod (ec.data.convert/string-to-atom "Elixir.ArithOk")
                         (anf/arith :add :+ (list (anf/lit 1) (anf/lit 2)))))))
     (testing "a malformed :arith is refused"
-      (is (thrown? (defmod (erlang/binary_to_atom "Elixir.ArithBad")
+      (is (thrown? (defmod (ec.data.convert/string-to-atom "Elixir.ArithBad")
                            (assoc (anf/arith :add :+ (list (anf/lit 1) (anf/lit 2)))
                                   :bif "not-an-atom")))))))
 

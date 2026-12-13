@@ -3,7 +3,7 @@
 (defn candidates []
   (let [alphabet ["x" "_" "1" "é" "💡" "\u0000" "\n" "\r"]
         bases (concat ["" "xy" "___" "x___" "x______" "\t" "a\r\nb"
-                       (erlang/list_to_binary (list 255 0 120))]
+                       (ec.data.bytes/from-iolist (list 255 0 120))]
                 alphabet
                 (for [a alphabet b alphabet] (str a b))
                 (for [a alphabet b alphabet c alphabet] (str a b c)))]
@@ -18,7 +18,7 @@
       (let [match (Regex/run oracle name)
             expected (when match (second match))
             actual (BeamLisp.Ns.Rt/invoke parser (list name))]
-        (is (= expected actual) (str "gensym bytes=" (Kernel/inspect (erlang/binary_to_list name))))))
+        (is (= expected actual) (str "gensym bytes=" (Kernel/inspect (ec.data.bytes/to-list name))))))
     (is (= "x_" (BeamLisp.Ns.Rt/invoke parser (list "x___1__auto"))))
     (is (= "x___" (BeamLisp.Ns.Rt/invoke parser (list "x_____1__auto"))))
     (is (= "é" (BeamLisp.Ns.Rt/invoke parser (list "é__01__auto\n"))))

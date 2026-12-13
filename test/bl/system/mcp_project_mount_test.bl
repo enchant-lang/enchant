@@ -42,7 +42,7 @@
    under a declared root. Returns its directory."
   []
   (let [dir (str (System/tmp_dir!) "/bl_mcp_project_"
-                 (erlang/unique_integer (list :positive)))]
+                 (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p (str dir "/src/acme"))
     (File/write! (str dir "/env.bl")
                  "{:name \"acme\" :paths [\"src\"]}\n")
@@ -59,10 +59,10 @@
    mcp_conn_memo_test.bl pins): without that, the second test below would be
    answered by the first test's mount, and its cwd would never be consulted."
   [dir f]
-  (let [parent (erlang/self) ticket (erlang/make_ref)
-        started (erlang/spawn_monitor
+  (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
+        started (ec.runtime.process/start-monitored
                   (BeamLisp.Env/convey
-                    (fn [] (erlang/send parent
+                    (fn [] (ec.runtime.process/send parent
                               (tuple ticket (BeamLisp/with_cwd dir f))))))
         owner (elem started 0) monitor (elem started 1)]
     (receive
@@ -82,7 +82,7 @@
 
 (deftest a-cold-handshake-leaves-the-project-index-unmaterialized
   (let [dir (tmp-project)
-        unique-name (str "not-indexed-" (erlang/unique_integer (list :positive)))]
+        unique-name (str "not-indexed-" (ec.runtime.system/unique-id (list :positive)))]
     (try
       ;; Retire the engine memo from a directory without a project, so this
       ;; checks a genuinely cold handshake even after another MCP fixture.

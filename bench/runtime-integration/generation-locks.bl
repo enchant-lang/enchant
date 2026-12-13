@@ -1,6 +1,6 @@
 (ns bench.runtime-integration.generation-locks)
 
-(defn micros [] (erlang/monotonic_time :microsecond))
+(defn micros [] (ec.core.time/monotonic-time :microsecond))
 (defn under [strategy key action]
  (case strategy
   :global-baseline (BeamLisp.Env/with_namespace_lock (tuple :sealed-generation key) action)
@@ -11,18 +11,18 @@
   :node-local (tuple :Elixir.BeamLisp.Env :wait_for_local_lock_retry 0)))
 
 (defn forced-contention [strategy]
- (let [parent (erlang/self) key (erlang/make_ref) worker (atom nil)
+ (let [parent (ec.runtime.process/self) key (ec.runtime.process/make-ref) worker (atom nil)
        observed (atom nil) target (trace-target strategy)]
   (try
    (let [_ (under strategy key
              (fn []
-              (reset! worker (erlang/spawn (fn []
+              (reset! worker (ec.runtime.process/start (fn []
                 (receive :go
                  (let [began (micros)
                        acquired (under strategy key (fn [] (micros)))]
-                  (erlang/send parent [:lock-sample (erlang/self) began acquired]))))))
+                  (ec.runtime.process/send parent [:lock-sample (ec.runtime.process/self) began acquired]))))))
               (erlang/trace @worker true (list :call (tuple :tracer parent)))
-              (erlang/send @worker :go)
+              (ec.runtime.process/send @worker :go)
               ;; Release only after tracing the actual contention path, rather
               ;; than guessing with a sleep. This keeps both mechanisms equal.
               (let [expected @worker]
@@ -39,16 +39,16 @@
     {:wait-us (- acquired began) :after-release-us (max 0 (- acquired released))
      :traced-contention true})
    (finally
-    (when (and @worker (Process/alive? @worker)) (erlang/exit @worker :kill))))))
+    (when (and @worker (Process/alive? @worker)) (ec.runtime.process/exit @worker :kill))))))
 
 (defn summary [samples field]
  (let [ordered (vec (sort (map field samples))) n (count ordered)]
-  {:samples n :p50-us (nth ordered (erlang/trunc (* n 0.50)))
-   :p95-us (nth ordered (erlang/trunc (* n 0.95))) :max-us (last ordered)
+  {:samples n :p50-us (nth ordered (ec.core.number/truncate (* n 0.50)))
+   :p95-us (nth ordered (ec.core.number/truncate (* n 0.95))) :max-us (last ordered)
    :total-us (reduce + ordered)}))
 
 (defn uncontended [strategy]
- (let [key (erlang/make_ref)]
+ (let [key (ec.runtime.process/make-ref)]
   (doseq [_ (range 100)] (under strategy key (fn [] :ok)))
   (summary (mapv (fn [_] (let [start (micros)]
                           (assert (= :ok (under strategy key (fn [] :ok))))
@@ -62,7 +62,7 @@
    (doseq [strategy strategies]
     (let [samples (mapv (fn [_] (forced-contention strategy)) (range 24))]
      (println {:scenario :forced-single-collision :strategy strategy
-               :node (erlang/node) :otp (erlang/list_to_binary (erlang/system_info :otp_release))
+               :node (ec.runtime.system/node) :otp (ec.data.bytes/from-iolist (ec.runtime.system/info :otp_release))
                :traced-contentions (count (filter :traced-contention samples))
                :wait (summary samples :wait-us)
                :after-release (summary samples :after-release-us)

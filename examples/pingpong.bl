@@ -4,22 +4,22 @@
 
 (println "== an echo process with a receive loop ==")
 
-(def me (erlang/self))
+(def me (ec.runtime.process/self))
 
 (defn echo-loop [me]
   (receive
     :ping
-    (do (println "echo: :ping") (erlang/send me :pong) (echo-loop me))
+    (do (println "echo: :ping") (ec.runtime.process/send me :pong) (echo-loop me))
 
     ; a vector pattern matches vectors AND Erlang tuples
     [:greet name]
     (do (println (str "echo: greet for " name))
-        (erlang/send me [:greeted name])
+        (ec.runtime.process/send me [:greeted name])
         (echo-loop me))
 
     ; a map pattern
     {:cmd n}
-    (do (println (str "echo: cmd " n)) (erlang/send me (* n 2)) (echo-loop me))
+    (do (println (str "echo: cmd " n)) (ec.runtime.process/send me (* n 2)) (echo-loop me))
 
     :stop
     (println "echo: stopping")
@@ -28,14 +28,14 @@
 
 (def echo (spawn (fn [] (echo-loop me))))
 
-(erlang/send echo :ping)
+(ec.runtime.process/send echo :ping)
 (receive :pong (println "main: pong"))
 
-(erlang/send echo [:greet "world"])
+(ec.runtime.process/send echo [:greet "world"])
 (receive
   [:greeted name] (println (str "main: greeted " name)))
 
-(erlang/send echo {:cmd 21})
+(ec.runtime.process/send echo {:cmd 21})
 (receive
   n (println (str "main: doubled to " n)))
 
@@ -44,5 +44,5 @@
   :never-comes (println "unreachable")
   (after 50 (println "main: timed out as planned")))
 
-(erlang/send echo :stop)
+(ec.runtime.process/send echo :stop)
 (println "done")

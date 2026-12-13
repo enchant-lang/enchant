@@ -9,7 +9,7 @@
       {:assets-root (Path/join (System/fetch_env! "BL_TEST_SOURCE_ROOT") "priv/lib/live")})))
 
 (defn request [path]
-  (erlang/apply :Elixir.Plug.Test :conn (list "GET" path "")))
+  (ec.runtime.invoke/apply :Elixir.Plug.Test :conn (list "GET" path "")))
 
 (deftest development-is-explicit-and-decoration-preserves-denied-views
   (let [application {:routes [["/" (fn [_] [:main "App"])]]}]
@@ -44,7 +44,7 @@
       (is (String/contains? (:resp_body script) "live:patch"))
       (is (= "enchant.observatory.v1" (get snapshot "schema")))
       (is (= (util/version) (get-in snapshot ["versions" "bl"])))
-      (is (= (erlang/list_to_binary (erlang/system_info :otp_release))
+      (is (= (ec.data.bytes/from-iolist (ec.runtime.system/info :otp_release))
              (get-in snapshot ["versions" "otp"]))))
     (is (= "App endpoint" (:resp_body (app/router application (request "/api")))))
     (is (= 1 @fallback))

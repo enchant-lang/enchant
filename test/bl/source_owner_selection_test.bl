@@ -16,7 +16,7 @@
 
 (deftest owner-death-selection-preserves-owned-rows-and-every-handoff
   (let [table (ets/new :selection-test (list :private :set))
-        owner (erlang/self) other (Process/whereis :Elixir.BeamLisp.Env)
+        owner (ec.runtime.process/self) other (Process/whereis :Elixir.BeamLisp.Env)
         owned (tuple (tuple owner :callback) {:kind :callback :context :owned})
         scalar (tuple (tuple owner :lease) :scope)
         overlap (tuple (tuple owner :pending) {:kind :execution-handoff :source :malformed})

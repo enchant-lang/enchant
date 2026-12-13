@@ -88,7 +88,7 @@
                          " (defn state-valid [s] (and (erlang/is_map s) (erlang/is_integer (maps/get :count s nil))))")
        graph (g/prepare! {:application-id "current-state-pure-proof" :native-modules #{"erlang" "maps" "SourceEffectObserverFixture"}
                           :sources {"proof.reply" source}})
-       value {:count 4 :handle (erlang/make_ref)}]
+       value {:count 4 :handle (ec.runtime.process/make-ref)}]
   (try
    (let [proof (domain/compare-current-state (callback graph "migrate-state") (callback graph "state-valid") value)]
     (is (= :proved (:status proof)))
@@ -128,8 +128,8 @@
   (catch error
    (let [original (BeamLisp.ExInfo/ex_original error)]
     (or (= :badarith original)
-        (and (erlang/is_map error) (= :Elixir.ArithmeticError (maps/get :__struct__ error nil)))
-        (and (erlang/is_map original) (= :Elixir.ArithmeticError (maps/get :__struct__ original nil))))))))
+        (and (ec.core.type/map? error) (= :Elixir.ArithmeticError (maps/get :__struct__ error nil)))
+        (and (ec.core.type/map? original) (= :Elixir.ArithmeticError (maps/get :__struct__ original nil))))))))
 (deftest unrestricted-float-arithmetic-needs-a-range-proof-before-totality
  (with-proof "reply-float-overflow-boundary"
   (fn [f]
@@ -138,7 +138,7 @@
     (is (= :unknown (:status (domain/compare-callbacks (f "number-input") record (f "number-input")))))
     ;; Both the native arithmetic and the actual retained Source callback
     ;; overflow on finite valid float data. Neither is invoked by the prover.
-    (is (arithmetic-error? #(erlang/+ 1.0e308 1.0e308)))
+    (is (arithmetic-error? #(ec.core.number/+ 1.0e308 1.0e308)))
     (is (arithmetic-error? #(g/with! (:generation (BeamLisp.Env/resolve_native_context! (:environment record)))
                              (fn [] ((:function record) 1.0e308)))))))))
 

@@ -57,10 +57,10 @@
              "(println (js/undefined? js/undefined))\n"))
       (js/build! "native" {:paths (list src) :out out})
       (let [r (System/cmd "node" (list (str out "/ns/native.mjs")))]
-        (is (= 0 (erlang/element 2 r)))
-        (is (= "{\"a\":[1,2]}\n9\n4\n12\n5\n3\ntrue\n" (erlang/element 1 r))))
+        (is (= 0 (ec.core.tuple/element-at-1 2 r)))
+        (is (= "{\"a\":[1,2]}\n9\n4\n12\n5\n3\ntrue\n" (ec.core.tuple/element-at-1 1 r))))
       (let [r (System/cmd "node" (list "test/js/native-static.mjs" out))]
-        (is (= 0 (erlang/element 2 r)) (erlang/element 1 r)))
+        (is (= 0 (ec.core.tuple/element-at-1 2 r)) (ec.core.tuple/element-at-1 1 r)))
       (let [r (System/cmd "node" (list "test/js/frame-static.mjs" out))]
-        (is (= 0 (erlang/element 2 r)) (erlang/element 1 r)))
+        (is (= 0 (ec.core.tuple/element-at-1 2 r)) (ec.core.tuple/element-at-1 1 r)))
       (finally (File/rm_rf! root)))))

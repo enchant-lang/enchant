@@ -58,7 +58,7 @@
   return stale; callers choose when to retry. This never fences admissions."
  ([application-id] (snapshot application-id 100 10000))
  ([application-id page-size budget]
-  (when-not (and (erlang/is_integer budget) (<= 1 budget 100000))
+  (when-not (and (ec.core.type/integer? budget) (<= 1 budget 100000))
    (throw (ex-info "Inventory budget must be 1..100000 roles" {:kind :invalid-inventory-budget})))
   (loop [cursor nil participants [] registrations []]
    (let [result (page application-id cursor page-size)]

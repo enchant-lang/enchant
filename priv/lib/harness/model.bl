@@ -109,7 +109,7 @@
     "the alias then holds in every later cell. A fully qualified var works without that: (harness/tail \"main\"). "
     "Ask the language about itself: (doc 'f), (clojure.repl/source 'ns/f), (clojure.repl/apropos \"wait\"), (ns-publics 'harness). "
     "Files: (File/read! \"path\"), (File/write! \"path\" text), (File/ls! \"dir\"); paths are relative to the project root. "
-    "Elixir and Erlang modules are called directly: (String/split s \",\"), (erlang/self). "
+    "Use native Enchant operations such as (ec.str/split s \",\") and (ec.runtime.process/self). "
     "There is no `slurp` or `resolve` fn — use the forms above.\n\n"
     "When the task is done, reply with prose only (no cell): that ends the turn. "
     "An advice section lists smells the harness found in files your cells changed; address each one or say why it stands. "

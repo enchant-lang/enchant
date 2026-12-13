@@ -33,7 +33,7 @@
 (deftest compiler-families-route-future-instances-and-fence-real-membership-changes
  (File/mkdir_p! (str (System/get_env "HOME") "/tmp/product-online-20261014"))
  (remove-sentinel!)
- (let [application (str "family-native-" (erlang/unique_integer (list :positive)))
+ (let [application (str "family-native-" (ec.runtime.system/unique-id (list :positive)))
        a (prepare application :old)
        connection (d/connect [])
        p1 (start a :first connection)
@@ -107,7 +107,7 @@
 
 (deftest durable-family-provisioning-requires-native-root-and-costs-no-app-bookkeeping
  (remove-sentinel!)
- (let [app (str "family-store-" (erlang/unique_integer (list :positive)))
+ (let [app (str "family-store-" (ec.runtime.system/unique-id (list :positive)))
        root (str (System/get_env "HOME") "/tmp/product-online-20261014/" app)
        graph (prepare app :store {:data-root root :deployment-environment "production"
                  :managed-root-journal-id "journal" :managed-root-journal "journal.fjall"
@@ -144,11 +144,11 @@
         :else (do (Process/sleep 5) (recur (dec left))))))
 
 (deftest selected-family-admission-keeps-writer-order-with-publication-and-durable-retirement-fence
- (let [application (str "family-barrier-" (erlang/unique_integer (list :positive)))
+ (let [application (str "family-barrier-" (ec.runtime.system/unique-id (list :positive)))
        old (prepare application :old) fresh (prepare application :new)
        mirror (d/connect []) actor (start old :barrier mirror)
        server (queue/scoped-server application :barrier) c (queue/conn server)
-       parent (erlang/self) token (erlang/make_ref) slot (g/slot)
+       parent (ec.runtime.process/self) token (ec.runtime.process/make-ref) slot (g/slot)
        committed (atom nil) fenced (atom nil)
        writer (atom nil) closer (atom nil)]
   (try
@@ -164,7 +164,7 @@
          (dc/serialized! c
           (fn []
            (let [contract (family/producer-contract (name server))]
-            (erlang/send parent [:family-selected token contract])
+            (ec.runtime.process/send parent [:family-selected token contract])
             (receive :commit-family
              (queue/enqueue! server (payload 77)
                {:at (+ (System/system_time :millisecond) 600000)})
@@ -181,7 +181,7 @@
    (is (nil? @fenced))
    (is (Process/alive? actor))
    (is (not= :retired (:status (g/retire! old))))
-   (erlang/send (:writer c) :commit-family)
+   (ec.runtime.process/send (:writer c) :commit-family)
    (is (await #(some? @committed)))
    (is (await #(some? @fenced)))
    (is (= :fenced (:status @fenced)))
@@ -195,7 +195,7 @@
    (GenServer/stop actor)
    (is (await #(= :retired (:status (g/retire! old)))))
    (finally
-    (erlang/send (:writer c) :commit-family)
+    (ec.runtime.process/send (:writer c) :commit-family)
     (when @writer (await #(not (Process/alive? @writer))))
     (when @closer (await #(not (Process/alive? @closer))))
     (when (Process/alive? actor) (GenServer/stop actor))

@@ -9,16 +9,16 @@
 (defn- with-counter [frame action]
  ;; Non-authorizing white-box observation of this boolean helper only. This
  ;; isolated counter fixture creates no SDK/class/execution/owner capability.
- (let [key (tuple :constructor-empty-recipes-test (erlang/make_ref))]
-  (when frame (erlang/put key frame))
-  (try (action {:counter-frame key} key) (finally (erlang/erase key)))))
+ (let [key (tuple :constructor-empty-recipes-test (ec.runtime.process/make-ref))]
+  (when frame (ec.runtime.process/pdict-put key frame))
+  (try (action {:counter-frame key} key) (finally (ec.runtime.process/clear-local key)))))
 
 (deftest exact-empty-recipe-table-cost-does-not-grow-with-an-immutable-subtree
  (doseq [value [(list) (vec (range 8192)) {:nested [{:items (vec (range 8192))}]}]]
   (with-counter {:remaining 1 :recipes {}}
    (fn [state key]
     (is (= false (BeamLisp.AOT/constructor_recipe_present! value state)))
-    (is (= 0 (:remaining (erlang/get key))))))))
+    (is (= 0 (:remaining (ec.runtime.process/pdict-get key))))))))
 
 (deftest empty-recipe-shortcut-preserves-counter-frame-and-exhaustion-refusals
  (doseq [frame [nil {} {:recipes {}}]]

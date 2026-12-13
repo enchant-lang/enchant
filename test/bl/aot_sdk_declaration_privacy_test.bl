@@ -6,7 +6,7 @@
  (let [previous (BeamLisp.Env/capture)
        prior (Process/get :bl_sdk_constructor_context)
        _ (when (or (:generation previous) (:application-identity previous))
-           (erlang/error :component-harness-requires-kernel-context))
+           (ec.core.condition/error :component-harness-requires-kernel-context))
        path (BeamLisp.Loader/source_path source-namespace) source (BeamLisp.Loader/read_source path)
        input (BeamLisp.AOT/constructor_source_input! source-namespace path source)
        view (BeamLisp.Env/fork :global)]
@@ -116,8 +116,8 @@
      (is (= :public (get (declarations) "PrivacyExpandedPublic")))
      (is (= :private (get (declarations) "PrivacyExpandedPrivate")))
      (is (= 0 (Process/get :privacy-staged-owner-initializer 0)))
-     (is (= false (erlang/module_loaded (BeamLisp.Server/module_for "core" "PrivacyExpandedPublic"))))
-     (is (= false (erlang/module_loaded (BeamLisp.Server/module_for "core" "PrivacyExpandedPrivate"))))
+     (is (= false (ec.runtime.invoke/loaded? (BeamLisp.Server/module_for "core" "PrivacyExpandedPublic"))))
+     (is (= false (ec.runtime.invoke/loaded? (BeamLisp.Server/module_for "core" "PrivacyExpandedPrivate"))))
      (finally (Process/delete :privacy-staged-owner-initializer)))))))
 
 (deftest alias-spelling-and-defserver-macro-name-do-not-imply-public-server-authority
@@ -232,23 +232,23 @@
        (fn [] (BeamLisp.AOT/sdk_declaration_kind "core" "privacy-missing-6"))))))))))
 
 (deftest native-publication-generation-handles-overlap-nesting-and-exception-unwind
- (let [before (BeamLisp.Env/code_evidence_generation) parent (erlang/self)
+ (let [before (BeamLisp.Env/code_evidence_generation) parent (ec.runtime.process/self)
        worker (fn []
                 (BeamLisp.Env/with_code_evidence_publication
                  (fn []
-                  (erlang/send parent [:privacy-publisher-entered (erlang/self)])
-                  (receive :privacy-release nil (after 5000 (erlang/error :fixture-timeout)))))
-                (erlang/send parent [:privacy-publisher-finished (erlang/self)]))
-       first (erlang/spawn worker) second (erlang/spawn worker)]
+                  (ec.runtime.process/send parent [:privacy-publisher-entered (ec.runtime.process/self)])
+                  (receive :privacy-release nil (after 5000 (ec.core.condition/error :fixture-timeout)))))
+                (ec.runtime.process/send parent [:privacy-publisher-finished (ec.runtime.process/self)]))
+       first (ec.runtime.process/start worker) second (ec.runtime.process/start worker)]
   (try
-   (is (erlang/is_pid (receive [:privacy-publisher-entered pid] pid (after 5000 nil))))
-   (is (erlang/is_pid (receive [:privacy-publisher-entered pid] pid (after 5000 nil))))
+   (is (ec.runtime.process/process? (receive [:privacy-publisher-entered pid] pid (after 5000 nil))))
+   (is (ec.runtime.process/process? (receive [:privacy-publisher-entered pid] pid (after 5000 nil))))
    (is (= nil (BeamLisp.Env/code_evidence_generation)))
-   (erlang/send first :privacy-release)
+   (ec.runtime.process/send first :privacy-release)
    (is (= first (receive [:privacy-publisher-finished pid] pid (after 5000 nil))))
    ;; One completed writer cannot certify while the other still publishes.
    (is (= nil (BeamLisp.Env/code_evidence_generation)))
-   (erlang/send second :privacy-release)
+   (ec.runtime.process/send second :privacy-release)
    (is (= second (receive [:privacy-publisher-finished pid] pid (after 5000 nil))))
    (is (> (BeamLisp.Env/code_evidence_generation) before))
    (BeamLisp.Env/with_code_evidence_publication
@@ -257,14 +257,14 @@
      (BeamLisp.Env/with_code_evidence_publication
       (fn [] (is (= nil (BeamLisp.Env/code_evidence_generation)))))
      (is (= nil (BeamLisp.Env/code_evidence_generation)))))
-   (is (erlang/is_integer (BeamLisp.Env/code_evidence_generation)))
+   (is (ec.core.type/integer? (BeamLisp.Env/code_evidence_generation)))
    (is (= :privacy-publication-error
     (original #(BeamLisp.Env/with_code_evidence_publication
-                 (fn [] (erlang/error :privacy-publication-error))))))
-   (is (erlang/is_integer (BeamLisp.Env/code_evidence_generation)))
+                 (fn [] (ec.core.condition/error :privacy-publication-error))))))
+   (is (ec.core.type/integer? (BeamLisp.Env/code_evidence_generation)))
    (finally
-    (erlang/send first :privacy-release)
-    (erlang/send second :privacy-release)))))
+    (ec.runtime.process/send first :privacy-release)
+    (ec.runtime.process/send second :privacy-release)))))
 
 (defn- with-fixture-attributes [bytes changes]
  ;; Mutate only a fixture's captured attribute bytes. Never rewrite real SDK
@@ -275,16 +275,16 @@
                  (fn [chunk]
                   (if (= (String/to_charlist "Attr") (elem chunk 0))
                    (tuple (elem chunk 0)
-                    (erlang/term_to_binary
-                     (Enum/reduce changes (erlang/binary_to_term (elem chunk 1))
+                    (ec.data.bytes/term-encode
+                     (Enum/reduce changes (ec.data.bytes/term-decode (elem chunk 1))
                       (fn [entry attrs] (Keyword/put attrs (elem entry 0) (list (elem entry 1)))))))
                    chunk)))
        rebuilt (beam_lib/build_module changed)]
-  (when-not (= :ok (elem rebuilt 0)) (erlang/error :fixture-beam-rebuild-failed))
+  (when-not (= :ok (elem rebuilt 0)) (ec.core.condition/error :fixture-beam-rebuild-failed))
   (elem rebuilt 1)))
 
 (deftest ordinary-sdk-producer-records-executed-expanded-owner-privacy-without-initializer-replay
- (let [namespace (str "privacy.ordinary" (erlang/unique_integer (list :positive)))
+ (let [namespace (str "privacy.ordinary" (ec.runtime.system/unique-id (list :positive)))
        root (str (System/get_env "HOME") "/tmp/" namespace)
        file (str root "/fixture.bl") out (str root "/ebin")
        source (str "(ns " namespace " (:require [proc.server :as ps]))

@@ -1,8 +1,8 @@
-;; Tests for Loom TUI renderer (`ec.surface.targets/render-tui`) and `ec.cli`.
+;; Tests for Loom TUI renderer (`ec.surface.targets/render-tui`) and `ec.dev.cli`.
 (ns cli-loom-test
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]
-            [ec.cli :as cli]))
+            [ec.dev.cli :as cli]))
 
 (defn assert-eq [label expected actual]
   (when (not= expected actual)
@@ -51,21 +51,24 @@
 
 ;; 5. Root help & per-command help via Loom
 (let [root (cli/render-root-help "ec" {:color? false})
+      api  (cli/render-command-help "ec" "api" {:color? false})
       ask  (cli/render-command-help "ec" "ask" {:color? false})
       bad  (cli/render-command-help "ec" "chekc" {:color? false})]
   (assert-true "root has QUICK START" (str/includes? root "QUICK START"))
   (assert-true "root has REPL-FIRST WORKFLOW" (str/includes? root "REPL-FIRST WORKFLOW"))
   (assert-true "root indents lint" (str/includes? root "\n  lint "))
+  (assert-true "api listed" (str/includes? root "\n  api "))
+  (assert-true "api help lists grants" (and (:ok api) (str/includes? (:text api) "grant")))
   (assert-true "ask help ok" (:ok ask))
   (assert-true "ask help has SUBCOMMANDS" (str/includes? (:text ask) "SUBCOMMANDS:"))
   (assert-true "bad cmd fails" (not (:ok bad)))
   (assert-true "bad cmd suggests check" (str/includes? (:error bad) "did you mean: ec check")))
 
-;; 6. JSON schema round-trip via native ec.json/decode
+;; 6. JSON schema round-trip via native ec.data.json/decode
 (let [root-j (cli/render-help-json "ec" "0.1.0" nil)
       ask-j  (cli/render-help-json "ec" "0.1.0" "ask")
-      root-m (ec.json/decode (:text root-j))
-      ask-m  (ec.json/decode (:text ask-j))]
+      root-m (ec.data.json/decode (:text root-j))
+      ask-m  (ec.data.json/decode (:text ask-j))]
   (assert-true "root json ok" (:ok root-j))
   (assert-eq "schema version" 1 (get root-m "schema_version"))
   (assert-eq "command count in json" (count cli/commands) (count (get root-m "commands")))

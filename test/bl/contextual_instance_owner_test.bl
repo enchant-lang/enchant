@@ -54,7 +54,7 @@
  ;; This tests the owner before the production input adapter has been joined.
  (generation/attested-prepared! g)
  (swap! (BeamLisp.Env/fetch_exact! "reload.execution" "prepared") assoc (:cache-key g)
-        {:phase :prepared :owner (erlang/self) :generation g}))
+        {:phase :prepared :owner (ec.runtime.process/self) :generation g}))
 (defn- cleanup! [g]
  ;; Real retirement first. The Source SDK owner forgets its row after cleanup;
  ;; a paired component may additionally hold the same G in its isolated owner.
@@ -71,14 +71,14 @@
    (execution/prepare-instance! g (owned-factory g) (get-in p [:unit :exports]))
    (is (= :preparation-owner-changed (reason #(execution/complete-preparation! key g))))
    (is (= 0 (UnitInstanceObserverFixture/calls)))
-   (is (erlang/== g (execution/initialize-instance! g)))
+   (is (ec.core.compare/equivalent? g (execution/initialize-instance! g)))
    (is (= 1 (UnitInstanceObserverFixture/calls)))
-   (is (erlang/== g (execution/initialize-instance! g)))
+   (is (ec.core.compare/equivalent? g (execution/initialize-instance! g)))
    (is (= 1 (UnitInstanceObserverFixture/calls)))
    (is (= :unready-prepared-generation (reason #(execution/invoke-instance-entry! g))))
    (execution/complete-preparation! key g)
    (let [token (execution/invoke-instance-entry! g)]
-    (is (erlang/is_integer token))
+    (is (ec.core.type/integer? token))
     (is (= token (execution/invoke-instance-entry! g))))
    (is (= 42 (execution/invoke-instance-binding! g answer [2])))
    (is (= :unsealed-entrypoint (reason #(execution/invoke-instance-binding! g "owner.unit/answer" [2]))))
@@ -86,7 +86,7 @@
    (is (= 1 (UnitInstanceObserverFixture/calls)))
    (is (= :unit_factory_already_entered
           (reason #(generation/with! g (fn [] (BeamLisp.Env/invoke_generation_factory! (owned-factory g)))))))
-   (is (= :unadmitted_unit_factory (reason #(erlang/apply module :__bl_unit__ (list)))))
+   (is (= :unadmitted_unit_factory (reason #(ec.runtime.invoke/apply module :__bl_unit__ (list)))))
    (is (= :unsealed-entrypoint (reason #(generation/invoke! g "owner.shell/__bl_unit__" []))))
    (is (= 1 (UnitInstanceObserverFixture/calls)))
    (is (not (contains? g :instance)))
@@ -122,7 +122,7 @@
     (is (= 1 (UnitInstanceObserverFixture/calls)))
     (is (= :instance-initialization-failed (reason #(execution/initialize-instance! g))))
     (execution/abandon-preparation! key)
-    (is (erlang/== g (execution/attested-prepared! g true)))
+    (is (ec.core.compare/equivalent? g (execution/attested-prepared! g true)))
     (is (= :instance-initialization-failed (reason #(execution/cached-preparation key))))
     (is (= :preparation-owner-changed (reason #(execution/complete-preparation! key g))))
     (is (= :unready-prepared-generation (reason #(execution/with! g (fn [] :early)))))
@@ -144,17 +144,17 @@
 
 (deftest competing-initialization-refuses-before-entry-and-user-code-holds-no-module-lock
  (doseq [[mode module] [[:normal :Elixir.OwnerFactoryConcurrent] [:closing :Elixir.OwnerFactoryClosing]]]
- (let [p (factory! module :normal) parent (erlang/self)]
+ (let [p (factory! module :normal) parent (ec.runtime.process/self)]
   (UnitInstanceObserverFixture/reset! parent)
-  (let [worker (erlang/spawn
+  (let [worker (ec.runtime.process/start
                 (fn []
                  (let [g (graph (str "concurrent-" mode) module true)]
                   (try
                    (reopen! g) (execution/prepare-instance! g (owned-factory g) (get-in p [:unit :exports]))
-                   (erlang/send parent (tuple :preparing-graph g))
+                   (ec.runtime.process/send parent (tuple :preparing-graph g))
                    (execution/initialize-instance! g)
                    (let [completed (reason #(execution/complete-preparation! (:cache-key g) g))]
-                    (erlang/send parent (tuple :instance-ready
+                    (ec.runtime.process/send parent (tuple :instance-ready
                       (if (= mode :normal)
                        (execution/invoke-instance-binding! g (reference p 'answer) [2]) completed))))
                    (finally (cleanup! g))))))
@@ -170,7 +170,7 @@
      (is (= :unlocked (BeamLisp.Env/with_module_locks (to-list (:modules g)) (fn [] :unlocked))))
      (when (= mode :closing)
       (is (= false (BeamLisp.Env/retire_module! (owned-factory g)))))
-     (erlang/send worker :finish-factory)
+     (ec.runtime.process/send worker :finish-factory)
      (is (= (if (= mode :normal) 42 :execution_graph_closed)
             (receive [:instance-ready result] result (after 15000 :timeout))))
      (is (= :normal (receive [:DOWN seen :process pid result] :when (and (= seen watch) (= pid worker)) result
@@ -178,10 +178,10 @@
      (is (= 1 (UnitInstanceObserverFixture/calls))))
     (finally
      (when (Process/alive? worker)
-      (erlang/send worker :finish-factory)
+      (ec.runtime.process/send worker :finish-factory)
       (receive [:DOWN seen :process pid _] :when (and (= seen watch) (= pid worker)) :down
        (after 15000
-        (erlang/exit worker :kill)
+        (ec.runtime.process/exit worker :kill)
         (receive [:DOWN seen :process pid _] :when (and (= seen watch) (= pid worker)) :down
          (after 5000 (throw :fixture-worker-did-not-stop))))))
      (Process/demonitor watch (list :flush))

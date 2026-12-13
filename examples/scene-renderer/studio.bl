@@ -21,7 +21,7 @@
 ;; Hash complete bytes through explicit leaf hashes, never a bounded printer.
 (def code-id (digest (interop/->json
   {:sources (mapv (fn [[path bytes]] [path (digest bytes)]) captured)
-   :fonts font-hashes :backend (erlang/element 1 backend)})))
+   :fonts font-hashes :backend (ec.core.tuple/element-at-1 1 backend)})))
 (def snapshot (str out "/code-" code-id))
 (File/mkdir_p! snapshot)
 (doseq [[path bytes] captured] (File/write! (str snapshot "/" (replace-str path "/" "__")) bytes))
@@ -43,7 +43,7 @@
           {:id id :title title :body body})) cards)}))
 (defn command! [args]
   (let [result (System/cmd "python3" (to-list args) (list (tuple :stderr_to_stdout true)))]
-    (when (not= 0 (erlang/element 2 result)) (scene/fail "Graphics worker failed" {:diagnostic (erlang/element 1 result)}))))
+    (when (not= 0 (ec.core.tuple/element-at-1 2 result)) (scene/fail "Graphics worker failed" {:diagnostic (ec.core.tuple/element-at-1 1 result)}))))
 (defn render-request [state request]
   (let [config (config-from-json (get request "config"))
         k (get request "frame")
@@ -63,7 +63,7 @@
       (File/write! (str dir "/config.json") (interop/->json config))
       (File/write! (str dir "/provenance.json")
         (interop/->json {:code-id code-id :sources (mapv (fn [[p bytes]] {:path p :sha256 (digest bytes)}) captured)
-                        :fonts font-hashes :shaping (:shaping prepared) :backend (erlang/element 1 backend)
+                        :fonts font-hashes :shaping (:shaping prepared) :backend (ec.core.tuple/element-at-1 1 backend)
                         :logical [1080 1080] :preview [540 540] :quality "cached paper tile v1"}))
       (File/write! (str out "/manifest.json.tmp")
         (interop/->json {:revision revision :code-id code-id :frames 144 :fps [24 1] :duration 6 :width 1080 :height 1080}))
@@ -75,9 +75,9 @@
 (def jobs (ets/new :postcard_exports (list :set :public)))
 (defn job [revision]
   (let [found (ets/lookup jobs revision)]
-    (when (seq found) (erlang/element 2 (first found)))))
+    (when (seq found) (ec.core.tuple/element-at-1 2 (first found)))))
 (def export-context {:out out :snapshot snapshot :font-dir font-dir :renderer renderer :code-id code-id
-                     :backend (erlang/element 1 backend) :jobs jobs
+                     :backend (ec.core.tuple/element-at-1 1 backend) :jobs jobs
                      :source-hashes (mapv (fn [[p bytes]] {:path p :sha256 (digest bytes)}) captured)
                      :font-hashes font-hashes})
 ;; A retained worker owns one physical export, independently of preview work.
@@ -105,7 +105,7 @@
       (not (ets/insert_new gate (tuple :export true))) {:ok false :busy true :diagnostic "An export is already running"}
       :else (do
         (export/status! export-context revision {:state "queued" :frames 144 :completed 0})
-        (erlang/send (task/pid exporter) [:export (:prepared state) revision])
+        (ec.runtime.process/send (task/pid exporter) [:export (:prepared state) revision])
         {:ok true :job (dissoc (job revision) :path)}))))
 (def owner
   (task/async (fn []
@@ -116,13 +116,13 @@
                            (catch error [state {:ok false :revision (:revision state) :diagnostic (str (ex-message error)
                              (when (:diagnostic (ex-data error)) (str "\n" (:diagnostic (ex-data error)))))}]))]
             (ets/delete gate :render)
-            (erlang/send caller [ref (second result)])
+            (ec.runtime.process/send caller [ref (second result)])
             (recur (first result)))
         [:export caller ref request]
           (let [response (try (admit-export state request)
                           (catch error {:ok false :diagnostic (ex-message error)}))]
             (ets/delete gate :render)
-            (erlang/send caller [ref response])
+            (ec.runtime.process/send caller [ref response])
             (recur state))
         :stop nil)))))
 (defn route-request [conn operation]
@@ -136,14 +136,14 @@
         (if (:error decoded)
           (do (ets/delete gate :render)
               (web/json c 400 {:ok false :diagnostic (:error decoded)}))
-          (let [ref (erlang/make_ref)]
+          (let [ref (ec.runtime.process/make-ref)]
             ;; After send, only the owner releases admission. A timed-out HTTP
             ;; wait or disconnected client does not cancel physical graphics work.
-            (erlang/send (task/pid owner) [operation (erlang/self) ref (:request decoded)])
+            (ec.runtime.process/send (task/pid owner) [operation (ec.runtime.process/self) ref (:request decoded)])
             (receive [ref response] (web/json c response)
               (after 30000 (web/json c 503 {:ok false :diagnostic "Render is still running; retain the previous frame"})))))))))
 (defn requested-job [conn]
-  (let [params (erlang/apply (erlang/binary_to_atom "Elixir.URI") :decode_query (list (web/query conn)))
+  (let [params (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.URI") :decode_query (list (web/query conn)))
         revision (get params "revision")]
     (when (string? revision) (job revision))))
 (defn router [conn]

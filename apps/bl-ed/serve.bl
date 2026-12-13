@@ -29,7 +29,7 @@
 
 (def root (Path/expand (or (System/get_env "BLED_ROOT") ".")))
 (def web-dir (Path/expand "apps/bl-ed/web"))
-(def port (let [s (System/get_env "BLED_PORT")] (if (blank? s) 8790 (erlang/binary_to_integer s))))
+(def port (let [s (System/get_env "BLED_PORT")] (if (blank? s) 8790 (ec.data.convert/parse-integer s))))
 
 (defn- doc-path?
   "Is `p` a .bl.org/.bl.md file inside `root` (after resolving `..`)?"
@@ -145,6 +145,6 @@
       (= m "GET") (static conn (subs p 1))
       :else (w/text conn 405 "method not allowed"))))
 
-(w/serve {:port port :plug router :ip (erlang/list_to_tuple (list 127 0 0 1))})
+(w/serve {:port port :plug router :ip (ec.core.tuple/from-list (list 127 0 0 1))})
 (println (str "bl-ed: http://127.0.0.1:" port "/   (documents under " root ")"))
 (receive (_ nil))

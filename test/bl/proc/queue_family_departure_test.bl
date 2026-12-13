@@ -19,8 +19,8 @@
   (receive [:DOWN seen :process child _] :when (and (= seen ref) (= child pid)) true (after 10000 false))))
 
 (deftest stale-index-does-not-authorize-replacing-an-actual-living-family-actor
- (let [path (str (System/get_env "HOME") "/tmp/family-departure-" (erlang/unique_integer (list :positive)))
-       application (str "family-departure-" (erlang/unique_integer (list :positive)))
+ (let [path (str (System/get_env "HOME") "/tmp/family-departure-" (ec.runtime.system/unique-id (list :positive)))
+       application (str "family-departure-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph application path) mirror (d/connect []) actor (start! graph mirror)]
   (try
    (is (File/exists? path))

@@ -111,7 +111,7 @@
 (def POS-DROPPED 12)
 (def POS-WORKERS 15)
 
-(defn- ets [verb args] (erlang/apply :ets verb (to-list args)))
+(defn- ets [verb args] (ec.runtime.invoke/apply :ets verb (to-list args)))
 
 (defn ensure-table!
   "Make the read model exist, with an owner and an heir that outlive every
@@ -165,7 +165,7 @@
 
 (defn- row-map [t]
   (let [m (reduce (fn [acc i]
-                    (assoc acc (nth ROW-KEYS (dec i)) (erlang/element i t)))
+                    (assoc acc (nth ROW-KEYS (dec i)) (ec.core.tuple/element-at-1 i t)))
                   {}
                   (range 1 (+ 1 (count ROW-KEYS))))]
     (assoc m :workers (vec (to-list (:workers m))))))
@@ -197,8 +197,8 @@
    than written into the row — a row claiming `:dead` would be a second and
    staler answer to a question `:erlang.is_process_alive` already answers."
   [pid]
-  (if (and (some? pid) (erlang/is_process_alive pid))
-    (let [info (erlang/process_info pid (list :status :message_queue_len))]
+  (if (and (some? pid) (ec.runtime.process/alive? pid))
+    (let [info (ec.runtime.process/info pid (list :status :message_queue_len))]
       {:alive true
        :state (name (second (nth info 0)))
        :message_queue_len (second (nth info 1))})
@@ -261,7 +261,7 @@
    and it stops: its facts are in the row, where a reader keeps finding them."
   [st]
   (if (and (:done? st) (some? (:sub st)) (empty? (:buf st)) (not (:finished? st)))
-    (do (erlang/send (:sub st) [:done])
+    (do (ec.runtime.process/send (:sub st) [:done])
         (assoc st :finished? true))
     st))
 
@@ -292,7 +292,7 @@
               n (count outs)
               st2 (collect-release st k)]
           (when (> n 0)
-            (erlang/send sub [:events outs])
+            (ec.runtime.process/send sub [:events outs])
             (when (:out? cfg) (bump! key POS-OUT n))
             (when (:batch? cfg) (bump! key POS-BATCHES n)))
           ;; every entry released, whether it emitted or not — the worker's call
@@ -379,15 +379,15 @@
    and the pid stays in the row for a reader to find dead."
   [cfg]
   (fn [ev]
-    (erlang/send (:collect cfg) [:in (erlang/self) ((:weigh cfg) ev)])
+    (ec.runtime.process/send (:collect cfg) [:in (ec.runtime.process/self) ((:weigh cfg) ev)])
     (let [outcome (try {:ok ((:fn cfg) ev)} (catch e {:err (diag/safe-error e)}))]
       (if (contains? outcome :err)
         (do
           (bump! (:key cfg) POS-ERRORS 1)
           (diag/emit! :proc.pipeline/failed (:err outcome))
-          (erlang/send (:collect cfg) [:abort])
+          (ec.runtime.process/send (:collect cfg) [:abort])
           (if (= :requeue (:on-error cfg))
-            (do (erlang/send @(:dist cfg) [:events [ev]]) :requeued)
+            (do (ec.runtime.process/send @(:dist cfg) [:events [ev]]) :requeued)
             (throw (ex-info "pipeline stage failed" (:err outcome)))))
         (call (:collect cfg) [:out (:ok outcome)] :infinity)))))
 
@@ -411,8 +411,8 @@
                (worker-fn cfg2)
                {:concurrency (:concurrency cfg2) :batch 1
                 :on-down (fn [notice]
-                           (erlang/send collect [:lost (count (:lost notice))]))
-                :on-done (fn [] (erlang/send collect [:up-done]))})
+                           (ec.runtime.process/send collect [:lost (count (:lost notice))]))
+                :on-done (fn [] (ec.runtime.process/send collect [:up-done]))})
         dist (:pid distribution)]
     (reset! dist* dist)
     {:in dist :out collect :pids [collect dist] :workers (:workers distribution)}))
@@ -449,7 +449,7 @@
       (throw (ex-info (str "pipeline: (from …) evaluated to nothing — a source is"
                            " a seq, a fn returning one, or a flow stream (a pid)")
                       {}))
-    (erlang/is_pid src) src
+    (ec.runtime.process/process? src) src
     (fn? src) (flow/from-seq (src))
     :else (flow/from-seq src)))
 
@@ -483,7 +483,7 @@
         producer (source-producer source)]
     (loop [rest (vec nodes)
            up producer
-           pids (if (erlang/is_pid source) [] [producer])
+           pids (if (ec.runtime.process/process? source) [] [producer])
            dists []
            workers []]
       (if (empty? rest)
@@ -571,9 +571,9 @@
   [topo]
   (when (some? topo)
     (doseq [w (:workers topo)]
-      (when (erlang/is_process_alive w) (erlang/exit w :kill)))
+      (when (ec.runtime.process/alive? w) (ec.runtime.process/exit w :kill)))
     (doseq [p (:pids topo)]
-      (when (and (some? p) (erlang/is_process_alive p)) (erlang/exit p :kill)))
+      (when (and (some? p) (ec.runtime.process/alive? p)) (ec.runtime.process/exit p :kill)))
     (swap! topologies dissoc (:name topo))
     :ok))
 
@@ -629,7 +629,7 @@
   opts)
 
 (defn- positive-int [where entry v what]
-  (when-not (and (erlang/is_integer v) (> v 0))
+  (when-not (and (ec.core.type/integer? v) (> v 0))
     (refuse! where entry (str what " — got " (pr-str v))))
   v)
 

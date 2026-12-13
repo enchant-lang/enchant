@@ -17,7 +17,7 @@
                       (schema/definition-datoms 500 definition)) facts)]
   (s/-put st l/TX-KEY (+ l/FIRST-TX 19)) (s/-put st l/ENTITY-KEY 2000)
   (doseq [d ds]
-   (fj/commit-raw! st (mapv (fn [idx] [:put (l/key-for 1 idx d) (erlang/term_to_binary d)])
+   (fj/commit-raw! st (mapv (fn [idx] [:put (l/key-for 1 idx d) (ec.data.bytes/term-encode d)])
                           (index/indexes-for sch (get d 1))))) st))
 (defn copied! [source target]
  (let [job (reindex/begin! source target bound)]

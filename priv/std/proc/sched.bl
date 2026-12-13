@@ -221,7 +221,7 @@
   "An hour/minute pair a clock can show: 0–23 and 0–59. A `daily` of 25:00 is
    not a late night, it is a schedule that never fires."
   [hh mm]
-  (and (erlang/is_integer hh) (erlang/is_integer mm)
+  (and (ec.core.type/integer? hh) (ec.core.type/integer? mm)
        (>= hh 0) (<= hh 23) (>= mm 0) (<= mm 59)))
 
 (defn advance
@@ -242,8 +242,8 @@
   [ms f]
   (if (or (nil? f) (not (> f 0)))
     ms
-    (let [u (- (erlang/apply :rand :uniform (list)) 0.5)
-          v (erlang/round (* ms (+ 1 (* 2 f u))))]
+    (let [u (- (ec.runtime.invoke/apply :rand :uniform (list)) 0.5)
+          v (ec.core.number/round (* ms (+ 1 (* 2 f u))))]
       (if (< v 1) 1 v))))
 
 (defn missed-count
@@ -415,9 +415,9 @@
    reads at. `:persistent_term` because the read is lock-free and answers the same
    value from every process, including one that has never called this before."
   []
-  (or (erlang/apply :persistent_term :get (list CONN-KEY nil))
+  (or (ec.runtime.invoke/apply :persistent_term :get (list CONN-KEY nil))
       (let [c (datom/connect-with (store) SCHEMA)]
-        (erlang/apply :persistent_term :put (list CONN-KEY c))
+        (ec.runtime.invoke/apply :persistent_term :put (list CONN-KEY c))
         c)))
 
 (defn store-live?
@@ -477,14 +477,14 @@
    scheduler-free node — nothing else had ever registered `:bl-sched/lone` — and
    the same server without the option registers exactly once."
   []
-  (let [info (erlang/process_info (erlang/self) :registered_name)]
+  (let [info (ec.runtime.process/info (ec.runtime.process/self) :registered_name)]
     ;; Two shapes, both observed: a 2-tuple `{:registered_name, name}` for a
     ;; registered process, and an EMPTY list for an unnamed one. `element/2` on
     ;; the empty case is a `badarg`, which would replace a good message with a
     ;; worse one — the exact failure this function exists to remove.
-    (when (and (seq info) (= 2 (erlang/tuple_size info)))
-      (let [nm (erlang/element 2 info)]
-        (when (erlang/is_atom nm) nm)))))
+    (when (and (seq info) (= 2 (ec.core.tuple/size info)))
+      (let [nm (ec.core.tuple/element-at-1 2 info)]
+        (when (ec.core.type/atom? nm) nm)))))
 
 (defn announce!
   "Register this process under its declaration's name.
@@ -531,7 +531,7 @@
     ;; operation — and the raw `badarg` that resulted named neither the server
     ;; nor the holder.)
     (try
-      (erlang/register nm (erlang/self))
+      (ec.runtime.process/register nm (ec.runtime.process/self))
       (catch e
         (throw (ex-info (str "proc.sched: the name " nm " for " srv " is taken ("
                              (Process/whereis nm) ") — two schedulers for one"
@@ -732,7 +732,7 @@
        (let [d (- due (clock))
              d (if (< d 1) 1 d)]
          (tick/tick-arm d {:name :sched})
-         (erlang/put :bl-sched/armed-at due)
+         (ec.runtime.process/pdict-put :bl-sched/armed-at due)
          d)))))
 
 ;; ── the run ─────────────────────────────────────────────────────────────
@@ -810,7 +810,7 @@
    `{:id :due :occurrence}`, where the occurrence is the key to be idempotent
    on."
   [nm]
-  (let [parts (to-list (erlang/apply :string :split (list nm "/" :all)))]
+  (let [parts (to-list (ec.runtime.invoke/apply :string :split (list nm "/" :all)))]
     (when (not= 2 (count parts))
       (throw (ex-info (str "sched: \"" nm "\" is not a verb — write"
                            " \"namespace/verb\", as in \"bl.cache/prune\"")
@@ -944,7 +944,7 @@
     (when (some? d)
       (let [delay (- d now)]
         (tick/tick-arm (if (< delay 1) 1 delay) {:name :sched})
-        (erlang/put :bl-sched/armed-at d)))))
+        (ec.runtime.process/pdict-put :bl-sched/armed-at d)))))
 
 (defn summary
   "Every schedule, its rule, its policy, where it stands, and how long until it
@@ -1002,7 +1002,7 @@
 (defn armed-at
   "The epoch-ms the single sched wake is armed for in THIS process, or nil."
   []
-  (let [v (erlang/get :bl-sched/armed-at)]
+  (let [v (ec.runtime.process/pdict-get :bl-sched/armed-at)]
     (when-not (= :undefined v) v)))
 
 (defn rearm
@@ -1014,7 +1014,7 @@
         armed (armed-at)]
     (cond
       (= due armed) st
-      (nil? due) (do (tick/tick-cancel :sched) (erlang/erase :bl-sched/armed-at) st)
+      (nil? due) (do (tick/tick-cancel :sched) (ec.runtime.process/clear-local :bl-sched/armed-at) st)
       :else (do (arm st) st))))
 
 (defn persist-declared!
@@ -1211,7 +1211,7 @@
              (if (proc.tick/tick-current? ~tick-name n#)
                (let [clk# (:clock st#)
                      now# (clk#)
-                     _# (erlang/erase :bl-sched/armed-at)
+                     _# (ec.runtime.process/clear-local :bl-sched/armed-at)
                      st2# (proc.sched/persist-declared!
                             (assoc st# :schedules
                                    (proc.sched/fire! (:schedules st#) now#)))]

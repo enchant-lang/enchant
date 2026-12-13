@@ -44,7 +44,7 @@
       before (BeamLisp.Env/capture)
       result (build/produce! {:sources sources :root root :out destination :jobs 2 :sdk-artifacts? true :log println})]
  (assert (= before (BeamLisp.Env/capture)))
- (File/write! (Path/join output "all-result.term") (erlang/term_to_binary result))
+ (File/write! (Path/join output "all-result.term") (ec.data.bytes/term-encode result))
  (doseq [error (:errors result)] (println "SDK-ALL-ERROR" error))
  (assert (= [] (:errors result)))
  (let [ebin (Path/join (Path/dirname root) "ebin")

@@ -7,12 +7,12 @@
 
 (defn- capture [f]
   (let [prev (Process/group_leader)
-        dev (erlang/element 2 (StringIO/open ""))]
-    (Process/group_leader (erlang/self) dev)
-    (let [r (try (f) (finally (Process/group_leader (erlang/self) prev)))]
-      (list r (erlang/element 2 (StringIO/contents dev))))))
+        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+    (Process/group_leader (ec.runtime.process/self) dev)
+    (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
+      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
 
-(defn- name-for [] (str "t_gw_" (erlang/unique_integer (list :positive))))
+(defn- name-for [] (str "t_gw_" (ec.runtime.system/unique-id (list :positive))))
 
 ; ── the unit it would install ─────────────────────────────────────────
 
@@ -38,10 +38,10 @@
     ;; the gateway is its own foreground process (vm.gateway/run blocks); spawn
     ;; one on an ephemeral port, then query it through bl.gateway as a verb would.
     (spawn (fn [] (vm.gateway/run {:port 0})))
-    (erlang/apply :timer :sleep (list 800))
+    (ec.runtime.invoke/apply :timer :sleep (list 800))
     (let [our-port (vm.gateway/port)]
       (try
-        (is (erlang/is_integer our-port) "the gateway is up on an ephemeral port")
+        (is (ec.core.type/integer? our-port) "the gateway is up on an ephemeral port")
         (let [[code out] (capture (fn [] (gw/status nil nil)))]
           (is (= 0 code))
           (is (includes? out "bl gateway on"))

@@ -10,7 +10,7 @@
        candidate (assoc (native-spec) :version 2 :digest "unsupported-candidate"
                     :migrate-state (fn [value] (swap! calls inc) value)
                     :upcast (fn [value] value))
-       ticket (erlang/make_ref) before (ev/status owner)]
+       ticket (ec.runtime.process/make-ref) before (ev/status owner)]
   (try
    (doseq [operation [#(ev/upgrade! owner 1 candidate) #(ev/rehearse! owner 1 candidate)
                       #(ev/prepare-upgrade! owner 1 candidate) #(ev/commit-upgrade! owner ticket)

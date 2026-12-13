@@ -1,0 +1,312 @@
+; datom/store_ets.bl — the Store port, filled by ETS `:ordered_set`.
+;
+; ── What this is for ──────────────────────────────────────────────────
+;
+; This is the substrate the database is DEVELOPED against. Hobbes is the
+; eventual production target (PLAN-033 wave 6), but it is pre-alpha with
+; no public API, so making it a prerequisite would put a churning
+; dependency on the critical path of every wave. Instead: build the whole
+; database on ETS, prove it with the conformance suite, then fill the same
+; five methods with Hobbes and run the SAME suite unchanged.
+;
+; ── Why `:ordered_set` specifically ───────────────────────────────────
+;
+; `:set` is a hash table — O(1) lookup, no ordering, no ranges. An EAV
+; index needs ordered range scans (see datom/store.bl), so the table type
+; is load-bearing, not a preference. `:ordered_set` gives O(log n) lookup
+; and, critically, `:ets.next/2` — a cursor that walks keys in term order
+; from an arbitrary starting point. That cursor is what `-range` is built
+; from, and it is why a range scan costs the size of its RESULT rather
+; than the size of the table.
+;
+; ── The honest limitation: atomicity ──────────────────────────────────
+;
+; ETS has no transactions. `-commit` here applies its operations in a
+; single `:ets.insert` call where it can (insert of a LIST of tuples is
+; atomic per the ETS docs) but a mixed put/delete batch is NOT atomic:
+; a process killed mid-batch can leave some operations applied.
+;
+; That is stated loudly rather than papered over, because a torn index is
+; a corrupt database. For the development substrate this is acceptable —
+; single test process, no concurrent writers, no crash recovery story.
+; It is ALSO the single strongest argument for Hobbes: strict
+; serializability is exactly the property this impl cannot provide, and
+; the layers above are written against the protocol's promise, not this
+; impl's shortcut.
+
+(ns datom.store-ets
+  (:require [datom.store] [datom.blob] [datom.blob-ets] [data.bounded-cache :as cache] [datom.store-admission :as admission] [datom.store-opening :as opening]))
+
+(defrecord EtsStore [table])
+
+(defn- __allocate-native! [nm]
+ (opening/assert-producer! :ets nm)
+ (->EtsStore (ets/new nm (to-list [:ordered_set :public]))))
+
+(defn open
+  "Open a fresh ETS-backed store.
+
+   The table is `:ordered_set` (ordering is required — see above) and
+   `:public` so any process can read it; ownership stays with the
+   creating process, so the table dies when that process does. For a
+   development substrate that lifetime is a feature: no cleanup, no
+   leaks between test runs."
+  ;; Unnamed tables already have unique native TIDs. A fresh name atom would
+  ;; remain forever after close, eventually exhausting a long-running VM.
+  ([] (open :datom_store))
+  ([nm] (admission/check! nil)
+   (if (opening/managed?) (opening/allocate! :ets nm) (__allocate-native! nm))))
+
+(defn adopt
+  "Wrap a table that ALREADY EXISTS, whose lifetime someone else owns.
+
+   `open` creates and owns; `adopt` takes what it is given. The difference is
+   who answers 'when does this die?' — and therefore which failure you get. A
+   table from `open` dies with the process that called it, which is fine for a
+   test and wrong for anything shared: the first caller owns the store and takes
+   it to the grave, and the next caller finds an empty one. Adopt instead when
+   the table is PROTECTED — a `proc/table` hold, which gives it an owner that
+   outlives its users and an heir that catches it if that owner dies.
+
+   The store is a value over the table; it holds no ownership of its own."
+  [tid] (->EtsStore tid))
+
+(defn close
+  "Delete the backing table. Idempotent: a table already gone is left gone."
+  [store]
+  (if (= :undefined (ets/info (:table store)))
+    nil
+    (ets/delete (:table store)))
+  (opening/confirm-ets-closed! store)
+  nil)
+
+;; The table lives exactly as long as the process that called `open` did, so a
+;; handle that outlives its owner is the ordinary way this store is misused: a
+;; memo, a closure, a daemon worker that restarted. `:ets/info` answers
+;; `:undefined` once the table is gone, so the check is one call and never
+;; raises.
+(extend-protocol datom.store/Alive?
+  EtsStore
+  (-alive? [store]
+    (not= :undefined (ets/info (:table store)))))
+
+;; ── internals ───────────────────────────────────────────────────────
+;;
+;; Every Erlang boundary needs a vector→list conversion: `:ets` speaks
+;; tuples and lists, beam-lisp speaks vectors. These two helpers are the
+;; only places that translation happens, so the protocol impl below reads
+;; as plain data code.
+
+(defn- ->tuple
+  "A beam-lisp `[k v]` pair as the `{k, v}` tuple ETS stores."
+  [k v]
+  (ec.core.tuple/from-list (to-list [k v])))
+
+(defn- tuple->entry
+  "An ETS `{k, v}` tuple back as a beam-lisp `[k v]` vector."
+  [t]
+  [(ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t)])
+
+(def ^:private END-OF-TABLE
+  ; ETS signals exhaustion with the atom `$end_of_table`. Now spelled as the
+  ; quoted keyword literal it is (BUG-004 fixed: the reader reads `:"..."` as
+  ; one keyword). `$` is not a legal bare-symbol char, so the quotes are
+  ; required.
+  :"$end_of_table")
+
+(defn- end-of-table?
+  "Whether an ETS cursor position is the exhaustion sentinel.
+
+   Naming it once matters: calling `:ets.next` WITH that sentinel raises
+   `not a key that exists in the table`, so every cursor step must test
+   for it first. (Observed as a crash on the empty-table range scan —
+   `ets/first` returns the sentinel, which was then handed straight to
+   `ets/next`.)"
+  [k]
+  (= k END-OF-TABLE))
+
+(extend-protocol datom.store/OrderedPageScan
+  EtsStore
+  (-ordered-page [s lo after hi limit direction max-bytes]
+    (let [table (:table s) descending? (= direction :desc)
+          ;; Keep the native operation inside the actual SDK callback. A raw
+          ;; ETS function value is correctly refused by Source invocation.
+          step (fn [key] (if descending? (ets/prev table key) (ets/next table key)))
+          bound (if descending? hi lo)
+          start (if (some? after) (step after)
+                  (if (some? bound)
+                    (if (seq (ets/lookup table bound)) bound (step bound))
+                    (if descending? (ets/last table) (ets/first table))))
+          inside? (fn [k]
+                    (and (not (end-of-table? k))
+                         (or (nil? lo) (not (ec.core.compare/< k lo)))
+                         (or (nil? hi) (not (ec.core.compare/> k hi)))))]
+      (loop [k start out [] last nil bytes 0]
+        (if (or (= limit (count out)) (not (inside? k)))
+          {:datoms out :last last :bytes bytes :end? (not (inside? k))}
+          (let [entry (first (ets/lookup table k)) weight (cache/footprint entry)]
+            (cond
+              (nil? weight) {:refused :opaque-value :datoms [] :last last :bytes bytes}
+              (> (+ bytes weight) max-bytes)
+                {:datoms out :last last :bytes bytes :end? false :byte-limited? true}
+              :else (recur (step k) (conj out (ec.core.tuple/element-at-1 2 entry)) k (+ bytes weight)))))))))
+
+(defn- walk-from
+  "Ascending `[k v]` entries starting at ETS key `k`, up to `stop`
+   inclusive, accumulated in reverse.
+
+   Uses `:ets.next/2` as a cursor rather than `tab2list` + filter: the
+   cursor stops as soon as the upper bound is passed, so a scan of ten
+   keys in a million-row table touches ten keys. That difference is the
+   entire reason an index is faster than a scan.
+
+   The per-key tests are host comparisons (`=:=`, `=/=`), not core `=`/`some?`/
+   `empty?`: those cost ~170 reductions a call here and this runs once per
+   scanned key (a full scan was 1 240 reductions a datom)."
+  [table k stop acc]
+  (if (ec.core.compare/= k END-OF-TABLE)
+    (lists/reverse acc)
+    ; The bound test MUST use the same order the cursor walks in. ETS
+    ; `:ordered_set` uses ERLANG term order; beam-lisp's `compare` uses
+    ; CLOJURE order, and the two disagree (Erlang: atoms before binaries;
+    ; Clojure: strings before keywords). Testing with `compare` made a
+    ; scan stop early and silently drop valid entries — a range that
+    ; returns a SUBSET is worse than one that returns a superset, because
+    ; no filter above can recover the missing rows.
+    (if (and (ec.core.compare/not= stop nil) (ec.core.compare/> k stop))
+      (lists/reverse acc)
+      (let [hit (ets/lookup table k)]
+        (recur table
+               (ets/next table k)
+               stop
+               (if (ec.core.compare/= hit '())
+                 acc
+                 (let [t (ec.core.seq/first hit)] (cons [(ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t)] acc))))))))
+
+(defn- start-key
+  "The ETS key a scan should begin at.
+
+   `nil` start means unbounded below, so begin at the table's first key.
+   Otherwise begin at `start` itself when present, or at the next key
+   after it — `:ets.next` skips a key that does not exist, which is
+   exactly the semantics an inclusive lower bound wants.
+
+   Guards the sentinel on BOTH paths: an empty table has no first key,
+   and a `start` past the last key has no successor."
+  [table start]
+  (if (nil? start)
+    (ets/first table)
+    (if (empty? (ets/lookup table start))
+      (if (end-of-table? start) start (ets/next table start))
+      start)))
+
+(extend-type EtsStore datom.store/Store
+  (-get [store k]
+    (let [hit (ets/lookup (:table store) k)]
+      (if (empty? hit) nil (ec.core.tuple/element-at-1 2 (first hit)))))
+
+  (-range [store start stop]
+    (walk-from (:table store) (start-key (:table store) start) stop '()))
+
+  (-put [store k v]
+    (ets/insert (:table store) (->tuple k v))
+    store)
+
+  (-delete [store k]
+    (ets/delete (:table store) k)
+    store)
+
+  (-update [store k f]
+    ; ETS gives no general CAS, but it DOES give an atomic increment
+    ; (`update_counter`) — which is not general enough for an arbitrary
+    ; `f`. So this is a plain read-modify-write, and it is atomic ONLY
+    ; because the development substrate has a single writer.
+    ;
+    ; Stated plainly rather than hidden: this is the weakest method in
+    ; this implementation, and it is precisely the guarantee Hobbes's
+    ; strictly-serializable transactions provide for real. The layer
+    ; above must therefore ALSO funnel writes through one process per
+    ; database (which wave 2 does), so correctness does not rest on this
+    ; method being more than it is.
+    (let [current (let [hit (ets/lookup (:table store) k)]
+                    (if (empty? hit) nil (ec.core.tuple/element-at-1 2 (first hit))))
+          updated (f current)]
+      (ets/insert (:table store) (->tuple k updated))
+      [store updated]))
+
+  (-commit [store ops]
+    ; Operations apply IN ORDER.
+    ;
+    ; An earlier version grouped all puts into one `:ets.insert` and ran
+    ; the deletes afterwards. That is faster, and wrong: a batch of
+    ; `[[:delete "k"] [:put "k" 2]]` — exactly what a transaction emits
+    ; when it retracts and re-asserts a datom in one go — ended with "k"
+    ; ABSENT, because the grouped delete ran last. The value was lost
+    ; silently.
+    ;
+    ; Batching is a performance property; order is a correctness one, so
+    ; correctness wins. (A future optimisation may batch CONTIGUOUS runs
+    ; of puts, which preserves order.)
+    ;
+    ; Atomicity remains the documented gap: ETS has no transactions, so a
+    ; process killed mid-batch leaves it half-applied. That is the
+    ; property Hobbes exists to provide.
+    ;; Validate the complete batch before the first volatile write.
+    (doseq [op (mapv datom.store/checked-op ops)]
+      (if (= (get op 0) :put)
+        (ets/insert (:table store) (->tuple (get op 1) (get op 2)))
+        (ets/delete (:table store) (get op 1))))
+    store))
+
+;; N prefixes in one call. An ETS walk is a local call, so "one request" is
+;; literal here — N contiguous walks over the same table — and the datoms
+;; come back in key order per prefix, prefixes in the order given (sorted by
+;; the index layer).
+(extend-protocol datom.store/MultiScan
+  EtsStore
+  (-scan-prefixes [store bounds]
+    (reduce (fn [acc b]
+              (reduce (fn [a entry] (conj a (get entry 1)))
+                      acc
+                      (walk-from (:table store) (start-key (:table store) (get b 0)) (get b 1) '())))
+            []
+            bounds)))
+
+;; A bounded KEY count, over the same cursor the reads use. An ETS walk is a
+;; local call, so this is `min(range, limit)` cursor steps with no lookup and no
+;; value fetched — no datom is built, which is what makes the semi-join gate's
+;; probe cheap enough to ask per clause.
+;;
+;; The loop stops WITH the `limit`-th key, without stepping past it: `:capped`
+;; is "the range holds at least `limit` keys", which is exactly the question the
+;; gate asks, and a range holding EXACTLY `limit` keys answers it YES. (It must
+;; not take one more cursor step to find out whether a key follows: that step is
+;; the read the bound exists to avoid.) The native `fjall-count-range` breaks on
+;; the same condition, so the two substrates answer identically.
+(defn- count-keys
+  [table k stop limit n]
+  (if (or (end-of-table? k)
+          (and (some? stop) (ec.core.compare/> k stop)))
+    {:count n :capped false}
+    (let [counted (+ n 1)]
+      (if (>= counted limit)
+        {:count counted :capped true}
+        (recur table (ets/next table k) stop limit counted)))))
+
+(extend-protocol datom.store/Count
+  EtsStore
+  (-count-range [store lo hi limit]
+    (count-keys (:table store) (start-key (:table store) lo) hi limit 0)))
+
+;; An in-memory database keeps its file bytes in memory too, unless told
+;; otherwise at connect time (`{:blobs :tmp}`). The store owns this default —
+;; no caller decides tiers by inspecting the store's type.
+(extend-protocol datom.blob/DefaultBlobs
+  EtsStore
+  (-default-blobs [store] (datom.blob-ets/open)))
+
+;; An ETS table outlives every connection over it until its OWNER dies.
+;; `close!` on the last connection is how a long-lived process lets go.
+(extend-protocol datom.store/Closeable
+  EtsStore
+  (-close [store] (close store)))

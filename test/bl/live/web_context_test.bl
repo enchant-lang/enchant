@@ -63,7 +63,7 @@
   (let [head (loop [buf ""]
                (if (String/contains? buf "\r\n\r\n") buf
                  (let [r (gen_tcp/recv socket 0 10000)]
-                  (if (= :ok (elem r 0)) (recur (erlang/iolist_to_binary (list buf (elem r 1))))
+                  (if (= :ok (elem r 0)) (recur (ec.data.bytes/from-iolist (list buf (elem r 1))))
                     (throw (ex-info "no upgrade response" {:got buf}))))))]
    (when-not (String/contains? head " 101 ")
     (throw (ex-info "not upgraded" {:got head})))
@@ -73,8 +73,8 @@
   "The next server text frame's payload (unmasked, short or 16-bit length)."
   [conn]
   (loop [buf (:buf @conn)]
-   (let [n (erlang/byte_size buf)
-         len7 (when (>= n 2) (erlang/band (binary/at buf 1) 127))
+   (let [n (ec.str/byte-size buf)
+         len7 (when (>= n 2) (ec.core.number/bit-and (binary/at buf 1) 127))
          hdr (cond (nil? len7) nil (< len7 126) 2 :else 4)
          len (cond (nil? len7) nil (< len7 126) len7
                    (>= n 4) (+ (* 256 (binary/at buf 2)) (binary/at buf 3)) :else nil)]
@@ -83,13 +83,13 @@
          (binary/part buf hdr len))
      ;; generous: a cold VM compiles the live stack on the first mount
      (let [r (gen_tcp/recv (:socket @conn) 0 30000)]
-      (if (= :ok (elem r 0)) (recur (erlang/iolist_to_binary (list buf (elem r 1))))
+      (if (= :ok (elem r 0)) (recur (ec.data.bytes/from-iolist (list buf (elem r 1))))
         (throw (ex-info "no frame" {:got buf :why (elem r 1)}))))))))
 
 (defn- ws-send-text [conn s]
  ;; a client frame is masked; an all-zero mask leaves the payload as is
  (gen_tcp/send (:socket @conn)
-  (erlang/iolist_to_binary (list 129 (+ 128 (erlang/byte_size s)) 0 0 0 0 s))))
+  (ec.data.bytes/from-iolist (list 129 (+ 128 (ec.str/byte-size s)) 0 0 0 0 s))))
 
 (defn- scope-probe [] (str (System/get_env "BL_WEB_CONTEXT_FIXTURE") ":" (BeamLisp/cwd)))
 
@@ -125,14 +125,14 @@
 
 (deftest a-push-to-a-websocket-runs-in-the-serving-scope
  ;; handle-info is how live.app ships every mount and patch
- (let [a (env/fork) port (free-port) parent (erlang/self)
+ (let [a (env/fork) port (free-port) parent (ec.runtime.process/self)
        listener (env/with-env a
                  (fn []
                   (osenv/with-env {"BL_WEB_CONTEXT_FIXTURE" "ws-info"}
                    (fn []
                     (elem (web/serve {:port port :ip (tuple 127 0 0 1) :log :off
                                       :plug (fn [c]
-                                              (web/upgrade c {:init (fn [s] (erlang/send parent [:ws-pid (erlang/self)]) [:ok s])
+                                              (web/upgrade c {:init (fn [s] (ec.runtime.process/send parent [:ws-pid (ec.runtime.process/self)]) [:ok s])
                                                               :handle-info (fn [_msg s] [:push [[:text (str "info " (System/get_env "BL_WEB_CONTEXT_FIXTURE"))]] s])}))})
                           1)))))]
   (try

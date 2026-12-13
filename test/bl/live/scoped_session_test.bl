@@ -24,7 +24,7 @@
 (defn- flush-frames [] (receive _ (flush-frames) (after 0 nil)))
 
 (deftest same-session-and-principal-are-isolated-across-instances
- (let [suffix (str (erlang/unique_integer (list :positive)))
+ (let [suffix (str (ec.runtime.system/unique-id (list :positive)))
        alpha-id (str "session-alpha-" suffix) beta-id (str "session-beta-" suffix)
        old (prepared alpha-id "ALPHA-OLD-PRIVATE") fresh (prepared alpha-id "ALPHA-NEW-PRIVATE")
        beta (prepared beta-id "BETA-PRIVATE")
@@ -37,7 +37,7 @@
         "ordinary global callers retain their existing registry identity"))
    (reset! alpha-pid (attach old alpha-conn "known-session-id"))
    (reset! alpha-registry (gen/with! old #(instance/whereis :live-sessions)))
-   (is (erlang/is_pid @alpha-pid))
+   (is (ec.runtime.process/process? @alpha-pid))
    (is (nil? (gen/with! beta #(app/session-of "known-session-id")))
        "a known session ID does not resolve in another application")
    (reset! beta-registry (gen/with! beta #(instance/whereis :live-sessions)))

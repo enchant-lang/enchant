@@ -24,7 +24,7 @@
                    (reset! victim (z3pool/current))
                    (try (z3pool/command "(exit)") :unexpected-reply
                     (catch-raw [kind reason stack] {:kind kind :reason reason}))))]
-    (is (erlang/is_pid @victim))
+    (is (ec.runtime.process/process? @victim))
     (is (= :exit (:kind failure)))
     (is (String/contains? (Kernel/inspect (:reason failure)) "Solver conversation retired")))
    (is (replaced? @victim))

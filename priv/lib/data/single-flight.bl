@@ -5,25 +5,25 @@
 (defn- acquire-slot [nodes]
   (loop [i 0]
     (when (< i MAX-ACTIVE)
-      (if (global/set_lock (tuple (tuple :data.shared-work.slot i) (erlang/self)) nodes 0) i
+      (if (global/set_lock (tuple (tuple :data.shared-work.slot i) (ec.runtime.process/self)) nodes 0) i
         (recur (inc i))))))
 (defn- await! [attempt until message]
   (or (attempt)
     (activity/waiting
       (fn []
         (loop []
-          (when (>= (erlang/monotonic_time :millisecond) until)
+          (when (>= (ec.core.time/monotonic-time :millisecond) until)
             (throw (ex-info message {:kind :shared-work-busy})))
           (Process/sleep 10)
           (or (attempt) (recur)))))))
 (defn- with-slot [until f]
   ;; Nested compiler consumers retain the actual caller's native admission.
   (if (Process/get :data.single-flight/slot) (f)
-    (let [nodes (list (erlang/node))
+    (let [nodes (list (ec.runtime.system/node))
           slot (await! #(acquire-slot nodes) until "Shared work capacity is busy")]
       (try (Process/put :data.single-flight/slot slot) (f)
         (finally (Process/delete :data.single-flight/slot)
-          (global/del_lock (tuple (tuple :data.shared-work.slot slot) (erlang/self)) nodes))))))
+          (global/del_lock (tuple (tuple :data.shared-work.slot slot) (ec.runtime.process/self)) nodes))))))
 
 (defn with-key
   "Run f in its actual caller under one VM-local key. Waiters recheck their
@@ -38,10 +38,10 @@
          charge (when normalized (cache/footprint normalized))]
      (when-not (and charge (<= charge 1048576))
        (throw (ex-info "Shared work requires a finite key" {:kind :invalid-shared-work-key})))
-     (let [id (tuple :data.shared-work (crypto/hash :sha256 (erlang/term_to_binary normalized)))
+     (let [id (tuple :data.shared-work (crypto/hash :sha256 (ec.data.bytes/term-encode normalized)))
            held (Process/get :data.single-flight/held #{})
-           lock (tuple id (erlang/self)) nodes (list (erlang/node))
-           until (+ wait-ms (erlang/monotonic_time :millisecond))]
+           lock (tuple id (ec.runtime.process/self)) nodes (list (ec.runtime.system/node))
+           until (+ wait-ms (ec.core.time/monotonic-time :millisecond))]
        (when (contains? held id)
          (throw (ex-info "Recursive shared work cannot await itself" {:kind :recursive-shared-work})))
        (await! #(global/set_lock lock nodes 0) until "Shared work admission is busy")

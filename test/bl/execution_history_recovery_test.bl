@@ -19,7 +19,7 @@
   (elem compiled 2)))
 
 (defn- probe [action caller dependency corrupt?]
- (let [root (Path/join (System/tmp_dir!) (str "history-cohort-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "history-cohort-" (ec.runtime.system/unique-id (list :positive))))
        call (fn [name] (tuple :call 1 (tuple :remote 1 (tuple :atom 1 dependency) (tuple :atom 1 name)) (list)))
        old-dependency (binary! dependency :old (tuple :integer 1 1))
        old-caller (binary! caller :value (call :old))
@@ -28,20 +28,20 @@
        a (Path/join root "caller.beam") b (Path/join root "dependency.beam")]
   (File/mkdir_p! root)
   (try
-   (when (or (erlang/module_loaded caller) (erlang/module_loaded dependency))
+   (when (or (ec.runtime.invoke/loaded? caller) (ec.runtime.invoke/loaded? dependency))
     (throw :history-private-module-already-loaded))
    (code/load_binary dependency (String/to_charlist b) old-dependency)
    (code/load_binary caller (String/to_charlist a) old-caller)
    (File/write! a new-caller)
    (File/write! b (if corrupt? "not a BEAM" new-dependency))
-   (let [before (erlang/apply caller :module_info (list :md5))
+   (let [before (ec.runtime.invoke/apply caller :module_info (list :md5))
          result (try
                  (action (list (tuple caller a) (tuple dependency b)
                                ;; Existing native facade must not be read or loaded.
                                (tuple :Elixir.BeamLisp.LazyMemo (Path/join root "absent-nif-facade.beam"))))
                  (catch error (:kind (ex-data error))))
-         after (erlang/apply caller :module_info (list :md5))
-         value (try (erlang/apply caller :value (list)) (catch _ :entry-failed))]
+         after (ec.runtime.invoke/apply caller :module_info (list :md5))
+         value (try (ec.runtime.invoke/apply caller :value (list)) (catch _ :entry-failed))]
     {:result result :before before :after after :value value})
    (finally
     ;; Only these two private fixture modules are ever purged.
@@ -54,7 +54,7 @@
        before "(code/atomic_load loads)"
        after "(Enum/reduce loads :ok (fn [entry _] (code/load_binary (elem entry 0) (elem entry 1) (elem entry 2)) :ok))"
        scope (BeamLisp.Env/fork (BeamLisp.Env/env_id))
-       native-before (erlang/apply :Elixir.BeamLisp.LazyMemo :module_info (list :md5))]
+       native-before (ec.runtime.invoke/apply :Elixir.BeamLisp.LazyMemo :module_info (list :md5))]
   (try
    (is (= 2 (count (String/split source before))))
    (when-not (= 2 (count (String/split source before))) (throw :history-recovery-anchor-changed))
@@ -76,5 +76,5 @@
       (is (= :entry-failed (:value partial)))
       (is (= :ok (:result accepted)))
       (is (= 42 (:value accepted)))
-      (is (= native-before (erlang/apply :Elixir.BeamLisp.LazyMemo :module_info (list :md5)))))))
+      (is (= native-before (ec.runtime.invoke/apply :Elixir.BeamLisp.LazyMemo :module_info (list :md5)))))))
    (finally (BeamLisp.Env/destroy scope)))))

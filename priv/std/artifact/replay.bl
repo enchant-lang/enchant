@@ -15,7 +15,7 @@
 
 (defn- record! [input allowed required]
   (when-not (map? input) (refuse! "Expected a replay record"))
-  (when (> (erlang/map_size input) (count allowed)) (refuse! "Replay record exceeds its closed schema"))
+  (when (> (ec.core.map/size input) (count allowed)) (refuse! "Replay record exceeds its closed schema"))
   (let [record (reduce
                  (fn [out key]
                    (let [name (if (keyword? key) (Atom/to_string key) key)]
@@ -38,9 +38,9 @@
     (if (contains? record key) (get record key) (get record atom))))
 
 (defn- text! [value limit]
-  (when-not (and (string? value) (> (erlang/byte_size value) 0)
-                 (<= (erlang/byte_size value) limit)
-                 (not (String/contains? value (erlang/list_to_binary (list 0)))))
+  (when-not (and (string? value) (> (ec.str/byte-size value) 0)
+                 (<= (ec.str/byte-size value) limit)
+                 (not (String/contains? value (ec.data.bytes/from-iolist (list 0)))))
     (refuse! "Invalid replay text"))
   value)
 
@@ -65,7 +65,7 @@
   value)
 
 (defn- items! [input limit]
-  (when-not (or (erlang/is_list input) (vector? input)) (refuse! "Expected a replay array"))
+  (when-not (or (ec.core.type/list? input) (vector? input)) (refuse! "Expected a replay array"))
   (let [items (Enum/take input (inc limit))]
     (when (> (count items) limit) (refuse! "Replay array exceeds capacity"))
     items))
@@ -257,10 +257,10 @@
               (do
                 (when-not (= bytes (:size info)) (refuse! "Replay input size changed during hashing"))
                 {"sha256" (String/downcase (Base/encode16 (crypto/hash_final hash))) "bytes" bytes
-               "executable" (not= 0 (erlang/band (:mode info) 73))})
+               "executable" (not= 0 (ec.core.number/bit-and (:mode info) 73))})
               (do
                 (when-not (string? chunk) (refuse! "Replay input could not be read"))
-                (let [size (+ bytes (erlang/byte_size chunk))]
+                (let [size (+ bytes (ec.str/byte-size chunk))]
                   (when (> size (min limit remaining)) (refuse! "Replay input grew beyond capacity"))
                   (recur (crypto/hash_update hash chunk) size))))))
         (finally (File/close file))))))

@@ -102,7 +102,7 @@
               [(t/fp-sort 8 24) {:formal/fp [8 24 0]} {:formal/fp [11 53 0]}]
               [color {:formal/enum ["AnswerColor" "red"]} {:formal/enum ["Other" "red"]}]
               [t/Rounding "RNE" "other"]
-              [t/String "snowman ☃" (erlang/list_to_binary (list 255))]
+              [t/String "snowman ☃" (ec.data.bytes/from-iolist (list 255))]
               [(t/seq-sort t/Int) [1 2] [1 false]]
               [(t/array-sort t/Bool t/Int)
                {:formal/array {:default 0 :updates [[true 1]]}}
@@ -219,7 +219,7 @@
    (is (thrown? (answer/check question forged)))))
  (let [question (q/sat {:assumptions [p]})
        bound (answer/bind question {:phase :query :solver-status :sat :assignments {"answer.p" true}})
-       transferred (erlang/binary_to_term (erlang/term_to_binary bound) (list :safe))]
+       transferred (ec.data.bytes/term-decode (ec.data.bytes/term-encode bound) (list :safe))]
   (is (= :sat (:verdict (answer/check question transferred)))))
  (is (= false (t/term? (assoc p :formal/term 1.0))))
  (is (= false (v/value? (assoc (v/lift p) :formal/value 1.0)))))

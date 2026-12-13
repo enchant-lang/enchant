@@ -15,7 +15,7 @@
 ;   [(reach ?a ?b ?c) (reach ?a ?x ?cx) [?x :cost ?b ?w] [(+ ?cx ?w) ?c]]
 ;
 ; The citation graph is a DAG, so the recursion terminates naturally. (Shortest
-; path over a CYCLIC graph needs min-aggregation each round — PreM, priv/lib/datom/
+; path over a CYCLIC graph needs min-aggregation each round — PreM, packages/datom/src/datom/
 ; query/prem.bl — a deliberately separate concern.)
 
 (ns example.relations.cheapest
@@ -44,7 +44,7 @@
    (fn [db mode bounds args]
      (mapv (fn [pair]
              (let [a (get pair 0) b (get pair 1)]
-               [a b (erlang/round (* 1000 (- 1.0 (score db a b))))]))
+               [a b (ec.core.number/round (* 1000 (- 1.0 (score db a b))))]))
            (into [] (datom/q '[:find ?a ?b :where [?a :doc/cites ?b]] db))))})
 
 (def REACH

@@ -5,7 +5,7 @@
 //! what Enchant cannot express safely itself:
 //!
 //! - `ioctl` with an integer or a byte-struct argument (structs are packed in
-//!   Enchant with `ec.bytes/pack` and returned as bytes),
+//!   Enchant with `ec.data.bytes/pack` and returned as bytes),
 //! - memory regions (guest RAM, `kvm_run`) behind integer handles, where every
 //!   read and write is bounds-checked against the region. Guest-controlled
 //!   offsets can only produce an error, never an out-of-bounds access,

@@ -9,8 +9,8 @@
               "priv/lib/scene/atelier.bl" "priv/lib/live/hiccup.bl"])
 (defn command! [program args]
   (let [result (System/cmd program (to-list args) (list (tuple :stderr_to_stdout true)))]
-    (when (not= 0 (erlang/element 2 result)) (scene/fail "Atlas graphics failed" {:output (erlang/element 1 result)}))
-    (erlang/element 1 result)))
+    (when (not= 0 (ec.core.tuple/element-at-1 2 result)) (scene/fail "Atlas graphics failed" {:output (ec.core.tuple/element-at-1 1 result)}))
+    (ec.core.tuple/element-at-1 1 result)))
 (let [args (clojure.io/current-command-line-args)
       out (Path/expand (or (first args) "/tmp/bl-atlas")) mode (or (second args) "review")
       _ (when (not (contains? #{"review" "film"} mode)) (scene/fail "Choose review or film" {:mode mode}))

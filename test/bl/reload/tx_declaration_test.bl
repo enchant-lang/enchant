@@ -58,13 +58,13 @@
 
 (deftest admitted-old-transaction-finishes-after-submitter-dies
  (let [old (g/prepare! (options "tx-writer-drain" :old))
-       c (connection) parent (erlang/self) finish-sent (atom false)
+       c (connection) parent (ec.runtime.process/self) finish-sent (atom false)
        submitter (spawn #(g/invoke! old "owned.tx/write!" [c {:entity 1 :reply parent}]))
        writer (receive [:tx-entered pid] pid (after 5000 (throw "old transaction did not enter writer")))]
   (try
-   (erlang/exit submitter :kill)
+   (ec.runtime.process/exit submitter :kill)
    (is (= :waiting (:status (g/retire! old))))
-   (erlang/send writer :finish)
+   (ec.runtime.process/send writer :finish)
    (reset! finish-sent true)
    (loop [left 1000]
     (when (and (not= :old (release-at c)) (pos? left))
@@ -72,8 +72,8 @@
    (is (= :old (release-at c)))
    (is (= :retired (:status (retire! old))))
    (finally
-    (when-not @finish-sent (erlang/send writer :finish))
-    (when (Process/alive? submitter) (erlang/exit submitter :kill))
+    (when-not @finish-sent (ec.runtime.process/send writer :finish))
+    (when (Process/alive? submitter) (ec.runtime.process/exit submitter :kill))
     (retire! old) (conn/release! c)))))
 
 (defn- source-options [source]

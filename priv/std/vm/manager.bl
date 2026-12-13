@@ -79,7 +79,7 @@
 
 (defn- start-schedules! [vm]
   (when (and (seq (:schedules vm))
-             (not (erlang/apply :persistent_term :get (list (tuple :vm_session :commands-only) false))))
+             (not (ec.runtime.invoke/apply :persistent_term :get (list (tuple :vm_session :commands-only) false))))
     (BeamLisp.Loader/ensure_loaded "vm.sched")
     (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "vm.sched" "start-for") (list vm))))
 
@@ -91,8 +91,8 @@
    gone with it."
   []
   (let [r (BeamLisp.Env/lookup (tuple SCOPE-ROW))]
-    (if (and (erlang/is_tuple r) (erlang/== :ok (erlang/element 1 r)))
-      (erlang/element 2 r)
+    (if (and (ec.core.type/tuple? r) (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r)))
+      (ec.core.tuple/element-at-1 2 r)
       nil)))
 
 (defn caller-scope-id
@@ -199,7 +199,7 @@
         live? (reply previous st)
         :else
         (let [entry {:pid (vmc/serve vm :service (fn [] (thunk (:env vm)))
-                      (cons (elem (erlang/fun_info thunk :module) 1) modules)) :identity identity}]
+                      (cons (elem (ec.runtime.invoke/function-info thunk :module) 1) modules)) :identity identity}]
           (reply entry (assoc-in st [:vms id :services slot] entry))))))
 
   (handle-call [:get id] [_from st]
@@ -245,7 +245,7 @@
    request slept through most of that backoff after the boot had released
    them (M3: 285 ms after `start`'s release). This polls every 2 ms instead."
   [id f]
-  (let [nodes (erlang/apply :lists :append (list (list (erlang/node)) (erlang/nodes)))]
+  (let [nodes (ec.runtime.invoke/apply :lists :append (list (list (ec.runtime.system/node)) (ec.runtime.system/nodes)))]
     (loop []
       (if (= true (global/set_lock id nodes 0))
         (try (f) (finally (global/del_lock id nodes)))
@@ -266,7 +266,7 @@
    whether that start is eager or on demand."
   []
   (or (Process/whereis MANAGER)
-      (trans (tuple :vm-manager-start (erlang/self))
+      (trans (tuple :vm-manager-start (ec.runtime.process/self))
         (fn []
           (or (Process/whereis MANAGER)
               (do (owner/start)

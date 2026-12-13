@@ -20,7 +20,7 @@
 (ns build.test
   (:require [build :as b] [build-log :as blog]))
 
-(def root (str (System/tmp_dir!) "/bl_build_test_" (erlang/unique_integer (list :positive))))
+(def root (str (System/tmp_dir!) "/bl_build_test_" (ec.runtime.system/unique-id (list :positive))))
 (def out (str root "/ebin"))
 (def manifest (str out "/compile.beam_lisp"))
 (def ex-root (str root "/elixir"))
@@ -109,7 +109,7 @@
     (is (= 3 (count (b/read-manifest manifest))))
     ; A malformed ENTRY is dropped too: a lazy seq in :modules is not a
     ; well-formed entry, so the manifest reads as empty rather than trusting it.
-    (File/write! manifest (erlang/term_to_binary {(first srcs) {:hash "h" :key "k" :modules (map identity [:A])}}))
+    (File/write! manifest (ec.data.bytes/term-encode {(first srcs) {:hash "h" :key "k" :modules (map identity [:A])}}))
     (is (= {} (b/read-manifest manifest)))))
 
 (deftest the-log-is-the-memory

@@ -11,7 +11,7 @@
 (defn empty-state [] {:entries {} :bytes 0 :order (gb_trees/empty) :next-position 0})
 
 (defn admissible? [weight]
-  (and (erlang/is_integer weight) (> weight 0) (<= weight MAX-ENTRY)))
+  (and (ec.core.type/integer? weight) (> weight 0) (<= weight MAX-ENTRY)))
 
 (defn- append-key [state key entry]
   (let [position (:next-position state)]

@@ -49,7 +49,7 @@
                               [name bytes])) declared))
          publish (fn [name bytes]
                    (let [path (str destination "/" name)
-                         temporary (str path ".installing-" (erlang/unique_integer (list :positive)))]
+                         temporary (str path ".installing-" (ec.runtime.system/unique-id (list :positive)))]
                     (File/write! temporary bytes) (File/rename! temporary path)))]
     (when-not (and (= (get manifest "compiler_key") (BeamLisp.AOTCache/current_compiler_key))
                    (= (get manifest "build_key") (BeamLisp.AOTCache/current_build_key)))

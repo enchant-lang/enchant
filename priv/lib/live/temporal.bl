@@ -2,22 +2,22 @@
 (ns live.temporal (:require [connector.clock :as clock]))
 (def max-delay-ms 3600000)
 (defn- fail! [] (throw (ex-info "Live deadlines require bounded absolute integer milliseconds" {:code :live-deadline})))
-(defn- instant? [value] (and (erlang/is_integer value) (<= 0 value 9223372036854775807)))
+(defn- instant? [value] (and (ec.core.type/integer? value) (<= 0 value 9223372036854775807)))
 (defn- now! [state]
  (let [value (clock/now (:clock state))] (when-not (instant? value) (fail!)) value))
 (defn- cancel! [state]
- (when-let [timer (:timer state)] (erlang/cancel_timer timer))
+ (when-let [timer (:timer state)] (ec.runtime.timer/cancel timer))
  (assoc state :timer nil :timer-ticket nil :pending nil))
 (defn open! [owned-clock]
- (when-not (and (map? owned-clock) (erlang/is_function (:now owned-clock) 0)) (fail!))
+ (when-not (and (map? owned-clock) (ec.core.type/fn? (:now owned-clock) 0)) (fail!))
  (let [now (clock/now owned-clock)]
   (when-not (instant? now) (fail!))
   {:clock owned-clock :watch (clock/listen! owned-clock) :timer nil :timer-ticket nil
    :pending nil :deadline nil :active? false :projected-at now}))
 (defn- arm! [state at now]
  (if (and at (clock/realtime? (:clock state)))
-  (let [ticket (erlang/make_ref)
-        timer (erlang/send_after (min max-delay-ms (- at now)) (erlang/self)
+  (let [ticket (ec.runtime.process/make-ref)
+        timer (ec.runtime.timer/send-after (min max-delay-ms (- at now)) (ec.runtime.process/self)
                                 [:live/temporal-deadline ticket])]
    (assoc state :timer timer :timer-ticket ticket)) state))
 (declare enqueue!)
@@ -37,8 +37,8 @@
   (if (or crossed? virtual-moved?) (enqueue! current) (arm! current at now)))))
 (defn- enqueue! [state]
  (if (:pending state) state
-  (let [ticket (erlang/make_ref)]
-   (erlang/send (erlang/self) [:live/temporal-project ticket])
+  (let [ticket (ec.runtime.process/make-ref)]
+   (ec.runtime.process/send (ec.runtime.process/self) [:live/temporal-project ticket])
    (assoc state :pending ticket))))
 (defn clock-changed!
  "Only this owned clock can wake a projection. Re-read current time so a burst

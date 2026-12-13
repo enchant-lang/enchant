@@ -4,7 +4,7 @@
 
 (def VERSION 1)
 (defn- finite-sequence? [value]
- (or (erlang/is_list value) (BeamLisp.Ns.Rt/vector? value)))
+ (or (ec.core.type/list? value) (BeamLisp.Ns.Rt/vector? value)))
 (def SCHEMA
  [{:db/ident :entry/id :db/valueType :db.type/term :db/index true}
   {:db/ident :entry/definition :db/valueType :db.type/string :db/index true}

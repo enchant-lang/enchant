@@ -4,13 +4,13 @@
 (defn- refusal [action]
  (try (action) nil
   (catch error
-   (if (and (erlang/is_map error) (maps/is_key :original error))
+   (if (and (ec.core.type/map? error) (maps/is_key :original error))
     (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn- prepare-arm [f arity]
- (erlang/apply :Elixir.BeamLisp.Ns.Rt :"call-prepare-callback" (list f arity)))
+ (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Rt :"call-prepare-callback" (list f arity)))
 (defn- fixture []
  (g/prepare!
-  {:application-id (str "prepared-args-" (erlang/unique_integer (list :positive)))
+  {:application-id (str "prepared-args-" (ec.runtime.system/unique-id (list :positive)))
    :sources {"prepared.arguments.app"
     "(ns prepared.arguments.app (:require [reload.prepared-callback-fixture :as sdk]))
      (defn late [kind module function]
@@ -35,7 +35,7 @@
    :stable-namespaces #{"reload.prepared-callback-fixture"}}))
 (defn- private-target []
  (let [value (sdk/late-private-carrier)]
-  [(elem (erlang/fun_info value :module) 1) (elem (erlang/fun_info value :name) 1)]))
+  [(elem (ec.runtime.invoke/function-info value :module) 1) (elem (ec.runtime.invoke/function-info value :name) 1)]))
 
 (deftest late-computed-private-arguments-never-reach-map-reduce-or-sort-sdk-callbacks
  (let [graph (fixture) calls (atom 0) [module function] (private-target)
@@ -133,6 +133,6 @@
 (deftest malformed-callables-still-fail-only-at-the-first-invocation
  (doseq [value [7 nil (tuple :$blfn {1 7} nil) (tuple :$blfn {} (tuple 1 7))]]
   (let [prepared (prepare-arm value 1)]
-   (is (erlang/is_function prepared 1))
+   (is (ec.core.type/fn? prepared 1))
    (is (some? (refusal #(prepared 1))))))
  (is (= :untouched (BeamLisp.Ns.Rt/k-reduce nil :untouched [] :kernel :normalized))))

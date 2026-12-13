@@ -30,18 +30,18 @@
   [n xs]
   (loop [i n s xs acc ()]
     (cond
-      (erlang/== i 0) (reverse acc)
+      (ec.core.compare/equivalent? i 0) (reverse acc)
       (empty? s) (reverse acc)
-      :else (recur (erlang/- i 1) (rest s) (cons (first s) acc)))))
+      :else (recur (ec.core.number/- i 1) (rest s) (cons (first s) acc)))))
 
 (defn- drop-n
   "A list without its first n elements."
   [n xs]
   (loop [i n s xs]
     (cond
-      (erlang/== i 0) s
+      (ec.core.compare/equivalent? i 0) s
       (empty? s) s
-      :else (recur (erlang/- i 1) (rest s)))))
+      :else (recur (ec.core.number/- i 1) (rest s)))))
 
 (defn- ref-map-indexed [f coll]
   (loop [i 0 s (to-list coll) acc ()]
@@ -92,7 +92,7 @@
 (defn- ref-partition [n step coll]
   (loop [s (to-list coll) acc ()]
     (let [p (take-n n s)]
-      (if (erlang/== (count p) n)
+      (if (ec.core.compare/equivalent? (count p) n)
         (recur (drop-n step s) (cons p acc))
         (reverse acc)))))
 
@@ -100,8 +100,8 @@
   (loop [s (to-list coll) acc ()]
     (let [p (take-n n s) k (count p)]
       (cond
-        (erlang/== k 0) (reverse acc)
-        (erlang/== k n) (recur (drop-n step s) (cons p acc))
+        (ec.core.compare/equivalent? k 0) (reverse acc)
+        (ec.core.compare/equivalent? k n) (recur (drop-n step s) (cons p acc))
         :else (reverse (cons (take-n n (concat p (to-list pad))) acc))))))
 
 (defn- ref-partition-by [f coll]
@@ -112,9 +112,9 @@
             r (loop [s2 s run ()]
                 (if (and (not (empty? s2)) (= (f (first s2)) fv))
                   (recur (rest s2) (cons (first s2) run))
-                  (erlang/list_to_tuple (list (reverse run) s2))))
-            run (erlang/element 1 r)
-            s2 (erlang/element 2 r)]
+                  (ec.core.tuple/from-list (list (reverse run) s2))))
+            run (ec.core.tuple/element-at-1 1 r)
+            s2 (ec.core.tuple/element-at-1 2 r)]
         (recur s2 (cons run acc))))))
 
 (defn- ref-interleave2 [a b]

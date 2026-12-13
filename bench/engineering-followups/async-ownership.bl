@@ -2,27 +2,27 @@
  (:require [proc.callback :as callback]))
 
 (defn measure [area variant trial operations action]
- (let [start (erlang/monotonic_time :microsecond)
-       before (elem (erlang/process_info (erlang/self) :reductions) 1)
+ (let [start (ec.core.time/monotonic-time :microsecond)
+       before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
        result (action)
-       elapsed (- (erlang/monotonic_time :microsecond) start)
-       reductions (- (elem (erlang/process_info (erlang/self) :reductions) 1) before)]
+       elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+       reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)]
   (println "ASYNC-BENCH" (pr-str {:area area :variant variant :trial trial
     :operations operations :elapsed-us elapsed :caller-reductions reductions :result result}))))
 
 (defn worker-trial [variant n]
- (let [parent (erlang/self)]
+ (let [parent (ec.runtime.process/self)]
   (loop [i 0]
    (if (= i n) i
-    (let [tag (erlang/make_ref)
-          body (fn [] (erlang/send parent [:complete tag]))
+    (let [tag (ec.runtime.process/make-ref)
+          body (fn [] (ec.runtime.process/send parent [:complete tag]))
           worker (case variant
-                   :raw (erlang/spawn body)
+                   :raw (ec.runtime.process/start body)
                    :conveyed (let [token (BeamLisp.Env/capture)]
-                               (erlang/spawn (fn [] (BeamLisp.Env/bind token)
+                               (ec.runtime.process/start (fn [] (BeamLisp.Env/bind token)
                                               (BeamLisp.Refs/apply_heap_bound) (body))))
                    :owned (spawn body))
-          ref (erlang/monitor :process worker)]
+          ref (ec.runtime.process/watch :process worker)]
      (receive [:complete seen] :when (= tag seen) :ok
       (after 10000 (throw (ex-info "worker benchmark timed out" {}))))
      (receive [:DOWN seen :process _ _] :when (= ref seen) :ok

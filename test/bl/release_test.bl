@@ -100,7 +100,7 @@
     (is (string? (:vsn value)))
     (is (not= "" (:vsn value)))
     (is (string? (:vsn (:erts value))))
-    (is (= (rel/text (erlang/system_info :version)) (:vsn (:erts value))))
+    (is (= (rel/text (ec.runtime.system/info :version)) (:vsn (:erts value))))
 
     ; Every app the closure requires is NAMED here: a missing one is a boot
     ; that dies on a dependency. This used to be a size floor (`>= 25`), which
@@ -187,7 +187,7 @@
     (is (= [] (:errors r)))
     ; systools validated the .rel against the tree; its warnings are about the
     ; apps' own code (an undefined function, say), not about the assembly.
-    (is (erlang/is_integer (:warnings r)))
+    (is (ec.core.type/integer? (:warnings r)))
 
     (let [rel (Path/join (list out "releases" (:vsn value)))]
       (doseq [f ["beam_lisp.rel" "start_clean.rel" "beam_lisp.script" "beam_lisp.boot"

@@ -217,12 +217,12 @@
    `Loader.Server` if it does not exist, and answer the name. A concurrent
    first caller loses the create race and takes the winner's table."
   [name]
-  (if (erlang/=:= :undefined (erlang/apply :ets :whereis (list name)))
+  (if (ec.core.compare/= :undefined (ec.runtime.invoke/apply :ets :whereis (list name)))
     (do
       (BeamLisp.Loader.Server/run
         (fn []
           (try
-            (erlang/apply :ets :new
+            (ec.runtime.invoke/apply :ets :new
               (list name (list :named_table :public :set (tuple :read_concurrency true))))
             (catch _ :ok))))
       name)
@@ -283,14 +283,14 @@
    encoding, so the same parts are the same bytes on every machine — a primed
    store inside a drop must not break the fixpoint gate (gen-2 == gen-3)."
   [parts]
-  (let [payload (erlang/term_to_binary parts (list :deterministic))]
-    (erlang/iolist_to_binary (list (crypto/hash :sha256 payload) payload))))
+  (let [payload (ec.data.bytes/term-encode parts (list :deterministic))]
+    (ec.data.bytes/from-iolist (list (crypto/hash :sha256 payload) payload))))
 
 (defn- parts-read
   "The shared pure frame decoder, with the build's target field required."
   [file hash]
   (let [parts (BeamLisp.AOTCache/read_source_parts file hash)]
-    (if (and (erlang/is_map parts) (erlang/is_boolean (maps/get :javascript? parts nil))) parts nil)))
+    (if (and (ec.core.type/map? parts) (ec.core.type/boolean? (maps/get :javascript? parts nil))) parts nil)))
 
 (defn- prune-generations
   "Drop the oldest generations beyond `PARTS-KEEP`, never `current`. Runs only
@@ -298,19 +298,19 @@
   [current]
   (let [root (Path/dirname current)
         listed (File/ls root)]
-    (if (erlang/=:= :ok (erlang/element 1 listed))
+    (if (ec.core.compare/= :ok (ec.core.tuple/element-at-1 1 listed))
       (let [gens (lists/filtermap
                    (fn [n]
                      (let [p (Path/join root n)
                            r (File/lstat p (list (tuple :time :posix)))]
-                       (if (and (erlang/=:= :ok (erlang/element 1 r))
-                                (erlang/=:= :directory (Map/get (erlang/element 2 r) :type))
-                                (erlang/not (erlang/=:= p current)))
-                         (tuple true (tuple (Map/get (erlang/element 2 r) :mtime) p))
+                       (if (and (ec.core.compare/= :ok (ec.core.tuple/element-at-1 1 r))
+                                (ec.core.compare/= :directory (Map/get (ec.core.tuple/element-at-1 2 r) :type))
+                                (ec.core.compare/not (ec.core.compare/= p current)))
+                         (tuple true (tuple (Map/get (ec.core.tuple/element-at-1 2 r) :mtime) p))
                          false)))
-                   (erlang/element 2 listed))
-            doomed (Enum/drop (lists/reverse (lists/sort gens)) (erlang/- PARTS-KEEP 1))]
-        (Enum/each doomed (fn [g] (File/rm_rf (erlang/element 2 g))))
+                   (ec.core.tuple/element-at-1 2 listed))
+            doomed (Enum/drop (lists/reverse (lists/sort gens)) (ec.core.number/- PARTS-KEEP 1))]
+        (Enum/each doomed (fn [g] (File/rm_rf (ec.core.tuple/element-at-1 2 g))))
         :ok)
       :ok)))
 
@@ -322,7 +322,7 @@
     (let [gen (parts-generation)
           tmp (Path/join gen (str ".tmp-" (System/pid) "-"
                                   (Integer/to_string (System/unique_integer (list :positive)))))
-          fresh (erlang/not (File/dir? gen))
+          fresh (ec.core.compare/not (File/dir? gen))
           bytes (frame parts)]
       (try
         (do
@@ -397,7 +397,7 @@
             (if (File/exists? file)
               n
               (do (File/write! file (frame (content-parts content)))
-                  (erlang/+ n 1))))
+                  (ec.core.number/+ n 1))))
           (catch _ n)))
       0
       (Enum/to_list paths))))
@@ -409,10 +409,10 @@
   [hash content]
   (let [on (BeamLisp.AOTCache/enabled?)
         seeded (if on (seeded-parts (BeamLisp.Tiers/priv_root) hash) nil)
-        cached (if (erlang/=:= seeded nil)
+        cached (if (ec.core.compare/= seeded nil)
                  (if on (parts-read (parts-file hash) hash) nil)
                  seeded)]
-    (if (erlang/=:= cached nil)
+    (if (ec.core.compare/= cached nil)
       (let [p (content-parts content)]
         (if on (parts-write hash p) :ok)
         p)
@@ -433,29 +433,29 @@
   [ns content]
   (let [hash (crypto/hash :sha256 content)
         t (memo-table)
-        hit (erlang/apply :ets :lookup (list t hash))
-        parts (if (erlang/=:= (list) hit)
+        hit (ec.runtime.invoke/apply :ets :lookup (list t hash))
+        parts (if (ec.core.compare/= (list) hit)
                 (let [p (parts-for hash content)]
-                  (erlang/apply :ets :insert (list t (tuple hash p)))
+                  (ec.runtime.invoke/apply :ets :insert (list t (tuple hash p)))
                   p)
-                (erlang/element 2 (erlang/hd hit)))]
+                (ec.core.tuple/element-at-1 2 (ec.core.seq/first hit)))]
     (assemble ns parts)))
 
 (defn header-for
   "Select a namespace declaration from content-keyed source parts."
   [ns content]
   (let [node (memo-node ns content)]
-    (if (erlang/=:= ns (maps/get :ns node))
+    (if (ec.core.compare/= ns (maps/get :ns node))
       (list ns (maps/get :reqs node)) nil)))
 
 (defn clear-memo
   "Forget every memoized node part and every memoized plan key (tests; a
    toolchain change rotates the parse)."
   []
-  (if (erlang/=/= :undefined (erlang/apply :ets :whereis (list MEMO-TABLE)))
-    (erlang/apply :ets :delete_all_objects (list MEMO-TABLE)))
-  (if (erlang/=/= :undefined (erlang/apply :ets :whereis (list KEY-MEMO-TABLE)))
-    (erlang/apply :ets :delete_all_objects (list KEY-MEMO-TABLE)))
+  (if (ec.core.compare/not= :undefined (ec.runtime.invoke/apply :ets :whereis (list MEMO-TABLE)))
+    (ec.runtime.invoke/apply :ets :delete_all_objects (list MEMO-TABLE)))
+  (if (ec.core.compare/not= :undefined (ec.runtime.invoke/apply :ets :whereis (list KEY-MEMO-TABLE)))
+    (ec.runtime.invoke/apply :ets :delete_all_objects (list KEY-MEMO-TABLE)))
   :ok)
 
 (defn- node-signature
@@ -478,13 +478,13 @@
   [ns nodes]
   (let [sig (node-signature nodes)
         t (key-memo-table)
-        hit (erlang/apply :ets :lookup (list t ns))
-        cached (if (erlang/=:= (list) hit) nil (erlang/element 2 (erlang/hd hit)))]
-    (if (and (erlang/not (erlang/== nil cached))
-             (erlang/== sig (erlang/element 1 cached)))
-      (erlang/element 2 cached)
+        hit (ec.runtime.invoke/apply :ets :lookup (list t ns))
+        cached (if (ec.core.compare/= (list) hit) nil (ec.core.tuple/element-at-1 2 (ec.core.seq/first hit)))]
+    (if (and (ec.core.compare/not (ec.core.compare/equivalent? nil cached))
+             (ec.core.compare/equivalent? sig (ec.core.tuple/element-at-1 1 cached)))
+      (ec.core.tuple/element-at-1 2 cached)
       (let [k (BeamLisp.BuildPlan/key_from_nodes ns nodes)]
-        (erlang/apply :ets :insert (list t (tuple ns (tuple sig k))))
+        (ec.runtime.invoke/apply :ets :insert (list t (tuple ns (tuple sig k))))
         k))))
 
 (defn key-for
@@ -492,4 +492,4 @@
  ([ns resolve seed] (key-for ns resolve seed node-from))
  ([ns resolve seed node-of]
   (let [nodes (BeamLisp.BuildPlan/nodes_for ns resolve seed node-of)]
-   (if (erlang/=:= nodes nil) nil (key-memo ns nodes)))))
+   (if (ec.core.compare/= nodes nil) nil (key-memo ns nodes)))))

@@ -5,7 +5,7 @@
                        (list root producer cargo build)))
 
 (defn- fixture [f]
-  (let [root (str (System/tmp_dir!) "/native-refresh-" (erlang/unique_integer (list :positive)))
+  (let [root (str (System/tmp_dir!) "/native-refresh-" (ec.runtime.system/unique-id (list :positive)))
         prior (Process/get :bl-osenv-overlay)
         calls (atom 0)
         artifact (str root "/priv/native/tiny.so")
@@ -84,17 +84,17 @@
 
 
 (defn- with-foreign-custody [scope action]
- (let [parent (erlang/self)
+ (let [parent (ec.runtime.process/self)
        [worker watch] (spawn-monitor
                       (fn []
                        (let [acquired (c/acquire! scope "other native writer")]
-                        (erlang/send parent [:native-custody (:ok? acquired)])
+                        (ec.runtime.process/send parent [:native-custody (:ok? acquired)])
                         (receive :finish :ok))))]
   (try
    (receive [:native-custody acquired] (assert acquired) (after 5000 (throw :native-custody-not-ready)))
    (action)
    (finally
-    (erlang/exit worker :kill)
+    (ec.runtime.process/exit worker :kill)
     (receive [:DOWN ref :process pid _] :when (and (= ref watch) (= pid worker)) :ok
      (after 5000 (throw :native-custody-not-down)))))))
 

@@ -25,7 +25,7 @@
 (deftest consumed-source-context-remains-live-for-the-accepted-target
  (let [source (BeamLisp.Execution/register! (fn [] 42))
        id (:context-id (payload source))
-       offer (BeamLisp.Execution/prepare-handoff! source (erlang/self)) target (:accepted offer)]
+       offer (BeamLisp.Execution/prepare-handoff! source (ec.runtime.process/self)) target (:accepted offer)]
   (try
    (is (= :accepted (:status (BeamLisp.Execution/accept-handoff! offer))))
    (is (= id (:context-id (payload target))))
@@ -39,7 +39,7 @@
    (is (some? id))
    (is (= :retired_execution_context
           (result-kind #(BeamLisp.Env/execution_context_value!
-                         (tuple :bl_execution_context (erlang/self) (erlang/make_ref))))))
+                         (tuple :bl_execution_context (ec.runtime.process/self) (ec.runtime.process/make-ref))))))
    (is (= nil (BeamLisp.Env/execution_origin)))
    (finally (BeamLisp.Execution/close! registration)))))
 

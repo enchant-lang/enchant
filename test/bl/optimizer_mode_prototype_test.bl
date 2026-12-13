@@ -47,9 +47,9 @@
    ["lazy65" (fn [] (map identity (range 65)))] ["lazy31" (fn [] (map identity (range 31)))]
    ["lazy32" (fn [] (map identity (range 32)))] ["lazy33" (fn [] (map identity (range 33)))]
    ["cursor" (fn [] shared-cursor)]
-   ["improper" (fn [] (erlang/++ (list 1 2) :tail))]
-   ["improper-vec-tail" (fn [] (erlang/++ (list 1 2) (vec [3 4])))]
-   ["improper-lazy-tail" (fn [] (erlang/++ (list 1 2) (map inc (list 3 4))))]
+   ["improper" (fn [] (ec.core.seq/append (list 1 2) :tail))]
+   ["improper-vec-tail" (fn [] (ec.core.seq/append (list 1 2) (vec [3 4])))]
+   ["improper-lazy-tail" (fn [] (ec.core.seq/append (list 1 2) (map inc (list 3 4))))]
    ["foreign" (fn [] (Date/new! 2026 1 2))]
    ["foreign-empty" (fn [] (maps/put :__struct__ :foreign-opaque-empty (maps/new)))]
    ["atom-invalid" (fn [] shared-invalid-collection)] ["int-invalid" (fn [] 5)]])
@@ -99,9 +99,9 @@
     (BeamLisp.Ns.Rt/reduce-callback f)
     (BeamLisp.Ns.Rt/reduce-callback :kw)
     (is (= 0 @calls))
-    (let [g (erlang/make_fun :erlang :+ 2)
+    (let [g (ec.runtime.invoke/capture :erlang :+ 2)
           prepared (BeamLisp.Ns.Rt/reduce-callback g)]
-      (is (erlang/is_function prepared 2))
+      (is (ec.core.type/fn? prepared 2))
       (is (= 7 (prepared 3 4)))
       (is (= 0 @calls)
           "preparation is inert; the native adapter checks Source at invocation"))))
@@ -218,13 +218,13 @@
   (doseq [[label make-f] callables a [0 [] {:a 7} (reduced 3)] x [1 2 {:a 9} [:x]]]
     (let [seen (atom []) f (make-f seen)
           reference (fn []
-                      (if (erlang/is_function f 2)
-                        (erlang/apply f (list a x))
+                      (if (ec.core.type/fn? f 2)
+                        (ec.runtime.invoke/apply f (list a x))
                         (BeamLisp.Ns.Rt/call-invoke f (list a x))))
           prepared (BeamLisp.Ns.Rt/reduce-callback f)
           baseline (try [:ok (reference)] (catch e [:error (str e)]))
           trace @seen]
       (reset! seen [])
-      (let [actual (try [:ok (erlang/apply prepared (list a x))] (catch e [:error (str e)]))]
+      (let [actual (try [:ok (ec.runtime.invoke/apply prepared (list a x))] (catch e [:error (str e)]))]
         (is (= baseline actual) label)
         (is (= trace @seen) label)))))

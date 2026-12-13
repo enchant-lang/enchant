@@ -26,13 +26,13 @@
  (g/with! graph #(ev/prepare-spec (g/invoke! graph "start.context/spec" [version (:digest graph)]))))
 
 (deftest pending-starts-share-context-ids-and-release-them-on-real-creator-death
- (let [graph (graph 1) parent (erlang/self)
+ (let [graph (graph 1) parent (ec.runtime.process/self)
        worker (spawn #(g/with! graph
                  (fn []
                   (let [class (g/invoke! graph "start.context/class" [])
                         a (BeamLisp.Env/begin_server_start! class)
                         b (BeamLisp.Env/begin_server_start! class)]
-                   (erlang/send parent [:pending-start-contexts a b])
+                   (ec.runtime.process/send parent [:pending-start-contexts a b])
                    (receive :finish :ok)))))]
   (try
    (let [[a b] (receive [:pending-start-contexts a b] [a b] (after 15000 (throw :start-context-timeout)))
@@ -46,13 +46,13 @@
            marker (BeamLisp.Env/source_policy_row (tuple :execution_graph_marker (:scope graph)))]
       (is (= graph (:generation context)))
       (is (erts_debug/same (:generation context) (BeamLisp.Env/execution_graph_generation! marker)))))
-    (erlang/send worker :finish)
+    (ec.runtime.process/send worker :finish)
     (is (await #(not (Process/alive? worker))))
     (is (await #(nil? (BeamLisp.Env/server_start_row (elem a 2)))))
     (is (await #(nil? (BeamLisp.Env/server_start_row (elem b 2)))))
     (when id (is (expired? id))))
    (finally
-    (erlang/send worker :finish) (when (Process/alive? worker) (Process/exit worker :kill))
+    (ec.runtime.process/send worker :finish) (when (Process/alive? worker) (Process/exit worker :kill))
     (g/retire! graph)))))
 
 (deftest pending-transition-context-is-private-interned-and-released-on-abandonment

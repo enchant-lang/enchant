@@ -7,10 +7,10 @@
    (finally (Process/demonitor monitor (list :flush))))))
 
 (deftest raw-callers-cannot-nominate-start-constructor-or-entry-authority
- (let [parent (erlang/self) called (atom false)
+ (let [parent (ec.runtime.process/self) called (atom false)
        registration (BeamLisp.Execution/register! (fn [] (reset! called true)) [:Elixir.BeamLisp.Refs])
-       child (erlang/spawn (fn [] (receive :stop nil)))
-       ticket (erlang/make_ref)]
+       child (ec.runtime.process/start (fn [] (receive :stop nil)))
+       ticket (ec.runtime.process/make-ref)]
   (try
    (is (thrown? (BeamLisp.Execution/register-start! (fn [] :not-a-native-constructor) [])))
    (is (thrown? (BeamLisp.Execution/prepare-start! registration child ticket)))
@@ -19,12 +19,12 @@
    (is (= false @called))
    (is (thrown? (BeamLisp.Env/native_process_start_evidence! child parent)))
    (is (= :active (:status (BeamLisp.Execution/observe registration))))
-   (finally (BeamLisp.Execution/close! registration) (erlang/send child :stop)))))
+   (finally (BeamLisp.Execution/close! registration) (ec.runtime.process/send child :stop)))))
 
 (deftest delayed-offer-acknowledgement-cancels-only-the-unaccepted-epoch
- (let [parent (erlang/self) ticket (erlang/make_ref) entered (atom false)
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref) entered (atom false)
        registration (BeamLisp.Execution/register! #(reset! entered true) [:Elixir.BeamLisp.Refs])
-       child (erlang/spawn (fn [] (BeamLisp.Refs/await_owned_start parent ticket)))
+       child (ec.runtime.process/start (fn [] (BeamLisp.Refs/await_owned_start parent ticket)))
        suspended (atom false)]
   (try
    (is (receive [:bl_owned_waiting seen pid] :when (and (= seen ticket) (= pid child)) true
@@ -33,7 +33,7 @@
    (reset! suspended true)
    ;; Requeue the actual readiness signal after parking the genuine SDK frame.
    ;; The kernel still authenticates its loaded code, stack and inactive slot.
-   (erlang/send parent (tuple :bl_owned_waiting ticket child))
+   (ec.runtime.process/send parent (tuple :bl_owned_waiting ticket child))
    (is (= :ok (BeamLisp.Refs/publish_owned_start registration child ticket)))
    (is (= false @entered))
    (is (thrown? (BeamLisp.Env/native_process_start_evidence! child parent)))
@@ -45,4 +45,4 @@
    (finally
     (when @suspended (erlang/resume_process child))
     (BeamLisp.Execution/close! registration)
-    (when (Process/alive? child) (erlang/exit child :kill))))))
+    (when (Process/alive? child) (ec.runtime.process/exit child :kill))))))

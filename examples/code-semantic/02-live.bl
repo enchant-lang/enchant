@@ -59,13 +59,13 @@
 ;; ── a scratch copy, so the demo can edit it ───────────────────────────
 
 (def SAMPLE
-  [["datom.vector" "priv/lib/datom/vector.bl"]
-   ["datom.tx"     "priv/lib/datom/tx.bl"]])
+  [["datom.vector" "packages/datom/src/datom/vector.bl"]
+   ["datom.tx"     "packages/datom/src/datom/tx.bl"]])
 
 (def scratch
   (str (System/tmp_dir!) "/beam-lisp-live-"
-       (erlang/list_to_binary (os/getpid))
-       "_" (erlang/unique_integer (to-list [:positive]))))
+       (ec.data.bytes/from-iolist (os/getpid))
+       "_" (ec.runtime.system/unique-id (to-list [:positive]))))
 
 (File/mkdir_p! scratch)
 
@@ -113,9 +113,9 @@
 
 (defn- watch-embeddings!
   []
-  (let [me (erlang/self)]
+  (let [me (ec.runtime.process/self)]
     (datom.watch/watch conn '[?e :fn/embedding ?v]
-      (fn [changes] (erlang/send me [:embedding (count (to-list changes))])))))
+      (fn [changes] (ec.runtime.process/send me [:embedding (count (to-list changes))])))))
 
 (def watch-ref (watch-embeddings!))
 
@@ -200,7 +200,7 @@
    being avoided."
   []
   (let [opts (into {}
-                   (mapv (fn [o] [(erlang/element 1 o) (erlang/element 2 o)])
+                   (mapv (fn [o] [(ec.core.tuple/element-at-1 1 o) (ec.core.tuple/element-at-1 2 o)])
                          (to-list (io/getopts))))]
     (= true (get opts :stdin))))
 

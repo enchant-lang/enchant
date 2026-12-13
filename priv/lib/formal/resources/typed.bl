@@ -106,10 +106,10 @@
      (let [[kind body] (nth rows id)]
       (cond
        (= "int" kind)
-        (do (refuse! :integer-carrier-bytes (erlang/external_size body) 40)
-            (refuse! :integer-magnitude (if (< body 0) (- body) body) (dec (erlang/bsl 1 (:integer-bits limits)))))
+        (do (refuse! :integer-carrier-bytes (ec.data.bytes/encoded-size body) 40)
+            (refuse! :integer-magnitude (if (< body 0) (- body) body) (dec (ec.core.number/shift-left 1 (:integer-bits limits)))))
        (contains? #{"binary" "symbol" "keyword"} kind)
-        (refuse! :scalar-bytes (erlang/byte_size body) (:scalar-bytes limits)))))
+        (refuse! :scalar-bytes (ec.str/byte-size body) (:scalar-bytes limits)))))
     (doseq [[_ f] @records]
      (when (= ["keyword" "real"] (nth rows (get f "op")))
       (let [[tag pair] (nth rows (get f "data"))

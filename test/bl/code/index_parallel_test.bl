@@ -29,7 +29,7 @@
 ; about workers at all.
 
 (def store-root
-  (str (System/tmp_dir!) "/index_parallel_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/index_parallel_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- in-fresh-store
   "Run `f` with the analysis store pointed at a directory no other call has

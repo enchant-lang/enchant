@@ -46,11 +46,11 @@
       (= r (tuple :error :not_on_android))
       (throw (ex-info "android.jvm: not on an Android device" {:android/error :not-on-android :request req}))
 
-      (= :error (erlang/element 1 r))
-      (throw (ex-info (str "android.jvm: " (erlang/element 2 r)) {:android/error :bridge :request req}))
+      (= :error (ec.core.tuple/element-at-1 1 r))
+      (throw (ex-info (str "android.jvm: " (ec.core.tuple/element-at-1 2 r)) {:android/error :bridge :request req}))
 
       :else
-      (let [ans (json/decode (erlang/element 2 r) {:keys :string})]
+      (let [ans (json/decode (ec.core.tuple/element-at-1 2 r) {:keys :string})]
         (if (contains? ans "error")
           (throw (ex-info (get ans "error") {:android/error :java :request req}))
           (get ans "ok"))))))

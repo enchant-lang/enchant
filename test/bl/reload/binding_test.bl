@@ -3,7 +3,7 @@
 (defn- kind [f] (try (f) nil (catch e (:kind (ex-data e)))))
 
 (deftest development-late-call-loads-a-target-that-was-never-required
- (let [root (str (System/tmp_dir!) "/late-unloaded-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/late-unloaded-" (ec.runtime.system/unique-id (list :positive)))
        context (env/capture)]
   (try
    (File/mkdir_p! (str root "/late"))

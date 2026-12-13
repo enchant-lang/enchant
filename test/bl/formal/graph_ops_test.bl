@@ -6,7 +6,7 @@
 (deftest graph-composition-preserves-every-container-kind-and-scalar-kind
  (let [values [nil true false -3 1 1.0 -0.0 "bytes" :ready 'name/x]
        fragments (mapv g/encode values)]
-  (doseq [[kind expected] [["vector" values] ["list" (to-list values)] ["tuple" (erlang/list_to_tuple (to-list values))]]]
+  (doseq [[kind expected] [["vector" values] ["list" (to-list values)] ["tuple" (ec.core.tuple/from-list (to-list values))]]]
    (let [built (g/assemble kind fragments)]
     (is (exact? expected (g/decode! built)))
     (is (= (g/bytes (g/encode expected)) (g/bytes built)))))
@@ -20,13 +20,13 @@
        value (g/assemble "map" [[(g/encode :shown) (g/encode [1 1.0 false nil])]
                                [(g/encode :hidden) (unknown name)]])
        fields (g/keyword-nodes value [:shown :hidden :absent])
-       before (erlang/system_info :atom_count)
+       before (ec.runtime.system/info :atom_count)
        decoded (g/decode-nodes! value [(get fields :shown)])]
   (is (exact? [[1 1.0 false nil]] decoded))
   (is (not (contains? fields :absent)))
   (is (= (g/bytes (g/encode [1 1.0 false nil])) (g/bytes (g/subgraph value (get fields :shown)))))
   (is (= ["keyword" name] (first (:nodes (g/subgraph value (get fields :hidden))))))
-  (is (= before (erlang/system_info :atom_count)))
+  (is (= before (ec.runtime.system/info :atom_count)))
   (is (refused? #(g/decode! value)))
   (doseq [bad [[-1] [1.0] [true] [(count (:nodes value))]]]
    (is (refused? #(g/decode-nodes! value bad))))))

@@ -1,7 +1,7 @@
 (ns code.manifest-publication-test (:require [codebase :as cache]))
 
 (deftest manifest-publication-creates-its-directory-and-cleans-failed-writes
- (let [directory (Path/join (System/tmp_dir!) (str "bl-manifest-publish-" (erlang/unique_integer (list :positive))))
+ (let [directory (Path/join (System/tmp_dir!) (str "bl-manifest-publish-" (ec.runtime.system/unique-id (list :positive))))
        before (System/get_env "BL_CACHE_DIR")]
   (try
    (System/put_env "BL_CACHE_DIR" directory)

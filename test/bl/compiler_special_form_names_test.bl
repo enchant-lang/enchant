@@ -22,13 +22,13 @@
   "Compile `src` as file special_test.bl, capturing compile warnings.
    → {:error msg-or-nil :value v :stderr warning-text}."
   [src]
-  (let [dev (second (erlang/tuple_to_list (StringIO/open "")))
-        _ (erlang/put :bl-compile-warnings dev)
+  (let [dev (second (ec.core.tuple/to-list (StringIO/open "")))
+        _ (ec.runtime.process/pdict-put :bl-compile-warnings dev)
         r (try {:value (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env fixture-ns)
                                                       "special_test.bl")}
                (catch e {:error (ex-message e)})
-               (finally (erlang/erase :bl-compile-warnings)))
-        text (second (erlang/tuple_to_list (StringIO/contents dev)))]
+               (finally (ec.runtime.process/clear-local :bl-compile-warnings)))
+        text (second (ec.core.tuple/to-list (StringIO/contents dev)))]
     (StringIO/close dev)
     (assoc r :stderr text)))
 

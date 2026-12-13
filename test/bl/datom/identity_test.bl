@@ -1,10 +1,10 @@
 (ns datom.identity-test (:require [datom.identity :as identity]))
 (deftest native-identity-ignores-storage-order-and-metadata
- (let [vector (vec (range 70)) dense (maps/put :items (erlang/list_to_tuple (BeamLisp.Vector/to_list vector)) vector)
+ (let [vector (vec (range 70)) dense (maps/put :items (ec.core.tuple/from-list (BeamLisp.Vector/to_list vector)) vector)
        m (into {} (map (fn [n] [(str n) n]) (range 45)))
        reversed (into {} (reverse (vec m)))]
   (is (= vector dense))
-  (is (not= (erlang/term_to_binary vector) (erlang/term_to_binary dense)))
+  (is (not= (ec.data.bytes/term-encode vector) (ec.data.bytes/term-encode dense)))
   (is (= (identity/digest vector) (identity/digest dense)))
   (is (= (identity/digest vector) (identity/digest (with-meta vector {:source "ignored"}))))
   (is (= (identity/digest m) (identity/digest reversed)))
@@ -17,7 +17,7 @@
  (doseq [[a b] [["one" :one] [[] ()] [false nil] [[1 2] [2 1]] [{:a 1} {:a 2}] [1 2]]]
   (is (not= (identity/digest a) (identity/digest b)))))
 (deftest opaque-execution-and-lazy-computation-have-no-durable-definition-identity
- (doseq [value [(erlang/self) (erlang/make_ref) (fn [] 1) (map (fn [x] x) [1 2]) {:nested (fn [] 3)}]]
+ (doseq [value [(ec.runtime.process/self) (ec.runtime.process/make-ref) (fn [] 1) (map (fn [x] x) [1 2]) {:nested (fn [] 3)}]]
   (is (= :invalid-identity (try (identity/digest value) nil (catch e (:kind (ex-data e))))))))
 (deftest validated-schema-identity-is-order-independent-but-detects-definition-change
  (let [one {:db/ident :identity/name :db/valueType :db.type/string}

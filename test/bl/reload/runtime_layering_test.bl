@@ -8,11 +8,11 @@
   (if (nil? value) (System/delete_env key) (System/put_env key value))))
 
 (deftest public-cells-are-the-exact-leaf-cells-and-mutations-are-shared
- (let [key (str "runtime-cell-control-" (erlang/unique_integer (list :positive)))
+ (let [key (str "runtime-cell-control-" (ec.runtime.system/unique-id (list :positive)))
        prior @runtime/policy-override]
   (try
-   (is (erlang/== public/live-generations runtime/live-generations))
-   (is (erlang/== public/policy-override runtime/policy-override))
+   (is (ec.core.compare/equivalent? public/live-generations runtime/live-generations))
+   (is (ec.core.compare/equivalent? public/policy-override runtime/policy-override))
    (swap! public/live-generations assoc key :from-public)
    (is (= :from-public (get @runtime/live-generations key)))
    (swap! runtime/live-generations assoc key :from-leaf)

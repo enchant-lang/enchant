@@ -74,11 +74,11 @@
     (let [total (+ demand n)
           step  (gen gstate total)]
       (if (= step :halt)
-        (do (when sub (erlang/send sub [:done])) :stopped)
+        (do (when sub (ec.runtime.process/send sub [:done])) :stopped)
         (let [[events gstate2] step
               k (count events)]
           (when (and sub (seq events))
-            (erlang/send sub [:events events]))
+            (ec.runtime.process/send sub [:events events]))
           ;; carry any demand the gen could not yet fill
           (producer-loop gen gstate2 (- total k) sub))))
 
@@ -88,11 +88,11 @@
     (let [total (+ demand n)
           step  (gen gstate total)]
       (if (= step :halt)
-        (do (when sub (erlang/send sub [:done])) :stopped)
+        (do (when sub (ec.runtime.process/send sub [:done])) :stopped)
         (let [[events gstate2] step
               k (count events)]
           (when (and sub (seq events))
-            (erlang/send sub [:events events]))
+            (ec.runtime.process/send sub [:events events]))
           (producer-loop gen gstate2 (- total k) sub))))
 
     [:cancel] :stopped
@@ -129,30 +129,30 @@
 (defn- pc-loop [xform up sub]
   (receive
     [:subscribe c]
-    (do (erlang/send up [:subscribe (erlang/self)])
+    (do (ec.runtime.process/send up [:subscribe (ec.runtime.process/self)])
         (pc-loop xform up c))
 
     ;; downstream demand → demand the same upstream (1:1 for map; a filter
     ;; would demand more, a flatMap fewer — xform decides via its own stage)
     [:demand n]
-    (do (erlang/send up [:demand n (erlang/self)])
+    (do (ec.runtime.process/send up [:demand n (ec.runtime.process/self)])
         (pc-loop xform up sub))
 
     [:demand n _from]
-    (do (erlang/send up [:demand n (erlang/self)])
+    (do (ec.runtime.process/send up [:demand n (ec.runtime.process/self)])
         (pc-loop xform up sub))
 
     ;; upstream events → transform, forward down
     [:events events]
     (let [out (xform events)]
       (when (and sub (seq out))
-        (erlang/send sub [:events out]))
+        (ec.runtime.process/send sub [:events out]))
       (pc-loop xform up sub))
 
     [:done]
-    (do (when sub (erlang/send sub [:done])) :stopped)
+    (do (when sub (ec.runtime.process/send sub [:done])) :stopped)
 
-    [:cancel] (do (erlang/send up [:cancel]) :stopped)
+    [:cancel] (do (ec.runtime.process/send up [:cancel]) :stopped)
 
     (after 3600000 (pc-loop xform up sub))))
 
@@ -203,10 +203,10 @@
   [buf want sub done?]
   (let [k (min (count buf) want)]
     (when (> k 0)
-      (erlang/send sub [:events (take k buf)]))
+      (ec.runtime.process/send sub [:events (take k buf)]))
     (let [buf2 (drop k buf) want2 (- want k)]
       (when (and done? (empty? buf2))
-        (erlang/send sub [:done]))
+        (ec.runtime.process/send sub [:done]))
       [buf2 want2])))
 
 (defn- mr-pull
@@ -214,13 +214,13 @@
    done nor already working, ask upstream for one chunk. Returns up-out'."
   [buf want up up-out done? chunk]
   (if (and (> want (count buf)) (= up-out 0) (not done?))
-    (do (erlang/send up [:demand chunk (erlang/self)]) chunk)
+    (do (ec.runtime.process/send up [:demand chunk (ec.runtime.process/self)]) chunk)
     up-out))
 
 (defn- mr-loop [xform up sub st chunk]
   (receive
     [:subscribe c]
-    (do (erlang/send up [:subscribe (erlang/self)])
+    (do (ec.runtime.process/send up [:subscribe (ec.runtime.process/self)])
         (mr-loop xform up c st chunk))
 
     ;; downstream demand grows → try to satisfy from buffer, then maybe pull
@@ -255,7 +255,7 @@
       (mr-loop xform up sub
                (assoc st :buf buf2 :want want2 :done? true) chunk))
 
-    [:cancel] (do (erlang/send up [:cancel]) :stopped)
+    [:cancel] (do (ec.runtime.process/send up [:cancel]) :stopped)
 
     (after 3600000 (mr-loop xform up sub st chunk))))
 
@@ -302,7 +302,7 @@
   [st sub n]
   (let [k (min (:want st) (quot (count (:buf st)) n))]
     (if (> k 0)
-      (do (erlang/send sub
+      (do (ec.runtime.process/send sub
                        [:events
                         (vec (map (fn [i] (vec (take n (drop (* i n) (:buf st)))))
                                   (range k)))])
@@ -313,7 +313,7 @@
   "Emit the open short batch now — the timeout trigger, and the tail at :done."
   [st sub]
   (if (and (> (count (:buf st)) 0) (> (:want st) 0))
-    (do (erlang/send sub [:events [(vec (:buf st))]])
+    (do (ec.runtime.process/send sub [:events [(vec (:buf st))]])
         [(assoc st :buf [] :want (- (:want st) 1)) true])
     [st false]))
 
@@ -324,11 +324,11 @@
   (let [[st _] (b-emit st sub n)
         [st _] (if (:done? st) (b-emit-partial st sub) [st false])]
     (if (and (:done? st) (empty? (:buf st)))
-      (do (erlang/send sub [:done]) (assoc st :finished? true))
+      (do (ec.runtime.process/send sub [:done]) (assoc st :finished? true))
       st)))
 
 (defn- b-clear-timer [st]
-  (when (some? (:timer st)) (erlang/cancel_timer (:timer st)))
+  (when (some? (:timer st)) (ec.runtime.timer/cancel (:timer st)))
   (assoc st :timer nil))
 
 (defn- b-arm
@@ -338,8 +338,8 @@
   [st n t]
   (if (and (nil? (:timer st)) (> n 1) (> (count (:buf st)) 0)
            (> (:want st) 0) (< (count (:buf st)) n))
-    (let [r (erlang/make_ref)]
-      (erlang/send_after t (erlang/self) (tuple :bl-flow/flush r))
+    (let [r (ec.runtime.process/make-ref)]
+      (ec.runtime.timer/send-after t (ec.runtime.process/self) (tuple :bl-flow/flush r))
       (assoc st :timer r))
     st))
 
@@ -349,7 +349,7 @@
   [st up n]
   (let [need (- (* (:want st) n) (count (:buf st)) (:up-out st))]
     (if (and (> need 0) (not (:done? st)))
-      (do (erlang/send up [:demand need (erlang/self)])
+      (do (ec.runtime.process/send up [:demand need (ec.runtime.process/self)])
           (assoc st :up-out (+ (:up-out st) need)))
       st)))
 
@@ -364,7 +364,7 @@
 (defn- b-loop [up sub st n t]
   (receive
     [:subscribe c]
-    (do (erlang/send up [:subscribe (erlang/self)])
+    (do (ec.runtime.process/send up [:subscribe (ec.runtime.process/self)])
         (b-loop up c st n t))
 
     [:demand k]       (let [st (b-step (assoc st :want (+ (:want st) k)) sub up n t)]
@@ -392,9 +392,9 @@
       (b-loop up sub st n t))
 
     [:state from]
-    (do (erlang/send from [:state st]) (b-loop up sub st n t))
+    (do (ec.runtime.process/send from [:state st]) (b-loop up sub st n t))
 
-    [:cancel] (do (erlang/send up [:cancel]) :cancelled)
+    [:cancel] (do (ec.runtime.process/send up [:cancel]) :cancelled)
 
     (after 3600000 (b-loop up sub st n t))))
 
@@ -415,7 +415,7 @@
   "The batcher's state — the timer it holds, its buffer, its demand. Observability
    for a live batcher, e.g. that `n` = 1 leaves no timer armed."
   [b]
-  (erlang/send b [:state (erlang/self)])
+  (ec.runtime.process/send b [:state (ec.runtime.process/self)])
   (receive
     [:state s] s
     (after 5000 :timeout)))
@@ -438,8 +438,8 @@
    exhausted, then returns the accumulator. This is `reduce` over a live,
    backpressured stream."
   [up init f batch]
-  (erlang/send up [:subscribe (erlang/self)])
-  (erlang/send up [:demand batch (erlang/self)])
+  (ec.runtime.process/send up [:subscribe (ec.runtime.process/self)])
+  (ec.runtime.process/send up [:demand batch (ec.runtime.process/self)])
   (loop [acc init]
     (receive
       [:events events]
@@ -447,7 +447,7 @@
       ;; RENEWAL is the backpressure: upstream got exactly `batch` ahead of us
       ;; and now waits until we ask again.
       (let [acc2 (reduce f acc events)]
-        (erlang/send up [:demand batch (erlang/self)])
+        (ec.runtime.process/send up [:demand batch (ec.runtime.process/self)])
         (recur acc2))
 
       [:done] acc
@@ -469,18 +469,18 @@
 (defn- subscription-loop [up target batch]
   (receive
     [:events events]
-    (do (if (erlang/is_pid target)
-          (erlang/send target [:events events])
+    (do (if (ec.runtime.process/process? target)
+          (ec.runtime.process/send target [:events events])
           (vec (map target events)))
-        (erlang/send up [:demand batch (erlang/self)])
+        (ec.runtime.process/send up [:demand batch (ec.runtime.process/self)])
         (subscription-loop up target batch))
 
     [:done]
-    (do (when (erlang/is_pid target) (erlang/send target [:done]))
+    (do (when (ec.runtime.process/process? target) (ec.runtime.process/send target [:done]))
         :done)
 
     [:cancel]
-    (do (erlang/send up [:cancel]) :cancelled)
+    (do (ec.runtime.process/send up [:cancel]) :cancelled)
 
     (after 3600000 (subscription-loop up target batch))))
 
@@ -495,9 +495,9 @@
          policy (get opts :on-lag :block)
          max-lag (get opts :max-lag 1024)
          consumer (spawn (fn [] (subscription-loop up target batch)))]
-     (erlang/send up [:subscribe consumer])
-     (erlang/send up [:flow-options consumer id policy max-lag])
-     (erlang/send up [:demand batch consumer])
+     (ec.runtime.process/send up [:subscribe consumer])
+     (ec.runtime.process/send up [:flow-options consumer id policy max-lag])
+     (ec.runtime.process/send up [:demand batch consumer])
      consumer)))
 
 (defn broadcast
@@ -552,7 +552,7 @@
           [ws p idx]
           (let [w (nth ws j)
                 ev (first p)]
-            (erlang/send (:pid w) [:events [ev]])
+            (ec.runtime.process/send (:pid w) [:events [ev]])
             (recur (assoc ws j (assoc w
                                       :demand (- (:demand w) 1)
                                       :inflight (conj (:inflight w) ev)))
@@ -569,7 +569,7 @@
     (let [target (max 0 (- (d-demand (:workers st)) (count (:pending st))))
           out (:up-out st)]
       (if (> target out)
-        (do (erlang/send up [:demand (- target out) (erlang/self)])
+        (do (ec.runtime.process/send up [:demand (- target out) (ec.runtime.process/self)])
             (assoc st :up-out target))
         st))))
 
@@ -596,8 +596,8 @@
   [down pid reason lost]
   (when (some? down)
     (let [notice {:worker pid :reason reason :lost (vec lost)}]
-      (if (erlang/is_pid down)
-        (erlang/send down [:worker-down notice])
+      (if (ec.runtime.process/process? down)
+        (ec.runtime.process/send down [:worker-down notice])
         (down notice)))))
 
 (defn- d-finish
@@ -610,7 +610,7 @@
   "Upstream is exhausted and nothing is pending: release every worker, then
    wait for them to confirm they handled what they were sent."
   [st]
-  (vec (map (fn [w] (erlang/send (:pid w) [:done])) (:workers st)))
+  (vec (map (fn [w] (ec.runtime.process/send (:pid w) [:done])) (:workers st)))
   (if (empty? (:workers st))
     (d-finish st)
     (assoc st :closing? true)))
@@ -653,7 +653,7 @@
 (defn- d-loop [st]
   (receive
     [:subscribe w]
-    (let [worker {:pid w :ref (erlang/monitor :process w) :demand 0 :inflight [] :ready? false}]
+    (let [worker {:pid w :ref (ec.runtime.process/watch :process w) :demand 0 :inflight [] :ready? false}]
       (d-loop (assoc st :workers (conj (:workers st) worker))))
 
     [:demand n w]
@@ -677,7 +677,7 @@
     (let [victim (first (filter (fn [x] (= (:pid x) w)) (:workers st)))
           st (if (nil? victim)
                st
-               (do (erlang/demonitor (:ref victim) (list :flush))
+               (do (ec.runtime.process/unwatch (:ref victim) (list :flush))
                    (assoc st :workers (d-without st (:ref victim)))))]
       (if (and (:closing? st) (empty? (:workers st)))
         (do (d-finish st) :finished)
@@ -688,7 +688,7 @@
       (if (:finished? st) :finished (d-loop st)))
 
     [:workers from]
-    (do (erlang/send from [:workers (vec (map (fn [w] (:pid w)) (:workers st)))])
+    (do (ec.runtime.process/send from [:workers (vec (map (fn [w] (:pid w)) (:workers st)))])
         (d-loop st))
 
     [:DOWN ref :process pid reason]
@@ -698,16 +698,16 @@
     (after 3600000 (d-loop st))))
 
 (defn- worker-loop [dist f batch]
-  (erlang/send dist [:subscribe (erlang/self)])
-  (erlang/send dist [:demand batch (erlang/self)])
+  (ec.runtime.process/send dist [:subscribe (ec.runtime.process/self)])
+  (ec.runtime.process/send dist [:demand batch (ec.runtime.process/self)])
   (loop []
     (receive
       [:events events]
       (do (vec (map f events))
-          (erlang/send dist [:demand batch (erlang/self)])
+          (ec.runtime.process/send dist [:demand batch (ec.runtime.process/self)])
           (recur))
       [:done]
-      (do (erlang/send dist [:worker-done (erlang/self)]) :done)
+      (do (ec.runtime.process/send dist [:worker-done (ec.runtime.process/self)]) :done)
       (after 3600000 (recur)))))
 
 (defn start-distribution
@@ -720,7 +720,7 @@
    (let [n (max 1 (get opts :concurrency 1))
          batch (get opts :batch 8)
          dist (spawn (fn []
-                       (erlang/send up [:subscribe (erlang/self)])
+                       (ec.runtime.process/send up [:subscribe (ec.runtime.process/self)])
                        (d-loop {:up up
                                 :workers [] :next 0 :pending [] :up-out 0
                                 :expected n :starting? true
@@ -767,7 +767,7 @@
 (defn workers
   "The live worker pids of a `distribute` handle — the fan-out in flight."
   [d]
-  (erlang/send d [:workers (erlang/self)])
+  (ec.runtime.process/send d [:workers (ec.runtime.process/self)])
   (receive
     [:workers ws] ws
     (after 5000 :timeout)))

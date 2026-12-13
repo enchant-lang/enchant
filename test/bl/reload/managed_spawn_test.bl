@@ -3,9 +3,9 @@
 (fixtures/effects!)
 
 (defn- wait-dead [pid]
- (let [ref (erlang/monitor :process pid)]
+ (let [ref (ec.runtime.process/watch :process pid)]
   (receive [:DOWN observed :process _ _] :when (= ref observed) true
-   (after 10000 (do (erlang/demonitor ref (list :flush)) false)))))
+   (after 10000 (do (ec.runtime.process/unwatch ref (list :flush)) false)))))
 
 (defn- prepare [kind]
  (generation/prepare!
@@ -24,11 +24,11 @@
 (defn- prove-retention [kind cancel?]
  (let [g (prepare kind) execution (atom nil)]
   (try
-   (let [work (generation/invoke! g "owned.entry/start" [(erlang/self)])
+   (let [work (generation/invoke! g "owned.entry/start" [(ec.runtime.process/self)])
          worker (receive [:entered pid] pid (after 10000 nil))
          _ (reset! execution [work worker])
          dependency (generation/invoke! g "owned.dependency/physical" [])]
-    (is (erlang/is_pid worker))
+    (is (ec.runtime.process/process? worker))
     ;; The dependency has never executed. The request lease has ended, and
     ;; the worker's thunk lives in a different module from this dependency.
     (is (= false (BeamLisp.Env/retire_modules!
@@ -37,7 +37,7 @@
     (if cancel?
      (is (BeamLisp.Refs/future_cancel work))
      (do
-      (erlang/send worker :finish)
+      (ec.runtime.process/send worker :finish)
       (is (= :old-dependency
            (receive [:value value] value (after 10000 :timeout))))
       (when (= :future kind) @work)))
@@ -48,7 +48,7 @@
      (let [[work worker] @execution]
       (when (and worker (Process/alive? worker))
        (if (= :future kind) (BeamLisp.Refs/future_cancel work)
-        (erlang/exit worker :kill)))))
+        (ec.runtime.process/exit worker :kill)))))
     (generation/retire! g)))))
 
 (deftest managed-spawn-pins-transitive-dependencies (prove-retention :spawn false))

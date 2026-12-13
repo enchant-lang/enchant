@@ -8,8 +8,8 @@
    (is (= 3 (evolve/request! owner 1 3)))
    (let [mfa (tuple :Elixir.BeamLisp.Env :inspect_execution_callback! 2)
          reader (BeamLisp.Env/sdk_callable! "proc.message-domain" "capture-current!" 1)
-         full-mfa (tuple (elem (erlang/fun_info reader :module) 1)
-                         (elem (erlang/fun_info reader :name) 1) 1)]
+         full-mfa (tuple (elem (ec.runtime.invoke/function-info reader :module) 1)
+                         (elem (ec.runtime.invoke/function-info reader :name) 1) 1)]
     (when-not (= 1 (erlang/trace_pattern mfa true (list :call_count)))
      (throw (ex-info "Native callback inspection counter unavailable" {})))
     (when-not (= 1 (erlang/trace_pattern full-mfa true (list :call_count)))

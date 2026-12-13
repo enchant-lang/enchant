@@ -40,7 +40,7 @@
                  :data-in-cart (if (contains? in-cart (first it)) "yes" "no")}
             (second it)])]))
 
-(def me (erlang/self))
+(def me (ec.runtime.process/self))
 (def sess (s/open-session cart-schema))
 (def st (s/mount {:view shopfront :shared shop :session sess :sink me :intents {}}))
 

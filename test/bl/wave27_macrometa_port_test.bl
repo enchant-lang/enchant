@@ -49,7 +49,7 @@
   "The metadata map of var `nm` in the `user` namespace — `{:ok, map}`'s second
    element, the map the ExUnit `{:ok, m} = …` destructured."
   [nm]
-  (erlang/element 2 (BeamLisp.Env/meta "user" nm)))
+  (ec.core.tuple/element-at-1 2 (BeamLisp.Env/meta "user" nm)))
 
 ; --- metadata attached by a macro -------------------------------------------
 

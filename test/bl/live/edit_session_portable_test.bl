@@ -64,7 +64,7 @@
   "(println (str \"SESSION_PREVIEW_CHECKS \" @checks))\n"
  ))
 (deftest compiled-session-previews-private-typing-styles-and-guards-real-authority
- (let [root (str (System/tmp_dir!) "/session-preview-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/session-preview-" (ec.runtime.system/unique-id (list :positive)))
        fixture (str root "/src") out (str root "/out")
        library (Path/dirname (Path/dirname (Path/dirname (BeamLisp.Loader/source_path "live.edit.session"))))]
   (is (contains? (js/core-names) "re-find"))

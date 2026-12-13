@@ -28,8 +28,8 @@
    wrapper is nil? but still a truthy value, and some? complements nil?."
   [x]
   (cond
-    (erlang/=:= x nil) true
-    (erlang/is_tuple x) (= x nil)
+    (ec.core.compare/= x nil) true
+    (ec.core.type/tuple? x) (= x nil)
     :else false))
 (defn not= [a b] (not (= a b)))
 (defn some? [x] (not (nil? x)))
@@ -40,13 +40,13 @@
 (defn boolean? "true exactly for `true` and `false`." [x] (or (= x true) (= x false)))
 
 ; --- clojure.core numeric/boolean predicates (were compat-only) ---
-(defn integer? "clojure.core `integer?`: an integer." [x] (erlang/is_integer x))
-(defn true? "true exactly for the value true." [x] (erlang/=:= x true))
-(defn false? "true exactly for the value false." [x] (erlang/=:= x false))
-(defn double? "clojure.core `double?`: a float (BEAM floats are doubles)." [x] (erlang/is_float x))
-(defn pos-int? "a positive integer." [x] (and (erlang/is_integer x) (erlang/> x 0)))
-(defn neg-int? "a negative integer." [x] (and (erlang/is_integer x) (erlang/< x 0)))
-(defn nat-int? "a non-negative integer." [x] (and (erlang/is_integer x) (erlang/>= x 0)))
+(defn integer? "clojure.core `integer?`: an integer." [x] (ec.core.type/integer? x))
+(defn true? "true exactly for the value true." [x] (ec.core.compare/= x true))
+(defn false? "true exactly for the value false." [x] (ec.core.compare/= x false))
+(defn double? "clojure.core `double?`: a float (BEAM floats are doubles)." [x] (ec.core.type/float? x))
+(defn pos-int? "a positive integer." [x] (and (ec.core.type/integer? x) (ec.core.compare/> x 0)))
+(defn neg-int? "a negative integer." [x] (and (ec.core.type/integer? x) (ec.core.compare/< x 0)))
+(defn nat-int? "a non-negative integer." [x] (and (ec.core.type/integer? x) (ec.core.compare/>= x 0)))
 
 ; --- sequences (RT prims) ---
 ; map/filter/range/take/drop & friends are seeded Elixir prims (see
@@ -322,15 +322,15 @@
 (defn spawn
   "Start `thunk` on a new process and return its pid.
 
-   Unlike raw `erlang/spawn`, this CONVEYS the caller's environment into the
+   Unlike raw `ec.runtime.process/spawn`, this CONVEYS the caller's environment into the
    child — the same binding-conveyance `future` and `promise` use. A child
-   started with raw `erlang/spawn` gets an empty process dictionary, so it
+   started with raw `ec.runtime.process/spawn` gets an empty process dictionary, so it
    resolves its vars and capabilities at `:global`; spawned inside an isolated
    env (a test, a sandbox, an example run under ward) it cannot see the
    namespace that spawned it and blocks or crashes. `spawn` binds the parent's
    env first, so the child runs in the SAME world as its parent — exactly as
    Clojure conveys dynamic bindings across a `future`. Prefer `spawn` over
-   `erlang/spawn` for any process that calls back into beam-lisp code."
+   `ec.runtime.process/spawn` for any process that calls back into beam-lisp code."
   [thunk]
   (BeamLisp.Refs/spawn_exec thunk))
 
@@ -390,13 +390,13 @@
 ; stringify a symbol goes through here.
 (defn- named-form [value]
   (loop [x value]
-    (if (and (erlang/is_tuple x) (= 3 (erlang/tuple_size x))
-             (= :meta (erlang/element 1 x)))
-      (recur (erlang/element 2 x)) x)))
+    (if (and (ec.core.type/tuple? x) (= 3 (ec.core.tuple/size x))
+             (= :meta (ec.core.tuple/element-at-1 1 x)))
+      (recur (ec.core.tuple/element-at-1 2 x)) x)))
 
 (defn name [x]
   (let [x (named-form x)
-        s (if (symbol? x) (erlang/element 2 x) (str x))
+        s (if (symbol? x) (ec.core.tuple/element-at-1 2 x) (str x))
         parts (qualified-parts s)]
     (if parts (second parts) s)))
 
@@ -404,7 +404,7 @@
 ; none. Returning nil rather than "" is the contract callers branch on.
 (defn namespace [x]
   (let [x (named-form x)
-        s (if (symbol? x) (erlang/element 2 x) (str x))
+        s (if (symbol? x) (ec.core.tuple/element-at-1 2 x) (str x))
         parts (qualified-parts s)]
     (when parts (first parts))))
 
@@ -423,7 +423,7 @@
 (defn keyword
   ([value] (let [x (named-form value)] (if (keyword? x)
          x
-         (cpp/jank.runtime.keyword nil (if (symbol? x) (erlang/element 2 x) (str x))))))
+         (cpp/jank.runtime.keyword nil (if (symbol? x) (ec.core.tuple/element-at-1 2 x) (str x))))))
   ([ns n] (cpp/jank.runtime.keyword (name ns) (name n))))
 
 ; assert-macro-args: validates a macro's argument shape, throwing naming
@@ -505,7 +505,7 @@
 ; equivalent. chunked-seq? is always false, so doseq always takes the
 ; non-chunked path; the chunk prims exist only so its emitted form
 ; resolves.
-(defn int [x] (erlang/trunc x))
+(defn int [x] (ec.core.number/truncate x))
 (defn unchecked-inc [x] (inc x))
 (defn fresh-seq [o] o)
 (defn next-in-place [o] (next o))
@@ -540,11 +540,11 @@
   ;; halts. A list's lazy tail, and anything else, keeps the `reduce` rule.
   (cond
     (vector? coll) (lists/reverse (BeamLisp.Vector/to_list coll))
-    (erlang/is_list coll)
+    (ec.core.type/list? coll)
     (loop [xs coll acc ()]
       (cond
-        (erlang/=:= xs ()) acc
-        (erlang/is_list xs) (recur (erlang/tl xs) (cons (erlang/hd xs) acc))
+        (ec.core.compare/= xs ()) acc
+        (ec.core.type/list? xs) (recur (ec.core.seq/rest xs) (cons (ec.core.seq/first xs) acc))
         :else (reduce (fn [acc x] (cons x acc)) acc xs)))
     :else (reduce (fn [acc x] (cons x acc)) (list) coll)))
 
@@ -614,8 +614,8 @@
   [xs acc]
   (loop [xs xs acc acc]
     (cond
-      (erlang/== xs ()) acc
-      (erlang/is_list xs) (recur (erlang/tl xs) (cons (erlang/hd xs) acc))
+      (ec.core.compare/equivalent? xs ()) acc
+      (ec.core.type/list? xs) (recur (ec.core.seq/rest xs) (cons (ec.core.seq/first xs) acc))
       (empty? xs) acc
       :else (recur (rest xs) (cons (first xs) acc)))))
 
@@ -633,14 +633,14 @@
    exists."
   [step state coll n acc]
   (cond
-    (erlang/=< n 0) (erlang/list_to_tuple (list (lists/reverse acc) state coll))
+    (ec.core.compare/<= n 0) (ec.core.tuple/from-list (list (lists/reverse acc) state coll))
     :else
     (let [r (step state coll)]
       (cond
-        (erlang/== r nil) (erlang/list_to_tuple (list (lists/reverse acc) state nil))
+        (ec.core.compare/equivalent? r nil) (ec.core.tuple/from-list (list (lists/reverse acc) state nil))
         :else
-        (chunked-run step (erlang/element 2 r) (erlang/element 3 r) (erlang/- n 1)
-                     (prepend-all (erlang/element 1 r) acc))))))
+        (chunked-run step (ec.core.tuple/element-at-1 2 r) (ec.core.tuple/element-at-1 3 r) (ec.core.number/- n 1)
+                     (prepend-all (ec.core.tuple/element-at-1 1 r) acc))))))
 
 (declare chunked)
 
@@ -651,12 +651,12 @@
    chunk, keeps every cell non-empty without an unbounded single step."
   [step state input]
   (let [r (chunked-run step state input (BeamLisp.LazySeq/chunk_size) ())
-        elems (erlang/element 1 r)
-        st (erlang/element 2 r)
-        cursor (erlang/element 3 r)]
+        elems (ec.core.tuple/element-at-1 1 r)
+        st (ec.core.tuple/element-at-1 2 r)
+        cursor (ec.core.tuple/element-at-1 3 r)]
     (cond
       (nil? cursor) elems
-      (erlang/== elems ()) (chunked-realise step st cursor)
+      (ec.core.compare/equivalent? elems ()) (chunked-realise step st cursor)
       :else (BeamLisp.LazySeq/chain elems (fn [] (chunked-continue step st cursor))))))
 
 (defn- chunked
@@ -683,12 +683,12 @@
   [cursors]
   (loop [cs cursors heads () tails ()]
     (cond
-      (empty? cs) (erlang/list_to_tuple (list (reverse heads) (reverse tails)))
+      (empty? cs) (ec.core.tuple/from-list (list (reverse heads) (reverse tails)))
       :else
       (let [c (BeamLisp.LazySeq/cell (first cs))]
         (cond
           (nil? c) nil
-          :else (recur (rest cs) (cons (erlang/hd c) heads) (cons (erlang/tl c) tails)))))))
+          :else (recur (rest cs) (cons (ec.core.seq/first c) heads) (cons (ec.core.seq/rest c) tails)))))))
 
 (defn- interleave-cursors
   "The chunked body of `interleave`, over a list of normalised inputs."
@@ -698,8 +698,8 @@
       (let [r (interleave-step cs)]
         (cond
           (nil? r) nil
-          :else (erlang/list_to_tuple
-                  (list (erlang/element 1 r) (erlang/element 2 r) true)))))
+          :else (ec.core.tuple/from-list
+                  (list (ec.core.tuple/element-at-1 1 r) (ec.core.tuple/element-at-1 2 r) true)))))
     cursors
     true))
 
@@ -709,24 +709,24 @@
   [n s]
   (loop [i n s s acc ()]
     (cond
-      (erlang/== i 0) (erlang/list_to_tuple (list (reverse acc) s))
+      (ec.core.compare/equivalent? i 0) (ec.core.tuple/from-list (list (reverse acc) s))
       :else
       (let [c (BeamLisp.LazySeq/cell s)]
         (cond
-          (nil? c) (erlang/list_to_tuple (list (reverse acc) nil))
-          :else (recur (erlang/- i 1) (erlang/tl c) (cons (erlang/hd c) acc)))))))
+          (nil? c) (ec.core.tuple/from-list (list (reverse acc) nil))
+          :else (recur (ec.core.number/- i 1) (ec.core.seq/rest c) (cons (ec.core.seq/first c) acc)))))))
 
 (defn- cursor-drop
   "The cursor `k` elements on from `s` (nil when it runs out)."
   [k s]
   (loop [i k s s]
     (cond
-      (erlang/== i 0) s
+      (ec.core.compare/equivalent? i 0) s
       :else
       (let [c (BeamLisp.LazySeq/cell s)]
         (cond
           (nil? c) nil
-          :else (recur (erlang/- i 1) (erlang/tl c)))))))
+          :else (recur (ec.core.number/- i 1) (ec.core.seq/rest c)))))))
 
 (defn- partition-by-run
   "The run beginning at `x` (whose f-value is `fv`), read on from the cursor
@@ -740,14 +740,14 @@
   (loop [s t acc (list x)]
     (let [c (BeamLisp.LazySeq/cell s)]
       (cond
-        (nil? c) (erlang/list_to_tuple (list (reverse acc) nil nil))
+        (nil? c) (ec.core.tuple/from-list (list (reverse acc) nil nil))
         :else
-        (let [y (erlang/hd c)
+        (let [y (ec.core.seq/first c)
               fy (f y)
-              t2 (erlang/tl c)]
+              t2 (ec.core.seq/rest c)]
           (cond
             (= fy fv) (recur t2 (cons y acc))
-            :else (erlang/list_to_tuple (list (reverse acc) s (list y fy t2)))))))))
+            :else (ec.core.tuple/from-list (list (reverse acc) s (list y fy t2)))))))))
 
 (defn interleave
   "Returns a lazy seq of the first item in each coll, then the second etc.
@@ -777,12 +777,12 @@
    (chunked
      (fn [_ s]
        (let [r (take-upto n s)
-             p (erlang/element 1 r)]
+             p (ec.core.tuple/element-at-1 1 r)]
          (cond
-           (erlang/== (count p) n)
-           (erlang/list_to_tuple
+           (ec.core.compare/equivalent? (count p) n)
+           (ec.core.tuple/from-list
              (list (list p) nil
-                   (if (erlang/== step n) (erlang/element 2 r) (cursor-drop step s))))
+                   (if (ec.core.compare/equivalent? step n) (ec.core.tuple/element-at-1 2 r) (cursor-drop step s))))
            :else nil)))
      nil
      (lazy-input coll)))
@@ -790,15 +790,15 @@
    (chunked
      (fn [_ s]
        (let [r (take-upto n s)
-             p (erlang/element 1 r)
+             p (ec.core.tuple/element-at-1 1 r)
              k (count p)]
          (cond
-           (erlang/== k 0) nil
-           (erlang/== k n)
-           (erlang/list_to_tuple
+           (ec.core.compare/equivalent? k 0) nil
+           (ec.core.compare/equivalent? k n)
+           (ec.core.tuple/from-list
              (list (list p) nil
-                   (if (erlang/== step n) (erlang/element 2 r) (cursor-drop step s))))
-           :else (erlang/list_to_tuple (list (list (take n (concat p pad))) nil nil)))))
+                   (if (ec.core.compare/equivalent? step n) (ec.core.tuple/element-at-1 2 r) (cursor-drop step s))))
+           :else (ec.core.tuple/from-list (list (list (take n (concat p pad))) nil nil)))))
      nil
      (lazy-input coll))))
 
@@ -873,9 +873,9 @@
   [xs fresh]
   (loop [xs xs fresh fresh acc ()]
     (cond
-      (erlang/== xs ()) (reverse acc)
-      (erlang/hd fresh) (recur (erlang/tl xs) (erlang/tl fresh) (cons (erlang/hd xs) acc))
-      :else (recur (erlang/tl xs) (erlang/tl fresh) acc))))
+      (ec.core.compare/equivalent? xs ()) (reverse acc)
+      (ec.core.seq/first fresh) (recur (ec.core.seq/rest xs) (ec.core.seq/rest fresh) (cons (ec.core.seq/first xs) acc))
+      :else (recur (ec.core.seq/rest xs) (ec.core.seq/rest fresh) acc))))
 
 (declare distinct-from)
 
@@ -887,17 +887,17 @@
    batch loops in place: no cell is empty."
   [keyfn seen s]
   (let [r (take-upto (BeamLisp.LazySeq/chunk_size) s)
-        xs (erlang/element 1 r)
-        rest (erlang/element 2 r)
+        xs (ec.core.tuple/element-at-1 1 r)
+        rest (ec.core.tuple/element-at-1 2 r)
         keys (loop [xs xs acc ()]
                (cond
-                 (erlang/== xs ()) (reverse acc)
-                 :else (recur (erlang/tl xs)
-                              (cons (BeamLisp.Ns.Rt/hash_key (keyfn (erlang/hd xs))) acc))))
+                 (ec.core.compare/equivalent? xs ()) (reverse acc)
+                 :else (recur (ec.core.seq/rest xs)
+                              (cons (BeamLisp.Ns.Rt/hash_key (keyfn (ec.core.seq/first xs))) acc))))
         elems (distinct-fresh xs (BeamLisp.LazyMemo/seen_admit seen keys))]
     (cond
       (nil? rest) elems
-      (erlang/== elems ()) (distinct-realise keyfn seen rest)
+      (ec.core.compare/equivalent? elems ()) (distinct-realise keyfn seen rest)
       :else (BeamLisp.LazySeq/chain elems (fn [] (distinct-from keyfn seen rest))))))
 
 (defn- distinct-from [keyfn seen s]
@@ -930,12 +930,12 @@
         (cond
           (nil? c) nil
           :else
-          (let [x (erlang/hd c)]
+          (let [x (ec.core.seq/first c)]
             (cond
               (and (not (empty? prev)) (= (first prev) x))
-              (erlang/list_to_tuple (list () prev (erlang/tl c)))
-              :else (erlang/list_to_tuple
-                      (list (list x) (list x) (erlang/tl c))))))))
+              (ec.core.tuple/from-list (list () prev (ec.core.seq/rest c)))
+              :else (ec.core.tuple/from-list
+                      (list (list x) (list x) (ec.core.seq/rest c))))))))
     ()
     (lazy-input coll)))
 
@@ -964,13 +964,13 @@
         (cond
           (nil? c) nil
           :else
-          (let [x (erlang/hd c)
-                t (erlang/tl c)]
+          (let [x (ec.core.seq/first c)
+                t (ec.core.seq/rest c)]
             (cond
               (nil? started?)
-                (erlang/list_to_tuple (list (list x) true t))
+                (ec.core.tuple/from-list (list (list x) true t))
               :else
-                (erlang/list_to_tuple (list (list sep x) true t)))))))
+                (ec.core.tuple/from-list (list (list sep x) true t)))))))
     nil
     (lazy-input coll)))
 
@@ -983,11 +983,11 @@
   ;; lazily copied every SUBTREE into the filter's cells (a copy does not keep
   ;; sharing): O(n²) for a deep tree, over the lazy cache budget at depth 5000.
   (loop [stack (if (sequential? x) (BeamLisp.Ns.Rt/k-to-list (seq x)) ()) acc ()]
-    (if (erlang/=:= stack ())
+    (if (ec.core.compare/= stack ())
       (lists/reverse acc)
-      (let [n (erlang/hd stack) more (erlang/tl stack)]
+      (let [n (ec.core.seq/first stack) more (ec.core.seq/rest stack)]
         (if (sequential? n)
-          (recur (erlang/++ (BeamLisp.Ns.Rt/k-to-list (seq n)) more) acc)
+          (recur (ec.core.seq/append (BeamLisp.Ns.Rt/k-to-list (seq n)) more) acc)
           (recur more (cons n acc)))))))
 
 (defn repeatedly
@@ -996,7 +996,7 @@
    forcing one element calls f at most `(BeamLisp.LazySeq/chunk_size)` times."
   [f]
   (chunked
-    (fn [st _] (erlang/list_to_tuple (list (list (f)) st true)))
+    (fn [st _] (ec.core.tuple/from-list (list (list (f)) st true)))
     nil
     true))
 
@@ -1208,9 +1208,9 @@
         (cond
           (nil? c) nil
           :else
-          (let [x (f (erlang/hd c))]
-            (erlang/list_to_tuple
-              (list (if (nil? x) () (list x)) nil (erlang/tl c)))))))
+          (let [x (f (ec.core.seq/first c))]
+            (ec.core.tuple/from-list
+              (list (if (nil? x) () (list x)) nil (ec.core.seq/rest c)))))))
     nil
     (lazy-input coll)))
 
@@ -1225,9 +1225,9 @@
         (cond
           (nil? c) nil
           :else
-          (let [x (f i (erlang/hd c))]
-            (erlang/list_to_tuple
-              (list (if (nil? x) () (list x)) (inc i) (erlang/tl c)))))))
+          (let [x (f i (ec.core.seq/first c))]
+            (ec.core.tuple/from-list
+              (list (if (nil? x) () (list x)) (inc i) (ec.core.seq/rest c)))))))
     0
     (lazy-input coll)))
 
@@ -1248,9 +1248,9 @@
       (let [c (BeamLisp.LazySeq/cell s)]
         (cond
           (nil? c) nil
-          :else (let [x (erlang/hd c)]
-                  (erlang/list_to_tuple
-                    (list (list (f i x)) (inc i) (erlang/tl c)))))))
+          :else (let [x (ec.core.seq/first c)]
+                  (ec.core.tuple/from-list
+                    (list (list (f i x)) (inc i) (ec.core.seq/rest c)))))))
     0
     (lazy-input coll)))
 
@@ -1267,20 +1267,20 @@
   (chunked
     (fn [state s]
       (let [p (cond
-                (erlang/== state :start)
+                (ec.core.compare/equivalent? state :start)
                   (let [c (BeamLisp.LazySeq/cell s)]
                     (cond
                       (nil? c) nil
-                      :else (let [x (erlang/hd c)]
-                              (list x (f x) (erlang/tl c)))))
+                      :else (let [x (ec.core.seq/first c)]
+                              (list x (f x) (ec.core.seq/rest c)))))
                 :else state)]
         (cond
           (nil? p) nil
           :else
           (let [r (partition-by-run f (second p) (first p) (nth p 2))
-                pend (erlang/element 3 r)]
-            (erlang/list_to_tuple
-              (list (list (erlang/element 1 r))
+                pend (ec.core.tuple/element-at-1 3 r)]
+            (ec.core.tuple/from-list
+              (list (list (ec.core.tuple/element-at-1 1 r))
                     pend
                     (if (nil? pend) nil true)))))))
     :start
@@ -1414,7 +1414,7 @@
                            gacc (gensym "acc__")
                            gn (gensym "n__")
                            gc (gensym "c__")
-                           tails `(erlang/tl ~gc)
+                           tails `(ec.core.seq/rest ~gc)
                            ; An empty inner iterator contributes nil, never
                            ; a second copy of the step: every element spends
                            ; one unit of budget through ONE recur.
@@ -1462,9 +1462,9 @@
                        (let [chunk-loop `(loop [~gs ~gs ~gacc () ~gn (BeamLisp.LazySeq/chunk_size)]
                                            (if (pos? ~gn)
                                              (let [~gc (BeamLisp.LazySeq/cell ~gs)]
-                                               (if (erlang/== nil ~gc)
+                                               (if (ec.core.compare/equivalent? nil ~gc)
                                                  ~stop
-                                                 (let [~bind (erlang/hd ~gc)]
+                                                 (let [~bind (ec.core.seq/first ~gc)]
                                                    ~(do-mod mod-pairs))))
                                              ~flush))]
                          (if top?
@@ -1513,11 +1513,11 @@
    the bare name symbol, matching Clojure's (symbol nil \"x\")."
   ([x]
    (if (symbol? x) x
-     (erlang/list_to_tuple (list :symbol (if (string? x) x (name x))))))
+     (ec.core.tuple/from-list (list :symbol (if (string? x) x (name x))))))
   ([ns x]
    (if (or (nil? ns) (= (str ns) ""))
      (symbol x)
-     (erlang/list_to_tuple (list :symbol (str (name ns) "/" (name x)))))))
+     (ec.core.tuple/from-list (list :symbol (str (name ns) "/" (name x)))))))
 
 (defn sequence
   "Like seq, but returns () on an empty coll where seq returns nil —
@@ -1685,7 +1685,7 @@
   ([m ks not-found]
    ;; Native structs implement lookup without being collections. Membership
    ;; cannot decide whether their field is absent or present with a nil value.
-   (let [missing (erlang/make_ref)]
+   (let [missing (ec.runtime.process/make-ref)]
      (loop [cur m path (seq ks)]
        (cond
          (nil? path) cur
@@ -1738,7 +1738,7 @@
   ([f coll]
    (BeamLisp.Vector/new
      (lists/reverse
-       (BeamLisp.Ns.Rt/k-reduce (fn [acc x] (erlang/++ (list (f x)) acc)) () coll))))
+       (BeamLisp.Ns.Rt/k-reduce (fn [acc x] (ec.core.seq/append (list (f x)) acc)) () coll))))
   ([f c1 c2] (vec (map f c1 c2))))
 
 (defn filterv
@@ -1746,7 +1746,7 @@
   [pred coll]
   (BeamLisp.Vector/new
     (lists/reverse
-      (BeamLisp.Ns.Rt/k-reduce (fn [acc x] (if (pred x) (erlang/++ (list x) acc) acc)) () coll))))
+      (BeamLisp.Ns.Rt/k-reduce (fn [acc x] (if (pred x) (ec.core.seq/append (list x) acc) acc)) () coll))))
 
 (defn remove
   "The complement of `filter`: elements for which `(pred x)` is falsey."
@@ -1780,8 +1780,8 @@
   ([keyfn cmp coll]
    ;; Each key is computed ONCE (decorate, stable sort, undecorate): the
    ;; comparator used to call `keyfn` twice per comparison, 2·n·log n calls.
-   (lists/map (fn [pair] (erlang/element 1 pair))
-     (sort (fn [a b] (cmp (erlang/element 2 a) (erlang/element 2 b)))
+   (lists/map (fn [pair] (ec.core.tuple/element-at-1 1 pair))
+     (sort (fn [a b] (cmp (ec.core.tuple/element-at-1 2 a) (ec.core.tuple/element-at-1 2 b)))
            ;; eager: a lazy `map` here made memo cells for a finite sort
            ;; (test/bl/datom/zone_test.bl runs sort-by with no lazy budget)
            (mapv (fn [x] (tuple x (keyfn x))) coll)))))
@@ -1976,14 +1976,14 @@
 ;; ── tuples ──────────────────────────────────────────────────────────────────
 ;; beam-lisp has no tuple LITERAL, but the BEAM is made of tuples: every OTP
 ;; reply, every `:httpc` response, every `{:ok, v}` from Elixir arrives as one.
-;; Without these, interop means reaching for `erlang/element` with 1-based
+;; Without these, interop means reaching for `ec.core.tuple/element-at-1` with 1-based
 ;; indices in the middle of otherwise 0-based code — which is exactly the kind
 ;; of off-by-one that survives review.
 
 (defn tuple?
   "True for an Erlang tuple."
   [x]
-  (erlang/is_tuple x))
+  (ec.core.type/tuple? x))
 
 (defn elem
   "The element at 0-based index `i` of tuple `t`.
@@ -1992,12 +1992,12 @@
    Erlang's 1-based `element/2`. Mixing the two conventions in one codebase is a
    reliable source of off-by-one bugs, so the boundary is converted once, here."
   [t i]
-  (erlang/element (inc i) t))
+  (ec.core.tuple/element-at-1 (inc i) t))
 
 (defn tuple-size
   "The number of elements in a tuple."
   [t]
-  (erlang/tuple_size t))
+  (ec.core.tuple/size t))
 
 (defn tuple
   "Build a tuple from the given values: `(tuple :ok 1)` → `{:ok, 1}`."
@@ -2006,12 +2006,12 @@
   ; is that list — but asking `to-list` costs ~80 reductions of `nil?`/
   ; `vector?`/`set?` dispatch, and `tuple` is on the runtime's own hot path
   ; (every `Env/fetch!` builds two). Only an `apply` over a non-list needs it.
-  (erlang/list_to_tuple (if (erlang/is_list xs) xs (to-list xs))))
+  (ec.core.tuple/from-list (if (ec.core.type/list? xs) xs (to-list xs))))
 
 (defn tuple->vec
   "A tuple as a vector, for when it is more convenient to index or map over."
   [t]
-  (vec (erlang/tuple_to_list t)))
+  (vec (ec.core.tuple/to-list t)))
 
 ;; ── side-effecting iteration ────────────────────────────────────────────────
 ;; `map` is LAZY here, so `(map send! xs)` sends NOTHING until something forces
@@ -2170,7 +2170,7 @@
    Truncates TOWARD ZERO, so `(quot -7 2)` is -3 where `mod` would floor
    to -4. That difference is the reason both exist."
   [n d]
-  (erlang/div n d))
+  (ec.core.number/quot n d))
 
 ;; ── the primitives' docs, from the runtime's own vars ─────────────────────────
 ;;
@@ -2189,14 +2189,14 @@
    run on that path, and the prelude is loaded AOT in every normal boot, so a
    bare form would be dead code in practice."
   (do
-    (doseq [row (BeamLisp.Env/match (erlang/list_to_tuple (list (erlang/list_to_tuple (list "rt" :$1)) :_)))]
+    (doseq [row (BeamLisp.Env/match (ec.core.tuple/from-list (list (ec.core.tuple/from-list (list "rt" :$1)) :_)))]
       (let [n (first row)
             m (BeamLisp.Env/meta "rt" n)
-            d (when (and (erlang/is_tuple m) (= :ok (erlang/element 1 m))) (:doc (erlang/element 2 m)))
+            d (when (and (ec.core.type/tuple? m) (= :ok (ec.core.tuple/element-at-1 1 m))) (:doc (ec.core.tuple/element-at-1 2 m)))
             own (BeamLisp.Env/meta "core" n)]
         (when (and d
-                   (let [r (try (BeamLisp.Env/peek "core" n) (catch _e nil))] (and (erlang/is_tuple r) (= :ok (first r))))
-                   (not (and (erlang/is_tuple own) (= :ok (erlang/element 1 own)) (:doc (erlang/element 2 own)))))
+                   (let [r (try (BeamLisp.Env/peek "core" n) (catch _e nil))] (and (ec.core.type/tuple? r) (= :ok (first r))))
+                   (not (and (ec.core.type/tuple? own) (= :ok (ec.core.tuple/element-at-1 1 own)) (:doc (ec.core.tuple/element-at-1 2 own)))))
           (BeamLisp.Env/put_meta "core" n {:doc d}))))
     true))
 
@@ -2359,8 +2359,8 @@
   ([] (ns-aliases (BeamLisp.Env/current_ns)))
   ([sym]
    (let [n (require-name sym)
-         rows (BeamLisp.Env/match (erlang/list_to_tuple
-                                   (list (erlang/list_to_tuple (list :alias n :$1)) :_)))]
+         rows (BeamLisp.Env/match (ec.core.tuple/from-list
+                                   (list (ec.core.tuple/from-list (list :alias n :$1)) :_)))]
      (into {} (map (fn [row]
                      (let [a (first row)]
                        [(symbol a) (symbol (BeamLisp.Env/alias_target n a))]))

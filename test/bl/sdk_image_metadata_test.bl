@@ -9,7 +9,7 @@
        imports (Enum/uniq (Enum/map
           (Keyword/get (elem (elem (beam_lib/chunks bytes (list :imports)) 1) 1) :imports)
           (fn [entry] (Atom/to_string (elem entry 0)))))
-       root (Path/join (System/tmp_dir!) (str "bl-image-metadata-" (erlang/unique_integer (list :positive))))
+       root (Path/join (System/tmp_dir!) (str "bl-image-metadata-" (ec.runtime.system/unique-id (list :positive))))
        priv (Path/join root "priv") ebin (Path/join root "ebin")
        file (Path/join ebin (str identity ".beam"))
        row {:role :stable-body :imports imports :sha256 (crypto/hash :sha256 bytes)}]
@@ -54,10 +54,10 @@
 
 (deftest inventory-row-lookups-decode-once-and-refuse-invalid-replacements
  (let [key (BeamLisp.AOTCache/compiler_key)
-       bytes (fn [row] (erlang/term_to_binary
+       bytes (fn [row] (ec.data.bytes/term-encode
                         {:version 2 :identities :binary :compiler-key key :modules {"fixture" row}}))
        first (bytes {:marker 1}) changed (bytes {:marker 2})
-       invalid (erlang/term_to_binary {:version 2 :identities :binary :compiler-key "wrong" :modules {}})
+       invalid (ec.data.bytes/term-encode {:version 2 :identities :binary :compiler-key "wrong" :modules {}})
        pattern (tuple :Elixir.BeamLisp.AOT :decode_sdk_inventory! 1)]
   (try
    (erlang/trace_pattern pattern true (list :local :call_count))
@@ -76,9 +76,9 @@
    (finally (erlang/trace_pattern pattern false (list :local :call_count))))))
 
 (deftest inventory-file-cache-observes-new-bytes-with-preserved-mtime
- (let [root (Path/join (System/tmp_dir!) (str "bl-inventory-bytes-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "bl-inventory-bytes-" (ec.runtime.system/unique-id (list :positive))))
        path (Path/join root "sdk-code.term")
-       bytes (fn [marker] (erlang/term_to_binary
+       bytes (fn [marker] (ec.data.bytes/term-encode
                 {:version 2 :identities :binary :compiler-key (BeamLisp.AOTCache/compiler_key)
                  :modules {"fixture" {:marker marker}}}))]
   (try
@@ -160,15 +160,15 @@
         pattern (tuple module-name :call-invoke 2)]
    (File/write! file source)
    ;; The qualifier has other live processes. Measure calls by this reader only.
-   (let [session (trace/session_create :sdk_source_provenance (erlang/self) (list))]
+   (let [session (trace/session_create :sdk_source_provenance (ec.runtime.process/self) (list))]
     (try
      (let [started (trace/function session pattern true (list :call_time))
-           traced (trace/process session (erlang/self) true (list :call))
+           traced (trace/process session (ec.runtime.process/self) true (list :call))
            path (BeamLisp.AOT/sdk_unit_source_path root name)
            current (BeamLisp.AOT/sdk_source_current? root module claimed)
            calls (trace/info session pattern :call_time)
            ;; Prove that the same trace sees a known call on the measured process.
-           _ (erlang/apply module-name :call-invoke (list (fn [] true) (list)))
+           _ (ec.runtime.invoke/apply module-name :call-invoke (list (fn [] true) (list)))
            calibrated (trace/info session pattern :call_time)]
       (is (= 1 started traced))
       (is (= file path))

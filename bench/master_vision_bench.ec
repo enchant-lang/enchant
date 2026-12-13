@@ -1,12 +1,12 @@
 ;; bench/master_vision_bench.ec — Reproducible benchmark suite for the Master Vision PR.
-;; Measures: ByteBuf vs str concat, ec.str/join, ec.fs/ls-stat, native sort-by, and Loom render-tui.
+;; Measures: ByteBuf vs str concat, ec.str/join, ec.io.fs/ls-stat, native sort-by, and Loom render-tui.
 (ns bench.master-vision
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]
-            [ec.cli :as cli]
-            [ec.tasks :as tasks]))
+            [ec.dev.cli :as cli]
+            [ec.dev.project.tasks :as tasks]))
 
-(defn now-ms [] (ec.time/monotonic :millisecond))
+(defn now-ms [] (ec.core.time/monotonic :millisecond))
 
 (defn bench [label f]
   (let [t0 (now-ms)
@@ -55,7 +55,7 @@
   (let [rows [(bench "ec.buf/* linear ByteBuf (5,000 chunks)" #(bench-bytebuf 5000))
               (bench "ec.str/join zero-alloc (5,000 strings)" #(bench-str-join 5000))
               (bench "sort-by :score keyword fast path (5,000 maps)" #(bench-sort-by 5000))
-              (bench "ec.fs/ls-stat parallel tree scan (priv/std/ec)" #(bench-ls-stat))
+              (bench "ec.io.fs/ls-stat parallel tree scan (priv/std/ec)" #(bench-ls-stat))
               (bench "Loom render-tui truecolor root help (20x)" #(bench-loom-cli 20))]]
     (println
       (tui/render-tui

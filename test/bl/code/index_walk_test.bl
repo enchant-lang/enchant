@@ -22,7 +22,7 @@
 ;; A cache test owns its cache: without this the suite writes its stores into
 ;; whatever store the CHECKOUT has, sharing state with the developer's own runs.
 (def store-root
-  (str (System/tmp_dir!) "/index_walk_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/index_walk_" (ec.runtime.system/unique-id (list :positive))))
 (System/put_env "BLANALYSIS_DIR" store-root)
 
 (def tree (str store-root "/tree"))

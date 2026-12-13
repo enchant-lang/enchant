@@ -64,7 +64,7 @@
             [live.diff :as diff]
             [live.dual-view :as dual]
             [live.wire-patch :as wire]
-            [loom.token :as t]
+            [ui.token :as t]
             [datom]
             [datom.db]
             [datom.store]
@@ -296,7 +296,7 @@
 (def ^:private SSR-HANDOFF-MAX 256)
 (def ^:private SSR-HANDOFF-TTL-MS 30000)
 
-(defn- ssr-t2 [a b] (erlang/list_to_tuple (to-list [a b])))
+(defn- ssr-t2 [a b] (ec.core.tuple/from-list (to-list [a b])))
 
 (defn- ssr-table []
   (when (= :undefined (ets/info SSR-HANDOFF-TABLE))
@@ -308,14 +308,14 @@
   SSR-HANDOFF-TABLE)
 
 (defn- mint-ssr-id []
-  (String/downcase (Base/encode16 (erlang/apply :crypto :strong_rand_bytes (list 16)))))
+  (String/downcase (Base/encode16 (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16)))))
 
 (defn- put-ssr-handoff! [entry]
   (let [tbl (ssr-table)
         id (mint-ssr-id)]
     (when (>= (ets/info tbl :size) SSR-HANDOFF-MAX)
       (ets/delete_all_objects tbl))
-    (ets/insert tbl (ssr-t2 id (assoc entry :expires (+ (erlang/monotonic_time :millisecond) SSR-HANDOFF-TTL-MS))))
+    (ets/insert tbl (ssr-t2 id (assoc entry :expires (+ (ec.core.time/monotonic-time :millisecond) SSR-HANDOFF-TTL-MS))))
     id))
 
 (defn- take-ssr-handoff! [id]
@@ -323,8 +323,8 @@
     (let [tbl (ssr-table)
           taken (ets/take tbl id)]
       (when (not (empty? taken))
-        (let [entry (erlang/element 2 (first (to-list taken)))]
-          (when (<= (erlang/monotonic_time :millisecond) (:expires entry))
+        (let [entry (ec.core.tuple/element-at-1 2 (first (to-list taken)))]
+          (when (<= (ec.core.time/monotonic-time :millisecond) (:expires entry))
             entry))))))
 
 (defn- normalize-ssr-route [app target]
@@ -597,7 +597,7 @@
                (sock/mount mount-opts))]
       (if-let [deadline (get-in ctx [:locals :app :deadline])]
         (let [app (get-in ctx [:locals :app])
-              _ (when-not (erlang/is_function deadline 1)
+              _ (when-not (ec.core.type/fn? deadline 1)
                   (throw (ex-info "Live deadline is a unary pure current-context function" {:code :live-deadline})))
               owned (temporal/open! (:clock app))]
           (try (ok (rearm-temporal! (assoc st :temporal owned :temporal-app app) projection-at))
@@ -677,7 +677,7 @@
     {:view dispatch
      :shared (get init-state :shared)
      :session (get init-state :session)
-     :sink (erlang/self)
+     :sink (ec.runtime.process/self)
      :observe (get init-state :observe [])
      :intents (get app :intents {})
      :me me
@@ -710,7 +710,7 @@
     ;; must not kill the transport that asked. A refusal or a timeout just
     ;; means this connection gets its own session.
     (if (and (some? existing)
-             (= :ok (call existing [:live/attach (erlang/self) me (get init-state :mounted? true)] 30000)))
+             (= :ok (call existing [:live/attach (ec.runtime.process/self) me (get init-state :mounted? true)] 30000)))
       [:ok {:srv existing}]
       [:ok {:srv (start-session (app-socket-ctx init-state me) sid)}])))
 

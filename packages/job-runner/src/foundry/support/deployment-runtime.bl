@@ -114,7 +114,7 @@
                      (and (>= c 65) (<= c 90))
                      (and (>= c 48) (<= c 57))
                      (= c 46) (= c 95) (= c 43) (= c 45)))
-               (erlang/binary_to_list (str s)))))
+               (ec.data.bytes/to-list (str s)))))
 
 (defn executable-available?
   "True when `exe` is runnable under the step environment (`step-env`). An
@@ -208,12 +208,12 @@
   "Check the sealed drop footer without executing a caller-selected runtime."
   [path]
   (try
-    (let [size (erlang/apply :filelib :file_size (list path))]
+    (let [size (ec.runtime.invoke/apply :filelib :file_size (list path))]
       (if (< size 4) false
-        (let [r (erlang/apply :file :open (list path (to-list [:read :raw :binary])))]
-          (if (not= :ok (erlang/element 1 r)) false
-            (let [fh (erlang/element 2 r)]
+        (let [r (ec.runtime.invoke/apply :file :open (list path (to-list [:read :raw :binary])))]
+          (if (not= :ok (ec.core.tuple/element-at-1 1 r)) false
+            (let [fh (ec.core.tuple/element-at-1 2 r)]
               (try
-                (= (tuple :ok "DRP1") (erlang/apply :file :pread (list fh (- size 4) 4)))
-                (finally (erlang/apply :file :close (list fh)))))))))
+                (= (tuple :ok "DRP1") (ec.runtime.invoke/apply :file :pread (list fh (- size 4) 4)))
+                (finally (ec.runtime.invoke/apply :file :close (list fh)))))))))
     (catch e false)))

@@ -39,14 +39,14 @@
 ;; rewrites it for each principal. The watch fires with a {:added :removed}
 ;; diff whenever that principal's rows change.
 
-(def parent (erlang/self))
+(def parent (ec.runtime.process/self))
 
 (defn- live-feed [principal]
   (let [q (auth/guard '[:find ?id ?title
                         :where [?e :doc/id ?id] [?e :doc/title ?title]]
                       [(auth/owner-filter '?e :doc/owner principal)])]
     (datom/watch conn q
-      (fn [d] (erlang/send parent [:feed principal (:added d)])))))
+      (fn [d] (ec.runtime.process/send parent [:feed principal (:added d)])))))
 
 (h "Alice and Bob each watch the same query — disjoint feeds")
 

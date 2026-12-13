@@ -26,17 +26,17 @@
 (defn open! [steps bytes duration-ms]
   (when-not (and (int? duration-ms) (<= 1 duration-ms 60000))
     (throw (ex-info "Private work duration must be between 1 and 60000 ms" {:kind :invalid-work-budget})))
-  {:owner (erlang/self)
-   :state (atom (initial steps bytes (+ (erlang/monotonic_time :millisecond) duration-ms)))})
+  {:owner (ec.runtime.process/self)
+   :state (atom (initial steps bytes (+ (ec.core.time/monotonic-time :millisecond) duration-ms)))})
 
 (defn snapshot [token]
-  (when-not (= (erlang/self) (:owner token))
+  (when-not (= (ec.runtime.process/self) (:owner token))
     (throw (ex-info "A work budget belongs to its actual worker" {:kind :foreign-work-budget})))
   @(:state token))
 
 (defn spend! [token steps bytes]
   (snapshot token)
-  (swap! (:state token) charge steps bytes (erlang/monotonic_time :millisecond)))
+  (swap! (:state token) charge steps bytes (ec.core.time/monotonic-time :millisecond)))
 
 (defn remaining [token]
   (let [s (snapshot token)]

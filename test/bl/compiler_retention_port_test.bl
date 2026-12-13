@@ -98,27 +98,27 @@
   [parent counts]
   (receive
     [:trace _pid _kind _mfa] (drain parent (inc counts))
-    :finish (erlang/send parent (tuple :done counts))
+    :finish (ec.runtime.process/send parent (tuple :done counts))
     _ (drain parent counts)))
 
 (defn- count-lazy-new
   "Calls to `BeamLisp.LazySeq.new/1` made by THIS process while `thunk` runs."
   [thunk]
-  (let [parent (erlang/self)
-        tracer (erlang/spawn (fn [] (drain parent 0)))
+  (let [parent (ec.runtime.process/self)
+        tracer (ec.runtime.process/start (fn [] (drain parent 0)))
         pattern (tuple :Elixir.BeamLisp.LazySeq :new 1)]
     (erlang/trace_pattern pattern true (list))
-    (erlang/trace (erlang/self) true (list :call (tuple :tracer tracer)))
+    (erlang/trace (ec.runtime.process/self) true (list :call (tuple :tracer tracer)))
     (try
       (thunk)
       (finally
-        (erlang/trace (erlang/self) false (list :call))
+        (erlang/trace (ec.runtime.process/self) false (list :call))
         (erlang/trace_pattern pattern false (list))
         ; Wait until every trace message has reached the tracer, so `:finish`
         ; can never overtake a counted call.
-        (erlang/trace_delivered (erlang/self))
+        (erlang/trace_delivered (ec.runtime.process/self))
         (receive [:trace_delivered _ref _] nil (after 5000 nil))
-        (erlang/send tracer :finish)))
+        (ec.runtime.process/send tracer :finish)))
     (receive [:done n] n (after 5000 -1))))
 
 (defn- profile!
@@ -161,18 +161,18 @@
     (unit-hash small-form env) ; warm both fixtures and the emit path
     (unit-hash large-form env)
     (let [memo-before (BeamLisp.LazyMemo/stats)
-          base-memory (do (erlang/garbage_collect)
-                          (elem (Process/info (erlang/self) :memory) 1))
+          base-memory (do (ec.runtime.system/collect)
+                          (elem (Process/info (ec.runtime.process/self) :memory) 1))
           batch-data
           (reduce
             (fn [acc _]
               (let [before (count (code/all_loaded))]
                 (hashes-for small-form env)
                 (hashes-for large-form env)
-                (erlang/garbage_collect)
+                (ec.runtime.system/collect)
                 (conj acc
                       {:modules (- (count (code/all_loaded)) before)
-                       :memory (- (elem (Process/info (erlang/self) :memory) 1)
+                       :memory (- (elem (Process/info (ec.runtime.process/self) :memory) 1)
                                   base-memory)})))
             [] batches)
           memo-after (BeamLisp.LazyMemo/stats)]
@@ -212,6 +212,6 @@
         (is (contains? r :source))
         (is (contains? r :seed))
         (is (contains? r :loaded))
-        (is (erlang/is_binary (get (:seed r) :manifest_sha256)))))))
+        (is (ec.core.type/binary? (get (:seed r) :manifest_sha256)))))))
 
 (run-tests)

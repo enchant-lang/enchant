@@ -28,7 +28,7 @@
 (defn- read1 [s] (first (vec (BeamLisp.Reader/read_string s))))
 
 (defn- tmp-root []
-  (str (System/tmp_dir!) "/bl_corpus_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_corpus_" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- with-tmp [f]
   (let [root (tmp-root)]

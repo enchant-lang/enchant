@@ -3,7 +3,7 @@
 (ns test.support.qualification-budget)
 
 (defn usage []
- (erlang/apply :persistent_term :get (list :bl_sealed_generation_budget {})))
+ (ec.runtime.invoke/apply :persistent_term :get (list :bl_sealed_generation_budget {})))
 
 (defn handover-reason []
  ;; Retiring graphs does not replenish node-lifetime atoms or compact native
@@ -12,7 +12,7 @@
   (cond
    (or (>= (get used :preparations 0) 128) (>= (get used :namespaces 0) 2048)
        (>= (get used :source-bytes 0) 67108864)
-       (>= (erlang/memory :total) 3221225472)) :native-lifetime-budget
+       (>= (ec.runtime.system/memory :total) 3221225472)) :native-lifetime-budget
    (not (try (= :public (BeamLisp.Loader/with_declaration_snapshot
                          #(BeamLisp.AOT/sdk_declaration_kind "datom" "connect")))
               (catch _ false))) :sdk-declaration-state

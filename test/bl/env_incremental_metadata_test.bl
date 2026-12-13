@@ -3,7 +3,7 @@
 (defn entries-for [e ns]
  (filter (fn [row]
    (let [k (elem row 0)]
-    (and (tuple? k) (= 5 (erlang/tuple_size k)) (= e (elem k 0))
+    (and (tuple? k) (= 5 (ec.core.tuple/size k)) (= e (elem k 0))
          (= :ns_definition (elem k 1)) (= ns (elem k 2)))))
    (ets/tab2list :beam_lisp_vars)))
 (deftest incremental-entries-preserve-parent-shadowing-nil-values-and-counts
@@ -54,7 +54,7 @@
    (finally (BeamLisp.Env/destroy e)))))
 
 (deftest aot-literal-descriptors-remain-lazy-and-detach-in-each-live-scope
- (let [dir (str (System/tmp_dir!) "/metadata-literal-" (erlang/unique_integer (list :positive)))
+ (let [dir (str (System/tmp_dir!) "/metadata-literal-" (ec.runtime.system/unique-id (list :positive)))
        source (str dir "/literal.bl") mod :Elixir.BeamLisp.MetadataLiteralProbe
        a (BeamLisp.Env/fork) b (BeamLisp.Env/fork)]
   (try
@@ -62,7 +62,7 @@
    (File/write! source "(defn __bl_ns_defs__ [] {\"a\" nil \"b\" 42})")
    (let [beam (BeamLisp.AOT/compile_host_file source
                  (list (tuple :module mod) (tuple :output_dir dir) (tuple :load? false)))]
-    (code/load_binary mod (erlang/binary_to_list (elem beam 1)) (File/read! (elem beam 1))))
+    (code/load_binary mod (ec.data.bytes/to-list (elem beam 1)) (File/read! (elem beam 1))))
    (doseq [e [a b]]
     (BeamLisp.Env/with_env e (fn []
      (BeamLisp.Env/put_ns_defs NS (tuple :"$beam" mod))
@@ -87,7 +87,7 @@
  ;; locks, then kill their owner. This tests recovery without production hooks;
  ;; it does not claim instruction-level fault injection into every native call.
  (doseq [phase [:unpublished-generation :published-generation :tombstone]]
-  (let [e (BeamLisp.Env/fork) namespace "metadata.killed.fixture" parent (erlang/self)]
+  (let [e (BeamLisp.Env/fork) namespace "metadata.killed.fixture" parent (ec.runtime.process/self)]
    (try
     (BeamLisp.Env/with_env e (fn []
      (BeamLisp.Env/put_ns_defs namespace {"a" 1 "b" 2})))
@@ -98,7 +98,7 @@
                       (let [root (tuple e :ns_defs namespace)
                             descriptor (elem (BeamLisp.Env/lookup_own (tuple :ns_defs namespace)) 1)
                             old-generation (elem descriptor 1)
-                            generation (erlang/unique_integer (list :positive))
+                            generation (ec.runtime.system/unique-id (list :positive))
                             key (fn [g name] (tuple e :ns_definition namespace g name))]
                        (case phase
                         :unpublished-generation
@@ -112,11 +112,11 @@
                         (ets/insert :beam_lisp_vars
                          (list (tuple root (tuple :"$definitions" old-generation 1 "a"))
                                (tuple (key old-generation "a") :"$deleted"))))
-                       (erlang/send parent [:boundary (erlang/self)])
+                       (ec.runtime.process/send parent [:boundary (ec.runtime.process/self)])
                        (receive :never :unexpected (after 10000 :timeout)))))))))))
-          monitor (erlang/monitor :process worker)]
+          monitor (ec.runtime.process/watch :process worker)]
      (is (= worker (receive [:boundary pid] pid (after 5000 :timeout))))
-     (erlang/exit worker :kill)
+     (ec.runtime.process/exit worker :kill)
      (is (= :killed (receive [:DOWN _ :process _ reason] reason (after 5000 :timeout)))))
     (BeamLisp.Env/with_env e (fn []
      (let [expected (case phase :unpublished-generation {"a" 1 "b" 2}

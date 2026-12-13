@@ -19,10 +19,10 @@
   (try
    (let [handle (g/invoke! graph "callback.handle.app/register" [])]
     (reset! retained handle)
-    (is (= 3 (erlang/tuple_size handle)))
+    (is (= 3 (ec.core.tuple/size handle)))
     (is (= :bl-execution (elem handle 0)))
-    (is (= (erlang/self) (elem handle 1)))
-    (is (erlang/is_reference (elem handle 2)))
+    (is (= (ec.runtime.process/self) (elem handle 1)))
+    (is (ec.runtime.process/ref? (elem handle 2)))
     (is (= [false true] (g/invoke! graph "callback.handle.app/observe" [handle])))
     (is (= :source-callback (g/invoke! graph "callback.handle.app/invoke" [handle])))
     (g/invoke! graph "callback.handle.app/close" [handle])
@@ -58,7 +58,7 @@
        before "(nil? (:registration job))"
        after "(and (nil? (:registration job)) (erlang/is_function source))"
        dependencies (mapv #(dispatch-form source %) ["plain-map?" "field" "row" "save!" "same-slot?"])
-       suffix (str (erlang/unique_integer (list :positive)))]
+       suffix (str (ec.runtime.system/unique-id (list :positive)))]
   (when-not (= 2 (count (String/split body before))) (throw :dispatch-function-shape-anchor-drift))
   (BeamLisp.Env/with_env scope
    #(mapv
@@ -73,7 +73,7 @@
  (let [server (start dispatch/dispatcher {:table :callback-handle-boundary-reservations-test
                                          :limit 1 :max-pending 2})
        original (callback/register! (fn [] :not-invoked-during-preparation))
-       request (admission/token (erlang/self) 30000)
+       request (admission/token (ec.runtime.process/self) 30000)
        reserved (call server [:reserve {:id :opaque-handle :request request
                           :replay-safe? false :max-restarts 0
                           :lease-rows (BeamLisp.Execution/observe original 'code-rows)}])
@@ -82,12 +82,12 @@
        live (BeamLisp.Env/fetch_exact! "proc.dispatch" "prepare!")]
   (try
    (is (= :reserved (:status reserved)))
-   (is (= false (erlang/is_function original)))
-   (let [st (erlang/apply :sys :get_state (list server))
+   (is (= false (ec.core.type/fn? original)))
+   (let [st (ec.runtime.invoke/apply :sys :get_state (list server))
          before (ets/lookup (:table st) :opaque-handle)
          [current function-shaped] (dispatch-probes scope)
          args (list st :opaque-handle (:ticket reserved) prepared
-                    (tuple (erlang/self) (erlang/make_ref)))]
+                    (tuple (ec.runtime.process/self) (ec.runtime.process/make-ref)))]
     ;; The old defect checked function shape on a public invocation field.
     ;; Today's handle has no such field; this equivalent requirement restores
     ;; that causal mechanism, not the obsolete record representation.

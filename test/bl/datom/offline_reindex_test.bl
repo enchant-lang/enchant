@@ -19,7 +19,7 @@
   (doseq [dt datoms]
    (fj/commit-raw! st
     (mapv (fn [idx] [:put (l/key-for 1 idx dt)
-                     (if (= idx :eavt) (erlang/term_to_binary dt) (slot/encode-slot dt))])
+                     (if (= idx :eavt) (ec.data.bytes/term-encode dt) (slot/encode-slot dt))])
           (index/indexes-for sch (get dt 1)))))
   st))
 (defn drain [job]

@@ -14,16 +14,16 @@
  (receive [:locator-phase seen current context] :when (and (= ticket seen) (= phase current)) context
   (after 10000 :timeout)))
 (defn- context []
- {:pid (erlang/self) :generation (Process/get :bl_generation)
+ {:pid (ec.runtime.process/self) :generation (Process/get :bl_generation)
   :application-identity (Process/get :bl_application_identity)
   :captured (BeamLisp.Env/capture)})
 
 (deftest framework-membership-survives-app-callback-and-temporary-global-sdk-scope-on-the-same-actor
- (let [app "framework-locator" g (graph app) parent (erlang/self) ticket (erlang/make_ref)
+ (let [app "framework-locator" g (graph app) parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        initializer (spawn (fn []
                             (generation/with! g
-                             #(state/bind! {:locator/owner (atom (erlang/self)) :locator/table (atom nil)}))
-                            (erlang/send parent [:locator-initializer-ready ticket])
+                             #(state/bind! {:locator/owner (atom (ec.runtime.process/self)) :locator/table (atom nil)}))
+                            (ec.runtime.process/send parent [:locator-initializer-ready ticket])
                             (receive :finish :ok)))
        actor (atom nil) submitter (atom nil) completed (atom false) accepted (atom nil)
        namespace "proc.flow"]
@@ -42,7 +42,7 @@
     ;; actor, even with the same dynamic application identity/generation.
     (try
      (Process/put :bl_framework_owner_locator locator)
-     (is (nil? (BeamLisp.Env/framework_owner_evidence (erlang/self))))
+     (is (nil? (BeamLisp.Env/framework_owner_evidence (ec.runtime.process/self))))
      (is (not (contains? (BeamLisp.Env/capture) :bl_framework_owner_locator)))
      (finally (Process/delete :bl_framework_owner_locator)))
     (reset! submitter
@@ -56,7 +56,7 @@
              (fn []
               ;; This callback runs ON the dispatcher, before a worker starts.
               ;; Its captured app context has no framework application-identity.
-              (erlang/send parent [:locator-phase ticket :app (context)])
+              (ec.runtime.process/send parent [:locator-phase ticket :app (context)])
               (receive :continue-sdk :ok (after 10000 (throw (ex-info "App barrier timeout" {}))))
               (let [previous (BeamLisp.Env/capture)]
                (try
@@ -67,7 +67,7 @@
                   ;; Actual current SDK loading; no fabricated SDK source or
                   ;; namespace receipt. The private locator is not rebound.
                   (BeamLisp.Loader/ensure_loaded namespace)
-                  (erlang/send parent [:locator-phase ticket :sdk (context)])
+                  (ec.runtime.process/send parent [:locator-phase ticket :sdk (context)])
                   (receive :finish-callback :ok
                    (after 10000 (throw (ex-info "SDK barrier timeout" {}))))))
                 (finally (BeamLisp.Env/bind previous)))))}))))))
@@ -77,7 +77,7 @@
      (is (= nil (:application-identity borrowed)))
      (is (= before (framework/owner-evidence @actor)))
      (is (= :valid (:status (inventory/snapshot app)))))
-    (erlang/send @actor :continue-sdk)
+    (ec.runtime.process/send @actor :continue-sdk)
     (let [global (receive-phase ticket :sdk)]
      (is (= @actor (:pid global)))
      (is (= nil (:generation global)))
@@ -85,7 +85,7 @@
      (is (= before (framework/owner-evidence @actor)))
      (is (= :valid (:status (inventory/snapshot app))))
      (is (= true (BeamLisp.Env/with_env :global #(BeamLisp.Env/loaded_ns? namespace)))))
-    (erlang/send @actor :finish-callback)
+    (ec.runtime.process/send @actor :finish-callback)
     (is (await #(some? @accepted)))
     (is (= :accepted (:status @accepted)))
     (is (await #(= true @completed)))
@@ -93,7 +93,7 @@
     (is (= before (framework/owner-evidence @actor)))
     (is (= :valid (:status (inventory/snapshot app)))))
    (finally
-    (when @actor (erlang/send @actor :continue-sdk) (erlang/send @actor :finish-callback))
+    (when @actor (ec.runtime.process/send @actor :continue-sdk) (ec.runtime.process/send @actor :finish-callback))
     (when @submitter (await #(not (Process/alive? @submitter))))
     (when (and @actor (Process/alive? @actor)) (stop @actor))
     (when (Process/alive? initializer) (Process/exit initializer :kill))

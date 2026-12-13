@@ -19,15 +19,15 @@
       (BeamLisp.CompilerData/eager_map (fn [descriptor]
        (let [attrs (:attrs descriptor)
              attribute (first (filter (fn [attribute] (= :bl_contextual_unit (first attribute))) attrs))
-             metadata (assoc-in (erlang/binary_to_term (second attribute) (list :safe))
+             metadata (assoc-in (ec.data.bytes/term-decode (second attribute) (list :safe))
                         [:input-selection :sdk-inputs 0 :bindings 0 :provider-sha256] "forged")
              source-hash (Base/encode16
-                           (crypto/hash :sha256 (erlang/term_to_binary (:input-selection metadata) (list :deterministic)))
+                           (crypto/hash :sha256 (ec.data.bytes/term-encode (:input-selection metadata) (list :deterministic)))
                            (list (tuple :case :lower)))]
         (assoc descriptor :attrs
          (BeamLisp.CompilerData/eager_map (fn [attribute]
           (case (first attribute)
-           :bl_contextual_unit [:bl_contextual_unit (erlang/term_to_binary metadata (list :deterministic))]
+           :bl_contextual_unit [:bl_contextual_unit (ec.data.bytes/term-encode metadata (list :deterministic))]
            :bl_source_hash [:bl_source_hash source-hash]
            attribute)) attrs)))) descriptors)))) %)))
 
@@ -75,7 +75,7 @@
                  ['sdk.client 'current]))))
 
 (deftest world-file-sdk-selection-executes-through-original-unit-admission
- (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-world-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-world-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "main.bl")
@@ -97,11 +97,11 @@
      ;; Even coherent artifact membership cannot publish a false SDK claim.
      (is (refused? #(let [g (execution/prepare-captured-unit! forged)]
                      (generation/retire! g))))
-     (is (not (erlang/module_loaded :Elixir.ContextualSDKClaimFixture)))
+     (is (not (ec.runtime.invoke/loaded? :Elixir.ContextualSDKClaimFixture)))
      (is (refused? #(BeamLisp.Loader/run_prepared_artifact_unit (forge-sdk-claim unit) (list)))))
     (is (= "HELLO" (world/execute prepared [])))
     (let [pair (world/artifact prepared :Elixir.ContextualSDKPassiveFixture)]
-     (is (= false (erlang/module_loaded (first pair)))))
+     (is (= false (ec.runtime.invoke/loaded? (first pair)))))
     (is (refused? #(world/check-inputs! (assoc-in prepared [:sdk-inputs 0 :bindings] [])))))
    ;; A public SDK selection grants neither private SDK entries nor host effects.
    (let [binding (BeamLisp.AOT/sdk_function_binding! "clojure.string" "upper-case")
@@ -112,12 +112,12 @@
    (File/write! (Path/join dir "main.bl")
     "(ns sdk.client) (Elixir.Process/put :contextual-sdk-host-effect true)")
    (is (refused? #(world/execute (world/prepare (Path/join dir "world.bl")) [])))
-   (is (= :undefined (erlang/get :contextual-sdk-host-effect)))
+   (is (= :undefined (ec.runtime.process/pdict-get :contextual-sdk-host-effect)))
    ;; Archive-only imports retain the executable identity pin independently
    ;; of the manifest SDK adapter. A mismatched pin must refuse at runtime.
    (let [captured (sdk/capture {:sdk 'clojure.string :revision 'selected :only ['upper-case]})
          provider (:source captured)
-         expected (pr-str (list 'quote (erlang/binary_to_list
+         expected (pr-str (list 'quote (ec.data.bytes/to-list
                                         (:md5 (first (:clauses (first (:bindings captured))))))))
          changed (String/replace (:source provider) expected "(quote (0))")]
     (File/write! (Path/join dir "main.bl")
@@ -140,7 +140,7 @@
 
 
 (deftest sdk-variadic-clauses-preserve-fixed-dispatch-and-rest-list-abi
- (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-rest-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-rest-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "world.bl")
@@ -162,13 +162,13 @@
   (is (= "Elixir.BeamLisp.Refs" (:module (first (:clauses atom-binding)))))
   (is (= nil (:source atom-binding)))
   (is (= nil (:source-digest atom-binding)))
-  (is (= 32 (erlang/byte_size (:declaration-sha256 atom-binding))))
+  (is (= 32 (ec.str/byte-size (:declaration-sha256 atom-binding))))
   (is (= [2] (mapv :arity (:clauses arithmetic))))
   (is (refused? #(BeamLisp.AOT/sdk_function_binding! "core" "eval")))
   (is (refused? #(BeamLisp.AOT/sdk_function_binding! "core" "not-a-primitive")))))
 
 (deftest contextual-cleanup-uses-managed-primitive-reference-effects
- (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-primitive-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-primitive-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "world.bl")
@@ -211,7 +211,7 @@
   (is (refused? #(BeamLisp.AOT/sdk_function_binding! "core" "when")))
   (is (refused? #(BeamLisp.AOT/sdk_function_binding! "core" "qualified-parts")))
   (is (refused? #(BeamLisp.AOT/sdk_function_binding! "core" "no-such-binding"))))
- (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-core-functions-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-core-functions-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "main.bl")
@@ -232,7 +232,7 @@
   (is (= #{[:fixed 3] [:variadic 3]}
          (set (map (fn [clause] [(:kind clause) (:minimum-arity clause)]) (:clauses assoc-binding)))))
   (is (= "Elixir.BeamLisp.Ns.Body.Rt" (:module (first (:clauses rem-binding))))))
- (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-value-abi-" (erlang/unique_integer (list :positive))))]
+ (let [dir (Path/join (System/tmp_dir!) (str "bl-sdk-value-abi-" (ec.runtime.system/unique-id (list :positive))))]
   (File/mkdir! dir)
   (try
    (File/write! (Path/join dir "main.bl")

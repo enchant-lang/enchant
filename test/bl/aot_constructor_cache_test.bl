@@ -6,7 +6,7 @@
  (let [previous (BeamLisp.Env/capture)
        prior-context (Process/get :bl_sdk_constructor_context)
        _ (when (or (:generation previous) (:application-identity previous))
-           (erlang/error :component-harness-requires-kernel-context))
+           (ec.core.condition/error :component-harness-requires-kernel-context))
        path (BeamLisp.Loader/source_path "core")
        source (BeamLisp.Loader/read_source path)
        input (BeamLisp.AOT/constructor_source_input! "core" path source)
@@ -52,10 +52,10 @@
 (defn benchmark []
  (in-scope
   (fn []
-   (let [key (tuple :constructor-machine-frame (erlang/make_ref))
+   (let [key (tuple :constructor-machine-frame (ec.runtime.process/make-ref))
          state {:counter-frame key :max-collection 16384}
          compiled {:entries (Map/get (BeamLisp.Ns.Core/__bl_ns_defs__) "identity")}]
-    (erlang/put key {:remaining 1000000 :allocation-nodes 1000000 :allocation-bytes 16777216
+    (ec.runtime.process/pdict-put key {:remaining 1000000 :allocation-nodes 1000000 :allocation-bytes 16777216
                      :recipes {} :callables {} :recipe-serial 0 :recipe-depth 0 :depth 0})
     (try
      (let [cpp (native-call-count :seed_dependency! 1
@@ -67,7 +67,7 @@
       (IO/inspect {:cpp (dissoc cpp :result) :metadata (dissoc metadata :result)}
                   (list (tuple :label "CONSTRUCTOR_CACHE_BENCHMARK")))
       {:cpp-calls (:calls cpp) :metadata-calls (:calls metadata)})
-     (finally (erlang/erase key)))))))
+     (finally (ec.runtime.process/clear-local key)))))))
 
 (deftest cached-and-uncached-source-routing-remain-owned-and-shadow-aware
  (in-scope

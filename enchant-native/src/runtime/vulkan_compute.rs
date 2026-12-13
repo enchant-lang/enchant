@@ -1,7 +1,7 @@
 //! Zero-Dependency Lazy Vulkan 1.4 Compute Engine (`dlopen("libvulkan.so.1")`).
 //!
 //! Never loads Vulkan at process startup — preserving ~5 MB baseline RSS for CLI,
-//! servers, LSP, and MCP workloads. When explicitly invoked via `ec.gpu/*`, lazily
+//! servers, LSP, and MCP workloads. When explicitly invoked via `ec.compute.gpu/*`, lazily
 //! initializes a persistent Vulkan compute context supporting:
 //!   - `compile_spirv_shader`: verify & compile pure-Enchant SPIR-V 1.3 shaders
 //!   - `alloc_ssbo` / `free_ssbo`: `DEVICE_LOCAL` VRAM storage buffers + staging

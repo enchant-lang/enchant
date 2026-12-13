@@ -2,10 +2,10 @@
   (:require [live.app :as app] [data.projection :as projection] [datom :as d]))
 
 (defn- await! [f]
-  (let [until (+ 5000 (erlang/monotonic_time :millisecond))]
+  (let [until (+ 5000 (ec.core.time/monotonic-time :millisecond))]
     (loop []
       (if-let [answer (f)] answer
-        (do (when (> (erlang/monotonic_time :millisecond) until) (throw "Live projection did not settle"))
+        (do (when (> (ec.core.time/monotonic-time :millisecond) until) (throw "Live projection did not settle"))
             (Process/sleep 1) (recur))))))
 (defn- quiet-sink [] (receive :stop nil _ (quiet-sink)))
 (defn- flush-frames [] (receive [:patch _] (flush-frames) [:mount _ _] (flush-frames) (after 0 nil)))
@@ -22,7 +22,7 @@
         started (start app/app-socket {:view app/dispatch :shared conn :sink sink :me "alice"
                                       :locals {:app application :me "alice" :route "/totals"}})
         pid (if (map? started) (:pid started) started)
-        now (erlang/system_time :millisecond)]
+        now (ec.core.time/system-time :millisecond)]
     (try
       (projection/delta! h {:sequence 1 :now now :upsert [{:id 1 :at now}]})
       (await! #(= 1 (get-in @seen [:totals :value :groups [] :count])))
@@ -36,19 +36,19 @@
       (call pid [:event [:assign :live/projections {:totals {:status :ready :value "forged"}}]])
       (call pid [:event [:assign :me "bob"]])
       (is (= 1 (get-in @seen [:totals :value :groups [] :count])))
-      (erlang/exit sink :kill)
+      (ec.runtime.process/exit sink :kill)
       (await! #(not (:attached? (call pid [:state]))))
       (let [before (get-in (projection/read h) [:counts :started])]
         (projection/delta! h {:sequence 2 :now now :upsert [{:id 2 :at now}]})
         (is (= before (get-in (projection/read h) [:counts :started]))))
-      (is (= :denied (call pid [:live/attach (erlang/self) "bob"])))
-      (is (= :ok (call pid [:live/attach (erlang/self) "alice"])))
+      (is (= :denied (call pid [:live/attach (ec.runtime.process/self) "bob"])))
+      (is (= :ok (call pid [:live/attach (ec.runtime.process/self) "alice"])))
       (await! #(= 2 (get-in @seen [:totals :value :groups [] :count])))
       (projection/stop! h)
       (call pid [:event [:assign :draft "owner stopped"]])
       (is (= :unavailable (get-in @seen [:totals :status])))
       (is (Process/alive? pid))
-      (finally (stop pid) (when (Process/alive? sink) (erlang/exit sink :kill))
+      (finally (stop pid) (when (Process/alive? sink) (ec.runtime.process/exit sink :kill))
                (projection/stop! h) (d/close! conn) (flush-frames)))))
 
 (deftest ssr-reads-retained-values-without-demand-and-resolves-per-principal

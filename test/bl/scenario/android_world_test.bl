@@ -41,7 +41,7 @@
     (System/cmd "chmod" (list "+x" adb))
     adb))
 
-(defn- tmp [tag] (Path/join (System/tmp_dir!) (str "scenario-android-" tag "-" (erlang/unique_integer (list :positive)))))
+(defn- tmp [tag] (Path/join (System/tmp_dir!) (str "scenario-android-" tag "-" (ec.runtime.system/unique-id (list :positive)))))
 
 (deftest reads-the-screen
   (let [sc (droid/parse-dump screen-a)]
@@ -103,10 +103,10 @@
     (File/write! adb "#!/bin/sh\nexec sleep 30\n")
     (System/cmd "chmod" (list "+x" adb))
     (let [w ((:open (droid/world {:frames (Path/join dir "f") :adb adb :adb-timeout-s 1})) nil)
-          t0 (erlang/monotonic_time :millisecond)
+          t0 (ec.core.time/monotonic-time :millisecond)
           r (droid/adb! w ["shell" "uiautomator" "dump"])
           s (droid/screen! w)
-          ms (- (erlang/monotonic_time :millisecond) t0)]
+          ms (- (ec.core.time/monotonic-time :millisecond) t0)]
       (is (= 124 (:code r)))
       (is (= [] (:nodes s)))
       (is (< ms 10000)))))

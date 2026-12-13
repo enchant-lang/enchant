@@ -16,9 +16,9 @@
    (assert (= (get manifest "build_key") (BeamLisp.AOTCache/current_build_key)))))
  (when missing?
   (let [path (Path/join (BeamLisp.Tiers/priv_root) "sdk-code.term")
-        inventory (erlang/binary_to_term (File/read! path) (list :safe))]
+        inventory (ec.data.bytes/term-decode (File/read! path) (list :safe))]
    ;; Denial control only: retain every artifact byte, remove its ownership row.
-   (File/write! path (erlang/term_to_binary
+   (File/write! path (ec.data.bytes/term-encode
      (update inventory :modules dissoc "Elixir.BeamLisp.Ns.Sdk.Artifact.Consumer")))))
  (if (or tampered? missing?)
   (let [reason (try (BeamLisp.Loader/ensure_loaded "sdk.artifact.consumer") :unexpected

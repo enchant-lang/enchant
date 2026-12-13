@@ -6,7 +6,7 @@
         view (fn [_ _ locals]
                (swap! rendered conj (select-keys locals [:minimum :maximum]))
                [:div (str (:minimum locals) ".." (:maximum locals))])
-        state (socket/mount {:view view :shared conn :sink (erlang/self)
+        state (socket/mount {:view view :shared conn :sink (ec.runtime.process/self)
                              :locals {:minimum 10 :maximum 20}})
         basis (datom/basis-t (datom/db conn))]
     (try

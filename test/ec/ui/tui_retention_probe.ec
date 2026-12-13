@@ -1,7 +1,7 @@
 ;; One empty frame, one painted frame, then an unchanged frame. The only
 ;; mutable scratch allocation is the populated grid.
-(ns ec.ui.tui-retention-probe
-  (:require [ec.ui.tui :as tui] [ec.ui.theme :as theme]))
+(ns ec.display.tui-retention-probe
+  (:require [ec.display.terminal :as tui] [ec.display.theme :as theme]))
 
 (def theme-data (theme/get-theme :dark))
 (def line {:kind :hr :key :line :ir {} :rect [0 1 10 1] :inner [0 1 10 1]

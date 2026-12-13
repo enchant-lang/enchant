@@ -152,7 +152,7 @@
 
       ;; a map's children are (k v) tuples; both halves may hold a machine
       (= tag :map)
-        (scan (mapcat (fn [p] (vec (to-list (erlang/tuple_to_list p))))
+        (scan (mapcat (fn [p] (vec (to-list (ec.core.tuple/to-list p))))
                       (containers f)))
 
       ;; a string literal: re-read it, tolerantly. Only strings that can possibly
@@ -251,7 +251,7 @@
 
 ;; ── per-machine verification ────────────────────────────────────────────────
 
-(defn- now-us [] (erlang/monotonic_time :microsecond))
+(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 
 (defn- trail [] (vec (decide/here)))
 

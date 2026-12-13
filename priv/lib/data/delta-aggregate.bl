@@ -86,7 +86,7 @@
                    (vector? (:upsert delta [])) (vector? (:remove delta []))
                    (<= (+ (count (:upsert delta [])) (count (:remove delta []))) (:max-delta options)))
       (refuse :invalid-aggregate-delta))
-    (let [digest (crypto/hash :sha256 (erlang/term_to_binary (dissoc delta :now)))
+    (let [digest (crypto/hash :sha256 (ec.data.bytes/term-encode (dissoc delta :now)))
           n (:sequence delta)]
       (cond
         (< n (:cursor state)) state

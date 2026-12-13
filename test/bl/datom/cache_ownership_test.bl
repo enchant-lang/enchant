@@ -22,7 +22,7 @@
   (is (= (store/cache-key a) (store/cache-key (overlay/open a))))
   (is (not= (store/cache-key a) (store/cache-key b)))
   (is (some? (cache/footprint (store/cache-key a))))
-  (is (nil? (store/cache-key {:opaque (erlang/self)})))
+  (is (nil? (store/cache-key {:opaque (ec.runtime.process/self)})))
   (is (nil? (store/cache-key {:opaque (fn [] :opaque)})))))
 
 (deftest releasing-one-store-preserves-another-stores-durable-hydration
@@ -44,8 +44,8 @@
 
 (deftest unsupported-identities-read-durable-marks-and-never-share-corpus-rows
  (corpus/forget!)
- (let [a (->OpaqueStore (memory/open) (erlang/self))
-       b (->OpaqueStore (memory/open) (erlang/self))
+ (let [a (->OpaqueStore (memory/open) (ec.runtime.process/self))
+       b (->OpaqueStore (memory/open) (ec.runtime.process/self))
        ca (d/connect-with a SCHEMA) cb (d/connect-with b SCHEMA)]
   (try
    (is (nil? (store/cache-key a)))
@@ -80,7 +80,7 @@
  ;; fails this probe regardless of same-process claim sharing.
  (let [deadline (+ (System/monotonic_time :millisecond) timeout-ms)]
   (loop []
-   (erlang/garbage_collect)
+   (ec.runtime.system/collect)
    (cond
     (os-lock-available? path) true
     (>= (System/monotonic_time :millisecond) deadline) false
@@ -90,7 +90,7 @@
  (try (let [s (fjall/open path) marker (:vec (marks/durable-marks-of s))]
         (store/close s) (some? marker))
       (catch e (if (zero? attempts) (do (println "native-cache-reopen-refused" e) false)
-                  (do (erlang/garbage_collect) (Process/sleep 50)
+                  (do (ec.runtime.system/collect) (Process/sleep 50)
                       (reopen path (dec attempts)))))))
 
 (deftest global-derived-caches-do-not-pin-a-released-native-database
@@ -98,11 +98,11 @@
  ;; make this pass by deleting the global cache table and its leaked key.
  (let [_ (marks/hydrate! (memory/open))
        sentinel (d/connect SCHEMA) path (store/fresh-path ".cache-ownership")
-       parent (erlang/self) token (env/capture)]
+       parent (ec.runtime.process/self) token (env/capture)]
   (try
    (marks/hydrate! (:store sentinel))
    (populate sentinel)
-   (let [child (erlang/spawn
+   (let [child (ec.runtime.process/start
                 (fn []
                  (env/bind token)
                  (try
@@ -115,10 +115,10 @@
                      (d/release! c)
                      (reset! released true))
                     (finally (when (not @released) (d/release! c)) (store/close s))))
-                  (erlang/send parent [:cache-child :populated])
+                  (ec.runtime.process/send parent [:cache-child :populated])
                   (catch e (println "native-cache-child-failed" e)
-                           (erlang/send parent [:cache-child :failed])))))
-         monitor (erlang/monitor :process child)]
+                           (ec.runtime.process/send parent [:cache-child :failed])))))
+         monitor (ec.runtime.process/watch :process child)]
     (try
      (is (= :populated (receive [:cache-child status] status (after 10000 :timeout))))
      (is (= :normal (receive [:DOWN ref :process pid why] why (after 10000 :timeout))))
@@ -131,11 +131,11 @@
       (println "native-cache-retirement" {:unlocked unlocked :milliseconds (- (System/monotonic_time :millisecond) started)})
       (when-not unlocked
        (let [owner (ets/info :beam_lisp_source_lease_domains :owner)]
-        (when (erlang/is_pid owner) (erlang/garbage_collect owner))
+        (when (ec.runtime.process/process? owner) (ec.runtime.system/collect owner))
         (println "native-cache-env-owner-probe" {:unlocked-after-owner-gc (await-unlocked path 1000)})))
       (is unlocked "another OS process can acquire the directory lock within the teardown deadline"))
      (is (reopen path 40) "a released database is reopenable while both caches survive")
      (finally
       (when (Process/alive? child) (Process/exit child :kill))
-      (erlang/demonitor monitor (list :flush)))))
+      (ec.runtime.process/unwatch monitor (list :flush)))))
    (finally (d/close! sentinel) (File/rm_rf! path) (File/rm_rf! (str path ".blobs"))))))

@@ -27,7 +27,7 @@
 
 (defn- scratch-root []
   (str (System/tmp_dir!) "/bl_doc_examples_"
-       (erlang/unique_integer (list :positive))))
+       (ec.runtime.system/unique-id (list :positive))))
 
 (defn- with-scratch [f]
   (let [root (scratch-root)]
@@ -46,10 +46,10 @@
    the captured output; restores the leader in a finally."
   [f]
   (let [prev (Process/group_leader)
-        dev (erlang/element 2 (StringIO/open ""))]
-    (Process/group_leader (erlang/self) dev)
-    (let [r (try (f) (finally (Process/group_leader (erlang/self) prev)))]
-      (list r (erlang/element 2 (StringIO/contents dev))))))
+        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+    (Process/group_leader (ec.runtime.process/self) dev)
+    (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
+      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
 
 (defn- run-in
   "The CLI, cold: cwd bound the way a daemon request binds its client's."
@@ -271,13 +271,13 @@
       ; the module while `deftest` still resolves in core's ENV. ward's guard
       ; checked the env alone, said "available", skipped the load, and every
       ; file in the run died on `is-report/4 is undefined`.
-      (let [core (erlang/binary_to_atom "Elixir.BeamLisp.Ns.Core")
-            _p (erlang/apply :code :purge (list core))
-            _d (erlang/apply :code :delete (list core))
-            _l (erlang/apply :code :load_file (list core))
+      (let [core (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Core")
+            _p (ec.runtime.invoke/apply :code :purge (list core))
+            _d (ec.runtime.invoke/apply :code :delete (list core))
+            _l (ec.runtime.invoke/apply :code :load_file (list core))
             ; compute BEFORE any `is` runs: once is-report/4 is gone from the
             ; module, an `is` would itself be the failure it is testing for.
-            gone (not (erlang/function_exported core :is-report 4))
+            gone (not (ec.runtime.invoke/exported? core :is-report 4))
             [code out] (run-in dir (list "test"))]
         (is gone "precondition: the beam carries core.bl alone")
         (is (= 0 code) (str "a run in this state must still work; it said:\n" out))))))
@@ -388,27 +388,27 @@
    `cwd`, return `{:outs [...] :code n}`, then stop the daemon."
   [root argv cwd]
   (let [listener (:ok (session/start root))
-        _ (erlang/apply :timer :sleep (list 200))
+        _ (ec.runtime.invoke/apply :timer :sleep (list 200))
         ep (:ok (paths/endpoints root))
-        charlist (erlang/binary_to_list (:sock ep))
+        charlist (ec.data.bytes/to-list (:sock ep))
         token (File/read! (:token ep))
         conn (elem (gen_tcp/connect (tuple :local charlist) 0
                                     (list (tuple :inet_backend :inet) :local :binary
                                           (tuple :packet 4) (tuple :active false)))
                    1)]
-    (gen_tcp/send conn (erlang/apply :erlang :term_to_binary
+    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
                                      (list (tuple :bl 1 :hello
                                                   {:tree (paths/fingerprint root) :token token}))))
     (gen_tcp/recv conn 0 5000)
-    (let [id (erlang/apply :crypto :strong_rand_bytes (list 16))]
-      (gen_tcp/send conn (erlang/apply :erlang :term_to_binary
+    (let [id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
+      (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
                                        (list (tuple :bl 1 :request id
                                                     {:argv argv :cwd cwd :env {}}))))
       (let [r (loop [outs [] code nil]
                 (let [rr (gen_tcp/recv conn 0 120000)]
                   (if (not= :ok (elem rr 0))
                     {:outs outs :code code}
-                    (let [f (erlang/apply :erlang :binary_to_term (list (elem rr 1)))
+                    (let [f (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem rr 1)))
                           tag (elem f 2)]
                       (cond
                         (= tag :stdout) (recur (conj outs (elem f 5)) code)

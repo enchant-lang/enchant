@@ -33,7 +33,7 @@
   (is (= true (get-in result [:ok :complete?])))))
 
 (deftest doc-build-walks-multiple-targets-without-shadowing-rest
- (let [root (Path/join (System/tmp_dir!) (str "bl-lexical-doc-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "bl-lexical-doc-" (ec.runtime.system/unique-id (list :positive))))
        out (Path/join root "out") one (Path/join root "one.bl.md") two (Path/join root "two.bl.md")]
   (File/mkdir_p! root)
   (try

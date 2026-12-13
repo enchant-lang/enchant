@@ -20,7 +20,7 @@
     (into [(:kind n) (:start n) (:end n) (:open-end n) (:close-start n) (:error n)]
           (map (fn [c] (shape t c)) (:children n)))))
 
-(defn ms [] (quot (ec.time/monotonic :nanosecond) 1000000))
+(defn ms [] (quot (ec.core.time/monotonic :nanosecond) 1000000))
 
 (println "== reading")
 (let [src "(ns demo)\n;; note\n(defn f [x] #_(skip) @a 'b ^:m c \"s\\\"q\" \\a #{1} #(inc %))\n"
@@ -35,11 +35,11 @@
 (let [s (str "\"" (apply str (repeat 400 "ab\\\"c ")) "\" (after)")
       t (sx/read-tree s)]
   (check! "very long strings read whole" (and (sx/balanced? t) (= 2 (count (sx/forms t 0)))) (sx/errors t)))
-(let [src (ec.fs/read "priv/std/ec/ui/tui.ec") t (sx/read-tree src)]
+(let [src (ec.io.fs/read "src/ec/display/terminal.ec") t (sx/read-tree src)]
   (check! "a real file reads balanced" (sx/balanced? t) (take 3 (sx/errors t))))
 
 (println "== reading again after an edit")
-(let [src (ec.fs/read "priv/std/ec/ui/tui.ec")
+(let [src (ec.io.fs/read "src/ec/display/terminal.ec")
       t (sx/read-tree src)
       tops (sx/forms t 0)
       ;; edits inside forms: insert a symbol, a list, delete an atom

@@ -92,8 +92,8 @@
    stale, while a cached `true` cannot be. The re-ask happens only when the native is
    ABSENT — on the slow path, where it is invisible."
   []
-  (if (erlang/apply :persistent_term :get (list :bl-json-native-present false))
+  (if (ec.runtime.invoke/apply :persistent_term :get (list :bl-json-native-present false))
     true
     (let [now (vn/available? "bl.json-native")]
-      (when now (erlang/apply :persistent_term :put (list :bl-json-native-present true)))
+      (when now (ec.runtime.invoke/apply :persistent_term :put (list :bl-json-native-present true)))
       now)))

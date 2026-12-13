@@ -90,7 +90,7 @@
    the catalog is dropped by killing the session, never by finishing."
   []
   (loop []
-    (erlang/apply :timer :sleep (list 60000))
+    (ec.runtime.invoke/apply :timer :sleep (list 60000))
     (recur)))
 
 (defn- build!
@@ -101,7 +101,7 @@
   (reset! state (assoc decl :root root :phase :building
                        :package (get decl :name)
                        :prefix PREFIX
-                       :at (erlang/system_time :millisecond)))
+                       :at (ec.core.time/system-time :millisecond)))
   (try
     (let [prepared (catalog/prepare decl)
           r (catalog/report prepared)]
@@ -112,7 +112,7 @@
                      :prefix PREFIX
                      :summary (summary r)
                      :problems (catalog/problems r)
-                     :at (erlang/system_time :millisecond)})
+                     :at (ec.core.time/system-time :millisecond)})
       (hold!))
     (catch e
       (reset! state {:root root :decl decl :phase :error
@@ -121,7 +121,7 @@
                      :examples-dir (get decl :examples-dir)
                      :prefix PREFIX
                      :message (ex-message e)
-                     :at (erlang/system_time :millisecond)}))))
+                     :at (ec.core.time/system-time :millisecond)}))))
 
 (defn ensure-building!
   "Start the tree's catalog build, once (idempotent: a build in flight is
@@ -137,8 +137,8 @@
       (do
         (reset! state {:phase :building :root root :decl decl
                        :package (get decl :name) :prefix PREFIX
-                       :at (erlang/system_time :millisecond)})
-        (erlang/apply :erlang :spawn (list (fn [] (build! root decl))))
+                       :at (ec.core.time/system-time :millisecond)})
+        (ec.runtime.invoke/apply :ec.runtime.process :start (list (fn [] (build! root decl))))
         @state))))
 
 (defn forget!

@@ -17,8 +17,8 @@
  ([value] (encode! value {}))
  ([value options]
   (check! value options)
-  (let [bytes (erlang/term_to_binary value)]
-   (when (> (erlang/byte_size bytes) (:max-bytes options 1048576))
+  (let [bytes (ec.data.bytes/term-encode value)]
+   (when (> (ec.str/byte-size bytes) (:max-bytes options 1048576))
     (throw (ex-info "First-order wire exceeds its byte budget" {:kind :data/wire-too-large}))) bytes)))
 
 (defn decode!
@@ -27,12 +27,12 @@
   decoding refuses new atoms; the receiving contract/schema must exist first."
  ([bytes] (decode! bytes {}))
  ([bytes options]
-  (when-not (and (erlang/is_binary bytes) (map? options)
-                 (erlang/is_integer (:max-bytes options 1048576))
+  (when-not (and (ec.core.type/binary? bytes) (map? options)
+                 (ec.core.type/integer? (:max-bytes options 1048576))
                  (<= 1 (:max-bytes options 1048576) 1048576)
-                 (<= (erlang/byte_size bytes) (:max-bytes options 1048576)))
+                 (<= (ec.str/byte-size bytes) (:max-bytes options 1048576)))
    (throw (ex-info "First-order wire exceeds its byte budget" {:kind :data/wire-too-large})))
   (try
    (BeamLisp.CompilerData/check_closed_etf! bytes)
-   (check! (erlang/binary_to_term bytes (list :safe)) options)
+   (check! (ec.data.bytes/term-decode bytes (list :safe)) options)
    (catch _ (throw (ex-info "Invalid first-order wire value" {:kind :data/invalid-wire}))))))

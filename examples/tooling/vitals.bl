@@ -13,8 +13,8 @@
 ;   • every process is a TILE with vital signs: liveness, mailbox depth,
 ;     memory, reductions (the BEAM's unit of work done), and a HEARTBEAT that
 ;     pulses each time the process has done work since the last frame;
-;   • the tiles are laid out with `loom.box` — the layout algebra — and skinned
-;     with `loom.token` colors, so this tool eats its own dog food;
+;   • the tiles are laid out with `ui.box` — the layout algebra — and skinned
+;     with `ui.token` colors, so this tool eats its own dog food;
 ;   • a supervision TREE is drawn as nested boxes: supervisor over workers,
 ;     the way failure is actually contained;
 ;   • and the payoff: a [kill] button on any worker tile. Click it, watch the
@@ -32,7 +32,7 @@
 ; affordance — killing one to watch supervision heal it.
 
 (ns tooling.vitals
-  (:require [loom.box :as box]
+  (:require [ui.box :as box]
             [live.hiccup :as h]
             [web]
             [interop]))
@@ -83,13 +83,13 @@
                             (keys (deref registry))))]
       (when id
         (let [pid (spawn-worker id)]
-          (erlang/monitor :process pid)))
+          (ec.runtime.process/watch :process pid)))
       (supervisor-loop))
 
     ;; the UI asked us to kill a worker — do it; the :DOWN above heals it
     [:kill-worker id]
     (let [pid (get (deref registry) id)]
-      (when pid (erlang/exit pid :kill))
+      (when pid (ec.runtime.process/exit pid :kill))
       (supervisor-loop))
 
     (after 3600000 (supervisor-loop))))
@@ -103,7 +103,7 @@
   (let [ids (keys (deref registry))
         sup (spawn (fn []
                      (doseq [id ids]
-                       (erlang/monitor :process (get (deref registry) id)))
+                       (ec.runtime.process/watch :process (get (deref registry) id)))
                      (supervisor-loop)))]
     {:sup sup}))
 
@@ -117,7 +117,7 @@
 
 (defn- pid-vitals [id pid prev-beats]
   (if (Process/alive? pid)
-    (let [info (erlang/process_info pid
+    (let [info (ec.runtime.process/info pid
                  (list :message_queue_len :memory :reductions :status))
           mq   (second (nth info 0))
           mem  (second (nth info 1))
@@ -135,10 +135,10 @@
   (let [reg (deref registry)]
     {:workers (vec (map (fn [id] (pid-vitals id (get reg id) prev-beats))
                         (sort (keys reg))))
-     :proc-total (erlang/length (erlang/processes))}))
+     :proc-total (ec.core.seq/count (ec.runtime.process/list-active))}))
 
 ;; ════════════════════════════════════════════════════════════════════
-;; 3. RENDER — the vitals as a hiccup document, laid out with loom.box.
+;; 3. RENDER — the vitals as a hiccup document, laid out with ui.box.
 ;; ════════════════════════════════════════════════════════════════════
 
 (defn- vital-row [label value]
@@ -232,7 +232,7 @@
   (when (nil? (deref system))
     (reset! system (start-system! 4)))
   ;; kick a self-tick loop: send ourselves :frame on an interval
-  (erlang/apply :erlang :send_after (list 250 (erlang/self) [:frame {}]))
+  (ec.runtime.invoke/apply :ec.runtime.timer :send-after (list 250 (ec.runtime.process/self) [:frame {}]))
   [:push (list (list :text (render (snapshot {})))) {:prev {}}])
 
 (defn- ws-handle-in [frame state]
@@ -240,7 +240,7 @@
   (let [txt (second frame)
         id  (try (get (interop/json-> txt) "kill") (catch _ nil))]
     (when (and id (deref system))
-      (erlang/send (:sup (deref system)) [:kill-worker id]))
+      (ec.runtime.process/send (:sup (deref system)) [:kill-worker id]))
     [:ok state]))
 
 (defn- ws-handle-info [msg state]
@@ -251,7 +251,7 @@
             ;; remember this frame's tick counts so the NEXT frame can tell
             ;; which workers did work in between (the heartbeat)
             now  (reduce (fn [m w] (assoc m (:id w) (:ticks w))) {} (:workers snap))]
-        (erlang/apply :erlang :send_after (list 250 (erlang/self) [:frame {}]))
+        (ec.runtime.invoke/apply :ec.runtime.timer :send-after (list 250 (ec.runtime.process/self) [:frame {}]))
         [:push (list (list :text (render snap))) {:prev now}])
       [:ok state])))
 

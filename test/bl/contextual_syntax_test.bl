@@ -23,7 +23,7 @@
   (is (= :map (:tag (nth (:children syntax) 2))))
   (is (= :syntax-symbol (kind-of #(s/identifier "x" (ctx)))))
   (is (= :syntax-datum (kind-of #(s/from-datum (fn [] :opaque) (ctx)))))
-  (is (= :syntax-datum (kind-of #(s/from-datum (erlang/make_ref) (ctx)))))))
+  (is (= :syntax-datum (kind-of #(s/from-datum (ec.runtime.process/make-ref) (ctx)))))))
 
 (deftest phase-specific-module-scopes-and-general-introduction-scopes-compose
  (let [a (crypto/hash :sha256 "a") b (crypto/hash :sha256 "b")
@@ -41,7 +41,7 @@
   (is (= :syntax-node (kind-of #(s/validate (assoc node :op :invoke)))))
   (is (= :syntax-node (kind-of #(s/validate (assoc node :version 1.0)))))
   (is (= :syntax-datum (kind-of #(s/validate (assoc node :tag :scalar :value (fn [] :opaque))))))
-  (is (= :syntax-origin (kind-of #(s/validate (assoc node :origin {:opaque (erlang/make_ref)})))))
+  (is (= :syntax-origin (kind-of #(s/validate (assoc node :origin {:opaque (ec.runtime.process/make-ref)})))))
   (is (= :syntax-bound (kind-of #(s/from-datum deep (ctx)))))
   (is (= :syntax-bound (kind-of #(s/from-datum (vec (range 100001)) (ctx)))))))
 
@@ -61,7 +61,7 @@
 
 (deftest datum-conversion-never-realizes-lazy-input
  (let [called (atom false) items (map (fn [item] (reset! called true) item) [1])
-       improper (erlang/++ (list 1) :tail)]
+       improper (ec.core.seq/append (list 1) :tail)]
   (is (= :syntax-datum (kind-of #(s/from-datum items (ctx)))))
   (is (= false @called))
   (is (= :syntax-collection (kind-of #(s/from-datum improper (ctx)))))))

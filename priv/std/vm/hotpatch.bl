@@ -39,16 +39,16 @@
   [opts key default]
   (cond
     (nil? opts) default
-    (erlang/is_map opts) (get opts key default)
+    (ec.core.type/map? opts) (get opts key default)
     :else (Keyword/get opts key default)))
 
 (defn- name-str
   "`x` as a string, the way `to_string/1` would: an atom's name, a binary
    unchanged."
   [x]
-  (if (erlang/is_binary x)
+  (if (ec.core.type/binary? x)
     x
-    (erlang/atom_to_binary x :utf8)))
+    (ec.data.convert/atom-to-string x :utf8)))
 
 (defn- load-beam!
   "Purge, delete and reload ONE emitted `{module, beam-path}` pair. Returns the
@@ -58,11 +58,11 @@
   (let [mod (elem pair 0)
         path (elem pair 1)
         bytes (File/read! path)]
-    (erlang/apply :code :purge (list mod))
-    (erlang/apply :code :delete (list mod))
-    (let [r (erlang/apply :code :load_binary
-                          (list mod (erlang/binary_to_list path) bytes))]
-      (when-not (and (erlang/is_tuple r) (= :module (elem r 0)))
+    (ec.runtime.invoke/apply :code :purge (list mod))
+    (ec.runtime.invoke/apply :code :delete (list mod))
+    (let [r (ec.runtime.invoke/apply :code :load_binary
+                          (list mod (ec.data.bytes/to-list path) bytes))]
+      (when-not (and (ec.core.type/tuple? r) (= :module (elem r 0)))
         (throw (ex-info (str "hot-patch load failed for " mod)
                         {:module mod :result r}))))
     mod))
@@ -75,7 +75,7 @@
     (when-not (File/exists? path)
       (throw (ex-info (str "no boot source for namespace " name ": " path " not found")
                       {:ns name :path path})))
-    (let [nonce (Base/url_encode64 (erlang/apply :crypto :strong_rand_bytes (list 12))
+    (let [nonce (Base/url_encode64 (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 12))
                                    (list (tuple :padding false)))
           dir (Path/join (System/tmp_dir)
                          (str "bl_hotpatch_" (Path/basename name) "_" nonce))]
@@ -85,8 +85,8 @@
               emitted (BeamLisp.AOT/compile_file path (list (tuple :output_dir dir)))]
           (doseq [pair emitted] (load-beam! pair))
           (let [ms (- (System/monotonic_time :millisecond) started)]
-            (erlang/apply :logger :info
-                          (list (str "hot-patched " name ": " (erlang/length emitted)
+            (ec.runtime.invoke/apply :logger :info
+                          (list (str "hot-patched " name ": " (ec.core.seq/count emitted)
                                      " beams emitted and loaded, " ms "ms")))))
         (finally
           (File/rm_rf! dir))))))
@@ -99,7 +99,7 @@
    beams have loaded, so a partial compile never appears as a hotpatch."
   ([names] (hotpatch! names (list)))
   ([names opts]
-   (let [ns-list (if (erlang/is_binary names)
+   (let [ns-list (if (ec.core.type/binary? names)
                    (String/split names "," (list (tuple :trim true)))
                    (to-list names))
          source-root (opt opts :source_root "priv/boot")]

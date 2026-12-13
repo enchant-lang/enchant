@@ -22,7 +22,7 @@
     :else          (str n "B")))
 
 (defn list-view [dir opts]
-  (let [[status entries] (ec.fs/ls-stat dir {:all (boolean (:all? opts))})
+  (let [[status entries] (ec.io.fs/ls-stat dir {:all (boolean (:all? opts))})
         sorted (if (= :size (:sort opts))
                  (sort-by :size entries)
                  (sort-by :name entries))]
@@ -31,8 +31,8 @@
       [:div {:look [:stack]}
        (for [e sorted]
          (let [dir? (= :directory (:type e))
-               [_ dt] (ec.time/from-unix (:mtime e))
-               ts (let [r (ec.time/strftime dt "%Y-%m-%d %H:%M")]
+               [_ dt] (ec.core.time/from-unix (:mtime e))
+               ts (let [r (ec.core.time/strftime dt "%Y-%m-%d %H:%M")]
                     (if (vector? r) (second r) (str r)))
                nm (if dir? (str (:name e) "/") (:name e))]
            (if (:long? opts)

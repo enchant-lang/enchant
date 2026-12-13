@@ -85,15 +85,15 @@
    is. One encoding, here, used by the page that embeds it and the check that
    compares it, so the two cannot drift."
   [raw]
-  (if (erlang/is_binary raw) (String/downcase (Base/encode16 raw)) ""))
+  (if (ec.core.type/binary? raw) (String/downcase (Base/encode16 raw)) ""))
 
 (defn- token-ok? [opts conn]
   (let [given (or (web/req-header conn "x-bl-token") "")
         hex (token-hex (get opts :token))]
-    (and (> (erlang/byte_size hex) 0)
-         (erlang/is_binary given)
-         (= (erlang/byte_size hex) (erlang/byte_size given))
-         (erlang/apply :crypto :hash_equals (list hex given)))))
+    (and (> (ec.str/byte-size hex) 0)
+         (ec.core.type/binary? given)
+         (= (ec.str/byte-size hex) (ec.str/byte-size given))
+         (ec.runtime.invoke/apply :crypto :hash_equals (list hex given)))))
 
 ;; ── the page ────────────────────────────────────────────────────────────────
 
@@ -145,15 +145,15 @@
 (defn- age [s]
   (cond (nil? s) "–"
         (< s 60) (str s "s")
-        (< s 3600) (str (erlang/div s 60) "m")
-        (< s 86400) (str (erlang/div s 3600) "h")
-        :else (str (erlang/div s 86400) "d")))
+        (< s 3600) (str (ec.core.number/quot s 60) "m")
+        (< s 86400) (str (ec.core.number/quot s 3600) "h")
+        :else (str (ec.core.number/quot s 86400) "d")))
 
 (defn- size [kb]
   (cond (nil? kb) "–"
         (< kb 1024) (str kb " KB")
-        (< kb 1048576) (str (erlang/div kb 1024) " MB")
-        :else (str (/ (erlang/round (* 10 (/ kb 1048576.0))) 10.0) " GB")))
+        (< kb 1048576) (str (ec.core.number/quot kb 1024) " MB")
+        :else (str (/ (ec.core.number/round (* 10 (/ kb 1048576.0))) 10.0) " GB")))
 
 (defn- state-cell [row]
   (cond (= :dead (:state row)) "<span class=\"state gone\">✕ gone</span>"
@@ -248,7 +248,7 @@
   (let [parts (String/split p "/")]
     (when (and (= 5 (count parts)) (= "" (nth parts 0)) (= "api" (nth parts 1))
                (= "vms" (nth parts 2)) (= "stop" (nth parts 4)))
-      (erlang/apply (erlang/binary_to_atom "Elixir.URI") :decode (list (nth parts 3))))))
+      (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.URI") :decode (list (nth parts 3))))))
 
 (defn- stop-vm [conn opts id]
   (let [[_ conn] (web/read-body* conn)]

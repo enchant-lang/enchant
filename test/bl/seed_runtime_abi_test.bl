@@ -40,8 +40,8 @@
     (is (:ok? r) (str "the floor is generated: " (pr-str (:errors r))))
     (let [beam (Path/join out "Elixir.BeamLisp.Supervisor.beam")
           exports (s/beam-exports beam)
-          live (erlang/apply :"Elixir.BeamLisp.Supervisor" :module_info (list :exports))
-          want (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (elem e 0)))) live))]
+          live (ec.runtime.invoke/apply :"Elixir.BeamLisp.Supervisor" :module_info (list :exports))
+          want (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) live))]
       (is (File/exists? beam) "Supervisor is COMPILED into the floor")
       (is (= want (Enum/sort exports))
           "the published Supervisor beam exports exactly the live module's callables — it has no defn- helper to add")
@@ -68,8 +68,8 @@
     (is (:ok? r) (str "the floor is generated: " (pr-str (:errors r))))
     (let [beam (Path/join out "Elixir.BeamLisp.Z3Port.beam")
           exports (s/beam-exports beam)
-          live (erlang/apply :"Elixir.BeamLisp.Z3Port" :module_info (list :exports))
-          want (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (elem e 0)))) live))]
+          live (ec.runtime.invoke/apply :"Elixir.BeamLisp.Z3Port" :module_info (list :exports))
+          want (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) live))]
       (is (File/exists? beam) "Z3Port is COMPILED into the floor")
       (is (every? (fn [e] (s/has? exports e)) want)
           "the published Z3Port beam exports every live callable, arity for arity")

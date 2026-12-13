@@ -1,14 +1,14 @@
 ;; End-to-end tests for all 5 Frontier extensions:
 ;;   1. Zero-copy iolist Loom TUI (`render-tui-iolist`)
-;;   2. Shared Loom live dashboard (`ec.tui.dashboard`)
+;;   2. Shared Loom live dashboard (`ec.display.terminal.dashboard`)
 ;;   3. Lock-free linear ByteBuf (`ec.buf/*`)
 ;;   4. Babashka drop-in shims (`babashka.fs`, `babashka.process`)
-;;   5. Pure-Enchant `:git/url` dep cache path (`ec.tasks/git-dep-cache-dir`)
+;;   5. Pure-Enchant `:git/url` dep cache path (`ec.dev.project.tasks/git-dep-cache-dir`)
 (ns frontiers-test
   (:require [clojure.string :as str]
             [ec.surface.targets :as tui]
-            [ec.tui.dashboard :as dash]
-            [ec.tasks :as tasks]
+            [ec.display.terminal.dashboard :as dash]
+            [ec.dev.project.tasks :as tasks]
             [babashka.fs :as fs]
             [babashka.process :as proc]))
 
@@ -67,13 +67,13 @@
     (assert-true "linear double-freeze rejected" (some? err))))
 
 ;; 4. Babashka drop-in shims
-(assert-true "fs/exists? priv/std/ec/cli.ec" (fs/exists? "priv/std/ec/cli.ec"))
-(assert-true "fs/directory? priv/std/ec" (fs/directory? "priv/std/ec"))
-(assert-eq "fs/file-name" "cli.ec" (fs/file-name "priv/std/ec/cli.ec"))
-(assert-eq "fs/extension" "ec" (fs/extension "priv/std/ec/cli.ec"))
-(assert-eq "fs/strip-ext" "priv/std/ec/cli" (fs/strip-ext "priv/std/ec/cli.ec"))
-(assert-true "fs/size > 0" (> (fs/size "priv/std/ec/cli.ec") 1000))
-(assert-true "fs/list-dir finds cli.ec" (some #(= "priv/std/ec/cli.ec" %) (fs/list-dir "priv/std/ec")))
+(assert-true "fs/exists? src/ec/dev/cli.ec" (fs/exists? "src/ec/dev/cli.ec"))
+(assert-true "fs/directory? src/ec/dev" (fs/directory? "src/ec/dev"))
+(assert-eq "fs/file-name" "cli.ec" (fs/file-name "src/ec/dev/cli.ec"))
+(assert-eq "fs/extension" "ec" (fs/extension "src/ec/dev/cli.ec"))
+(assert-eq "fs/strip-ext" "src/ec/dev/cli" (fs/strip-ext "src/ec/dev/cli.ec"))
+(assert-true "fs/size > 0" (> (fs/size "src/ec/dev/cli.ec") 1000))
+(assert-true "fs/list-dir finds cli.ec" (some #(= "src/ec/dev/cli.ec" %) (fs/list-dir "src/ec/dev")))
 
 (let [res (proc/check (proc/sh "echo" "hello-bb"))]
   (assert-eq "proc/sh exit 0" 0 (:exit res))

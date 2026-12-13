@@ -103,7 +103,7 @@
 (defn- with-change-lock [f]
  (let [held (Process/get :reload/change-lock)]
   (if held (f)
-   (global/trans (tuple :reload-image-change (erlang/self))
+   (global/trans (tuple :reload-image-change (ec.runtime.process/self))
     (fn []
      (Process/put :reload/change-lock true)
      (try (f) (finally (Process/delete :reload/change-lock))))))))
@@ -123,7 +123,7 @@
 (defn commit-target [] (runtime/commit-target))
 (defn with-target [env thunk] (runtime/with-target env thunk))
 
-(defn- now-ms [] (erlang/system_time :millisecond))
+(defn- now-ms [] (ec.core.time/system-time :millisecond))
 
 ; live subscribers: a set of pids to notify on every reload event, so a web
 ; monitor pushes a frame the instant the image changes. Mirrors
@@ -425,7 +425,7 @@
   ;; until activity re-arms it — and an owner nobody has told about an event has
   ;; nothing to hand back.
   (tick (get start-opts :quiet default-quiet-ms) :ms {:once true} [st]
-    (do (when (some? (:owner st)) (erlang/send (:owner st) :flush_pending))
+    (do (when (some? (:owner st)) (ec.runtime.process/send (:owner st) :flush_pending))
         (noreply st)))
   (handle-info [:reload/activity owner] [st]
     (do (proc.tick/tick-reset (:quiet st) {:name 'watch-debounce})
@@ -517,7 +517,7 @@
    believed."
   []
   (let [now (now-ms)
-        up  (erlang/element 1 (erlang/statistics :wall_clock))]
+        up  (ec.core.tuple/element-at-1 1 (ec.runtime.system/statistics :wall_clock))]
     (if (and (number? up) (<= up now)) (- now up) now)))
 
 (defn- file-mtime-ms
@@ -526,9 +526,9 @@
    against a clock, and a tuple is not one."
   [path]
   (try
-    (let [r (erlang/apply :file :read_file_info
-                          (list path (list (erlang/list_to_tuple (list :time :posix)))))]
-      (if (erlang/is_tuple r) (* 1000 (erlang/element 6 (erlang/element 2 r))) nil))
+    (let [r (ec.runtime.invoke/apply :file :read_file_info
+                          (list path (list (ec.core.tuple/from-list (list :time :posix)))))]
+      (if (ec.core.type/tuple? r) (* 1000 (ec.core.tuple/element-at-1 6 (ec.core.tuple/element-at-1 2 r))) nil))
     (catch _ nil)))
 
 (defn- program-hash
@@ -549,9 +549,9 @@
    gate's copy is private, and a report has to be able to ask the same question."
   [ns]
   (try
-    (let [st (erlang/apply (BeamLisp.Link/module_for ns) :__bl_provenance__ (list))]
-      (if (erlang/is_tuple st)
-        (let [h (erlang/element 1 st) k (erlang/element 2 st)]
+    (let [st (ec.runtime.invoke/apply (BeamLisp.Link/module_for ns) :__bl_provenance__ (list))]
+      (if (ec.core.type/tuple? st)
+        (let [h (ec.core.tuple/element-at-1 1 st) k (ec.core.tuple/element-at-1 2 st)]
           (if (nil? h) nil {:hash h :key k}))
         nil))
     (catch _ nil)))
@@ -827,10 +827,10 @@
                     ;; its generic guarded-thunk API must not change this seam's
                     ;; exception class or replace the original stacktrace.
                     (tuple :reload/failure __EXCEPTION_KIND__ e __STACKTRACE__)))))))]
-    (if (and (tuple? result) (= 4 (erlang/tuple_size result))
+    (if (and (tuple? result) (= 4 (ec.core.tuple/size result))
              (= :reload/failure (elem result 0)))
       (let [kind (elem result 1) error (elem result 2)]
-        (erlang/apply :erlang :raise
+        (ec.runtime.invoke/apply :ec.core.condition :raise
           (list kind (if (= kind :exit) (elem error 1) error) (elem result 3))))
       result)))
 

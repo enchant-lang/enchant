@@ -30,9 +30,9 @@
 (ns bench.lazy-scaling)
 
 (defn- ms [f]
-  (let [t0 (erlang/monotonic_time :microsecond)]
+  (let [t0 (ec.core.time/monotonic-time :microsecond)]
     (f)
-    (/ (- (erlang/monotonic_time :microsecond) t0) 1000.0)))
+    (/ (- (ec.core.time/monotonic-time :microsecond) t0) 1000.0)))
 
 (defn- best [f] (min (ms f) (ms f) (ms f)))
 
@@ -68,12 +68,12 @@
         {:case nm :n-ms a :double-n-ms b :ratio (if (< a 1.0) 0.0 (/ b a))}))))
 
 (defn -main [& args]
-  (let [n (if (seq args) (erlang/binary_to_integer (first args)) 8000)]
+  (let [n (if (seq args) (ec.data.convert/parse-integer (first args)) 8000)]
     (println (str "n = " n "   (ratio: 2 = linear, 4 = quadratic; blank when n-ms < 1)"))
     (doseq [{:keys [case n-ms double-n-ms ratio]} (run n)]
       (println (str (subs (str case "                                  ") 0 32)
-                    (subs (str (erlang/round n-ms) " ms          ") 0 12)
-                    (subs (str (erlang/round double-n-ms) " ms          ") 0 12)
-                    (if (zero? ratio) "" (/ (erlang/round (* 10 ratio)) 10.0)))))))
+                    (subs (str (ec.core.number/round n-ms) " ms          ") 0 12)
+                    (subs (str (ec.core.number/round double-n-ms) " ms          ") 0 12)
+                    (if (zero? ratio) "" (/ (ec.core.number/round (* 10 ratio)) 10.0)))))))
 
 (apply -main *command-line-args*)

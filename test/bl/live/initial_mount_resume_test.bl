@@ -15,7 +15,7 @@
  (let [conn (datom/connect [])
        application {:worlds (fn [_ _] {}) :routes [["/" (fn [ctx] [:main [:input {:value (get-in ctx [:locals :draft] "original")} ]])]]}
        initial {:app application :me "viewer" :route "/" :shared conn
-                :sid (str "initial-mount-" (erlang/unique_integer (list :positive))) :mounted? false}
+                :sid (str "initial-mount-" (ec.runtime.system/unique-id (list :positive))) :mounted? false}
        first-connection ((:init app/ws-handlers) initial)
        pid (get-in first-connection [1 :srv])]
   (try
@@ -36,12 +36,12 @@
 
 (deftest an-unmounted-request-still-cannot-adopt-another-principals-session
  (let [conn (datom/connect [])
-       state (socket/mount {:shared conn :me "viewer" :sink (erlang/self)
+       state (socket/mount {:shared conn :me "viewer" :sink (ec.runtime.process/self)
                             :view (fn [_ _ _] [:input {:value "private"}])})]
   (try
    (drain)
-   (let [result (socket/attach state (erlang/self) "intruder" false)]
+   (let [result (socket/attach state (ec.runtime.process/self) "intruder" false)]
     (is (= :denied (first result)))
     (is (= state (second result)))
     (is (= [] (drain))))
-   (finally (erlang/demonitor (:sink-mon state)) (datom/close! conn)))))
+   (finally (ec.runtime.process/unwatch (:sink-mon state)) (datom/close! conn)))))

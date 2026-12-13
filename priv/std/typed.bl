@@ -276,12 +276,12 @@
   []
   ; erlang/get's miss is the atom :undefined, not nil — some? alone would
   ; accept it and (:warnings :undefined) is nil (measured: swap! on nil).
-  (let [s (erlang/get state-key)]
-    (if (or (nil? s) (erlang/=:= s :undefined))
-      (let [a (erlang/get ambient-key)]
-        (if (or (nil? a) (erlang/=:= a :undefined))
+  (let [s (ec.runtime.process/pdict-get state-key)]
+    (if (or (nil? s) (ec.core.compare/= s :undefined))
+      (let [a (ec.runtime.process/pdict-get ambient-key)]
+        (if (or (nil? a) (ec.core.compare/= a :undefined))
           (let [fresh (fresh-state)]
-            (erlang/put ambient-key fresh)
+            (ec.runtime.process/pdict-put ambient-key fresh)
             fresh)
           a))
       s)))
@@ -291,8 +291,8 @@
    session table. lsp/diagnostics merges them so a positionless engine
    diagnostic reaches the wire instead of vanishing (or crashing didOpen)."
   []
-  (let [a (erlang/get ambient-key)]
-    (if (or (nil? a) (erlang/=:= a :undefined))
+  (let [a (ec.runtime.process/pdict-get ambient-key)]
+    (if (or (nil? a) (ec.core.compare/= a :undefined))
       []
       (deref (:warnings a)))))
 
@@ -367,7 +367,7 @@
   "A contextual ANF reference is keyed by its selected binding and phase.
    Its printed spelling never borrows a legacy name-based fact."
   [n]
-  (when (erlang/is_map n) (get-in n [:ann :binding-reference :id])))
+  (when (ec.core.type/map? n) (get-in n [:ann :binding-reference :id])))
 
 (defn sym-type [env n]
   (get env (or (binding-key n) (node-name n)) any))
@@ -571,7 +571,7 @@
       nil)
     (if (= :symbol (node-tag head))
       (let [hname (node-name head)
-            schema (or (:__schema env) (:schema (erlang/get state-key)))
+            schema (or (:__schema env) (:schema (ec.runtime.process/pdict-get state-key)))
             _ (when schema (check-datom-schema-call! schema env hname args arg-types pos whole))
             sig (when-not (contains? env hname) (call-sig sigs head))]
         (observe-call! head arg-types sig pos)
@@ -592,8 +592,8 @@
                              pos whole)
                       nil)))
                 (:args sig)))
-            (if (and (= "get" hname) (>= (count args) 2) (or (:__schema env) (:schema (erlang/get state-key))))
-              (if-let [spec (get (or (:__schema env) (:schema (erlang/get state-key))) (kw-of-node (nth args 1)))]
+            (if (and (= "get" hname) (>= (count args) 2) (or (:__schema env) (:schema (ec.runtime.process/pdict-get state-key))))
+              (if-let [spec (get (or (:__schema env) (:schema (ec.runtime.process/pdict-get state-key))) (kw-of-node (nth args 1)))]
                 (:pulled-tags spec)
                 (:ret sig))
               (:ret sig)))))
@@ -601,7 +601,7 @@
         (observe-call! head arg-types nil pos)
         (if-let [spec (and (= :keyword (node-tag (node-form head)))
                            (>= (count args) 1)
-                           (get (or (:__schema env) (:schema (erlang/get state-key))) (kw-of-node head)))]
+                           (get (or (:__schema env) (:schema (ec.runtime.process/pdict-get state-key))) (kw-of-node head)))]
           (:pulled-tags spec)
           any)))))
 
@@ -693,7 +693,7 @@
       (= tag :meta)
         (let [pos (node-pos node)
               ty  (walk sigs (assoc env :__pos pos)
-                        (second (erlang/tuple_to_list node)))]
+                        (second (ec.core.tuple/to-list node)))]
           (record! pos ty)
           ty)
 
@@ -710,7 +710,7 @@
             #{:set})
 
       (= tag :map)
-        (do (doall (map (fn [p] (walk sigs env (second (erlang/tuple_to_list p))))
+        (do (doall (map (fn [p] (walk sigs env (second (ec.core.tuple/to-list p))))
                         (node-items node)))
             #{:map})
 
@@ -803,8 +803,8 @@
       (= tg :map)
         (reduce
           (fn [e pair]
-            (let [k (node-form (first (erlang/tuple_to_list pair)))
-                  v (second (erlang/tuple_to_list pair))]
+            (let [k (node-form (first (ec.core.tuple/to-list pair)))
+                  v (second (ec.core.tuple/to-list pair))]
               (if (and (= :keyword (node-tag k))
                        (contains? #{"keys" "as" "or"} (node-name k)))
                 (cond
@@ -986,8 +986,8 @@
   (let [st (cond-> {:warnings (atom []) :evidence (atom {})}
              (:schema options) (assoc :schema (:schema options))
              (:coverage options) (assoc :obligations (atom []) :definitions (atom {})))
-        prev (erlang/get state-key)]
-    (erlang/put state-key st)
+        prev (ec.runtime.process/pdict-get state-key)]
+    (ec.runtime.process/pdict-put state-key st)
     (try
       (let [forms (if (string? src) (BeamLisp.Reader/read_string src) src)
             seeded (merge core-sigs seeds)
@@ -995,12 +995,12 @@
             shadowed (into (into (source-definitions forms) (ordinary-bound-names forms))
                             (filter #(BeamLisp.Env/local_var? ns %) names))
             sigs (merge (reduce dissoc seeded shadowed) (sigs-from-env ns))]
-    (erlang/put state-key (assoc st :shadowed shadowed))
+    (ec.runtime.process/pdict-put state-key (assoc st :shadowed shadowed))
     (doall
       (map
         (fn [form]
           (let [f (if (= :meta (node-tag form))
-                    (second (erlang/tuple_to_list form))
+                    (second (ec.core.tuple/to-list form))
                     form)]
             (cond
               (not (= :list (node-tag f)))
@@ -1023,7 +1023,7 @@
       (cond-> {:warnings (deref (:warnings st)) :evidence (deref (:evidence st))}
        (:coverage options) (assoc :obligations @(:obligations st)
                                  :definitions @(:definitions st))))
-      (finally (erlang/put state-key prev))))))
+      (finally (ec.runtime.process/pdict-put state-key prev))))))
 
 (defn check-source-result
  "Explicit signature/type evidence, not permission to execute or a proof of

@@ -2,7 +2,7 @@
  (:require [bl.source-imports :as imports] [bl.env :as project] [vm.spec :as spec]
            [vm.core :as vm] [application.package :as package] [env]))
 (defn scratch [f]
- (let [root (str (System/tmp_dir!) "/source-import-" (erlang/unique_integer (list :positive)))]
+ (let [root (str (System/tmp_dir!) "/source-import-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! root)
   (try (f root) (finally (File/rm_rf! root)))))
 (defn write! [root name source]

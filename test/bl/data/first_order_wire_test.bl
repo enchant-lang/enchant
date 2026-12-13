@@ -14,18 +14,18 @@
   (is (= :data/invalid-wire (kind #(data/decode! (data/encode! [[[1]]]) {:max-depth 1}))))))
 
 (deftest executable-opaque-compressed-and-trailing-values-never-enter-data
- (let [opaque [(erlang/self) (erlang/make_ref) (fn [] :not-data)]
-       compressed (erlang/term_to_binary (String/duplicate "x" 10000) (list (tuple :compressed 9)))]
+ (let [opaque [(ec.runtime.process/self) (ec.runtime.process/make-ref) (fn [] :not-data)]
+       compressed (ec.data.bytes/term-encode (String/duplicate "x" 10000) (list (tuple :compressed 9)))]
   (doseq [value opaque]
-   (is (= :data/invalid-wire (kind #(data/decode! (erlang/term_to_binary value))))))
+   (is (= :data/invalid-wire (kind #(data/decode! (ec.data.bytes/term-encode value))))))
   (is (= 80 (binary/at compressed 1)))
   (is (= :data/invalid-wire (kind #(data/decode! compressed))))
   (is (= :data/invalid-wire (kind #(data/decode! (str (data/encode! {:ok true}) "trailing")))))))
 
 (deftest unknown-wire-atoms-are-not-interned
  (let [name (str "unregistered_wire_atom_" (System/system_time :nanosecond))
-       exists? #(try (erlang/binary_to_existing_atom name :utf8) true (catch _ false))
-       bytes (erlang/iolist_to_binary (list (erlang/list_to_binary (list 131 119 (erlang/byte_size name))) name))]
+       exists? #(try (ec.data.convert/string-to-existing-atom name :utf8) true (catch _ false))
+       bytes (ec.data.bytes/from-iolist (list (ec.data.bytes/from-iolist (list 131 119 (ec.str/byte-size name))) name))]
   (is (= false (exists?)))
   (is (= :data/invalid-wire (kind #(data/decode! bytes))))
   (is (= false (exists?)))))

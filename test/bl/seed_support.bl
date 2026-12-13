@@ -27,8 +27,8 @@
    source` (a different missing suffix on each run, from timing). The OS pid
    keeps two VMs apart; the monotonic counter keeps two calls in one VM apart."
   []
-  (str (erlang/list_to_binary (erlang/apply :os :getpid (list))) "-"
-       (erlang/unique_integer (list :positive :monotonic))))
+  (str (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :os :getpid (list))) "-"
+       (ec.runtime.system/unique-id (list :positive :monotonic))))
 
 (defn scratch [name]
   (let [d (Path/join (System/tmp_dir) (str "bl-seed-test-" name "-" (scratch-suffix)))]
@@ -75,11 +75,11 @@
    the floor carries, and a live module of the same name may be on the code
    path — so the beam is READ, never loaded."
   [path]
-  (let [r (erlang/apply :beam_lib :chunks
-                        (list (erlang/binary_to_list path) (list :exports)))]
-    (if (and (tuple? r) (erlang/== :ok (erlang/element 1 r)))
-      (let [chunks (erlang/element 2 (erlang/element 2 r))]
-        (erlang/element 2 (erlang/hd chunks)))
+  (let [r (ec.runtime.invoke/apply :beam_lib :chunks
+                        (list (ec.data.bytes/to-list path) (list :exports)))]
+    (if (and (tuple? r) (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r)))
+      (let [chunks (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 r))]
+        (ec.core.tuple/element-at-1 2 (ec.core.seq/first chunks)))
       (list))))
 
 (defn with-swapped-module
@@ -89,15 +89,15 @@
    beam is read by swapping it in and restoring the original — the same read
    `test/bl/host_decimal_test.bl` does at the production atom."
   [mod path f]
-  (let [orig-path (erlang/apply :code :which (list mod))
-        orig-bin (if (erlang/== :non_existing orig-path)
+  (let [orig-path (ec.runtime.invoke/apply :code :which (list mod))
+        orig-bin (if (ec.core.compare/equivalent? :non_existing orig-path)
                    nil
-                   (File/read! (erlang/list_to_binary orig-path)))]
+                   (File/read! (ec.data.bytes/from-iolist orig-path)))]
     (try
       (do
         (code/purge mod)
         (code/delete mod)
-        (code/load_binary mod (erlang/binary_to_list path) (File/read! path))
+        (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
         (f mod))
       (finally
         (code/purge mod)
@@ -116,7 +116,7 @@
    `is-report/4 is undefined or private`. Re-evaluating the library into core is
    exactly what the runner does at file start, so the assertions keep working."
   []
-  (let [priv (erlang/list_to_binary (erlang/apply :code :priv_dir (list :beam_lisp)))]
+  (let [priv (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp)))]
     (BeamLisp.Env/with_ns "core"
       (fn [] (BeamLisp/eval (File/read! (str priv "/std/test.bl")))))))
 
@@ -124,9 +124,9 @@
 ;; `ebin`. On an SDK that is the selected image's floor.
 (defn- runtime-ebin
   []
-  (let [priv (erlang/apply :code :priv_dir (list :beam_lisp))]
-    (when (erlang/is_list priv)
-      (let [ebin (Path/join (Path/dirname (erlang/list_to_binary priv)) "ebin")]
+  (let [priv (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp))]
+    (when (ec.core.type/list? priv)
+      (let [ebin (Path/join (Path/dirname (ec.data.bytes/from-iolist priv)) "ebin")]
         (when (File/dir? ebin) ebin)))))
 
 ;; The floor a seed test reads: an explicit BL_SEED_EBIN, else the selected SDK
@@ -153,9 +153,9 @@
    is data, and the moment it stops being readable as data the stage has nothing
    to read before the runtime exists."
   [path]
-  (let [r (erlang/apply :file :consult (list (erlang/binary_to_list path)))]
-    (when-not (= :ok (erlang/element 1 r))
+  (let [r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list path)))]
+    (when-not (= :ok (ec.core.tuple/element-at-1 1 r))
       (throw (str "the manifest at " path " is not consultable: " (pr-str r))))
     ; `file:consult/1` answers `{:ok, [Term]}` — the term is the FIRST element
     ; of the returned list, not the list itself.
-    (erlang/hd (erlang/element 2 r))))
+    (ec.core.seq/first (ec.core.tuple/element-at-1 2 r))))

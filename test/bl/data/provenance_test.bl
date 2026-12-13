@@ -5,13 +5,13 @@
   (BeamLisp.Env/isolated (fn []
     (let [before (provenance/definition-revision)
           shape (erts_debug/flat_size (BeamLisp.Env/definition_context))]
-      (is (= 32 (erlang/byte_size before)))
-      (is (= 32 (erlang/byte_size (validity/definition-stamp))))
+      (is (= 32 (ec.str/byte-size before)))
+      (is (= 32 (ec.str/byte-size (validity/definition-stamp))))
       (doseq [n (range 256)]
         (BeamLisp.Env/put_key (tuple (str "receipt.provider-" n) "value") n))
       (let [after (provenance/definition-revision)]
         (is (not= before after))
-        (is (= 32 (erlang/byte_size after)))
+        (is (= 32 (ec.str/byte-size after)))
         ;; Exact structural bound: publishing 256 namespaces adds no counter
         ;; rows to this receipt, so validation cannot walk their definitions.
         (is (= shape (erts_debug/flat_size (BeamLisp.Env/definition_context))))

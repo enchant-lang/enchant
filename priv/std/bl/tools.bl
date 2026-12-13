@@ -55,7 +55,7 @@
          known
          (let [out (build! project spec (str (String/replace_suffix record ".json" "") "-root"))]
            (File/mkdir_p! (Path/dirname record))
-           (let [tmp (str record ".tmp-" (erlang/unique_integer (list :positive)))]
+           (let [tmp (str record ".tmp-" (ec.runtime.system/unique-id (list :positive)))]
              (File/write! tmp (json/encode {"out" out "package" (:package spec)}))
              (File/rename! tmp record))
            out))))))

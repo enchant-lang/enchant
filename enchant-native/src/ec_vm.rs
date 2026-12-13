@@ -544,7 +544,9 @@ impl<'a> BcCompiler<'a> {
     fn is_dynamic_var(&self, sym: AtomId) -> bool {
         let name = atom_name(sym);
         let short = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(&name);
-        if short.len() >= 2 && short.starts_with('*') && short.ends_with('*') {
+        if crate::macro_eval::REPL_HISTORY.contains(&short)
+            || (short.len() >= 2 && short.starts_with('*') && short.ends_with('*'))
+        {
             return true;
         }
         if !self.rt.dynamic_bindings.is_empty() && self.rt.lookup_dynamic(&self.def_ns, sym).is_some() {
@@ -839,7 +841,27 @@ impl<'a> BcCompiler<'a> {
                 .or_else(|| full_name.strip_prefix("core/"))
                 .or_else(|| full_name.strip_prefix("ec.core/"))
                 .unwrap_or(&full_name);
-            match short_name {
+            // Local callability is a run-time property. Check the actual
+            // binding before spelling-based opcode selection and fusion.
+            let namespaced = if !EvalRuntime::is_special_form(sym) && !full_name.contains('/') {
+                if self.lookup_local(sym).is_some() || self.lookup_captured(sym).is_some() {
+                    if self.is_dynamic_var(sym) {
+                        return Err(());
+                    }
+                    let fallback = self.resolve_var_in_def_ns(sym).or_else(|| {
+                        self.rt.is_known_builtin(&full_name).then(|| Value::sym_id(sym))
+                    });
+                    return self.emit_dynamic_call(head, args, dst, fallback);
+                }
+                let w = self.rt.world.read().unwrap();
+                w.ns_vars.get(&self.def_ns).is_some_and(|m| m.contains_key(&sym))
+                    || w.ns_refers.get(&self.def_ns).is_some_and(|m| m.contains_key(&sym))
+            } else {
+                false
+            };
+            // Explicit namespace bindings still use normal direct-call
+            // linking in the default arm, bypassing intrinsic selection.
+            match if namespaced { "" } else { short_name } {
                 "quote" => {
                     let v = args.first().cloned().unwrap_or_else(Value::nil);
                     let ci = self.add_const(v);
@@ -1333,7 +1355,8 @@ impl<'a> BcCompiler<'a> {
                 "max" if args.len() == 2 => return self.emit_binary(args, dst, Op::Max),
                 "min" if args.len() == 2 => return self.emit_binary(args, dst, Op::Min),
                 "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::ConjMove),
-                "nth" if args.len() == 2 => return self.emit_binary(args, dst, Op::Nth),
+                // Explicit nth must signal bounds errors. Reserve unchecked Op::Nth
+                // for destructuring (nil padding) and bounded compiler loops.
                 "starts-with?" | "String/starts_with?" | "ec.str/starts-with?" if args.len() == 2 => {
                     return self.emit_binary(args, dst, Op::StrStartsWith)
                 }
@@ -1646,7 +1669,16 @@ impl<'a> BcCompiler<'a> {
                 return Err(());
             }
         }
-        // General dynamic call fallback
+        self.emit_dynamic_call(head, args, dst, None)
+    }
+
+    fn emit_dynamic_call(
+        &mut self,
+        head: &Value,
+        args: &[Value],
+        dst: u16,
+        fallback: Option<Value>,
+    ) -> Result<(), ()> {
         if args.len() > 255 {
             return Err(());
         }
@@ -1659,6 +1691,20 @@ impl<'a> BcCompiler<'a> {
         }
         for (i, a) in args.iter().enumerate() {
             self.emit_expr(a, base + i as u16)?;
+        }
+        if let Some(other) = fallback {
+            // CallBuiltin consumes its operands. Use a separate scratch
+            // window so neither argument registers nor bindings are lost.
+            // Put the fallback in the constant pool for the image shaker.
+            let local = self.alloc_reg();
+            let linked = self.alloc_reg();
+            let arity = self.alloc_reg();
+            let alt = self.add_const(other);
+            let n = self.add_const(Value::int(args.len() as i64));
+            self.code.push(Op::Move(local, r_fn));
+            self.code.push(Op::LoadConst(linked, alt));
+            self.code.push(Op::LoadConst(arity, n));
+            self.code.push(Op::CallBuiltin(intern_atom("ec.vm/select-callee").0, r_fn, local, 3));
         }
         self.code.push(Op::CallDynamic(r_fn, dst, base, args.len() as u8));
         self.next_reg = saved;
@@ -1980,7 +2026,7 @@ fn num_as_f64(v: &Value) -> f64 {
 }
 
 #[inline]
-fn value_count(v: &Value) -> usize {
+pub(crate) fn value_count(v: &Value) -> usize {
     if v.is_nil() || v.is_empty_list() {
         return 0;
     }
@@ -2004,7 +2050,9 @@ fn value_count(v: &Value) -> usize {
                     n += 1;
                     cur = tl.clone();
                 }
-                n
+                // Cons cells may end in another collection, e.g. (conj "café" 2).
+                // The loop above has consumed all consecutive cells.
+                n + value_count(&cur)
             }
             _ => 0,
         };
@@ -2013,8 +2061,13 @@ fn value_count(v: &Value) -> usize {
 }
 
 #[inline]
-fn value_is_empty(v: &Value) -> bool {
-    value_count(v) == 0
+pub(crate) fn empty_without_runtime(v: &Value) -> Option<bool> {
+    // Lazy sequences need forcing. Atom references may be transients,
+    // whose editability and contents must be checked by the evaluator.
+    if v.is_atom_ref() || matches!(v.payload_ref(), Some(HeapPayload::LazySeq(_))) {
+        return None;
+    }
+    Some(EvalRuntime::is_forced_empty(v))
 }
 
 struct VmFrame {
@@ -2723,11 +2776,12 @@ fn exec_bc_loop(
             }
             Op::IsEmpty(dst, src) => {
                 let sv = &rt.vm_regs[bp + src as usize];
-                let b = if matches!(sv.payload_ref(), Some(HeapPayload::LazySeq(_))) {
-                    let v = sv.clone();
-                    rt.call_builtin("empty?", &[v])?.is_truthy()
-                } else {
-                    value_is_empty(sv)
+                let b = match empty_without_runtime(sv) {
+                    Some(b) => b,
+                    None => {
+                        let v = sv.clone();
+                        rt.call_builtin("empty?", &[v])?.is_truthy()
+                    }
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
@@ -2758,7 +2812,14 @@ fn exec_bc_loop(
             }
             Op::NotEmpty(dst, src) => {
                 let v = &rt.vm_regs[bp + src as usize];
-                rt.vm_regs[bp + dst as usize] = if value_is_empty(v) {
+                rt.vm_regs[bp + dst as usize] = if matches!(v.payload_ref(), Some(HeapPayload::LazySeq(_))) {
+                    let original = v.clone();
+                    if rt.call_builtin("seq", std::slice::from_ref(&original))?.is_truthy() {
+                        original
+                    } else {
+                        Value::nil()
+                    }
+                } else if value_count(v) == 0 {
                     Value::nil()
                 } else {
                     v.clone()
@@ -2893,7 +2954,7 @@ fn exec_bc_loop(
                     _ if va.is_number() && vb.is_number() => {
                         crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Less)
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Less,
+                    _ => crate::value::compare_terms(va, vb) == std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -2909,7 +2970,7 @@ fn exec_bc_loop(
                             Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
                         )
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Greater,
+                    _ => crate::value::compare_terms(va, vb) != std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -2922,7 +2983,7 @@ fn exec_bc_loop(
                     _ if va.is_number() && vb.is_number() => {
                         crate::value::numeric_partial_cmp(va, vb) == Some(std::cmp::Ordering::Greater)
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) == std::cmp::Ordering::Greater,
+                    _ => crate::value::compare_terms(va, vb) == std::cmp::Ordering::Greater,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -2938,7 +2999,7 @@ fn exec_bc_loop(
                             Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
                         )
                     }
-                    _ => crate::value::cmp_erlang_term(va, vb) != std::cmp::Ordering::Less,
+                    _ => crate::value::compare_terms(va, vb) != std::cmp::Ordering::Less,
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(r);
                 pc += 1;
@@ -3156,7 +3217,7 @@ fn exec_bc_loop(
                     let out = Value::cons(item, coll.unwrap_meta().clone());
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else {
-                    coll.vec_conj(item)
+                    rt.call_builtin("conj", &[coll, item])?
                 };
                 pc += 1;
             }
@@ -3182,7 +3243,9 @@ fn exec_bc_loop(
                     Some(HeapPayload::Tuple(xs)) => {
                         key.as_int().map_or(false, |i| i >= 0 && (i as usize) < xs.len())
                     }
-                    _ => false,
+                    _ => coll.as_str(&mut [0; 5]).is_some_and(|s| {
+                        key.as_int().is_some_and(|i| i >= 0 && (i as usize) < s.chars().count())
+                    }),
                 };
                 rt.vm_regs[bp + dst as usize] = Value::bool(hit);
                 pc += 1;
@@ -3390,7 +3453,7 @@ fn exec_bc_loop(
                     let out = Value::cons(item, coll.unwrap_meta().clone());
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else {
-                    coll.vec_conj(item)
+                    rt.call_builtin("conj", &[coll, item])?
                 };
                 pc += 1;
             }
@@ -3445,8 +3508,7 @@ fn exec_bc_loop(
                     Some(HeapPayload::Vec(xs)) => xs.first().cloned().unwrap_or_else(Value::nil),
                     Some(HeapPayload::Tuple(xs)) => xs.first().cloned().unwrap_or_else(Value::nil),
                     Some(HeapPayload::Cons(hd, _)) => hd.clone(),
-                    None => Value::nil(),
-                    Some(_) => rt.seq_first(&cv)?,
+                    _ => rt.seq_first(&cv)?,
                 };
                 rt.vm_regs[bp + dst as usize] = res;
                 pc += 1;
@@ -3463,8 +3525,7 @@ fn exec_bc_loop(
                             rt.seq_first(tl)?
                         }
                     }
-                    None => Value::nil(),
-                    Some(_) => {
+                    _ => {
                         let r = rt.seq_rest(&cv)?;
                         rt.seq_first(&r)?
                     }
@@ -3490,10 +3551,9 @@ fn exec_bc_loop(
                         Value::vec(cv.set_elems())
                     }
                     Some(HeapPayload::Tuple(xs)) => Value::vec(xs.to_vec()),
-                    Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => {
+                    None | Some(HeapPayload::Str { .. } | HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => {
                         Value::vec(rt.seq_to_vec_forced(&cv)?)
                     }
-                    None => Value::vec(vec![]),
                     Some(_) => {
                         let mut out = Vec::new();
                         let mut cur = cv;
@@ -4183,13 +4243,10 @@ mod fbip_liveness_tests {
 
 /// Returns true for known eager native builtins and `ec.*` host primitives
 /// that can be safely dispatched via `Op::CallBuiltin` (never special forms,
-/// macros, or control-flow throwers like `erlang/throw` / `erlang/error`).
+/// macros, or control-flow throwers like `ec.core.condition/throw` / `ec.core.condition/error`).
 fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
     if full_name.starts_with("ec.") {
-        return true;
-    }
-    if full_name.starts_with("erlang/") {
-        return !matches!(full_name, "erlang/error" | "erlang/throw" | "erlang/raise");
+        return !matches!(full_name, "ec.core.condition/error" | "ec.core.condition/throw" | "ec.core.condition/raise");
     }
     if full_name.starts_with("lists/")
         || full_name.starts_with("File/")
@@ -4229,6 +4286,56 @@ fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
 mod call_builtin_tests {
     use super::*;
     use crate::ecimg::{load_ecimg, save_ecimg_with_options, ImageOptions};
+
+    #[test]
+    fn sequence_operations_survive_image_shaking_and_promotion() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).unwrap();
+                rt.eval_source(r#"
+                  (ns sequence.demo)
+                  (defn a [s] (first s))
+                  (defn b [s] (second s))
+                  (defn c [s] (contains? s 1))
+                  (defn v [s] (vec s))
+                  (defn item [s i] (nth s i))
+                  (defn n [s] (count s))
+                  (defn sample [s]
+                    [(a s) (b s) (c s) (v s) (item s 1) (n s)])
+                  (defn probe []
+                    [(sample "aλ") (sample "xλ🙂")
+                     (vec (not-empty (lazy-seq (list 1))))
+                     (not-empty (lazy-seq nil))
+                     (vec (eduction (map inc) [1 4 2]))
+                     (reduce + 0 (eduction (map inc) [1 4 2]))
+                     (try (item [1] 1) (catch Exception e :bounds))
+                     (try (item [1] -1) (catch Exception e :negative))
+                     (let [[x y] [1]] [x y])
+                     (n (conj "café" 2)) (n (cons 0 [1 2]))])
+                "#.as_bytes()).unwrap();
+                let expect = "[[a λ true [a λ] λ 2] [x λ true [x λ 🙂] λ 3] [1] nil [2 5 3] 10 :bounds :negative [1 nil] 5 3]";
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec!["sequence.demo/probe".into()],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    optimize_ast: true,
+                    ..Default::default()
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).unwrap();
+                let mut loaded = load_ecimg(&bytes).unwrap();
+                for i in 0..80 {
+                    let v = loaded.eval_source(b"(sequence.demo/probe)").unwrap();
+                    assert_eq!(v.to_string(), expect, "invocation {}", i + 1);
+                }
+                assert_eq!(rt.eval_source(b"(sequence.demo/probe)").unwrap().to_string(), expect);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn vec_realizes_lazy_heads_and_cons_tails_after_promotion() {
@@ -4676,17 +4783,17 @@ mod call_builtin_tests {
         rt.eval_source(br#"
             (ns vm.strbytes)
             (defn unpack [x]
-              [(str (ec.bytes/part x 1 2))
-               (str "[" (ec.bytes/part x 1 1) nil (ec.bytes/part x 2 1) "]")
-               (str (ec.bytes/part x 2 1))
-               (str 7 (ec.bytes/part x 2 1))])
+              [(str (ec.data.bytes/part x 1 2))
+               (str "[" (ec.data.bytes/part x 1 1) nil (ec.data.bytes/part x 2 1) "]")
+               (str (ec.data.bytes/part x 2 1))
+               (str 7 (ec.data.bytes/part x 2 1))])
         "#).unwrap();
         let expected = Value::vec(vec![
             Value::string("é"), Value::string("[é]"),
             Value::bytes(&[0xa9]), Value::bytes(&[b'7', 0xa9]),
         ]);
         for _ in 0..8 {
-            let got = rt.eval_source(br#"(vm.strbytes/unpack (ec.bytes/hex-decode "00c3a9"))"#).unwrap();
+            let got = rt.eval_source(br#"(vm.strbytes/unpack (ec.data.bytes/hex-decode "00c3a9"))"#).unwrap();
             assert_eq!(got, expected);
         }
     }

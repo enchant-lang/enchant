@@ -26,22 +26,22 @@
            (spend! depth)
            ;; Raw compiler data only. No protocol/Enumerable traversal or calls.
            (cond
-            (erlang/is_map value)
-             (do (when (and (maps/is_key :name value) (erlang/is_binary (maps/get :name value)))
+            (ec.core.type/map? value)
+             (do (when (and (maps/is_key :name value) (ec.core.type/binary? (maps/get :name value)))
                    (swap! reserved conj (maps/get :name value)))
                  (loop [it (maps/iterator value)]
                   (let [entry (maps/next it)]
                    (when-not (= :none entry)
-                    (names (erlang/element 2 entry) (inc depth))
-                    (recur (erlang/element 3 entry))))))
-            (erlang/is_list value)
+                    (names (ec.core.tuple/element-at-1 2 entry) (inc depth))
+                    (recur (ec.core.tuple/element-at-1 3 entry))))))
+            (ec.core.type/list? value)
              (loop [values value]
               (when-not (= (list) values)
-               (names (erlang/hd values) (inc depth)) (recur (erlang/tl values))))
-            (erlang/is_tuple value)
+               (names (ec.core.seq/first values) (inc depth)) (recur (ec.core.seq/rest values))))
+            (ec.core.type/tuple? value)
              (loop [index 1]
-              (when (<= index (erlang/tuple_size value))
-               (names (erlang/element index value) (inc depth)) (recur (inc index))))))
+              (when (<= index (ec.core.tuple/size value))
+               (names (ec.core.tuple/element-at-1 index value) (inc depth)) (recur (inc index))))))
           (fresh []
            (loop []
             (let [name (str "__reconcile_argument__" (swap! serial inc))]
@@ -69,13 +69,13 @@
                     descriptor (when (and (= :global (:op class)) (contains? #{nil :exact} (:lookup class)))
                                  (get (:canonical context) [(:ns class) (:name class)]))]
                (when descriptor
-                (when-not (and (string? (:declaration descriptor)) (<= 1 (erlang/byte_size (:declaration descriptor)) 1024) (= 1 (:version descriptor))
+                (when-not (and (string? (:declaration descriptor)) (<= 1 (ec.str/byte-size (:declaration descriptor)) 1024) (= 1 (:version descriptor))
                                (contains? #{:start :start-link :child-spec} (:operation route))
                                (= (:arity call) (:arity route))
                                (<= 1 (:arity call) 4)
                                (every? (fn [position]
                                          (or (nil? position)
-                                             (and (erlang/is_integer position) (<= 0 position) (< position (:arity call)))))
+                                             (and (ec.core.type/integer? position) (<= 0 position) (< position (:arity call)))))
                                  (map #(get route %) [:class-position :argument-position :options-position :id-position]))
                                (or (not= :child-spec (:operation route)) (some? (:id-position route))))
                  (refuse :invalid-private-constructor-contract))
@@ -122,13 +122,13 @@
            (cond
             (and (= :remote (:op n)) (= :Elixir.BeamLisp.Link (:mod n)) (= :defvar (:fun n)) (= 4 (count (:args n))))
              (let [payload (nth (:args n) 2)]
-              (when-not (and (= :lit (:op payload)) (erlang/is_list (:val payload))) (refuse :invalid-definition-carrier))
+              (when-not (and (= :lit (:op payload)) (ec.core.type/list? (:val payload))) (refuse :invalid-definition-carrier))
               (let [entries (mapv (fn [entry]
-                                  (when-not (and (erlang/is_tuple entry) (= 4 (erlang/tuple_size entry))
+                                  (when-not (and (ec.core.type/tuple? entry) (= 4 (ec.core.tuple/size entry))
                                                  (= :defn-clause (:op (elem entry 3))))
                                    (refuse :invalid-definition-carrier))
                                   (let [clause (elem entry 3)]
-                                   (erlang/setelement 4 entry
+                                   (ec.core.tuple/replace-at-1 4 entry
                                     (cond-> (assoc clause :body (ir/rewrite visit (:body clause)))
                                       (:guard clause) (assoc :guard (ir/rewrite visit (:guard clause))))))) (:val payload))]
                (assoc n :args (to-list (assoc (vec (:args n)) 2 (assoc payload :val (to-list entries)))))))

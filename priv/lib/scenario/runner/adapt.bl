@@ -169,7 +169,7 @@
 
 (defn- nonempty [s] (and (string? s) (pos? (count s))))
 
-(def ^:private DT (erlang/binary_to_atom "Elixir.DateTime"))
+(def ^:private DT (ec.data.convert/string-to-atom "Elixir.DateTime"))
 
 (defn- iso-ms
   "An ISO-8601 instant string -> epoch milliseconds, or nil when absent or
@@ -177,9 +177,9 @@
    the adapter READS a clock, it never invents one."
   [s]
   (when (nonempty s)
-    (let [r (erlang/apply DT :from_iso8601 (list s))]
-      (when (= :ok (erlang/element 1 r))
-        (erlang/apply DT :to_unix (list (erlang/element 2 r) :millisecond))))))
+    (let [r (ec.runtime.invoke/apply DT :from_iso8601 (list s))]
+      (when (= :ok (ec.core.tuple/element-at-1 1 r))
+        (ec.runtime.invoke/apply DT :to_unix (list (ec.core.tuple/element-at-1 2 r) :millisecond))))))
 
 (defn- nm [v] (if (nil? v) nil (name-of v)))
 

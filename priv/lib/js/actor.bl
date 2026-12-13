@@ -53,18 +53,18 @@
 (defn jsname [n] (sync/local-name n))
 
 (defn fresh-tmp []
-  (let [cur (erlang/get :js-actors-tmp)
-        n (erlang/+ (if (= cur :undefined) 0 cur) 1)]
-    (erlang/put :js-actors-tmp n)
+  (let [cur (ec.runtime.process/pdict-get :js-actors-tmp)
+        n (ec.core.number/+ (if (= cur :undefined) 0 cur) 1)]
+    (ec.runtime.process/pdict-put :js-actors-tmp n)
     (str "t" n)))
 
 (defn lit-js [v]
   (sync/lit-js v {:runtime "H.values"
                   :keyword (fn [k] (str "H.kw(" (js-str (str k)) ")"))}))
 
-(def mod-rt (erlang/binary_to_atom "Elixir.BeamLisp.Ns.Rt"))
-(def mod-core (erlang/binary_to_atom "Elixir.BeamLisp.Ns.Core"))
-(def mod-transient (erlang/binary_to_atom "Elixir.BeamLisp.Transient"))
+(def mod-rt (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Rt"))
+(def mod-core (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Core"))
+(def mod-transient (ec.data.convert/string-to-atom "Elixir.BeamLisp.Transient"))
 (def mod-host :host)
 (def mod-erlang :erlang)
 
@@ -115,7 +115,7 @@
 
 (defn remote-key [m f] (str (str m) "/" (str f)))
 
-(defn native-links [] (let [v (erlang/get :js-actors-native-links)] (if (= v :undefined) {} v)))
+(defn native-links [] (let [v (ec.runtime.process/pdict-get :js-actors-native-links)] (if (= v :undefined) {} v)))
 (defn native-link [node]
   (when (= :global (:op node)) (get (native-links) (str (:ns node) "/" (:name node)))))
 (defn native-name [key] (str "N_" (jsname key)))
@@ -211,7 +211,7 @@
    name — a reader node carries no separate namespace component."
   [s]
   (let [parts (String/split s "/")]
-    (if (and (erlang/is_list parts) (= 2 (erlang/length parts)))
+    (if (and (ec.core.type/list? parts) (= 2 (ec.core.seq/count parts)))
       (symbol (first parts) (second parts))
       (symbol s))))
 
@@ -222,9 +222,9 @@
    DSL, and a position is not part of it."
   [n]
   (let [f (n-unwrap n)]
-    (if (erlang/is_tuple f)
-      (let [tag (erlang/element 1 f)
-            v (erlang/element 2 f)]
+    (if (ec.core.type/tuple? f)
+      (let [tag (ec.core.tuple/element-at-1 1 f)
+            v (ec.core.tuple/element-at-1 2 f)]
         (cond
           (= tag :symbol) (symbol-for v)
           (= tag :keyword) (keyword v)
@@ -232,8 +232,8 @@
           (= tag :vector) (vec (map node->data v))
           (= tag :set) (set (map node->data v))
           (= tag :map) (reduce (fn [m pair]
-                                 (assoc m (node->data (erlang/element 1 pair))
-                                          (node->data (erlang/element 2 pair))))
+                                 (assoc m (node->data (ec.core.tuple/element-at-1 1 pair))
+                                          (node->data (ec.core.tuple/element-at-1 2 pair))))
                                {} v)
           :else f))
       f)))
@@ -722,8 +722,8 @@
 (defn write-bundle!
   "Link the canonical namespace graph and emit kernel/application frames once."
   [dir output sources defs]
-  (erlang/put :js-actors-tmp 0)
-  (let [canonical (erlang/get :js-actors-canonical)
+  (ec.runtime.process/pdict-put :js-actors-tmp 0)
+  (let [canonical (ec.runtime.process/pdict-get :js-actors-canonical)
         _ (when-not (map? canonical) (throw (ex-info "Actor bundle requires the checked canonical module graph" {})))
         used (atom #{}) missing (atom [])
         body (emit-common-init defs (assoc canonical :used used :missing missing))
@@ -749,7 +749,7 @@
           "H.def(rt,'js/entry',H.ref(rt,'js','main'));await H.boot(rt);\n")]
     (File/mkdir_p! (str dir "/out"))
     (File/write! (str dir "/out/" output) js)
-    {:defs (count defs) :bytes (erlang/byte_size js)}))
+    {:defs (count defs) :bytes (ec.str/byte-size js)}))
 
 (defn prune-defs
   "Closed ANF reference reachability. Includes function VALUES and hidden receive
@@ -815,8 +815,8 @@
   ([dir app output] (build-one dir app output []))
   ([dir app output extras] (build-one dir app output extras {}))
   ([dir app output extras opts]
-   (let [prior (erlang/get :js-actors-native-links)
-         prior-canonical (erlang/get :js-actors-canonical)
+   (let [prior (ec.runtime.process/pdict-get :js-actors-native-links)
+         prior-canonical (ec.runtime.process/pdict-get :js-actors-canonical)
          module-dir (if (:native-manifest opts) (Path/dirname (:native-manifest opts))
                       (do (facade/build! "core" {:out (str dir "/canonical")}) (str dir "/canonical")))
          canonical {:modules (get (json/decode (File/read! (str module-dir "/native-modules.json"))) "modules")
@@ -834,11 +834,11 @@
                       (regex/re-matches #"[A-Za-z_$][A-Za-z0-9_$]*" (:export spec))
                       (set? (:arities spec))
                       (or (not (empty? (:arities spec)))
-                          (and (erlang/is_integer (:variadic-min spec)) (>= (:variadic-min spec) 0)))
-                      (every? (fn [n] (and (erlang/is_integer n) (>= n 0))) (:arities spec)))
+                          (and (ec.core.type/integer? (:variadic-min spec)) (>= (:variadic-min spec) 0)))
+                      (every? (fn [n] (and (ec.core.type/integer? n) (>= n 0))) (:arities spec)))
          (throw (ex-info "js-actors: invalid native link manifest" {:key key}))))
-     (erlang/put :js-actors-native-links links)
-     (erlang/put :js-actors-canonical canonical)
+     (ec.runtime.process/pdict-put :js-actors-native-links links)
+     (ec.runtime.process/pdict-put :js-actors-canonical canonical)
      (try
    (let [sources (into [(str (runtime-directory) "/runtime.bl")]
                        (concat (map (fn [extra] (str (or (:source-root opts) dir) "/" extra)) extras)
@@ -853,5 +853,5 @@
          retained (if (:prune opts) (prune-defs defs (into ["main" "bl-main" "rt-observation"] (or (:roots opts) []))) defs)]
      (when (:prune opts) (println (str "js-actors: retained " (count retained) "/" (count defs) " definitions")))
      (write-bundle! dir output sources retained))
-       (finally (erlang/put :js-actors-native-links prior) (erlang/put :js-actors-canonical prior-canonical))))))
+       (finally (ec.runtime.process/pdict-put :js-actors-native-links prior) (ec.runtime.process/pdict-put :js-actors-canonical prior-canonical))))))
 

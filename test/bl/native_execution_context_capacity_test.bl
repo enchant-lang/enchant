@@ -18,24 +18,24 @@
        _ (BeamLisp.Execution/close! warm)
        before-private (ets/info :beam_lisp_source_lease_domains :size)
        before-code (ets/info :beam_lisp_code_leases :size)
-       parent (erlang/self) entered (atom false) workers (atom [])
+       parent (ec.runtime.process/self) entered (atom false) workers (atom [])
        callback (fn []
-                  (if (= parent (erlang/self))
+                  (if (= parent (ec.runtime.process/self))
                    (do (reset! entered true) :unexpected-entry)
-                   (do (erlang/send parent (tuple :capacity-entered (erlang/self)))
+                   (do (ec.runtime.process/send parent (tuple :capacity-entered (ec.runtime.process/self)))
                     (receive :finish 42 (after 30000 :barrier-expired)))))
-       module (elem (erlang/fun_info callback :module) 1)
-       allocator (erlang/spawn
+       module (elem (ec.runtime.invoke/function-info callback :module) 1)
+       allocator (ec.runtime.process/start
                    (fn []
                     (loop [n 0 first-registration nil]
-                     (if (>= n 30000) (erlang/send parent (tuple :capacity-missing n))
+                     (if (>= n 30000) (ec.runtime.process/send parent (tuple :capacity-missing n))
                       (let [result (try
                                     [:ok (BeamLisp.Env/with_ns (str "context.capacity." n)
                                            #(BeamLisp.Execution/register! callback))]
                                     (catch error [:refused (:original error)]))]
                        (if (= :ok (first result))
                         (recur (inc n) (or first-registration (second result)))
-                        (do (erlang/send parent (tuple :capacity-ready (second result) first-registration n))
+                        (do (ec.runtime.process/send parent (tuple :capacity-ready (second result) first-registration n))
                          (receive :stop nil))))))))
        monitor (Process/monitor allocator)]
   (try
@@ -50,8 +50,8 @@
     (when-not (and (>= free 0) (<= free 3))
      (throw (ex-info "unexpected custody boundary" {:free free :reason reason})))
     (doseq [_ (range free)]
-     (let [worker (erlang/spawn
-                    #(erlang/send parent (tuple :capacity-completed (erlang/self)
+     (let [worker (ec.runtime.process/start
+                    #(ec.runtime.process/send parent (tuple :capacity-completed (ec.runtime.process/self)
                        (BeamLisp.Execution/invoke! registration []))))]
       (swap! workers conj worker)
       (is (receive [:capacity-entered who] :when (= who worker) true (after 10000 false)))))
@@ -61,12 +61,12 @@
      (is (= false @entered))
      (is (= code-rows (ets/info :beam_lisp_code_leases :size))))
     (doseq [worker @workers]
-     (erlang/send worker :finish)
+     (ec.runtime.process/send worker :finish)
      (is (receive [:capacity-completed who result] :when (= who worker)
            (= {:status :completed :value 42} result) (after 10000 false)))))
    (finally
-    (doseq [worker @workers] (when (Process/alive? worker) (erlang/exit worker :kill)))
-    (when (Process/alive? allocator) (erlang/exit allocator :kill))
+    (doseq [worker @workers] (when (Process/alive? worker) (ec.runtime.process/exit worker :kill)))
+    (when (Process/alive? allocator) (ec.runtime.process/exit allocator :kill))
     (is (wait-gone monitor allocator))
     (is (wait-private before-private 2000))
     ;; Prune actual dead lease rows without attempting to retire shared SDK code.

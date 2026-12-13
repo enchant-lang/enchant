@@ -17,11 +17,11 @@
 (defn kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn restore [key value] (if value (System/put_env key value) (System/delete_env key)))
 (defn observe-compilation [action]
- (let [parent (erlang/self) ticket (erlang/make_ref)
-       tracer (erlang/spawn (fn [] (loop [calls 0]
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
+       tracer (ec.runtime.process/start (fn [] (loop [calls 0]
           (receive
            [:trace _ :call [_ _ _]] (recur (inc calls))
-           [:finish seen] :when (= seen ticket) (erlang/send parent [:compiler-calls ticket calls])
+           [:finish seen] :when (= seen ticket) (ec.runtime.process/send parent [:compiler-calls ticket calls])
            _ (recur calls)))))
        patterns [(tuple :Elixir.BeamLisp.Compiler :eval_string :_)
                  (tuple :Elixir.BeamLisp.AOT :compile_source :_)]]
@@ -31,16 +31,16 @@
    (let [value (action) barrier (erlang/trace_delivered :all)]
     (receive [:trace_delivered :all seen] :when (= seen barrier) :ready
      (after 5000 (throw :compiler-trace-timeout)))
-    (erlang/send tracer [:finish ticket])
+    (ec.runtime.process/send tracer [:finish ticket])
     [value (receive [:compiler-calls seen calls] :when (= seen ticket) calls
             (after 5000 (throw :compiler-trace-timeout)))])
    (finally
     (erlang/trace :all false (list :call :set_on_spawn))
     (doseq [pattern patterns] (erlang/trace_pattern pattern false (list :local)))
-    (when (Process/alive? tracer) (erlang/exit tracer :kill))))))
+    (when (Process/alive? tracer) (ec.runtime.process/exit tracer :kill))))))
 
 (deftest genuine-ordinary-units-refuse-drift-and-replay-canonical-callbacks-without-compilation
- (let [root (Path/join (System/tmp_dir!) (str "android-receiver-" (erlang/unique_integer (list :positive))))
+ (let [root (Path/join (System/tmp_dir!) (str "android-receiver-" (ec.runtime.system/unique-id (list :positive))))
        source (Path/join root "source") file (Path/join source "android/receiver/fixture.bl")
        directory (Path/join root "units/android.receiver.fixture")
        text "(ns android.receiver.fixture (:require [android.screen :refer [defscreen]])) (defscreen) (defn answer [] 42)"
@@ -106,12 +106,12 @@
              (invoke "with-source-root" [source
                (fn []
                 (BeamLisp.Loader/ensure_loaded "android.receiver.fixture")
-                (erlang/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :answer (list)))])))]
+                (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :answer (list)))])))]
      (is (= 42 answer))
      (is (= 0 calls))
      (is (= (Path/join directory "Elixir.BeamLisp.Ns.Android.Receiver.Fixture.beam")
-            (erlang/list_to_binary (code/which :Elixir.BeamLisp.Ns.Android.Receiver.Fixture))))
-     (is (= 0 (erlang/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :__mob_vsn__ (list))))))
+            (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp.Ns.Android.Receiver.Fixture))))
+     (is (= 0 (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :__mob_vsn__ (list))))))
    (finally
     (restore "BEAM_LISP_AOT_CACHE_DIR" old-cache) (restore "BEAM_LISP_AOT_CACHE" old-on)
     (restore "BEAM_LISP_AOT_STRICT" old-strict) (restore "BEAM_LISP_AOT_REPAIR" old-repair)
@@ -121,7 +121,7 @@
 (deftest ordinary-unit-install-replaces-stale-mismatched-aot-cache-entry
  (let [source-root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
        pkg-ns "qualification.android-package-upgrade"
-       root (Path/join (System/tmp_dir!) (str "android-upgrade-" (erlang/unique_integer (list :positive))))
+       root (Path/join (System/tmp_dir!) (str "android-upgrade-" (ec.runtime.system/unique-id (list :positive))))
        source (Path/join root "source") file (Path/join source "android/upgrade/fixture.bl")
        dir-v1 (Path/join root "v1/units/android.upgrade.fixture")
        dir-v2 (Path/join root "v2/units/android.upgrade.fixture")

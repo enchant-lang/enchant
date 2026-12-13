@@ -33,9 +33,9 @@
 (deftest stop-retains-kernel-custody-until-accepted-effect-finishes
  (fixture
   (fn [root]
-   (let [observer (erlang/self)
+   (let [observer (ec.runtime.process/self)
          o (options root (fn [_]
-                           (erlang/send observer [:entered (erlang/self)])
+                           (ec.runtime.process/send observer [:entered (ec.runtime.process/self)])
                            (receive :release :ok (after 2000 (throw (ex-info "Release missing" {}))))
                            (File/write! (str root "/effect") "committed") :committed))
          server (rpc/serve! o)
@@ -43,32 +43,32 @@
          worker (receive [:entered pid] pid (after 3000 nil))
          stop (atom nil)]
     (try
-     (is (erlang/is_pid worker))
+     (is (ec.runtime.process/process? worker))
      (reset! stop (task/async-nolink #(rpc/stop! server)))
      (is (nil? (task/yield @stop 100)))
      (is (try (rpc/serve! o) false (catch _ true)))
      (is (not (File/exists? (str root "/effect"))))
-     (erlang/send worker :release)
+     (ec.runtime.process/send worker :release)
      (is (= :committed (:value (task/await client 5000))))
      (is (= :stopped (task/await @stop 5000)))
      (reset! stop nil)
      (is (= "committed" (File/read! (str root "/effect"))))
      (is (not (File/exists? (:path o))))
      (finally
-      (when (erlang/is_pid worker) (erlang/send worker :release))
+      (when (ec.runtime.process/process? worker) (ec.runtime.process/send worker :release))
       (when @stop (task/yield @stop 5000))
       (when (Process/alive? server) (rpc/stop! server))))))))
 
 (deftest native-supervision-replaces-an-idle-dead-worker
  (fixture
   (fn [root]
-   (let [observer (erlang/self)
-         o (options root (fn [_] (erlang/send observer [:worker (erlang/self)]) :ok))
+   (let [observer (ec.runtime.process/self)
+         o (options root (fn [_] (ec.runtime.process/send observer [:worker (ec.runtime.process/self)]) :ok))
          server (rpc/serve! o)]
     (try
      (is (= :ok (:value (rpc/request! (:path o) :first))))
      (let [first (receive [:worker pid] pid (after 2000 nil))]
-      (erlang/exit first :kill)
+      (ec.runtime.process/exit first :kill)
       (is (= :ok (:value (rpc/request! (:path o) :second))))
       (let [second (receive [:worker pid] pid (after 2000 nil))]
        (is (not= first second))
@@ -110,21 +110,21 @@
 (deftest owner-death-cannot-release-custody-before-the-worker-supervisor-drains
  (fixture
   (fn [root]
-   (let [observer (erlang/self)
+   (let [observer (ec.runtime.process/self)
          o (options root (fn [_]
-                           (erlang/send observer [:entered (erlang/self)])
+                           (ec.runtime.process/send observer [:entered (ec.runtime.process/self)])
                            (receive :release :ok (after 2000 (throw (ex-info "Release missing" {}))))
                            (File/write! (str root "/effect") "committed") :committed))
-         server (rpc/serve! o) monitor (erlang/monitor :process server)
+         server (rpc/serve! o) monitor (ec.runtime.process/watch :process server)
          client (task/async-nolink #(rpc/request! (:path o) :mutate))
          worker (receive [:entered pid] pid (after 3000 nil))]
     (try
-     (is (erlang/is_pid worker))
-     (erlang/exit server :kill)
+     (is (ec.runtime.process/process? worker))
+     (ec.runtime.process/exit server :kill)
      (is (= :killed (receive [:DOWN seen :process _ reason] :when (= seen monitor) reason (after 2000 :missing))))
      (is (try (rpc/serve! o) false (catch _ true)))
      (is (not (File/exists? (str root "/effect"))))
-     (erlang/send worker :release)
+     (ec.runtime.process/send worker :release)
      (is (= :committed (:value (task/await client 5000))))
      (await-lease (str (:path o) ".owner"))
      (is (= "committed" (File/read! (str root "/effect"))))
@@ -132,8 +132,8 @@
       (try (is (= :listening (:status (rpc/status replacement))))
        (finally (rpc/stop! replacement))))
      (finally
-      (when (erlang/is_pid worker) (erlang/send worker :release))
-      (erlang/demonitor monitor (list :flush))
+      (when (ec.runtime.process/process? worker) (ec.runtime.process/send worker :release))
+      (ec.runtime.process/unwatch monitor (list :flush))
       (when (Process/alive? server) (rpc/stop! server))))))))
 
 (deftest source-cannot-bind-or-select-an-arbitrary-host-rpc-endpoint
@@ -162,6 +162,6 @@
  (fixture
   (fn [root]
    (is (= :cancelled
-        (try (admission/with-request (admission/token (erlang/self) 0)
+        (try (admission/with-request (admission/token (ec.runtime.process/self) 0)
                #(rpc/request! (str root "/absent") :ping))
          nil (catch error (:kind (ex-data error)))))))))

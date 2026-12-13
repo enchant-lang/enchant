@@ -53,7 +53,7 @@
 (defn read
   "Read exactly one .bl data declaration without evaluating Source."
   [source]
-  (when (> (erlang/byte_size source) 1048576) (refuse! "Backend description exceeds byte bound"))
+  (when (> (ec.str/byte-size source) 1048576) (refuse! "Backend description exceeds byte bound"))
   (let [forms (edn/read-string-all source)]
     (when-not (= 1 (count forms)) (refuse! "A backend description contains exactly one value"))
     (validate (first forms))))

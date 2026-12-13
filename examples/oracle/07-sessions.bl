@@ -25,7 +25,7 @@
 
 (defn- read1 [s] (first (BeamLisp.Reader/read_string s)))
 (defn- h [t] (println (str "\n── " t " ──")))
-(defn- now [] (erlang/monotonic_time :microsecond))
+(defn- now [] (ec.core.time/monotonic-time :microsecond))
 
 ;; the machine from examples/system/14_discover_invariant.bl: an account with NO
 ;; invariant — discovery has to find one.

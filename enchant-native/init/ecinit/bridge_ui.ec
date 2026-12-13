@@ -1,15 +1,15 @@
 ;; ecinit/bridge_ui.ec — OpenBridge-inspired EnchantOS Bridge Interface.
 ;;
-;; Written in ad-hoc pure Enchant `loom.motif` / `loom.parts` style:
+;; Written in ad-hoc pure Enchant `ui.patterns` / `ui.parts` style:
 ;;   - Declarative design tokens (OpenBridge NIGHT / DUSK / DAY palettes)
 ;;   - Composable pure-Enchant Hiccup/HTML parts (`ob-top-bar`, `ob-alert-strip`,
 ;;     `ob-gauge-card`, `ob-service-matrix`, `ob-datom-timeline`, `ob-run-deck`)
 ;;   - Zero external CDN assets, zero Node/Vite, zero forks — rendered directly
 ;;     inside PID 1 (`ecinit.ec`) with smooth live JSON polling (`/api/telemetry.json`).
 (ns ecinit.bridge-ui
-  (:require [clojure.string :as str] [ec.ui.theme :as theme]))
+  (:require [clojure.string :as str] [ec.display.theme :as theme]))
 
-;; ── Ad-hoc loom.motif: OpenBridge Design Tokens ─────────────────────────
+;; ── Ad-hoc ui.patterns: OpenBridge Design Tokens ─────────────────────────
 
 (def ob-motif
   {:typography
@@ -81,7 +81,7 @@
                   "}")
     :else (json-str (str v))))
 
-;; ── Ad-hoc loom.parts: OpenBridge Maritime Instrumentation Styles ───────
+;; ── Ad-hoc ui.parts: OpenBridge Maritime Instrumentation Styles ───────
 
 (defn ob-stylesheet []
   (str
@@ -177,7 +177,7 @@
    "@keyframes ec-rip{0%{width:8px;height:8px;margin:-4px;opacity:.95}100%{width:62px;height:62px;margin:-31px;opacity:0}}"
    ".ob-code{background:var(--bg-inset);border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-size:11.5px;overflow:auto;max-height:220px;white-space:pre;color:var(--ink-dim)}"))
 
-;; ── Bridge UI HTML Document (pure loom.parts shell + live telemetry JS) ─
+;; ── Bridge UI HTML Document (pure ui.parts shell + live telemetry JS) ─
 
 (defn shell-stylesheet [path]
   (theme/theme->web-css (case path "/ecwm/ledger.css" :ledger "/ecwm/reactor.css" :reactor :loom)))

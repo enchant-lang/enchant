@@ -78,7 +78,7 @@
 (defn- ws-init [_principal]
   ;; register this socket process for reload events, and push the current image
   ;; immediately so a fresh tab is never blank.
-  (reload/subscribe (erlang/self))
+  (reload/subscribe (ec.runtime.process/self))
   [:push (list (list :text (monitor-html))) {}])
 
 (defn- ws-handle-in [_frame state]
@@ -106,7 +106,7 @@
 
 ;; ── boot: start the watcher over the scratch dir, then serve ─────────────
 
-(reload/subscribe (erlang/self))  ; keep the demo process itself in the loop
+(reload/subscribe (ec.runtime.process/self))  ; keep the demo process itself in the loop
 
 (BeamLisp.ReloadWatcher/start_link
   (interop/->kwlist {:dirs (list watch-dir) :auto_commit true}))

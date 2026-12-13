@@ -7,7 +7,7 @@
  ;; An explicit external native fixture, with no callable in runtime bindings.
  ;; Source can observe the real mailbox/ancestry without an unmanaged primitive.
  (let [module :Elixir.StarterObserverFixture]
-  (when-not (erlang/function_exported module :observe 3)
+  (when-not (ec.runtime.invoke/exported? module :observe 3)
    (Code/compile_string
     "defmodule StarterObserverFixture do
       def observe(:message, target, message), do: send(target, message)
@@ -15,7 +15,7 @@
      end"))
   module))
 (defn- graph []
- (let [root (str (System/get_env "HOME") "/tmp/server-starter-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/get_env "HOME") "/tmp/server-starter-" (ec.runtime.system/unique-id (list :positive)))
        file (str root "/starter/fixture.bl")
        observer (fixture-observer!)
        native (String/replace_prefix (Atom/to_string observer) "Elixir." "")
@@ -71,46 +71,46 @@
    (let [evidence (g/owner-evidence pid) receipt (:starter evidence)
          initial (call pid :read)
          created (conn/creation-evidence! (:connection initial))]
-    (is (= (erlang/self) (:creator receipt))) (is (= pid (:child receipt)))
+    (is (= (ec.runtime.process/self) (:creator receipt))) (is (= pid (:child receipt)))
     (is (= (:module evidence) (:module receipt)))
-    (is (erlang/is_reference (:attempt receipt))) (is (erlang/is_reference (:ticket receipt)))
+    (is (ec.runtime.process/ref? (:attempt receipt))) (is (ec.runtime.process/ref? (:ticket receipt)))
     (is (= true (:owned initial)))
     (is (= (select-keys graph [:application-id :scope :digest]) (:creator created)))
     (d/close! (:connection initial))
     (let [next (call pid :allocate)
           created (conn/creation-evidence! (:connection next))]
      (is (= (select-keys graph [:application-id :scope :digest]) (:creator created))))
-    (is (nil? (pending (tuple :bl_server_start (erlang/self) (:ticket receipt))))))
+    (is (nil? (pending (tuple :bl_server_start (ec.runtime.process/self) (:ticket receipt))))))
    (finally (stop! pid) (g/retire! graph)))))
 
 (deftest generated-default-init-also-has-an-authenticated-starter
  (let [graph (graph) pid (g/invoke! graph "starter.fixture/default-start" [])]
   (try
    (is (= {} (call pid :read)))
-   (is (= (erlang/self) (get-in (g/owner-evidence pid) [:starter :creator])))
+   (is (= (ec.runtime.process/self) (get-in (g/owner-evidence pid) [:starter :creator])))
    (is (= pid (get-in (g/owner-evidence pid) [:starter :child])))
    (finally (stop! pid) (g/retire! graph)))))
 
 (deftest copied-env-and-real-class-cannot-bootstrap-a-managed-native-owner
  (let [graph (graph) token (g/with! graph env/capture)
        class (g/invoke! graph "starter.fixture/actor-class" [])
-       warm (g/invoke! graph "starter.fixture/start-owner" [{}]) ticket (erlang/make_ref)]
+       warm (g/invoke! graph "starter.fixture/start-owner" [{}]) ticket (ec.runtime.process/make-ref)]
   (try
    (is (not (execution/owned?)))
    (is (= :private (try (ets/tab2list :beam_lisp_server_starts) :public (catch _ :private))))
-   (doseq [argument [{:observer (erlang/self) :ticket ticket}
+   (doseq [argument [{:observer (ec.runtime.process/self) :ticket ticket}
                     (tuple :"$bl_conveyed_env" (assoc token :generation nil)
-                      {:observer (erlang/self) :ticket ticket})
-                    (tuple :"$bl_conveyed_generation" token class {:observer (erlang/self) :ticket ticket})
-                    (tuple :"$bl_conveyed_generation" :native-context class {:observer (erlang/self) :ticket ticket}
-                      (tuple :bl_server_start (erlang/self) (erlang/make_ref)))]]
-    (let [result (erlang/apply :gen_server :start (list class argument (list)))]
+                      {:observer (ec.runtime.process/self) :ticket ticket})
+                    (tuple :"$bl_conveyed_generation" token class {:observer (ec.runtime.process/self) :ticket ticket})
+                    (tuple :"$bl_conveyed_generation" :native-context class {:observer (ec.runtime.process/self) :ticket ticket}
+                      (tuple :bl_server_start (ec.runtime.process/self) (ec.runtime.process/make-ref)))]]
+    (let [result (ec.runtime.invoke/apply :gen_server :start (list class argument (list)))]
      (when (= :ok (elem result 0)) (stop! (elem result 1)))
      (is (= :error (elem result 0)))))
    ;; Even a real sealed init called outside OTP has no authenticated native
    ;; init boundary. Reflection failure is not unmanaged compatibility.
    (is (= :refused (try
-          (erlang/apply class :init (list {:observer (erlang/self) :ticket ticket}))
+          (ec.runtime.invoke/apply class :init (list {:observer (ec.runtime.process/self) :ticket ticket}))
           :entered (catch _ :refused))))
    (is (= :no-user-init (receive [:user-init seen _] :when (= seen ticket) :entered
                             (after 0 :no-user-init))))
@@ -132,7 +132,7 @@
    (finally (g/retire! graph)))))
 
 (deftest an-exact-native-start-capability-is-consumed-once
- (let [graph (graph) ticket (erlang/make_ref) parent (erlang/self) child (atom nil)]
+ (let [graph (graph) ticket (ec.runtime.process/make-ref) parent (ec.runtime.process/self) child (atom nil)]
   (try
    (g/with! graph (fn []
     (let [class (g/invoke! graph "starter.fixture/actor-class" [])
@@ -140,11 +140,11 @@
           argument (tuple :"$bl_conveyed_generation" :native-context class
                      {:observer parent :ticket ticket} admission)]
      (BeamLisp.Env/launch_server_start! admission)
-     (let [first (erlang/apply :gen_server :start (list class argument (list)))]
+     (let [first (ec.runtime.invoke/apply :gen_server :start (list class argument (list)))]
       (when (= :ok (elem first 0)) (reset! child (elem first 1)))
       (is (= :ok (elem first 0))))
      (is (= @child (receive [:user-init seen pid] :when (= seen ticket) pid (after 5000 nil))))
-     (let [second (erlang/apply :gen_server :start (list class argument (list)))]
+     (let [second (ec.runtime.invoke/apply :gen_server :start (list class argument (list)))]
       (when (= :ok (elem second 0)) (stop! (elem second 1)))
       (is (= :error (elem second 0))))
      (is (= :no-second-init (receive [:user-init seen _] :when (= seen ticket) :entered
@@ -170,20 +170,20 @@
 (deftest native-start-link-keeps-the-actual-starter-link
  (let [graph (graph) pid (g/invoke! graph "starter.fixture/linked-owner" [{}])]
   (try
-   (is (some #(= pid %) (elem (Process/info (erlang/self) :links) 1)))
-   (is (some #(= (erlang/self) %) (elem (Process/info pid :links) 1)))
-   (is (= (erlang/self) (get-in (g/owner-evidence pid) [:starter :creator])))
+   (is (some #(= pid %) (elem (Process/info (ec.runtime.process/self) :links) 1)))
+   (is (some #(= (ec.runtime.process/self) %) (elem (Process/info pid :links) 1)))
+   (is (= (ec.runtime.process/self) (get-in (g/owner-evidence pid) [:starter :creator])))
    (finally (stop! pid) (g/retire! graph)))))
 
 (deftest mutable-ancestors-cannot-attribute-a-peer-created-actor-to-the-observer
  ;; Deferred SDK initialization must finish before the peer's mailbox
  ;; deadline starts; native ownership capture itself remains the operation.
  (BeamLisp.Env/with_env :global #(BeamLisp.Loader/ensure_loaded "live.lifecycle"))
- (let [graph (graph) ticket (erlang/make_ref) observer (erlang/self) created (atom nil)
+ (let [graph (graph) ticket (ec.runtime.process/make-ref) observer (ec.runtime.process/self) created (atom nil)
        peer (spawn (fn []
         (receive [:create seen victim] :when (= seen ticket)
          (let [pid (g/invoke! graph "starter.fixture/start-owner" [{:pretend-parent victim}])]
-          (reset! created pid) (erlang/send victim [:constructed ticket pid]))
+          (reset! created pid) (ec.runtime.process/send victim [:constructed ticket pid]))
          (after 10000 nil))))]
   (try
    (let [result (lifecycle/capture-invocation! graph "starter.fixture/peer-constructor"
@@ -197,11 +197,11 @@
  ;; Deferred SDK initialization must finish before the peer's mailbox
  ;; deadline starts; native ownership capture itself remains the operation.
  (BeamLisp.Env/with_env :global #(BeamLisp.Loader/ensure_loaded "live.lifecycle"))
- (let [graph (graph) ticket (erlang/make_ref) created (atom nil)
+ (let [graph (graph) ticket (ec.runtime.process/make-ref) created (atom nil)
        peer (spawn (fn []
         (receive [:create seen victim] :when (= seen ticket)
          (let [pid (g/invoke! graph "starter.fixture/start-owner" [{}])]
-          (reset! created pid) (erlang/send victim [:constructed ticket pid]))
+          (reset! created pid) (ec.runtime.process/send victim [:constructed ticket pid]))
          (after 10000 nil))))]
   (try
    (g/with! graph #(g/bind-runtime! {:starter/peer peer :starter/ticket ticket}))
@@ -212,28 +212,28 @@
    (finally (stop! @created) (g/retire! graph)))))
 
 (deftest creator-death-after-accepted-user-init-keeps-the-actual-child-and-code
- (let [graph (graph) observer (erlang/self) ticket (erlang/make_ref)
+ (let [graph (graph) observer (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        creator (spawn (fn [] (g/invoke! graph "starter.fixture/start-owner"
                            [{:observer observer :ticket ticket :held true}])))
        child (receive [:user-init seen pid] :when (= seen ticket) pid (after 5000 nil))]
   (try
-   (is (erlang/is_pid child)) (Process/exit creator :kill) (is (= :down (await-down! creator)))
+   (is (ec.runtime.process/process? child)) (Process/exit creator :kill) (is (= :down (await-down! creator)))
    (is (Process/alive? child)) (is (= creator (get-in (g/owner-evidence child) [:starter :creator])))
    (is (= :waiting (:status (g/retire! graph))))
-   (erlang/send child :release) (is (= true (:owned (call child :read))))
-   (finally (when child (erlang/send child :release)) (stop! child) (g/retire! graph)))))
+   (ec.runtime.process/send child :release) (is (= true (:owned (call child :read))))
+   (finally (when child (ec.runtime.process/send child :release)) (stop! child) (g/retire! graph)))))
 
 (deftest unknown-launch-and-guardian-death-retain-env-custody
  ;; This control executes the real native admission protocol but deliberately
  ;; never invokes OTP: once marked launching, death is NOT completion evidence.
  ;; Held rows intentionally survive to this test VM's end, without fake unlock.
- (let [graph (graph) observer (erlang/self) notice (erlang/make_ref)
+ (let [graph (graph) observer (ec.runtime.process/self) notice (ec.runtime.process/make-ref)
        creator (spawn (fn []
         (g/with! graph (fn []
          (let [class (g/invoke! graph "starter.fixture/actor-class" [])
                admission (BeamLisp.Env/begin_server_start! class)]
           (BeamLisp.Env/launch_server_start! admission)
-          (erlang/send observer [:pending-start notice admission])
+          (ec.runtime.process/send observer [:pending-start notice admission])
           (receive :finish nil))))))
        admission (receive [:pending-start seen value] :when (= seen notice) value (after 5000 nil))]
   (is admission)
@@ -267,14 +267,14 @@
 
 (defserver ordinary-origin-dev-owner
  (init [opts]
-  (erlang/send (:observer opts) [:ordinary-dev-init (:ticket opts)])
+  (ec.runtime.process/send (:observer opts) [:ordinary-dev-init (:ticket opts)])
   (ok opts)))
 (deftest ordinary-native-server-init-requires-native-start-admission
- (let [ticket (erlang/make_ref) opts {:observer (erlang/self) :ticket ticket}
+ (let [ticket (ec.runtime.process/make-ref) opts {:observer (ec.runtime.process/self) :ticket ticket}
        token (assoc (env/capture) :generation nil)]
   ;; Both historical raw routes would enter this exact init with opts.
   (doseq [argument [opts (tuple :"$bl_conveyed_env" token opts)]]
-   (let [result (erlang/apply :gen_server :start (list ordinary-origin-dev-owner argument (list)))
+   (let [result (ec.runtime.invoke/apply :gen_server :start (list ordinary-origin-dev-owner argument (list)))
          pid (when (= :ok (elem result 0)) (elem result 1))]
     (try
      (is (= :error (elem result 0)))
@@ -289,7 +289,7 @@
      (is (= :entered (receive [:ordinary-dev-init seen] :when (= seen ticket) :entered
                        (after 5000 :missing))))
      (is (nil? (g/owner-evidence pid)))
-     (let [receipts (:receipts (BeamLisp.Env/native_process_start_evidence! pid (erlang/self)))]
+     (let [receipts (:receipts (BeamLisp.Env/native_process_start_evidence! pid (ec.runtime.process/self)))]
       (is (= 1 (count receipts)))
       (is (= :unmanaged-native-class (:custody-kind (first receipts)))))
      (finally (stop! pid)))))))

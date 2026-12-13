@@ -11,7 +11,7 @@
 
 (files/register-under!)
 
-(defn- tmp-dir [] (str "/tmp/graph-test-" (erlang/unique_integer (list :positive))))
+(defn- tmp-dir [] (str "/tmp/graph-test-" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- connection [f]
   (let [c (conn/open g/spec {:account-id "app" :client {:client-id (:client-id f) :client-secret (:client-secret f)}
@@ -234,7 +234,7 @@
              :next (fn [s [id p]] (assoc-in s [:made id] p))
              :run (fn [w [id p]] (fg/do! (:f w) :move [fg/DRIVE id p]))}
       :edit {:args (vm/pick (fn [s] (filter (fn [i] (starts-with? i "f")) (ids-of s))))
-             :run (fn [w id] (fg/do! (:f w) :edit [fg/DRIVE id (str id (erlang/unique_integer))]))}
+             :run (fn [w id] (fg/do! (:f w) :edit [fg/DRIVE id (str id (ec.runtime.system/unique-id))]))}
       :rename {:args (vm/pick ids-of)
                :run (fn [w id] (fg/do! (:f w) :rename [fg/DRIVE id (str id "-r")]))}
       :expire {:run (fn [w _] (fg/do! (:f w) :expire-cursors nil))}

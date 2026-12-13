@@ -89,9 +89,9 @@
    `:os.type/0`, not `:erlang.system_info(:os)` — the latter is not a key OTP
    answers and fails as a bare `argument error` naming nothing."
   []
-  (let [t (erlang/apply :os :type (list))
-        family (erlang/element 1 t)
-        name (erlang/element 2 t)]
+  (let [t (ec.runtime.invoke/apply :os :type (list))
+        family (ec.core.tuple/element-at-1 1 t)
+        name (ec.core.tuple/element-at-1 2 t)]
     (cond
       (and (= family :unix) (= name :darwin)) :macos
       (and (= family :unix) (= name :linux)) :linux
@@ -104,7 +104,7 @@
    `:system_info(:system_architecture)` answers a CHARLIST (`x86_64-pc-linux-gnu`),
    so it is converted before any `String/` predicate sees it."
   []
-  (let [s (erlang/list_to_binary (erlang/system_info :system_architecture))]
+  (let [s (ec.data.bytes/from-iolist (ec.runtime.system/info :system_architecture))]
     (cond
       (or (String/starts_with? s "x86_64") (String/starts_with? s "amd64")) :x64
       (or (String/starts_with? s "aarch64") (String/starts_with? s "arm64")) :arm64
@@ -124,7 +124,7 @@
 
 ; ── the transport ───────────────────────────────────────────────────────────
 
-(defn- kw [k v] (erlang/list_to_tuple (list k v)))
+(defn- kw [k v] (ec.core.tuple/from-list (list k v)))
 
 (defn- httpc-transport
   "OTP's `:httpc`, verified, with the option set the pin needs (see the header).
@@ -134,19 +134,19 @@
    the client stays unaware of where bytes came from."
   []
   (fn [url _opts]
-    (erlang/apply :application :ensure_all_started (list :inets))
-    (erlang/apply :application :ensure_all_started (list :ssl))
+    (ec.runtime.invoke/apply :application :ensure_all_started (list :inets))
+    (ec.runtime.invoke/apply :application :ensure_all_started (list :ssl))
     (let [ssl (list (kw :verify :verify_peer)
-                    (kw :cacerts (erlang/apply :public_key :cacerts_get (list)))
+                    (kw :cacerts (ec.runtime.invoke/apply :public_key :cacerts_get (list)))
                     (kw :depth 3)
                     (kw :customize_hostname_check
                         (list (kw :match_fun
-                                  (erlang/apply :public_key :pkix_verify_hostname_match_fun (list :https))))))
-          r (erlang/apply :httpc :request
+                                  (ec.runtime.invoke/apply :public_key :pkix_verify_hostname_match_fun (list :https))))))
+          r (ec.runtime.invoke/apply :httpc :request
                           (list :get
                                 ; `{Url, Headers}` is a TUPLE and `:httpc` matches it
                                 ; structurally; a bl list here is a map, not two elements.
-                                (erlang/list_to_tuple (list (erlang/binary_to_list url) (list)))
+                                (ec.core.tuple/from-list (list (ec.data.bytes/to-list url) (list)))
                                 ; `request/4` — `request/3` does not exist (OTP exports
                                 ; 1, 2, 4 and 5), and the arity error reads like a missing
                                 ; application. Same trap hex documents.
@@ -159,15 +159,15 @@
                                 ; naming neither.
                                 (list (kw :body_format :binary))))]
       (cond
-        (not= :ok (erlang/element 1 r)) {:error (pr-str (erlang/element 2 r))}
+        (not= :ok (ec.core.tuple/element-at-1 1 r)) {:error (pr-str (ec.core.tuple/element-at-1 2 r))}
         ; `{:ok, {{Version, Code, Reason}, Headers, Body}}` — the status is INSIDE
         ; the response tuple, so the code is element 2 of element 1 of element 2.
         :else
-        (let [resp (erlang/element 2 r)
-              code (erlang/element 2 (erlang/element 1 resp))
-              body (erlang/element 3 resp)]
+        (let [resp (ec.core.tuple/element-at-1 2 r)
+              code (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 1 resp))
+              body (ec.core.tuple/element-at-1 3 resp)]
           (if (and (>= code 200) (< code 300))
-            {:ok (if (erlang/is_binary body) body (erlang/iolist_to_binary body))}
+            {:ok (if (ec.core.type/binary? body) body (ec.data.bytes/from-iolist body))}
             {:error (str "HTTP " code)}))))))
 
 ; ── small helpers over bl collections ───────────────────────────────────────
@@ -176,7 +176,7 @@
   (pos? (count (filter (fn [e] (= e x)) coll))))
 
 (defn- del-dir! [d]
-  (erlang/apply :file :del_dir (list (erlang/binary_to_list d))))
+  (ec.runtime.invoke/apply :file :del_dir (list (ec.data.bytes/to-list d))))
 
 (defn- sweep-staging!
   "Delete every abandoned staging directory under `dir`. A run interrupted
@@ -198,8 +198,8 @@
   [exe]
   (try
     (let [r (System/cmd exe (list "--version"))
-          code (erlang/element 2 r)]
-      (if (= 0 code) (String/trim (erlang/element 1 r)) nil))
+          code (ec.core.tuple/element-at-1 2 r)]
+      (if (= 0 code) (String/trim (ec.core.tuple/element-at-1 1 r)) nil))
     (catch _ nil)))
 
 ; ── extraction, as the Mix task does it ─────────────────────────────────────
@@ -229,7 +229,7 @@
   (doseq [p (Path/wildcard (Path/join dest "**/*"))]
     (when (and (not (File/dir? p)) (not (member? keep (Path/basename p))))
       (File/rm_rf! p)))
-  (doseq [d (sort-by (fn [p] (- (erlang/byte_size p)))
+  (doseq [d (sort-by (fn [p] (- (ec.str/byte-size p)))
                      (filter (fn [p] (File/dir? p)) (Path/wildcard (Path/join dest "**/*"))))]
     (when (empty? (File/ls! d)) (del-dir! d))))
 
@@ -253,15 +253,15 @@
           {:ok? false :why (str "sha256 mismatch: pinned " sha " actual " actual)}
           (let [staging (Path/join (Path/dirname dest)
                                    (str staging-prefix
-                                        (erlang/apply :erlang :unique_integer (list (list :positive)))))]
+                                        (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive)))))]
             (File/rm_rf! staging)
             (File/mkdir_p! staging)
-            (let [ex (erlang/apply :zip :extract
-                                   (list body (list (kw :cwd (erlang/binary_to_list staging)))))]
-              (if (not= :ok (erlang/element 1 ex))
+            (let [ex (ec.runtime.invoke/apply :zip :extract
+                                   (list body (list (kw :cwd (ec.data.bytes/to-list staging)))))]
+              (if (not= :ok (ec.core.tuple/element-at-1 1 ex))
                 (do (File/rm_rf! staging)
                     {:ok? false :why (str "the zip will not extract: " (pr-str ex))})
-                (let [files (map (fn [f] (erlang/list_to_binary f)) (erlang/element 2 ex))
+                (let [files (map (fn [f] (ec.data.bytes/from-iolist f)) (ec.core.tuple/element-at-1 2 ex))
                       sr (strip-root! staging files)]
                   (if (not (:ok? sr))
                     (do (File/rm_rf! staging) sr)
@@ -340,7 +340,7 @@
   [path]
   (if (= :windows (os-key))
     (File/regular? path)
-    (not (zero? (erlang/band (:mode (File/stat! path)) 73)))))
+    (not (zero? (ec.core.number/bit-and (:mode (File/stat! path)) 73)))))
 
 (defn preflight
   "Whether `priv/z3` is a COMPLETE, shippable solver payload.
@@ -404,11 +404,11 @@
         arch (arch-key)]
     (cond
       (nil? os)
-      {:ok? false :why (str "unsupported OS: " (pr-str (erlang/apply :os :type (list))))}
+      {:ok? false :why (str "unsupported OS: " (pr-str (ec.runtime.invoke/apply :os :type (list))))}
 
       (nil? arch)
       {:ok? false :why (str "unsupported CPU architecture: "
-                            (erlang/list_to_binary (erlang/system_info :system_architecture)))}
+                            (ec.data.bytes/from-iolist (ec.runtime.system/info :system_architecture)))}
 
       :else
       (let [entry (get assets (str (name os) "-" (name arch)))]

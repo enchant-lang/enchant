@@ -10,7 +10,7 @@
  {:namespace 'client :revision 'current :file "client.bl" :source (str "(ns client) " source)})
 (defn- program [source] (x/program [(unit source)] ['client 'current]))
 (defn- execute [p]
- (lower/eval-anf (erlang/binary_to_atom (str "Elixir.ContextualReceive." (erlang/unique_integer (list :positive))))
+ (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ContextualReceive." (ec.runtime.system/unique-id (list :positive))))
   (:node p)))
 (defn- refused [action] (try (action) nil (catch e (:kind (ex-data e)))))
 (defn- nodes [node] (cons node (Enum/flat_map (anf/executable-children node) nodes)))

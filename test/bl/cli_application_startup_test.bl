@@ -32,7 +32,7 @@
   (println \"CLI-SUPERVISED-APPLICATION-OK\")"))
 
 (deftest packaged-native-entry-starts-application-before-namespace-dispatch
- (let [dir (str (System/tmp_dir!) "/cli-startup-" (erlang/unique_integer (list :positive)))
+ (let [dir (str (System/tmp_dir!) "/cli-startup-" (ec.runtime.system/unique-id (list :positive)))
        program (str dir "/probe.bl") runner (str dir "/entry.exs")]
   (File/mkdir_p! dir)
   (try
@@ -40,7 +40,7 @@
    ;; in a live runtime is deliberately refused by immutable SDK custody.
    (File/write! program probe-source)
    (File/write! runner (str "BeamLisp.Launcher.start_app!([\"run\", " (Kernel/inspect program) "], %{})\n"))
-   (let [paths (mapcat #(list "-pa" (erlang/list_to_binary %)) (code/get_path))
+   (let [paths (mapcat #(list "-pa" (ec.data.bytes/from-iolist %)) (code/get_path))
          result (System/cmd "elixir" (to-list (concat paths (list runner)))
                   (list (tuple :stderr_to_stdout true)))
          text (elem result 0)]

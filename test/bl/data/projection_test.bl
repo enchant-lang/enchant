@@ -11,11 +11,11 @@
 (defn- settled [h]
   ;; The deadline only detects a stuck protocol; assertions use exact work
   ;; counts. No assertion depends on completing within a performance ratio.
-  (let [until (+ 10000 (erlang/monotonic_time :millisecond))]
+  (let [until (+ 10000 (ec.core.time/monotonic-time :millisecond))]
     (loop []
       (let [r (projection/read h)]
         (if (or (contains? #{:ready :blocked} (:status r))
-                (> (erlang/monotonic_time :millisecond) until)) r
+                (> (ec.core.time/monotonic-time :millisecond) until)) r
           (do (Process/sleep 1) (recur)))))))
 
 (deftest reads-do-not-admit-work-and-reader-handles-cannot-refresh
@@ -34,12 +34,12 @@
 
 (deftest concurrent-readers-share-the-same-retained-projection
   (let [c (source) h (projection/start! :projection/shared c QUERY) r (projection/reader h)
-        parent (erlang/self)]
+        parent (ec.runtime.process/self)]
     (try
       (projection/subscribe! r)
       (is (= :ready (:status (settled r))))
       (doseq [_ (range 16)]
-        (spawn (fn [] (erlang/send parent [:projection-read (projection/read r)]))))
+        (spawn (fn [] (ec.runtime.process/send parent [:projection-read (projection/read r)]))))
       (doseq [_ (range 16)]
         (let [answer (receive [:projection-read v] v (after 5000 nil))]
           (is (= :ready (:status answer)))
@@ -85,10 +85,10 @@
       (finally (projection/stop! h) (d/close! c)))))
 
 (deftest projection-receipts-link-a-superseded-run-to-the-next-publication
-  (let [c (source) driver (erlang/self) request (erlang/make_ref)
+  (let [c (source) driver (ec.runtime.process/self) request (ec.runtime.process/make-ref)
         h (projection/start-derived! :projection/receipt-race (d/db c) :v1
             (fn [_]
-              (erlang/send driver [:projection-receipt-ready request (erlang/self)])
+              (ec.runtime.process/send driver [:projection-receipt-ready request (ec.runtime.process/self)])
               (receive [:projection-receipt-continue token] :when (= request token)
                 {:answer 42} (after 10000 (throw (ex-info "Missing test release" {})))))
             {:timeout-ms 60000})
@@ -104,8 +104,8 @@
         (let [coalesced (:receipt (projection/receipt h (:receipt-id (projection/status h))))]
           (is (= :coalesced (:event coalesced)))
           (is (= original-start (:previous-id coalesced))))
-        (erlang/send worker [:projection-receipt-continue request])
-        (erlang/send (next-worker) [:projection-receipt-continue request])
+        (ec.runtime.process/send worker [:projection-receipt-continue request])
+        (ec.runtime.process/send (next-worker) [:projection-receipt-continue request])
         (is (= {:answer 42} (:value (settled h))))
         (let [published (:receipt (projection/receipt h (:receipt-id (projection/status h))))
               latest-start (:receipt (projection/receipt h (:start-id published)))
@@ -144,7 +144,7 @@
         (d/close! c)))))
 
 (deftest incremental-publication-is-owned-and-reads-never-replay-deltas
-  (let [now (erlang/system_time :millisecond)
+  (let [now (ec.core.time/system-time :millisecond)
         h (projection/start-incremental! :projection/incremental
             {:source-id "events/v1" :group-by [:user] :sum [:tokens] :max-events 2})
         r (projection/reader h)
@@ -164,7 +164,7 @@
       (is (= :aggregate-checkpoint-gap
              (:reason (projection/delta! h {:sequence 3 :now now :upsert []}))))
       (is (= 1 (get-in (projection/read r) [:value :cursor])))
-      (projection/delta! h {:sequence 2 :now (erlang/system_time :millisecond) :upsert [{:id 1 :at now :user "bob" :tokens nil}]})
+      (projection/delta! h {:sequence 2 :now (ec.core.time/system-time :millisecond) :upsert [{:id 1 :at now :user "bob" :tokens nil}]})
       (is (= {["bob"] {:count 1 :sums {:tokens nil}}} (get-in (projection/read r) [:value :groups])))
       (is (= 2 (get-in (projection/read r) [:counts :started])))
       (projection/evict! h)
@@ -174,7 +174,7 @@
       (finally (projection/stop! h)))))
 
 (deftest incremental-output-budget-failure-is-sticky-and-controller-survives
-  (let [now (erlang/system_time :millisecond)
+  (let [now (ec.core.time/system-time :millisecond)
         h (projection/start-incremental! :projection/incremental-budget
             {:source-id "events/v1" :group-by [:user]} {:max-steps 4})]
     (try
@@ -199,7 +199,7 @@
       (finally (d/close! c)))))
 
 (deftest idle-expiry-observation-never-drains-the-reducer
-  (let [now (- (erlang/system_time :millisecond) 1000)
+  (let [now (- (ec.core.time/system-time :millisecond) 1000)
         h (projection/start-incremental! :projection/idle-expiry
             {:source-id "expiry/v1" :group-by [:user] :window-ms 1})]
     (try
@@ -235,7 +235,7 @@
 (deftest subscriber-wakes-coalesce-until-an-authorized-read
   (drain-projection-wakes)
   (let [h (projection/start-incremental! :projection/wakes {:source-id "wakes"})
-        now (erlang/system_time :millisecond)]
+        now (ec.core.time/system-time :millisecond)]
     (try
       (projection/subscribe! h)
       (is (= 1 (drain-projection-wakes)))
@@ -246,7 +246,7 @@
           (when (= :refused (:status answer))
             (throw (ex-info (str "Wake fixture delta must be accepted at " n ": " (pr-str answer)) {:answer answer :sequence n})))))
       (is (= 0 (drain-projection-wakes)))
-      (projection/read (assoc h :read (erlang/make_ref)))
+      (projection/read (assoc h :read (ec.runtime.process/make-ref)))
       (projection/delta! h {:sequence 101 :now now})
       (is (= 0 (drain-projection-wakes)) "an unauthorized read cannot acknowledge")
       (is (= 101 (get-in (projection/read h) [:value :cursor])))
@@ -262,16 +262,16 @@
     (try
       (projection/subscribe! h)
       (is (= :ready (:status (settled h))))
-      (erlang/apply :sys :suspend (list (:owner h) 1000))
+      (ec.runtime.invoke/apply :sys :suspend (list (:owner h) 1000))
       (try
         (doseq [n (range 8)] (d/transact! c [{:db/id -1 :projection/value n}]))
-        (finally (erlang/apply :sys :resume (list (:owner h) 1000))))
+        (finally (ec.runtime.invoke/apply :sys :resume (list (:owner h) 1000))))
       (let [expected (conj (set (range 8)) 10)
-            until (+ 10000 (erlang/monotonic_time :millisecond))
+            until (+ 10000 (ec.core.time/monotonic-time :millisecond))
             result (loop []
               (let [r (projection/read h)]
                 (if (or (= expected (set (map second (:value r))))
-                        (> (erlang/monotonic_time :millisecond) until)) r
+                        (> (ec.core.time/monotonic-time :millisecond) until)) r
                   (do (Process/sleep 1) (recur)))))]
         (is (= expected (set (map second (:value result)))))
         (is (= 2 (get-in result [:counts :started])) "one initial query and one burst query"))

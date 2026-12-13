@@ -88,8 +88,8 @@
 ; before either is read, and the SECOND receive takes the one the first
 ; declined — in the order the guards ask for, not the order they came.
 
-(erlang/send (erlang/self) [:job 1 :low])
-(erlang/send (erlang/self) [:job 2 :high])
+(ec.runtime.process/send (ec.runtime.process/self) [:job 1 :low])
+(ec.runtime.process/send (ec.runtime.process/self) [:job 2 :high])
 
 (let [urgent (receive [:job n :high] n (after 1000 :none))
       rest   (receive [:job n _p]    n (after 1000 :none))]
@@ -165,7 +165,7 @@
   ([x] :when (nil? x)     "nil")
   ([_x]                   :other))
 
-(doseq [v [:k {:a 1} [1 2] "s" 42 1.5 (erlang/self) nil (list 1)]]
+(doseq [v [:k {:a 1} [1 2] "s" 42 1.5 (ec.runtime.process/self) nil (list 1)]]
   (println "  " (pad (pr-str v) 22) "→" (kind v)))
 
 (println)

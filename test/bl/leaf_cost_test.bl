@@ -23,7 +23,7 @@
 
 (ns leaf-cost.test)
 
-(defn- reds [] (erlang/element 2 (erlang/process_info (erlang/self) :reductions)))
+(defn- reds [] (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)))
 
 (defn- per-call
   "Reductions per call of `(f)` over `n` calls, after a warm-up."
@@ -135,10 +135,10 @@
   (is (= "1ab" (str 1 :a "b")) "a keyword contributes its name, no colon"))
 
 (deftest tuple-from-call-and-from-apply
-  (is (= [:ok 1] (vec (erlang/tuple_to_list (tuple :ok 1)))))
-  (is (= 0 (erlang/tuple_size (tuple))))
-  (is (= [1 2 3] (vec (erlang/tuple_to_list (apply tuple [1 2 3])))))
-  (is (= [1 2] (vec (erlang/tuple_to_list (apply tuple '(1 2)))))))
+  (is (= [:ok 1] (vec (ec.core.tuple/to-list (tuple :ok 1)))))
+  (is (= 0 (ec.core.tuple/size (tuple))))
+  (is (= [1 2 3] (vec (ec.core.tuple/to-list (apply tuple [1 2 3])))))
+  (is (= [1 2] (vec (ec.core.tuple/to-list (apply tuple '(1 2)))))))
 
 ;; ── semantics: eager collection ops ──────────────────────────────────────
 

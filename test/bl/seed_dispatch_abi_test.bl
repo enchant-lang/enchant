@@ -27,8 +27,8 @@
     (is (:ok? r) (str "the floor is generated: " (pr-str (:errors r))))
     (let [beam (Path/join out "Elixir.BeamLisp.Multi.beam")
           exports (s/beam-exports beam)
-          live (erlang/apply :"Elixir.BeamLisp.Multi" :module_info (list :exports))
-          want (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (elem e 0)))) live))]
+          live (ec.runtime.invoke/apply :"Elixir.BeamLisp.Multi" :module_info (list :exports))
+          want (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) live))]
       (is (File/exists? beam) "Multi is COMPILED into the floor")
       (is (= want (Enum/sort exports))
           "the published Multi beam exports exactly the live module's callables — every defn- helper is a local closure")
@@ -67,8 +67,8 @@
     (is (:ok? r) (str "the floor is generated: " (pr-str (:errors r))))
     (let [beam (Path/join out "Elixir.BeamLisp.Server.beam")
           exports (s/beam-exports beam)
-          live (erlang/apply :"Elixir.BeamLisp.Server" :module_info (list :exports))
-          want (Enum/sort (filter (fn [e] (not (erlang/== :__info__ (elem e 0)))) live))]
+          live (ec.runtime.invoke/apply :"Elixir.BeamLisp.Server" :module_info (list :exports))
+          want (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) live))]
       (is (File/exists? beam) "Server is COMPILED into the floor")
       (is (= want (Enum/sort exports))
           "the published Server beam exports exactly the live module's callables — every defn- helper is a local closure")

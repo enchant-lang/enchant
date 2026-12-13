@@ -1,7 +1,7 @@
 (ns browser.fill-test (:require [browser.page :as page] [browser.film :as film]))
 
 (deftest ordinary-number-and-civil-time-controls-keep-their-typed-form-values
-  (let [root (str "/tmp/bl-typed-input-" (erlang/unique_integer (list :positive)))
+  (let [root (str "/tmp/bl-typed-input-" (ec.runtime.system/unique-id (list :positive)))
         p (page/open! {:width 800 :height 600
                        :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                                 "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")

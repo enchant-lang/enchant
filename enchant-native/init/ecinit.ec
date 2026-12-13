@@ -36,7 +36,7 @@
 (def SIGCHLD 17)
 (def SIGPWR 30)
 
-(defn now [] (erlang/monotonic_time :millisecond))
+(defn now [] (ec.core.time/monotonic-time :millisecond))
 
 (defn log [& xs]
   (println (str "[ecinit +" (now) "ms] " (str/join " " (map str xs)))))
@@ -54,7 +54,7 @@
 ;; ── Pure-Enchant Early Boot (zero bash, zero systemd-sysctl/tmpfiles) ───
 
 (defn apply-sysctl-file! [path]
-  (let [lines (try (ec.fs/read-lines path) (catch e []))]
+  (let [lines (try (ec.io.fs/read-lines path) (catch e []))]
     (reduce
      (fn [cnt ln]
        (let [t (str/trim ln)]
@@ -65,7 +65,7 @@
                (let [k (str/replace (str/trim (subs t 0 idx)) "." "/")
                      v (str/trim (subs t (inc idx)))
                      target (str "/proc/sys/" k)]
-                 (if (try (ec.fs/write target v) true (catch e false))
+                 (if (try (ec.io.fs/write target v) true (catch e false))
                    (inc cnt)
                    cnt))
                cnt)))))
@@ -74,23 +74,23 @@
 (defn pure-early-boot! []
   (let [t0 (now)]
     (doseq [d ["/var/log/ecinit" "/var/empty" "/run/ecinit" "/tmp"]]
-      (try (ec.fs/mkdir-p d) (catch e nil)))
-    (try (ec.fs/chmod "/tmp" 1023) (catch e nil))
+      (try (ec.io.fs/mkdir-p d) (catch e nil)))
+    (try (ec.io.fs/chmod "/tmp" 1023) (catch e nil))
     (let [sysctl-files (concat
-                        (if (ec.fs/dir? "/etc/sysctl.d")
-                          (map #(str "/etc/sysctl.d/" %) (sort (filter #(str/ends-with? % ".conf") (ec.fs/ls "/etc/sysctl.d"))))
+                        (if (ec.io.fs/dir? "/etc/sysctl.d")
+                          (map #(str "/etc/sysctl.d/" %) (sort (filter #(str/ends-with? % ".conf") (ec.io.fs/ls "/etc/sysctl.d"))))
                           [])
-                        (if (ec.fs/exists? "/etc/sysctl.conf") ["/etc/sysctl.conf"] []))
+                        (if (ec.io.fs/exists? "/etc/sysctl.conf") ["/etc/sysctl.conf"] []))
           n-sysctl (reduce + 0 (map apply-sysctl-file! sysctl-files))]
       {:sysctl n-sysctl :ms (- (now) t0)})))
 
 ;; ── Cgroup v2 helpers ───────────────────────────────────────────────────
 
 (defn mount-cgroups! []
-  (when (and (ec.os/pid1?) (not (ec.fs/exists? "/sys/fs/cgroup/cgroup.controllers")))
-    (ec.fs/mkdir-p "/sys/fs/cgroup")
+  (when (and (ec.os/pid1?) (not (ec.io.fs/exists? "/sys/fs/cgroup/cgroup.controllers")))
+    (ec.io.fs/mkdir-p "/sys/fs/cgroup")
     (ec.os/mount "cgroup2" "/sys/fs/cgroup" "cgroup2" 0 "nsdelegate"))
-  (when (ec.fs/exists? "/sys/fs/cgroup/cgroup.controllers")
+  (when (ec.io.fs/exists? "/sys/fs/cgroup/cgroup.controllers")
     (let [root (cg-root)]
       ;; In Phase 2 subreaper mode, move ecinit itself into a sibling `supervisor` leaf
       ;; so cgroup v2's "no internal processes" rule allows enabling +memory +pids +cpu
@@ -101,24 +101,24 @@
             (let [parent (subs root 0 idx)
                   sup (str parent "/supervisor")]
               (try
-                (ec.fs/mkdir-p sup)
-                (ec.fs/write (str sup "/cgroup.procs") (str (ec.os/getpid)))
-                (ec.fs/write (str parent "/cgroup.subtree_control") "+memory +pids +cpu")
+                (ec.io.fs/mkdir-p sup)
+                (ec.io.fs/write (str sup "/cgroup.procs") (str (ec.os/getpid)))
+                (ec.io.fs/write (str parent "/cgroup.subtree_control") "+memory +pids +cpu")
                 (catch e nil))))))
-      (ec.fs/mkdir-p root)
-      (try (ec.fs/write "/sys/fs/cgroup/cgroup.subtree_control" "+memory +pids +cpu") (catch e nil))
-      (try (ec.fs/write (str root "/cgroup.subtree_control") "+memory +pids +cpu") (catch e nil))
+      (ec.io.fs/mkdir-p root)
+      (try (ec.io.fs/write "/sys/fs/cgroup/cgroup.subtree_control" "+memory +pids +cpu") (catch e nil))
+      (try (ec.io.fs/write (str root "/cgroup.subtree_control") "+memory +pids +cpu") (catch e nil))
       true)))
 
 (defn cgroup-of [name]
   (str (cg-root) "/" (str/replace (str name) #"[^A-Za-z0-9_.-]" "_")))
 
 (defn read-trim [p]
-  (try (str/trim (ec.fs/read p)) (catch e nil)))
+  (try (str/trim (ec.io.fs/read p)) (catch e nil)))
 
 (defn cgroup-stats [name]
   (let [cg (cgroup-of name)]
-    (if (ec.fs/exists? cg)
+    (if (ec.io.fs/exists? cg)
       (let [mem-cur (some-> (read-trim (str cg "/memory.current")) to-int)
             mem-max (read-trim (str cg "/memory.max"))
             pids-cur (some-> (read-trim (str cg "/pids.current")) to-int)
@@ -135,25 +135,25 @@
 
 (defn prepare-cgroup! [name spec]
   (let [cg (cgroup-of name)]
-    (ec.fs/mkdir-p cg)
+    (ec.io.fs/mkdir-p cg)
     (when-let [m (:memory-max spec)]
-      (try (ec.fs/write (str cg "/memory.max") (str m)) (catch e nil)))
+      (try (ec.io.fs/write (str cg "/memory.max") (str m)) (catch e nil)))
     (when-let [mh (:memory-high spec)]
-      (try (ec.fs/write (str cg "/memory.high") (str mh)) (catch e nil)))
+      (try (ec.io.fs/write (str cg "/memory.high") (str mh)) (catch e nil)))
     (when-let [mm (:memory-min spec)]
-      (try (ec.fs/write (str cg "/memory.min") (str mm)) (catch e nil)))
+      (try (ec.io.fs/write (str cg "/memory.min") (str mm)) (catch e nil)))
     (when-let [p (:pids-max spec)]
-      (try (ec.fs/write (str cg "/pids.max") (str p)) (catch e nil)))
+      (try (ec.io.fs/write (str cg "/pids.max") (str p)) (catch e nil)))
     (when-let [c (:cpu-max spec)]
-      (try (ec.fs/write (str cg "/cpu.max") (str c)) (catch e nil)))
+      (try (ec.io.fs/write (str cg "/cpu.max") (str c)) (catch e nil)))
     (when-let [cw (:cpu-weight spec)]
-      (try (ec.fs/write (str cg "/cpu.weight") (str cw)) (catch e nil)))
+      (try (ec.io.fs/write (str cg "/cpu.weight") (str cw)) (catch e nil)))
     cg))
 
 (defn reclaim-cgroup! [name]
   (let [p (str (cgroup-of name) "/memory.reclaim")]
-    (when (ec.fs/exists? p)
-      (try (ec.fs/write p "128M") true (catch e false)))))
+    (when (ec.io.fs/exists? p)
+      (try (ec.io.fs/write p "128M") true (catch e false)))))
 
 (defn sample-psi []
   (let [parse (fn [path]
@@ -165,21 +165,21 @@
 
 (defn cgroup-pids [name]
   (let [p (str (cgroup-of name) "/cgroup.procs")]
-    (if (ec.fs/exists? p)
-      (->> (ec.fs/read-lines p) (map str/trim) (remove str/blank?) (map to-int) (remove nil?))
+    (if (ec.io.fs/exists? p)
+      (->> (ec.io.fs/read-lines p) (map str/trim) (remove str/blank?) (map to-int) (remove nil?))
       [])))
 
 (defn freeze-cgroup! [name frozen?]
   (let [p (str (cgroup-of name) "/cgroup.freeze")]
-    (when (ec.fs/exists? p)
-      (try (ec.fs/write p (if frozen? "1" "0")) true (catch e false)))))
+    (when (ec.io.fs/exists? p)
+      (try (ec.io.fs/write p (if frozen? "1" "0")) true (catch e false)))))
 
 (defn kill-cgroup! [name sig]
   (let [cg (cgroup-of name)
         ck (str cg "/cgroup.kill")]
     (freeze-cgroup! name false)
-    (if (and (= sig SIGKILL) (ec.fs/exists? ck))
-      (try (ec.fs/write ck "1") (catch e (doseq [pid (cgroup-pids name)] (ec.os/kill pid sig))))
+    (if (and (= sig SIGKILL) (ec.io.fs/exists? ck))
+      (try (ec.io.fs/write ck "1") (catch e (doseq [pid (cgroup-pids name)] (ec.os/kill pid sig))))
       (doseq [pid (cgroup-pids name)] (ec.os/kill pid sig)))))
 
 ;; ── Config loading (native Nix syntax + EDN fallback) ───────────────────
@@ -214,7 +214,7 @@
 (defn lkg-path [] (str (run-dir) "/last-known-good.nix"))
 
 (defn parse-config-file [path]
-  (let [raw-text (ec.fs/read path)
+  (let [raw-text (ec.io.fs/read path)
         parsed (if (str/ends-with? path ".nix")
                  (nix/parse raw-text)
                  (read-string raw-text))
@@ -226,11 +226,11 @@
 (defn load-config []
   (try
     (let [cfg (parse-config-file (config-path))]
-      (try (ec.fs/write (lkg-path) (:raw cfg)) (catch e nil))
+      (try (ec.io.fs/write (lkg-path) (:raw cfg)) (catch e nil))
       cfg)
     (catch e
       (log "config unreadable, attempting last-known-good fallback:" (ex-message e))
-      (if (ec.fs/exists? (lkg-path))
+      (if (ec.io.fs/exists? (lkg-path))
         (try
           (assoc (parse-config-file (lkg-path)) :fallback true)
           (catch e2
@@ -265,17 +265,17 @@
             cred-dir (when (seq creds)
                        (let [d (str (run-dir) "/creds/" name)]
                          (try
-                           (ec.fs/mkdir-p d)
-                           (ec.fs/chmod d 493)
+                           (ec.io.fs/mkdir-p d)
+                           (ec.io.fs/chmod d 493)
                            (doseq [entry creds]
                              (let [idx (str/index-of (str entry) ":")]
                                (when idx
                                  (let [cname (subs (str entry) 0 idx)
                                        csrc  (subs (str entry) (inc idx))
                                        cdst  (str d "/" cname)]
-                                   (when (ec.fs/exists? csrc)
-                                     (ec.fs/write cdst (ec.fs/read csrc))
-                                     (ec.fs/chmod cdst 292))))))
+                                   (when (ec.io.fs/exists? csrc)
+                                     (ec.io.fs/write cdst (ec.io.fs/read csrc))
+                                     (ec.io.fs/chmod cdst 292))))))
                            d (catch e nil))))
             ;; Native ExecStartPre: run pre-start command synchronously before exec
             _ (when-let [pre (:exec-pre spec)]
@@ -564,15 +564,15 @@
             ;; Also freeze idle work-agy-session-*.service cgroups under system.slice
             sys-cands (keep (fn [[sname info]]
                               (let [cg (str "/sys/fs/cgroup/system.slice/" sname)]
-                                (when (and (ec.fs/exists? (str cg "/cgroup.freeze"))
+                                (when (and (ec.io.fs/exists? (str cg "/cgroup.freeze"))
                                            (not= "1" (read-trim (str cg "/cgroup.freeze")))
                                            (>= (- t (or (:last-active-ms info) t)) idle-ms))
                                   sname)))
                             (:ext-idle st2 {}))
             st3 (reduce (fn [acc sname]
                           (let [cg (str "/sys/fs/cgroup/system.slice/" sname)]
-                            (try (ec.fs/write (str cg "/cgroup.freeze") "1") (catch e nil))
-                            (try (ec.fs/write (str cg "/memory.reclaim") "128M") (catch e nil))
+                            (try (ec.io.fs/write (str cg "/cgroup.freeze") "1") (catch e nil))
+                            (try (ec.io.fs/write (str cg "/memory.reclaim") "128M") (catch e nil))
                             (record-fact acc sname :cgroup/auto-freeze true)))
                         st2 sys-cands)
             all-frz (vec (concat cands sys-cands))]
@@ -582,7 +582,7 @@
             prev (try (str/trim (first (ec.sys/cmd "readlink" ["-f" "/run/current-system"] {}))) (catch e nil))
             tok (str "sw-" (ec.sys/unique-id))
             timeout-ms (or (:confirm-timeout-ms req) 30000)]
-        (if (and target (ec.fs/exists? (str target "/activate")))
+        (if (and target (ec.io.fs/exists? (str target "/activate")))
           (let [[out code] (ec.sys/cmd (str target "/activate") [] {:stderr_to_stdout true})]
             (if (= 0 code)
               (let [st2 (-> (reconcile st (load-config))
@@ -685,7 +685,7 @@
 
 (defn sample-cpu-pair []
   (try
-    (let [ln (first (ec.fs/read-lines "/proc/stat"))
+    (let [ln (first (ec.io.fs/read-lines "/proc/stat"))
           parts (vec (remove str/blank? (str/split (str/trim (str ln)) " ")))
           nums (mapv #(or (to-int %) 0) (rest parts))]
       [(+ (nth nums 3 0) (nth nums 4 0)) (reduce + 0 nums)])
@@ -696,7 +696,7 @@
     (let [m (into {} (keep (fn [l]
                              (when-let [[_ k v] (re-find #"^([^:]+):\s+(\d+)" l)]
                                [k (to-int v)]))
-                           (ec.fs/read-lines "/proc/meminfo")))
+                           (ec.io.fs/read-lines "/proc/meminfo")))
           tot (max 1 (get m "MemTotal" 1))
           avail (get m "MemAvailable" 0)
           cache (+ (get m "Buffers" 0) (get m "Cached" 0))
@@ -709,7 +709,7 @@
 
 (defn sample-self-rss-mb []
   (try
-    (let [txt (ec.fs/read "/proc/self/status")
+    (let [txt (ec.io.fs/read "/proc/self/status")
           kb (some-> (re-find #"VmRSS:\s+(\d+)" txt) second to-int)]
       (if kb (quot kb 1024) 0))
     (catch e 0)))
@@ -791,7 +791,7 @@
           qs (if qidx (subs full-path (inc qidx)) "")
           [st2 resp]
           (cond
-            (contains? #{"/ecwm/loom.css" "/ecwm/ledger.css" "/ecwm/reactor.css"} path)
+            (contains? #{"/ecwm/ui.css" "/ecwm/ledger.css" "/ecwm/reactor.css"} path)
             [st (http-resp "200 OK" "text/css" (ui/shell-stylesheet path))]
 
             (= path "/api/telemetry.json")
@@ -841,7 +841,7 @@
               [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
 
             :else
-            (let [nix-src (or (try (ec.fs/read (config-path)) (catch e nil)) "# unavailable")]
+            (let [nix-src (or (try (ec.io.fs/read (config-path)) (catch e nil)) "# unavailable")]
               [st (http-resp "200 OK" "text/html; charset=utf-8"
                              (ui/render-bridge-html (ui/to-json (telemetry-payload st)) nix-src))]))]
       (ec.unix/write cfd resp)
@@ -904,9 +904,9 @@
   (if (or (:boot-blessed st) (not (ec.os/pid1?)) (< (now) 15000))
     st
     (let [entries-dir "/boot/loader/entries"]
-      (when (ec.fs/exists? entries-dir)
+      (when (ec.io.fs/exists? entries-dir)
         (try
-          (doseq [f (ec.fs/list-dir entries-dir)]
+          (doseq [f (ec.io.fs/list-dir entries-dir)]
             (when-let [[_ base] (re-find #"^(.+)\+[0-9]+(-[0-9]+)?\.conf$" f)]
               (ec.sys/cmd "mv" [(str entries-dir "/" f) (str entries-dir "/" base ".conf")] {})))
           (catch e nil)))
@@ -959,17 +959,17 @@
                  st1 (:svc st1))
             ;; 2. Watch system.slice/work-agy-session-*.service sandboxes (<100ms CPU/min for >=10m => freeze+reclaim)
             sys-dir "/sys/fs/cgroup/system.slice"
-            entries (if (ec.fs/exists? sys-dir)
+            entries (if (ec.io.fs/exists? sys-dir)
                       (try (filter #(and (str/starts-with? % "work-agy-session-")
                                          (str/ends-with? % ".service"))
-                                   (ec.fs/list-dir sys-dir))
+                                   (ec.io.fs/list-dir sys-dir))
                            (catch e []))
                       [])]
         (reduce
          (fn [acc sname]
            (let [cg (str sys-dir "/" sname)
                  frz-p (str cg "/cgroup.freeze")]
-             (if (and (ec.fs/exists? frz-p) (not= "1" (read-trim frz-p)))
+             (if (and (ec.io.fs/exists? frz-p) (not= "1" (read-trim frz-p)))
                (let [cur-cpu (or (read-cg-cpu-ms cg) 0)
                      prev (get-in acc [:ext-idle sname])
                      prev-cpu (if prev (:cpu-ms prev) -1)
@@ -977,8 +977,8 @@
                      last-act (if (>= delta 100) t (or (:last-active-ms prev) t))
                      acc2 (assoc-in acc [:ext-idle sname] {:cpu-ms cur-cpu :last-active-ms last-act})]
                  (if (>= (- t last-act) 600000)
-                   (do (try (ec.fs/write frz-p "1") (catch e nil))
-                       (try (ec.fs/write (str cg "/memory.reclaim") "128M") (catch e nil))
+                   (do (try (ec.io.fs/write frz-p "1") (catch e nil))
+                       (try (ec.io.fs/write (str cg "/memory.reclaim") "128M") (catch e nil))
                        (record-fact acc2 sname :cgroup/auto-freeze true))
                    acc2))
                acc)))
@@ -1038,14 +1038,14 @@
   (log "✦ Enchant Native PID 1 booting; pid1=" (ec.os/pid1?) "config=" (config-path))
   (when-not (ec.os/pid1?) (ec.os/subreaper!))
   (let [early-res (when (ec.os/pid1?) (pure-early-boot!))
-        _ (ec.fs/mkdir-p (run-dir))
-        _ (ec.fs/mkdir-p (log-dir))
+        _ (ec.io.fs/mkdir-p (run-dir))
+        _ (ec.io.fs/mkdir-p (log-dir))
         sfd (ec.os/signalfd)
         cgroups (try (mount-cgroups!) (catch e (log "cgroups unavailable:" (ex-message e)) false))
         cfg (load-config)
         _ (when-let [h (:hostname cfg)] (ec.os/sethostname h))
-        ctl-fd (try (let [fd (ec.unix/listen (ctl-sock))] (try (ec.fs/chmod (ctl-sock) 438) (catch e nil)) fd) (catch e (log "ctl.sock err:" (ex-message e)) nil))
-        notify-fd (try (let [fd (ec.os/dgram-listen (notify-sock))] (try (ec.fs/chmod (notify-sock) 438) (catch e nil)) fd) (catch e (log "notify.sock err:" (ex-message e)) nil))
+        ctl-fd (try (let [fd (ec.unix/listen (ctl-sock))] (try (ec.io.fs/chmod (ctl-sock) 438) (catch e nil)) fd) (catch e (log "ctl.sock err:" (ex-message e)) nil))
+        notify-fd (try (let [fd (ec.os/dgram-listen (notify-sock))] (try (ec.io.fs/chmod (notify-sock) 438) (catch e nil)) fd) (catch e (log "notify.sock err:" (ex-message e)) nil))
         web-fd (try (ec.tcp/listen "0.0.0.0" (web-port)) (catch e (log "web err:" (ex-message e)) nil))
         st (-> {                :svc (let [base (into {} (map (fn [[n spec]] [n (initial-svc spec)]) (:services cfg {})))]
                        (if (and (ec.os/pid1?) (not (contains? base "early")))

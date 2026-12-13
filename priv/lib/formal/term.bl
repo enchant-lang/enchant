@@ -10,7 +10,7 @@
 (defn- require! [condition message data] (when-not condition (fail message data)))
 (defn- named! [value]
  (require! (and (string? value) (pos? (count value))
-                (false? (String/contains? value (erlang/list_to_binary (list 0)))))
+                (false? (String/contains? value (ec.data.bytes/from-iolist (list 0)))))
            "a nonempty binary name without NUL is required" {:name value}) value)
 
 (declare sort? literal app)
@@ -57,12 +57,12 @@
 
 (defn- gcd [a b]
  (loop [x (if (< a 0) (- a) a) y (if (< b 0) (- b) b)]
-  (if (zero? y) x (recur y (erlang/rem x y)))))
+  (if (zero? y) x (recur y (ec.core.number/rem x y)))))
 (defn rational [numerator denominator]
  (require! (and (int? numerator) (int? denominator) (not= 0 denominator))
            "a rational needs integer numerator and nonzero denominator" {:n numerator :d denominator})
  (let [sign (if (< denominator 0) -1 1) divisor (gcd numerator denominator)]
-  [(erlang/div (* sign numerator) divisor) (erlang/div (* sign denominator) divisor)]))
+  [(ec.core.number/quot (* sign numerator) divisor) (ec.core.number/quot (* sign denominator) divisor)]))
 
 (defn literal [sort value]
  (sort! sort)
@@ -74,11 +74,11 @@
    (= :real kind) (do (require! (and (sequential? value) (= 2 (count value))) "expected rational pair" {:value value})
                      (node :real sort [] (rational (first value) (second value))))
    (= :string kind) (do (require! (string? value) "expected text literal" {:value value}) (node :text sort [] value))
-   (= :bv kind) (do (require! (and (int? value) (>= value 0) (< value (erlang/bsl 1 (second sort))))
+   (= :bv kind) (do (require! (and (int? value) (>= value 0) (< value (ec.core.number/shift-left 1 (second sort))))
                             "bit-vector literal outside width" {:sort sort :value value})
                    (node :bv sort [] value))
    (= :fp kind) (do (require! (and (int? value) (>= value 0)
-                                  (< value (erlang/bsl 1 (+ (second sort) (nth sort 2)))))
+                                  (< value (ec.core.number/shift-left 1 (+ (second sort) (nth sort 2)))))
                             "FP literal outside IEEE width" {:sort sort :value value})
                    (node :fp-bits sort [] value))
    (= :rounding kind) (do (require! (contains? #{"RNE" "RNA" "RTP" "RTN" "RTZ"} value)

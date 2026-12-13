@@ -38,7 +38,7 @@
 (def SPARKS ["▁" "▂" "▃" "▄" "▅" "▆" "▇" "█"])
 
 (defn read-trim [p]
-  (try (str/trim (ec.fs/read p)) (catch e nil)))
+  (try (str/trim (ec.io.fs/read p)) (catch e nil)))
 
 (defn clamp [x lo hi] (max lo (min hi x)))
 
@@ -90,7 +90,7 @@
 
 (defn sample-cpu []
   (try
-    (let [lines (ec.fs/read-lines "/proc/stat")]
+    (let [lines (ec.io.fs/read-lines "/proc/stat")]
       (into {}
             (keep (fn [l]
                     (when (str/starts-with? l "cpu")
@@ -115,7 +115,7 @@
     (let [m (into {} (keep (fn [l]
                              (when-let [[_ k v] (re-find #"^([^:]+):\s+(\d+)" l)]
                                [k (to-int v)]))
-                           (ec.fs/read-lines "/proc/meminfo")))
+                           (ec.io.fs/read-lines "/proc/meminfo")))
           tot (max 1 (get m "MemTotal" 1))
           avail (get m "MemAvailable" 0)
           cached (+ (get m "Buffers" 0) (get m "Cached" 0))
@@ -142,12 +142,12 @@
            [(+ rx r) (+ tx t)])
          [rx tx]))
      [0 0]
-     (ec.fs/read-lines "/proc/net/dev"))
+     (ec.io.fs/read-lines "/proc/net/dev"))
     (catch e [0 0])))
 
 (defn sample-procs [sort-by-key limit]
   (try
-    (let [entries (filter #(re-find #"^\d+$" %) (ec.fs/ls "/proc"))
+    (let [entries (filter #(re-find #"^\d+$" %) (ec.io.fs/ls "/proc"))
           rows (keep (fn [ps]
                        (let [stat (read-trim (str "/proc/" ps "/stat"))]
                          (when stat

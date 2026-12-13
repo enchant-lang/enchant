@@ -10,7 +10,7 @@
 
 (defn- fail [kind] (throw (ex-info "Dispatch admission refused" {:kind kind})))
 (defn- plain-map? [value]
- (and (erlang/is_map value) (not (erlang/is_map_key :__struct__ value))))
+ (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value))))
 (defn- field [value key]
  (when (plain-map? value) (maps/get key value nil)))
 (defn- valid-id? [value]
@@ -36,7 +36,7 @@
 (defn- defer! [st job]
  (let [st (update st :waiting (fn [waiting] (queue/in_r (:id job) waiting)))]
   (if (:drain-timer st) st
-   (assoc st :drain-timer (Process/send_after (erlang/self) :dispatch-drain 250)))))
+   (assoc st :drain-timer (Process/send_after (ec.runtime.process/self) :dispatch-drain 250)))))
 
 (defn- publish-waiting! [st job]
  (if (= :completed (:status (invoke! job :waiting [])))
@@ -45,7 +45,7 @@
 
 (defn- dispose-reservation [st job]
  (when (:watch job) (Process/demonitor (:watch job) (list :flush)))
- (when (:timer job) (erlang/cancel_timer (:timer job)))
+ (when (:timer job) (ec.runtime.timer/cancel (:timer job)))
  (update st :reservations dissoc (:watch job)))
 
 (defn- pending-table [opts]
@@ -100,7 +100,7 @@
 (defn- mark-started! [table id ticket]
  (let [job (row table id)]
   (when (and (same-slot? job ticket) (= :running (:status job))
-             (= (erlang/self) (:pid job)))
+             (= (ec.runtime.process/self) (:pid job)))
    (save! table (assoc job :started? true))
    true)))
 
@@ -157,15 +157,15 @@
           ;; Accepted effects are unlinked from the replaceable dispatcher.
           ;; Publish the exact slot/PID before opening its execution gate.
           (save! (:table st) (assoc job :status :running :pid pid :started? false))
-          (erlang/send pid [:dispatch-run (:ticket job)])
+          (ec.runtime.process/send pid [:dispatch-run (:ticket job)])
           (recur (assoc-in st [:running ref] {:id id :ticket (:ticket job) :pid pid})))
          (defer! st job)))))))))
 
 (defn- watch-reservation [st job]
  (let [ref (Process/monitor (get-in job [:request :owner]))
        remaining (max 1 (- (get-in job [:request :deadline-ms])
-                           (erlang/monotonic_time :millisecond)))
-       timer (Process/send_after (erlang/self)
+                           (ec.core.time/monotonic-time :millisecond)))
+       timer (Process/send_after (ec.runtime.process/self)
                [:dispatch-expire (:id job) (:ticket job)] remaining)
        job (save! (:table st) (assoc job :watch ref :timer timer))]
   (assoc-in st [:reservations ref] {:id (:id job) :ticket (:ticket job)})))
@@ -196,7 +196,7 @@
         table (pending-table opts)
         framework (framework/adopt! initializer)
         _ (when (:registered? opts)
-            (instance/register! (:logical-name opts :proc.dispatch/server) (erlang/self)))
+            (instance/register! (:logical-name opts :proc.dispatch/server) (ec.runtime.process/self)))
         jobs (sort-by (fn [[_ job]] (:order job)) (ets/tab2list table))
         _ (doseq [[_ job] jobs]
             (when-not (and (= 2 (:format job)) (int? (:lease-rows job))
@@ -242,9 +242,9 @@
   (> (+ (:code-rows st) (:lease-rows request)) (:max-code-rows st))
    [{:status :busy :kind :dispatch-code-budget} st]
   :else
-   (let [ticket (erlang/make_ref)
+   (let [ticket (ec.runtime.process/make-ref)
          job (merge (select-keys request [:id :request :replay-safe? :max-restarts :lease-rows])
-               {:format 2 :ticket ticket :order (erlang/unique_integer (list :monotonic :positive))
+               {:format 2 :ticket ticket :order (ec.runtime.system/unique-id (list :monotonic :positive))
                 :status :preparing :restarts 0})
          st (watch-reservation (update st :code-rows + (:lease-rows request)) job)]
     [{:status :reserved :ticket ticket :owner (:owner st)} st])))
@@ -317,11 +317,11 @@
  ;; Preserve accepted live workers, queued callbacks and preparing records in
  ;; the original owner's table. A new dispatcher observes exact same slots.
  (try
- (when (:drain-timer st) (erlang/cancel_timer (:drain-timer st)))
+ (when (:drain-timer st) (ec.runtime.timer/cancel (:drain-timer st)))
  (doseq [[_ entry] (:reservations st)]
   (when-let [job (row (:table st) (:id entry))]
    (when (:watch job) (Process/demonitor (:watch job) (list :flush)))
-   (when (:timer job) (erlang/cancel_timer (:timer job)))))
+   (when (:timer job) (ec.runtime.timer/cancel (:timer job)))))
  (finally (framework/close! (:framework st))))
  :ok)
 
@@ -385,7 +385,7 @@
          ;; One event wrapper plus the native Execution helper; reserve a safe
          ;; upper bound before creating any extra native code registration.
          lease-rows (+ 2 (count (set (concat modules (:modules (generation/current))))))
-         request (admission/token (erlang/self) timeout-ms)
+         request (admission/token (ec.runtime.process/self) timeout-ms)
          reserved (call server [:reserve
                     {:id (:id job) :request request :replay-safe? (= true (:replay-safe? job))
                      :max-restarts restarts :lease-rows lease-rows

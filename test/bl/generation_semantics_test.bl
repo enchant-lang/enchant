@@ -38,7 +38,7 @@
   "A uniquely-named SOURCE namespace per evaluation, so repeated runs and
    sibling evals never collide. Distinct from the suite's own ns."
   []
-  (str "gen.semantic.src" (erlang/unique_integer (list :positive))))
+  (str "gen.semantic.src" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- ev
   "Evaluate `src` in a fresh source ns inside an isolated fork — the direct
@@ -106,12 +106,12 @@
   (is (= :typed (ev "(try (throw :x) (catch BeamLisp.ExInfo e :typed))"))
       "a typed catch matches the thrown BeamLisp.ExInfo")
 
-  (erlang/erase :generation-finally)
+  (ec.runtime.process/clear-local :generation-finally)
   (let [e (try
             (do (ev "(try (throw :again) (catch e (throw e)) (finally (erlang/put :generation-finally true)))") nil)
             (catch BeamLisp.ExInfo ex ex))]
     (is (some? e) "the rethrown throw propagates as BeamLisp.ExInfo")
-    (is (= true (erlang/get :generation-finally)) "the finally ran before the throw propagated")))
+    (is (= true (ec.runtime.process/pdict-get :generation-finally)) "the finally ran before the throw propagated")))
 
 ; ── macro expansion order ──────────────────────────────────────────────────
 

@@ -60,7 +60,7 @@
 (defn fn-hash
   "A lookup hint for normalized structure; hash equality is NEVER authority."
   [d]
-  (erlang/phash2 (fn-identity d)))
+  (ec.io.crypto/term-hash (fn-identity d)))
 
 (defn evidence-generation []
   (try (BeamLisp.Env/namespace_generations
@@ -123,7 +123,7 @@
         known {} generation (evidence-generation)]
     (reduce
       (fn [acc [name d]]
-        (let [identity (get identities name) h (erlang/phash2 identity)
+        (let [identity (get identities name) h (ec.io.crypto/term-hash identity)
               flows (flow-names d) cached (get cache name)]
           (if (and generation cached (= (:hash cached) h)
                    (= (:identity cached) identity) (= (:flow-names cached) flows)

@@ -28,7 +28,7 @@
    ;; A retirement request closes future graph admission, even when a live
    ;; pin prevents physical deletion. Register both scopes before requesting it.
    (g/with! first-graph (fn [] (is (= false (BeamLisp.Env/retire_module! module)))))
-   (is (= 1 (erlang/apply module :value (list))))
+   (is (= 1 (ec.runtime.invoke/apply module :value (list))))
    (finally (g/retire! second-graph) (g/retire! first-graph)
             (BeamLisp.Env/retire_module! module)))))
 

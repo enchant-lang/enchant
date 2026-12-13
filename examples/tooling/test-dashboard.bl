@@ -110,7 +110,7 @@
    pushes a fresh frame. run-sandboxed ⇒ multiple open dashboards / overlapping
    re-runs never collide."
   [sock]
-  (erlang/spawn
+  (ec.runtime.process/start
     (fn []
       (let [seen (atom []) running (atom [])]
         (ward/run-sandboxed
@@ -121,7 +121,7 @@
               (do
                 (swap! running (fn [s] (vec (filter (fn [n] (not (= n (:ns ev)))) s))))
                 (swap! seen (fn [s] (conj s (:result ev))))))
-            (erlang/send sock
+            (ec.runtime.process/send sock
               [:ward-frame (dashboard-html (partial-result (deref seen))
                                            (deref running))])))))))
 
@@ -130,10 +130,10 @@
    a `.bl` save arrives as a `[:file_event fs {path events}]` message. Returns
    the fs pid (kept so its inotify port lives as long as the socket)."
   [sock]
-  (let [res (erlang/apply :"Elixir.FileSystem" :start_link
+  (let [res (ec.runtime.invoke/apply :"Elixir.FileSystem" :start_link
                           (list (interop/->kwlist {:dirs (list test-dir)})))
         fs  (second res)]
-    (erlang/apply :"Elixir.FileSystem" :subscribe (list fs))
+    (ec.runtime.invoke/apply :"Elixir.FileSystem" :subscribe (list fs))
     fs))
 
 (def rerun-debounce-ms 150)
@@ -143,8 +143,8 @@
   ;; suite. A `gen` counter (per socket) tags each pending re-run; only the
   ;; latest fires, so a burst of save events (editors emit several) collapses to
   ;; one run.
-  (run-suite-into (erlang/self))
-  (start-fs-watch (erlang/self))
+  (run-suite-into (ec.runtime.process/self))
+  (start-fs-watch (ec.runtime.process/self))
   [:push (list (list :text (dashboard-html (empty-result)))) {:gen 0}])
 
 (defn- ws-handle-in [_frame state] [:ok state])
@@ -172,15 +172,15 @@
            (let [payload (nth msg 2)]
              (and payload (String/ends_with? (str (first payload)) ".bl"))))
       (let [g (+ 1 (get (or state {}) :gen 0))]
-        (erlang/apply :erlang :send_after
-                      (list rerun-debounce-ms (erlang/self) [:rerun g]))
+        (ec.runtime.invoke/apply :ec.runtime.timer :send-after
+                      (list rerun-debounce-ms (ec.runtime.process/self) [:rerun g]))
         [:ok (assoc (or state {}) :gen g)])
 
       ;; the debounce timer fired → re-run ONLY if this is still the latest gen
       (= :rerun tag)
       (do
         (when (= (second msg) (get (or state {}) :gen 0))
-          (run-suite-into (erlang/self)))
+          (run-suite-into (ec.runtime.process/self)))
         [:ok state])
 
       :else [:ok state])))

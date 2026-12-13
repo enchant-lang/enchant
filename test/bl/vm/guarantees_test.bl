@@ -39,12 +39,12 @@
        (finally (retire-fixture-vms!)))))
 
 (defn- loopt [] (fn [] (receive (after 60000 :ok))))
-(defn- sleep [ms] (erlang/apply :timer :sleep (list ms)))
+(defn- sleep [ms] (ec.runtime.invoke/apply :timer :sleep (list ms)))
 
 ;; helper: spawn 10 members then kill them, so a cycle nets zero
 (defn- dotimes-spawn [id]
   (let [pids (doall (map (fn [_] (mgr/serve id :w (loopt))) (range 10)))]
-    (doseq [p pids] (erlang/exit p :kill))))
+    (doseq [p pids] (ec.runtime.process/exit p :kill))))
 
 ;; helper: write an env.bl with a name under root, read the spec
 (defn- spec-for [root nm]
@@ -59,13 +59,13 @@
     (mgr/start)
     (ensure-fixture! {:id "g1-a" :root (str (System/tmp_dir!) "/g1a") :caps ["Elixir.String"]})
     (ensure-fixture! {:id "g1-b" :root (str (System/tmp_dir!) "/g1b") :caps ["Elixir.String"]})
-    (let [parent (erlang/self)
+    (let [parent (ec.runtime.process/self)
           t0 (System/monotonic_time :millisecond)]
       ;; VM-A runs a 300ms command; VM-B runs an instant one — concurrently.
       (spawn (fn [] (mgr/run "g1-a" (fn [] (sleep 300) :slow))
-                    (erlang/send parent [:done :a (System/monotonic_time :millisecond)])))
+                    (ec.runtime.process/send parent [:done :a (System/monotonic_time :millisecond)])))
       (spawn (fn [] (mgr/run "g1-b" (fn [] :fast))
-                    (erlang/send parent [:done :b (System/monotonic_time :millisecond)])))
+                    (ec.runtime.process/send parent [:done :b (System/monotonic_time :millisecond)])))
       (let [times (loop [seen 0 acc {}]
                     (if (= seen 2)
                       acc
@@ -79,11 +79,11 @@
     (mgr/start)
     (doseq [i (range 10)]
       (ensure-fixture! {:id (str "g1m-" i) :root (str (str (System/tmp_dir!) "/g1m") i) :caps ["Elixir.String"]}))
-    (let [parent (erlang/self) n 200]
+    (let [parent (ec.runtime.process/self) n 200]
       (doseq [i (range n)]
         (spawn (fn []
                  (mgr/run (str "g1m-" (rem i 10)) (fn [] :done))
-                 (erlang/send parent :ok))))
+                 (ec.runtime.process/send parent :ok))))
       (let [done (loop [k 0] (if (= k n) k (receive :ok (recur (inc k)))))]
         (is (= n done))))))
 
@@ -106,7 +106,7 @@
       (is (= 0 (owner/count "g2-a")))
       ;; ...and left B's set UNCHANGED (isolation), whatever its absolute size
       (is (= b-before (owner/count "g2-b")))
-      (is (erlang/is_process_alive (erlang/self))))))
+      (is (ec.runtime.process/alive? (ec.runtime.process/self))))))
 
 (fixture-test g2-capped-vm-cannot-name-system-halt
   (testing "a VM without a System grant cannot even COMPILE System/halt"
@@ -116,7 +116,7 @@
                                    (catch e {:denied (ex-message e)}))))]
       (vmc/drain v)
       (is (contains? denied :denied))
-      (is (erlang/is_process_alive (erlang/self))))))
+      (is (ec.runtime.process/alive? (ec.runtime.process/self))))))
 
 (fixture-test g2-halt-at-manager-scope-refuses
   (testing "a scope/halt with no VM bound refuses — it never ends the node"
@@ -134,7 +134,7 @@
     (let [a-before (owner/count "g3-a")
           b-before (owner/count "g3-b")]
       (is (>= a-before 5))
-      (doseq [p (owner/procs "g3-a")] (erlang/exit p :kill))
+      (doseq [p (owner/procs "g3-a")] (ec.runtime.process/exit p :kill))
       (sleep 80)
       ;; A's members all self-retracted; B untouched by A's crash
       (is (= 0 (owner/count "g3-a")))
@@ -189,9 +189,9 @@
     ;; The manager answers a read WHILE a long command runs in a VM — proving
     ;; the manager itself is not the command worker (it would block otherwise).
     (ensure-fixture! {:id "g6" :root (str (System/tmp_dir!) "/g6") :caps ["Elixir.String"]})
-    (let [parent (erlang/self)]
+    (let [parent (ec.runtime.process/self)]
       (spawn (fn [] (mgr/run "g6" (fn [] (sleep 200) :slow))
-                    (erlang/send parent :cmd-done)))
+                    (ec.runtime.process/send parent :cmd-done)))
       (sleep 20)
       ;; while g6's command sleeps 200ms, list-vms must return promptly
       (let [t0 (System/monotonic_time :millisecond)

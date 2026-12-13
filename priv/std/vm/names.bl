@@ -32,13 +32,13 @@
   (if (nil? s)
     ""
     (let [s (if (string? s) s (str s))
-          lowered (erlang/apply :string :lowercase (list s))
-          folded (erlang/apply :erlang :iolist_to_binary
-                   (list (erlang/apply :re :replace
+          lowered (ec.runtime.invoke/apply :string :lowercase (list s))
+          folded (ec.runtime.invoke/apply :ec.data.bytes :from-iolist
+                   (list (ec.runtime.invoke/apply :re :replace
                            (list lowered "[^a-z0-9]+" "-" (to-list [:global (tuple :return :binary)])))))
-          trimmed (erlang/apply :string :trim (list folded :both (to-list [45])))
-          sliced (erlang/apply :string :slice (list trimmed 0 MAX-LABEL))]
-      (erlang/apply :string :trim (list sliced :trailing (to-list [45]))))))
+          trimmed (ec.runtime.invoke/apply :string :trim (list folded :both (to-list [45])))
+          sliced (ec.runtime.invoke/apply :string :slice (list trimmed 0 MAX-LABEL))]
+      (ec.runtime.invoke/apply :string :trim (list sliced :trailing (to-list [45]))))))
 
 (defn suffixes
   "The host suffixes offered, nearest first. BL_NAMES_SUFFIXES (colon list)
@@ -46,7 +46,7 @@
   []
   (let [v (System/get_env "BL_NAMES_SUFFIXES")]
     (if (and (string? v) (not= v ""))
-      (let [parts (erlang/apply :string :split (list v ":" :all))]
+      (let [parts (ec.runtime.invoke/apply :string :split (list v ":" :all))]
         (filter (fn [p] (not= p ""))
                 (map slug (filter (fn [p] (not= p "")) (to-list parts)))))
       DEFAULT-SUFFIXES)))
@@ -68,11 +68,11 @@
               (to-list [(tuple :stderr_to_stdout true)]))]
       (if (not= 0 (elem r 1))
         nil
-        (let [b (erlang/apply :string :trim (list (elem r 0)))]
+        (let [b (ec.runtime.invoke/apply :string :trim (list (elem r 0)))]
           (cond
             (= b "") nil
             (contains? DEFAULT-BRANCHES b) nil
-            (erlang/apply :string :prefix (list b "-")) nil  ; starts with '-'
+            (ec.runtime.invoke/apply :string :prefix (list b "-")) nil  ; starts with '-'
             :else (nonempty (slug b) nil)))))
     (catch _ nil)))
 
@@ -93,7 +93,7 @@
         nm (let [n (:name proj)]
              (if (and (string? n) (not= n ""))
                n
-               (erlang/apply :filename :basename (list (erlang/apply :filename :absname (list root))))))
+               (ec.runtime.invoke/apply :filename :basename (list (ec.runtime.invoke/apply :filename :absname (list root))))))
         inst (instance proj root)]
     (if (nil? inst)
       (nonempty (slug nm))

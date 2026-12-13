@@ -42,6 +42,6 @@
                      [101 :person/key (list 1) (+ l/FIRST-TX 1) true]]))]
   (doseq [cut (range 4)]
    (let [saved (reduce u/advance (u/initial) (subvec events 0 cut))
-         restored (BeamLisp.Env/decode_data_term! (erlang/term_to_binary saved))
+         restored (BeamLisp.Env/decode_data_term! (ec.data.bytes/term-encode saved))
          finished (u/complete (reduce u/advance restored (subvec events cut)))]
     (is (= #{101} (:owners finished)))))))

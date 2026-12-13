@@ -20,7 +20,7 @@
         hdr (first descs)
         status (last descs)
         data (butlast (rest descs))
-        [type _ sector] (ec.bytes/unpack (ec.kvm/mem-read mem (:addr hdr) 16) 0 [:u32 :u32 :u64])
+        [type _ sector] (ec.data.bytes/unpack (ec.kvm/mem-read mem (:addr hdr) 16) 0 [:u32 :u32 :u64])
         [st written]
         (cond
           (= type BLK-T-IN)
@@ -36,7 +36,7 @@
                   (recur (rest ds) (+ off (:len d)) (+ written (:len d)))))))
           (= type BLK-T-GET-ID)
           (let [d (first data)
-                id (ec.bytes/part (ec.bytes/pack [:bytes (:serial dev "ecvm") :zero 20]) 0 (min 20 (:len d)))]
+                id (ec.data.bytes/part (ec.data.bytes/pack [:bytes (:serial dev "ecvm") :zero 20]) 0 (min 20 (:len d)))]
             (ec.kvm/mem-write! mem (:addr d) id)
             [BLK-S-OK (count id)])
           (= type BLK-T-FLUSH) [BLK-S-OK 0]
@@ -52,7 +52,7 @@
       (v/attach
        {:name :blk :id 2 :nqueues 1 :fd fd :size size :path path :role (or role :store)
         :features (bit-or v/F-VERSION-1 BLK-F-RO BLK-F-FLUSH)
-        :config (fn [dev] (ec.bytes/pack [:u64 (quot (+ (:size dev) 511) 512) :pad-to 64]))
+        :config (fn [dev] (ec.data.bytes/pack [:u64 (quot (+ (:size dev) 511) 512) :pad-to 64]))
         :notify (fn [vm idx _q]
                   (let [[vm n] (v/drain vm idx 0 (fn [vm descs] (blk-handle vm idx descs)))]
                     (if (pos? n) (v/interrupt! vm idx (:irq! vm)) vm)))}))))
@@ -67,25 +67,25 @@
   (let [pending (get-in vm [:devs idx :rx] [])]
     (if (empty? pending)
       vm
-      (let [buf (ec.bytes/from-iolist pending)
+      (let [buf (ec.data.bytes/from-iolist pending)
             vm (assoc-in vm [:devs idx :rx] [])
             [vm left n]
             (loop [vm vm left buf n 0]
               (let [q (get-in vm [:devs idx :t :queues 0])]
-                (if (or (zero? (ec.bytes/size left)) (not= 1 (:ready q))
+                (if (or (zero? (ec.data.bytes/size left)) (not= 1 (:ready q))
                         (= (:last-avail q) (v/avail-idx (:mem vm) q)))
                   [vm left n]
                   (let [[vm left]
                         (let [mem (:mem vm)
                               head (v/avail-head mem q (:last-avail q))
                               d (first (v/chain mem q head))
-                              k (min (:len d) (ec.bytes/size left))]
-                          (ec.kvm/mem-write! mem (:addr d) (ec.bytes/part left 0 k))
+                              k (min (:len d) (ec.data.bytes/size left))]
+                          (ec.kvm/mem-write! mem (:addr d) (ec.data.bytes/part left 0 k))
                           (v/push-used! mem q head k)
                           [(assoc-in vm [:devs idx :t :queues 0 :last-avail] (bit-and (inc (:last-avail q)) 0xffff))
-                           (ec.bytes/part left k (- (ec.bytes/size left) k))])]
+                           (ec.data.bytes/part left k (- (ec.data.bytes/size left) k))])]
                     (recur vm left (inc n))))))
-            vm (if (pos? (ec.bytes/size left)) (assoc-in vm [:devs idx :rx] [left]) vm)]
+            vm (if (pos? (ec.data.bytes/size left)) (assoc-in vm [:devs idx :rx] [left]) vm)]
         (if (pos? n) (v/interrupt! vm idx (:irq! vm)) vm)))))
 
 (defn console-send [vm idx bytes]
@@ -94,13 +94,13 @@
 (defn console [on-output]
   (v/attach
    {:name :console :id 3 :nqueues 2 :features v/F-VERSION-1 :rx []
-    :config (fn [_] (ec.bytes/pack [:zero 12]))
+    :config (fn [_] (ec.data.bytes/pack [:zero 12]))
     :notify (fn [vm idx q]
               (if (= q 0)
                 (console-rx vm idx)
                 (let [[vm n] (v/drain vm idx 1
                                       (fn [vm descs]
-                                        (let [out (ec.bytes/from-iolist
+                                        (let [out (ec.data.bytes/from-iolist
                                                    (map (fn [d] (ec.kvm/mem-read (:mem vm) (:addr d) (:len d))) descs))]
                                           [(on-output vm out) 0])))]
                   (if (pos? n) (v/interrupt! vm idx (:irq! vm)) vm))))}))

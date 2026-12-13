@@ -38,19 +38,19 @@
 (defn stat-node [host st]
   (case (:type st)
     :directory {:type :directory :mode (bit-and (:mode st) 0xfff)}
-    :symlink (let [[ok target] (ec.fs/read-link host)]
+    :symlink (let [[ok target] (ec.io.fs/read-link host)]
                {:type :symlink :mode 0x1ff :data target})
     :regular {:type :regular :mode (bit-and (:mode st) 0xfff) :src host :size (:size st)}
     nil))
 
 (defn walk [nodes host img]
-  (let [[ok st] (ec.fs/lstat host)
+  (let [[ok st] (ec.io.fs/lstat host)
         node (stat-node host st)]
     (if (nil? node)
       nodes
       (let [nodes (add-node nodes img node)]
         (if (= :directory (:type node))
-          (let [[ok entries] (ec.fs/ls-stat host)]
+          (let [[ok entries] (ec.io.fs/ls-stat host)]
             (reduce (fn [nodes e]
                       (let [h (str host "/" (:name e))
                             i (str img "/" (:name e))
@@ -67,7 +67,7 @@
             (case kind
               :tree (walk nodes a b)
               :file (add-node nodes a {:type :regular :mode (:mode b 0x1a4) :data (:data b)
-                                       :size (ec.bytes/size (ec.bytes/pack [:bytes (:data b)]))})
+                                       :size (ec.data.bytes/size (ec.data.bytes/pack [:bytes (:data b)]))})
               :dir (add-node nodes a {:type :directory :mode 0x1ed})
               :symlink (add-node nodes a {:type :symlink :mode 0x1ff :data b})))
           {"" {:type :directory :mode 0x1ed}}
@@ -100,8 +100,8 @@
             chunk (take take-n es)
             names (map first chunk)
             offs (reductions + (* 12 take-n) (map ec.str/byte-size names))
-            dirents (map (fn [[nm nid ft] off] (ec.bytes/pack [:u64 nid :u16 off :u8 ft :u8 0])) chunk offs)
-            block (ec.bytes/pack [:bytes (ec.bytes/from-iolist (concat dirents (map (fn [n] (ec.bytes/pack [:bytes n])) names)))
+            dirents (map (fn [[nm nid ft] off] (ec.data.bytes/pack [:u64 nid :u16 off :u8 ft :u8 0])) chunk offs)
+            block (ec.data.bytes/pack [:bytes (ec.data.bytes/from-iolist (concat dirents (map (fn [n] (ec.data.bytes/pack [:bytes n])) names)))
                                   :pad-to BLK])]
         (recur (drop take-n es) (conj blocks block))))))
 
@@ -133,7 +133,7 @@
 
 (defn inode-bytes [n]
   ;; compact inode, datalayout FLAT_PLAIN (0): i_format = 0
-  (ec.bytes/pack [:u16 0 :u16 0
+  (ec.data.bytes/pack [:u16 0 :u16 0
                   :u16 (bit-or (IFMT (:type n)) (:mode n))
                   :u16 (if (= :directory (:type n)) 2 1)
                   :u32 (or (:size n) 0)
@@ -143,7 +143,7 @@
                   :u16 0 :u16 0 :u32 0]))
 
 (defn superblock [root-nid inos blocks]
-  (ec.bytes/pack [:u32 MAGIC :u32 0 :u32 0
+  (ec.data.bytes/pack [:u32 MAGIC :u32 0 :u32 0
                   :u8 12 :u8 0 :u16 root-nid
                   :u64 inos :u64 0 :u32 0
                   :u32 blocks :u32 META-BLK :u32 0
@@ -157,16 +157,16 @@
     (when (< fd 0) (throw (ex-info (str "erofs: cannot create " path) {})))
     (ec.kvm/ftruncate fd (* blocks BLK))
     (ec.kvm/pwrite fd 1024 (superblock 0 (count order) blocks))
-    (ec.kvm/pwrite fd (* META-BLK BLK) (ec.bytes/from-iolist (map inode-bytes order)))
+    (ec.kvm/pwrite fd (* META-BLK BLK) (ec.data.bytes/from-iolist (map inode-bytes order)))
     (doseq [n order]
       (let [off (* (:blk n) BLK)]
         (cond
-          (:dir n) (ec.kvm/pwrite fd off (ec.bytes/from-iolist (:dir n)))
-          (= :symlink (:type n)) (ec.kvm/pwrite fd off (ec.bytes/pack [:bytes (:data n)]))
+          (:dir n) (ec.kvm/pwrite fd off (ec.data.bytes/from-iolist (:dir n)))
+          (= :symlink (:type n)) (ec.kvm/pwrite fd off (ec.data.bytes/pack [:bytes (:data n)]))
           (:src n) (let [in (ec.kvm/open (:src n))]
                      (when (pos? (:size n)) (ec.kvm/copy-range in 0 fd off (:size n)))
                      (ec.kvm/close in))
-          (:data n) (ec.kvm/pwrite fd off (ec.bytes/pack [:bytes (:data n)])))))
+          (:data n) (ec.kvm/pwrite fd off (ec.data.bytes/pack [:bytes (:data n)])))))
     (ec.kvm/close fd)
     {:path path :inodes (count order) :bytes (* blocks BLK)}))
 

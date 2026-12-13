@@ -39,11 +39,11 @@
     (when (= :distinct op) (require! (>= (count byte-sizes) 2) "distinct needs two operands"))
     (let [arguments (+ (count byte-sizes) (count integers))
           too-big (first (filter #(> % (:text-bytes p)) byte-sizes))
-          big-integer (first (filter #(> (erlang/external_size %) (:integer-input-bytes p)) integers))]
+          big-integer (first (filter #(> (ec.data.bytes/encoded-size %) (:integer-input-bytes p)) integers))]
      (cond
       (> arguments (:arguments p)) (refusal base :arguments arguments (:arguments p))
       (some? too-big) (refusal base :text-bytes too-big (:text-bytes p))
-      (some? big-integer) (refusal base :integer-input-bytes (erlang/external_size big-integer) (:integer-input-bytes p))
+      (some? big-integer) (refusal base :integer-input-bytes (ec.data.bytes/encoded-size big-integer) (:integer-input-bytes p))
       :else
        (let [n (first byte-sizes) m (get byte-sizes 1 0) k (get byte-sizes 2 0)
              input (reduce + 0 byte-sizes) largest (reduce max 0 byte-sizes)
@@ -62,11 +62,11 @@
              search? (contains? #{:str-contains :str-prefix :str-index :str-replace} op)
              search-work (if search? (+ (* largest largest) (* n m)) 0)
              compare-work (if (= :distinct op) (* (count byte-sizes) (count byte-sizes) largest) input)
-             integer-work (reduce + 0 (map erlang/external_size integers))
+             integer-work (reduce + 0 (map ec.data.bytes/encoded-size integers))
              work (* 16 (+ input output temporary search-work compare-work integer-work 1))
              forecast {:input-bytes input :result-bytes output :intermediate-scalars temporary :work-units work
                        :result-integer-bits (if (contains? #{:str-len :str-index} op)
-                                              (inc (* 8 (erlang/external_size largest))) 0)}
+                                              (inc (* 8 (ec.data.bytes/encoded-size largest))) 0)}
              checks [[:text-bytes output] [:intermediate-scalars temporary] [:work-units work]]
              failed (first (filter (fn [[metric amount]] (> amount (get p metric))) checks))]
         (assoc base :status (if failed :incomplete :ready) :forecast-execution :run :forecast forecast

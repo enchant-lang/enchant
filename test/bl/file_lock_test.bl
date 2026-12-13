@@ -24,13 +24,13 @@
 
 (deftest dead-owner-releases-even-a-handle-retained-by-another-process
   (let [root (str (System/tmp_dir!) "/bl-file-death-" (System/unique_integer (list :positive)))
-        path (str root "/anchor") parent (erlang/self)
-        worker (spawn (fn [] (erlang/send parent (tuple :locked (lock path false))) (receive :done :ok)))]
+        path (str root "/anchor") parent (ec.runtime.process/self)
+        worker (spawn (fn [] (ec.runtime.process/send parent (tuple :locked (lock path false))) (receive :done :ok)))]
     (try
       (let [retained (receive [:locked r] r (after 5000 nil))]
         (is (= :ok (elem retained 0)))
         (is (= :busy (elem (lock path false) 0)))
-        (erlang/exit worker :kill)
+        (ec.runtime.process/exit worker :kill)
         (let [next (loop [n 200]
                      (let [r (lock path false)]
                        (if (or (= :ok (elem r 0)) (zero? n)) r
@@ -38,14 +38,14 @@
           (try (is (= :ok (elem next 0)))
                (finally (when (= :ok (elem next 0)) (unlock next)))))
         (unlock retained))
-      (finally (erlang/exit worker :kill) (File/rm_rf! root)))))
+      (finally (ec.runtime.process/exit worker :kill) (File/rm_rf! root)))))
 
 (deftest unmonitored-custody-can-outlive-its-creating-process
  (let [root (str (System/tmp_dir!) "/bl-vm-custody-" (System/unique_integer (list :positive)))
-       path (str root "/anchor") parent (erlang/self)
+       path (str root "/anchor") parent (ec.runtime.process/self)
        [worker monitor] (spawn-monitor
                         (fn []
-                         (erlang/send parent [:vm-lease (BeamLisp.LazyMemo/nif_file_lock path true false)])))
+                         (ec.runtime.process/send parent [:vm-lease (BeamLisp.LazyMemo/nif_file_lock path true false)])))
        retained (receive [:vm-lease result] result (after 5000 (throw :vm-lease-not-ready)))]
   (try
    (receive [:DOWN seen :process pid :normal] :when (and (= seen monitor) (= pid worker)) :ok

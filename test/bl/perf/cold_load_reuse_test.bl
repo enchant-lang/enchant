@@ -21,8 +21,8 @@
   (is (some? (BeamLisp.Reader/read_first "(ns ok)\n(defn broken [" "broken.bl"))))
 
 (deftest replayable-verdict-is-stable-across-the-memo
-  (let [effects (str "(ns cold.reuse.effects)\n(println :side-effect) ;" (erlang/unique_integer))
-        plain (str src ";" (erlang/unique_integer))]
+  (let [effects (str "(ns cold.reuse.effects)\n(println :side-effect) ;" (ec.runtime.system/unique-id))
+        plain (str src ";" (ec.runtime.system/unique-id))]
     (is (true? (BeamLisp.Loader/replayable_source? plain)))
     (is (true? (BeamLisp.Loader/replayable_source? plain)) "memo hit answers the same")
     (is (false? (BeamLisp.Loader/replayable_source? effects)))

@@ -8,7 +8,7 @@
 (ns test.native
   (:require [build :as b] [store :as st] [vm.native :as n]))
 
-(def root (str (System/tmp_dir!) "/beam_lisp_native_stage-" (System/pid) "-" (erlang/unique_integer (list :positive))))
+(def root (str (System/tmp_dir!) "/beam_lisp_native_stage-" (System/pid) "-" (ec.runtime.system/unique-id (list :positive))))
 (def crate (str root "/native/tiny"))
 
 (defn setup! []
@@ -115,7 +115,7 @@
    `{:ok, #file_info{}}`, and inode is element 11 of that record — read off a
    real file and matched against `stat`, not recited from the record layout."
   [path]
-  (let [i (erlang/apply :file :read_file_info (list (erlang/binary_to_list path)))]
+  (let [i (ec.runtime.invoke/apply :file :read_file_info (list (ec.data.bytes/to-list path)))]
     (if (= :ok (elem i 0)) (elem (elem i 1) 11) nil)))
 
 (deftest reinstalling-replaces-the-artefact-never-rewrites-it
@@ -155,7 +155,7 @@
 ; less. The integrated case (a crate that yields no cdylib end to end) is beside
 ; them, guarded by `cargo?`.
 
-(def verdict-root (str (System/tmp_dir!) "/bl_verdict_" (erlang/unique_integer (list :positive))))
+(def verdict-root (str (System/tmp_dir!) "/bl_verdict_" (ec.runtime.system/unique-id (list :positive))))
 (def verdict-none (str verdict-root "/nothing"))   ; never created: nothing to find
 
 (deftest a-run-that-produced-nothing-names-the-crate-and-the-path
@@ -254,7 +254,7 @@
 ; discovery and the verdict on what was found. Pure in the exit, cargo's words
 ; and the filesystem — no cargo run.
 (deftest finds-cargos-platform-cdylib-names
-  (let [dir (str (System/tmp_dir!) "/bl_cdylib_" (erlang/unique_integer (list :positive)))
+  (let [dir (str (System/tmp_dir!) "/bl_cdylib_" (ec.runtime.system/unique-id (list :positive)))
         inv "cargo build --release  (in native/probe)"]
     (File/mkdir_p! dir)
     (is (:error (b/cargo-verdict "probe" dir 0 "" inv))
@@ -308,7 +308,7 @@
       (finally (System/put_env "PATH" orig)))))
 
 (defn- scratch-root [label]
-  (str (System/tmp_dir!) "/bl_native_" label "_" (erlang/unique_integer (list :positive))))
+  (str (System/tmp_dir!) "/bl_native_" label "_" (ec.runtime.system/unique-id (list :positive))))
 
 (deftest an-installed-runtime-is-current-without-cargo
   (let [root (scratch-root "fresh")]

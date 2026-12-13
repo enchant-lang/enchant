@@ -98,7 +98,7 @@
         dt (Explorer.DataFrame/dtypes df)]
     (is (= :string (Map/get dt "name")))
     ; Explorer represents a 64-bit signed int dtype as {:s, 64}
-    (is (= (erlang/list_to_tuple (list :s 64)) (Map/get dt "age")))))
+    (is (= (ec.core.tuple/from-list (list :s 64)) (Map/get dt "age")))))
 
 ;; ── pull->df is pull-many, in columns ───────────────────────────────
 

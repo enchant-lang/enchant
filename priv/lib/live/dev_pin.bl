@@ -9,11 +9,15 @@
             [web]))
 
 (def ^:private Conn :"Elixir.Plug.Conn")
-(def ^:private PNG-MAGIC (erlang/list_to_binary (list 137 80 78 71 13 10 26 10)))
+(def ^:private PNG-MAGIC (ec.data.bytes/from-iolist (list 137 80 78 71 13 10 26 10)))
 (def ^:private MAX-ASSET-BYTES 131072)
 (def ^:private MAX-PNG-BYTES 4194304)
-(def ^:private MAX-TOTAL-PNG-BYTES 7864320)
-(def ^:private MAX-PINS 5)
+(def ^:private MAX-TOTAL-PNG-BYTES 67108864)
+;; A batch holds any number of pins. One station send carries at most five
+;; files totaling 8 MiB, so screenshots past the first send follow in the
+;; same thread, in sends that each fit.
+(def ^:private FILES-PER-SEND 5)
+(def ^:private BYTES-PER-SEND 7340032)
 (def ^:private MAX-INDEX-FILES 256)
 (def ^:private MAX-SOURCE-BYTES 131072)
 
@@ -181,9 +185,9 @@
 (defn- loopback-ip? [ip]
   (or (= ip (tuple 127 0 0 1))
       (= ip (tuple 0 0 0 0 0 0 0 1))
-      (and (erlang/is_tuple ip)
-           (= 4 (erlang/tuple_size ip))
-           (= 127 (erlang/element 1 ip)))))
+      (and (ec.core.type/tuple? ip)
+           (= 4 (ec.core.tuple/size ip))
+           (= 127 (ec.core.tuple/element-at-1 1 ip)))))
 
 (defn- normalize-identity [raw]
   (when (and (string? raw) (seq (String/trim raw)))
@@ -277,7 +281,7 @@
      acc
      (let [dir (if (empty? rel) root (Path/join root rel))
            res (file/list_dir dir)]
-       (if (not= :ok (erlang/element 1 res))
+       (if (not= :ok (ec.core.tuple/element-at-1 1 res))
          acc
          (reduce
            (fn [acc entry]
@@ -289,12 +293,12 @@
                  (cond
                    (String/starts_with? name ".") acc
                    (contains? SKIP-DIRS name) acc
-                   (= :ok (erlang/element 1 (File/read_link child-abs))) acc
+                   (= :ok (ec.core.tuple/element-at-1 1 (File/read_link child-abs))) acc
                    (File/dir? child-abs) (list-source-files root child-rel (inc depth) acc)
                    (source-file? name)
                    (conj acc child-rel)
                    :else acc))))
-           acc (erlang/element 2 res)))))))
+           acc (ec.core.tuple/element-at-1 2 res)))))))
 
 (defn- safe-read-source [root rel-or-abs]
   (when (and (string? rel-or-abs) (seq rel-or-abs))
@@ -304,7 +308,7 @@
       (when (and ext-ok? (String/starts_with? cand (str root-abs "/"))
                  (loop [p cand]
                    (or (= p root-abs)
-                       (and (not= :ok (erlang/element 1 (File/read_link p)))
+                       (and (not= :ok (ec.core.tuple/element-at-1 1 (File/read_link p)))
                             (recur (Path/dirname p))))))
         (try
           (let [info (File/stat! cand)]
@@ -453,12 +457,12 @@
       (cond
         (not= status :ok)
         (if (seq chunks) [:ok (join "" chunks)] [status chunk])
-        (> (+ total (erlang/byte_size chunk)) 8388608)
+        (> (+ total (ec.str/byte-size chunk)) 8388608)
         [:error :too_large]
         (ends-with? chunk "\n")
         [:ok (join "" (conj chunks chunk))]
         :else
-        (recur (conj chunks chunk) (+ total (erlang/byte_size chunk)))))))
+        (recur (conj chunks chunk) (+ total (ec.str/byte-size chunk)))))))
 
 (defn- messages-rpc! [socket-path payload]
   (let [[status peer] (gen_tcp/connect (tuple :local (String/to_charlist socket-path)) 0
@@ -505,12 +509,12 @@
                   (subs trimmed (count prefix))
                   trimmed))
           raw (Base/decode64! b64)]
-      (when (> (erlang/byte_size raw) MAX-PNG-BYTES)
+      (when (> (ec.str/byte-size raw) MAX-PNG-BYTES)
         (throw (ex-info "Screenshot exceeds 4 MiB limit" {})))
-      (when (or (< (erlang/byte_size raw) 8)
-                (not= PNG-MAGIC (erlang/binary_part raw 0 8)))
+      (when (or (< (ec.str/byte-size raw) 8)
+                (not= PNG-MAGIC (ec.str/binary-part raw 0 8)))
         (throw (ex-info "Screenshot must be a valid PNG image" {})))
-      {:bytes raw :b64 b64 :size (erlang/byte_size raw)})))
+      {:bytes raw :b64 b64 :size (ec.str/byte-size raw)})))
 
 (defn- normalize-pin [idx raw-pin project-root]
   (let [note (String/trim (str (get raw-pin "note" "")))
@@ -848,6 +852,22 @@
         (if (contains? known rep) [owner rep] [owner]))
       [owner])))
 
+(defn file-chunks
+  "Attachments in sends a station message accepts: at most FILES-PER-SEND
+   files and BYTES-PER-SEND bytes each, in pin order."
+  [files]
+  (loop [fs files groups [] cur [] bytes 0]
+    (if (empty? fs)
+      (if (seq cur) (conj groups cur) groups)
+      (let [f (first fs) n (or (:size f) 0)]
+        (if (and (seq cur) (or (>= (count cur) FILES-PER-SEND) (> (+ bytes n) BYTES-PER-SEND)))
+          (recur fs (conj groups cur) [] 0)
+          (recur (rest fs) groups (conj cur f) (+ bytes n)))))))
+
+(defn screenshot-range [group]
+  (let [a (:index (first group)) b (:index (last group))]
+    (if (= a b) (str "#" a) (str "#" a "–#" b))))
+
 (defn- handle-send [conn cfg viewer]
   (let [[body conn] (web/read-body* conn)
         payload (try (json/decode body) (catch _ nil))]
@@ -855,7 +875,7 @@
       (json-resp conn 400 {:ok false :error "Invalid JSON payload"})
       (let [raw-pins (let [ps (get payload "pins")]
                        (cond
-                         (and (vector? ps) (seq ps)) (vec (take MAX-PINS ps))
+                         (and (vector? ps) (seq ps)) (vec ps)
                          (map? (get payload "pin")) [(get payload "pin")]
                          :else [payload]))
             pins (vec (map-indexed (fn [i p] (normalize-pin i p (:project-root cfg))) raw-pins))
@@ -865,7 +885,7 @@
           (json-resp conn 400 {:ok false :error "At least one pin is required"})
 
           (> total-png MAX-TOTAL-PNG-BYTES)
-          (json-resp conn 413 {:ok false :error "Screenshots exceed 7.5 MiB total limit"})
+          (json-resp conn 413 {:ok false :error "Screenshots exceed 64 MiB in one batch"})
 
           (and (= true (get payload "launch")) (not (:can-launch? viewer)))
           (json-resp conn 403 {:ok false :error "Direct session launch is owner-only; send to inbox instead"})
@@ -878,10 +898,12 @@
                 title (or (not-empty (String/trim (str (get payload "title" ""))))
                           (build-thread-title cfg viewer pins))
                 msg-body (build-message-body cfg viewer pins)
-                files (vec (keep (fn [p]
-                                   (when-let [png (:png p)]
-                                     {:name (:screenshot p) :content (:b64 png)}))
-                                 pins))
+                file-groups (file-chunks (vec (keep (fn [p]
+                                                      (when-let [png (:png p)]
+                                                        {:name (:screenshot p) :content (:b64 png)
+                                                         :size (:size png) :index (:index p)}))
+                                                    pins)))
+                files (mapv #(dissoc % :size :index) (first file-groups))
                 topics [(str (:topic-prefix cfg) "/" (:project-slug cfg)) (:project-slug cfg)]
                 recipients (resolve-recipients cfg viewer)
                 inbox-res (when send-inbox?
@@ -900,11 +922,21 @@
                                     (messages-rpc! (:messages-socket cfg)
                                       {:operation "link" :id tid :folder (:project-root cfg)})
                                     (catch _ nil)))
-                                {:ok true :id (get sent "id") :thread tid :topic (get sent "topic")})
+                                (let [later (when (seq tid)
+                                              (vec (for [g (rest file-groups)]
+                                                     (try
+                                                       (messages-rpc! (:messages-socket cfg)
+                                                         {:operation "send" :reply tid
+                                                          :body (str "Screenshots for pins " (screenshot-range g) ".")
+                                                          :files (mapv #(dissoc % :size :index) g)})
+                                                       true
+                                                       (catch _ false)))))]
+                                  (cond-> {:ok true :id (get sent "id") :thread tid :topic (get sent "topic")}
+                                    (some false? later) (assoc :screenshot_followups_failed (count (filter false? later))))))
                               (catch e {:ok false :error (ex-message e)})))
                 thread-id (get inbox-res :thread)
                 batch-id (or (not-empty thread-id)
-                             (str "pin-" (erlang/system_time :millisecond)))
+                             (str "pin-" (ec.core.time/system-time :millisecond)))
                 saved-paths (save-screenshots-local! (:project-root cfg) batch-id pins)
                 launch-res (when launch?
                              (try
@@ -1000,10 +1032,10 @@
 (defn- handle-dock-physics-mjs [conn]
   (let [cached @!compiled-dock-js
         js (or cached
-               (let [src (let [p1 (try (BeamLisp.Loader/source_path "loom.motif.dock") (catch _ nil))]
+               (let [src (let [p1 (try (BeamLisp.Loader/source_path "ui.patterns.dock") (catch _ nil))]
                            (if (and p1 (File/regular? p1))
                              (File/read! p1)
-                             (web/asset "lib/loom/motif/dock.bl")))
+                             (web/asset "../packages/ui/src/ui/patterns/dock.bl")))
                      res (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
                      out (if (:ok res)
                            (:js res)
@@ -1021,10 +1053,10 @@
 (defn- handle-dimension-analyze [conn]
   (let [[body conn] (web/read-body* conn)
         src (if (string? body) body "")
-        t0 (erlang/monotonic_time :microsecond)
+        t0 (ec.core.time/monotonic-time :microsecond)
         anf-res (try (ec.anf/analyze-source src) (catch e {:ok false :error (str e)}))
         js-res  (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
-        dt-us (- (erlang/monotonic_time :microsecond) t0)]
+        dt-us (- (ec.core.time/monotonic-time :microsecond) t0)]
     (json-resp conn 200
       {:ok (boolean (:ok anf-res))
        :elapsed_us dt-us
@@ -1092,15 +1124,15 @@
             native-hdrs)
       (let [headers (maps/get :resp_headers conn (list))]
         (some (fn [pair]
-                (when (and (erlang/is_tuple pair) (= 2 (erlang/tuple_size pair)))
-                  (when (= w (String/downcase (str (erlang/element 1 pair))))
-                    (str (erlang/element 2 pair)))))
+                (when (and (ec.core.type/tuple? pair) (= 2 (ec.core.tuple/size pair)))
+                  (when (= w (String/downcase (str (ec.core.tuple/element-at-1 1 pair))))
+                    (str (ec.core.tuple/element-at-1 2 pair)))))
               headers)))))
 
 (defn- inject-html-body [body]
   (let [raw (if (string? body)
               body
-              (try (erlang/iolist_to_binary body) (catch _ nil)))
+              (try (ec.data.bytes/from-iolist body) (catch _ nil)))
         s (when raw (str raw))]
     (when (and (string? s)
                (not (includes? s "/__loom-pin/pin.js")))
@@ -1116,7 +1148,7 @@
 (defn inject-response
   "Add the pin script to an eligible HTML response. Plug requires its before-send callback to return the connection."
   [conn]
-  (if-not (erlang/is_map conn) conn
+  (if-not (ec.core.type/map? conn) conn
     (let [status (maps/get :status conn nil)
           ct (or (resp-header-value conn "content-type") "")
           ce (resp-header-value conn "content-encoding")
@@ -1148,7 +1180,7 @@
           (if (:authorized? viewer)
             (let [plug-conn? (= Conn (maps/get :__struct__ conn nil))
                   req-conn (if plug-conn?
-                             (erlang/apply Conn :register_before_send (list conn inject-response))
+                             (ec.runtime.invoke/apply Conn :register_before_send (list conn inject-response))
                              conn)]
               (hiccup/with-source-map (and (:source-map? cfg) (:can-view-source? viewer))
                 (fn []

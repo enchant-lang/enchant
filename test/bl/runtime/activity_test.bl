@@ -4,7 +4,7 @@
 (defn- rows [r] (:recent (a/snapshot r)))
 
 (deftest finite-scoped-readers-record-real-decisions-and-never-values
-  (let [r (a/open) calls (atom 0) key (erlang/unique_integer (list :positive))
+  (let [r (a/open) calls (atom 0) key (ec.runtime.system/unique-id (list :positive))
         f (fn [] (swap! calls inc) {:private "secret"})]
     (try
       (is (empty? (rows r)))
@@ -25,7 +25,7 @@
       (is (not (contains? (first (rows r)) :source)))
       (let [before (rows r)] (doseq [_ (range 40)] (a/snapshot r)) (is (= before (rows r))))
       (let [old (Process/get :bl-vm-scope)]
-        (try (Process/put :bl-vm-scope (erlang/make_ref))
+        (try (Process/put :bl-vm-scope (ec.runtime.process/make-ref))
           (a/with-operation :index {} #(a/mark! :computed))
           (is (= 2 (count (rows r))))
           (finally (Process/put :bl-vm-scope old))))
@@ -68,7 +68,7 @@
       (finally (a/close! r)))))
 
 (deftest independent-editor-documents-have-independent-causal-history
-  (let [reader (a/open) one (erlang/make_ref) two (erlang/make_ref)
+  (let [reader (a/open) one (ec.runtime.process/make-ref) two (ec.runtime.process/make-ref)
         src-one "(ns receipt.editor.one) (defn answer [] 1)"
         src-two "(ns receipt.editor.two) (defn answer [] 2)"
         edited "(ns receipt.editor.one) (defn answer [] 3)"]
@@ -86,8 +86,8 @@
                (a/close! reader)))))
 
 (deftest waiting-is-real-bounded-and-restored-after-refusal
-  (let [r (a/open) parent (erlang/self) key [:activity.wait (erlang/unique_integer (list :positive))]
-        holder (spawn #(flight/with-key key (fn [] (erlang/send parent :held) (receive :release :ok))))]
+  (let [r (a/open) parent (ec.runtime.process/self) key [:activity.wait (ec.runtime.system/unique-id (list :positive))]
+        holder (spawn #(flight/with-key key (fn [] (ec.runtime.process/send parent :held) (receive :release :ok))))]
     (try
       (is (= :held (receive :held :held (after 5000 nil))))
       (a/with-operation :check {}
@@ -95,29 +95,29 @@
       (is (>= (:wait-ms (first (rows r))) 30))
       (is (= "done" (:state (first (rows r)))))
       (is (nil? (Process/get :runtime.activity/waiting)))
-      (finally (erlang/exit holder :kill) (a/close! r)))))
+      (finally (ec.runtime.process/exit holder :kill) (a/close! r)))))
 
 (deftest active-capacity-never-blocks-work-and-dead-callers-are-swept
-  (let [r (a/open) parent (erlang/self) workers (atom [])]
+  (let [r (a/open) parent (ec.runtime.process/self) workers (atom [])]
     (try
       (doseq [_ (range 64)]
         (swap! workers conj (spawn (fn []
-          (a/with-operation :editor {} (fn [] (erlang/send parent :entered) (receive :release nil)))))))
+          (a/with-operation :editor {} (fn [] (ec.runtime.process/send parent :entered) (receive :release nil)))))))
       (doseq [_ (range 64)] (is (= :entered (receive :entered :entered (after 5000 nil)))))
       (is (= 64 (count (:running (a/snapshot r)))))
       (is (= :still-runs (a/with-operation :check {} (fn [] :still-runs))))
       (is (= 1 (:dropped (a/snapshot r))))
       (doseq [pid @workers]
         (let [ref (Process/monitor pid)]
-          (erlang/exit pid :kill)
+          (ec.runtime.process/exit pid :kill)
           (receive [:DOWN r :process p _] :when (and (= r ref) (= p pid)) true
             (after 5000 (throw "Caller did not stop")))))
       (is (every? #(= "interrupted" (:state %)) (:running (a/snapshot r))))
       (a/with-operation :editor {} (fn [] :swept))
       (is (empty? (:running (a/snapshot r))))
       (is (= 64 (count (rows r))))
-      (is (= false (:available (a/snapshot (assoc r :lease (erlang/make_ref))))))
-      (finally (doseq [pid @workers] (when (Process/alive? pid) (erlang/exit pid :kill))) (a/close! r)))))
+      (is (= false (:available (a/snapshot (assoc r :lease (ec.runtime.process/make-ref))))))
+      (finally (doseq [pid @workers] (when (Process/alive? pid) (ec.runtime.process/exit pid :kill))) (a/close! r)))))
 
 (deftest changed-evidence-is-explained-without-publishing-its-identities
   (let [r (a/open)]
@@ -135,7 +135,7 @@
 
 (deftest cheap-cli-check-and-outline-share-the-app-tape-and-parse
   (let [r (a/open)
-        file (str "inspector-quick-" (erlang/unique_integer (list :positive)) ".bl")]
+        file (str "inspector-quick-" (ec.runtime.system/unique-id (list :positive)) ".bl")]
     (try
       (File/write! file "(ns inspector.fixture (:require [bl.util]))\n(defn leaf [] :ok)\n(defn leaf [] :again)")
       (is (= 0 (cli/dispatch-command "check" (cli/parse-argv (list "check" "--quick" file)))))

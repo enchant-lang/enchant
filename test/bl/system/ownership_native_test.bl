@@ -104,7 +104,7 @@
            (pr-str [commands command id phase]))))))
    (finally
     (doseq [[id registration] @actual] (BeamLisp.Execution/close! registration))
-    (when (Process/alive? receiver) (erlang/send receiver :stop))))))
+    (when (Process/alive? receiver) (ec.runtime.process/send receiver :stop))))))
 
 (deftest real-native-traces-conform-to-the-finite-outcome-relation
  (let [p {:operation :prepare :source 'source :target 'a}
@@ -127,11 +127,11 @@
 
 (deftest sender-death-before-and-after-acceptance-conforms-without-restoring-the-source
  (doseq [accept-first [false true]]
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         sender (spawn (fn []
                        (let [source (BeamLisp.Execution/register! (fn [] 42))
                              p (BeamLisp.Execution/prepare-handoff! source parent)]
-                        (erlang/send parent [:sender-prepared (erlang/self) p])
+                        (ec.runtime.process/send parent [:sender-prepared (ec.runtime.process/self) p])
                         (receive :stop nil (after 30000 nil)))))
         monitor (Process/monitor sender)
         p (receive [:sender-prepared pid value] :when (= sender pid) value

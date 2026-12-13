@@ -32,7 +32,7 @@
    ((fn []
     (let [store (fj/open path) bs (blobs/open (str path ".blobs"))]
      (try
-      (require! (= {:version 2} (s/-get store (erlang/list_to_binary (list 0 107)))) "dynamic format descriptor changed")
+      (require! (= {:version 2} (s/-get store (ec.data.bytes/from-iolist (list 0 107)))) "dynamic format descriptor changed")
       (if (= mode "write")
        (do
         (s/-put store "durable" "acknowledged value") (s/sync! store)
@@ -55,5 +55,5 @@
     (let [released (try (generation/release! owner) true (catch _ false))]
      (when-not released
       (require! (pos? left) "native engine did not retire")
-      (erlang/garbage_collect) (Process/sleep 10) (recur (dec left)))))
+      (ec.runtime.system/collect) (Process/sleep 10) (recur (dec left)))))
    (fs/close! (:root owner)) (fs/close! (:app owner)))))

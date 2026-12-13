@@ -175,7 +175,7 @@
     (let [c (free-solver st)]
       (if (nil? c)
         (reply nil st)
-        (let [lease (erlang/make_ref)]
+        (let [lease (ec.runtime.process/make-ref)]
           (reply {:solver (:pid c) :lease lease}
                  {:leases (assoc (:leases st) lease (:pid c))
                   :mon (assoc (:mon st) (Process/monitor who) lease)
@@ -298,14 +298,14 @@
   ([f] (with-solver 30000 f))
   ([ms f]
    (ensure!)
-   (let [deadline (+ (erlang/monotonic_time :millisecond) ms)]
+   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) ms)]
      (loop []
-       (let [got (call (registry) [:checkout (erlang/self)] call-timeout-ms)]
+       (let [got (call (registry) [:checkout (ec.runtime.process/self)] call-timeout-ms)]
          (cond
            (some? got)
            (let [solver (:solver got)]
              (try
-               (erlang/put :z3-current solver)
+               (ec.runtime.process/pdict-put :z3-current solver)
                ;; A leased solver starts from a CLEAN context. Without this, a
                ;; conversation inherits the previous borrower's assertions —
                ;; measured as an inexplicable `unsat` in an unrelated test.
@@ -324,10 +324,10 @@
                      call-timeout-ms)
                (f)
                (finally
-                 (erlang/put :z3-current nil)
+                 (ec.runtime.process/pdict-put :z3-current nil)
                  (call (registry) [:checkin (:lease got)] call-timeout-ms))))
 
-           (< (erlang/monotonic_time :millisecond) deadline)
+           (< (ec.core.time/monotonic-time :millisecond) deadline)
            (do (Process/sleep 5) (recur))
 
            :else
@@ -335,7 +335,7 @@
 
 (defn current
   "The solver this conversation holds — set by with-solver, read by the verbs."
-  [] (erlang/get :z3-current))
+  [] (ec.runtime.process/pdict-get :z3-current))
 
 ;; ── the verbs a conversation is made of ──────────────────────────────────
 

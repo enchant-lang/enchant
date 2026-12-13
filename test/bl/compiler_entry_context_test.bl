@@ -2,7 +2,7 @@
 
 (defn- form [source] (first (BeamLisp.Reader/read_string source "entry-context.bl")))
 (defn- environment []
- (assoc (BeamLisp.Compiler/new_env (str "compiler.entry-context." (erlang/unique_integer (list :positive))))
+ (assoc (BeamLisp.Compiler/new_env (str "compiler.entry-context." (ec.runtime.system/unique-id (list :positive))))
         :file "entry-context.bl"))
 (defn- refused? [action] (try (action) false (catch _ true)))
 (defn- invalid-context? [action]
@@ -40,7 +40,7 @@
    (is (invalid-context? #(BeamLisp.AOT/compile_initializer source env)))
    (is (= :error (BeamLisp.Env/lookup (tuple :link ns "answer"))))
    (is (empty? (BeamLisp.Env/ns_definition ns "answer")))
-   (is (not (erlang/module_loaded (BeamLisp.Link/module_for ns)))))))
+   (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for ns)))))))
 
 (deftest empty-context-is-explicit-and-does-not-enable-ambient-name-fallback
  (let [env (assoc (environment) :contextual-bindings {}) literal (form "42")

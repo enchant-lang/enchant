@@ -13,7 +13,7 @@
 (defn kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn error-text [action] (try (action) "unexpected success" (catch error (str error))))
 (defn directory []
- (let [p (str (System/get_env "HOME") "/tmp/queue-family-storage-" (erlang/unique_integer (list :positive)))]
+ (let [p (str (System/get_env "HOME") "/tmp/queue-family-storage-" (ec.runtime.system/unique-id (list :positive)))]
   (File/mkdir_p! p) p))
 (defn source [marker]
  (str "(ns storage.fixture (:require [proc.server :as server] [proc.queue :as q] "
@@ -70,7 +70,7 @@
 (defn close-stores! [stores] (doseq [[_ c] stores] (d/close! c)))
 
 (deftest actual-two-tenant-families-provision-dedicated-native-durable-stores
- (let [path (directory) marker (str path "/factory.log") app (str "family-two-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) marker (str path "/factory.log") app (str "family-two-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph app path marker {}) stores (open-stores path) actors (atom []) queues (atom [])]
   (try
    (is (= :ready (ready! graph stores)))
@@ -96,7 +96,7 @@
 
 (deftest absent-native-root-refuses-before-store-allocation-and-before-factory
  (let [path (directory) marker (str path "/factory.log")
-       graph (graph (str "family-no-root-" (erlang/unique_integer (list :positive))) path marker {})
+       graph (graph (str "family-no-root-" (ec.runtime.system/unique-id (list :positive))) path marker {})
        stores (open-stores path)]
   (try
    (is (String/contains? (error-text #(start! graph :tenant-a (get stores "mirror"))) "queue-root-stale-custody"))
@@ -107,16 +107,16 @@
    (finally (g/retire! graph) (close-stores! stores) (File/rm_rf! path)))))
 
 (deftest concurrent-first-start-keeps-exactly-one-physical-store-and-factory-turn
- (let [path (directory) marker (str path "/factory.log") app (str "family-race-" (erlang/unique_integer (list :positive)))
-       graph (graph app path marker {}) stores (open-stores path) parent (erlang/self) ids [(erlang/make_ref) (erlang/make_ref)]
+ (let [path (directory) marker (str path "/factory.log") app (str "family-race-" (ec.runtime.system/unique-id (list :positive)))
+       graph (graph app path marker {}) stores (open-stores path) parent (ec.runtime.process/self) ids [(ec.runtime.process/make-ref) (ec.runtime.process/make-ref)]
        first-id (first ids) second-id (second ids)
        _ (ready! graph stores)
        starters (mapv (fn [id] (spawn (fn [] (receive :start
-                   (erlang/send parent [:started id (try {:pid (start! graph :same (get stores "mirror"))}
+                   (ec.runtime.process/send parent [:started id (try {:pid (start! graph :same (get stores "mirror"))}
                                                     (catch error {:refused true}))]))))) ids)
        owned (atom nil) connection (atom nil)]
   (try
-   (doseq [pid starters] (erlang/send pid :start))
+   (doseq [pid starters] (ec.runtime.process/send pid :start))
    (let [a (receive [:started id value] :when (or (= first-id id) (= second-id id)) value (after 20000 :timeout))
          b (receive [:started id value] :when (or (= first-id id) (= second-id id)) value (after 20000 :timeout))
          results [a b] pids (vec (keep :pid results))]
@@ -132,7 +132,7 @@
     (g/retire! graph) (close-stores! stores) (File/rm_rf! path)))))
 
 (deftest attached-store-closed-in-the-same-vm-is-not-an-implicit-reopen-authority
- (let [path (directory) marker (str path "/factory.log") app (str "family-lifetime-" (erlang/unique_integer (list :positive)))
+ (let [path (directory) marker (str path "/factory.log") app (str "family-lifetime-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph app path marker {}) stores (open-stores path) _ (ready! graph stores)
        actor (start! graph :same (get stores "mirror")) c (g/with! graph #(queue/conn :same))]
   (try
@@ -149,15 +149,15 @@
 ; an isolated fixture fault. A dead constructor is NOT a cleanup/retry grant.
 (deftest actual-allocation-result-before-ack-and-actor-death-preserve-custody
  (doseq [point [:before-result :after-result]]
-  (let [path (directory) marker (str path "/factory.log") app (str "family-fault-" (erlang/unique_integer (list :positive)))
+  (let [path (directory) marker (str path "/factory.log") app (str "family-fault-" (ec.runtime.system/unique-id (list :positive)))
         graph (graph app path marker {}) stores (open-stores path) _ (ready! graph stores)
-        parent (erlang/self) notice (erlang/make_ref)
+        parent (ec.runtime.process/self) notice (ec.runtime.process/make-ref)
         starter (spawn (fn [] (try (g/invoke! graph "storage.fixture/start!"
                     [{:queue :held :conn (get stores "mirror") :hold point :parent parent :notice notice}])
                     (catch _ nil))
-                    (erlang/send parent [:starter-returned notice])))
+                    (ec.runtime.process/send parent [:starter-returned notice])))
         held (receive [:allocation-held id pid seen] :when (and (= id notice) (= seen point)) pid (after 20000 nil))]
-   (is (erlang/is_pid held))
+   (is (ec.runtime.process/process? held))
    (is (= app (:application-id (g/owner-evidence held))))
    (is (= (:digest graph) (:generation (g/owner-evidence held))))
    (let [before (first (records (get stores "journal")))
@@ -165,7 +165,7 @@
     (is (= (if (= point :after-result) :attached :opening) (:state before)))
     (is (= (path-for graph :held) (get-in c [:store :path])))
     (is (not (File/exists? marker)))
-    (erlang/exit held :kill)
+    (ec.runtime.process/exit held :kill)
     (is (receive [:DOWN ref :process pid _] :when (and (= ref monitor) (= pid held)) true (after 10000 false)))
     (is (receive [:starter-returned id] :when (= id notice) true (after 10000 false)))
     (is (= :open @(:lifetime c)))
@@ -188,7 +188,7 @@
 
 (deftest existing-queue-directory-alias-refuses-before-native-open-and-factory
  (let [path (directory) outside (directory) marker (str path "/factory.log")
-       graph (graph (str "family-queue-alias-" (erlang/unique_integer (list :positive))) path marker {})
+       graph (graph (str "family-queue-alias-" (ec.runtime.system/unique-id (list :positive))) path marker {})
        stores (open-stores path)]
   (try
    (is (= :ready (ready! graph stores)))

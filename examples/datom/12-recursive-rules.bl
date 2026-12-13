@@ -39,9 +39,9 @@
 (defn- heading [t] (println (str "\n" t)))
 
 (defn- ms [f]
-  (let [t0 (erlang/monotonic_time :millisecond)
+  (let [t0 (ec.core.time/monotonic-time :millisecond)
         _ (f)
-        t1 (erlang/monotonic_time :millisecond)]
+        t1 (ec.core.time/monotonic-time :millisecond)]
     (- t1 t0)))
 
 ;; ═══════════════════════════════════════════════════════════════════
@@ -228,7 +228,7 @@
         bt (ms (fn [] (datom.query.rules/derive-semi-naive cdb REACH eval-plain)))
         nt (ms (fn [] (datom.query.fixpoint/materialise cdb REACH eval-plain)))]
     (println (str "       " n "      |      " bt "      |    " nt "    |   "
-                  (if (> nt 0) (erlang/div bt nt) "-") "x   |   " (count nv)
+                  (if (> nt 0) (ec.core.number/quot bt nt) "-") "x   |   " (count nv)
                   "   |   " (= bl nv)))))
 
 (println "\n  → `materialise` dispatches to the NATIVE kernel: bl owns pattern")

@@ -78,7 +78,7 @@
 (deftest queued-old-calls-upcast-after-upgrade-without-rewriting-mailbox
  (with-owner "evolve-basic-queued" [[1 :integer] [2 :map]] 0 {:managed true}
   (fn [[_ fresh] p]
-   (let [parent (erlang/self) upgrade-alias (erlang/alias) call-alias (erlang/alias)]
+   (let [parent (ec.runtime.process/self) upgrade-alias (ec.runtime.process/create-alias) call-alias (ec.runtime.process/create-alias)]
     (try
      (g/with! fresh
       (fn []
@@ -89,9 +89,9 @@
         ;; Preparation already conveyed the spec through an opaque native
         ;; bundle. Only this real grant travels in the queued commit command.
         ;; Same sender's signals order commit before the old-version request.
-        (erlang/send p (tuple :"$gen_call" (tuple parent upgrade-alias)
+        (ec.runtime.process/send p (tuple :"$gen_call" (tuple parent upgrade-alias)
                               [:proc.evolve/automatic-commit grant]))
-        (erlang/send p (tuple :"$gen_call" (tuple parent call-alias)
+        (ec.runtime.process/send p (tuple :"$gen_call" (tuple parent call-alias)
                               [:proc.evolve/request 1 "inc"]))
         ;; Commit freshly validates the retained proof before publication,
         ;; within the public transition API's 31-second reply window.
@@ -99,7 +99,7 @@
         (is (= 1 (receive [tag r] :when (= tag call-alias) r (after 31000 nil)))))))
      (is (= p (:pid (ev/status p))))
      (is (= 2 (:version (ev/status p))))
-     (finally (erlang/unalias upgrade-alias) (erlang/unalias call-alias)))))))
+     (finally (ec.runtime.process/unalias upgrade-alias) (ec.runtime.process/unalias call-alias)))))))
 
 (deftest slow-migration-is-bounded-and-history-is-bounded
  (with-owner "evolve-basic-bounds" [[1 :integer] [2 :effectful] [2 :map] [3 :identity]]
@@ -108,8 +108,8 @@
    ;; Sleeping conversion is outside the supported pure future-input proof.
    ;; Its refusal is before conversion, not a claimed execution timeout proof.
    (let [migration (:migrate-state (spec effectful 2))
-         mfa (tuple (elem (erlang/fun_info migration :module) 1)
-                    (elem (erlang/fun_info migration :name) 1) 1)]
+         mfa (tuple (elem (ec.runtime.invoke/function-info migration :module) 1)
+                    (elem (ec.runtime.invoke/function-info migration :name) 1) 1)]
     (try
      (is (= 1 (erlang/trace_pattern mfa true (list :call_count))))
      (is (= :unproved-message-migration (:kind (upgrade effectful p 1 2))))

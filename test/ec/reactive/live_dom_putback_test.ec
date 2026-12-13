@@ -1,17 +1,17 @@
 (ns test.ec.reactive.live-dom-putback-test
-  (:require [ec.live-dom :as dom]))
+  (:require [ec.display.web.reactive :as dom]))
 
 ;; ============================================================================
 ;; Frontier 3 Production Test (100% Pure Enchant — Zero-JS WASM Cutover):
-;;   `ec.live-dom/mount-app!` backed by unified `ec.ui.app`:
+;;   `ec.display.web.reactive/mount-app!` backed by unified `ec.display`:
 ;;   - Zero inline `<script>fetch('/putback')</script>` (serves `enchant-browser.wasm`!)
 ;;   - Fused DBSP minimal HTML DOM patches + live pubsub + binary ETF WS
 ;;   - Validated bidirectional browser putback (`400`/`422`/`200`) + bitemporal `as-of`
 ;; ============================================================================
 
 (let [topic "live-dom:test-sales"
-      _     (ec.pubsub/subscribe topic (ec.proc/self))
-      app   (dom/mount-app!
+      _     (ec.pubsub/subscribe topic (ec.runtime.process/self))
+      app   (dom/mount!
               {:title         "Sales Live View"
                :topic         topic
                :stages        [{:op :filter    :pred (fn [r] (> (:amt r) 0))}
@@ -30,8 +30,8 @@
     ;; 1. Push delta -> minimal O(|delta|) HTML DOM patch + live pubsub broadcast
     (let [r1  (ec.http/request {:method "POST"
                                 :url    (str base "/delta")
-                                :body   (ec.json/encode {:id 1 :group "eu" :amt 140 :weight 1})})
-          p1  (ec.json/decode (:body r1))
+                                :body   (ec.data.json/encode {:id 1 :group "eu" :amt 140 :weight 1})})
+          p1  (ec.data.json/decode (:body r1))
           sub (receive msg msg (after 1000 :timeout))]
       (assert (= (:status r1) 200))
       (assert (= (get p1 "dom_patch")
@@ -41,13 +41,13 @@
     ;; 2. Unknown lens rejected 400; invalid putback rejected 422; valid putback committed 200
     (let [r-unk (ec.http/request {:method "POST"
                                   :url    (str base "/putback")
-                                  :body   (ec.json/encode {:lens "nonexistent" :value 10})})
+                                  :body   (ec.data.json/encode {:lens "nonexistent" :value 10})})
           r-bad (ec.http/request {:method "POST"
                                   :url    (str base "/putback")
-                                  :body   (ec.json/encode {:lens "tax-bps" :value 99999})})
+                                  :body   (ec.data.json/encode {:lens "tax-bps" :value 99999})})
           r-ok  (ec.http/request {:method "POST"
                                   :url    (str base "/putback")
-                                  :body   (ec.json/encode {:lens "tax-bps" :value 1250})})
+                                  :body   (ec.data.json/encode {:lens "tax-bps" :value 1250})})
           sub2  (receive msg msg (after 1000 :timeout))]
       (assert (= (:status r-unk) 400))
       (assert (= (:status r-bad) 422))
@@ -67,12 +67,12 @@
       (assert (not (ec.str/contains? html "fetch('/putback'"))))
 
     ;; 4. Bitemporal time-travel: tx 1 had only 1 entity (:id 1), tx 2 added :cfg/tax (2 entities)
-    (let [t1 (ec.json/decode (:body (ec.http/request {:method "GET" :url (str base "/as-of/1")})))
-          t2 (ec.json/decode (:body (ec.http/request {:method "GET" :url (str base "/as-of/2")})))]
+    (let [t1 (ec.data.json/decode (:body (ec.http/request {:method "GET" :url (str base "/as-of/1")})))
+          t2 (ec.data.json/decode (:body (ec.http/request {:method "GET" :url (str base "/as-of/2")})))]
       (assert (= (get t1 "entities") 1))
       (assert (= (get t2 "entities") 2)))
 
     (println "ALL live_dom_putback_test checks passed (Zero-JS WASM cutover)!" {:reactor (:reactor app)})
     (finally
-      (dom/stop-app! app)
-      (ec.pubsub/unsubscribe topic (ec.proc/self)))))
+      (dom/stop! app)
+      (ec.pubsub/unsubscribe topic (ec.runtime.process/self)))))

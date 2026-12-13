@@ -32,7 +32,7 @@
 
 (deftest native-suite-shared-and-async-runners-execute-inline-fixtures-once
  (let [path (str (System/tmp_dir!) "/declaration-suite-"
-                 (erlang/unique_integer (list :positive)) ".bl")]
+                 (ec.runtime.system/unique-id (list :positive)) ".bl")]
   (try
    (File/write! path SOURCE)
    (doseq [async? [false true]]

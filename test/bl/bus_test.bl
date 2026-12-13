@@ -55,16 +55,16 @@
     (after ms :timeout)))
 
 (deftest an-event-reaches-a-subscriber
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         b (start events nil {})
         sub (proc.flow/subscribe b :fast
-              (fn [ev] (erlang/send parent [:got ev]))
+              (fn [ev] (ec.runtime.process/send parent [:got ev]))
               {:demand 1 :on-lag :block :max-lag 8})]
     (is (= :ok (proc.bus/publish b 1)))
     (is (= 1 (recv 2000)) "the subscriber saw the event it had demand for")
     (is (= :bus-owner (call b [:own])) "the bus slice and the author's slice are ONE state")
-    (is (= :ok (proc.reg/register b (erlang/self) {:id 9})))
-    (is (= (erlang/self) (proc.reg/whereis b {:id 9})) "…and a registry in the same server works")
+    (is (= :ok (proc.reg/register b (ec.runtime.process/self) {:id 9})))
+    (is (= (ec.runtime.process/self) (proc.reg/whereis b {:id 9})) "…and a registry in the same server works")
     (stop b)
     (Process/sleep 30)))
 

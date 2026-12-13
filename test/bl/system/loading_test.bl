@@ -87,7 +87,7 @@
 (deftest warm-header-lookup-does-not-parse-bodies-again
   (let [source "(ns loading.header.cached (:require [datom]))\n(defn f [x] (+ x 1))"
         expected (l/header-for "loading.header.cached" source)
-        pattern (tuple (elem (erlang/fun_info (BeamLisp.Env/fetch! "source-graph" "forms") :module) 1)
+        pattern (tuple (elem (ec.runtime.invoke/function-info (BeamLisp.Env/fetch! "source-graph" "forms") :module) 1)
                        :forms 1)]
     ; Count facade calls without replacing any definitions. A direct parse is
     ; the positive control: zero is meaningful only if this probe sees it.
@@ -108,7 +108,7 @@
   (is (seq (:errors (env/normalize {:loading {:production :lazy}} "/a" "/a/env.bl")))))
 
 (deftest serve-failure-never-executes-entry
-  (let [root (Path/join (System/tmp_dir) (str "loading-test-" (erlang/unique_integer (list :positive))))
+  (let [root (Path/join (System/tmp_dir) (str "loading-test-" (ec.runtime.system/unique-id (list :positive))))
         file (Path/join root "entry.bl")
         marker (Path/join root "executed")
         previous (System/get_env "BL_LOADING_TEST_MODE")]
@@ -128,7 +128,7 @@
         (File/rm_rf! root)))))
 
 (deftest unrelated-project-warnings-do-not-block-entry
-  (let [root (Path/join (System/tmp_dir) (str "loading-warning-" (erlang/unique_integer (list :positive))))
+  (let [root (Path/join (System/tmp_dir) (str "loading-warning-" (ec.runtime.system/unique-id (list :positive))))
         file (Path/join root "entry.bl")
         marker (Path/join root "executed")]
     (File/mkdir_p! root)

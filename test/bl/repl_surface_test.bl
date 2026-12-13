@@ -5,7 +5,7 @@
   (:require [vm.repl.surface :as s]
             [harness :as h]
             [harness.repl :as r]
-            [deodorant.advice :as adv]))
+            [ec.code.smell.advice :as adv]))
 
 (defn- arglists [n nm] (str "[" n "/" nm "]"))
 
@@ -32,7 +32,7 @@
 
 (deftest the-shelf-is-aliases-and-refers
   (BeamLisp.Env/in_ns "shelf-probe")
-  (require '[deodorant.advice :as adv2] '[clojure.repl :refer [apropos dir]])
+  (require '[ec.code.smell.advice :as adv2] '[clojure.repl :refer [apropos dir]])
   (let [rows (s/shelf "shelf-probe")
         by (into {} (map (fn [m] [(get m "ns") m]) rows))]
     (BeamLisp.Env/in_ns "repl-surface-test")
@@ -78,7 +78,7 @@
 (deftest tiles-read-the-keeper
   (h/stop-keeper)
   (is (= [] (s/tiles)) "no keeper, no tiles, and none is started")
-  (let [root (str (System/tmp_dir) "/bl-surface-test-" (erlang/unique_integer (list :positive)))]
+  (let [root (str (System/tmp_dir) "/bl-surface-test-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! root)
     (h/start-keeper root nil {:step (fn [_ _ _] {:ok "Done."})})
     (try

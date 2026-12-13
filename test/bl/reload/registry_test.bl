@@ -3,7 +3,7 @@
 (defn- kind [f] (try (f) nil (catch e (:kind (ex-data e)))))
 
 (deftest development-registries-are-scope-owned-and-load-reference-only-providers
- (let [root (str (System/tmp_dir!) "/registry-unloaded-" (erlang/unique_integer (list :positive)))
+ (let [root (str (System/tmp_dir!) "/registry-unloaded-" (ec.runtime.system/unique-id (list :positive)))
        a (env/fork) b (env/fork)]
   (try
    (File/mkdir_p! (str root "/registry"))

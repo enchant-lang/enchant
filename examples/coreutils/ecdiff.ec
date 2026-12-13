@@ -55,7 +55,7 @@
         fb (second argv)]
     (if (or (nil? fa) (nil? fb))
       (println "usage: ecdiff <a.edn|inline-a> <b.edn|inline-b>")
-      (let [sa (if (ec.fs/exists? fa) (ec.fs/read fa) fa)
-            sb (if (ec.fs/exists? fb) (ec.fs/read fb) fb)
+      (let [sa (if (ec.io.fs/exists? fa) (ec.io.fs/read fa) fa)
+            sb (if (ec.io.fs/exists? fb) (ec.io.fs/read fb) fb)
             res (diff-edn-strings sa sb)]
         (tui/print-tui! (diff-view res) {:palette :workstation})))))

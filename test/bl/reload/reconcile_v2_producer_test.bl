@@ -5,7 +5,7 @@
            [reload.reconcile-snapshot :as snapshot]))
 (defn- graph [variant marker]
  (g/prepare!
-  {:application-id (str "typed-producer-" (erlang/unique_integer (list :positive)))
+  {:application-id (str "typed-producer-" (ec.runtime.system/unique-id (list :positive)))
    :stable-namespaces #{"proc.server" "proc.reconcile" "proc.queue" "proc.queue-family" "proc.tick" "reload.state"}
    :native-modules #{"File"}
    :sources {"typed.producer"
@@ -39,8 +39,8 @@
    (is (= 3 (count (:callback-constructors actual))))
    (is (= [0 1 1] (sort (map #(count (:capture-kinds %)) (vals (:callback-constructors actual))))))
    (is (= [[:connection] [:data] []] (sort-by pr-str (map :capture-kinds (vals (:callback-constructors actual))))))
-   (is (erlang/is_function (get (:callables graph) (:instance actual)) 2))
-   (is (erlang/is_function (get (:callables graph) (:reifier actual)) 4))
+   (is (ec.core.type/fn? (get (:callables graph) (:instance actual)) 2))
+   (is (ec.core.type/fn? (get (:callables graph) (:reifier actual)) 4))
    (finally (g/retire! graph)))))
 (deftest real-emitted-callback-references-are-in-the-exact-native-graph
  (let [graph (graph :proved nil) actual (recipe graph)]
@@ -48,7 +48,7 @@
    (doseq [[_ spec] (:callback-constructors actual)]
     (let [callable (get (:callables graph) (:reference spec))
           arity (+ (:arity spec) (count (:capture-kinds spec)))]
-     (is (erlang/is_function callable arity))
+     (is (ec.core.type/fn? callable arity))
      (is (every? (set (:modules graph)) (BeamLisp.Env/callback_modules callable)))))
    (is (= false (snapshot/consumer-enabled?)))
    (is (= :native-boundary-unaccepted
@@ -64,7 +64,7 @@
     (is (contains? (:server-classes graph) (original-class graph)))
     (finally (g/retire! graph))))))
 (deftest ordinary-producer-never-executes-effectful-original-factory
- (let [marker (str (System/get_env "HOME") "/tmp/typed-producer-marker-" (erlang/unique_integer (list :positive)))
+ (let [marker (str (System/get_env "HOME") "/tmp/typed-producer-marker-" (ec.runtime.system/unique-id (list :positive)))
        graph (graph :effect marker)]
   (try
    (is (nil? (recipe graph)))

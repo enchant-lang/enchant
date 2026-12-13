@@ -15,13 +15,13 @@
 
 (defn- text! [input limit label optional?]
   (when-not (or (and optional? (nil? input))
-               (and (string? input) (> (erlang/byte_size input) 0)
-                    (<= (erlang/byte_size input) limit)))
+               (and (string? input) (> (ec.str/byte-size input) 0)
+                    (<= (ec.str/byte-size input) limit)))
     (refuse! (str "Invalid recorded artifact " label)))
   input)
 
 (defn- items! [input limit label]
-  (when-not (or (erlang/is_list input) (vector? input))
+  (when-not (or (ec.core.type/list? input) (vector? input))
     (refuse! (str "Expected a recorded " label " array")))
   (let [items (Enum/take input (inc limit))]
     (when (> (count items) limit) (refuse! (str "Recorded " label " exceeds capacity")))
@@ -218,7 +218,7 @@
   (let [file (File/open! path (list :read :binary))]
     (try
       (let [bytes (IO/binread file (inc max-file-bytes))]
-        (when-not (and (string? bytes) (<= (erlang/byte_size bytes) max-file-bytes))
+        (when-not (and (string? bytes) (<= (ec.str/byte-size bytes) max-file-bytes))
           (refuse! "Recorded receipt exceeds capacity or is empty"))
         (Jason/decode! bytes))
       (finally (File/close file)))))

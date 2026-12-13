@@ -9,7 +9,7 @@
  (cond (string? value) value (keyword? value) (subs (pr-str value) 1) :else (refuse)))
 (defn field-key [key]
  (if (keyword? key) key
-  (try (erlang/binary_to_existing_atom key :utf8)
+  (try (ec.data.convert/string-to-existing-atom key :utf8)
    (catch _ (throw (ex-info "Registry field is not declared by application code"
                     {:kind :unknown-registry-field}))))))
 (defn- data? [value]
@@ -31,7 +31,7 @@
   are refused; no borrowed closure can survive publication in this registry."
  [id value]
  (when-not (and (map? value) (data? value) (<= (count value) 64)
-                (<= (erlang/external_size value) 65536)
+                (<= (ec.data.bytes/encoded-size value) 65536)
                 (Regex/match? #"^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$" (token id))
                 (= (token id) (token (field value :id id)))) (refuse))
  (let [callbacks (field value :callbacks {})]
@@ -40,7 +40,7 @@
                       (let [key (token key)]
                        (when-not (and (Regex/match? #"^[a-zA-Z][a-zA-Z0-9_!?-]{0,63}$" key)
                                       (not (contains? #{"id" "callbacks"} key))
-                                      (string? reference) (<= (erlang/byte_size reference) 256)
+                                      (string? reference) (<= (ec.str/byte-size reference) 256)
                                       (Regex/match? #"^[a-zA-Z][a-zA-Z0-9_.-]*/[a-zA-Z_][a-zA-Z0-9_!?*-]*$" reference)) (refuse))
                        [key reference])) callbacks))
         data (dissoc value :callbacks "callbacks")]

@@ -49,7 +49,7 @@
    (let [namespace 'artifact.incremental.changed file (Path/join directory "changed.bl")
          source-a "(ns artifact.incremental.changed) (defn answer [] 41)"
          source-b "(ns artifact.incremental.changed) (defn answer [] 42)"
-         _ (is (= (erlang/byte_size source-a) (erlang/byte_size source-b)))
+         _ (is (= (ec.str/byte-size source-a) (ec.str/byte-size source-b)))
          _ (File/write! file source-a)
          workspace (BeamLisp.AOT/open_workspace (selection namespace file) {})
          before (BeamLisp.Env/capture)]

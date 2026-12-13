@@ -40,7 +40,7 @@
               (literal? (first (:args missing)) :command_environment_host_unavailable))
     ;; Managed Source already requires this fixed host ABI. An older host
     ;; cannot select a raw-OS fallback and escape the command-local overlay.
-    (when-not (erlang/function_exported :Elixir.BeamLisp.Env target arity)
+    (when-not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env target arity)
      (throw (ex-info "System command environment host is unavailable"
                      {:kind :command-environment-host-unavailable})))
     (assoc ordinary :ann (or (:ann node) {}))))))

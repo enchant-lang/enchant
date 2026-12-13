@@ -42,13 +42,13 @@
 
 (ns pinned-kernel-lowering.test)
 
-(defn- t2 [a b] (erlang/list_to_tuple (list a b)))
+(defn- t2 [a b] (ec.core.tuple/from-list (list a b)))
 
 (def ^:private probe :Elixir.PinnedKernelProbe)
 (def ^:private ctr (atom 0))
 (defn- uniq-mod [stem]
-  (erlang/binary_to_atom (str "Elixir.Pklow." stem "." (swap! ctr inc))))
-(def ^:private dir (str (System/tmp_dir!) "/bl_pinned_kernel_" (erlang/unique_integer (list :positive))))
+  (ec.data.convert/string-to-atom (str "Elixir.Pklow." stem "." (swap! ctr inc))))
+(def ^:private dir (str (System/tmp_dir!) "/bl_pinned_kernel_" (ec.runtime.system/unique-id (list :positive))))
 
 (def ^:private probe-box (atom nil))
 
@@ -81,7 +81,7 @@
   ([mod src params locals]
   (let [env (assoc (assoc (BeamLisp.Compiler/new_env "pkl") :ns "pkl") :locals locals)
         node (BeamLisp.Compiler/compile (BeamLisp.Reader/read_one src) env)]
-    (erlang/apply (probe-mod) :descriptor_for
+    (ec.runtime.invoke/apply (probe-mod) :descriptor_for
       (list mod (list {:op :"defn-clause" :fname :run :params params :guard nil
                        :body node :ann {}}))))))
 
@@ -89,7 +89,7 @@
   "`{mod beam}` for `src` through the pinned emitter — the lowering runs."
   ([stem src params] (lowered stem src params {}))
   ([stem src params locals]
-   (erlang/apply (probe-mod) :compile_descriptor
+   (ec.runtime.invoke/apply (probe-mod) :compile_descriptor
      (list (descriptor-of (uniq-mod stem) src params locals)))))
 
 (defn- reference
@@ -129,12 +129,12 @@
     (list (anf-lit 2) (anf-remote :erlang :fun_info (list fn-node (anf-lit :module))))))
 
 (defn- descriptor-of-node [mod body params]
-  (erlang/apply (probe-mod) :descriptor_for
+  (ec.runtime.invoke/apply (probe-mod) :descriptor_for
     (list mod (list {:op :"defn-clause" :fname :run :params params :guard nil
                      :body body :ann {}}))))
 
 (defn- lowered-node [stem body params]
-  (erlang/apply (probe-mod) :compile_descriptor
+  (ec.runtime.invoke/apply (probe-mod) :compile_descriptor
     (list (descriptor-of-node (uniq-mod stem) body params))))
 
 (defn- reference-node [stem body params]
@@ -145,7 +145,7 @@
 (defn- load-beam! [beam tag]
   (let [path (str dir "/" tag ".beam")]
     (File/write! path (elem beam 1))
-    (code/load_binary (elem beam 0) (erlang/binary_to_list path) (elem beam 1))
+    (code/load_binary (elem beam 0) (ec.data.bytes/to-list path) (elem beam 1))
     path))
 
 (defn- run-beam
@@ -153,38 +153,38 @@
   ([beam tag] (run-beam beam tag (list)))
   ([beam tag args]
    (load-beam! beam tag)
-   (erlang/apply (elem beam 0) :run args)))
+   (ec.runtime.invoke/apply (elem beam 0) :run args)))
 
 (defn- observe
   "`{:value v}` or `{:raise Class message}` — a raise is comparable too."
   ([beam tag] (observe beam tag (list)))
   ([beam tag args]
    (load-beam! beam tag)
-   (try (tuple :value (erlang/apply (elem beam 0) :run args))
+   (try (tuple :value (ec.runtime.invoke/apply (elem beam 0) :run args))
         (catch e (tuple :raise (type e) (ex-message e))))))
 
 (defn- fns-of [path]
-  (erlang/element 6 (erlang/apply :beam_disasm :file (list (erlang/binary_to_list path)))))
+  (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path)))))
 
 (defn- insns-of [path fname ar]
-  (erlang/element 5
+  (ec.core.tuple/element-at-1 5
     (first (Enum/filter (fns-of path)
-             (fn [f] (and (erlang/== :function (erlang/element 1 f))
-                          (erlang/== fname (erlang/element 2 f))
-                          (erlang/== ar (erlang/element 3 f))))))))
+             (fn [f] (and (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))
+                          (ec.core.compare/equivalent? fname (ec.core.tuple/element-at-1 2 f))
+                          (ec.core.compare/equivalent? ar (ec.core.tuple/element-at-1 3 f))))))))
 
 (defn- calls-of
   "Every `{Module, function, arity}` the named function calls."
   [path fname ar]
   (Enum/reduce (insns-of path fname ar) (list)
     (fn [ins acc]
-      (if (and (erlang/is_tuple ins)
-               (or (erlang/== :call_ext (erlang/element 1 ins))
-                   (erlang/== :call_ext_only (erlang/element 1 ins))
-                   (erlang/== :call_ext_last (erlang/element 1 ins))))
-        (let [ext (erlang/element 3 ins)]
-          (if (and (erlang/is_tuple ext) (erlang/== :extfunc (erlang/element 1 ext)))
-            (cons (tuple (erlang/element 2 ext) (erlang/element 3 ext) (erlang/element 4 ext)) acc)
+      (if (and (ec.core.type/tuple? ins)
+               (or (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))
+                   (ec.core.compare/equivalent? :call_ext_only (ec.core.tuple/element-at-1 1 ins))
+                   (ec.core.compare/equivalent? :call_ext_last (ec.core.tuple/element-at-1 1 ins))))
+        (let [ext (ec.core.tuple/element-at-1 3 ins)]
+          (if (and (ec.core.type/tuple? ext) (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 ext)))
+            (cons (tuple (ec.core.tuple/element-at-1 2 ext) (ec.core.tuple/element-at-1 3 ext) (ec.core.tuple/element-at-1 4 ext)) acc)
             acc))
         acc))))
 
@@ -192,8 +192,8 @@
   "Every call of `mod.fun` made by the named function `fname/ar`."
   [path fname ar mod fun]
   (Enum/filter (calls-of path fname ar)
-    (fn [c] (and (erlang/== mod (elem c 0))
-                 (erlang/== fun (elem c 1))))))
+    (fn [c] (and (ec.core.compare/equivalent? mod (elem c 0))
+                 (ec.core.compare/equivalent? fun (elem c 1))))))
 
 (def ^:private machinery
   "The calls a `list_to_tuple` of a compiler-built list no longer needs."
@@ -207,18 +207,18 @@
 (defn- count-op [path fname ar op]
   (Enum/reduce (insns-of path fname ar) 0
     (fn [ins acc]
-      (if (and (erlang/is_tuple ins) (erlang/== op (erlang/element 1 ins))) (+ acc 1) acc))))
+      (if (and (ec.core.type/tuple? ins) (ec.core.compare/equivalent? op (ec.core.tuple/element-at-1 1 ins))) (+ acc 1) acc))))
 
 (defn- literal-moves
   "Every literal the named function moves into a register."
   [path fname ar]
   (Enum/reduce (insns-of path fname ar) (list)
     (fn [ins acc]
-      (if (and (erlang/is_tuple ins)
-               (erlang/== :move (erlang/element 1 ins))
-               (erlang/is_tuple (erlang/element 2 ins))
-               (erlang/== :literal (erlang/element 1 (erlang/element 2 ins))))
-        (cons (erlang/element 2 (erlang/element 2 ins)) acc)
+      (if (and (ec.core.type/tuple? ins)
+               (ec.core.compare/equivalent? :move (ec.core.tuple/element-at-1 1 ins))
+               (ec.core.type/tuple? (ec.core.tuple/element-at-1 2 ins))
+               (ec.core.compare/equivalent? :literal (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 ins))))
+        (cons (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 ins)) acc)
         acc))))
 
 (defn- bif-count
@@ -226,9 +226,9 @@
   [path fname ar op]
   (Enum/reduce (insns-of path fname ar) 0
     (fn [ins acc]
-      (if (and (erlang/is_tuple ins)
-               (erlang/== :bif (erlang/element 1 ins))
-               (erlang/== op (erlang/element 2 ins)))
+      (if (and (ec.core.type/tuple? ins)
+               (ec.core.compare/equivalent? :bif (ec.core.tuple/element-at-1 1 ins))
+               (ec.core.compare/equivalent? op (ec.core.tuple/element-at-1 2 ins)))
         (+ acc 1) acc))))
 
 (defn- atom-moves
@@ -236,28 +236,28 @@
   [path fname ar]
   (Enum/reduce (insns-of path fname ar) (list)
     (fn [ins acc]
-      (if (and (erlang/is_tuple ins)
-               (erlang/== :move (erlang/element 1 ins))
-               (erlang/is_tuple (erlang/element 2 ins))
-               (erlang/== :atom (erlang/element 1 (erlang/element 2 ins))))
-        (cons (erlang/element 2 (erlang/element 2 ins)) acc)
+      (if (and (ec.core.type/tuple? ins)
+               (ec.core.compare/equivalent? :move (ec.core.tuple/element-at-1 1 ins))
+               (ec.core.type/tuple? (ec.core.tuple/element-at-1 2 ins))
+               (ec.core.compare/equivalent? :atom (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 ins))))
+        (cons (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 ins)) acc)
         acc))))
 
 (defn- self-call-count
   "How many times the named function calls one of its OWN anonymous closures —
    the self-application scaffold's indirect call."
   [path fname ar]
-  (let [mod (erlang/element 2 (erlang/apply :beam_disasm :file (list (erlang/binary_to_list path))))]
+  (let [mod (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
     (Enum/reduce (insns-of path fname ar) 0
       (fn [ins acc]
-        (if (erlang/not (erlang/is_tuple ins))
+        (if (ec.core.compare/not (ec.core.type/tuple? ins))
           acc
-          (let [op (erlang/element 1 ins)]
-            (if (and (or (erlang/== :call op) (erlang/== :call_only op) (erlang/== :call_last op))
-                     (> (erlang/tuple_size ins) 2)
-                     (erlang/is_tuple (erlang/element 3 ins))
-                     (erlang/== mod (erlang/element 1 (erlang/element 3 ins)))
-                     (erlang/is_atom (erlang/element 2 (erlang/element 3 ins))))
+          (let [op (ec.core.tuple/element-at-1 1 ins)]
+            (if (and (or (ec.core.compare/equivalent? :call op) (ec.core.compare/equivalent? :call_only op) (ec.core.compare/equivalent? :call_last op))
+                     (> (ec.core.tuple/size ins) 2)
+                     (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins))
+                     (ec.core.compare/equivalent? mod (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 3 ins)))
+                     (ec.core.type/atom? (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins))))
               (+ acc 1)
               acc)))))))
 
@@ -266,20 +266,20 @@
 (def ^:private tuple-corpus
   "`{tag src expected}` — every operand is a literal, so the tuple rewrite
    applies and the answer is known exactly."
-  (list (list "empty" "(erlang/list_to_tuple (list))" (erlang/list_to_tuple (list)))
-        (list "singleton" "(erlang/list_to_tuple (list 7))" (erlang/list_to_tuple (list 7)))
-        (list "three" "(erlang/list_to_tuple (list 1 2 3))" (erlang/list_to_tuple (list 1 2 3)))
+  (list (list "empty" "(erlang/list_to_tuple (list))" (ec.core.tuple/from-list (list)))
+        (list "singleton" "(erlang/list_to_tuple (list 7))" (ec.core.tuple/from-list (list 7)))
+        (list "three" "(erlang/list_to_tuple (list 1 2 3))" (ec.core.tuple/from-list (list 1 2 3)))
         (list "nested" "(erlang/list_to_tuple (list (erlang/list_to_tuple (list 1 2)) 3))"
-              (erlang/list_to_tuple (list (erlang/list_to_tuple (list 1 2)) 3)))
+              (ec.core.tuple/from-list (list (ec.core.tuple/from-list (list 1 2)) 3)))
         (list "mixed" "(erlang/list_to_tuple (list :ok 1.5 true))"
-              (erlang/list_to_tuple (list :ok 1.5 true)))))
+              (ec.core.tuple/from-list (list :ok 1.5 true)))))
 
 (deftest list-to-tuple-of-a-known-list-loses-the-cons-chain-and-the-tuple-machinery
   (testing "the emitted code carries the term, not a cons chain plus list_to_tuple"
     (doseq [[tag _src expected] tuple-corpus]
       ; A source-level (list ...) is reloadable, not an immutable constructor.
       ; This fixture supplies the canonical ANF cons chain directly.
-      (let [elems (erlang/tuple_to_list expected)
+      (let [elems (ec.core.tuple/to-list expected)
             body (anf-remote :erlang :list_to_tuple
                    (list (lists/foldr (fn [x tail] (anf-cons (anf-lit x) tail))
                                      (anf-enil) elems)))
@@ -308,15 +308,15 @@
           "an observably-positioned operand must keep the tuple machinery")
       ; Call operands run left-to-right; conj PREPENDS to this list log.
       (is (= (list :b :a) (run-beam low "impureltt-v")))
-      (is (erlang/== (run-beam low "impureltt-v2") (run-beam ref "impureltt-rv")))))
+      (is (ec.core.compare/equivalent? (run-beam low "impureltt-v2") (run-beam ref "impureltt-rv")))))
   (testing "a dynamic list keeps the BIF"
     (let [src "(erlang/list_to_tuple xs)"
           params (list {:pop :pvar :name "xs"})
           low (lowered "dynamic" src params {"xs" "xs"})
           low-path (load-beam! low "dynamic-l")]
-      (is (= 1 (erlang/length (calls-the low-path :run 1 :erlang :list_to_tuple))))
-      (is (= (erlang/list_to_tuple (list 1 2 3))
-             (erlang/apply (elem low 0) :run (list (list 1 2 3))))))))
+      (is (= 1 (ec.core.seq/count (calls-the low-path :run 1 :erlang :list_to_tuple))))
+      (is (= (ec.core.tuple/from-list (list 1 2 3))
+             (ec.runtime.invoke/apply (elem low 0) :run (list (list 1 2 3))))))))
 
 ; ── the module-exact self-read ───────────────────────────────────────
 
@@ -345,7 +345,7 @@
   (testing "two probes, two atoms, each answering itself"
     (let [a (lowered "ret-a" self-read (list))
           b (lowered "ret-b" self-read (list))]
-      (is (erlang/not (erlang/== (elem a 0) (elem b 0))))
+      (is (ec.core.compare/not (ec.core.compare/equivalent? (elem a 0) (elem b 0))))
       (is (= (elem a 0) (run-beam a "ret-a-v")))
       (is (= (elem b 0) (run-beam b "ret-b-v"))))))
 
@@ -356,10 +356,10 @@
           low (lowered "foreign" src params {"f" "f"})
           low-path (load-beam! low "foreign-l")
           foreign (fn [] nil)]
-      (is (= 1 (erlang/length (calls-the low-path :run 1 :erlang :fun_info)))
+      (is (= 1 (ec.core.seq/count (calls-the low-path :run 1 :erlang :fun_info)))
           "the BIF must survive for a non-literal fun")
-      (is (= (erlang/element 2 (erlang/fun_info foreign :module))
-             (erlang/apply (elem low 0) :run (list foreign)))
+      (is (= (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/function-info foreign :module))
+             (ec.runtime.invoke/apply (elem low 0) :run (list foreign)))
           "the answer is the FOREIGN fun's module, never the emitter's"))))
 
 ; ── the reviewer's minimal cases ─────────────────────────────────────
@@ -371,10 +371,10 @@
           ref (reference "floatidx" src (list))
           low-path (load-beam! low "floatidx-l")
           low-obs (observe low "floatidx-o")]
-      (is (= 1 (erlang/length (calls-the low-path :run 0 :erlang :fun_info)))
+      (is (= 1 (ec.core.seq/count (calls-the low-path :run 0 :erlang :fun_info)))
           "the self-read must NOT be lowered for a 2.0 index")
-      (is (erlang/== :raise (elem low-obs 0)) "element/2 with a float index is a badarg")
-      (is (erlang/== low-obs (observe ref "floatidx-ro"))))))
+      (is (ec.core.compare/equivalent? :raise (elem low-obs 0)) "element/2 with a float index is a badarg")
+      (is (ec.core.compare/equivalent? low-obs (observe ref "floatidx-ro"))))))
 
 (deftest core-tuple-and-list-calls-are-left-to-their-namespace
   (testing "(list …) is a namespace call a hot reload can replace; core (tuple …) is the tuple itself"
@@ -390,7 +390,7 @@
           "core tuple construction is the tuple itself, not a Core.tuple call")
       (is (not= (list) (calls-the lst-path :run 0 :Elixir.BeamLisp.Ns.Core :list__bl_v))
           "the core list call must survive: a late redefinition of Core.list takes effect")
-      (is (= (erlang/list_to_tuple (list 1 2 3)) (run-beam tup "keeptuple-v")))
+      (is (= (ec.core.tuple/from-list (list 1 2 3)) (run-beam tup "keeptuple-v")))
       (is (= 3 (run-beam lst "keeplist-v"))))))
 
 (deftest an-immediate-application-and-its-shadowing-still-answer
@@ -400,7 +400,7 @@
       (let [low (lowered tag src (list))
             ref (reference tag src (list))]
         (is (= 9 (run-beam low (str tag "-v"))) tag)
-        (is (erlang/== (run-beam low (str tag "-v2")) (run-beam ref (str tag "-rv"))) tag)))))
+        (is (ec.core.compare/equivalent? (run-beam low (str tag "-v2")) (run-beam ref (str tag "-rv"))) tag)))))
 
 (deftest a-scaffold-that-does-not-return-a-closure-keeps-the-bif
   (testing "let s = (fn [s] f) in (s s) values a FOREIGN fun, not this module"
@@ -410,12 +410,12 @@
           ref (reference-node "nonfna" body params)
           low-path (load-beam! low "nonfna-l")
           foreign (fn [] nil)]
-      (is (= 1 (erlang/length (calls-the low-path :run 1 :erlang :fun_info)))
+      (is (= 1 (ec.core.seq/count (calls-the low-path :run 1 :erlang :fun_info)))
           "the BIF must survive a scaffold whose returned body is not a :fn")
-      (is (= (erlang/element 2 (erlang/fun_info foreign :module))
-             (erlang/apply (elem low 0) :run (list foreign)))
+      (is (= (ec.core.tuple/element-at-1 2 (ec.runtime.invoke/function-info foreign :module))
+             (ec.runtime.invoke/apply (elem low 0) :run (list foreign)))
           "the answer is the FOREIGN fun's module, never the emitter's")
-      (is (erlang/== (observe low "nonfna-o" (list foreign))
+      (is (ec.core.compare/equivalent? (observe low "nonfna-o" (list foreign))
                      (observe ref "nonfna-ro" (list foreign))))))
   (testing "let s = (fn [s] 42) in (s s) is not a fun: fun_info raises"
     (let [body (self-read-of (self-apply-of (anf-lit 42)))
@@ -423,10 +423,10 @@
           ref (reference-node "nonfnb" body (list))
           low-path (load-beam! low "nonfnb-l")
           low-obs (observe low "nonfnb-o")]
-      (is (= 1 (erlang/length (calls-the low-path :run 0 :erlang :fun_info)))
+      (is (= 1 (ec.core.seq/count (calls-the low-path :run 0 :erlang :fun_info)))
           "the BIF must survive a scaffold that does not return a closure")
-      (is (erlang/== :raise (elem low-obs 0)) "fun_info of a non-fun is a badarg")
-      (is (erlang/== low-obs (observe ref "nonfnb-ro"))))))
+      (is (ec.core.compare/equivalent? :raise (elem low-obs 0)) "fun_info of a non-fun is a badarg")
+      (is (ec.core.compare/equivalent? low-obs (observe ref "nonfnb-ro"))))))
 
 (deftest an-invalid-struct-operand-keeps-the-machinery-and-the-key-order
   (testing "a :struct operand is not plain: the list keeps its machinery"
@@ -439,7 +439,7 @@
           low-path (load-beam! low "structgate-l")]
       (is (not= (list) (machinery-calls low-path :run 0))
           "a :struct operand must keep the cons chain, the rest-collector and the BIF")
-      (is (erlang/== (observe low "structgate-o") (observe ref "structgate-ro")))))
+      (is (ec.core.compare/equivalent? (observe low "structgate-o") (observe ref "structgate-ro")))))
   (testing "the WRITTEN key order decides which missing key the constructor names"
     (let [body-of (fn [fields]
                     (anf-remote :erlang :list_to_tuple
@@ -450,24 +450,24 @@
                                      (list (anf-lit :nope) (anf-lit 2))))
           obs1 (observe (lowered-node "structkey1" nope-first (list)) "structkey1-o")
           obs2 (observe (lowered-node "structkey2" other-first (list)) "structkey2-o")]
-      (is (erlang/== :raise (elem obs1 0)) "an undeclared struct key raises")
+      (is (ec.core.compare/equivalent? :raise (elem obs1 0)) "an undeclared struct key raises")
       (is (String/contains? (elem obs1 2) "nope") "the FIRST written key is the one named")
-      (is (erlang/not (String/contains? (elem obs1 2) "also-nope"))
+      (is (ec.core.compare/not (String/contains? (elem obs1 2) "also-nope"))
           "the later key must not be the one reported")
       (is (String/contains? (elem obs2 2) "also-nope") "reordering the keys changes which key is named")
-      (is (erlang/not (erlang/== (elem obs1 2) (elem obs2 2)))))))
+      (is (ec.core.compare/not (ec.core.compare/equivalent? (elem obs1 2) (elem obs2 2)))))))
 
 (deftest a-non-descriptor-is-refused-by-the-validator-not-this-pass
   (testing "compile_descriptor(:not-a-descriptor) is refused exactly as the backend refuses it"
-    (let [low-err (try (do (erlang/apply (probe-mod) :compile_descriptor (list :not-a-descriptor)) nil)
+    (let [low-err (try (do (ec.runtime.invoke/apply (probe-mod) :compile_descriptor (list :not-a-descriptor)) nil)
                        (catch e e))
           ref-err (try (do (BeamLisp.Ns.Lower/descriptor->beam :not-a-descriptor) nil)
                        (catch e e))]
       (is (some? low-err) "a bare atom is not a descriptor")
-      (is (erlang/== (ex-message low-err) (ex-message ref-err))
+      (is (ec.core.compare/equivalent? (ex-message low-err) (ex-message ref-err))
           "the pass must not change the backend's diagnostic")))
   (testing "an empty map reaches the validator's own located refusal"
-    (let [err (try (do (erlang/apply (probe-mod) :compile_descriptor (list {})) nil)
+    (let [err (try (do (ec.runtime.invoke/apply (probe-mod) :compile_descriptor (list {})) nil)
                    (catch e e))]
       (is (some? err) "an empty map is not a descriptor either")
       (is (String/contains? (ex-message err) "descriptor has missing or unknown fields")
@@ -484,7 +484,7 @@
           ref-path (load-beam! ref "closure-r")]
       (is (= (self-call-count ref-path :run 0) (self-call-count low-path :run 0))
           "the scaffold is left exactly as the compiler spelled it")
-      (is (= 3 (erlang/apply (run-beam low "closure-v") (list (erlang/list_to_tuple (list 1 2 3)))))
+      (is (= 3 (ec.runtime.invoke/apply (run-beam low "closure-v") (list (ec.core.tuple/from-list (list 1 2 3)))))
           "the closure still computes the same answer"))))
 
 (deftest a-recursive-loop-keeps-its-scaffold
@@ -551,7 +551,7 @@
                       "(let [events (erlang/get :pkl-source-order)] (erlang/erase :pkl-source-order) events))")]
       (doseq [beam [(lowered "source-order" source (list))
                    (reference "reference-order" source (list))]]
-        (is (erlang/=:= expected (run-beam beam "observed-source-order")) body)))))
+        (is (ec.core.compare/= expected (run-beam beam "observed-source-order")) body)))))
 
 (deftest effect-order-is-observed-and-unchanged
   (testing "the lowered beam observes exactly the reference sequence"
@@ -560,11 +560,11 @@
             ref (reference tag src (list))]
         (load-beam! low (str tag "-l"))
         (load-beam! ref (str tag "-r"))
-        (let [low-v (erlang/apply (elem low 0) :run (list))
-              ref-v (erlang/apply (elem ref 0) :run (list))]
+        (let [low-v (ec.runtime.invoke/apply (elem low 0) :run (list))
+              ref-v (ec.runtime.invoke/apply (elem ref 0) :run (list))]
           (is (= (tuple :value sequence) (tuple :value low-v))
               (str tag ": the lowered observation moved"))
-          (is (erlang/== low-v ref-v) (str tag ": lowered and reference disagree")))))))
+          (is (ec.core.compare/equivalent? low-v ref-v) (str tag ": lowered and reference disagree")))))))
 
 (deftest exceptions-and-shadowing-are-unchanged
   (testing "the same fixture answers or raises identically either way"
@@ -577,7 +577,7 @@
                   "(let [tuple (fn [& xs] :nope)] (tuple 1 2))" (list) {} (list)))]
       (let [low (lowered (str tag "L") src params locals)
             ref (reference (str tag "R") src params locals)]
-        (is (erlang/== (observe low (str tag "-l") args) (observe ref (str tag "-r") args))
+        (is (ec.core.compare/equivalent? (observe low (str tag "-l") args) (observe ref (str tag "-r") args))
             tag)))))
 
 ; ── visit count: the pass is linear, not quadratic ──────────────────
@@ -587,26 +587,26 @@
   [parent counts]
   (receive
     [:trace _pid _kind _mfa] (drain parent (inc counts))
-    :finish (erlang/send parent (tuple :done counts))
+    :finish (ec.runtime.process/send parent (tuple :done counts))
     _ (drain parent counts)))
 
 (defn- probe-calls
   "How many calls into the PROBE MODULE this process makes while `thunk` runs —
    the pass's visit count, with the Core backend (a different module) excluded."
   [thunk]
-  (let [parent (erlang/self)
-        tracer (erlang/spawn (fn [] (drain parent 0)))
+  (let [parent (ec.runtime.process/self)
+        tracer (ec.runtime.process/start (fn [] (drain parent 0)))
         pattern (tuple (probe-mod) :_ :_)]
     (erlang/trace_pattern pattern true (list :local))
-    (erlang/trace (erlang/self) true (list :call (tuple :tracer tracer)))
+    (erlang/trace (ec.runtime.process/self) true (list :call (tuple :tracer tracer)))
     (try
       (thunk)
       (finally
-        (erlang/trace (erlang/self) false (list :call))
+        (erlang/trace (ec.runtime.process/self) false (list :call))
         (erlang/trace_pattern pattern false (list :local))
-        (erlang/trace_delivered (erlang/self))
+        (erlang/trace_delivered (ec.runtime.process/self))
         (receive [:trace_delivered _ref _] nil (after 5000 nil))
-        (erlang/send tracer :finish)))
+        (ec.runtime.process/send tracer :finish)))
     (receive [:done n] n (after 5000 -1))))
 
 (defn- nested-fn-src

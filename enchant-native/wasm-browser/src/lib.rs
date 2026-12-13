@@ -3,12 +3,12 @@
 //!
 //! Runs the EXACT SAME `Value`, `Reader`, `EvalRuntime`, `ec_vm` register VM,
 //! `ECIMG002` binary snapshot loader, `ec.html/render-hiccup`, and bit-exact ETF
-//! `ec.bytes/term-encode`/`term-decode` inside the browser!
+//! `ec.data.bytes/term-encode`/`term-decode` inside the browser!
 //!
 //! Zero JS application logic: the browser supplies only 6 tiny host syscalls
 //! (`ec_dom_op`, `ec_ws_send_bin`, `ec_storage_put`, `ec_storage_get`,
 //! `ec_now_ms`, `ec_log`) while 100% of bitemporal `ec.image`, `ec.dbsp`,
-//! `ec.lens`, `ec.ui.diff`, `ec.ui.dom`, and `ec.ui.sync` run in pure Enchant.
+//! `ec.lens`, `ec.display.diff`, `ec.display.dom`, and `ec.display.sync` run in pure Enchant.
 
 #[path = "../../src/digest.rs"]
 mod digest;

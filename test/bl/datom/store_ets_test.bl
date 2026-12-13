@@ -40,7 +40,7 @@
 (defn- store-owned-by-a-process-that-then-exits
   "Open a store in a process, hand it out, and let the process exit."
   [out]
-  (let [p (erlang/spawn (fn []
+  (let [p (ec.runtime.process/start (fn []
                           (reset! out (datom.store-ets/open))
                           (Process/sleep 30000)))]
     (is (until (fn [] (some? @out))) "the owner opened it")

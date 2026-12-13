@@ -37,7 +37,7 @@
 (defn complete [c _payload _principal]
   [{:db/id -1 :task/slug "a" :task/done true}])
 
-(def me (erlang/self))
+(def me (ec.runtime.process/self))
 (defn- drain [ms] (receive [:mount h] [:mount h] [:patch o] [:patch o] [:denied w] [:denied w] (after ms :none)))
 
 (println "── optimistic UI: render now, reconcile from the log ──")

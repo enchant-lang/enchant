@@ -34,7 +34,7 @@
    (SourceEffectObserverFixture/delete :source-instance-effect)
    (is (= :source_instance_changed (reason #(generation/with! right (fn [] (guarded left-id touch-right))))))
    (is (nil? (SourceEffectObserverFixture/get :source-instance-effect)))
-   (doseq [bad [nil {} (tuple :bl-execution-graph (:scope left) (erlang/make_ref))]]
+   (doseq [bad [nil {} (tuple :bl-execution-graph (:scope left) (ec.runtime.process/make-ref))]]
     (is (= :source_instance_changed (reason #(generation/with! left (fn [] (guarded bad touch-left)))))))
    (is (nil? (SourceEffectObserverFixture/get :source-instance-effect)))
    (SourceEffectObserverFixture/delete :source-instance-effect)

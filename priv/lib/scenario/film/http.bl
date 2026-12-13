@@ -1,8 +1,8 @@
 (ns scenario.film.http (:require [web]))
-(def ^:private Conn (erlang/binary_to_atom "Elixir.Plug.Conn"))
+(def ^:private Conn (ec.data.convert/string-to-atom "Elixir.Plug.Conn"))
 
 (defn- natural [s]
-  (when (and (seq s) (<= (erlang/byte_size s) 20)
+  (when (and (seq s) (<= (ec.str/byte-size s) 20)
              (every? (fn [c] (and (>= c 48) (<= c 57))) (String/to_charlist s)))
     (String/to_integer s)))
 
@@ -35,12 +35,12 @@
                    (web/resp-header "content-type" content-type))]
     (cond
       (= 416 (:status range))
-      (erlang/apply Conn :send_resp
+      (ec.runtime.invoke/apply Conn :send_resp
         (list (web/resp-header c "content-range" (str "bytes */" size)) 416 ""))
       (= "head" (web/method conn))
-      (erlang/apply Conn :send_resp (list (web/resp-header c "content-length" (str size)) 200 ""))
+      (ec.runtime.invoke/apply Conn :send_resp (list (web/resp-header c "content-length" (str size)) 200 ""))
       :else
       (let [c (if (= 206 (:status range))
                 (web/resp-header c "content-range"
                   (str "bytes " (:offset range) "-" (dec (+ (:offset range) (:length range))) "/" size)) c)]
-        (erlang/apply Conn :send_file (list c (:status range) (Path/expand path) (:offset range) (:length range)))))))
+        (ec.runtime.invoke/apply Conn :send_file (list c (:status range) (Path/expand path) (:offset range) (:length range)))))))

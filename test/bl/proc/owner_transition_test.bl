@@ -112,7 +112,7 @@
 (deftest raw-otp-control-and-copied-context-never-admit-candidate-callbacks
  (with-owner "owner-grant-native-refusal" NEW
   (fn [_ fresh pid]
-   (let [value (spec fresh) fake (tuple :bl_owner_transition (erlang/self) (erlang/make_ref))]
+   (let [value (spec fresh) fake (tuple :bl_owner_transition (ec.runtime.process/self) (ec.runtime.process/make-ref))]
     ;; Exact arity reaches native grant authentication; malformed-shape
     ;; refusals are tested independently below.
     (is (= {:status :refused :kind :owner-transition-authority-required}
@@ -153,10 +153,10 @@
 (deftest prepared-native-custody-survives-creator-death-and-reconciles-exact-work
  (with-owner "owner-grant-creator-death" NEW
   (fn [_ fresh pid]
-   (let [parent (erlang/self) ticket (erlang/make_ref)
+   (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
          creator (spawn (fn []
                     (let [prepared (plan fresh pid) receipt (transition/validate! prepared)]
-                     (erlang/send parent [:creator-prepared ticket prepared receipt])
+                     (ec.runtime.process/send parent [:creator-prepared ticket prepared receipt])
                      (receive :creator-finish :done))))]
     (try
      (let [[first-plan receipt]
@@ -167,7 +167,7 @@
       (is (= :valid (:status receipt)))
       (is (= :prepared (:phase before)))
       (is (= true (:native-custody before)))
-      (erlang/send creator :creator-finish)
+      (ec.runtime.process/send creator :creator-finish)
       (is (await-value #(not (Process/alive? creator))))
       (let [next-plan (plan fresh pid)]
        (try
@@ -178,15 +178,15 @@
         (is (= "survived" (ev/request! pid 1 "survived")))
         (is (= 2 (:version (ev/status pid))))
         (finally (transition/close! next-plan)))))
-     (finally (when (Process/alive? creator) (erlang/send creator :creator-finish))))))))
+     (finally (when (Process/alive? creator) (ec.runtime.process/send creator :creator-finish))))))))
 
 (deftest creator-death-after-native-commit-latch-cannot-revoke-accepted-state-transfer
  (with-owner "owner-grant-commit-death" NEW
   (fn [_ fresh pid]
-   (let [parent (erlang/self) ticket (erlang/make_ref)
+   (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
          creator (spawn (fn []
                     (let [prepared (plan fresh pid)]
-                     (erlang/send parent [:creator-prepared ticket prepared (transition/validate! prepared)])
+                     (ec.runtime.process/send parent [:creator-prepared ticket prepared (transition/validate! prepared)])
                      (receive :creator-finish :done))))
          locker (atom nil) committer (atom nil)]
     (try
@@ -198,15 +198,15 @@
       ;; Native receiver commit claim occurs before the run_code! borrow.
       (reset! locker (spawn (fn []
                        (BeamLisp.Env/with_module_locks (list anchor)
-                        (fn [] (erlang/send parent [:commit-fence ticket])
+                        (fn [] (ec.runtime.process/send parent [:commit-fence ticket])
                           (receive :release-fence :done))))))
       (is (= :locked (receive [:commit-fence seen] :when (= seen ticket) :locked (after 5000 :timeout))))
       (reset! committer (spawn (fn []
-                          (erlang/send parent [:committed ticket (transition/activate! prepared)]))))
+                          (ec.runtime.process/send parent [:committed ticket (transition/activate! prepared)]))))
       (is (await-value #(= :committing (:phase (BeamLisp.Env/owner_transition_observation grant)))))
-      (erlang/send creator :creator-finish)
+      (ec.runtime.process/send creator :creator-finish)
       (is (await-value #(not (Process/alive? creator))))
-      (erlang/send @locker :release-fence)
+      (ec.runtime.process/send @locker :release-fence)
       (is (= :applied (:status (receive [:committed seen value] :when (= seen ticket) value
                                 (after 35000 {:status :timeout})))))
       (is (= "old remains live" (ev/request! pid 1 "old remains live")))
@@ -214,6 +214,6 @@
       (is (= 2 (:version (ev/status pid))))
       (transition/close! prepared))
      (finally
-      (when @locker (erlang/send @locker :release-fence))
-      (when (Process/alive? creator) (erlang/send creator :creator-finish))
+      (when @locker (ec.runtime.process/send @locker :release-fence))
+      (when (Process/alive? creator) (ec.runtime.process/send creator :creator-finish))
       (when @committer (await-value #(not (Process/alive? @committer))))))))))

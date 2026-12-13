@@ -74,7 +74,7 @@
  (is (= :unproved-syntax-constructor (kind #(constructor/data-shape! {:nested (fn [] nil)}))))
  (is (= :unproved-syntax-constructor (kind #(constructor/data-shape!
          {:nested (maps/put :__struct__ :Elixir.File.Stream {:path "unused"})}))))
- (is (= :unproved-syntax-constructor (kind #(constructor/data-shape! (erlang/self))))))
+ (is (= :unproved-syntax-constructor (kind #(constructor/data-shape! (ec.runtime.process/self))))))
 
 (deftest pure-macro-expansion-cycles-and-duplicating-constructors-have-bounds
  (is (= :unproved-syntax-constructor

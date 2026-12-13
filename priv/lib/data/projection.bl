@@ -64,7 +64,7 @@
                           start (:receipt-start state)]
                       (-> (record-receipt state phase (:basis running) ticket
                             {:start-id (:id start)
-                             :elapsed-ms (when start (max 0 (- (erlang/monotonic_time :millisecond) (:at start))))
+                             :elapsed-ms (when start (max 0 (- (ec.core.time/monotonic-time :millisecond) (:at start))))
                              :reason (case phase
                                        :refused (receipt-reason (:reason after))
                                        :discarded :superseded
@@ -77,7 +77,7 @@
           state)]
     (if run
       (let [started (record-receipt changed :started (:basis run) (:ticket run) {})]
-        (assoc started :receipt-start {:id (:receipt-id started) :at (erlang/monotonic_time :millisecond)}))
+        (assoc started :receipt-start {:id (:receipt-id started) :at (ec.core.time/monotonic-time :millisecond)}))
       changed)))
 
 (defn- produce [parent tag ticket query source revision options context]
@@ -88,14 +88,14 @@
     ((:checkpoint context))
     (let [token (budget/open! (:max-steps options) (:max-read-bytes options) (:timeout-ms options))
           result (closed/read-budgeted! query source revision token (:max-output-bytes options))
-          bytes (erlang/term_to_binary (:value result))]
-      (when (> (erlang/byte_size bytes) (:max-output-bytes options))
+          bytes (ec.data.bytes/term-encode (:value result))]
+      (when (> (ec.str/byte-size bytes) (:max-output-bytes options))
         (throw (ex-info "Projection result exceeds its retained byte limit" {:kind :oversized})))
-      (erlang/send parent [tag :candidate ticket
+      (ec.runtime.process/send parent [tag :candidate ticket
         {:status :ready :bytes bytes :charge (cache/footprint bytes)
          :basis (:basis result) :work (:work result)}]))
     (catch error
-      (erlang/send parent [tag :candidate ticket
+      (ec.runtime.process/send parent [tag :candidate ticket
         {:status (or (:kind (ex-data error)) :failed)}]))))
 
 (defn- produce-derived [parent tag ticket declaration options context]
@@ -110,12 +110,12 @@
           _ (when-not (and before (= before (provenance/definition-revision)))
               (throw (ex-info "Derived code changed" {:kind :superseded-derivation})))
           _ (data/check! value {:max-nodes 32768 :max-bytes (:max-output-bytes options) :max-depth 64})
-          bytes (erlang/term_to_binary value)]
-      (when (> (erlang/byte_size bytes) (:max-output-bytes options))
+          bytes (ec.data.bytes/term-encode value)]
+      (when (> (ec.str/byte-size bytes) (:max-output-bytes options))
         (throw (ex-info "Derived output exceeds retention" {:kind :oversized})))
-      (erlang/send parent [tag :candidate ticket {:status :ready :bytes bytes
+      (ec.runtime.process/send parent [tag :candidate ticket {:status :ready :bytes bytes
                               :charge (cache/footprint bytes) :work (select-keys (budget/snapshot token) [:steps :bytes])}]))
-    (catch error (erlang/send parent [tag :candidate ticket {:status (or (:kind (ex-data error)) :failed)}]))))
+    (catch error (ec.runtime.process/send parent [tag :candidate ticket {:status (or (:kind (ex-data error)) :failed)}]))))
 
 (declare effects!)
 (declare schedule-expiry!)
@@ -124,7 +124,7 @@
   ;; this wake; it never grants demand, work, retry or publication authority.
   (reduce (fn [s pid]
     (if (contains? (:notified s) pid) s
-      (do (erlang/send pid [:data.projection/changed (erlang/self) (:read-token s)])
+      (do (ec.runtime.process/send pid [:data.projection/changed (ec.runtime.process/self) (:read-token s)])
           (update s :notified conj pid)))) state (keys (:subscribers state))))
 
 (defn- transition! [state event]
@@ -152,15 +152,15 @@
                 (transition! s {:op :finish :ticket (:ticket effect) :status :expiry-pending})
                 (do
                   (data/check! value {:max-nodes 32768 :max-bytes (:max-output-bytes options) :max-depth 64})
-                  (let [bytes (erlang/term_to_binary value)]
-                    (when (> (erlang/byte_size bytes) (:max-output-bytes options))
+                  (let [bytes (ec.data.bytes/term-encode value)]
+                    (when (> (ec.str/byte-size bytes) (:max-output-bytes options))
                       (throw (ex-info "Projection output is oversized" {:kind :oversized})))
                     (transition! (assoc s :candidate {:bytes bytes :status :ready
                                                       :work (:work (:aggregate s))})
                       {:op :finish :ticket (:ticket effect) :status :ready :charge (cache/footprint bytes)})))))
              (catch error (transition! s {:op :finish :ticket (:ticket effect)
                                          :status (or (:kind (ex-data error)) :failed)})))
-          (let [parent (erlang/self) tag (:completion s) ticket (:ticket effect)
+          (let [parent (ec.runtime.process/self) tag (:completion s) ticket (:ticket effect)
                 query (:query s) source (:source s) revision (:revision effect) options (:options s)
                 job (work/submit! (:workers s) {:title "Managed stored-data projection"}
                       (fn [context]
@@ -169,7 +169,7 @@
                           (produce parent tag ticket query source revision options context))))]
             (if (:id job)
               (assoc s :job (:id job) :candidate nil :terminal nil
-                       :timer (erlang/send_after (:timeout-ms options) parent [tag :timeout ticket]))
+                       :timer (ec.runtime.timer/send-after (:timeout-ms options) parent [tag :timeout ticket]))
               (transition! s {:op :finish :ticket ticket :status :work-admission-refused}))))
         s)) state effects))
 
@@ -187,23 +187,23 @@
 (defn- expire-state! [state]
   (if-let [a (:aggregate state)]
     (refresh-source! (assoc state :aggregate
-      (aggregate/expire a (max (:now a) (erlang/system_time :millisecond))))) state))
+      (aggregate/expire a (max (:now a) (ec.core.time/system-time :millisecond))))) state))
 
 (defn- schedule-expiry! [state]
-  (when (:expiry-timer state) (erlang/cancel_timer (:expiry-timer state)))
+  (when (:expiry-timer state) (ec.runtime.timer/cancel (:expiry-timer state)))
   (let [after (assoc state :expiry-timer nil :expiry-ticket nil)
         at (when (:aggregate after) (aggregate/next-expiry (:aggregate after)))]
     (if (and at (pos? (get-in after [:policy :demand])) (not= :closed (get-in after [:policy :status])))
-      (let [ticket (erlang/make_ref)
-            delay (max 1 (min 2678400000 (- at (erlang/system_time :millisecond))))]
+      (let [ticket (ec.runtime.process/make-ref)
+            delay (max 1 (min 2678400000 (- at (ec.core.time/system-time :millisecond))))]
         (assoc after :expiry-ticket ticket
-          :expiry-timer (erlang/send_after delay (erlang/self) [(:completion after) :expire ticket])))
+          :expiry-timer (ec.runtime.timer/send-after delay (ec.runtime.process/self) [(:completion after) :expire ticket])))
       after)))
 
 (defn- observed-state [state]
   (let [view (policy/observe (:policy state))
         expired? (when-let [a (:aggregate state)]
-                   (when-let [at (aggregate/next-expiry a)] (<= at (erlang/system_time :millisecond))))
+                   (when-let [at (aggregate/next-expiry a)] (<= at (ec.core.time/system-time :millisecond))))
         view (if expired? (assoc view :status :stale :reason :expired) view)
         view (if (:dirty? state) (assoc view :status :stale :reason :unobserved-source) view)]
     view))
@@ -222,7 +222,7 @@
     state
     (if (>= (count (:subscribers state)) 128)
       state
-      (let [after (assoc-in state [:subscribers pid] (erlang/monitor :process pid))
+      (let [after (assoc-in state [:subscribers pid] (ec.runtime.process/watch :process pid))
             fresh (refresh-source! (expire-state! after))]
         (schedule-expiry! (transition! fresh {:op :demand :count (count (:subscribers fresh))}))))))
 
@@ -235,16 +235,16 @@
             (throw (ex-info "Projection declaration has no finite charge" {:kind :projection-capacity})))
         charge (+ 4096 262144 receipt-reservation (* 2 query-charge) (* 4 (:max-output-bytes options))
                                          (get-in opts [:aggregate :options :max-bytes] 0))
-        reservation (erlang/make_ref) tag (erlang/make_ref)]
-    (when-not (and (pool/register! (erlang/self)) (pool/reserve! (erlang/self) reservation charge))
+        reservation (ec.runtime.process/make-ref) tag (ec.runtime.process/make-ref)]
+    (when-not (and (pool/register! (ec.runtime.process/self)) (pool/reserve! (ec.runtime.process/self) reservation charge))
       (throw (ex-info "Managed projection retention capacity exhausted" {:kind :projection-capacity})))
-    (pool/retain! (erlang/self) reservation)
+    (pool/retain! (ec.runtime.process/self) reservation)
     (let [workers (work/start! {:max-active 1 :history 1 :completion-tag tag})
           evidence (:evidence opts)
           state {:source (:source opts) :query (:query opts) :options options
                  :framework (framework/adopt! (:creator opts)) :aggregate (:aggregate opts) :derivation (:derivation opts)
                  :read-token (:read-token opts) :control-token (:control-token opts)
-                 :creator (erlang/monitor :process (:creator opts))
+                 :creator (ec.runtime.process/watch :process (:creator opts))
                  :reservation reservation :completion tag :workers workers
                  :subscribers {} :notified #{} :retained nil :candidate nil :job nil :timer nil :terminal nil
                  :expiry-timer nil :expiry-ticket nil
@@ -259,7 +259,7 @@
     (let [ticket (get-in state [:policy :running :ticket])
           candidate (:candidate state)
           outcome (if (= :done status) (:status candidate :failed) status)]
-      (when (:timer state) (erlang/cancel_timer (:timer state)))
+      (when (:timer state) (ec.runtime.timer/cancel (:timer state)))
       (transition! (assoc state :job nil :timer nil :terminal nil)
         {:op :finish :ticket ticket :status outcome :charge (:charge candidate)}))))
 
@@ -305,7 +305,7 @@
   (handle-call [:unsubscribe token] [from state]
     (if (authorized? state token :read-token)
       (let [pid (elem from 0) monitor (get-in state [:subscribers pid])]
-        (when monitor (erlang/demonitor monitor (list :flush)))
+        (when monitor (ec.runtime.process/unwatch monitor (list :flush)))
         (let [after (-> state (update :subscribers dissoc pid) (update :notified disj pid))
               next (transition! after {:op :demand :count (count (:subscribers after))})]
           (let [next (schedule-expiry! next)] (reply (response next) next))))
@@ -359,12 +359,12 @@
         (noreply state))))
   (handle-info _ [state] (noreply state))
   (terminate [_reason state]
-    (when (:timer state) (erlang/cancel_timer (:timer state)))
-    (when (:expiry-timer state) (erlang/cancel_timer (:expiry-timer state)))
+    (when (:timer state) (ec.runtime.timer/cancel (:timer state)))
+    (when (:expiry-timer state) (ec.runtime.timer/cancel (:expiry-timer state)))
     (try (when (:source state) (datom/unlisten! (:source state))) (catch _ nil)
       (finally (try (work/stop! (:workers state))
         (finally (try (framework/close! (:framework state))
-          (finally (pool/release! (erlang/self) (:reservation state)))))))) :ok))
+          (finally (pool/release! (ec.runtime.process/self) (:reservation state)))))))) :ok))
 
 (defn start!
   "Declare one named projection in this application instance. Only a closed
@@ -376,10 +376,10 @@
    (when-not (keyword? name)
      (throw (ex-info "A managed projection requires a logical name" {:kind :invalid-projection-name})))
    (let [options (options! options) evidence (closed/revision! query source)
-         read-token (erlang/make_ref) control-token (erlang/make_ref)
+         read-token (ec.runtime.process/make-ref) control-token (ec.runtime.process/make-ref)
          pid (core/start projection-owner
                {:source source :query query :evidence evidence :options options
-                :creator (erlang/self) :read-token read-token :control-token control-token}
+                :creator (ec.runtime.process/self) :read-token read-token :control-token control-token}
                {:name (instance/name name)})]
      {:owner pid :read read-token :control control-token})))
 
@@ -393,9 +393,9 @@
    (when-not (keyword? name)
      (throw (ex-info "A managed projection requires a logical name" {:kind :invalid-projection-name})))
    (let [options (options! options) a (aggregate/initial declaration)
-         read-token (erlang/make_ref) control-token (erlang/make_ref)
+         read-token (ec.runtime.process/make-ref) control-token (ec.runtime.process/make-ref)
          pid (core/start projection-owner
-               {:aggregate a :options options :creator (erlang/self)
+               {:aggregate a :options options :creator (ec.runtime.process/self)
                 :read-token read-token :control-token control-token}
                {:name (instance/name name)})]
      {:owner pid :read read-token :control control-token})))
@@ -413,17 +413,17 @@
          identity (cache/fingerprint [revision key])
          _ (when-not (and identity (first revision) (int? (:basis-t database)))
              (throw (ex-info "Derivation requires a versioned DB identity" {:kind :invalid-derivation-source})))
-         read-token (erlang/make_ref) control-token (erlang/make_ref)
+         read-token (ec.runtime.process/make-ref) control-token (ec.runtime.process/make-ref)
          pid (core/start projection-owner
                {:derivation {:database database :identity identity :basis (:basis-t database) :compute compute}
-                :options options :creator (erlang/self) :read-token read-token :control-token control-token}
+                :options options :creator (ec.runtime.process/self) :read-token read-token :control-token control-token}
                {:name (instance/name name)})]
      {:owner pid :read read-token :control control-token})))
 
 (defn- read-value [handle message]
   (let [answer (call (:owner handle) message)]
     (if-let [bytes (::payload answer)]
-      (assoc (dissoc answer ::payload) :value (erlang/binary_to_term bytes (list :safe)))
+      (assoc (dissoc answer ::payload) :value (ec.data.bytes/term-decode bytes (list :safe)))
       answer)))
 
 (defn reader [handle] (select-keys handle [:owner :read]))

@@ -56,7 +56,7 @@
 (def ids (auth/revocation-ids token))
 
 (show "number of ids (one per block):" (count ids))
-(show "each is a 64-byte signature:  " (erlang/byte_size (first ids)))
+(show "each is a 64-byte signature:  " (ec.str/byte-size (first ids)))
 
 ;; ── Stance 2: online (with an oracle) ───────────────────────────────
 ;;

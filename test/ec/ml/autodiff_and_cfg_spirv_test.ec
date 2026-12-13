@@ -1,14 +1,14 @@
 (ns test.ec.ml.autodiff-and-cfg-spirv-test
-  (:require [ec.gpu-diff  :as gdiff]
-            [ec.spirv     :as spirv]
-            [ec.workbench :as wb]))
+  (:require [ec.compute.gpu.diff  :as gdiff]
+            [ec.compute.spirv     :as spirv]
+            [ec.dev.test]))
 
 ;; ============================================================================
 ;; Production Tests — Frontiers 16 & 21:
-;;   1. `ec.gpu-diff` Auto-Adjoint Differentiable SPIR-V 1.3 GPU Compiler
+;;   1. `ec.compute.gpu.diff` Auto-Adjoint Differentiable SPIR-V 1.3 GPU Compiler
 ;;      + live GPU gradient descent training
-;;   2. `ec.spirv/emit-if-relu-kernel` (`OpSelectionMerge` + `OpPhi`)
-;;      & `ec.spirv/emit-loop-recur-kernel` (`OpLoopMerge` + `OpPhi`)
+;;   2. `ec.compute.spirv/emit-if-relu-kernel` (`OpSelectionMerge` + `OpPhi`)
+;;      & `ec.compute.spirv/emit-loop-recur-kernel` (`OpLoopMerge` + `OpPhi`)
 ;;      live Vulkan execution + 100% parity against CPU Enchant
 ;; ============================================================================
 
@@ -23,12 +23,12 @@
       xs   (mapv (fn [i] (/ (double i) 64.0)) (range 64))
       ys   (mapv (fn [x] (+ (* (+ (* x x) (* x 2.0)) 3.0) 1.5)) xs)
       res  (gdiff/train-gpu! pkg xs ys {:init-scale 0.5 :init-bias 0.0 :lr 0.15 :steps 30})]
-  (wb/assert-eq! "fwd SPIR-V valid"    (:ok (spirv/validate-words (:words (:fwd pkg)))) true)
-  (wb/assert-eq! "dx SPIR-V valid"     (:ok (spirv/validate-words (:words (:dx pkg)))) true)
-  (wb/assert-eq! "dscale SPIR-V valid" (:ok (spirv/validate-words (:words (:dscale pkg)))) true)
-  (wb/assert-eq! "dbias SPIR-V valid"  (:ok (spirv/validate-words (:words (:dbias pkg)))) true)
-  (wb/assert-eq! "trained scale converged near 3.0" (approx= (:scale res) 3.0 0.08) true)
-  (wb/assert-eq! "trained bias converged near 1.5"  (approx= (:bias  res) 1.5 0.08) true)
+  (ec.dev.test/assert-eq! "fwd SPIR-V valid"    (:ok (spirv/validate-words (:words (:fwd pkg)))) true)
+  (ec.dev.test/assert-eq! "dx SPIR-V valid"     (:ok (spirv/validate-words (:words (:dx pkg)))) true)
+  (ec.dev.test/assert-eq! "dscale SPIR-V valid" (:ok (spirv/validate-words (:words (:dscale pkg)))) true)
+  (ec.dev.test/assert-eq! "dbias SPIR-V valid"  (:ok (spirv/validate-words (:words (:dbias pkg)))) true)
+  (ec.dev.test/assert-eq! "trained scale converged near 3.0" (approx= (:scale res) 3.0 0.08) true)
+  (ec.dev.test/assert-eq! "trained bias converged near 1.5"  (approx= (:bias  res) 1.5 0.08) true)
   (println (str "[autodiff_and_cfg_spirv_test] F16 PASS | gpu?=" (:gpu? res)
                 " | trained (scale=" (:scale res) ", bias=" (:bias res) ") [target 3.0, 1.5]")))
 
@@ -37,39 +37,39 @@
 ;; ----------------------------------------------------------------------------
 (let [sh-if   (spirv/emit-if-relu-kernel 64)
       sh-loop (spirv/emit-loop-recur-kernel 5 64)
-      info    (ec.gpu/info)]
-  (wb/assert-eq! "if-relu SPIR-V valid"    (:ok (spirv/validate-words (:words sh-if))) true)
-  (wb/assert-eq! "loop-recur SPIR-V valid" (:ok (spirv/validate-words (:words sh-loop))) true)
+      info    (ec.compute.gpu/info)]
+  (ec.dev.test/assert-eq! "if-relu SPIR-V valid"    (:ok (spirv/validate-words (:words sh-if))) true)
+  (ec.dev.test/assert-eq! "loop-recur SPIR-V valid" (:ok (spirv/validate-words (:words sh-loop))) true)
 
   (when (:available info)
     (let [n     256
           xs    (mapv (fn [i] (- (* (double i) 0.25) 32.0)) (range n))
-          b-in  (ec.gpu/alloc-ssbo xs)
-          b-par (ec.gpu/alloc-ssbo [2.0 -1.5 0.0 0.0])
-          b-out (ec.gpu/alloc-ssbo (vec (repeat n 0.0)))]
+          b-in  (ec.compute.gpu/alloc-ssbo xs)
+          b-par (ec.compute.gpu/alloc-ssbo [2.0 -1.5 0.0 0.0])
+          b-out (ec.compute.gpu/alloc-ssbo (vec (repeat n 0.0)))]
       (try
         ;; A) Live GPU if/else (`OpSelectionMerge` + `OpPhi`)
-        (let [us-if (ec.gpu/dispatch! (:bytes sh-if) [b-in b-par b-out] 4)
-              got   (ec.gpu/read-ssbo b-out 0 n)]
+        (let [us-if (ec.compute.gpu/dispatch! (:bytes sh-if) [b-in b-par b-out] 4)
+              got   (ec.compute.gpu/read-ssbo b-out 0 n)]
           (dotimes [i n]
             (let [x   (nth xs i)
                   exp (if (> x 0.0) (* x 2.0) -1.5)]
-              (wb/assert-eq! "GPU if-relu exact" (approx= (nth got i) exp 0.001) true)))
+              (ec.dev.test/assert-eq! "GPU if-relu exact" (approx= (nth got i) exp 0.001) true)))
           ;; B) Live GPU loop/recur (`OpLoopMerge` + `OpPhi`) 5 iterations of acc = acc * 1.5 + 1.0
-          (ec.gpu/patch-ssbo! b-par 0 [1.5 1.0])
-          (let [us-lp (ec.gpu/dispatch! (:bytes sh-loop) [b-in b-par b-out] 4)
-                got2  (ec.gpu/read-ssbo b-out 0 n)]
+          (ec.compute.gpu/patch-ssbo! b-par 0 [1.5 1.0])
+          (let [us-lp (ec.compute.gpu/dispatch! (:bytes sh-loop) [b-in b-par b-out] 4)
+                got2  (ec.compute.gpu/read-ssbo b-out 0 n)]
             (dotimes [i n]
               (let [x   (nth xs i)
                     exp (loop [k 0 acc x]
                           (if (< k 5)
                             (recur (+ k 1) (+ (* acc 1.5) 1.0))
                             acc))]
-                (wb/assert-eq! "GPU loop-recur exact" (approx= (nth got2 i) exp 0.01) true)))
+                (ec.dev.test/assert-eq! "GPU loop-recur exact" (approx= (nth got2 i) exp 0.01) true)))
             (println (str "[autodiff_and_cfg_spirv_test] F21 PASS | LIVE GPU=" (first (:gpus info))
                           " | if/else=" (:byte-len sh-if) "B (" us-if " us)"
                           " | loop/recur=" (:byte-len sh-loop) "B (" us-lp " us)"))))
         (finally
-          (ec.gpu/free-ssbo! b-in)
-          (ec.gpu/free-ssbo! b-par)
-          (ec.gpu/free-ssbo! b-out))))))
+          (ec.compute.gpu/free-ssbo! b-in)
+          (ec.compute.gpu/free-ssbo! b-par)
+          (ec.compute.gpu/free-ssbo! b-out))))))

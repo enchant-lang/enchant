@@ -59,7 +59,7 @@
   "A vector of edge keywords -> the NIF's anchor bitmask. `[:top :left :right]`
    (a top bar) -> 1|4|8 = 13."
   [edges]
-  (reduce (fn [m e] (erlang/bor m (get edge-bit e 0))) 0 (or edges [])))
+  (reduce (fn [m e] (ec.core.number/bit-or m (get edge-bit e 0))) 0 (or edges [])))
 
 ;; ── availability ──────────────────────────────────────────────────────
 
@@ -68,7 +68,7 @@
    built (no Rust toolchain, no WebKitGTK) must read as ABSENT, so a program
    can degrade rather than crash at require time."
   []
-  (vm.native/available? "wry"))
+  (try (= true (vm.native/available? "wry")) (catch _ false)))
 
 ;; ── the IPC receiver ──────────────────────────────────────────────────
 
@@ -135,8 +135,8 @@
   (let [title (get opts :title "beam-lisp")
         html (get opts :html)
         url (get opts :url)
-        width (erlang/float (get opts :width 800))
-        height (erlang/float (get opts :height 600))
+        width (ec.core.number/float (get opts :width 800))
+        height (ec.core.number/float (get opts :height 600))
         decorations (get opts :decorations true)
         always-on-top (get opts :always-on-top false)
         resizable (get opts :resizable true)
@@ -176,12 +176,12 @@
    the extra height overlays windows below rather than reflowing them."
   [window width height]
   (webview-resize (:handle window)
-                  (erlang/float width)
-                  (erlang/float height)))
+                  (ec.core.number/float width)
+                  (ec.core.number/float height)))
 
 (defn close
   "Close `window` and stop its IPC receiver. Waits for the window's own thread
    to unwind, so a program that closes then exits sees a clean teardown."
   [window]
-  (erlang/send (:receiver window) :wry-stop)
+  (ec.runtime.process/send (:receiver window) :wry-stop)
   (webview-close (:handle window)))

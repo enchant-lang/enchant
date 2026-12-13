@@ -11,7 +11,7 @@
 (defn cg-root [] (or (ec.sys/env "ECINIT_CGROUP") "/sys/fs/cgroup/ecinit"))
 
 (defn read-trim [p]
-  (try (str/trim (ec.fs/read p)) (catch e nil)))
+  (try (str/trim (ec.io.fs/read p)) (catch e nil)))
 
 (defn fmt-bytes [b]
   (cond
@@ -21,7 +21,7 @@
     :else (str b "B")))
 
 (defn proc-cmd [pid]
-  (let [raw (try (ec.fs/read (str "/proc/" pid "/cmdline")) (catch e ""))]
+  (let [raw (try (ec.io.fs/read (str "/proc/" pid "/cmdline")) (catch e ""))]
     (if (str/blank? raw)
       (str "[" (or (read-trim (str "/proc/" pid "/comm")) "?") "]")
       (str/trim (str/replace raw "\u0000" " ")))))
@@ -31,15 +31,15 @@
     [:div {:look [:stack]}
      [:div {:look {:type :title :tone :accent}}
       (str "✦ ecps — ecinit cgroup tree (" root ")")]
-     (if-not (ec.fs/exists? root)
+     (if-not (ec.io.fs/exists? root)
        [:div {:look {:ink :muted}} "  (cgroups not mounted)"]
-       (let [dirs (sort (filter #(ec.fs/dir? (str root "/" %)) (ec.fs/ls root)))]
+       (let [dirs (sort (filter #(ec.io.fs/dir? (str root "/" %)) (ec.io.fs/ls root)))]
          [:div {:look [:stack]}
           (for [d dirs]
             (let [cg (str root "/" d)
                   mem-c (some-> (read-trim (str cg "/memory.current")) to-int)
                   mem-m (or (read-trim (str cg "/memory.max")) "max")
-                  pids (->> (try (ec.fs/read-lines (str cg "/cgroup.procs")) (catch e []))
+                  pids (->> (try (ec.io.fs/read-lines (str cg "/cgroup.procs")) (catch e []))
                             (map str/trim) (remove str/blank?) (keep to-int) sort)]
               [:div {:look [:stack]}
                [:row {:look [:row :gap :none]}

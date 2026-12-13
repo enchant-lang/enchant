@@ -53,8 +53,8 @@
   (let [s (start workers nil {})]
     (is (= 0 (call s [:own])) "the author's own slice is there")
     (call s [:bump])
-    (is (= :ok (proc.reg/register s (erlang/self) {:id 7})))
-    (is (= (erlang/self) (proc.reg/whereis s {:id 7})) "the clause's slice is there TOO")
+    (is (= :ok (proc.reg/register s (ec.runtime.process/self) {:id 7})))
+    (is (= (ec.runtime.process/self) (proc.reg/whereis s {:id 7})) "the clause's slice is there TOO")
     (is (= 1 (call s [:own])) "…and neither slice overwrote the other")
     (stop s)))
 
@@ -71,15 +71,15 @@
 
 (deftest an-undeclared-key-is-declined
   (let [s (start workers nil {})]
-    (is (= :error (first (proc.reg/register s (erlang/self) {:oops 1}))))
+    (is (= :error (first (proc.reg/register s (ec.runtime.process/self) {:oops 1}))))
     (stop s)))
 
 (proc/defserver open-registry (registry))
 
 (deftest a-registry-with-no-keys-clause-accepts-any-attribute
   (let [s (start open-registry nil {})]
-    (is (= :ok (proc.reg/register s (erlang/self) {:whatever 1 :at-all 2})))
-    (is (= (erlang/self) (proc.reg/whereis s {:at-all 2})))
+    (is (= :ok (proc.reg/register s (ec.runtime.process/self) {:whatever 1 :at-all 2})))
+    (is (= (ec.runtime.process/self) (proc.reg/whereis s {:at-all 2})))
     (stop s)))
 
 (deftest bounded-indexed-sampling-preserves-registry-semantics
@@ -108,7 +108,7 @@
   (is (= [] (:entries sample)))))
 
 (deftest declared-nil-and-replaced-attributes-have-the-same-query-meaning
- (let [pid (erlang/self)
+ (let [pid (ec.runtime.process/self)
        a (second (reg/register-entry (reg/init-state [:id]) pid {}))
        b (second (reg/register-entry a pid {:id 42}))
        c (reg/remove-entry b pid)]

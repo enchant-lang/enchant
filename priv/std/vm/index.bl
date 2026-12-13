@@ -76,17 +76,17 @@
    two checkouts never collide. A non-path root (a test's number) is kept as
    its string, so a build that cannot resolve its root still has a key."
   [root]
-  (if (erlang/is_binary root)
+  (if (ec.core.type/binary? root)
     (paths/tree-id root)
     (str root)))
 
 ;; ── the public progress table (ETS, read without blocking) ──────────────────
 
 (defn- table-up? []
-  (not= :undefined (erlang/apply :ets :whereis (list PROGRESS))))
+  (not= :undefined (ec.runtime.invoke/apply :ets :whereis (list PROGRESS))))
 
 (defn- new-table! []
-  (erlang/apply :ets :new
+  (ec.runtime.invoke/apply :ets :new
     (list PROGRESS (to-list [:set :public :named_table (tuple :read_concurrency true)]))))
 
 (defn- cold [] {:phase :cold :done 0 :total 0 :file nil})
@@ -98,7 +98,7 @@
    while it runs; a reader matching on :building would fall through to 'nothing
    indexed' mid-build — the one moment the row exists for. Single writer here."
   [f]
-  (let [now (erlang/system_time :millisecond)]
+  (let [now (ec.core.time/system-time :millisecond)]
     (cond
       (= :start (get f :phase)) {:phase :building :done 0 :total (get0 f :n) :file nil :at now}
       (= :file (get f :phase)) {:phase :building :done (+ 1 (get0 f :i)) :total (get0 f :n) :file (get f :file) :at now}
@@ -110,8 +110,8 @@
    could not report on it. A root with no owner has no row and reads cold."
   [root]
   (if (table-up?)
-    (let [r (erlang/apply :ets :lookup (list PROGRESS (realm-key root)))]
-      (if (and (erlang/is_list r) (not (empty? r)))
+    (let [r (ec.runtime.invoke/apply :ets :lookup (list PROGRESS (realm-key root)))]
+      (if (and (ec.core.type/list? r) (not (empty? r)))
         (elem (first r) 1)
         (cold)))
     (cold)))
@@ -125,12 +125,12 @@
    is dropped rather than creating a table in a process that would die with it."
   [root frame]
   (when (and (table-up?) (map? frame) (not (contains? frame :__struct__)))
-    (erlang/apply :ets :insert
+    (ec.runtime.invoke/apply :ets :insert
       (list PROGRESS (tuple (realm-key root) (row frame)))))
   :ok)
 
 (defn- clear-progress! [key]
-  (when (table-up?) (erlang/apply :ets :delete (list PROGRESS key)))
+  (when (table-up?) (ec.runtime.invoke/apply :ets :delete (list PROGRESS key)))
   :ok)
 
 ;; ── the build ───────────────────────────────────────────────────────────────
@@ -175,7 +175,7 @@
     ;; is that the work happened before anyone asked. Deferred through the
     ;; mailbox so init stays instant and the listener is bound before the tree
     ;; is read.
-    (when (get opts :build true) (erlang/send (erlang/self) [:build]))
+    (when (get opts :build true) (ec.runtime.process/send (ec.runtime.process/self) [:build]))
     (ok {:root (get opts :root) :built nil}))
 
   ;; run the caller's thunk HERE, so whatever it builds is owned by this process
@@ -186,7 +186,7 @@
     (reply (:built st) st))
 
   (handle-cast [:build] [st]
-    (erlang/send (erlang/self) [:build])
+    (ec.runtime.process/send (ec.runtime.process/self) [:build])
     (noreply st))
 
   (handle-info [:build] [st]
@@ -204,22 +204,22 @@
   ;; spawning it (and adopting it into `realm`) only when none lives.
   (handle-call [:ensure key root realm build] [_from st]
     (let [cur (get (:by-root st) key)]
-      (if (and (erlang/is_pid cur) (erlang/is_process_alive cur))
+      (if (and (ec.runtime.process/process? cur) (ec.runtime.process/alive? cur))
         (reply cur st)
         (let [pid (core/start realm-owner {:root root :build build})]
           (owner/adopt realm :index pid)
-          (erlang/monitor :process pid)
+          (ec.runtime.process/watch :process pid)
           (reply pid {:by-root (assoc (:by-root st) key pid)
                       :root-of (assoc (:root-of st) pid key)})))))
 
   (handle-call [:owner key] [_from st]
     (let [cur (get (:by-root st) key)]
-      (reply (if (and (erlang/is_pid cur) (erlang/is_process_alive cur)) cur nil) st)))
+      (reply (if (and (ec.runtime.process/process? cur) (ec.runtime.process/alive? cur)) cur nil) st)))
 
   (handle-call [:stop key] [_from st]
     (let [cur (get (:by-root st) key)]
-      (if (erlang/is_pid cur)
-        (do (erlang/exit cur :kill)
+      (if (ec.runtime.process/process? cur)
+        (do (ec.runtime.process/exit cur :kill)
             (clear-progress! key)
             (reply :stopped {:by-root (dissoc (:by-root st) key)
                              :root-of (dissoc (:root-of st) cur)}))
@@ -242,7 +242,7 @@
    already-started and adopts the winner rather than starting a second."
   []
   (let [p (Process/whereis OWNERS)]
-    (if (erlang/is_pid p)
+    (if (ec.runtime.process/process? p)
       p
       ;; This registry outlives requests and creates owners after realm edits.
       ;; Its original starter must therefore be a runtime process, not the
@@ -251,9 +251,9 @@
       (BeamLisp.Loader.Server/run
         (fn []
           (let [current (Process/whereis OWNERS)]
-            (if (erlang/is_pid current) current
+            (if (ec.runtime.process/process? current) current
               (let [r (try (core/start owners nil {:name OWNERS}) (catch e nil))]
-                (if (erlang/is_pid r) r (Process/whereis OWNERS))))))))))
+                (if (ec.runtime.process/process? r) r (Process/whereis OWNERS))))))))))
 
 ;; ── public API ──────────────────────────────────────────────────────────────
 
@@ -290,7 +290,7 @@
    owner) run here."
   [root thunk]
   (let [p (owner-pid root)]
-    (if (or (nil? p) (= p (erlang/self)))
+    (if (or (nil? p) (= p (ec.runtime.process/self)))
       (thunk)
       ;; :infinity — a first build on a cold tree is minutes; a caller that wants
       ;; to watch reads progress meanwhile (never queues behind the build).
@@ -302,13 +302,13 @@
    joined, and then HITS because the bytes have not moved). No-op with no owner."
   [root]
   (let [p (owner-pid root)]
-    (when (erlang/is_pid p) (cast p [:build]))))
+    (when (ec.runtime.process/process? p) (cast p [:build]))))
 
 (defn built
   "The conn `root`'s last build produced, or nil: {:conn :key :stats …}."
   [root]
   (let [p (owner-pid root)]
-    (when (erlang/is_pid p) (call p [:built]))))
+    (when (ec.runtime.process/process? p) (call p [:built]))))
 
 ;; ── the scheduled form ──────────────────────────────────────────────────────
 

@@ -190,7 +190,7 @@
    nor the field. Measured across all 47 locked packages: 17 of them omit
    `extra_applications`."
   [k list-]
-  (let [v (erlang/apply :proplists :get_value (list k list-))]
+  (let [v (ec.runtime.invoke/apply :proplists :get_value (list k list-))]
     (if (= :undefined v) nil v)))
 
 ;; `applications` in a package's `.app`, as Mix writes it: the declared
@@ -208,9 +208,9 @@
 (defn- dep-opts
   "The options of one `deps/0` entry: {name req}, {name req opts} or {name opts}."
   [d]
-  (let [n (erlang/tuple_size d)
-        last- (erlang/element n d)]
-    (if (and (> n 1) (erlang/is_list last-)) last- (list))))
+  (let [n (ec.core.tuple/size d)
+        last- (ec.core.tuple/element-at-1 n d)]
+    (if (and (> n 1) (ec.core.type/list? last-)) last- (list))))
 
 (defn- runtime-dep?
   [d]
@@ -228,7 +228,7 @@
     (if (some? explicit)
       (vec explicit)
       (let [deps (or (kg :deps pr) (list))
-            names (map (fn [d] (erlang/element 1 d)) (filter runtime-dep? deps))]
+            names (map (fn [d] (ec.core.tuple/element-at-1 1 d)) (filter runtime-dep? deps))]
         (vec (distinct (concat (or (kg :extra_applications app) (list)) names)))))))
 
 (defn project-of
@@ -247,14 +247,14 @@
   (let [mix (Path/join dir "mix.exs")]
     (if (not (File/exists? mix))
       {:ok? false :why "no mix.exs"}
-      (let [tmp (Path/join (System/tmp_dir) (str "bl-project-" (erlang/unique_integer) ".exs"))]
+      (let [tmp (Path/join (System/tmp_dir) (str "bl-project-" (ec.runtime.system/unique-id) ".exs"))]
         (try
           (File/write! tmp (String/replace (File/read! mix) "use Mix.Project" ""))
-          (Code/compiler_options (list (erlang/list_to_tuple (list :ignore_module_conflict true))))
+          (Code/compiler_options (list (ec.core.tuple/from-list (list :ignore_module_conflict true))))
           (let [compiled (Code/compile_file tmp)
-                m (erlang/element 1 (erlang/hd compiled))
-                pr (erlang/apply m :project (list))
-                app (try (erlang/apply m :application (list)) (catch e (list)))]
+                m (ec.core.tuple/element-at-1 1 (ec.core.seq/first compiled))
+                pr (ec.runtime.invoke/apply m :project (list))
+                app (try (ec.runtime.invoke/apply m :application (list)) (catch e (list)))]
             ; PUBLISH what was just read, so a package that asks
             ; `Mix.Project.config/0` while it compiles is answered with its own
             ; declaration rather than a reconstruction (see
@@ -276,9 +276,9 @@
   (let [srcs (Path/wildcard (Path/join dir "src/*.app.src"))]
     (if (empty? srcs)
       {}
-      (let [r (erlang/apply :file :consult (list (erlang/binary_to_list (first srcs))))]
-        (if (= :ok (erlang/element 1 r))
-          (let [props (erlang/element 3 (erlang/hd (erlang/element 2 r)))]
+      (let [r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list (first srcs))))]
+        (if (= :ok (ec.core.tuple/element-at-1 1 r))
+          (let [props (ec.core.tuple/element-at-1 3 (ec.core.seq/first (ec.core.tuple/element-at-1 2 r)))]
             {:applications (kg :applications props)
              :mod (kg :mod props)
              :env (kg :env props)})
@@ -347,16 +347,16 @@
       (do
         (File/mkdir_p! out)
         (let [rs (map (fn [p]
-                        (erlang/apply :compile :file
-                                      (list (erlang/binary_to_list p)
-                                            (list (erlang/list_to_tuple (list :outdir (erlang/binary_to_list out)))
-                                                  (erlang/list_to_tuple (list :i (erlang/binary_to_list dir)))
-                                                  (erlang/list_to_tuple (list :i (erlang/binary_to_list (Path/join dir "include"))))
+                        (ec.runtime.invoke/apply :compile :file
+                                      (list (ec.data.bytes/to-list p)
+                                            (list (ec.core.tuple/from-list (list :outdir (ec.data.bytes/to-list out)))
+                                                  (ec.core.tuple/from-list (list :i (ec.data.bytes/to-list dir)))
+                                                  (ec.core.tuple/from-list (list :i (ec.data.bytes/to-list (Path/join dir "include"))))
                                                   :return_errors))))
                       sources)
-              bad (vec (filter (fn [r] (not= :ok (erlang/element 1 r))) rs))]
+              bad (vec (filter (fn [r] (not= :ok (ec.core.tuple/element-at-1 1 r))) rs))]
           (if (empty? bad)
-            {:ok? true :modules (vec (map (fn [r] (str (erlang/element 2 r))) rs))}
+            {:ok? true :modules (vec (map (fn [r] (str (ec.core.tuple/element-at-1 2 r))) rs))}
             {:ok? false :why (str "erlc refused: " (pr-str (first bad)))}))))))
 
 (defn- compile-mixed!
@@ -385,7 +385,7 @@
       (compiled? e) {:name (:name e) :vsn (:vsn e) :state :cached :waited true}
       (<= left 0) {:name (:name e) :vsn (:vsn e) :state :held
                    :why "another process is compiling it"}
-      :else (do (erlang/apply :timer :sleep (list 200))
+      :else (do (ec.runtime.invoke/apply :timer :sleep (list 200))
                 (recur (- left 200))))))
 
 (defn- refreshable-metadata? [e]

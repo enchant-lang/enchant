@@ -1,26 +1,26 @@
 (ns test.proc.mutex (:require [proc.mutex :as mutex]))
 
 (deftest action-retains-caller-and-reentrant-state
- (let [caller (erlang/self)]
+ (let [caller (ec.runtime.process/self)]
   (Process/put :mutex-context :caller)
   (try
    (is (= [caller :caller]
         (mutex/with! ::caller (fn []
-         (mutex/with! ::caller (fn [] [(erlang/self) (Process/get :mutex-context)]))))))
+         (mutex/with! ::caller (fn [] [(ec.runtime.process/self) (Process/get :mutex-context)]))))))
    (is (= :after (try (mutex/with! ::caller (fn [] (throw :expected)))
                       (catch _ :after))))
    (is (= :released (mutex/with! ::caller (fn [] :released))))
    (finally (Process/delete :mutex-context)))))
 
 (deftest concurrent-calls-serialize-and-dead-holders-release
- (let [parent (erlang/self)
-       owner (erlang/spawn (fn []
+ (let [parent (ec.runtime.process/self)
+       owner (ec.runtime.process/start (fn []
         (mutex/with! ::concurrent (fn []
-         (erlang/send parent :held)
+         (ec.runtime.process/send parent :held)
          (receive :finish :finished))))) ]
   (is (= :held (receive :held :held (after 2000 :timeout))))
-  (let [waiter (erlang/spawn (fn []
-                (mutex/with! ::concurrent (fn [] (erlang/send parent :acquired)))))]
+  (let [waiter (ec.runtime.process/start (fn []
+                (mutex/with! ::concurrent (fn [] (ec.runtime.process/send parent :acquired)))))]
    (try
     (is (= :waiting (receive :acquired :unexpected (after 20 :waiting))))
     (Process/exit owner :kill)

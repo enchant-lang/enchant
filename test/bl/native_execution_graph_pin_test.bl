@@ -13,7 +13,7 @@
  (try (action) nil (catch error
   (let [value (or (:original error) error)]
    (cond (tuple? value) (elem value 0)
-         (erlang/is_atom value) value
+         (ec.core.type/atom? value) value
          :else (:kind (ex-data error)))))))
 
 (deftest managed-registrations-retain-one-graph-pin-and-one-sdk-module
@@ -27,7 +27,7 @@
 
 (deftest logical-pins-preserve-handoff-and-retirement-drain
  (let [[g root] (graph "drain" 4) held (registration g root)
-       prepared (BeamLisp.Execution/prepare-handoff! held (erlang/self)) target (:accepted prepared)]
+       prepared (BeamLisp.Execution/prepare-handoff! held (ec.runtime.process/self)) target (:accepted prepared)]
   (try
    (is (= :accepted (:status (BeamLisp.Execution/accept-handoff! prepared))))
    (is (= 2 (BeamLisp.Execution/observe target 'code-rows)))
@@ -68,29 +68,29 @@
    (finally (BeamLisp.Execution/close! held) (generation/retire! g) (BeamLisp.Env/retire_module! module)))))
 
 (deftest a-dead-registration-owner-cannot-keep-a-graph-pinned
- (let [[g root] (graph "owner-death" 3) parent (erlang/self) context (BeamLisp.Env/capture)
-       child (erlang/spawn
+ (let [[g root] (graph "owner-death" 3) parent (ec.runtime.process/self) context (BeamLisp.Env/capture)
+       child (ec.runtime.process/start
                (fn [] (BeamLisp.Env/bind context)
                 (let [held (registration g root)]
-                 (erlang/send parent (tuple :graph-pin-ready (erlang/self) held))
+                 (ec.runtime.process/send parent (tuple :graph-pin-ready (ec.runtime.process/self) held))
                  (receive :stop nil))))
        monitor (Process/monitor child)]
   (try
    (let [held (receive [:graph-pin-ready pid value] :when (= pid child) value
                 (after 15000 (throw :graph-pin-owner-unavailable)))]
     (is (= 2 (BeamLisp.Execution/observe held 'code-rows)))
-    (erlang/exit child :kill)
+    (ec.runtime.process/exit child :kill)
     (is (receive [:DOWN seen :process pid _] :when (and (= seen monitor) (= pid child)) true
           (after 5000 false)))
     (is (= :cancelled (:status (BeamLisp.Execution/invoke! held []))))
     (is (= :retired (:status (generation/retire! g)))))
    (finally
     (Process/demonitor monitor (list :flush))
-    (when (Process/alive? child) (erlang/exit child :kill))
+    (when (Process/alive? child) (ec.runtime.process/exit child :kill))
     (generation/retire! g)))))
 
 (deftest public-physical-retention-cannot-nominate-a-graph-marker
- (let [forged (tuple :bl-execution-graph :invented-scope (erlang/make_ref))]
+ (let [forged (tuple :bl-execution-graph :invented-scope (ec.runtime.process/make-ref))]
   (is (= :invalid_code_lease_modules
          (kind-of #(BeamLisp.Env/retain_code! (list forged)))))
   (is (= :invalid_code_lease_modules

@@ -207,7 +207,7 @@
         :cons (list (:head node) (:tail node))
         (throw (ex-info "Unknown executable ANF operation"
                        {:kind :unknown-executable-operation :op op})))]
-  (lists/filter (fn [child] (erlang/=/= nil child))
+  (lists/filter (fn [child] (ec.core.compare/not= nil child))
                 (BeamLisp.CompilerData/eager_to_list children))))
 
 ;; pattern constructors
@@ -230,24 +230,24 @@
                   {:module (:name m) :function f :path path :value value})))
 
 (defn- exact-keys? [m ks]
-  (and (map? m) (= (erlang/map_size m) (erlang/length (to-list ks)))
+  (and (map? m) (= (ec.core.map/size m) (ec.core.seq/count (to-list ks)))
        (Enum/all? ks (fn [k] (maps/is_key k m)))))
 
 (defn- eager-list [x field]
-  (if (or (erlang/is_list x) (BeamLisp.Ns.Rt/vector? x))
+  (if (or (ec.core.type/list? x) (BeamLisp.Ns.Rt/vector? x))
     (to-list x)
     (throw (ex-info (str "anf/module: " field " must be a list or vector")
                     {:path field :value x}))))
 
 (defn- literal-data? [v]
   (cond
-    (erlang/is_function v) false
-    (erlang/is_tuple v) (Enum/all? (erlang/tuple_to_list v) (fn [value] (literal-data? value)))
-    (erlang/is_list v) (Enum/all? v (fn [value] (literal-data? value)))
+    (ec.core.type/fn? v) false
+    (ec.core.type/tuple? v) (Enum/all? (ec.core.tuple/to-list v) (fn [value] (literal-data? value)))
+    (ec.core.type/list? v) (Enum/all? v (fn [value] (literal-data? value)))
     (BeamLisp.Ns.Rt/vector? v) (Enum/all? (to-list v) (fn [value] (literal-data? value)))
     ; is_map-ok: Core literals include plain data structs, but never resources or thunks.
-    (erlang/is_map v) (Enum/all? (maps/keys v) (fn [k] (and (literal-data? k) (literal-data? (maps/get k v)))))
-    :else (or (erlang/is_atom v) (erlang/is_number v) (erlang/is_bitstring v))))
+    (ec.core.type/map? v) (Enum/all? (maps/keys v) (fn [k] (and (literal-data? k) (literal-data? (maps/get k v)))))
+    :else (or (ec.core.type/atom? v) (ec.core.type/number? v) (ec.core.type/binary? v))))
 
 (declare validate-node!)
 (declare validate-pattern!)
@@ -256,13 +256,13 @@
   (when (not (map? ann)) (boundary-error m f path "annotation must be a map" ann)))
 
 (defn- validate-seq! [m f path xs each]
-  (when (not (erlang/is_list xs)) (boundary-error m f path "must be a proper list" xs))
+  (when (not (ec.core.type/list? xs)) (boundary-error m f path "must be a proper list" xs))
   (doseq [[i x] (finite-map-indexed (fn [i x] [i x]) xs)] (each x (str path "[" i "]"))))
 
 (defn- validate-pairs! [m f path pairs key-check val-check]
   (validate-seq! m f path pairs
     (fn [pair p]
-      (when (or (not (or (BeamLisp.Ns.Rt/vector? pair) (erlang/is_list pair))) (not= 2 (count pair)))
+      (when (or (not (or (BeamLisp.Ns.Rt/vector? pair) (ec.core.type/list? pair))) (not= 2 (count pair)))
         (boundary-error m f p "pair must contain exactly two values" pair))
       (key-check (first pair) (str p "[0]"))
       (val-check (second pair) (str p "[1]")))))
@@ -271,7 +271,7 @@
   (when (not (map? p)) (boundary-error m f path "pattern must be a map" p))
   (let [op (:pop p)]
     (cond
-      (= op :pvar) (when (or (not (exact-keys? p [:pop :name])) (not (erlang/is_binary (:name p))))
+      (= op :pvar) (when (or (not (exact-keys? p [:pop :name])) (not (ec.core.type/binary? (:name p))))
                      (boundary-error m f path "pvar requires only binary :name" p))
       (= op :plit) (when (or (not (exact-keys? p [:pop :val])) (not (literal-data? (:val p))))
                      (boundary-error m f path "plit requires safe literal :val" p))
@@ -285,7 +285,7 @@
       (= op :pmap) (do (when (not (exact-keys? p [:pop :pairs])) (boundary-error m f path "invalid pmap fields" p))
                         (validate-pairs! m f (str path ".pairs") (:pairs p)
                           (fn [x q] (validate-node! m f x q)) (fn [x q] (validate-pattern! m f x q))))
-      (= op :pstruct) (do (when (or (not (exact-keys? p [:pop :mod :fields])) (not (erlang/is_atom (:mod p))))
+      (= op :pstruct) (do (when (or (not (exact-keys? p [:pop :mod :fields])) (not (ec.core.type/atom? (:mod p))))
                             (boundary-error m f path "pstruct requires atom :mod and :fields" p))
                           (validate-pairs! m f (str path ".fields") (:fields p)
                             (fn [x q] (when (not (literal-data? x)) (boundary-error m f q "unsafe literal field key" x)))
@@ -305,25 +305,25 @@
         nodes (fn [xs p] (validate-seq! m f p xs (fn [x q] (node x q))))]
     (cond
       (= op :lit) (when (or (not (exact-keys? n [:op :val :ann])) (not (literal-data? (:val n)))) (boundary-error m f path "invalid literal or fields" n))
-      (= op :var) (when (or (not (exact-keys? n [:op :name :ann])) (not (erlang/is_binary (:name n)))) (boundary-error m f path "var requires binary :name" n))
+      (= op :var) (when (or (not (exact-keys? n [:op :name :ann])) (not (ec.core.type/binary? (:name n)))) (boundary-error m f path "var requires binary :name" n))
       (= op :binding) (when-not (and (exact-keys? n [:op :reference :ann]) (binding-reference? (:reference n)))
                         (boundary-error m f path "binding requires a finite selected reference" n))
-      (= op :global) (when (or (not (or (exact-keys? n [:op :ns :name :ann]) (and (exact-keys? n [:op :ns :name :lookup :ann]) (= :exact (:lookup n))))) (not (erlang/is_binary (:ns n))) (not (erlang/is_binary (:name n)))) (boundary-error m f path "global requires binary :ns/:name" n))
+      (= op :global) (when (or (not (or (exact-keys? n [:op :ns :name :ann]) (and (exact-keys? n [:op :ns :name :lookup :ann]) (= :exact (:lookup n))))) (not (ec.core.type/binary? (:ns n))) (not (ec.core.type/binary? (:name n)))) (boundary-error m f path "global requires binary :ns/:name" n))
       (= op :remote)
         (do
           (when (or
                   (not (or (exact-keys? n [:op :mod :fun :args :ann])
                            (and (exact-keys? n [:op :mod :fun :args :stack-format :ann])
                                 (= :erlang (:mod n)) (= :raise (:fun n))
-                                (= :raw (:stack-format n)) (erlang/is_list (:args n))
+                                (= :raw (:stack-format n)) (ec.core.type/list? (:args n))
                                 (= 3 (count (:args n))))))
-                  (not (erlang/is_atom (:mod n))) (not (erlang/is_atom (:fun n))))
+                  (not (ec.core.type/atom? (:mod n))) (not (ec.core.type/atom? (:fun n))))
             (boundary-error m f path "remote requires atom :mod/:fun and :args; raw stacks belong to internal erlang:raise/3" n))
           (nodes (:args n) (str path ".args")))
-      (= op :arith) (do (when (or (not (exact-keys? n [:op :fun :bif :args :ann])) (not (erlang/is_atom (:fun n))) (not (erlang/is_atom (:bif n))) (not= 2 (count (:args n)))) (boundary-error m f path "arith requires atom :fun/:bif and exactly 2 :args" n)) (nodes (:args n) (str path ".args")))
+      (= op :arith) (do (when (or (not (exact-keys? n [:op :fun :bif :args :ann])) (not (ec.core.type/atom? (:fun n))) (not (ec.core.type/atom? (:bif n))) (not= 2 (count (:args n)))) (boundary-error m f path "arith requires atom :fun/:bif and exactly 2 :args" n)) (nodes (:args n) (str path ".args")))
       (= op :invoke) (do (when (not (exact-keys? n [:op :callee :arguments :ann])) (boundary-error m f path "invalid invoke fields" n)) (node (:callee n) (str path ".callee")) (node (:arguments n) (str path ".arguments")))
       (= op :apply) (do (when (not (exact-keys? n [:op :fn :args :ann])) (boundary-error m f path "invalid apply fields" n)) (node (:fn n) (str path ".fn")) (nodes (:args n) (str path ".args")))
-      (= op :let) (do (when (or (not (exact-keys? n [:op :name :init :body :ann])) (not (erlang/is_binary (:name n)))) (boundary-error m f path "invalid let fields" n)) (node (:init n) (str path ".init")) (node (:body n) (str path ".body")))
+      (= op :let) (do (when (or (not (exact-keys? n [:op :name :init :body :ann])) (not (ec.core.type/binary? (:name n)))) (boundary-error m f path "invalid let fields" n)) (node (:init n) (str path ".init")) (node (:body n) (str path ".body")))
       (= op :if) (do (when (not (exact-keys? n [:op :test :then :else :ann])) (boundary-error m f path "invalid if fields" n)) (node (:test n) (str path ".test")) (node (:then n) (str path ".then")) (node (:else n) (str path ".else")))
       (= op :do) (do (when (not (exact-keys? n [:op :stmts :ann])) (boundary-error m f path "invalid do fields" n)) (nodes (:stmts n) (str path ".stmts")) (when (empty? (:stmts n)) (boundary-error m f (str path ".stmts") "do requires at least one statement" (:stmts n))))
       (or (= op :case) (= op :fn)) (do (when (not (exact-keys? n (if (= op :case) [:op :subj :clauses :ann] [:op :clauses :ann]))) (boundary-error m f path "invalid clause-bearing node fields" n)) (when (= op :case) (node (:subj n) (str path ".subj"))) (validate-seq! m f (str path ".clauses") (:clauses n) (fn [x q] (validate-inner-clause! m f x q))))
@@ -332,7 +332,7 @@
       (or (= op :tuple) (= op :enil)) (do (when (not (exact-keys? n (if (= op :tuple) [:op :elems :ann] [:op :ann]))) (boundary-error m f path "invalid tuple/list fields" n)) (when (= op :tuple) (nodes (:elems n) (str path ".elems"))))
       (= op :map) (do (when (not (exact-keys? n [:op :pairs :ann])) (boundary-error m f path "invalid map fields" n)) (validate-pairs! m f (str path ".pairs") (:pairs n) node node))
       (= op :cons) (do (when (not (exact-keys? n [:op :head :tail :ann])) (boundary-error m f path "invalid cons fields" n)) (node (:head n) (str path ".head")) (node (:tail n) (str path ".tail")))
-      (= op :struct) (do (when (or (not (exact-keys? n [:op :mod :fields :ann])) (not (erlang/is_atom (:mod n)))) (boundary-error m f path "struct requires atom :mod and :fields" n)) (validate-pairs! m f (str path ".fields") (:fields n) node node))
+      (= op :struct) (do (when (or (not (exact-keys? n [:op :mod :fields :ann])) (not (ec.core.type/atom? (:mod n)))) (boundary-error m f path "struct requires atom :mod and :fields" n)) (validate-pairs! m f (str path ".fields") (:fields n) node node))
       :else (boundary-error m f (str path ".op") "unknown executable op" op))))
 
 ;; ── fast acceptance ─────────────────────────────────────────────────────────
@@ -350,17 +350,17 @@
 ;; costs both, and its refusal is byte-identical to before.
 
 (defn- has-keys? [m ks]
-  (if (erlang/== ks (list)) true
-    (if (erlang/is_map_key (erlang/hd ks) m) (has-keys? m (erlang/tl ks)) false)))
+  (if (ec.core.compare/equivalent? ks (list)) true
+    (if (ec.core.map/has-key? (ec.core.seq/first ks) m) (has-keys? m (ec.core.seq/rest ks)) false)))
 
 (defn- keys-exactly? [m n ks]
-  (and (erlang/is_map m) (erlang/== n (erlang/map_size m)) (has-keys? m ks)))
+  (and (ec.core.type/map? m) (ec.core.compare/equivalent? n (ec.core.map/size m)) (has-keys? m ks)))
 
 (defn- plain-map?
   "A plain (non-struct) map. Stricter than `map?` on purpose: anything else
    falls back to the checked walk, which answers exactly as before."
   [x]
-  (and (erlang/is_map x) (erlang/not (erlang/is_map_key :__struct__ x))))
+  (and (ec.core.type/map? x) (ec.core.compare/not (ec.core.map/has-key? :__struct__ x))))
 
 (declare node-ok?)
 (declare pattern-ok?)
@@ -370,109 +370,109 @@
 ;; resolved through its var, and the boot tier validates descriptors while this
 ;; namespace's own vars are still being seeded (nil is not a function).
 (defn- nodes-ok? [xs]
-  (if (erlang/== xs (list)) true
-    (and (node-ok? (erlang/hd xs)) (nodes-ok? (erlang/tl xs)))))
+  (if (ec.core.compare/equivalent? xs (list)) true
+    (and (node-ok? (ec.core.seq/first xs)) (nodes-ok? (ec.core.seq/rest xs)))))
 (defn- patterns-ok? [xs]
-  (if (erlang/== xs (list)) true
-    (and (pattern-ok? (erlang/hd xs)) (patterns-ok? (erlang/tl xs)))))
+  (if (ec.core.compare/equivalent? xs (list)) true
+    (and (pattern-ok? (ec.core.seq/first xs)) (patterns-ok? (ec.core.seq/rest xs)))))
 (defn- clauses-ok? [xs]
-  (if (erlang/== xs (list)) true
-    (and (inner-clause-ok? (erlang/hd xs)) (clauses-ok? (erlang/tl xs)))))
+  (if (ec.core.compare/equivalent? xs (list)) true
+    (and (inner-clause-ok? (ec.core.seq/first xs)) (clauses-ok? (ec.core.seq/rest xs)))))
 (defn- pair? [pair]
-  (and (or (BeamLisp.Ns.Rt/vector? pair) (erlang/is_list pair)) (erlang/== 2 (count pair))))
+  (and (or (BeamLisp.Ns.Rt/vector? pair) (ec.core.type/list? pair)) (ec.core.compare/equivalent? 2 (count pair))))
 (defn- nn-pairs-ok? [xs]
-  (if (erlang/== xs (list)) true
-    (let [p (erlang/hd xs)]
-      (and (pair? p) (node-ok? (first p)) (node-ok? (second p)) (nn-pairs-ok? (erlang/tl xs))))))
+  (if (ec.core.compare/equivalent? xs (list)) true
+    (let [p (ec.core.seq/first xs)]
+      (and (pair? p) (node-ok? (first p)) (node-ok? (second p)) (nn-pairs-ok? (ec.core.seq/rest xs))))))
 (defn- np-pairs-ok? [xs]
-  (if (erlang/== xs (list)) true
-    (let [p (erlang/hd xs)]
-      (and (pair? p) (node-ok? (first p)) (pattern-ok? (second p)) (np-pairs-ok? (erlang/tl xs))))))
+  (if (ec.core.compare/equivalent? xs (list)) true
+    (let [p (ec.core.seq/first xs)]
+      (and (pair? p) (node-ok? (first p)) (pattern-ok? (second p)) (np-pairs-ok? (ec.core.seq/rest xs))))))
 (defn- lp-pairs-ok? [xs]
-  (if (erlang/== xs (list)) true
-    (let [p (erlang/hd xs)]
-      (and (pair? p) (literal-data? (first p)) (pattern-ok? (second p)) (lp-pairs-ok? (erlang/tl xs))))))
+  (if (ec.core.compare/equivalent? xs (list)) true
+    (let [p (ec.core.seq/first xs)]
+      (and (pair? p) (literal-data? (first p)) (pattern-ok? (second p)) (lp-pairs-ok? (ec.core.seq/rest xs))))))
 
 (defn- pattern-ok? [p]
-  (and (erlang/is_map p)
+  (and (ec.core.type/map? p)
     (let [op (maps/get :pop p nil)]
       (cond
-        (erlang/== op :pvar) (and (keys-exactly? p 2 '(:pop :name)) (erlang/is_binary (maps/get :name p)))
-        (erlang/== op :plit) (and (keys-exactly? p 2 '(:pop :val)) (literal-data? (maps/get :val p)))
-        (erlang/== op :pnil) (keys-exactly? p 1 '(:pop))
-        (erlang/== op :ptuple) (and (keys-exactly? p 2 '(:pop :elems)) (and (erlang/is_list (maps/get :elems p)) (patterns-ok? (maps/get :elems p))))
-        (erlang/== op :pcons) (and (keys-exactly? p 3 '(:pop :head :tail))
+        (ec.core.compare/equivalent? op :pvar) (and (keys-exactly? p 2 '(:pop :name)) (ec.core.type/binary? (maps/get :name p)))
+        (ec.core.compare/equivalent? op :plit) (and (keys-exactly? p 2 '(:pop :val)) (literal-data? (maps/get :val p)))
+        (ec.core.compare/equivalent? op :pnil) (keys-exactly? p 1 '(:pop))
+        (ec.core.compare/equivalent? op :ptuple) (and (keys-exactly? p 2 '(:pop :elems)) (and (ec.core.type/list? (maps/get :elems p)) (patterns-ok? (maps/get :elems p))))
+        (ec.core.compare/equivalent? op :pcons) (and (keys-exactly? p 3 '(:pop :head :tail))
                                    (pattern-ok? (maps/get :head p)) (pattern-ok? (maps/get :tail p)))
-        (erlang/== op :palias) (and (keys-exactly? p 3 '(:pop :a :b))
+        (ec.core.compare/equivalent? op :palias) (and (keys-exactly? p 3 '(:pop :a :b))
                                     (pattern-ok? (maps/get :a p)) (pattern-ok? (maps/get :b p)))
-        (erlang/== op :pmap) (and (keys-exactly? p 2 '(:pop :pairs)) (and (erlang/is_list (maps/get :pairs p)) (np-pairs-ok? (maps/get :pairs p))))
-        (erlang/== op :pstruct) (and (keys-exactly? p 3 '(:pop :mod :fields)) (erlang/is_atom (maps/get :mod p))
-                                     (and (erlang/is_list (maps/get :fields p)) (lp-pairs-ok? (maps/get :fields p))))
+        (ec.core.compare/equivalent? op :pmap) (and (keys-exactly? p 2 '(:pop :pairs)) (and (ec.core.type/list? (maps/get :pairs p)) (np-pairs-ok? (maps/get :pairs p))))
+        (ec.core.compare/equivalent? op :pstruct) (and (keys-exactly? p 3 '(:pop :mod :fields)) (ec.core.type/atom? (maps/get :mod p))
+                                     (and (ec.core.type/list? (maps/get :fields p)) (lp-pairs-ok? (maps/get :fields p))))
         :else false))))
 
 (defn- inner-clause-ok? [cl]
   (and (keys-exactly? cl 3 '(:pats :guard :body))
-       (and (erlang/is_list (maps/get :pats cl)) (patterns-ok? (maps/get :pats cl)))
+       (and (ec.core.type/list? (maps/get :pats cl)) (patterns-ok? (maps/get :pats cl)))
        (or (nil? (maps/get :guard cl)) (node-ok? (maps/get :guard cl)))
        (node-ok? (maps/get :body cl))))
 
 (defn- node-ok? [n]
-  (and (erlang/is_map n) (erlang/is_map_key :op n) (erlang/is_map_key :ann n) (plain-map? (maps/get :ann n))
+  (and (ec.core.type/map? n) (ec.core.map/has-key? :op n) (ec.core.map/has-key? :ann n) (plain-map? (maps/get :ann n))
     (let [op (maps/get :op n)]
       (cond
-        (erlang/== op :lit) (and (keys-exactly? n 3 '(:op :val :ann)) (literal-data? (maps/get :val n)))
-        (erlang/== op :var) (and (keys-exactly? n 3 '(:op :name :ann)) (erlang/is_binary (maps/get :name n)))
-        (erlang/== op :binding) (and (keys-exactly? n 3 '(:op :reference :ann)) (binding-reference? (maps/get :reference n)))
-        (erlang/== op :global) (and (or (keys-exactly? n 4 '(:op :ns :name :ann))
-                                        (and (keys-exactly? n 5 '(:op :ns :name :lookup :ann)) (erlang/== :exact (maps/get :lookup n))))
-                                    (erlang/is_binary (maps/get :ns n)) (erlang/is_binary (maps/get :name n)))
-        (erlang/== op :remote) (and (or (keys-exactly? n 5 '(:op :mod :fun :args :ann))
+        (ec.core.compare/equivalent? op :lit) (and (keys-exactly? n 3 '(:op :val :ann)) (literal-data? (maps/get :val n)))
+        (ec.core.compare/equivalent? op :var) (and (keys-exactly? n 3 '(:op :name :ann)) (ec.core.type/binary? (maps/get :name n)))
+        (ec.core.compare/equivalent? op :binding) (and (keys-exactly? n 3 '(:op :reference :ann)) (binding-reference? (maps/get :reference n)))
+        (ec.core.compare/equivalent? op :global) (and (or (keys-exactly? n 4 '(:op :ns :name :ann))
+                                        (and (keys-exactly? n 5 '(:op :ns :name :lookup :ann)) (ec.core.compare/equivalent? :exact (maps/get :lookup n))))
+                                    (ec.core.type/binary? (maps/get :ns n)) (ec.core.type/binary? (maps/get :name n)))
+        (ec.core.compare/equivalent? op :remote) (and (or (keys-exactly? n 5 '(:op :mod :fun :args :ann))
                                         (and (keys-exactly? n 6 '(:op :mod :fun :args :stack-format :ann))
-                                             (erlang/== :erlang (maps/get :mod n)) (erlang/== :raise (maps/get :fun n))
-                                             (erlang/== :raw (maps/get :stack-format n)) (erlang/is_list (maps/get :args n))
-                                             (erlang/== 3 (erlang/length (maps/get :args n)))))
-                                    (erlang/is_atom (maps/get :mod n)) (erlang/is_atom (maps/get :fun n))
-                                    (and (erlang/is_list (maps/get :args n)) (nodes-ok? (maps/get :args n))))
-        (erlang/== op :arith) (and (keys-exactly? n 5 '(:op :fun :bif :args :ann)) (erlang/is_atom (maps/get :fun n))
-                                   (erlang/is_atom (maps/get :bif n)) (erlang/is_list (maps/get :args n))
-                                   (erlang/== 2 (erlang/length (maps/get :args n))) (and (erlang/is_list (maps/get :args n)) (nodes-ok? (maps/get :args n))))
-        (erlang/== op :invoke) (and (keys-exactly? n 4 '(:op :callee :arguments :ann))
+                                             (ec.core.compare/equivalent? :erlang (maps/get :mod n)) (ec.core.compare/equivalent? :raise (maps/get :fun n))
+                                             (ec.core.compare/equivalent? :raw (maps/get :stack-format n)) (ec.core.type/list? (maps/get :args n))
+                                             (ec.core.compare/equivalent? 3 (ec.core.seq/count (maps/get :args n)))))
+                                    (ec.core.type/atom? (maps/get :mod n)) (ec.core.type/atom? (maps/get :fun n))
+                                    (and (ec.core.type/list? (maps/get :args n)) (nodes-ok? (maps/get :args n))))
+        (ec.core.compare/equivalent? op :arith) (and (keys-exactly? n 5 '(:op :fun :bif :args :ann)) (ec.core.type/atom? (maps/get :fun n))
+                                   (ec.core.type/atom? (maps/get :bif n)) (ec.core.type/list? (maps/get :args n))
+                                   (ec.core.compare/equivalent? 2 (ec.core.seq/count (maps/get :args n))) (and (ec.core.type/list? (maps/get :args n)) (nodes-ok? (maps/get :args n))))
+        (ec.core.compare/equivalent? op :invoke) (and (keys-exactly? n 4 '(:op :callee :arguments :ann))
                                     (node-ok? (maps/get :callee n)) (node-ok? (maps/get :arguments n)))
-        (erlang/== op :apply) (and (keys-exactly? n 4 '(:op :fn :args :ann)) (node-ok? (maps/get :fn n))
-                                   (and (erlang/is_list (maps/get :args n)) (nodes-ok? (maps/get :args n))))
-        (erlang/== op :let) (and (keys-exactly? n 5 '(:op :name :init :body :ann)) (erlang/is_binary (maps/get :name n))
+        (ec.core.compare/equivalent? op :apply) (and (keys-exactly? n 4 '(:op :fn :args :ann)) (node-ok? (maps/get :fn n))
+                                   (and (ec.core.type/list? (maps/get :args n)) (nodes-ok? (maps/get :args n))))
+        (ec.core.compare/equivalent? op :let) (and (keys-exactly? n 5 '(:op :name :init :body :ann)) (ec.core.type/binary? (maps/get :name n))
                                  (node-ok? (maps/get :init n)) (node-ok? (maps/get :body n)))
-        (erlang/== op :if) (and (keys-exactly? n 5 '(:op :test :then :else :ann)) (node-ok? (maps/get :test n))
+        (ec.core.compare/equivalent? op :if) (and (keys-exactly? n 5 '(:op :test :then :else :ann)) (node-ok? (maps/get :test n))
                                 (node-ok? (maps/get :then n)) (node-ok? (maps/get :else n)))
-        (erlang/== op :do) (and (keys-exactly? n 3 '(:op :stmts :ann)) (erlang/is_list (maps/get :stmts n))
-                                (erlang/not (erlang/== (list) (maps/get :stmts n))) (and (erlang/is_list (maps/get :stmts n)) (nodes-ok? (maps/get :stmts n))))
-        (erlang/== op :case) (and (keys-exactly? n 4 '(:op :subj :clauses :ann)) (node-ok? (maps/get :subj n))
-                                  (and (erlang/is_list (maps/get :clauses n)) (clauses-ok? (maps/get :clauses n))))
-        (erlang/== op :fn) (and (keys-exactly? n 3 '(:op :clauses :ann)) (and (erlang/is_list (maps/get :clauses n)) (clauses-ok? (maps/get :clauses n))))
-        (erlang/== op :try) (and (keys-exactly? n 5 '(:op :body :catch :after :ann)) (node-ok? (maps/get :body n))
-                                 (and (erlang/is_list (maps/get :catch n)) (clauses-ok? (maps/get :catch n)))
+        (ec.core.compare/equivalent? op :do) (and (keys-exactly? n 3 '(:op :stmts :ann)) (ec.core.type/list? (maps/get :stmts n))
+                                (ec.core.compare/not (ec.core.compare/equivalent? (list) (maps/get :stmts n))) (and (ec.core.type/list? (maps/get :stmts n)) (nodes-ok? (maps/get :stmts n))))
+        (ec.core.compare/equivalent? op :case) (and (keys-exactly? n 4 '(:op :subj :clauses :ann)) (node-ok? (maps/get :subj n))
+                                  (and (ec.core.type/list? (maps/get :clauses n)) (clauses-ok? (maps/get :clauses n))))
+        (ec.core.compare/equivalent? op :fn) (and (keys-exactly? n 3 '(:op :clauses :ann)) (and (ec.core.type/list? (maps/get :clauses n)) (clauses-ok? (maps/get :clauses n))))
+        (ec.core.compare/equivalent? op :try) (and (keys-exactly? n 5 '(:op :body :catch :after :ann)) (node-ok? (maps/get :body n))
+                                 (and (ec.core.type/list? (maps/get :catch n)) (clauses-ok? (maps/get :catch n)))
                                  (or (nil? (maps/get :after n)) (node-ok? (maps/get :after n))))
-        (erlang/== op :recv) (and (keys-exactly? n 5 '(:op :clauses :timeout :after :ann))
-                                  (and (erlang/is_list (maps/get :clauses n)) (clauses-ok? (maps/get :clauses n)))
+        (ec.core.compare/equivalent? op :recv) (and (keys-exactly? n 5 '(:op :clauses :timeout :after :ann))
+                                  (and (ec.core.type/list? (maps/get :clauses n)) (clauses-ok? (maps/get :clauses n)))
                                   (if (nil? (maps/get :timeout n))
                                     (nil? (maps/get :after n))
                                     (and (node-ok? (maps/get :timeout n)) (node-ok? (maps/get :after n)))))
-        (erlang/== op :tuple) (and (keys-exactly? n 3 '(:op :elems :ann)) (and (erlang/is_list (maps/get :elems n)) (nodes-ok? (maps/get :elems n))))
-        (erlang/== op :enil) (keys-exactly? n 2 '(:op :ann))
-        (erlang/== op :map) (and (keys-exactly? n 3 '(:op :pairs :ann)) (and (erlang/is_list (maps/get :pairs n)) (nn-pairs-ok? (maps/get :pairs n))))
-        (erlang/== op :cons) (and (keys-exactly? n 4 '(:op :head :tail :ann)) (node-ok? (maps/get :head n))
+        (ec.core.compare/equivalent? op :tuple) (and (keys-exactly? n 3 '(:op :elems :ann)) (and (ec.core.type/list? (maps/get :elems n)) (nodes-ok? (maps/get :elems n))))
+        (ec.core.compare/equivalent? op :enil) (keys-exactly? n 2 '(:op :ann))
+        (ec.core.compare/equivalent? op :map) (and (keys-exactly? n 3 '(:op :pairs :ann)) (and (ec.core.type/list? (maps/get :pairs n)) (nn-pairs-ok? (maps/get :pairs n))))
+        (ec.core.compare/equivalent? op :cons) (and (keys-exactly? n 4 '(:op :head :tail :ann)) (node-ok? (maps/get :head n))
                                   (node-ok? (maps/get :tail n)))
-        (erlang/== op :struct) (and (keys-exactly? n 4 '(:op :mod :fields :ann)) (erlang/is_atom (maps/get :mod n))
-                                    (and (erlang/is_list (maps/get :fields n)) (nn-pairs-ok? (maps/get :fields n))))
+        (ec.core.compare/equivalent? op :struct) (and (keys-exactly? n 4 '(:op :mod :fields :ann)) (ec.core.type/atom? (maps/get :mod n))
+                                    (and (ec.core.type/list? (maps/get :fields n)) (nn-pairs-ok? (maps/get :fields n))))
         :else false))))
 
 (defn- defn-clause-ok? [cl]
   (and (keys-exactly? cl 6 '(:op :fname :params :guard :body :ann))
-       (erlang/== :defn-clause (maps/get :op cl))
-       (erlang/is_atom (maps/get :fname cl))
-       (erlang/not (erlang/== :module_info (maps/get :fname cl)))
+       (ec.core.compare/equivalent? :defn-clause (maps/get :op cl))
+       (ec.core.type/atom? (maps/get :fname cl))
+       (ec.core.compare/not (ec.core.compare/equivalent? :module_info (maps/get :fname cl)))
        (plain-map? (maps/get :ann cl))
-       (erlang/is_list (maps/get :params cl)) (patterns-ok? (maps/get :params cl))
+       (ec.core.type/list? (maps/get :params cl)) (patterns-ok? (maps/get :params cl))
        (or (nil? (maps/get :guard cl)) (node-ok? (maps/get :guard cl)))
        (node-ok? (maps/get :body cl))))
 
@@ -480,32 +480,32 @@
   "The `{fname, arity}` set of valid definition clauses, or nil at the first
    invalid one."
   [cls acc]
-  (if (erlang/== cls (list)) acc
-    (let [cl (erlang/hd cls)]
+  (if (ec.core.compare/equivalent? cls (list)) acc
+    (let [cl (ec.core.seq/first cls)]
       (if (defn-clause-ok? cl)
-        (clause-set (erlang/tl cls)
-          (maps/put (erlang/list_to_tuple (list (maps/get :fname cl) (erlang/length (maps/get :params cl)))) true acc))
+        (clause-set (ec.core.seq/rest cls)
+          (maps/put (ec.core.tuple/from-list (list (maps/get :fname cl) (ec.core.seq/count (maps/get :params cl)))) true acc))
         nil))))
 
 (defn- exports-ok? [es seen acc]
-  (if (erlang/== es (list)) true
-    (let [e (erlang/hd es)]
-      (if (and (BeamLisp.Ns.Rt/vector? e) (erlang/== 2 (count e))
-               (erlang/is_atom (first e)) (erlang/is_integer (second e)) (erlang/>= (second e) 0)
-               (erlang/not (erlang/== :module_info (first e))))
-        (let [k (erlang/list_to_tuple (list (first e) (second e)))]
-          (and (erlang/is_map_key k seen) (erlang/not (erlang/is_map_key k acc))
-               (exports-ok? (erlang/tl es) seen (maps/put k true acc))))
+  (if (ec.core.compare/equivalent? es (list)) true
+    (let [e (ec.core.seq/first es)]
+      (if (and (BeamLisp.Ns.Rt/vector? e) (ec.core.compare/equivalent? 2 (count e))
+               (ec.core.type/atom? (first e)) (ec.core.type/integer? (second e)) (ec.core.compare/>= (second e) 0)
+               (ec.core.compare/not (ec.core.compare/equivalent? :module_info (first e))))
+        (let [k (ec.core.tuple/from-list (list (first e) (second e)))]
+          (and (ec.core.map/has-key? k seen) (ec.core.compare/not (ec.core.map/has-key? k acc))
+               (exports-ok? (ec.core.seq/rest es) seen (maps/put k true acc))))
         false))))
 
 (defn- attrs-ok? [as acc]
-  (if (erlang/== as (list)) true
-    (let [a (erlang/hd as)]
-      (and (BeamLisp.Ns.Rt/vector? a) (erlang/== 2 (count a))
-           (erlang/is_atom (first a)) (literal-data? (second a))
-           (erlang/not (erlang/is_map_key (first a) {:module true :export true :import true :file true}))
-           (erlang/not (erlang/is_map_key (first a) acc))
-           (attrs-ok? (erlang/tl as) (maps/put (first a) true acc))))))
+  (if (ec.core.compare/equivalent? as (list)) true
+    (let [a (ec.core.seq/first as)]
+      (and (BeamLisp.Ns.Rt/vector? a) (ec.core.compare/equivalent? 2 (count a))
+           (ec.core.type/atom? (first a)) (literal-data? (second a))
+           (ec.core.compare/not (ec.core.map/has-key? (first a) {:module true :export true :import true :file true}))
+           (ec.core.compare/not (ec.core.map/has-key? (first a) acc))
+           (attrs-ok? (ec.core.seq/rest as) (maps/put (first a) true acc))))))
 
 (defn- module-ok?
   "Path-free acceptance of a whole descriptor: true only when the checked walk
@@ -513,10 +513,10 @@
    boot tier runs this while its own vars are still being seeded."
   [m]
   (and (keys-exactly? m 7 '(:op :version :name :clauses :exports :attrs :ann))
-       (erlang/== :module (maps/get :op m)) (erlang/== 1 (maps/get :version m))
-       (erlang/is_atom (maps/get :name m)) (plain-map? (maps/get :ann m))
-       (erlang/is_list (maps/get :clauses m)) (erlang/is_list (maps/get :exports m))
-       (erlang/is_list (maps/get :attrs m))
+       (ec.core.compare/equivalent? :module (maps/get :op m)) (ec.core.compare/equivalent? 1 (maps/get :version m))
+       (ec.core.type/atom? (maps/get :name m)) (plain-map? (maps/get :ann m))
+       (ec.core.type/list? (maps/get :clauses m)) (ec.core.type/list? (maps/get :exports m))
+       (ec.core.type/list? (maps/get :attrs m))
        (let [seen (clause-set (maps/get :clauses m) {})]
          (and (some? seen)
               (exports-ok? (maps/get :exports m) seen {})
@@ -532,14 +532,14 @@
     (boundary-error m nil "$" "descriptor has missing or unknown fields" m))
   (when (not= :module (:op m)) (boundary-error m nil "$.op" "must be :module" (:op m)))
   (when (not= 1 (:version m)) (boundary-error m nil "$.version" "unsupported schema version" (:version m)))
-  (when (not (erlang/is_atom (:name m))) (boundary-error m nil "$.name" "module name must be an atom" (:name m)))
+  (when (not (ec.core.type/atom? (:name m))) (boundary-error m nil "$.name" "module name must be an atom" (:name m)))
   (validate-ann! m nil "$.ann" (:ann m))
   (let [seen (atom {})]
     (validate-seq! m nil "$.clauses" (:clauses m)
       (fn [cl path]
         (when (not (exact-keys? cl [:op :fname :params :guard :body :ann])) (boundary-error m nil path "definition fields must be :op/:fname/:params/:guard/:body/:ann" cl))
         (when (not= :defn-clause (:op cl)) (boundary-error m nil (str path ".op") "must be :defn-clause" (:op cl)))
-        (when (not (erlang/is_atom (:fname cl))) (boundary-error m nil (str path ".fname") "function name must be an atom" (:fname cl)))
+        (when (not (ec.core.type/atom? (:fname cl))) (boundary-error m nil (str path ".fname") "function name must be an atom" (:fname cl)))
         (validate-ann! m nil (str path ".ann") (:ann cl))
         (let [arity (count (:params cl)) f [(:fname cl) arity]]
           (when (= :module_info (:fname cl)) (boundary-error m f (str path ".fname") "reserved compiler function" (:fname cl)))
@@ -550,7 +550,7 @@
     (let [exports-seen (atom {})]
       (validate-seq! m nil "$.exports" (:exports m)
         (fn [e path]
-          (when (or (not (BeamLisp.Ns.Rt/vector? e)) (not= 2 (count e)) (not (erlang/is_atom (first e))) (not (erlang/is_integer (second e))) (neg? (second e))) (boundary-error m nil path "export must be [atom nonnegative-integer]" e))
+          (when (or (not (BeamLisp.Ns.Rt/vector? e)) (not= 2 (count e)) (not (ec.core.type/atom? (first e))) (not (ec.core.type/integer? (second e))) (neg? (second e))) (boundary-error m nil path "export must be [atom nonnegative-integer]" e))
           (let [f [(first e) (second e)]]
             (when (= :module_info (first e)) (boundary-error m f path "reserved compiler export" e))
             (when (get @exports-seen f) (boundary-error m f path "duplicate export" e))
@@ -559,7 +559,7 @@
     (let [attrs-seen (atom {}) reserved {:module true :export true :import true :file true}]
       (validate-seq! m nil "$.attrs" (:attrs m)
         (fn [a path]
-          (when (or (not (BeamLisp.Ns.Rt/vector? a)) (not= 2 (count a)) (not (erlang/is_atom (first a))) (not (literal-data? (second a)))) (boundary-error m nil path "attribute must be [atom Core-literal-compatible-value]" a))
+          (when (or (not (BeamLisp.Ns.Rt/vector? a)) (not= 2 (count a)) (not (ec.core.type/atom? (first a))) (not (literal-data? (second a)))) (boundary-error m nil path "attribute must be [atom Core-literal-compatible-value]" a))
           (when (get reserved (first a)) (boundary-error m nil path "reserved compiler attribute" (first a)))
           (when (get @attrs-seen (first a)) (boundary-error m nil path "duplicate attribute" (first a)))
           (swap! attrs-seen assoc (first a) true))))
@@ -570,7 +570,7 @@
     (and (map? x) (or (= :lit (:op x)) (= :plit (:pop x)))) x
     (map? x) (Enum/reduce (maps/keys x) {} (fn [k out] (assoc out k (normalize-grammar (get x k)))))
     (BeamLisp.Ns.Rt/vector? x) (to-list (BeamLisp.CompilerData/eager_map (fn [value] (normalize-grammar value)) (to-list x)))
-    (erlang/is_list x) (to-list (BeamLisp.CompilerData/eager_map (fn [value] (normalize-grammar value)) x))
+    (ec.core.type/list? x) (to-list (BeamLisp.CompilerData/eager_map (fn [value] (normalize-grammar value)) x))
     :else x))
 
 ;; Unit linkage rewrites executable operands, including map-pattern keys.
@@ -804,13 +804,13 @@
  (when-not (and (map? (:arity entry)) (exact-keys? (:arity entry) [:kind :count])
                 (contains? #{:fixed :variadic} (:kind (:arity entry)))
                 (int? (:count (:arity entry)))
-                (erlang/>= (:count (:arity entry)) 0)
-                (erlang/=< (:count (:arity entry)) 255))
+                (ec.core.compare/>= (:count (:arity entry)) 0)
+                (ec.core.compare/<= (:count (:arity entry)) 255))
   (entry-error :arity))
  (when-not (and (map? (:span entry)) (literal-data? (:span entry))) (entry-error :span))
  (when-not (or (= true (:dependencies-complete entry)) (= false (:dependencies-complete entry)))
   (entry-error :dependencies-complete))
- (when-not (erlang/is_list (:edges entry)) (entry-error :edges))
+ (when-not (ec.core.type/list? (:edges entry)) (entry-error :edges))
  (Enum/each (:edges entry) (fn [edge]
   (when-not (and (map? edge) (exact-keys? edge [:kind :target :evidence :span])
                  (contains? (execution-edge-kinds) (:kind edge))
@@ -846,7 +846,7 @@
          (dependency-edge node :callable-argument nil
            [:anf :invoke (:op (:callee invocation))]))
    (= :remote op)
-   (if (and (erlang/is_atom (:mod node)) (erlang/is_atom (:fun node)))
+   (if (and (ec.core.type/atom? (:mod node)) (ec.core.type/atom? (:fun node)))
     (list (dependency-edge node :direct-call
             (tuple :mfa (:mod node) (:fun node) (count (:args node))) [:anf :remote]))
     (list (dependency-edge node :direct-call nil [:anf :dynamic-remote])))
@@ -887,10 +887,10 @@
            (inc nodes) (and complete (Enum/all? found #(some? (:target %)))))))))
 
 (defn- emitted-entry-key [entry]
- (when-not (and (tuple? entry) (= 5 (erlang/tuple_size entry))
+ (when-not (and (tuple? entry) (= 5 (ec.core.tuple/size entry))
                 (contains? #{:fixed :variadic} (elem entry 0))
-                (int? (elem entry 1)) (erlang/>= (elem entry 1) 0) (erlang/=< (elem entry 1) 255)
-                (erlang/is_atom (elem entry 2)) (erlang/is_atom (elem entry 4))
+                (int? (elem entry 1)) (ec.core.compare/>= (elem entry 1) 0) (ec.core.compare/<= (elem entry 1) 255)
+                (ec.core.type/atom? (elem entry 2)) (ec.core.type/atom? (elem entry 4))
                 (map? (elem entry 3)) (= :defn-clause (:op (elem entry 3)))
                 (= (elem entry 2) (:fname (elem entry 3)))
                 (= (+ (elem entry 1) (if (= :variadic (elem entry 0)) 1 0))
@@ -911,7 +911,7 @@
    (fn [id]
     (let [clauses (get groups id) entry (first clauses)
           body (elem entry 4) md5 (get body-hashes body)
-          _ (when-not (and (erlang/is_binary md5) (= 16 (erlang/byte_size md5)))
+          _ (when-not (and (ec.core.type/binary? md5) (= 16 (ec.str/byte-size md5)))
               (entry-error :body-md5))
           roots (BeamLisp.CompilerData/eager_mapcat
                   (fn [e]
@@ -921,7 +921,7 @@
                      (list (:body clause))))) clauses)
           dependencies (execution-dependencies roots)]
      (execution-entry
-      {:id id :definition (erlang/iolist_to_binary (list ns "/" name)) :body-identity (tuple body md5)
+      {:id id :definition (ec.data.bytes/from-iolist (list ns "/" name)) :body-identity (tuple body md5)
        :kind :source :arity {:kind (elem entry 0) :count (elem entry 1)}
        :span (execution-span (elem entry 3)) :edges (:edges dependencies)
        :dependencies-complete (:complete dependencies)})))
@@ -937,4 +937,4 @@
  (let [canonical (finite-map (fn [clause] (normalize-grammar clause)) clauses)
        groups (Enum/group_by canonical (fn [clause] (tuple (:fname clause) (count (:params clause)))))]
   (Enum/reduce (maps/keys groups) {} (fn [key out]
-            (assoc out key (crypto/hash :sha256 (erlang/term_to_binary (get groups key) (list :deterministic))))))))
+            (assoc out key (crypto/hash :sha256 (ec.data.bytes/term-encode (get groups key) (list :deterministic))))))))

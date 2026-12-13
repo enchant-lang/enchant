@@ -41,7 +41,7 @@
 (ns split.web
   (:require [web] [bl.json] [split.core :as core] [split.wire :as wire] [split.log :as slog]))
 
-(def ^:private Conn (erlang/binary_to_atom "Elixir.Plug.Conn"))
+(def ^:private Conn (ec.data.convert/string-to-atom "Elixir.Plug.Conn"))
 
 (def max-body 4096)
 (def authority-timeout-ms 4000)
@@ -52,7 +52,7 @@
 
 ; ── small validators (closed character classes; no regex engine needed) ────────
 
-(defn- chars-in? [s ok?] (every? ok? (erlang/binary_to_list s)))
+(defn- chars-in? [s ok?] (every? ok? (ec.data.bytes/to-list s)))
 (defn- lower? [c] (and (<= 97 c) (<= c 122)))
 (defn- digit? [c] (and (<= 48 c) (<= c 57)))
 (defn- alnum-lower? [c] (or (lower? c) (digit? c)))
@@ -100,7 +100,7 @@
       (nil? t) (bad "unknown wire type")
       (= t :bool) (if (boolean? v) v (bad "expected a boolean"))
       (= t :exact) (cond (and (int? v) (<= (- safe-max) v) (<= v safe-max)) v
-                         (exact-digits? v) (erlang/binary_to_integer v)
+                         (exact-digits? v) (ec.data.convert/parse-integer v)
                          :else (bad "expected an exact integer"))
       (not (vector? t)) (bad "malformed contract type")
       (and (contains? #{:list :record} (first t)) (<= max-depth depth)) (bad "nested too deep")
@@ -143,9 +143,9 @@
 
 ; ── sessions: an HMAC-signed random id in a cookie ──────────────────────────────
 
-(def ^:private Base (erlang/binary_to_atom "Elixir.Base"))
+(def ^:private Base (ec.data.convert/string-to-atom "Elixir.Base"))
 
-(defn- b64url [bin] (erlang/apply Base :url_encode64 (list bin (list (tuple :padding false)))))
+(defn- b64url [bin] (ec.runtime.invoke/apply Base :url_encode64 (list bin (list (tuple :padding false)))))
 
 (defn cookie-mac
   "The session MAC: HMAC-SHA256 of the id, base64url without padding (43 chars)."
@@ -184,15 +184,15 @@
     [:open pid who ip]
       (let [mine (count (filter (fn [s] (= ip (:ip s))) (vals (:streams st))))]
         (if (or (<= streams-total (count (:streams st))) (<= streams-per-client mine))
-          (do (erlang/send pid [:split/refused :too-many-streams]) (hub-loop auth st))
-          (do (erlang/monitor :process pid)
-              (erlang/send pid [:split/opened])
+          (do (ec.runtime.process/send pid [:split/refused :too-many-streams]) (hub-loop auth st))
+          (do (ec.runtime.process/watch :process pid)
+              (ec.runtime.process/send pid [:split/opened])
               (let [st2 (assoc-in st [:streams pid] {:who who :ip ip})]
-                (erlang/send (erlang/self) [:presence-changed])
+                (ec.runtime.process/send (ec.runtime.process/self) [:presence-changed])
                 (hub-loop auth st2)))))
     [:DOWN _ _ pid _]
       (if (contains? (:streams st) pid)
-        (do (erlang/send (erlang/self) [:presence-changed])
+        (do (ec.runtime.process/send (ec.runtime.process/self) [:presence-changed])
             (hub-loop auth (update st :streams dissoc pid)))
         (hub-loop auth st))
     [:presence-changed]
@@ -200,15 +200,15 @@
         (let [users (vec (sort (distinct (filter some? (map :who (vals (:streams st)))))))
               people (core/call auth [:people {:users users}] :split/people authority-timeout-ms)
               line (sse-line "presence" {:people (if (vector? people) people [])})]
-          (doseq [pid (keys (:streams st))] (erlang/send pid [:split/line line]))
+          (doseq [pid (keys (:streams st))] (ec.runtime.process/send pid [:split/line line]))
           (hub-loop auth (assoc st :presence line)))
         (hub-loop auth st))
     [:split/snapshot v]
       (let [line (sse-line "snapshot" (assoc (dissoc v :request :tab) :by (:tab v)))]
-        (doseq [pid (keys (:streams st))] (erlang/send pid [:split/line line]))
+        (doseq [pid (keys (:streams st))] (ec.runtime.process/send pid [:split/line line]))
         (hub-loop auth st))
     [:presence-line from]
-      (do (erlang/send from [:split/presence-line (:presence st)]) (hub-loop auth st))))
+      (do (ec.runtime.process/send from [:split/presence-line (:presence st)]) (hub-loop auth st))))
 
 ; ── static files: the browser half ─────────────────────────────────────────────
 
@@ -247,7 +247,7 @@
                             :commit! (if (nil? log) nil (fn [commit] (slog/append! log commit)))})
         hub (spawn (fn [] (hub-loop auth {:streams {} :people? (some? (core/roster a))
                                            :presence (sse-line "presence" {:people []})})))]
-    (erlang/send auth [:subscribe hub])
+    (ec.runtime.process/send auth [:subscribe hub])
     {:app a :stem (:stem opts) :auth auth :hub hub :log log :secret (:secret opts) :replayed (count replay)
      :statics (statics (:research opts) (:stem opts))
      :sessions (atom {}) :next-request (atom 0)}))
@@ -280,17 +280,17 @@
   (let [ct (first (String/split (String/downcase (or (web/req-header conn "content-type") "")) ";"))]
     (if (not (= "application/json" (String/trim ct)))
       [:bad 415 :content-type-refused conn]
-      (let [r (erlang/apply Conn :read_body (list conn (list (tuple :length max-body) (tuple :read_length max-body))))
-            tag (erlang/element 1 r)]
+      (let [r (ec.runtime.invoke/apply Conn :read_body (list conn (list (tuple :length max-body) (tuple :read_length max-body))))
+            tag (ec.core.tuple/element-at-1 1 r)]
         (cond
-          (= tag :more) [:bad 413 :oversized-body (erlang/element 3 r)]
+          (= tag :more) [:bad 413 :oversized-body (ec.core.tuple/element-at-1 3 r)]
           (not (= tag :ok)) [:bad 400 :malformed-json conn]
           ; bl.json's native decoder reads an object whose key is serde's
           ; private number token as a NUMBER; a browser never sends that key,
           ; so a body containing it is refused rather than reshaped
-          (String/contains? (erlang/element 2 r) "$serde_json::private::Number") [:bad 400 :malformed-json (erlang/element 3 r)]
-          :else (let [c2 (erlang/element 3 r)
-                      j (try (bl.json/decode (erlang/element 2 r)) (catch _ ::bad))]
+          (String/contains? (ec.core.tuple/element-at-1 2 r) "$serde_json::private::Number") [:bad 400 :malformed-json (ec.core.tuple/element-at-1 3 r)]
+          :else (let [c2 (ec.core.tuple/element-at-1 3 r)
+                      j (try (bl.json/decode (ec.core.tuple/element-at-1 2 r)) (catch _ ::bad))]
                   (if (= j ::bad) [:bad 400 :malformed-json c2] [:ok j c2])))))))
 
 (defn- session-of [m conn]
@@ -299,7 +299,7 @@
           s (when sid (get @(:sessions m) sid))]
       (cond
         (nil? s) nil
-        (< session-ttl-s (- (erlang/system_time :second) (:created s))) (do (swap! (:sessions m) dissoc sid) nil)
+        (< session-ttl-s (- (ec.core.time/system-time :second) (:created s))) (do (swap! (:sessions m) dissoc sid) nil)
         :else (assoc s :sid sid)))))
 
 (defn- current [m] (core/call (:auth m) [:current] :split/current authority-timeout-ms))
@@ -358,19 +358,19 @@
   [conn hub-ref]
   (receive
     [:split/line line]
-      (let [r (erlang/apply Conn :chunk (list conn line))]
-        (if (= :ok (erlang/element 1 r)) (stream-loop (erlang/element 2 r) hub-ref) conn))
+      (let [r (ec.runtime.invoke/apply Conn :chunk (list conn line))]
+        (if (= :ok (ec.core.tuple/element-at-1 1 r)) (stream-loop (ec.core.tuple/element-at-1 2 r) hub-ref) conn))
     [:DOWN r _ _ _] :when (= r hub-ref) conn
     (after heartbeat-ms
       (let [r (web/sse-comment conn)] (if (:ok r) (stream-loop (:ok r) hub-ref) conn)))))
 
-(defn- client-ip [conn] (erlang/map_get :remote_ip conn))
+(defn- client-ip [conn] (ec.core.map/lookup :remote_ip conn))
 
 (defn handle-events [m conn]
   (let [a (:app m)
         session (session-of m conn)
         who (if (nil? session) nil (:user session))]
-    (erlang/send (:hub m) [:open (erlang/self) who (client-ip conn)])
+    (ec.runtime.process/send (:hub m) [:open (ec.runtime.process/self) who (client-ip conn)])
     (receive
       [:split/refused why] (send-json conn 503 {:ok false :reason why})
       [:split/opened]
@@ -384,9 +384,9 @@
                                  {}))
                   s (-> conn no-store (web/resp-header "content-type" "text/event-stream; charset=utf-8")
                         (web/resp-header "connection" "keep-alive"))
-                  s (erlang/apply Conn :send_chunked (list s 200))
-                  r (erlang/apply Conn :chunk (list s (sse-line "hello" hello)))]
-              (stream-loop (erlang/element 2 r) (erlang/monitor :process (:hub m))))))
+                  s (ec.runtime.invoke/apply Conn :send_chunked (list s 200))
+                  r (ec.runtime.invoke/apply Conn :chunk (list s (sse-line "hello" hello)))]
+              (stream-loop (ec.core.tuple/element-at-1 2 r) (ec.runtime.process/watch :process (:hub m))))))
       (after authority-timeout-ms (unavailable conn)))))
 
 (defn handle-login [m conn port]
@@ -408,7 +408,7 @@
                 (not (map? p)) (send-json conn 403 {:ok false :reason :unknown-person})
                 :else
                   (let [sid (b64url (crypto/strong_rand_bytes 18))]
-                    (swap! (:sessions m) assoc sid {:user (:id p) :created (erlang/system_time :second)})
+                    (swap! (:sessions m) assoc sid {:user (:id p) :created (ec.core.time/system-time :second)})
                     (send-json (set-session-cookie conn (:cookie-path m) (cookie-value (:secret m) sid) session-ttl-s)
                                200 {:ok true :person p})))))))))
 
@@ -431,10 +431,10 @@
 (defn handle-peek [m conn]
   (if (= 0 (core/history-size (:app m)))
     (send-json conn 404 {:ok false :reason :not-found})
-    (let [raw (get (erlang/apply (erlang/binary_to_atom "Elixir.URI") :decode_query (list (web/query conn))) "revision")]
+    (let [raw (get (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.URI") :decode_query (list (web/query conn))) "revision")]
       (if (not (and (string? raw) (<= 1 (count raw)) (<= (count raw) 9) (chars-in? raw digit?)))
         (send-json conn 400 {:ok false :reason :malformed-revision})
-        (let [k (erlang/binary_to_integer raw)
+        (let [k (ec.data.convert/parse-integer raw)
               p (core/call (:auth m) [:peek {:revision k}] :split/peek authority-timeout-ms)]
           (if (map? p) (send-json conn 200 p) (unavailable conn)))))))
 
@@ -489,7 +489,7 @@
    at the root."
   [mounts index port]
   (fn [conn]
-    (let [raw (erlang/map_get :request_path conn)]
+    (let [raw (ec.core.map/lookup :request_path conn)]
       (cond
         (unsafe-path? raw) (send-json conn 404 {:ok false :reason :not-found})
         (not (host-ok? conn port)) (send-json conn 403 {:ok false :reason :host-refused})

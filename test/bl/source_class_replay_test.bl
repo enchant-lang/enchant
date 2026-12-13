@@ -11,7 +11,7 @@
 (defn- replay [descriptor digest]
  (a/remote :Elixir.BeamLisp.Record :replay_declaration! (list (a/lit descriptor) (a/lit digest))))
 (defn- fixture [action]
- (let [namespace (str "source.replay.n" (erlang/unique_integer (list :positive)))
+ (let [namespace (str "source.replay.n" (ec.runtime.system/unique-id (list :positive)))
        descriptor (BeamLisp.Record/declaration_descriptor namespace "Handle" :deftype (list "payload"))
        module (:name descriptor) beam (BeamLisp.Emit/compile_descriptor descriptor)
        expected (elem (elem (beam_lib/md5 (second beam)) 1) 1)]
@@ -56,7 +56,7 @@
                                   [descriptor "wrong" expected schema]
                                   [descriptor expected nil schema]
                                   [(assoc descriptor :foreign true) expected expected schema]
-                                  [descriptor expected expected (erlang/setelement 5 schema (list "different"))]]]
+                                  [descriptor expected expected (ec.core.tuple/replace-at-1 5 schema (list "different"))]]]
    (is (= :source_class_initializer_mismatch
           (reason #(BeamLisp.Env/source_class_replay_identity! d expected md5 schema)))))
   (is (nil? (BeamLisp.Record/info (:name descriptor)))))))

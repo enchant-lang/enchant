@@ -51,27 +51,27 @@
    (finally (work/stop! owner)))))
 
 (deftest creator-death-retracts-private-owner-and-worker
- (let [recipient (erlang/self)
+ (let [recipient (ec.runtime.process/self)
        creator (spawn (fn []
          (let [owner (work/start!)]
           (work/submit! owner {} (fn [_]
-            (erlang/send recipient [:worker (erlang/self)]) (receive :never :ok)))
-          (erlang/send recipient [:owner owner])
+            (ec.runtime.process/send recipient [:worker (ec.runtime.process/self)]) (receive :never :ok)))
+          (ec.runtime.process/send recipient [:owner owner])
           (receive :finish :ok))))
        worker (receive [:worker p] p (after 2000 nil))
        owner (receive [:owner p] p (after 2000 nil))]
   (is (not (nil? worker))) (is (not (nil? owner)))
-  (erlang/send creator :finish)
+  (ec.runtime.process/send creator :finish)
   (is (wait-for (fn [] (not (Process/alive? owner)))))
   (is (wait-for (fn [] (not (Process/alive? worker)))))))
 
 (deftest private-workers-inherit-realm-membership-and-retract-on-stop
- (let [realm (str "private-work-" (erlang/unique_integer (list :positive)))
-       recipient (erlang/self)
+ (let [realm (str "private-work-" (ec.runtime.system/unique-id (list :positive)))
+       recipient (ec.runtime.process/self)
        controller (scope/with-vm realm (fn [] (work/start!)))]
   (try
    (work/submit! controller {} (fn [_]
-     (erlang/send recipient [:scope (scope/current)]) (receive :never :ok)))
+     (ec.runtime.process/send recipient [:scope (scope/current)]) (receive :never :ok)))
    (is (= realm (receive [:scope observed] observed (after 2000 nil))))
    (is (wait-for (fn [] (= 2 (count (owner/members realm))))))
    (finally (work/stop! controller)))
@@ -81,27 +81,27 @@
  (let [controller (work/start!) called (atom false)
        producer (atom nil) suspended (atom true)]
   (try
-   (erlang/apply :sys :suspend (list controller))
+   (ec.runtime.invoke/apply :sys :suspend (list controller))
    (reset! producer (spawn #(work/submit! controller {} (fn [_] (reset! called true)))))
    ;; Suspend the actual receiver so the queued offer is observable before
    ;; its acceptance turn. No fabricated receipt or sleep-based race fixture.
    (is (wait-for (fn []
          (some (fn [envelope]
-                 (and (tuple? envelope) (= 3 (erlang/tuple_size envelope))
+                 (and (tuple? envelope) (= 3 (ec.core.tuple/size envelope))
                       (= :"$gen_call" (elem envelope 0))
                       (= :submit (first (elem envelope 2)))))
                (elem (Process/info controller :messages) 1)))))
    (let [source @producer monitor (Process/monitor source)]
-    (erlang/exit source :kill)
+    (ec.runtime.process/exit source :kill)
     (is (receive [:DOWN seen :process pid _] :when (and (= seen monitor) (= pid source)) true
           (after 5000 false))))
-   (erlang/apply :sys :resume (list controller))
+   (ec.runtime.invoke/apply :sys :resume (list controller))
    (reset! suspended false)
    ;; This call follows the queued submit in the receiver's mailbox.
    (is (= [] (work/snapshot controller)))
    (is (= false @called))
    (is (Process/alive? controller))
    (finally
-    (when @suspended (erlang/apply :sys :resume (list controller)))
-    (when (and @producer (Process/alive? @producer)) (erlang/exit @producer :kill))
+    (when @suspended (ec.runtime.invoke/apply :sys :resume (list controller)))
+    (when (and @producer (Process/alive? @producer)) (ec.runtime.process/exit @producer :kill))
     (work/stop! controller)))))

@@ -29,7 +29,7 @@
 (defn- fresh-ns
   "A uniquely-named ns per test run so repeated runs don't collide."
   []
-  (str "pe.src" (erlang/unique_integer (list :positive))))
+  (str "pe.src" (ec.runtime.system/unique-id (list :positive))))
 
 (defn- ev [src]
   (env/eval src))
@@ -98,13 +98,13 @@
               (let [pv (ev (str "(ns _p (:require [" n " :as p]))\n"
                                 "(erlang/term_to_binary p/tenant)"))
                     token (env/capture)
-                    me (erlang/self)]
+                    me (ec.runtime.process/self)]
                 (spawn
                   (fn []
                     (env/bind token)
                     (let [wv (ev (str "(ns _w (:require [" n " :as p]))\n"
                                       "(erlang/term_to_binary p/tenant)"))]
-                      (erlang/send me [:worker wv]))))
+                      (ec.runtime.process/send me [:worker wv]))))
                 (let [wv (receive
                            [:worker w] w
                            (after 5000 :timeout))]
@@ -186,7 +186,7 @@
 ; ── cycle detection ─────────────────────────────────────────────────────────
 
 (deftest a-per-env-init-that-reads-itself-raises-a-deterministic-cycle-error
-  (let [n (str "pe.cyc" (erlang/unique_integer (list :positive)))]
+  (let [n (str "pe.cyc" (ec.runtime.system/unique-id (list :positive)))]
     ; `a`'s initializer reads `a` — a per-env self-cycle. Must raise, not hang.
     (ev-global (str "(ns " n ") (def ^:per-env a (deref a))"))
 
@@ -208,7 +208,7 @@
 
 (def aot-out
   (str (System/tmp_dir!) "/bl_per_env_def_aot_"
-       (erlang/unique_integer (list :positive))))
+       (ec.runtime.system/unique-id (list :positive))))
 
 (def aot-manifest (str aot-out "/compile.beam_lisp"))
 

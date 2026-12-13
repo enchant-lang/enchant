@@ -11,7 +11,7 @@
 (defn- spec [graph]
  (g/with! graph #(ev/prepare-spec (g/invoke! graph "starter.business/spec" [(:digest graph)]))))
 (deftest framework-adoption-preserves-authenticated-source-starter-and-not-mutable-ancestry
- (let [graph (graph "framework-starter-preservation") pid (atom nil) parent (erlang/self)]
+ (let [graph (graph "framework-starter-preservation") pid (atom nil) parent (ec.runtime.process/self)]
   (try
    (g/with! graph #(state/bind! {}))
    (reset! pid (g/with! graph #(ev/start! (spec graph) 0 {:managed true})))
@@ -20,14 +20,14 @@
     (is (= (:digest graph) (:origin-generation native)))
     (is (= parent (:creator receipt))) (is (= @pid (:child receipt)))
     (is (= (:module native) (:module receipt)))
-    (is (erlang/is_reference (:attempt receipt))) (is (erlang/is_reference (:ticket receipt)))
+    (is (ec.runtime.process/ref? (:attempt receipt))) (is (ec.runtime.process/ref? (:ticket receipt)))
     ;; Runtime state replacement is trusted fixture control; it mutates only
     ;; the child-owned OTP ancestry field, never native owner/index evidence.
-    (erlang/apply :sys :replace_state
+    (ec.runtime.invoke/apply :sys :replace_state
       (list @pid (fn [st] (Process/put :"$ancestors" (list :pretend-parent)) st)))
     (is (= native (framework/owner-evidence @pid)))
     (let [module (:module native)
-          observed (erlang/apply :sys :replace_state
+          observed (ec.runtime.invoke/apply :sys :replace_state
                      (list @pid (fn [st] (assoc st :test-init-active
                                            (BeamLisp.Env/server_initializing? module)))))]
      (is (= false (:test-init-active observed))))
@@ -35,26 +35,26 @@
     (is (= "serving" (ev/request! @pid 1 "serving"))))
    (finally (when (and @pid (Process/alive? @pid)) (GenServer/stop @pid)) (g/retire! graph)))))
 (deftest honest-peer-starter-cannot-be-relabelled-by-the-childs-ancestor-field
- (let [graph (graph "framework-peer-starter") parent (erlang/self) ticket (erlang/make_ref)
+ (let [graph (graph "framework-peer-starter") parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        peer (atom nil) pid (atom nil)]
   (try
    (g/with! graph #(state/bind! {}))
    (reset! peer (spawn (fn []
                   (let [child (g/with! graph #(ev/start! (spec graph) 0 {:managed true}))]
-                   (erlang/send parent [:peer-created ticket child])
+                   (ec.runtime.process/send parent [:peer-created ticket child])
                    (receive :finish-peer :done)))))
    (reset! pid (receive [:peer-created seen child] :when (= seen ticket) child
                  (after 15000 (throw :peer-start-timeout))))
    (let [before (framework/owner-evidence @pid)]
     (is (= @peer (get-in before [:starter :creator])))
     (is (not= parent (get-in before [:starter :creator])))
-    (erlang/apply :sys :replace_state
+    (ec.runtime.invoke/apply :sys :replace_state
       (list @pid (fn [st] (Process/put :"$ancestors" (list parent)) st)))
     (is (= before (framework/owner-evidence @pid)))
     (is (= @peer (get-in (framework/owner-evidence @pid) [:starter :creator])))
     (is (= "peer remains live" (ev/request! @pid 1 "peer remains live"))))
    (finally (when (and @pid (Process/alive? @pid)) (GenServer/stop @pid))
-            (when @peer (erlang/send @peer :finish-peer)) (g/retire! graph)))))
+            (when @peer (ec.runtime.process/send @peer :finish-peer)) (g/retire! graph)))))
 (def HELD
  "(ns starter.business)
   (defn accepts [value] (erlang/is_binary value))
@@ -71,23 +71,23 @@
          :else (do (Process/sleep 5) (recur (dec left)))))))
 (deftest copied-init-selector-and-repeated-install-cannot-reopen-completed-native-init
  (let [application "framework-init-selector" graph (g/prepare! {:application-id application :native-modules #{"erlang"}
-       :sources {"starter.business" HELD}}) parent (erlang/self) ticket (erlang/make_ref)
+       :sources {"starter.business" HELD}}) parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
        creator (atom nil) pid (atom nil)]
   (try
    (g/with! graph #(state/bind! {}))
    (reset! creator (spawn (fn []
                      (let [child (g/with! graph #(ev/start! (spec graph) 0 {:managed true}))]
-                      (erlang/send parent [:init-returned ticket child])))))
+                      (ec.runtime.process/send parent [:init-returned ticket child])))))
    (reset! pid (wait-owner application))
    (let [dictionary (elem (Process/info @pid :dictionary) 1)
          selector (Keyword/get dictionary :bl_server_init_gate)]
-    (is (map? selector)) (is (erlang/is_reference (:ticket selector)))
+    (is (map? selector)) (is (ec.runtime.process/ref? (:ticket selector)))
     (is (= @pid (:child selector)))
-    (erlang/send @pid :release-init)
+    (ec.runtime.process/send @pid :release-init)
     (is (= @pid (receive [:init-returned seen child] :when (= seen ticket) child
                        (after 15000 :missing))))
     (let [native (BeamLisp.Env/framework_owner_evidence @pid) module (:module native) lease (:lease native)
-          result (erlang/apply :sys :replace_state
+          result (ec.runtime.invoke/apply :sys :replace_state
                    (list @pid (fn [st]
                     (Process/put :bl_server_init_gate selector)
                     (let [active (BeamLisp.Env/server_initializing? module)
@@ -98,7 +98,7 @@
      (is (= :refused (:test-reset-init result)))
      (is (= false (contains? (BeamLisp.Env/capture) :bl_server_init_gate)))))
    (finally
-    (when @pid (erlang/send @pid :release-init))
+    (when @pid (ec.runtime.process/send @pid :release-init))
     (when (and @pid (Process/alive? @pid)) (GenServer/stop @pid))
     (g/retire! graph)))))
 (def REPLAY
@@ -114,14 +114,14 @@
        pid (g/invoke! graph "starter.replay/start-owner" [])]
   (try
    (let [selector (:saved-gate (GenServer/call pid :read)) native (g/owner-evidence pid) module (:module native)
-         result (erlang/apply :sys :replace_state
+         result (ec.runtime.invoke/apply :sys :replace_state
           (list pid (fn [st]
             (let [before [(Process/get :bl_server_execution_extent) (Process/get :bl_executing_code_lease)
                           (Process/get :bl_executing_generation)]
                   _ (Process/put :bl_server_init_gate selector)
                   active (BeamLisp.Env/server_initializing? module)
                   replay (try (BeamLisp.Env/with_server_execution! module :init
-                                (erlang/make_fun module :__bl_contract__ 0)) :allowed
+                                (ec.runtime.invoke/capture module :__bl_contract__ 0)) :allowed
                             (catch _ :refused))
                   after [(Process/get :bl_server_execution_extent) (Process/get :bl_executing_code_lease)
                          (Process/get :bl_executing_generation)]]

@@ -2,20 +2,20 @@
                                 [reload.generation :as generation]))
 
 (defn- await [pred]
- (let [until (+ (erlang/monotonic_time :millisecond) 5000)]
+ (let [until (+ (ec.core.time/monotonic-time :millisecond) 5000)]
   (loop []
    (cond (pred) true
-         (> (erlang/monotonic_time :millisecond) until) false
+         (> (ec.core.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (defn- forged-reply [expected]
- (let [me (erlang/self)]
+ (let [me (ec.runtime.process/self)]
   (receive [ticket sender :disposed]
     :when (and (= ticket expected) (= sender me)) :forged
     (after 0 :missing))))
 
 (deftest explicit-cleanup-is-synchronous-and-idempotent
- (let [calls (atom 0) handle (lifetime/register! (erlang/self) #(swap! calls inc))]
+ (let [calls (atom 0) handle (lifetime/register! (ec.runtime.process/self) #(swap! calls inc))]
   (is (Process/alive? (:pid handle)))
   (is (= 0 @calls))
   (is (= :released (lifetime/release! handle)))
@@ -25,10 +25,10 @@
   (is (= 1 @calls))))
 
 (deftest owner-kill-runs-cleanup-without-a-finally-or-sweep
- (let [parent (erlang/self) calls (atom 0)
+ (let [parent (ec.runtime.process/self) calls (atom 0)
        owner (spawn (fn []
-                      (let [handle (lifetime/register! (erlang/self) #(swap! calls inc))]
-                        (erlang/send parent [:armed handle])
+                      (let [handle (lifetime/register! (ec.runtime.process/self) #(swap! calls inc))]
+                        (ec.runtime.process/send parent [:armed handle])
                         (receive :never nil))))
        handle (receive [:armed h] h (after 5000 nil))]
   (try
@@ -49,24 +49,24 @@
    (is (= :released (lifetime/release! handle))))))
 
 (deftest cleanup-errors-are-reported
- (let [handle (lifetime/register! (erlang/self)
+ (let [handle (lifetime/register! (ec.runtime.process/self)
                 #(throw (ex-info "synthetic cleanup failure" {:kind :synthetic-cleanup})))]
   (is (= :synthetic-cleanup
        (try (lifetime/release! handle) nil (catch e (:kind (ex-data e))))))))
 
 (deftest forged-reply-does-not-dispose-an-active-registration
- (let [calls (atom 0) handle (lifetime/register! (erlang/self) #(swap! calls inc))]
-  (erlang/send (erlang/self) [(:ticket handle) (erlang/self) :disposed])
+ (let [calls (atom 0) handle (lifetime/register! (ec.runtime.process/self) #(swap! calls inc))]
+  (ec.runtime.process/send (ec.runtime.process/self) [(:ticket handle) (ec.runtime.process/self) :disposed])
   (is (= :released (lifetime/release! handle)))
   (is (= 1 @calls))
   (is (= :forged (forged-reply (:ticket handle))))))
 
 (deftest concurrent-release-and-owner-exit-run-cleanup-once
- (let [parent (erlang/self) calls (atom 0)
+ (let [parent (ec.runtime.process/self) calls (atom 0)
        owner (spawn (fn [] (receive :never nil)))
        handle (lifetime/register! owner #(swap! calls inc))]
   (doseq [_ (range 8)]
-   (spawn (fn [] (erlang/send parent [:disposed (lifetime/release! handle)]))))
+   (spawn (fn [] (ec.runtime.process/send parent [:disposed (lifetime/release! handle)]))))
   (Process/exit owner :kill)
   (doseq [_ (range 8)]
    (is (= :released (receive [:disposed result] result (after 5000 :timeout)))))
@@ -92,7 +92,7 @@
     (when (Process/alive? caller) (Process/exit caller :kill))))))
 
 (deftest lost-cleanup-task-is-never-reported-as-disposed
- (let [calls (atom 0) handle (lifetime/register! (erlang/self) #(swap! calls inc))]
+ (let [calls (atom 0) handle (lifetime/register! (ec.runtime.process/self) #(swap! calls inc))]
   (Process/exit (:pid handle) :kill)
   (is (await #(not (Process/alive? (:pid handle)))))
   (is (= :lifetime-cleanup-lost
@@ -103,7 +103,7 @@
  (let [g (generation/prepare! {:application-id "cleanup-retention" :sources
            {"cleanup.probe" "(ns cleanup.probe) (defn value [] :old)"}})
        calls (atom 0)
-       handle (generation/with! g #(lifetime/register! (erlang/self) (fn [] (swap! calls inc))))]
+       handle (generation/with! g #(lifetime/register! (ec.runtime.process/self) (fn [] (swap! calls inc))))]
   (try
    (is (= :waiting (:status (generation/retire! g))))
    (is (= :released (lifetime/release! handle)))

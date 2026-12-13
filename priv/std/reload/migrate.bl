@@ -48,7 +48,7 @@
 ;; ── R deduction: the new handler's own discovered invariant ─────────────
 
 (defn- number-token? [t]
-  (try (let [_ (erlang/binary_to_integer t)] true) (catch _ false)))
+  (try (let [_ (ec.data.convert/parse-integer t)] true) (catch _ false)))
 
 (defn- walk-syms
   "The symbol NAMES inside a form, flattened (a form's own vocabulary)."

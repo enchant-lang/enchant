@@ -219,7 +219,7 @@
 
 (deftest live-subscription-push
   (reload/abort)
-  (reload/subscribe (erlang/self))
+  (reload/subscribe (ec.runtime.process/self))
   (reload/stage "(ns rc.sub)\n(defn ok [] 1)\n")
   (reload/commit)
   ; the commit was pushed to us as a [:reload/event ev] message
@@ -227,7 +227,7 @@
     (is (not (= :none ev)))
     (is (= :applied (:event ev)))
     (is (= ["rc.sub"] (vec (:nses ev)))))
-  (reload/unsubscribe (erlang/self)))
+  (reload/unsubscribe (ec.runtime.process/self)))
 
 ; ── use case 10: the prod policy gates MUTATION, never inspection ───────
 ;

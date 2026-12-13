@@ -48,7 +48,7 @@
    can reason about a publication's bytes exactly."
   [n]
   (loop [i n acc ()]
-    (if (erlang/== i 0) acc (recur (erlang/- i 1) (cons i acc)))))
+    (if (ec.core.compare/equivalent? i 0) acc (recur (ec.core.number/- i 1) (cons i acc)))))
 
 (defn- capture-force
   "`{:ok value}` or `{:error message}` — the producer's answer, or its refusal."
@@ -72,7 +72,7 @@
   "Run `f` under a ceiling set `extra` bytes above the retained total measured
    NOW: `:ok`, `:budget` (the cache refused) or `:other` (any other failure)."
   [extra f]
-  (let [budget (erlang/+ (BeamLisp.LazyMemo/retained_bytes) extra)]
+  (let [budget (ec.core.number/+ (BeamLisp.LazyMemo/retained_bytes) extra)]
     (with-cache-budget budget
       (fn []
         (try
@@ -86,10 +86,10 @@
    reservation lives inside ONE native call (reserve, then commit or release),
    so seeing it settle is the observable form of 'no reservation leaked'."
   [ceil]
-  (loop [deadline (erlang/+ (System/monotonic_time :millisecond) 2000)]
+  (loop [deadline (ec.core.number/+ (System/monotonic_time :millisecond) 2000)]
     (cond
-      (erlang/=< (BeamLisp.LazyMemo/reserved_bytes) ceil) true
-      (erlang/>= (System/monotonic_time :millisecond) deadline) false
+      (ec.core.compare/<= (BeamLisp.LazyMemo/reserved_bytes) ceil) true
+      (ec.core.compare/>= (System/monotonic_time :millisecond) deadline) false
       :else (do (Process/sleep 1) (recur deadline)))))
 
 (defn- await-waiter-registered
@@ -99,17 +99,17 @@
    answers the normalized 5-tuple, with a nil thunk slot, instead). Bounded by
    wall clock so a scheduler stall cannot spin forever."
   [l]
-  (let [deadline (erlang/+ (System/monotonic_time :millisecond) 5000)]
+  (let [deadline (ec.core.number/+ (System/monotonic_time :millisecond) 5000)]
     (loop []
-      (let [state (BeamLisp.LazyMemo/read (erlang/map_get :resource l))]
+      (let [state (BeamLisp.LazyMemo/read (ec.core.map/lookup :resource l))]
         (cond
-          (and (erlang/is_tuple state)
-               (erlang/== 4 (erlang/tuple_size state))
-               (erlang/== :running (erlang/element 1 state))
-               (erlang/is_list (erlang/element 4 state))
-               (not (erlang/== () (erlang/element 4 state))))
+          (and (ec.core.type/tuple? state)
+               (ec.core.compare/equivalent? 4 (ec.core.tuple/size state))
+               (ec.core.compare/equivalent? :running (ec.core.tuple/element-at-1 1 state))
+               (ec.core.type/list? (ec.core.tuple/element-at-1 4 state))
+               (not (ec.core.compare/equivalent? () (ec.core.tuple/element-at-1 4 state))))
           true
-          (erlang/>= (System/monotonic_time :millisecond) deadline) false
+          (ec.core.compare/>= (System/monotonic_time :millisecond) deadline) false
           :else (do (Process/sleep 1) (recur)))))))
 
 (defn- capture-fold
@@ -124,8 +124,8 @@
   "`{:ok value}` / `{:error message}` as `:ok` / `:budget` / `:other`."
   [outcome]
   (cond
-    (erlang/== :ok (erlang/element 1 outcome)) :ok
-    (includes? (erlang/element 2 outcome) "lazy_cache_budget_exceeded") :budget
+    (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 outcome)) :ok
+    (includes? (ec.core.tuple/element-at-1 2 outcome) "lazy_cache_budget_exceeded") :budget
     :else :other))
 
 (defn- await-held
@@ -138,7 +138,7 @@
    `:release`, then answers `payload-list n`."
   [parent n]
   (let [l (BeamLisp.LazySeq/new
-            (fn [] (erlang/send parent [:held (erlang/self)])
+            (fn [] (ec.runtime.process/send parent [:held (ec.runtime.process/self)])
                     (receive :release (payload-list n))))]
     [l (Task/async (fn [] (capture-force l)))]))
 
@@ -152,7 +152,7 @@
                  (swap! calls inc)
                  (if @released
                    x
-                   (do (erlang/send parent [:held (erlang/self)])
+                   (do (ec.runtime.process/send parent [:held (ec.runtime.process/self)])
                        (receive :release nil)
                        (reset! released true)
                        x)))
@@ -167,7 +167,7 @@
   [ceiling pid owner]
   (with-cache-budget ceiling
     (fn []
-      (erlang/send pid :release)
+      (ec.runtime.process/send pid :release)
       (outcome-verdict (Task/await owner 10000)))))
 
 ; ── 1. budget 0: the fold path obeys the same ceiling as the force path ─────
@@ -209,52 +209,52 @@
         force (fn [] (count (BeamLisp.LazySeq/force
                              (BeamLisp.LazySeq/new (fn [] (payload-list n))))))]
     (testing "a ceiling that cannot hold the list refuses both"
-      (let [parent (erlang/self)
+      (let [parent (ec.runtime.process/self)
             [fnode fowner] (held-fold parent (atom 0) n)
             fpid (await-held)
             [lnode lowner] (held-force parent n)
             lpid (await-held)]
-        (is (erlang/is_pid fpid) "the fold claim is held")
-        (is (erlang/is_pid lpid) "the force claim is held")
-        (is (erlang/== :budget (held-verdict (erlang/div cost 4) fpid fowner))
+        (is (ec.runtime.process/process? fpid) "the fold claim is held")
+        (is (ec.runtime.process/process? lpid) "the force claim is held")
+        (is (ec.core.compare/equivalent? :budget (held-verdict (ec.core.number/quot cost 4) fpid fowner))
             "the fold publication is refused")
-        (is (erlang/== :budget (held-verdict (erlang/div cost 4) lpid lowner))
+        (is (ec.core.compare/equivalent? :budget (held-verdict (ec.core.number/quot cost 4) lpid lowner))
             "the force publication is refused")))
     (testing "a ceiling that can hold it admits both, with the same answer"
-      (is (erlang/== :ok (verdict 8192 fold)))
-      (is (erlang/== :ok (verdict 8192 force)))
+      (is (ec.core.compare/equivalent? :ok (verdict 8192 fold)))
+      (is (ec.core.compare/equivalent? :ok (verdict 8192 force)))
       (is (= n (fold)))
       (is (= n (force))))))
 
 ; ── 3. a refused publication never strands an owner or its waiters ─────────
 
 (deftest a-refused-completion-still-wakes-the-owner-and-every-waiter
-  (let [parent (erlang/self)
+  (let [parent (ec.runtime.process/self)
         l (BeamLisp.LazySeq/new
             (fn []
-              (erlang/send parent [:started (erlang/self)])
+              (ec.runtime.process/send parent [:started (ec.runtime.process/self)])
               (receive :release (payload-list 64))))
         owner (Task/async (fn [] (capture-force l)))
         owner-pid (receive [:started p] p (after 5000 :timed-out))]
-    (is (erlang/is_pid owner-pid) "the owner announces its attempt")
+    (is (ec.runtime.process/process? owner-pid) "the owner announces its attempt")
     (let [waiter (Task/async (fn [] (capture-force l)))]
       (is (await-waiter-registered l) "the waiter registers on the running attempt")
       ; Both participants are admitted. Bound the completion by its OWN size:
       ; unrelated native reclamation after sampling occupancy cannot turn an
       ; expected publication refusal into a success.
       (let [owner-outcome (with-cache-budget
-                            (erlang/div (BeamLisp.LazyMemo/estimate_bytes (tuple :completed (payload-list 64))) 4)
+                            (ec.core.number/quot (BeamLisp.LazyMemo/estimate_bytes (tuple :completed (payload-list 64))) 4)
                             (fn []
-                              (erlang/send owner-pid :release)
+                              (ec.runtime.process/send owner-pid :release)
                               (Task/await owner 10000)))
             waiter-outcome (Task/await waiter 10000)]
-        (is (erlang/== :error (erlang/element 1 owner-outcome))
+        (is (ec.core.compare/equivalent? :error (ec.core.tuple/element-at-1 1 owner-outcome))
             "the owner replays a refusal instead of hanging")
-        (is (includes? (erlang/element 2 owner-outcome) "lazy_cache_budget_exceeded"))
-        (is (erlang/== :error (erlang/element 1 waiter-outcome))
+        (is (includes? (ec.core.tuple/element-at-1 2 owner-outcome) "lazy_cache_budget_exceeded"))
+        (is (ec.core.compare/equivalent? :error (ec.core.tuple/element-at-1 1 waiter-outcome))
             "the waiter is woken with the same refusal")
-        (is (includes? (erlang/element 2 waiter-outcome) "lazy_cache_budget_exceeded"))
-        (is (erlang/== :terminal (erlang/element 1 (BeamLisp.LazySeq/memo_state l)))
+        (is (includes? (ec.core.tuple/element-at-1 2 waiter-outcome) "lazy_cache_budget_exceeded"))
+        (is (ec.core.compare/equivalent? :terminal (ec.core.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state l)))
             "the cell is left TERMINAL, so a later force fails fast rather than hanging")))))
 
 ; ── 4. concurrent publishers cannot jointly exceed one ceiling ─────────────
@@ -268,23 +268,23 @@
   (let [n-publishers 8
         payload (payload-list 128)
         nodes (loop [i 0 acc ()]
-                (if (erlang/== i n-publishers)
+                (if (ec.core.compare/equivalent? i n-publishers)
                   acc
-                  (recur (erlang/+ i 1)
+                  (recur (ec.core.number/+ i 1)
                          (cons (BeamLisp.LazySeq/new (fn [] (payload-list 128))) acc))))
         need (BeamLisp.LazyMemo/estimate_bytes (tuple :completed payload))
         base (BeamLisp.LazyMemo/retained_bytes)
-        extra (erlang/+ need 200)
-        budget (erlang/+ base extra)]
-    (is (erlang/> need 400) "the payload is big enough for the ceiling to bind")
+        extra (ec.core.number/+ need 200)
+        budget (ec.core.number/+ base extra)]
+    (is (ec.core.compare/> need 400) "the payload is big enough for the ceiling to bind")
     (let [outcomes (with-cache-budget
                      budget
                      (fn []
                        (let [tasks (loop [ns nodes acc ()]
-                                     (if (erlang/== ns ())
+                                     (if (ec.core.compare/equivalent? ns ())
                                        acc
-                                       (let [l (erlang/hd ns)]
-                                         (recur (erlang/tl ns)
+                                       (let [l (ec.core.seq/first ns)]
+                                         (recur (ec.core.seq/rest ns)
                                                 (cons (Task/async
                                                         (fn []
                                                           (try
@@ -292,22 +292,22 @@
                                                             (catch e (ex-message e)))))
                                                       acc)))))
                              results (loop [ts tasks acc ()]
-                                       (if (erlang/== ts ())
+                                       (if (ec.core.compare/equivalent? ts ())
                                          acc
-                                         (recur (erlang/tl ts)
-                                                (cons (Task/await (erlang/hd ts) 10000) acc))))]
+                                         (recur (ec.core.seq/rest ts)
+                                                (cons (Task/await (ec.core.seq/first ts) 10000) acc))))]
                          results)))
           refusals (loop [rs outcomes acc 0]
-                     (if (erlang/== rs ())
+                     (if (ec.core.compare/equivalent? rs ())
                        acc
-                       (recur (erlang/tl rs)
-                              (if (erlang/== :ok (erlang/hd rs)) acc (erlang/+ acc 1)))))]
-      (is (erlang/== (erlang/length outcomes) n-publishers))
-      (is (erlang/=< (BeamLisp.LazyMemo/retained_bytes) (erlang/+ budget 512))
+                       (recur (ec.core.seq/rest rs)
+                              (if (ec.core.compare/equivalent? :ok (ec.core.seq/first rs)) acc (ec.core.number/+ acc 1)))))]
+      (is (ec.core.compare/equivalent? (ec.core.seq/count outcomes) n-publishers))
+      (is (ec.core.compare/<= (BeamLisp.LazyMemo/retained_bytes) (ec.core.number/+ budget 512))
           "concurrent publications jointly respected the configured ceiling")
-      (is (erlang/>= refusals 1)
+      (is (ec.core.compare/>= refusals 1)
           "the shared ceiling refused at least one publisher")
-      (is (erlang/>= (erlang/- n-publishers refusals) 1)
+      (is (ec.core.compare/>= (ec.core.number/- n-publishers refusals) 1)
           "...and still admitted one: the ceiling bounds, it does not forbid"))))
 
 ; ── 5. reservations settle, and a cached failure still replays ─────────────
@@ -326,16 +326,16 @@
 
 (deftest a-cached-failure-replays-with-a-stable-frame-list
   (let [l (BeamLisp.LazySeq/new
-            (fn [] (erlang/error (Elixir.RuntimeError/exception "budget-replay"))))
+            (fn [] (ec.core.condition/error (Elixir.RuntimeError/exception "budget-replay"))))
         outcome (capture-force l)
         state (BeamLisp.LazySeq/memo_state l)]
-    (is (erlang/== :error (erlang/element 1 outcome)))
-    (is (includes? (erlang/element 2 outcome) "budget-replay"))
-    (is (erlang/== :failed (erlang/element 1 state))
+    (is (ec.core.compare/equivalent? :error (ec.core.tuple/element-at-1 1 outcome)))
+    (is (includes? (ec.core.tuple/element-at-1 2 outcome) "budget-replay"))
+    (is (ec.core.compare/equivalent? :failed (ec.core.tuple/element-at-1 1 state))
         "the failure is cached on the cell, not re-derived")
-    (is (erlang/== 5 (erlang/tuple_size state))
+    (is (ec.core.compare/equivalent? 5 (ec.core.tuple/size state))
         "{:failed thunk kind reason stack} — the recalled shape")
-    (is (erlang/is_list (erlang/element 5 state))
+    (is (ec.core.type/list? (ec.core.tuple/element-at-1 5 state))
         "the recorded frame list is stable data, not an ephemeral VM token")))
 
 ; ── 6. the constant-size peek, and the full-state API it must not narrow ───
@@ -344,25 +344,25 @@
   (let [l (BeamLisp.LazySeq/new (fn [] (payload-list 512)))]
     (is (BeamLisp.LazySeq/pending? l) "a fresh node is pending")
     (is (= 512 (count (BeamLisp.LazySeq/to_list l))))
-    (is (erlang/== false (BeamLisp.LazySeq/pending? l)) "a realised node is not pending")
-    (let [peeked (BeamLisp.LazyMemo/peek (erlang/map_get :resource l))
+    (is (ec.core.compare/equivalent? false (BeamLisp.LazySeq/pending? l)) "a realised node is not pending")
+    (let [peeked (BeamLisp.LazyMemo/peek (ec.core.map/lookup :resource l))
           full (BeamLisp.LazySeq/memo_state l)]
-      (is (erlang/== :completed (erlang/element 1 peeked)))
-      (is (erlang/is_integer (erlang/element 2 peeked)) "the publication version")
-      (is (erlang/== (erlang/* 3 (erlang/system_info :wordsize))
+      (is (ec.core.compare/equivalent? :completed (ec.core.tuple/element-at-1 1 peeked)))
+      (is (ec.core.type/integer? (ec.core.tuple/element-at-1 2 peeked)) "the publication version")
+      (is (ec.core.compare/equivalent? (ec.core.number/* 3 (ec.runtime.system/info :wordsize))
                      (BeamLisp.LazyMemo/estimate_bytes peeked))
           "the peek answers an atom, an integer and a 2-tuple — constant size")
       (is (= (tuple :completed (payload-list 512)) full)
           "memo_state still returns the whole logical state")
-      (is (erlang/> (BeamLisp.LazyMemo/estimate_bytes full)
-                    (erlang/* 100 (BeamLisp.LazyMemo/estimate_bytes peeked)))
+      (is (ec.core.compare/> (BeamLisp.LazyMemo/estimate_bytes full)
+                    (ec.core.number/* 100 (BeamLisp.LazyMemo/estimate_bytes peeked)))
           "the full state is linear in the published value; the peek is not"))))
 
 (deftest the-cheap-counter-agrees-with-the-stats-map
   (let [s (BeamLisp.LazyMemo/stats)]
-    (is (erlang/== (maps/get :retained_bytes s) (BeamLisp.LazyMemo/retained_bytes))
+    (is (ec.core.compare/equivalent? (maps/get :retained_bytes s) (BeamLisp.LazyMemo/retained_bytes))
         "the one-load admission counter reports what the full stats map reports")
-    (is (erlang/== (maps/get :reserved_bytes s) (BeamLisp.LazyMemo/reserved_bytes))
+    (is (ec.core.compare/equivalent? (maps/get :reserved_bytes s) (BeamLisp.LazyMemo/reserved_bytes))
         "and the new reservation counter is part of the same ledger")))
 
 (deftest dispatch-on-a-tag-takes-a-peek-not-a-read
@@ -375,25 +375,25 @@
     (let [before (BeamLisp.LazyMemo/stats)
           probe (BeamLisp.LazySeq/pending? l)
           after (BeamLisp.LazyMemo/stats)
-          reads-before (erlang/+ (maps/get :op_read before) (maps/get :op_read_fast before))
-          reads-after (erlang/+ (maps/get :op_read after) (maps/get :op_read_fast after))]
-      (is (erlang/== false probe) "a realised node is not pending")
-      (is (erlang/>= (erlang/- (maps/get :op_peek after) (maps/get :op_peek before)) 1)
+          reads-before (ec.core.number/+ (maps/get :op_read before) (maps/get :op_read_fast before))
+          reads-after (ec.core.number/+ (maps/get :op_read after) (maps/get :op_read_fast after))]
+      (is (ec.core.compare/equivalent? false probe) "a realised node is not pending")
+      (is (ec.core.compare/>= (ec.core.number/- (maps/get :op_peek after) (maps/get :op_peek before)) 1)
           "the tag came from a constant-size peek")
-      (is (erlang/=< (erlang/- reads-after reads-before) 2)
+      (is (ec.core.compare/<= (ec.core.number/- reads-after reads-before) 2)
           "no state was exported to answer it"))))
 
 (deftest a-peek-version-that-moved-no-longer-yields-a-recipe
   (let [r (fn [acc _x] (tuple :cont acc))
         l (BeamLisp.LazySeq/new (fn [] (payload-list 4)) r)
         pending (BeamLisp.LazySeq/pending_recipe l)]
-    (is (erlang/is_tuple pending) "a pending node with a recipe answers one")
-    (is (erlang/is_integer (erlang/element 2 pending)))
-    (let [version (erlang/element 2 pending)]
+    (is (ec.core.type/tuple? pending) "a pending node with a recipe answers one")
+    (is (ec.core.type/integer? (ec.core.tuple/element-at-1 2 pending)))
+    (let [version (ec.core.tuple/element-at-1 2 pending)]
       (BeamLisp.LazySeq/force l)
-      (is (not (erlang/== version
-                          (erlang/element 2 (BeamLisp.LazyMemo/peek
-                                              (erlang/map_get :resource l)))))
+      (is (not (ec.core.compare/equivalent? version
+                          (ec.core.tuple/element-at-1 2 (BeamLisp.LazyMemo/peek
+                                              (ec.core.map/lookup :resource l)))))
           "the publication moved the version")
       (is (nil? (BeamLisp.LazySeq/pending_recipe l))
           "the version guard refuses a recipe read at a stale version"))))
@@ -410,29 +410,29 @@
 
 (deftest a-refused-fold-publication-leaves-a-terminal-cell
   (let [calls (atom 0)
-        [s owner] (held-fold (erlang/self) calls 40)
+        [s owner] (held-fold (ec.runtime.process/self) calls 40)
         pid (await-held)]
-    (is (erlang/is_pid pid) "the folding consumer holds the claim")
+    (is (ec.runtime.process/process? pid) "the folding consumer holds the claim")
     (testing "the fold runs the producer once and is refused; the cell is TERMINAL"
       ; The claim has already succeeded. Zero growth headroom is decisive even
       ; if unrelated native cells are reclaimed while the producer is suspended.
-      (is (erlang/== :budget
+      (is (ec.core.compare/equivalent? :budget
             (with-cache-budget 0
               (fn []
-                (erlang/send pid :release)
+                (ec.runtime.process/send pid :release)
                 (outcome-verdict (Task/await owner 10000)))))
           "post-claim refusal must be terminal, not a pending producer to repeat")
       (is (= 40 @calls) "the producer ran once, to the end, before the refusal")
       (let [state (BeamLisp.LazySeq/memo_state s)]
-        (is (erlang/== :terminal (erlang/element 1 state))
+        (is (ec.core.compare/equivalent? :terminal (ec.core.tuple/element-at-1 1 state))
             "the refusal is TERMINAL — the node is not left pending to recompute")
-        (is (erlang/== :lazy_cache_budget_exceeded
-                       (erlang/element 1 (erlang/element 2 state))))))
+        (is (ec.core.compare/equivalent? :lazy_cache_budget_exceeded
+                       (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 state))))))
     (testing "a repeat consumer replays the refusal: no producer run again"
       (let [after @calls]
-        (is (erlang/== :budget (verdict 300 (fn [] (count s)))))
-        (is (erlang/== :budget (verdict 300 (fn [] (first s)))))
-        (is (erlang/== :budget (verdict 300 (fn [] (reduce + 0 s)))))
+        (is (ec.core.compare/equivalent? :budget (verdict 300 (fn [] (count s)))))
+        (is (ec.core.compare/equivalent? :budget (verdict 300 (fn [] (first s)))))
+        (is (ec.core.compare/equivalent? :budget (verdict 300 (fn [] (reduce + 0 s)))))
         (is (= after @calls) "the producer's effect counter did not move")))))
 
 (deftest a-refused-fold-claim-never-runs-the-producer
@@ -440,7 +440,7 @@
     (let [calls (atom 0)
           s (map (fn [x] (swap! calls inc) x) (payload-list 40))]
       (is (refused? (fn [] (with-cache-budget 0 (fn [] (count s))))))
-      (is (erlang/== 0 @calls) "the fold was refused at the claim, before the recipe")
+      (is (ec.core.compare/equivalent? 0 @calls) "the fold was refused at the claim, before the recipe")
       (is (BeamLisp.LazySeq/pending? s) "and the node is still claimable")
       (is (refused? (fn [] (with-cache-budget 0 (fn [] (count s))))))
-      (is (erlang/== 0 @calls) "a repeat is refused the same way, with no effects"))))
+      (is (ec.core.compare/equivalent? 0 @calls) "a repeat is refused the same way, with no effects"))))

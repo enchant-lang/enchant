@@ -5,8 +5,8 @@
  ;; spawn returns before the owned-start handoff enters the body. Filling the
  ;; ledger then can kill that pending holder with code_lease_capacity, freeing
  ;; its pressure rows before the operation under test. Acknowledge actual entry.
- (let [parent (erlang/self) ticket (erlang/make_ref)
-       owner (spawn (fn [] (erlang/send parent [:capacity-owner-ready ticket (erlang/self)])
+ (let [parent (ec.runtime.process/self) ticket (ec.runtime.process/make-ref)
+       owner (spawn (fn [] (ec.runtime.process/send parent [:capacity-owner-ready ticket (ec.runtime.process/self)])
                           (receive :never nil)))]
   (receive [:capacity-owner-ready seen child] :when (and (= seen ticket) (= child owner)) owner
    (after 5000 (Process/exit owner :kill) (throw :capacity-owner-start-timeout)))))
@@ -29,7 +29,7 @@
    (doseq [row (ets/tab2list :beam_lisp_code_leases)]
     (when-not (Process/alive? (elem (elem row 0) 1))
      (ets/delete_object :beam_lisp_code_leases row)))
-   (let [rows (mapv (fn [_] (tuple (tuple :Elixir.BeamLisp.Env owner (erlang/make_ref)) true))
+   (let [rows (mapv (fn [_] (tuple (tuple :Elixir.BeamLisp.Env owner (ec.runtime.process/make-ref)) true))
                   (range (max 0 (- 65536 (ets/info :beam_lisp_code_leases :size)))))]
     (ets/insert :beam_lisp_code_leases (to-list rows))
     (is (= 65536 (ets/info :beam_lisp_code_leases :size)))
@@ -136,7 +136,7 @@
 (deftest retention-pressure-is-busy-only-before-entry-and-never-a-provider-retry
  (let [owner (pressure-owner!) calls (atom 0)
        registration (callback/register! (fn [] (swap! calls inc) :value))
-       provider-error (callback/register! (fn [] (erlang/error :code_lease_capacity)))
+       provider-error (callback/register! (fn [] (ec.core.condition/error :code_lease_capacity)))
        rows (atom [])]
   (try
    (reset! rows (fill-ledger! owner))
@@ -167,15 +167,15 @@
        second-registration (callback/register! (fn [] :second))]
   (try
    (is (= :bl-execution (elem first-registration 0)))
-   (is (erlang/is_reference (elem first-registration 2)))
-   (let [fake (tuple :bl-execution (erlang/self) (erlang/make_ref))]
+   (is (ec.runtime.process/ref? (elem first-registration 2)))
+   (let [fake (tuple :bl-execution (ec.runtime.process/self) (ec.runtime.process/make-ref))]
     (is (not (callback/active? fake)))
     (is (= {:status :cancelled} (callback/try-invoke! fake []))))
    (let [other-owner (spawn (fn [] (receive :stop nil (after 10000 nil))))]
     (try
      (is (= {:status :cancelled}
             (callback/try-invoke! (tuple :bl-execution other-owner (elem first-registration 2)) [])))
-     (finally (erlang/send other-owner :stop))))
+     (finally (ec.runtime.process/send other-owner :stop))))
    (is (= :first (callback/invoke! first-registration [])))
    (is (= :second (callback/invoke! second-registration [])))
    (finally (callback/unregister! first-registration)

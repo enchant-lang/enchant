@@ -318,6 +318,17 @@ Sonnet; **S+** = Sonnet with a long budget, or Opus.
 - **Done when.** In `m1.py` interleaved against main, `lib/first` and `lib/repeat` are ≤ 600 ms median over 5 cycles. Every edit's output is still seen (15/15). Stretch: 400 ms (M4's original target).
 - **Inner loop.** Until N4d lands, each `priv/host` attempt needs a gate. Profile first with E1's sampler (`/tmp/e1-othman/prof/e1_sampler.erl`, stack depth 250), so that each SDK build tests a measured hypothesis.
 
+## Backlog
+
+### Retire the datom_fjall Rustler extension
+
+Keep `native/datom_fjall` available until all consumers of
+`packages/datom/src/datom/store-fjall.bl` can use the native store. Qualify
+export, restore and rollback against copies of historical Fjall databases.
+Compare schema, transaction history, paged reads and vector results after
+reopening. Compatibility calls on a fresh store alone cannot establish disk
+compatibility. Remove the crate and SDK product together once those checks pass.
+
 ## Scratch
 
 | Tree | Owner | Removed when |

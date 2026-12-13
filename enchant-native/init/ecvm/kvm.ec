@@ -100,14 +100,14 @@
     out))
 
 (defn get-struct [fd req size what]
-  (call-struct! fd req (ec.bytes/pack [:zero size]) what))
+  (call-struct! fd req (ec.data.bytes/pack [:zero size]) what))
 
 ;; Replace bytes [off, off+len(new)) of b.
 (defn splice [b off new]
-  (ec.bytes/from-iolist [(ec.bytes/part b 0 off)
+  (ec.data.bytes/from-iolist [(ec.data.bytes/part b 0 off)
                          new
-                         (ec.bytes/part b (+ off (ec.bytes/size new)) (- (ec.bytes/size b) off (ec.bytes/size new)))]))
+                         (ec.data.bytes/part b (+ off (ec.data.bytes/size new)) (- (ec.data.bytes/size b) off (ec.data.bytes/size new)))]))
 
-(defn put-u64 [b off x] (splice b off (ec.bytes/pack [:u64 x])))
-(defn put-u32 [b off x] (splice b off (ec.bytes/pack [:u32 x])))
-(defn put-u16 [b off x] (splice b off (ec.bytes/pack [:u16 x])))
+(defn put-u64 [b off x] (splice b off (ec.data.bytes/pack [:u64 x])))
+(defn put-u32 [b off x] (splice b off (ec.data.bytes/pack [:u32 x])))
+(defn put-u16 [b off x] (splice b off (ec.data.bytes/pack [:u16 x])))

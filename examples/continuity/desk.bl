@@ -65,7 +65,7 @@
  (when-not (= expected (:version (evolve/status (:owner h))))
   (throw (ex-info "Scenario is not available in this version" {:kind :scenario-unavailable}))))
 (defn scenario! [h action]
- (global/trans (tuple (tuple :continuity-scenario (:owner h)) (erlang/self))
+ (global/trans (tuple (tuple :continuity-scenario (:owner h)) (ec.runtime.process/self))
   (fn []
    (try
     (case action

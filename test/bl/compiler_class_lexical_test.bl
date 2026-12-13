@@ -1,7 +1,7 @@
 (ns compiler-class-lexical-test
  (:require [compiler :as compiler] [lower :as lower] [anf :as a] [reload.generated-class :as boundary]))
 (defn- form [text] (first (BeamLisp.Reader/read_string text "class-lexical.bl")))
-(defn- namespace! [] (str "class.lexical.n" (erlang/unique_integer (list :positive))))
+(defn- namespace! [] (str "class.lexical.n" (ec.runtime.system/unique-id (list :positive))))
 (defn- refused? [f] (try (f) false (catch _ true)))
 (defn- execute [prepared] (lower/eval-anf :Elixir.ClassLexicalInitializer (:lexical-node prepared)))
 (defn- reference [name]
@@ -27,7 +27,7 @@
                     (tuple :bl_deftype module (tuple 42))) value))
          (if (= :record kind)
           (is (= value (BeamLisp.Ns.Rt/invoke (elem frame 2) (list {:payload 42}))))
-          (is (= 2 (erlang/tuple_size frame)))))
+          (is (= 2 (ec.core.tuple/size frame)))))
         (doseq [binding (:bindings prepared)]
          (is (= :error (BeamLisp.Env/lookup (tuple namespace (str (:name binding)))))))
         (finally (BeamLisp.Env/retire_module! module)))))))
@@ -46,13 +46,13 @@
            class (boundary/lexical! (:lexical-node prepared) namespace "Packet" :record #{namespace} #(swap! checked conj %))]
       (is (= 1 (count @checked)))
       (is (= ["read"] (get-in class [:extensions 0 :methods])))
-      (is (= :undefined (erlang/erase :class-lexical-method)))
+      (is (= :undefined (ec.runtime.process/clear-local :class-lexical-method)))
       (let [frame (execute prepared) value (BeamLisp.Ns.Rt/invoke (elem frame 1) (list 42))]
-       (is (= :undefined (erlang/get :class-lexical-method)))
+       (is (= :undefined (ec.runtime.process/pdict-get :class-lexical-method)))
        (is (= :undefined (BeamLisp.Multi/dispatch_protocol namespace "Proto" "read" (list value))))
-       (is (= :called (erlang/erase :class-lexical-method)))
+       (is (= :called (ec.runtime.process/clear-local :class-lexical-method)))
        (is (= :error (BeamLisp.Env/lookup (tuple namespace "Packet"))))))))
-   (finally (erlang/erase :class-lexical-method) (BeamLisp.Env/destroy scope) (BeamLisp.Env/retire_module! module)))))
+   (finally (ec.runtime.process/clear-local :class-lexical-method) (BeamLisp.Env/destroy scope) (BeamLisp.Env/retire_module! module)))))
 
 (deftest lexical-boundary-refuses-extra-calls-swapped-values-and-corrupted-descriptors
  (let [namespace (namespace!) prepared (compiler/prepare-class-declaration
@@ -65,8 +65,8 @@
   (is (refused? #(check (assoc-in node [:init :args]
                          (list (a/lit (assoc (:descriptor prepared) :clauses (list))))))))
   (is (refused? #(check (:node prepared))))
-  (is (= :undefined (erlang/get :lexical-bypass)))
-  (is (not (erlang/module_loaded :Elixir.ClassLexicalCorrupt)))))
+  (is (= :undefined (ec.runtime.process/pdict-get :lexical-bypass)))
+  (is (not (ec.runtime.invoke/loaded? :Elixir.ClassLexicalCorrupt)))))
 
 (deftest one-lexical-initializer-feeds-multiple-selected-exports-in-the-existing-unit
  (let [namespace (namespace!) module :Elixir.ClassLexicalUnit

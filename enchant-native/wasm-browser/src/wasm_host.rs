@@ -2,8 +2,8 @@
 //!
 //! Only 6 host imports (`ec_dom_op`, `ec_ws_send_bin`, `ec_storage_put`,
 //! `ec_storage_get`, `ec_now_ms`, `ec_log`) bridge WASM to the browser.
-//! All Live UI logic (bitemporal `ec.image`, `ec.dbsp`, `ec.lens`, `ec.ui.diff`,
-//! `ec.ui.dom`, `ec.ui.sync`) runs in 100% pure Enchant inside WASM!
+//! All Live UI logic (bitemporal `ec.image`, `ec.dbsp`, `ec.lens`, `ec.display.diff`,
+//! `ec.display.dom`, `ec.display.sync`) runs in 100% pure Enchant inside WASM!
 
 use crate::macro_eval::EvalRuntime;
 use crate::value::{atom_name, HeapPayload, Value};
@@ -218,7 +218,7 @@ pub fn value_to_string_loose(v: &Value) -> String {
     format!("{}", v)
 }
 
-// ── 3. Bit-Exact ETF (`ec.bytes/term-encode` & `term-decode`) ───────────────
+// ── 3. Bit-Exact ETF (`ec.data.bytes/term-encode` & `term-decode`) ───────────────
 
 pub fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
     if v.is_nil() {
@@ -617,7 +617,7 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// ── 4b. Minimal JSON Encoder (used by html_ec & ec.json/encode) ─────────────
+// ── 4b. Minimal JSON Encoder (used by html_ec & ec.data.json/encode) ─────────────
 
 pub fn json_encode(v: &Value) -> Result<String, String> {
     let mut out = String::new();
@@ -625,7 +625,7 @@ pub fn json_encode(v: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-fn json_escape_str(s: &str, out: &mut String) {
+pub(crate) fn escape_json_str(s: &str, out: &mut String) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -653,9 +653,9 @@ fn json_encode_into(v: &Value, out: &mut String) {
     } else if let Some(f) = v.as_float() {
         if f.is_finite() { out.push_str(&f.to_string()); } else { out.push_str("null"); }
     } else if let Some(a) = v.as_atom() {
-        json_escape_str(&atom_name(a), out);
+        escape_json_str(&atom_name(a), out);
     } else if let Some(s) = v.as_str_owned() {
-        json_escape_str(&s, out);
+        escape_json_str(&s, out);
     } else if v.is_empty_list() {
         out.push_str("[]");
     } else if let Some(h) = v.as_heap() {
@@ -696,20 +696,20 @@ fn json_encode_into(v: &Value, out: &mut String) {
                 out.push('{');
                 for (i, (k, val)) in v.map_entries().iter().enumerate() {
                     if i > 0 { out.push(','); }
-                    json_escape_str(&value_to_string_loose(k), out);
+                    escape_json_str(&value_to_string_loose(k), out);
                     out.push(':');
                     json_encode_into(val, out);
                 }
                 out.push('}');
             }
-            _ => json_escape_str(&value_to_string_loose(v), out),
+            _ => escape_json_str(&value_to_string_loose(v), out),
         }
     } else {
-        json_escape_str(&value_to_string_loose(v), out);
+        escape_json_str(&value_to_string_loose(v), out);
     }
 }
 
-// ── 5. Native Primitive Dispatch (`ec.str/*`, `ec.bytes/*`, `ec.dom/*`, etc.) ─
+// ── 5. Native Primitive Dispatch (`ec.str/*`, `ec.data.bytes/*`, `ec.dom/*`, etc.) ─
 
 pub fn dispatch_ec_native(
     name: &str,
@@ -791,28 +791,28 @@ pub fn dispatch_ec_native(
         }
         "ec.html/realize-tree" => crate::html_ec::realize_tree(rt, &args[0])?,
         "ec.html/escape" => Value::string(&crate::html_ec::escape_html(&value_to_string_loose(&args[0]))),
-        "ec.json/encode" => Value::string(&json_encode(&args[0])?),
+        "ec.data.json/encode" => Value::string(&json_encode(&args[0])?),
         // ── Binary ETF & Bytes ──────────────────────────────────────────────
-        "ec.bytes/term-encode" => {
+        "ec.data.bytes/term-encode" => {
             let mut out = vec![131u8];
             etf_encode_term(&args[0], &mut out);
             Value::bytes(&out)
         }
-        "ec.bytes/term-decode" => {
+        "ec.data.bytes/term-decode" => {
             let raw = value_bytes(&args[0]);
             if raw.first() == Some(&131u8) {
                 let mut pos = 1usize;
                 etf_decode_term(&raw, &mut pos)?
             } else {
-                return Err(format!("ec.bytes/term-decode: invalid ETF header (len={})", raw.len()));
+                return Err(format!("ec.data.bytes/term-decode: invalid ETF header (len={})", raw.len()));
             }
         }
-        "ec.bytes/valid-utf8?" => Value::bool(std::str::from_utf8(&value_bytes(&args[0])).is_ok()),
-        "ec.bytes/len" => Value::int(value_bytes(&args[0]).len() as i64),
-        "ec.crypto/sha256" => Value::bytes(&crate::digest::Sha256::digest(&value_bytes(&args[0]))),
-        "ec.crypto/hex-encode" => Value::string(&crate::digest::hex_encode(&value_bytes(&args[0]), true)),
-        "ec.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
-        "ec.crypto/b64-decode" => Value::bytes(&b64_decode(&value_to_string_loose(&args[0]))?),
+        "ec.data.bytes/valid-utf8?" => Value::bool(std::str::from_utf8(&value_bytes(&args[0])).is_ok()),
+        "ec.data.bytes/len" => Value::int(value_bytes(&args[0]).len() as i64),
+        "ec.io.crypto/sha256" => Value::bytes(&crate::digest::Sha256::digest(&value_bytes(&args[0]))),
+        "ec.io.crypto/hex-encode" => Value::string(&crate::digest::hex_encode(&value_bytes(&args[0]), true)),
+        "ec.io.crypto/b64-encode" => Value::string(&b64_encode(&value_bytes(&args[0]))),
+        "ec.io.crypto/b64-decode" => Value::bytes(&b64_decode(&value_to_string_loose(&args[0]))?),
         // ── String Primitives (`ec.str/*`) ──────────────────────────────────
         "ec.str/split" => {
             let s = value_to_string_loose(&args[0]);
@@ -904,7 +904,7 @@ pub fn dispatch_ec_native(
             }
         }
         // ── Time ────────────────────────────────────────────────────────────
-        "ec.time/monotonic" => {
+        "ec.core.time/monotonic" => {
             let ms = unsafe { ec_now_ms() };
             let unit = args.get(0).and_then(|v| v.as_atom()).map(atom_name);
             let out = match unit.as_deref() {
@@ -914,9 +914,12 @@ pub fn dispatch_ec_native(
             };
             Value::int(out)
         }
-        "ec.time/now-ms" => Value::int(unsafe { ec_now_ms() } as i64),
+        "ec.core.time/now-ms" => Value::int(unsafe { ec_now_ms() } as i64),
         "ec.sys/platform" => Value::keyword("wasm32-browser"),
-        "ec.proc/self" => Value::pid(1),
+        "ec.runtime.process/self" => Value::pid(1),
+        "ec.runtime.process/make-ref" => Value::reference(procs().make_ref()),
+        "ec.runtime.process/ref?" => Value::bool(args.first().and_then(Value::as_ref_id).is_some()),
+        "ec.runtime.process/pid?" => Value::bool(args.first().and_then(Value::as_pid).is_some()),
         _ => return Ok(None),
     };
     Ok(Some(v))
@@ -1053,7 +1056,7 @@ pub extern "C" fn ec_eval(ptr: *const u8, len: usize) -> i32 {
     ec_boot_source(ptr, len)
 }
 
-/// Dispatch a browser DOM event into `(ec.ui.browser/on-dom-event! kind term value)`.
+/// Dispatch a browser DOM event into `(ec.display.browser/on-dom-event! kind term value)`.
 #[no_mangle]
 pub extern "C" fn ec_on_dom_event(
     kind_ptr: *const u8,
@@ -1067,8 +1070,8 @@ pub extern "C" fn ec_on_dom_event(
     let term = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(term_ptr, term_len) }).into_owned();
     let val = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(val_ptr, val_len) }).into_owned();
     with_rt(|rt| {
-        let Some(handler) = rt.global_get("ec.ui.browser/on-dom-event!") else {
-            set_last_res(b"no ec.ui.browser/on-dom-event!");
+        let Some(handler) = rt.global_get("ec.display.browser/on-dom-event!") else {
+            set_last_res(b"no ec.display.browser/on-dom-event!");
             return -1;
         };
         match rt.apply_value(
@@ -1088,14 +1091,14 @@ pub extern "C" fn ec_on_dom_event(
     })
 }
 
-/// Dispatch a raw binary WebSocket frame (ETF datom delta) into `(ec.ui.browser/on-ws-bin! bytes)`.
+/// Dispatch a raw binary WebSocket frame (ETF datom delta) into `(ec.display.browser/on-ws-bin! bytes)`.
 #[no_mangle]
 pub extern "C" fn ec_on_ws_bin(ptr: *const u8, len: usize) -> i32 {
     let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
     let val = Value::bytes(raw);
     with_rt(|rt| {
-        let Some(handler) = rt.global_get("ec.ui.browser/on-ws-bin!") else {
-            set_last_res(b"no ec.ui.browser/on-ws-bin!");
+        let Some(handler) = rt.global_get("ec.display.browser/on-ws-bin!") else {
+            set_last_res(b"no ec.display.browser/on-ws-bin!");
             return -1;
         };
         match rt.apply_value(&handler, &[val]) {
@@ -1112,11 +1115,11 @@ pub extern "C" fn ec_on_ws_bin(ptr: *const u8, len: usize) -> i32 {
     })
 }
 
-/// Dispatch WebSocket connection status into `(ec.ui.browser/on-ws-state! connected?)`.
+/// Dispatch WebSocket connection status into `(ec.display.browser/on-ws-state! connected?)`.
 #[no_mangle]
 pub extern "C" fn ec_on_ws_state(connected: u32) -> i32 {
     with_rt(|rt| {
-        let Some(handler) = rt.global_get("ec.ui.browser/on-ws-state!") else {
+        let Some(handler) = rt.global_get("ec.display.browser/on-ws-state!") else {
             return 0;
         };
         match rt.apply_value(&handler, &[Value::bool(connected != 0)]) {

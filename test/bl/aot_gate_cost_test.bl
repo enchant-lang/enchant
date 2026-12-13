@@ -103,10 +103,10 @@
         path (blog/beam-path out mod)]
     (code/purge mod)
     (code/delete mod)
-    (let [loaded (code/load_binary mod (erlang/binary_to_list path) (File/read! path))]
+    (let [loaded (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))]
       (is (= :module (elem loaded 0)) "the beam loads")
       (is (= mod (elem loaded 1)) "and it is the module it claims to be")
-      (elem (erlang/apply mod :__bl_provenance__ (list)) 0))))
+      (elem (ec.runtime.invoke/apply mod :__bl_provenance__ (list)) 0))))
 
 (defn- live-key
   "The gate's own key for `ns`, resolved against the fixture root alone — the

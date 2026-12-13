@@ -1,7 +1,7 @@
 (ns formal.scalar-text-resource-test
  (:require [formal.resources.text :as resource] [formal.term :as t] [formal.evaluate :as evaluate]))
 (defn planned [op texts indices limits]
- (resource/plan op (mapv erlang/byte_size texts) indices limits))
+ (resource/plan op (mapv ec.str/byte-size texts) indices limits))
 (defn actual [op texts indices]
  (let [args (vec (concat (map t/text texts) (map t/int indices)))
        result (cond (contains? #{:str-concat :str-at :str-substr :str-replace} op) t/String
@@ -31,11 +31,11 @@
    (is (= :not-run (:primitive-execution plan)))
    (is (not (evaluate/unavailable? value)))
    (when (= :text (:result-kind plan))
-    (is (<= (erlang/byte_size value) (get-in plan [:forecast :result-bytes])))))))
+    (is (<= (ec.str/byte-size value) (get-in plan [:forecast :result-bytes])))))))
 (deftest byte-codepoint-and-grapheme-units-remain-explicit
- (is (= 4 (erlang/byte_size "🙂")))
+ (is (= 4 (ec.str/byte-size "🙂")))
  (is (= 1 (actual :str-len ["🙂"] [])))
- (is (= 3 (erlang/byte_size "é")))
+ (is (= 3 (ec.str/byte-size "é")))
  (is (= 2 (actual :str-len ["é"] [])))
  (is (= 1 (String/length "é")))
  (is (= "́" (actual :str-at ["é"] [1])))
@@ -52,7 +52,7 @@
    (is (= :work-units (get-in (resource/plan op sizes ints {:work-units (dec work)}) [:reason :metric])))))
  (is (= :not-run (:forecast-execution (resource/plan :str-concat [65537 0] [] {}))))
  (is (= :incomplete (:status (resource/plan :str-concat [65536 1] [] {}))))
- (is (= :not-run (:forecast-execution (resource/plan :str-at [3] [(erlang/bsl 1 2048)] {}))))
+ (is (= :not-run (:forecast-execution (resource/plan :str-at [3] [(ec.core.number/shift-left 1 2048)] {}))))
  (is (= :incomplete (:status (resource/plan :unknown-operation [] [] {}))))
  (is (thrown? (resource/plan :str-at [1] [] {})))
  (is (thrown? (resource/plan :str-concat [-1 0] [] {})))
@@ -63,7 +63,7 @@
    (is (= :not-run (:value-validation plan)))
    (is (= :not-run (:primitive-execution plan))))))
 (deftest planning-does-not-decode-text
- (let [module (elem (erlang/fun_info evaluate/value :module) 1) pattern (tuple module :codepoints 1)]
+ (let [module (elem (ec.runtime.invoke/function-info evaluate/value :module) 1) pattern (tuple module :codepoints 1)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (is (= :ready (:status (planned :str-contains ["é" "é"] [] {}))))

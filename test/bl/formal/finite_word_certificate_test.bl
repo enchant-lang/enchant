@@ -8,12 +8,12 @@
  (doseq [width (range 1 6)]
   (let [sort [:bv width] x (t/variable "proof.x" sort)
         one (t/literal sort 1) add (t/app :bv-add sort [x one] nil)
-        zero (t/literal sort 0) max (t/literal sort (dec (erlang/bsl 1 width)))
+        zero (t/literal sort 0) max (t/literal sort (dec (ec.core.number/shift-left 1 width)))
         theorem (checked (q/prove (t/implies (t/eq x max) (t/eq add zero))))
         falsehood (checked (q/prove (t/eq add zero)))]
    (is (= :checked (:status theorem)))
    (is (= :entails (:verdict theorem)))
-   (is (= (erlang/bsl 1 width) (:points-checked theorem)))
+   (is (= (ec.core.number/shift-left 1 width) (:points-checked theorem)))
    (is (= width (:domain-bits theorem)))
    (is (= :not-established (:feasibility theorem)))
    (is (= false (:checked-native-execution theorem) (:compiler-proof-authority theorem)))
@@ -45,7 +45,7 @@
  (let [x (t/variable "proof.unbounded" t/Int) result (checked (q/prove (t/eq x x)))]
   (is (= :rejected (:status result)))))
 (deftest checker-needs-no-solver-or-request-handler
- (let [module (elem (erlang/fun_info backend/invoke :module) 1)
+ (let [module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1)
        pattern (tuple module :exchange! 4) calls (atom 0)
        deny (fn [& _] (swap! calls inc) (throw :exhaustion-must-not-query))]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))

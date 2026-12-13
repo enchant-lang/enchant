@@ -148,9 +148,9 @@
         ;; `Integer/parse` answers {n rest} or :error; only a whole positive
         ;; number of seconds counts — anything else keeps the default
         parsed (if (string? raw) (Integer/parse raw) :error)
-        secs (if (and (erlang/is_tuple parsed) (= "" (erlang/element 2 parsed))
-                      (pos? (erlang/element 1 parsed)))
-               (erlang/element 1 parsed) nil)]
+        secs (if (and (ec.core.type/tuple? parsed) (= "" (ec.core.tuple/element-at-1 2 parsed))
+                      (pos? (ec.core.tuple/element-at-1 1 parsed)))
+               (ec.core.tuple/element-at-1 1 parsed) nil)]
     (cond
       (and (= ns "self-build-gate.test") (= "1" (System/get_env "BL_SELFBUILD_GATE"))) 1800000
       (some? secs) (* 1000 secs)
@@ -185,10 +185,10 @@
 (defn- form-line
   "The source line the reader recorded on a top-level form, or nil."
   [form]
-  (let [m (when (and (erlang/is_tuple form) (= 3 (erlang/tuple_size form))
+  (let [m (when (and (ec.core.type/tuple? form) (= 3 (ec.core.tuple/size form))
                      (= :meta (elem form 0)))
             (elem form 2))]
-    (when (erlang/is_map m) (get m :line))))
+    (when (ec.core.type/map? m) (get m :line))))
 
 (defn- load-source!
   "Evaluate a test file's source form by form in the current env, as
@@ -209,7 +209,7 @@
                         (throw (ex-info "load crash" {::load-crash {:line (form-line form) :cause e
                                                                     :stack __STACKTRACE__}})))))
                   nil forms)]
-    (when (erlang/function_exported :Elixir.BeamLisp.Link :settle 0)
+    (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.Link :settle 0)
       (BeamLisp.Link/settle))
     v))
 
@@ -294,13 +294,13 @@
     (if (nil? ns)
       {:ns nil :status :incoherent :errors [(missing-namespace-error src)]}
       (let [scope (env/fork base)
-            env-token (env/capture) me (erlang/self) bound (worker-bound-ms ns)]
+            env-token (env/capture) me (ec.runtime.process/self) bound (worker-bound-ms ns)]
         (try
           (let [started (BeamLisp.Refs/spawn_owned
                           (fn []
                             (env/bind env-token)
                             (let [result (evaluate-file scope src ns path)]
-                              (erlang/send me [:ward-result (erlang/self) result])
+                              (ec.runtime.process/send me [:ward-result (ec.runtime.process/self) result])
                               ;; End the file with a NON-NORMAL exit. Anything the
                               ;; file `start_link`ed (a defserver, a supervisor) is
                               ;; linked to THIS worker, and the BEAM ignores a
@@ -313,12 +313,12 @@
                               ;; result is already sent, and signals from this
                               ;; process arrive in order, so the caller reads it
                               ;; before the DOWN.
-                              (erlang/exit :shutdown)))
+                              (ec.runtime.process/exit :shutdown)))
                           :monitor (list))
                 worker (elem started 0) monitor (elem started 1)]
             (receive
               [:ward-result observed r] :when (= observed worker)
-                (do (erlang/demonitor monitor (list :flush)) r)
+                (do (ec.runtime.process/unwatch monitor (list :flush)) r)
               [:DOWN observed :process pid reason] :when (and (= observed monitor) (= pid worker))
                 {:ns ns :status :incoherent :warnings []
                  :errors [{:kind :worker-exit
@@ -326,7 +326,7 @@
               (after bound
                 (let [diagnostic (Process/info worker (list :current_stacktrace :current_function
                                                      :status :reductions :memory :message_queue_len))]
-                  (erlang/exit worker :kill)
+                  (ec.runtime.process/exit worker :kill)
                   (receive
                     [:DOWN observed :process pid _] :when (and (= observed monitor) (= pid worker)) :ok)
                   ;; A result sent just before the deadline may precede DOWN.
@@ -341,7 +341,7 @@
 (def ^:private core-module
   "The compiled module a test file's assertions CALL: the `core` namespace
    compiles to `BeamLisp.Ns.Core` (Link.module_for)."
-  (erlang/binary_to_atom "Elixir.BeamLisp.Ns.Core"))
+  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Core"))
 
 (defn- assertion-runtime-loaded?
   "Whether the assertion runtime is present in the COMPILED core module — the
@@ -356,8 +356,8 @@
    resolves, the load below is skipped, and each file dies with
    `is-report/4 is undefined or private`."
   []
-  (and (erlang/function_exported core-module :is-report 4)
-       (erlang/function_exported core-module :test-record 6)))
+  (and (ec.runtime.invoke/exported? core-module :is-report 4)
+       (ec.runtime.invoke/exported? core-module :test-record 6)))
 
 (defn- deftest-available?
   "Whether the test library is USABLE in this image: the macro's home in core's
@@ -375,7 +375,7 @@
    has no priv dir to read)."
   []
   (try
-    (let [priv (erlang/list_to_binary (erlang/apply :code :priv_dir (list :beam_lisp)))]
+    (let [priv (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp)))]
       (File/read! (str priv "/std/test.bl")))
     (catch _ (BeamLisp.TestRT/test_lib_source))))
 
@@ -487,8 +487,8 @@
             (let [i (index-of kv "=")]
               (assoc m (subs kv 0 i) (subs kv (inc i)))))
           {}
-          (map (fn [kv] (erlang/list_to_binary kv))
-               (erlang/apply :os :getenv (list)))))
+          (map (fn [kv] (ec.data.bytes/from-iolist kv))
+               (ec.runtime.invoke/apply :os :getenv (list)))))
 
 (defn- restore-os-env!
   "Put the process environment back the way `snap` found it: names this file
@@ -496,13 +496,13 @@
    named explicitly — `os:putenv` sets and unsets ONE variable, and never
    enumerates what it added."
   [snap]
-  (doseq [kv (map (fn [kv] (erlang/list_to_binary kv))
-                  (erlang/apply :os :getenv (list)))]
+  (doseq [kv (map (fn [kv] (ec.data.bytes/from-iolist kv))
+                  (ec.runtime.invoke/apply :os :getenv (list)))]
     (let [k (subs kv 0 (index-of kv "="))]
       (when-not (contains? snap k)
-        (erlang/apply :Elixir.System :delete_env (list k)))))
+        (ec.runtime.invoke/apply :Elixir.System :delete_env (list k)))))
   (doseq [k (keys snap)]
-    (erlang/apply :Elixir.System :put_env (list k (get snap k)))))
+    (ec.runtime.invoke/apply :Elixir.System :put_env (list k (get snap k)))))
 
 (defn- run-file-eventful
   "Run one file, firing `:file-start` (with the file's ns, read before the fork)
@@ -605,7 +605,7 @@
    the BEAM's monotonic unique integer, so even two runs in the same millisecond
    get different prefixes."
   []
-  (str "w" (erlang/apply :erlang :unique_integer (list (list :positive :monotonic)))))
+  (str "w" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive :monotonic)))))
 
 (defn- sandbox-source
   "Rewrite one file's SOURCE so its namespace is prefixed by `rid`: the leading
@@ -691,7 +691,7 @@
   (let [d (:diagnostic err)
         info (if (or (map? d) (sequential? d)) (into {} (map (fn [e] (if (tuple? e) [(elem e 0) (elem e 1)] e)) d)) {})
         frame (fn [f]
-                (if (and (tuple? f) (= 4 (erlang/tuple_size f)))
+                (if (and (tuple? f) (= 4 (ec.core.tuple/size f)))
                   (let [loc (elem f 3)
                         file (some (fn [e] (when (and (tuple? e) (= :file (elem e 0))) (str (elem e 1)))) loc)
                         line (some (fn [e] (when (and (tuple? e) (= :line (elem e 0))) (elem e 1))) loc)]
@@ -715,7 +715,7 @@
    where form and value read the same, stays unannotated."
   [rep]
   (let [f (:form rep)]
-    (if (and (erlang/is_list f)
+    (if (and (ec.core.type/list? f)
              (= "=" (BeamLisp.TestRT/sym_name (first f))))
       (second f)
       nil)))

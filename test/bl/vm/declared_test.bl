@@ -30,7 +30,7 @@
   (first (filter (fn [r] (and (= srv (:server r)) (= id (:id r)))) (:schedules m))))
 
 (defn- tmp-dir []
-  (str "/tmp/bl-declared-" (erlang/apply :erlang :unique_integer (list (to-list [:positive])))))
+  (str "/tmp/bl-declared-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
 
 ;; ── the file is read, and its mistakes are values ───────────────────────
 

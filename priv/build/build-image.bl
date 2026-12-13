@@ -6,7 +6,7 @@
 (defn- write-term! [destination value]
   (let [temporary (str destination ".writing-" (System/unique_integer (list :positive)))]
     (try
-      (File/write! temporary (erlang/term_to_binary value (list :deterministic)))
+      (File/write! temporary (ec.data.bytes/term-encode value (list :deterministic)))
       (File/rename! temporary destination)
       (finally (File/rm temporary)))))
 

@@ -37,8 +37,8 @@
      (is (= :captured (:status receipt)))
      (snapshot/copy-tree! captured extraction spec {:omit-protocol true})
      (snapshot/copy-tree! captured target-root spec {:omit-protocol true :omit-stores true})
-     (is (fs/put! job ".bl-offline-job" nil (erlang/term_to_binary bound)))
-     (let [scope (engine/scope! job (erlang/term_to_binary bound))]
+     (is (fs/put! job ".bl-offline-job" nil (ec.data.bytes/term-encode bound)))
+     (let [scope (engine/scope! job (ec.data.bytes/term-encode bound))]
       (doseq [store-spec (:stores spec)]
        (let [id (if (= "control" (:id store-spec)) "control" "library")
              old (engine/open! scope (str "extract/" (:path store-spec)))

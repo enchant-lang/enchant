@@ -561,7 +561,7 @@
     (is (= 2000 (count (get got :value)))
         "the fixture is filtered, not discarded — or this asserts nothing")
     (is (< ratio 1.6)
-        (str "filtering 2 000 rows costs " (erlang/round (* 100 ratio)) "% of the"
+        (str "filtering 2 000 rows costs " (ec.core.number/round (* 100 ratio)) "% of the"
              " field reads it needs; the shape this replaced cost 175%"))))
 
 (deftest a-column-filter-still-pairs-retractions

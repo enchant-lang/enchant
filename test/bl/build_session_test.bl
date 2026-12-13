@@ -39,7 +39,7 @@
    afterwards, so one test cannot read or leave another's claim files."
   [f]
   (let [cache (str (System/tmp_dir!) "/bl_build_session_"
-                   (erlang/unique_integer (list :positive)))
+                   (ec.runtime.system/unique-id (list :positive)))
         prev (System/get_env "XDG_CACHE_HOME")]
     (File/rm_rf! cache)
     (File/mkdir_p! cache)
@@ -49,7 +49,7 @@
       (finally
         (restore-env "XDG_CACHE_HOME" prev)
         (doseq [[key _] (Process/get)]
-          (when (and (tuple? key) (= 2 (erlang/tuple_size key))
+          (when (and (tuple? key) (= 2 (ec.core.tuple/size key))
                      (= :build-claim (elem key 0))
                      (String/starts_with? (elem key 1) (str cache "/")))
             (claim/release! (elem key 1))))
@@ -60,10 +60,10 @@
 (deftest a-live-claim-refuses-a-second-builder-and-names-the-holder
   (with-cache
     (fn [cache]
-      (let [dir (Path/join cache "claimed") parent (erlang/self)
+      (let [dir (Path/join cache "claimed") parent (ec.runtime.process/self)
             worker (spawn (fn []
                             (let [r (claim/acquire! dir "someone-else")]
-                              (erlang/send parent (tuple :claimed r))
+                              (ec.runtime.process/send parent (tuple :claimed r))
                               (receive :release (claim/release! dir))))) ]
         (try
           (is (:ok? (receive [:claimed r] r (after 5000 {}))))
@@ -75,7 +75,7 @@
             (is (= :build-workspace-held
                    (try (claim/clear! dir) :accepted (catch error (:kind (ex-data error))))))
             (is (= held (claim/held-by dir))))
-          (finally (erlang/exit worker :kill)))))))
+          (finally (ec.runtime.process/exit worker :kill)))))))
 
 (deftest a-claim-whose-owner-is-gone-is-swept-not-honoured
   (with-cache
@@ -158,11 +158,11 @@
 (deftest a-second-builder-is-refused-while-the-first-restages
   (with-cache
     (fn [cache]
-      (let [stage (Path/join cache "stage2") parent (erlang/self)]
+      (let [stage (Path/join cache "stage2") parent (ec.runtime.process/self)]
         (is (:ok? (claim/acquire! stage "first")))
         (try
           (claim/clear! stage)
-          (let [worker (spawn (fn [] (erlang/send parent (tuple :held (claim/acquire! stage "other-build")))))]
+          (let [worker (spawn (fn [] (ec.runtime.process/send parent (tuple :held (claim/acquire! stage "other-build")))))]
             (let [result (receive [:held r] r (after 5000 nil))]
               (is (not (:ok? result)))
               (is (= "first" (:bin (:held result))))))

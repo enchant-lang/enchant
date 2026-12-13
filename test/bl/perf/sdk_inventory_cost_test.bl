@@ -10,7 +10,7 @@
                            members (BeamLisp.AOT/normalized_attribute attrs :bl_aot_unit_members)]
                        [(BeamLisp.Loader/source_path namespace) {:modules (cons shim (elem members 1))}]))
                     ["errors" "proc.task"]))
-        output (Path/join (System/tmp_dir!) (str "inventory-cost-" (erlang/unique_integer (list :positive))))
+        output (Path/join (System/tmp_dir!) (str "inventory-cost-" (ec.runtime.system/unique-id (list :positive))))
         patterns [(tuple :Elixir.BeamLisp.Loader :read_source 1)
                   (tuple :beam_disasm :file 1)]]
     (doseq [pattern patterns] (erlang/trace_pattern pattern true (list :local :call_count)))

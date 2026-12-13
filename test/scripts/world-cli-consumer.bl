@@ -6,10 +6,10 @@
       module :Elixir.BeamLisp.World.Program]
  (assert (= false (File/exists? "test")))
  (assert (= expected (Base/encode16 (crypto/hash :sha256 bytes) (list (tuple :case :lower)))))
- (assert (= false (erlang/module_loaded module)))
+ (assert (= false (ec.runtime.invoke/loaded? module)))
  (assert (= (tuple :module module) (code/load_binary module (list) bytes)))
- (let [value (erlang/apply module :run (list))
-       attrs (erlang/apply module :module_info (list :attributes))]
+ (let [value (ec.runtime.invoke/apply module :run (list))
+       attrs (ec.runtime.invoke/apply module :module_info (list :attributes))]
   (assert (= [42 99 42] value))
   (assert (Keyword/has_key? attrs :bl_contextual_bindings))
   (File/write! (Path/join output "consumer.json")

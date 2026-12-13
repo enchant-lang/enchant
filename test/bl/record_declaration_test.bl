@@ -1,7 +1,7 @@
 ; Focused native controls; root runs with existing host_record_test in one VM.
 (ns record-declaration-test)
 (defn- refused? [action] (try (action) false (catch _ true)))
-(defn- name! [] (str "canonical-record-" (erlang/unique_integer (list :positive))))
+(defn- name! [] (str "canonical-record-" (ec.runtime.system/unique-id (list :positive))))
 (deftest descriptor-construction-is-inert-and-only-exact-bodies-are-recognized
  (let [namespace (name!) descriptor (BeamLisp.Record/declaration_descriptor namespace "Shape" :record (list "field"))
        module (:name descriptor)]
@@ -9,7 +9,7 @@
   (is (= :record (BeamLisp.Record/declaration_kind descriptor namespace "Shape")))
   (is (= (tuple 1 namespace "Shape" :record (list "field")) (BeamLisp.Record/declaration_metadata descriptor)))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (erlang/module_loaded module)))
+  (is (not (ec.runtime.invoke/loaded? module)))
   (is (= :error (BeamLisp.Env/lookup (tuple namespace "Shape"))))
   (is (nil? (BeamLisp.Record/declaration_kind (assoc descriptor :name :Elixir.WrongClass) namespace "Shape")))
   (is (nil? (BeamLisp.Record/declaration_kind (assoc descriptor :clauses (list)) namespace "Shape")))
@@ -33,29 +33,29 @@
   (is (= :publish_declaration! (:fun init)))
   (is (= 1 (count (:args init))))
   (is (= :record (BeamLisp.Record/declaration_kind descriptor namespace "Packet")))
-  (is (not (erlang/module_loaded (:name descriptor))))
+  (is (not (ec.runtime.invoke/loaded? (:name descriptor))))
   (is (nil? (BeamLisp.Record/info (:name descriptor))))))
 (deftest exact-class-leases-prevent-code-and-semantic-schema-replacement
  (let [namespace (name!) module (BeamLisp.Record/define namespace "Shape" (list "x"))
-       before (BeamLisp.Record/info module) md5 (erlang/apply module :module_info (list :md5))
+       before (BeamLisp.Record/info module) md5 (ec.runtime.invoke/apply module :module_info (list :md5))
        ticket (BeamLisp.Env/retain_code! (list module))]
   (try
    (is (= module (BeamLisp.Record/define namespace "Shape" (list "x"))))
    (is (refused? #(BeamLisp.Record/define namespace "Shape" (list "changed"))))
    (is (= before (BeamLisp.Record/info module)))
-   (is (= md5 (erlang/apply module :module_info (list :md5))))
+   (is (= md5 (ec.runtime.invoke/apply module :module_info (list :md5))))
    (finally (BeamLisp.Env/release_code! ticket)))
   (is (= module (BeamLisp.Record/define namespace "Shape" (list "changed"))))
   (is (= (list :changed) (BeamLisp.Record/fields_of module))))
  (let [namespace (name!) module (BeamLisp.Record/define_type namespace "Opaque" (list "x"))
-       before (BeamLisp.Record/info module) md5 (erlang/apply module :module_info (list :md5))
+       before (BeamLisp.Record/info module) md5 (ec.runtime.invoke/apply module :module_info (list :md5))
        ticket (BeamLisp.Env/retain_code! (list module))]
   (try
    ;; Deftype executable bytes do not encode fields. The registry schema is
    ;; nevertheless protected by the SAME physical admission fence.
    (is (refused? #(BeamLisp.Record/define_type namespace "Opaque" (list "x" "extra"))))
    (is (= before (BeamLisp.Record/info module)))
-   (is (= md5 (erlang/apply module :module_info (list :md5))))
+   (is (= md5 (ec.runtime.invoke/apply module :module_info (list :md5))))
    (finally (BeamLisp.Env/release_code! ticket)))
   (is (= module (BeamLisp.Record/define_type namespace "Opaque" (list "x" "extra"))))
   (is (= (list :x :extra) (BeamLisp.Record/fields_of module)))))
@@ -68,7 +68,7 @@
  (let [descriptor (BeamLisp.Record/declaration_descriptor (name!) "Missing" :deftype (list "x"))
        module (:name descriptor)]
   (is (refused? #(BeamLisp.Record/replay_declaration! descriptor (crypto/hash :md5 "unavailable"))))
-  (is (not (erlang/module_loaded module)))
+  (is (not (ec.runtime.invoke/loaded? module)))
   (is (nil? (BeamLisp.Record/info module)))))
 (deftest staged-type-metadata-does-not-execute-a-class-initializer
  (let [namespace (name!) form (first (BeamLisp.Reader/read_string "(defrecord Future [id])"))
@@ -76,7 +76,7 @@
   (is (BeamLisp.Compiler/prelink_type form namespace))
   (is (= :error (BeamLisp.Env/lookup (tuple namespace "Future"))))
   (is (nil? (BeamLisp.Record/info (:name descriptor))))
-  (is (not (erlang/module_loaded (:name descriptor))))))
+  (is (not (ec.runtime.invoke/loaded? (:name descriptor))))))
 
 (deftest explicit-later-type-binding-wins-over-staged-declaration-metadata
  (let [namespace (name!) form (first (BeamLisp.Reader/read_string "(defrecord Earlier [id])"))
@@ -117,15 +117,15 @@
    (is (refused? #(BeamLisp.Record/define_type namespace "Cold" (list "wrong" "extra"))))
    (is (nil? (BeamLisp.Record/info module)))
    (is (= module (BeamLisp.Record/replay_declaration! descriptor
-                  (erlang/apply module :module_info (list :md5)))))
+                  (ec.runtime.invoke/apply module :module_info (list :md5)))))
    (is (= (list :x) (BeamLisp.Record/fields_of module)))
    (finally (BeamLisp.Env/release_code! ticket)))))
 
 (deftest concurrent-distinct-class-definitions-preserve-every-origin-registry-row
- (let [namespace (name!) parent (erlang/self)
+ (let [namespace (name!) parent (ec.runtime.process/self)
        tasks (mapv (fn [i]
                       (future
-                        (erlang/send parent [:record-worker-ready (erlang/self)])
+                        (ec.runtime.process/send parent [:record-worker-ready (ec.runtime.process/self)])
                         ;; A failed parent assertion cannot strand a worker
                         ;; forever at the test-only start barrier.
                         (receive :define-class :go (after 10000 :go))
@@ -133,13 +133,13 @@
                     (range 16))
        pids (mapv (fn [_] (receive [:record-worker-ready pid] pid
                              (after 10000 (throw :missing-record-worker)))) (range 16))]
-  (doseq [pid pids] (erlang/send pid :define-class))
+  (doseq [pid pids] (ec.runtime.process/send pid :define-class))
   ;; Await every actual constructor/publication, not a sleep or mailbox count.
   (doseq [task tasks] (is (not= :unfinished (deref task 30000 :unfinished))))
   (doseq [i (range 16)]
    (let [name (str "Concurrent" i) module (BeamLisp.Record/module_name namespace name)]
     (is (= (tuple :record namespace name (list :value)) (BeamLisp.Record/info module)))
-    (is (= module (erlang/map_get :__struct__ (erlang/apply module :__struct__ (list)))))))))
+    (is (= module (ec.core.map/lookup :__struct__ (ec.runtime.invoke/apply module :__struct__ (list)))))))))
 
 (deftest deftype-fields-preserve-ordinary-nonstruct-semantics
  (let [namespace (name!) module (BeamLisp.Record/define_type namespace "Fields" (list "__struct__" "x" "x"))
