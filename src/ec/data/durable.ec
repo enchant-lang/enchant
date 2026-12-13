@@ -454,6 +454,15 @@
         (swap! (:state h) assoc :snap snap :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))
       {:entries (:i a) :bytes total})))
 
+;; Persist evidence of the format before dropping WAL coverage. A pack
+;; alone is ambiguous because a first checkpoint may die before publication.
+(defn- mark-ranges! [dir]
+  (let [marker (path dir "ec.ranges")]
+    (when-not (ec.io.fs/file? marker)
+      (let [fd (ec.io.fd/open marker :rw)]
+        (try (ec.io.fd/sync fd) (finally (ec.io.fd/close fd))))
+      (sync-dir! dir))))
+
 (defn- range-checkpoint! [h compact?]
   (let [st (live! h) old (:snap st) dir (:dir h) root (path dir "ec.snap")
         generation (:generation old)
@@ -468,6 +477,7 @@
       (ok! (ec.io.fs/rename (path dir "ec.snap.tmp") root) "publish range directory")
       (sync-dir! dir)
       (let [snap (ranges/load-root dir root)]
+        (mark-ranges! dir)
         (ec.io.fd/truncate (:wal st) 0)
         (ec.io.fd/sync (:wal st))
         (swap! (:state h) assoc :snap snap :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))
@@ -529,6 +539,8 @@
   (ok! (ec.io.fs/mkdir-p dir) "mkdir")
   (sync-dir! (ec.io.path/dirname (ec.io.path/expand dir)))
   (let [wal-path (path dir "ec.wal")
+        marked? (ec.io.fs/file? (path dir "ec.ranges"))
+        _ (when (and marked? (not (ec.io.fs/file? wal-path))) (corrupt! :missing-wal))
         wal (ec.io.fd/open wal-path :rw)]
     (if-not (ec.io.fd/try-lock wal)
       (do (ec.io.fd/close wal) nil)
@@ -541,6 +553,8 @@
                                       (finally (ec.io.fd/close fd)))]
                        (if (= magic ranges/magic) (ranges/load-root dir snap-path)
                          (snap-open snap-path (path dir "ec.idx") true))))
+              _ (when (and marked? (nil? (:generation snap))) (corrupt! :missing-range-root))
+              _ (when (:generation snap) (mark-ranges! dir))
               r (replay wal)
               valid (nth r 2)]
           (when (> (ec.io.fd/size wal) valid)

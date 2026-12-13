@@ -7,8 +7,8 @@ import tempfile
 
 command = ["./bin/ec", "run", "test/scripts/durable/fixture.ec"]
 
-def run(root, phase, layout, injection=None):
-    env = dict(os.environ, STORE_DIR=str(root), PHASE=phase, LAYOUT=layout)
+def run(root, phase, layout, injection=None, wal_only=False):
+    env = dict(os.environ, STORE_DIR=str(root), PHASE=phase, LAYOUT=layout, WAL_ONLY="yes" if wal_only else "no")
     prefix = [] if not injection else [
         "strace", "-qq", "-o", str(root / "syscalls"), "-e", f"inject={injection}"
     ]
@@ -17,18 +17,19 @@ def run(root, phase, layout, injection=None):
     if result.returncode != expected:
         raise RuntimeError(f"{phase} {injection} exited {result.returncode}, expected {expected}")
 
-for layout, phase, renames, syncs in [
-    ("legacy", "compact", 3, 6),
-    ("ranges", "compact", 1, 6),
-    ("ranges", "vacuum", 1, 6),
+for layout, phase, renames, syncs, data_syncs, wal_only in [
+    ("ranges", "compact", 1, 7, 3, True),
+    ("legacy", "compact", 3, 6, 1, False),
+    ("ranges", "compact", 1, 6, 1, False),
+    ("ranges", "vacuum", 1, 6, 1, False),
 ]:
     # Range publication also truncates the unpublished pack tail before appending.
     for syscall, calls in [("rename", renames), ("ftruncate", 1 if layout == "legacy" else 2),
-                           ("fdatasync", 1), ("fsync", syncs)]:
+                           ("fdatasync", data_syncs), ("fsync", syncs)]:
         for occurrence in range(1, calls + 1):
             with tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
-                run(root, "seed", layout)
+                run(root, "seed", layout, wal_only=wal_only)
                 run(root, phase, layout, f"{syscall}:signal=SIGKILL:when={occurrence}")
                 run(root, "verify", layout)
-                print("recovered", layout, phase, syscall, occurrence, flush=True)
+                print("recovered", layout, "initial" if wal_only else phase, syscall, occurrence, flush=True)

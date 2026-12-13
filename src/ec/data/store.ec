@@ -383,6 +383,8 @@
    lock on its WAL; another open handle on the same directory raises
    `{:reason :store-already-open}`."
   [dir]
+  (when (ec.io.fs/file? (path dir "ec.ranges"))
+    (throw (ex-info "Range store requires ec.data.durable" {:reason :range-store})))
   (when (legacy-fjall? dir)
     (throw (ex-info (str "refusing to open legacy BEAM fjall store in place at `" dir
                          "` (no ec.wal); migrate a snapshot first")

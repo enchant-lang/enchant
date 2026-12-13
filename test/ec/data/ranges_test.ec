@@ -1,4 +1,4 @@
-(ns ec.data.ranges-test (:require [ec.data.durable :as d]))
+(ns ec.data.ranges-test (:require [ec.data.durable :as d] [ec.data.store :as legacy]))
 
 (defn temp [] (str (ec.sys/tmp-dir) "/range-test-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (defn name-of [i] (str "key-" (+ 100000 i)))
@@ -69,4 +69,18 @@
       (assert (try (let [r (d/open dir)]
                      (try (d/get r "k") false (finally (d/close r))))
                    (catch e (= :range-corruption (:reason (ex-data e))))))
+      (finally (d/close h) (ec.io.fs/rm-rf dir)))))
+
+(doseq [[file expected] [["ec.snap" :missing-range-root] ["ec.wal" :missing-wal]]]
+  (let [dir (temp) h (d/open dir {:layout :ranges})]
+    (try
+      (d/put! h "k" "value")
+      (d/checkpoint! h)
+      (d/close h)
+      (ec.io.fs/rm (str dir "/" file))
+      (doseq [[open reason] [[legacy/open :range-store] [d/open expected] [d/open expected]]]
+        (assert (try (open dir) false
+                     (catch e (= reason
+                                 (:reason (ex-data e)))))))
+      (assert (not (ec.io.fs/file? (str dir "/" file))))
       (finally (d/close h) (ec.io.fs/rm-rf dir)))))

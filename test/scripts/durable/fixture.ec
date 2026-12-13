@@ -2,7 +2,7 @@
 (let [h (d/open (ec.sys/env "STORE_DIR") (if (= "ranges" (ec.sys/env "LAYOUT")) {:layout :ranges} {}))]
   (case (ec.sys/env "PHASE")
     "seed" (do (d/commit! h [[:put "kept" "stable"] [:put "gone" "before"]])
-               (d/checkpoint! h)
+               (when-not (= "yes" (ec.sys/env "WAL_ONLY")) (d/checkpoint! h))
                (d/commit! h [[:delete "gone"] [:put "added" "after"]]))
     "vacuum" (d/compact-ranges! h)
     "compact" (d/checkpoint! h)
