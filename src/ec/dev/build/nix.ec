@@ -1,7 +1,7 @@
 (ns ec.dev.build.nix
   (:require [clojure.string :as str]
-            [ec.dev.nix.data :as data]
-            [ec.dev.nix.host :as host]))
+            [ec.dev.build.nix.data :as data]
+            [ec.dev.build.nix.host :as host]))
 
 (defn build-args
   "Build a flake installable, or an attribute from a Nix file with :file."

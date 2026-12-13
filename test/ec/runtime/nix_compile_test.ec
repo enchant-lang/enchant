@@ -1,5 +1,5 @@
 (ns ec.runtime.nix-compile-test
-  (:require [ec.dev.build.nix :as nix] [ec.dev.nix.host :as host] [clojure.string :as str]))
+  (:require [ec.dev.build.nix :as nix] [ec.dev.build.nix.host :as host] [clojure.string :as str]))
 
 (assert (= "{\n  \"in\" = true;\n}" (nix/emit {:in true})))
 (assert (= "\"\\${HOME}\"" (nix/emit "${HOME}")))

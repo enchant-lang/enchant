@@ -1,4 +1,4 @@
-(ns ec.dev.nix.cli (:require [ec.dev.build.nix :as nix]))
+(ns ec.dev.build.nix.cli (:require [ec.dev.build.nix :as nix]))
 (let [[op target & more] (ec.sys/argv)]
   (when (or (not target) (seq more)) (throw "Expected ec nix compile FILE | host FILE | build INSTALLABLE"))
   (case op

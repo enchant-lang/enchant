@@ -93,6 +93,7 @@ fn files(paths: &[String]) -> Result<Vec<PathBuf>> {
 fn module_guide(name: &str) -> &'static str {
     match name {
         "ec" => "Explore a running project and the standard library",
+        "ecvm" => "Build and run Enchant virtual machines and manage guest workspaces",
         "ec.lang" => "Work with values, collections, time and conditions",
         "ec.data" => "Encode data, store records and maintain incremental views",
         "ec.io" => "Read files, connect to networks and use connected APIs",
@@ -127,6 +128,9 @@ fn module_guide(name: &str) -> &'static str {
 fn visibility(name: &str, file: &str) -> &'static str {
     let root = name.split('.').next().unwrap_or("");
     let path = Path::new(file);
+    if name == "ecvmd" && path.ends_with("packages/ecvm/src/ecvmd.ec") {
+        return "internal";
+    }
     let library = path.components().any(|c| c.as_os_str() == "priv")
         || path.ends_with("src/ec/compat.ec")
         || path.ends_with("src/ec/compat/pure.ec")

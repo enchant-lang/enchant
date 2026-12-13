@@ -1,4 +1,4 @@
-;; ec.dev.nix.host.ec — Enchant -> Nix compiler, static verifier, and live drift differ.
+;; ec.dev.build.nix.host.ec — Enchant -> Nix compiler, static verifier, and live drift differ.
 ;;
 ;; Reads a declarative Enchant host spec (from `.ec` or literate `.ec.org`),
 ;; verifies invariants BEFORE Nix ever evaluates:
@@ -7,10 +7,10 @@
 ;;   3. Port collision detection across `listenPorts` and `webPort`
 ;;   4. Resource & privilege policy enforcement (`:require-limits?`, `:forbid-root-net?`)
 ;; Optionally diffs against a live host's `/api/status.edn`, then emits a
-;; clean, formatted, hermetic NixOS `.nix` module via `ec.dev.nix.data/emit`.
-(ns ec.dev.nix.host
+;; clean, formatted, hermetic NixOS `.nix` module via `ec.dev.build.nix.data/emit`.
+(ns ec.dev.build.nix.host
   (:require [clojure.string :as str]
-            [ec.dev.nix.data :as nix]))
+            [ec.dev.build.nix.data :as nix]))
 
 (defn extract-enchant-blocks
   "If `src` is a literate `.ec.org` file, extract all `#+begin_src enchant` blocks."

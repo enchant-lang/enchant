@@ -1,10 +1,10 @@
-;; ec.dev.nix.data.ec — Pure Enchant Nix declarative data parser & emitter.
+;; ec.dev.build.nix.data.ec — Pure Enchant Nix declarative data parser & emitter.
 ;;
 ;; Parses Nix attrsets, nested dotted keys (`a.b = 1;`), lists (`[ ... ]`),
 ;; strings (`"..."` and `''...''`), integers, booleans, null, and comments
 ;; (`# ...` and `/* ... */`) directly into Enchant maps/vectors — and emits
 ;; Enchant data back to clean, idiomatic `.nix`.
-(ns ec.dev.nix.data
+(ns ec.dev.build.nix.data
   (:require [clojure.string :as str]))
 
 (defn- to-int [s]
