@@ -4,6 +4,43 @@ Index format 2 gives equal sequential and numeric values equal keys. Lists,
 vectors, nested collections and metadata-bearing values follow the language's
 equality and ordering. Stored payloads retain their original representation.
 
+## Check a native store before rollout
+
+Keep a verified backup and stop all writers. Check a separate copy on an
+isolated host. Opening the copy can replay its write-ahead log. Use the
+adapter that owns the data. This check covers indexed Datom stores with a
+format descriptor and a transaction counter.
+
+```clojure
+(require '[datom.offline.native :as audit]
+         '[datom.store-durable :as disk]
+         '[datom.store-ec :as legacy])
+
+(defn check-copy [path adapter]
+  (let [[open check close] (case adapter
+                              :durable [disk/open audit/check-durable! disk/close!]
+                              :store-ec [legacy/open audit/check-store-ec! legacy/close!])
+        store (open path)]
+    (try (check store) (finally (close store)))))
+```
+
+The result gives a basis, format version and counts by index. The checker
+streams the stored rows, strictly decodes each value and reconstructs its
+key. Stop the rollout on a decoding error or a key mismatch.
+
+**Verify the original inputs too.** For a native store without evidence
+of exact signed and wide integer encoding, compare negative amounts, zeros,
+large numbers and their types against trusted source records. For overlapping
+writers, verify transaction IDs, identity owners, schema and acknowledged
+writes. A matching key cannot prove a missing row existed or tell whether
+a zero is genuine. Rebuild suspect stores from a trusted source into a
+fresh generation. Reconcile external effects before enabling jobs.
+
+See the [integrity journal](../research/connected-datom-consistency/journal/04-storage-integrity.ec.org)
+for affected paths and the limits of cross-runtime conversion.
+
+## Format admission
+
 The SDK owns the reserved descriptor `{:version 2}`. Admission reads it before
 schema or counter mutation. A fresh empty store publishes it before connection
 initialization; the first direct index commit includes it atomically with data.

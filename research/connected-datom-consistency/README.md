@@ -10,7 +10,9 @@ Research monograph · 13 December 2026 · Enchant at `f393de101` · Design propo
 
 [Production qualification](journal/03-production-qualification.ec.org) records failure injection, credential renewal, device tests and the range layout.
 
-**Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The CRM is a separate mock pressure test. HighLevel-style requests below are connector fixtures.
+[Storage integrity and import profiling](journal/04-storage-integrity.ec.org) covers signed values, ownership, independent byte tests and checking a copy before upgrade.
+
+**Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The internal CRM lives in a separate mock pressure test. Its opportunity and contact records exercise the same dependency pattern as messages and Calendar slots.
 
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?
 
@@ -248,7 +250,7 @@ Replace the session-wide network critical section in stages. Under the owner, co
 
 Protect against responses that are syntactically valid but semantically wrong. Bound bytes, nesting, page count and elapsed time. Validate resource IDs, location, schema, requested interval and pagination progress. A signed event establishes origin under the signing assumptions. Neither signature nor cache freshness establishes that the upstream source is complete or truthful. Track provider claims separately from local decisions.
 
-* **HighLevel-style relationships.** The [webhook guide](https://marketplace.gohighlevel.com/docs/webhook/WebhookIntegrationGuide/) describes retries. Authenticate before admitting invalidation, deduplicate within the provider’s identity scope and re-fetch canonical state when ordering is ambiguous. A contact rename should update dependent names without refreshing unrelated opportunities. A changed opportunity pointer must remove its old dependency.
+* **Internal CRM relationships.** As an example of delivery behavior, the [webhook guide](https://marketplace.gohighlevel.com/docs/webhook/WebhookIntegrationGuide/) describes retries. Authenticate before admitting invalidation, deduplicate within the provider’s identity scope and re-fetch canonical state when ordering is ambiguous. A contact rename should update dependent names without refreshing unrelated opportunities. A changed opportunity pointer must remove its old dependency.
 * **Calendar.** The [freeBusy response](https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query?hl=en) can contain errors per calendar or group. A successful HTTP response with one failed calendar cannot establish availability across the requested set. Include normalized interval, calendars and relevant options in the query key. Only complete coverage can justify a negative busy result.
 * **Drive.** Follow [Drive change pagination](https://developers.google.com/workspace/drive/api/guides/manage-changes). The [existing keeper](../../priv/lib/connector/keep.bl) takes a token before seeding and commits the final page with its cursor. Earlier pages can be visible and newly arrived subtrees are seeded after the page transaction. A crash after the final cursor but before subtree completion is a specific recovery test. Persist pending subtree work atomically with that cursor or delay publishing coverage until it finishes. Treat loss of visibility separately from deletion.
 

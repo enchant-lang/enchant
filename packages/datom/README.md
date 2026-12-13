@@ -7,6 +7,8 @@ Choose one API per database directory.
 | `[datom :as d]` | `d/connect` | Schema, transactions, queries and the configured Datom storage engine |
 | `[datom.wal :as d]` | `d/open` | Existing standalone bitemporal logs backed by `ec.data.store` |
 
+For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
+
 ## Upgrade an existing ec.datom application
 
 Run `ec migrate --to native-v1` to preview the import change, then add
