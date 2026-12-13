@@ -93,6 +93,31 @@
           (throw (ex-info "Observation changed during read" {:reason :superseded})))
         (persist! c ctx query at complete? value)))))
 
+;; Only provider calls consume quota. One lane already serializes a location.
+;; A full table forgets the earliest deadline, never another user's results.
+(def ^:private cooldowns (atom {}))
+(defn- monotonic-ms [] (ec.lang.time/monotonic-time :millisecond))
+
+(defn- throttle! [ctx reply]
+  (let [raw (get-in reply [:headers "retry-after"])
+        seconds (if (and (string? raw) (re-matches #"[0-9]{1,8}" raw))
+                  (max 1 (parse-long raw)) 60)
+        until (+ (monotonic-ms) (* 1000 (min seconds 86400)))]
+    (swap! cooldowns
+      (fn [m]
+        (let [m (if (and (>= (count m) 1024) (not (contains? m ctx)))
+                  (dissoc m (first (first (sort-by second m)))) m)]
+          (assoc m ctx until))))))
+
+(defn- provider! [c ctx req]
+  (when-let [until (get @cooldowns ctx)]
+    (let [remaining (- until (monotonic-ms))]
+      (when (pos? remaining)
+        (throw (ex-info "Provider cooling down" {:status 429 :retry-after-ms remaining})))))
+  (let [reply (api/call (:service c) (assoc req :expected-scope (second (:scope ctx))))]
+    (when (= 429 (:status reply)) (throttle! ctx reply))
+    reply))
+
 (defn- resolve! [c ctx query req project mode]
   (let [path (:path req) at (now)
         receipt {:context ctx :query query :ttl (:ttl c)}
@@ -108,7 +133,7 @@
                            (publish! c ctx query at start-id false {:refreshing true})
                            (:db/id (obs/latest (d/db (:conn c)) ctx query at))))
                        start-id)
-            reply (api/call (:service c) (assoc req :expected-scope (second (:scope ctx))))]
+            reply (provider! c ctx req)]
         (when-not (api/ok? reply)
           (throw (ex-info "Provider read failed" {:status (:status reply) :reason (:error reply)})))
         (let [value (project (:body reply))]
