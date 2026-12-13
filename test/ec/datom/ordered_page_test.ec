@@ -1,6 +1,7 @@
 (ns ec.datom.ordered-page-test
   (:require [datom.store :as store]
             [datom.store-ec :as disk]
+            [datom.store-durable :as durable]
             [datom.store-ets :as ram]))
 
 (defn check-pages [s]
@@ -44,4 +45,7 @@
 (let [path (str (ec.sys/env "TMPDIR" "/tmp") "/ec-pages-" (ec.sys/pid) "-" (ec.sys/unique-id))
       s (disk/open path)]
   (try (check-pages s) (finally (disk/close! s) (ec.io.fs/rm-rf path))))
+(let [s (durable/open-fresh)]
+  (try (check-pages s)
+       (finally (durable/close! s) (ec.io.fs/rm-rf (:path s)))))
 :ok

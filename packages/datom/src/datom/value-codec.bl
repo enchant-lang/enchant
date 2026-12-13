@@ -208,6 +208,11 @@
 
 ;; ── public: decode a payload back to a value ────────────────────────
 
+(defn- lane-keyword [b]
+  ;; Older writers include the leading colon on some runtime paths.
+  (let [s (ec.data.bytes/to-string b)]
+    (keyword (if (ec.str/starts-with? s ":") (subs s 1) s))))
+
 (defn decode
   "Recover the value from a scheme-C payload. The lane tag in the first
    byte selects the decode, so the schema is not consulted here — a
@@ -223,7 +228,7 @@
       (= lane LANE-LONG) (decode-i64-le rest-bin)
       (= lane LANE-BOOL) (= (ec.core.seq/first (ec.data.bytes/to-list rest-bin)) 1)
       (= lane LANE-STR) rest-bin
-      (= lane LANE-KEYWORD) (keyword rest-bin)
+      (= lane LANE-KEYWORD) (lane-keyword rest-bin)
       (= lane LANE-FLOAT) (decode-float-le rest-bin)
       (= lane LANE-ESC) (BeamLisp.Env/decode_data_term! rest-bin)
       :else (throw (ex-info (str "unknown value-codec lane: " lane)
@@ -312,7 +317,7 @@
         v-start (+ 19 a-len)
         v-size (- (ec.str/byte-size payload) v-start)]
     [(decode-i64-le (ec.str/binary-part payload 1 8))
-     (keyword (ec.str/binary-part payload 19 a-len))
+     (lane-keyword (ec.str/binary-part payload 19 a-len))
      (decode (ec.str/binary-part payload v-start v-size))
      (decode-i64-le (ec.str/binary-part payload 9 8))
      (= 1 (byte-at payload 17))]))
