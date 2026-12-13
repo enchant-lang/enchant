@@ -197,28 +197,82 @@
             {:rows (zipmap (get-in tick [:graph :roots]) (mapv (fn [_] []) (get-in tick [:graph :roots]))) :observations {}}
             (get-in tick [:graph :stages]))))
 
+(defn- resolve-stage! [ledger host prior evidence needed limits used]
+  (loop [todo needed ev evidence spent used]
+    (if (empty? todo) {:evidence ev :spent spent}
+      (let [req (first todo) p (access/prepare host req)
+            provider (get-in p [:spec :provider])
+            reuse (access/resume-evidence ledger host p (get-in prior [:proof req]))
+            n (get spent provider 0)]
+        ;; Reserve a slot before any operation that may dispatch. A cache
+        ;; hit releases it. No partial rows escape a scheduling boundary.
+        (if (and (nil? reuse) (>= n (get limits provider 1024)))
+          {:deferred provider :proof (receipts ev) :spent spent :rows {}}
+          (let [e (or reuse (fetch! ledger host (dissoc req :resource) (:resource req) #{} nil))]
+            (recur (rest todo) (assoc ev req e)
+                   (if (= :provider (:source e)) (assoc spent provider (inc n)) spent))))))))
+
 (defn run-graph!
-  "Host only. A failed tick withdraws all output. Prior receipts are hints.
-   Limit distinct reads per tick, including cache hits and continuations."
-  [ledger host query prior budget]
-  (try
-    (let [{:keys [roots stages]} query]
-      (ensure! (and (= query (graph host roots stages)) (int? budget) (pos? budget)))
-      (loop [remaining stages paths (zipmap roots (mapv (fn [_] []) roots)) evidence {}]
-        (if (seq remaining)
-          (let [stage (first remaining) by-root (requests paths stage)
-                needed (filterv #(not (contains? evidence %)) (distinct (vals by-root)))]
-            (ensure! (<= (+ (count evidence) (count needed)) budget))
-            (when (some? (:from stage)) (validate-all! ledger evidence))
-            (let [next-evidence
-                  (reduce (fn [m req]
-                            (assoc m req (fetch! ledger host (dissoc req :resource) (:resource req)
-                                                 #{} (get-in prior [:proof req]))))
-                          evidence needed)]
-              (recur (rest remaining)
-                     (extend-paths paths by-root #(get-in next-evidence [% :ok])) next-evidence)))
-          (assoc (validate-all! ledger evidence)
-                 :graph query :rows paths :proof (receipts evidence)
-                 :reads (count evidence)
-                 :sources (frequencies (map #(if (:continued? %) :continued (:source %)) (vals evidence)))))))
-    (catch e {:error :relationship-unavailable :rows {}})))
+  "Trusted host only. Limit distinct reads and optionally provider dispatches
+   per tick. Pass a deferred result back as prior to resume. Suppress output
+   on any error or deferral. The host owns scheduling and retry deadlines."
+  ([ledger host query prior budget] (run-graph! ledger host query prior budget {}))
+  ([ledger host query prior budget limits]
+   (try
+     (let [{:keys [roots stages]} query]
+       (ensure! (and (= query (graph host roots stages)) (int? budget) (pos? budget)
+                     (map? limits) (every? string? (keys limits))
+                     (every? #(and (int? %) (<= 0 %)) (vals limits))))
+       (loop [remaining stages paths (zipmap roots (mapv (fn [_] []) roots)) evidence {} used {}]
+         (if (seq remaining)
+           (let [stage (first remaining) by-root (requests paths stage)
+                 needed (filterv #(not (contains? evidence %)) (distinct (vals by-root)))]
+             (ensure! (<= (+ (count evidence) (count needed)) budget))
+             (when (some? (:from stage)) (validate-all! ledger evidence))
+             (let [step (resolve-stage! ledger host prior evidence needed limits used)
+                   next-evidence (:evidence step)]
+               (if (:deferred step) step
+                 (recur (rest remaining)
+                        (extend-paths paths by-root #(get-in next-evidence [% :ok]))
+                        next-evidence (:spent step)))))
+           (assoc (validate-all! ledger evidence)
+                  :graph query :rows paths :proof (receipts evidence) :spent used
+                  :reads (count evidence)
+                  :sources (frequencies (map #(if (:continued? %) :continued (:source %)) (vals evidence)))))))
+     (catch e {:error :relationship-unavailable :rows {}}))))
+
+(defn inspect-graph
+  "Host-only diagnostics. Count evidence without returning paths, identity
+   scopes or values. A cached candidate still needs live broker checks."
+  [ledger host tick]
+  (let [proof (:proof tick)
+        per-provider
+        (reduce (fn [out [req receipt]]
+                  (let [p (access/prepare host req)
+                        service (get-in p [:spec :provider] "unbound")
+                        fresh? (access/resume-evidence ledger host p receipt)
+                        bucket (if fresh? :reusable :needs-check)
+                        counts (get out service {})]
+                    (assoc out service (assoc counts bucket (inc (get counts bucket 0))))))
+                {} proof)]
+    {:basis (:basis tick) :valid-until (:valid-until tick) :providers per-provider
+     :deferred (:deferred tick) :spent (:spent tick) :sources (:sources tick)}))
+
+(defn listen! [ledger]
+  "Call from a dedicated host process before the initial tick.
+   Call datom/unlisten! in finally. Only basis notifications enter the mailbox."
+  (d/listen! ledger {:payload :basis :attrs #{:access/decision :observation/latest}}))
+
+(defn next-graph!
+  "Wake on invalidation or consent change, or poll by the freshness deadline.
+   Broker changes can happen outside Datom. Recheck before every disclosure."
+  [ledger host query prior budget limits wait-ms]
+  (ensure! (and (int? wait-ms) (<= 0 wait-ms 60000)))
+  (let [now (connected/now)
+        delay (max 0 (min wait-ms (- (or (:valid-until prior) now) now)))]
+    (when (= (:basis prior) (d/basis-t (d/db ledger)))
+      (loop []
+        (let [remaining (max 0 (- (+ now delay) (connected/now)))
+              signal (receive [:datom/changed basis _attrs] basis (after remaining nil))]
+          (when (and signal (<= signal (:basis prior)) (pos? remaining)) (recur)))))
+    (run-graph! ledger host query prior budget limits)))

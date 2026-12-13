@@ -39,28 +39,33 @@
                   :accounts (into {} (map (fn [spec] [(:provider spec) (bind ledger spec)]) (vals catalog)))}
             q (rel/graph host ["one" "two"] stages)
             calendar {:operation "free" :account "calendar" :resource "am"}]
+        (rel/listen! ledger)
         (println "Catalog" (op/describe host))
         (println "Upper bounds before any provider calls" (:explain q))
         ;; Simulate the owner's decisions only in this isolated fixture.
         (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
           (assert (= :allowed (:status (decide! ledger host (assoc (dissoc stage :from) :resource id) :allow)))))
-        (let [first-tick (rel/run-graph! ledger host q nil 4)
-              warm (rel/run-graph! ledger host q first-tick 4)]
-          (println "Cold" (:sources first-tick) "Warm" (:sources warm) "Calls" @calls)
+        (let [paused (rel/run-graph! ledger host q nil 4 {"tasks" 1})
+              _ (assert (and (= "tasks" (:deferred paused)) (= {} (:rows paused))
+                             (= 1 (count @calls))))
+              first-tick (rel/run-graph! ledger host q paused 4 {"tasks" 1})
+              warm (rel/run-graph! ledger host q first-tick 4 {"calendar" 0})]
+          (println "First slice" (:spent paused) "Resumed" (:sources first-tick) "Warm" (:sources warm) "Calls" @calls)
           (assert (= 4 (count @calls)))
           (assert (= {:continued 4} (:sources warm)))
           (assert (= ["Ada" "am" :busy] (get-in warm [:rows "one"])))
+          (println "Health" (rel/inspect-graph ledger host warm))
           (swap! answers assoc [:calendar "/am"] :free)
           (access/invalidate-read! ledger host calendar)
-          (let [changed (rel/run-graph! ledger host q warm 4)
+          (let [changed (rel/next-graph! ledger host q warm 4 {} 200)
                 history (rel/trace-at (d/as-of (d/db ledger) (:basis warm)) warm)]
             (println "Earlier" history "Now" (:rows changed))
             (assert (= (:rows warm) (:rows history)))
             (assert (= ["Ada" "am" :free] (get-in changed [:rows "two"])))
             (assert (= 5 (count @calls)))
             (decide! ledger host calendar :revoke)
-            (let [withdrawn (rel/run-graph! ledger host q changed 4)]
+            (let [withdrawn (rel/next-graph! ledger host q changed 4 {} 200)]
               (println "After revocation" withdrawn)
               (assert (= {} (:rows withdrawn)))
               (assert (= 5 (count @calls)))))))
-      (finally (d/close! ledger)))))
+      (finally (d/unlisten! ledger) (d/close! ledger)))))
