@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+# Wait for both virtio capacity notifications before mounting the disks.
+for device in vdb vdc; do
+    n=0
+    while [ "$(cat /sys/block/$device/size)" -le 8 ]; do
+        n=$((n+1))
+        [ "$n" -lt 100 ] || exit 75
+        sleep .01
+    done
+done
+exec sh /store/guest/activate

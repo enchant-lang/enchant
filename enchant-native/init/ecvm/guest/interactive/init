@@ -1,0 +1,19 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/store/profile/bin:/bin HOME=/tmp
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /store /tmp /nix /etc /dev/pts /dev/shm /run /pkg
+mount -t tmpfs tmp /tmp
+mount -t devpts devpts /dev/pts
+mount -t tmpfs shm /dev/shm
+mount -t erofs -o ro /dev/vda /store
+mount --bind /store/nix /nix
+ip link set lo up
+echo 'root:x:0:0:root:/tmp:/bin/sh' >/etc/passwd
+echo 'root:x:0:' >/etc/group
+echo '127.0.0.1 localhost' >/etc/hosts
+export ECINIT_CONFIG=/run/services.edn
+cp /store/guest/base.edn "$ECINIT_CONFIG"
+exec ec exec-image /store/guest/ecinit.img '(ecinit/main)'

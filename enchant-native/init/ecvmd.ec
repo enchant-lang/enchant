@@ -2,6 +2,7 @@
 ;;
 ;;   PORT=8790 ECVM_STATE=~/.local/share/ecvm enchant-native run ecvmd.ec
 ;;
+;; POST /api/lease   Build SDK open, exec, status, renew, close
 ;; GET  /api/journal?since=TX        facts {:tx :ts :e :a :v} after TX
 ;; POST /api/jobs   {"cmd", "tree", "template"?, "allow"?} -> {"id"}
 ;; GET  /api/jobs/ID                 {"state", "exit", "output", "ms"}
@@ -38,12 +39,44 @@
   (when-let [f (ec.sys/env "ECVM_KEY_FILE")]
     (when (ec.fs/exists? f) (str/trim (ec.fs/read f)))))
 
+;; Build-local SDK endpoint. The showcase gate never forwards this header.
+;; Paths and commands must each fit one field of the standby wire protocol.
+(defn lease-api [conn]
+  (let [b (body-of conn)
+        token (get b "token")
+        action (get b "action")
+        cmd (get b "cmd")
+        snap (get b "snap")
+        work (get b "work")
+        profile (get b "profile")
+        path? (fn [p] (and (string? p) (re-matches #"/[a-zA-Z0-9_./+-]+" p)
+                           (ec.fs/exists? p)))]
+    (cond
+      (or (not required-key) (not= required-key (get-in conn [:headers "x-ecvm-local"])))
+      {:status 403 :resp-body "local client only"}
+      (not (and (string? token) (re-matches #"[0-9a-f]{64}" token)))
+      {:status 400 :resp-body "invalid lease"}
+      (= action "status") (json (fleet/lease-view token (get b "seq")))
+      (not (contains? #{"open" "exec" "renew" "close"} action))
+      {:status 400 :resp-body "invalid action"}
+      (and (#{"open" "exec"} action)
+           (not (and (string? cmd) (< (count cmd) 3800)
+                     (not (re-find #"[\x00-\x1f]" cmd)))))
+      {:status 400 :resp-body "invalid console command"}
+      (and (= action "open")
+           (not (and (path? snap) (ec.fs/exists? (str snap "/state.edn"))
+                     (or (nil? work) (path? work)) (or (nil? profile) (path? profile)))))
+      {:status 400 :resp-body "invalid snapshot or disk"}
+      :else (enqueue! {:op :lease :token token :action action :cmd cmd
+                       :snap snap :work work :profile profile :seqno (get b "seq")}))))
+
 (defn handler [conn]
   (let [m (:method conn) p (:path conn)]
     (cond
       ;; Bound to a tailnet address: every caller must present the key.
       (and required-key (not= required-key (get-in conn [:headers "x-ecvm-key"])))
       {:status 401 :resp-body "ecvmd: missing or wrong key"}
+      (and (= m "POST") (= p "/api/lease")) (lease-api conn)
       (and (= m "GET") (= p "/")) {:status 200 :headers {"content-type" "text/html; charset=utf-8"} :resp-body page}
       (and (= m "GET") (= p "/api/fleet")) (json @fleet/view)
       (and (= m "GET") (str/starts-with? p "/api/jobs/"))

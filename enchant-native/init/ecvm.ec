@@ -264,14 +264,14 @@
        "mount -t overlay work -o lowerdir=/run/work/ro/w,upperdir=/run/work/rw/u,workdir=/run/work/rw/w /work\n"
        "mkdir -p /work/.ecvm\n"))
 
-(defn agent-initrd [busybox]
+(defn agent-initrd [busybox init]
   (cpio/archive [{:path "bin" :mode (cpio/dir 0x1ed)}
                  {:path "bin/ecvm-work" :mode (cpio/reg 0x1ed) :data WORK-HELPER}
                  {:path "proc" :mode (cpio/dir 0x1ed)}
                  {:path "sys" :mode (cpio/dir 0x1ed)}
                  {:path "dev" :mode (cpio/dir 0x1ed)}
                  {:path "bin/busybox" :mode (cpio/reg 0x1ed) :data (cpio/file-bytes busybox)}
-                 {:path "init" :mode (cpio/reg 0x1ed) :data AGENT-INIT}]))
+                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.fs/read init) AGENT-INIT)}]))
 
 (def RS 30) ; ASCII record separator
 (def RS-STR (ec.bytes/to-string (ec.bytes/pack [:u8 RS])))
@@ -377,8 +377,8 @@
 (defn rebuild-device [ds over]
   (let [d (case (:name ds)
             :console (dev/console on-console-output)
-            :blk (if (and (= :work (:role ds)) (:work over))
-                   (assoc (dev/blk (:work over) :work) :swapped true)
+            :blk (if (get over (:role ds))
+                   (assoc (dev/blk (get over (:role ds)) (:role ds)) :swapped true)
                    (dev/blk (:path ds) (or (:role ds) :store)))
             :vsock (assoc (vsock/device (or (:cid over) (:cid ds)))
                           :vring-bases (:vring-bases ds)
@@ -432,7 +432,7 @@
             rest-input (subs line (inc i))
             [cmd dir & kvs] (str/split (str/trim (str/replace first-line (ec.bytes/to-string (ec.bytes/pack [:u8 29])) "")) #" ")
             over (into {} (keep (fn [kv] (let [[k v] (str/split kv #"=" 2)]
-                                           (case k "cid" [:cid (read-string v)] "work" [:work v] nil)))
+                                           (case k "cid" [:cid (read-string v)] "work" [:work v] "profile" [:profile v] nil)))
                                 kvs))]
         (when (= cmd "restore")
           (let [vm (restore-vm dir over)
@@ -445,11 +445,12 @@
 (defn cmd-serve [opts]
   (let [devs (cond-> [(dev/console on-console-output)]
                (:disk opts) (conj (dev/blk (:disk opts) :store))
-               ;; an empty slot a restored VM can fill with a job's folder
+               ;; Restore can supply independent work and package disks.
                (:work-slot opts) (conj (dev/blk (:work-slot opts) :work))
+               (:profile-slot opts) (conj (dev/blk (:profile-slot opts) :profile))
                (= "true" (:vsock opts)) (conj (vsock/device (if (:cid opts) (read-string (:cid opts)) 3))))
         vm (boot-vm {:kernel (:kernel opts)
-                     :initrd (agent-initrd (:busybox opts))
+                     :initrd (agent-initrd (:busybox opts) (:init opts))
                      :cmdline (str BASE-CMDLINE " quiet rdinit=/init")
                      :mem-mib (if (:mem opts) (read-string (:mem opts)) 256)
                      :echo (= (:echo opts) "true")
@@ -514,6 +515,8 @@
 
 ;; A template: an image of Nix store paths (+ ec, relay, env), booted with a
 ;; store disk, an empty work slot and vsock, warmed, then snapshotted.
+;; Optional :guest DIR adds /store/guest, :init FILE replaces PID 1,
+;; :profile true reserves a second replaceable disk after /dev/vdb.
 ;;   template :out DIR :paths "..." :ec PATH :ec-deps "..." :kernel K :busybox B [:warm CMD] [:mem MiB]
 (defn cmd-template [opts]
   (let [out (:out opts)
@@ -525,6 +528,7 @@
         specs (concat (erofs/closure-specs (concat paths (split (:ec-deps opts))))
                       (when (:ec opts) [[:tree (:ec opts) "opt/ec/bin/ec"]
                                         [:symlink "profile/bin/ec" "/store/opt/ec/bin/ec"]])
+                      (when-let [guest (:guest opts)] [[:tree guest "guest"]])
                       [[:file "opt/ecvm/relay.ec" {:data relay}]
                        [:file "opt/ecvm/env.sh" {:data (env-sh cacert)}]]
                       (profile-links paths))
@@ -534,7 +538,9 @@
     (ec.kvm/ftruncate fd 4096)
     (ec.kvm/close fd)
     (emit! (assoc img :ev :image))
-    (cmd-serve (assoc opts :disk (str out "/store.erofs") :work-slot empty :vsock "true" :cid "3"
+    (cmd-serve (assoc opts :disk (str out "/store.erofs") :work-slot empty
+                      :profile-slot (when (= "true" (:profile opts)) empty)
+                      :vsock "true" :cid (or (:cid opts) "3")
                       :snapshot (str out "/snap") :exit-after-snapshot "true"))))
 
 (defn cmd-boot [opts]

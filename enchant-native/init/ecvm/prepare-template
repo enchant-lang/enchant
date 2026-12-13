@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Build a reusable guest template against this release's precompiled VMM.
+# Usage: prepare-template GUEST_DIR [IMAGE_NAME ...]
+set -euo pipefail
+umask 077
+guest=$(realpath "$1")
+shift
+release=$(realpath "$(dirname "$0")/../..")
+runtime=$release/init/ecvm/guest/interactive
+ec=$release/bin/enchant-native
+priv=$release/share/enchant-native/priv
+unit=$(systemctl --user cat ecvmd)
+kernel=$(sed -n 's/^Environment=ECVM_KERNEL=//p' <<<"$unit")
+busy=$(sed -n 's/^Environment=ECVM_BUSYBOX=//p' <<<"$unit")
+deps=$(sed -n 's/^Environment="ECVM_EC_DEPS=\(.*\)"/\1/p' <<<"$unit")
+key=$({ echo "$release $kernel $busy $deps $*"; (cd "$guest" && sha256sum *); (cd "$runtime" && sha256sum *); sha256sum "$0"; } | sha256sum | cut -c1-24)
+base=$HOME/.cache/ecvm/templates/$key
+mkdir -p "$base"
+exec 9>"$base/lock"
+flock 9
+if [[ ! -e $base/ready ]]; then
+  (
+    cd "$release/init"
+    mkdir -p "$base/guest"
+    cp -r "$runtime/." "$base/guest/"
+    cp -r "$guest/." "$base/guest/"
+    for name in "$@"; do
+      src=$name.ec
+      if [[ -f "$guest/$name.ec" ]]; then src=$guest/$name.ec; fi
+      "$ec" image build "$src" -I . -I "$guest" -I "$priv/compat" -I "$priv/lib" -I "$priv/std" --core="$priv/boot/core.bl" --keep-repl -o "$base/guest/$name.img"
+    done
+    python=$(nix build --no-write-lock-file --out-link "$base/python" --print-out-paths nixpkgs#python3Minimal | head -1)
+    # The snapshot builder needs a live stdin until the guest's READY marker.
+    rm -f "$base/input"
+    mkfifo "$base/input"
+    exec 8<>"$base/input"
+    rm "$base/input"
+    timeout 40 "$ec" exec-image "$release/share/ecvm.ecimg" '(apply ecvm/-main *command-line-args*)' -- template \
+      :out "$base/boot" :ec "$ec" :ec-deps "$deps" :kernel "$kernel" :busybox "$busy" \
+      :paths "$python" :mem 768 :cid "$((RANDOM+40000))" :profile true \
+      :guest "$base/guest" :init "$base/guest/init" <&8
+    test -s "$base/boot/snap/state.edn"
+    touch "$base/ready"
+  ) >&2
+fi
+echo "$base"
