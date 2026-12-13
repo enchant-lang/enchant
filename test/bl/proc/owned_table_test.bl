@@ -34,6 +34,11 @@
         (try (table/hold-owned! (atom nil) owner {:options [:public (tuple :heir owner nil)]}) nil
          (catch e (:kind (ex-data e))))))
    (stop owner)
+   ;; A native stop reply can precede removal from the live process registry.
+   (loop [remaining 1000]
+     (when (and (Process/alive? owner) (pos? remaining))
+       (Process/sleep 1) (recur (dec remaining))))
+   (is (not (Process/alive? owner)))
    (is (= :invalid-table-owner
         (try (table/hold-owned! other owner) nil (catch e (:kind (ex-data e))))))
    (finally (when (Process/alive? owner) (stop owner))))))
