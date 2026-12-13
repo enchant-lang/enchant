@@ -92,10 +92,12 @@ impl ReplState {
     }
 
     fn sync_repl_vars(&mut self) {
-        self.rt.define_var(intern_atom("*1"), self.star1.clone());
-        self.rt.define_var(intern_atom("*2"), self.star2.clone());
-        self.rt.define_var(intern_atom("*3"), self.star3.clone());
-        self.rt.define_var(intern_atom("*e"), self.star_e.clone());
+        self.rt.sync_repl_history([
+            self.star1.clone(),
+            self.star2.clone(),
+            self.star3.clone(),
+            self.star_e.clone(),
+        ]);
     }
 
     pub fn eval_code(
@@ -1278,6 +1280,40 @@ mod tests {
     use std::net::TcpStream;
     #[cfg(unix)]
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn image_repl_keeps_stripped_code_and_reads_live_history() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(&PathBuf::from("nonexistent-uses-embedded-core.bl")).unwrap();
+        rt.eval_source(b"(ns user) (def *1 999) (def *2 998) (def *3 997) (def *e 996)
+                         (defn history [] [*1 user/*2 *3 *e])
+                         (defn successor [x] (+ x 1))").unwrap();
+        let opts = ecimg::ImageOptions {
+            roots: vec!["user/history".into(), "user/successor".into()],
+            optimize_ast: false,
+            ..Default::default()
+        };
+        let (bytes, report) = ecimg::save_ecimg_with_options(&mut rt, &opts).unwrap();
+        assert!(report.stripped_ast_fns >= 2);
+        let mut st = ReplState {
+            rt: ecimg::load_ecimg(&bytes).unwrap(),
+            star1: Value::nil(),
+            star2: Value::nil(),
+            star3: Value::nil(),
+            star_e: Value::nil(),
+        };
+        st.rt.set_current_ns("user".into());
+        st.sync_repl_vars();
+        for i in 0..100 {
+            let src = format!("(successor {i})");
+            assert_eq!(st.eval_code(&src, None).0.unwrap().to_string(), (i + 1).to_string());
+        }
+        assert_eq!(st.eval_code("(history)", None).0.unwrap().to_string(), "[100 99 98 nil]");
+        assert!(st.eval_code(")", None).0.is_err());
+        let after = st.eval_code("(history)", None).0.unwrap().to_string();
+        assert!(after.contains("syntax error"), "{after}");
+        assert_eq!(st.eval_code("(successor 0)", None).0.unwrap().to_string(), "1");
+    }
 
     #[test]
     fn form_balance_handles_multiline_strings_and_comments() {

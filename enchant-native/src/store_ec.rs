@@ -1412,7 +1412,9 @@ pub fn dispatch_ec_store(name: &str, args: &[Value]) -> Result<Option<Value>, St
                 }
                 let row_bytes = k.len() + v.len();
                 if let Some(mb) = max_bytes {
-                    if !decoded.is_empty() && total_bytes + row_bytes > mb {
+                    // Check before decoding even the first row. A short budget
+                    // must leave the cursor unchanged for a larger retry.
+                    if row_bytes > mb.saturating_sub(total_bytes) {
                         byte_limited = true;
                         return Ok(false);
                     }

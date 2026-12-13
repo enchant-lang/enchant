@@ -401,6 +401,10 @@ pub struct SharedWorld {
 /// (NOT on Tier-0 bytecode promotions), used by Tier-1.5 speculative leaf-inlining guards.
 pub static REDEF_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+// These bindings change after each REPL interaction. The VM resolves
+// them at load time instead of baking their current values into code.
+pub(crate) const REPL_HISTORY: [&str; 4] = ["*1", "*2", "*3", "*e"];
+
 pub struct EvalRuntime {
     pub world: Arc<RwLock<SharedWorld>>,
     pub world_ver: Arc<AtomicU64>,
@@ -1055,6 +1059,24 @@ impl EvalRuntime {
 
     pub fn is_root_ns(ns: &str) -> bool {
         matches!(ns, "user" | "core" | "ec.core" | "bl.core")
+    }
+
+    pub(crate) fn sync_repl_history(&self, values: [Value; 4]) {
+        // define_var would retire *all* bytecode on every reply, including
+        // the only executable bodies in a stripped image. Publish the four
+        // late-bound values together and refresh the lookup caches once.
+        let mut w = self.world.write().unwrap();
+        let ns = &self.current_ns;
+        for (name, val) in REPL_HISTORY.into_iter().zip(values) {
+            let sym = intern_atom(name);
+            w.ns_vars.entry(ns.clone()).or_default().insert(sym, val.clone());
+            w.globals.insert(intern_atom(&format!("{ns}/{name}")), val.clone());
+            if Self::is_root_ns(ns) {
+                w.globals.insert(sym, val);
+            }
+        }
+        drop(w);
+        self.bump_world_ver();
     }
 
     pub fn define_var(&self, sym: AtomId, val: Value) {
@@ -2432,6 +2454,10 @@ impl EvalRuntime {
         loop {
             let forced = self.force_lazy(&cur)?;
             if forced.is_nil() || forced.is_empty_list() {
+                break;
+            }
+            if let Some(s) = forced.as_str(&mut [0; 5]) {
+                out.extend(s.chars().map(|ch| Value::string(ch.encode_utf8(&mut [0; 4]))));
                 break;
             }
             if let Some(p) = forced.payload_ref() {
@@ -4733,7 +4759,11 @@ impl EvalRuntime {
         Err(format!("not callable: {}", callee))
     }
 
-    fn is_known_builtin(&self, name: &str) -> bool {
+    pub(crate) fn is_special_form(sym: AtomId) -> bool {
+        SpecialAtoms::get().is_special(sym)
+    }
+
+    pub(crate) fn is_known_builtin(&self, name: &str) -> bool {
         matches!(
             name,
             "+" | "-" | "*" | "quot" | "rem" | "inc" | "dec" | "<" | "<=" | ">" | ">=" | "="
@@ -5415,6 +5445,19 @@ impl EvalRuntime {
             }
         }
         let name = atom_name(sym);
+        // Private lowering for a lexical call with a linked alternative.
+        // Share the interpreter's arity test (including callable data).
+        if name == "ec.vm/select-callee" {
+            if let [local, fallback, arity] = args {
+                let n = arity.as_int().ok_or("invalid call arity")?;
+                return Ok(if self.accepts_arity(local, n as usize) {
+                    local.clone()
+                } else {
+                    fallback.clone()
+                });
+            }
+            return Err("expected local, fallback and arity".into());
+        }
         self.call_builtin(&name, args)
     }
 
@@ -6324,6 +6367,10 @@ impl EvalRuntime {
                     };
                 }
                 let i = idx as usize;
+                if let Some(HeapPayload::Vec(xs)) = args[0].payload_ref() {
+                    return xs.get(i).cloned().or_else(|| args.get(2).cloned())
+                        .ok_or_else(|| format!("nth index out of bounds: {}", idx));
+                }
                 let mut cur = args[0].clone();
                 for _ in 0..i {
                     let f = self.force_lazy(&cur)?;
@@ -10019,7 +10066,11 @@ pub fn pr_str_val(v: &Value) -> String {
         }
     }
     if let Some(s) = v.as_str_owned() {
-        return format!("{:?}", s);
+        // Rust Debug can emit \u{301} or \0. The Enchant reader accepts
+        // four-digit Unicode escapes and the standard JSON escapes.
+        let mut out = String::with_capacity(s.len() + 2);
+        crate::host_ec::escape_json_str(&s, &mut out);
+        return out;
     }
     if let Some(p) = v.payload_ref() {
         match p {
@@ -10068,6 +10119,18 @@ pub fn pr_str_val(v: &Value) -> String {
 #[cfg(test)]
 mod readable_list_tests {
     use super::*;
+
+    #[test]
+    fn pr_str_roundtrips_decomposed_text_and_control_characters() {
+        let mut runtime = EvalRuntime::new(true);
+        runtime.boot_standard_env(std::path::Path::new("nonexistent-core.bl")).unwrap();
+        let controls: String = (0u8..=31).map(char::from).collect();
+        for text in ["a\u{301}", "e\u{301}te\u{301}", "🧑\u{200d}💻", "\\u{301}\"\\", &controls] {
+            let source = pr_str_val(&Value::string(text));
+            let value = runtime.eval_source(source.as_bytes()).unwrap();
+            assert_eq!(value.as_str_owned().as_deref(), Some(text), "{source:?}");
+        }
+    }
 
     #[test]
     fn pr_str_preserves_string_literals_in_executable_lists() {

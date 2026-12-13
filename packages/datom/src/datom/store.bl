@@ -417,7 +417,15 @@
                  (ec.core.type/integer? max-bytes) (<= 1 max-bytes 268435456))
      (throw (ex-info "invalid ordered page request" {:limit limit :direction direction})))
    (if (ordered-page-capable? store)
-     (-ordered-page store lo after hi limit direction max-bytes)
+     ;; An exclusive cursor before the inclusive starting edge adds
+     ;; no restriction. Seeking from it can stop in the gap before lo
+     ;; (or above hi in reverse), hiding the entire requested page.
+     (let [descending? (= direction :desc)
+           bound (if descending? hi lo)
+           cursor (if (and (some? bound) (some? after)
+                             (if descending? (erlang/> after bound) (erlang/< after bound)))
+                      nil after)]
+       (-ordered-page store lo cursor hi limit direction max-bytes))
      {:refused :unbounded-substrate})))
 
 ;; ── FileBacked: the on-disk naming convention of a persistent store ──
