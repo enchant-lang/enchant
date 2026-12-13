@@ -68,3 +68,26 @@ fn guest_memory_is_bounds_checked() {
                    (println (try (ec.kvm/mem-u32 m 4094) :read (catch e :refused))))");
     assert_eq!(out.trim(), "3735928559\n:refused");
 }
+
+#[test]
+fn regex_split_keeps_its_result_after_the_bytecode_tier_compiles_it() {
+    // The tier compiled String/split as a text split, so the fourth call of
+    // a function splitting on a regex returned the input unsplit.
+    let out = run(r#"(defn words [s] (String/split s (Regex/compile! "\\s+")))
+(defn literal [s] (String/split s #"\s+"))
+(println (pr-str (mapv (fn [_] [(words "a  b c") (literal "x  y")]) (range 6))))"#);
+    let call = r#"[["a" "b" "c"] ["x" "y"]]"#;
+    assert_eq!(out.trim(), format!("[{}]", vec![call; 6].join(" ")));
+}
+
+#[test]
+fn table_keys_holding_maps_or_sets_stay_distinct() {
+    // Term order compared maps by size alone, so ETS treated every
+    // same-sized map as one key and returned the first row stored.
+    let out = run(r#"(ets/new :keys (to-list [:set :public :named_table]))
+(defn row [k v] (ets/insert :keys (ec.lang.collections.tuple/from-list (to-list [k v]))))
+(row ["pk" {:a 1}] 1) (row ["pk" {:a 2}] 2) (row ["pk" {:b 1}] 3)
+(row #{1} 4) (row #{2} 5)
+(println (pr-str [(ets/info :keys :size) (count (ets/lookup :keys ["pk" {:a 2}])) (count (ets/lookup :keys ["pk" {:a 3}])) (count (ets/lookup :keys #{3}))]))"#);
+    assert_eq!(out.trim(), "[5 1 0 0]");
+}
