@@ -7,7 +7,7 @@
  ;; An explicit external native fixture, with no callable in runtime bindings.
  ;; Source can observe the real mailbox/ancestry without an unmanaged primitive.
  (let [module :Elixir.StarterObserverFixture]
-  (when-not (ec.runtime.invoke/exported? module :observe 3)
+  (when-not (ec.lang.functions/exported? module :observe 3)
    (Code/compile_string
     "defmodule StarterObserverFixture do
       def observe(:message, target, message), do: send(target, message)
@@ -104,13 +104,13 @@
                     (tuple :"$bl_conveyed_generation" token class {:observer (ec.runtime.process/self) :ticket ticket})
                     (tuple :"$bl_conveyed_generation" :native-context class {:observer (ec.runtime.process/self) :ticket ticket}
                       (tuple :bl_server_start (ec.runtime.process/self) (ec.runtime.process/make-ref)))]]
-    (let [result (ec.runtime.invoke/apply :gen_server :start (list class argument (list)))]
+    (let [result (ec.lang.functions/apply :gen_server :start (list class argument (list)))]
      (when (= :ok (elem result 0)) (stop! (elem result 1)))
      (is (= :error (elem result 0)))))
    ;; Even a real sealed init called outside OTP has no authenticated native
    ;; init boundary. Reflection failure is not unmanaged compatibility.
    (is (= :refused (try
-          (ec.runtime.invoke/apply class :init (list {:observer (ec.runtime.process/self) :ticket ticket}))
+          (ec.lang.functions/apply class :init (list {:observer (ec.runtime.process/self) :ticket ticket}))
           :entered (catch _ :refused))))
    (is (= :no-user-init (receive [:user-init seen _] :when (= seen ticket) :entered
                             (after 0 :no-user-init))))
@@ -140,11 +140,11 @@
           argument (tuple :"$bl_conveyed_generation" :native-context class
                      {:observer parent :ticket ticket} admission)]
      (BeamLisp.Env/launch_server_start! admission)
-     (let [first (ec.runtime.invoke/apply :gen_server :start (list class argument (list)))]
+     (let [first (ec.lang.functions/apply :gen_server :start (list class argument (list)))]
       (when (= :ok (elem first 0)) (reset! child (elem first 1)))
       (is (= :ok (elem first 0))))
      (is (= @child (receive [:user-init seen pid] :when (= seen ticket) pid (after 5000 nil))))
-     (let [second (ec.runtime.invoke/apply :gen_server :start (list class argument (list)))]
+     (let [second (ec.lang.functions/apply :gen_server :start (list class argument (list)))]
       (when (= :ok (elem second 0)) (stop! (elem second 1)))
       (is (= :error (elem second 0))))
      (is (= :no-second-init (receive [:user-init seen _] :when (= seen ticket) :entered
@@ -274,7 +274,7 @@
        token (assoc (env/capture) :generation nil)]
   ;; Both historical raw routes would enter this exact init with opts.
   (doseq [argument [opts (tuple :"$bl_conveyed_env" token opts)]]
-   (let [result (ec.runtime.invoke/apply :gen_server :start (list ordinary-origin-dev-owner argument (list)))
+   (let [result (ec.lang.functions/apply :gen_server :start (list ordinary-origin-dev-owner argument (list)))
          pid (when (= :ok (elem result 0)) (elem result 1))]
     (try
      (is (= :error (elem result 0)))

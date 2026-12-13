@@ -1,10 +1,10 @@
 (ns test.ec.workbench.continuity-test
   (:require [ec.runtime.service :as service] [ec.data.history :as img] [ec.data.history.owner :as owner]
-            [ec.dev.realm.revision :as revision]))
+            [ec.dev.live.realm.revision :as revision]))
 (ec.sys/add-load-path "examples")
 (require '[continuity.native :as desk])
 
-(let [dir (str "/tmp/continuity-" (ec.sys/unique-id) "-" (ec.core.time/mono :nanosecond))
+(let [dir (str "/tmp/continuity-" (ec.sys/unique-id) "-" (ec.lang.time/mono :nanosecond))
       svc (desk/boot! dir)]
   (try
     (let [initial (:state (desk/app-spec svc)) snapshot (service/image svc)

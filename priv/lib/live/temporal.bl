@@ -2,14 +2,14 @@
 (ns live.temporal (:require [connector.clock :as clock]))
 (def max-delay-ms 3600000)
 (defn- fail! [] (throw (ex-info "Live deadlines require bounded absolute integer milliseconds" {:code :live-deadline})))
-(defn- instant? [value] (and (ec.core.type/integer? value) (<= 0 value 9223372036854775807)))
+(defn- instant? [value] (and (ec.lang.types/integer? value) (<= 0 value 9223372036854775807)))
 (defn- now! [state]
  (let [value (clock/now (:clock state))] (when-not (instant? value) (fail!)) value))
 (defn- cancel! [state]
  (when-let [timer (:timer state)] (ec.runtime.timer/cancel timer))
  (assoc state :timer nil :timer-ticket nil :pending nil))
 (defn open! [owned-clock]
- (when-not (and (map? owned-clock) (ec.core.type/fn? (:now owned-clock) 0)) (fail!))
+ (when-not (and (map? owned-clock) (ec.lang.types/fn? (:now owned-clock) 0)) (fail!))
  (let [now (clock/now owned-clock)]
   (when-not (instant? now) (fail!))
   {:clock owned-clock :watch (clock/listen! owned-clock) :timer nil :timer-ticket nil

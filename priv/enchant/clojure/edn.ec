@@ -61,16 +61,16 @@
              prev-default *default-data-reader-fn*]
          (try
            (when (map? readers)
-             (set! ec.core/*data-readers* (merge prev-readers readers)))
+             (set! ec.lang/*data-readers* (merge prev-readers readers)))
            (when default-fn
-             (set! ec.core/*default-data-reader-fn* default-fn))
+             (set! ec.lang/*default-data-reader-fn* default-fn))
            (let [raw (ec.edn/read-string (str s))]
              (if (or (map? readers) default-fn)
                (resolve-tagged raw (or readers {}) default-fn)
                raw))
            (finally
-             (set! ec.core/*data-readers* prev-readers)
-             (set! ec.core/*default-data-reader-fn* prev-default))))))))
+             (set! ec.lang/*data-readers* prev-readers)
+             (set! ec.lang/*default-data-reader-fn* prev-default))))))))
 
 (defn read
   "Reads the next object from a string or reader stream."

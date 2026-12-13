@@ -96,11 +96,11 @@
    never disagree because they read the same declaration."
   [shape value]
   (cond
-    (= shape :string) (ec.core.type/binary? value)
-    (= shape :keyword) (ec.core.type/binary? value)
-    (= shape :integer) (ec.core.type/integer? value)
-    (= shape :number) (ec.core.type/number? value)
-    (= shape :boolean) (ec.core.type/boolean? value)
+    (= shape :string) (ec.lang.types/binary? value)
+    (= shape :keyword) (ec.lang.types/binary? value)
+    (= shape :integer) (ec.lang.types/integer? value)
+    (= shape :number) (ec.lang.types/number? value)
+    (= shape :boolean) (ec.lang.types/boolean? value)
 
     (map? shape)
       (and (map? value)

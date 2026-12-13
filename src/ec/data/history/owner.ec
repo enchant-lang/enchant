@@ -1,5 +1,5 @@
 (ns ^:native ec.data.history.owner
-  (:require [ec.concurrent.actor :as actor] [ec.data.history :as img]))
+  (:require [ec.runtime.concurrent.actor :as actor] [ec.data.history :as img]))
 
 (defn start!
   "Take ownership of an image. Only the mailbox writes the backing store."

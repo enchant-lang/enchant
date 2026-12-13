@@ -5,7 +5,7 @@
   (:require [optimize :as o] [anf :as a] [compiler :as c] [lower :as l]))
 
 (defn- fresh [stem]
-  (ec.data.convert/string-to-atom (str "Elixir.OptimizerLexical." stem "." (ec.runtime.system/unique-id (list :positive)))))
+  (ec.data.codec/string-to-atom (str "Elixir.OptimizerLexical." stem "." (ec.runtime.system/unique-id (list :positive)))))
 
 (defn- descriptor [source]
   (c/reset-fresh!)
@@ -18,15 +18,15 @@
   (let [pair (l/descriptor->beam m (assoc opts :enabled? enabled))]
     (is (= (tuple :module (elem pair 0)) (code/load_binary (elem pair 0) '() (elem pair 1))))
     pair))
-(defn- baseline [source] (ec.runtime.invoke/apply (elem (emit (descriptor source) false {}) 0) :run '()))
-(defn- enabled [source] (ec.runtime.invoke/apply (elem (emit (descriptor source) true {}) 0) :run '()))
+(defn- baseline [source] (ec.lang.functions/apply (elem (emit (descriptor source) false {}) 0) :run '()))
+(defn- enabled [source] (ec.lang.functions/apply (elem (emit (descriptor source) true {}) 0) :run '()))
 (defn- outcome [f args]
-  (try [:ok (ec.runtime.invoke/apply f args)] (catch-raw [kind reason stack] [kind reason])))
+  (try [:ok (ec.lang.functions/apply f args)] (catch-raw [kind reason stack] [kind reason])))
 (defn- run-outcome [source enabled? opts]
   (let [mod (elem (emit (descriptor source) enabled? opts) 0)]
     (try
-      (let [value (ec.runtime.invoke/apply mod :run '())]
-        [:ok (if (ec.core.type/fn? value 0) [:callable-result (ec.runtime.invoke/apply value '())] value)])
+      (let [value (ec.lang.functions/apply mod :run '())]
+        [:ok (if (ec.lang.types/fn? value 0) [:callable-result (ec.lang.functions/apply value '())] value)])
       (catch-raw [kind reason stack] [kind reason]))))
 (defn- same? [source]
   (= (run-outcome source false {}) (run-outcome source true {})))
@@ -35,10 +35,10 @@
 
 (defn- instructions [beam]
   (let [image (beam_disasm/file beam)]
-    (mapcat (fn [f] (nth (ec.core.tuple/to-list f) 4)) (nth (ec.core.tuple/to-list image) 5))))
+    (mapcat (fn [f] (nth (ec.lang.collections.tuple/to-list f) 4)) (nth (ec.lang.collections.tuple/to-list image) 5))))
 (defn- references? [beam module fun arity]
-  (some (fn [ins] (and (ec.core.type/tuple? ins)
-                      (some (fn [v] (= v (tuple :extfunc module fun arity))) (ec.core.tuple/to-list ins))))
+  (some (fn [ins] (and (ec.lang.types/tuple? ins)
+                      (some (fn [v] (= v (tuple :extfunc module fun arity))) (ec.lang.collections.tuple/to-list ins))))
         (instructions beam)))
 
 (deftest alias-chain-and-private-map-emit-one-fold
@@ -98,9 +98,9 @@
   ; unknown rebinding of an alias name must not keep the old callback
   (let [src "(fn [h] (let [f (fn [x a] (+ a x)) f h] (lists/foldl f 0 (lists/seq 0 3))))"
         b (elem (emit (descriptor src) false {}) 0) e (elem (emit (descriptor src) true {}) 0)
-        h (fn [x a] (- a x)) f (ec.runtime.invoke/apply b :run '()) g (ec.runtime.invoke/apply e :run '())]
+        h (fn [x a] (- a x)) f (ec.lang.functions/apply b :run '()) g (ec.lang.functions/apply e :run '())]
     (is (= (outcome f (list h)) (outcome g (list h))))
-    (is (= -6 (ec.runtime.invoke/apply g (list h))))
+    (is (= -6 (ec.lang.functions/apply g (list h))))
     (is (= (outcome f (list :not-a-fn)) (outcome g (list :not-a-fn))))))
 
 (deftest multiple-use-escape-and-unsupported-shapes-refuse
@@ -138,9 +138,9 @@
     (doseq [src sources callable [mark stop]]
       (let [b (elem (emit (descriptor src) false {}) 0) e (elem (emit (descriptor src) true {}) 0)]
         (reset! seen [])
-        (let [rb (outcome (ec.runtime.invoke/apply b :run '()) (list callable)) tb @seen]
+        (let [rb (outcome (ec.lang.functions/apply b :run '()) (list callable)) tb @seen]
           (reset! seen [])
-          (let [re (outcome (ec.runtime.invoke/apply e :run '()) (list callable))]
+          (let [re (outcome (ec.lang.functions/apply e :run '()) (list callable))]
             (is (= rb re) src)
             (is (= tb @seen) src)))))))
 
@@ -158,8 +158,8 @@
           m (a/module (fresh "Wildcard")
               (list {:op :defn-clause :fname :run :params '() :guard nil :body captured :ann {}})
               (list [:run 0]) '())]
-      (is (= 10 (ec.runtime.invoke/apply (elem (emit m false {}) 0) :run '())))
-      (is (= 10 (ec.runtime.invoke/apply (elem (emit m true {}) 0) :run '()))))))
+      (is (= 10 (ec.lang.functions/apply (elem (emit m false {}) 0) :run '())))
+      (is (= 10 (ec.lang.functions/apply (elem (emit m true {}) 0) :run '()))))))
 
 (deftest adversarial-fresh-names-do-not-capture
   (doseq [src ["(let [__bl_opt_mapped_0 (fn [x] (* x 2)) xs (lists/map __bl_opt_mapped_0 (lists/seq 0 9))] (lists/foldl (fn [x a] (+ a x)) 0 xs))"
@@ -194,7 +194,7 @@
             pair (l/descriptor->beam (:descriptor r) {:enabled? false})]
         (is (<= (:visited (:stats r)) n))
         (code/load_binary (elem pair 0) '() (elem pair 1))
-        (is (= (baseline src) (ec.runtime.invoke/apply (elem pair 0) :run '())))))
+        (is (= (baseline src) (ec.lang.functions/apply (elem pair 0) :run '())))))
     (is (not (:limited? (:stats (o/explain m {})))))))
 
 (deftest forged-annotations-and-literals-grant-nothing
@@ -231,7 +231,7 @@
     (is (<= (:visited (:stats r)) 500))
     (is (<= (:inlined-nodes (:stats r)) 500))
     (is (some (fn [entry] (= :callback-inline-budget (:reason entry))) (:refusals r)))
-    (is (= (baseline src) (ec.runtime.invoke/apply (elem pair 0) :run '())))))
+    (is (= (baseline src) (ec.lang.functions/apply (elem pair 0) :run '())))))
 
 (deftest normal-source-fusion-cases-and-bounded-growth
   ; literal private fusion + alias immediate fusion

@@ -11,7 +11,7 @@
        raw (when global? (BeamLisp.Env/lookup (tuple (:ns expression) (:name expression))))
        resolved? (when global?
                    (if (= :exact (:lookup expression))
-                    (and (ec.core.type/tuple? raw) (ec.core.compare/equivalent? :ok (elem raw 0)))
+                    (and (ec.lang.types/tuple? raw) (ec.lang.compare/equivalent? :ok (elem raw 0)))
                     (BeamLisp.Env/bound? (:ns expression) (:name expression))))]
   (concat (when (and global? (not resolved?)) [expression])
           (mapcat unresolved-globals

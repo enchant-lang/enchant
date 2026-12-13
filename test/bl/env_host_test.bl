@@ -23,7 +23,7 @@
 
 (ns host.env.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_env_" (System/system_time :millisecond)
@@ -60,14 +60,14 @@
 ; harmless — the module, not the file, is what the tests need.
 (defn- pinned! []
   (if (and (File/exists? (Path/join probe-dir "Elixir.BeamLisp.HostEnvProbe.beam"))
-           (ec.runtime.invoke/exported? probe :delete_key 1))
+           (ec.lang.functions/exported? probe :delete_key 1))
     probe
     (compile-pinned probe probe-dir)))
 
-(defn- exports [mod] (Enum/sort (ec.runtime.invoke/apply mod :module_info (list :exports))))
+(defn- exports [mod] (Enum/sort (ec.lang.functions/apply mod :module_info (list :exports))))
 
 (defn- functional-exports [mod]
-  (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) (exports mod)))
+  (filter (fn [e] (not (ec.lang.compare/equivalent? :__info__ (elem e 0)))) (exports mod)))
 
 ; A raise is a VALUE too: `[:value v]` or `[:raise Class message]`, so a corpus
 ; can compare calls that may or may not raise, CLASS included.
@@ -75,9 +75,9 @@
   (try (list :value (f))
        (catch e (list :raise (get e :__struct__) (Elixir.Exception/message e)))))
 
-(defn- o [mod name args] (answer (fn [] (ec.runtime.invoke/apply mod name args))))
+(defn- o [mod name args] (answer (fn [] (ec.lang.functions/apply mod name args))))
 
-(defn- raised? [r] (ec.core.compare/equivalent? :raise (first r)))
+(defn- raised? [r] (ec.lang.compare/equivalent? :raise (first r)))
 
 (defn- raised-class [r] (second r))
 
@@ -90,25 +90,25 @@
     ; NO shim behind it, so a leftover shim reference would be `undef` here.
     (drop! shim)
     (drop! shim)
-    (is (= (tuple :global :a 1) (ec.runtime.invoke/apply probe :pfx (list :global (tuple :a 1))))
+    (is (= (tuple :global :a 1) (ec.lang.functions/apply probe :pfx (list :global (tuple :a 1))))
         "the pinned beam answers with the shim gone")
     ; The production registry module this port stands in for is loaded.
-    (is (ec.runtime.invoke/exported? live :start_link 1) "the live registry is loaded")
-    (is (ec.runtime.invoke/exported? live :child_spec 1) "use Agent contributes child_spec/1")
+    (is (ec.lang.functions/exported? live :start_link 1) "the live registry is loaded")
+    (is (ec.lang.functions/exported? live :child_spec 1) "use Agent contributes child_spec/1")
     ; Every export the live module serves, the pinned beam serves.
-    (is (every? (fn [e] (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1)))
+    (is (every? (fn [e] (ec.lang.functions/exported? probe (elem e 0) (elem e 1)))
                 (functional-exports live))
         "all live exports are reproduced")
     ; A pinned beam has no Elixir-generated introspection export.
-    (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
+    (is (not (ec.lang.functions/exported? probe :__info__ 1)))
     ; The full live arity set, by name and arity, is present too.
-    (is (ec.runtime.invoke/exported? probe :fork 0))
-    (is (ec.runtime.invoke/exported? probe :fork 1))
-    (is (ec.runtime.invoke/exported? probe :fork 2))
-    (is (ec.runtime.invoke/exported? probe :caps_allowed? 1))
-    (is (ec.runtime.invoke/exported? probe :caps_allowed? 2))
-    (is (ec.runtime.invoke/exported? probe :isolated 1))
-    (is (ec.runtime.invoke/exported? probe :isolated 2))))
+    (is (ec.lang.functions/exported? probe :fork 0))
+    (is (ec.lang.functions/exported? probe :fork 1))
+    (is (ec.lang.functions/exported? probe :fork 2))
+    (is (ec.lang.functions/exported? probe :caps_allowed? 1))
+    (is (ec.lang.functions/exported? probe :caps_allowed? 2))
+    (is (ec.lang.functions/exported? probe :isolated 1))
+    (is (ec.lang.functions/exported? probe :isolated 2))))
 
 ; ── child_spec/1: the generated Agent spec ────────────────────────────────
 
@@ -116,16 +116,16 @@
   (testing "child_spec/1 names THIS module as id and start, for any init arg"
     (pinned!)
     ; The live module's generated spec, unchanged.
-    (let [ls (ec.runtime.invoke/apply live :child_spec (list (list)))]
+    (let [ls (ec.lang.functions/apply live :child_spec (list (list)))]
       (is (= (list :id :start) (Enum/sort (Map/keys ls))))
-      (is (ec.core.compare/equivalent? live (ec.core.map/lookup :id ls)))
-      (is (ec.core.compare/equivalent? (tuple live :start_link (list (list))) (ec.core.map/lookup :start ls))))
+      (is (ec.lang.compare/equivalent? live (ec.lang.collections.map/lookup :id ls)))
+      (is (ec.lang.compare/equivalent? (tuple live :start_link (list (list))) (ec.lang.collections.map/lookup :start ls))))
     ; The pinned spec has the same shape and carries its own atom.
     (doseq [arg (list (list) :x 42)]
-      (let [ps (ec.runtime.invoke/apply probe :child_spec (list arg))]
+      (let [ps (ec.lang.functions/apply probe :child_spec (list arg))]
         (is (= (list :id :start) (Enum/sort (Map/keys ps))))
-        (is (ec.core.compare/equivalent? probe (ec.core.map/lookup :id ps)))
-        (is (ec.core.compare/equivalent? (tuple probe :start_link (list arg)) (ec.core.map/lookup :start ps))
+        (is (ec.lang.compare/equivalent? probe (ec.lang.collections.map/lookup :id ps)))
+        (is (ec.lang.compare/equivalent? (tuple probe :start_link (list arg)) (ec.lang.collections.map/lookup :start ps))
             (str "start carries the init arg " (pr-str arg)))))))
 
 ; ── key plumbing ──────────────────────────────────────────────────────────
@@ -154,29 +154,29 @@
     (pinned!)
     (let [ns "hostenv.probe"]
       (try
-        (is (= 5 (ec.runtime.invoke/apply probe :intern (list ns "x" 5))))
-        (is (= (tuple :ok 5) (ec.runtime.invoke/apply probe :fetch (list ns "x"))))
-        (is (= 5 (ec.runtime.invoke/apply probe :fetch! (list ns "x"))))
-        (is (= (tuple :ok 5) (ec.runtime.invoke/apply probe :peek (list ns "x"))))
-        (is (ec.runtime.invoke/apply probe :bound? (list ns "x")))
-        (is (ec.runtime.invoke/apply probe :member? (list (tuple ns "x"))))
-        (is (ec.runtime.invoke/apply probe :local_var? (list ns "x")))
-        (is (= (tuple :ok 5) (ec.runtime.invoke/apply probe :lookup_own (list (tuple ns "x")))))
+        (is (= 5 (ec.lang.functions/apply probe :intern (list ns "x" 5))))
+        (is (= (tuple :ok 5) (ec.lang.functions/apply probe :fetch (list ns "x"))))
+        (is (= 5 (ec.lang.functions/apply probe :fetch! (list ns "x"))))
+        (is (= (tuple :ok 5) (ec.lang.functions/apply probe :peek (list ns "x"))))
+        (is (ec.lang.functions/apply probe :bound? (list ns "x")))
+        (is (ec.lang.functions/apply probe :member? (list (tuple ns "x"))))
+        (is (ec.lang.functions/apply probe :local_var? (list ns "x")))
+        (is (= (tuple :ok 5) (ec.lang.functions/apply probe :lookup_own (list (tuple ns "x")))))
         ; The live module reads the SAME rows: one table, one key shape.
-        (is (= (tuple :ok 5) (ec.runtime.invoke/apply live :lookup (list (tuple ns "x")))))
+        (is (= (tuple :ok 5) (ec.lang.functions/apply live :lookup (list (tuple ns "x")))))
         ; match_own returns the bound name, per the shared shape.
-        (is (= (list (list "x")) (ec.runtime.invoke/apply probe :match_own (list (tuple (tuple ns :"$1") :_)))))
-        (is (= (ec.runtime.invoke/apply live :match_own (list (tuple (tuple ns :"$1") :_)))
-               (ec.runtime.invoke/apply probe :match_own (list (tuple (tuple ns :"$1") :_)))))
+        (is (= (list (list "x")) (ec.lang.functions/apply probe :match_own (list (tuple (tuple ns :"$1") :_)))))
+        (is (= (ec.lang.functions/apply live :match_own (list (tuple (tuple ns :"$1") :_)))
+               (ec.lang.functions/apply probe :match_own (list (tuple (tuple ns :"$1") :_)))))
         ; A key that is neither tuple nor atom is the same refusal.
         (is (= (raised-class (o live :match (list (list 1 2))))
                (raised-class (o probe :match (list (list 1 2))))))
         ; delete_key removes the current env's row and nothing else.
-        (ec.runtime.invoke/apply probe :delete_key (list (tuple ns "x")))
-        (is (= :error (ec.runtime.invoke/apply probe :lookup (list (tuple ns "x")))))
-        (is (not (ec.runtime.invoke/apply probe :bound? (list ns "x"))))
+        (ec.lang.functions/apply probe :delete_key (list (tuple ns "x")))
+        (is (= :error (ec.lang.functions/apply probe :lookup (list (tuple ns "x")))))
+        (is (not (ec.lang.functions/apply probe :bound? (list ns "x"))))
         (finally
-          (ec.runtime.invoke/apply probe :delete_key (list (tuple ns "x"))))))))
+          (ec.lang.functions/apply probe :delete_key (list (tuple ns "x"))))))))
 
 ; ── namespace resolution ──────────────────────────────────────────────────
 
@@ -186,43 +186,43 @@
     (let [ns "hostenv.res"
           target "hostenv.res.target"]
       (try
-        (ec.runtime.invoke/apply probe :intern (list target "foo" 42))
-        (ec.runtime.invoke/apply probe :add_alias (list ns "t" target))
-        (is (= target (ec.runtime.invoke/apply probe :alias_target (list ns "t"))))
-        (is (= (tuple :ok 42) (ec.runtime.invoke/apply probe :fetch (list ns "t/foo"))))
-        (is (= (tuple :ok 42) (ec.runtime.invoke/apply live :fetch (list ns "t/foo")))
+        (ec.lang.functions/apply probe :intern (list target "foo" 42))
+        (ec.lang.functions/apply probe :add_alias (list ns "t" target))
+        (is (= target (ec.lang.functions/apply probe :alias_target (list ns "t"))))
+        (is (= (tuple :ok 42) (ec.lang.functions/apply probe :fetch (list ns "t/foo"))))
+        (is (= (tuple :ok 42) (ec.lang.functions/apply live :fetch (list ns "t/foo")))
             "the live module resolves through the SAME alias row")
 
-        (ec.runtime.invoke/apply probe :intern (list target "bar" 7))
-        (ec.runtime.invoke/apply probe :add_refer (list ns "bar" target))
-        (is (= (tuple :ok 7) (ec.runtime.invoke/apply probe :fetch (list ns "bar"))))
-        (is (= target (ec.runtime.invoke/apply probe :refer_source (list ns "bar"))))
+        (ec.lang.functions/apply probe :intern (list target "bar" 7))
+        (ec.lang.functions/apply probe :add_refer (list ns "bar" target))
+        (is (= (tuple :ok 7) (ec.lang.functions/apply probe :fetch (list ns "bar"))))
+        (is (= target (ec.lang.functions/apply probe :refer_source (list ns "bar"))))
         (is (= (o live :refer_source (list ns "bar"))
                (o probe :refer_source (list ns "bar"))))
 
-        (ec.runtime.invoke/apply probe :add_import (list ns "Foo" "pkg.Foo"))
-        (is (= "pkg.Foo" (ec.runtime.invoke/apply probe :import_target (list ns "Foo"))))
-        (ec.runtime.invoke/apply probe :add_core_excludes (list ns (list "map")))
-        (is (= (list "map") (ec.runtime.invoke/apply probe :core_excludes (list ns))))
+        (ec.lang.functions/apply probe :add_import (list ns "Foo" "pkg.Foo"))
+        (is (= "pkg.Foo" (ec.lang.functions/apply probe :import_target (list ns "Foo"))))
+        (ec.lang.functions/apply probe :add_core_excludes (list ns (list "map")))
+        (is (= (list "map") (ec.lang.functions/apply probe :core_excludes (list ns))))
 
         ; Metadata MERGES: a doc-only write keeps a private flag set earlier.
-        (ec.runtime.invoke/apply probe :put_meta (list target "foo" (maps/put :doc "D" (maps/new))))
-        (ec.runtime.invoke/apply probe :put_meta (list target "foo" (maps/put :private true (maps/new))))
+        (ec.lang.functions/apply probe :put_meta (list target "foo" (maps/put :doc "D" (maps/new))))
+        (ec.lang.functions/apply probe :put_meta (list target "foo" (maps/put :private true (maps/new))))
         (is (= (tuple :ok (maps/put :doc "D" (maps/put :private true (maps/new))))
-               (ec.runtime.invoke/apply probe :meta (list target "foo"))))
+               (ec.lang.functions/apply probe :meta (list target "foo"))))
         (is (= (maps/put :ns target
                  (maps/put :name "foo" (maps/put :doc "D" (maps/new))))
-               (ec.runtime.invoke/apply probe :doc_string (list ns "t/foo"))))
+               (ec.lang.functions/apply probe :doc_string (list ns "t/foo"))))
         ; public_names filters private vars, the UNION over the env chain.
-        (is (not (Enum/member? (ec.runtime.invoke/apply probe :public_names (list target)) "foo")))
-        (is (Enum/member? (ec.runtime.invoke/apply probe :public_names (list target)) "bar"))
+        (is (not (Enum/member? (ec.lang.functions/apply probe :public_names (list target)) "foo")))
+        (is (Enum/member? (ec.lang.functions/apply probe :public_names (list target)) "bar"))
 
         (finally
           (doseq [k (list (tuple target "foo") (tuple target "bar")
                           (tuple :alias ns "t") (tuple :refer ns "bar")
                           (tuple :import ns "Foo") (tuple :refer_clojure_exclude ns)
                           (tuple :meta target "foo"))]
-            (ec.runtime.invoke/apply probe :delete_key (list k))))))))
+            (ec.lang.functions/apply probe :delete_key (list k))))))))
 
 ; ── ns views (Agent-free) ─────────────────────────────────────────────────
 
@@ -231,33 +231,33 @@
     (pinned!)
     (let [ns "hostenv.nsview"]
       (try
-        (ec.runtime.invoke/apply probe :intern (list ns "z" 1))
-        (ec.runtime.invoke/apply probe :declare_ns (list "hostenv.empty"))
-        (is (ec.runtime.invoke/apply probe :ns_exists? (list ns)))
-        (is (ec.runtime.invoke/apply probe :ns_exists? (list "hostenv.empty")) "a declared ns exists with no vars")
-        (is (not (ec.runtime.invoke/apply probe :ns_exists? (list "hostenv.nope"))))
-        (is (= (list "z") (ec.runtime.invoke/apply probe :own_names (list ns))))
+        (ec.lang.functions/apply probe :intern (list ns "z" 1))
+        (ec.lang.functions/apply probe :declare_ns (list "hostenv.empty"))
+        (is (ec.lang.functions/apply probe :ns_exists? (list ns)))
+        (is (ec.lang.functions/apply probe :ns_exists? (list "hostenv.empty")) "a declared ns exists with no vars")
+        (is (not (ec.lang.functions/apply probe :ns_exists? (list "hostenv.nope"))))
+        (is (= (list "z") (ec.lang.functions/apply probe :own_names (list ns))))
         ; explain: the hit is `:normal`, and every other chain entry is absent.
-        (let [rows (ec.runtime.invoke/apply probe :explain (list ns "z"))]
-          (is (Enum/any? rows (fn [r] (and (ec.core.compare/equivalent? ns (ec.core.map/lookup :ns r))
-                                           (ec.core.compare/equivalent? "z" (ec.core.map/lookup :name r))
-                                           (ec.core.compare/equivalent? true (ec.core.map/lookup :found r))
-                                           (ec.core.compare/equivalent? :normal (ec.core.map/lookup :kind r))))))
-          (is (Enum/any? rows (fn [r] (ec.core.compare/equivalent? false (ec.core.map/lookup :found r))))))
+        (let [rows (ec.lang.functions/apply probe :explain (list ns "z"))]
+          (is (Enum/any? rows (fn [r] (and (ec.lang.compare/equivalent? ns (ec.lang.collections.map/lookup :ns r))
+                                           (ec.lang.compare/equivalent? "z" (ec.lang.collections.map/lookup :name r))
+                                           (ec.lang.compare/equivalent? true (ec.lang.collections.map/lookup :found r))
+                                           (ec.lang.compare/equivalent? :normal (ec.lang.collections.map/lookup :kind r))))))
+          (is (Enum/any? rows (fn [r] (ec.lang.compare/equivalent? false (ec.lang.collections.map/lookup :found r))))))
         ; ns_defs defaults to an empty map and round-trips.
-        (is (= (maps/new) (ec.runtime.invoke/apply probe :ns_defs (list "hostenv.nodfns"))))
-        (ec.runtime.invoke/apply probe :put_ns_defs
+        (is (= (maps/new) (ec.lang.functions/apply probe :ns_defs (list "hostenv.nodfns"))))
+        (ec.lang.functions/apply probe :put_ns_defs
           (list ns (maps/put "z" (list (tuple :fixed 0 "z" nil :mod)) (maps/new))))
         (is (= (maps/put "z" (list (tuple :fixed 0 "z" nil :mod)) (maps/new))
-               (ec.runtime.invoke/apply probe :ns_defs (list ns))))
+               (ec.lang.functions/apply probe :ns_defs (list ns))))
         ; undefine_var drops the value, the link and the ns_defs entry.
-        (ec.runtime.invoke/apply probe :undefine_var (list ns "z"))
-        (is (not (ec.runtime.invoke/apply probe :bound? (list ns "z"))))
-        (is (= (maps/new) (ec.runtime.invoke/apply probe :ns_defs (list ns))))
+        (ec.lang.functions/apply probe :undefine_var (list ns "z"))
+        (is (not (ec.lang.functions/apply probe :bound? (list ns "z"))))
+        (is (= (maps/new) (ec.lang.functions/apply probe :ns_defs (list ns))))
         (finally
           (doseq [k (list (tuple ns "z") (tuple :ns ns) (tuple :ns "hostenv.empty")
                           (tuple :ns_defs ns) (tuple :link ns "z"))]
-            (ec.runtime.invoke/apply probe :delete_key (list k))))))))
+            (ec.lang.functions/apply probe :delete_key (list k))))))))
 
 ; ── `^:per-env`: peek is non-materializing ────────────────────────────────
 
@@ -266,18 +266,18 @@
     (pinned!)
     (let [ns "hostenv.perenv"]
       (try
-        (ec.runtime.invoke/apply probe :define_per_env (list ns "cell" (fn [] (ec.runtime.process/make-ref))))
-        (let [r (ec.runtime.invoke/apply probe :peek (list ns "cell"))]
-          (is (ec.core.compare/equivalent? :ok (elem r 0)))
-          (is (ec.core.compare/equivalent? :"Elixir.BeamLisp.Env.PerEnvDef"
-                         (ec.core.map/lookup :__struct__ (elem r 1))))
-          (is (ec.core.type/fn? (ec.core.map/lookup :init (elem r 1)) 0)))
-        (is (ec.runtime.invoke/apply probe :bound? (list ns "cell")))
+        (ec.lang.functions/apply probe :define_per_env (list ns "cell" (fn [] (ec.runtime.process/make-ref))))
+        (let [r (ec.lang.functions/apply probe :peek (list ns "cell"))]
+          (is (ec.lang.compare/equivalent? :ok (elem r 0)))
+          (is (ec.lang.compare/equivalent? :"Elixir.BeamLisp.Env.PerEnvDef"
+                         (ec.lang.collections.map/lookup :__struct__ (elem r 1))))
+          (is (ec.lang.types/fn? (ec.lang.collections.map/lookup :init (elem r 1)) 0)))
+        (is (ec.lang.functions/apply probe :bound? (list ns "cell")))
         ; explain reports the DESCRIPTOR's kind (not a materialized instance).
-        (is (Enum/any? (ec.runtime.invoke/apply probe :explain (list ns "cell"))
-                       (fn [row] (ec.core.compare/equivalent? :per_env_definition (ec.core.map/lookup :kind row)))))
+        (is (Enum/any? (ec.lang.functions/apply probe :explain (list ns "cell"))
+                       (fn [row] (ec.lang.compare/equivalent? :per_env_definition (ec.lang.collections.map/lookup :kind row)))))
         (finally
-          (ec.runtime.invoke/apply probe :delete_key (list (tuple ns "cell"))))))))
+          (ec.lang.functions/apply probe :delete_key (list (tuple ns "cell"))))))))
 
 ; ── the boot + environment semantics: a fresh VM at the production atom ───
 
@@ -387,7 +387,7 @@
       (File/mkdir_p! out)
       (let [floor (Path/join (BeamLisp.Bootstrap/seed_dir) "Elixir.BeamLisp.Env.beam")]
         (is (= (elem (elem (beam_lib/md5 (File/read! floor)) 1) 1)
-               (ec.runtime.invoke/apply live :module_info (list :md5)))
+               (ec.lang.functions/apply live :module_info (list :md5)))
             "the selected floor carries the exact running Env executable")
         (File/cp! floor beam))
       (is (File/exists? beam))

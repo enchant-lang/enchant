@@ -12,9 +12,9 @@
   (try
    (let [small (observation/snapshot captured 8)
          large (observation/snapshot captured 128)
-         samples (mapv (fn [_] (let [start (ec.core.time/monotonic-time :microsecond)]
+         samples (mapv (fn [_] (let [start (ec.lang.time/monotonic-time :microsecond)]
                           (observation/snapshot captured 8)
-                          (- (ec.core.time/monotonic-time :microsecond) start))) (range 50))
+                          (- (ec.lang.time/monotonic-time :microsecond) start))) (range 50))
          result {:fixture {:realm-members 256 :foreign-members 512 :reads 50 :units "microseconds"
                            :physical-av "not measured" :query "indexed actual owner registry"}
                  :small small :large large :raw-duration-us samples}]

@@ -27,12 +27,12 @@
 (deftest node-to-form-projection-uses-fixed-reader-helpers-and-exact-containers
  (let [node (BeamLisp.Reader/read_one "(f [1 x])")
        expected (list 'f [1 'x])]
-  (is (ec.core.compare/= expected (rn/form node)))
+  (is (ec.lang.compare/= expected (rn/form node)))
   (isolated
    (fn []
     (BeamLisp.Env/intern "core" "list" nil)
     (BeamLisp.Env/intern "reader-node" "form" nil)
     (let [actual (rn/form node)]
-     (is (ec.core.compare/= expected actual))
-     (is (ec.core.type/list? actual))
+     (is (ec.lang.compare/= expected actual))
+     (is (ec.lang.types/list? actual))
      (is (vector? (second actual))))))))

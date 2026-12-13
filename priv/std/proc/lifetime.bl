@@ -77,7 +77,7 @@
   (let [pid (:pid registration) ticket (:ticket registration)
         completion (:completion registration)]
     (when-not (and (ec.runtime.process/process? pid) (ec.runtime.process/ref? ticket)
-                  (ec.core.type/map? completion)
+                  (ec.lang.types/map? completion)
                   (= :Elixir.BeamLisp.Atom (maps/get :__struct__ completion nil)))
       (throw (ex-info "Invalid cleanup registration" {:kind :invalid-lifetime-registration})))
     (let [watch (Process/monitor pid) reply (ec.runtime.process/create-alias)]

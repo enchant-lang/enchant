@@ -11,7 +11,7 @@
 (defn- native-reason [action]
  (try (action) nil
   (catch error
-   (if (and (ec.core.type/map? error) (maps/is_key :original error)) (maps/get :original error) error))))
+   (if (and (ec.lang.types/map? error) (maps/is_key :original error)) (maps/get :original error) error))))
 (defn- down! [pid]
  (let [monitor (Process/monitor pid)]
   (try (receive [:DOWN seen :process dead _] :when (and (= seen monitor) (= dead pid)) true
@@ -69,7 +69,7 @@
        c (g/with! graph #(d/connect []))]
   (try
    (is (= :retained (g/with! graph #(custody/retain! graph c))))
-   (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0))
+   (is (ec.lang.functions/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0))
    (is (nil? (native-reason #(g/with! graph (fn [] (BeamLisp.Env/assert_native_framework_execution!))))))
    (is (= :native_framework_execution_required (native-reason #(g/invoke! graph "retention.fixture/source-release" []))))
    (is (= :native_framework_execution_required (native-reason #(g/invoke! graph "retention.fixture/source-retain" [c]))))

@@ -97,22 +97,22 @@
 (defn- acquire-owner [path]
   ;; A just-dead acceptor's port helper may still be observing EOF. Wait for OS
   ;; release, never infer release from age or remove the owning lock inode.
-  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) PROBE-TIMEOUT-MS)]
+  (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) PROBE-TIMEOUT-MS)]
     (loop []
       (let [r (lease/acquire! path)]
-        (if (and (= :busy (:error r)) (< (ec.core.time/monotonic-time :millisecond) deadline))
+        (if (and (= :busy (:error r)) (< (ec.lang.time/monotonic-time :millisecond) deadline))
           (do (Process/sleep LOCK-POLL-MS) (recur)) r)))))
 
 (defn- with-start-lock
   "Serialize bind/cleanup under an OS lease. A paused owner retains ownership;
    process death releases it. Never remove/recreate the persistent lock inode."
   [path f]
-  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) LOCK-WAIT-MS)]
+  (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) LOCK-WAIT-MS)]
     (loop []
       (let [r (lease/acquire! path)]
         (if-let [held (:ok r)]
           (try (f) (finally (lease/release! held)))
-          (if (and (= :busy (:error r)) (< (ec.core.time/monotonic-time :millisecond) deadline))
+          (if (and (= :busy (:error r)) (< (ec.lang.time/monotonic-time :millisecond) deadline))
             (do (Process/sleep LOCK-POLL-MS) (recur))
             {:error (if (= :busy (:error r)) :start-lock-timeout (:error r))}))))))
 
@@ -140,9 +140,9 @@
                 tree (:tree m)
                 asked (:build m)]
             (cond
-              (not (and (ec.core.type/binary? given)
+              (not (and (ec.lang.types/binary? given)
                         (= (ec.str/byte-size given) (ec.str/byte-size token))
-                        (ec.runtime.invoke/apply :crypto :hash_equals (list given token))
+                        (ec.lang.functions/apply :crypto :hash_equals (list given token))
                         (= tree expect)))
               (frame-send conn (wire/reject :unauthorized "bad token or wrong tree" {}))
 
@@ -163,7 +163,7 @@
               :else
               (do
                 ;; ready — the handshake meta. No queue/busy (PLAN-121): attach.
-                (frame-send conn (wire/ready {:pid (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :os :getpid (list)))
+                (frame-send conn (wire/ready {:pid (ec.data.bytes/from-iolist (ec.lang.functions/apply :os :getpid (list)))
                                               :build mine
                                               :checkout_generation (System/get_env "BL_CHECKOUT_GENERATION")
                                               :queue_depth 0 :busy nil}))
@@ -211,12 +211,12 @@
 (defn new-claim
   "A request's custody claim: one atomics cell, 0 while unclaimed."
   []
-  (ec.runtime.invoke/apply :atomics :new (list 1 (to-list [(tuple :signed false)]))))
+  (ec.lang.functions/apply :atomics :new (list 1 (to-list [(tuple :signed false)]))))
 
 (defn claim!
   "Take request custody `claim`. True for exactly one caller."
   [claim]
-  (= :ok (ec.runtime.invoke/apply :atomics :compare_exchange (list claim 1 0 1))))
+  (= :ok (ec.lang.functions/apply :atomics :compare_exchange (list claim 1 0 1))))
 
 (defn arm-cancel!
   "Arm this connection's watcher while a command runs in THIS process. `armed`:
@@ -278,16 +278,16 @@
                    (let [a (elem m 1)]
                      (if gone
                        (take-over! a worker mref CLIENT-GONE false)
-                       (recur a (+ (ec.core.time/monotonic-time :millisecond) (:every a)) false)))
+                       (recur a (+ (ec.lang.time/monotonic-time :millisecond) (:every a)) false)))
 
                    (client-gone? conn)
                    (if (some? armed)
                      (take-over! armed worker mref CLIENT-GONE false)
                      (do (ec.runtime.process/send worker CLIENT-GONE) (recur nil 0 true)))
 
-                   (and (some? armed) (>= (ec.core.time/monotonic-time :millisecond) next-beat))
+                   (and (some? armed) (>= (ec.lang.time/monotonic-time :millisecond) next-beat))
                    (do (try ((:beat armed)) (catch _ nil))
-                       (recur armed (+ (ec.core.time/monotonic-time :millisecond) (:every armed)) false))
+                       (recur armed (+ (ec.lang.time/monotonic-time :millisecond) (:every armed)) false))
 
                    :else (recur armed next-beat false))))))))
 
@@ -409,12 +409,12 @@
         (let [lsock (elem lr 1)]
           (try
             (File/chmod sock-path 384)  ; 0o600
-            (File/write! token-path (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 32)))
+            (File/write! token-path (ec.lang.functions/apply :crypto :strong_rand_bytes (list 32)))
             (File/chmod token-path 384)
             ;; Publish endpoint metadata before releasing acceptance. Identity
             ;; and listening-socket lifetime belong to the bound acceptor.
             (let [token (File/read! token-path) build (:build paths-map)
-                  generation (tuple (ec.runtime.invoke/apply :os :getpid (list)) (ec.runtime.process/make-ref))]
+                  generation (tuple (ec.lang.functions/apply :os :getpid (list)) (ec.runtime.process/make-ref))]
               (write-meta! (:meta paths-map) root build generation)
               (let [handed (handoff-connection lsock
                              (fn [] (accept-loop lsock expect token handler build)))
@@ -478,12 +478,12 @@
 (defn- write-meta!
   "Publish complete endpoint metadata or raise, removing scratch on failure."
   [path root build generation]
-  (let [tmp (str path ".tmp." (ec.runtime.invoke/apply :os :getpid (list)))]
+  (let [tmp (str path ".tmp." (ec.lang.functions/apply :os :getpid (list)))]
     (try
       (File/write! tmp (ec.data.bytes/term-encode
-                         {:pid (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list)))
+                         {:pid (ec.data.codec/digits-to-integer (ec.lang.functions/apply :os :getpid (list)))
                           :root root :build build :generation generation
-                          :started_at (ec.core.time/system-time :second)}))
+                          :started_at (ec.lang.time/system-time :second)}))
       (File/chmod tmp 384)
       (File/rename! tmp path)
       (finally (File/rm tmp)))))
@@ -493,7 +493,7 @@
    is absent or not one."
   [path]
   (let [r (try (File/read! path) (catch e nil))
-        term (if (ec.core.type/binary? r) (try (BeamLisp.Env/decode_data_term! r) (catch e nil)) nil)]
+        term (if (ec.lang.types/binary? r) (try (BeamLisp.Env/decode_data_term! r) (catch e nil)) nil)]
     (if (and (map? term) (contains? term :build) (contains? term :root)) term nil)))
 
 (defn stop

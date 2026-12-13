@@ -67,7 +67,7 @@
 (defn- u64-le-bytes
   "An unsigned 64-bit integer as 8 little-endian bytes (a list)."
   [n]
-  (mapv (fn [i] (rem (ec.core.number/shift-right n (* 8 i)) 256)) [0 1 2 3 4 5 6 7]))
+  (mapv (fn [i] (rem (ec.lang.numbers/shift-right n (* 8 i)) 256)) [0 1 2 3 4 5 6 7]))
 
 (defn- bytes-le->u64
   "Recover an unsigned 64-bit integer from 8 little-endian bytes.
@@ -75,7 +75,7 @@
    `bytes` is a bl vector of 8 byte values (the caller lifts the erlang
    binary_to_list result into a vector so positional `get` applies)."
   [bytes]
-  (reduce (fn [acc i] (+ acc (* (get bytes i) (ec.core.number/shift-left 1 (* 8 i)))))
+  (reduce (fn [acc i] (+ acc (* (get bytes i) (ec.lang.numbers/shift-left 1 (* 8 i)))))
           0
           [0 1 2 3 4 5 6 7]))
 
@@ -215,13 +215,13 @@
    came from is homogeneous."
   [payload]
   (let [size (ec.str/byte-size payload)
-        lane (ec.core.seq/first (ec.data.bytes/to-list (ec.str/binary-part payload 0 1)))
+        lane (ec.lang.collections.seq/first (ec.data.bytes/to-list (ec.str/binary-part payload 0 1)))
         rest-bin (if (> size 1)
                    (ec.str/binary-part payload 1 (- size 1))
                    (ec.data.bytes/from-iolist (to-list [])))]
     (cond
       (= lane LANE-LONG) (decode-i64-le rest-bin)
-      (= lane LANE-BOOL) (= (ec.core.seq/first (ec.data.bytes/to-list rest-bin)) 1)
+      (= lane LANE-BOOL) (= (ec.lang.collections.seq/first (ec.data.bytes/to-list rest-bin)) 1)
       (= lane LANE-STR) rest-bin
       (= lane LANE-KEYWORD) (keyword rest-bin)
       (= lane LANE-FLOAT) (decode-float-le rest-bin)
@@ -259,7 +259,7 @@
 (defn byte-at
   "The integer value of byte `i` of binary `b`."
   [b i]
-  (ec.core.seq/first (ec.data.bytes/to-list (ec.str/binary-part b i 1))))
+  (ec.lang.collections.seq/first (ec.data.bytes/to-list (ec.str/binary-part b i 1))))
 
 (defn datom-shaped?
   "Whether `v` has the shape of a datom: `[e a v tx op]` with an integer
@@ -406,7 +406,7 @@
    whose fields are within its declaration, else nil. Raw map inspection
    only: no protocol dispatch, so it is safe on undecoded-trust data."
   [v]
-  (when (and (ec.core.type/map? v) (maps/is_key :__struct__ v))
+  (when (and (ec.lang.types/map? v) (maps/is_key :__struct__ v))
     (let [entry (maps/get (maps/get :__struct__ v) PAYLOAD-RECORDS nil)]
       (when (and entry
                  (every? (fn [k] (contains? (:fields entry) k))
@@ -420,6 +420,6 @@
   "Writer side: a record-shaped value for typed attribute `t` must be a
    declared record of that type. Plain maps keep their structural check."
   [v t]
-  (if (and (ec.core.type/map? v) (maps/is_key :__struct__ v))
+  (if (and (ec.lang.types/map? v) (maps/is_key :__struct__ v))
     (= t (:type (payload-record v)))
     true))

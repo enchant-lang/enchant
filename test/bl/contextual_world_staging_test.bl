@@ -10,7 +10,7 @@
                     (fn [name]
                      (let [module (BeamLisp.Emit/module_for name)]
                       (Code/ensure_loaded? module)
-                      (ec.runtime.invoke/apply module :module_info (list :md5)))))
+                      (ec.lang.functions/apply module :module_info (list :md5)))))
        receipts (Enum/map names #(BeamLisp.AOT/source_sdk_receipt (BeamLisp.Emit/module_for %)))
        source (BeamLisp.Loader/source_path "bl.world")
        module (BeamLisp.Emit/module_for "bl.world")
@@ -18,8 +18,8 @@
                  (fn [] (BeamLisp.AOT/stage_sdk_dependency! "bl.world" source module)))]
   (is (= loaded (Enum/map names #(BeamLisp.Env/loaded_ns? %))))
   (is (= identities (Enum/map names
-                     #(ec.runtime.invoke/apply (BeamLisp.Emit/module_for %) :module_info (list :md5)))))
+                     #(ec.lang.functions/apply (BeamLisp.Emit/module_for %) :module_info (list :md5)))))
   (is (= receipts (Enum/map names #(BeamLisp.AOT/source_sdk_receipt (BeamLisp.Emit/module_for %)))))
   (is (= true (BeamLisp.AOT/sdk_unit_compiled? "bl.world")))
   (is (= adapter-loaded (BeamLisp.Env/loaded_ns? "bl.world")))
-  (is (= (:md5 receipt) (ec.runtime.invoke/apply module :module_info (list :md5))))))
+  (is (= (:md5 receipt) (ec.lang.functions/apply module :module_info (list :md5))))))

@@ -50,8 +50,8 @@
   [path]
   (let [owner-file (str path ".owner")
         take (fn [] (let [r (file/open owner-file (list :write :exclusive))]
-                      (if (= :ok (ec.core.tuple/element-at-1 1 r))
-                        (do (file/write (ec.core.tuple/element-at-1 2 r) (os-pid)) (file/close (ec.core.tuple/element-at-1 2 r)) :ok)
+                      (if (= :ok (ec.lang.collections.tuple/element-at-1 1 r))
+                        (do (file/write (ec.lang.collections.tuple/element-at-1 2 r) (os-pid)) (file/close (ec.lang.collections.tuple/element-at-1 2 r)) :ok)
                         :taken)))]
     (when (= :taken (take))
       (let [holder (String/trim (try (File/read! owner-file) (catch _ "")))]

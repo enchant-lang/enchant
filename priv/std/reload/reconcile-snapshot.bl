@@ -17,7 +17,7 @@
 (defn- exact-recipe! [g recipe]
  (framework!)
  (generation/attested-prepared! g)
- (when-not (and (ec.core.type/map? recipe) (not (maps/is_key :__struct__ recipe)))
+ (when-not (and (ec.lang.types/map? recipe) (not (maps/is_key :__struct__ recipe)))
   (refuse :missing-sealed-typed-recipe))
  (data/check! recipe {:max-nodes 32768 :max-depth 64 :max-bytes 1048576})
  (let [actual (get-in g [:declarations :reconcile (:declaration recipe) :data :canonical])]
@@ -36,15 +36,15 @@
  (reduce
   (fn [out key]
    (let [cell (execution/runtime-resource key)]
-    (when-not (and (ec.core.type/map? cell) (= :Elixir.BeamLisp.Atom (maps/get :__struct__ cell nil))
+    (when-not (and (ec.lang.types/map? cell) (= :Elixir.BeamLisp.Atom (maps/get :__struct__ cell nil))
                    (= #{:__struct__ :cell :watches} (set (keys cell))))
      (refuse :invalid-original-managed-cell))
     (let [resource (maps/get :cell cell)]
      (if (contains? (:cells out) resource)
       (assoc-in out [:keys key] resource)
       (let [versioned (BeamLisp.LazyMemo/read_versioned resource)]
-       (when-not (and (ec.core.type/tuple? versioned) (= 2 (ec.core.tuple/size versioned))
-                      (ec.core.type/integer? (elem versioned 0)) (<= 0 (elem versioned 0)))
+       (when-not (and (ec.lang.types/tuple? versioned) (= 2 (ec.lang.collections.tuple/size versioned))
+                      (ec.lang.types/integer? (elem versioned 0)) (<= 0 (elem versioned 0)))
         (refuse :invalid-versioned-cell))
        (-> out (assoc-in [:keys key] resource)
                (assoc-in [:cells resource] {:version (elem versioned 0) :value (elem versioned 1)})))))))
@@ -57,14 +57,14 @@
    (let [key (first remaining)]
     (when-not (keyword? key) (refuse :nonliteral-snapshot-path))
     (cond (nil? value) {:state :missing}
-          (and (ec.core.type/map? value) (not (maps/is_key :__struct__ value)))
+          (and (ec.lang.types/map? value) (not (maps/is_key :__struct__ value)))
            (if (maps/is_key key value) (recur (maps/get key value) (rest remaining)) {:state :missing})
           :else {:state :invalid}))
    {:state :value :value value})))
 (defn- slots! [slots]
  (let [seen (atom #{})]
   (doseq [slot slots]
-   (when-not (and (ec.core.type/map? slot) (not (maps/is_key :__struct__ slot))
+   (when-not (and (ec.lang.types/map? slot) (not (maps/is_key :__struct__ slot))
                   (= #{:id :cell-key :path :kind} (set (keys slot)))
                   (keyword? (:id slot)) (keyword? (:cell-key slot))
                   (vector? (:path slot)) (<= 1 (count (:path slot)) 16)
@@ -87,13 +87,13 @@
  (let [arity (get CALLBACKS field)]
   (if (and (not (contains? #{:conn-fn :scope-fn :apply} field)) (nil? value)) nil
    (do
-    (when-not (and (ec.core.type/map? value) (not (maps/is_key :__struct__ value))
+    (when-not (and (ec.lang.types/map? value) (not (maps/is_key :__struct__ value))
                    (= #{:callback :capture-values} (set (keys value)))
-                   (string? (:callback value)) (ec.core.type/list? (:capture-values value))
+                   (string? (:callback value)) (ec.lang.types/list? (:capture-values value))
                    (<= (count (:capture-values value)) 128))
      (refuse :invalid-closed-callback-binding))
     (let [spec (get (:callback-constructors recipe) (:callback value)) captures (:capture-values value)]
-     (when-not (and (ec.core.type/map? spec) (not (maps/is_key :__struct__ spec))
+     (when-not (and (ec.lang.types/map? spec) (not (maps/is_key :__struct__ spec))
                     (= #{:arity :reference :capture-kinds} (set (keys spec)))
                     (vector? (:capture-kinds spec))
                     (= arity (:arity spec)) (string? (:reference spec))
@@ -122,7 +122,7 @@
  (exact-recipe! g recipe)
  (require-consumer!)
  (data/check! start-context {:max-nodes 32768 :max-depth 64 :max-bytes 1048576})
- (when-not (and (execution/owned?) (ec.core.compare/equivalent? g (execution/current)))
+ (when-not (and (execution/owned?) (ec.lang.compare/equivalent? g (execution/current)))
   (refuse :typed-snapshot-owned-execution-required))
  (let [slots (slots! (:snapshot-slots recipe))
        _ (when-not (every? (set (:cell-keys recipe)) (map :cell-key slots)) (refuse :unsealed-cell-key))
@@ -141,7 +141,7 @@
            (queue/ensure-family-store! srv))
        projected (execution/invoke! g (:reifier recipe) [srv (:policy recipe) start-context values])]
   (framework!)
-  (when-not (and (ec.core.type/map? projected) (not (maps/is_key :__struct__ projected))
+  (when-not (and (ec.lang.types/map? projected) (not (maps/is_key :__struct__ projected))
                  (every? FIELDS (keys projected))
                  (every? #(contains? projected %) [:projection :conn-fn :scope-fn :apply]))
    (refuse :invalid-typed-projection-result))

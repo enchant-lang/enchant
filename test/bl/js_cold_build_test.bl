@@ -32,14 +32,14 @@
         (File/mkdir_p! (str source "/cold"))
         (File/write! (str source "/cold/main.bl")
           "(ns ^:js cold.main)\n(def allowed #{\"a\"})\n(defn answer [] 42)\n(println (answer))\n(println (contains? allowed \"a\"))\n(println (binary/at \"é\" 1))\n(println (binary/match \"é_a\" \"_\"))\n(println (binary/matches \"aaaa\" \"aa\"))\n(println (binary/part \"abcd\" 3 -2))\n")
-        (let [[report code] (u/to-list (ec.core.tuple/to-list
+        (let [[report code] (u/to-list (ec.lang.collections.tuple/to-list
                              (System/cmd cli
                                (u/to-list ["--cold" "js" "build" "cold.main" "-p" source
                                            "--with" "system.ir,system.js,js.pattern" "--out" out])
                                (u/kw [:cd root] [:stderr_to_stdout true]))))]
           (is (= 0 code) report)
           (when (= 0 code)
-            (let [[printed result] (u/to-list (ec.core.tuple/to-list
+            (let [[printed result] (u/to-list (ec.lang.collections.tuple/to-list
                                       (System/cmd "node" (u/to-list [(str out "/ns/cold.main.mjs")])
                                                   (u/kw [:stderr_to_stdout true]))))]
               (is (= 0 result) printed)

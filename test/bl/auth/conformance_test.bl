@@ -46,7 +46,7 @@
 (def SAMPLE-DIR "test/fixtures/biscuit-samples/")
 
 (def manifest
-  (ec.runtime.invoke/apply :json :decode (list (elem (File/read (str SAMPLE-DIR "samples.json")) 1))))
+  (ec.lang.functions/apply :json :decode (list (elem (File/read (str SAMPLE-DIR "samples.json")) 1))))
 
 (def ROOT-PUB (hex->bytes (get manifest "root_public_key")))
 

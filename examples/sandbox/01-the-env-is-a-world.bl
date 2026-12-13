@@ -25,7 +25,7 @@
   (let [c (env/caps)]
     (if (= c :all)
       :all
-      (sort (Enum/map c (fn [m] (ec.data.convert/atom-to-string m)))))))
+      (sort (Enum/map c (fn [m] (ec.data.codec/atom-to-string m)))))))
 
 ;; ── At :global, everything is callable ──────────────────────────────
 

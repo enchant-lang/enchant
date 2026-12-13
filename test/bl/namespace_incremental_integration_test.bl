@@ -89,9 +89,9 @@
               beams (BeamLisp.AOT/compile_source src (list (tuple :output_dir out)))
               mod (BeamLisp.Link/module_for consumer)]
           (is (seq beams))
-          (ec.runtime.invoke/apply mod :__bl_init__ (list))
+          (ec.lang.functions/apply mod :__bl_init__ (list))
           (is (not (File/exists? flag)))
-          (is (= 9 (ec.runtime.invoke/apply mod :result (list))))
+          (is (= 9 (ec.lang.functions/apply mod :result (list))))
           (is (= "ran" (File/read! flag))))))))
 
 (deftest macro-helper-and-foreign-helper-edits-invalidate-expanded-consumers

@@ -40,7 +40,7 @@
                          "const out = [];\n"
                          "for (const row of rows) { const [label, v] = [...row]; out.push(label + '\\t' + v); }\n"
                          "process.stdout.write(out.join('\\n'));\n"))
-                [jsout code] (u/to-list (ec.core.tuple/to-list (System/cmd "node" (u/to-list [script]) (u/kw [:stderr_to_stdout true]))))]
+                [jsout code] (u/to-list (ec.lang.collections.tuple/to-list (System/cmd "node" (u/to-list [script]) (u/kw [:stderr_to_stdout true]))))]
             (is (= 0 code) jsout)
             (let [b (split beam "\n") j (split jsout "\n")]
               (is (= (count b) (count j)) (str "case count " (count b) " vs " (count j)))

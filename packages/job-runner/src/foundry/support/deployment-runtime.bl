@@ -208,12 +208,12 @@
   "Check the sealed drop footer without executing a caller-selected runtime."
   [path]
   (try
-    (let [size (ec.runtime.invoke/apply :filelib :file_size (list path))]
+    (let [size (ec.lang.functions/apply :filelib :file_size (list path))]
       (if (< size 4) false
-        (let [r (ec.runtime.invoke/apply :file :open (list path (to-list [:read :raw :binary])))]
-          (if (not= :ok (ec.core.tuple/element-at-1 1 r)) false
-            (let [fh (ec.core.tuple/element-at-1 2 r)]
+        (let [r (ec.lang.functions/apply :file :open (list path (to-list [:read :raw :binary])))]
+          (if (not= :ok (ec.lang.collections.tuple/element-at-1 1 r)) false
+            (let [fh (ec.lang.collections.tuple/element-at-1 2 r)]
               (try
-                (= (tuple :ok "DRP1") (ec.runtime.invoke/apply :file :pread (list fh (- size 4) 4)))
-                (finally (ec.runtime.invoke/apply :file :close (list fh)))))))))
+                (= (tuple :ok "DRP1") (ec.lang.functions/apply :file :pread (list fh (- size 4) 4)))
+                (finally (ec.lang.functions/apply :file :close (list fh)))))))))
     (catch e false)))

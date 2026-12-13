@@ -23,7 +23,7 @@
    (finally (doseq [registration @held] (callback/unregister! registration)) (generation/retire! graph)))))
 (defn- with-captures [action]
  (let [entry (BeamLisp.Env/sdk_callable! "proc.message-domain" "capture-current!" 1)
-       mfa (tuple (elem (ec.runtime.invoke/function-info entry :module) 1) (elem (ec.runtime.invoke/function-info entry :name) 1) 1)]
+       mfa (tuple (elem (ec.lang.functions/function-info entry :module) 1) (elem (ec.lang.functions/function-info entry :name) 1) 1)]
   (when-not (= 1 (erlang/trace_pattern mfa true (list :call_count))) (throw :capture-counter-unavailable))
   (try (action #(elem (erlang/trace_info mfa :call_count) 1))
    (finally (erlang/trace_pattern mfa false (list :call_count))))))
@@ -42,7 +42,7 @@
      :cache? (boolean (seq cached))}))))
 (defn- row [key]
  (let [rows (ets/lookup :beam_lisp_vars key)]
-  (when-not (= 1 (ec.core.seq/count rows)) (throw :fixture-row-unavailable))
+  (when-not (= 1 (ec.lang.collections.seq/count rows)) (throw :fixture-row-unavailable))
   (first rows)))
 (defn- with-raw-row [key changed action]
  (let [original (row key) epoch (BeamLisp.Env/publication_epoch)]
@@ -220,7 +220,7 @@
            original (BeamLisp.Emit/compile_descriptor (BeamLisp.Emit/descriptor_for body (list clause)))
            changed (BeamLisp.Emit/compile_descriptor
                      (BeamLisp.Emit/descriptor_for body (list (assoc clause :body (BeamLisp.Emit/lit false)))))
-           expected (ec.runtime.invoke/apply body :module_info (list :md5))
+           expected (ec.lang.functions/apply body :module_info (list :md5))
            compiled-md5 (elem (elem (beam_lib/md5 (elem original 1)) 1) 1)]
       (is (= :proved (:status proof)))
       ;; This fixture owns the fresh project body. No SDK/floor code is loaded
@@ -228,13 +228,13 @@
       (when-not (= expected compiled-md5) (throw :fixture-original-body-not-reproduced))
       (try
        (is (= (tuple :module body) (code/load_binary body (String/to_charlist "proof-cache-byte-mutation") (elem changed 1))))
-       (is (not= expected (ec.runtime.invoke/apply body :module_info (list :md5))))
+       (is (not= expected (ec.lang.functions/apply body :module_info (list :md5))))
        (is (not (proved? #(domain/capture-registration! @held))))
        (is (not (domain/valid? proof)))
        (finally
         (when-not (code/soft_purge body) (throw :fixture-body-still-executing))
         (when-not (= (tuple :module body) (code/load_binary body (String/to_charlist "proof-cache-byte-restored") (elem original 1)))
          (throw :fixture-body-restore-failed))))
-      (is (= expected (ec.runtime.invoke/apply body :module_info (list :md5))))
+      (is (= expected (ec.lang.functions/apply body :module_info (list :md5))))
       (is (= proof (domain/capture-registration! @held))))))
    (finally (when @held (callback/unregister! @held)) (env/destroy scope)))))

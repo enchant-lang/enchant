@@ -37,7 +37,7 @@
    frame immediately. Oldest events drop past `journal-limit` — a long-running
    image never grows unbounded."
   [event]
-  (let [ev (assoc event :at (ec.core.time/system-time :millisecond))]
+  (let [ev (assoc event :at (ec.lang.time/system-time :millisecond))]
     (swap! state
            (fn [s]
              (let [j (conj (:journal s) ev)]

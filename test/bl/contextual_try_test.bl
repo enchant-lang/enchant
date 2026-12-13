@@ -9,7 +9,7 @@
                 (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd)))))
 (defn- program [source] (x/program [(unit source)] ['client 'current]))
 (defn- execute [p]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ContextualTry." (ec.runtime.system/unique-id (list :positive))))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.ContextualTry." (ec.runtime.system/unique-id (list :positive))))
   (:node p)))
 (defn- refused [action] (try (action) nil (catch e (:kind (ex-data e)))))
 (defn- nodes [node] (cons node (Enum/flat_map (anf/executable-children node) nodes)))

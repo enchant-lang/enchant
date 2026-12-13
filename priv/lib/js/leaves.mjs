@@ -93,18 +93,18 @@ function toFloat(cs) {
 
 export const LEAVES = {
   // erlang
-  "ec.core.tuple/element-at-1/2": (i, t) => (t instanceof Tup && i >= 1 && i <= t.items.length ? t.items[i - 1] : badarg("element", t)),
-  "ec.core.tuple/size/1": (t) => (t instanceof Tup ? t.items.length : badarg("tuple_size", t)),
-  "ec.core.type/tuple?/1": (x) => x instanceof Tup,
-  "ec.core.type/list?/1": (x) => isList(x),
-  "ec.core.compare/not/1": (x) => x === true ? false : x === false ? true : badarg("not", x),
-  "ec.core.type/atom?/1": (x) => x instanceof Kw || x === true || x === false || x === null,
-  "ec.core.tuple/from-list/1": (l) => new Tup(arr(l)),
-  "ec.core.tuple/to-list/1": (t) => list(t.items),
-  "ec.core.seq/first/1": (l) => (l instanceof Cons ? l.h : badarg("hd", l)),
-  "ec.core.seq/rest/1": (l) => (l instanceof Cons ? l.t : badarg("tl", l)),
-  "ec.data.convert/string-to-atom/1": (s) => R.kw(s),
-  "ec.data.convert/atom-to-string/1": (a) => (a === null ? "nil" : a === true ? "true" : a === false ? "false" : atomName(a)),
+  "ec.lang.collections.tuple/element-at-1/2": (i, t) => (t instanceof Tup && i >= 1 && i <= t.items.length ? t.items[i - 1] : badarg("element", t)),
+  "ec.lang.collections.tuple/size/1": (t) => (t instanceof Tup ? t.items.length : badarg("tuple_size", t)),
+  "ec.lang.types/tuple?/1": (x) => x instanceof Tup,
+  "ec.lang.types/list?/1": (x) => isList(x),
+  "ec.lang.compare/not/1": (x) => x === true ? false : x === false ? true : badarg("not", x),
+  "ec.lang.types/atom?/1": (x) => x instanceof Kw || x === true || x === false || x === null,
+  "ec.lang.collections.tuple/from-list/1": (l) => new Tup(arr(l)),
+  "ec.lang.collections.tuple/to-list/1": (t) => list(t.items),
+  "ec.lang.collections.seq/first/1": (l) => (l instanceof Cons ? l.h : badarg("hd", l)),
+  "ec.lang.collections.seq/rest/1": (l) => (l instanceof Cons ? l.t : badarg("tl", l)),
+  "ec.data.codec/string-to-atom/1": (s) => R.kw(s),
+  "ec.data.codec/atom-to-string/1": (a) => (a === null ? "nil" : a === true ? "true" : a === false ? "false" : atomName(a)),
   "ec.data.bytes/to-list/1": (s) => {
     // BYTES of the UTF-8 binary, as on the BEAM
     const b = new TextEncoder().encode(s); return list(Array.from(b));
@@ -116,9 +116,9 @@ export const LEAVES = {
   "binary/part/3": (s, start, len) => lateModule("js.binary").d_part(s, start, len),
   "binary/match/2": (s, pattern) => lateModule("js.binary").d_match(s, pattern),
   "binary/matches/2": (s, pattern) => lateModule("js.binary").d_matches(s, pattern),
-  "ec.core.map/size/1": (m) => m.cnt,
-  "ec.core.number/truncate/1": (x) => (x instanceof R.Flt ? Math.trunc(x.v) : x),
-  "ec.core.seq/count/1": (l) => arr(l).length,
+  "ec.lang.collections.map/size/1": (m) => m.cnt,
+  "ec.lang.numbers/truncate/1": (x) => (x instanceof R.Flt ? Math.trunc(x.v) : x),
+  "ec.lang.collections.seq/count/1": (l) => arr(l).length,
 
   // lists
   // ONE exact reverse. `/1` is `/2` with the empty tail; either arity takes a
@@ -576,13 +576,13 @@ Object.assign(LEAVES, {
   "Elixir.Process/put/2": (k, v) => { const old = PDICT.has(pkey(k)) ? PDICT.get(pkey(k)) : null; PDICT.set(pkey(k), v); return old; },
   "Elixir.System/unique_integer/1": (() => { let n = 0; return () => ++n; })(),
 
-  "ec.runtime.invoke/exported?/3": () => false,
-  "ec.core.type/float?/1": (x) => x instanceof R.Flt,
+  "ec.lang.functions/exported?/3": () => false,
+  "ec.lang.types/float?/1": (x) => x instanceof R.Flt,
   // `float_to_binary(f, [:short])`: the shortest round-tripping digits, always
   // with a `.` (0.1, 100.0, 1.0e21) — JS's shortest digits, Erlang's spelling
-  "ec.data.convert/format-float/2": (f) => R.shortestFloatText(f),
+  "ec.data.codec/format-float/2": (f) => R.shortestFloatText(f),
   "Elixir.Integer/to_string/2": (n, base) => n.toString(base).toUpperCase(),
-  "ec.core.type/number?/1": (x) => R.isNumber(x),
+  "ec.lang.types/number?/1": (x) => R.isNumber(x),
   "lists/sort/2": (f, l) => list(arr(l).sort((a, b) => (R.truthy(A.invoke(f, a, b)) ? -1 : 1))),
   "maps/filter/2": (f, m) => { let o = R.EMPTY_MAP; for (const [k, v] of m.entries()) if (R.truthy(A.invoke(f, k, v))) o = o.assoc(k, v); return o; },
   "maps/without/2": (ks, m) => { let o = m; for (const k of arr(ks)) o = o.dissoc(k); return o; },
@@ -754,7 +754,7 @@ addLeaves("portable-leaves.mjs", Object.entries(portableLeaves(lateModule)));
 // BL sources call it with
 addLeaves("env.mjs", Object.entries(ENV).map(([name, fn]) => ["Elixir.BeamLisp.Env/" + name + "/" + fn.length, fn]));
 bindTable(LEAVES);
-R.bindApply2(LEAVES["ec.runtime.invoke/apply/2"]);
+R.bindApply2(LEAVES["ec.lang.functions/apply/2"]);
 
 /** `#tag` → reader symbol node, registered with `registerDataReader`. */
 const DATA_READERS = new Map();

@@ -1,7 +1,7 @@
 (ns bench.runtime-integration.generations
  (:require [reload.generation :as gen] [env] [reload]))
 
-(defn micros [] (ec.core.time/monotonic-time :microsecond))
+(defn micros [] (ec.lang.time/monotonic-time :microsecond))
 (defn timed [action] (let [start (micros) result (action)] [(- (micros) start) result]))
 (defn source [value]
  {:sources {"bench.generation.helper" (str "(ns bench.generation.helper) (defn value [] " value ")")
@@ -15,8 +15,8 @@
  (let [measurements (mapv (fn [_] (let [[duration result] (timed action)]
                                    (assert (= expected result)) duration)) (range n))
        ordered (vec (sort measurements)) total (reduce + measurements)]
-  {:requests n :errors 0 :p50-us (nth ordered (ec.core.number/truncate (* n 0.50)))
-   :p95-us (nth ordered (ec.core.number/truncate (* n 0.95))) :total-us total
+  {:requests n :errors 0 :p50-us (nth ordered (ec.lang.numbers/truncate (* n 0.50)))
+   :p95-us (nth ordered (ec.lang.numbers/truncate (* n 0.95))) :total-us total
    :requests-per-second (if (pos? total) (/ (* n 1000000.0) total) nil)}))
 
 (defn main []

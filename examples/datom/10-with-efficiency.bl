@@ -84,8 +84,8 @@
           buf (deref (:buffer s))
           in-bounds (filterv (fn [e]
                                (let [k (get e 0)]
-                                 (and (or (nil? lo) (not (ec.core.compare/< k lo)))
-                                      (or (nil? hi) (not (ec.core.compare/> k hi))))))
+                                 (and (or (nil? lo) (not (ec.lang.compare/< k lo)))
+                                      (or (nil? hi) (not (ec.lang.compare/> k hi))))))
                              (into [] (seq buf)))
           merged (reduce (fn [m e] (assoc m (get e 0) (get e 1)))
                          (reduce (fn [m e] (assoc m (get e 0) (get e 1)))
@@ -160,7 +160,7 @@
     (if (seq problems)
       (throw (ex-info "speculative tx rejected" {:problems problems}))
       (let [tx (next-tx store)
-            instant [:db/add tx :db/txInstant (ec.core.time/system-time :millisecond)]
+            instant [:db/add tx :db/txInstant (ec.lang.time/system-time :millisecond)]
             with-self (mapv (fn [op] (if (= (get op 1) datom.tx/TX-SELF)
                                        (assoc op 1 tx) op))
                             expanded)

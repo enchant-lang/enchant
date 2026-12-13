@@ -4,7 +4,7 @@
 ; multi-line shape, indentation, and non-smell siblings survive byte-for-byte —
 ; which the old pr-str-splicing fix-source could not guarantee.
 (ns system.span-rewrite-test
-  (:require [ec.code.smell :as deo] [span-rewrite :as sr]))
+  (:require [ec.dev.source.smell :as deo] [span-rewrite :as sr]))
 
 (defn- kept? [s sub] (some? (index-of s sub)))
 (defn- reparses? [s] (some? (first (BeamLisp.Reader/read_string s))))

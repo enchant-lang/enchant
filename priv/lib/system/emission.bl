@@ -15,9 +15,9 @@
   (and (map? n) (or (contains? n :op) (contains? n :pats) (contains? n :pop))))
 
 (defn- earlier [a b]
-  (cond (nil? a) b (nil? b) a (ec.core.compare/< a b) a :else b))
+  (cond (nil? a) b (nil? b) a (ec.lang.compare/< a b) a :else b))
 (defn- later [a b]
-  (cond (nil? a) b (nil? b) a (ec.core.compare/> a b) a :else b))
+  (cond (nil? a) b (nil? b) a (ec.lang.compare/> a b) a :else b))
 
 (defn- combine [children]
   (reduce (fn [a c]

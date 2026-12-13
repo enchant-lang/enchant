@@ -145,7 +145,7 @@ fn scan_anf_guarantees(
             if let AnfNode::Global { name, .. } = arena.node(callee) {
                 let cname = arena.sym_str(name);
                 // Rule 1: Dynamic Atom DoS (`docs/memory-policy/06-atoms-never-die.bl.md`)
-                if matches!(cname, "keyword" | "symbol" | "ec.data.convert/string-to-atom" | "ec.data.convert/string-to-existing-atom") {
+                if matches!(cname, "keyword" | "symbol" | "ec.data.codec/string-to-atom" | "ec.data.codec/string-to-existing-atom") {
                     let arg_is_literal = args
                         .first()
                         .map(|&a| matches!(arena.node(a), AnfNode::Lit(_)))

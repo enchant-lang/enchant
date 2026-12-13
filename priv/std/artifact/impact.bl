@@ -21,7 +21,7 @@
   input)
 
 (defn- items! [input limit label]
-  (when-not (or (ec.core.type/list? input) (vector? input))
+  (when-not (or (ec.lang.types/list? input) (vector? input))
     (refuse! (str "Expected a recorded " label " array")))
   (let [items (Enum/take input (inc limit))]
     (when (> (count items) limit) (refuse! (str "Recorded " label " exceeds capacity")))

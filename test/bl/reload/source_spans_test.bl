@@ -26,7 +26,7 @@
           ["(defn f [] [(quote #?(:clj rewrite.b/x :cljs other/y)) '(#'rewrite.b/x)])"
            "(defn f [] [(quote #?(:clj rewrite.b/x :cljs other/y)) '(#'rewrite.b/x)])"]]]
   (let [input (source body) facts (NEW-READER input "same.bl")
-        spans (:source-spans facts) size (ec.core.seq/count (unicode/characters_to_list input))]
+        spans (:source-spans facts) size (ec.lang.collections.seq/count (unicode/characters_to_list input))]
    (is (= (reader/read-string input "same.bl") (:forms facts)))
    (is (= (reader/read-string input "same.bl") (NEW-STRING input "same.bl")))
    (is (every? #(and (<= 0 (:start %) (:end %) size) (< (:start %) (:end %))) spans))
@@ -86,4 +86,4 @@
         facts (NEW-READER input "same.bl")]
    (is (= wanted (NEW-REWRITE input nil MAPPING)))
    (is (= (NEW-STRING input "same.bl") (:forms facts)))
-   (is (= (ec.core.seq/count (unicode/characters_to_list input)) (:end-offset facts))))))
+   (is (= (ec.lang.collections.seq/count (unicode/characters_to_list input)) (:end-offset facts))))))

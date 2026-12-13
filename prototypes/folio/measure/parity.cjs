@@ -29,10 +29,10 @@ const cases = [
   [`step ${tree} 2 3`, '[3 3 4]'],
   [`step ${tree} 3 2`, '[1 0 5]']
 ];
-const calls = cases.map(([args]) => '(ec.code.selection/' + args + ')');
+const calls = cases.map(([args]) => '(ec.dev.source.selection/' + args + ')');
 const expected = cases.map(([,result]) => result);
 assert.deepEqual(calls.map(evaluate), expected);
-const source = "(require 'ec.code.selection) [" + calls.join(' ') + ']';
+const source = "(require 'ec.dev.source.selection) [" + calls.join(' ') + ']';
 const native = execFileSync('./bin/ec', ['eval', source], {encoding:'utf8'}).trim();
 assert.equal(native, '[' + expected.join(' ') + ']');
 console.log('Native and WASM passed', cases.length, 'selection cases');

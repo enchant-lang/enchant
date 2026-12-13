@@ -17,9 +17,9 @@
  (let [input (lists/seq 0 (dec n))
        domain (BeamLisp.Env/source_execution_active?)
        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
-       start (ec.core.time/monotonic-time :microsecond)
+       start (ec.lang.time/monotonic-time :microsecond)
        result (reduce reducer [] input)
-       elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+       elapsed (- (ec.lang.time/monotonic-time :microsecond) start)
        after (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
   (assoc (summarize result) :size n :source-active domain
     :elapsed-us elapsed :reductions (- after before))))

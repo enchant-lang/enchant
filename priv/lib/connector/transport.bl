@@ -30,7 +30,7 @@
                       (>= status 500) :uncertain :else :rejected)})))
 
 (defn- receive-response [id limit decode deadline chunks size headers handler]
-  (let [remaining (- deadline (ec.core.time/monotonic-time :millisecond))]
+  (let [remaining (- deadline (ec.lang.time/monotonic-time :millisecond))]
    ;; A busy mailbox must not extend the budget by continually winning receive.
    (if (<= remaining 0)
     (do (httpc/cancel_request id) {:status 0 :error :timeout :outcome :uncertain})
@@ -50,7 +50,7 @@
       (finish (if (get headers "content-range") 206 200) (merge headers (headers-map hs)) (apply str chunks) decode)
       [:http [rid [:error reason]]] :when (= rid id)
       {:status 0 :error (if (or (= :body_too_big reason)
-                                 (and (ec.core.type/tuple? reason) (= :body_too_long (elem reason 0)))) :too-large :transport) :outcome :uncertain}
+                                 (and (ec.lang.types/tuple? reason) (= :body_too_long (elem reason 0)))) :too-large :transport) :outcome :uncertain}
       [:http [rid response]] :when (= rid id)
       (let [status (elem (elem response 0) 1) bytes (elem response 2)]
         (if (> (ec.str/byte-size bytes) limit)
@@ -67,7 +67,7 @@
   [{:keys [method url headers body encoding decode timeout-ms max-bytes]
     :or {method :get headers {} encoding :json decode :json timeout-ms 10000 max-bytes 1048576}}]
   (try
-    (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+    (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)]
      (if (<= timeout-ms 0)
       {:status 0 :error :timeout :outcome :uncertain}
       (do
@@ -80,7 +80,7 @@
           req (if (and (nil? body) (contains? #{:get :head :delete} method))
                 (tuple (String/to_charlist url) hs)
                 (tuple (String/to_charlist url) hs (String/to_charlist (:content-type payload)) (:bytes payload)))
-          remaining (- deadline (ec.core.time/monotonic-time :millisecond))]
+          remaining (- deadline (ec.lang.time/monotonic-time :millisecond))]
         ;; Shared application startup and encoding spend this same budget.
         ;; Expiry before dispatch never admits a late external request.
         (if (<= remaining 0)

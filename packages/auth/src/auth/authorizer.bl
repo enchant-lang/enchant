@@ -53,7 +53,7 @@
 (def ^:private CACHE-TABLE :auth_verified_tokens)
 (def ^:private CACHE-MAX 512)
 
-(defn- t2 [a b] (ec.core.tuple/from-list (to-list [a b])))
+(defn- t2 [a b] (ec.lang.collections.tuple/from-list (to-list [a b])))
 
 (defn- cache-table []
   (when (= :undefined (ets/info CACHE-TABLE))
@@ -158,7 +158,7 @@
           k [root-pub token]
           hit (ets/lookup tbl k)]
       (if (not (empty? hit))
-        (ec.core.tuple/element-at-1 2 (first (to-list hit)))
+        (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit)))
         (when (crypto/verify root-pub token)
           (let [prepared (decode-token token)]
             (when (>= (ets/info tbl :size) CACHE-MAX)

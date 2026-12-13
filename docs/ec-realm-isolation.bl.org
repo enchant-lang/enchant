@@ -107,7 +107,7 @@ later | Phase H4 — Resource budgets & noisy-neighbor protection | Add eval ste
 #+begin_decision :id dec-scope-world :title "Scope ec.table, ec.pubsub, env overlay, and cwd onto SharedWorld" :status proposed
 - [x] Move tenant-mutable tables, pubsub topics, actor names, env overlay, and cwd into =SharedWorld= (each tenant gets a clean world automatically)
 - [ ] Keep global singletons and rely on manual key prefixes per app
-Manual key prefixing breaks as soon as two apps load the same library (=dossier.design= uses =Application/put_env :beam_lisp :dossier-languages=, =ui.token= uses process-dict keys, =Agent= uses =persistent_term=). Scoping onto =SharedWorld= fixes every library transparently without changing a single =.bl= file.
+Manual key prefixing breaks as soon as two apps load the same library (=dossier.design= uses =Application/put_env :beam_lisp :dossier-languages=, =ui.design.tokens= uses process-dict keys, =Agent= uses =persistent_term=). Scoping onto =SharedWorld= fixes every library transparently without changing a single =.bl= file.
 #+end_decision
 
 #+begin_decision :id dec-isolation-boundary :title "Keep OS-process boundary for untrusted or stateful heavy apps; use ec realm for trusted app pools" :status proposed

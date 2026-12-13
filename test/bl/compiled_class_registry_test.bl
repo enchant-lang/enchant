@@ -20,11 +20,11 @@
   (fn [{:keys [module bytes]}]
    (let [fresh :Elixir.CompiledRegistryFresh]
     (try
-     (is (= (elem (elem (beam_lib/md5 (second bytes)) 1) 1) (ec.runtime.invoke/apply module :module_info (list :md5))))
+     (is (= (elem (elem (beam_lib/md5 (second bytes)) 1) 1) (ec.lang.functions/apply module :module_info (list :md5))))
      (is (= (list :changed) (BeamLisp.Record/fields_of module)))
      (is (= (tuple :compiled_class_registry_conflict module)
             (reason #(BeamLisp.Env/retain_exact_binaries! (list (fresh-beam fresh) bytes) "registry-conflict"))))
-     (is (not (ec.runtime.invoke/loaded? fresh)))
+     (is (not (ec.lang.functions/loaded? fresh)))
      (is (= (list :changed) (BeamLisp.Record/fields_of module)))
      (finally (BeamLisp.Env/retire_module! fresh)))))))
 
@@ -32,10 +32,10 @@
  (fixture
   (fn [{:keys [module bytes]}]
    (is (BeamLisp.Env/retire_module! module))
-   (is (not (ec.runtime.invoke/loaded? module)))
+   (is (not (ec.lang.functions/loaded? module)))
    (is (= (tuple :compiled_class_registry_conflict module)
           (reason #(BeamLisp.Env/retain_exact_binary! bytes "retired-registry-conflict"))))
-   (is (not (ec.runtime.invoke/loaded? module))))))
+   (is (not (ec.lang.functions/loaded? module))))))
 
 (deftest consistent-registry-and-new-unregistered-class-both-borrow-without-initialization
  (fixture
@@ -62,4 +62,4 @@
    (BeamLisp.Env/retire_module! module)
    (is (= (tuple :compiled_class_registry_conflict module)
           (reason #(BeamLisp.Env/retain_exact_binary! (fresh-beam module) "missing-class-metadata"))))
-   (is (not (ec.runtime.invoke/loaded? module))))))
+   (is (not (ec.lang.functions/loaded? module))))))

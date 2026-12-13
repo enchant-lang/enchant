@@ -4,9 +4,9 @@
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
            [datom :as d] [datom.store-fjall :as fjall]))
 (defn await! [predicate]
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)
-   (when (>= (ec.core.time/monotonic-time :millisecond) deadline)
+   (when (>= (ec.lang.time/monotonic-time :millisecond) deadline)
     (throw (ex-info "Native physical boundary did not settle" {:kind :fixture-timeout})))
    (Process/sleep 2) (recur)))))
 (deftest slow-expired-body-keeps-its-physical-slot-until-actual-death-wakes-owner

@@ -1,10 +1,10 @@
 (ns bench.gensym-binary (:require [compiler]))
 
 (defn sample [action names]
- (let [started (ec.core.time/monotonic-time :microsecond)
+ (let [started (ec.lang.time/monotonic-time :microsecond)
        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
        checksum (reduce (fn [sum name] (let [answer (action name)] (+ sum (if answer (ec.str/byte-size answer) 0)))) 0 names)]
-  {:wall-us (- (ec.core.time/monotonic-time :microsecond) started)
+  {:wall-us (- (ec.lang.time/monotonic-time :microsecond) started)
    :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)
    :calls (count names) :checksum checksum}))
 (defn run []

@@ -1,12 +1,12 @@
 //! Enchant-Native Host Kernel (`ec.*`) — Zero External Crates.
 //!
 //! Provides the minimal, capability-shaped native OS/syscall/byte primitives for
-//! Enchant (`ec.sys`, `ec.io.fs`, `ec.str`, `ec.re`, `ec.data.json`, `ec.io.crypto`,
-//! `ec.core.time`, `ec.table`, `ec.runtime.process`, `ec.io.net`).
+//! Enchant (`ec.sys`, `ec.io.fs`, `ec.str`, `ec.re`, `ec.data.codec.json`, `ec.io.crypto`,
+//! `ec.lang.time`, `ec.table`, `ec.runtime.process`, `ec.io.net`).
 //!
 //! Higher-level path manipulation, `proc.server`/`proc.bus`/`proc.reg`, and
 //! legacy BEAM/Elixir compatibility (`File/*`, `Path/*`, `String/*`, `Regex/*`,
-//! `System/*`, `Process/*`, `ec.core.*`, `ets/*`, `gen_tcp/*`, `bl.json/*`) are
+//! `System/*`, `Process/*`, `ec.lang.*`, `ets/*`, `gen_tcp/*`, `bl.json/*`) are
 //! layered on top in pure Enchant (`priv/std/ec/*.ec`).
 
 pub use crate::civil_time::{datetime_map_from_unix, datetime_to_unix, parse_iso8601, strftime};
@@ -229,7 +229,7 @@ fn flatten_iolist(v: &Value, out: &mut Vec<u8>) {
 
 /// Which program a runtime is running, as the runtime itself knows it:
 /// `(tenant, entry)` per realm id, with a process-wide default for the
-/// single-program case (`ec run app.ec`). This is what `ec.api/rpc` states to
+/// single-program case (`ec run app.ec`). This is what `ec.io.api/rpc` states to
 /// the API broker; Enchant code cannot set it.
 static REALM_PROGRAMS: std::sync::OnceLock<Mutex<HashMap<u64, (String, String)>>> = std::sync::OnceLock::new();
 
@@ -378,7 +378,7 @@ pub fn value_to_string_loose(v: &Value) -> String {
 }
 
 // ============================================================================
-// 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.data.json/*`)
+// 3. Zero-Dependency RFC 8259 JSON Encoder & Decoder (`ec.data.codec.json/*`)
 // ============================================================================
 
 pub(crate) fn escape_json_str(s: &str, out: &mut String) {
@@ -3772,7 +3772,7 @@ fn f64_vec_to_value(xs: Vec<f64>) -> Value {
 
 /// Format any Enchant `Value` back into canonical readable EDN/Enchant source
 /// so live `defn` closures can be passed directly to `ec.anf/inspect`, `ec.compute.simd`,
-/// `ec.compute.spirv`, and `ec.gpu.place` without duplicating source strings!
+/// `ec.compute.backend.spirv`, and `ec.gpu.place` without duplicating source strings!
 fn value_to_edn(v: &Value, out: &mut String) {
     if v.is_nil() {
         out.push_str("nil");
@@ -4956,11 +4956,11 @@ pub fn dispatch_ec_native(
             crate::runtime::typed_buf::free_buf(id);
             Value::keyword("ok")
         }
-        "ec.code.verify/check-source" => {
+        "ec.dev.check.verify/check-source" => {
             let (label, src) = match args.len() {
                 1 => ("<eval>".to_string(), value_to_string_loose(&args[0])),
                 2 => (value_to_string_loose(&args[0]), value_to_string_loose(&args[1])),
-                _ => return Err("ec.code.verify/check-source requires (src) or (label src)".to_string()),
+                _ => return Err("ec.dev.check.verify/check-source requires (src) or (label src)".to_string()),
             };
             let rep = crate::analysis::verify::verify_source_bytes(&label, src.as_bytes())?;
             let findings: Vec<Value> = rep.findings.into_iter().map(|f| {
@@ -5791,9 +5791,9 @@ pub fn dispatch_ec_native(
             )
         }
 
-        // ── ec.data.json/* ────────────────────────────────────────────────
-        "ec.data.json/encode" => Value::string(&json_encode(&args[0])?),
-        "ec.data.json/decode" => json_decode(&value_to_string_loose(&args[0]))?,
+        // ── ec.data.codec.json/* ────────────────────────────────────────────────
+        "ec.data.codec.json/encode" => Value::string(&json_encode(&args[0])?),
+        "ec.data.codec.json/decode" => json_decode(&value_to_string_loose(&args[0]))?,
 
         // ── ec.io.crypto/* ──────────────────────────────────────────────
         "ec.io.crypto/term-hash" => {
@@ -6092,42 +6092,42 @@ pub fn dispatch_ec_native(
             Value::int((h % range.max(1)) as i64)
         }
 
-        // ── ec.core.time/* ────────────────────────────────────────────────
-        "ec.core.time/unix-now" => {
+        // ── ec.lang.time/* ────────────────────────────────────────────────
+        "ec.lang.time/unix-now" => {
             let unit_owned = args.first().and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("second");
             Value::int(scale_ns(system_ns(), unit))
         }
-        "ec.core.time/monotonic" => {
+        "ec.lang.time/monotonic" => {
             let unit_owned = args.first().and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("millisecond");
             Value::int(scale_ns(monotonic_ns(), unit))
         }
-        "ec.core.time/from-unix" => {
+        "ec.lang.time/from-unix" => {
             let n = args[0].as_int().unwrap_or(0);
             let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("second");
             Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(n, unit)])
         }
-        "ec.core.time/to-unix" => {
+        "ec.lang.time/to-unix" => {
             let unit_owned = args.get(1).and_then(|v| v.as_atom()).map(atom_name);
             let unit = unit_owned.as_deref().unwrap_or("second");
             Value::int(datetime_to_unix(&args[0], unit))
         }
-        "ec.core.time/from-iso8601" => match parse_iso8601(&value_to_string_loose(&args[0])) {
+        "ec.lang.time/from-iso8601" => match parse_iso8601(&value_to_string_loose(&args[0])) {
             Ok((dt, off)) => {
                 Value::vec(vec![Value::keyword("ok"), dt, Value::int(off)])
             }
             Err(e) => Value::vec(vec![Value::keyword("error"), Value::string(&e)]),
         },
-        "ec.core.time/strftime" => {
+        "ec.lang.time/strftime" => {
             let is_map = matches!(
                 args.first().and_then(|v| v.as_heap()).map(|h| &h.payload),
                 Some(HeapPayload::ChampMap(_) | HeapPayload::ShapeMap { .. })
             );
             if !is_map {
                 return Err(
-                    "ec.core.time/strftime: expected a datetime map as first argument (hint: ec.core.time/from-unix returns [:ok map])"
+                    "ec.lang.time/strftime: expected a datetime map as first argument (hint: ec.lang.time/from-unix returns [:ok map])"
                         .to_string(),
                 );
             }
@@ -6396,7 +6396,7 @@ pub fn dispatch_ec_native(
             out = out.map_assoc(Value::keyword("dw"), f64_vec_to_value(dw));
             out
         }
-        "ec.code.smell/transform-source" => {
+        "ec.dev.source.smell/transform-source" => {
             let path = args.first().and_then(Value::as_str_owned).ok_or("expected source path")?;
             let src = args.get(1).and_then(Value::as_str_owned).ok_or("expected source text")?;
             let migrate = args.get(2).and_then(Value::as_bool).unwrap_or(false);
@@ -6706,14 +6706,14 @@ pub fn dispatch_ec_native(
                 }
                 _ => None,
             };
-            // (ec.llm/load! path {:engine :gpu :spv <ec.compute.spirv.gemm kernel bytes> :local-x 64})
+            // (ec.llm/load! path {:engine :gpu :spv <ec.compute.backend.spirv.gemm kernel bytes> :local-x 64})
             let gpu = match args.get(1) {
                 Some(o) if value_to_string_loose(&o.map_get(&Value::keyword("engine"))).trim_start_matches(':') == "gpu" => {
                     let raw = o.map_get(&Value::keyword("spv"));
                     let spv: Vec<u8> = match raw.as_heap().map(|h| &h.payload) {
                         Some(HeapPayload::Bytes { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
                         Some(HeapPayload::Str { buf, start, len }) => buf[(*start as usize)..((*start + *len) as usize)].to_vec(),
-                        _ => return Err("ec.llm/load! :engine :gpu expects :spv SPIR-V bytes (see ec.compute.spirv.gemm)".into()),
+                        _ => return Err("ec.llm/load! :engine :gpu expects :spv SPIR-V bytes (see ec.compute.backend.spirv.gemm)".into()),
                     };
                     Some(crate::llm_gguf::GpuOpts {
                         spv,
@@ -8393,7 +8393,7 @@ mod host_perf_tests {
     fn strftime_builtin_rejects_non_map_input() {
         let mut rt = crate::macro_eval::EvalRuntime::new(true);
         let bad_tuple = Value::vec(vec![Value::keyword("ok"), datetime_map_from_unix(0, "second")]);
-        let err = dispatch_ec_native("ec.core.time/strftime", &[bad_tuple, Value::string("%Y")], &mut rt)
+        let err = dispatch_ec_native("ec.lang.time/strftime", &[bad_tuple, Value::string("%Y")], &mut rt)
             .expect_err("expected strftime to reject [:ok map] tuple");
         assert!(err.contains("expected a datetime map"), "unexpected err: {}", err);
     }

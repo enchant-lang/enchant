@@ -21,7 +21,7 @@
   "A fresh temp source root for one fixture namespace."
   []
   (str (System/tmp_dir) "/bl_hotpatch_src_"
-       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive)))))
+       (ec.lang.functions/apply :ec.runtime.system :unique-id (list (list :positive)))))
 
 (defn- shim-module
   "The namespace shim module `Emit/module_for` builds for a dotted `ns` —
@@ -77,7 +77,7 @@
         (gen/reset_hotpatches)
         (write-fixture! root ns "7")
         (is (= :ok (hp/hotpatch! (list ns) (list (tuple :source_root root)))))
-        (is (= 7 (ec.runtime.invoke/apply mod :marker (list)))
+        (is (= 7 (ec.lang.functions/apply mod :marker (list)))
             "the hot-patched namespace answers its compiled body")
         (is (= (list ns) (to-list (gen/hotpatched_namespaces)))
             "the namespace is recorded only after its beams loaded")
@@ -85,13 +85,13 @@
         ; the whole point: an EDIT is visible on the next call.
         (write-fixture! root ns "8")
         (is (= :ok (hp/hotpatch! ns (list (tuple :source_root root)))))
-        (is (= 8 (ec.runtime.invoke/apply mod :marker (list)))
+        (is (= 8 (ec.lang.functions/apply mod :marker (list)))
             "a recompile answers the NEW source, not a cached beam")
 
         ; a map carrying `:source_root` is the in-language shape of the same opt
         (write-fixture! root ns "9")
         (is (= :ok (hp/hotpatch! (list ns) {:source_root root})))
-        (is (= 9 (ec.runtime.invoke/apply mod :marker (list))))
+        (is (= 9 (ec.lang.functions/apply mod :marker (list))))
 
         (is (= (list ns) (to-list (gen/hotpatched_namespaces)))
             "recording the same namespace twice stays de-duplicated")
@@ -99,8 +99,8 @@
             "the per-namespace temp dir is removed once its beams are loaded")
         (finally
           (gen/reset_hotpatches)
-          (ec.runtime.invoke/apply :code :purge (list mod))
-          (ec.runtime.invoke/apply :code :delete (list mod))
+          (ec.lang.functions/apply :code :purge (list mod))
+          (ec.lang.functions/apply :code :delete (list mod))
           (File/rm_rf! root))))))
 
 (deftest reloads-a-real-boot-namespace-when-armed

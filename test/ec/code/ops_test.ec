@@ -5,8 +5,8 @@
 ;; Every result must still read without errors: structure is never broken.
 (ns ops-test
   (:require [clojure.string :as str]
-            [ec.code.syntax :as sx]
-            [ec.code.ops :as ops]))
+            [ec.dev.source.syntax :as sx]
+            [ec.dev.source.ops :as ops]))
 
 (def pass (atom 0))
 (def fail (atom 0))

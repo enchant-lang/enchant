@@ -70,7 +70,7 @@
   []
   (join ":" (tool-dirs-all)))
 
-(defn- tuple [& xs] (ec.core.tuple/from-list (to-list xs)))
+(defn- tuple [& xs] (ec.lang.collections.tuple/from-list (to-list xs)))
 (defn- chars [s] (ec.data.bytes/to-list (str s)))
 
 (defn- executable? [p]
@@ -128,7 +128,7 @@
   [port acc ms]
   (let [i (index-of acc "\n")]
     (if (and (some? i) (String/starts_with? acc pgid-marker))
-      [(try (ec.data.convert/parse-integer (subs acc (count pgid-marker) i)) (catch e nil))
+      [(try (ec.data.codec/parse-integer (subs acc (count pgid-marker) i)) (catch e nil))
        (subs acc (inc i))]
       (receive
         [p [:data d]] :when (== p port) (read-pgid port (str acc d) ms)
@@ -145,15 +145,15 @@
 (defn- private-output? [path]
   (and (string? path) (String/starts_with? path "/")
        (loop [part path first? true]
-         (let [r (ec.runtime.invoke/apply :file :read_link_info (list part))
-               st (when (= :ok (ec.core.tuple/element-at-1 1 r)) (ec.core.tuple/element-at-1 2 r))]
-           (and (if first? (= :error (ec.core.tuple/element-at-1 1 r))
-                    (and st (not= :symlink (ec.core.tuple/element-at-1 3 st))))
+         (let [r (ec.lang.functions/apply :file :read_link_info (list part))
+               st (when (= :ok (ec.lang.collections.tuple/element-at-1 1 r)) (ec.lang.collections.tuple/element-at-1 2 r))]
+           (and (if first? (= :error (ec.lang.collections.tuple/element-at-1 1 r))
+                    (and st (not= :symlink (ec.lang.collections.tuple/element-at-1 3 st))))
                 (let [parent (Path/dirname part)]
                   (or (= part parent) (recur parent false))))))
-       (let [r (ec.runtime.invoke/apply :file :read_link_info (list (Path/dirname path)))]
-         (and (= :ok (ec.core.tuple/element-at-1 1 r))
-              (= 0 (ec.core.number/bit-and (ec.core.tuple/element-at-1 8 (ec.core.tuple/element-at-1 2 r)) 63))))))
+       (let [r (ec.lang.functions/apply :file :read_link_info (list (Path/dirname path)))]
+         (and (= :ok (ec.lang.collections.tuple/element-at-1 1 r))
+              (= 0 (ec.lang.numbers/bit-and (ec.lang.collections.tuple/element-at-1 8 (ec.lang.collections.tuple/element-at-1 2 r)) 63))))))
 
 (defn spawn
   "Start `exe` with `args`. → {:port p :pid n :pgid n} or {:error msg}. `pgid`
@@ -177,7 +177,7 @@
                               (tuple :args (to-list (map chars (env-argv (get opts :env) exe (to-list (map str args))
                                                                          (when (some? stdin) (ec.str/byte-size (str stdin))) (get opts :stdout-file)))))]
                              (if (some? (get opts :cwd)) [(tuple :cd (chars (get opts :cwd)))] []))))
-            pid (ec.core.tuple/element-at-1 2 (ec.runtime.process/port-info port :os_pid))
+            pid (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/port-info port :os_pid))
             [pgid leftover] (read-pgid port "" 5000)]
         (when (some? stdin) (ec.runtime.process/write-port port (str stdin)))
         ;; whatever arrived with the announcement is real output: requeue it

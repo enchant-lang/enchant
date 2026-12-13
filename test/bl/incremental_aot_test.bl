@@ -68,7 +68,7 @@
   "How many non-empty lines a mark file holds — how many times an effect ran."
   [p]
   (if (File/exists? p)
-    (ec.core.seq/count (Enum/reject (String/split (File/read! p) "\n") (fn [s] (ec.core.compare/equivalent? s ""))))
+    (ec.lang.collections.seq/count (Enum/reject (String/split (File/read! p) "\n") (fn [s] (ec.lang.compare/equivalent? s ""))))
     0))
 
 (defn- with-ambient
@@ -187,11 +187,11 @@
                    (fn [] (BeamLisp.AOT/ns_closure_hash "inc.dep")))
           original (File/stat! path (list (tuple :time :posix)))]
       (File/write! path body-b)
-      (File/touch path (ec.core.map/lookup :mtime original))
+      (File/touch path (ec.lang.collections.map/lookup :mtime original))
       (let [edited (File/stat! path (list (tuple :time :posix)))]
-        (is (= (ec.core.map/lookup :size original) (ec.core.map/lookup :size edited))
+        (is (= (ec.lang.collections.map/lookup :size original) (ec.lang.collections.map/lookup :size edited))
             "precondition: size unchanged")
-        (is (= (ec.core.map/lookup :mtime original) (ec.core.map/lookup :mtime edited))
+        (is (= (ec.lang.collections.map/lookup :mtime original) (ec.lang.collections.map/lookup :mtime edited))
             "precondition: mtime unchanged"))
       (let [after (BeamLisp.Loader/with_search_dir src-dir
                     (fn [] (BeamLisp.AOT/ns_closure_hash "inc.dep")))]

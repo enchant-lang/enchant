@@ -4,15 +4,15 @@
 (ns test.env-namespace-cache (:require [bl.json :as json]))
 (def probe :Elixir.BeamLisp.NamespaceCacheProbe)
 (defn assert! [answer message] (when-not answer (throw (ex-info message {}))))
-(defn exists? [ns] (ec.runtime.invoke/apply probe :ns_exists? (list ns)))
+(defn exists? [ns] (ec.lang.functions/apply probe :ns_exists? (list ns)))
 (defn same! [ns expected]
   (assert! (= expected (BeamLisp.Env/ns_exists? ns)) (str "live answer: " ns))
   (assert! (= expected (exists? ns)) (str "cached answer: " ns)))
 (defn measure [f ns]
-  (let [before (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))
+  (let [before (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))
         result (timer/tc (fn [] (doseq [_ (range 100)] (f ns))))
-        after (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))]
-    {:us (ec.core.tuple/element-at-1 1 result) :reductions (- after before)}))
+        after (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))]
+    {:us (ec.lang.collections.tuple/element-at-1 1 result) :reductions (- after before)}))
 (defn run-probe []
   (let [dir (str "/tmp/actor-env-cache-probe-" (System/unique_integer (list :positive)))
       source (Path/join (BeamLisp/cwd) "priv/host/env.bl")
@@ -21,7 +21,7 @@
   (try
     (let [built (BeamLisp.AOT/compile_host_file source
                   (list (tuple :module probe) (tuple :output_dir dir) (tuple :load? false)))
-          path (ec.core.tuple/element-at-1 2 built)]
+          path (ec.lang.collections.tuple/element-at-1 2 built)]
       (code/purge probe) (code/delete probe)
       (code/load_binary probe (ec.data.bytes/to-list path) (File/read! path))
       (code/purge :Elixir.BeamLisp.Ns.Host.Env) (code/delete :Elixir.BeamLisp.Ns.Host.Env))
@@ -69,7 +69,7 @@
           (same! "actor.cache.publishing" true)
           (finally (when (ec.runtime.process/alive? pid) (ec.runtime.process/exit pid :kill)))))
       (doseq [i (range 300)] (exists? (str "actor.cache.bound." i)))
-      (assert! (<= (ec.core.map/size (Process/get k {})) 128) "namespace cache unbounded")
+      (assert! (<= (ec.lang.collections.map/size (Process/get k {})) 128) "namespace cache unbounded")
       (let [oversized (apply str (repeat 513 "x")) before (Process/get k {})]
         (same! oversized false)
         (assert! (= before (Process/get k {})) "oversized namespace entered cache"))

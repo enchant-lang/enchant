@@ -35,7 +35,7 @@
         (cond
           (= op :pvar) (assoc b (:name p) v)
           (= op :plit) (if (= (:val p) v) b :nomatch)
-          (= op :pnil) (if (or (nil? v) (= (list) v) (and (ec.core.type/list? v) (empty? v))) b :nomatch)
+          (= op :pnil) (if (or (nil? v) (= (list) v) (and (ec.lang.types/list? v) (empty? v))) b :nomatch)
           (= op :palias) (pmatch (:b p) v (pmatch (:a p) v b))
           (= op :ptuple)
             (if (and (tuple? v) (= (count (:elems p)) (tuple-size v)))
@@ -43,7 +43,7 @@
                       b (map-indexed (fn [i pe] [i pe]) (:elems p)))
               :nomatch)
           (= op :pcons)
-            (if (and (ec.core.type/list? v) (not (empty? v)))
+            (if (and (ec.lang.types/list? v) (not (empty? v)))
               (pmatch (:tail p) (rest v) (pmatch (:head p) (first v) b))
               :nomatch)
           (= op :pmap)
@@ -89,22 +89,22 @@
             ; LITERAL: a bare dotted symbol in value position compiles to a
             ; namespace-var fetch, not a module value, so `BeamLisp.AnfInterpreter`
             ; here was an undefined var — the fallthrough could never re-raise.
-            (ec.runtime.invoke/apply :Elixir.BeamLisp.AnfInterpreter :reraise args)
-            (ec.runtime.invoke/apply (:mod n) (:fun n) args)))
+            (ec.lang.functions/apply :Elixir.BeamLisp.AnfInterpreter :reraise args)
+            (ec.lang.functions/apply (:mod n) (:fun n) args)))
       (= op :arith)
         ; the canonical-tier numeric op, given a meaning by the SAME dispatch
         ; lower.bl materialises: the tower when either operand is a map (a
         ; decimal is a struct), the raw BIF otherwise.
         (let [x (interp (first (:args n)) env)
               y (interp (second (:args n)) env)]
-          (if (or (ec.core.type/map? x) (ec.core.type/map? y))
-            (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.BeamLisp.Num") (:fun n) (list x y))
-            (ec.runtime.invoke/apply :erlang (:bif n) (list x y))))
+          (if (or (ec.lang.types/map? x) (ec.lang.types/map? y))
+            (ec.lang.functions/apply (ec.data.codec/string-to-atom "Elixir.BeamLisp.Num") (:fun n) (list x y))
+            (ec.lang.functions/apply :erlang (:bif n) (list x y))))
       (= op :apply) (BeamLisp.Ns.Rt/invoke (interp (:fn n) env) (to-list (map (fn [a] (interp a env)) (:args n))))
       (= op :let) (interp (:body n) (assoc env (:name n) (interp (:init n) env)))
       (= op :if) (if (truthy? (interp (:test n) env)) (interp (:then n) env) (interp (:else n) env))
       (= op :do) (last (map (fn [s] (interp s env)) (:stmts n)))
-      (= op :tuple) (ec.core.tuple/from-list (to-list (map (fn [e] (interp e env)) (:elems n))))
+      (= op :tuple) (ec.lang.collections.tuple/from-list (to-list (map (fn [e] (interp e env)) (:elems n))))
       (= op :map) (reduce (fn [m [k v]] (assoc m (interp k env) (interp v env))) {} (:pairs n))
       (= op :enil) (list)
       (= op :cons) (cons (interp (:head n) env) (interp (:tail n) env))
@@ -117,7 +117,7 @@
                 (Map/put (Map/new) :__struct__ (:mod n)) (:fields n))
       (= op :case)
         (match-clauses (:clauses n) (list (interp (:subj n) env)) env
-                       (fn [] (ec.core.condition/error (tuple :case_clause (interp (:subj n) env)))))
+                       (fn [] (ec.lang.conditions/error (tuple :case_clause (interp (:subj n) env)))))
       (= op :fn)
         ;; compiler.bl emits a :fn whose clauses all share one arity (variadic
         ;; and multi-arity are already desugared UPSTREAM into the {:$blfn fixed
@@ -130,7 +130,7 @@
         (let [clauses (:clauses n)
               nargs (count (:pats (first clauses)))
               run (fn [args] (match-clauses clauses args env
-                                            (fn [] (ec.core.condition/error :function_clause))))]
+                                            (fn [] (ec.lang.conditions/error :function_clause))))]
           (cond
             (= nargs 0) (fn [] (run (list)))
             (= nargs 1) (fn [a] (run (list a)))

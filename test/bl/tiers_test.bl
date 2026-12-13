@@ -50,7 +50,7 @@
 
 ; ── the recalled ABI, written down once ─────────────────────────────────────
 
-(defn- pair [k v] (ec.core.tuple/from-list (list k v)))
+(defn- pair [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (def ^:private RECALLED-EXPORTS
   "Every export of the recalled `BeamLisp.Tiers` that is CALL SURFACE, sorted.
@@ -76,31 +76,31 @@
     (pair :"toolchain_source?" 1) (pair :"toolchain_source?" 2)))
 
 (defn- exports [mod]
-  (ec.runtime.invoke/apply mod :module_info (list :exports)))
+  (ec.lang.functions/apply mod :module_info (list :exports)))
 
 (defn- abi-exports [mod]
   "The module's exports minus the two non-call-surface entries a pinned beam and
    an Elixir module spell differently: `__info__/1` (Elixir-only metadata)."
-  (Enum/reject (exports mod) (fn [e] (ec.core.compare/equivalent? (ec.core.tuple/element-at-1 1 e) :__info__))))
+  (Enum/reject (exports mod) (fn [e] (ec.lang.compare/equivalent? (ec.lang.collections.tuple/element-at-1 1 e) :__info__))))
 
 ; ── the pinned source, compiled once at a probe atom ────────────────────────
 
 (defn- tiers-source [] (Path/join (BeamLisp/cwd) "priv/host/tiers.bl"))
 
-(defn- t [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- ensure-probe!
   "The pinned `Tiers`, compiled from `priv/host/tiers.bl` at `PROBE` with
    `load? false`, then loaded here. Compiled once per VM: a second call returns
    the loaded atom without re-emitting."
   []
-  (if (not= false (ec.runtime.invoke/apply :code :is_loaded (list PROBE)))
+  (if (not= false (ec.lang.functions/apply :code :is_loaded (list PROBE)))
     PROBE
     (let [out (str (System/tmp_dir!) "/bl_tiers_probe_"
                    (ec.runtime.system/unique-id (list :positive)))
           result (BeamLisp.AOT/compile_host_file (tiers-source)
                    (list (t :module PROBE) (t :output_dir out) (t :load? false)))
-          path (ec.core.tuple/element-at-1 2 result)]
+          path (ec.lang.collections.tuple/element-at-1 2 result)]
       (code/purge PROBE)
       (code/delete PROBE)
       (code/load_binary PROBE (ec.data.bytes/to-list path) (File/read! path))
@@ -118,7 +118,7 @@
    matching in BeamLisp.TiersProbe.tier_of_ns/1`), so it is folded back onto the
    recalled module's name. Class, arity and message text still have to match."
   [mod name args]
-  (try [:value (ec.runtime.invoke/apply mod name args)]
+  (try [:value (ec.lang.functions/apply mod name args)]
        (catch e [:raise (:__struct__ e)
                  (String/replace (ex-message e)
                                  "BeamLisp.TiersProbe" "BeamLisp.Tiers")])))
@@ -221,22 +221,22 @@
 (deftest every-abi-function-is-callable-at-both-its-arities
   (let [m (ensure-probe!)]
     (is (= (list "boot" "std" "lib" "compat" "build" "self")
-           (ec.runtime.invoke/apply m :names (list))))
+           (ec.lang.functions/apply m :names (list))))
     (is (= (list "boot" "std" "lib" "compat" "build")
-           (ec.runtime.invoke/apply m :library_names (list))))
-    (is (= (list "source-graph" "build-plan" "ns-interface") (ec.runtime.invoke/apply m :build_kernel_namespaces (list))))
-    (is (= (ec.runtime.invoke/apply LIVE :boot_dir (list))
-           (ec.runtime.invoke/apply m :boot_dir (list))))
-    (is (= (ec.runtime.invoke/apply LIVE :build_dir (list))
-           (ec.runtime.invoke/apply m :build_dir (list))))
-    (is (= (ec.runtime.invoke/apply LIVE :dirs (list)) (ec.runtime.invoke/apply m :dirs (list))))
-    (is (= (ec.runtime.invoke/apply LIVE :sources (list)) (ec.runtime.invoke/apply m :sources (list))))))
+           (ec.lang.functions/apply m :library_names (list))))
+    (is (= (list "source-graph" "build-plan" "ns-interface") (ec.lang.functions/apply m :build_kernel_namespaces (list))))
+    (is (= (ec.lang.functions/apply LIVE :boot_dir (list))
+           (ec.lang.functions/apply m :boot_dir (list))))
+    (is (= (ec.lang.functions/apply LIVE :build_dir (list))
+           (ec.lang.functions/apply m :build_dir (list))))
+    (is (= (ec.lang.functions/apply LIVE :dirs (list)) (ec.lang.functions/apply m :dirs (list))))
+    (is (= (ec.lang.functions/apply LIVE :sources (list)) (ec.lang.functions/apply m :sources (list))))))
 
 (deftest the-pinned-module-is-a-deterministic-function-of-its-source
   (let [out (str (System/tmp_dir!) "/bl_tiers_repro_"
                  (ec.runtime.system/unique-id (list :positive)))
         build (fn []
-                (ec.core.tuple/element-at-1 2
+                (ec.lang.collections.tuple/element-at-1 2
                   (BeamLisp.AOT/compile_host_file (tiers-source)
                     (list (t :module :Elixir.BeamLisp.TiersRepro)
                           (t :output_dir out) (t :load? false)))))]
@@ -256,15 +256,15 @@
 
 (deftest the-pinned-tiers-answers-the-expected-values-not-merely-the-live-ones
   (let [m (ensure-probe!)
-        boot (ec.runtime.invoke/apply m :boot_namespaces (list))
-        build (ec.runtime.invoke/apply m :build_namespaces (list))
+        boot (ec.lang.functions/apply m :boot_namespaces (list))
+        build (ec.lang.functions/apply m :build_namespaces (list))
         priv (BeamLisp.Tiers/priv_root)]
     (testing "the tier lists are deterministic plain lists"
       (is (= (list "boot" "std" "lib" "compat" "build" "self")
-             (ec.runtime.invoke/apply m :names (list))))
+             (ec.lang.functions/apply m :names (list))))
       (is (= (list "boot" "std" "lib" "compat" "build")
-             (ec.runtime.invoke/apply m :library_names (list))))
-      (is (= (list "source-graph" "build-plan" "ns-interface") (ec.runtime.invoke/apply m :build_kernel_namespaces (list)))))
+             (ec.lang.functions/apply m :library_names (list))))
+      (is (= (list "source-graph" "build-plan" "ns-interface") (ec.lang.functions/apply m :build_kernel_namespaces (list)))))
     (testing "the boot tier is the priv/boot basenames, data-readers excluded"
       (is (pos? (count boot)))
       (is (Enum/member? boot "core"))
@@ -288,32 +288,32 @@
       (is (every? (fn [n] (File/regular? (Path/join (Path/join priv "build") (str n ".bl")))) build)))
     (testing "tier_of_ns routes exactly where the tier sets say"
       (doseq [n boot]
-        (is (= :boot (ec.runtime.invoke/apply m :tier_of_ns (list n))) (str "boot " n)))
+        (is (= :boot (ec.lang.functions/apply m :tier_of_ns (list n))) (str "boot " n)))
       (doseq [n build]
-        (is (= :build (ec.runtime.invoke/apply m :tier_of_ns (list n))) (str "build " n)))
-      (is (= :library (ec.runtime.invoke/apply m :tier_of_ns (list "datom"))))
-      (is (= :library (ec.runtime.invoke/apply m :tier_of_ns (list "env"))))
-      (is (= :library (ec.runtime.invoke/apply m :tier_of_ns (list "data-readers")))))
+        (is (= :build (ec.lang.functions/apply m :tier_of_ns (list n))) (str "build " n)))
+      (is (= :library (ec.lang.functions/apply m :tier_of_ns (list "datom"))))
+      (is (= :library (ec.lang.functions/apply m :tier_of_ns (list "env"))))
+      (is (= :library (ec.lang.functions/apply m :tier_of_ns (list "data-readers")))))
     (testing "the source predicates are inode-based, not string-prefix-based"
-      (is (= true (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join priv "boot/core.bl")))))
-      (is (= false (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join priv "build/build.bl")))))
-      (is (= false (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join priv "std/env.bl")))))
-      (is (= false (ec.runtime.invoke/apply m :"boot_source?" (list "/etc/passwd"))))
-      (is (= true (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join priv "build/../boot/core.bl"))))
+      (is (= true (ec.lang.functions/apply m :"boot_source?" (list (Path/join priv "boot/core.bl")))))
+      (is (= false (ec.lang.functions/apply m :"boot_source?" (list (Path/join priv "build/build.bl")))))
+      (is (= false (ec.lang.functions/apply m :"boot_source?" (list (Path/join priv "std/env.bl")))))
+      (is (= false (ec.lang.functions/apply m :"boot_source?" (list "/etc/passwd"))))
+      (is (= true (ec.lang.functions/apply m :"boot_source?" (list (Path/join priv "build/../boot/core.bl"))))
           "`..` normalises before the walk: the ancestor really IS priv/boot")
-      (is (= false (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join priv "boot/../std/env.bl"))))
+      (is (= false (ec.lang.functions/apply m :"boot_source?" (list (Path/join priv "boot/../std/env.bl"))))
           "traversing OUT of the tier is still outside it")
-      (is (= true (ec.runtime.invoke/apply m :"build_source?" (list (Path/join priv "build/build.bl")))))
-      (is (= false (ec.runtime.invoke/apply m :"build_source?" (list (Path/join priv "boot/core.bl")))))
-      (is (= true (ec.runtime.invoke/apply m :"toolchain_source?" (list (Path/join priv "boot/core.bl")))))
-      (is (= true (ec.runtime.invoke/apply m :"toolchain_source?" (list (Path/join priv "build/build.bl")))))
-      (is (= false (ec.runtime.invoke/apply m :"toolchain_source?" (list (Path/join priv "std/env.bl"))))))
+      (is (= true (ec.lang.functions/apply m :"build_source?" (list (Path/join priv "build/build.bl")))))
+      (is (= false (ec.lang.functions/apply m :"build_source?" (list (Path/join priv "boot/core.bl")))))
+      (is (= true (ec.lang.functions/apply m :"toolchain_source?" (list (Path/join priv "boot/core.bl")))))
+      (is (= true (ec.lang.functions/apply m :"toolchain_source?" (list (Path/join priv "build/build.bl")))))
+      (is (= false (ec.lang.functions/apply m :"toolchain_source?" (list (Path/join priv "std/env.bl"))))))
     (testing "dirs keeps existing tiers; sources covers all loader extensions"
-      (let [ds (ec.runtime.invoke/apply m :dirs (list priv))
-            ss (ec.runtime.invoke/apply m :sources (list priv))]
+      (let [ds (ec.lang.functions/apply m :dirs (list priv))
+            ss (ec.lang.functions/apply m :sources (list priv))]
         (is (= 5 (count ds)))
         (is (every? (fn [d] (File/dir? d)) ds))
-        (is (= (Enum/map (ec.runtime.invoke/apply m :library_names (list))
+        (is (= (Enum/map (ec.lang.functions/apply m :library_names (list))
                          (fn [t] (Path/join priv t)))
                ds)
             "tier order, not sorted — `dirs` walks @library_tiers")
@@ -331,7 +331,7 @@
 (deftest a-non-binary-namespace-is-refused-by-the-guard-not-coerced
   (let [m (ensure-probe!)
         outcome (fn [mod]
-                  (try (ec.runtime.invoke/apply mod :tier_of_ns (list :not-a-ns))
+                  (try (ec.lang.functions/apply mod :tier_of_ns (list :not-a-ns))
                        :returned
                        (catch FunctionClauseError _e :function-clause)
                        (catch _e :other-class)))]
@@ -351,13 +351,13 @@
       (File/ln_s! (Path/join (tree-root) "priv/boot") link)
       ; A path THROUGH the link: the walk sees priv/boot's inode, not the link
       ; path — the property the launcher's `beam_lisp-<vsn>/priv` shape needs.
-      (is (= true (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join link "core.bl")))))
-      (is (= true (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join link "core.bl")
+      (is (= true (ec.lang.functions/apply m :"boot_source?" (list (Path/join link "core.bl")))))
+      (is (= true (ec.lang.functions/apply m :"boot_source?" (list (Path/join link "core.bl")
                                                        priv))))
-      (is (= false (ec.runtime.invoke/apply m :"build_source?" (list (Path/join link "core.bl")))))
+      (is (= false (ec.lang.functions/apply m :"build_source?" (list (Path/join link "core.bl")))))
       ; and the live module agrees, answer for answer
       (is (= (BeamLisp.Tiers/boot_source? (Path/join link "core.bl"))
-             (ec.runtime.invoke/apply m :"boot_source?" (list (Path/join link "core.bl")))))
+             (ec.lang.functions/apply m :"boot_source?" (list (Path/join link "core.bl")))))
       (finally (File/rm_rf! tmp)))))
 
 ; ── 3. the isolated preboot proof ───────────────────────────────────────────
@@ -398,11 +398,11 @@
   "Every atom in the beam's atom table — the structural read that shows a module
    does not NAME the runtime it must not call."
   [path]
-  (let [r (ec.runtime.invoke/apply :beam_lib :chunks
+  (let [r (ec.lang.functions/apply :beam_lib :chunks
                         (list (ec.data.bytes/to-list path) (list :atoms)))]
     (cond
-      (and (ec.core.type/tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
-      (ec.core.tuple/element-at-1 2 (first (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 r))))
+      (and (ec.lang.types/tuple? r) (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+      (ec.lang.collections.tuple/element-at-1 2 (first (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 r))))
       :else [])))
 
 (deftest the-pinned-beam-does-not-name-the-runtime-it-must-not-call
@@ -410,7 +410,7 @@
                  (ec.runtime.system/unique-id (list :positive)))
         result (BeamLisp.AOT/compile_host_file (tiers-source)
                  (list (t :module LIVE) (t :output_dir out) (t :load? false)))
-        path (ec.core.tuple/element-at-1 2 result)
+        path (ec.lang.collections.tuple/element-at-1 2 result)
         atoms (beam-atoms path)]
     (is (pos? (count atoms)) "the emitted beam was read back")
     (is (not (Enum/member? atoms :"Elixir.BeamLisp.Ns.Rt"))

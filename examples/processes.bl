@@ -15,7 +15,7 @@
 
 (println "== an Agent holding beam-lisp data ==")
 ; Agent/start_link returns {:ok, pid}; tuples destructure via erlang/element.
-(def box (ec.core.tuple/element-at-1 2 (Agent/start_link (fn [] {:count 0}))))
+(def box (ec.lang.collections.tuple/element-at-1 2 (Agent/start_link (fn [] {:count 0}))))
 (Agent/update box (fn [s] (Map/put s :count (inc (:count s)))))
 (println (str "agent count: " (Agent/get box (fn [s] (:count s)))))
 

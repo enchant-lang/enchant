@@ -14,11 +14,11 @@
  ;; owns the worker wrapper while the callback registration is staged.
  (BeamLisp.Refs/spawn_exec
   (fn []
-   (queue/register-perform! 'same-name (ec.runtime.invoke/capture mod :perform 1))
+   (queue/register-perform! 'same-name (ec.lang.functions/capture mod :perform 1))
    (ec.runtime.process/send parent [:registered (ec.runtime.process/self)])
    (receive
     [:replace next]
-    (do (queue/register-perform! 'same-name (ec.runtime.invoke/capture next :perform 1))
+    (do (queue/register-perform! 'same-name (ec.lang.functions/capture next :perform 1))
         (ec.runtime.process/send parent :replaced)
         (receive :stop nil))
     :stop nil))))

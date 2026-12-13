@@ -20,7 +20,7 @@
   (= v (datom.value-codec/decode (datom.value-codec/encode v))))
 
 (defn- lane-of [v]
-  (ec.core.seq/first (ec.data.bytes/to-list (datom.value-codec/encode v))))
+  (ec.lang.collections.seq/first (ec.data.bytes/to-list (datom.value-codec/encode v))))
 
 ;; ── the fixed-width integer lanes ───────────────────────────────────
 
@@ -158,7 +158,7 @@
   ; truncate. A truncated entity id is silent corruption.
   (let [long-a (keyword (ec.data.bytes/from-iolist
                            (to-list (mapcat (fn [_] [240 159 152 128]) (range 100)))))
-        big (ec.core.number/shift-left 1 70)]
+        big (ec.lang.numbers/shift-left 1 70)]
     ; 100 emoji: 100 CHARACTERS (an Erlang atom allows 255) but 400 BYTES, which
     ; is what the lane's one-byte length field cannot hold. This is the only way
     ; the guard is reachable — a keyword is at most 255 characters, so an

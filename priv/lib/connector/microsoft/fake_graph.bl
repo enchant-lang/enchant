@@ -46,7 +46,7 @@
 (def BLOB-TTL-MS 60000)
 (def ^:private SCOPE "https://graph.microsoft.com/.default")
 
-(defn- now [] (ec.core.time/system-time :millisecond))
+(defn- now [] (ec.lang.time/system-time :millisecond))
 (defn- err [code msg] {:error {:code code :message msg}})
 
 ;; ── pure state transitions (shared by commands and the seed) ────────────────

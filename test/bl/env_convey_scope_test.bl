@@ -11,10 +11,10 @@
   (diag/with-options {:sink (fn [_] nil)}
    (diag/with-context {:diagnostics/operation-id "worker-scope"}
     (let [before (env/capture)]
-     (is (= :value (ec.runtime.invoke/apply ok (list :value))))
+     (is (= :value (ec.lang.functions/apply ok (list :value))))
      (is (= "worker-scope" (:diagnostics/operation-id (diag/context))))
      (is (= before (env/capture)))
-     (try (ec.runtime.invoke/apply bad (list :value)) (catch _ nil))
+     (try (ec.lang.functions/apply bad (list :value)) (catch _ nil))
      (is (= "worker-scope" (:diagnostics/operation-id (diag/context))))
      (is (= before (env/capture))))))))
 

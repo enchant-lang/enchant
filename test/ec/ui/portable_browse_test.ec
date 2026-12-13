@@ -1,6 +1,6 @@
 (ns portable-browse-test
-  (:require [ui.components :as p] [ui.patterns :as motif] [ui.paint :as paint]
-            [ui.systems :as systems] [ec.display.layout :as layout] [ec.display.portable :as ui]))
+  (:require [ui.components :as p] [ui.patterns :as motif] [ui.design.color :as paint]
+            [ui.design.systems :as systems] [ui.render.engine.layout :as layout] [ui.render.portable :as ui]))
 
 (def strip (motif/action-strip [{:label "Personal" :action [:choose :personal]}]))
 (assert (= [:choose :personal] (ui/visible-click strip #{:choose} "[:choose :personal]")))

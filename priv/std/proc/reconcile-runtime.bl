@@ -37,9 +37,9 @@
  [callee arguments descriptor mode]
  (let [function (case mode :start :start :start-link :start_link (refuse :invalid-reconcile-start-mode))
        args (BeamLisp.CompilerData/eager_to_list arguments) arity (count args)
-       fixed (into {} (for [n [1 2 3]] [n (ec.runtime.invoke/capture :Elixir.BeamLisp.Server function n)]))
+       fixed (into {} (for [n [1 2 3]] [n (ec.lang.functions/capture :Elixir.BeamLisp.Server function n)]))
        expected (BeamLisp.Ns.Rt/multi_fn fixed)]
-  (if (and (<= 1 arity 3) (or (ec.core.compare/= callee expected) (ec.core.compare/= callee (get fixed arity))))
+  (if (and (<= 1 arity 3) (or (ec.lang.compare/= callee expected) (ec.lang.compare/= callee (get fixed arity))))
    (do
     (BeamLisp.AOT/sdk_callable_evidence! (get fixed arity))
     (start-declared! (first args) (if (> arity 1) (second args) nil)

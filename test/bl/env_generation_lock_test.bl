@@ -132,7 +132,7 @@
                          [value messages] (after 10000 nil))
          messages (second result)
          leaked (filter (fn [message]
-                  (and (ec.core.type/tuple? message) (= 2 (ec.core.tuple/size message))
+                  (and (ec.lang.types/tuple? message) (= 2 (ec.lang.collections.tuple/size message))
                        (= :bl_local_lock_released (elem message 0)) (= @alias (elem message 1)))) messages)]
     (is (= :entered (first result)))
     (is (empty? leaked) "all queued notifications for this retired alias are drained")

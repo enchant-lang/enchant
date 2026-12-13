@@ -111,7 +111,7 @@
                              (throw (ex-info "Controlled abandoned response" {})))))})]
     (reset! listener (elem started 1)))
    (Application/ensure_all_started :inets)
-   (let [port (elem (elem (ec.runtime.invoke/apply :Elixir.ThousandIsland :listener_info (list @listener)) 1) 1)
+   (let [port (elem (elem (ec.lang.functions/apply :Elixir.ThousandIsland :listener_info (list @listener)) 1) 1)
          response (httpc/request :get (tuple (String/to_charlist (str "http://127.0.0.1:" port "/")) (list))
                     (list (tuple :timeout 3000)) (list (tuple :body_format :binary)))]
     (is (= :ok (elem response 0)))

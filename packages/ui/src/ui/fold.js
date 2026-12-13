@@ -1,11 +1,11 @@
-// ui/fold.js — the page host for ui.fold.
+// ui/fold.js — the page host for ui.behavior.interaction.
 //
 // Two halves in one file, and no dependency:
 //
-//   core   the same folds as ui/fold.bl, over the same closed vocabulary
+//   core   the same folds as ui/behavior/interaction.bl, over the same closed vocabulary
 //          ([["cursor"],["marks"],["typeahead"]] …). A part carries its
 //          behavior as DATA in data-fold; no code crosses the wire. `sweep`
-//          and `script` print what ui.fold prints, and
+//          and `script` print what ui.behavior.interaction prints, and
 //          test/bl/ui/fold_host_test.bl refuses a host that differs.
 //
 //   bind   the DOM side. It reads state FROM the page's witnesses (the
@@ -138,7 +138,7 @@
   // A spec is data: [[head, arg…] …]. `make` is its only reader.
   const make = (spec, geom) => {
     const parts = spec.map((e) => {
-      if (!folds[e[0]]) throw new Error("ui.fold: " + JSON.stringify(e) + " is not a fold");
+      if (!folds[e[0]]) throw new Error("ui.behavior.interaction: " + JSON.stringify(e) + " is not a fold");
       return e[0] === "drag" ? folds.drag(e[1], e[2], geom) : folds[e[0]](e[1]);
     });
     return {
@@ -157,7 +157,7 @@
     return [...without.slice(0, to), xs[from], ...without.slice(to)];
   };
 
-  // ── the checks every host must agree on (see ui.fold/sweep, /script) ──
+  // ── the checks every host must agree on (see ui.behavior.interaction/sweep, /script) ──
   const TRACK = { kind: "track", lo: 0, hi: 100, step: 5 };
   const sweepSlider = () => make([["drag", TRACK, 20]], { start: 20, length: 200 });
   const ALPHABET = [["down", 30], ["down", 150], ["move", 31], ["move", 90], ["move", 400], ["up"], ["cancel"],
@@ -912,9 +912,9 @@
       if (f) setTimeout(() => { f.focus(); const n = f.value.length; try { f.setSelectionRange(n, n); } catch (_e) {} }, 0);
     });
 
-    // QUICK ADD, READ IN THE PAGE. When ui.live built the reader for this
+    // QUICK ADD, READ IN THE PAGE. When ui.internal.live built the reader for this
     // page (/ui/page/…/boot.mjs sets globalThis.LoomRead: the namespace
-    // ui.patterns.entry.read compiled), quick add is a Live region: the server
+    // ui.patterns.input.read compiled), quick add is a Live region: the server
     // sends its model and never patches inside it. The line is read here as
     // it is typed and drawn with the reader's own markup, so the tokens follow
     // the caret with no round trip and no patch can move the field. The field
@@ -988,7 +988,7 @@
       Live.registerRegion("ui/quick-add", quickAdd);
     }
 
-    // EDITABLE (ui.edit): a value read and edited in the same place. The
+    // EDITABLE (ui.forms.edit): a value read and edited in the same place. The
     // words are the page's own (contenteditable); the things they point at
     // are atoms the caret steps over. The page reads the value back off what
     // it shows — words are text, an atom carries its sign and key — so there
@@ -1351,7 +1351,7 @@
       if (r) r.click();
     }, true);
 
-    // GUIDED STEPS (ui.patterns.entry/steps): a new step takes the focus to
+    // GUIDED STEPS (ui.patterns.input/steps): a new step takes the focus to
     // its first control, and says where it is.
     const guides = new Map();
     const reguide = () => doc.querySelectorAll("[data-guide]").forEach((g) => {
@@ -1382,7 +1382,7 @@
       setTimeout(() => { if (b.isConnected) { b.removeAttribute("data-pressed"); b.removeAttribute("aria-busy"); } }, 4000);
     }, true);
 
-    // DEADLINES (ui.patterns.time/deadline): the ring and its words follow the
+    // DEADLINES (ui.patterns.activity/deadline): the ring and its words follow the
     // clock without the server; crossing a level is said aloud, once.
     const RING = 50.27;
     const spanWords = (ms) => {
@@ -1416,7 +1416,7 @@
       setInterval(tickDeadlines, 1000);
     }
 
-    // THE INBOX (ui.patterns.time/inbox): E is Done, S is Later, on the row
+    // THE INBOX (ui.patterns.activity/inbox): E is Done, S is Later, on the row
     // the focus is in; the focus then goes to the next row, so a run of news
     // is cleared with the same key.
     doc.addEventListener("keydown", (e) => {
@@ -1454,7 +1454,7 @@
   }
 
 
-  // ── universal cross-surface carry & drop (ui.patterns.carry) ──────────
+  // ── universal cross-surface carry & drop (ui.patterns.drag) ──────────
   function bindUniversalCarry(doc) {
     if (doc.__loomUniversalCarry) return;
     doc.__loomUniversalCarry = true;

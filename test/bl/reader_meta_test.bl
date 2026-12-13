@@ -75,8 +75,8 @@
   (testing "reader offsets never wrap evaluated predicates or list results"
     ;; Offsets added by the streaming reader used to become FormMeta wrappers.
     ;; In particular, wrapping a host predicate broke the compiler's own reader.
-    (is (= :tuple (if (ec.core.type/tuple? (tuple :keyword "private")) :tuple :other)))
-    (is (= :keyword (first (ec.core.tuple/to-list (tuple :keyword "private")))))
+    (is (= :tuple (if (ec.lang.types/tuple? (tuple :keyword "private")) :tuple :other)))
+    (is (= :keyword (first (ec.lang.collections.tuple/to-list (tuple :keyword "private")))))
     (is (= 42 (let [x 41] (inc x)))))
   (testing "source locations remain absent from literal and macro-result metadata"
     (is (= nil (meta [1 2])))

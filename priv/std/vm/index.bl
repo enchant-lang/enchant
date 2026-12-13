@@ -76,17 +76,17 @@
    two checkouts never collide. A non-path root (a test's number) is kept as
    its string, so a build that cannot resolve its root still has a key."
   [root]
-  (if (ec.core.type/binary? root)
+  (if (ec.lang.types/binary? root)
     (paths/tree-id root)
     (str root)))
 
 ;; ── the public progress table (ETS, read without blocking) ──────────────────
 
 (defn- table-up? []
-  (not= :undefined (ec.runtime.invoke/apply :ets :whereis (list PROGRESS))))
+  (not= :undefined (ec.lang.functions/apply :ets :whereis (list PROGRESS))))
 
 (defn- new-table! []
-  (ec.runtime.invoke/apply :ets :new
+  (ec.lang.functions/apply :ets :new
     (list PROGRESS (to-list [:set :public :named_table (tuple :read_concurrency true)]))))
 
 (defn- cold [] {:phase :cold :done 0 :total 0 :file nil})
@@ -98,7 +98,7 @@
    while it runs; a reader matching on :building would fall through to 'nothing
    indexed' mid-build — the one moment the row exists for. Single writer here."
   [f]
-  (let [now (ec.core.time/system-time :millisecond)]
+  (let [now (ec.lang.time/system-time :millisecond)]
     (cond
       (= :start (get f :phase)) {:phase :building :done 0 :total (get0 f :n) :file nil :at now}
       (= :file (get f :phase)) {:phase :building :done (+ 1 (get0 f :i)) :total (get0 f :n) :file (get f :file) :at now}
@@ -110,8 +110,8 @@
    could not report on it. A root with no owner has no row and reads cold."
   [root]
   (if (table-up?)
-    (let [r (ec.runtime.invoke/apply :ets :lookup (list PROGRESS (realm-key root)))]
-      (if (and (ec.core.type/list? r) (not (empty? r)))
+    (let [r (ec.lang.functions/apply :ets :lookup (list PROGRESS (realm-key root)))]
+      (if (and (ec.lang.types/list? r) (not (empty? r)))
         (elem (first r) 1)
         (cold)))
     (cold)))
@@ -125,12 +125,12 @@
    is dropped rather than creating a table in a process that would die with it."
   [root frame]
   (when (and (table-up?) (map? frame) (not (contains? frame :__struct__)))
-    (ec.runtime.invoke/apply :ets :insert
+    (ec.lang.functions/apply :ets :insert
       (list PROGRESS (tuple (realm-key root) (row frame)))))
   :ok)
 
 (defn- clear-progress! [key]
-  (when (table-up?) (ec.runtime.invoke/apply :ets :delete (list PROGRESS key)))
+  (when (table-up?) (ec.lang.functions/apply :ets :delete (list PROGRESS key)))
   :ok)
 
 ;; ── the build ───────────────────────────────────────────────────────────────

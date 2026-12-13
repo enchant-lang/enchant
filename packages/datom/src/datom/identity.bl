@@ -6,9 +6,9 @@
   (cond
    (or (nil? value) (boolean? value) (string? value) (keyword? value)
        (int? value) (float? value)) true
-   (or (vector? value) (set? value) (sorted-set? value) (ec.core.type/list? value))
+   (or (vector? value) (set? value) (sorted-set? value) (ec.lang.types/list? value))
      (every? (fn [x] (finite-data? x (inc depth))) value)
-   (or (sorted-map? value) (and (map? value) (not (ec.core.map/has-key? :__struct__ value))))
+   (or (sorted-map? value) (and (map? value) (not (ec.lang.collections.map/has-key? :__struct__ value))))
      (every? (fn [[k v]] (and (finite-data? k (inc depth))
                              (finite-data? v (inc depth)))) value)
    :else false)))

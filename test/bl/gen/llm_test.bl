@@ -34,7 +34,7 @@
   ;; and the same body decoded by OTP's json, which reads null as :null
   (is (= {:ok ""}
          (llm/content-of (ec.data.bytes/from-iolist
-                          (ec.runtime.invoke/apply :json :encode
+                          (ec.lang.functions/apply :json :encode
                                         (list {"choices" (list {"message" {"content" :null}
                                                                 "finish_reason" "stop"})
                                                "usage" {}})))))))

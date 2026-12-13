@@ -1,10 +1,10 @@
 (ns test.ec.reactive.local-first-sync-test
   (:require [ec.data.history :as img]
-            [ec.concurrent.cluster.sync :as sync]))
+            [ec.runtime.cluster.sync :as sync]))
 
 ;; ============================================================================
 ;; Frontier 10 Production Test (100% Pure Enchant):
-;;   `ec.concurrent.cluster.sync` — Local-First Isomorphic Edge <-> Native Server Sync
+;;   `ec.runtime.cluster.sync` — Local-First Isomorphic Edge <-> Native Server Sync
 ;;     1) Identical `ec.data.history` + `ec.data.views` + `ec.data.history/putback` on Edge & Server
 ;;     2) Offline 0 ms local edits + local lens rejection/acceptance
 ;;     3) Concurrent server mutations while Edge is offline

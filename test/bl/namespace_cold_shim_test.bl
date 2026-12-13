@@ -23,7 +23,7 @@
                         "IO.inspect(:ets.whereis(:beam_lisp_vars) != :undefined, label: \"TABLE\")\n"
                         "IO.puts(\"LOADED_FROM=\" <> to_string(:code.which(m)))\n")
             result (System/cmd "elixir"
-                     (ec.core.seq/append paths (list "-pa" out "-e" script))
+                     (ec.lang.collections.seq/append paths (list "-pa" out "-e" script))
                      (list (tuple :cd out) (tuple :stderr_to_stdout true)))
             text (elem result 0)]
         (is (= 0 (elem result 1)) text)

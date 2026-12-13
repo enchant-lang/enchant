@@ -104,7 +104,7 @@
 ;; ── what keeps a VM alive: work, not furniture ──────────────────────────────
 
 (defn- project [name]
-  (let [root (str "/tmp/bl-idle-" name "-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+  (let [root (str "/tmp/bl-idle-" name "-" (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! (str root "/priv/boot"))
     (File/write! (str root "/priv/boot/core.bl") "")
     (File/write! (str root "/env.bl") (str "{:name \"" name "\"}"))
@@ -137,7 +137,7 @@
 
 (deftest racing-first-requests-all-land-in-one-counter
   (testing "the cell is created once however many requests arrive first together"
-    (ec.runtime.invoke/apply :persistent_term :erase (list idle/PT-IN-FLIGHT))
+    (ec.lang.functions/apply :persistent_term :erase (list idle/PT-IN-FLIGHT))
     (let [n 64
           fs (doall (map (fn [_] (future (idle/begin!))) (range n)))]
       (doseq [f fs] (deref f))

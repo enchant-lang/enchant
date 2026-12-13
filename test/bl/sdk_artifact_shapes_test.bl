@@ -18,7 +18,7 @@
            shim (BeamLisp.Emit/module_for namespace)
            bytes (File/read! (Path/join out (str (Atom/to_string shim) ".beam")))
            attrs (Keyword/get (elem (elem (beam_lib/chunks bytes (list :attributes)) 1) 1) :attributes)]
-      (is (ec.core.type/list? (BeamLisp.AOT/sdk_unit_requires attrs)))))
+      (is (ec.lang.types/list? (BeamLisp.AOT/sdk_unit_requires attrs)))))
     (is (every? :preparation-key (vals (:manifest result))))
     (is (= before (BeamLisp.Env/capture))))
    (finally (File/rm_rf! out)))))

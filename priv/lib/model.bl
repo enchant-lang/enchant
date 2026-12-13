@@ -48,7 +48,7 @@
    fetch pointed elsewhere) must be obeyed, not overruled by a load-time value."
   []
   (ec.data.bytes/from-iolist
-    (ec.runtime.invoke/apply :filename :basedir
+    (ec.lang.functions/apply :filename :basedir
       (list :user_cache (ec.data.bytes/to-list "beam_lisp")))))
 
 (defn root

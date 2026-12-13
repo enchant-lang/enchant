@@ -866,7 +866,7 @@ impl<'a> JitCtx<'a> {
                             args_len: al2,
                         } = self.arena.node(*a)
                         {
-                            if self.arena.sym_str(mod_sym) == "ec.core.seq"
+                            if self.arena.sym_str(mod_sym) == "ec.lang.collections.seq"
                                 && self.arena.sym_str(fun_sym) == "rest"
                                 && al2 == 1
                             {
@@ -933,14 +933,14 @@ impl<'a> JitCtx<'a> {
                 let args = self.arena.child_slice(args_start, args_len).to_vec();
                 {
                     match (self.arena.sym_str(mod_sym), self.arena.sym_str(fun_sym)) {
-                        ("ec.core.seq", "first") if args.len() == 1 => {
+                        ("ec.lang.collections.seq", "first") if args.len() == 1 => {
                             if let AnfNode::Var { slot, .. } = self.arena.node(args[0]) {
                                 let p = self.slot_map[slot as usize];
                                 self.asm.load_u8_from_slot(p);
                                 return Ok(());
                             }
                         }
-                        ("ec.core.number", "rem") if args.len() == 2 => {
+                        ("ec.lang.numbers", "rem") if args.len() == 2 => {
                             return self.emit_arith_cmp(ArithOp::Rem, args[0], args[1]);
                         }
                         _ => {}
@@ -1252,7 +1252,7 @@ fn scan_anf_ops(
         }
         AnfNode::Remote { mod_sym, fun_sym, args_start, args_len } => {
             let args = arena.child_slice(args_start, args_len).to_vec();
-            if arena.sym_str(mod_sym) == "ec.core.number" && arena.sym_str(fun_sym) == "rem" && args.len() == 2 {
+            if arena.sym_str(mod_sym) == "ec.lang.numbers" && arena.sym_str(fun_sym) == "rem" && args.len() == 2 {
                 if matches!(arena.node(args[1]), AnfNode::Lit(LitVal::Int(256))) {
                     *has_rem256 = true;
                 }

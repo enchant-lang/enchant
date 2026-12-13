@@ -73,7 +73,7 @@
 
 (defn- child-beam-dir []
   (let [dir (str (System/tmp_dir!) "/bl-store-lock-child-"
-                 (ec.core.time/system-time :millisecond) "-"
+                 (ec.lang.time/system-time :millisecond) "-"
                  (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! dir)
     (let [exports (remove (fn [entry] (= :module_info (elem entry 0)))
@@ -90,11 +90,11 @@
           _ (File/write! generated text)
           r (System/cmd (erlc-bin) (list "-o" dir generated)
                         (list (tuple :stderr_to_stdout true)))]
-      (if (ec.core.compare/equivalent? 0 (ec.core.tuple/element-at-1 2 r))
+      (if (ec.lang.compare/equivalent? 0 (ec.lang.collections.tuple/element-at-1 2 r))
         dir
-        (ec.core.condition/error (Elixir.RuntimeError/exception
+        (ec.lang.conditions/error (Elixir.RuntimeError/exception
                         (str "could not compile store lock child: "
-                             (ec.core.tuple/element-at-1 1 r))))))))
+                             (ec.lang.collections.tuple/element-at-1 1 r))))))))
 
 (defn- child-args
   "The same NIF library path as this process, passed after Erlang's -extra."
@@ -111,7 +111,7 @@
     (try
       (let [r (System/cmd (erl-bin) (child-args dir specs)
                           (to-list [(tuple :stderr_to_stdout true)]))]
-        (str (ec.core.tuple/element-at-1 1 r)))
+        (str (ec.lang.collections.tuple/element-at-1 1 r)))
       (finally (File/rm_rf! dir)))))
 
 (defn- hold-in-second-process!
@@ -136,7 +136,7 @@
     (cond
       (File/exists? path) true
       (>= i tries) false
-      :else (do (ec.runtime.invoke/apply :timer :sleep (to-list [50])) (recur (inc i))))))
+      :else (do (ec.lang.functions/apply :timer :sleep (to-list [50])) (recur (inc i))))))
 
 ;; ── in-process: one directory, one engine, many views ───────────────
 
@@ -186,7 +186,7 @@
               ; would be measuring nothing.
               owner  (fj/open held)
               _      (is (some? (:handle owner)) "this process owns the store")
-              _      (ec.runtime.invoke/apply :file :make_symlink (to-list [held alias]))
+              _      (ec.lang.functions/apply :file :make_symlink (to-list [held alias]))
               ; (2) a REAL second OS process probing the store we hold, at the
               ; canonical path and through the symlink. It also opens `freed`
               ; and then EXITS, so its death is what frees that one.
@@ -194,7 +194,7 @@
                                               (str "alias=" alias)
                                               (str "freed=" freed)))]
           (println (str "store-lock: second process >>>\n" out "<<<"))
-          (ec.runtime.invoke/apply :file :delete (to-list [alias]))
+          (ec.lang.functions/apply :file :delete (to-list [alias]))
           (is (not (includes? out "LOAD-FAILED"))
               (str "the child must load the same library: " out))
           (is (includes? out "REFUSED canonical already_open")
@@ -228,8 +228,8 @@
             (is (not (includes? (pr-str (get r :data)) "corrupt"))
                 "an owned store is not a damaged store")
             ; the holder exits on its own; the store is free with no cleanup
-            (ec.runtime.invoke/apply :timer :sleep (to-list [4500]))
-            (ec.runtime.invoke/apply :file :delete (to-list [flag2]))
+            (ec.lang.functions/apply :timer :sleep (to-list [4500]))
+            (ec.lang.functions/apply :file :delete (to-list [flag2]))
             (let [s (fj/open another)]
               (is (some? (:handle s)) "the store is free once its holder exits")
               (datom.store/close s)))
@@ -251,7 +251,7 @@
   (if (fj/available?)
     (let [p (tmp-store)
           alias (str p "-alias")]
-      (ec.runtime.invoke/apply :file :make_symlink (to-list [p alias]))
+      (ec.lang.functions/apply :file :make_symlink (to-list [p alias]))
       (try
         (let [a (fj/open p)
               b (fj/open alias)
@@ -280,7 +280,7 @@
                 "bytes written through one spelling read back through the other"))
           (datom.store/close a)
           (datom.store/close b))
-        (finally (ec.runtime.invoke/apply :file :delete (to-list [alias])))))
+        (finally (ec.lang.functions/apply :file :delete (to-list [alias])))))
     (is true "fjall backend absent — skipped")))
 
 ;; ── release: a holder's END frees the store, with no close to remember ──
@@ -302,7 +302,7 @@
                         (loop [i 0]
                           (if (or (File/exists? done) (>= i 600))
                             nil
-                            (do (ec.runtime.invoke/apply :timer :sleep (to-list [50]))
+                            (do (ec.lang.functions/apply :timer :sleep (to-list [50]))
                                 (recur (inc i)))))
                         s)))
       (is (wait-for-file began 200) "the BEAM process claimed the store")
@@ -318,11 +318,11 @@
       ; drops the claim — flock fd closed after the engine tears down. No
       ; cleanup runs, which is the whole point of holding the lock on an fd.
       (File/write! done "go")
-      (ec.runtime.invoke/apply :timer :sleep (to-list [2000]))
+      (ec.lang.functions/apply :timer :sleep (to-list [2000]))
       (let [out (second-os-process (list (str "after-release=" p)))]
         (println (str "store-lock: after release >>>\n" out "<<<"))
         (is (includes? out "OPENED after-release")
             (str "a dropped claim must free the store; child said: " out)))
-      (ec.runtime.invoke/apply :file :delete (to-list [began]))
-      (ec.runtime.invoke/apply :file :delete (to-list [done])))
+      (ec.lang.functions/apply :file :delete (to-list [began]))
+      (ec.lang.functions/apply :file :delete (to-list [done])))
     (is true "fjall backend absent — skipped")))

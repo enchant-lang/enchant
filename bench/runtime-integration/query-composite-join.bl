@@ -15,9 +15,9 @@
         (assert (= (baseline) (candidate)))
         (doseq [variant [:baseline :candidate :candidate :baseline]]
           (let [f (if (= variant :baseline) baseline candidate)
-                before (reductions) start (ec.core.time/monotonic-time :microsecond) result (f)]
+                before (reductions) start (ec.lang.time/monotonic-time :microsecond) result (f)]
             (println "COMPOSITE-JOIN" (pr-str {:variant variant :rows (count result)
-              :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+              :elapsed-us (- (ec.lang.time/monotonic-time :microsecond) start)
               :reductions (- (reductions) before)})))))
       (finally (d/close! c)))))
 

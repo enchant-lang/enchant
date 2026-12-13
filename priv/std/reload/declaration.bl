@@ -168,9 +168,9 @@
        callback (str "__executable_" (name (:kind contract)) "__"
                      (sha256-hex (pr-str [ident expression])))
        entries (to-list (mapv (fn [entry]
-                               (let [fname (ec.data.convert/string-to-atom
+                               (let [fname (ec.data.codec/string-to-atom
                                              (str callback (when (= :variadic (elem entry 0)) "__bl_v")))]
-                                (ec.core.tuple/replace-at-1 4 (ec.core.tuple/replace-at-1 3 entry fname)
+                                (ec.lang.collections.tuple/replace-at-1 4 (ec.lang.collections.tuple/replace-at-1 3 entry fname)
                                                    (assoc (elem entry 3) :fname fname)))) (:entries proved)))]
   (capture-compiled! contract ident owner callback)
   ;; This fixed compiler operation only installs named function clauses. It
@@ -203,7 +203,7 @@
    (refuse! :invalid-executable-declaration {:ident id :reason :missing-named-function}))
   (doseq [entry entries]
    (let [kind (elem entry 0) n (elem entry 1) clause (elem entry 3)]
-    (when-not (and (contains? #{:fixed :variadic} kind) (ec.core.type/integer? n) (<= 0 n (if (= :variadic kind) 254 255))
+    (when-not (and (contains? #{:fixed :variadic} kind) (ec.lang.types/integer? n) (<= 0 n (if (= :variadic kind) 254 255))
                    (= :defn-clause (:op clause))
                    (= (+ n (if (= :variadic kind) 1 0)) (count (:params clause))))
      (refuse! :invalid-executable-declaration {:ident id :reason :invalid-named-function-signature}))))
@@ -339,7 +339,7 @@
    (into {} (map (fn [[[_ ident] descriptor]]
                   (let [{:keys [owner logical callback]} descriptor
                         f (BeamLisp.Env/fetch_exact! owner callback)]
-                   (when-not (ec.core.type/fn? f 3)
+                   (when-not (ec.lang.types/fn? f 3)
                     (refuse! :invalid-executable-declaration {:ident ident}))
                    [ident {:data (cond-> {:ident ident :kind :reconcile :arity 3 :queue-family (:queue-family descriptor)}
                                   (:canonical-recipe descriptor) (assoc :canonical (:canonical-recipe descriptor)))

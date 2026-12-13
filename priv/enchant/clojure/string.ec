@@ -19,7 +19,7 @@
   "Returns s with its characters reversed."
   [s]
   (let [s (require-str! s)]
-    (apply str (ec.core/reverse (ec.str/graphemes s)))))
+    (apply str (ec.lang/reverse (ec.str/graphemes s)))))
 
 (defn re-quote-replacement
   "Given a replacement string that you wish to be a literal replacement for a

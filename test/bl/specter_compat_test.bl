@@ -310,9 +310,9 @@
     ; via `(vary-meta name assoc :arglists (list 'quote (list params)))` — the
     ; datum-path fix that gated this whole slice. Attaching it is half the
     ; contract; the navigator dispatching is the other half.
-    (is (= true (contains? (ec.core.tuple/element-at-1 2 (BeamLisp.Env/meta "specter.accept.defnavstack" "probeALL"))
+    (is (= true (contains? (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.Env/meta "specter.accept.defnavstack" "probeALL"))
                            :arglists)))
-    (is (= true (contains? (ec.core.tuple/element-at-1 2 (BeamLisp.Env/meta "specter.accept.defnavstack" "probeR"))
+    (is (= true (contains? (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.Env/meta "specter.accept.defnavstack" "probeR"))
                            :arglists)))))
 
 (deftest dynamic-param-classifies-the-path-analyzer-records-via-type

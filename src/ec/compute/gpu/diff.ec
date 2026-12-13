@@ -1,5 +1,5 @@
 (ns ^:native ec.compute.gpu.diff
-  (:require [ec.compute.spirv :as spirv]))
+  (:require [ec.compute.backend.spirv :as spirv]))
 
 ;; ============================================================================
 ;; ec.compute.gpu.diff — Canonical Auto-Adjoint Differentiable SPIR-V 1.3 GPU Engine

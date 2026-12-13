@@ -66,7 +66,7 @@
   (is (= 0 @effects))
   (doseq [[data limits] [[value {:max-nodes 2}] [value {:max-bytes 1}]
                         [{:nested value} {:max-depth 1}]
-                        [(maps/put :unscaled (ec.core.number/shift-left 1 4096) value) {:max-bytes 32}]]]
+                        [(maps/put :unscaled (ec.lang.numbers/shift-left 1 4096) value) {:max-bytes 32}]]]
    (is (refused? #(BeamLisp.CompilerData/check_first_order! data limits))))))
 
 (deftest legacy-vector-layout-has-no-extra-field-or-storage-bypass

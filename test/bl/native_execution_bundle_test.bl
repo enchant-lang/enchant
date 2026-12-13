@@ -33,9 +33,9 @@
     (reset! owner (g/with! old #(evolve/start! before 7 {:managed true})))
     (reset! grant (g/with! fresh #(BeamLisp.Env/begin_owner_transition! @owner)))
     (let [rows (own-rows) handler (:handler value)
-          mfa (tuple (elem (ec.runtime.invoke/function-info handler :module) 1)
-                     (elem (ec.runtime.invoke/function-info handler :name) 1)
-                     (elem (ec.runtime.invoke/function-info handler :arity) 1))]
+          mfa (tuple (elem (ec.lang.functions/function-info handler :module) 1)
+                     (elem (ec.lang.functions/function-info handler :name) 1)
+                     (elem (ec.lang.functions/function-info handler :arity) 1))]
      (erlang/trace_pattern mfa true (list :call_count))
      (try
       (is (thrown? (g/with! fresh #(BeamLisp.Execution/register-bundle! @grant "proc.evolve/spec" value))))

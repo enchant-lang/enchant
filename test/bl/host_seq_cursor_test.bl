@@ -39,7 +39,7 @@
 
 (ns host.seq-cursor.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_seq_cursor_" (ec.runtime.system/unique-id (list :positive))))
@@ -91,14 +91,14 @@
   (try (do (f) :no-raise)
        (catch e (:__struct__ e))))
 
-(defn- seq-list [n] (ec.runtime.invoke/apply :lists :seq (list 1 n)))
+(defn- seq-list [n] (ec.lang.functions/apply :lists :seq (list 1 n)))
 
 (defn- big-elem [] (Map/new (range 300) (fn [i] (tuple i i))))
 
 ; 200 × ~3 KB elements: 32 of them exceed the 64 KiB fast-lane ceiling, so the
 ; native cursor decides the dirty chunk lane ONCE at creation.
 (defn- dirty-list []
-  (ec.runtime.invoke/apply :lists :duplicate (list 200 (big-elem))))
+  (ec.lang.functions/apply :lists :duplicate (list 200 (big-elem))))
 
 ; ── native cursor handles ────────────────────────────────────────────────
 ;
@@ -109,19 +109,19 @@
 (defn- handle? [h]
   (cond
     (ec.runtime.process/ref? h) true
-    (and (ec.core.type/tuple? h) (ec.core.compare/equivalent? 2 (ec.core.tuple/size h))
-         (ec.runtime.process/ref? (ec.core.tuple/element-at-1 1 h))
-         (ec.core.type/integer? (ec.core.tuple/element-at-1 2 h))) true
+    (and (ec.lang.types/tuple? h) (ec.lang.compare/equivalent? 2 (ec.lang.collections.tuple/size h))
+         (ec.runtime.process/ref? (ec.lang.collections.tuple/element-at-1 1 h))
+         (ec.lang.types/integer? (ec.lang.collections.tuple/element-at-1 2 h))) true
     :else false))
 
 (defn- handle-root [h]
   (cond (ec.runtime.process/ref? h) h
-        :else (ec.core.tuple/element-at-1 1 h)))
+        :else (ec.lang.collections.tuple/element-at-1 1 h)))
 
 ; The index a handle names: 0 for a bare root, else the token's second element.
 (defn- handle-index [h]
   (cond (ec.runtime.process/ref? h) 0
-        :else (ec.core.tuple/element-at-1 2 h)))
+        :else (ec.lang.collections.tuple/element-at-1 2 h)))
 
 (defn- cursor-new-count [] (:op_cursor_new (BeamLisp.LazyMemo/stats)))
 
@@ -134,20 +134,20 @@
 ; never a list comprehension.
 (defn- walk-cursor [mod cursor]
   (loop [c cursor acc ()]
-    (let [cell (ec.runtime.invoke/apply mod :cell (list c))]
+    (let [cell (ec.lang.functions/apply mod :cell (list c))]
       (if (nil? cell)
-        (ec.runtime.invoke/apply :lists :reverse (list acc))
-        (recur (ec.core.seq/rest cell) (cons (ec.core.seq/first cell) acc))))))
+        (ec.lang.functions/apply :lists :reverse (list acc))
+        (recur (ec.lang.collections.seq/rest cell) (cons (ec.lang.collections.seq/first cell) acc))))))
 
 (defn- walk [mod lst]
-  (walk-cursor mod (ec.runtime.invoke/apply mod :new (list lst))))
+  (walk-cursor mod (ec.lang.functions/apply mod :new (list lst))))
 
 ; Step exactly `n` cells, discarding their heads — the cursor left holding
 ; whatever chunk position `n` lands on.
 (defn- drain [mod cursor n]
   (loop [i 0 c cursor]
-    (if (ec.core.compare/< i n)
-      (recur (ec.core.number/+ i 1) (ec.core.seq/rest (ec.runtime.invoke/apply mod :cell (list c))))
+    (if (ec.lang.compare/< i n)
+      (recur (ec.lang.numbers/+ i 1) (ec.lang.collections.seq/rest (ec.lang.functions/apply mod :cell (list c))))
       c)))
 
 ; One observation vector over the struct surface and one full walk, for a list
@@ -155,10 +155,10 @@
 ; live module when the ABI is identical.
 (defn- obs [mod n]
   (let [lst (seq-list n)
-        c (ec.runtime.invoke/apply mod :new (list lst))]
-    (list (ec.core.map/lookup :chunk c)
-          (ec.core.map/lookup :dirty c)
-          (ec.runtime.process/ref? (ec.core.map/lookup :tail c))
+        c (ec.lang.functions/apply mod :new (list lst))]
+    (list (ec.lang.collections.map/lookup :chunk c)
+          (ec.lang.collections.map/lookup :dirty c)
+          (ec.runtime.process/ref? (ec.lang.collections.map/lookup :tail c))
           (walk mod lst))))
 
 ; ── the SeqCursor struct surface ─────────────────────────────────────────
@@ -168,43 +168,43 @@
     (let [dir (tmp-dir)]
       (compile-struct dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list struct-shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list struct-shim))))
       ; The export surface IS the live module's, datum for datum.
-      (is (= (Enum/sort (ec.runtime.invoke/apply live-struct :module_info (list :exports)))
-             (Enum/sort (ec.runtime.invoke/apply struct-mod :module_info (list :exports)))))
-      (is (ec.runtime.invoke/exported? struct-mod :new 1))
-      (is (ec.runtime.invoke/exported? struct-mod :cell 1))
+      (is (= (Enum/sort (ec.lang.functions/apply live-struct :module_info (list :exports)))
+             (Enum/sort (ec.lang.functions/apply struct-mod :module_info (list :exports)))))
+      (is (ec.lang.functions/exported? struct-mod :new 1))
+      (is (ec.lang.functions/exported? struct-mod :cell 1))
       ; __struct__/0 — the tag is the PROBE atom, and the three fields default.
-      (let [s0 (ec.runtime.invoke/apply struct-mod :__struct__ (list))]
-        (is (ec.core.type/map? s0))
-        (is (= 4 (ec.core.map/size s0)))
-        (is (= struct-mod (ec.core.map/lookup :__struct__ s0)))
-        (is (= () (ec.core.map/lookup :chunk s0)))
-        (is (nil? (ec.core.map/lookup :tail s0)))
-        (is (= false (ec.core.map/lookup :dirty s0))))
+      (let [s0 (ec.lang.functions/apply struct-mod :__struct__ (list))]
+        (is (ec.lang.types/map? s0))
+        (is (= 4 (ec.lang.collections.map/size s0)))
+        (is (= struct-mod (ec.lang.collections.map/lookup :__struct__ s0)))
+        (is (= () (ec.lang.collections.map/lookup :chunk s0)))
+        (is (nil? (ec.lang.collections.map/lookup :tail s0)))
+        (is (= false (ec.lang.collections.map/lookup :dirty s0))))
       ; __struct__/1 updates through the synthesized reducer.
-      (let [s1 (ec.runtime.invoke/apply struct-mod :__struct__ (list (list (tuple :chunk (list 9 8)) (tuple :dirty true))))]
-        (is (= (list 9 8) (ec.core.map/lookup :chunk s1)))
-        (is (= true (ec.core.map/lookup :dirty s1)))
-        (is (nil? (ec.core.map/lookup :tail s1))))
+      (let [s1 (ec.lang.functions/apply struct-mod :__struct__ (list (list (tuple :chunk (list 9 8)) (tuple :dirty true))))]
+        (is (= (list 9 8) (ec.lang.collections.map/lookup :chunk s1)))
+        (is (= true (ec.lang.collections.map/lookup :dirty s1)))
+        (is (nil? (ec.lang.collections.map/lookup :tail s1))))
       ; new/1 is the cursor, tagged with the PROBE atom — a hard-coded
       ; `BeamLisp.SeqCursor` tag would make the next line false.
-      (let [c (ec.runtime.invoke/apply struct-mod :new (list (seq-list 3)))]
-        (is (= struct-mod (ec.core.map/lookup :__struct__ c)))
-        (is (= () (ec.core.map/lookup :chunk c)))
-        (is (ec.runtime.process/ref? (ec.core.map/lookup :tail c))))
+      (let [c (ec.lang.functions/apply struct-mod :new (list (seq-list 3)))]
+        (is (= struct-mod (ec.lang.collections.map/lookup :__struct__ c)))
+        (is (= () (ec.lang.collections.map/lookup :chunk c)))
+        (is (ec.runtime.process/ref? (ec.lang.collections.map/lookup :tail c))))
       ; __info__(:struct) is the live beam's list, datum for datum, so
       ; `Inspect.Any` renders the same and the field ORDER is preserved.
-      (is (= (ec.runtime.invoke/apply live-struct :__info__ (list :struct))
-             (ec.runtime.invoke/apply struct-mod :__info__ (list :struct))))
+      (is (= (ec.lang.functions/apply live-struct :__info__ (list :struct))
+             (ec.lang.functions/apply struct-mod :__info__ (list :struct))))
       (is (= (list :chunk :tail :dirty)
-             (Enum/map (ec.runtime.invoke/apply struct-mod :__info__ (list :struct))
-                       (fn [f] (ec.core.map/lookup :field f)))))
+             (Enum/map (ec.lang.functions/apply struct-mod :__info__ (list :struct))
+                       (fn [f] (ec.lang.collections.map/lookup :field f)))))
       (is (= (list () nil false)
-             (Enum/map (ec.runtime.invoke/apply struct-mod :__info__ (list :struct))
-                       (fn [f] (ec.core.map/lookup :default f)))))
+             (Enum/map (ec.lang.functions/apply struct-mod :__info__ (list :struct))
+                       (fn [f] (ec.lang.collections.map/lookup :default f)))))
       (is (= "%BeamLisp.HostSeqCursorProbe{chunk: [], tail: nil, dirty: false}"
-             (Kernel/inspect (ec.runtime.invoke/apply struct-mod :__struct__ (list)))))
+             (Kernel/inspect (ec.lang.functions/apply struct-mod :__struct__ (list)))))
       ; The SAME source compiles at its PRODUCTION atom — read, not loaded:
       ; `:load? false` writes the beam without replacing the live module.
       (let [res (BeamLisp.AOT/compile_host_file (struct-source)
@@ -213,7 +213,7 @@
         (is (= live-struct (elem res 0)))
         (is (File/exists? (elem res 1))))
       ; ... and the live module is untouched: it still answers at its own atom.
-      (is (= live-struct (ec.core.map/lookup :__struct__ (ec.runtime.invoke/apply live-struct :new (list (seq-list 1))))))
+      (is (= live-struct (ec.lang.collections.map/lookup :__struct__ (ec.lang.functions/apply live-struct :new (list (seq-list 1))))))
       (File/rm_rf! dir))))
 
 ; ── the SeqCursor API, diffed against the live module ────────────────────
@@ -226,37 +226,37 @@
       (is (= (list 1 2 3) (walk struct-mod (list 1 2 3))))
       (is (= (seq-list 40) (walk struct-mod (seq-list 40))))
       (is (= () (walk struct-mod (seq-list 0))))
-      (is (= () (ec.core.map/lookup :chunk (ec.runtime.invoke/apply struct-mod :new (list (seq-list 0))))))
-      (is (= false (ec.core.map/lookup :dirty (ec.runtime.invoke/apply struct-mod :new (list (seq-list 0))))))
+      (is (= () (ec.lang.collections.map/lookup :chunk (ec.lang.functions/apply struct-mod :new (list (seq-list 0))))))
+      (is (= false (ec.lang.collections.map/lookup :dirty (ec.lang.functions/apply struct-mod :new (list (seq-list 0))))))
       ; The 0/1/31/32/33/63/64/65/100 boundaries each land cells differently;
       ; every one must answer identically.
       (is (= (Enum/map (list 0 1 31 32 33 40 63 64 65 100) (fn [n] (obs live-struct n)))
              (Enum/map (list 0 1 31 32 33 40 63 64 65 100) (fn [n] (obs struct-mod n)))))
       ; A 40-element list: one chunk of 32, then a chunk of 8 pulled later.
-      (let [c (ec.runtime.invoke/apply struct-mod :new (list (seq-list 40)))
-            t1 (ec.core.seq/rest (ec.runtime.invoke/apply struct-mod :cell (list c)))]
-        (is (= () (ec.core.map/lookup :chunk c)))
-        (is (ec.runtime.process/ref? (ec.core.map/lookup :tail c)))
-        (is (= 31 (ec.core.seq/count (ec.core.map/lookup :chunk t1))))   ; 32 heads copied, 1 consumed
+      (let [c (ec.lang.functions/apply struct-mod :new (list (seq-list 40)))
+            t1 (ec.lang.collections.seq/rest (ec.lang.functions/apply struct-mod :cell (list c)))]
+        (is (= () (ec.lang.collections.map/lookup :chunk c)))
+        (is (ec.runtime.process/ref? (ec.lang.collections.map/lookup :tail c)))
+        (is (= 31 (ec.lang.collections.seq/count (ec.lang.collections.map/lookup :chunk t1))))   ; 32 heads copied, 1 consumed
         ; The sub-cursor's `:tail` names chunk 1 with a `{root, 1}` token — the
         ; SAME root the fresh cursor holds, so no new resource was minted.
-        (is (handle? (ec.core.map/lookup :tail t1)))
-        (is (= 1 (handle-index (ec.core.map/lookup :tail t1))))
-        (is (ec.core.compare/equivalent? (ec.core.map/lookup :tail c) (handle-root (ec.core.map/lookup :tail t1))))
-        (is (= 33 (ec.core.seq/first (ec.runtime.invoke/apply struct-mod :cell (list (drain struct-mod c 32)))))))
+        (is (handle? (ec.lang.collections.map/lookup :tail t1)))
+        (is (= 1 (handle-index (ec.lang.collections.map/lookup :tail t1))))
+        (is (ec.lang.compare/equivalent? (ec.lang.collections.map/lookup :tail c) (handle-root (ec.lang.collections.map/lookup :tail t1))))
+        (is (= 33 (ec.lang.collections.seq/first (ec.lang.functions/apply struct-mod :cell (list (drain struct-mod c 32)))))))
       ; The chunk is a RAW Erlang list, never a bl vector.
-      (let [t1 (ec.core.seq/rest (ec.runtime.invoke/apply struct-mod :cell (list (ec.runtime.invoke/apply struct-mod :new (list (seq-list 5))))))]
-        (is (ec.core.type/list? (ec.core.map/lookup :chunk t1)))
-        (is (not (vector? (ec.core.map/lookup :chunk t1)))))
+      (let [t1 (ec.lang.collections.seq/rest (ec.lang.functions/apply struct-mod :cell (list (ec.lang.functions/apply struct-mod :new (list (seq-list 5))))))]
+        (is (ec.lang.types/list? (ec.lang.collections.map/lookup :chunk t1)))
+        (is (not (vector? (ec.lang.collections.map/lookup :chunk t1)))))
       ; An empty chunk with no resource is the end, `nil`; the live module agrees.
-      (is (nil? (ec.runtime.invoke/apply struct-mod :cell
-                   (list (ec.runtime.invoke/apply struct-mod :__struct__ (list (list (tuple :chunk ()))))))))
+      (is (nil? (ec.lang.functions/apply struct-mod :cell
+                   (list (ec.lang.functions/apply struct-mod :__struct__ (list (list (tuple :chunk ()))))))))
       ; Large elements take the dirty chunk lane — decided by the native cursor,
       ; the same answer the live module gets for the same list.
-      (is (= true (ec.core.map/lookup :dirty (ec.runtime.invoke/apply struct-mod :new (list (dirty-list))))))
-      (is (= (ec.core.map/lookup :dirty (ec.runtime.invoke/apply live-struct :new (list (dirty-list))))
-             (ec.core.map/lookup :dirty (ec.runtime.invoke/apply struct-mod :new (list (dirty-list))))))
-      (is (= 200 (ec.core.seq/count (walk struct-mod (dirty-list)))))
+      (is (= true (ec.lang.collections.map/lookup :dirty (ec.lang.functions/apply struct-mod :new (list (dirty-list))))))
+      (is (= (ec.lang.collections.map/lookup :dirty (ec.lang.functions/apply live-struct :new (list (dirty-list))))
+             (ec.lang.collections.map/lookup :dirty (ec.lang.functions/apply struct-mod :new (list (dirty-list))))))
+      (is (= 200 (ec.lang.collections.seq/count (walk struct-mod (dirty-list)))))
       (File/rm_rf! dir))))
 
 ; ── backing fields read by KEY, not by tag ───────────────────────────────
@@ -269,40 +269,40 @@
       ; shape the live code path hands around. `cells` reads only the backing
       ; keys, so it walks this exactly as it walks a probe-tagged one.
       (let [prod (maps/put :__struct__ live-struct
-                    (ec.runtime.invoke/apply struct-mod :new (list (seq-list 40))))]
-        (is (= live-struct (ec.core.map/lookup :__struct__ prod)))
+                    (ec.lang.functions/apply struct-mod :new (list (seq-list 40))))]
+        (is (= live-struct (ec.lang.collections.map/lookup :__struct__ prod)))
         (is (= (seq-list 40) (walk-cursor struct-mod prod)))
-        (is (= live-struct (ec.core.map/lookup :__struct__
-                               (ec.core.seq/rest (ec.runtime.invoke/apply struct-mod :cell (list prod))))))
+        (is (= live-struct (ec.lang.collections.map/lookup :__struct__
+                               (ec.lang.collections.seq/rest (ec.lang.functions/apply struct-mod :cell (list prod))))))
         ; The pinned `cell` and the live `cell` agree on the SAME production
         ; value: same head, same chunk, same preserved production tag. (The
         ; tail sub-cursor is a FRESH native resource on each pull, so the two
         ; conses are compared structurally, never by resource identity.)
-        (let [a (ec.runtime.invoke/apply struct-mod :cell (list prod))
-              b (ec.runtime.invoke/apply live-struct :cell (list prod))]
-          (is (= (ec.core.seq/first a) (ec.core.seq/first b)))
-          (is (= (ec.core.map/lookup :chunk (ec.core.seq/rest a)) (ec.core.map/lookup :chunk (ec.core.seq/rest b))))
-          (is (handle? (ec.core.map/lookup :tail (ec.core.seq/rest a))))
-          (is (ec.core.compare/equivalent? (handle-root (ec.core.map/lookup :tail (ec.core.seq/rest a)))
-                         (handle-root (ec.core.map/lookup :tail prod))))
-          (is (= live-struct (ec.core.map/lookup :__struct__ (ec.core.seq/rest a))))))
+        (let [a (ec.lang.functions/apply struct-mod :cell (list prod))
+              b (ec.lang.functions/apply live-struct :cell (list prod))]
+          (is (= (ec.lang.collections.seq/first a) (ec.lang.collections.seq/first b)))
+          (is (= (ec.lang.collections.map/lookup :chunk (ec.lang.collections.seq/rest a)) (ec.lang.collections.map/lookup :chunk (ec.lang.collections.seq/rest b))))
+          (is (handle? (ec.lang.collections.map/lookup :tail (ec.lang.collections.seq/rest a))))
+          (is (ec.lang.compare/equivalent? (handle-root (ec.lang.collections.map/lookup :tail (ec.lang.collections.seq/rest a)))
+                         (handle-root (ec.lang.collections.map/lookup :tail prod))))
+          (is (= live-struct (ec.lang.collections.map/lookup :__struct__ (ec.lang.collections.seq/rest a))))))
       ; ... and on a value the PRODUCTION module built, the probe still walks it.
-      (is (= (seq-list 40) (walk-cursor struct-mod (ec.runtime.invoke/apply live-struct :new (list (seq-list 40))))))
+      (is (= (seq-list 40) (walk-cursor struct-mod (ec.lang.functions/apply live-struct :new (list (seq-list 40))))))
       ; The walk over a production-tagged cursor is the live module's walk.
-      (is (= (walk-cursor live-struct (ec.runtime.invoke/apply live-struct :new (list (seq-list 40))))
-             (walk-cursor struct-mod (ec.runtime.invoke/apply live-struct :new (list (seq-list 40))))))
+      (is (= (walk-cursor live-struct (ec.lang.functions/apply live-struct :new (list (seq-list 40))))
+             (walk-cursor struct-mod (ec.lang.functions/apply live-struct :new (list (seq-list 40))))))
       ; A value whose `:chunk` is not a list is refused, exactly as the live
       ; struct head refused it — for a bare map and for a wrong-typed chunk.
       (is (= :Elixir.FunctionClauseError
-             (raise-class (fn [] (ec.runtime.invoke/apply struct-mod :cell (list (maps/new)))))))
+             (raise-class (fn [] (ec.lang.functions/apply struct-mod :cell (list (maps/new)))))))
       (is (= :Elixir.FunctionClauseError
-             (raise-class (fn [] (ec.runtime.invoke/apply live-struct :cell (list (maps/new)))))))
+             (raise-class (fn [] (ec.lang.functions/apply live-struct :cell (list (maps/new)))))))
       (is (= :Elixir.FunctionClauseError
-             (raise-class (fn [] (ec.runtime.invoke/apply struct-mod :cell
+             (raise-class (fn [] (ec.lang.functions/apply struct-mod :cell
                                   (list (maps/put :chunk 5 (maps/new))))))))
-      (is (= (raise-class (fn [] (ec.runtime.invoke/apply live-struct :cell
+      (is (= (raise-class (fn [] (ec.lang.functions/apply live-struct :cell
                                (list (maps/put :chunk 5 (maps/new))))))
-             (raise-class (fn [] (ec.runtime.invoke/apply struct-mod :cell
+             (raise-class (fn [] (ec.lang.functions/apply struct-mod :cell
                                (list (maps/put :chunk 5 (maps/new))))))))
       (File/rm_rf! dir))))
 
@@ -312,30 +312,30 @@
   (testing "one chunk on the heap, the rest on the walk's one root resource"
     (let [dir (tmp-dir)]
       (compile-struct dir)
-      (let [c (ec.runtime.invoke/apply struct-mod :new (list (seq-list 100)))
-            root (ec.core.map/lookup :tail c)]
+      (let [c (ec.lang.functions/apply struct-mod :new (list (seq-list 100)))
+            root (ec.lang.collections.map/lookup :tail c)]
         (is (ec.runtime.process/ref? root) "a fresh cursor holds the ROOT itself")
         (is (= 0 (handle-index root)))
         ; A resource is GC-owned; the struct holds the only handle a walker has,
         ; so it survives a collection (nothing else references it).
         (ec.runtime.system/collect)
-        (is (ec.core.compare/equivalent? root (ec.core.map/lookup :tail c)))
+        (is (ec.lang.compare/equivalent? root (ec.lang.collections.map/lookup :tail c)))
         ; The first cell copies one chunk; the root still holds the rest.
-        (let [t1 (ec.core.seq/rest (ec.runtime.invoke/apply struct-mod :cell (list c)))]
-          (is (= 31 (ec.core.seq/count (ec.core.map/lookup :chunk t1))))
-          (is (= 1 (handle-index (ec.core.map/lookup :tail t1))))
-          (is (ec.core.compare/equivalent? root (handle-root (ec.core.map/lookup :tail t1)))))
+        (let [t1 (ec.lang.collections.seq/rest (ec.lang.functions/apply struct-mod :cell (list c)))]
+          (is (= 31 (ec.lang.collections.seq/count (ec.lang.collections.map/lookup :chunk t1))))
+          (is (= 1 (handle-index (ec.lang.collections.map/lookup :tail t1))))
+          (is (ec.lang.compare/equivalent? root (handle-root (ec.lang.collections.map/lookup :tail t1)))))
         ; Draining the 32-head chunk leaves the chunk empty but the root
         ; untouched — the NEXT pull is deferred to the next cell.
         (let [d32 (drain struct-mod c 32)]
-          (is (= () (ec.core.map/lookup :chunk d32)))
-          (is (= 1 (handle-index (ec.core.map/lookup :tail d32))))
-          (is (ec.core.compare/equivalent? root (handle-root (ec.core.map/lookup :tail d32))))
-          (is (= 33 (ec.core.seq/first (ec.runtime.invoke/apply struct-mod :cell (list d32))))))
+          (is (= () (ec.lang.collections.map/lookup :chunk d32)))
+          (is (= 1 (handle-index (ec.lang.collections.map/lookup :tail d32))))
+          (is (ec.lang.compare/equivalent? root (handle-root (ec.lang.collections.map/lookup :tail d32))))
+          (is (= 33 (ec.lang.collections.seq/first (ec.lang.functions/apply struct-mod :cell (list d32))))))
         ; After the first pull the sub-cursor holds the root token and a full chunk.
-        (let [sub (ec.core.seq/rest (ec.runtime.invoke/apply struct-mod :cell (list c)))]
+        (let [sub (ec.lang.collections.seq/rest (ec.lang.functions/apply struct-mod :cell (list c)))]
           (ec.runtime.system/collect)
-          (is (handle? (ec.core.map/lookup :tail sub))))
+          (is (handle? (ec.lang.collections.map/lookup :tail sub))))
         ; The whole walk never keeps more than one chunk: walking all 100
         ; elements and collecting at the end still leaves the head cursor valid.
         (is (= (seq-list 100) (walk-cursor struct-mod c))))
@@ -350,13 +350,13 @@
       (doseq [n (list 0 1 32 33 64 1000 16384)]
         (let [before (cursor-new-count)
               walk (fn []
-                     (let [c (ec.runtime.invoke/apply struct-mod :new (list (seq-list n)))]
-                       (is (= 0 (handle-index (ec.core.map/lookup :tail c))))
+                     (let [c (ec.lang.functions/apply struct-mod :new (list (seq-list n)))]
+                       (is (= 0 (handle-index (ec.lang.collections.map/lookup :tail c))))
                        (is (= (seq-list n) (walk-cursor struct-mod c)))))]
           (walk)
           ; ONE root per walk, whatever the length: 16 384 elements pull 512
           ; chunks and still mint a single resource (the old shape minted 512).
-          (is (= 1 (ec.core.number/- (cursor-new-count) before))
+          (is (= 1 (ec.lang.numbers/- (cursor-new-count) before))
               (str "n=" n " mints one cursor root"))))
       (File/rm_rf! dir))))
 
@@ -369,24 +369,24 @@
         ; Pull chunk 0 twice from the SAME handle: identical chunk, identical tail.
         (let [a (BeamLisp.LazyMemo/cursor_chunk root dirty)
               b (BeamLisp.LazyMemo/cursor_chunk root dirty)]
-          (is (= (ec.core.tuple/element-at-1 1 a) (ec.core.tuple/element-at-1 1 b)))
-          (is (ec.core.compare/equivalent? (ec.core.tuple/element-at-1 2 a) (ec.core.tuple/element-at-1 2 b)))
-          (is (= 1 (handle-index (ec.core.tuple/element-at-1 2 a)))))
+          (is (= (ec.lang.collections.tuple/element-at-1 1 a) (ec.lang.collections.tuple/element-at-1 1 b)))
+          (is (ec.lang.compare/equivalent? (ec.lang.collections.tuple/element-at-1 2 a) (ec.lang.collections.tuple/element-at-1 2 b)))
+          (is (= 1 (handle-index (ec.lang.collections.tuple/element-at-1 2 a)))))
         ; ... and so does chunk 1, from the token, while the first token stays
         ; valid and still names chunk 1 (nothing was advanced in place).
-        (let [t1 (ec.core.tuple/element-at-1 2 (BeamLisp.LazyMemo/cursor_chunk root dirty))
+        (let [t1 (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.LazyMemo/cursor_chunk root dirty))
               c1a (BeamLisp.LazyMemo/cursor_chunk t1 dirty)
               c1b (BeamLisp.LazyMemo/cursor_chunk t1 dirty)]
-          (is (= 32 (ec.core.seq/count (ec.core.tuple/element-at-1 1 c1a))))
-          (is (= (ec.core.tuple/element-at-1 1 c1a) (ec.core.tuple/element-at-1 1 c1b)))
-          (is (= 2 (handle-index (ec.core.tuple/element-at-1 2 c1a))))
+          (is (= 32 (ec.lang.collections.seq/count (ec.lang.collections.tuple/element-at-1 1 c1a))))
+          (is (= (ec.lang.collections.tuple/element-at-1 1 c1a) (ec.lang.collections.tuple/element-at-1 1 c1b)))
+          (is (= 2 (handle-index (ec.lang.collections.tuple/element-at-1 2 c1a))))
           (is (= 1 (handle-index t1)) "replaying chunk 1 did not move its token")
-          (is (ec.core.compare/equivalent? (handle-root t1) root)))
+          (is (ec.lang.compare/equivalent? (handle-root t1) root)))
         ; Interleaved pulls: chunk 0 stays available AFTER chunk 1 was pulled, so
         ; the walk position is a value, not a mutable cursor that moved on.
         (let [first-again (BeamLisp.LazyMemo/cursor_chunk root dirty)]
-          (is (= (seq-list 32) (ec.core.tuple/element-at-1 1 first-again)))
-          (is (= 1 (handle-index (ec.core.tuple/element-at-1 2 first-again))))))
+          (is (= (seq-list 32) (ec.lang.collections.tuple/element-at-1 1 first-again)))
+          (is (= 1 (handle-index (ec.lang.collections.tuple/element-at-1 2 first-again))))))
       (File/rm_rf! dir))))
 
 (deftest a-16k-walk-answers-the-same-on-every-visit
@@ -397,22 +397,22 @@
       (compile-struct dir)
       ; The element after 512 full chunks is the first head of the LAST chunk:
       ; draining 16 352 cells lands exactly on it, with no boundary overrun.
-      (let [c (ec.runtime.invoke/apply struct-mod :new (list values))
+      (let [c (ec.lang.functions/apply struct-mod :new (list values))
             landed (drain struct-mod c 16352)]
-        (is (= 16353 (ec.core.seq/first (ec.runtime.invoke/apply struct-mod :cell (list landed)))))
+        (is (= 16353 (ec.lang.collections.seq/first (ec.lang.functions/apply struct-mod :cell (list landed)))))
         ; Repeating the head read is effect-free: the same cursor answers the
         ; same element every time, and the head cursor itself is unchanged.
-        (is (= 1 (ec.core.seq/first (ec.runtime.invoke/apply struct-mod :cell (list c)))))
-        (is (= 1 (ec.core.seq/first (ec.runtime.invoke/apply struct-mod :cell (list c))))))
+        (is (= 1 (ec.lang.collections.seq/first (ec.lang.functions/apply struct-mod :cell (list c)))))
+        (is (= 1 (ec.lang.collections.seq/first (ec.lang.functions/apply struct-mod :cell (list c))))))
       ; Repeated FULL walks answer identically, and each mints one root.
       (let [before (cursor-new-count)]
         (is (= values (walk struct-mod values)))
         (is (= values (walk struct-mod values)))
-        (is (= 2 (ec.core.number/- (cursor-new-count) before))))
+        (is (= 2 (ec.lang.numbers/- (cursor-new-count) before))))
       ; The enumerable walk agrees with the module walk, three ways.
       (is (= values (Enum/to_list (BeamLisp.SeqCursor/new values))))
       (is (= n (Enum/count (BeamLisp.SeqCursor/new values))))
-      (is (= values (ec.runtime.invoke/apply :lists :reverse
+      (is (= values (ec.lang.functions/apply :lists :reverse
                        (list (Enum/reduce (BeamLisp.SeqCursor/new values) ()
                                (fn [x acc] (cons x acc)))))))
       (File/rm_rf! dir))))
@@ -426,14 +426,14 @@
       ; which owns the environment the position index lives in — must survive
       ; every round. A round that detached it would leave the NEXT pull with
       ; nothing to read, not a wrong answer.
-      (let [c (ec.runtime.invoke/apply struct-mod :new (list values))]
+      (let [c (ec.lang.functions/apply struct-mod :new (list values))]
         (is (= values
                (loop [cur c acc ()]
                  (BeamLisp.LazyMemo/collect_cycles)
-                 (let [cell (ec.runtime.invoke/apply struct-mod :cell (list cur))]
+                 (let [cell (ec.lang.functions/apply struct-mod :cell (list cur))]
                    (if (nil? cell)
-                     (ec.runtime.invoke/apply :lists :reverse (list acc))
-                     (recur (ec.core.seq/rest cell) (cons (ec.core.seq/first cell) acc))))))))
+                     (ec.lang.functions/apply :lists :reverse (list acc))
+                     (recur (ec.lang.collections.seq/rest cell) (cons (ec.lang.collections.seq/first cell) acc))))))))
       (File/rm_rf! dir))))
 
 ; ── the Enumerable impl: direct probe invocation ─────────────────────────
@@ -443,60 +443,60 @@
     (let [dir (tmp-dir)]
       (compile-struct dir)
       ; Before the impl beam exists, the tag-derived impl atom resolves to nothing.
-      (is (nil? (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-                   (list (ec.runtime.invoke/apply struct-mod :new (list (seq-list 3)))))))
+      (is (nil? (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+                   (list (ec.lang.functions/apply struct-mod :new (list (seq-list 3)))))))
       (compile-enum dir)
       ; After it exists, the SAME derivation (tag → `Enumerable.<tag>`) finds it.
-      (is (= enum-mod (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-                          (list (ec.runtime.invoke/apply struct-mod :new (list (seq-list 3)))))))
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list enum-shim))))
-      (is (ec.runtime.invoke/exported? enum-mod :__impl__ 1))
-      (is (ec.runtime.invoke/exported? enum-mod :count 1))
-      (is (ec.runtime.invoke/exported? enum-mod :member? 2))
-      (is (ec.runtime.invoke/exported? enum-mod :reduce 3))
-      (is (ec.runtime.invoke/exported? enum-mod :slice 1))
+      (is (= enum-mod (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+                          (list (ec.lang.functions/apply struct-mod :new (list (seq-list 3)))))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list enum-shim))))
+      (is (ec.lang.functions/exported? enum-mod :__impl__ 1))
+      (is (ec.lang.functions/exported? enum-mod :count 1))
+      (is (ec.lang.functions/exported? enum-mod :member? 2))
+      (is (ec.lang.functions/exported? enum-mod :reduce 3))
+      (is (ec.lang.functions/exported? enum-mod :slice 1))
       ; FUNCTIONS-ONLY: no synthesized struct surface.
-      (is (not (ec.runtime.invoke/exported? enum-mod :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? enum-mod :__info__ 1)))
+      (is (not (ec.lang.functions/exported? enum-mod :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? enum-mod :__info__ 1)))
       ; __impl__/1 answers exactly the live impl's pair; unknown key refuses.
-      (is (= (ec.runtime.invoke/apply live-enum :__impl__ (list :for))
-             (ec.runtime.invoke/apply enum-mod :__impl__ (list :for))))
-      (is (= (ec.runtime.invoke/apply live-enum :__impl__ (list :protocol))
-             (ec.runtime.invoke/apply enum-mod :__impl__ (list :protocol))))
-      (is (= :Elixir.BeamLisp.SeqCursor (ec.runtime.invoke/apply enum-mod :__impl__ (list :for))))
-      (is (= :Elixir.Enumerable (ec.runtime.invoke/apply enum-mod :__impl__ (list :protocol))))
+      (is (= (ec.lang.functions/apply live-enum :__impl__ (list :for))
+             (ec.lang.functions/apply enum-mod :__impl__ (list :for))))
+      (is (= (ec.lang.functions/apply live-enum :__impl__ (list :protocol))
+             (ec.lang.functions/apply enum-mod :__impl__ (list :protocol))))
+      (is (= :Elixir.BeamLisp.SeqCursor (ec.lang.functions/apply enum-mod :__impl__ (list :for))))
+      (is (= :Elixir.Enumerable (ec.lang.functions/apply enum-mod :__impl__ (list :protocol))))
       (is (= :Elixir.FunctionClauseError
-             (raise-class (fn [] (ec.runtime.invoke/apply enum-mod :__impl__ (list :bogus))))))
+             (raise-class (fn [] (ec.lang.functions/apply enum-mod :__impl__ (list :bogus))))))
       ; The impl is FOR `BeamLisp.SeqCursor`: direct-invoke its functions on a
       ; LIVE cursor — the tag its `BeamLisp.SeqCursor/cell` call resolves against.
-      (let [c (ec.runtime.invoke/apply live-struct :new (list (seq-list 3)))]
+      (let [c (ec.lang.functions/apply live-struct :new (list (seq-list 3)))]
         ; No size, no constant-time member: count/member?/slice all refuse.
-        (is (= (tuple :error enum-mod) (ec.runtime.invoke/apply enum-mod :count (list c))))
-        (is (= (tuple :error enum-mod) (ec.runtime.invoke/apply enum-mod :member? (list c 2))))
-        (is (= (tuple :error enum-mod) (ec.runtime.invoke/apply enum-mod :slice (list c))))
-        (is (= (tuple :error live-enum) (ec.runtime.invoke/apply live-enum :slice (list c))))
+        (is (= (tuple :error enum-mod) (ec.lang.functions/apply enum-mod :count (list c))))
+        (is (= (tuple :error enum-mod) (ec.lang.functions/apply enum-mod :member? (list c 2))))
+        (is (= (tuple :error enum-mod) (ec.lang.functions/apply enum-mod :slice (list c))))
+        (is (= (tuple :error live-enum) (ec.lang.functions/apply live-enum :slice (list c))))
         ; reduce/3 straight through the tagged accumulator protocol.
         (is (= (tuple :done (list 3 2 1))
-               (ec.runtime.invoke/apply enum-mod :reduce
+               (ec.lang.functions/apply enum-mod :reduce
                  (list c (tuple :cont ()) (fn [x acc] (tuple :cont (cons x acc)))))))
         ; `{:halt, acc}` from the caller's fun stops the walk.
         (is (= (tuple :halted (list 2 1))
-               (ec.runtime.invoke/apply enum-mod :reduce
+               (ec.lang.functions/apply enum-mod :reduce
                  (list c (tuple :cont ())
-                       (fn [x acc] (if (ec.core.compare/equivalent? x 2)
+                       (fn [x acc] (if (ec.lang.compare/equivalent? x 2)
                                      (tuple :halt (cons x acc))
                                      (tuple :cont (cons x acc))))))))
         ; `{:suspend, acc}` answers a continuation that resumes the SAME cursor
         ; with nothing consumed.
-        (let [s (ec.runtime.invoke/apply enum-mod :reduce
+        (let [s (ec.lang.functions/apply enum-mod :reduce
                   (list c (tuple :suspend ()) (fn [x acc] (tuple :cont (cons x acc)))))]
-          (is (= :suspended (ec.core.tuple/element-at-1 1 s)))
-          (is (= () (ec.core.tuple/element-at-1 2 s)))
+          (is (= :suspended (ec.lang.collections.tuple/element-at-1 1 s)))
+          (is (= () (ec.lang.collections.tuple/element-at-1 2 s)))
           (is (= (tuple :done (list 3 2 1))
-                 ((ec.core.tuple/element-at-1 3 s) (tuple :cont ())))))
+                 ((ec.lang.collections.tuple/element-at-1 3 s) (tuple :cont ())))))
         ; An accumulator that is none of the three tags is the live refusal.
         (is (= :Elixir.FunctionClauseError
-               (raise-class (fn [] (ec.runtime.invoke/apply enum-mod :reduce (list c :bogus (fn [x acc] (tuple :cont (cons x acc))))))))))
+               (raise-class (fn [] (ec.lang.functions/apply enum-mod :reduce (list c :bogus (fn [x acc] (tuple :cont (cons x acc))))))))))
       (File/rm_rf! dir))))
 
 ; ── production-tagged dispatch through the probe body ────────────────────
@@ -510,16 +510,16 @@
       ; so `Enumerable.impl_for` derives the LIVE impl, and the probe impl is
       ; invoked DIRECTLY over that value (the shape a probe atom would break:
       ; its `BeamLisp.SeqCursor/cell` call resolves against the value's tag).
-      (let [c (ec.runtime.invoke/apply live-struct :new (list (seq-list 40)))]
-        (is (= live-enum (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list c))))
-        (is (= (tuple :error enum-mod) (ec.runtime.invoke/apply enum-mod :count (list c))))
-        (let [r (ec.runtime.invoke/apply enum-mod :reduce
+      (let [c (ec.lang.functions/apply live-struct :new (list (seq-list 40)))]
+        (is (= live-enum (ec.lang.functions/apply :Elixir.Enumerable :impl_for (list c))))
+        (is (= (tuple :error enum-mod) (ec.lang.functions/apply enum-mod :count (list c))))
+        (let [r (ec.lang.functions/apply enum-mod :reduce
                   (list c (tuple :cont ()) (fn [x acc] (tuple :cont (cons x acc)))))]
-          (is (= :done (ec.core.tuple/element-at-1 1 r)))
-          (is (= (seq-list 40) (ec.runtime.invoke/apply :lists :reverse (list (ec.core.tuple/element-at-1 2 r))))))
+          (is (= :done (ec.lang.collections.tuple/element-at-1 1 r)))
+          (is (= (seq-list 40) (ec.lang.functions/apply :lists :reverse (list (ec.lang.collections.tuple/element-at-1 2 r))))))
         ; A probe-TAGGED cursor, by contrast, derives the PROBE impl.
-        (let [p (ec.runtime.invoke/apply struct-mod :new (list (seq-list 3)))]
-          (is (= enum-mod (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list p))))))
+        (let [p (ec.lang.functions/apply struct-mod :new (list (seq-list 3)))]
+          (is (= enum-mod (ec.lang.functions/apply :Elixir.Enumerable :impl_for (list p))))))
       (File/rm_rf! dir))))
 
 ; ── the impl under its EXACT atom, then restored ─────────────────────────
@@ -527,7 +527,7 @@
 (deftest enum-pinned-live-dispatch-at-the-exact-atom
   (testing "loads at Elixir.Enumerable.BeamLisp.SeqCursor, streams both lanes, restores"
     (let [dir (tmp-dir)
-          orig-path (ec.runtime.invoke/apply :code :which (list live-enum))
+          orig-path (ec.lang.functions/apply :code :which (list live-enum))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))
           probe (Path/join dir "Elixir.Enumerable.BeamLisp.SeqCursor.beam")]
       (is (not= :non_existing orig-path)
@@ -539,8 +539,8 @@
         (drop! enum-shim)
         (drop! live-enum)
         (code/load_binary live-enum (ec.data.bytes/to-list probe) (File/read! probe))
-        (let [c (ec.runtime.invoke/apply live-struct :new (list (seq-list 40)))]
-          (is (= live-enum (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list c))))
+        (let [c (ec.lang.functions/apply live-struct :new (list (seq-list 40)))]
+          (is (= live-enum (ec.lang.functions/apply :Elixir.Enumerable :impl_for (list c))))
           ; Finite enumeration: to_list drains the whole walk.
           (is (= (seq-list 40) (Enum/to_list c)))
           ; count falls back from the `{:error, …}` answer to a `reduce` walk.
@@ -550,20 +550,20 @@
           ; Stream/take SUSPENDS; resuming finishes the enumeration.
           (is (= (list 1 2 3 4) (Enum/to_list (Stream/take c 4))))
           (is (= :Elixir.FunctionClauseError
-                 (raise-class (fn [] (ec.runtime.invoke/apply live-enum :__impl__ (list :bogus)))))))
+                 (raise-class (fn [] (ec.lang.functions/apply live-enum :__impl__ (list :bogus)))))))
         ; Large elements: the same enumeration over the DIRTY chunk lane.
-        (let [c (ec.runtime.invoke/apply live-struct :new (list (dirty-list)))]
-          (is (= true (ec.core.map/lookup :dirty c)))
+        (let [c (ec.lang.functions/apply live-struct :new (list (dirty-list)))]
+          (is (= true (ec.lang.collections.map/lookup :dirty c)))
           (is (= 200 (Enum/count c)))
-          (is (= 5 (ec.core.seq/count (Enum/take c 5)))))
+          (is (= 5 (ec.lang.collections.seq/count (Enum/take c 5)))))
         (finally
           (drop! live-enum)
           (code/load_binary live-enum orig-path orig-bin)))
       ; RESTORED: the live impl answers again at the same atom.
       (is (= live-enum
-             (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-               (list (ec.runtime.invoke/apply live-struct :new (list (seq-list 1)))))))
-      (is (= (seq-list 40) (Enum/to_list (ec.runtime.invoke/apply live-struct :new (list (seq-list 40))))))
+             (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+               (list (ec.lang.functions/apply live-struct :new (list (seq-list 1)))))))
+      (is (= (seq-list 40) (Enum/to_list (ec.lang.functions/apply live-struct :new (list (seq-list 40))))))
       (File/rm_rf! dir))))
 
 ; ── cold runtime: no namespace vars, across the chunk boundary ─────────
@@ -574,23 +574,23 @@
 ; exactly what a warm test VM hides.
 (defn- env-fetch-ins? [ins]
   (cond
-    (not (ec.core.type/tuple? ins)) false
-    (not (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))) false
-    (not (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins))) false
-    (not (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 3 ins)))) false
-    :else (and (= :Elixir.BeamLisp.Env (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
-               (= :fetch! (ec.core.tuple/element-at-1 3 (ec.core.tuple/element-at-1 3 ins))))))
+    (not (ec.lang.types/tuple? ins)) false
+    (not (ec.lang.compare/equivalent? :call_ext (ec.lang.collections.tuple/element-at-1 1 ins))) false
+    (not (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 3 ins))) false
+    (not (ec.lang.compare/equivalent? :extfunc (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 3 ins)))) false
+    :else (and (= :Elixir.BeamLisp.Env (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 3 ins)))
+               (= :fetch! (ec.lang.collections.tuple/element-at-1 3 (ec.lang.collections.tuple/element-at-1 3 ins))))))
 
 (defn- env-fetch-sites [path]
-  (let [fns (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
+  (let [fns (ec.lang.collections.tuple/element-at-1 6 (ec.lang.functions/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
     (reduce
       (fn [acc f]
-        (if (= :function (ec.core.tuple/element-at-1 1 f))
-          (let [nm (ec.core.tuple/element-at-1 2 f)
-                ar (ec.core.tuple/element-at-1 3 f)]
+        (if (= :function (ec.lang.collections.tuple/element-at-1 1 f))
+          (let [nm (ec.lang.collections.tuple/element-at-1 2 f)
+                ar (ec.lang.collections.tuple/element-at-1 3 f)]
             (reduce (fn [a ins] (if (env-fetch-ins? ins) (cons (tuple nm ar) a) a))
                     acc
-                    (ec.core.tuple/element-at-1 5 f)))
+                    (ec.lang.collections.tuple/element-at-1 5 f)))
           acc))
       ()
       fns)))
@@ -608,8 +608,8 @@
         (let [res (BeamLisp.AOT/compile_host_file (struct-source)
                     (list (t2 :module live-struct) (t2 :output_dir dir) (t2 :load? false)
                           (t2 :struct_fields (struct-fields))))]
-          (is (= live-struct (ec.core.tuple/element-at-1 1 res)))
-          (is (= () (env-fetch-sites (ec.core.tuple/element-at-1 2 res)))))
+          (is (= live-struct (ec.lang.collections.tuple/element-at-1 1 res)))
+          (is (= () (env-fetch-sites (ec.lang.collections.tuple/element-at-1 2 res)))))
         ; COLD for THIS VM too: drop the vars the compile interned. After a
         ; delete in the current env the name resolves nowhere (no refer, and
         ; `host.seq-cursor` is not core/sugar), which is the fresh-VM state.
@@ -622,8 +622,8 @@
         (is (= () (walk struct-mod (seq-list 0))))
         ; The 33rd cell is the first one the SECOND chunk answers — the pull
         ; happens mid-walk, with the vars gone.
-        (is (= 33 (ec.core.seq/first (ec.runtime.invoke/apply struct-mod :cell
-                              (list (drain struct-mod (ec.runtime.invoke/apply struct-mod :new (list (seq-list 40))) 32)))))))
+        (is (= 33 (ec.lang.collections.seq/first (ec.lang.functions/apply struct-mod :cell
+                              (list (drain struct-mod (ec.lang.functions/apply struct-mod :new (list (seq-list 40))) 32)))))))
       (File/rm_rf! dir))))
 
 (deftest enum-pinned-cold-without-namespace-vars
@@ -636,8 +636,8 @@
         ; At the PRODUCTION atom as well (read-only compile of the same source).
         (let [res (BeamLisp.AOT/compile_host_file (enum-source)
                     (list (t2 :module live-enum) (t2 :output_dir dir) (t2 :load? false)))]
-          (is (= live-enum (ec.core.tuple/element-at-1 1 res)))
-          (is (= () (env-fetch-sites (ec.core.tuple/element-at-1 2 res)))))
+          (is (= live-enum (ec.lang.collections.tuple/element-at-1 1 res)))
+          (is (= () (env-fetch-sites (ec.lang.collections.tuple/element-at-1 2 res)))))
         (doseq [nm (list "__impl__" "count" "member?" "slice" "reduce")]
           (BeamLisp.Env/delete_key (tuple "host.seq-cursor-enumerable" nm)))
         ; `reduce`/`count` also resolve through `core`, so the deletion is shown
@@ -647,16 +647,16 @@
         ; A PRODUCTION-tagged cursor: the impl's `BeamLisp.SeqCursor/cell` call
         ; resolves against the value's tag, and its self re-entry goes through
         ; the module read, not a var — so 40 elements cross the boundary cold.
-        (let [c (ec.runtime.invoke/apply live-struct :new (list (seq-list 40)))]
-          (is (= (tuple :done (ec.runtime.invoke/apply :lists :reverse (list (seq-list 40))))
-                 (ec.runtime.invoke/apply enum-mod :reduce
+        (let [c (ec.lang.functions/apply live-struct :new (list (seq-list 40)))]
+          (is (= (tuple :done (ec.lang.functions/apply :lists :reverse (list (seq-list 40))))
+                 (ec.lang.functions/apply enum-mod :reduce
                    (list c (tuple :cont ()) (fn [x acc] (tuple :cont (cons x acc)))))))
           ; the suspend continuation re-enters the SAME way
-          (let [s (ec.runtime.invoke/apply enum-mod :reduce
+          (let [s (ec.lang.functions/apply enum-mod :reduce
                     (list c (tuple :suspend ()) (fn [x acc] (tuple :cont (cons x acc)))))]
-            (is (= :suspended (ec.core.tuple/element-at-1 1 s)))
-            (is (= (tuple :done (ec.runtime.invoke/apply :lists :reverse (list (seq-list 40))))
-                   ((ec.core.tuple/element-at-1 3 s) (tuple :cont ())))))))
+            (is (= :suspended (ec.lang.collections.tuple/element-at-1 1 s)))
+            (is (= (tuple :done (ec.lang.functions/apply :lists :reverse (list (seq-list 40))))
+                   ((ec.lang.collections.tuple/element-at-1 3 s) (tuple :cont ())))))))
       (File/rm_rf! dir))))
 
 ; ── the collector's census, over the shapes a memo state holds ───────────
@@ -685,20 +685,20 @@
   (let [before (live-cells)]
     (doseq [_ (range 3)] (f))
     (settle!)
-    (ec.core.number/- (live-cells) before)))
+    (ec.lang.numbers/- (live-cells) before)))
 
-(def ^:private collector-on? (ec.core.compare/equivalent? "" (BeamLisp.LazyMemo/collector_status)))
+(def ^:private collector-on? (ec.lang.compare/equivalent? "" (BeamLisp.LazyMemo/collector_status)))
 
 (deftest the-collector-census-is-occurrence-exact
   (if collector-on?
     (doseq [[nm f]
             [["one cell held 20 TIMES by its own value"
               #(let [a (atom nil)]
-                 (reset! a (ec.runtime.invoke/apply :lists :duplicate (list 20 a))))]
+                 (reset! a (ec.lang.functions/apply :lists :duplicate (list 20 a))))]
              ["20 distinct cells, each holding their common parent"
               #(let [a (atom nil)
-                     bs (ec.runtime.invoke/apply :lists :map
-                           (list (fn [_] (atom a)) (ec.runtime.invoke/apply :lists :seq (list 1 20))))]
+                     bs (ec.lang.functions/apply :lists :map
+                           (list (fn [_] (atom a)) (ec.lang.functions/apply :lists :seq (list 1 20))))]
                  (reset! a bs))]
              ["a closure capturing its own cell"
               #(let [a (atom nil)] (reset! a (fn [] a)))]
@@ -721,10 +721,10 @@
   ; The same 20-occurrence cycle as the case above, still held by this process:
   ; a sound census must leave it alone AND leave its value intact.
   (let [a (atom nil)]
-    (reset! a (ec.runtime.invoke/apply :lists :duplicate (list 20 a)))
+    (reset! a (ec.lang.functions/apply :lists :duplicate (list 20 a)))
     (doseq [_ (range 3)] (settle!))
-    (is (= 20 (ec.core.seq/count @a)) "still reachable, value intact")
-    (is (ec.core.compare/equivalent? a (ec.core.seq/first @a)))))
+    (is (= 20 (ec.lang.collections.seq/count @a)) "still reachable, value intact")
+    (is (ec.lang.compare/equivalent? a (ec.lang.collections.seq/first @a)))))
 
 (deftest a-reachable-lazy-cycle-survives-and-is-freed-when-dropped
   ; The census case above builds the lazy cycle and drops it at once. This
@@ -743,12 +743,12 @@
                     ; and the lazy cell that captures it — is a live root
                     ; through every one of them.
                     (doseq [_ (range 3)] (settle!))
-                    (let [alive (ec.core.number/- (live-cells) before)]
-                      (ec.core.compare/equivalent? @a @a)
+                    (let [alive (ec.lang.numbers/- (live-cells) before)]
+                      (ec.lang.compare/equivalent? @a @a)
                       alive))))]
       (is (pos? held) "reachable: the lazy cycle's cell survives every round")
       ; The builder frame is gone; nothing references the cycle now.
       (settle!)
-      (is (= 0 (ec.core.number/- (live-cells) before)) "unreachable: the dropped lazy cycle is freed"))
+      (is (= 0 (ec.lang.numbers/- (live-cells) before)) "unreachable: the dropped lazy cycle is freed"))
     (testing "collector off on this emulator: reported, not silent"
       (is (not= "" (BeamLisp.LazyMemo/collector_status))))))

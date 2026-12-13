@@ -50,7 +50,7 @@
    `term_to_binary` envelope's eight payload bytes, big-endian."
   [f]
   (lists/foldl
-    (fn [b acc] (ec.core.number/+ (ec.core.number/* acc 256) b))
+    (fn [b acc] (ec.lang.numbers/+ (ec.lang.numbers/* acc 256) b))
     0
     (lists/nthtail 2 (ec.data.bytes/to-list (ec.data.bytes/term-encode f)))))
 
@@ -58,7 +58,7 @@
   "An unsigned 64-bit integer as 8 big-endian bytes."
   [n]
   (ec.data.bytes/from-iolist
-    (to-list (mapv (fn [i] (rem (ec.core.number/shift-right n (* 8 (- 7 i))) 256)) [0 1 2 3 4 5 6 7]))))
+    (to-list (mapv (fn [i] (rem (ec.lang.numbers/shift-right n (* 8 (- 7 i))) 256)) [0 1 2 3 4 5 6 7]))))
 
 (defn- one-byte
   "A one-byte binary holding `n` (`n` is a byte-sized tag or `rel`)."
@@ -72,14 +72,14 @@
   [f]
   (let [bits (float-bits f)]
     (if (>= f 0.0)
-      (ec.core.number/bit-or bits 9223372036854775808)
-      (ec.core.number/bit-xor bits 18446744073709551615))))
+      (ec.lang.numbers/bit-or bits 9223372036854775808)
+      (ec.lang.numbers/bit-xor bits 18446744073709551615))))
 
 (defn- dec-key
   "The exact key `codec.bl` produces for a decimal: the shared TAG-NUM float
    prefix (same IEEE transform as `encode-float`) + rel + suffix."
   [d]
-  (let [[q rel suffix] (ec.core.tuple/to-list (BeamLisp.Decimal/codec_key_parts d))]
+  (let [[q rel suffix] (ec.lang.collections.tuple/to-list (BeamLisp.Decimal/codec_key_parts d))]
     (ec.data.bytes/from-iolist
       (list (one-byte 48) (encode-uint64 (order-preserving-bits q)) (one-byte rel) suffix))))
 

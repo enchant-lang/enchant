@@ -47,7 +47,7 @@
    (catch error
     (IO/puts :stderr (str "QUEUE-RESTORATION-FAILURE "
                       (String/slice (pr-str [error __STACKTRACE__]) 0 8192)))
-    (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))
+    (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))
    (finally
     (when @owner (runtime/stop! (:server handler)))
     (when @stage (runtime/release-restoration! @stage))

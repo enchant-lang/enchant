@@ -39,7 +39,7 @@
        (finally (retire-fixture-vms!)))))
 
 (defn- loopt [] (fn [] (receive (after 60000 :ok))))
-(defn- sleep [ms] (ec.runtime.invoke/apply :timer :sleep (list ms)))
+(defn- sleep [ms] (ec.lang.functions/apply :timer :sleep (list ms)))
 
 ;; helper: spawn 10 members then kill them, so a cycle nets zero
 (defn- dotimes-spawn [id]

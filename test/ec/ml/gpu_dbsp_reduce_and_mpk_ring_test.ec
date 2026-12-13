@@ -1,6 +1,6 @@
 (ns test.ec.ml.gpu-dbsp-reduce-and-mpk-ring-test
-  (:require [ec.compute.spirv     :as spirv]
-            [ec.dev.test]))
+  (:require [ec.compute.backend.spirv     :as spirv]
+            [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; Production Tests — Frontiers 17 & 18:
@@ -15,7 +15,7 @@
 ;; ----------------------------------------------------------------------------
 (let [sh   (spirv/emit-atomic-group-sum-kernel 64)
       info (ec.compute.gpu/info)]
-  (ec.dev.test/assert-eq! "atomic-group-sum SPIR-V valid" (:ok (spirv/validate-words (:words sh))) true)
+  (ec.dev.check.test/assert-eq! "atomic-group-sum SPIR-V valid" (:ok (spirv/validate-words (:words sh))) true)
   (when (:available info)
     (let [n-rows   1024
           n-groups 16
@@ -35,7 +35,7 @@
         ;; A) Full initial materialization (16 workgroups x 64 threads = 1,024 rows)
         (let [us-full (ec.compute.gpu/dispatch! (:bytes sh) [b-grp b-val b-tot] 16)
               got0    (ec.compute.gpu/read-i32-ssbo b-tot 0 n-groups)]
-          (ec.dev.test/assert-eq! "initial GPU atomic GROUP BY SUM exact" got0 exp0)
+          (ec.dev.check.test/assert-eq! "initial GPU atomic GROUP BY SUM exact" got0 exp0)
 
           ;; B) Incremental DBSP delta: 32 inserts (+100) + 32 retractions (-40) = 64 rows = 1 indirect workgroup!
           (let [d-grps (mapv (fn [k] (rem k n-groups)) (range 64))
@@ -51,7 +51,7 @@
             (try
               (let [us-inc (ec.compute.gpu/dispatch-indirect! (:bytes sh) [b-dg b-dv b-tot] 1)
                     got1   (ec.compute.gpu/read-i32-ssbo b-tot 0 n-groups)]
-                (ec.dev.test/assert-eq! "incremental GPU DBSP insert/retract exact" got1 exp1)
+                (ec.dev.check.test/assert-eq! "incremental GPU DBSP insert/retract exact" got1 exp1)
                 (println (str "[gpu_dbsp_reduce_and_mpk_ring_test] F17 PASS | LIVE GPU=" (first (:gpus info))
                               " | full 1024-row atomic reduce=" us-full " us"
                               " | 64-delta indirect insert/retract=" us-inc " us")))
@@ -71,9 +71,9 @@
     (let [r1 (ec.compute.gpu/alloc-mpk-ring 1024)
           r2 (ec.compute.gpu/alloc-mpk-ring 1024)]
       (try
-        (ec.dev.test/assert-eq! "tenant rings have distinct handles" (not= (:id r1) (:id r2)) true)
+        (ec.dev.check.test/assert-eq! "tenant rings have distinct handles" (not= (:id r1) (:id r2)) true)
         (when (and (:hw-mpk r1) (:hw-mpk r2))
-          (ec.dev.test/assert-eq! "tenant rings have distinct hardware pkeys" (not= (:pkey r1) (:pkey r2)) true))
+          (ec.dev.check.test/assert-eq! "tenant rings have distinct hardware pkeys" (not= (:pkey r1) (:pkey r2)) true))
         (let [payload-a (mapv (fn [i] (+ 1.0 (double (rem i 32)))) (range 1024))
               payload-b (mapv (fn [i] (+ 5.0 (double (rem i 16)))) (range 1024))
               tot-us
@@ -82,8 +82,8 @@
                   acc
                   (let [ra (ec.compute.gpu/write-mpk-ring! (:id r1) payload-a)
                         rb (ec.compute.gpu/write-mpk-ring! (:id r2) payload-b)]
-                    (ec.dev.test/assert-eq! "tenant A ring DMA exact" (:exact-match ra) true)
-                    (ec.dev.test/assert-eq! "tenant B ring DMA exact" (:exact-match rb) true)
+                    (ec.dev.check.test/assert-eq! "tenant A ring DMA exact" (:exact-match ra) true)
+                    (ec.dev.check.test/assert-eq! "tenant B ring DMA exact" (:exact-match rb) true)
                     (recur (+ k 1) (+ acc (:dma-us ra) (:dma-us rb))))))
               avg-us (/ tot-us 20.0)]
           (println (str "[gpu_dbsp_reduce_and_mpk_ring_test] F18 PASS | 2 isolated MPK rings"

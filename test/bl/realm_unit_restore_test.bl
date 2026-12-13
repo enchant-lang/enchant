@@ -89,7 +89,7 @@
                  [results compiled ms])))))
        (catch error
          (println :M2-LOAD-ERROR names (pr-str error) (pr-str __STACKTRACE__))
-         (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))
+         (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))
        (finally (BeamLisp.Env/destroy e))))))
 
 (defn- settle!

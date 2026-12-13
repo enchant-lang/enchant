@@ -48,7 +48,7 @@
   (is (= :request-work-units (get-in short [:resources :refusals 0 :reason :metric])))))
 (deftest coordinate-and-literal-refusal-precede-validation
  (let [x (t/variable "text.before-validation" t/String)
-       module (elem (ec.runtime.invoke/function-info text-value/check-value :module) 1)
+       module (elem (ec.lang.functions/function-info text-value/check-value :module) 1)
        pattern (tuple module :check-value 1)
        large (String/duplicate "x" 65537)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
@@ -69,8 +69,8 @@
   (is (thrown? (forest/prepare-numeric-word data roots {})))
   (is (= :incomplete (:status (values [term] {} {}))))))
 (deftest huge-index-is-refused-before-the-text-primitive
- (let [term (call :str-at t/String [(t/text "abc") (t/int (ec.core.number/shift-left 1 2048))])
-       module (elem (ec.runtime.invoke/function-info e/value :module) 1) pattern (tuple module :codepoints 1)]
+ (let [term (call :str-at t/String [(t/text "abc") (t/int (ec.lang.numbers/shift-left 1 2048))])
+       module (elem (ec.lang.functions/function-info e/value :module) 1) pattern (tuple module :codepoints 1)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (values [term] {} {})]

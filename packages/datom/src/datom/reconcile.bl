@@ -44,7 +44,7 @@
 (ns datom.reconcile
   (:require [datom] [datom.projection :as pj] [datom.db :as db] [datom.schema :as schema]))
 
-(def ^:private T (ec.data.convert/string-to-atom "Elixir.Task"))
+(def ^:private T (ec.data.codec/string-to-atom "Elixir.Task"))
 
 (defn source-key
   "The identity a record is keyed by. Projections may select a native unique
@@ -146,13 +146,13 @@
    of the drain."
   [n timeout-ms f xs]
   (if (empty? xs) []
-    (let [st (ec.runtime.invoke/apply T :async_stream
+    (let [st (ec.lang.functions/apply T :async_stream
                            (list (to-list xs)
                                  (fn [x] (try (f x) (catch e {:error (str e)})))
                                  (to-list [(tuple :max_concurrency n) (tuple :timeout timeout-ms)
                                            (tuple :on_timeout :kill_task) (tuple :ordered true)])))]
-      (mapv (fn [r] (if (= :ok (ec.core.tuple/element-at-1 1 r)) (ec.core.tuple/element-at-1 2 r)
-                      {:error (str "task " (ec.core.tuple/element-at-1 2 r))}))
+      (mapv (fn [r] (if (= :ok (ec.lang.collections.tuple/element-at-1 1 r)) (ec.lang.collections.tuple/element-at-1 2 r)
+                      {:error (str "task " (ec.lang.collections.tuple/element-at-1 2 r))}))
             (Enum/to_list st)))))
 
 (defn drain!
@@ -170,7 +170,7 @@
    so `proc.reconcile`'s queued job performs a row EXACTLY as this bulk pass
    does — one implementation of publication, two triggers."
   [conn p scope opts]
-  (let [t0 (ec.core.time/monotonic-time :millisecond)
+  (let [t0 (ec.lang.time/monotonic-time :millisecond)
         rules (get opts :rules [])
         sk (:scope-key opts)
         apply-fn (:apply opts)
@@ -203,7 +203,7 @@
      :errors (mapv (fn [pair] {:src-key (:src-key (nth pair 0))
                                :error (get (nth pair 1) :error (str (nth pair 1)))})
                    errors)
-     :ms (- (ec.core.time/monotonic-time :millisecond) t0)}))
+     :ms (- (ec.lang.time/monotonic-time :millisecond) t0)}))
 
 (defn status
   "What a console shows for (projection, scope): owed and stale counts, records

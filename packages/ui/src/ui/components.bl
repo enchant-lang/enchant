@@ -16,24 +16,24 @@
 ; identically in a static page and over a live socket.
 
 (ns ui.components
-  (:require [ui.token :as t]
-            [ui.box :as b]
+  (:require [ui.design.tokens :as t]
+            [ui.layout :as b]
             [ui.controls :as ui]
-            [ui.look :as look]
-            [ui.edit :as edit]
-            [ui.core :as part]))
+            [ui.design.styles :as look]
+            [ui.forms.edit :as edit]
+            [ui.catalog :as part]))
 
 (defn- opts-of [args] (if (and (seq args) (map? (first args))) (first args) {}))
 (defn- body-of [args] (if (and (seq args) (map? (first args))) (rest args) args))
 
-;; a colour token at partial opacity, as an rgba() string. ui.token has no
+;; a colour token at partial opacity, as an rgba() string. ui.design.tokens has no
 ;; alpha helper, so a scrim / soft ring computes it here from the hex token.
 (defn- hex->rgb [hex]
   (let [h (if (String/starts_with? hex "#") (subs hex 1 (count hex)) hex)]
     (if (>= (count h) 6)
-      [(ec.data.convert/parse-integer (subs h 0 2) 16)
-       (ec.data.convert/parse-integer (subs h 2 4) 16)
-       (ec.data.convert/parse-integer (subs h 4 6) 16)]
+      [(ec.data.codec/parse-integer (subs h 0 2) 16)
+       (ec.data.codec/parse-integer (subs h 2 4) 16)
+       (ec.data.codec/parse-integer (subs h 4 6) 16)]
       [0 0 0])))
 
 (defn- alpha [color-key a]
@@ -129,7 +129,7 @@
   [& args]
   (let [opts (opts-of args)
         value (get opts :value 0) mx (get opts :max 100)
-        pct (if (> mx 0) (Integer/to_string (ec.core.number/round (* 100 (/ value mx)))) "0")
+        pct (if (> mx 0) (Integer/to_string (ec.lang.numbers/round (* 100 (/ value mx)))) "0")
         tone (get opts :tone :accent)
         h (get opts :h (t/space :2))
         label (get opts :label) caption (get opts :caption)

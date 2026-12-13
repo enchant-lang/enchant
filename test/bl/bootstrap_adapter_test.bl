@@ -23,11 +23,11 @@
 
 (ns bootstrap-adapter.test)
 
-(defn- t2 [a b] (ec.core.tuple/from-list (list a b)))
-(defn- t3 [a b c] (ec.core.tuple/from-list (list a b c)))
+(defn- t2 [a b] (ec.lang.collections.tuple/from-list (list a b)))
+(defn- t3 [a b c] (ec.lang.collections.tuple/from-list (list a b c)))
 
 (defn- unique-module []
-  (ec.data.convert/string-to-atom
+  (ec.data.codec/string-to-atom
     (str "Elixir.BootstrapAdapter.Fixture" (ec.runtime.system/unique-id (list :positive)))
     :utf8))
 
@@ -40,11 +40,11 @@
             compiled (BeamLisp.Emit/compile_descriptor descriptor)
             name (elem compiled 0)
             binary (elem compiled 1)]
-        (is (ec.core.compare/= name mod) "the descriptor names the module it was built for")
-        (is (ec.core.type/binary? binary) "compilation yields a beam binary")
-        (is (ec.core.compare/= (BeamLisp.Emit/load_binary! (t2 name binary)) mod)
+        (is (ec.lang.compare/= name mod) "the descriptor names the module it was built for")
+        (is (ec.lang.types/binary? binary) "compilation yields a beam binary")
+        (is (ec.lang.compare/= (BeamLisp.Emit/load_binary! (t2 name binary)) mod)
             "load_binary!/1 publishes the module the descriptor named")
-        (is (ec.core.compare/= (ec.runtime.invoke/apply mod :answer (list)) 42)
+        (is (ec.lang.compare/= (ec.lang.functions/apply mod :answer (list)) 42)
             "the assembled module executes the canonical body"))
       (finally
         (code/purge mod)

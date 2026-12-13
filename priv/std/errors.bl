@@ -35,8 +35,8 @@
       (= t :map)
         (str "{" (join " "
                      (map (fn [pair]
-                            (let [k (first (ec.core.tuple/to-list pair))
-                                  v (second (ec.core.tuple/to-list pair))]
+                            (let [k (first (ec.lang.collections.tuple/to-list pair))
+                                  v (second (ec.lang.collections.tuple/to-list pair))]
                               (str (delaborate k) " " (delaborate v))))
                           (rn/node-items f)))
              "}")
@@ -45,7 +45,7 @@
       ; a STRING literal must round-trip AS a string: bl's pr-str does not add
       ; quotes (unlike Clojure), so an unquoted "evt:init" would re-parse as a
       ; SYMBOL. Re-quote here so delaborate → reader is an identity on strings.
-      (and (= t :scalar) (ec.core.type/binary? f)) (str "\"" f "\"")
+      (and (= t :scalar) (ec.lang.types/binary? f)) (str "\"" f "\"")
       :else (pr-str f))))
 
 (defn source-line
@@ -82,7 +82,7 @@
   [file src w]
   (let [line (:line w)
         col  (:col w)
-        here (if (and (ec.core.type/integer? line) (ec.core.type/integer? col))
+        here (if (and (ec.lang.types/integer? line) (ec.lang.types/integer? col))
                (diag/loc {:line line :col col :file (or (:file w) file)})
                nil)
         head (if (or (nil? here) (diag/complete? (:msg w) {:line line :col col :file (or (:file w) file)}))
@@ -99,7 +99,7 @@
             ; exact span when the end is on the SAME line; a multi-line form
             ; underlines only its first line up to the token boundary (a caret
             ; cannot span lines in this single-line excerpt view).
-            width (if (and (ec.core.type/integer? end-col)
+            width (if (and (ec.lang.types/integer? end-col)
                            (or (nil? end-line) (= end-line line))
                            (> end-col col))
                     (- end-col col)
@@ -122,10 +122,10 @@
   ([node msg] (node->warning :type node msg))
   ([kind node msg]
    (let [a (or (:ann node) (when (= :syntax (:kind node)) (:origin node)))]
-     (if (and (map? a) (ec.core.type/integer? (:line a)))
+     (if (and (map? a) (ec.lang.types/integer? (:line a)))
        (let [at (merge {:line (:line a) :col (or (:col a) 1) :file (:file a)}
-                       (if (and (ec.core.type/integer? (:end-line a))
-                                (ec.core.type/integer? (:end-col a)))
+                       (if (and (ec.lang.types/integer? (:end-line a))
+                                (ec.lang.types/integer? (:end-col a)))
                          {:end-line (:end-line a) :end-col (:end-col a)}
                          {}))]
          (diag/warning kind msg at nil))

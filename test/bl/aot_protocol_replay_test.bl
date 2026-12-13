@@ -77,8 +77,8 @@
   "How many times the fixture's initializer has run in this tree."
   []
   (if (File/exists? mark)
-    (ec.core.seq/count (Enum/reject (String/split (File/read! mark) "\n")
-                                (fn [s] (ec.core.compare/equivalent? s ""))))
+    (ec.lang.collections.seq/count (Enum/reject (String/split (File/read! mark) "\n")
+                                (fn [s] (ec.lang.compare/equivalent? s ""))))
     0))
 
 ; `mk-*` build one record per extension shape; `call-p`/`call-q` dispatch P and
@@ -197,7 +197,7 @@
   (let [pa (Enum/flat_map (Enum/reverse (code/get_path))
              (fn [d] (list "-pa" (ec.data.bytes/from-iolist d))))
         r (System/cmd "elixir"
-              (to-list (ec.core.seq/append pa (list "-e" (child-script))))
+              (to-list (ec.lang.collections.seq/append pa (list "-e" (child-script))))
               (to-list [(tuple :stderr_to_stdout true)
                         (tuple :env (to-list [(tuple "PROTO_MARK" mark)]))]))]
     (is (= 0 (elem r 1)) (str "child VM exited " (elem r 1) ":\n" (elem r 0)))

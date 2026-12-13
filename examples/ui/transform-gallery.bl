@@ -9,9 +9,9 @@
 
 (ns example.ui.transform-gallery
   (:require [ui.controls :as ui]
-            [ui.box :as b]
-            [ui.token :as t]
-            [ui.transform :as tf]
+            [ui.layout :as b]
+            [ui.design.tokens :as t]
+            [ui.internal.transform :as tf]
             [live.hiccup :as h]
             [web]))
 

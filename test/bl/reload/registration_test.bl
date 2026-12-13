@@ -34,7 +34,7 @@
        result (:expression (registration/specialize carrier TARGETS GLOBALS (fn [& _] (swap! calls inc))))]
   (is (= 1 @calls))
   (is (= :sample/id (:val (:body (elem (first (:val (nth (:args result) 2))) 3)))))
-  (is (ec.core.type/list? (:val (nth (:args result) 2))))
+  (is (ec.lang.types/list? (:val (nth (:args result) 2))))
   (is (= :invalid-compiled-definition
          (kind #(registration/specialize (assoc carrier :args (list {} {} {:op :lit :val [clause]} {}))
                                           TARGETS GLOBALS (fn [& _] nil)))))))

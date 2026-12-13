@@ -108,7 +108,7 @@
    because a packed body is just bytes — the reader needs the width to
    unpack it, and a search needs it to stride the corpus."
   [nums]
-  (let [floats (mapv (fn [x] (ec.core.number/float x)) (to-list nums))
+  (let [floats (mapv (fn [x] (ec.lang.numbers/float x)) (to-list nums))
         dim (count floats)]
     (->DVec dim (vec-pack (to-list floats)))))
 
@@ -304,7 +304,7 @@
       (when (not (= (:dim query) d))
         (throw (ex-info "query dimension does not match the resident index"
                         {:query-dim (:dim query) :index-dim d})))
-      (mapv (fn [pair] [(ec.core.tuple/element-at-1 1 pair) (ec.core.tuple/element-at-1 2 pair)])
+      (mapv (fn [pair] [(ec.lang.collections.tuple/element-at-1 1 pair) (ec.lang.collections.tuple/element-at-1 2 pair)])
             (to-list
               (vec-search-resident (:handle r)
                                    (to-list (to-floats query))
@@ -325,7 +325,7 @@
       (when (not (= (:dim query) d))
         (throw (ex-info "query dimension does not match the packed corpus"
                         {:query-dim (:dim query) :corpus-dim d})))
-      (mapv (fn [pair] [(ec.core.tuple/element-at-1 1 pair) (ec.core.tuple/element-at-1 2 pair)])
+      (mapv (fn [pair] [(ec.lang.collections.tuple/element-at-1 1 pair) (ec.lang.collections.tuple/element-at-1 2 pair)])
             (to-list
               (vec-search (to-list (to-floats query))
                           (to-list (:ids pc))
@@ -410,5 +410,5 @@
           coords (into [] (vec-pca-2d corpus d))]
       (mapv (fn [i]
               (let [xy (get coords i)]
-                [(get ids i) (ec.core.tuple/element-at-1 1 xy) (ec.core.tuple/element-at-1 2 xy)]))
+                [(get ids i) (ec.lang.collections.tuple/element-at-1 1 xy) (ec.lang.collections.tuple/element-at-1 2 xy)]))
             (range (count ids))))))

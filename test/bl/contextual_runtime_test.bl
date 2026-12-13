@@ -40,10 +40,10 @@
     (is (= 2 (count (File/ls! package))))
     (File/rm_rf! unit)
     (is (= [42 99 42] (BeamLisp/run_file package)))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeOriginal.PhaseLibrary)))
+    (is (= false (ec.lang.functions/loaded? :Elixir.ContextualRuntimeOriginal.PhaseLibrary)))
     ;; A successful Loader result retains its private preparation under the
     ;; actual parent until its lifecycle closes; scalar shape is not release.
-    (is (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeOriginal))))))
+    (is (ec.lang.functions/loaded? :Elixir.ContextualRuntimeOriginal))))))
 
 (deftest runtime-package-can-be-projected-again-without-a-phase-provider
  (fixture
@@ -55,7 +55,7 @@
     (File/rm_rf! package)
     (is (= 2 (count (File/ls! copy))))
     (is (= [42 99 42] (world/run-unit copy [])))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeOriginal.PhaseLibrary)))))))
+    (is (= false (ec.lang.functions/loaded? :Elixir.ContextualRuntimeOriginal.PhaseLibrary)))))))
 
 (deftest compiled-entry-preserves-argv-and-keeps-parent-custody
  (fixture
@@ -64,7 +64,7 @@
          previous (BeamLisp/argv)]
     (is (= (list "first" "second") (world/run-unit unit ["first" "second"])))
     (is (= previous (BeamLisp/argv)))
-    (is (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeArgv))
+    (is (ec.lang.functions/loaded? :Elixir.ContextualRuntimeArgv))
     (is (= (list "again") (world/run-unit unit ["again"])))))))
 
 (deftest returned-closures-keep-their-code-and-conflicting-bytes-refuse-before-replacement
@@ -81,7 +81,7 @@
              (try (closure 2) :unexpected (catch error (:original error)))))
       (reset! held (generation/with! g #(callback/register! closure)))
       (is (= 42 (callback/invoke! @held [2])))
-      (is (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeClosure))
+      (is (ec.lang.functions/loaded? :Elixir.ContextualRuntimeClosure))
       (is (= :compiled_module_identity_conflict
              (try (world/run-unit other []) :unexpected
               (catch error (elem (:original error) 0)))))
@@ -97,7 +97,7 @@
     (is (= :source_native_target_refused
            (try (world/run-unit unit [owner]) :unexpected (catch error (:original error)))))
     (is (= :absent (receive [:runtime-held _] :ran (after 0 :absent))))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeHeld)))))))
+    (is (= false (ec.lang.functions/loaded? :Elixir.ContextualRuntimeHeld)))))))
 
 (deftest runtime-tampering-and-extra-members-refuse-before-entry-effects
  (fixture
@@ -125,7 +125,7 @@
    (let [unit (original root) package (Path/join root "package")]
     (is (= 0 (cli/run-argv ["world" "pack" unit "--out" package])))
     (is (= 0 (cli/run-argv ["run" package])))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualRuntimeOriginal.PhaseLibrary)))))))
+    (is (= false (ec.lang.functions/loaded? :Elixir.ContextualRuntimeOriginal.PhaseLibrary)))))))
 
 (deftest real-on-load-instructions-refuse-before-publication-or-initializer-effects
  (fixture
@@ -151,7 +151,7 @@
                              (tuple :call 1 (tuple :remote 1 (tuple :atom 1 :erlang) (tuple :atom 1 :send))
                               (list (tuple :atom 1 :contextual_runtime_probe) (tuple :atom 1 :runtime-onload-ran)))
                              (tuple :atom 1 :ok))))))))
-         compiled (ec.runtime.invoke/apply :compile :forms (list forms (list :binary :return_errors)))
+         compiled (ec.lang.functions/apply :compile :forms (list forms (list :binary :return_errors)))
          _ (assert (= :ok (elem compiled 0)))
          modified (map (fn [beam] (if (= module (first beam)) (tuple module (elem compiled 2)) beam)) (:beams verified))
          out (Path/join root "on-load")]
@@ -164,7 +164,7 @@
     (try
      (is (= :compiled_binary_on_load_refused
             (try (world/run-unit out []) :unexpected (catch error (:original error)))))
-     (is (= false (ec.runtime.invoke/loaded? module)))
+     (is (= false (ec.lang.functions/loaded? module)))
      (is (= :absent (receive :runtime-onload-ran :ran (after 0 :absent))))
      (finally (ec.runtime.process/unregister :contextual_runtime_probe)))))))
 
@@ -198,7 +198,7 @@
      (is (= :compiled_runtime_image_changed
             (try (world/run-unit output []) :unexpected (catch error (:original error)))))
      (is (= :undefined (ec.runtime.process/pdict-get :runtime-target-effect)))
-     (is (= false (ec.runtime.invoke/loaded? module)))
+     (is (= false (ec.lang.functions/loaded? module)))
      (finally (ec.runtime.process/clear-local :runtime-target-effect)))))))
 
 (deftest native-runtime-entry-requires-actual-image-custody-before-loading-program-code
@@ -212,7 +212,7 @@
             (try (BeamLisp.Loader/run_runtime_artifact_unit unit []) :unexpected
              (catch error (:original error)))))
      (is (= :undefined (ec.runtime.process/pdict-get :runtime-custody-effect)))
-     (is (= false (ec.runtime.invoke/loaded? module)))
+     (is (= false (ec.lang.functions/loaded? module)))
      (finally (ec.runtime.process/clear-local :runtime-custody-effect)))))))
 
 (deftest private-bootstrap-readiness-does-not-follow-public-lookalikes

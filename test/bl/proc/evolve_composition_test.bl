@@ -4,7 +4,7 @@
 (defn spec [version]
  {:version version :digest (str "composed-" version)
   :accept? (fn [m] (contains? #{:inc :read} m))
-  :check-state (fn [s] (and (map? s) (ec.core.type/integer? (:count s))))
+  :check-state (fn [s] (and (map? s) (ec.lang.types/integer? (:count s))))
   :handler (fn [m s] (let [n (if (= :inc m) (inc (:count s)) (:count s))]
                       {:reply n :state (assoc s :count n)}))
   :migrate-state (fn [s] s) :upcast (fn [m] m)})
@@ -71,7 +71,7 @@
      (is (= :waiting (:status (ev/retire! p 2 1))))
      (ev/release-client! p lease)
      (is (= :retired (:status (ev/retire! p 2 1))))
-     (let [held (get-in (ec.runtime.invoke/apply :sys :get_state (list p)) [:evolve :current :handler])]
+     (let [held (get-in (ec.lang.functions/apply :sys :get_state (list p)) [:evolve :current :handler])]
       (GenServer/stop p)
       (is (= {:count 2 :resource :borrowed} @cleaned))
       (is (= :cancelled (cb/invoke! held [:read borrowed])))
@@ -81,7 +81,7 @@
 (deftest framework-termination-runs-after-throwing-custom-cleanup
  (let [before (Process/flag :trap_exit true) cleaned (atom nil)
        p (core/start composed {:spec (spec 1) :borrowed {:count 3} :cleaned cleaned :throw? true})
-       held (get-in (ec.runtime.invoke/apply :sys :get_state (list p)) [:evolve :current :handler])]
+       held (get-in (ec.lang.functions/apply :sys :get_state (list p)) [:evolve :current :handler])]
   (try
    (try (GenServer/stop p) (catch _ nil))
    (is (= {:reply 3 :state {:count 3}} @cleaned))

@@ -126,7 +126,7 @@
     (let [k (str "ledger-unknown-key-" (ec.runtime.system/unique-id (list :positive)))]
       (is (thrown-with-msg? "unknown ledger key" (ledger/record k :oracle "sat"))
           "arbitrary TEXT is refused, not taken as a key")
-      (is (not (try (do (ec.data.convert/string-to-existing-atom k :utf8) true)
+      (is (not (try (do (ec.data.codec/string-to-existing-atom k :utf8) true)
                     (catch e false)))
           "and the refused text was never interned as a persistent atom"))
     (finally (ledger/reset))))

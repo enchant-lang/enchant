@@ -10,20 +10,20 @@
 ;;   6. 100% REPL-driven immediate updates (eval -> instant UI change across all 3!)
 (ns portable-org-editor-test
   (:require [clojure.string       :as str]
-            [ui.look            :as look]
+            [ui.design.styles            :as look]
             [ui.components           :as parts]
-            [ec.surface.targets   :as targets]
-            [ec.display.editor         :as ed]
-            [ec.display.gpu-gui        :as gpu-gui]
-            [ec.display.gpu-shader     :as gpu-sh]
-            [ec.display.desktop            :as gui]
-            [ec.display.keyboard         :as km]
-            [ec.display.layout         :as layout]
-            [ec.display.session           :as live]
-            [ec.display.portable       :as portable]
-            [ec.display.theme          :as theme]
-            [ec.display.terminal            :as tui]
-            [ec.display.desktop.wayland :as wl]))
+            [ui.render.engine.surface.targets   :as targets]
+            [enchant.editor.input         :as ed]
+            [ui.render.desktop.gpu        :as gpu-gui]
+            [ui.render.engine.shader     :as gpu-sh]
+            [ui.render.desktop            :as gui]
+            [ui.render.input         :as km]
+            [ui.render.engine.layout         :as layout]
+            [ui.render.session           :as live]
+            [ui.render.portable       :as portable]
+            [ui.theme          :as theme]
+            [ui.render.terminal            :as tui]
+            [ui.render.desktop.wayland :as wl]))
 
 (reset! ed/SYNC-OS-CLIPBOARD false)
 
@@ -503,7 +503,7 @@
       _       (live/dispatch! sess [:org/eval-block 99 "(+ 40 2)"])
       ;; 6d. Live (gui/reload!) reloads modules in-place preserving session state & keymap!
       _       (km/bind! :editor "ctrl-j" :keep/me)
-      rel-res (gui/reload! "src/ec/display/layout.ec" "examples/org_studio.ec")
+      rel-res (gui/reload! "packages/ui/src/ui/render/engine/layout.ec" "examples/org_studio.ec")
       kept-k  (km/resolve-action [:editor :global] {:type :key :key :char :ch "j" :ctrl? true})
       _       (km/unbind! :editor "ctrl-j")
       ;; Restore original title for cleanliness
@@ -665,7 +665,7 @@
 
 (println "=== 10. Checked source projections and owned editor regions ===")
 (let [src "* TODO  Plan 🪶  :work:\r\n  - [ ] literal - [ ] text\r\n#+begin_src ec\r\n* TODO example\r\n#+end_src\r\n"
-      state {:src src} basis (ec.display.org/basis src)
+      state {:src src} basis (enchant.editor.org/basis src)
       event [:org/replace-words 0 basis {:value "Revised"}]
       changed (org-studio/on-event state event)
       moved (str "New line\n" src)]
@@ -701,7 +701,7 @@
 
 (let [old [:div [:i {:data-key "a"}] [:b] [:i {:data-key "z"}]]
       new [:div [:b] [:i {:data-key "z"}] [:em "new"] [:i {:data-key "a"}]]
-      ops (ec.display.diff/diff old new)]
+      ops (ui.render.engine.diff/diff old new)]
   (assert! "mixed keyed and anonymous children move without replacing their parent"
            (and (some #(= :move (first %)) ops) (some #(= :insert (first %)) ops)
                 (not-any? #(= [:replace []] (subvec % 0 2)) ops))))
@@ -717,7 +717,7 @@
                 (= 6 (ed/cell-offset node ui 1 1 0 0)))))
 
 (let [state (atom {:src "* Original"})
-      basis (ec.display.org/basis (:src @state))
+      basis (enchant.editor.org/basis (:src @state))
       intervened (atom false)
       session (live/create-session
                 (assoc (org-studio/app-spec) :id :concurrent-edit :state-atom state
@@ -732,15 +732,15 @@
 
 (let [session (live/create-session (assoc (org-studio/app-spec) :id :phone-test
                                           :state-atom (atom (assoc @org-studio/STATE :src "* Short" :theme :ledger))))
-      socket (elem (ec.display.android/mount {:id :phone-test} {} {}) 1)]
-  (ec.display.android/handle_info (tuple :change [:editor/set] "* Long") socket)
-  (ec.display.android/handle_info (tuple :tap [:org/replace-words 0 (ec.display.org/basis "* Long") {:value "Saved"}]) socket)
+      socket (elem (ui.render.android/mount {:id :phone-test} {} {}) 1)]
+  (ui.render.android/handle_info (tuple :change [:editor/set] "* Long") socket)
+  (ui.render.android/handle_info (tuple :tap [:org/replace-words 0 (enchant.editor.org/basis "* Long") {:value "Saved"}]) socket)
   (assert! "the Android screen dispatches text and owned commits into the same live document"
            (and (= "* Saved" (:src @(:state session)))
-                (= :ledger (:loom/theme (meta (ec.display.android/render (:assigns socket)))))
+                (= :ledger (:loom/theme (meta (ui.render.android/render (:assigns socket)))))
                 (contains? (live/active-surfaces session) :android)))
   (require 'ec.runtime.android.host)
-  (let [entry {:ns "ec.display.android" :socket socket}
+  (let [entry {:ns "ui.render.android" :socket socket}
         before (:root-count (ec.android/capture-state))
         mounted (ec.runtime.android.host/render-and-push! entry "push")
         _ (swap! (:state session) assoc :src "* Changed after mount")
@@ -822,7 +822,7 @@
            (= 0 (ed/cell-offset empty-node {} 0 0 5 8)
                 (ed/cell-offset empty-node {} -1 -1 5 8))))
 
-(let [leaf (ec.display.diff/wire-ops [[:replace [0] "<literal>"]] ec.html/render)]
+(let [leaf (ui.render.engine.diff/wire-ops [[:replace [0] "<literal>"]] ec.html/render)]
   (assert! "serialized subtree patches escape plain document text"
            (= [[:replace [0] "&lt;literal&gt;"]] leaf)))
 
@@ -832,7 +832,7 @@
   (assert! "bare and explicit fields keep the same Loom part on web and native"
            (and (= "source-field" (part-of field))
                 (= "text-entry" (part-of explicit))
-                (str/includes? (ec.html/render (:tree (ec.display.web/compile-tree field))) "data-part=\"source-field\""))))
+                (str/includes? (ec.html/render (:tree (ui.render.web/compile-tree field))) "data-part=\"source-field\""))))
 
 (let [session (live/create-session (org-studio/app-spec)) before @(:rev session)
       result (live/eval-code! session "(println \"captured\") (+ 40 2)")]
@@ -840,17 +840,17 @@
            (and (:ok result) (= "captured\n42" (:text result)) (> @(:rev session) before))))
 
 (let [kind :test-interactive-look
-      _ (ui.look/register! kind {:is :button :tag :button}
+      _ (ui.design.styles/register! kind {:is :button :tag :button}
           {:ink :text-2 :surface :base :line :none
            [:on :focus :hover] {:ink :accent :surface :selected :line :strong :pad 6 :ring true}})
       tree (ui.components/element :inline {} (ui.components/element kind {:key :live-control} "Inspect"))
       ui {:hover :live-control :focus :live-control :inspect? true}
-      rest-frame (ec.display.scene/project tree [0 0 400 140] :loom {:inspect? true})
-      frame (ec.display.scene/project tree [0 0 400 140] :loom ui)
+      rest-frame (ui.render.engine.scene/project tree [0 0 400 140] :loom {:inspect? true})
+      frame (ui.render.engine.scene/project tree [0 0 400 140] :loom ui)
       node (last (:nodes frame)) rest-node (last (:nodes rest-frame))
       theme (theme/get-theme :loom)
       c (theme/resolve-node-colors theme (:ir node) true true)
-      ring (ec.display.scene/ring-quads node (:radius c) (:ring theme) 1)]
+      ring (ui.render.engine.scene/ring-quads node (:radius c) (:ring theme) 1)]
   (assert! "the measured focus and hover rule changes padding, ink, surface, line and radius roles from Loom"
            (and (= (:bg c) (get-in theme [:surfaces :selected]))
                 (= (:fg c) (get-in theme [:inks :accent])) (= (:border c) (get-in theme [:lines :strong]))
@@ -859,10 +859,10 @@
            (and (seq ring) (some #(= (first ring) %) (:cpu-quads frame))
                 (not= (:clip (first ring)) (:clip node))
                 (some #(and (= :rrect (:op %)) (= (:bw (first ring)) (:border-w %)))
-                      (:ops (ec.display.scene/gl-display-list frame))))))
+                      (:ops (ui.render.engine.scene/gl-display-list frame))))))
 
 (let [tree (ui.components/heading-text 1 (ui.components/editable {:id "rename" :as :line :value "Heading" :on-save [:rename]}))
-      view (ec.display.region/project tree {})
+      view (ui.render.engine.region/project tree {})
       node (last (layout/layout-tree view 400 80 (assoc layout/gui-modern-metrics :interaction {:focus "rename"})))]
   (assert! "the in-place field inherits the heading's typography and renders its own Loom focus rule"
            (and (= "edit-runs" (get-in node [:attrs :data-part]))
@@ -873,21 +873,21 @@
 (assert! "the document and its editable projection preserve CRLF, Unicode and trailing blank lines"
          (let [source "* TODO Old :tag:\r\nRésumé 🌿\r\n\r\n"]
            (and (= ["* TODO Old :tag:\r" "Résumé 🌿\r" "\r" ""] (live.edit.model/lines source))
-                (= "* TODO Old :tag:\r\nRenamed 🌿\r\n\r\n" (ec.display.org/replace-words source 1 "Renamed 🌿")))))
+                (= "* TODO Old :tag:\r\nRenamed 🌿\r\n\r\n" (enchant.editor.org/replace-words source 1 "Renamed 🌿")))))
 
 (let [calls (atom [])]
-  (with-redefs [ui.edit/editable (fn [opts] (swap! calls conj (:as opts)) [:span (:value opts)])]
+  (with-redefs [ui.forms.edit/editable (fn [opts] (swap! calls conj (:as opts)) [:span (:value opts)])]
     (pr-str (org-studio/view (assoc @org-studio/STATE :src "* Heading\nWords" :mode :preview))))
   (assert! "redefining the canonical Loom constructor reaches both live Org Studio projections"
            (= [:line :prose] @calls)))
 
 (assert! "pasted paragraphs use the selected row's newline convention in a mixed-ending document"
          (let [src "* One\r\nLeft\nRight\r\nEnd"]
-           (and (= "* One\r\nA\nB\nRight\r\nEnd" (ec.display.org/replace-words src 1 "A\r\nB"))
-                (= "* One\r\nLeft\nA\r\nB\r\nEnd" (ec.display.org/replace-words src 2 "A\r\nB")))))
+           (and (= "* One\r\nA\nB\nRight\r\nEnd" (enchant.editor.org/replace-words src 1 "A\r\nB"))
+                (= "* One\r\nLeft\nA\r\nB\r\nEnd" (enchant.editor.org/replace-words src 2 "A\r\nB")))))
 
 (let [words "First words, then a reallylongunbrokenword and the last words."
-      tree (ec.display.region/project (ui.components/heading-text 1
+      tree (ui.render.engine.region/project (ui.components/heading-text 1
              (ui.components/editable {:id "wrapped" :as :line :value words :on-save [:rename]})) {})
       flow-at (fn [width metrics] (last (layout/layout-tree tree width 200 metrics)))
       cell (flow-at 12 layout/tui-metrics) px (flow-at 120 layout/gui-modern-metrics)
@@ -901,20 +901,20 @@
            (= (:doc-start row2) (ed/cell-offset cell {} 1 1 (first (:inner cell))
                                                (+ (second (:inner cell)) (:y row2))))))
 
-(let [view (ec.display.region/project (ui.components/element :stack {}
+(let [view (ui.render.engine.region/project (ui.components/element :stack {}
              (ui.components/editable {:id "line" :as :line :value "A long title" :on-save [:rename]})
              (ui.components/editable {:id "body" :as :prose :value "Long prose" :on-save [:edit]})) {})
-      hits (:hits (ec.display.scene/gl-frame view 120 180 :loom {}))
+      hits (:hits (ui.render.engine.scene/gl-frame view 120 180 :loom {}))
       field (fn [id] (first (filter #(= id (:key %)) hits)))]
   (assert! "the phone keyboard commits a wrapped heading and keeps multiline entry for prose"
            (and (false? (:multiline? (field "line"))) (true? (:multiline? (field "body"))))))
 
 (let [metrics layout/gui-retro-metrics th (theme/get-theme :loom)
-      _ (ui.look/register! :test-cover {:tag :div} {:surface :selected :line :none})
+      _ (ui.design.styles/register! :test-cover {:tag :div} {:surface :selected :line :none})
       label (layout/layout-tree (parts/element :prose "X") 32 18 metrics)
       cover (layout/layout-tree (parts/element :test-cover) 32 18 metrics)
-      scene (ec.display.scene/build-scene (into label cover) th {})
-      ordered (filterv #(contains? #{:text :rrect} (:op %)) (:ops (ec.display.scene/gl-display-list scene)))
+      scene (ui.render.engine.scene/build-scene (into label cover) th {})
+      ordered (filterv #(contains? #{:text :rrect} (:op %)) (:ops (ui.render.engine.scene/gl-display-list scene)))
       fb (ec.gfx/create 32 18)
       color (theme/rgb->argb (get-in th [:surfaces :selected]))]
   (gpu-gui/paint-scene-to-fb! fb 32 18 nil scene)
@@ -922,7 +922,7 @@
            (and (= [:text :rrect] (mapv :op ordered))
                 (every? #(= color (ec.gfx/read-pixel fb % 6)) (range 8))))
   (let [node (assoc (last cover) :ir {:depth 2 :scrim true})
-        layers (ec.display.scene/surface-quads node {:radius 2} th {} 1 [0 0 64 48])]
+        layers (ui.render.engine.scene/surface-quads node {:radius 2} th {} 1 [0 0 64 48])]
     (assert! "native surfaces use the Loom viewport scrim and the skin's declared outer shadow layers"
              (and (= [0 0 64 48] (:rect (first layers)))
                   (= (theme/rgba->argb (:scrim th)) (:fill (first layers)))

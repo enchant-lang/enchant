@@ -332,7 +332,7 @@
 
 ;; ── the check ───────────────────────────────────────────────────────────────
 
-(defn- now-ms [] (ec.core.time/system-time :millisecond))
+(defn- now-ms [] (ec.lang.time/system-time :millisecond))
 
 (defn reads-verdict
   "May identity `identity-key` read item `item-key`, per the mirrored source ACL?

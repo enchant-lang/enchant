@@ -5,14 +5,14 @@
 ; it says aloud. Motifs live in one namespace per family, by what a person
 ; is doing:
 ;
-;   ui.patterns.entry     saying things    quick add (edit in place, mentions, …)
-;   ui.patterns.command   doing things     palette with arguments (menu, snooze, …)
-;   ui.patterns.browse    seeing many/one  peek (table, filter bar, agenda, …)
-;   ui.patterns.time      what changed     scrubber (timeline, diff, deadline ring, …)
-;   ui.patterns.carry     moving things    universal carry & drop (receptors, tray, …)
+;   ui.patterns.input     saying things    quick add (edit in place, mentions, …)
+;   ui.patterns.navigation.command   doing things     palette with arguments (menu, snooze, …)
+;   ui.patterns.navigation.browse    seeing many/one  peek (table, filter bar, agenda, …)
+;   ui.patterns.activity      what changed     scrubber (timeline, diff, deadline ring, …)
+;   ui.patterns.drag     moving things    universal carry & drop (receptors, tray, …)
 ;
 ; Each takes plain data (options, chips, steps, moments) and gives back
-; terms; none knows about a domain. ui.shape derives that data from a domain's
+; terms; none knows about a domain. ui.internal.projection derives that data from a domain's
 ; meanings. research/loom-style/motifs/MOTIFS.org lists them all.
 ;
 ; ── Nesting ───────────────────────────────────────────────────────────
@@ -34,11 +34,11 @@
 ; without a script of the view's own.
 
 (ns ui.patterns
-  (:require [ui.look :as look]
-            [ui.core :as part]
+  (:require [ui.design.styles :as look]
+            [ui.catalog :as part]
             [ui.controls :as controls]
             [ui.components :as p]
-            [ui.patterns.command :as command]))
+            [ui.patterns.navigation.command :as command]))
 
 ;; the kinds below derive from the kit's, which must exist first
 (def ^:private controls-sheet controls/sheet)

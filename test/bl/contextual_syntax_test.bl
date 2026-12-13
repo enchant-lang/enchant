@@ -61,7 +61,7 @@
 
 (deftest datum-conversion-never-realizes-lazy-input
  (let [called (atom false) items (map (fn [item] (reset! called true) item) [1])
-       improper (ec.core.seq/append (list 1) :tail)]
+       improper (ec.lang.collections.seq/append (list 1) :tail)]
   (is (= :syntax-datum (kind-of #(s/from-datum items (ctx)))))
   (is (= false @called))
   (is (= :syntax-collection (kind-of #(s/from-datum improper (ctx)))))))

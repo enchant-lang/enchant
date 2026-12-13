@@ -6,7 +6,7 @@
 
 (defserver phase-probe
  (init []
-  (let [module (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1)
+  (let [module (elem (ec.lang.functions/function-info (fn [] nil) :module) 1)
         before (BeamLisp.Env/capture)
         active (BeamLisp.Env/server_initializing? module)
         nested (refused (fn [] (BeamLisp.Env/with_server_execution! module :init
@@ -60,7 +60,7 @@
 
 (defserver draining-probe
  (init [observer]
-  (let [module (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1)]
+  (let [module (elem (ec.lang.functions/function-info (fn [] nil) :module) 1)]
    (ec.runtime.process/send observer [:native-init-entered (ec.runtime.process/self) (BeamLisp.Env/server_initializing? module)])
    (receive :finish-native-init
      (ec.runtime.process/send observer [:native-init-drained (ec.runtime.process/self) (BeamLisp.Env/server_initializing? module)])

@@ -1,4 +1,4 @@
-; token_test.bl — ui.token's motion primitive: an animation is a value.
+; token_test.bl — ui.design.tokens's motion primitive: an animation is a value.
 ;
 ; Run: bl test test/bl/ui/token_test.bl
 ;
@@ -7,7 +7,7 @@
 ; carries it, and a live socket ships it with the first patch that reaches it.
 
 (ns ui.token.test
-  (:require [ui.token :as t]))
+  (:require [ui.design.tokens :as t]))
 
 (deftest keyframes-is-a-value-hashed-to-a-name
   (t/reset-sheet!)

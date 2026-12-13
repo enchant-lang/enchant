@@ -17,8 +17,8 @@
        manifest (BeamLisp.Bootstrap/manifest)]
   (is (= 1 (:version table)))
   (is (= (BeamLisp.AOTCache/compiler_key) (:compiler-key table)))
-  (is (= (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
-  (is (> (ec.core.map/size rows) 50))
+  (is (= (ec.lang.functions/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
+  (is (> (ec.lang.collections.map/size rows) 50))
   ;; Every row the manifest names with an existing beam is present and equals
   ;; the decode of those exact bytes; every row's digest is the manifest's.
   (Enum/each (Map/to_list (Map/fetch! manifest "modules"))
@@ -130,6 +130,6 @@
   (if immutable
    (do
     (is (map? table))
-    (is (= (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
+    (is (= (ec.lang.functions/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) (:decoder table)))
     (is (contains? (:rows table) "Elixir.BeamLisp.Ns.Core.beam")))
    (is (nil? table)))))

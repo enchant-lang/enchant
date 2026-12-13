@@ -15,7 +15,7 @@
 
 (defn- record! [input allowed required]
   (when-not (map? input) (refuse! "Expected a replay record"))
-  (when (> (ec.core.map/size input) (count allowed)) (refuse! "Replay record exceeds its closed schema"))
+  (when (> (ec.lang.collections.map/size input) (count allowed)) (refuse! "Replay record exceeds its closed schema"))
   (let [record (reduce
                  (fn [out key]
                    (let [name (if (keyword? key) (Atom/to_string key) key)]
@@ -65,7 +65,7 @@
   value)
 
 (defn- items! [input limit]
-  (when-not (or (ec.core.type/list? input) (vector? input)) (refuse! "Expected a replay array"))
+  (when-not (or (ec.lang.types/list? input) (vector? input)) (refuse! "Expected a replay array"))
   (let [items (Enum/take input (inc limit))]
     (when (> (count items) limit) (refuse! "Replay array exceeds capacity"))
     items))
@@ -257,7 +257,7 @@
               (do
                 (when-not (= bytes (:size info)) (refuse! "Replay input size changed during hashing"))
                 {"sha256" (String/downcase (Base/encode16 (crypto/hash_final hash))) "bytes" bytes
-               "executable" (not= 0 (ec.core.number/bit-and (:mode info) 73))})
+               "executable" (not= 0 (ec.lang.numbers/bit-and (:mode info) 73))})
               (do
                 (when-not (string? chunk) (refuse! "Replay input could not be read"))
                 (let [size (+ bytes (ec.str/byte-size chunk))]

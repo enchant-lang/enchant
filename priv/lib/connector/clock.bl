@@ -1,6 +1,6 @@
 (ns connector.clock)
 
-(defn system [] {:now (fn [] (ec.core.time/system-time :millisecond)) :realtime? true})
+(defn system [] {:now (fn [] (ec.lang.time/system-time :millisecond)) :realtime? true})
 (defn- changed! [observers token]
   ;; A clock change is a hint to read the current clock. Sending a sampled time
   ;; would let concurrent advance/restore messages invent an ordering contract.

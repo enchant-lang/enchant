@@ -1,13 +1,13 @@
 (ns test.ec.runtime.mpk-zero-copy-mesh-test
-  (:require [ec.concurrent.cluster :as cl]
-            [ec.concurrent.cluster.routing :as mesh]))
+  (:require [ec.runtime.cluster :as cl]
+            [ec.runtime.cluster.routing :as mesh]))
 
 ;; ============================================================================
 ;; Frontier 7 Production Test: Proof-Carrying Zero-Copy MPK Mesh
 ;;   1) Multi-function module per-fn `:qtt-fns` linearity classification
 ;;   2) Same-host QTT-linear -> real dual-key hardware MPK zero-copy transfer!
 ;;   3) Same-host aliased -> safe copy-on-transfer
-;;   4) Remote-host -> transparent `ec.concurrent.cluster` TCP RPC fallback!
+;;   4) Remote-host -> transparent `ec.runtime.cluster` TCP RPC fallback!
 ;; ============================================================================
 
 (let [src "(ns app.mesh)
@@ -36,7 +36,7 @@
     (assert (= (:transport res-cpy) :mpk-copy-on-transfer))
     (assert (= (:decoded res-cpy) payload))
 
-    ;; 2. Verify remote route transparently uses live `ec.concurrent.cluster` TCP RPC!
+    ;; 2. Verify remote route transparently uses live `ec.runtime.cluster` TCP RPC!
     (let [node (cl/start-node! :remote-r1)]
       (try
         (let [res-tcp (mesh/send-mesh! r-lin-remote [:snapshot] {:host (:host node) :port (:port node)})]

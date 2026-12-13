@@ -40,7 +40,7 @@
                            (do
                             (assert (= (tuple :module module) (code/load_binary module '()
                                       (File/read! (Path/join runtime (str (Atom/to_string module) ".beam"))))))
-                            [(ec.runtime.invoke/apply module :run (list)) {:macro 0 :reader 0}]))]
+                            [(ec.lang.functions/apply module :run (list)) {:macro 0 :reader 0}]))]
     (when packaged? (assert (= 0 (:reader counters))) (assert (= 0 (:macro counters))))
     (assert (= [42 99 42] value))
     (assert (not (phase-loaded?)))

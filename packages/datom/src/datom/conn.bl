@@ -52,7 +52,7 @@
   (let [result (BeamLisp.Loader.Server/worker_call
                  (fn [delegate]
                   (Agent/get_and_update agent
-                   (ec.runtime.invoke/apply delegate
+                   (ec.lang.functions/apply delegate
                     (list (fn [state]
                      (try
                       (let [decision (f state)]
@@ -105,7 +105,7 @@
 
 (defn- checked-counter-value! [counter value minimum]
  (when (and (some? value)
-            (not (and (ec.core.type/integer? value) (>= value minimum))))
+            (not (and (ec.lang.types/integer? value) (>= value minimum))))
   (refuse-counter! counter :invalid-value))
  value)
 
@@ -307,9 +307,9 @@
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
                                  (to-list [(->tuple-2 :name GUARD-REGISTRY)]))]
-        (if (= :ok (ec.core.tuple/element-at-1 1 started))
-          (ec.core.tuple/element-at-1 2 started)
-          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
+        (if (= :ok (ec.lang.collections.tuple/element-at-1 1 started))
+          (ec.lang.collections.tuple/element-at-1 2 started)
+          (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 started))))
       existing)))
 
 (defn- registry
@@ -331,15 +331,15 @@
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
                                  (to-list [(->tuple-2 :name REGISTRY)]))]
-        (if (= :ok (ec.core.tuple/element-at-1 1 started))
-          (ec.core.tuple/element-at-1 2 started)
+        (if (= :ok (ec.lang.collections.tuple/element-at-1 1 started))
+          (ec.lang.collections.tuple/element-at-1 2 started)
           ; Lost the race — the winner's pid is in the error.
-          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
+          (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 started))))
       existing)))
 
 (defn- ->tuple-2
   [a b]
-  (ec.core.tuple/from-list (to-list [a b])))
+  (ec.lang.collections.tuple/from-list (to-list [a b])))
 
 (defn- resolve-blobs
   "The blob store a `connect-with` call asks for: an explicit BlobStore, the
@@ -412,7 +412,7 @@
                    (not (= requested-blobs (:blobs hit))))
             (->tuple-2 {:error {:configured (:blobs hit) :requested requested-blobs}} unclaimed)
             (->tuple-2 (assoc hit :opening-guardians (:guardians claim)) reg)))
-          (let [path (when (ec.core.type/map? store) (maps/get :path store nil))
+          (let [path (when (ec.lang.types/map? store) (maps/get :path store nil))
                 _ (doseq [[_ gate] (get reg :datom.conn/guard-admissions {})]
                     ;; Refusal only: root containment never confers creator or
                     ;; guard authority. The same Agent turn serializes this
@@ -463,10 +463,10 @@
   (let [started (Agent/start (fn [] :writer))]
     ; `{:ok pid}` — an Agent that fails to start is not something to
     ; paper over, since every write would then be unserialized.
-    (if (= :ok (ec.core.tuple/element-at-1 1 started))
-      (ec.core.tuple/element-at-1 2 started)
+    (if (= :ok (ec.lang.collections.tuple/element-at-1 1 started))
+      (ec.lang.collections.tuple/element-at-1 2 started)
       (throw (ex-info "could not start the connection writer"
-                      {:reason (ec.core.tuple/element-at-1 2 started)})))))
+                      {:reason (ec.lang.collections.tuple/element-at-1 2 started)})))))
 
 (defn- ensure-writer
   "Resolve or replace a live writer only while this connection lifetime is open.
@@ -535,7 +535,7 @@
    (let [row (maps/next iterator)]
     (if (= :none row) out
      (let [name (elem row 0) entry (elem row 1)
-           managed-entry? (and (ec.core.type/map? entry) (= :managed-guard (maps/get :kind entry nil)))
+           managed-entry? (and (ec.lang.types/map? entry) (= :managed-guard (maps/get :kind entry nil)))
            predicate
             (if managed-entry?
              (do
@@ -546,7 +546,7 @@
               (or (:provider (declaration/lookup :guard name)) (guard-fail! :missing-guard-declaration)))
              (do
               (when managed? (guard-fail! :legacy-guard-adoption-required))
-              (when-not (ec.core.type/fn? entry) (guard-fail! :invalid-store-guard-registration))
+              (when-not (ec.lang.types/fn? entry) (guard-fail! :invalid-store-guard-registration))
               entry))]
       (recur (elem row 2) (conj out predicate))))))))
 
@@ -627,7 +627,7 @@
                               (= (:lifetime conn) (:lifetime cell))
                               (= :open @(:lifetime cell)) (ec.runtime.process/process? writer))
                          (ec.runtime.process/info writer :message_queue_len))]
-              (if (ec.core.type/tuple? info) {:state :ready :queued (elem info 1)}
+              (if (ec.lang.types/tuple? info) {:state :ready :queued (elem info 1)}
                 {:state :unavailable}))) (mapv (fn [connection cell] [connection cell]) connections cells)))
         (catch _ (mapv (fn [_] {:state :unavailable}) connections))))))
 (defn writer-observation [connection]
@@ -664,8 +664,8 @@
         ;; Both waiter and writer retain the complete authenticated Source
         ;; closure. The accepted writer owns an independent ticket, so caller
         ;; timeout/death cannot revoke transitive helper code or creator proof.
-        modules (concat (list (elem (ec.runtime.invoke/function-info f :module) 1)
-                              (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1))
+        modules (concat (list (elem (ec.lang.functions/function-info f :module) 1)
+                              (elem (ec.lang.functions/function-info (fn [] nil) :module) 1))
                         (:modules generation))]
     (let [original (BeamLisp.Env/retain_code! modules)]
      (try
@@ -688,7 +688,7 @@
                                                    {:kind :admission-cancelled :operation :datom-writer})]
                                         accepted))
                                     (catch e [:raised e]))]
-                            (ec.core.tuple/from-list (to-list [r state]))))
+                            (ec.lang.collections.tuple/from-list (to-list [r state]))))
                         timeout-ms)]
           (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))))
       (finally (BeamLisp.Env/release_code! original))))))
@@ -710,7 +710,7 @@
   ([store schema-defs] (connect-with store schema-defs {}))
   ([store schema-defs opts]
    (writable-context!)
-   (store-admission/check! (when (ec.core.type/map? store) (maps/get :path store nil)) store)
+   (store-admission/check! (when (ec.lang.types/map? store) (maps/get :path store nil)) store)
    (datom.index/open-key-format! store)
    (let [; RECOVER whatever the store already holds. For an in-memory
          ; store this finds nothing and the defaults stand; for a durable
@@ -948,24 +948,24 @@
  ;; Read raw maps only. No Lookup/Store protocol, path coercion or custom
  ;; callback can run while inspecting a caller's altered Conn. The actual
  ;; registry key later authenticates this same native store value.
- (let [tag (when (ec.core.type/map? store) (maps/get :__struct__ store nil))
-       info (when (ec.core.type/atom? tag) (BeamLisp.Record/info tag))]
+ (let [tag (when (ec.lang.types/map? store) (maps/get :__struct__ store nil))
+       info (when (ec.lang.types/atom? tag) (BeamLisp.Record/info tag))]
   (when-not
-   (and (ec.core.type/map? store)
+   (and (ec.lang.types/map? store)
     (or
-     (and (ec.core.compare/equivalent? info (tuple :record "datom.store-ets" "EtsStore" (list :table)))
+     (and (ec.lang.compare/equivalent? info (tuple :record "datom.store-ets" "EtsStore" (list :table)))
           (= (lists/sort (maps/keys store)) (lists/sort (list :__struct__ :table)))
           (let [table (maps/get :table store)]
-           (or (ec.runtime.process/ref? table) (ec.core.type/atom? table) (ec.core.type/integer? table))))
-     (and (ec.core.compare/equivalent? info (tuple :record "datom.store-fjall" "FjallStore" (list :handle :path)))
+           (or (ec.runtime.process/ref? table) (ec.lang.types/atom? table) (ec.lang.types/integer? table))))
+     (and (ec.lang.compare/equivalent? info (tuple :record "datom.store-fjall" "FjallStore" (list :handle :path)))
           (= (lists/sort (maps/keys store)) (lists/sort (list :__struct__ :handle :path)))
           (ec.runtime.process/ref? (maps/get :handle store))
-          (ec.core.type/binary? (maps/get :path store))
+          (ec.lang.types/binary? (maps/get :path store))
           (<= (ec.str/byte-size (maps/get :path store)) 4096))))
    (throw (ex-info "Canonical raw native store required" {:kind :invalid-connection-borrow})))
   store))
 (defn- lifetime-borrow-connection! [connection]
- (when-not (and (ec.core.type/map? connection)
+ (when-not (and (ec.lang.types/map? connection)
                 (= Conn (maps/get :__struct__ connection nil))
                 (= (lists/sort (maps/keys connection))
                    (lists/sort (list :__struct__ :store :schema :basis :writer :subs
@@ -983,13 +983,13 @@
        (= (:writer connection) (:writer cell))
        (= (:snapshot connection) (:snapshot cell))
        (= (:schema-publication connection) (:schema-publication cell))
-       (ec.core.type/map? custody) (= #{:owner :ticket :origin} (set (keys custody)))
+       (ec.lang.types/map? custody) (= #{:owner :ticket :origin} (set (keys custody)))
        (ec.runtime.process/process? (:owner custody)) (ec.runtime.process/ref? (:ticket custody)))))
 (defn- lifetime-borrow-cell? [connection cell]
  (and (lifetime-borrow-identity? connection cell)
       (= :open @(:lifetime cell)) (Process/alive? (:writer cell))))
 (defn- lifetime-borrow-receipt! [receipt]
- (when-not (and (ec.core.type/tuple? receipt) (= 6 (ec.core.tuple/size receipt))
+ (when-not (and (ec.lang.types/tuple? receipt) (= 6 (ec.lang.collections.tuple/size receipt))
                 (= :datom.conn/retained-lifetime (elem receipt 0))
                 (ec.runtime.process/ref? (elem receipt 3))
                 (ec.runtime.process/ref? (elem receipt 4)) (ec.runtime.process/process? (elem receipt 5)))
@@ -1354,9 +1354,9 @@
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
                                  (to-list [(->tuple-2 :name BRANCH-REGISTRY)]))]
-        (if (= :ok (ec.core.tuple/element-at-1 1 started))
-          (ec.core.tuple/element-at-1 2 started)
-          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
+        (if (= :ok (ec.lang.collections.tuple/element-at-1 1 started))
+          (ec.lang.collections.tuple/element-at-1 2 started)
+          (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 started))))
       existing)))
 
 (defn branch!
@@ -1756,7 +1756,7 @@
    (when-not (and (map? opts) (every? #{:timeout-ms} (keys opts)))
      (throw (ex-info "Unknown transaction option" {:kind :invalid-transaction-options})))
    (let [timeout-ms (:timeout-ms opts 30000)]
-     (when-not (and (ec.core.type/integer? timeout-ms) (<= 1 timeout-ms 3600000))
+     (when-not (and (ec.lang.types/integer? timeout-ms) (<= 1 timeout-ms 3600000))
        (throw (ex-info "Transaction timeout must be 1 through 3600000 milliseconds"
                 {:kind :invalid-transaction-timeout})))
      (let [prior (ec.runtime.process/pdict-put :datom.conn/writer-timeout-ms timeout-ms)]
@@ -1888,7 +1888,7 @@
   (catch error
    (if (= :invalid-connection-borrow (:kind (ex-data error)))
     (guard-fail! :invalid-connection-custody) (throw error))))
- (when-not (and (ec.core.type/map? connection)
+ (when-not (and (ec.lang.types/map? connection)
                 (= Conn (maps/get :__struct__ connection nil)))
   (guard-fail! :invalid-connection-custody))
  (let [validated (guard-resource! connection) c (first validated)
@@ -1929,14 +1929,14 @@
   (tuple :datom.conn/lifetime-request ticket owner scope evidence)))
 
 (defn- lifetime-request! [request]
- (when-not (and (ec.core.type/tuple? request) (= 5 (ec.core.tuple/size request))
+ (when-not (and (ec.lang.types/tuple? request) (= 5 (ec.lang.collections.tuple/size request))
                 (= :datom.conn/lifetime-request (elem request 0))
                 (ec.runtime.process/ref? (elem request 1)) (ec.runtime.process/process? (elem request 2))
                 (or (= :global (elem request 3))
-                    (and (ec.core.type/tuple? (elem request 3)) (= 2 (ec.core.tuple/size (elem request 3)))
+                    (and (ec.lang.types/tuple? (elem request 3)) (= 2 (ec.lang.collections.tuple/size (elem request 3)))
                          (= :env (elem (elem request 3) 0))
                          (ec.runtime.process/ref? (elem (elem request 3) 1))))
-                (ec.core.type/map? (elem request 4))
+                (ec.lang.types/map? (elem request 4))
                 (= #{:resource :connection :lifetime :creator :custody} (set (keys (elem request 4)))))
   (throw (ex-info "Exact native lifetime request required" {:kind :invalid-connection-borrow-request})))
  (lifetime-borrow-connection! (:connection (elem request 4)))
@@ -2056,7 +2056,7 @@
  [connection]
  (when-not (and (execution/owned?) (declaration/managed?))
   (guard-fail! :managed-guard-execution-required))
- (when-not (and (ec.core.type/map? connection)
+ (when-not (and (ec.lang.types/map? connection)
                 (= Conn (maps/get :__struct__ connection nil)))
   (guard-fail! :invalid-guard-resource))
  (let [key (store-key (:store connection))]
@@ -2068,7 +2068,7 @@
           catalogue (declaration/entries :guard)]
      (when (> (count entries) 128) (guard-fail! :guard-inventory-budget))
      (doseq [[name entry] entries]
-      (when-not (and (ec.core.type/map? entry) (not (ec.core.map/has-key? :__struct__ entry))
+      (when-not (and (ec.lang.types/map? entry) (not (ec.lang.collections.map/has-key? :__struct__ entry))
                      (managed-guard? entry)) (guard-fail! :legacy-guard-adoption-required))
       (when-not (= app (:application-id entry)) (guard-fail! :guard-application-mismatch))
       (when-not (and (= #{:kind :application-id :guard-id :lifetime :ticket} (set (keys entry)))
@@ -2103,16 +2103,16 @@
   No policy is installed, adopted, removed or disabled by this operation."
  [receipts action]
  (when-not (and (execution/owned?) (declaration/managed?) (vector? receipts)
-                (<= (count receipts) 32) (ec.core.type/fn? action 0)
+                (<= (count receipts) 32) (ec.lang.types/fn? action 0)
                 (nil? (Process/get :datom.conn/writing-store))
                 (nil? (Process/get :datom.conn/guard-publication)))
   (guard-fail! :invalid-guard-publication-fence))
  (let [graph (execution/current)
        _ (doseq [receipt receipts]
-          (when-not (and (ec.core.type/map? receipt) (not (ec.core.map/has-key? :__struct__ receipt)))
+          (when-not (and (ec.lang.types/map? receipt) (not (ec.lang.collections.map/has-key? :__struct__ receipt)))
            (guard-fail! :invalid-guard-inventory))
           (let [connection (maps/get :connection receipt nil)]
-           (when-not (and (ec.core.type/map? connection) (= Conn (maps/get :__struct__ connection nil)))
+           (when-not (and (ec.lang.types/map? connection) (= Conn (maps/get :__struct__ connection nil)))
             (guard-fail! :invalid-guard-inventory)))
           (when-not (and (= :guard-association-inventory (:kind receipt))
                         (= (:application-id graph) (:application-id receipt))
@@ -2198,7 +2198,7 @@
  "Bounded diagnostic only. No ticket, process, identity or native resource
   capability escapes. An uncertain activation is retained, never auto-unlocked."
  [connection]
- (when-not (and (ec.core.type/map? connection) (= Conn (maps/get :__struct__ connection nil)))
+ (when-not (and (ec.lang.types/map? connection) (= Conn (maps/get :__struct__ connection nil)))
   (guard-fail! :invalid-guard-resource))
  (let [validated (guard-resource! connection) c (first validated)
        held (agent-get (registry) (fn [cells] (:guard-reservation (get cells (store-key (:store c))))) 30000)]
@@ -2214,11 +2214,11 @@
   Normal transactions remain writable. The capability is private/nonconveyed."
  ([receipts action] (with-guard-reservation! receipts {} action))
  ([receipts opts action]
- (when-not (and (ec.core.type/map? opts) (not (ec.core.map/has-key? :__struct__ opts))
+ (when-not (and (ec.lang.types/map? opts) (not (ec.lang.collections.map/has-key? :__struct__ opts))
                 (= (set (keys opts)) (if (:root opts) #{:root} #{}))
                 (or (nil? (:root opts)) (and (string? (:root opts))
                     (= (:root opts) (Path/expand (:root opts))) (not= "/" (:root opts))))
-                (ec.core.type/fn? action 0)
+                (ec.lang.types/fn? action 0)
                 (nil? (Process/get :datom.conn/guard-reservation)))
   (guard-fail! :invalid-guard-reservation))
  ;; Validate actual native receipts before constructing cleanup ownership.
@@ -2244,7 +2244,7 @@
        ;; as gate publication. A newly registered matching resource must be
        ;; explicitly captured; it never silently misses the migration inventory.
        (doseq [[store cell] cells]
-        (let [path (when (ec.core.type/map? store) (maps/get :path store nil))]
+        (let [path (when (ec.lang.types/map? store) (maps/get :path store nil))]
          (when (and (:lifetime cell) (= :open @(:lifetime cell))
                     (or (= app (get-in cell [:guard-creator :application-id]))
                         (and (:root opts) (string? path)
@@ -2297,7 +2297,7 @@
         (let [row (maps/next iterator)]
          (when-not (= :none row)
           (let [value (elem row 1)]
-           (when-not (and (ec.core.type/map? value) (= :managed-guard (maps/get :kind value nil)))
+           (when-not (and (ec.lang.types/map? value) (= :managed-guard (maps/get :kind value nil)))
             (guard-fail! :legacy-guard-adoption-required))
            (when-not (= application (:application-id value)) (guard-fail! :guard-application-mismatch))
            (recur (elem row 2))))))
@@ -2365,7 +2365,7 @@
 
 (defn- run-guards! [conn report guards]
  (reduce (fn [_ pred]
-           (let [problems (observing #(if (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
+           (let [problems (observing #(if (ec.lang.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
                                        (BeamLisp.Env/with_native_command_callback! (fn [] (pred report)))
                                        (pred report)))]
             (when-not (nil? problems) (throw (ex-info "transaction refused" {:problems problems})))))
@@ -2453,7 +2453,7 @@
             ; Recorded as an ordinary datom on the tx entity, so it is
             ; queryable, pullable and time-travellable like any other
             ; fact. Nothing special reads it.
-            instant [:db/add tx :db/txInstant (ec.core.time/system-time :millisecond)]
+            instant [:db/add tx :db/txInstant (ec.lang.time/system-time :millisecond)]
             ; `:db/current-tx` in an entity position means THIS
             ; transaction, so a caller can annotate the change itself:
             ; who made it, from which request, under what authority.
@@ -2570,7 +2570,7 @@
         db-before (db conn)
         _ (native-schema-journal-forms! store db-before tx-data)
         tx (next-tx-id store (datom.db/basis-t db-before))
-        instant [:db/add tx :db/txInstant (ec.core.time/system-time :millisecond)]
+        instant [:db/add tx :db/txInstant (ec.lang.time/system-time :millisecond)]
         datoms (datom.tx/realize-fresh tx (conj (datom.tx/expand schema tx-data) instant))]
     ; One atomic commit for every index of every datom, exactly as the
     ; general path does it: a transaction visible in EAVT but not AEVT is a
@@ -2619,14 +2619,14 @@
    between calls; the durable checkpoint resumes on the next query."
   [conn id]
   (let [result (with-canonical-writer conn :rank-advance (fn []
-      (let [started (ec.core.time/monotonic-time :microsecond)
+      (let [started (ec.lang.time/monotonic-time :microsecond)
             _ (Process/put :datom_rank_turn_entities 0)
             database (db conn) s (:store conn)
             before (datom.store/-get s (datom.query.rank-index/header-key id))
             ops (or (datom.query.rank-build/step-ops database id)
                     (datom.query.rank-build/cleanup-ops database id))
             _ (when (seq ops) (datom.store/-commit s ops))
-            elapsed (max 1 (- (ec.core.time/monotonic-time :microsecond) started))
+            elapsed (max 1 (- (ec.lang.time/monotonic-time :microsecond) started))
             header (datom.store/-get s (datom.query.rank-index/header-key id))
             costs (or (Process/get :datom_rank_build_costs) {})
             accumulated (+ (or (get costs id) 0) elapsed)
@@ -2712,17 +2712,17 @@
    {:max-nodes 65536 :max-depth 64 :max-bytes 1048576}) value)
 (defn- migration-canonical-schema! [value]
  (migration-data! value)
- (when-not (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value))
-                (<= (ec.core.map/size value) 512))
+ (when-not (and (ec.lang.types/map? value) (not (ec.lang.collections.map/has-key? :__struct__ value))
+                (<= (ec.lang.collections.map/size value) 512))
   (migration-enrollment-fail! :migration-schema-budget))
  (into {} (map (fn [[ident definition]]
-  (when-not (and (keyword? ident) (ec.core.type/map? definition)
-                 (not (ec.core.map/has-key? :__struct__ definition))
+  (when-not (and (keyword? ident) (ec.lang.types/map? definition)
+                 (not (ec.lang.collections.map/has-key? :__struct__ definition))
                  (= ident (maps/get :db/ident definition nil))
                  (nil? (datom.schema/validate-attr-def definition)))
    (migration-enrollment-fail! :invalid-migration-schema))
   (let [components (or (maps/get :db/tupleAttrs definition nil) [])]
-   (when-not (and (or (vector? components) (ec.core.type/list? components))
+   (when-not (and (or (vector? components) (ec.lang.types/list? components))
                   (<= (count components) 32) (every? keyword? components))
     (migration-enrollment-fail! :invalid-migration-schema))
    [ident {:db/ident ident :db/valueType (maps/get :db/valueType definition nil)
@@ -2733,7 +2733,7 @@
            :db/tupleAttrs (vec components)}])) value)))
 (defn- migration-family! [descriptor]
  (migration-data! descriptor)
- (when-not (and (ec.core.type/map? descriptor) (not (ec.core.map/has-key? :__struct__ descriptor))
+ (when-not (and (ec.lang.types/map? descriptor) (not (ec.lang.collections.map/has-key? :__struct__ descriptor))
                 (= #{:family :schema} (set (keys descriptor)))
                 (string? (:family descriptor))
                 (Regex/match? #"^[a-z][a-z0-9.-]{0,63}$" (:family descriptor)))
@@ -2742,10 +2742,10 @@
 (defn- migration-native-store! [connection]
  ;; Native registry identity is checked separately before protocol dispatch.
  ;; No foreign Store/Enumerable or caller-forged class is accepted here.
- (let [store (:store connection) tag (when (ec.core.type/map? store) (maps/get :__struct__ store nil))
-       info (when (and (ec.core.type/atom? tag) (BeamLisp.AOT/sdk_generated_class? tag))
+ (let [store (:store connection) tag (when (ec.lang.types/map? store) (maps/get :__struct__ store nil))
+       info (when (and (ec.lang.types/atom? tag) (BeamLisp.AOT/sdk_generated_class? tag))
               (BeamLisp.Record/info tag))]
-  (when-not (and (ec.core.type/tuple? info) (= 4 (ec.core.tuple/size info))
+  (when-not (and (ec.lang.types/tuple? info) (= 4 (ec.lang.collections.tuple/size info))
                  (= :record (elem info 0)) (= "datom.store-fjall" (elem info 1))
                  (= "FjallStore" (elem info 2))
                  (string? (maps/get :path store nil)))
@@ -2765,17 +2765,17 @@
   (agent-get (registry)
    (fn [cells]
     (let [cell (maps/get store cells nil)]
-     (when-not (and cell (ec.core.compare/= life (:lifetime cell))
-                    (ec.core.compare/= (maps/get :schema connection nil) (:schema cell))
-                    (ec.core.compare/= (maps/get :basis connection nil) (:basis cell))
-                    (ec.core.compare/= (maps/get :snapshot connection nil) (:snapshot cell)))
+     (when-not (and cell (ec.lang.compare/= life (:lifetime cell))
+                    (ec.lang.compare/= (maps/get :schema connection nil) (:schema cell))
+                    (ec.lang.compare/= (maps/get :basis connection nil) (:basis cell))
+                    (ec.lang.compare/= (maps/get :snapshot connection nil) (:snapshot cell)))
       (migration-enrollment-fail! :stale-migration-enrollment))
      (assoc (->Conn store (:schema cell) (:basis cell) (:writer cell)
                     (:subs cell) (:blobs cell) (:lifetime cell))
              :snapshot (:snapshot cell) :schema-publication (:schema-publication cell)))) 30000)))
 (defn- migration-context! [connection original?]
- (when-not (and (execution/owned?) (ec.core.type/map? connection)
-                (ec.core.compare/= Conn (maps/get :__struct__ connection nil)) (:lifetime connection))
+ (when-not (and (execution/owned?) (ec.lang.types/map? connection)
+                (ec.lang.compare/= Conn (maps/get :__struct__ connection nil)) (:lifetime connection))
   (migration-enrollment-fail! :migration-enrollment-authority-required))
  (let [graph (execution/current) root (migration-root! graph)
        canonical (migration-native-connection! connection)
@@ -2810,8 +2810,8 @@
         next-budget {:rows (- (:rows budget) n) :bytes (- (:bytes budget) bytes)}]
    (when (or (:refused page) (> bytes (:bytes budget))
              (and (not (:end? page))
-                  (or (zero? n) (not (ec.core.type/binary? last))
-                      (and after (not (ec.core.compare/> last after))))))
+                  (or (zero? n) (not (ec.lang.types/binary? last))
+                      (and after (not (ec.lang.compare/> last after))))))
     (migration-enrollment-fail! :migration-schema-budget))
    (migration-data! rows)
    (let [pages (cons (to-list rows) pages)]
@@ -2821,7 +2821,7 @@
  (let [store (migration-native-store! connection)
        native-basis (datom.store/-get store (ec.data.bytes/from-iolist (list 0 116)))
        basis (if (nil? native-basis) 999999 native-basis)]
-  (when-not (and (ec.core.type/integer? basis) (>= basis 999999))
+  (when-not (and (ec.lang.types/integer? basis) (>= basis 999999))
    (migration-enrollment-fail! :invalid-migration-schema))
   (let [view (datom.db/db-value store (datom.schema/empty-schema) basis)
         [idents budget] (migration-range! store (datom.index/key-prefix :aevt :db/ident)
@@ -3003,9 +3003,9 @@
               (migration-policy/check-queue-inventory cells proposed)
               ;; String cache is only a refusal fast path. Native policy remains
               ;; authoritative even if an interrupted cache update is visible.
-              (ec.runtime.invoke/apply :persistent_term :put
+              (ec.lang.functions/apply :persistent_term :put
                (list :datom-migration-policy-roots
-                 (assoc (ec.runtime.invoke/apply :persistent_term :get (list :datom-migration-policy-roots {})) app (:root root))))
+                 (assoc (ec.lang.functions/apply :persistent_term :get (list :datom-migration-policy-roots {})) app (:root root))))
               (tuple {:policy proposed}
                (assoc-in cells [(migration-policy/table-key) app] proposed)))))) 30000)]
      (if-let [prior (:prior admitted)]
@@ -3066,7 +3066,7 @@
        {:ticket ticket :policy (:ticket policy) :owner owner :creator creator :path path
         :family (:family family) :state :issued :required (:frontier policy)})))) 30000)))
 (defn- migration-policy-claim-cell [cells store cell creator custody permit queue-role]
- (let [policy (migration-policy/matching cells creator (when (ec.core.type/map? store) (:path store)))]
+ (let [policy (migration-policy/matching cells creator (when (ec.lang.types/map? store) (:path store)))]
   (if queue-role
    (do
     (when-not (and (= (:owner custody) (:owner queue-role))
@@ -3391,7 +3391,7 @@
                          (and (:lifetime cell) (= :open @(:lifetime cell))
                               (or (= app (get-in cell [:guard-creator :application-id]))
                                   (migration-policy/under-root? root
-                                    (when (ec.core.type/map? store) (maps/get :path store nil))))))
+                                    (when (ec.lang.types/map? store) (maps/get :path store nil))))))
                        (filter migration-policy/registry-cell? cells))))]
        (when-not (and (= expected (select-keys gate identity)) (Process/alive? owner)
                       (Process/alive? custodian) (= resources native-resources))
@@ -3434,7 +3434,7 @@
   Validate every member, then invoke the action exactly once, including when
   there are no business stores. Unknown actions retain the outer reservation."
  [action]
- (when-not (ec.core.type/fn? action 0) (migration-enrollment-fail! :invalid-migration-publication))
+ (when-not (ec.lang.types/fn? action 0) (migration-enrollment-fail! :invalid-migration-publication))
  (let [context (migration-policy-context! true) graph (:graph context) root (:root context)
        all (owned-connections (:application-id graph) (:root root) (vec (vals (:declared root))))
        receipts (mapv guard-association-inventory! all)]
@@ -3460,9 +3460,9 @@
  ;; Cache contains bounded strings only, never Native handles/functions. A
  ;; positive result ALWAYS rechecks actual registry/custody. Unrelated ETS and
  ;; path-backed apps incur no new Agent RPC or policy resources.
- (let [roots (ec.runtime.invoke/apply :persistent_term :get (list :datom-migration-policy-roots {}))
+ (let [roots (ec.lang.functions/apply :persistent_term :get (list :datom-migration-policy-roots {}))
        app (:application-id (execution/current))
-       path (when (ec.core.type/map? store) (maps/get :path store nil))]
+       path (when (ec.lang.types/map? store) (maps/get :path store nil))]
   (or (some? (get-in (execution/current) [:resources :dynamic-store-policy]))
       (contains? roots app) (some #(migration-policy/under-root? % path) (vals roots)))))
 (defn- migration-policy-writer-scope! []
@@ -3486,7 +3486,7 @@
                 (= (:caller scope) (:writer phase)))))))
 (defn- migration-policy-business-row! [cells store]
  (let [cell (get cells store) policy (migration-policy/matching cells (:guard-creator cell)
-                                                             (when (ec.core.type/map? store) (:path store)))]
+                                                             (when (ec.lang.types/map? store) (:path store)))]
   (when (and policy cell (not (contains? (:declared policy) store))
              (not (migration-policy/queue-cell? cells store cell)))
    {:cell cell :policy policy})))
@@ -3620,7 +3620,7 @@
 (defn migration-policy-installed?
  "Read-only optional generation publication preflight. Boolean is not a grant."
  [application]
- (if-not (contains? (ec.runtime.invoke/apply :persistent_term :get (list :datom-migration-policy-roots {})) application) false
+ (if-not (contains? (ec.lang.functions/apply :persistent_term :get (list :datom-migration-policy-roots {})) application) false
   (let [pid (ec.runtime.process/lookup REGISTRY)]
    (if (= :undefined pid) false
     (agent-get pid #(some? (get-in % [(migration-policy/table-key) application])) 30000)))))
@@ -3630,7 +3630,7 @@
   ONLY a validated exact existing reservation; ordinary no-policy apps retain
   existing behavior. No public receipt/Boolean can choose or skip the gate."
  [action]
- (when-not (ec.core.type/fn? action 0) (migration-enrollment-fail! :invalid-migration-publication))
+ (when-not (ec.lang.types/fn? action 0) (migration-enrollment-fail! :invalid-migration-publication))
  (BeamLisp.Env/assert_execution_context!)
  (let [graph (execution/current) declared (get-in graph [:resources :dynamic-store-policy])
        installed (when graph (migration-policy-installed? (:application-id graph)))]
@@ -3716,30 +3716,30 @@
 (defn- native-schema-journal-protected? [store]
  ;; Cache is a refusal fast path only; actual write authority is always the
  ;; private registry window. Ordinary no-policy stores incur no Agent read.
- (contains? (ec.runtime.invoke/apply :persistent_term :get (list :datom-native-schema-journals {})) store))
+ (contains? (ec.lang.functions/apply :persistent_term :get (list :datom-native-schema-journals {})) store))
 (defn- native-schema-journal-forms! [store db forms]
  ;; Run BEFORE tempid/entity/tx allocation. A retractEntity or schema-entity
  ;; rewrite cannot remove/relabel reserved records through another attribute.
  (when (native-schema-journal-protected? store)
  (let [reserved-ident? (fn [ident]
         (or (native-system-journal-attr? ident)
-            (and (ec.core.type/integer? ident) (> ident 0)
+            (and (ec.lang.types/integer? ident) (> ident 0)
                  (some #(native-system-journal-attr? (datom.index/-v %))
                        (datom.db/datoms db :eavt ident :db/ident)))))
        reserved-entity? (fn [entity]
         (let [resolved (cond
                         (and (vector? entity) (= 2 (count entity))) (datom.db/resolve-eid db entity)
-                        (ec.core.type/integer? entity) entity
+                        (ec.lang.types/integer? entity) entity
                         :else nil)]
          (or (reserved-ident? entity)
              (and (vector? entity) (or (reserved-ident? (first entity))
                (and (= :db/ident (first entity)) (reserved-ident? (second entity)))))
-             (and (ec.core.type/integer? resolved) (> resolved 0)
+             (and (ec.lang.types/integer? resolved) (> resolved 0)
                (some #(or (reserved-ident? (datom.index/-a %))
                           (and (= :db/ident (datom.index/-a %)) (reserved-ident? (datom.index/-v %))))
                      (datom.db/datoms db :eavt resolved))))))
        touches? (some (fn [form]
-        (if (ec.core.type/map? form)
+        (if (ec.lang.types/map? form)
          (or (some reserved-ident? (keys form))
              (reserved-ident? (:db/ident form)) (reserved-entity? (:db/id form)))
          (or (reserved-ident? (get form 2))
@@ -3773,10 +3773,10 @@
             (when-not (and cell (= (:lifetime actual) (:lifetime cell)) (= :open @(:lifetime cell))
                            (= (:custody actual) (:creation-custody cell)) (nil? (:native-schema-journal-window cell)))
              (migration-enrollment-fail! :native-schema-journal-write-unconfirmed))
-            (let [cache (ec.runtime.invoke/apply :persistent_term :get (list :datom-native-schema-journals {}))]
+            (let [cache (ec.lang.functions/apply :persistent_term :get (list :datom-native-schema-journals {}))]
              (when (and (not (contains? cache resource)) (>= (count cache) 128))
               (migration-enrollment-fail! :native-schema-journal-capacity))
-             (ec.runtime.invoke/apply :persistent_term :put (list :datom-native-schema-journals (assoc cache resource true))))
+             (ec.lang.functions/apply :persistent_term :put (list :datom-native-schema-journals (assoc cache resource true))))
             (tuple :issued (assoc cells resource
               (assoc cell :native-schema-journal {:lifetime (:lifetime actual) :custody (:custody actual)}
                :native-schema-journal-window {:ticket ticket :owner caller :state :active
@@ -3834,7 +3834,7 @@
  [connection payload]
  (BeamLisp.Env/assert_native_framework_execution!)
  (migration-data! payload)
- (when-not (and (ec.core.type/map? payload) (= 1 (get payload "version"))
+ (when-not (and (ec.lang.types/map? payload) (= 1 (get payload "version"))
                 (contains? #{"prepared" "consumed"} (get payload "state"))
                 (string? (get payload "operation")) (<= 1 (ec.str/byte-size (get payload "operation")) 128)
                 (<= (ec.data.bytes/encoded-size payload) 65536))
@@ -3856,7 +3856,7 @@
  (BeamLisp.Env/assert_native_framework_execution!)
  (migration-data! [scope receipt events])
  (when-not (and (string? scope) (<= 1 (ec.str/byte-size scope) 8192)
-                (ec.core.type/map? receipt) (= 1 (get receipt "version")) (= "startup" (get receipt "kind"))
+                (ec.lang.types/map? receipt) (= 1 (get receipt "version")) (= "startup" (get receipt "kind"))
                 (vector? events) (<= 1 (count events) 8)
                 (<= (ec.data.bytes/encoded-size [scope receipt events]) 65536))
   (migration-enrollment-fail! :invalid-native-initialization-record))
@@ -3887,7 +3887,7 @@
   (when-not (and (vector? forms) (<= 1 (count forms) 2)
                  (<= (ec.data.bytes/encoded-size forms) 1048576)
                  (every? (fn [form]
-                   (and (ec.core.type/map? form) (not (ec.core.map/has-key? :__struct__ form))
+                   (and (ec.lang.types/map? form) (not (ec.lang.collections.map/has-key? :__struct__ form))
                         (every? allowed (keys form)) (contains? #{-1 -2} (:db/id form))
                         (> (count form) 1))) forms))
    (migration-enrollment-fail! :invalid-native-control-record)))
@@ -3929,9 +3929,9 @@
   (when-not (and (= (ec.runtime.process/self) (get-in actual [:custody :owner]))
                  (nil? (get-in actual [:custody :origin])) (nil? (:creator actual))
                  (= :open @(:lifetime actual)) (native-schema-journal-protected? (:resource actual))
-                 (ec.core.type/map? epoch) (= #{:version :basis :nonce :contract} (set (keys epoch)))
+                 (ec.lang.types/map? epoch) (= #{:version :basis :nonce :contract} (set (keys epoch)))
                  (= 2 (:version epoch)) (= NATIVE-GUARD-CONTRACT (:contract epoch))
-                 (ec.core.type/integer? (:basis epoch))
+                 (ec.lang.types/integer? (:basis epoch))
                  (<= FIRST-TX (:basis epoch) (datom.db/basis-t view)))
    (migration-enrollment-fail! :native-journal-provenance-required))
   (native-guard-anchor! c epoch)
@@ -3957,17 +3957,17 @@
 (defn- native-mutation-root! [cells store]
  ;; A claimed path is never the resource identity. Match the real Fjall handle
  ;; against original private registry resources BEFORE considering containment.
- (let [handle (when (ec.core.type/map? store) (maps/get :handle store nil))
+ (let [handle (when (ec.lang.types/map? store) (maps/get :handle store nil))
        encoded (when handle (ec.data.bytes/term-encode handle))
        _ (when (and encoded (some #(contains? (:resources (second %)) encoded)
                                   (get cells NATIVE-MUTATION-RETIRED {})))
            (migration-enrollment-fail! :native-command-retired-resource))
        actual (filterv (fn [[resource cell]]
                         (and handle (migration-policy/registry-cell? [resource cell])
-                             (ec.core.type/map? resource) (= handle (maps/get :handle resource nil)))) cells)
+                             (ec.lang.types/map? resource) (= handle (maps/get :handle resource nil)))) cells)
        canonical-paths (mapv (fn [[resource _]] (maps/get :path resource nil)) actual)
-       tag (when (ec.core.type/map? store) (maps/get :__struct__ store nil))
-       fjall? (or handle (and (ec.core.type/atom? tag)
+       tag (when (ec.lang.types/map? store) (maps/get :__struct__ store nil))
+       fjall? (or handle (and (ec.lang.types/atom? tag)
                             (= (BeamLisp.Record/info tag)
                                (tuple :record "datom.store-fjall" "FjallStore" (list :handle :path)))))
        path (when fjall? (maps/get :path store nil))
@@ -4002,7 +4002,7 @@
                         [:native_command_retirement_blocker! 1]
                         [:assert_native_command_callback_inactive! 0]
                         [:retire_native_command! 1] [:assert_native_command_retirement_context! 1]]]
-  (when-not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env name arity)
+  (when-not (ec.lang.functions/exported? :Elixir.BeamLisp.Env name arity)
    (migration-enrollment-fail! :native-canonical-mutation-contract-required)))
  (let [actual (creation-evidence! connection)
        owner (ec.runtime.process/self)
@@ -4077,7 +4077,7 @@
       (let [observed (BeamLisp.Env/assert_native_command_context! context)
             boundary (:boundary observed)]
        (when-not (and (= owner (:caller observed)) (= (:credential root) (:credential observed))
-                      (ec.runtime.process/ref? boundary) (ec.core.type/integer? (:source-depth observed)))
+                      (ec.runtime.process/ref? boundary) (ec.lang.types/integer? (:source-depth observed)))
         (migration-enrollment-fail! :native-command-boundary-required))
        (agent-get-and-update (registry)
         (fn [cells]
@@ -4149,17 +4149,17 @@
  (BeamLisp.CompilerData/check_first_order! arguments {:max-nodes 131072 :max-depth 16 :max-bytes 16777216})
  (when-not
   (case op
-   :fjall-put (and (= 2 (count arguments)) (every? ec.core.type/binary? arguments))
-   :fjall-delete (and (= 1 (count arguments)) (ec.core.type/binary? (first arguments)))
-   :fjall-cas (and (= 3 (count arguments)) (ec.core.type/binary? (get arguments 0))
-                  (or (nil? (get arguments 1)) (ec.core.type/binary? (get arguments 1)))
-                  (ec.core.type/binary? (get arguments 2)))
+   :fjall-put (and (= 2 (count arguments)) (every? ec.lang.types/binary? arguments))
+   :fjall-delete (and (= 1 (count arguments)) (ec.lang.types/binary? (first arguments)))
+   :fjall-cas (and (= 3 (count arguments)) (ec.lang.types/binary? (get arguments 0))
+                  (or (nil? (get arguments 1)) (ec.lang.types/binary? (get arguments 1)))
+                  (ec.lang.types/binary? (get arguments 2)))
    :fjall-commit (and (= 1 (count arguments)) (vector? (first arguments))
                      (every? (fn [entry]
                        (or (and (= :put (first entry)) (= 3 (count entry))
-                                (every? ec.core.type/binary? (rest entry)))
+                                (every? ec.lang.types/binary? (rest entry)))
                            (and (= :delete (first entry)) (= 2 (count entry))
-                                (ec.core.type/binary? (get entry 1))))) (first arguments)))
+                                (ec.lang.types/binary? (get entry 1))))) (first arguments)))
    :fjall-sync (empty? arguments)
    false)
   (migration-enrollment-fail! :native-command-encoded-effect-invalid))
@@ -4203,7 +4203,7 @@
         (fn [cells]
          (let [matches (filterv (fn [[store cell]]
                           (and (migration-policy/registry-cell? [store cell])
-                               (= (:path payload) (when (ec.core.type/map? store) (:path store))))) cells)
+                               (= (:path payload) (when (ec.lang.types/map? store) (:path store))))) cells)
                _ (when-not (= 1 (count matches)) (migration-enrollment-fail! :native-command-resource-ambiguous))
                [store _] (first matches) root (native-mutation-root! cells store)
                cell (native-mutation-cell! cells store root (:caller observed)) turn (last (:native-canonical-turns cell))
@@ -4289,9 +4289,9 @@
         (= :enoent (elem found 1)) nil
         :else (migration-enrollment-fail! :native-guard-receipt-io-refused))))
 (defn- native-guard-epoch! [epoch]
- (when-not (and (ec.core.type/map? epoch) (= #{:version :basis :nonce :contract} (set (keys epoch)))
+ (when-not (and (ec.lang.types/map? epoch) (= #{:version :basis :nonce :contract} (set (keys epoch)))
                 (= 2 (:version epoch)) (= NATIVE-GUARD-CONTRACT (:contract epoch))
-                (ec.core.type/integer? (:basis epoch)) (<= FIRST-TX (:basis epoch))
+                (ec.lang.types/integer? (:basis epoch)) (<= FIRST-TX (:basis epoch))
                 (string? (:nonce epoch)) (Regex/match? #"^[a-f0-9]{64}$" (:nonce epoch)))
   (migration-enrollment-fail! :native-guard-epoch-invalid)) epoch)
 (defn- native-guard-anchor! [connection epoch]
@@ -4315,7 +4315,7 @@
                               (set (keys receipt)))
                            (= 1 (get receipt "version")) (= NATIVE-GUARD-CONTRACT (get receipt "contract"))
                            (= (:root root) (get receipt "root")) (= (:path root) (get receipt "journal"))
-                           (ec.core.type/integer? (get receipt "basis")) (<= FIRST-TX (get receipt "basis"))
+                           (ec.lang.types/integer? (get receipt "basis")) (<= FIRST-TX (get receipt "basis"))
                            (string? (get receipt "nonce")) (Regex/match? #"^[a-f0-9]{64}$" (get receipt "nonce"))
                            (string? (get receipt "schemaDigest"))
                            (Regex/match? #"^[a-f0-9]{64}$" (get receipt "schemaDigest")))
@@ -4431,7 +4431,7 @@
                       (migration-enrollment-fail! :native-command-cell-custody-required))
                      (keep (fn [field]
                        (let [target (get cell field)]
-                        (when (and (ec.core.type/map? target)
+                        (when (and (ec.lang.types/map? target)
                                    (= :Elixir.BeamLisp.Atom (maps/get :__struct__ target nil)))
                          {:atom target :field field :resource resource :lifetime (:lifetime cell)
                           :custody (:creation-custody cell)}))) NATIVE-CRITICAL-CELL-FIELDS)) resources))
@@ -4468,7 +4468,7 @@
        root (agent-get (registry) #(native-mutation-root! % (:store ready)) 30000)]
   (when root (BeamLisp.Env/refresh_native_command_cells! (:credential root))) ready))
 (defn- native-canonical-connection! [connection]
- (let [store (when (ec.core.type/map? connection) (maps/get :store connection nil))
+ (let [store (when (ec.lang.types/map? connection) (maps/get :store connection nil))
        root (agent-get (registry) #(native-mutation-root! % store) 30000)]
   (when root
    ;; Check at the sending caller before writer handoff, including generic
@@ -4476,7 +4476,7 @@
    ;; not disappear merely by queuing work to another SDK writer PID.
    (BeamLisp.Env/assert_native_command_callback_inactive!)
    (let [cell (agent-get (registry) #(get % store) 30000)
-         exact? (and (ec.core.type/map? connection)
+         exact? (and (ec.lang.types/map? connection)
                      (= Conn (maps/get :__struct__ connection nil))
                      (= (set (keys connection))
                         #{:__struct__ :store :schema :basis :writer :subs :blobs :lifetime :snapshot :schema-publication})
@@ -4492,13 +4492,13 @@
                      (= true (:prospective-schema connection)) (nil? (:snapshot connection))
                      (every? #(= (get connection %) (get cell %))
                        [:basis :writer :subs :blobs :lifetime :schema-publication])
-                     (ec.core.type/map? (:schema connection))
+                     (ec.lang.types/map? (:schema connection))
                      (= :Elixir.BeamLisp.Atom (maps/get :__struct__ (:schema connection) nil))
                      (= @(:schema-publication cell) @(:schema connection)))
        (migration-enrollment-fail! :native-command-original-connection-required))))))) connection)
 
 (defn- native-connection-exposure! [connection]
- (when (and (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :source_execution_observation! 0)
+ (when (and (ec.lang.functions/exported? :Elixir.BeamLisp.Env :source_execution_observation! 0)
             (> (:source-depth (BeamLisp.Env/source_execution_observation!)) 0))
   (let [root (agent-get (registry) #(native-mutation-root! % (:store connection)) 30000)]
    (when root
@@ -4529,10 +4529,10 @@
   (when-not (some #(= (:resource root) (first %)) members)
    (migration-enrollment-fail! :native-command-original-root-connection-required))
   (doseq [[resource cell] members]
-   (let [blob (:blobs cell) tag (when (ec.core.type/map? blob) (:__struct__ blob))]
+   (let [blob (:blobs cell) tag (when (ec.lang.types/map? blob) (:__struct__ blob))]
     ;; The supported fixed cleanup is the ordinary durable SDK blob tier.
     ;; Never dispatch a caller/custom Blob Closeable after a privileged sync.
-    (when-not (and (ec.core.type/atom? tag) (BeamLisp.AOT/sdk_generated_class? tag)
+    (when-not (and (ec.lang.types/atom? tag) (BeamLisp.AOT/sdk_generated_class? tag)
                    (= (BeamLisp.Record/info tag)
                       (tuple :record "datom.blob-fs" "BlobFs" (list :dir :ephemeral?)))
                    (= false (:ephemeral? blob)) (= (str (:path resource) ".blobs") (:dir blob)))
@@ -4632,7 +4632,7 @@
                         :lifetime-id (BeamLisp.LazyMemo/id (:cell (:lifetime root)))
                         :application-id (:application-id root) :root (:root root)
                         :resources resources}))]
-        (ec.runtime.invoke/apply :persistent_term :put
+        (ec.lang.functions/apply :persistent_term :put
          (list :datom-migration-policy-roots (into {} (map (fn [[app policy]] [app (:root policy)]) policies))))
         (tuple {:state :closed :root (native-mutation-root-id root)} next)))) 30000)))))
 (defn- native-command-close-sync! [connection]
@@ -4641,7 +4641,7 @@
   (when root
    (with-canonical-writer connection :transact #(datom.store/sync! (:store connection))) true)))
 (defn- native-command-close-root! [connection]
- (let [store (when (ec.core.type/map? connection) (:store connection))
+ (let [store (when (ec.lang.types/map? connection) (:store connection))
        encoded (when (:handle store) (ec.data.bytes/term-encode (:handle store)))
        retired (when encoded (agent-get (registry) #(get-in % [NATIVE-MUTATION-RETIRED encoded]) 30000))]
   (if retired

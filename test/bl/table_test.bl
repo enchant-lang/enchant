@@ -17,13 +17,13 @@
 
 (defn- drop! [nm]
   (let [t (proc/tid nm)]
-    (when (some? t) (ec.runtime.invoke/apply :ets :delete (list t)))))
+    (when (some? t) (ec.lang.functions/apply :ets :delete (list t)))))
 
 ;; `:ets.lookup` answers a LIST OF TUPLES, so comparing against a vector-of-vector
 ;; fails on the container rather than the content. Read the single value instead.
 (defn- the-value [nm k]
-  (ec.runtime.invoke/apply :ec.core.tuple :element-at-1
-                (list 2 (first (ec.runtime.invoke/apply :ets :lookup (list nm k))))))
+  (ec.lang.functions/apply :ec.lang.collections.tuple :element-at-1
+                (list 2 (first (ec.lang.functions/apply :ets :lookup (list nm k))))))
 
 ;; ── rule 1: a caller never owns the table ───────────────────────────────
 
@@ -51,7 +51,7 @@
 (deftest the-table-is-born-heired
   (drop! :t-heired)
   (proc/hold :t-heired {:type :set :options [:public :named_table]})
-  (let [h (ec.runtime.invoke/apply :ets :info (list (proc/tid :t-heired) :heir))]
+  (let [h (ec.lang.functions/apply :ets :info (list (proc/tid :t-heired) :heir))]
     ;; `:ets.info(t, :heir)` answers the heir pid, or `:none` when there is no
     ;; heir at all — and `:none` is the state that lets a table vanish with its
     ;; owner through the one-line bug this whole namespace exists to prevent
@@ -62,7 +62,7 @@
 (deftest the-store-outlives-its-keeper
   (drop! :t-survive)
   (proc/hold :t-survive {:type :set :options [:public :named_table]})
-  (ec.runtime.invoke/apply :ets :insert (list :t-survive (tuple :k :written-before-the-crash)))
+  (ec.lang.functions/apply :ets :insert (list :t-survive (tuple :k :written-before-the-crash)))
   (let [heir (Process/whereis :bl-table-heir)
         keeper (proc/owner :t-survive)]
     (ec.runtime.process/exit keeper :kill)
@@ -89,7 +89,7 @@
   ;; holding a table it already handed on would make a SECOND keeper's reclaim
   ;; fail, and the failure would look like a missing table rather than a stale map
   (is (= :nothing
-         (ec.runtime.invoke/apply :gen_server :call
+         (ec.lang.functions/apply :gen_server :call
                        (list :bl-table-heir [:give-to :t-release (ec.runtime.process/self)])))
       "a second ask finds nothing to give — the map does not go stale")
   (drop! :t-release))
@@ -99,8 +99,8 @@
 (deftest a-transiently-created-table-is-refused-loudly
   (drop! :t-squat)
   ;; the shape of the original bug: a caller creates the table itself
-  (ec.runtime.invoke/apply :ets :new (list :t-squat (to-list [:set :public :named_table])))
-  (is (= (ec.runtime.process/self) (ec.runtime.invoke/apply :ets :info (list :t-squat :owner)))
+  (ec.lang.functions/apply :ets :new (list :t-squat (to-list [:set :public :named_table])))
+  (is (= (ec.runtime.process/self) (ec.lang.functions/apply :ets :info (list :t-squat :owner)))
       "this process owns it, so it would die with this test")
   ;; `hold` cannot adopt it (the heir is not holding anything to hand over) and
   ;; must NOT pretend otherwise: a store whose protector is a process that is

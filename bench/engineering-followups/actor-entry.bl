@@ -4,7 +4,7 @@
 (ns bench.engineering-followups.actor-entry
  (:require [reload.generation :as generation] [bl.json :as json]))
 (defn- fail! [kind] (throw (ex-info "Actor entry benchmark refused" {:kind kind})))
-(defn- now [] (ec.core.time/monotonic-time :microsecond))
+(defn- now [] (ec.lang.time/monotonic-time :microsecond))
 (defn- sha [value]
  (Base/encode16 (crypto/hash :sha256 value) (list (tuple :case :lower))))
 (defn- native-identity []
@@ -15,8 +15,8 @@
    :compiler-key-bytes-hex (Base/encode16 key (list (tuple :case :lower)))
    :seed-manifest-sha256 (sha (File/read! (str root "/priv/bootstrap/seed/manifest.term")))
    :host-module-md5 (into {} (map (fn [module]
-       [(ec.data.convert/atom-to-string module :utf8)
-        (Base/encode16 (ec.runtime.invoke/apply module :module_info (list :md5)) (list (tuple :case :lower)))])
+       [(ec.data.codec/atom-to-string module :utf8)
+        (Base/encode16 (ec.lang.functions/apply module :module_info (list :md5)) (list (tuple :case :lower)))])
      [:Elixir.BeamLisp.Env :Elixir.BeamLisp.Server :Elixir.BeamLisp.Compiler :Elixir.BeamLisp.AOTCache]))}))
 (defn- echo-source []
  "(ns actor.benchmark)

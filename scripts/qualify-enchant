@@ -11,7 +11,7 @@ cd "$tmp"
 "$ec" --version
 test "$("$ec" eval '(+ 40 2)')" = 42
 "$ec" help --json | python3 -c 'import json,sys; assert {"fix","migrate","ask"} <= {c["name"] for c in json.load(sys.stdin)["commands"]}'
-"$ec" eval "(do (require '[ec.code.smell :as s]) (assert (= \"(if-not p a b)\" (s/fix-source \"(if (not p) a b)\"))))"
+"$ec" eval "(do (require '[ec.dev.source.smell :as s]) (assert (= \"(if-not p a b)\" (s/fix-source \"(if (not p) a b)\"))))"
 cat > sample.ec <<'EC'
 (ns example (:require [deodorant :as s]))
 (assert (= "(if-not p a b)" (:source (s/fix-source (s/all-rules) "(if (not p) a b)"))))
@@ -20,6 +20,6 @@ EC
 "$ec" migrate --to native-v1 --check sample.ec
 grep -F 's/fix-forms-source' sample.ec
 "$ec" run sample.ec
-"$ec" ask doc ec.code.smell/fix-source --json | python3 -c 'import json,sys; assert "ec.code.smell/fix-source" in str(json.load(sys.stdin))'
+"$ec" ask doc ec.dev.source.smell/fix-source --json | python3 -c 'import json,sys; assert "ec.dev.source.smell/fix-source" in str(json.load(sys.stdin))'
 "$ec" gate --json sample.ec
 "$ec" dev boot-core "$prefix/share/enchant-native/priv/boot/core.bl"

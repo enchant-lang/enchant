@@ -18,7 +18,7 @@
 
 (defn- outcome [lazy]
   (try [:ok (BeamLisp.LazySeq/force lazy)]
-       (catch BeamLisp.LazySeq.ForceError e [:force-error (ec.core.map/lookup :reason e)])
+       (catch BeamLisp.LazySeq.ForceError e [:force-error (ec.lang.collections.map/lookup :reason e)])
        (catch e [:error (Elixir.Exception/message e)])))
 
 (defn- blocked-on
@@ -27,7 +27,7 @@
   (loop [n 0]
     (let [info (ec.runtime.process/info pid (tuple :dictionary :bl_lazy_waits_on))]
       (cond
-        (and (ec.core.type/tuple? info) (= owner (ec.core.tuple/element-at-1 2 info))) true
+        (and (ec.lang.types/tuple? info) (= owner (ec.lang.collections.tuple/element-at-1 2 info))) true
         (> n 1000) false
         :else (do (Process/sleep 2) (recur (inc n)))))))
 
@@ -36,7 +36,7 @@
   [parent runs result]
   (BeamLisp.LazySeq/new
     (fn []
-      (ec.runtime.invoke/apply :counters :add (list runs 1 1))
+      (ec.lang.functions/apply :counters :add (list runs 1 1))
       (ec.runtime.process/send parent (tuple :owner-running (ec.runtime.process/self)))
       (receive :go (result) (after 5000 :timeout)))))
 
@@ -51,7 +51,7 @@
 
 (deftest a-waiter-gets-the-value-of-a-parked-owner
   (let [parent (ec.runtime.process/self)
-        runs (ec.runtime.invoke/apply :counters :new (list 1 ()))
+        runs (ec.lang.functions/apply :counters :new (list 1 ()))
         l (parked-owner parent runs (fn [] :shared))
         owner (reply-task parent :owner l)
         _ (receive [:owner-running pid] pid (after 5000 nil))
@@ -60,7 +60,7 @@
     (ec.runtime.process/send owner :go)
     (is (= [[:ok :shared] :undefined] (reply :owner)))
     (is (= [[:ok :shared] :undefined] (reply :waiter)) "the waiter gets the owner's value")
-    (is (= 1 (ec.runtime.invoke/apply :counters :get (list runs 1))) "the thunk ran once")
+    (is (= 1 (ec.lang.functions/apply :counters :get (list runs 1))) "the thunk ran once")
     (is (= [:ok :shared] (outcome l)))))
 
 (deftest two-processes-forcing-each-other-raise-the-cycle
@@ -85,10 +85,10 @@
 
 (deftest a-waiter-replays-the-failure-of-a-crashing-owner
   (let [parent (ec.runtime.process/self)
-        runs (ec.runtime.invoke/apply :counters :new (list 1 ()))
+        runs (ec.lang.functions/apply :counters :new (list 1 ()))
         l (parked-owner parent runs
-            (fn [] (if (= 1 (ec.runtime.invoke/apply :counters :get (list runs 1)))
-                     (ec.core.condition/error (Elixir.RuntimeError/exception "owner crashed"))
+            (fn [] (if (= 1 (ec.lang.functions/apply :counters :get (list runs 1)))
+                     (ec.lang.conditions/error (Elixir.RuntimeError/exception "owner crashed"))
                      :recovered)))
         owner (reply-task parent :owner l)
         _ (receive [:owner-running pid] pid (after 5000 nil))
@@ -98,14 +98,14 @@
     (is (= [[:error "owner crashed"] :undefined] (reply :owner)))
     (is (= [[:error "owner crashed"] :undefined] (reply :waiter))
         "the waiter gets the owner's error, not a hang")
-    (is (= 1 (ec.runtime.invoke/apply :counters :get (list runs 1))))
+    (is (= 1 (ec.lang.functions/apply :counters :get (list runs 1))))
     (let [retry (reply-task parent :retry l)]
       (receive [:owner-running pid] (ec.runtime.process/send pid :go) (after 5000 nil))
       (is (= [[:ok :recovered] :undefined] (reply :retry)) "a failure is retryable"))))
 
 (deftest a-waiter-learns-that-a-killed-owner-is-gone
   (let [parent (ec.runtime.process/self)
-        runs (ec.runtime.invoke/apply :counters :new (list 1 ()))
+        runs (ec.lang.functions/apply :counters :new (list 1 ()))
         l (parked-owner parent runs (fn [] :never))
         owner (reply-task parent :owner l)
         _ (receive [:owner-running pid] pid (after 5000 nil))
@@ -114,8 +114,8 @@
     (ec.runtime.process/exit owner :kill)
     (let [[r left] (reply :waiter)]
       (is (= :force-error (first r)))
-      (is (= :force_owner_lost (ec.core.tuple/element-at-1 1 (second r))))
-      (is (= owner (ec.core.tuple/element-at-1 2 (second r))))
+      (is (= :force_owner_lost (ec.lang.collections.tuple/element-at-1 1 (second r))))
+      (is (= owner (ec.lang.collections.tuple/element-at-1 2 (second r))))
       (is (= :undefined left)))
-    (is (= :force_owner_lost (ec.core.tuple/element-at-1 1 (second (outcome l))))
+    (is (= :force_owner_lost (ec.lang.collections.tuple/element-at-1 1 (second (outcome l))))
         "the lost attempt is terminal")))

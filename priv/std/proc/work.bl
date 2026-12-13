@@ -3,7 +3,7 @@
 ; that performs accepted shared effects belongs to proc.admission/queue instead.
 (ns proc.work (:require [proc.server] [proc.callback :as callback]
  [vm.scope :as scope] [vm.owner :as owner] [runtime.observation :as observation]))
-(defn- now [] (ec.core.time/monotonic-time :millisecond))
+(defn- now [] (ec.lang.time/monotonic-time :millisecond))
 (defn- trim [state]
  (assoc state :jobs (into {} (map (fn [j] [(:id j) j])
   (observation/retain-history (sort-by (fn [j] (- (:ordinal j))) (vals (:jobs state))) (:history state))))))

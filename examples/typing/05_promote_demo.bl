@@ -7,14 +7,14 @@
 ; guesses.
 
 (ns typed-promote-demo
-  (:require [ec.code.smell] [typed] [promote]))
+  (:require [ec.dev.source.smell] [typed] [promote]))
 
 (println "── MVP-E: type-discharged smell promotion ──")
 
 ; The solver-derived assumption, declared: MVP-C's prove-equiv answered
 ; SAT with countermodel tag_x = :string for (= x 0) → (zero? x), i.e.
 ; the rule is sound exactly when x : number. That assumption is data:
-(ec.code.smell/defsmell eq-zero→zero? :idiomatic (= ?x 0) => (zero? ?x) :needs '{?x int})
+(ec.dev.source.smell/defsmell eq-zero→zero? :idiomatic (= ?x 0) => (zero? ?x) :needs '{?x int})
 
 (def src
   "(ns m)

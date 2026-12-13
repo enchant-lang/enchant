@@ -4,7 +4,7 @@
            [formal.query :as q] [runtime.activity :as activity] [oracle]))
 
 (defn- constructors [action]
- (let [module (elem (ec.runtime.invoke/function-info t/app :module) 1)
+ (let [module (elem (ec.lang.functions/function-info t/app :module) 1)
        patterns (mapv (fn [[name arity]] [name (tuple module name arity)])
                      [[:app 4] [:literal 2] [:variable 2] [:bound 2] [:rational 2]])]
   (doseq [[_ pattern] patterns]
@@ -46,7 +46,7 @@
      (is (= {:app 1 :literal 1 :variable 0 :bound 0 :rational 0} (:calls numeric))))))))
 
 (defn- counted [action]
- (let [module (elem (ec.runtime.invoke/function-info t/rational :module) 1) pattern (tuple module :rational 2)]
+ (let [module (elem (ec.lang.functions/function-info t/rational :module) 1) pattern (tuple module :rational 2)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (action) calls (elem (erlang/trace_info pattern :call_count) 1)]
@@ -151,7 +151,7 @@
       (reset! held point)
       (is (= false ((:resolve point) (:root data))))
       (is (= :valid (:status ((:check-bindings point) ids))))
-      (is (thrown? ((:check-bindings point) [(ec.core.number/float (first ids))])))
+      (is (thrown? ((:check-bindings point) [(ec.lang.numbers/float (first ids))])))
       (ec.runtime.process/start
        (fn [] (ec.runtime.process/send parent
                 [:admission-foreign

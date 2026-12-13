@@ -11,8 +11,8 @@
 ;                   app can always go past what the vocabulary anticipated.
 
 (ns ui.box.test
-  (:require [ui.box :as b]
-            [ui.token :as t]))
+  (:require [ui.layout :as b]
+            [ui.design.tokens :as t]))
 
 ;; a render helper: fresh sheet, return [class-attr collected-css]
 (defn- render [node]

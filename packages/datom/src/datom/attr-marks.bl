@@ -8,7 +8,7 @@
 (defn merge-marks [current incoming]
   (reduce (fn [m e]
             (let [a (get e 0) tx (get e 1) known (get m a)]
-              (if (and (ec.core.type/integer? tx) (<= 0 tx)
+              (if (and (ec.lang.types/integer? tx) (<= 0 tx)
                        (or (nil? known) (> tx known)))
                 (assoc m a tx) m)))
           current (into [] incoming)))

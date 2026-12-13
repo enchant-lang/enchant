@@ -29,7 +29,7 @@
  (loop [candidates (BeamLisp.Env/candidates namespace binding)]
   (when (seq candidates)
    (let [pair (first candidates) value (BeamLisp.Env/lookup pair)]
-    (if (and (ec.core.type/tuple? value) (= :ok (elem value 0)))
+    (if (and (ec.lang.types/tuple? value) (= :ok (elem value 0)))
      [(elem pair 0) (elem pair 1)]
      (recur (rest candidates)))))))
 (deftest actual-compiler-namespace-definitions-preserve-clause-construction
@@ -68,7 +68,7 @@
        values (reduce
                 (fn [values form]
                  (let [node (BeamLisp.AOT/unmeta form)]
-                  (if (and (ec.core.type/tuple? node) (= :list (elem node 0))
+                  (if (and (ec.lang.types/tuple? node) (= :list (elem node 0))
                            (= (tuple :symbol "def") (first (elem node 1))))
                    (BeamLisp.AOT/capture_value_def values form namespace) values))) {} forms)]
   (into {} (map (fn [entry]
@@ -181,7 +181,7 @@
                                {:op :lit :val names})}]
   (is (= :new-atom-budget
          (refusal-detail {:op :remote :mod :Elixir.BeamLisp.Ns.Core :fun :to-list :args (list expression)})))
-  (is (= true (ec.core.type/atom? (String/to_existing_atom (nth names 63)))))
+  (is (= true (ec.lang.types/atom? (String/to_existing_atom (nth names 63)))))
   (is (= :absent (try (String/to_existing_atom (nth names 64)) :present
                        (catch Elixir.ArgumentError _ :absent))))
   (is (= :known
@@ -269,20 +269,20 @@
          function [:first :rest :next :seq :count :empty?]]
   ;; Exact Erlang equality also catches Vector->list coercion that Clojure's
   ;; sequential equality would hide, including seq's borrowed Vector identity.
-  (is (ec.core.compare/=
-       (sequence-result #(ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Rt function (list value)))
+  (is (ec.lang.compare/=
+       (sequence-result #(ec.lang.functions/apply :Elixir.BeamLisp.Ns.Rt function (list value)))
        (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt function (list value))))))
  (doseq [value [nil (list) (list 1) (list 1 2) [] [1 2]
                 {:a 1 :b 2} #{1 2} "é🙂"]
          function [:second :last]]
-  (is (ec.core.compare/=
-       (sequence-result #(ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Core function (list value)))
+  (is (ec.lang.compare/=
+       (sequence-result #(ec.lang.functions/apply :Elixir.BeamLisp.Ns.Core function (list value)))
        (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Core function (list value)))))))
 
 (deftest eager-take-and-both-drop-abis-preserve-negative-zero-and-positive-counts
  (doseq [value [nil (list) (list 1 2) [] [1 2] {:a 1 :b 2} #{1 2} "é🙂"]
          n [-2 0 1 4]]
-  (is (ec.core.compare/=
+  (is (ec.lang.compare/=
        (sequence-result #(BeamLisp.Ns.Rt/take n value))
        (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt :take (list n value)))))
   (if (and (map? value) (not (set? value)) (= 1 n))
@@ -295,12 +295,12 @@
     (is (= :native-tuple
            (try (machine-sequence-call :Elixir.BeamLisp.Ns.Rt :drop (list value n)) nil
                 (catch error (:reason (ex-data error))))))
-    (is (ec.core.type/tuple? (first (BeamLisp.Ns.Rt/drop_clj n value)))))
+    (is (ec.lang.types/tuple? (first (BeamLisp.Ns.Rt/drop_clj n value)))))
    (do
-    (is (ec.core.compare/=
+    (is (ec.lang.compare/=
          (sequence-result #(BeamLisp.Ns.Rt/drop_clj n value))
          (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt :drop_clj (list n value)))))
-    (is (ec.core.compare/=
+    (is (ec.lang.compare/=
          (sequence-result #(BeamLisp.Ns.Rt/drop value n))
          (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt :drop (list value n)))))))))
 
@@ -329,23 +329,23 @@
 (deftest list-star-preserves-the-real-variadic-rest-argument-abi
  (doseq [head [nil (list 1 2) [1 2] {:a 1} #{1 2} "é🙂" 17]
          tail [(list) (list nil) (list (list 2 3)) (list [2 3]) (list :middle [2 3])]]
-  (is (ec.core.compare/=
+  (is (ec.lang.compare/=
        (sequence-result #(BeamLisp.Ns.Rt/list_star head tail))
        (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt :list_star (list head tail))))))
  (is (= nil (machine-sequence-call :Elixir.BeamLisp.Ns.Rt :list_star_0 (list)))))
 
 (deftest form-metadata-adapters-preserve-exact-values-and-authored-metadata
  (doseq [form [nil 'item (list 'call 1) [1 2] {:a 1} #{1 2} "text" 17]]
-  (is (ec.core.compare/= (BeamLisp.FormMeta/meta form)
+  (is (ec.lang.compare/= (BeamLisp.FormMeta/meta form)
          (machine-sequence-call :Elixir.BeamLisp.FormMeta :meta (list form))))
   (doseq [metadata [nil {:private true :tag 'item}]]
    (let [node {:op :remote :mod :Elixir.BeamLisp.FormMeta :fun :with_meta
                :args (list {:op :lit :val form} {:op :lit :val metadata})}
          reference (BeamLisp.FormMeta/with_meta form metadata)]
-    (is (ec.core.compare/= reference (BeamLisp.AOT/interpret_constructor! node {} {})))
+    (is (ec.lang.compare/= reference (BeamLisp.AOT/interpret_constructor! node {} {})))
     ;; Canonical passive form metadata preserves both the payload and authored
     ;; fields. Arbitrary native tuples and executable captures remain refused.
-    (is (ec.core.compare/= (BeamLisp.FormMeta/meta reference)
+    (is (ec.lang.compare/= (BeamLisp.FormMeta/meta reference)
           (BeamLisp.AOT/interpret_constructor!
            {:op :remote :mod :Elixir.BeamLisp.FormMeta :fun :meta :args (list node)} {} {})))))))
 
@@ -355,7 +355,7 @@
                   (list {:pats (list {:pop :pvar :name "prior"}) :guard nil
                          :body {:op :map :pairs (list (list {:op :lit :val :prior}
                                                            {:op :var :name "prior"}))}})}]
-   (is (ec.core.compare/= (BeamLisp.FormMeta/meta
+   (is (ec.lang.compare/= (BeamLisp.FormMeta/meta
                     (BeamLisp.FormMeta/vary_meta form (fn [prior] {:prior prior})))
           (BeamLisp.AOT/interpret_constructor!
            {:op :remote :mod :Elixir.BeamLisp.FormMeta :fun :meta
@@ -397,34 +397,34 @@
 (deftest closed-numeric-predicates-match-the-selected-native-runtime
  (doseq [function [:even? :odd? :zero? :pos? :neg? :number? :float?]
          value [-3 -2 0 1 2 1.5 nil "x" :keyword [] {}]]
-  (is (ec.core.compare/=
-       (sequence-result #(ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Rt function (list value)))
+  (is (ec.lang.compare/=
+       (sequence-result #(ec.lang.functions/apply :Elixir.BeamLisp.Ns.Rt function (list value)))
        (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt function (list value)))))))
 
 (defn- hygienic-symbol? [value prefix]
- (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :symbol (elem value 0))
+ (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value)) (= :symbol (elem value 0))
       (string? (elem value 1)) (String/starts_with? (elem value 1) (str prefix "__"))
       (String/ends_with? (elem value 1) "__auto")
       (let [name (elem value 1) offset (+ 2 (String/length prefix))
             digits (String/slice name offset (- (String/length name) offset 6))
             parsed (Integer/parse digits)]
-       (and (ec.core.type/tuple? parsed) (> (elem parsed 0) 0) (= "" (elem parsed 1))))))
+       (and (ec.lang.types/tuple? parsed) (> (elem parsed 0) 0) (= "" (elem parsed 1))))))
 
 (deftest gensym-retains-runtime-prefix-semantics-and-global-hygiene
  (doseq [prefix ["" "macro" :macro nil]]
-  (let [text (if (string? prefix) prefix (ec.data.convert/atom-to-string prefix :utf8))
+  (let [text (if (string? prefix) prefix (ec.data.codec/atom-to-string prefix :utf8))
         reference (BeamLisp.Ns.Rt/gensym prefix)
         actual (machine-sequence-call :Elixir.BeamLisp.Ns.Rt :gensym (list prefix))]
    (is (hygienic-symbol? reference text))
    (is (hygienic-symbol? actual text))
-   (is (not (ec.core.compare/= reference actual)))))
+   (is (not (ec.lang.compare/= reference actual)))))
  (let [first (machine-sequence-call :Elixir.BeamLisp.Ns.Rt :gensym (list))
        second (machine-sequence-call :Elixir.BeamLisp.Ns.Rt :gensym (list))]
   (is (and (hygienic-symbol? first "G") (hygienic-symbol? second "G")))
   ;; Separate interpretation frames must not reset a local name counter.
-  (is (not (ec.core.compare/= first second))))
+  (is (not (ec.lang.compare/= first second))))
  (doseq [prefix [17 [] {} 'item]]
-  (is (ec.core.compare/=
+  (is (ec.lang.compare/=
        (sequence-result #(BeamLisp.Ns.Rt/gensym prefix))
        (sequence-result #(machine-sequence-call :Elixir.BeamLisp.Ns.Rt :gensym (list prefix)))))))
 
@@ -462,10 +462,10 @@
 
 (deftest native-list-reversal-preserves-supported-arity-and-type-semantics
  (doseq [value [(list) (list 1 2) [1 2] nil {:a 1} "text" #{1 2}]]
-  (is (ec.core.compare/= (sequence-result #(lists/reverse value))
+  (is (ec.lang.compare/= (sequence-result #(lists/reverse value))
          (sequence-result #(machine-sequence-call :lists :reverse (list value))))))
  (doseq [value [(list) (list 1) (list 1 2)] tail [(list) (list 3) (list 3 4)]]
-  (is (ec.core.compare/= (lists/reverse value tail)
+  (is (ec.lang.compare/= (lists/reverse value tail)
          (machine-sequence-call :lists :reverse (list value tail)))))
  (is (= :collection-budget
         (try (machine-sequence-call :lists :reverse (list (String/duplicate "x" 16385))) nil
@@ -486,7 +486,7 @@
 (defn- counter-frames []
  (set (keep (fn [pair]
               (let [key (elem pair 0)]
-               (when (and (ec.core.type/tuple? key) (= 2 (ec.core.tuple/size key))
+               (when (and (ec.lang.types/tuple? key) (= 2 (ec.lang.collections.tuple/size key))
                           (= :constructor-machine-frame (elem key 0))) key)))
             (ec.runtime.process/pdict-get))))
 (deftest private-process-counter-frame-is-disposed-on-success-refusal-and-native-error

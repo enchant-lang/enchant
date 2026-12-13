@@ -56,7 +56,7 @@
 (defn- native-mutation-admit! [store]
  ;; Empty native Root summary avoids loading Conn for standalone/no-policy
  ;; Store use. Only actual Env owns this denial-only protected fast path.
- (if (and (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :native_command_critical_active? 0)
+ (if (and (ec.lang.functions/exported? :Elixir.BeamLisp.Env :native_command_critical_active? 0)
           (BeamLisp.Env/native_command_critical_active?))
   ((BeamLisp.Env/sdk_callable! "datom.conn" "native-mutation-admit!" 1) store)
   :legacy))
@@ -154,8 +154,8 @@
   deletion. Concrete host lists/tuples normalize to the same operation vector."
  [operation]
  (let [op (cond (vector? operation) operation
-                (ec.core.type/list? operation) (vec operation)
-                (ec.core.type/tuple? operation) (vec (ec.core.tuple/to-list operation))
+                (ec.lang.types/list? operation) (vec operation)
+                (ec.lang.types/tuple? operation) (vec (ec.lang.collections.tuple/to-list operation))
                 :else nil)
        valid? (and op (case (get op 0) :put (= 3 (count op)) :delete (= 2 (count op)) false))]
   (when-not valid?
@@ -392,7 +392,7 @@
   ;; them here so both express the same intersection on EVERY backend; a
   ;; repeated start must never restart an otherwise advancing cursor.
   (let [both (and start after)
-        resume? (and both (not (ec.core.compare/< after start)))
+        resume? (and both (not (ec.lang.compare/< after start)))
         start (if resume? nil start)
         after (if (and both (not resume?)) nil after)]
     (if (satisfies? PageScan store)
@@ -412,9 +412,9 @@
   ([store lo after hi limit direction]
    (ordered-page store lo after hi limit direction 8388608))
   ([store lo after hi limit direction max-bytes]
-   (when-not (and (ec.core.type/integer? limit) (<= 1 limit 1024)
+   (when-not (and (ec.lang.types/integer? limit) (<= 1 limit 1024)
                  (contains? #{:asc :desc} direction)
-                 (ec.core.type/integer? max-bytes) (<= 1 max-bytes 268435456))
+                 (ec.lang.types/integer? max-bytes) (<= 1 max-bytes 268435456))
      (throw (ex-info "invalid ordered page request" {:limit limit :direction direction})))
    (if (ordered-page-capable? store)
      ;; An exclusive cursor before the inclusive starting edge adds
@@ -423,7 +423,7 @@
      (let [descending? (= direction :desc)
            bound (if descending? hi lo)
            cursor (if (and (some? bound) (some? after)
-                             (if descending? (ec.core.compare/> after bound) (ec.core.compare/< after bound)))
+                             (if descending? (ec.lang.compare/> after bound) (ec.lang.compare/< after bound)))
                       nil after)]
        (-ordered-page store lo cursor hi limit direction max-bytes))
      {:refused :unbounded-substrate})))
@@ -469,7 +469,7 @@
   (str (System/tmp_dir!) "/beam_lisp_store_"
        (ec.data.bytes/from-iolist (os/getpid))
        "_"
-       (ec.core.time/monotonic-time :nanosecond)
+       (ec.lang.time/monotonic-time :nanosecond)
        "_"
        (ec.runtime.system/unique-id (to-list [:positive]))
        suffix))

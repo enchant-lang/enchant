@@ -108,8 +108,8 @@
    ;; Sleeping conversion is outside the supported pure future-input proof.
    ;; Its refusal is before conversion, not a claimed execution timeout proof.
    (let [migration (:migrate-state (spec effectful 2))
-         mfa (tuple (elem (ec.runtime.invoke/function-info migration :module) 1)
-                    (elem (ec.runtime.invoke/function-info migration :name) 1) 1)]
+         mfa (tuple (elem (ec.lang.functions/function-info migration :module) 1)
+                    (elem (ec.lang.functions/function-info migration :name) 1) 1)]
     (try
      (is (= 1 (erlang/trace_pattern mfa true (list :call_count))))
      (is (= :unproved-message-migration (:kind (upgrade effectful p 1 2))))

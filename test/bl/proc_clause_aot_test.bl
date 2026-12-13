@@ -67,7 +67,7 @@
       (reset! ps/registry {})
       (let [mod (BeamLisp.Emit/module_for probe-ns)]
         (code/ensure_loaded mod)
-        (ec.runtime.invoke/apply mod :__bl_init__ (list)))
+        (ec.lang.functions/apply mod :__bl_init__ (list)))
       (is (some (fn [c] (= "probe-in-aot" c)) (ps/registered-clauses))
           "`__bl_init__/0` replayed the registration, so the clause survives `bl build`")
       (is (fn? (get @ps/registry :probe-in-aot))

@@ -11,7 +11,7 @@
   (q/attach-store! srv c)
   (let [pid (runtime/start! handler)
         pending (q/enqueue! srv {:test/value 31} {:in [60 :seconds]})]
-   (ec.runtime.invoke/apply :sys :get_state (list pid))
+   (ec.lang.functions/apply :sys :get_state (list pid))
    (dc/close! c)
    (let [replacement (dc/connect-with (fjall/open path) [])
          different (dc/connect-with (fjall/open (ds/fresh-path ".different-queue.fjall")) [])]

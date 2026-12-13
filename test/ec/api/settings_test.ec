@@ -1,6 +1,6 @@
 (ns ec.api.settings-test
-  (:require [ec.api.settings :as settings] [ec.api.station :as station]
-            [ec.api.broker :as broker] [ec.api.calendar :as cal] [bl.json :as json]
+  (:require [enchant.broker.settings :as settings] [enchant.broker.station :as station]
+            [enchant.broker :as broker] [ec.io.api.calendar :as cal] [bl.json :as json]
             [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
 
 (def root (str "/tmp/enchant-settings-" (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 12) :lower)))

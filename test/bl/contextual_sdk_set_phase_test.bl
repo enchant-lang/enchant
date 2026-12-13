@@ -17,7 +17,7 @@
   (System/put_env "BEAM_LISP_AOT_CACHE_DIR" (Path/join directory "cache"))
   (System/put_env "BEAM_LISP_AOT_CACHE" "on")
   (try
-   (is (not (ec.runtime.invoke/loaded? :Elixir.BeamLisp.Ns.Body.Clojure.Set)))
+   (is (not (ec.lang.functions/loaded? :Elixir.BeamLisp.Ns.Body.Clojure.Set)))
    (File/write! (Path/join directory "main.bl") source)
    (File/write! (Path/join directory "phase.bin")
                 (expand/encode-phase-library (expand/phase-library [provider])))
@@ -43,7 +43,7 @@
                       :sources [{:namespace 'set.client :revision 'current :file "main.bl"}]
                       :libraries ["phase.bin"]})))
    (is (= selection (get-in (world/capture (Path/join directory "world.bl")) [:sdk-inputs 0 :selection])))
-   (is (not (ec.runtime.invoke/loaded? :Elixir.BeamLisp.Ns.Body.Clojure.Set)))
+   (is (not (ec.lang.functions/loaded? :Elixir.BeamLisp.Ns.Body.Clojure.Set)))
    (File/write! (Path/join directory "main.bl") source)
    ;; Build/cache/runtime-package consumers must preserve the same SDK inputs.
    ;; Building stays passive: the FIRST actual runtime call is an archive-built
@@ -55,7 +55,7 @@
                                  [:metadata :input-selection :sdk-inputs 0 :selection]))]
     (is (= 1 (:compiled built)))
     (is (= selection (sdk-selection (:out built))))
-    (is (not (ec.runtime.invoke/loaded? :Elixir.BeamLisp.Ns.Body.Clojure.Set)))
+    (is (not (ec.lang.functions/loaded? :Elixir.BeamLisp.Ns.Body.Clojure.Set)))
     (is (= [#{1 2 3} #{1 2 3}] (world/run-unit (:out built) [])))
     (File/rm_rf! out)
     (let [restored (world/build! path out false)

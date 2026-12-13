@@ -8,12 +8,12 @@
 ;; ── a one-shot local HTTP server: serves `responses` in order ───────────────
 
 (defn- serve [responses]
-  (let [ls (ec.core.tuple/element-at-1 2 (gen_tcp/listen 0 (to-list [:binary (tuple :active false) (tuple :reuseaddr true)])))
-        port (ec.core.tuple/element-at-1 2 (inet/port ls))]
+  (let [ls (ec.lang.collections.tuple/element-at-1 2 (gen_tcp/listen 0 (to-list [:binary (tuple :active false) (tuple :reuseaddr true)])))
+        port (ec.lang.collections.tuple/element-at-1 2 (inet/port ls))]
     (ec.runtime.process/start
       (fn []
         (doseq [resp responses]
-          (let [s (ec.core.tuple/element-at-1 2 (gen_tcp/accept ls))]
+          (let [s (ec.lang.collections.tuple/element-at-1 2 (gen_tcp/accept ls))]
             (gen_tcp/recv s 0 5000)
             (gen_tcp/send s resp)
             (gen_tcp/close s)))

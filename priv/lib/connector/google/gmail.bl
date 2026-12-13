@@ -58,7 +58,7 @@
     [(entity account-id msg)
      (header-value msg "Subject")
      (header-value msg "From")
-     (if (nil? d) nil (ec.data.convert/parse-integer d))]))
+     (if (nil? d) nil (ec.data.codec/parse-integer d))]))
 
 (defn fetch
   "Messages from one connection, as tuples. → {:ok [tuple …]} | {:error …}.

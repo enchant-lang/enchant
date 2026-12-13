@@ -6,7 +6,7 @@
 ; compounding advantage: no new engine, the existing tools already apply.
 
 (ns ui.transform.test
-  (:require [ui.transform :as tf]))
+  (:require [ui.internal.transform :as tf]))
 
 (def sample
   [:div {:class "root"}

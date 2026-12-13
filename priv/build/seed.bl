@@ -92,10 +92,10 @@
 
 (defn- artifact-attribute [attrs key]
  (let [value (Keyword/get attrs key)]
-  (if (and (ec.core.type/list? value) (= 1 (ec.core.seq/count value))) (ec.core.seq/first value) value)))
+  (if (and (ec.lang.types/list? value) (= 1 (ec.lang.collections.seq/count value))) (ec.lang.collections.seq/first value) value)))
 
 (defn- artifact-name! [module]
- (when-not (and (ec.core.type/atom? module)
+ (when-not (and (ec.lang.types/atom? module)
                 (let [name (Atom/to_string module)]
                  (and (> (ec.str/byte-size name) 0) (<= (ec.str/byte-size name) 250)
                       (= name (Path/basename name)) (not (contains? #{"." ".."} name))
@@ -121,11 +121,11 @@
                  (= :mutable-forwarder (artifact-attribute attrs :bl_aot_artifact_role))
                  (= logical (artifact-attribute attrs :bl_unit_namespace))
                  (= logical (artifact-attribute attrs :bl_aot_forwarder_namespace))
-                 (ec.core.type/binary? digest) (= 32 (ec.str/byte-size digest))
-                 (ec.core.type/binary? hash) (= 64 (ec.str/byte-size hash))
-                 (ec.core.type/tuple? members) (= 2 (ec.core.tuple/size members))
-                 (= :members (elem members 0)) (ec.core.type/list? (elem members 1))
-                 (<= (ec.core.seq/count (elem members 1)) 8192))
+                 (ec.lang.types/binary? digest) (= 32 (ec.str/byte-size digest))
+                 (ec.lang.types/binary? hash) (= 64 (ec.str/byte-size hash))
+                 (ec.lang.types/tuple? members) (= 2 (ec.lang.collections.tuple/size members))
+                 (= :members (elem members 0)) (ec.lang.types/list? (elem members 1))
+                 (<= (ec.lang.collections.seq/count (elem members 1)) 8192))
    (throw (ex-info "missing or malformed compiler seed unit descriptor" {:namespace logical})))
   (let [modules (elem members 1)
         names (mapv artifact-name! modules)]
@@ -214,7 +214,7 @@
   (try
     (let [result (beam_lib/chunks (String/to_charlist path) (list :attributes))]
       (if (= :ok (elem result 0))
-        (let [attrs (elem (ec.core.seq/first (elem (elem result 1) 1)) 1)
+        (let [attrs (elem (ec.lang.collections.seq/first (elem (elem result 1) 1)) 1)
               value (fn [key] (some (fn [row] (when (= key (elem row 0))
                                              (as-text (elem row 1)))) attrs))
               hash (value :bl_source_hash) key (value :bl_compiler_key)]
@@ -831,17 +831,17 @@
    source it was built from, so the reader judges the claim, never runs it."
   [path]
   (try
-    (let [r (ec.runtime.invoke/apply :beam_lib :chunks
+    (let [r (ec.lang.functions/apply :beam_lib :chunks
                           (list (ec.data.bytes/to-list path) (list :attributes)))]
-      (if (and (tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
-        (let [pair (ec.core.tuple/element-at-1 2 r)
-              chunks (ec.core.tuple/element-at-1 2 pair)
-              attrs (ec.core.tuple/element-at-1 2 (ec.core.seq/first chunks))]
+      (if (and (tuple? r) (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+        (let [pair (ec.lang.collections.tuple/element-at-1 2 r)
+              chunks (ec.lang.collections.tuple/element-at-1 2 pair)
+              attrs (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.seq/first chunks))]
           (loop [as attrs]
             (cond
               (empty? as) {:error "the beam carries no source hash"}
-              (= :bl_source_hash (ec.core.tuple/element-at-1 1 (first as)))
-              {:ok (as-text (ec.core.tuple/element-at-1 2 (first as)))}
+              (= :bl_source_hash (ec.lang.collections.tuple/element-at-1 1 (first as)))
+              {:ok (as-text (ec.lang.collections.tuple/element-at-1 2 (first as)))}
               :else (recur (rest as)))))
         {:error (str "cannot read the beam's attributes: " (pr-str r))}))
     (catch e {:error (str "cannot read the beam's attributes: " (or (ex-message e) (pr-str e)))})))
@@ -862,31 +862,31 @@
    byte-identical, and an entry that declares a subset keeps its present tail
    unchanged: `:struct_fields` precedes `:behaviour` precedes `:macro_exports`."
   [entry dir source-hash]
-  (let [base (list (ec.core.tuple/from-list (list :module (:module entry)))
-                   (ec.core.tuple/from-list (list :output_dir dir))
-                   (ec.core.tuple/from-list (list :file (:source entry)))
-                   (ec.core.tuple/from-list (list :source_hash source-hash))
+  (let [base (list (ec.lang.collections.tuple/from-list (list :module (:module entry)))
+                   (ec.lang.collections.tuple/from-list (list :output_dir dir))
+                   (ec.lang.collections.tuple/from-list (list :file (:source entry)))
+                   (ec.lang.collections.tuple/from-list (list :source_hash source-hash))
                    ;; NEVER load a host leaf into the generator: CompilerData is a
                    ;; live module in this VM, and the pinned beam exists for the
                    ;; NEXT boot, not this one.
-                   (ec.core.tuple/from-list (list :load? false)))
+                   (ec.lang.collections.tuple/from-list (list :load? false)))
         fields (:struct-fields entry)
         behaviour (:behaviour entry)
         macros (:macro-exports entry)
-        optional (ec.core.seq/append
+        optional (ec.lang.collections.seq/append
                    (if (some? fields)
-                     (list (ec.core.tuple/from-list (list :struct_fields fields)))
+                     (list (ec.lang.collections.tuple/from-list (list :struct_fields fields)))
                      (list))
-                   (ec.core.seq/append
+                   (ec.lang.collections.seq/append
                      (if (some? behaviour)
-                       (list (ec.core.tuple/from-list (list :behaviour behaviour)))
+                       (list (ec.lang.collections.tuple/from-list (list :behaviour behaviour)))
                        (list))
                      (if (some? macros)
-                       (list (ec.core.tuple/from-list (list :macro_exports macros)))
+                       (list (ec.lang.collections.tuple/from-list (list :macro_exports macros)))
                        (list))))]
     ;; `erlang/++`, not `concat`: a bl list is a List struct, and the option
     ;; list must BE an Erlang list of 2-tuples for `Keyword` to read it.
-    (if (empty? optional) base (ec.core.seq/append base optional))))
+    (if (empty? optional) base (ec.lang.collections.seq/append base optional))))
 
 (defn- compile-host
   "Compile ONE pinned host source into `dir` with `load? false`, then VERIFY its
@@ -983,9 +983,9 @@
   (let [path (Path/join out "manifest.term")]
     (if-not (File/exists? path) []
       (let [parsed (file/consult (String/to_charlist path))]
-        (if (and (= :ok (elem parsed 0)) (ec.core.type/list? (elem parsed 1))
+        (if (and (= :ok (elem parsed 0)) (ec.lang.types/list? (elem parsed 1))
                  (= (BeamLisp.AOTCache/current_compiler_key)
-                    (Map/get (ec.core.seq/first (elem parsed 1)) "compiler_key")))
+                    (Map/get (ec.lang.collections.seq/first (elem parsed 1)) "compiler_key")))
           [out] [])))))
 
 (defn- host-rows
@@ -1091,12 +1091,12 @@
 (defn- manifest-boot-errors [out inventory]
  (try
   (let [parsed (file/consult (String/to_charlist (Path/join out "manifest.term")))
-        _ (when-not (and (= :ok (elem parsed 0)) (ec.core.type/list? (elem parsed 1))
-                         (= 1 (ec.core.seq/count (elem parsed 1)))
-                         (ec.core.type/map? (ec.core.seq/first (elem parsed 1))))
+        _ (when-not (and (= :ok (elem parsed 0)) (ec.lang.types/list? (elem parsed 1))
+                         (= 1 (ec.lang.collections.seq/count (elem parsed 1)))
+                         (ec.lang.types/map? (ec.lang.collections.seq/first (elem parsed 1))))
             (throw (ex-info "invalid seed data manifest" {})))
-        modules (Map/get (ec.core.seq/first (elem parsed 1)) "modules")]
-   (when-not (and (ec.core.type/map? modules) (<= (ec.core.map/size modules) 16384))
+        modules (Map/get (ec.lang.collections.seq/first (elem parsed 1)) "modules")]
+   (when-not (and (ec.lang.types/map? modules) (<= (ec.lang.collections.map/size modules) 16384))
     (throw (ex-info "invalid seed module inventory" {})))
    (vec (keep (fn [object]
                 (let [digest (Base/encode16 (crypto/hash :sha256 (:bytes object)) (list (tuple :case :lower)))]
@@ -1190,7 +1190,7 @@
        "% beam-lisp bootstrap seed manifest — generated, do not edit by hand.\n"
        "% Regenerate: bl seed (after a keyed build).\n"
        "% Erlang term data, read with file:consult/1 — never evaluated.\n"
-       (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :io_lib :format (list "~p" (list m))))
+       (ec.data.bytes/from-iolist (ec.lang.functions/apply :io_lib :format (list "~p" (list m))))
        ".\n"))
 
 (defn run
@@ -1334,7 +1334,7 @@
                     ;; SHA-authoritative Erlang term before loading seed beams.
                     (let [publish (fn [path text]
                                     (let [tmp (str path ".tmp-"
-                                                   (ec.runtime.invoke/apply :os :getpid (list)))]
+                                                   (ec.lang.functions/apply :os :getpid (list)))]
                                       (File/write! tmp text)
                                       (File/rename! tmp path)))]
                       (publish (Path/join out "manifest.term")
@@ -1366,7 +1366,7 @@
 
 (defn- generation-selection [file host]
  (let [source (File/read! file) namespace (BeamLisp.Loader/declared_ns source)]
-  (when-not (ec.core.type/binary? namespace)
+  (when-not (ec.lang.types/binary? namespace)
    (generation-refuse! :artifact-generation-namespace {:file file}))
   {:namespace (tuple :symbol namespace) :file file :digest (crypto/hash :sha256 source)
    :host-spec (when host (assoc (dissoc host :source) :namespace (tuple :symbol namespace)))}))
@@ -1484,16 +1484,16 @@
   Existing output, concurrent producers and changed inputs refuse. The returned
   receipt is Source data; fresh boot/reproduction and installation are separate."
  [opts]
- (when-not (and (ec.core.type/map? opts)
+ (when-not (and (ec.lang.types/map? opts)
                 (every? #(contains? #{:out :root :unit-store :previous-units :baseline :planning-units} %) (keys opts))
-                (ec.core.type/binary? (:out opts)) (not= "" (:out opts))
+                (ec.lang.types/binary? (:out opts)) (not= "" (:out opts))
                 (or (nil? (:root opts))
-                    (and (ec.core.type/binary? (:root opts)) (not= "" (:root opts)))))
+                    (and (ec.lang.types/binary? (:root opts)) (not= "" (:root opts)))))
    (generation-refuse! :artifact-generation-options {}))
  (doseq [key [:unit-store :previous-units :planning-units]]
-  (when (and (contains? opts key) (not (ec.core.type/binary? (get opts key))))
+  (when (and (contains? opts key) (not (ec.lang.types/binary? (get opts key))))
    (generation-refuse! :artifact-generation-options {:option key})))
- (let [physical-root (Path/expand (or (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_ROOT")) (BeamLisp/cwd)))
+ (let [physical-root (Path/expand (or (ec.lang.functions/apply :Elixir.System :get_env (list "BL_ROOT")) (BeamLisp/cwd)))
        root (Path/expand (or (:root opts) physical-root))
        out (Path/expand (under root (:out opts)))
        lock (str out ".lock")]
@@ -1535,13 +1535,13 @@
     (File/mkdir! generation)
     (let [units (BeamLisp.AOT/with_source_snapshot (fn [] (mapv (fn [pair]
                         (let [selection (elem pair 0)
-                              started (ec.core.time/monotonic-time :millisecond)
+                              started (ec.lang.time/monotonic-time :millisecond)
                               _ (println {:artifact-start (:namespace selection)})
                               unit (generation-unit! selection (str scratch "/unit-" (elem pair 1))
                                      (:unit-store opts) (:previous-units opts) (:baseline opts) phase (:planning-units opts))]
                          (println {:artifact-unit (get-in unit [:receipt :namespace])
                                    :modules (count (:beams unit)) :compiled (:compiled unit)
-                                   :milliseconds (- (ec.core.time/monotonic-time :millisecond) started)})
+                                   :milliseconds (- (ec.lang.time/monotonic-time :millisecond) started)})
                          unit)) (Enum/with_index selections))))
           beams (vec (mapcat :beams units))
           names (mapv #(artifact-name! (elem % 0)) beams)

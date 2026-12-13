@@ -18,10 +18,10 @@
    (is (>= (ets/info :beam_lisp_source_lease_domains :size) (+ baseline 2)))
    (ec.runtime.process/send sender :stop)
    (is (receive [:DOWN ref :process pid _] :when (and (= ref monitor) (= pid sender)) true (after 10000 false)))
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 5000)]
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 5000)]
     (is (loop []
          (cond
           (= (ets/info :beam_lisp_source_lease_domains :size) baseline) true
-          (> (ec.core.time/monotonic-time :millisecond) deadline) false
+          (> (ec.lang.time/monotonic-time :millisecond) deadline) false
           :else (do (Process/sleep 5) (recur))))))
    (finally (ec.runtime.process/send sender :stop) (Process/demonitor monitor (list :flush))))))

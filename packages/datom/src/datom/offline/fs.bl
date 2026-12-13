@@ -7,7 +7,7 @@
 (defn- call! [operation compute]
  (try
   (let [result (compute)]
-   (when (and (ec.core.type/tuple? result) (= 2 (ec.core.tuple/size result)) (= :error (elem result 0)))
+   (when (and (ec.lang.types/tuple? result) (= 2 (ec.lang.collections.tuple/size result)) (= :error (elem result 0)))
     (throw (ex-info "Native filesystem operation refused" {:kind :offline-filesystem-refused})))
    result)
   (catch _ (throw (ex-info "Offline filesystem operation refused"

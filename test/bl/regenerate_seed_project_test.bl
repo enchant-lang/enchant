@@ -39,7 +39,7 @@
      (File/mkdir_p! root)
      (File/ln_s! (Path/join (BeamLisp/cwd) "priv") (Path/join root "priv"))
      (File/write! (Path/join parent "env.bl") content)
-     (let [previous-root (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_ROOT"))
+     (let [previous-root (ec.lang.functions/apply :Elixir.System :get_env (list "BL_ROOT"))
            previous-code-path (code/get_path)
            kind (try (script-call "regenerate-source-floor!" (list root output)) :unexpected-success
                   (catch error (:kind (ex-data error)))
@@ -47,8 +47,8 @@
                    (BeamLisp.Env/remove_search_path (Path/join root "priv/build"))
                    (code/set_path previous-code-path)
                    (if previous-root
-                    (ec.runtime.invoke/apply :Elixir.System :put_env (list "BL_ROOT" previous-root))
-                    (ec.runtime.invoke/apply :Elixir.System :delete_env (list "BL_ROOT")))))]
+                    (ec.lang.functions/apply :Elixir.System :put_env (list "BL_ROOT" previous-root))
+                    (ec.lang.functions/apply :Elixir.System :delete_env (list "BL_ROOT")))))]
       (is (= :bootstrap-project-invalid kind))
       (is (= false (File/exists? output)))
       (is (= false (File/exists? (Path/join output "fresh-hosts")))))))

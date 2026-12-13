@@ -3,7 +3,7 @@
 (defn- compile-probe []
   (let [out (str (System/tmp_dir!) "/kn-compiler-vector-" (ec.runtime.system/unique-id (list :positive)))
         mod :Elixir.BeamLisp.NavigationCompilerVectorProbe
-        path (ec.core.tuple/element-at-1 2
+        path (ec.lang.collections.tuple/element-at-1 2
                (BeamLisp.AOT/compile_host_file
                  (str (BeamLisp/cwd) "/priv/host/compiler_data.bl")
                  (list (tuple :module mod) (tuple :output_dir out) (tuple :load? false))))]
@@ -17,7 +17,7 @@
   (doseq [n [32 33 65 1025]]
     (let [v (reduce conj [] (range n))
           visits (atom [])
-          mapped (ec.runtime.invoke/apply probe :eager_map
+          mapped (ec.lang.functions/apply probe :eager_map
                    (list (fn [x] (swap! visits conj x) (+ x 1)) v))]
       (is (= (into [] (range n)) @visits) "visit logical elements once in order")
       (is (= (into [] (range 1 (+ n 1))) (into [] mapped))) ))))

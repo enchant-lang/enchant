@@ -86,7 +86,7 @@
 (defn- priv-lib-dir
   "The shipped library tier the loader searches (`priv/lib`)."
   []
-  (Path/join (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp))) "lib"))
+  (Path/join (ec.data.bytes/from-iolist (ec.lang.functions/apply :code :priv_dir (list :beam_lisp))) "lib"))
 
 ; ── configured search paths ────────────────────────────────────────────────
 

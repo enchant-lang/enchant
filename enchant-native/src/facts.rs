@@ -160,7 +160,7 @@ impl FactTable {
 ///   ==>
 /// `(loop [ys xs total init]
 ///    (if (empty? ys) total
-///      (recur (ec.core.seq/rest ys) (+ total (let [x (ec.core.seq/first ys)] body)))))`
+///      (recur (ec.lang.collections.seq/rest ys) (+ total (let [x (ec.lang.collections.seq/first ys)] body)))))`
 fn try_fuse_reduce_mapv(arena: &mut AnfArena, node_id: NodeId) -> Option<(NodeId, u16)> {
     let span = arena.span(node_id);
     let AnfNode::Call {
@@ -235,8 +235,8 @@ fn try_fuse_reduce_mapv(arena: &mut AnfArena, node_id: NodeId) -> Option<(NodeId
     let (ec_s, ec_l) = arena.push_children(&[ys_var]);
     let is_empty = arena.push(AnfNode::Call { callee: empty_g, args_start: ec_s, args_len: ec_l }, span);
 
-    // (ec.core.seq/first ys) and (ec.core.seq/rest ys)
-    let seq = arena.intern_sym("ec.core.seq");
+    // (ec.lang.collections.seq/first ys) and (ec.lang.collections.seq/rest ys)
+    let seq = arena.intern_sym("ec.lang.collections.seq");
     let hd_s = arena.intern_sym("first");
     let tl_s = arena.intern_sym("rest");
     let (h_s, h_l) = arena.push_children(&[ys_var]);
@@ -250,7 +250,7 @@ fn try_fuse_reduce_mapv(arena: &mut AnfArena, node_id: NodeId) -> Option<(NodeId
         span,
     );
 
-    // (+ acc (let [x (ec.core.seq/first ys)] remapped_body))
+    // (+ acc (let [x (ec.lang.collections.seq/first ys)] remapped_body))
     let mapped_val = arena.push(
         AnfNode::Let {
             sym: x_sym,
@@ -352,12 +352,12 @@ fn infer_param_tags_from_uses(arena: &AnfArena, id: NodeId, slot_tags: &mut [Val
             let args = arena.child_slice(args_start, args_len).to_vec();
             {
                 match (arena.sym_str(mod_sym), arena.sym_str(fun_sym)) {
-                    ("ec.core.seq", "first" | "rest") if args.len() == 1 => {
+                    ("ec.lang.collections.seq", "first" | "rest") if args.len() == 1 => {
                         if let AnfNode::Var { slot, .. } = arena.node(args[0]) {
                             set_if_unknown(slot_tags, slot, ValTag::ByteSlice);
                         }
                     }
-                    ("ec.core.number", "rem") if args.len() == 2 => {
+                    ("ec.lang.numbers", "rem") if args.len() == 2 => {
                         if let AnfNode::Var { slot, .. } = arena.node(args[0]) {
                             set_if_unknown(slot_tags, slot, ValTag::Int);
                         }
@@ -488,9 +488,9 @@ fn infer_node(
             }
             {
                 match (arena.sym_str(mod_sym), arena.sym_str(fun_sym)) {
-                    ("ec.core.seq", "first") | ("ec.core.number", "rem") => NodeFact { tag: ValTag::Int, pure, raise_free: false },
-                    ("ec.core.number", "bit-and" | "bit-or" | "bit-xor" | "shift-left" | "shift-right") => NodeFact { tag: ValTag::Int, pure, raise_free: true },
-                    ("ec.core.seq", "rest") => NodeFact { tag: ValTag::ByteSlice, pure, raise_free: false },
+                    ("ec.lang.collections.seq", "first") | ("ec.lang.numbers", "rem") => NodeFact { tag: ValTag::Int, pure, raise_free: false },
+                    ("ec.lang.numbers", "bit-and" | "bit-or" | "bit-xor" | "shift-left" | "shift-right") => NodeFact { tag: ValTag::Int, pure, raise_free: true },
+                    ("ec.lang.collections.seq", "rest") => NodeFact { tag: ValTag::ByteSlice, pure, raise_free: false },
                     _ => NodeFact { tag: ValTag::Unknown, pure: false, raise_free: false },
                 }
             }

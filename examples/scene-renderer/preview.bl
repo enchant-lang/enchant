@@ -20,9 +20,9 @@
   (let [result (System/cmd (Path/expand "bin/bl" (BeamLisp/cwd))
                  (list "-p" "examples/scene-renderer" "run" "examples/scene-renderer/build.bl" "--" out)
                  (list (tuple :cd (BeamLisp/cwd)) (tuple :stderr_to_stdout true)))
-        diagnostic (let [output (ec.core.tuple/element-at-1 1 result)]
+        diagnostic (let [output (ec.lang.collections.tuple/element-at-1 1 result)]
                      (if (empty? output) "Scene build failed; inspect watcher output for details." output))
-        ok (= 0 (ec.core.tuple/element-at-1 2 result))]
+        ok (= 0 (ec.lang.collections.tuple/element-at-1 2 result))]
     (File/write! (str out "/status.json.tmp")
                  (interop/->json {:ok ok :diagnostic diagnostic}))
     (File/rename! (str out "/status.json.tmp") (str out "/status.json"))

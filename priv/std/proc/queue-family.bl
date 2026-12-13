@@ -33,7 +33,7 @@
  ;; stay explicit restoration obligations instead of silently losing work.
  (when (>= (ets/info MEMBERS :size) 16384) (refuse :queue-family-runtime-budget))
  (loop [key (ets/next MEMBERS (tuple app 0)) count 0]
-  (when (and (tuple? key) (= 2 (ec.core.tuple/size key)) (= app (elem key 0)))
+  (when (and (tuple? key) (= 2 (ec.lang.collections.tuple/size key)) (= app (elem key 0)))
    (when (>= count 127) (refuse :queue-family-inventory-budget))
    (recur (ets/next MEMBERS key) (inc count)))))
 (defn- family-of [g id]
@@ -41,7 +41,7 @@
        family (:queue-family data)]
   (when family
    (when-not (and (= :reconcile (:kind data)) (= id (:ident data)) (= 1 (:version family))
-                  (= id (:declaration family)) (ec.core.type/integer? (:protocol family))
+                  (= id (:declaration family)) (ec.lang.types/integer? (:protocol family))
                   (pos? (:protocol family)) (= :retain-exact (:transition family))
                   (= :reconcile-row-v1 (:payload-format family))
                   (map? (:fixed-shape family)))
@@ -55,10 +55,10 @@
  (let [row (first (ets/lookup owners/INDEX (:key membership))) entry (when row (elem row 1))
        native (or (:native-evidence entry) (:framework-evidence entry)) lease (:lease native) module (:module entry)]
   (when (and entry (= membership (handle entry)) (contains? #{:server :framework} (:kind entry))
-             (tuple? lease) (= 3 (ec.core.tuple/size lease))
+             (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease))
              (not (seq (ets/lookup owners/META (tuple :closed (:ticket entry)))))
-             (= (:pid entry) (ec.core.tuple/element-at-1 2 lease))
-             (= (:proof-id entry) (ec.core.tuple/element-at-1 3 lease))
+             (= (:pid entry) (ec.lang.collections.tuple/element-at-1 2 lease))
+             (= (:proof-id entry) (ec.lang.collections.tuple/element-at-1 3 lease))
              (Process/alive? (:pid entry))
              ;; Exact-ticket observation takes no execution/module fences.
              ;; A native graph pin covers its class without a per-class row;
@@ -182,7 +182,7 @@
                  (= (tuple "proc.queue-runtime" "owner")
                     (get-in (BeamLisp.AOT/sdk_class_evidence! (:module native)) [:artifact :declaration-owner]))
                  (get-in g [:declarations :reconcile id :data :canonical])
-                 (tuple? lease) (= 3 (ec.core.tuple/size lease))
+                 (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease))
                  (= (ec.runtime.process/self) (elem lease 1)) (BeamLisp.Env/code_lease_active? lease)
                  (every? (fn [module]
                            (= [(tuple (tuple module (elem lease 1) (elem lease 2)) true)]
@@ -262,14 +262,14 @@
                 (contains? #{:owed :stale} (:proj/kind payload))
                 (vector? (:proj/key payload)) (= 3 (count (:proj/key payload)))
                 (keyword? (first (:proj/key payload)))
-                (ec.core.type/integer? (:proj/scope payload)) (pos? (:proj/scope payload)))
+                (ec.lang.types/integer? (:proj/scope payload)) (pos? (:proj/scope payload)))
   (refuse :invalid-reconcile-payload))
  payload)
 
 (defn- observed [app]
  (let [[incarnation revision] (epoch app)]
   (loop [key (ets/next MEMBERS (tuple app 0)) members []]
-   (if-not (and (tuple? key) (= 2 (ec.core.tuple/size key)) (= app (elem key 0)))
+   (if-not (and (tuple? key) (= 2 (ec.lang.collections.tuple/size key)) (= app (elem key 0)))
     {:application-id app :incarnation incarnation :revision revision :members members}
     (do
      (when (>= (count members) 128) (refuse :queue-family-inventory-budget))

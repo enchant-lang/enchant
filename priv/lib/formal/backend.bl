@@ -17,11 +17,11 @@
   :else data))
 (defn- read-data [data]
  (cond
-  (ec.core.type/map? data) (reduce (fn [out pair] (assoc out (elem pair 0) (read-data (elem pair 1)))) {} (maps/to_list data))
-  (ec.core.type/list? data) (vec (map read-data data))
+  (ec.lang.types/map? data) (reduce (fn [out pair] (assoc out (elem pair 0) (read-data (elem pair 1)))) {} (maps/to_list data))
+  (ec.lang.types/list? data) (vec (map read-data data))
   :else data))
 (defn decode-frame [bytes]
- (when-not (and (ec.core.type/binary? bytes) (<= 2 (ec.str/byte-size bytes) 1048576)
+ (when-not (and (ec.lang.types/binary? bytes) (<= 2 (ec.str/byte-size bytes) 1048576)
                 (= 131 (binary/at bytes 0)) (not= 80 (binary/at bytes 1)))
   (throw (ex-info "formal reply must be bounded, uncompressed ETF" {:kind :invalid-frame :phase :reply})))
  (try
@@ -58,12 +58,12 @@
 (defn- close! [port]
  ;; OS exit can race the info/close pair, including while handling another
  ;; exception. Closing an already departed worker must not replace that error.
- (try (when (and (ec.core.type/port? port) (some? (Port/info port))) (Port/close port))
+ (try (when (and (ec.lang.types/port? port) (some? (Port/info port))) (Port/close port))
   (catch _ :ok)) :ok)
 (defn- exchange! [port borrower-monitor payload timeout]
  (when-not (= (tuple :connected (ec.runtime.process/self)) (ec.runtime.process/port-info port :connected))
   (throw (ex-info "formal backend port custody required" {})))
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout)
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout)
        bytes (ec.data.bytes/term-encode payload) monitor (ec.runtime.process/watch :port port)]
   (try
    (when (> (ec.str/byte-size bytes) 1048576)
@@ -79,9 +79,9 @@
      (throw (ex-info "formal native worker exited" {:kind :worker-exit :phase :transport :reason reason}))
     [seen [:exit_status status]] :when (= seen port)
      (throw (ex-info "formal native worker exited" {:kind :worker-exit :phase :transport :status status}))
-    (after (max 0 (- deadline (ec.core.time/monotonic-time :millisecond)))
+    (after (max 0 (- deadline (ec.lang.time/monotonic-time :millisecond)))
      (throw (ex-info "formal backend hard deadline exceeded" {:kind :timeout :phase :transport}))))
-   (catch error (close! port) (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))
+   (catch error (close! port) (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))
    (finally (Process/demonitor monitor (list :flush))))))
 
 (defn- owner-context [state]
@@ -221,9 +221,9 @@
    (let [owned (atom state)]
     (try
      (let [configuration (graph-execution/settings (:settings payload))
-           deadline (+ (ec.core.time/monotonic-time :millisecond) (:owner-ms configuration))
+           deadline (+ (ec.lang.time/monotonic-time :millisecond) (:owner-ms configuration))
            check! (fn []
-                    (when (> (+ (ec.core.time/monotonic-time :millisecond) (:hard-ms @owned)) deadline)
+                    (when (> (+ (ec.lang.time/monotonic-time :millisecond) (:hard-ms @owned)) deadline)
                      (throw (ex-info "formal graph owner deadline cannot admit another native exchange"
                                      {:kind :owner-deadline :phase :native-exchange}))))
            snapshot (select-keys state [:assertions :generation :revision :identity :solver-ms :hard-ms])
@@ -307,9 +307,9 @@
             :backend (:backend config) :generation 0 :revision 0 :registry (t/registry) :assertions [] :portable true
             :identity (:identity config)
             :solver-ms (:solver-ms config) :hard-ms (:hard-ms config) :retired false}))
-      (catch error (close! port) (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))))
+      (catch error (close! port) (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))))
     (catch error (Process/demonitor monitor (list :flush))
-      (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
+      (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
  (handle-call request [from state]
   (if (not= (:borrower state) (elem from 0))
    (reply {:ok false :status :error :error "formal borrower required"} state)
@@ -322,7 +322,7 @@
 (defn- checksum [path] (Base/encode16 (crypto/hash :sha256 (File/read! path)) (list (tuple :case :lower))))
 (defn- image-priv []
  (let [directory (code/priv_dir :beam_lisp)]
-  (when-not (and (ec.core.type/list? directory) (File/dir? (ec.data.bytes/from-iolist directory)))
+  (when-not (and (ec.lang.types/list? directory) (File/dir? (ec.data.bytes/from-iolist directory)))
    (throw (ex-info "formal backend: a filesystem language image is required for packaged artifacts" {})))
   (ec.data.bytes/from-iolist directory)))
 (defn- artifact-choice [opts key environment default-path]
@@ -506,9 +506,9 @@
  ([session assertions assumptions observations]
   (scope! session assertions assumptions observations (context session)))
  ([session assertions assumptions observations expected]
-  (let [started (ec.core.time/monotonic-time :microsecond)
+  (let [started (ec.lang.time/monotonic-time :microsecond)
         reply (managed-call session :scope {:context expected :assertions (vec assertions)
                                             :assumptions (vec assumptions) :observations (vec observations)})]
    (assoc reply :identity (:identity session) :trusted false
                 :values (into {} (map (fn [[name v]] [name (decode-native v)]) (:observations reply)))
-                :wall-us (- (ec.core.time/monotonic-time :microsecond) started)))))
+                :wall-us (- (ec.lang.time/monotonic-time :microsecond) started)))))

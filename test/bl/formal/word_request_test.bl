@@ -45,7 +45,7 @@
   (is (= good (:assignments (coordinates/prepare-numeric-word data))))
   (is (contains? (get-in (coordinates/prepare data) [:assignments "request.word"]) :formal/invalid-coordinate)))
  (let [limited (request/prepare subject {:policy {:profile policy/numeric-word :limits {:word {:work-units 1000}}}})
-       result (point/replay limited {"request.word" {:formal/bv [8 (ec.core.number/shift-left 1 10000)]}})]
+       result (point/replay limited {"request.word" {:formal/bv [8 (ec.lang.numbers/shift-left 1 10000)]}})]
   (is (= :candidate (:verdict result)))
   (is (= :incomplete (get-in result [:validation :status])))))
 

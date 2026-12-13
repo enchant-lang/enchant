@@ -20,7 +20,7 @@
  (code/reference-occurrences program))
 
 (defn- anchor [unit origin]
- (when (and unit (ec.core.type/integer? (:offset origin)) (ec.core.type/integer? (:end-offset origin)))
+ (when (and unit (ec.lang.types/integer? (:offset origin)) (ec.lang.types/integer? (:end-offset origin)))
   (list unit (:offset origin) (:end-offset origin))))
 
 (defn- definitions [program]
@@ -71,7 +71,7 @@
 (defn- edit [sources unit origin expected replacement]
  (let [source (get sources unit) start (:offset origin) end (:end-offset origin)]
   (when-not source (refuse! :rename-source-unavailable {:unit unit}))
-  (when-not (and (ec.core.type/integer? start) (ec.core.type/integer? end) (<= 0 start) (< start end)
+  (when-not (and (ec.lang.types/integer? start) (ec.lang.types/integer? end) (<= 0 start) (< start end)
                  (<= end (ec.str/byte-size (:source source))))
    (refuse! :rename-inexact-token {:unit unit :origin origin :expected expected}))
   {:unit unit :start start :end end :before expected :after replacement}))

@@ -175,7 +175,7 @@
  [context body]
  (graph/check! body)
  (let [rows (:nodes body) [kind entries] (nth rows (:root body))
-       names (set (map #(ec.data.convert/atom-to-string % :utf8) (disj graph-fields :question-graph)))
+       names (set (map #(ec.data.codec/atom-to-string % :utf8) (disj graph-fields :question-graph)))
        _ (graph-require! (and (= "map" kind)
                          (every? (fn [[key _]] (let [[tag name] (nth rows key)]
                                                 (and (= "keyword" tag) (contains? names name)))) entries))

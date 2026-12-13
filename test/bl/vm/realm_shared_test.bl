@@ -16,7 +16,7 @@
 (def REQUEST-WAIT-MS 90000)   ; a realm's first request opens it (env, index owner, wheel): seconds on an idle machine, far more under load
 
 (defn- project [name]
-  (let [root (str (System/tmp_dir!) "/bl-realm-shared-" name "-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+  (let [root (str (System/tmp_dir!) "/bl-realm-shared-" name "-" (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (let [owned (Process/get :realm-shared-fixture-projects)]
       (when owned (swap! owned conj root)))
     (File/mkdir_p! (str root "/priv/boot"))
@@ -34,21 +34,21 @@
   (let [ep (shared-endpoint)
         conn (elem (gen_tcp/connect (tuple :local (ec.data.bytes/to-list (:sock ep))) 0
                      (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                          (list (tuple :bl 1 :hello {:tree (paths/hello-fingerprint nil (paths/build-id) true)
                                                     :token (File/read! (:token ep))}))))
     (gen_tcp/recv conn 0 5000)
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
-                         (list (tuple :bl 1 :request (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
+                         (list (tuple :bl 1 :request (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))
                                       {:argv (to-list argv) :cwd cwd :env env}))))
     (loop [out ""]
       (let [r (gen_tcp/recv conn 0 REQUEST-WAIT-MS)]
         (if (not= :ok (elem r 0))
           {:out out :code nil :ended (elem r 1)}
-          (let [f (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem r 1)))
+          (let [f (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem r 1)))
                 tag (elem f 2)]
             (cond
-              (= tag :stdout) (recur (str out (ec.runtime.invoke/apply :unicode :characters_to_binary (list (elem f 5)))))
+              (= tag :stdout) (recur (str out (ec.lang.functions/apply :unicode :characters_to_binary (list (elem f 5)))))
               (= tag :exit) (do (gen_tcp/close conn) {:out out :code (elem f 4)})
               :else (recur out))))))))
 
@@ -173,10 +173,10 @@
    design), and that flag is the VM's, not the session's this test starts."
   [f]
   (let [flag (tuple :vm_session :commands-only)
-        prev (ec.runtime.invoke/apply :persistent_term :get (list flag nil))]
-    (ec.runtime.invoke/apply :persistent_term :erase (list flag))
+        prev (ec.lang.functions/apply :persistent_term :get (list flag nil))]
+    (ec.lang.functions/apply :persistent_term :erase (list flag))
     (try (f)
-      (finally (when (some? prev) (ec.runtime.invoke/apply :persistent_term :put (list flag prev)))))))
+      (finally (when (some? prev) (ec.lang.functions/apply :persistent_term :put (list flag prev)))))))
 
 (deftest a-realms-declared-schedules-arm-when-it-opens
   (with-shared-vm
@@ -293,12 +293,12 @@
   (let [ep (shared-endpoint)
         conn (elem (gen_tcp/connect (tuple :local (ec.data.bytes/to-list (:sock ep))) 0
                      (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                          (list (tuple :bl 1 :hello {:tree (paths/hello-fingerprint nil (paths/build-id) true)
                                                     :token (File/read! (:token ep))}))))
     (gen_tcp/recv conn 0 5000)
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
-                         (list (tuple :bl 1 :request (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
+                         (list (tuple :bl 1 :request (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))
                                       {:argv (to-list argv) :cwd cwd :env {}}))))
     conn))
 

@@ -1,8 +1,8 @@
 (ns test.ec.showcases.showcase-01-zero-js-ledger
   (:require [ec.data.history     :as img]
-            [ec.display    :as app]
-            [ec.display.diff   :as diff]
-            [ec.dev.test]))
+            [ui.render    :as app]
+            [ui.render.engine.diff   :as diff]
+            [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; SHOWCASE 1 — Zero-JS Local-First Collaborative Ledger
@@ -11,8 +11,8 @@
 ;;   1. Instant SSR first paint (`ec.html/render-hiccup`) + serves real
 ;;      `enchant-browser.wasm` + pure-Enchant isomorphic bundle `/__ec/app.ec`
 ;;   2. Real `enchant-browser.wasm` client (executed live in Node WebAssembly)
-;;      running IDENTICAL `ec.data.history` + `ec.data.views` + `ec.data.lens` + `ec.display.diff` +
-;;      `ec.display.dom` — testing:
+;;      running IDENTICAL `ec.data.history` + `ec.data.views` + `ec.data.lens` + `ui.render.engine.diff` +
+;;      `ui.render.web.dom` — testing:
 ;;        - 0 ms offline invalid lens rejection (`tax=99999`)
 ;;        - 0 ms offline optimistic putback (`tax=750`) + local DBSP rollup
 ;;        - Concurrent server commit from Tab B while Tab A is offline
@@ -57,7 +57,7 @@
 ;; Shared pure-Enchant client module shipped verbatim to `enchant-browser.wasm`!
 (def ledger-client-src
   "(ns app.ledger-client
-     (:require [ec.display.browser :as br]))
+     (:require [ui.render.web.browser :as br]))
    (defn ledger-view [ctx]
      (let [w      (:world ctx)
            totals (:totals ctx)
@@ -89,15 +89,15 @@
                     {:datoms [[:add :ord/eu-offline :row {:id :ord/eu-offline :region :eu :amt 250}]]}
                     {}))})")
 
-;; 0. Verify pure keyed Hiccup tree diff (`ec.display.diff`) emits minimal ops!
+;; 0. Verify pure keyed Hiccup tree diff (`ui.render.engine.diff`) emits minimal ops!
 (let [t1 [:ul [:li {:key "eu"} "EU: 100"] [:li {:key "us"} "US: 0"]]
       t2 [:ul [:li {:key "eu"} "EU: 400"] [:li {:key "us"} "US: 400"]]
       ops (diff/diff t1 t2)]
-  (ec.dev.test/assert-eq! "ec.display.diff emits exactly 2 minimal text ops" (count ops) 2)
-  (ec.dev.test/assert-eq! "first op updates EU text" (first ops) [:text [0] "EU: 400"]))
+  (ec.dev.check.test/assert-eq! "ui.render.engine.diff emits exactly 2 minimal text ops" (count ops) 2)
+  (ec.dev.check.test/assert-eq! "first op updates EU text" (first ops) [:text [0] "EU: 400"]))
 
-;; 1. Mount unified Zero-JS `ec.display` backed by durable `ec.data.store`!
-(let [t0        (ec.core.time/monotonic :nanosecond)
+;; 1. Mount unified Zero-JS `ui.render` backed by durable `ec.data.store`!
+(let [t0        (ec.lang.time/monotonic :nanosecond)
       store-dir (str "/tmp/ec_showcase01_ledger_" t0)
       srv       (app/mount!
                   {:title       "Enchant Zero-JS Ledger"
@@ -114,13 +114,13 @@
           wasm (ec.http/request {:method "GET" :url (str (:url srv) "/__ec/enchant-browser.wasm")})
           abi  (ec.http/request {:method "GET" :url (str (:url srv) "/__ec/wasm_abi.js")})
           code (ec.http/request {:method "GET" :url (str (:url srv) "/__ec/app.ec")})]
-      (ec.dev.test/assert-eq! "SSR GET / HTTP 200" (:status ssr) 200)
-      (ec.dev.test/assert-eq! "SSR contains initial EU rollup" (ec.str/contains? (:body ssr) "EU: 100") true)
-      (ec.dev.test/assert-eq! "SSR references enchant-browser.wasm (zero client.js!)"
+      (ec.dev.check.test/assert-eq! "SSR GET / HTTP 200" (:status ssr) 200)
+      (ec.dev.check.test/assert-eq! "SSR contains initial EU rollup" (ec.str/contains? (:body ssr) "EU: 100") true)
+      (ec.dev.check.test/assert-eq! "SSR references enchant-browser.wasm (zero client.js!)"
                      (ec.str/contains? (:body ssr) "/__ec/enchant-browser.wasm") true)
-      (ec.dev.test/assert-eq! "GET /__ec/enchant-browser.wasm HTTP 200" (:status wasm) 200)
-      (ec.dev.test/assert-eq! "GET /__ec/wasm_abi.js HTTP 200" (:status abi) 200)
-      (ec.dev.test/assert-eq! "GET /__ec/app.ec HTTP 200" (:status code) 200))
+      (ec.dev.check.test/assert-eq! "GET /__ec/enchant-browser.wasm HTTP 200" (:status wasm) 200)
+      (ec.dev.check.test/assert-eq! "GET /__ec/wasm_abi.js HTTP 200" (:status abi) 200)
+      (ec.dev.check.test/assert-eq! "GET /__ec/app.ec HTTP 200" (:status code) 200))
 
     ;; 1b. Run a REAL `enchant-browser.wasm` client in Node WebAssembly against
     ;;     this live server (offline edit -> lens reject -> concurrent server tx
@@ -152,50 +152,50 @@
             "let syncedP, syncedRes; const waitSync=()=>new Promise(r=>{syncedRes=r;});"
             "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(syncedRes){const f=syncedRes;syncedRes=null;f();}});"
             "syncedP=waitSync(); ex.ec_on_ws_state(1); await syncedP;"
-            "const afterInit=evalEc('(ec.display.browser/inspect-state)');"
+            "const afterInit=evalEc('(ui.render.web.browser/inspect-state)');"
             ;; Go OFFLINE!
             "ws.close(); ws=null; ex.ec_on_ws_state(0);"
             "fire('putback','tax-bps','99999');"
-            "const badSt=evalEc('(:status (ec.display.browser/inspect-state))');"
+            "const badSt=evalEc('(:status (ui.render.web.browser/inspect-state))');"
             "fire('putback','tax-bps','750');"
             "fire('click','add-eu-250','');"
-            "const offSt=evalEc('[(get (:totals (ec.display.browser/inspect-state)) :eu) (get-in (:world (ec.display.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ec.display.browser/inspect-state))]');"
+            "const offSt=evalEc('[(get (:totals (ui.render.web.browser/inspect-state)) :eu) (get-in (:world (ui.render.web.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ui.render.web.browser/inspect-state))]');"
             ;; Trigger concurrent server commit from Tab B via binary WS!
             "const wsB=await connectWs(); wsB.setOnBin(()=>{});"
             "const tabBPay=evalEc('(ec.io.crypto/b64-encode (ec.data.bytes/term-encode {:op :client-sync :since-tx 1 :datoms [[:add :ord/us-b :row {:id :ord/us-b :region :us :amt 400}] [:add :ord/eu-b :row {:id :ord/eu-b :region :eu :amt 50}]]}))');"
             "wsB.send(Buffer.from(tabBPay,'base64')); await new Promise(r=>setTimeout(r,60)); wsB.close();"
             ;; Tab A RECONNECTS -> streams binary ETF offline outbox -> converges!
-            "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(syncedRes && evalEc('(:pending (ec.display.browser/inspect-state))')==='0'){const f=syncedRes;syncedRes=null;f();}});"
+            "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(syncedRes && evalEc('(:pending (ui.render.web.browser/inspect-state))')==='0'){const f=syncedRes;syncedRes=null;f();}});"
             "syncedP=waitSync(); ex.ec_on_ws_state(1); await syncedP;"
-            "const convSt=evalEc('[(get (:totals (ec.display.browser/inspect-state)) :eu) (get (:totals (ec.display.browser/inspect-state)) :us) (get-in (:world (ec.display.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ec.display.browser/inspect-state))]');"
+            "const convSt=evalEc('[(get (:totals (ui.render.web.browser/inspect-state)) :eu) (get (:totals (ui.render.web.browser/inspect-state)) :us) (get-in (:world (ui.render.web.browser/inspect-state)) [:cfg/tax :bps]) (:pending (ui.render.web.browser/inspect-state))]');"
             ;; Local WASM as-of time-travel (0 server requests!)
             "fire('input','as-of','1');"
-            "const pastSt=evalEc('[(get (:totals (ec.display.browser/inspect-state)) :eu) (get-in (:world (ec.display.browser/inspect-state)) [:cfg/tax :bps])]');"
+            "const pastSt=evalEc('[(get (:totals (ui.render.web.browser/inspect-state)) :eu) (get-in (:world (ui.render.web.browser/inspect-state)) [:cfg/tax :bps])]');"
             "ws.close();"
-            "console.log(JSON.stringify({badSt,offSt,convSt,pastSt,domOpsCount:domOps.length,walSaved:st.size,full:evalEc('(ec.display.browser/inspect-state)')}));process.exit(0);"
+            "console.log(JSON.stringify({badSt,offSt,convSt,pastSt,domOpsCount:domOps.length,walSaved:st.size,full:evalEc('(ui.render.web.browser/inspect-state)')}));process.exit(0);"
             "})().catch(e=>{console.log(String(e && e.stack || e));process.exit(1);});")
           cmd-res (ec.sys/cmd "node" ["-e" js-harness])
           out-s   (first cmd-res)
           exit-c  (second cmd-res)
           _       (when (not= exit-c 0) (println "NODE OUTPUT:" out-s "EXIT:" exit-c))
-          parsed  (if (= exit-c 0) (ec.data.json/decode out-s) {})]
-      (ec.dev.test/assert-eq! "Real WASM browser harness exited 0" exit-c 0)
-      (ec.dev.test/assert-eq! "WASM rejected invalid tax=99999 locally offline"
+          parsed  (if (= exit-c 0) (ec.data.codec.json/decode out-s) {})]
+      (ec.dev.check.test/assert-eq! "Real WASM browser harness exited 0" exit-c 0)
+      (ec.dev.check.test/assert-eq! "WASM rejected invalid tax=99999 locally offline"
                      (ec.str/contains? (get parsed "badSt") "invariant-violation") true)
-      (ec.dev.test/assert-eq! "WASM offline local EU=350, tax=750, pending=2"
+      (ec.dev.check.test/assert-eq! "WASM offline local EU=350, tax=750, pending=2"
                      (get parsed "offSt") "[350 750 2]")
-      (ec.dev.test/assert-eq! "WASM + Server converged to EU=400, US=400, tax=750, pending=0!"
+      (ec.dev.check.test/assert-eq! "WASM + Server converged to EU=400, US=400, tax=750, pending=0!"
                      (get parsed "convSt") "[400 400 750 0]")
-      (ec.dev.test/assert-eq! "WASM local as-of tx=1 time-traveled to EU=100, tax=500 (0 server hits!)"
+      (ec.dev.check.test/assert-eq! "WASM local as-of tx=1 time-traveled to EU=100, tax=500 (0 server hits!)"
                      (get parsed "pastSt") "[100 500]")
-      (ec.dev.test/assert-eq! "WASM persisted offline WAL to ec.storage" (> (get parsed "walSaved") 0) true)
-      (ec.dev.test/assert-eq! "WASM emitted minimal DOM ops directly via ec_dom_op" (> (get parsed "domOpsCount") 3) true))
+      (ec.dev.check.test/assert-eq! "WASM persisted offline WAL to ec.storage" (> (get parsed "walSaved") 0) true)
+      (ec.dev.check.test/assert-eq! "WASM emitted minimal DOM ops directly via ec_dom_op" (> (get parsed "domOpsCount") 3) true))
 
     ;; Verify Server converged identically to WASM Tab A!
     (let [snap (app/snapshot srv)]
-      (ec.dev.test/assert-eq! "Server EU total == 400" (get (:totals snap) :eu) 400)
-      (ec.dev.test/assert-eq! "Server US total == 400" (get (:totals snap) :us) 400)
-      (ec.dev.test/assert-eq! "Server tax-bps == 750" (get-in (:world snap) [:cfg/tax :bps]) 750))
+      (ec.dev.check.test/assert-eq! "Server EU total == 400" (get (:totals snap) :eu) 400)
+      (ec.dev.check.test/assert-eq! "Server US total == 400" (get (:totals snap) :us) 400)
+      (ec.dev.check.test/assert-eq! "Server tax-bps == 750" (get-in (:world snap) [:cfg/tax :bps]) 750))
 
     ;; 1c. Stackless WS Scale Check: 200 concurrent real RFC 6455 binary WS clients
     ;;     (0 OS threads per socket!) receiving one live server ETF broadcast!
@@ -214,18 +214,18 @@
                             0
                             cids)]
       (doseq [cid cids] (ec.ws/client-close! cid))
-      (ec.dev.test/assert-eq! "Stackless WS reactor uses 0 OS threads per socket" (:os-threads-per-socket ws-st) 0)
-      (ec.dev.test/assert-eq! "Stackless WS reactor active >= 200 sockets" (>= (:active-sockets ws-st) n-clients) true)
-      (ec.dev.test/assert-eq! "All 200 binary WS clients received live ETF broadcast!" got n-clients))
+      (ec.dev.check.test/assert-eq! "Stackless WS reactor uses 0 OS threads per socket" (:os-threads-per-socket ws-st) 0)
+      (ec.dev.check.test/assert-eq! "Stackless WS reactor active >= 200 sockets" (>= (:active-sockets ws-st) n-clients) true)
+      (ec.dev.check.test/assert-eq! "All 200 binary WS clients received live ETF broadcast!" got n-clients))
 
     (app/stop! srv)
 
     ;; 1d. Durable `ec.data.store` persistence across server restart!
     (let [re     (img/open-store-image store-dir)
-          dt-ms  (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)]
+          dt-ms  (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000000.0)]
       (try
-        (ec.dev.test/assert-eq! "Persisted tax-bps == 750 after restart" (get-in (img/current-world re) [:cfg/tax :bps]) 750)
-        (ec.dev.test/assert-eq! "Persisted historical as-of tx 1 tax-bps == 500" (get-in (img/as-of re 1) [:cfg/tax :bps]) 500)
+        (ec.dev.check.test/assert-eq! "Persisted tax-bps == 750 after restart" (get-in (img/current-world re) [:cfg/tax :bps]) 750)
+        (ec.dev.check.test/assert-eq! "Persisted historical as-of tx 1 tax-bps == 500" (get-in (img/as-of re 1) [:cfg/tax :bps]) 500)
         (println (str "[SHOWCASE 1 — ZERO-JS LOCAL-FIRST LEDGER] PASS in " dt-ms
                       " ms | real enchant-browser.wasm (0 client.js!) + offline putback + binary ETF WS convergence + local WASM as-of + 200 stackless WS fibers (0 OS threads/socket!) + durable ec.data.store!"))
         (finally

@@ -2,12 +2,12 @@
  (:require [bl.doc :as doc] [bl.doc.spans :as sp] [bl.doc.html :as html]))
 (def probe :Elixir.BeamLisp.DynamicDocumentLoaderProbe)
 (defn loader-source [text]
- (when (not (ec.runtime.invoke/exported? probe :doc_source 2))
+ (when (not (ec.lang.functions/exported? probe :doc_source 2))
   (let [built (BeamLisp.AOT/compile_host_file "priv/host/loader.bl"
               (list (tuple :module probe) (tuple :output_dir "tmp/doc-dynamic-host") (tuple :load? false)))
         path (second built)]
    (code/load_binary probe (ec.data.bytes/to-list path) (File/read! path))))
- (ec.runtime.invoke/apply probe :doc_source (list text :org)))
+ (ec.lang.functions/apply probe :doc_source (list text :org)))
 (def cached "* Live\n#+BEGIN: live :value outstanding-work :view table\n#+begin_src beam-lisp\n(throw :cached-content-executed)\n#+end_src\n#+END:extra\n  #+eNd:  \n#+begin_src beam-lisp :id real\n(def answer 42)\n#+end_src\n")
 (deftest inert-roundtrip-and-loader-parity
  (let [d (:ok (doc/slice-text cached :org)) parts (:spans d) dynamic (nth parts 1)]

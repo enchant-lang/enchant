@@ -1,4 +1,4 @@
-(ns folio-app (:require [lab :as lab] [ec.display.portable :as portable]))
+(ns folio-app (:require [lab :as lab] [ui.render.portable :as portable]))
 (defn asset [path mime]
   {:status 200 :headers {"content-type" mime "cache-control" "no-cache"}
    :resp-body (ec.io.fs/read path)})
@@ -7,7 +7,7 @@
   (case (:path conn)
     "/__folio/editor.css" (asset "prototypes/folio/editor.css" "text/css")
     "/__folio/client.js" (asset "prototypes/folio/client.js" "text/javascript")
-    "/__folio/walk.ec" (asset "src/ec/code/selection.ec" "text/plain")
+    "/__folio/walk.ec" (asset "src/ec/dev/source/selection.ec" "text/plain")
     "/__folio/enchant-browser.wasm" (force wasm)
     nil))
 (portable/run! (lab/spec)

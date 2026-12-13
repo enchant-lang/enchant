@@ -67,7 +67,7 @@
       (nil? v) (if (< (System/monotonic_time :millisecond) deadline)
                  (do (Process/sleep 10) (do-until f deadline))
                  nil)
-      (ec.core.compare/equivalent? false v) (if (< (System/monotonic_time :millisecond) deadline)
+      (ec.lang.compare/equivalent? false v) (if (< (System/monotonic_time :millisecond) deadline)
                             (do (Process/sleep 10) (do-until f deadline))
                             false)
       :else v)))
@@ -76,18 +76,18 @@
 ; through it is exactly what a long-running process does.
 ; `BeamLisp.Env.link` answers `{:ok, {mod, fixed, variadic}}`.
 (defn- greet-link [ns]
-  (let [inner (ec.core.tuple/element-at-1 2 (BeamLisp.Env/link ns "greet"))]
-    (list (ec.core.tuple/element-at-1 1 inner) (get (ec.core.tuple/element-at-1 2 inner) 0))))
+  (let [inner (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.Env/link ns "greet"))]
+    (list (ec.lang.collections.tuple/element-at-1 1 inner) (get (ec.lang.collections.tuple/element-at-1 2 inner) 0))))
 
 ; The pid of child `id` in `sup`, polling while the child is absent (mid-restart
 ; or `:undefined`). `which_children` hands back tuples `{id, pid, type, mods}`.
 (defn- child-pid [sup id]
   (until (fn []
            (let [c (Enum/find (Supervisor/which_children sup)
-                              (fn [t] (and (ec.core.type/tuple? t)
-                                           (= id (ec.core.tuple/element-at-1 1 t))
-                                           (ec.runtime.process/process? (ec.core.tuple/element-at-1 2 t)))))]
-             (if (nil? c) nil (ec.core.tuple/element-at-1 2 c))))))
+                              (fn [t] (and (ec.lang.types/tuple? t)
+                                           (= id (ec.lang.collections.tuple/element-at-1 1 t))
+                                           (ec.runtime.process/process? (ec.lang.collections.tuple/element-at-1 2 t)))))]
+             (if (nil? c) nil (ec.lang.collections.tuple/element-at-1 2 c))))))
 
 ; ── supervision trees ─────────────────────────────────────────────────────────
 
@@ -211,7 +211,7 @@
                         (Enum/each (Range/new 1 60)
                                    (fn [_]
                                      (ec.runtime.process/send test-pid
-                                                  (tuple :saw (ec.runtime.invoke/apply mod fname (list))))
+                                                  (tuple :saw (ec.lang.functions/apply mod fname (list))))
                                      (Process/sleep 20)))))]
     (is (receive [:saw "v1"] true (after 2000 false)))
 

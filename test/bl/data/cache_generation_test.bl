@@ -23,7 +23,7 @@
 (defn- ambient-context [pid]
  ;; Sample between OTP turns, rather than during a legitimate temporary
  ;; callback context. Only read registered context fields, not arbitrary data.
- (let [dictionary (first (elem (ec.runtime.invoke/apply :sys :get_status (list pid)) 3))]
+ (let [dictionary (first (elem (ec.lang.functions/apply :sys :get_status (list pid)) 3))]
   {:generation (Keyword/get dictionary :bl_generation)
    :env (Keyword/get dictionary :bl_env)}))
 
@@ -73,8 +73,8 @@
  (let [name :bounded_cache_generation_values old (graph 1) next (graph 2)
        a (factory :old) b (factory :new)]
   (try
-   (is (= (ec.runtime.invoke/function-info a :module) (ec.runtime.invoke/function-info b :module)))
-   (is (= (ec.runtime.invoke/function-info a :new_uniq) (ec.runtime.invoke/function-info b :new_uniq)))
+   (is (= (ec.lang.functions/function-info a :module) (ec.lang.functions/function-info b :module)))
+   (is (= (ec.lang.functions/function-info a :new_uniq) (ec.lang.functions/function-info b :new_uniq)))
    (is (= :old (g/with! old #(cache/value name :key :revision a))))
    (is (= :new (g/with! next #(cache/value name :key :revision b))))
    (is (= false (:hit? (cache/lookup name :key :revision))))

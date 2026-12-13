@@ -40,7 +40,7 @@
     (let [owner (Process/whereis name)
           caller (spawn (fn []
                           (let [ticket (ec.runtime.process/make-ref)]
-                            (let [gate (:gate (ec.core.tuple/element-at-1 2 (first (ets/lookup name :cache-control))))]
+                            (let [gate (:gate (ec.lang.collections.tuple/element-at-1 2 (first (ets/lookup name :cache-control))))]
                               (ets/insert_new gate (tuple :lease ticket :claimed (ec.runtime.process/self) 1000))
                               (pool/reserve! owner ticket 1000)
                               (call owner [:reserve (ec.runtime.process/self) ticket 1000] 1000))
@@ -58,7 +58,7 @@
     ;; reservation probe must not forge the library's generation/code receipt.
     (is (wait-for (fn [] (cache/put! name :revision-probe 1 :probe))))
     (is (= :probe (:value (cache/lookup name :revision-probe 1))))
-    (let [rev (ec.core.tuple/element-at-1 2 (first (ets/lookup name (cache/key-data :revision-probe 0))))
+    (let [rev (ec.lang.collections.tuple/element-at-1 2 (first (ets/lookup name (cache/key-data :revision-probe 0))))
           _ (cache/clear! name)
           key (cache/key-data :key 0) value (binary/copy "x" 200000)
           weight (cache/footprint (tuple key rev value))]
@@ -66,7 +66,7 @@
       (let [owner (Process/whereis name) before (:bytes (pool/stats))
             caller (spawn (fn []
                             (let [ticket (ec.runtime.process/make-ref)]
-                              (let [gate (:gate (ec.core.tuple/element-at-1 2 (first (ets/lookup name :cache-control))))]
+                              (let [gate (:gate (ec.lang.collections.tuple/element-at-1 2 (first (ets/lookup name :cache-control))))]
                                 (ets/insert_new gate (tuple :lease ticket :claimed (ec.runtime.process/self) weight))
                                 (pool/reserve! owner ticket weight)
                                 (call owner [:reserve (ec.runtime.process/self) ticket weight] 1000))
@@ -90,7 +90,7 @@
   (let [name :cache_pool_unsent_metadata parent (ec.runtime.process/self)]
     (is (wait-for (fn [] (cache/ready! name))))
     (let [owner (Process/whereis name)
-          gate (:gate (ec.core.tuple/element-at-1 2 (first (ets/lookup name :cache-control))))
+          gate (:gate (ec.lang.collections.tuple/element-at-1 2 (first (ets/lookup name :cache-control))))
           before (pool/stats)
           caller (spawn (fn []
                           (let [ticket (ec.runtime.process/make-ref)]

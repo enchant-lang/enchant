@@ -49,7 +49,7 @@
  (let [paths (get-in g [:resources :managed-root-store-paths])
        journal-id (get-in g [:resources :managed-root-journal-id])
        declared (declared-path g)]
-  (when-not (and (ec.core.type/map? paths) (not (ec.core.map/has-key? :__struct__ paths))
+  (when-not (and (ec.lang.types/map? paths) (not (ec.lang.collections.map/has-key? :__struct__ paths))
                  (<= 1 (count paths) 32) (string? journal-id)
                  (= (get paths journal-id) (get-in g [:resources :managed-root-journal]))
                  (every? (fn [[id relative]]
@@ -70,7 +70,7 @@
  (let [evidence (conn/creation-evidence! connection)
        store (:store (:connection evidence)) custody (:custody evidence)]
   (directory-ancestors! (Path/dirname path))
-  (when-not (and (ec.core.type/map? store)
+  (when-not (and (ec.lang.types/map? store)
                  (= fjall/FjallStore (maps/get :__struct__ store nil))
                  (BeamLisp.AOT/sdk_generated_class? (maps/get :__struct__ store nil))
                  (= path (maps/get :path store nil))
@@ -84,7 +84,7 @@
                    :resource (:resource evidence) :lifetime (:lifetime evidence)})))
 (defn- native-declared! [g declared]
  (let [paths (declared-store-paths g) root (:root (declared-path g))]
-  (when-not (and (ec.core.type/map? declared) (not (ec.core.map/has-key? :__struct__ declared))
+  (when-not (and (ec.lang.types/map? declared) (not (ec.lang.collections.map/has-key? :__struct__ declared))
                  (= (set (keys paths)) (set (keys declared))))
    (refuse :queue-root-declared-handles-required))
   (into {} (map (fn [[id relative]]
@@ -333,7 +333,7 @@
  (select-keys row [:ticket :generation-id :application-id :owner :root :path
                    :resource :lifetime :custody :incarnation :declared-evidence]))
 (defn- phase-spec! [spec]
- (when-not (and (ec.core.type/map? spec) (not (ec.core.map/has-key? :__struct__ spec))
+ (when-not (and (ec.lang.types/map? spec) (not (ec.lang.collections.map/has-key? :__struct__ spec))
                 (= #{:operation :phase} (set (keys spec)))
                 (= :additive-schema-expand-publication (:phase spec))
                 (string? (:operation spec))
@@ -499,7 +499,7 @@
   releases a phase/reservation. The action does not issue authority."
  [g spec ticket action]
  (origin-free!) (phase-spec! spec) (generation/attested-prepared! g)
- (when-not (and (ec.runtime.process/ref? ticket) (ec.core.type/fn? action 0)
+ (when-not (and (ec.runtime.process/ref? ticket) (ec.lang.types/fn? action 0)
                 (nil? (Process/get SCHEMA-PHASE)))
   (refuse :queue-root-schema-phase-authority-required))
  (let [root (get @roots (:cache-key g)) key [(:ticket root) (:operation spec)]]

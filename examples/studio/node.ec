@@ -1,5 +1,5 @@
 (ns studio.node (:require [studio.atlas :as atlas] [studio.document :as studio]
-                         [ec.code.web :as web] [ec.code.surface :as surface] [clojure.string :as str]))
+                         [enchant.editor.web :as web] [enchant.editor.surface :as surface] [clojure.string :as str]))
 (def path (or (ec.sys/env "FOLIO_FILE") "examples/studio/garden.ec.org"))
 ;; Explicit refresh only. Never execute the draft, read a requested path,
 ;; persist the catalog or put personal edits in the shared image.

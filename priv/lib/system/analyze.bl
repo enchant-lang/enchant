@@ -84,7 +84,7 @@
     (ir/self-scaffold? compiled)
       (scaffold-clauses compiled)
     (and (= :tuple (:op compiled))
-         (= (ec.data.convert/string-to-atom "$blfn") (:val (first (:elems compiled)))))
+         (= (ec.data.codec/string-to-atom "$blfn") (:val (first (:elems compiled)))))
       (let [arity-map (second (:elems compiled))
             variadic  (last (:elems compiled))
             fixed     (mapcat (fn [pair] (scaffold-clauses (second pair)))
@@ -291,7 +291,7 @@
    [:flow v] resolves through flow facts; a [mod fun] host op is not a user fn."
   [defns flow k]
   (cond
-    (and (ec.core.type/binary? k) (contains? defns k)) #{k}
+    (and (ec.lang.types/binary? k) (contains? defns k)) #{k}
     (and (BeamLisp.Ns.Rt/vector? k) (= :flow (first k))) (get flow (second k) #{})
     :else #{}))
 

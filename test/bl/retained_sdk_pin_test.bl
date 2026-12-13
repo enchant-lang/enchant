@@ -12,7 +12,7 @@
                           (list "-B" (Path/join root "test/scripts/retained_sdk_pin.py")
                                 "--sdk" sdk "--out" out)
                           (list (tuple :stderr_to_stdout true)))
-         report (ec.runtime.invoke/apply :json :decode (list (File/read! out)))]
+         report (ec.lang.functions/apply :json :decode (list (File/read! out)))]
     (is (= 0 status) output)
     (is (= "passed" (get report "status")))
     (is (= 4 (get report "tests")))

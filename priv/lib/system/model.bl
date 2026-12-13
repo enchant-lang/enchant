@@ -326,9 +326,9 @@
   [node]
   (let [its (typed/node-items (form node))
         name-node (second its)]
-    (if (and (ec.core.type/tuple? name-node)
-             (= :meta (first (ec.core.tuple/to-list name-node))))
-      (let [meta (nth (ec.core.tuple/to-list name-node) 2)]
+    (if (and (ec.lang.types/tuple? name-node)
+             (= :meta (first (ec.lang.collections.tuple/to-list name-node))))
+      (let [meta (nth (ec.lang.collections.tuple/to-list name-node) 2)]
         (if (and (map? meta) (contains? meta :invariant))
           (errors/delaborate (:invariant meta))
           nil))

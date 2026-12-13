@@ -46,7 +46,7 @@
         usr (:user e)
         grp (:group e)
         sz (pad-left (str (:size e)) 8)
-        ts (ec.core.time/strftime (nth (ec.core.time/from-unix (:mtime e)) 1) "%b %e %H:%M")
+        ts (ec.lang.time/strftime (nth (ec.lang.time/from-unix (:mtime e)) 1) "%b %e %H:%M")
         nm (:name e)
         lt (:link-target e)]
     (if lt

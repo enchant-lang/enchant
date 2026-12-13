@@ -31,7 +31,7 @@
 
 ;; ── helpers the rows point at ─────────────────────────────────────────────
 
-(defn- date-now [] (ec.core.time/system-time :millisecond))
+(defn- date-now [] (ec.lang.time/system-time :millisecond))
 
 (defn- compare-to
   "`.compareTo` on the two receivers kontor has: a decimal (numeric, scale-
@@ -81,7 +81,7 @@
     (throw (ex-info (str "java.security.MessageDigest: only SHA-256 is modelled, got " algo)
                     {:type :java/unsupported :algorithm algo}))))
 
-(defn- base64-url-encode [_encoder bytes] (base64/encode bytes (list (ec.core.tuple/from-list (list :mode :urlsafe)) (ec.core.tuple/from-list (list :padding false)))))
+(defn- base64-url-encode [_encoder bytes] (base64/encode bytes (list (ec.lang.collections.tuple/from-list (list :mode :urlsafe)) (ec.lang.collections.tuple/from-list (list :padding false)))))
 
 (defn- uuid-from-string
   "`UUID/fromString` — canonical 8-4-4-4-12 lowercase text, validated."
@@ -205,7 +205,7 @@
 (defn- atomic-inc! [a] (swap! a inc))
 (defn- atomic-get-inc! [a] (let [v (deref a)] (swap! a inc) v))
 (defn- atomic-add! [a n] (swap! a + n))
-(defn- monotonic-ns [] (ec.core.time/monotonic-time :nanosecond))
+(defn- monotonic-ns [] (ec.lang.time/monotonic-time :nanosecond))
 (defn- char-digit? [c] (and (>= c 48) (<= c 57)))
 (defn- type-name [t] (str t))
 

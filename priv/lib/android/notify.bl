@@ -123,7 +123,7 @@
     (jvm/call intent :put-extra "action" (str action-id))
     (let [pi (jvm/static "android.app.PendingIntent" :get-broadcast ctx request-code intent
                          ;; FLAG_UPDATE_CURRENT | FLAG_MUTABLE (needed for RemoteInput)
-                         (ec.core.number/bit-or 134217728 33554432))]
+                         (ec.lang.numbers/bit-or 134217728 33554432))]
       (jvm/release intent)
       pi)))
 
@@ -151,7 +151,7 @@
         (jvm/call s :set-conversation-title (:conversation m))
         (jvm/call s :set-group-conversation (boolean (:group? m))))
       (doseq [msg (:messages m)]
-        (jvm/call s :add-message (:text msg) (jvm/long (or (:at msg) (ec.core.time/system-time :millisecond)))
+        (jvm/call s :add-message (:text msg) (jvm/long (or (:at msg) (ec.lang.time/system-time :millisecond)))
                   (person (:from msg))))
       (jvm/call builder :set-style s))
 

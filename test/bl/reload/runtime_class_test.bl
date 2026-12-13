@@ -86,7 +86,7 @@
  (let [root (root!) graph (graph root 4)
        connection (d/connect-with (fjall/open (str root "/control.fjall")))]
   (try
-   (is (BeamLisp.AOT/sdk_generated_class? (ec.core.map/lookup :__struct__ connection)))
+   (is (BeamLisp.AOT/sdk_generated_class? (ec.lang.collections.map/lookup :__struct__ connection)))
    (is (generation/with! graph #(execution/runtime-value? connection)))
    (is (= :bound (generation/with! graph #(generation/bind-runtime! {:control connection}))))
    (is (= :ok (execution/check-runtime! graph)))
@@ -104,7 +104,7 @@
    (let [migrated {:record (generation/invoke! candidate "runtime.class/migrate" [(:record before)])
                    :typed (generation/invoke! candidate "runtime.class/migrate-typed" [(:typed before)])}
          new-cell (atom migrated)]
-    (is (not= (ec.core.map/lookup :__struct__ (:record before)) (ec.core.map/lookup :__struct__ (:record migrated))))
+    (is (not= (ec.lang.collections.map/lookup :__struct__ (:record before)) (ec.lang.collections.map/lookup :__struct__ (:record migrated))))
     (is (not= (elem (:typed before) 1) (elem (:typed migrated) 1)))
     (is (= (:value (:record before)) (:value (:record migrated))))
     (is (= :bound (generation/with! candidate #(generation/bind-runtime! {:session new-cell}))))

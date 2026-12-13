@@ -24,9 +24,9 @@
 (def ^:private n 2000)
 
 (defn- us [f]
-  (let [t0 (ec.core.time/monotonic-time :microsecond)]
+  (let [t0 (ec.lang.time/monotonic-time :microsecond)]
     (f)
-    (- (ec.core.time/monotonic-time :microsecond) t0)))
+    (- (ec.lang.time/monotonic-time :microsecond) t0)))
 
 (defn- best [f] (min (us f) (us f) (us f) (us f) (us f)))
 

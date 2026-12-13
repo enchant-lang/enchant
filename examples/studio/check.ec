@@ -1,8 +1,8 @@
 (ns studio.check
- (:require [ec.code.flow :as flow] [ec.code.surface :as surface]
-           [studio.atlas :as atlas] [ec.code.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
-           [ec.code.history :as hist] [ec.data.history :as image] [ec.display.session :as live]
-           [ec.display.terminal :as tui] [ec.display.portable :as portable] [studio.spanned :as tm]))
+ (:require [ec.dev.source.flow :as flow] [enchant.editor.surface :as surface]
+           [studio.atlas :as atlas] [enchant.editor.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
+           [ec.dev.source.history :as hist] [ec.data.history :as image] [ui.render.session :as live]
+           [ui.render.terminal :as tui] [ui.render.portable :as portable] [studio.spanned :as tm]))
 (defn check [label ok]
   (when-not ok (throw (str "FAILED " label)))
   (println "PASS" label))

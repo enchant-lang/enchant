@@ -9,9 +9,9 @@
   (gen_tcp/send s (str "GET /ws/?q=visible&live-sid=" sid "&live-mounted=" mounted
     " HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")) s))
 (defn until [socket marker ms]
- (let [end (+ (ec.core.time/monotonic-time :millisecond) ms)]
+ (let [end (+ (ec.lang.time/monotonic-time :millisecond) ms)]
   (loop [bytes ""]
-   (if (or (String/contains? bytes marker) (>= (ec.core.time/monotonic-time :millisecond) end)) bytes
+   (if (or (String/contains? bytes marker) (>= (ec.lang.time/monotonic-time :millisecond) end)) bytes
     (let [received (gen_tcp/recv socket 0 100)]
      (if (= :ok (elem received 0)) (recur (str bytes (elem received 1)))
       (if (= :timeout (elem received 1)) (recur bytes) bytes)))))))

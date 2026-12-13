@@ -14,14 +14,14 @@
                       [:natives "BL_PREPARED_NATIVES"] [:home "HOME"] [:cache "XDG_CACHE_HOME"]
                       [:runtime "XDG_RUNTIME_DIR"] [:bus "DBUS_SESSION_BUS_ADDRESS"]]
              (fn [[kind key]]
-               [kind (ec.runtime.invoke/apply :Elixir.System :get_env (list key))]))))
+               [kind (ec.lang.functions/apply :Elixir.System :get_env (list key))]))))
 (defn- refuse [message data] (throw (ex-info message (assoc data :kind :artifact-refused))))
 (defn- immutable-directory! [path]
   (when-not (and (string? path) (not (empty? path)))
     (refuse "A retained immutable store directory is required (BL_ARTIFACT_PLATFORM is unset; invoke via the managed checkout launcher bin/bl)" {:path path}))
   (let [expanded (Path/expand path)
         link (File/read_link expanded)
-        resolved (if (= :ok (ec.core.tuple/element-at-1 1 link)) (ec.core.tuple/element-at-1 2 link) expanded)]
+        resolved (if (= :ok (ec.lang.collections.tuple/element-at-1 1 link)) (ec.lang.collections.tuple/element-at-1 2 link) expanded)]
     (when-not (and (Regex/match? #"^/nix/store/[0-9a-z]{32}-[^/]+$" resolved)
                   (File/dir? resolved))
       (refuse "A retained immutable store directory is required" {:path path}))
@@ -155,7 +155,7 @@
                             :regular [(first state)
                                       (assoc (second state) relative
                                         [(digest (File/read! path))
-                                         (not= 0 (ec.core.number/bit-and (:mode info) 73))])]
+                                         (not= 0 (ec.lang.numbers/bit-and (:mode info) 73))])]
                             (refuse "Native source must contain only directories and regular files"
                                     {:path path})))))
                     [(rest directories) files] (sort (File/ls! (Path/join root directory))))]
@@ -278,7 +278,7 @@
               (let [source (File/open! (:file release) (list :read :binary))]
                 (try
                   (when-not (= (tuple :ok (drop/file-size (:file release)))
-                               (ec.runtime.invoke/apply :file :copy (list source target)))
+                               (ec.lang.functions/apply :file :copy (list source target)))
                     (refuse "Release copy did not complete" {}))
                   (finally (File/close source))))
               (finally (File/close target)))

@@ -18,7 +18,7 @@
 (defn- refuse [kind] (throw (ex-info "Native shared capacity refused" {:kind kind})))
 (defn- digest [value] (Base/encode16 (crypto/hash :sha256 (ec.data.bytes/term-encode value))))
 (defn- sync! [c] (if (ds/durable? (:store c)) (do (ds/sync! (:store c)) :stable) :volatile))
-(defn- positive? [x] (and (ec.core.type/integer? x) (<= 1 x 1000000)))
+(defn- positive? [x] (and (ec.lang.types/integer? x) (<= 1 x 1000000)))
 (defn- policy! [policy]
  (when-not (and (map? policy) (= #{:max-outstanding :scopes} (set (keys policy)))
                (positive? (:max-outstanding policy)) (vector? (:scopes policy))
@@ -113,7 +113,7 @@
  (let [policy (policy! supplied-policy) registry (tuple :proc.capacity id)]
   (BeamLisp.Env/with_generation_lock registry
    (fn []
-    (let [old (ec.runtime.invoke/apply :persistent_term :get (list registry nil))
+    (let [old (ec.lang.functions/apply :persistent_term :get (list registry nil))
           old-path (when old (:path (ds/identity-of (:store old))))
           current-path (:path (ds/identity-of (:store c)))]
      (when (and old (not= c old)
@@ -145,10 +145,10 @@
                           (assoc :capacity.authority/relocations
                             (conj (:capacity.authority/relocations record []) {:from from :to current})))]))
       (sync! c)))
-     (ec.runtime.invoke/apply :persistent_term :put (list registry c))
+     (ec.lang.functions/apply :persistent_term :put (list registry c))
      {:id id :conn c :policy policy}))))))
 (defn- live! [authority]
- (when-not (= (:conn authority) (ec.runtime.invoke/apply :persistent_term :get (list (tuple :proc.capacity (:id authority)) nil)))
+ (when-not (= (:conn authority) (ec.lang.functions/apply :persistent_term :get (list (tuple :proc.capacity (:id authority)) nil)))
   (refuse :stale-capacity-authority))
  (when-not (= (:policy authority)
               (:capacity.authority/policy (d/entity (d/db (:conn authority)) [:capacity.authority/id (:id authority)])))
@@ -373,7 +373,7 @@
   means no enrollment/effect, and never submits/retries provider IO."
  [authority limit]
  (live! authority)
- (when-not (and (ec.core.type/integer? limit) (<= 1 limit 1000)) (refuse :invalid-capacity-repair-limit))
+ (when-not (and (ec.lang.types/integer? limit) (<= 1 limit 1000)) (refuse :invalid-capacity-repair-limit))
  (let [c (:conn authority)
        _ (adopt-state-index! authority 1024)
        cursor (:capacity.authority/repair-cursor (d/entity (d/db c) [:capacity.authority/id (:id authority)]))

@@ -1,10 +1,10 @@
 (ns test.ec.runtime.uring-http-and-ws-hub-test
-  (:require [ec.io.net.websockets :as hub]))
+  (:require [ec.io.net.websocket :as hub]))
 
 ;; ============================================================================
 ;; Frontier 2 Production Test:
 ;;   1) Live `ec.http/serve!` running directly on Linux `io_uring` ACCEPT ring
-;;   2) Self-hosted `ec.io.net.websockets` multiplexing 500 concurrent stackless M:N fibers
+;;   2) Self-hosted `ec.io.net.websocket` multiplexing 500 concurrent stackless M:N fibers
 ;;      across 5 rooms with fan-out delivery, leave, and graceful teardown
 ;; ============================================================================
 
@@ -32,11 +32,11 @@
     (finally
       (ec.http/stop! (:id srv)))))
 
-;; 2) 500 concurrent stackless WS room fibers via `ec.io.net.websockets`
+;; 2) 500 concurrent stackless WS room fibers via `ec.io.net.websocket`
 (let [h         (hub/start-hub!)
       rooms     [:room-0 :room-1 :room-2 :room-3 :room-4]
       seen      (atom 0)
-      t0        (ec.core.time/monotonic :nanosecond)]
+      t0        (ec.lang.time/monotonic :nanosecond)]
   (dotimes [i 500]
     (let [r (nth rooms (rem i 5))]
       (hub/join! h r i (fn [_sid _payload] (swap! seen inc)))))
@@ -54,7 +54,7 @@
       (ec.runtime.process/sleep 5)
       (recur (inc tries))))
 
-  (let [dt-ms (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)
+  (let [dt-ms (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000000.0)
         st2   (hub/hub-stats h)]
     (assert (= @seen 200) "all 200 targeted stackless room fibers must receive broadcast")
     (assert (= (:delivered st2) 200))

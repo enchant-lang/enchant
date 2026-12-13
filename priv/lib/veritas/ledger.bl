@@ -68,7 +68,7 @@
    (throw (ex-info "Use record-graph! for explicit graph question references" {})))
   (when-not (and (keyword? (:modality v)) (string? (:claim meta)))
    (throw (ex-info "A ledger record needs an explicit modality and claim" {})))
-  (let [at (ec.core.time/system-time :millisecond) id (vid)
+  (let [at (ec.lang.time/system-time :millisecond) id (vid)
         present (or (contains? v :shrunk) (contains? v :witness))
         w (if (contains? v :shrunk) (:shrunk v) (:witness v))
         question (:question v)
@@ -134,7 +134,7 @@
               (contains? v :answer) (assoc :answer-body-graph (graph/encode (dissoc response :question-graph)))
               present (assoc :witness-graph (graph/encode [witness])))
        payload (payload! ledger data graph-payload-media-type)
-       at (ec.core.time/system-time :millisecond) id (vid)]
+       at (ec.lang.time/system-time :millisecond) id (vid)]
   (datom/transact! ledger
    (into [(cond-> {:db/id -1 :verdict/id id :verdict/claim (:claim meta) :verdict/modality (:modality v)
               :verdict/at at :verdict/format graph-format :verdict/question-reference reference
@@ -163,7 +163,7 @@
        data {:veritas/verdict-payload 3 :profile request-format :request fresh
              :answer-body-graph (graph/encode response)}
        payload (payload! ledger data request-payload-media-type)
-       at (ec.core.time/system-time :millisecond) id (vid)]
+       at (ec.lang.time/system-time :millisecond) id (vid)]
   (datom/transact! ledger
    (into [(cond-> {:db/id -1 :verdict/id id :verdict/claim (:claim metadata)
               :verdict/modality :recorded-request :verdict/engine (get-in fresh [:adapter :backend])
@@ -190,7 +190,7 @@
                 (= request-format (:profile payload) (:verdict/format row))
                 (= :recorded-request (:verdict/modality row)) (= :recorded (:verdict/assurance row))
                 (= false (:verdict/compiler-authority row))
-                (ec.core.type/boolean? (:verdict/witness-present row))
+                (ec.lang.types/boolean? (:verdict/witness-present row))
                 (every? #(not (contains? row %))
                   [:verdict/question-id :verdict/question :verdict/evidence :verdict/witness :verdict/witness-value]))
   (throw (ex-info "Request ledger payload format mismatch" {})))
@@ -214,7 +214,7 @@
                  (not (contains? row :verdict/request-reference))
                  (every? #(contains? payload %) required) (every? #(contains? allowed %) (keys payload))
                  (= :recorded (:verdict/assurance row)) (= false (:verdict/compiler-authority row))
-                 (ec.core.type/boolean? (:verdict/witness-present row))
+                 (ec.lang.types/boolean? (:verdict/witness-present row))
                  (every? #(not (contains? row %))
                    [:verdict/question-id :verdict/question :verdict/evidence :verdict/witness :verdict/witness-value]))
    (throw (ex-info "Ledger graph payload format mismatch" {})))
@@ -255,7 +255,7 @@
                              (int? (:size descriptor)) (<= 1 (:size descriptor) payload-byte-limit))
                (throw (ex-info "Ledger payload descriptor is invalid" {})))
               (let [bytes (datom/file-bytes db descriptor)]
-               (when-not (and (ec.core.type/binary? bytes) (= (:size descriptor) (ec.str/byte-size bytes))
+               (when-not (and (ec.lang.types/binary? bytes) (= (:size descriptor) (ec.str/byte-size bytes))
                               (= (:sha descriptor) (file/sha256 bytes)))
                 (throw (ex-info "Ledger payload is missing or corrupt" {})))
                (let [_ (when (= request-payload-media-type (:media-type descriptor)) (request-answer/data-vocabulary))

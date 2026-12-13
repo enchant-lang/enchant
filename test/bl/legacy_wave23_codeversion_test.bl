@@ -76,11 +76,11 @@
   "Run `f` with the group leader bound to a StringIO and return everything it
    printed — the ExUnit `capture_io`."
   [f]
-  (let [io (ec.core.tuple/element-at-1 2 (StringIO/open ""))
+  (let [io (ec.lang.collections.tuple/element-at-1 2 (StringIO/open ""))
         prev (Process/group_leader)]
     (ec.runtime.process/io-leader io (ec.runtime.process/self))
     (try
-      (do (f) (ec.core.tuple/element-at-1 2 (StringIO/contents io)))
+      (do (f) (ec.lang.collections.tuple/element-at-1 2 (StringIO/contents io)))
       (finally
         (do (ec.runtime.process/io-leader prev (ec.runtime.process/self))
             (StringIO/close io))))))
@@ -100,8 +100,8 @@
               :timed-out
               (let [got (receive [:saw v] v (after left :no-message))]
                 (cond
-                  (ec.core.compare/equivalent? got :no-message) :timed-out
-                  (ec.core.compare/equivalent? got want) want
+                  (ec.lang.compare/equivalent? got :no-message) :timed-out
+                  (ec.lang.compare/equivalent? got want) want
                   :else (step))))))]
     (step)))
 
@@ -158,13 +158,13 @@
     (fn []
       (eval-ns "w23link" "(ns w23link) (defn f [x] (+ x 1))")
       (let [r (BeamLisp.Env/link "w23link" "f")]
-        (is (= :ok (ec.core.tuple/element-at-1 1 r)))
-        (let [mod (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 r))]
+        (is (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+        (let [mod (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 r))]
           ; the link metadata must name the namespace module (so call sites
           ; emit `BeamLisp.Ns.<Ns>.f(...)` directly), not an opaque body module.
-          (is (ec.core.compare/equivalent? mod (BeamLisp.Link/module_for "w23link")))
-          (is (not (ec.core.compare/equivalent? mod :"Elixir.BeamLisp.Ns.Fn")))
-          (is (= 2 (ec.runtime.invoke/apply mod :f (list 1)))))))))
+          (is (ec.lang.compare/equivalent? mod (BeamLisp.Link/module_for "w23link")))
+          (is (not (ec.lang.compare/equivalent? mod :"Elixir.BeamLisp.Ns.Fn")))
+          (is (= 2 (ec.lang.functions/apply mod :f (list 1)))))))))
 
 (deftest existing-closure-sees-a-redefined-fn
   ; hot code replacement: the pre-existing `caller` closure was built before
@@ -185,15 +185,15 @@
     (fn []
       (eval-ns "w23hotloop" "(ns w23hotloop) (defn version [] \"v1\")")
       (let [r (BeamLisp.Env/link "w23hotloop" "version")
-            mod (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 r))
-            fname (get (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 r)) 0)
+            mod (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 r))
+            fname (get (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 r)) 0)
             test-pid (ec.runtime.process/self)
             looper
             (ec.runtime.process/start
               (fn []
                 (Enum/each (range 120)
                   (fn [_]
-                    (ec.runtime.process/send test-pid [:saw (ec.runtime.invoke/apply mod fname (list))])
+                    (ec.runtime.process/send test-pid [:saw (ec.lang.functions/apply mod fname (list))])
                     (Process/sleep 10)))))]
         (is (= "v1" (saw-until "v1" 2000))
             "the process sees v1 before the redefinition")

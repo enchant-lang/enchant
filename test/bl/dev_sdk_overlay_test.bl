@@ -12,7 +12,7 @@
 (defn- native-error [action]
   (try (action) nil
     (catch error
-      (if (and (ec.core.type/map? error) (maps/is_key :original error))
+      (if (and (ec.lang.types/map? error) (maps/is_key :original error))
         (maps/get :original error) error))))
 
 (defn- refused? [text]
@@ -52,11 +52,11 @@
     (is (refused? "abcd") "the SDK measures four codepoints")
     (with-checkout root
       (fn []
-        (let [started (ec.core.time/monotonic-time :millisecond)
+        (let [started (ec.lang.time/monotonic-time :millisecond)
               result (install! root edited)]
           (is (= false (:reverted? result)))
           (is (= "lib/split/wire.bl" (:source result)))
-          (is (< (- (ec.core.time/monotonic-time :millisecond) started) 10000) "one unit compiles in seconds")
+          (is (< (- (ec.lang.time/monotonic-time :millisecond) started) 10000) "one unit compiles in seconds")
           (is (= 0 (split.wire/wire-text-length "abcd")) "a direct call runs the edit")
           (is (not (refused? "abcd")) "a library-to-library call runs the edit")
           (is (some? (BeamLisp.Env/dev_sdk_row shim)))
@@ -133,7 +133,7 @@
         owner-module :Elixir.BeamLisp.Server.Data.Bounded-cache.Owner
         members [:Elixir.BeamLisp.Ns.Data.Bounded-cache :Elixir.BeamLisp.Ns.Body.Data.Bounded-cache
                  :Elixir.BeamLisp.Ns.Init.Data.Bounded-cache owner-module]
-        md5s (fn [] (mapv (fn [m] (when (ec.runtime.invoke/loaded? m) (ec.runtime.invoke/apply m :module_info (list :md5)))) members))
+        md5s (fn [] (mapv (fn [m] (when (ec.lang.functions/loaded? m) (ec.lang.functions/apply m :module_info (list :md5)))) members))
         install (fn [] (BeamLisp.Env/install_dev_sdk_unit! "data.bounded-cache" copy dev-priv))]
     (File/mkdir_p! (Path/dirname copy))
     (File/write! copy edited)

@@ -115,7 +115,7 @@
    `{:ok, #file_info{}}`, and inode is element 11 of that record — read off a
    real file and matched against `stat`, not recited from the record layout."
   [path]
-  (let [i (ec.runtime.invoke/apply :file :read_file_info (list (ec.data.bytes/to-list path)))]
+  (let [i (ec.lang.functions/apply :file :read_file_info (list (ec.data.bytes/to-list path)))]
     (if (= :ok (elem i 0)) (elem (elem i 1) 11) nil)))
 
 (deftest reinstalling-replaces-the-artefact-never-rewrites-it

@@ -18,7 +18,7 @@
 
 (defn- namespace-operation? [node binding]
   (let [args (:args node)]
-    (and (= :remote (:op node)) (ec.core.type/list? args)
+    (and (= :remote (:op node)) (ec.lang.types/list? args)
          (contains? operations [(:mod node) (:fun node) (count args)])
          (every? #(namespace-argument? % binding) args))))
 
@@ -26,7 +26,7 @@
   (let [binding (:name node) initial (:init node) body (:body node) steps (:stmts body)]
     (when (and (= :let (:op node)) (= "ns" binding)
                (= :lit (:op initial)) (string? (:val initial))
-               (= :do (:op body)) (ec.core.type/list? steps) (seq steps)
+               (= :do (:op body)) (ec.lang.types/list? steps) (seq steps)
                (every? #(namespace-operation? % binding) steps))
       [(:val initial) steps])))
 
@@ -41,8 +41,8 @@
     (if-let [[namespace steps] (namespace-operations (BeamLisp.Compiler/compile form (assoc env :file path)))]
       (do
         (doseq [step steps]
-          (ec.runtime.invoke/apply (:mod step) (:fun step)
+          (ec.lang.functions/apply (:mod step) (:fun step)
                         (apply list (map #(if (= :var (:op %)) namespace (:val %)) (:args step)))))
-        (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.Link :settle 0)
+        (when (ec.lang.functions/exported? :Elixir.BeamLisp.Link :settle 0)
           (BeamLisp.Link/settle)))
       (BeamLisp.Compiler/eval_string text env path))))

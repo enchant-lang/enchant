@@ -51,8 +51,8 @@ carries the payload itself.
    to the checkout's), else itself."
   [p]
   (let [r (File/read_link p)]
-    (if (and (tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
-      (let [target (ec.core.tuple/element-at-1 2 r)]
+    (if (and (tuple? r) (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+      (let [target (ec.lang.collections.tuple/element-at-1 2 r)]
         (if (starts-with? target "/")
           target
           (u/resolve (str (Path/dirname p) "/" target))))
@@ -146,10 +146,10 @@ to find, and an install that only looked would have nowhere to write.
           (let [out (str dir "/libtree-sitter-beamlisp.so")
                 r (System/cmd "cc" (u/to-list ["-shared" "-fPIC" "-O2"
                                                  "-I" parser-dir parser "-o" out]))
-                status (ec.core.tuple/element-at-1 2 r)]
+                status (ec.lang.collections.tuple/element-at-1 2 r)]
             (if (= 0 status)
               {:ok out}
-              {:error (str "cc failed: " (ec.core.tuple/element-at-1 1 r))})))))))
+              {:error (str "cc failed: " (ec.lang.collections.tuple/element-at-1 1 r))})))))))
 ```
 
 ## init.el: one line, exactly once
@@ -665,13 +665,13 @@ the corpus assembles.
   []
   (let [r (gen_tcp/listen 80
                           (list :binary
-                                (tuple :ip (ec.core.tuple/from-list (list 127 0 0 1)))
+                                (tuple :ip (ec.lang.collections.tuple/from-list (list 127 0 0 1)))
                                 (tuple :reuseaddr false)))]
     (if (tuple? r)
-      (let [tag (ec.core.tuple/element-at-1 1 r)]
+      (let [tag (ec.lang.collections.tuple/element-at-1 1 r)]
         (if (= :ok tag)
-          (do (gen_tcp/close (ec.core.tuple/element-at-1 2 r)) :ok)
-          (ec.core.tuple/element-at-1 2 r)))
+          (do (gen_tcp/close (ec.lang.collections.tuple/element-at-1 2 r)) :ok)
+          (ec.lang.collections.tuple/element-at-1 2 r)))
       :error)))
 
 (defn- port-80-pointer
@@ -723,13 +723,13 @@ the corpus assembles.
         (let [start (System/cmd "systemctl"
                                 (u/to-list ["--user" "enable" "--now" "bl-gateway"])
                                 (u/kw [:stderr_to_stdout true]))
-              code (ec.core.tuple/element-at-1 2 start)
+              code (ec.lang.collections.tuple/element-at-1 2 start)
               verdict (port-80-verdict)]
           [(step "unit" {:ok unit})
            (step "service" (if (= 0 code)
                               {:ok "enabled + started (systemctl --user)"}
                               {:error (str "systemctl --user enable --now failed: "
-                                           (String/trim (ec.core.tuple/element-at-1 1 start)))}))
+                                           (String/trim (ec.lang.collections.tuple/element-at-1 1 start)))}))
            (step "port 80" (cond
                               (= :ok verdict) {:ok "bindable by a user here — the gateway takes it"}
                               (= :eacces verdict) {:error (port-80-pointer)}
@@ -848,7 +848,7 @@ the corpus assembles.
   "Whether sudo runs a command without asking. Asked FIRST, because an install
    that stops to wait for a password in a pipe reads as a hung tool."
   []
-  (= 0 (ec.core.tuple/element-at-1 2 (System/cmd "sudo" (u/to-list ["-n" "true"])
+  (= 0 (ec.lang.collections.tuple/element-at-1 2 (System/cmd "sudo" (u/to-list ["-n" "true"])
                                      (u/kw [:stderr_to_stdout true])))))
 
 (defn- write-stage
@@ -868,9 +868,9 @@ the corpus assembles.
   [script]
   (if (sudo-ready?)
     (let [r (System/cmd "sudo" (u/to-list ["sh" "-c" script]) (u/kw [:stderr_to_stdout true]))]
-      (if (= 0 (ec.core.tuple/element-at-1 2 r))
+      (if (= 0 (ec.lang.collections.tuple/element-at-1 2 r))
         {:ok "installed (nftables + the system unit)"}
-        {:error (str "the script failed: " (String/trim (ec.core.tuple/element-at-1 1 r)))}))
+        {:error (str "the script failed: " (String/trim (ec.lang.collections.tuple/element-at-1 1 r)))}))
     (do (println "")
         (println "this one needs root — run it:")
         (println "")
@@ -908,7 +908,7 @@ the corpus assembles.
 
 (defn- check-redirect [_arg]
   (let [state (answer-on-80)
-        enabled (String/trim (ec.core.tuple/element-at-1 1 (System/cmd "systemctl"
+        enabled (String/trim (ec.lang.collections.tuple/element-at-1 1 (System/cmd "systemctl"
                                                            (u/to-list ["is-enabled" "bl-gateway-redirect.service"])
                                                            (u/kw [:stderr_to_stdout true]))))]
     [(port-80-step state "a name needs no port here")

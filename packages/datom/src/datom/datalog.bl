@@ -35,13 +35,13 @@
 ;; {pred [terms...]}. A rule is {head [body-atoms...]}. Predicates and
 ;; constants are integers the CALLER interns; this file never sees a symbol.
 
-(defn var-term [slot] (ec.core.tuple/from-list (to-list [0 slot])))
-(defn const-term [c] (ec.core.tuple/from-list (to-list [1 c])))
+(defn var-term [slot] (ec.lang.collections.tuple/from-list (to-list [0 slot])))
+(defn const-term [c] (ec.lang.collections.tuple/from-list (to-list [1 c])))
 
 (defn atom
   "An atom {pred [terms]}."
   [pred terms]
-  (ec.core.tuple/from-list (to-list [pred (to-list terms)])))
+  (ec.lang.collections.tuple/from-list (to-list [pred (to-list terms)])))
 
 ;; ── body items (tagged: atom vs computed) ───────────────────────────
 ;; A rule body is a list of items. Each is either a relation-atom or a
@@ -50,7 +50,7 @@
 (defn atom-item
   "A body item wrapping an atom: {0 {pred [terms]}}."
   [a]
-  (ec.core.tuple/from-list (to-list [0 a])))
+  (ec.lang.collections.tuple/from-list (to-list [0 a])))
 
 ;; op codes must match ir.rs Op::from_code
 (def OP-CODES
@@ -63,19 +63,19 @@
   [op args out]
   (let [code (get OP-CODES op)]
     (when (nil? code) (throw (ex-info "unknown computed op" {:op op})))
-    (ec.core.tuple/from-list (to-list [1 code (to-list args) out]))))
+    (ec.lang.collections.tuple/from-list (to-list [1 code (to-list args) out]))))
 
 (defn rule
   "A rule {head [body-items]}."
   [head body]
-  (ec.core.tuple/from-list (to-list [head (to-list body)])))
+  (ec.lang.collections.tuple/from-list (to-list [head (to-list body)])))
 
 (defn edb-relation
   "An EDB entry {pred arity flat-tuples}. `tuples` is a seq of int vectors;
    they are flattened row-major."
   [pred arity tuples]
   (let [flat (reduce (fn [acc t] (into acc (to-list t))) [] (to-list tuples))]
-    (ec.core.tuple/from-list (to-list [pred arity (to-list flat)]))))
+    (ec.lang.collections.tuple/from-list (to-list [pred arity (to-list flat)]))))
 
 ;; ── strategies ──────────────────────────────────────────────────────
 ;; 0 = naive, 1 = semi-naive nested-loop, 2 = semi-naive indexed
@@ -86,27 +86,27 @@
    `[arity flat-tuples]`. `strategy` selects the evaluator."
   [rules idb edb query-pred strategy]
   (let [result (dl-eval (to-list rules) (to-list idb) (to-list edb) query-pred strategy)]
-    [(ec.core.tuple/element-at-1 1 result) (into [] (ec.core.tuple/element-at-1 2 result))]))
+    [(ec.lang.collections.tuple/element-at-1 1 result) (into [] (ec.lang.collections.tuple/element-at-1 2 result))]))
 
 (defn eval-magic
   "Demand-driven evaluation for a query whose first argument is `seed`."
   [rules idb edb query-pred seed]
   (let [result (dl-eval-magic (to-list rules) (to-list idb) (to-list edb) query-pred seed)]
-    [(ec.core.tuple/element-at-1 1 result) (into [] (ec.core.tuple/element-at-1 2 result))]))
+    [(ec.lang.collections.tuple/element-at-1 1 result) (into [] (ec.lang.collections.tuple/element-at-1 2 result))]))
 
 (defn eval-incremental
   "Maintain the fixpoint under `new-edb` new base facts."
   [rules idb edb-before new-edb query-pred]
   (let [result (dl-eval-incremental (to-list rules) (to-list idb)
                                     (to-list edb-before) (to-list new-edb) query-pred)]
-    [(ec.core.tuple/element-at-1 1 result) (into [] (ec.core.tuple/element-at-1 2 result))]))
+    [(ec.lang.collections.tuple/element-at-1 1 result) (into [] (ec.lang.collections.tuple/element-at-1 2 result))]))
 
 (defn tuples
   "Decode an `[arity flat]` result into a vector of int tuples."
   [result]
   (let [arity (get result 0)
         flat (into [] (get result 1))
-        n (if (= arity 0) 0 (ec.core.number/quot (count flat) arity))]
+        n (if (= arity 0) 0 (ec.lang.numbers/quot (count flat) arity))]
     (mapv (fn [i]
             (mapv (fn [j] (get flat (+ (* i arity) j))) (range arity)))
           (range n))))

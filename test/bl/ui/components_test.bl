@@ -8,7 +8,7 @@
 ; `deftest`/`is` are available in every test file.
 
 (ns ui.components-test
-  (:require [ui.components :as parts] [ui.token :as t] [live.hiccup :as h]))
+  (:require [ui.components :as parts] [ui.design.tokens :as t] [live.hiccup :as h]))
 
 (t/reset-sheet!)
 
@@ -185,7 +185,7 @@
 (deftest the-public-parts-namespace-loads-its-parent-looks-and-editable
   (let [node (parts/editable {:id "headline" :as :line :value "Heading" :on-save [:rename]})
         region (get-in node [1 :live/region])]
-    (is (ui.look/kind? :workspace-pane))
-    (is (ui.look/kind? :panel))
+    (is (ui.design.styles/kind? :workspace-pane))
+    (is (ui.design.styles/kind? :panel))
     (is (= "ui/editable" (:kind region)))
     (is (= [:rename] (get-in region [:model :send])))))

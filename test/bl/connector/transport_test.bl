@@ -2,11 +2,11 @@
   (:require [connector.transport :as transport] [veritas.model :as vm]))
 
 (defn await-completion! [predicate]
-  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 3000)]
+  (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 3000)]
     (loop []
       (if (predicate) true
         (do
-          (when (>= (ec.core.time/monotonic-time :millisecond) deadline)
+          (when (>= (ec.lang.time/monotonic-time :millisecond) deadline)
             (throw (ex-info "Owned delayed HTTP handler did not settle" {})))
           (Process/sleep 2)
           (recur))))))
@@ -27,7 +27,7 @@
   (ec.runtime.process/send (ec.runtime.process/self) (tuple :http (tuple id :stream_end (list))))
   (try
    (let [result (BeamLisp.Ns.Rt/invoke receive-response
-                  (list id 1024 :bytes (- (ec.core.time/monotonic-time :millisecond) 1)
+                  (list id 1024 :bytes (- (ec.lang.time/monotonic-time :millisecond) 1)
                         [] 0 {} nil))]
     (is (= 0 (:status result)))
     (is (= :timeout (:error result)))

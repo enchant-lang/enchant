@@ -6,9 +6,9 @@
  ; Inspect raw compiler DATA, including ReaderSymbol/Vector structs. Generic
  ; vals/mapcat select language sequence protocols and can reinterpret storage.
  (cond
-  (ec.core.type/map? value) (cons value (lists/flatmap nodes (maps/values value)))
-  (ec.core.type/list? value) (lists/flatmap nodes value)
-  (ec.core.type/tuple? value) (lists/flatmap nodes (ec.core.tuple/to-list value))
+  (ec.lang.types/map? value) (cons value (lists/flatmap nodes (maps/values value)))
+  (ec.lang.types/list? value) (lists/flatmap nodes value)
+  (ec.lang.types/tuple? value) (lists/flatmap nodes (ec.lang.collections.tuple/to-list value))
   :else (list)))
 (defn- raw-macro-value? [node]
  (and (= :tuple (:op node))
@@ -16,7 +16,7 @@
       (= :lit (:op (first (:elems node))))
       (= :$macro (:val (first (:elems node))))))
 (defn- partitioned-macro-call? [node]
- (and (= :remote (:op node)) (ec.core.type/atom? (:fun node))
+ (and (= :remote (:op node)) (ec.lang.types/atom? (:fun node))
       (String/starts_with? (Atom/to_string (:fun node)) "__bl_macro_value_")))
 
 (deftest source-projection-preserves-prepartition-macros-closures-actions-and-callables

@@ -40,7 +40,7 @@
   (Path/join (System/tmp_dir)
              (str "bl_watcher_files_" (ec.runtime.system/unique-id (list :positive)))))
 
-(defn- state-of [name] (ec.runtime.invoke/apply :sys :get_state (list name)))
+(defn- state-of [name] (ec.lang.functions/apply :sys :get_state (list name)))
 
 (defn- file-event!
   "One synthetic `{:file_event fs {path events}}` from the watcher's OWN
@@ -48,18 +48,18 @@
    exactly which events a change is."
   [name path events]
   (let [fs (:fs (state-of name))
-        msg (ec.core.tuple/from-list
-              (list :file_event fs (ec.core.tuple/from-list (list path events))))]
+        msg (ec.lang.collections.tuple/from-list
+              (list :file_event fs (ec.lang.collections.tuple/from-list (list path events))))]
     (ec.runtime.process/send name msg)))
 
 (defn- stop-watcher [name]
-  (ec.runtime.invoke/apply :gen_server :stop (list name :normal 1000)))
+  (ec.lang.functions/apply :gen_server :stop (list name :normal 1000)))
 
 (defn- drain!
   "The watcher's `drain/1` barrier with an explicit timeout, so a flush that
    never settles fails the test loud rather than hanging the ward."
   [name]
-  (ec.runtime.invoke/apply :gen_server :call (list name :drain 10000)))
+  (ec.lang.functions/apply :gen_server :call (list name :drain 10000)))
 
 (defn- start-recording
   "Start a watcher over `dir` whose stage seam RECORDS instead of committing,
@@ -71,10 +71,10 @@
           [:name name]
           [:quiet_ms 30]
           [:apply (fn [source path _commit?]
-                    (ec.runtime.process/send me (ec.core.tuple/from-list (list :applied path source)))
+                    (ec.runtime.process/send me (ec.lang.collections.tuple/from-list (list :applied path source)))
                     {:status :applied :applied (list) :errors (list)})]
           [:on_result (fn [result]
-                        (ec.runtime.process/send me (ec.core.tuple/from-list (list :result result))))])))
+                        (ec.runtime.process/send me (ec.lang.collections.tuple/from-list (list :result result))))])))
 
 (defn- collect-applied
   "Every `[path source]` the stage seam was handed, oldest first, without
@@ -99,7 +99,7 @@
         me (ec.runtime.process/self)]
     (File/mkdir_p! dir)
     (File/write! path "(ns wf.gone)\n(defn v [] 1)\n")
-    (is (= :ok (ec.core.tuple/element-at-1 1 (start-recording :wf-gone dir me))))
+    (is (= :ok (ec.lang.collections.tuple/element-at-1 1 (start-recording :wf-gone dir me))))
     (try
       (File/rm! path)
       (file-event! :wf-gone path (list :attrib))
@@ -125,7 +125,7 @@
                          "```beam-lisp\n(ns wf.doc)\n(defn v [] " v ")\n```\n\nMore prose.\n"))]
     (File/mkdir_p! dir)
     (File/write! path (doc ":first"))
-    (is (= :ok (ec.core.tuple/element-at-1 1 (start-recording :wf-md dir me))))
+    (is (= :ok (ec.lang.collections.tuple/element-at-1 1 (start-recording :wf-md dir me))))
     (try
       (file-event! :wf-md path (list :modified))
       (drain! :wf-md)
@@ -155,7 +155,7 @@
                  "(defn v [] :first)\n")]
     (File/mkdir_p! dir)
     (File/write! path src)
-    (is (= :ok (ec.core.tuple/element-at-1 1 (start-recording :wf-clj dir me))))
+    (is (= :ok (ec.lang.collections.tuple/element-at-1 1 (start-recording :wf-clj dir me))))
     (try
       (file-event! :wf-clj path (list :modified))
       (drain! :wf-clj)

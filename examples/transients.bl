@@ -9,7 +9,7 @@
 ; as much as it saves. The value is fidelity (upstream core.jank runs
 ; verbatim) and the one-way persistent! door, not speed.
 
-(defn now [] (ec.core.time/monotonic-time :millisecond))
+(defn now [] (ec.lang.time/monotonic-time :millisecond))
 (defn time-it [f] (let [t (now)] (let [r (f)] [r (- (now) t)])))
 
 (def n 10000)

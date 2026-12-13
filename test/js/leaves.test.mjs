@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as R from "../../priv/lib/js/rt.mjs";
-import { ERLANG, IO, bindOutput } from "../../priv/lib/js/host-leaves.mjs";
+import { NATIVE_OPERATIONS, IO, bindOutput } from "../../priv/lib/js/host-leaves.mjs";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../priv/lib/js");
 
@@ -38,12 +38,12 @@ test("no leaf key is spelled twice in the leaf sources", () => {
   assert.deepEqual(dups, []);
 });
 
-// ─── erlang/bnot: exact integer complement (PLAN-163 R3) ─────────────────────
+// ─── ec.lang.numbers/bit-not: exact integer complement (PLAN-163 R3) ─────────────────────
 // The regression: JS `~` coerces a Number to signed 32 bits, so `(bnot
 // 4294967296)` answered -1 instead of -4294967297. The leaf complements in
 // BigInt and lets R.add normalize, matching the BEAM's arbitrary-precision
 // integers over rt's one safe/BigInt model.
-const bnot = ERLANG["erlang/bnot/1"];
+const bnot = NATIVE_OPERATIONS["ec.lang.numbers/bit-not/1"];
 
 test("bnot: exact complement across the 32- and 53-bit boundaries", () => {
   assert.equal(bnot(0), -1);
@@ -211,7 +211,7 @@ test("reversing Unicode cannot mutate cached segmentation", async () => {
 // Core get-in uses a fresh opaque sentinel; missing this leaf makes every
 // canonical browser build fail, even if the app never calls get-in directly.
 test("make_ref: unique immutable identities survive map/set lookup", () => {
-  const make = ERLANG["erlang/make_ref/0"], isRef = ERLANG["erlang/is_reference/1"];
+  const make = NATIVE_OPERATIONS["ec.runtime.process/make-ref/0"], isRef = NATIVE_OPERATIONS["ec.runtime.process/ref?/1"];
   const a = make(), b = make();
   assert.ok(isRef(a)); assert.ok(isRef(b)); assert.ok(Object.isFrozen(a));
   for (const value of [null, {}, {blRef:true}, R.hashMap(), "ref", () => {}]) assert.equal(isRef(value), false);
@@ -235,10 +235,10 @@ test("make_ref: unique immutable identities survive map/set lookup", () => {
 
 test("actor and synchronous reference primitives use the same runtime functions", async () => {
   const H = await import("../../priv/lib/js/actor/host.mjs");
-  assert.equal(H.erlangRef("make_ref"), ERLANG["erlang/make_ref/0"]);
-  assert.equal(H.erlangRef("is_reference"), ERLANG["erlang/is_reference/1"]);
-  assert.equal(H.erlangRef("is_reference")(ERLANG["erlang/make_ref/0"]()),true);
-  assert.equal(ERLANG["erlang/is_reference/1"](H.erlangRef("make_ref")()),true);
+  assert.equal(H.erlangRef("make_ref"), NATIVE_OPERATIONS["ec.runtime.process/make-ref/0"]);
+  assert.equal(H.erlangRef("is_reference"), NATIVE_OPERATIONS["ec.runtime.process/ref?/1"]);
+  assert.equal(H.erlangRef("is_reference")(NATIVE_OPERATIONS["ec.runtime.process/make-ref/0"]()),true);
+  assert.equal(NATIVE_OPERATIONS["ec.runtime.process/ref?/1"](H.erlangRef("make_ref")()),true);
   assert.equal(H.erlangRef("is_reference")(R.vec(R.kw("ref"),1,2)),false);
 });
 
@@ -326,7 +326,7 @@ test("CompilerData plain-clause shape view is bounded, passive, and distinguishe
 });
 
 test("native Source-head access, unit validation and fingerprint serialization refuse without granting custody", () => {
-  for (const key of ["Elixir.BeamLisp.CompilerData/check_contextual_unit!/1", "erlang/term_to_binary/2", "atomics/get/2"]) {
+  for (const key of ["Elixir.BeamLisp.CompilerData/check_contextual_unit!/1", "ec.data.bytes/term-encode/2", "atomics/get/2"]) {
     assert.equal(typeof leaf(key), "function");
     assert.throws(() => leaf(key)(R.EMPTY_MAP, R.list(R.kw("deterministic"))),
       e => e instanceof R.BLError && e.message.includes(key) && /BEAM only/.test(e.message));

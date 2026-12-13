@@ -1,7 +1,7 @@
 (ns test.ec.repl.realm-and-mcp-test
-  (:require [ec.dev.mcp.instructions :as instr]
-            [ec.dev.mcp.server :as mcp]
-            [ec.dev.realm.host :as realm-host]))
+  (:require [ec.dev.tools.mcp.instructions :as instr]
+            [ec.dev.tools.mcp.server :as mcp]
+            [ec.dev.live.realm.host :as realm-host]))
 
 (defn assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -11,7 +11,7 @@
   (when-not cond
     (throw (str "FAIL [" label "]: expected truthy, got " (pr-str cond)))))
 
-;; ── 1. Living Project Realm Host (`ec.dev.realm.host`) + Unix Socket RPC ────────
+;; ── 1. Living Project Realm Host (`ec.dev.live.realm.host`) + Unix Socket RPC ────────
 
 (let [realm     (realm-host/boot-project-realm! ".")
       sock-path (str "/tmp/ec_realm_host_test_" (ec.sys/unique-id) ".sock")
@@ -38,11 +38,11 @@
       (ec.runtime.process/sleep 20)
       (when (ec.io.fs/exists? sock-path) (ec.io.fs/rm sock-path)))))
 
-;; ── 2. Pure-Enchant Stateful MCP Server (`ec.dev.mcp.server`) ───────────────────
+;; ── 2. Pure-Enchant Stateful MCP Server (`ec.dev.tools.mcp.server`) ───────────────────
 
 (defn call-mcp [srv req-map]
-  (let [raw (mcp/handle-jsonrpc! srv (ec.data.json/encode req-map))]
-    (when raw (ec.data.json/decode raw))))
+  (let [raw (mcp/handle-jsonrpc! srv (ec.data.codec.json/encode req-map))]
+    (when raw (ec.data.codec.json/decode raw))))
 
 (defn call-mcp-tool [srv id tool-name args]
   (let [resp (call-mcp srv {"jsonrpc" "2.0"
@@ -50,7 +50,7 @@
                             "method"  "tools/call"
                             "params"  {"name" tool-name "arguments" args}})
         text (get (first (get (get resp "result") "content")) "text")]
-    (ec.data.json/decode text)))
+    (ec.data.codec.json/decode text)))
 
 (let [srv (mcp/new-server "." {:socket "/tmp/nonexistent-ec-realm.sock"})]
   ;; 2a. initialize returns REPL-first instructions automatically!

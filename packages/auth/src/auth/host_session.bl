@@ -18,7 +18,7 @@
  "Install a host-owned 32-byte Ed25519 seed before serving any session requests."
  [owner seed]
  (BeamLisp.Env/assert_native_framework_execution!)
- (when-not (and (keyword? owner) (ec.core.type/binary? seed) (= 32 (ec.str/byte-size seed)))
+ (when-not (and (keyword? owner) (ec.lang.types/binary? seed) (= 32 (ec.str/byte-size seed)))
   (throw (ex-info "Invalid host session signing configuration" {:kind :auth/session-key})))
  (persistent_term/put (tuple :auth.host-session owner) {:private seed :public (auth/public seed)})
  nil)

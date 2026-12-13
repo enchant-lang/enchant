@@ -124,7 +124,7 @@
  (let [logical (str logical) key (tuple :auth/import logical)
        row (BeamLisp.Env/lookup_own key)]
   (BeamLisp.Env/put_key (tuple :auth/import-binding logical) (ec.runtime.process/make-ref))
-  (when (and (ec.core.type/tuple? row) (= :ok (elem row 0)))
+  (when (and (ec.lang.types/tuple? row) (= :ok (elem row 0)))
    (let [provider (elem row 1)]
     (try
      (if-let [owned (:service provider)]
@@ -136,7 +136,7 @@
   service teardown also closes providers when a warm realm is retired."
  []
  (let [row (BeamLisp.Env/lookup_own (tuple :auth/project-imports))]
-  (when (and (ec.core.type/tuple? row) (= :ok (elem row 0)))
+  (when (and (ec.lang.types/tuple? row) (= :ok (elem row 0)))
    (doseq [logical (:names (elem row 1))] (unlink! logical))
    (BeamLisp.Env/delete_key (tuple :auth/project-imports)))))
 (defn activate!
@@ -150,7 +150,7 @@
                                                           (:interface config) (:source config))))])) names)
        fingerprint (configuration-id [root (:auth/imports project) inputs])
        key (tuple :auth/project-imports) previous (BeamLisp.Env/lookup_own key)]
-  (when-not (and (ec.core.type/tuple? previous) (= fingerprint (:fingerprint (elem previous 1))))
+  (when-not (and (ec.lang.types/tuple? previous) (= fingerprint (:fingerprint (elem previous 1))))
    (close!)
    (try
     (doseq [logical names] (link! root logical))

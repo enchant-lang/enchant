@@ -45,7 +45,7 @@
       (is (= (list (tuple :chunk ()) (tuple :tail nil) (tuple :dirty false))
              (:struct-fields (by-mod "Elixir.BeamLisp.SeqCursor")))
           "SeqCursor carries the :chunk/:tail/:dirty struct fields, in that order, with :chunk defaulting to the RAW Erlang empty list")
-      (is (= (list (tuple :items (ec.core.tuple/from-list (list))) (tuple :meta nil))
+      (is (= (list (tuple :items (ec.lang.collections.tuple/from-list (list))) (tuple :meta nil))
              (:struct-fields (by-mod "Elixir.BeamLisp.Vector")))
           "Vector carries the :items/:meta struct fields, :items defaulting to the RAW Erlang empty tuple")
       (is (nil? (:struct-fields (by-mod "Elixir.Enumerable.BeamLisp.Vector")))

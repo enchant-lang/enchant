@@ -1,5 +1,5 @@
 ;; Compatibility for saved REPL and lesson scripts.
-(ns folio (:require [ec.code.notebook :as book]))
+(ns folio (:require [enchant.notebook :as book]))
 (def document book/document)
 (def cell book/cell)
 (def impact book/impact)

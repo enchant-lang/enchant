@@ -13,8 +13,8 @@
 
 (deftest result-normalizes-elixir-tuples
   ; an Erlang {:ok, v} / {:error, e} two-tuple → a beam-lisp result map
-  (is (= {:ok 42} (x/result (ec.core.tuple/from-list (list :ok 42)))))
-  (is (= {:error :enoent} (x/result (ec.core.tuple/from-list (list :error :enoent)))))
+  (is (= {:ok 42} (x/result (ec.lang.collections.tuple/from-list (list :ok 42)))))
+  (is (= {:error :enoent} (x/result (ec.lang.collections.tuple/from-list (list :error :enoent)))))
   ; a value already a map passes through (a stub returning a map, unchanged)
   (is (= {:ok 1} (x/result {:ok 1})))
   ; a bare value is a success
@@ -26,7 +26,7 @@
   (is (= true  (x/err? {:error 1})))
   (is (= false (x/err? {:ok 1})))
   ; the real use: guard an Elixir tuple through result first
-  (let [r (x/result (ec.core.tuple/from-list (list :ok "hi")))]
+  (let [r (x/result (ec.lang.collections.tuple/from-list (list :ok "hi")))]
     (is (x/ok? r))
     (is (= "hi" (:ok r)))))
 
@@ -44,7 +44,7 @@
   (let [kw (x/->kwlist {:timeout 5000 :retries 3})]
     (is (= 5000 (Keyword/get kw :timeout)))
     (is (= 3 (Keyword/get kw :retries)))
-    (is (ec.core.type/list? kw))))
+    (is (ec.lang.types/list? kw))))
 
 (deftest kwlist->-is-the-inverse
   (let [m (x/kwlist-> (x/->kwlist {:a 1 :b 2}))]
@@ -82,4 +82,4 @@
 (deftest module-names-an-elixir-module-as-a-value
   (is (= :"Elixir.String" (x/module "Elixir.String")))
   ; usable where a module value is needed
-  (is (= "HI" ((ec.runtime.invoke/capture (x/module "Elixir.String") :upcase 1) "hi"))))
+  (is (= "HI" ((ec.lang.functions/capture (x/module "Elixir.String") :upcase 1) "hi"))))

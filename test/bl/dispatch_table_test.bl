@@ -489,7 +489,7 @@
 ; original's `==` had, and two independently-built Sets/records/maps compare
 ; structurally. (No cell mixes an int and a float, where `==` and `=:=`
 ; would differ.)
-(defn- same? [a b] (ec.core.compare/= a b))
+(defn- same? [a b] (ec.lang.compare/= a b))
 
 ; `{:entries kvs}`: a single entry vector normalizes to itself; a seq of
 ; entries normalizes element-wise and sorts, so map/set iteration order is

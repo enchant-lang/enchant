@@ -118,7 +118,7 @@
  ;; from_core begins AFTER v3_core's binary-pattern normalization. A binary
  ;; c_literal is valid as an expression but crashes beam_core_to_ssa in patterns.
  ;; Emit exact byte segments; OTP can coalesce these into match-string ops.
- (if (ec.core.type/binary? value)
+ (if (ec.lang.types/binary? value)
   (cerl/c_binary
    (to-list (map (fn [byte]
                    (cerl/c_bitstr (lit byte) (lit 8) (lit 1)
@@ -129,7 +129,7 @@
 (defn lower-anf-pattern [p]
   (let [op (:pop p)]
     (cond
-      (= op :pvar) (if (= "_" (:name p)) (fresh "_") (cvar (ec.data.convert/string-to-atom (:name p))))
+      (= op :pvar) (if (= "_" (:name p)) (fresh "_") (cvar (ec.data.codec/string-to-atom (:name p))))
       (= op :plit) (literal-pattern (:val p))
       (= op :pnil) (cerl/c_nil)
       (= op :ptuple) (ctuple (map (fn [value] (lower-anf-pattern value)) (:elems p)))
@@ -167,7 +167,7 @@
         arity (count (:pats cl0))
         simple? (some? (BeamLisp.CompilerData/simple_function_clause n))]
     (if simple?
-      (cfun (to-list (map (fn [p] (cvar (ec.data.convert/string-to-atom (:name p)))) (:pats cl0)))
+      (cfun (to-list (map (fn [p] (cvar (ec.data.codec/string-to-atom (:name p)))) (:pats cl0)))
             (lower-anf (:body cl0)))
       (let [params (to-list (map (fn [_] (fresh "A")) (range arity)))
             lowered (lower-anf-clauses clauses)
@@ -191,8 +191,8 @@
                                (list (cclause (list (fresh "_") (fresh "_"))
                                               (craise cls rsn stk))))))
         stack-bindings (BeamLisp.CompilerData/catch_stack_bindings)
-        handler* (clet (cvar (ec.data.convert/string-to-atom (:frames stack-bindings))) (cbuild-stacktrace stk)
-                   (clet (cvar (ec.data.convert/string-to-atom (:raw stack-bindings))) stk handler))
+        handler* (clet (cvar (ec.data.codec/string-to-atom (:frames stack-bindings))) (cbuild-stacktrace stk)
+                   (clet (cvar (ec.data.codec/string-to-atom (:raw stack-bindings))) stk handler))
         after (:after n)
         caught (if (empty? catch-clauses) body
                  (cerl/c_try body (list v) v (list cls rsn stk) handler*))
@@ -219,8 +219,8 @@
   [ctest cthen celse]
   (let [x (fresh "If")
         guard (ccall :erlang :or
-                     (list (ccall :erlang (ec.data.convert/string-to-atom "=:=") (list x (catom false)))
-                           (ccall :erlang (ec.data.convert/string-to-atom "=:=") (list x (catom nil)))))]
+                     (list (ccall :erlang (ec.data.codec/string-to-atom "=:=") (list x (catom false)))
+                           (ccall :erlang (ec.data.codec/string-to-atom "=:=") (list x (catom nil)))))]
     (ccase ctest
            (list (cclause (list x) guard celse)
                  (cclause (list (fresh "_")) cthen)))))
@@ -233,31 +233,31 @@
   [n c]
   (let [a (:ann n)]
     (if (and (map? a)
-             (ec.core.type/integer? (maps/get :line a 0))
+             (ec.lang.types/integer? (maps/get :line a 0))
              (pos? (maps/get :line a 0)))
       (let [f (maps/get :file a nil)
-            adds (if (or (nil? f) (and (ec.core.type/binary? f) (ec.core.compare/= 0 (ec.str/byte-size f))))
+            adds (if (or (nil? f) (and (ec.lang.types/binary? f) (ec.lang.compare/= 0 (ec.str/byte-size f))))
                    (list (maps/get :line a))
                    (list (maps/get :line a) (tuple :file f)))]
         (cerl/set_ann c (to-list (concat (cerl/get_ann c) adds))))
       c)))
 
 (defn- loop-self? [node name]
-  (and (ec.core.compare/= :var (:op node)) (ec.core.compare/= name (:name node))))
+  (and (ec.lang.compare/= :var (:op node)) (ec.lang.compare/= name (:name node))))
 
 (defn- loop-backedge? [node name]
   (let [knot (:fn node)]
-    (and (ec.core.compare/= :apply (:op node)) (ec.core.compare/= :apply (:op knot))
+    (and (ec.lang.compare/= :apply (:op node)) (ec.lang.compare/= :apply (:op knot))
          (loop-self? (:fn knot) name)
-         (ec.core.compare/= 1 (ec.core.seq/count (:args knot)))
-         (loop-self? (ec.core.seq/first (:args knot)) name))))
+         (ec.lang.compare/= 1 (ec.lang.collections.seq/count (:args knot)))
+         (loop-self? (ec.lang.collections.seq/first (:args knot)) name))))
 
 (declare loop-control)
 (defn- loop-control-list [nodes name arity last-tail? fuel]
   (loop [nodes nodes remaining fuel]
-    (if (ec.core.compare/= nodes (list)) remaining
-      (let [rest (ec.core.seq/rest nodes)
-            left (loop-control (ec.core.seq/first nodes) name arity (and last-tail? (ec.core.compare/= rest (list))) remaining)]
+    (if (ec.lang.compare/= nodes (list)) remaining
+      (let [rest (ec.lang.collections.seq/rest nodes)
+            left (loop-control (ec.lang.collections.seq/first nodes) name arity (and last-tail? (ec.lang.compare/= rest (list))) remaining)]
         (when left (recur rest left))))))
 
 (defn- loop-control
@@ -265,36 +265,36 @@
    A bounded walk over the canonical grammar also considers lexical closures
    and executable pattern keys."
   [node name arity tail? fuel]
-  (when (ec.core.compare/> fuel 0)
-    (let [op (:op node) left (ec.core.number/- fuel 1)]
+  (when (ec.lang.compare/> fuel 0)
+    (let [op (:op node) left (ec.lang.numbers/- fuel 1)]
       (cond
-        (ec.core.compare/= :var op) (when-not (loop-self? node name) left)
+        (ec.lang.compare/= :var op) (when-not (loop-self? node name) left)
         (lists/member op '(:lit :global :binding :enil)) left
-        (and (ec.core.compare/= :apply op) (loop-backedge? node name))
-          (when (and tail? (ec.core.compare/= arity (ec.core.seq/count (:args node))))
+        (and (ec.lang.compare/= :apply op) (loop-backedge? node name))
+          (when (and tail? (ec.lang.compare/= arity (ec.lang.collections.seq/count (:args node))))
             (loop-control-list (:args node) name arity false left))
-        (and (ec.core.compare/= :let op) (ec.core.compare/= name (:name node))) nil
-        (and tail? (ec.core.compare/= :let op))
+        (and (ec.lang.compare/= :let op) (ec.lang.compare/= name (:name node))) nil
+        (and tail? (ec.lang.compare/= :let op))
           (when-let [rest (loop-control (:init node) name arity false left)]
             (loop-control (:body node) name arity true rest))
-        (and tail? (ec.core.compare/= :if op))
+        (and tail? (ec.lang.compare/= :if op))
           (when-let [rest (loop-control (:test node) name arity false left)]
             (when-let [rest (loop-control (:then node) name arity true rest)]
               (loop-control (:else node) name arity true rest)))
-        (and tail? (ec.core.compare/= :do op))
+        (and tail? (ec.lang.compare/= :do op))
           (loop-control-list (:stmts node) name arity true left)
         :else (loop-control-list (anf/executable-children node) name arity false left)))))
 
 (defn- local-loop [node]
   (let [scaffold (:fn node)]
-    (when (ec.core.compare/= :let (:op scaffold))
+    (when (ec.lang.compare/= :let (:op scaffold))
       (let [shape (BeamLisp.CompilerData/self_application_parts scaffold)
             clause (BeamLisp.CompilerData/simple_function_clause (:inner shape))
             self (:name scaffold)
-            arity (ec.core.seq/count (:args node))]
-        (when (and clause (<= 1 arity 8) (ec.core.compare/= arity (ec.core.seq/count (:pats clause))))
+            arity (ec.lang.collections.seq/count (:args node))]
+        (when (and clause (<= 1 arity 8) (ec.lang.compare/= arity (ec.lang.collections.seq/count (:pats clause))))
           (let [names (map (fn [p] (:name p)) (:pats clause))]
-            (when (and (ec.core.compare/= arity (ec.core.seq/count (lists/usort names)))
+            (when (and (ec.lang.compare/= arity (ec.lang.collections.seq/count (lists/usort names)))
                        (not (lists/member self names))
                        (some? (loop-control (:body clause) self arity true 192)))
               {:self self :params names :body (:body clause) :arity arity})))))))
@@ -306,15 +306,15 @@
 
 (declare local-loop-tail)
 (defn- local-loop-do [nodes self target]
-  (let [rest (ec.core.seq/rest nodes)]
-    (if (ec.core.compare/= rest (list))
-      (local-loop-tail (ec.core.seq/first nodes) self target)
-      (cseq (lower-anf (ec.core.seq/first nodes)) (local-loop-do rest self target)))))
+  (let [rest (ec.lang.collections.seq/rest nodes)]
+    (if (ec.lang.compare/= rest (list))
+      (local-loop-tail (ec.lang.collections.seq/first nodes) self target)
+      (cseq (lower-anf (ec.lang.collections.seq/first nodes)) (local-loop-do rest self target)))))
 
 (defn- local-loop-tail [node self target]
   (case (:op node)
     :let (anno-cerl node
-           (clet (cvar (ec.data.convert/string-to-atom (:name node))) (lower-anf (:init node))
+           (clet (cvar (ec.data.codec/string-to-atom (:name node))) (lower-anf (:init node))
                  (local-loop-tail (:body node) self target)))
     :if (anno-cerl node
           (anf-if->case (lower-anf (:test node))
@@ -326,7 +326,7 @@
 
 (defn- lower-local-loop [node loop-plan]
   (let [target (cerl/c_fname (cerl/var_name (fresh "loop")) (:arity loop-plan))
-        args (map (fn [name] (cvar (ec.data.convert/string-to-atom name))) (:params loop-plan))
+        args (map (fn [name] (cvar (ec.data.codec/string-to-atom name))) (:params loop-plan))
         body (local-loop-tail (:body loop-plan) (:self loop-plan) target)]
     (cerl/c_letrec (list (tuple target (cfun args body))) (local-loop-call node target))))
 
@@ -335,7 +335,7 @@
   (let [op (:op n)]
     (cond
       (= op :lit) (lit (:val n))
-      (= op :var) (cvar (ec.data.convert/string-to-atom (:name n)))
+      (= op :var) (cvar (ec.data.codec/string-to-atom (:name n)))
       (= op :binding)
         (throw (ex-info "Selected binding requires unit linkage before native emission"
                        {:kind :unlinked-contextual-binding :reference (:reference n)}))
@@ -362,7 +362,7 @@
       (= op :apply) (if-let [plan (local-loop n)]
                       (lower-local-loop n plan)
                       (capply (lower-anf (:fn n)) (to-list (map (fn [value] (lower-anf value)) (:args n)))))
-      (= op :let) (clet (cvar (ec.data.convert/string-to-atom (:name n))) (lower-anf (:init n)) (lower-anf (:body n)))
+      (= op :let) (clet (cvar (ec.data.codec/string-to-atom (:name n))) (lower-anf (:init n)) (lower-anf (:body n)))
       (= op :if) (anf-if->case (lower-anf (:test n)) (lower-anf (:then n)) (lower-anf (:else n)))
       (= op :do) (reduce (fn [acc s] (cseq acc (lower-anf s)))
                          (lower-anf (first (:stmts n)))
@@ -447,7 +447,7 @@
   (let [m (BeamLisp.Optimize/module descriptor opts) mname (:name m)]
     (set-current-module! mname)
     (reset-fresh!)
-    (let [groups (sort-by (fn [[[f n] _]] [(ec.data.convert/atom-to-string f) n])
+    (let [groups (sort-by (fn [[[f n] _]] [(ec.data.codec/atom-to-string f) n])
                           (to-list (group-by (fn [cl] [(:fname cl) (count (:params cl))]) (:clauses m))))
           funs (to-list
                  (map (fn [[[f n] clauses]]
@@ -461,10 +461,10 @@
                           (tuple (cerl/c_fname f n)
                                  (cfun-anno f n params (ccase (ctuple params) (concat lowered (list fail))))))) groups))
           infos (module-info-defs mname) defs (to-list (concat funs infos))
-          exports (sort-by (fn [x] [(ec.data.convert/atom-to-string (first x)) (second x)]) (:exports m))
+          exports (sort-by (fn [x] [(ec.data.codec/atom-to-string (first x)) (second x)]) (:exports m))
           cexports (to-list (concat (map (fn [[f n]] (cerl/c_fname f n)) exports)
                                     (list (cerl/c_fname :module_info 0) (cerl/c_fname :module_info 1))))
-          attrs (sort-by (fn [[k _]] (ec.data.convert/atom-to-string k)) (:attrs m))
+          attrs (sort-by (fn [[k _]] (ec.data.codec/atom-to-string k)) (:attrs m))
           cattrs (to-list (map (fn [[k v]] (tuple (catom k) (lit v))) attrs))]
       (cerl/c_module (catom mname) cexports cattrs defs)))))
 
@@ -493,7 +493,7 @@
    compiling VM's cwd. Neither changes code, literals or the module md5; fixing
    both makes a beam's bytes a function of its source and compiler."
   [beam file]
-  (let [relative (and (ec.core.type/binary? file) (pos? (ec.str/byte-size file))
+  (let [relative (and (ec.lang.types/binary? file) (pos? (ec.str/byte-size file))
                       (not= "/" (ec.str/binary-part file 0 1)))
         chunks (map (fn [c]
                       (let [id (ec.data.bytes/from-iolist (elem c 0))]
@@ -517,7 +517,7 @@
    (let [options (if (nil? file)
                    (list :from_core :binary :return)
                    (list :from_core :binary :return
-                         (tuple :source (if (ec.core.type/binary? file) (ec.data.bytes/to-list file) file))))
+                         (tuple :source (if (ec.lang.types/binary? file) (ec.data.bytes/to-list file) file))))
          res (compile/forms m options)]
      (when (not= :ok (elem res 0))
        (throw (ex-info "lower: from_core compile failed" {:res res})))
@@ -556,7 +556,7 @@
    A rename swaps the NAME, leaving the cached inode intact, and a reader
    sees the old beam or the new one, never half of either."
   [dir module beam]
-  (let [path (str dir "/" (ec.data.convert/atom-to-string module) ".beam")
+  (let [path (str dir "/" (ec.data.codec/atom-to-string module) ".beam")
         tmp (str path ".tmp-" (ec.runtime.system/unique-id (list :positive)))]
     (File/mkdir_p! dir)
     (File/write! tmp beam)
@@ -595,7 +595,7 @@
         result (code/load_binary expected filename beam)]
     (when (not= result (tuple :module expected))
       (throw (ex-info "lower/eval-anf: load failed" {:module expected :result result})))
-    (let [v (ec.runtime.invoke/apply expected :run (list))]
+    (let [v (ec.lang.functions/apply expected :run (list))]
       (release-eval-module! expected)
       {:value v :beam beam})))
 
@@ -604,11 +604,11 @@
    closure-producing form) is still loaded when a cached form is replayed, and
    loading identical bytes would churn the code server for nothing."
   [mname beam]
-  (and (ec.runtime.invoke/loaded? mname)
+  (and (ec.lang.functions/loaded? mname)
        (let [parsed (beam_lib/md5 beam)]
-         (and (ec.core.type/tuple? parsed) (ec.core.compare/equivalent? :ok (elem parsed 0))
-              (ec.core.compare/equivalent? (elem (elem parsed 1) 1)
-                         (ec.runtime.invoke/apply mname :module_info (list :md5)))))))
+         (and (ec.lang.types/tuple? parsed) (ec.lang.compare/equivalent? :ok (elem parsed 0))
+              (ec.lang.compare/equivalent? (elem (elem parsed 1) 1)
+                         (ec.lang.functions/apply mname :module_info (list :md5)))))))
 
 (defn replay-retained-limit
   "How many replayed eval modules stay loaded at once, VM-wide."
@@ -629,16 +629,16 @@
    many files a VM has run. Serialized: two first replays must not drop each
    other's entry, which would leave a module loaded that nothing releases."
   [mname beam]
-  (ec.runtime.invoke/apply :global :trans
+  (ec.lang.functions/apply :global :trans
     (list (tuple :bl_replay_retained (ec.runtime.process/self))
           (fn []
             (let [table (replay-retained)
                   beams (:beams table)]
               (when-not (maps/is_key mname beams)
-                (let [order (ec.core.seq/append (:order table) (list mname))
-                      excess (ec.core.number/- (ec.core.seq/count order) (replay-retained-limit))
-                      gone (if (ec.core.compare/> excess 0) (lists/sublist order excess) (list))
-                      kept (if (ec.core.compare/> excess 0) (lists/nthtail excess order) order)]
+                (let [order (ec.lang.collections.seq/append (:order table) (list mname))
+                      excess (ec.lang.numbers/- (ec.lang.collections.seq/count order) (replay-retained-limit))
+                      gone (if (ec.lang.compare/> excess 0) (lists/sublist order excess) (list))
+                      kept (if (ec.lang.compare/> excess 0) (lists/nthtail excess order) order)]
                   (persistent_term/put :bl_replay_retained
                     {:order kept :beams (maps/put mname beam (maps/without gone beams))})
                   (lists/foreach (fn [m] (release-eval-module! m)) gone))))))))
@@ -655,14 +655,14 @@
    left it, or that something else retired, is loaded again here."
   [mname beam]
   (let [known (maps/get mname (:beams (replay-retained)) nil)]
-    (when-not (and (ec.core.compare/= known beam) (ec.runtime.invoke/loaded? mname))
+    (when-not (and (ec.lang.compare/= known beam) (ec.lang.functions/loaded? mname))
       (when-not (installed-beam? mname beam)
         (let [filename (ec.data.bytes/to-list (str mname ".beam"))
               result (code/load_binary mname filename beam)]
           (when (not= result (tuple :module mname))
             (throw (ex-info "lower/run-eval-beam: load failed" {:module mname :result result})))))
       (retain-replay-module! mname beam)))
-  (ec.runtime.invoke/apply mname :run (list)))
+  (ec.lang.functions/apply mname :run (list)))
 
 (defn eval-anf
   "Evaluate a bl-ANF node by wrapping it as the body of run/0 in a canonical

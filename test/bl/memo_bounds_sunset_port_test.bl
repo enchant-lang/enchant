@@ -120,7 +120,7 @@
   "This process's mailbox, unconsumed — `assert_receive`/`refute_received`
    without taking a vector pattern for a message that is a bare reference."
   []
-  (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :messages)))
+  (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :messages)))
 
 (defn- has-message?
   [tag]
@@ -145,27 +145,27 @@
 (defn- int-map
   "A map of `n` entries — the size fixture `Map.new(1..n, fn i -> {i,i} end)`."
   [n]
-  (Enum/reduce (range 1 (ec.core.number/+ n 1)) (maps/new) (fn [i m] (maps/put i i m))))
+  (Enum/reduce (range 1 (ec.lang.numbers/+ n 1)) (maps/new) (fn [i m] (maps/put i i m))))
 
 (defn- await-registered
   "Wait until `lazy` shows a RUNNING state with a registered waiter — the
    original's recursive poll on the same tuple shape."
   [lazy deadline]
   (let [st (BeamLisp.LazySeq/memo_state lazy)]
-    (if (and (ec.core.type/tuple? st)
-             (ec.core.compare/equivalent? :running (ec.core.tuple/element-at-1 1 st))
-             (ec.core.type/list? (ec.core.tuple/element-at-1 5 st))
-             (not (empty? (ec.core.tuple/element-at-1 5 st))))
+    (if (and (ec.lang.types/tuple? st)
+             (ec.lang.compare/equivalent? :running (ec.lang.collections.tuple/element-at-1 1 st))
+             (ec.lang.types/list? (ec.lang.collections.tuple/element-at-1 5 st))
+             (not (empty? (ec.lang.collections.tuple/element-at-1 5 st))))
       :ok
-      (if (ec.core.compare/< (System/monotonic_time :millisecond) deadline)
+      (if (ec.lang.compare/< (System/monotonic_time :millisecond) deadline)
         (do (ec.runtime.system/yield) (await-registered lazy deadline))
         :timeout))))
 
 (defn- drain-reclaimer!
   [deadline]
-  (if (ec.core.compare/equivalent? 0 (maps/get :pending_reclaims (BeamLisp.LazyMemo/stats)))
+  (if (ec.lang.compare/equivalent? 0 (maps/get :pending_reclaims (BeamLisp.LazyMemo/stats)))
     :ok
-    (if (ec.core.compare/< (System/monotonic_time :millisecond) deadline)
+    (if (ec.lang.compare/< (System/monotonic_time :millisecond) deadline)
       (do (Process/sleep 2) (drain-reclaimer! deadline))
       :timeout)))
 
@@ -177,7 +177,7 @@
    global reading measures ambient reclamation, not the churn."
   []
   (ec.runtime.system/collect)
-  (drain-reclaimer! (ec.core.number/+ (System/monotonic_time :millisecond) 5000)))
+  (drain-reclaimer! (ec.lang.numbers/+ (System/monotonic_time :millisecond) 5000)))
 
 ; ═══════════════════════════════════════════════════════════════════════════
 ; §1  native memo — the tests
@@ -213,60 +213,60 @@
   (let [root (BeamLisp.LazySeq/new (fn [] :root))
         other (BeamLisp.LazySeq/new (fn [] :other))
         wrapped (maps/put :metadata {:root root} other)
-        resource (ec.core.map/lookup :resource root)]
+        resource (ec.lang.collections.map/lookup :resource root)]
     (is (= :ok
            (BeamLisp.LazyMemo/exchange resource
              (BeamLisp.LazyMemo/read resource) (tuple :completed wrapped))))
-    (is (ec.core.compare/= wrapped (BeamLisp.LazySeq/force root)))))
+    (is (ec.lang.compare/= wrapped (BeamLisp.LazySeq/force root)))))
 
 (deftest a-result-that-refers-to-its-evaluator-is-rejected-on-the-first-force
-  (let [holder (ec.runtime.invoke/apply :ets :new (list :cyclic_result_fixture (list :public)))
+  (let [holder (ec.lang.functions/apply :ets :new (list :cyclic_result_fixture (list :public)))
         lazy (BeamLisp.LazySeq/new
-               (fn [] (ec.core.tuple/element-at-1 2
-                         (first (ec.runtime.invoke/apply :ets :lookup (list holder :value))))))]
-    (ec.runtime.invoke/apply :ets :insert (list holder (tuple :value lazy)))
+               (fn [] (ec.lang.collections.tuple/element-at-1 2
+                         (first (ec.lang.functions/apply :ets :lookup (list holder :value))))))]
+    (ec.lang.functions/apply :ets :insert (list holder (tuple :value lazy)))
     (is (includes? (force-error lazy) "cyclic_memo")
         "a result that refers to its own evaluator refuses as cyclic_memo")
     (is (= (tuple :terminal :cyclic_memo) (BeamLisp.LazySeq/memo_state lazy)))
-    (ec.runtime.invoke/apply :ets :delete (list holder))))
+    (ec.lang.functions/apply :ets :delete (list holder))))
 
 (deftest a-failure-diagnostic-may-retain-its-own-memo
   ;; Not a force cycle: the failure is recorded and replayed bit for bit, and
   ;; the cell stays retryable.
-  (let [holder (ec.runtime.invoke/apply :ets :new (list :cyclic_error_fixture (list :public)))
+  (let [holder (ec.lang.functions/apply :ets :new (list :cyclic_error_fixture (list :public)))
         lazy (BeamLisp.LazySeq/new
-               (fn [] (ec.core.condition/throw
-                        (ec.core.tuple/element-at-1 2
-                          (first (ec.runtime.invoke/apply :ets :lookup (list holder :value)))))))]
-    (ec.runtime.invoke/apply :ets :insert (list holder (tuple :value lazy)))
+               (fn [] (ec.lang.conditions/throw
+                        (ec.lang.collections.tuple/element-at-1 2
+                          (first (ec.lang.functions/apply :ets :lookup (list holder :value)))))))]
+    (ec.lang.functions/apply :ets :insert (list holder (tuple :value lazy)))
     (is (= [:throw true]
            (try (BeamLisp.LazySeq/force lazy) [:no-throw false]
-                (catch-raw [kind reason _stack] [kind (ec.core.compare/= reason lazy)]))))
-    (is (= :failed (ec.core.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state lazy))))
-    (ec.runtime.invoke/apply :ets :delete (list holder))))
+                (catch-raw [kind reason _stack] [kind (ec.lang.compare/= reason lazy)]))))
+    (is (= :failed (ec.lang.collections.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state lazy))))
+    (ec.lang.functions/apply :ets :delete (list holder))))
 
 (deftest an-attached-waiter-sees-its-failed-attempt-after-owner-exit-and-a-retry
   (let [parent (ec.runtime.process/self)
-        calls (ec.runtime.invoke/apply :atomics :new (list 1 (list)))
+        calls (ec.lang.functions/apply :atomics :new (list 1 (list)))
         lazy (BeamLisp.LazySeq/new
                (fn []
-                 (if (ec.core.compare/equivalent? 1 (ec.runtime.invoke/apply :atomics :add_get (list calls 1 1)))
+                 (if (ec.lang.compare/equivalent? 1 (ec.lang.functions/apply :atomics :add_get (list calls 1 1)))
                    (do (ec.runtime.process/send parent [:started (ec.runtime.process/self)])
                        (receive :release
-                         (ec.core.condition/error (Elixir.RuntimeError/exception "first attempt"))
+                         (ec.lang.conditions/error (Elixir.RuntimeError/exception "first attempt"))
                          (after 10000 :timeout)))
                    :recovered)))
         capture (fn []
                   (try (tuple :ok (BeamLisp.LazySeq/force lazy))
                        (catch e (tuple :error (ex-message e)))))
         owner (Task/async capture)
-        owner-pid (ec.core.map/lookup :pid owner)
+        owner-pid (ec.lang.collections.map/lookup :pid owner)
         started (receive [:started p] p (after 5000 :timeout))]
-    (is (ec.core.compare/equivalent? owner-pid started) "the owner's thunk reports itself")
+    (is (ec.lang.compare/equivalent? owner-pid started) "the owner's thunk reports itself")
     (let [waiter (Task/async capture)
-          waiter-pid (ec.core.map/lookup :pid waiter)]
+          waiter-pid (ec.lang.collections.map/lookup :pid waiter)]
       (is (= :ok (await-registered lazy
-                    (ec.core.number/+ (System/monotonic_time :millisecond) 5000)))
+                    (ec.lang.numbers/+ (System/monotonic_time :millisecond) 5000)))
           "the waiter registers on the running attempt")
       (erlang/suspend_process waiter-pid)
       (ec.runtime.process/send owner-pid :release)
@@ -278,14 +278,14 @@
         (erlang/resume_process waiter-pid)
         (is (= (tuple :error "first attempt") (Task/await waiter))
             "the waiter still sees the FAILED attempt it attached to")
-        (is (ec.core.compare/equivalent? 2 (ec.runtime.invoke/apply :atomics :get (list calls 1)))
+        (is (ec.lang.compare/equivalent? 2 (ec.lang.functions/apply :atomics :get (list calls 1)))
             "the thunk ran exactly twice: the failed attempt and the retry")))))
 
 (deftest a-small-element-cursor-pulls-chunks-on-the-fast-lane-and-preserves-order
   (let [values (Enum/to_list (range 1 1001))
         cur (BeamLisp.LazyMemo/cursor values)]
     (is (not (BeamLisp.LazyMemo/cursor_dirty_chunks? cur)))
-    (let [chunk (ec.core.tuple/element-at-1 1 (BeamLisp.LazyMemo/nif_cursor_chunk_fast cur))]
+    (let [chunk (ec.lang.collections.tuple/element-at-1 1 (BeamLisp.LazyMemo/nif_cursor_chunk_fast cur))]
       (is (= (Enum/to_list (range 1 33)) chunk)
           "a fast-lane pull yields the first 32 values"))
     (is (= values (Enum/to_list (BeamLisp.SeqCursor/new values)))
@@ -294,7 +294,7 @@
 (deftest a-large-element-cursor-routes-chunks-to-the-dirty-lane
   ; 3000 elements each a ~3KB map: 32 of them exceeds a 64KiB chunk budget.
   (let [big-elem (int-map 300)
-        values (ec.runtime.invoke/apply :lists :duplicate (list 3000 big-elem))
+        values (ec.lang.functions/apply :lists :duplicate (list 3000 big-elem))
         cur (BeamLisp.LazyMemo/cursor values)]
     (is (BeamLisp.LazyMemo/cursor_dirty_chunks? cur))
     (is (= (list big-elem big-elem) (Enum/take (BeamLisp.SeqCursor/new values) 2))
@@ -378,43 +378,43 @@
       (let [after (maps/get :retained_bytes (BeamLisp.LazyMemo/stats))]
         ; Other cells may be reclaimed while this process churns; only positive
         ; retained-byte drift would indicate that replacements leak.
-        (is (ec.core.compare/< (ec.core.number/- after before) 1024)
+        (is (ec.lang.compare/< (ec.lang.numbers/- after before) 1024)
             "replacements through the fast lane do not leak retained bytes")))))
 
 (deftest finite-inputs-use-immutable-shared-storage-and-preserve-all-values
   (let [values (Enum/to_list (range 1 1001))
         input (BeamLisp.LazySeq/input values)]
     (is (= :"Elixir.BeamLisp.SeqCursor" (maps/get :__struct__ input)))
-    (let [source (BeamLisp.LazyMemo/nif_dependency_resource (ec.core.map/lookup :tail input))]
+    (let [source (BeamLisp.LazyMemo/nif_dependency_resource (ec.lang.collections.map/lookup :tail input))]
       (is (thrown? (BeamLisp.LazyMemo/compare_exchange source values (list) (list) 0))
           "a finite input's shared storage is IMMUTABLE — a CAS on it raises"))
     (is (= values (Enum/to_list input)))
     (is (= (Enum/to_list (range 2 1002))
-           (Enum/to_list (BeamLisp.Ns.Rt/map (fn [x] (ec.core.number/+ x 1)) values))))
-    (is (= (Enum/filter values (fn [x] (ec.core.compare/equivalent? 0 (ec.core.number/rem x 2))))
+           (Enum/to_list (BeamLisp.Ns.Rt/map (fn [x] (ec.lang.numbers/+ x 1)) values))))
+    (is (= (Enum/filter values (fn [x] (ec.lang.compare/equivalent? 0 (ec.lang.numbers/rem x 2))))
            (Enum/to_list (BeamLisp.Ns.Rt/filter
-                           (fn [x] (ec.core.compare/equivalent? 0 (ec.core.number/rem x 2))) values))))
-    (is (= (Enum/map values (fn [x] (ec.core.number/* x 2)))
+                           (fn [x] (ec.lang.compare/equivalent? 0 (ec.lang.numbers/rem x 2))) values))))
+    (is (= (Enum/map values (fn [x] (ec.lang.numbers/* x 2)))
            (Enum/to_list (BeamLisp.Ns.Rt/map_multi
-                           (fn [a b] (ec.core.number/+ a b)) values (list values)))))
-    (is (= (ec.core.seq/append values values)
+                           (fn [a b] (ec.lang.numbers/+ a b)) values (list values)))))
+    (is (= (ec.lang.collections.seq/append values values)
            (Enum/to_list (BeamLisp.Ns.Rt/concat (list values values)))))
     (is (= (Enum/to_list (range 1 500))
-           (Enum/to_list (BeamLisp.Ns.Rt/take_while (fn [x] (ec.core.compare/< x 500)) values))))
-    (is (= (ec.core.seq/append values (ec.core.seq/append values (list 1)))
+           (Enum/to_list (BeamLisp.Ns.Rt/take_while (fn [x] (ec.lang.compare/< x 500)) values))))
+    (is (= (ec.lang.collections.seq/append values (ec.lang.collections.seq/append values (list 1)))
            (Enum/take (BeamLisp.Ns.Rt/cycle values) 2001)))))
 
 (deftest lazy-and-improper-inputs-are-not-prematurely-forced-by-cursor-conversion
-  (let [calls (ec.runtime.invoke/apply :atomics :new (list 1 (list)))
+  (let [calls (ec.lang.functions/apply :atomics :new (list 1 (list)))
         tail (BeamLisp.LazySeq/new
                (fn []
-                 (ec.runtime.invoke/apply :atomics :add_get (list calls 1 1))
+                 (ec.lang.functions/apply :atomics :add_get (list calls 1 1))
                  (Enum/to_list (range 2 1001))))
-        mapped (BeamLisp.Ns.Rt/map (fn [x] (ec.core.number/+ x 1)) (cons 1 tail))]
-    (is (ec.core.compare/equivalent? 0 (ec.runtime.invoke/apply :atomics :get (list calls 1)))
+        mapped (BeamLisp.Ns.Rt/map (fn [x] (ec.lang.numbers/+ x 1)) (cons 1 tail))]
+    (is (ec.lang.compare/equivalent? 0 (ec.lang.functions/apply :atomics :get (list calls 1)))
         "building the lazy input does not force its tail")
     (is (= (Enum/to_list (range 2 1002)) (Enum/to_list mapped)))
-    (is (ec.core.compare/equivalent? 1 (ec.runtime.invoke/apply :atomics :get (list calls 1)))
+    (is (ec.lang.compare/equivalent? 1 (ec.lang.functions/apply :atomics :get (list calls 1)))
         "walking it forces the tail exactly once")))
 
 (deftest admission-collects-unreachable-handles-rather-than-rejecting-reclaimable-memory
@@ -422,7 +422,7 @@
         baseline (maps/get :retained_bytes (BeamLisp.LazyMemo/stats))]
     (try
       (do
-        (Application/put_env :beam_lisp :lazy_cache_budget_bytes (ec.core.number/+ baseline 10000))
+        (Application/put_env :beam_lisp :lazy_cache_budget_bytes (ec.lang.numbers/+ baseline 10000))
         (let [result (Task/await
                        (Task/async
                          (fn []
@@ -442,7 +442,7 @@
 (deftest native-library-repeatedly-unloads-after-reclamation-without-a-stray-thread
   (BeamLisp.LazyMemo/ensure_loaded!)
   (let [which (code/which :"Elixir.BeamLisp.LazyMemo")
-        dir (if (ec.core.type/list? which)
+        dir (if (ec.lang.types/list? which)
               (Path/dirname (ec.data.bytes/from-iolist which))
               (str which))
         script (str
@@ -472,9 +472,9 @@
         r (System/cmd "elixir"
             (to-list (list "-pa" dir "-e" script))
             (to-list (list (tuple :stderr_to_stdout true))))]
-    (is (zero? (ec.core.tuple/element-at-1 2 r))
-        (str "the child VM exited " (ec.core.tuple/element-at-1 2 r) ":\n" (ec.core.tuple/element-at-1 1 r)))
-    (is (includes? (ec.core.tuple/element-at-1 1 r) "unload-ok")
+    (is (zero? (ec.lang.collections.tuple/element-at-1 2 r))
+        (str "the child VM exited " (ec.lang.collections.tuple/element-at-1 2 r) ":\n" (ec.lang.collections.tuple/element-at-1 1 r)))
+    (is (includes? (ec.lang.collections.tuple/element-at-1 1 r) "unload-ok")
         "three create/reclaim/delete/purge rounds leave the library unloadable")))
 
 ; ═══════════════════════════════════════════════════════════════════════════
@@ -487,11 +487,11 @@
       (BeamLisp.Env/with_env env
         (fn []
           (let [f (BeamLisp.Refs/future_exec
-                    (fn [] (ec.runtime.invoke/apply :lists :seq (list 1 1000000))))]
+                    (fn [] (ec.lang.functions/apply :lists :seq (list 1 1000000))))]
             (is (= :heap_bound_enforced
                    (BeamLisp.Refs/deref f 5000 :heap_bound_enforced))
                 "a hard heap kill returns the timed deref default")
-            (is (not (Process/alive? (ec.core.map/lookup :pid (ec.core.map/lookup :task f))))
+            (is (not (Process/alive? (ec.lang.collections.map/lookup :pid (ec.lang.collections.map/lookup :task f))))
                 "the bounded task is dead and its caller remains alive"))))
       (finally (BeamLisp.Env/destroy env)))))
 

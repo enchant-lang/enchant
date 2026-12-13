@@ -93,7 +93,7 @@
  (let [callback (fn [] (effect/perform :example nil (fn [] :default)))
        wrapped (effect/with-handler :example (answer :captured)
                  (fn [] (BeamLisp.Env/convey callback)))]
-  (is (ec.core.type/fn? wrapped 0))
+  (is (ec.lang.types/fn? wrapped 0))
   (effect/with-handler :example (answer :worker)
    (fn []
     (is (= :captured (wrapped)))

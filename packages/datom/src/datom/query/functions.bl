@@ -16,7 +16,7 @@
    Schema/DSL keywords already exist. Unknown names refuse rather than grow a
    permanent VM table from request data. text excludes the leading colon."
   [text]
-  (try (ec.data.convert/string-to-existing-atom text :utf8)
+  (try (ec.data.codec/string-to-existing-atom text :utf8)
     (catch _ (throw (ex-info "Unknown external query keyword"
                      {:kind :query-keyword-refused :keyword text})))))
 

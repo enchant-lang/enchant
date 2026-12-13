@@ -1,16 +1,16 @@
 (ns test.ec.showcases.showcase-04-living-control-plane
-  (:require [ec.concurrent.cluster          :as cl]
-            [ec.concurrent.distribution             :as dist]
+  (:require [ec.runtime.cluster          :as cl]
+            [ec.runtime.concurrent.distribution             :as dist]
             [ec.compute.gpu.diff         :as gdiff]
             [ec.compute.gpu.place        :as place]
             [ec.compute.gpu.sidecar      :as sc]
             [ec.data.history            :as img]
-            [ec.concurrent.cluster.recovery           :as immune]
-            [ec.dev.workspace :as lw]
+            [ec.runtime.cluster.recovery           :as immune]
+            [ec.dev.live.workspace :as lw]
             [ec.compute.simd             :as simd]
-            [ec.compute.spirv.nn         :as nn]
-            [ec.display           :as ui-app]
-            [ec.core.condition] [ec.dev.test]))
+            [ec.compute.backend.spirv.nn         :as nn]
+            [ui.render           :as ui-app]
+            [ec.lang.conditions] [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; SHOWCASE 4 (CROWN JEWEL) — The Living Enchant Control Plane
@@ -20,7 +20,7 @@
 ;;   - Pillar I   (Live-Var AVX2 JIT): unannotated `policy-score` -> AVX2 4T + GPU
 ;;   - Pillar II  (Pure SPIR-V NN):    generic `[2->6->1]` ReLU MLP XOR (MSE ~1e-10)
 ;;                                     + Vulkan 1.1+ warp-shuffle `OpGroupNonUniformFAdd`
-;;   - Pillar III (Zero-JS WASM Live): `ec.display` + persistent `ec.data.store` `ec.data.history` +
+;;   - Pillar III (Zero-JS WASM Live): `ui.render` + persistent `ec.data.store` `ec.data.history` +
 ;;                                     `ec.data.views` + `ec.data.lens` + real `enchant-browser.wasm`
 ;;                                     + stackless `epoll` binary ETF WebSockets!
 ;;   - Pillar IV  (Hardware MPK + RPC): MPK-sealed shards (`pkeys=[1 2 3]`) +
@@ -71,7 +71,7 @@
               :min "1" :max (str (max 1 (:latest-tx ctx))) :value (str (:tx ctx))}]]))
 
 (def cp-client-src
-  "(ns app.control-plane-client (:require [ec.display.browser :as br]))
+  "(ns app.control-plane-client (:require [ui.render.web.browser :as br]))
    (defn view [ctx]
      (let [w      (:world ctx)
            totals (:totals ctx)
@@ -105,9 +105,9 @@
                     {:datoms [[:add :ws/decision \"card-repair-1\" :approve]]}
                     {}))})")
 
-(let [t0        (ec.core.time/monotonic :nanosecond)
+(let [t0        (ec.lang.time/monotonic :nanosecond)
       store-dir (str "/tmp/ec_showcase04_cp_" t0)
-      ;; ── Boot the Unified Zero-JS Living Control Plane Server (`ec.display`) ──
+      ;; ── Boot the Unified Zero-JS Living Control Plane Server (`ui.render`) ──
       cp        (ui-app/mount!
                   {:title       "Enchant Living Control Plane"
                    :store-dir   store-dir
@@ -128,7 +128,7 @@
         (let [ra (place/map-placed-buf! placed in-b out-a 2.0 1.5 :avx2-par)
               rg (place/map-placed-buf! placed in-b out-g 2.0 1.5 :vulkan-gpu)
               d0 (abs (- (simd/get-at out-a 42) (simd/get-at out-g 42)))]
-          (ec.dev.test/assert-eq! "Pillar I live-var AVX2 == Vulkan GPU exact" (< d0 0.0001) true)
+          (ec.dev.check.test/assert-eq! "Pillar I live-var AVX2 == Vulkan GPU exact" (< d0 0.0001) true)
           (ui-app/transact! cp [[:add :perf/pillar1 :avx2-us (:us ra)]
                                 [:add :perf/pillar1 :gpu-us  (:us rg)]])
           (println (str "  [Pillar I]   Live-var `policy-score`: AVX2-4T=" (:us ra)
@@ -149,7 +149,7 @@
                          (recur (+ i 1) (-> acc (conj x0) (conj x1) (conj x2) (conj y))))))
           sg       (gdiff/train-linear4-subgroup-gpu! packed {:epochs 80 :lr 0.6})]
       (when (:gpu? mlp)
-        (ec.dev.test/assert-eq! "Pillar II [2->6->1] XOR MSE < 1e-5" (< (:mse mlp) 0.00001) true))
+        (ec.dev.check.test/assert-eq! "Pillar II [2->6->1] XOR MSE < 1e-5" (< (:mse mlp) 0.00001) true))
       (ui-app/transact! cp [[:add :ml/metrics :xor-mse (:mse mlp)]
                             [:add :ml/metrics :mlp-us  (:graph-us mlp)]
                             [:add :ml/metrics :sg-us   (:graph-us sg)]])
@@ -168,9 +168,9 @@
           fed     (dist/train-mpk-federated! ast shards {:rounds 6 :local-steps 15 :lr 0.15})]
       (try
         (let [br (sc/uring-batch-dirty! sidecar [[0 10.0] [16 20.0] [32 30.0]])]
-          (ec.dev.test/assert-eq! "Pillar IV batched io_uring binary sidecar exact"
+          (ec.dev.check.test/assert-eq! "Pillar IV batched io_uring binary sidecar exact"
                          (< (abs (- (nth (:vals br) 2) 92.0)) 0.01) true)
-          (ec.dev.test/assert-eq! "federated ring count for this device" (count (:mpk-rings fed))
+          (ec.dev.check.test/assert-eq! "federated ring count for this device" (count (:mpk-rings fed))
                          (if (:mpk-dma? (ec.compute.gpu/info)) (count shards) 0))
           (ui-app/transact! cp [[:add :mesh/fed :scale (:scale fed)]
                                 [:add :mesh/fed :pkeys (mapv :pkey (:mpk-rings fed))]
@@ -203,7 +203,7 @@
                                    :reject
                                    5000
                                    (fn []
-                                     (ec.core.condition/signal-condition {:type :agent/deploy-verified-patch
+                                     (ec.lang.conditions/signal-condition {:type :agent/deploy-verified-patch
                                                            :id   "card-repair-1"
                                                            :arg  {:patch (:id winner)}})))]
                          (reset! agent-r out))))
@@ -240,38 +240,38 @@
             "let waitFn=null; const waitUntil=(pred)=>new Promise(r=>{waitFn=()=>{if(pred()){const f=waitFn;waitFn=null;r();}}; waitFn();});"
             "ws=await connectWs(); ws.setOnBin((b)=>{wb2(b,(p,l)=>ex.ec_on_ws_bin(p,l)); if(waitFn)waitFn();});"
             "ex.ec_on_ws_state(1);"
-            "await waitUntil(()=>evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])')===':pending');"
-            "const seenEu=evalEc('(get (:totals (ec.display.browser/inspect-state)) :eu)');"
+            "await waitUntil(()=>evalEc('(get-in (:world (ui.render.web.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])')===':pending');"
+            "const seenEu=evalEc('(get (:totals (ui.render.web.browser/inspect-state)) :eu)');"
             "fire('putback','learning-rate','50.0');"
-            "const badLr=evalEc('(:status (ec.display.browser/inspect-state))');"
+            "const badLr=evalEc('(:status (ui.render.web.browser/inspect-state))');"
             "fire('click','approve-card','');"
-            "await waitUntil(()=>evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:code/policy :version])')==='2');"
-            "const liveVer=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:code/policy :version])');"
-            "const cardDone=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])');"
+            "await waitUntil(()=>evalEc('(get-in (:world (ui.render.web.browser/inspect-state)) [:code/policy :version])')==='2');"
+            "const liveVer=evalEc('(get-in (:world (ui.render.web.browser/inspect-state)) [:code/policy :version])');"
+            "const cardDone=evalEc('(get-in (:world (ui.render.web.browser/inspect-state)) [:ws/card \"card-repair-1\" :status])');"
             "fire('input','as-of','1');"
-            "const pastVer=evalEc('(get-in (:world (ec.display.browser/inspect-state)) [:code/policy :version])');"
+            "const pastVer=evalEc('(get-in (:world (ui.render.web.browser/inspect-state)) [:code/policy :version])');"
             "ws.close(); console.log(JSON.stringify({seenEu,badLr,liveVer,cardDone,pastVer})); process.exit(0);"
             "})().catch(e=>{console.log(String(e));process.exit(1);});")
           cmd      (ec.sys/cmd "node" ["-e" js])
-          out      (ec.data.json/decode (first cmd))
+          out      (ec.data.codec.json/decode (first cmd))
           _        (loop [i 0]
                      (when (and (< i 100) (nil? @agent-r))
                        (ec.runtime.process/sleep 5)
                        (recur (+ i 1))))
           ws-st    (ec.ws/stats)
-          dt-ms    (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)]
-      (ec.dev.test/assert-eq! "Pillar III+V WASM human client exited 0" (second cmd) 0)
-      (ec.dev.test/assert-eq! "WASM human saw live EU=1500 DBSP rollup" (get out "seenEu") "1500")
-      (ec.dev.test/assert-eq! "WASM human rejected lr=50.0 locally at 0 ms"
+          dt-ms    (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000000.0)]
+      (ec.dev.check.test/assert-eq! "Pillar III+V WASM human client exited 0" (second cmd) 0)
+      (ec.dev.check.test/assert-eq! "WASM human saw live EU=1500 DBSP rollup" (get out "seenEu") "1500")
+      (ec.dev.check.test/assert-eq! "WASM human rejected lr=50.0 locally at 0 ms"
                      (ec.str/contains? (get out "badLr") "invariant-violation") true)
-      (ec.dev.test/assert-eq! "Human approval in WASM resumed suspended Agent fiber -> POLICY_V=2!"
+      (ec.dev.check.test/assert-eq! "Human approval in WASM resumed suspended Agent fiber -> POLICY_V=2!"
                      (get out "liveVer") "2")
-      (ec.dev.test/assert-eq! "Agent Restart Card resolved cleanly" (get out "cardDone") ":resolved")
-      (ec.dev.test/assert-eq! "WASM local as-of tx=1 time-traveled back to POLICY_V=1!"
+      (ec.dev.check.test/assert-eq! "Agent Restart Card resolved cleanly" (get out "cardDone") ":resolved")
+      (ec.dev.check.test/assert-eq! "WASM local as-of tx=1 time-traveled back to POLICY_V=1!"
                      (get out "pastVer") "1")
-      (ec.dev.test/assert-eq! "Resumed Agent fiber returned {:deployed true :version 2 :patch :safe-v2}"
+      (ec.dev.check.test/assert-eq! "Resumed Agent fiber returned {:deployed true :version 2 :patch :safe-v2}"
                      (:deployed @agent-r) true)
-      (ec.dev.test/assert-eq! "Stackless WS reactor ran with 0 OS threads/socket"
+      (ec.dev.check.test/assert-eq! "Stackless WS reactor ran with 0 OS threads/socket"
                      (:os-threads-per-socket ws-st) 0)
       (println (str "  [Pillar III+V] Zero-JS WASM Human approved MPK Agent Restart Card over binary ETF WS -> Agent resumed in-place (v1->v2, patch="
                     (:patch @agent-r) ") + local WASM as-of v1 verified!"))

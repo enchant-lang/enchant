@@ -61,7 +61,7 @@
        values (literal (vec (range 40)))
        count (atom 0)
        native (BeamLisp.Ns.Rt/map
-                (fn [x] (swap! count inc) (if (< x 32) x (ec.core.condition/error :unused-chunk)))
+                (fn [x] (swap! count inc) (if (< x 32) x (ec.lang.conditions/error :unused-chunk)))
                 (vec (range 40)))]
   (try
    (is (= 0 (BeamLisp.Ns.Rt/first native)))
@@ -195,7 +195,7 @@
 (deftest halting-fold-cannot-skip-effects-within-an-already-demanded-native-chunk
  (let [count (atom 0)
        native (BeamLisp.Ns.Rt/map (fn [x] (swap! count inc)
-                                  (if (= 1 x) x (ec.core.condition/error :second-item-demanded))) [1 2])
+                                  (if (= 1 x) x (ec.lang.conditions/error :second-item-demanded))) [1 2])
        result (try (some (fn [x] x) native) :unexpected (catch _ :failed))
        path (str (System/get_env "HOME") "/tmp/derived-stream-real-chunk-"
                  (System/unique_integer (list :positive)))
@@ -236,7 +236,7 @@
                   :init (core :vector (list {:op :global :ns "core" :name "inc"}))
                   :body invoke})))
   (is (= :unsafe-first-order-data
-         (:kind (refusal (literal [(fn [_] (ec.core.condition/error :must-not-invoke))]))))))
+         (:kind (refusal (literal [(fn [_] (ec.lang.conditions/error :must-not-invoke))]))))))
  (is (= :unsafe-first-order-data
         (:kind (refusal (consume (mapped (identity)
           {:op :map :pairs (list (list (literal :__struct__) (literal :Elixir.File.Stream)))})))))))

@@ -209,7 +209,7 @@
         (host/critical-leave)
         (cond
           (nil? pid) (host/raise "browser input registration requires a BL actor")
-          supervised (ec.core.condition/raise :error :supervised-input-sink-unsupported nil)
+          supervised (ec.lang.conditions/raise :error :supervised-input-sink-unsupported nil)
           :else nil)))))
 
 (defn rt-deliver-inputs [sink batch i]
@@ -324,7 +324,7 @@
         (host/critical-leave)
         (if alive
           pid
-          (ec.core.condition/raise :error :noproc nil))))))
+          (ec.lang.conditions/raise :error :noproc nil))))))
 
 (defn rt-unlink
   "Remove the link in both directions. `:erlang.unlink/1` answers true even
@@ -1278,7 +1278,7 @@
           (host/set-state (assoc st :names (assoc (:names st) name pid)))
           nil)
         (host/critical-leave)
-        (if (host/is-nil bad) true (ec.core.condition/raise :error bad nil))))))
+        (if (host/is-nil bad) true (ec.lang.conditions/raise :error bad nil))))))
 
 (defn rt-unregister-name
   "Release `name`. Answers true when a registration was removed and false when
@@ -1600,7 +1600,7 @@
    but far from where it was made: enter, do the work and leave in ONE frame,
    and raise here, after the leave."
   [bad value]
-  (if (host/is-nil bad) value (ec.core.condition/raise :error bad nil)))
+  (if (host/is-nil bad) value (ec.lang.conditions/raise :error bad nil)))
 
 (defn rt-table-free!
   "Free ONE table's host storage and forget its metadata and its name. The
@@ -1857,7 +1857,7 @@
 
 (defn rt-table-pattern-el! [x]
   (if (rt-table-match-var? x)
-    (ec.core.condition/raise :error [:unsupported-match-spec x] nil)
+    (ec.lang.conditions/raise :error [:unsupported-match-spec x] nil)
     x))
 
 (defn rt-table-pattern!
@@ -1870,7 +1870,7 @@
       (rt-table-pattern-el! (host/vec-el clause 0))
       (rt-table-pattern-el! (host/vec-el clause 1))
       clause)
-    (ec.core.condition/raise :error [:unsupported-match-spec clause] nil)))
+    (ec.lang.conditions/raise :error [:unsupported-match-spec clause] nil)))
 
 (defn rt-table-pattern-of!
   "Validate a whole match spec and answer its single clause's pattern. The spec
@@ -1880,18 +1880,18 @@
    else is refused as a match spec this target does not have."
   [spec]
   (cond
-    (host/is-tup spec) (ec.core.condition/raise :error [:unsupported-continuation spec] nil)
+    (host/is-tup spec) (ec.lang.conditions/raise :error [:unsupported-continuation spec] nil)
     (host/is-list spec)
       (cond
-        (host/is-enil spec) (ec.core.condition/raise :error [:unsupported-match-spec spec] nil)
+        (host/is-enil spec) (ec.lang.conditions/raise :error [:unsupported-match-spec spec] nil)
         (host/is-enil (host/cons-tail spec))
           (rt-table-pattern! (host/cons-head spec))
-        :else (ec.core.condition/raise :error [:unsupported-match-spec spec] nil))
+        :else (ec.lang.conditions/raise :error [:unsupported-match-spec spec] nil))
     (host/is-vec spec)
       (if (host/eq 1 (host/vec-size spec))
         (rt-table-pattern! (host/vec-el spec 0))
-        (ec.core.condition/raise :error [:unsupported-match-spec spec] nil))
-    :else (ec.core.condition/raise :error [:unsupported-match-spec spec] nil)))
+        (ec.lang.conditions/raise :error [:unsupported-match-spec spec] nil))
+    :else (ec.lang.conditions/raise :error [:unsupported-match-spec spec] nil)))
 
 (defn rt-table-reverse [xs acc]
   (if (empty? xs) acc (rt-table-reverse (rest xs) (cons (first xs) acc))))

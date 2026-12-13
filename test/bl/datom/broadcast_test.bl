@@ -160,13 +160,13 @@
                     (Process/sleep 60000)))]
     ; wait until it has actually subscribed
     (receive :subscribed :ok (after 2000 :ok))
-    (let [t0 (ec.core.time/system-time :millisecond)]
+    (let [t0 (ec.lang.time/system-time :millisecond)]
       (to-list (map (fn [t] (Task/await t))
                     (to-list (map (fn [i]
                                     (Task/async
                                       (fn [] (datom/transact! conn [{:db/id -1 :order/id (+ 200 i)}]))))
                                   (range 50)))))
-      (let [elapsed (- (ec.core.time/system-time :millisecond) t0)]
+      (let [elapsed (- (ec.lang.time/system-time :millisecond) t0)]
         (is (= 50 (count (datom/q '[:find ?e :where [?e :order/id _]] (datom/db conn))))
             "every write committed despite a stalled subscriber")
         (is (< elapsed 5000)

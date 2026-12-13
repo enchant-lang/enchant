@@ -60,7 +60,7 @@
                  (assoc-in f [:references "ctor" :reference :world] (crypto/hash :sha256 "foreign"))]]
   (doseq [changed variants]
    (is (refused? #(prepare changed (events changed "(ctor 42)") "(ctor 42)"))))
-  (is (not (ec.runtime.invoke/loaded? (:module f))))
+  (is (not (ec.lang.functions/loaded? (:module f))))
   (is (nil? (BeamLisp.Record/info (:module f))))))
 
 (deftest class-construction-stays-at-its-source-event-and-cannot-run-early-or-twice
@@ -69,7 +69,7 @@
                                  {:op :initialize :name "type"}) "(ctor 42)")))
   (is (refused? #(prepare f (list {:op :initialize :name "type"} {:op :initialize :name "ctor"}) "type")))
   (is (refused? #(prepare f (list) "type")))
-  (is (not (ec.runtime.invoke/loaded? (:module f))))))
+  (is (not (ec.lang.functions/loaded? (:module f))))))
 
 (deftest separate-selected-worlds-with-one-logical-class-name-retain-both-targets
  (let [a (fixture :Elixir.ClassLinkWorldA "defrecord" "[payload]" "a_")

@@ -103,7 +103,7 @@
    between two readings is meaningful — `:anchor :wall` needs an absolute axis,
    a duration never does."
   []
-  (ec.core.time/system-time :millisecond))
+  (ec.lang.time/system-time :millisecond))
 
 ;; ── the policies ────────────────────────────────────────────────────────
 
@@ -130,8 +130,8 @@
   [base f]
   (if (or (nil? f) (not (> f 0)))
     base
-    (let [u (- (ec.runtime.invoke/apply :rand :uniform (list)) 0.5)
-          ms (ec.core.number/round (* base (+ 1 (* 2 f u))))]
+    (let [u (- (ec.lang.functions/apply :rand :uniform (list)) 0.5)
+          ms (ec.lang.numbers/round (* base (+ 1 (* 2 f u))))]
       (if (< ms 1) 1 ms))))
 
 (defn tick-delay
@@ -152,7 +152,7 @@
    Pure, so a test answers 'when does the next tick land?' without waiting."
   [period opts now]
   (check-opts! opts)
-  (when (not (and (ec.core.type/integer? period) (> period 0)))
+  (when (not (and (ec.lang.types/integer? period) (> period 0)))
     (throw (ex-info (str "tick: period must be a positive integer of ms, got " period)
                     {:period period})))
   (let [anchor (get opts :anchor :self)

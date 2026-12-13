@@ -13,7 +13,7 @@
  (try (action) nil (catch error
   (let [value (or (:original error) error)]
    (cond (tuple? value) (elem value 0)
-         (ec.core.type/atom? value) value
+         (ec.lang.types/atom? value) value
          :else (:kind (ex-data error)))))))
 
 (deftest managed-registrations-retain-one-graph-pin-and-one-sdk-module

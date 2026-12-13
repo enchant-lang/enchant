@@ -9,7 +9,7 @@
       {:assets-root (Path/join (System/fetch_env! "BL_TEST_SOURCE_ROOT") "priv/lib/live")})))
 
 (defn request [path]
-  (ec.runtime.invoke/apply :Elixir.Plug.Test :conn (list "GET" path "")))
+  (ec.lang.functions/apply :Elixir.Plug.Test :conn (list "GET" path "")))
 
 (deftest development-is-explicit-and-decoration-preserves-denied-views
   (let [application {:routes [["/" (fn [_] [:main "App"])]]}]

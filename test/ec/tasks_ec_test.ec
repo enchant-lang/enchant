@@ -1,7 +1,7 @@
-;; Tests for pure-Enchant `ec.dev.project.tasks` manifest parser, DAG planner, aliases, JSON, and Loom TUI views.
+;; Tests for pure-Enchant `ec.dev.build.tasks` manifest parser, DAG planner, aliases, JSON, and Loom TUI views.
 (ns tasks-ec-test
   (:require [clojure.string :as str]
-            [ec.dev.project.tasks :as tasks]))
+            [ec.dev.build.tasks :as tasks]))
 
 (defn assert-eq [label expected actual]
   (when (not= expected actual)
@@ -54,7 +54,7 @@
     (assert-true "plan has reason" (str/includes? plan "missing output dist/app")))
 
   ;; 6. JSON output round-trip
-  (let [j (ec.data.json/decode (tasks/tasks->json "env.ec" m false))]
+  (let [j (ec.data.codec.json/decode (tasks/tasks->json "env.ec" m false))]
     (assert-eq "json ok" true (get j "ok"))
     (assert-eq "json public count" 3 (count (get j "tasks")))
     (assert-eq "json aliases" ["dev" "test"] (get j "aliases"))))

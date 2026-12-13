@@ -20,7 +20,7 @@
   (ec.runtime.process/sleep ms))
 
 (defn temp-filename []
-  (str "/tmp/enchant_cts_" (ec.core.time/monotonic) ".tmp"))
+  (str "/tmp/enchant_cts_" (ec.lang.time/monotonic) ".tmp"))
 
 (defn delete-file [path]
   (when (ec.io.fs/exists? path)

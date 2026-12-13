@@ -18,13 +18,13 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
-            [ec.display.org :as org]
-            [ec.display.keyboard    :as km]
+            [enchant.editor.org :as org]
+            [ui.render.input    :as km]
             [live.edit.model :as model]
-            [ec.display.session      :as live]
+            [ui.render.session      :as live]
             [ui.patterns    :as motifs]
             [ui.components     :as p]
-            [ec.display.portable  :as portable]))
+            [ui.render.portable  :as portable]))
 
 ;; ── Sample Org-Mode Documents ───────────────────────────────────────────────
 

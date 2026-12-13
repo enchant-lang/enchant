@@ -1,7 +1,7 @@
 (ns ^:native ec.compute.gpu.sidecar
-  (:require [ec.concurrent.actor      :as actor]
+  (:require [ec.runtime.concurrent.actor      :as actor]
             [ec.compute.gpu.mirror :as gm]
-            [ec.concurrent.cluster.routing       :as mesh]))
+            [ec.runtime.cluster.routing       :as mesh]))
 
 ;; ============================================================================
 ;; ec.compute.gpu.sidecar — Persistent Zero-Cold-Start GPU Sidecar & Multi-Tenant MPK
@@ -17,10 +17,10 @@
   "Start a persistent `io_uring` HTTP GPU sidecar daemon backed by a warm
    `ec.compute.gpu.mirror` VRAM mirror and serialized stackless actor."
   [init-vec init-scale init-bias]
-  (let [t0        (ec.core.time/monotonic :nanosecond)
+  (let [t0        (ec.lang.time/monotonic :nanosecond)
         mirror    (gm/create-mirror! init-vec init-scale init-bias)
         _         (gm/run-pass! mirror 0 (min 8 (count init-vec)))
-        boot-ms   (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)
+        boot-ms   (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000000.0)
         gpu-actor (actor/start-server
                     {:mirror mirror :scale init-scale :bias init-bias}
                     {:call (fn [req st]
@@ -47,12 +47,12 @@
                     (fn [conn]
                       (cond
                         (and (= (:method conn) "POST") (= (:path conn) "/gpu/dirty"))
-                        (let [body (ec.data.json/decode (:body conn))
+                        (let [body (ec.data.codec.json/decode (:body conn))
                               idx  (get body "idx")
                               val  (double (get body "val"))
                               rep  (actor/call gpu-actor [:dirty [[idx val]]] 2000)]
                           {:status 200
-                           :resp-body (ec.data.json/encode
+                           :resp-body (ec.data.codec.json/encode
                                         {:tx          (:tx rep)
                                          :groups      (:groups rep)
                                          :dispatch_us (:dispatch-us rep)
@@ -60,7 +60,7 @@
 
                         (and (= (:method conn) "GET") (= (:path conn) "/gpu/stats"))
                         (let [st (actor/call gpu-actor [:stats] 2000)]
-                          {:status 200 :resp-body (ec.data.json/encode st)})
+                          {:status 200 :resp-body (ec.data.codec.json/encode st)})
 
                         :else
                         {:status 404 :resp-body "not found"})))]
@@ -77,8 +77,8 @@
   [sidecar idx val]
   (let [resp (ec.http/request {:method "POST"
                                :url    (str (:url sidecar) "/gpu/dirty")
-                               :body   (ec.data.json/encode {:idx idx :val (double val)})})
-        body (ec.data.json/decode (:body resp))]
+                               :body   (ec.data.codec.json/encode {:idx idx :val (double val)})})
+        body (ec.data.codec.json/decode (:body resp))]
     {:status      (:status resp)
      :tx          (get body "tx")
      :groups      (get body "groups")
@@ -138,9 +138,9 @@
                   "127.0.0.1" 0
                   (fn [conn]
                     (if (and (= (:method conn) "POST") (= (:path conn) "/tenant/dma"))
-                      (let [body (ec.data.json/decode (:body conn))
+                      (let [body (ec.data.codec.json/decode (:body conn))
                             rep  (actor/call d-actor [(get body "tenant") (get body "seed")] 2000)]
-                        {:status (:status rep) :resp-body (ec.data.json/encode rep)})
+                        {:status (:status rep) :resp-body (ec.data.codec.json/encode rep)})
                       {:status 404 :resp-body "not found"})))]
     {:server  srv
      :actor   d-actor
@@ -155,8 +155,8 @@
   [daemon tenant-name seed]
   (let [resp (ec.http/request {:method "POST"
                                :url    (str (:url daemon) "/tenant/dma")
-                               :body   (ec.data.json/encode {:tenant tenant-name :seed (double seed)})})
-        body (ec.data.json/decode (:body resp))]
+                               :body   (ec.data.codec.json/encode {:tenant tenant-name :seed (double seed)})})
+        body (ec.data.codec.json/decode (:body resp))]
     {:status      (:status resp)
      :ok          (get body "ok")
      :tenant      (get body "tenant")

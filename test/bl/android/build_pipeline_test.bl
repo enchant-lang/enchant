@@ -36,7 +36,7 @@
     (File/write! source "-module(android_pipeline_probe).\n-export([answer/0]).\nanswer() -> 42.\n")
     (invoke "erl-compile!" ["changed stub" source output])
     (code/load_binary :android_pipeline_probe (String/to_charlist beam) (File/read! beam))
-    (is (= 42 (ec.runtime.invoke/apply :android_pipeline_probe :answer (list))))
+    (is (= 42 (ec.lang.functions/apply :android_pipeline_probe :answer (list))))
     (is (not (File/exists? marker))))
    (finally
     (System/put_env "PATH" previous)
@@ -104,7 +104,7 @@
   (try
    (File/write! destination "old resource") (File/chmod! destination 292)
    (invoke "device-app-file!" [source destination libraries])
-   (let [read (ec.runtime.invoke/apply :file :consult (list (String/to_charlist destination)))
+   (let [read (ec.lang.functions/apply :file :consult (list (String/to_charlist destination)))
          app (first (elem read 1)) props (elem app 2) before (old-time! destination)]
     (is (= :ok (elem read 0)))
     (is (= :beam_lisp (elem app 1)))
@@ -118,7 +118,7 @@
   (doseq [app [:elixir :eex :iex :logger :mix]]
    (let [relative (str "otp/lib/" (name app) "/ebin/" (name app) ".app")
          actual (get files relative)
-         resource (ec.runtime.invoke/apply :file :consult (list (String/to_charlist actual)))
+         resource (ec.lang.functions/apply :file :consult (list (String/to_charlist actual)))
          version (proplists/get_value :vsn (elem (first (elem resource 1)) 2))]
     (is (File/regular? actual))
     (is (= (System/version) (ec.data.bytes/from-iolist version)))))

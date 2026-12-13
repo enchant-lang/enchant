@@ -257,7 +257,7 @@
                        (let [f (BeamLisp.Refs/future_exec
                                  (fn []
                                    (BeamLisp.Env/fetch "iso.fut" "answer")))]
-                         (Task/await (ec.core.map/lookup :task f) 5000))))]
+                         (Task/await (ec.lang.collections.map/lookup :task f) 5000))))]
         (is (= (tuple :ok 42) result)
             "a future inherits the spawning env")
         (BeamLisp.Env/destroy env)))))

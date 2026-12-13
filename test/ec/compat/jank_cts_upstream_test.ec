@@ -3,7 +3,7 @@
 ;; Any regression in a currently-passing deftest fails this test immediately.
 
 (ns ec.compat.jank-cts-upstream-test
-  (:require [ec.compat.runner :as runner]))
+  (:require [ec.runtime.internal.compat.runner :as runner]))
 
 (def ^:private specs
   [

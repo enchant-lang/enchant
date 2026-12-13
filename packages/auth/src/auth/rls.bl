@@ -433,16 +433,16 @@
   ([f opts]
    (let [id (ec.runtime.process/make-ref)
          context (or (:context opts) (fn [_ _] {}))
-         now (or (:now opts) (fn [] (ec.core.time/system-time :millisecond)))]
+         now (or (:now opts) (fn [] (ec.lang.time/system-time :millisecond)))]
      (fn [principal db]
        (let [_ (cache/ready! :auth.allowed-cache)
-             code (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :publication_epoch 0)
+             code (when (ec.lang.functions/exported? :Elixir.BeamLisp.Env :publication_epoch 0)
                     (BeamLisp.Env/publication_epoch))
              stamp (context principal db)
              expiry (:expires-at stamp)
-             valid? (and (ec.core.type/integer? code) (map? stamp)
+             valid? (and (ec.lang.types/integer? code) (map? stamp)
                          (or (nil? expiry)
-                             (and (ec.core.type/integer? expiry) (< (now) expiry))))
+                             (and (ec.lang.types/integer? expiry) (< (now) expiry))))
              key [id principal]
              revision [(db-value/view-key db) stamp code]
              hit (when valid? (cache/lookup :auth.allowed-cache key revision))

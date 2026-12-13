@@ -11,6 +11,6 @@
    (try
      (let [line (ec.str/trim (ec.io.fs/read "/proc/self/statm"))
            parts (ec.str/split line " ")
-           pages (ec.data.convert/parse-integer (second parts))]
+           pages (ec.data.codec/parse-integer (second parts))]
        (* pages 4096))
      (catch _ 0))))

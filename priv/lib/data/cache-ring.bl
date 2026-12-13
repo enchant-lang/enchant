@@ -2,9 +2,9 @@
 (ns data.cache-ring)
 
 (defn offer [state key value charge max-entry max-entries]
-  (if (or (not (ec.core.type/integer? max-entry)) (<= max-entry 0)
-          (not (ec.core.type/integer? max-entries)) (<= max-entries 0)
-          (not (ec.core.type/integer? charge)) (<= charge 0) (> charge max-entry)
+  (if (or (not (ec.lang.types/integer? max-entry)) (<= max-entry 0)
+          (not (ec.lang.types/integer? max-entries)) (<= max-entries 0)
+          (not (ec.lang.types/integer? charge)) (<= charge 0) (> charge max-entry)
           (contains? (:entries state) key)) state
     (let [order (conj (:order state) key)
           entries (assoc (:entries state) key value)

@@ -7,7 +7,7 @@
    :generations (BeamLisp.Env/namespace_generations (list namespace))
    :ready (BeamLisp.Env/loaded_ns? namespace)
    :emitted (BeamLisp.Env/lookup (tuple :emitted_definition namespace "answer"))
-   :module-md5 (when (ec.runtime.invoke/loaded? module) (ec.runtime.invoke/apply module :module_info (list :md5)))}))
+   :module-md5 (when (ec.lang.functions/loaded? module) (ec.lang.functions/apply module :module_info (list :md5)))}))
 
 (deftest literal-top-level-actions-compile-without-running-their-nested-effects
  (let [namespace "artifact.literal.actions"
@@ -75,4 +75,4 @@
                (catch _ :refused))]
   (is (= :refused result))
   (is (= before (target-state namespace)))
-  (is (= false (ec.runtime.invoke/loaded? :Elixir.ArtifactEmissionPartial)))))
+  (is (= false (ec.lang.functions/loaded? :Elixir.ArtifactEmissionPartial)))))

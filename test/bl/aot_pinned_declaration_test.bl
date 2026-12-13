@@ -37,15 +37,15 @@
                   (list (tuple :module :Elixir.BeamLisp.PinnedDeclarationProbe)
                         (tuple :output_dir dir)))]
     (is (= :Elixir.BeamLisp.PinnedDeclarationProbe (first result)))
-    (is (= :linked (ec.runtime.invoke/apply :Elixir.BeamLisp.PinnedDeclarationProbe :first-call (list))))
-    (is (seq (ec.runtime.invoke/apply :Elixir.BeamLisp.PinnedDeclarationProbe :quoted (list))))
-    (is (seq (ec.runtime.invoke/apply :Elixir.BeamLisp.PinnedDeclarationProbe :syntax (list))))))))
+    (is (= :linked (ec.lang.functions/apply :Elixir.BeamLisp.PinnedDeclarationProbe :first-call (list))))
+    (is (seq (ec.lang.functions/apply :Elixir.BeamLisp.PinnedDeclarationProbe :quoted (list))))
+    (is (seq (ec.lang.functions/apply :Elixir.BeamLisp.PinnedDeclarationProbe :syntax (list))))))))
 
 (deftest constructor-clause-and-form-helpers-are-actual-native-module-exports
  ;; A misplaced closing parenthesis once hid both under another defn; global
  ;; delimiter balance alone could not catch it, and normal prelink was correct.
- (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :constructor_record_clause! 2))
- (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :stage-sdk-forms! 5)))
+ (is (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :constructor_record_clause! 2))
+ (is (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :stage-sdk-forms! 5)))
 
 
 (deftest first-class-pinned-local-functions-refuse-before-native-emission
@@ -83,7 +83,7 @@
             (BeamLisp.Env/with_env scope
              (fn []
               (BeamLisp.Env/intern "pinned.closed.fixture" "later" nil)
-              (ec.runtime.invoke/apply :Elixir.BeamLisp.PinnedClosedProbe :first-call (list))))))
-     (is (= 'later (ec.runtime.invoke/apply :Elixir.BeamLisp.PinnedClosedProbe :quoted (list))))
+              (ec.lang.functions/apply :Elixir.BeamLisp.PinnedClosedProbe :first-call (list))))))
+     (is (= 'later (ec.lang.functions/apply :Elixir.BeamLisp.PinnedClosedProbe :quoted (list))))
      (is (= previous (BeamLisp.Env/capture)))
      (finally (BeamLisp.Env/destroy scope)))))))

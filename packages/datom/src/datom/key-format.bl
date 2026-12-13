@@ -5,13 +5,13 @@
 (def CURRENT {:version (codec/supported-format-version! codec/INDEX-VERSION)})
 
 (defn- refuse! [found reason]
- (let [version (when (ec.core.type/map? found) (maps/get :version found nil))]
+ (let [version (when (ec.lang.types/map? found) (maps/get :version found nil))]
   ;; Unknown metadata may contain unrelated data. Report only a bounded version,
   ;; never the descriptor's contents or a guessed downgrade/relabel operation.
   (throw (ex-info "Datom index format is not supported by this runtime"
            {:kind :incompatible-index-key-format :reason reason
             :expected-version (:version CURRENT)
-            :found-version (when (and (ec.core.type/integer? version) (<= 0 version 65535)) version)
+            :found-version (when (and (ec.lang.types/integer? version) (<= 0 version 65535)) version)
             :action :compatible-runtime-or-offline-inventory-required}))))
 
 (defn check!
@@ -22,7 +22,7 @@
  [st]
  (let [found (store/-get st KEY)]
   (cond
-   (ec.core.compare/= found CURRENT) :current
+   (ec.lang.compare/= found CURRENT) :current
    (some? found) (refuse! found :unsupported-descriptor)
    :else
     (do
@@ -43,7 +43,7 @@
   (store/require-write-admission! st)
   (store/-update st KEY
    (fn [found]
-    (when (and (some? found) (not (ec.core.compare/= found CURRENT)))
+    (when (and (some? found) (not (ec.lang.compare/= found CURRENT)))
      (refuse! found :unsupported-descriptor))
     CURRENT))) st)
 
@@ -53,7 +53,7 @@
  [ops]
  (mapv (fn [operation]
          (let [op (store/checked-op operation)]
-          (when (ec.core.compare/= KEY (get op 1))
+          (when (ec.lang.compare/= KEY (get op 1))
             (throw (ex-info "Index format metadata is reserved for the storage upgrade protocol"
                      {:kind :reserved-index-format-key})))
           op)) ops))

@@ -18,18 +18,18 @@
 (defn safe-error
   "A bounded category. Never renders an exception, message, args or state."
   [e]
-  (let [data (when (ec.core.type/map? e) (maps/get :data e nil))
+  (let [data (when (ec.lang.types/map? e) (maps/get :data e nil))
         k (cond
-            (ec.core.type/map? e) (maps/get :kind e (when (ec.core.type/map? data) (maps/get :kind data nil)))
+            (ec.lang.types/map? e) (maps/get :kind e (when (ec.lang.types/map? data) (maps/get :kind data nil)))
             (keyword? e) e
-            (and (ec.core.type/tuple? e) (> (ec.core.tuple/size e) 0)) (ec.core.tuple/element-at-1 1 e)
+            (and (ec.lang.types/tuple? e) (> (ec.lang.collections.tuple/size e) 0)) (ec.lang.collections.tuple/element-at-1 1 e)
             :else nil)]
     {:diagnostics/error-kind (if (and (keyword? k) (contains? ERROR-KINDS k)) k :exception)}))
 
 
 (defn- valid-field? [type value]
   (cond
-    (= type :count) (and (ec.core.type/integer? value) (>= value 0) (<= value 9007199254740991))
+    (= type :count) (and (ec.lang.types/integer? value) (>= value 0) (<= value 9007199254740991))
     (= type :flag) (or (= value true) (= value false))
     (= type :id) (and (string? value) (<= (ec.str/byte-size value) 96) (Regex/match? ID-PATTERN value))
     (= type :namespace) (and (string? value) (<= (ec.str/byte-size value) 96)
@@ -57,7 +57,7 @@
 
 (defn new-id
   "Generate an execution handle without incorporating caller data."
-  [] (str "d_" (ec.core.time/system-time :nanosecond) "_"
+  [] (str "d_" (ec.lang.time/system-time :nanosecond) "_"
           (ec.runtime.system/unique-id (list :positive :monotonic))))
 
 (def ^:private LEVELS {:debug 0 :info 1 :notice 2 :warning 3 :error 4 :critical 5})
@@ -138,7 +138,7 @@
                                :diagnostics/schema-version 1
                                :diagnostics/event event
                                :diagnostics/level (:level spec :info)
-                               :diagnostics/at (ec.core.time/system-time :millisecond)})
+                               :diagnostics/at (ec.lang.time/system-time :millisecond)})
                 record (if-let [span (:span st)]
                          (merge record {:diagnostics/span-id (:id span)
                                         :diagnostics/span-name (:name span)}
@@ -201,19 +201,19 @@
         span {:id (str "span_" (ec.runtime.system/unique-id (list :positive :monotonic)))
               :name span-name :parent (get-in st [:span :id])
               :fields (project (:fields (get (:events st) span-name)) fields)}
-        start (ec.core.time/monotonic-time :millisecond)]
+        start (ec.lang.time/monotonic-time :millisecond)]
     (ec.runtime.process/pdict-put STATE-KEY (assoc st :environment (ec.runtime.process/pdict-get :bl_env) :span span))
     (try
       (emit! :diagnostics.span/started fields)
       (try
         (let [result (f)]
           (emit! :diagnostics.span/ended {:diagnostics/outcome :returned
-                                        :diagnostics/duration-ms (- (ec.core.time/monotonic-time :millisecond) start)})
+                                        :diagnostics/duration-ms (- (ec.lang.time/monotonic-time :millisecond) start)})
           result)
         (catch e
           (doseq [frame (code/stack __STACKTRACE__)] (emit! :diagnostics.code/frame frame))
           (emit! :diagnostics.span/ended (merge (safe-error e) {:diagnostics/outcome :raised
-                                      :diagnostics/duration-ms (- (ec.core.time/monotonic-time :millisecond) start)}))
+                                      :diagnostics/duration-ms (- (ec.lang.time/monotonic-time :millisecond) start)}))
           (throw e)))
       (finally (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
                    (ec.runtime.process/pdict-put STATE-KEY previous))))))
@@ -282,7 +282,7 @@
     (let [captured (capture)]
       (fn [phase f]
         (let [previous (ec.runtime.process/pdict-get STATE-KEY)
-              start (ec.core.time/monotonic-time :microsecond)
+              start (ec.lang.time/monotonic-time :microsecond)
               reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
           (ec.runtime.process/pdict-put STATE-KEY (assoc captured :environment (ec.runtime.process/pdict-get :bl_env)))
           (try (f)
@@ -290,7 +290,7 @@
               (emit! :runtime.phase/completed
                 {:runtime.phase/name phase
                  :runtime.phase/namespace (ec.runtime.process/pdict-get :bl_loader_timing_ns)
-                 :runtime.phase/duration-us (- (ec.core.time/monotonic-time :microsecond) start)
+                 :runtime.phase/duration-us (- (ec.lang.time/monotonic-time :microsecond) start)
                  :runtime.phase/reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)})
               (if (= previous :undefined) (ec.runtime.process/clear-local STATE-KEY)
                   (ec.runtime.process/pdict-put STATE-KEY previous)))))))))

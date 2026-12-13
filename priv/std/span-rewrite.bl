@@ -65,7 +65,7 @@
       ; a raw binary drops the quotes ("defmethod" -> bare defmethod, an unbound
       ; symbol), so a spanless string capture must veto the fix.
       (and (contains? #{:symbol :scalar :keyword} (rn/node-tag (rn/node-form n)))
-           (not (ec.core.type/binary? (safe-form n))))))
+           (not (ec.lang.types/binary? (safe-form n))))))
 
 (defn- capture-binding-ok?
   "One binding's worth of `capture-ok?`: a rest binding holds a LIST of nodes,

@@ -99,8 +99,8 @@
     (let [base-entries (datom.store/-range (:base store) lo hi)
           in-bounds (filterv (fn [e]
                                (let [k (get e 0)]
-                                 (and (or (nil? lo) (not (ec.core.compare/< k lo)))
-                                      (or (nil? hi) (not (ec.core.compare/> k hi))))))
+                                 (and (or (nil? lo) (not (ec.lang.compare/< k lo)))
+                                      (or (nil? hi) (not (ec.lang.compare/> k hi))))))
                              (into [] (seq (deref (:buffer store)))))
           merged (reduce (fn [m e] (assoc m (get e 0) (get e 1)))
                          (reduce (fn [m e] (assoc m (get e 0) (get e 1)))
@@ -163,8 +163,8 @@
 ;; ── the optional read capabilities, forwarded ───────────────────────
 (defn- in-bounds?
   [k lo hi]
-  (and (or (nil? lo) (not (ec.core.compare/< k lo)))
-       (or (nil? hi) (not (ec.core.compare/> k hi)))))
+  (and (or (nil? lo) (not (ec.lang.compare/< k lo)))
+       (or (nil? hi) (not (ec.lang.compare/> k hi)))))
 
 (defn- buffered-keys
   "The buffer's keys within `[lo, hi]`, ascending. A read of that window must

@@ -8,7 +8,7 @@
    (BeamLisp.Env/publish_binaries! (list bytes) "source-schema-test")
    (action module descriptor)
    (finally (BeamLisp.Env/retire_module! module)))))
-(defn- modules [module] {module (ec.runtime.invoke/apply module :module_info (list :md5))})
+(defn- modules [module] {module (ec.lang.functions/apply module :module_info (list :md5))})
 
 (deftest schema-capture-does-not-initialize-and-constructors-require-registration
  (fixture :deftype (fn [module descriptor]
@@ -47,7 +47,7 @@
  (let [g (generation/prepare! {:application-id (str "source-schema-graph-" (ec.runtime.system/unique-id (list :positive)))
          :sources {"schema.profile" "(ns schema.profile) (deftype Handle [payload]) (defn make [x] (->Handle x))"}})]
   (try
-   (let [owned (Map/new (Enum/map (BeamLisp.Vector/to_list (:modules g)) (fn [m] (tuple m (ec.runtime.invoke/apply m :module_info (list :md5))))))
+   (let [owned (Map/new (Enum/map (BeamLisp.Vector/to_list (:modules g)) (fn [m] (tuple m (ec.lang.functions/apply m :module_info (list :md5))))))
          schemas (BeamLisp.Env/source_class_schemas! owned (BeamLisp.Set/to_list (:classes g)))
          module (first (Map/keys schemas))]
     (is (= 1 (count schemas)))

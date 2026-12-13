@@ -23,7 +23,7 @@
 (defn- require-raw! [st key expected]
  (let [actual (fj/raw-get st key)]
   (when (nil? actual) (l/refuse! :offline-missing-target-row))
-  (when-not (ec.core.compare/= expected actual) (l/refuse! :offline-target-payload-mismatch))))
+  (when-not (ec.lang.compare/= expected actual) (l/refuse! :offline-target-payload-mismatch))))
 
 (defn- expected-row [source target inspected acc [key raw]]
  (let [classification (l/classify key)]
@@ -67,7 +67,7 @@
    (let [d (l/checked-datom raw (:basis inspected))]
     (when-not (and (:private mode) (= key (unique/event-key d))
                   (contains? (:unique-attrs inspected) (get d 1))
-                  (ec.core.compare/= raw (fj/raw-get source (l/key-for 1 :eavt d))))
+                  (ec.lang.compare/= raw (fj/raw-get source (l/key-for 1 :eavt d))))
      (l/refuse! :offline-unrecognized-work-row))
     acc)
   :else
@@ -75,7 +75,7 @@
     (cond
      (= :format (:kind classification)) (update acc :format-entries inc)
      (= :cache (:kind classification))
-      (if (ec.core.compare/= raw (get (:certificates mode) key))
+      (if (ec.lang.compare/= raw (get (:certificates mode) key))
        (update acc :certificate-entries inc)
        (l/refuse! :offline-stale-derived-state))
      :else
@@ -87,14 +87,14 @@
          (when-not (and (= key (l/key-for 2 idx d))
                        (contains? (set (index/indexes-for (:schema inspected) (get d 1))) idx))
           (l/refuse! :offline-unexpected-target-index))
-         (when-not (and (ec.core.compare/= raw (fj/raw-get source (l/key-for 1 :eavt d)))
-                       (ec.core.compare/= raw (fj/raw-get target (l/key-for 2 :eavt d))))
+         (when-not (and (ec.lang.compare/= raw (fj/raw-get source (l/key-for 1 :eavt d)))
+                       (ec.lang.compare/= raw (fj/raw-get target (l/key-for 2 :eavt d))))
           (l/refuse! :offline-target-payload-mismatch))
          (update-in acc [:indexes idx] inc))
-       :counter (do (when-not (ec.core.compare/= raw (fj/raw-get source key))
+       :counter (do (when-not (ec.lang.compare/= raw (fj/raw-get source key))
                       (l/refuse! :offline-target-metadata-mismatch))
                     (update acc :authoritative inc))
-       :authoritative (do (when-not (ec.core.compare/= raw (fj/raw-get source key))
+       :authoritative (do (when-not (ec.lang.compare/= raw (fj/raw-get source key))
                             (l/refuse! :offline-target-metadata-mismatch))
                           (update acc :authoritative inc))
        (l/refuse! :offline-stale-derived-state)))))))

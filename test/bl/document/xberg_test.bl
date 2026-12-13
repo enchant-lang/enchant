@@ -326,7 +326,7 @@
 
 (defn- tmp-dir [nm]
   (let [d (str (System/tmp_dir!) "/xberg-test-" nm "-"
-               (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive))))]
+               (ec.lang.functions/apply :ec.runtime.system :unique-id (list (list :positive))))]
     (File/mkdir_p! d)
     d))
 
@@ -404,7 +404,7 @@
   ; peer, then proves its own input still exists. Distinct paths are the fix;
   ; both calls succeeding is the contract; independent cleanup leaves the other
   ; call's files alone.
-  (let [tag (str (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive))))
+  (let [tag (str (ec.lang.functions/apply :ec.runtime.system :unique-id (list (list :positive))))
         log (str (System/tmp_dir!) "/xberg-dup-" tag ".log")
         ilog (str log ".input")
         b "duplicate input bytes"]
@@ -436,12 +436,12 @@
   ; Control: the SAME budget over the OS worker DOES release, because that path
   ; proves the stop (`an-os-worker-that-never-answers-is-hard-killed`).
   (let [gate (str (System/tmp_dir!) "/xberg-gate-"
-                  (str (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (list :positive)))))
+                  (str (ec.lang.functions/apply :ec.runtime.system :unique-id (list (list :positive)))))
         slow (fn [_i _c]
                (loop [n 0]
                  (if (or (File/exists? gate) (> n 1200))
                    {:ok {:results []}}
-                   (do (ec.runtime.invoke/apply :timer :sleep (list 10)) (recur (+ n 1))))))
+                   (do (ec.lang.functions/apply :timer :sleep (list 10)) (recur (+ n 1))))))
         before (get (xb/stats) :inflight)
         r1 (xb/extract "x" "x.txt" {:isolation :in_process :in-process-fn slow
                                     :budget {:timeout-ms 80 :max-concurrent 1}})
@@ -457,7 +457,7 @@
     (File/write! gate "go")
     (loop [n 0]
       (when (and (> (get (xb/stats) :inflight) before) (< n 600))
-        (ec.runtime.invoke/apply :timer :sleep (list 25))
+        (ec.lang.functions/apply :timer :sleep (list 25))
         (recur (+ n 1))))
     ; the native returned; the permit and the dead call's input came back
     (is (= before (get (xb/stats) :inflight)))
@@ -626,14 +626,14 @@
   ; The bug the native-map branch fixes: a native struct used to fall through to
   ; `(str v)`, crossing the wire as one inspected string — nested chunk offsets
   ; gone and a document body spilled as text. It must flatten to its fields.
-  (let [tag (ec.data.convert/string-to-atom "Elixir.Xberg.DocumentNode" :utf8)
-        mode (ec.data.convert/string-to-atom "Elixir.Xberg.Format.Pdf" :utf8)
+  (let [tag (ec.data.codec/string-to-atom "Elixir.Xberg.DocumentNode" :utf8)
+        mode (ec.data.codec/string-to-atom "Elixir.Xberg.Format.Pdf" :utf8)
         node (native-struct tag
                [[:content "body"]
                 [:format mode]
                 [:metadata (native-struct tag [[:byte_start 0] [:byte_end 4]])]])]
     (is (not (map? node)) "a native struct is not a beam-lisp map")
-    (is (ec.core.type/map? node))
+    (is (ec.lang.types/map? node))
     (let [w (xw/wire node)
           md (get w "metadata")]
       (is (not (string? w)) "a native struct is flattened, never stringified")
@@ -662,6 +662,6 @@
 (deftest wire-encodes-an-atom-and-a-tagged-enum-tuple
   ; Elixir/Rust enum leaves cross as atoms; a 2-tuple tag+payload crosses as
   ; the `{:__enum__ [tag payload]}` shape the parent's `enum-tag` reads.
-  (let [a (ec.data.convert/string-to-atom "Elixir.Xberg.Format.Native" :utf8)]
+  (let [a (ec.data.codec/string-to-atom "Elixir.Xberg.Format.Native" :utf8)]
     (is (= "Elixir.Xberg.Format.Native" (xw/wire a))))
   (is (= {:__enum__ ["group" {"k" 1}]} (xw/wire (tuple :group {:k 1})))))

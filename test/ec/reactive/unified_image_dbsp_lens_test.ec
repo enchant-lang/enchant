@@ -2,7 +2,7 @@
   (:require [ec.data.views      :as dbsp]
             [ec.data.history     :as img]
             [ec.data.lens      :as lens]
-            [ec.dev.test]))
+            [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; Phase 2 Verification:
@@ -14,7 +14,7 @@
 ;; ============================================================================
 
 ;; 1. Persistent `ec.data.store`-backed bitemporal `ec.data.history` across reopen!
-(let [dir (str "/tmp/ec_phase2_img_" (ec.core.time/monotonic :nanosecond))]
+(let [dir (str "/tmp/ec_phase2_img_" (ec.lang.time/monotonic :nanosecond))]
   (let [i0  (img/open-store-image dir)
         t1  (img/transact i0 [[:add :ord/1 :amt 100] [:add :ord/1 :region :eu]])
         t2  (img/transact (:image t1) [[:add :ord/1 :amt 450] [:add :ord/2 :amt 300]])
@@ -24,11 +24,11 @@
         etf (img/encode-deltas-since re 1)
         m2  (img/apply-encoded-deltas (img/branch-from re 1) etf)]
     (try
-      (ec.dev.test/assert-eq! "reopened latest-tx == 2" (img/latest-tx re) 2)
-      (ec.dev.test/assert-eq! "O(1) current-world ord/1 amt == 450" (get-in (img/current-world re) [:ord/1 :amt]) 450)
-      (ec.dev.test/assert-eq! "as-of tx 1 ord/1 amt == 100" (get-in (img/as-of re 1) [:ord/1 :amt]) 100)
-      (ec.dev.test/assert-eq! "as-of tx 1 ord/2 absent" (get (img/as-of re 1) :ord/2) nil)
-      (ec.dev.test/assert-eq! "ETF delta sync transferred tx 2 ord/2" (get-in (img/current-world (:image m2)) [:ord/2 :amt]) 300)
+      (ec.dev.check.test/assert-eq! "reopened latest-tx == 2" (img/latest-tx re) 2)
+      (ec.dev.check.test/assert-eq! "O(1) current-world ord/1 amt == 450" (get-in (img/current-world re) [:ord/1 :amt]) 450)
+      (ec.dev.check.test/assert-eq! "as-of tx 1 ord/1 amt == 100" (get-in (img/as-of re 1) [:ord/1 :amt]) 100)
+      (ec.dev.check.test/assert-eq! "as-of tx 1 ord/2 absent" (get (img/as-of re 1) :ord/2) nil)
+      (ec.dev.check.test/assert-eq! "ETF delta sync transferred tx 2 ord/2" (get-in (img/current-world (:image m2)) [:ord/2 :amt]) 300)
       (finally
         (img/close-image! re)))))
 
@@ -45,13 +45,13 @@
                                   [{:cust :c2 :amt 900 :void? false} 1]
                                   [{:cust :c1 :amt 200 :void? true}  1]
                                   [{:cust :c2 :amt 300 :void? false} -1]])]
-  (ec.dev.test/assert-eq! "adjacent filters fused" (:fusions v0) 1)
-  (ec.dev.test/assert-eq! "DBSP joined EU total == 500" (get (:group-totals v1) :eu) 500)
-  (ec.dev.test/assert-eq! "DBSP joined US total after retraction == 600" (get (:group-totals v1) :us) 600)
+  (ec.dev.check.test/assert-eq! "adjacent filters fused" (:fusions v0) 1)
+  (ec.dev.check.test/assert-eq! "DBSP joined EU total == 500" (get (:group-totals v1) :eu) 500)
+  (ec.dev.check.test/assert-eq! "DBSP joined US total after retraction == 600" (get (:group-totals v1) :us) 600)
   ;; Single operator pipeline
   (let [gv0 (dbsp/compile-view [{:op :group-sum :group-fn :region :val-fn :amt}])
         [gv1 _] (dbsp/step-pipeline gv0 {:region :apac :amt 77} 1)]
-    (ec.dev.test/assert-eq! "group-sum pipeline works" (get (:group-totals gv1) :apac) 77)))
+    (ec.dev.check.test/assert-eq! "group-sum pipeline works" (get (:group-totals gv1) :apac) 77)))
 
 ;; 3. Unified `ec.data.lens` (editable putback + Cambria migration round-trip law!)
 (let [spec {:entity :cfg/tax :attr :bps :default 500 :valid? (fn [v] (and (>= v 0) (<= v 5000)))}
@@ -62,10 +62,10 @@
              (fn [s] {:price-eur (quot (:price-cents s) 100)})
              (fn [s] (and (>= (:price-cents s) 0) (= (:currency s) :eur))))
       chk  (lens/verify-roundtrip mig [{:price-eur 0} {:price-eur 15} {:price-eur 240}])]
-  (ec.dev.test/assert-eq! "lens rejects invalid edit" (:ok bad) false)
-  (ec.dev.test/assert-eq! "lens commits valid edit" (:tx good) [[:add :cfg/tax :bps 750]])
-  (ec.dev.test/assert-eq! "Cambria migration round-trip law holds" (:ok chk) true)
-  (ec.dev.test/assert-eq! "Cambria checked 3 samples" (:passed chk) 3))
+  (ec.dev.check.test/assert-eq! "lens rejects invalid edit" (:ok bad) false)
+  (ec.dev.check.test/assert-eq! "lens commits valid edit" (:tx good) [[:add :cfg/tax :bps 750]])
+  (ec.dev.check.test/assert-eq! "Cambria migration round-trip law holds" (:ok chk) true)
+  (ec.dev.check.test/assert-eq! "Cambria checked 3 samples" (:passed chk) 3))
 
 (println "[unified_image_dbsp_lens_test] ALL PHASE 2 CHECKS PASSED!")
 
@@ -90,24 +90,24 @@
 
 ;; Native temporal connections share the durable writer cursor, including under
 ;; racing calls. A later effective correction leaves the original basis intact.
-(let [dir (str "/tmp/ec-temporal-writers-" (ec.core.time/mono :nanosecond))
-      conn (ec.datom/open dir)
+(let [dir (str "/tmp/ec-temporal-writers-" (ec.lang.time/mono :nanosecond))
+      conn (datom.wal/open dir)
       parent (ec.runtime.process/self)]
   (try
-    (assert (= :busy (try (ec.datom/open dir) :opened (catch _ :busy))))
+    (assert (= :busy (try (datom.wal/open dir) :opened (catch _ :busy))))
     (doseq [writer [1 2 3]]
       (ec.runtime.process/spawn (fn []
                        (ec.runtime.process/send parent [:committed
-                         (mapv (fn [n] (:t (ec.datom/transact! conn [[:db/add [writer n] :value n]]))) [1 2 3])]))))
+                         (mapv (fn [n] (:t (datom.wal/transact! conn [[:db/add [writer n] :value n]]))) [1 2 3])]))))
     (let [positions (vec (mapcat identity
                          (mapv (fn [_] (receive [:committed ts] ts (after 5000 []))) [1 2 3])))]
       (assert (= (vec (range 1 10)) (sort positions))))
-    (ec.datom/transact! conn [[:db/add :price :amount 10]])
-    (ec.datom/transact! conn [[:db/retract :price :amount 10] [:db/add :price :amount 15]]
+    (datom.wal/transact! conn [[:db/add :price :amount 10]])
+    (datom.wal/transact! conn [[:db/retract :price :amount 10] [:db/add :price :amount 15]]
                         {:valid-from 10 :valid-to 20})
-    (finally (ec.datom/close conn)))
-  (let [again (ec.datom/open dir) db (ec.datom/db again)
-        amount (fn [tx day] (:amount (ec.datom/entity (ec.datom/valid-at (ec.datom/as-of db tx) day) :price)))]
+    (finally (datom.wal/close conn)))
+  (let [again (datom.wal/open dir) db (datom.wal/db again)
+        amount (fn [tx day] (:amount (datom.wal/entity (datom.wal/valid-at (datom.wal/as-of db tx) day) :price)))]
     (try
       (assert (= [10 15 10] [(amount 10 12) (amount 11 12) (amount 11 20)]))
-      (finally (ec.datom/close again) (ec.io.fs/rm-rf dir)))))
+      (finally (datom.wal/close again) (ec.io.fs/rm-rf dir)))))

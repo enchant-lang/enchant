@@ -1,8 +1,8 @@
 (ns studio.app
-  (:require [clojure.string :as str] [ec.display.portable :as portable] [ec.display.session :as live] [ec.display.keyboard :as km]
+  (:require [clojure.string :as str] [ui.render.portable :as portable] [ui.render.session :as live] [ui.render.input :as km]
             [ui.components :as p] [ui.patterns :as m] [studio.document :as d]
-            [ec.code.history :as hist] [ec.code.notebook :as book] [ec.code.editor :as ed]
-            [ec.code.view :as screen] [ec.code.syntax :as sx] [ec.code.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
+            [ec.dev.source.history :as hist] [enchant.notebook :as book] [enchant.editor :as ed]
+            [enchant.editor.view :as screen] [ec.dev.source.syntax :as sx] [enchant.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
             [dossier.attrs :as attrs]))
 
 (defn button [key label term]

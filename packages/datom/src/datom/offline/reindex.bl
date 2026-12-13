@@ -29,7 +29,7 @@
 (defn state [target bound]
  (let [raw (fj/raw-get target STATE-KEY)
        s (when raw (l/checked-slot raw))]
-  (when-not (and (ec.core.type/map? s) (= 1 (:version s)) (= bound (:binding s))
+  (when-not (and (ec.lang.types/map? s) (= 1 (:version s)) (= bound (:binding s))
                 (contains? PHASES (:phase s))
                 (= (descriptor bound) (audit/read-slot target l/FORMAT-KEY)))
    (l/refuse! :offline-job-state-mismatch))
@@ -84,7 +84,7 @@
 (defn- put-row [target prepared key raw]
  (let [pending (:pending prepared)
        found (if (contains? pending key) (get pending key) (fj/raw-get target key))]
-  (when (and (some? found) (not (ec.core.compare/= found raw)))
+  (when (and (some? found) (not (ec.lang.compare/= found raw)))
    (l/refuse! :offline-physical-key-collision))
   (if (contains? pending key) prepared
    (-> prepared (assoc-in [:pending key] raw) (update :ops conj [:put key raw])))))

@@ -10,7 +10,7 @@
 
 (defn- fail [kind] (throw (ex-info "Dispatch admission refused" {:kind kind})))
 (defn- plain-map? [value]
- (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value))))
+ (and (ec.lang.types/map? value) (not (ec.lang.collections.map/has-key? :__struct__ value))))
 (defn- field [value key]
  (when (plain-map? value) (maps/get key value nil)))
 (defn- valid-id? [value]
@@ -164,7 +164,7 @@
 (defn- watch-reservation [st job]
  (let [ref (Process/monitor (get-in job [:request :owner]))
        remaining (max 1 (- (get-in job [:request :deadline-ms])
-                           (ec.core.time/monotonic-time :millisecond)))
+                           (ec.lang.time/monotonic-time :millisecond)))
        timer (Process/send_after (ec.runtime.process/self)
                [:dispatch-expire (:id job) (:ticket job)] remaining)
        job (save! (:table st) (assoc job :watch ref :timer timer))]

@@ -56,7 +56,7 @@
         calls (loop [todo (list (:body (elem pair 0))) out (list)]
                (if (empty? todo) out
                 (let [node (first todo)]
-                 (recur (ec.core.seq/append (anf/executable-children node) (rest todo))
+                 (recur (ec.lang.collections.seq/append (anf/executable-children node) (rest todo))
                    (if (and (= :remote (:op node)) (= :Elixir.BeamLisp.Env (:mod node))
                             (= :add_core_excludes (:fun node))) (cons node out) out)))))]
    (is (= 1 (count calls)))

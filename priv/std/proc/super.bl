@@ -37,7 +37,7 @@
    it exposes, so that is what we hand back.)"
   [s]
   (vec (map (fn [t]
-              (let [parts (ec.core.tuple/to-list t)]
+              (let [parts (ec.lang.collections.tuple/to-list t)]
                 {:id (nth parts 0) :pid (nth parts 1) :type (nth parts 2)}))
             (Supervisor/which_children s))))
 
@@ -256,7 +256,7 @@
                               (str "child " (pr-str id) " names no target —"
                                    " (child id target arg…) names the defserver to start")
                               clause)]}
-      (and (ec.core.type/list? target) (= 'pool (first target)))
+      (and (ec.lang.types/list? target) (= 'pool (first target)))
       (parse-pool-child clause id target more order)
       :else
       (parse-server-child clause id target more order))))
@@ -287,7 +287,7 @@
    a native supervisor name from here."
   [{:keys [clauses] sname :name}]
   (let [clause-list (vec clauses)
-        clause-head (fn [c] (when (ec.core.type/list? c) (first c)))
+        clause-head (fn [c] (when (ec.lang.types/list? c) (first c)))
         has-head? (fn [h c] (= h (clause-head c)))
         strategies* (vec (filter (fn [c] (has-head? 'strategy c)) clause-list))
         intensities (vec (filter (fn [c] (has-head? 'intensity c)) clause-list))

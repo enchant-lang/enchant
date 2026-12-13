@@ -221,16 +221,16 @@ impl JsEmitter {
                 let m = arena.sym_str(mod_sym);
                 let f = arena.sym_str(fun_sym);
                 let args = arena.child_slice(args_start, args_len).to_vec();
-                if m == "ec.core.number" && f == "rem" && args.len() == 2 {
+                if m == "ec.lang.numbers" && f == "rem" && args.len() == 2 {
                     self.buf.push(b'(');
                     self.emit_expr(arena, args[0]);
                     self.buf.extend_from_slice(b" % ");
                     self.emit_expr(arena, args[1]);
                     self.buf.push(b')');
-                } else if m == "ec.core.seq" && f == "first" && args.len() == 1 {
+                } else if m == "ec.lang.collections.seq" && f == "first" && args.len() == 1 {
                     self.emit_expr(arena, args[0]);
                     self.buf.extend_from_slice(b"[0]");
-                } else if m == "ec.core.seq" && f == "rest" && args.len() == 1 {
+                } else if m == "ec.lang.collections.seq" && f == "rest" && args.len() == 1 {
                     self.emit_expr(arena, args[0]);
                     self.buf.extend_from_slice(b".subarray(1)");
                 } else {

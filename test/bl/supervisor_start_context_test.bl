@@ -17,9 +17,9 @@
        ;; A real child spec captures its creator's native context. Construct it
        ;; at each owner startup instead of reusing one global captured context.
        start (fn []
-               (ec.runtime.invoke/apply module :start_link
+               (ec.lang.functions/apply module :start_link
                  (list {:strategy :one-for-one :children
-                   (list (ec.runtime.invoke/apply module :server
+                   (list (ec.lang.functions/apply module :server
                      (list :child scoped-child nil {:restart :permanent})))})))]
   (try
    (let [sa (env/with-env a start)

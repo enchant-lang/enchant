@@ -27,11 +27,11 @@
 (defn call [method path & [body]]
   (let [r (ec.http/request {:method method :url (str (url) path) :timeout-ms 30000
                             :headers {"x-ecvm-key" (or (the-key) "") "content-type" "application/json"}
-                            :body (if body (ec.data.json/encode body) "")})]
+                            :body (if body (ec.data.codec.json/encode body) "")})]
     (when-not (= 200 (:status r))
       (println (str "ecctl vm: " (:status r) " " (:body r)))
       (ec.sys/exit 1))
-    (ec.data.json/decode (:body r))))
+    (ec.data.codec.json/decode (:body r))))
 
 (defn- ms [phases label]
   (some (fn [[l t]] (when (= l label) t)) phases))

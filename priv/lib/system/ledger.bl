@@ -59,7 +59,7 @@
 ; short-lived loader; and the load path itself cannot race, so every `record`
 ; after load increments the SAME array.
 (def ^:private counters-ref
-  (ec.runtime.invoke/apply :counters :new (list (count all) (to-list [:write_concurrency]))))
+  (ec.lang.functions/apply :counters :new (list (count all) (to-list [:write_concurrency]))))
 
 (def ^:private here-key (tuple :system.ledger :here))
 
@@ -87,10 +87,10 @@
 (defn- ix [key] (get index (canon key)))
 
 (defn- bump [key]
-  (ec.runtime.invoke/apply :counters :add (list counters-ref (ix key) 1)))
+  (ec.lang.functions/apply :counters :add (list counters-ref (ix key) 1)))
 
 (defn- slot [key]
-  (ec.runtime.invoke/apply :counters :get (list counters-ref (ix key))))
+  (ec.lang.functions/apply :counters :get (list counters-ref (ix key))))
 
 (defn record
   "Record one decision: the question's `fragment`, the `tier` that answered, and
@@ -111,8 +111,8 @@
    ; leave a fragment count without a matching tier or total.
    (let [fragment-slot (ix fragment)
          tier-slot (ix tier)]
-     (ec.runtime.invoke/apply :counters :add (list counters-ref fragment-slot 1))
-     (ec.runtime.invoke/apply :counters :add (list counters-ref tier-slot 1))
+     (ec.lang.functions/apply :counters :add (list counters-ref fragment-slot 1))
+     (ec.lang.functions/apply :counters :add (list counters-ref tier-slot 1))
      (bump :total)
      ; A MAP, not a tuple: the trail is read from beam-lisp, and there `(get tuple 1)`
      ; returns nil (an Elixir tuple is not indexable from the language), which made
@@ -165,5 +165,5 @@
 (defn reset
   "Reset the rollup (tests, and a fresh measurement). Also clears this trail."
   []
-  (doseq [k all] (ec.runtime.invoke/apply :counters :put (list counters-ref (ix k) 0)))
+  (doseq [k all] (ec.lang.functions/apply :counters :put (list counters-ref (ix k) 0)))
   (clear-here))

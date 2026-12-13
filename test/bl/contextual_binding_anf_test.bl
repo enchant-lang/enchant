@@ -77,7 +77,7 @@
   (is (= :unlinked-contextual-binding (kind #(js/emit node {:resolve resolver :resolve-exact resolver}))))
   (is (= :constructor-machine-refused (kind #(BeamLisp.AOT/interpret_constructor! node {} {}))))
   (is (= false @called))
-  (is (not (ec.runtime.invoke/loaded? :Elixir.UnlinkedBindingArtifact)))))
+  (is (not (ec.lang.functions/loaded? :Elixir.UnlinkedBindingArtifact)))))
 
 (deftest phase-dependency-projection-reads-the-binding-field-rather-than-display-annotations
  (let [program (x/program [{:namespace 'example :revision 'current :file "example.bl"

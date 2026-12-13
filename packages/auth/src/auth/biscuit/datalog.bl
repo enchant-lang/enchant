@@ -260,7 +260,7 @@
   [state term]
   (cond
     (string? term) (encode-string-term state term)
-    (ec.core.type/integer? term) (encode-int-term state term)
+    (ec.lang.types/integer? term) (encode-int-term state term)
     (= term true) [state (ec.data.bytes/from-iolist (codec/write-varint-field 6 1))]
     (= term false) [state (ec.data.bytes/from-iolist (codec/write-varint-field 6 0))]
     :else (throw (ex-info "cannot encode term kind for issuance" {:term term}))))
@@ -350,7 +350,7 @@
       [(conj (first acc) (:var x)) (conj (second acc) (:var x))]
     (map? x)
       (reduce (fn [a v] (walk-collect v a)) acc (vals x))
-    (or (vector? x) (ec.core.type/list? x))
+    (or (vector? x) (ec.lang.types/list? x))
       (reduce (fn [a v] (walk-collect v a)) acc x)
     :else acc))
 
@@ -364,7 +364,7 @@
         slots (into {} (map-indexed (fn [i n] [n (+ base i)])
                                     (distinct var-names)))]
     (fn [v]
-      (if (ec.core.type/integer? v)
+      (if (ec.lang.types/integer? v)
         v
         (let [slot (get slots v)]
           (if (nil? slot)
@@ -438,7 +438,7 @@
         ;; expression-level binary passthrough; authoring shapes encode
         [state (ec.data.bytes/from-iolist
                  (codec/write-len-field 1
-                   (if (ec.core.type/binary? (:term op))
+                   (if (ec.lang.types/binary? (:term op))
                      (:term op)
                      (second (encode-term* state resolve-var (:term op))))))]
       (= kind :unary)
@@ -461,7 +461,7 @@
    untouched — the round-trip path, where decoded rules keep their exprs
    as raw bytes."
   [state resolve-var ops-or-bytes]
-  (if (ec.core.type/binary? ops-or-bytes)
+  (if (ec.lang.types/binary? ops-or-bytes)
     [state ops-or-bytes]
     (let [result (reduce (fn [acc op]
                            (let [op-p (encode-op (first acc) resolve-var op)]

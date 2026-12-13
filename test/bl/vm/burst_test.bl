@@ -27,7 +27,7 @@
             (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false)) 5000)]
     (if (= :ok (elem r 0))
       (let [c (elem r 1)]
-        (gen_tcp/send c (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+        (gen_tcp/send c (ec.lang.functions/apply :ec.data.bytes :term-encode
                           (list (tuple :bl 1 :hello {:tree (paths/hello-fingerprint nil DROP true)
                                                      :token (File/read! (:token ep))}))))
         (let [a (gen_tcp/recv c 0 HELLO-WAIT-MS)]

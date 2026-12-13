@@ -29,7 +29,7 @@
  [data]
  (finite-data! data)
  (let [bits (nth (:formal/fp data) 2)
-       bytes (mapv #(ec.core.number/bit-and 255 (ec.core.number/shift-right bits (* 8 (- 7 %)))) (range 8))]
+       bytes (mapv #(ec.lang.numbers/bit-and 255 (ec.lang.numbers/shift-right bits (* 8 (- 7 %)))) (range 8))]
   (BeamLisp.Env/decode_data_term! (ec.data.bytes/from-iolist (to-list (concat [131 70] bytes))))))
 (defn bits [pattern]
  (finite-data! (ieee/data 11 53 pattern))

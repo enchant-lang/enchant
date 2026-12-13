@@ -53,11 +53,11 @@
    (BeamLisp.Compiler/reset_fresh!)
    (BeamLisp.Compiler/compile form env)
    (is (= :nested-compile-stopped
-         (try (BeamLisp.Compiler/with_fresh_names #(ec.core.condition/throw :nested-compile-stopped))
+         (try (BeamLisp.Compiler/with_fresh_names #(ec.lang.conditions/throw :nested-compile-stopped))
           :unexpected (catch reason reason))))
    (is (= expected-second (BeamLisp.Compiler/compile form env))))))
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_compiler_" (ec.runtime.system/unique-id (list :positive))))
@@ -96,7 +96,7 @@
    `Env.current_ns/0` at call time, so a differential needs a fixed caller ns."
   [mod]
   (BeamLisp.Env/with_ns "host.compiler.test.default"
-    (fn [] (ec.core.map/lookup :ns (ec.runtime.invoke/apply mod :new_env (list))))))
+    (fn [] (ec.lang.collections.map/lookup :ns (ec.lang.functions/apply mod :new_env (list))))))
 
 ; ── the observation: a call's whole answer, a raise's class included ──────
 
@@ -105,7 +105,7 @@
    `catch`/`rescue` reads; the message is compared separately (it names the
    module that raised, which differs by construction)."
   [mod fname args]
-  (try (list :value (ec.runtime.invoke/apply mod fname args))
+  (try (list :value (ec.lang.functions/apply mod fname args))
        (catch e (list :raise (:__struct__ e)))))
 
 (defn- answers [mod qs]
@@ -129,7 +129,7 @@
         defn-form (one-form "(defn host-compiler-diff-fn [x] x)")
         prepared-form (one-form "(defn prepared-constant [] 47)")
         entry-form (one-form "47")
-        env (ec.runtime.invoke/apply live :new_env (list "user"))]
+        env (ec.lang.functions/apply live :new_env (list "user"))]
     (list
       ; `new_env/0` is NOT in the corpus: its default asks `Env.current_ns/0` at
       ; call time, and `eval_string` below switches the current ns, so the two
@@ -163,16 +163,16 @@
       (compile-pinned probe dir)
       (drop! shim)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list shim))))
       ; FUNCTIONS-ONLY: no synthesized struct surface.
-      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
+      (is (not (ec.lang.functions/exported? probe :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? probe :__info__ 1)))
       ; Every FUNCTIONAL live export is present on the probe at its exact name
       ; and arity. The live Elixir `__info__/1` is introspection, not a
       ; functional export, and the pinned module has none.
-      (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (elem e 0))
-                              (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1))))
-                  (ec.runtime.invoke/apply live :module_info (list :exports)))
+      (is (every? (fn [e] (or (ec.lang.compare/equivalent? :__info__ (elem e 0))
+                              (ec.lang.functions/exported? probe (elem e 0) (elem e 1))))
+                  (ec.lang.functions/apply live :module_info (list :exports)))
           "the pinned ABI covers every FUNCTIONAL live export")
       (is (= (Enum/sort (list (t2 :assert_native_evaluation! 0) (t2 :compile 2) (t2 :datum 1) (t2 :enable_bl_backend 0) (t2 :eval_form 2)
                               (t2 :eval_string 1) (t2 :eval_string 2) (t2 :eval_string 3) (t2 :eval_string_forms 3)
@@ -181,29 +181,29 @@
                               (t2 :prepare_class_declaration 2) (t2 :prepare_class_declaration 3)
                               (t2 :prepare_function_declaration 2) (t2 :prepare_function_declaration 3) (t2 :prepare_program_entry 3) (t2 :prepare_program_entry 4)
                               (t2 :read_all_data 1) (t2 :read_data 1) (t2 :reset_fresh! 0) (t2 :run_eval_forms 1) (t2 :with_fresh_names 1)))
-             (Enum/sort (ec.runtime.invoke/apply probe :module_info (list :exports))))
+             (Enum/sort (ec.lang.functions/apply probe :module_info (list :exports))))
           "exactly the live call surface, nothing added, nothing dropped")
 
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
-      (is (= (core-env) (ec.runtime.invoke/apply probe :new_env (list "core"))))
-      (is (= (ec.runtime.invoke/apply live :new_env (list "core")) (ec.runtime.invoke/apply probe :new_env (list "core"))))
+      (is (= (core-env) (ec.lang.functions/apply probe :new_env (list "core"))))
+      (is (= (ec.lang.functions/apply live :new_env (list "core")) (ec.lang.functions/apply probe :new_env (list "core"))))
       ; the two default-argument clauses, with the caller ns pinned
       (is (= "host.compiler.test.default" (default-env-ns probe)))
       (is (= (default-env-ns live) (default-env-ns probe)))
-      (is (= 3 (ec.runtime.invoke/apply probe :eval_string (list "(+ 1 2)"))))
-      (is (= "ab" (ec.runtime.invoke/apply probe :eval_string (list "(str \"a\" \"b\")"))))
-      (is (= 3 (ec.runtime.invoke/apply probe :eval_form (list (one-form "(let [a 1 b 2] (+ a b))")
-                                                    (ec.runtime.invoke/apply probe :new_env (list "user"))))))
+      (is (= 3 (ec.lang.functions/apply probe :eval_string (list "(+ 1 2)"))))
+      (is (= "ab" (ec.lang.functions/apply probe :eval_string (list "(str \"a\" \"b\")"))))
+      (is (= 3 (ec.lang.functions/apply probe :eval_form (list (one-form "(let [a 1 b 2] (+ a b))")
+                                                    (ec.lang.functions/apply probe :new_env (list "user"))))))
       ; a symbol datum is a `{tag, name}` TUPLE, not a map.
-      (is (= (tuple :symbol "a") (ec.runtime.invoke/apply probe :read_data (list "a"))))
-      (is (= (tuple :symbol "answer") (ec.runtime.invoke/apply probe :datum (list (one-form "answer")))))
+      (is (= (tuple :symbol "a") (ec.lang.functions/apply probe :read_data (list "a"))))
+      (is (= (tuple :symbol "answer") (ec.lang.functions/apply probe :datum (list (one-form "answer")))))
       (let [too-big (tuple :vector (Enum/map (lists/seq 1 17000) (fn [_] (tuple :symbol "x"))))]
         (is (= :invalid_reader_data
-               (try (ec.runtime.invoke/apply probe :datum (list too-big)) :unexpected
+               (try (ec.lang.functions/apply probe :datum (list too-big)) :unexpected
                 (catch error (BeamLisp.ExInfo/ex_original error))))))
-      (is (= 42 (ec.runtime.invoke/apply probe :read_data (list "42"))))
-      (is (= :bl (ec.runtime.invoke/apply probe :enable_bl_backend (list))))
-      (is (nil? (ec.runtime.invoke/apply probe :reset_fresh! (list))))
+      (is (= 42 (ec.lang.functions/apply probe :read_data (list "42"))))
+      (is (= :bl (ec.lang.functions/apply probe :enable_bl_backend (list))))
+      (is (nil? (ec.lang.functions/apply probe :reset_fresh! (list))))
 
       ; THE DIFF. One question list, two modules, equal answers — values and
       ; exception classes. Per-question, so a failure names the entry point.
@@ -216,12 +216,12 @@
 
       ; `read_data`/`read_all_data` keep their `is_binary/1` guards: a
       ; non-binary is refused by the clause head in BOTH modules.
-      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.runtime.invoke/apply probe :read_data (list 42))))))
-      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.runtime.invoke/apply live :read_data (list 42))))))
-      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.runtime.invoke/apply probe :read_all_data (list 42))))))
-      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.runtime.invoke/apply live :read_all_data (list 42))))))
-      (is (= (raise-class (fn [] (ec.runtime.invoke/apply live :read_data (list 42))))
-             (raise-class (fn [] (ec.runtime.invoke/apply probe :read_data (list 42))))))
+      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.lang.functions/apply probe :read_data (list 42))))))
+      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.lang.functions/apply live :read_data (list 42))))))
+      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.lang.functions/apply probe :read_all_data (list 42))))))
+      (is (= :Elixir.FunctionClauseError (raise-class (fn [] (ec.lang.functions/apply live :read_all_data (list 42))))))
+      (is (= (raise-class (fn [] (ec.lang.functions/apply live :read_data (list 42))))
+             (raise-class (fn [] (ec.lang.functions/apply probe :read_data (list 42))))))
 
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes.
       (let [dir2 (tmp-dir)
@@ -238,7 +238,7 @@
 (deftest pinned-compiler-compile-matches-the-live-node
   (testing "the same form compiles to the same canonical bl-ANF node"
     (let [dir (tmp-dir)
-          env (ec.runtime.invoke/apply live :new_env (list "user"))]
+          env (ec.lang.functions/apply live :new_env (list "user"))]
       (compile-pinned probe dir)
       ; A plain form and a form whose lowering mints fresh names: the
       ; per-process counter is reset before EACH call, so the nodes are a
@@ -247,10 +247,10 @@
                         "(let [a 1 b 2] (+ a b))"
                         "(fn [x] (fn [y] (+ x y)))")]
         (let [form (one-form src)]
-          (ec.runtime.invoke/apply probe :reset_fresh! (list))
-          (let [node (ec.runtime.invoke/apply probe :compile (list form env))]
-            (ec.runtime.invoke/apply probe :reset_fresh! (list))
-            (is (= node (ec.runtime.invoke/apply live :compile (list form env)))
+          (ec.lang.functions/apply probe :reset_fresh! (list))
+          (let [node (ec.lang.functions/apply probe :compile (list form env))]
+            (ec.lang.functions/apply probe :reset_fresh! (list))
+            (is (= node (ec.lang.functions/apply live :compile (list form env)))
                 (str "compile " src)))))
       (File/rm_rf! dir))))
 
@@ -265,15 +265,15 @@
 ; `Exception.message/1` gets the same bytes.
 
 (defn- fns-of [path]
-  (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path)))))
+  (ec.lang.collections.tuple/element-at-1 6 (ec.lang.functions/apply :beam_disasm :file (list (ec.data.bytes/to-list path)))))
 
 (defn- fn-ins [path fname ar]
   (reduce
     (fn [acc f]
-      (if (and (= :function (ec.core.tuple/element-at-1 1 f))
-               (ec.core.compare/equivalent? fname (ec.core.tuple/element-at-1 2 f))
-               (ec.core.compare/equivalent? ar (ec.core.tuple/element-at-1 3 f)))
-        (concat acc (ec.core.tuple/element-at-1 5 f))
+      (if (and (= :function (ec.lang.collections.tuple/element-at-1 1 f))
+               (ec.lang.compare/equivalent? fname (ec.lang.collections.tuple/element-at-1 2 f))
+               (ec.lang.compare/equivalent? ar (ec.lang.collections.tuple/element-at-1 3 f)))
+        (concat acc (ec.lang.collections.tuple/element-at-1 5 f))
         acc))
     () (fns-of path)))
 
@@ -281,12 +281,12 @@
   "The binary literal in `compile/2` that carries the boot-order refusal."
   (reduce
     (fn [acc ins]
-      (if (and (ec.core.type/tuple? ins)
-               (ec.core.compare/equivalent? :move (ec.core.tuple/element-at-1 1 ins))
-               (ec.core.type/tuple? (ec.core.tuple/element-at-1 2 ins))
-               (ec.core.compare/equivalent? :literal (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 ins))))
-        (let [l (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 ins))]
-          (if (and (ec.core.type/binary? l) (includes? l "beam-lisp compiler not loaded")) l acc))
+      (if (and (ec.lang.types/tuple? ins)
+               (ec.lang.compare/equivalent? :move (ec.lang.collections.tuple/element-at-1 1 ins))
+               (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 2 ins))
+               (ec.lang.compare/equivalent? :literal (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 ins))))
+        (let [l (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 ins))]
+          (if (and (ec.lang.types/binary? l) (includes? l "beam-lisp compiler not loaded")) l acc))
         acc))
     nil (fn-ins path :compile 2)))
 
@@ -299,13 +299,13 @@
   (reduce
     (fn [acc ins]
       (cond
-        (not (ec.core.type/tuple? ins)) acc
-        (not (or (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))
-                 (ec.core.compare/equivalent? :call_ext_last (ec.core.tuple/element-at-1 1 ins)))) acc
+        (not (ec.lang.types/tuple? ins)) acc
+        (not (or (ec.lang.compare/equivalent? :call_ext (ec.lang.collections.tuple/element-at-1 1 ins))
+                 (ec.lang.compare/equivalent? :call_ext_last (ec.lang.collections.tuple/element-at-1 1 ins)))) acc
         :else
-        (let [ext (ec.core.tuple/element-at-1 3 ins)]
-          (if (and (ec.core.type/tuple? ext) (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 ext)))
-            (cons (tuple (ec.core.tuple/element-at-1 2 ext) (ec.core.tuple/element-at-1 3 ext) (ec.core.tuple/element-at-1 4 ext)) acc)
+        (let [ext (ec.lang.collections.tuple/element-at-1 3 ins)]
+          (if (and (ec.lang.types/tuple? ext) (ec.lang.compare/equivalent? :extfunc (ec.lang.collections.tuple/element-at-1 1 ext)))
+            (cons (tuple (ec.lang.collections.tuple/element-at-1 2 ext) (ec.lang.collections.tuple/element-at-1 3 ext) (ec.lang.collections.tuple/element-at-1 4 ext)) acc)
             acc))))
     () (fn-ins path fname ar)))
 
@@ -315,16 +315,16 @@
   [path fname ar]
   (reduce
     (fn [acc ins]
-      (if (and (ec.core.type/tuple? ins)
-               (ec.core.compare/equivalent? :move (ec.core.tuple/element-at-1 1 ins))
-               (ec.core.type/tuple? (ec.core.tuple/element-at-1 2 ins))
-               (ec.core.compare/equivalent? :atom (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 ins))))
-        (cons (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 ins)) acc)
+      (if (and (ec.lang.types/tuple? ins)
+               (ec.lang.compare/equivalent? :move (ec.lang.collections.tuple/element-at-1 1 ins))
+               (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 2 ins))
+               (ec.lang.compare/equivalent? :atom (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 ins))))
+        (cons (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 ins)) acc)
         acc))
     () (fn-ins path fname ar)))
 
 (defn- live-path []
-  (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :code :which (list live))))
+  (ec.data.bytes/from-iolist (ec.lang.functions/apply :code :which (list live))))
 
 (deftest pinned-compiler-keeps-the-raise-diagnostics
   (testing "compile/2's refusal message and raise shape are the live beam's"
@@ -335,7 +335,7 @@
             probe-msg (raise-message probe-path)]
         ; The message is reproduced BYTE FOR BYTE — trailing newline included
         ; (an Elixir heredoc keeps it, and the live literal carries it).
-        (is (ec.core.type/binary? live-msg))
+        (is (ec.lang.types/binary? live-msg))
         (is (= live-msg probe-msg))
         (is (includes? probe-msg "beam-lisp compiler not loaded: BeamLisp.Ns.Compiler is not interned"))
         (is (includes? probe-msg "the seed is missing/corrupt."))
@@ -370,20 +370,20 @@
 ; boot-shape check, not a formality.
 (defn- env-fetch-ins? [ins]
   (cond
-    (not (ec.core.type/tuple? ins)) false
-    (not (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))) false
-    (not (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins))) false
-    (not (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 3 ins)))) false
-    :else (and (= :Elixir.BeamLisp.Env (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
-               (= :fetch! (ec.core.tuple/element-at-1 3 (ec.core.tuple/element-at-1 3 ins))))))
+    (not (ec.lang.types/tuple? ins)) false
+    (not (ec.lang.compare/equivalent? :call_ext (ec.lang.collections.tuple/element-at-1 1 ins))) false
+    (not (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 3 ins))) false
+    (not (ec.lang.compare/equivalent? :extfunc (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 3 ins)))) false
+    :else (and (= :Elixir.BeamLisp.Env (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 3 ins)))
+               (= :fetch! (ec.lang.collections.tuple/element-at-1 3 (ec.lang.collections.tuple/element-at-1 3 ins))))))
 
 (defn- env-fetch-sites [path]
   (reduce
     (fn [acc f]
-      (if (= :function (ec.core.tuple/element-at-1 1 f))
-        (let [nm (ec.core.tuple/element-at-1 2 f) ar (ec.core.tuple/element-at-1 3 f)]
+      (if (= :function (ec.lang.collections.tuple/element-at-1 1 f))
+        (let [nm (ec.lang.collections.tuple/element-at-1 2 f) ar (ec.lang.collections.tuple/element-at-1 3 f)]
           (reduce (fn [a ins] (if (env-fetch-ins? ins) (cons (tuple nm ar) a) a))
-                  acc (ec.core.tuple/element-at-1 5 f)))
+                  acc (ec.lang.collections.tuple/element-at-1 5 f)))
         acc))
     () (fns-of path)))
 
@@ -401,8 +401,8 @@
         (let [res (BeamLisp.Env/with_ns (BeamLisp.Env/current_ns)
                     (fn [] (BeamLisp.AOT/compile_host_file (compiler-source)
                              (list (t2 :module live) (t2 :output_dir dir) (t2 :load? false)))))]
-          (is (= live (ec.core.tuple/element-at-1 1 res)))
-          (is (= () (env-fetch-sites (ec.core.tuple/element-at-1 2 res)))))
+          (is (= live (ec.lang.collections.tuple/element-at-1 1 res)))
+          (is (= () (env-fetch-sites (ec.lang.collections.tuple/element-at-1 2 res)))))
         ; COLD for THIS VM too: drop the vars the compile interned. After the
         ; delete the name resolves nowhere (no refer, and `host.compiler` is
         ; not core/sugar), which is the fresh-VM state.
@@ -413,29 +413,29 @@
         (is (not (BeamLisp.Env/bound? "host.compiler" "new_env")))
         (is (not (BeamLisp.Env/bound? "host.compiler" "eval_string")))
         ; Every facade entry still answers, cold.
-        (is (= (core-env) (ec.runtime.invoke/apply probe :new_env (list "core"))))
+        (is (= (core-env) (ec.lang.functions/apply probe :new_env (list "core"))))
         (is (= "host.compiler.test.default" (default-env-ns probe)))
-        (is (= 3 (ec.runtime.invoke/apply probe :eval_string (list "(+ 1 2)"))))
-        (is (= "ab" (ec.runtime.invoke/apply probe :eval_string (list "(str \"a\" \"b\")"))))
-        (is (= 3 (ec.runtime.invoke/apply probe :eval_form
+        (is (= 3 (ec.lang.functions/apply probe :eval_string (list "(+ 1 2)"))))
+        (is (= "ab" (ec.lang.functions/apply probe :eval_string (list "(str \"a\" \"b\")"))))
+        (is (= 3 (ec.lang.functions/apply probe :eval_form
                     (list (one-form "(let [a 1 b 2] (+ a b))")
-                          (ec.runtime.invoke/apply probe :new_env (list "user"))))))
+                          (ec.lang.functions/apply probe :new_env (list "user"))))))
         ; `compile/2` is the one entry that consults `Env.loaded_ns?`; with the
         ; compiler ns interned its true branch runs, and the node is still the
         ; live module's for the same form with the fresh counter reset.
         (let [c-form (one-form "(let [c 1] c)")
-              env (ec.runtime.invoke/apply probe :new_env (list "user"))]
-          (ec.runtime.invoke/apply probe :reset_fresh! (list))
-          (let [node (ec.runtime.invoke/apply probe :compile (list c-form env))]
-            (ec.runtime.invoke/apply probe :reset_fresh! (list))
-            (is (= node (ec.runtime.invoke/apply live :compile (list c-form env))))))
-        (is (= :bl (ec.runtime.invoke/apply probe :enable_bl_backend (list))))
-        (is (= (tuple :symbol "a") (ec.runtime.invoke/apply probe :read_data (list "a"))))
-        (is (nil? (ec.runtime.invoke/apply probe :reset_fresh! (list))))
-        (is (= (ec.runtime.invoke/apply live :macroexpand_1 (list (one-form "(when true 1)") "user"))
-               (ec.runtime.invoke/apply probe :macroexpand_1 (list (one-form "(when true 1)") "user"))))
-        (is (= (ec.runtime.invoke/apply live :prelink_defn (list (one-form "(defn cold-prelink [x] x)") "host.compiler.cold"))
-               (ec.runtime.invoke/apply probe :prelink_defn (list (one-form "(defn cold-prelink [x] x)") "host.compiler.cold")))))
+              env (ec.lang.functions/apply probe :new_env (list "user"))]
+          (ec.lang.functions/apply probe :reset_fresh! (list))
+          (let [node (ec.lang.functions/apply probe :compile (list c-form env))]
+            (ec.lang.functions/apply probe :reset_fresh! (list))
+            (is (= node (ec.lang.functions/apply live :compile (list c-form env))))))
+        (is (= :bl (ec.lang.functions/apply probe :enable_bl_backend (list))))
+        (is (= (tuple :symbol "a") (ec.lang.functions/apply probe :read_data (list "a"))))
+        (is (nil? (ec.lang.functions/apply probe :reset_fresh! (list))))
+        (is (= (ec.lang.functions/apply live :macroexpand_1 (list (one-form "(when true 1)") "user"))
+               (ec.lang.functions/apply probe :macroexpand_1 (list (one-form "(when true 1)") "user"))))
+        (is (= (ec.lang.functions/apply live :prelink_defn (list (one-form "(defn cold-prelink [x] x)") "host.compiler.cold"))
+               (ec.lang.functions/apply probe :prelink_defn (list (one-form "(defn cold-prelink [x] x)") "host.compiler.cold")))))
       (File/rm_rf! dir))))
 
 ; ── the pinned beam AT the production atom, then restored ────────────────
@@ -454,7 +454,7 @@
           beam (Path/join out "Elixir.BeamLisp.Compiler.beam")
           ; `code.which/1` answers a CHARLIST, and `:code.load_binary/3` takes one
           ; — the file READ wants the binary form, the LOAD wants the original.
-          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-path (ec.lang.functions/apply :code :which (list live))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))]
       (is (not= :non_existing orig-path) "precondition: the live beam is a readable file")
       (BeamLisp.Env/with_ns (BeamLisp.Env/current_ns)
@@ -465,7 +465,7 @@
       (try
         (drop! live)
         (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
-        (is (= (ec.data.bytes/to-list beam) (ec.runtime.invoke/apply :code :which (list live)))
+        (is (= (ec.data.bytes/to-list beam) (ec.lang.functions/apply :code :which (list live)))
             "the test beam now owns the production compiler atom")
         ; The LANGUAGE drives through the facade: `BeamLisp/eval` →
         ; `Compiler.eval_string/1`, which must delegate to the self-hosted ns.
@@ -473,15 +473,15 @@
         (is (= "ab" (BeamLisp/eval "(str \"a\" \"b\")")))
         (is (= 12 (BeamLisp/eval "(let [x 4] (* x 3))")))
         ; ... and the facade entry points answer directly at the exact atom.
-        (is (= 42 (ec.runtime.invoke/apply live :eval_string (list "(+ 40 2)"))))
-        (is (= (core-env) (ec.runtime.invoke/apply live :new_env (list "core"))))
-        (is (= :bl (ec.runtime.invoke/apply live :enable_bl_backend (list))))
-        (is (= (tuple :symbol "a") (ec.runtime.invoke/apply live :read_data (list "a"))))
+        (is (= 42 (ec.lang.functions/apply live :eval_string (list "(+ 40 2)"))))
+        (is (= (core-env) (ec.lang.functions/apply live :new_env (list "core"))))
+        (is (= :bl (ec.lang.functions/apply live :enable_bl_backend (list))))
+        (is (= (tuple :symbol "a") (ec.lang.functions/apply live :read_data (list "a"))))
         (finally
           (drop! live)
           (code/load_binary live orig-path orig-bin)))
       ; RESTORED: the original production beam owns the atom again.
-      (is (= orig-path (ec.runtime.invoke/apply :code :which (list live))))
+      (is (= orig-path (ec.lang.functions/apply :code :which (list live))))
       (is (= 3 (BeamLisp/eval "(+ 1 2)")))
-      (is (= (core-env) (ec.runtime.invoke/apply live :new_env (list "core"))))
+      (is (= (core-env) (ec.lang.functions/apply live :new_env (list "core"))))
       (File/rm_rf! dir))))

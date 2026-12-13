@@ -61,10 +61,10 @@
    only ever be stale, while a cached `true` cannot be. The re-ask happens
    only when the native is ABSENT."
   []
-  (if (ec.runtime.invoke/apply :persistent_term :get (list :bl-nix-codec-present false))
+  (if (ec.lang.functions/apply :persistent_term :get (list :bl-nix-codec-present false))
     true
     (let [now (vn/available? "nix.native")]
-      (when now (ec.runtime.invoke/apply :persistent_term :put (list :bl-nix-codec-present true)))
+      (when now (ec.lang.functions/apply :persistent_term :put (list :bl-nix-codec-present true)))
       now)))
 
 (defn missing!

@@ -15,13 +15,13 @@
 (defn- input-path [text]
  (String/replace_prefix (:uri (json/decode text {:keys :keyword})) "file://" ""))
 (defn- legacy-counter [table key parent]
- (try (ec.runtime.invoke/apply :ets :update_counter (list table key (tuple 2 1)))
+ (try (ec.lang.functions/apply :ets :update_counter (list table key (tuple 2 1)))
   (catch _
    (ec.runtime.process/send parent [:legacy-missing (ec.runtime.process/self)])
    (receive :increment
-    (do (ec.runtime.invoke/apply :ets :insert (list table (tuple key 0)))
+    (do (ec.lang.functions/apply :ets :insert (list table (tuple key 0)))
         (ec.runtime.process/send parent [:legacy-incremented (ec.runtime.process/self)
-                             (ec.runtime.invoke/apply :ets :update_counter (list table key (tuple 2 1)))]))))))
+                             (ec.lang.functions/apply :ets :update_counter (list table key (tuple 2 1)))]))))))
 
 (defn- normal-exit! [pid monitor]
  (try

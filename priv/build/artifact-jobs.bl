@@ -35,7 +35,7 @@
     (when-not (and (Regex/match? #"^/nix/store/[0-9a-z]{32}-[^/]+$" runtime) (File/dir? runtime))
       (refuse! "An immutable preparation coordinator is required" {})) runtime))
 (defn- runtime! [path]
-  (let [configured (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_PREPARATION_COORDINATOR"))
+  (let [configured (ec.lang.functions/apply :Elixir.System :get_env (list "BL_PREPARATION_COORDINATOR"))
         pinned (store-runtime! configured) runtime (store-runtime! path)]
     ;; Compatibility metadata does not authorize a caller-selected executable.
     (when-not (= pinned runtime) (refuse! "Coordinator differs from pinned startup configuration" {}))
@@ -50,7 +50,7 @@
 (defn- owned-file! [path limit]
   (let [before (File/lstat! path)]
     (when-not (and (= :regular (:type before)) (= (:uid (File/stat! "/proc/self")) (:uid before))
-                  (= 0 (ec.core.number/bit-and (:mode before) 63)))
+                  (= 0 (ec.lang.numbers/bit-and (:mode before) 63)))
       (refuse! "Preparation file is not private to the current operator" {}))
     (let [stamp (identity path) body (bounded! path limit)]
       (when-not (= stamp (identity path)) (refuse! "Preparation file changed during read" {})) body)))
@@ -66,8 +66,8 @@
         (when-not (or (= :ok created) (= (tuple :error :eexist) created))
           (refuse! "Cannot create private artifact request directory" {:directory directory}))))
     (let [info (File/lstat! directory)]
-      (when-not (and (= :directory (:type info)) (= (:uid (File/stat! "/proc/self")) (:uid info)) (= 0 (ec.core.number/bit-and (:mode info) 63))
-                    (not= 0 (ec.core.number/bit-and (:mode info) 128)))
+      (when-not (and (= :directory (:type info)) (= (:uid (File/stat! "/proc/self")) (:uid info)) (= 0 (ec.lang.numbers/bit-and (:mode info) 63))
+                    (not= 0 (ec.lang.numbers/bit-and (:mode info) 128)))
         (refuse! "Artifact job directory must be private and owner-writable" {:directory directory}))) directory))
 (defn- call! [runtime directory mode arguments timeout]
   (let [runtime (runtime! runtime) directory (directory! directory false)

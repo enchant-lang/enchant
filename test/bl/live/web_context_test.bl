@@ -74,7 +74,7 @@
   [conn]
   (loop [buf (:buf @conn)]
    (let [n (ec.str/byte-size buf)
-         len7 (when (>= n 2) (ec.core.number/bit-and (binary/at buf 1) 127))
+         len7 (when (>= n 2) (ec.lang.numbers/bit-and (binary/at buf 1) 127))
          hdr (cond (nil? len7) nil (< len7 126) 2 :else 4)
          len (cond (nil? len7) nil (< len7 126) len7
                    (>= n 4) (+ (* 256 (binary/at buf 2)) (binary/at buf 3)) :else nil)]

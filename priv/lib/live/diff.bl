@@ -255,7 +255,7 @@
                    out
                    (let [o (nth old-children i)
                          n (nth new-children i)]
-                     (if (or (identical? o n) (ec.core.compare/= o n))
+                     (if (or (identical? o n) (ec.lang.compare/= o n))
                        (recur (+ i 1) out)
                        (if (= (node-key o) (node-key n))
                          (let [inner (diff-fn (conj path i) o n)]
@@ -282,7 +282,7 @@
           (if (contains? old-idx k)
             (let [oi (get old-idx k)
                   o (nth old-children oi)
-                  next (if (or (identical? o n) (ec.core.compare/= o n))
+                  next (if (or (identical? o n) (ec.lang.compare/= o n))
                          out
                          (let [inner (diff-fn (conj path i) o n)]
                            (if (empty? inner) out (into out inner))))]
@@ -307,7 +307,7 @@
         paired (loop [i 0 out []]
                  (if (= i overlap) out
                    (let [o (nth old-children i) n (nth new-children i)]
-                     (if (or (identical? o n) (ec.core.compare/= o n))
+                     (if (or (identical? o n) (ec.lang.compare/= o n))
                        (recur (+ i 1) out)
                        (let [inner (diff-fn (conj path i) o n)]
                          (recur (+ i 1) (if (empty? inner) out (into out inner))))))))
@@ -341,7 +341,7 @@
   ;; fire at most once per process — a nudge, not a per-frame flood
   (when (and @warn-enabled (nil? (Process/get warn-flag)))
     (Process/put warn-flag true)
-    (ec.runtime.invoke/apply :io :put_chars
+    (ec.lang.functions/apply :io :put_chars
       (list :standard_error
         (str "\n[loom/diff] a <" (name tag) "> child list changed length ("
              old-n " → " new-n ") without :key on its children.\n"
@@ -367,7 +367,7 @@
      (identical? old new) []
      ;; Native BEAM/JS exact structural equality: 1 C-level check skips unchanged
      ;; subtrees without allocating children-of/attrs-of/splice-children vectors!
-     (ec.core.compare/= old new) []
+     (ec.lang.compare/= old new) []
      ;; Opt-in O(1) subtree memoization via :live/memo key (e.g. Datom basis/tx tuple)
      (and (element? old) (element? new)
           (= (tag-of old) (tag-of new))
@@ -414,7 +414,7 @@
              child-ops (cond ordered-children (ordered-children path oc nc)
                              keyed (keyed-child-ops path oc nc diff)
                              :else (positional-child-ops path oc nc diff))]
-         (into (if (ec.core.compare/= (attrs-of old) (attrs-of new)) []
+         (into (if (ec.lang.compare/= (attrs-of old) (attrs-of new)) []
                  (if (= (attrs-of old) (attrs-of new)) []
                    (attr-ops path (tag-of old) (attrs-of old) (attrs-of new))))
                child-ops)))))

@@ -7,14 +7,14 @@
                  (loop [seen {}]
                   (receive
                    [:trace _ :call [module :init arguments]]
-                    (let [argument (ec.core.seq/first arguments)
+                    (let [argument (ec.lang.collections.seq/first arguments)
                           kind (if (= module class) :actor :supervisor)
                           index (if (= kind :actor) 1 2)
-                          tag (when (and (tuple? argument) (= 5 (ec.core.tuple/size argument))) (elem argument 0))]
+                          tag (when (and (tuple? argument) (= 5 (ec.lang.collections.tuple/size argument))) (elem argument 0))]
                      (if (contains? #{:bl_managed_supervisor :"$bl_conveyed_generation" :bl_native_supervisor :"$bl_native_conveyed_env"} tag)
                       (let [field (elem argument index)]
                        ;; Never convey/print raw contexts in diagnostic output.
-                       (recur (assoc seen kind {:map? (ec.core.type/map? field) :marker? (= :native-context field)})))
+                       (recur (assoc seen kind {:map? (ec.lang.types/map? field) :marker? (= :native-context field)})))
                       (recur seen)))
                    [:finish seen-ticket] :when (= seen-ticket ticket) (ec.runtime.process/send parent [:wire-observations ticket seen])
                    _ (recur seen)))))]
@@ -49,10 +49,10 @@
     (doseq [kind [:actor :supervisor]]
      (is (= false (get-in observed [kind :map?])))
      (is (= true (get-in observed [kind :marker?]))))
-    (let [spec (elem (ec.runtime.invoke/apply :supervisor :get_childspec (list pid :owner)) 1)
+    (let [spec (elem (ec.lang.functions/apply :supervisor :get_childspec (list pid :owner)) 1)
           name (nth (elem (:start spec) 2) 2) context (elem name 1)
           child (elem (first (Supervisor/which_children pid)) 1)]
-     (is (= false (ec.core.type/map? context)))
+     (is (= false (ec.lang.types/map? context)))
      (is (= :bl_native_context (when (tuple? context) (elem context 0))))
      (is (= :waiting (:status (g/retire! graph))))
      (Process/exit child :kill)
@@ -90,7 +90,7 @@
      (is (= false (get-in observed [kind :map?])))
      (is (= true (get-in observed [kind :marker?]))))
     (let [child (elem (first (Supervisor/which_children pid)) 1)
-          spec (elem (ec.runtime.invoke/apply :supervisor :get_childspec (list pid :owner)) 1)
+          spec (elem (ec.lang.functions/apply :supervisor :get_childspec (list pid :owner)) 1)
           context (elem (nth (elem (:start spec) 2) 2) 1)]
      ;; Stored metadata preserves the constructor selection. Actual OTP init
      ;; packets above still carry only markers, never this context or a map.

@@ -7,7 +7,7 @@
 ;
 ; Run: bl test test/bl/system/lint_test.bl
 (ns system.lint-test
-  (:require [bl.lint :as lint] [ec.code.smell]))
+  (:require [bl.lint :as lint] [ec.dev.source.smell]))
 
 (defn- capture
   "Run `f` with this process's group leader on a StringIO, so `run`'s output is
@@ -15,21 +15,21 @@
    captured output; restores the leader in a finally."
   [f]
   (let [prev (Process/group_leader)
-        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+        dev (ec.lang.collections.tuple/element-at-1 2 (StringIO/open ""))]
     (Process/group_leader (ec.runtime.process/self) dev)
     (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
-      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
+      (list r (ec.lang.collections.tuple/element-at-1 2 (StringIO/contents dev))))))
 
 ; ── tiers ─────────────────────────────────────────────────────────────
 
 (deftest tier-rules-map-the-three-tiers
   (testing "nil and \"idiomatic\" are the default safe+idiomatic set"
-    (is (= (count (ec.code.smell/all-rules)) (count (lint/tier-rules nil))))
-    (is (= (count (ec.code.smell/all-rules)) (count (lint/tier-rules "idiomatic")))))
+    (is (= (count (ec.dev.source.smell/all-rules)) (count (lint/tier-rules nil))))
+    (is (= (count (ec.dev.source.smell/all-rules)) (count (lint/tier-rules "idiomatic")))))
   (testing "safe is the value-identical rules alone"
-    (is (= (count (ec.code.smell/safe-rules)) (count (lint/tier-rules "safe")))))
+    (is (= (count (ec.dev.source.smell/safe-rules)) (count (lint/tier-rules "safe")))))
   (testing "every adds the reinvention tier"
-    (is (= (count (ec.code.smell/all-smells)) (count (lint/tier-rules "every"))))
+    (is (= (count (ec.dev.source.smell/all-smells)) (count (lint/tier-rules "every"))))
     (is (> (count (lint/tier-rules "every")) (count (lint/tier-rules nil)))))
   (testing "an unknown tier is nil, so run reports a usage error"
     (is (nil? (lint/tier-rules "bogus")))))
@@ -39,7 +39,7 @@
 (def src "(defn f [p a b]\n  (if (not p) a b))\n")
 
 (deftest lint-source-finds-a-smell-with-its-line
-  (let [report (lint/lint-source (ec.code.smell/all-rules) "t.bl" src)
+  (let [report (lint/lint-source (ec.dev.source.smell/all-rules) "t.bl" src)
         smells (:smells report)
         s (first (filter (fn [x] (= "if→if-not" (:name x))) smells))]
     (is (= 1 (count smells)) "one smell in the source")
@@ -56,7 +56,7 @@
 
 (deftest a-map-argument-still-reports
   (testing "the count equals deodorant's own report for the same source"
-    (let [rules (ec.code.smell/all-rules)
+    (let [rules (ec.dev.source.smell/all-rules)
           smells (:smells (lint/lint-source rules "m.bl" map-src))]
       (is (= 1 (count smells)) "one smell: the defaulted map get")
       (is (= (lint/smell-count rules map-src) (count smells))
@@ -67,7 +67,7 @@
 ; ── the render ────────────────────────────────────────────────────────
 
 (deftest render-names-the-path-and-the-totals
-  (let [report {:files [(lint/lint-source (ec.code.smell/all-rules) "t.bl" src)] :total 1}
+  (let [report {:files [(lint/lint-source (ec.dev.source.smell/all-rules) "t.bl" src)] :total 1}
         out (lint/render report)]
     (is (includes? out "t.bl") "the path is in the report")
     (is (includes? out "if→if-not") "the rule is named")
@@ -84,7 +84,7 @@
        "           db))\n"))
 
 (deftest advisory-smell-has-a-note-and-no-after
-  (let [report (lint/lint-source (ec.code.smell/all-rules) "n.bl" nested-src)
+  (let [report (lint/lint-source (ec.dev.source.smell/all-rules) "n.bl" nested-src)
         s (first (filter (fn [x] (= "datalog/nested-scan" (:name x))) (:smells report)))]
     (is (some? s) "the nested scan is reported, namespace and all")
     (is (= "idiomatic" (name (:tier s))))

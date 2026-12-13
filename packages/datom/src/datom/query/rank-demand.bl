@@ -16,8 +16,8 @@
 (def RETIRE-MIN-WRITES 3)
 (def COOLDOWN-MS 300000)
 (defn build-rate [elapsed-us rows]
- (when (and (ec.core.type/integer? elapsed-us) (< 0 elapsed-us)
-            (ec.core.type/integer? rows) (< 0 rows))
+ (when (and (ec.lang.types/integer? elapsed-us) (< 0 elapsed-us)
+            (ec.lang.types/integer? rows) (< 0 rows))
   (max 1 (quot (+ elapsed-us rows -1) rows))))
 (defn record-build!
  "Completed, commit-inclusive construction calibrates this store/definition.
@@ -33,7 +33,7 @@
         (cache/put! CACHE key :v2 (max (or (:value old) 0) rate))))))))
   (catch _ nil)))
 (defn policy-cost [value fallback]
- (if (and (ec.core.type/integer? value) (<= 0 value 1000000000)) value fallback))
+ (if (and (ec.lang.types/integer? value) (<= 0 value 1000000000)) value fallback))
 (defn decision
  "Pure transition from ACTUAL fallback execution. Expiration is fixed at the
   first sample. Unknown/malformed cost declines; writes debit expected benefit."
@@ -41,12 +41,12 @@
  (let [live? (and previous (< now (:expires-at previous)))
        previous (if live? previous {:requests 0 :paid-us 0 :paid-steps 0 :rows 0 :writes 0
                                    :expires-at (+ now WINDOW-MS)})
-       valid? (and (map? sample) (ec.core.type/integer? (:elapsed-us sample))
+       valid? (and (map? sample) (ec.lang.types/integer? (:elapsed-us sample))
                    (<= 0 (:elapsed-us sample) 1000000000)
                    (or (not (contains? sample :work-steps))
-                       (and (ec.core.type/integer? (:work-steps sample)) (<= 0 (:work-steps sample) 1000000)))
-                   (ec.core.type/integer? (:rows sample)) (<= 0 (:rows sample) 65536)
-                   (ec.core.type/integer? (:basis sample)) (<= 0 (:basis sample)))
+                       (and (ec.lang.types/integer? (:work-steps sample)) (<= 0 (:work-steps sample) 1000000)))
+                   (ec.lang.types/integer? (:rows sample)) (<= 0 (:rows sample) 65536)
+                   (ec.lang.types/integer? (:basis sample)) (<= 0 (:basis sample)))
        writes (if (and valid? (:basis previous)) (max 0 (- (:basis sample) (:basis previous))) 0)
        next (if valid?
               (-> previous (update :requests (fn [n] (min 1000000 (inc n))))
@@ -55,7 +55,7 @@
                   (update :rows max (:rows sample)) (update :writes + writes)
                   (assoc :basis (:basis sample))) previous)
        measured (:build-us-per-row sample)
-       build-rate (if (and (ec.core.type/integer? measured) (< 0 measured)) measured BUILD-US-PER-ROW)
+       build-rate (if (and (ec.lang.types/integer? measured) (< 0 measured)) measured BUILD-US-PER-ROW)
        forecast (+ (* (:rows next) build-rate) (* (:writes next) (policy-cost (:write-us sample) WRITE-US)))]
   (assoc next :forecast-us forecast
               :build? (and valid? (>= (:requests next) MIN-REQUESTS)
@@ -86,7 +86,7 @@
               measured (cache/lookup CACHE [::cost store-key (:value watch)] :v2)
               sample (merge sample (select-keys (:value measured) [:page-us :write-us]))
               sample (if (:hit? cost) (assoc sample :build-us-per-row (:value cost)) sample)
-              next (decision (:value old) (ec.core.time/monotonic-time :millisecond) sample)]
+              next (decision (:value old) (ec.lang.time/monotonic-time :millisecond) sample)]
          (cache/put! CACHE key :v2 next))))))))
   (catch _ nil)))
 (declare cooling?)
@@ -95,7 +95,7 @@
   (when (and store-key definition (Process/whereis CACHE))
    (let [hit (cache/lookup CACHE [store-key definition] :v2)
          value (:value hit)]
-    (and (not (cooling? store-key definition)) (:hit? hit) (< (ec.core.time/monotonic-time :millisecond) (:expires-at value))
+    (and (not (cooling? store-key definition)) (:hit? hit) (< (ec.lang.time/monotonic-time :millisecond) (:expires-at value))
          (= true (:build? value)))))
   (catch _ false)))
 
@@ -106,7 +106,7 @@
                               :writes 0 :maintenance-us 0 :saved-us 0})
        old (if (some? (:ordinary-us sample)) (assoc old :ordinary-us (:ordinary-us sample)) old)
        elapsed (:elapsed-us sample)
-       valid? (and (ec.core.type/integer? elapsed) (<= 0 elapsed 1000000000))
+       valid? (and (ec.lang.types/integer? elapsed) (<= 0 elapsed 1000000000))
        next (if-not valid? old
               (case (:kind sample)
                :ordinary (assoc old :ordinary-us (min (or (:ordinary-us old) elapsed) elapsed))
@@ -125,7 +125,7 @@
   (when (and store-key definition)
    (cache/ready! CACHE)
    (let [key [::economics store-key definition generation]
-         now (ec.core.time/monotonic-time :millisecond)]
+         now (ec.lang.time/monotonic-time :millisecond)]
     (global/trans (tuple [::economics key] (ec.runtime.process/self))
      (fn []
       (let [old (cache/lookup CACHE key :v2)
@@ -142,12 +142,12 @@
  (try
   (when (Process/whereis CACHE)
    (let [watch (cache/lookup CACHE [::query store-key query inputs] :v2)]
-    (when (and (:hit? watch) (ec.core.type/integer? elapsed-us) (<= 0 elapsed-us 1000000000))
+    (when (and (:hit? watch) (ec.lang.types/integer? elapsed-us) (<= 0 elapsed-us 1000000000))
      (let [key [::ordinary store-key (:value watch)]]
       (global/trans (tuple [::ordinary key] (ec.runtime.process/self))
        (fn []
         (let [old (:value (cache/lookup CACHE key :v2))
-              now (ec.core.time/monotonic-time :millisecond)
+              now (ec.lang.time/monotonic-time :millisecond)
               live? (and old (< now (:expires-at old)))]
          (cache/put! CACHE key :v2
            {:us (min (if live? (:us old) elapsed-us) elapsed-us)
@@ -157,9 +157,9 @@
  (try
   (when (Process/whereis CACHE)
    (let [hit (cache/lookup CACHE [::cooldown store-key definition] :v2)]
-    (and (:hit? hit) (< (ec.core.time/monotonic-time :millisecond) (:value hit)))))
+    (and (:hit? hit) (< (ec.lang.time/monotonic-time :millisecond) (:value hit)))))
   (catch _ false)))
 (defn retired! [store-key definition]
  (try (cache/put! CACHE [::cooldown store-key definition] :v2
-        (+ (ec.core.time/monotonic-time :millisecond) COOLDOWN-MS))
+        (+ (ec.lang.time/monotonic-time :millisecond) COOLDOWN-MS))
       (catch _ nil)))

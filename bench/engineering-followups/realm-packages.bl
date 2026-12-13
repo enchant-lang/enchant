@@ -17,9 +17,9 @@
    (File/mkdir_p! (str src "/rpb")) (File/write! (str src "/rpb/fixture.bl") source)
    (File/write! entry program)
    (BeamLisp.Loader/with_search_dir src (fn []
-    (let [start (ec.core.time/monotonic-time :microsecond)
+    (let [start (ec.lang.time/monotonic-time :microsecond)
           built (in-realm key (fn [] (package/build! entry output [])))]
-     (println (pr-str {:phase :build :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+     (println (pr-str {:phase :build :elapsed-us (- (ec.lang.time/monotonic-time :microsecond) start)
                       :compiler (BeamLisp.AOTCache/compiler_key) :artifacts (:artifacts built)})))
     ;; Prime the ordinary local AOT cache outside every measured round.
     (System/put_env "BEAM_LISP_AOT_REPAIR" "on")
@@ -30,11 +30,11 @@
      (doseq [mode order]
       (System/put_env "BEAM_LISP_AOT_REPAIR" (if (= :source mode) "off" "on"))
       (in-realm key (fn []
-       (let [start (ec.core.time/monotonic-time :microsecond)
+       (let [start (ec.lang.time/monotonic-time :microsecond)
              reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
         (when (= :package mode) (package/install! output program []))
         (BeamLisp.Loader/ensure_loaded "rpb.fixture")
-        (let [elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+        (let [elapsed (- (ec.lang.time/monotonic-time :microsecond) start)
               cost (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)]
          (assert (= 64 (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "rpb.fixture" "f63") (list))))
          (println (pr-str {:trial trial :mode mode :elapsed-us elapsed :caller-reductions cost :oracle 64}))))))))))

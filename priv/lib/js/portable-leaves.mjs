@@ -68,18 +68,18 @@ export function portableLeaves(lateModule) {
   const appEnv = new Map();
   const appKey = (app, k) => R.printStr(app) + "\u0000" + R.printStr(k);
   return {
-  "ec.core.number/round/1": (x) => (exactInteger(x) ? x : toInt(halfAway(fnum(x, "round")))),
-  "ec.core.number/ceil/1": (x) => (exactInteger(x) ? x : toInt(Math.ceil(fnum(x, "ceil")))),
-  "ec.core.number/floor/1": (x) => (exactInteger(x) ? x : toInt(Math.floor(fnum(x, "floor")))),
-  "ec.core.number/float/1": (x) => R.flt(fnum(x, "float")),
-  "ec.data.convert/parse-integer/1": (s) => parseInteger(s, 10),
-  "ec.data.convert/parse-integer/2": (s, base) => parseInteger(s, base),
+  "ec.lang.numbers/round/1": (x) => (exactInteger(x) ? x : toInt(halfAway(fnum(x, "round")))),
+  "ec.lang.numbers/ceil/1": (x) => (exactInteger(x) ? x : toInt(Math.ceil(fnum(x, "ceil")))),
+  "ec.lang.numbers/floor/1": (x) => (exactInteger(x) ? x : toInt(Math.floor(fnum(x, "floor")))),
+  "ec.lang.numbers/float/1": (x) => R.flt(fnum(x, "float")),
+  "ec.data.codec/parse-integer/1": (s) => parseInteger(s, 10),
+  "ec.data.codec/parse-integer/2": (s, base) => parseInteger(s, base),
   "ec.str/parse-float/1": (s) => {
     if (typeof s !== "string" || !/^[+-]?[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?$/.test(s)) badarg("binary_to_float");
     return R.flt(parseFloat(s));
   },
   // A page has no atom table to exhaust: an "existing" atom is the keyword.
-  "ec.data.convert/string-to-existing-atom/2": (s) => (s === "nil" ? null : s === "true" ? true : s === "false" ? false : kw(s)),
+  "ec.data.codec/string-to-existing-atom/2": (s) => (s === "nil" ? null : s === "true" ? true : s === "false" ? false : kw(s)),
   "ec.io.crypto/term-hash/1": (x) => {
     const str = typeof x === "string" ? x : (R.prStr ? R.prStr(x) : String(x));
     let h = 2166136261 >>> 0;

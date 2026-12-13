@@ -527,7 +527,7 @@
     } catch (_) {}
   };
 
-  // Load Enchant-compiled ui.patterns.dock physics ES module asynchronously
+  // Load Enchant-compiled ui.patterns.navigation.dock physics ES module asynchronously
   import('/__loom-pin/dock-physics.mjs').then((m) => { state.dockPhysicsMod = m; }).catch(() => {});
 
   const dockPhysics = () => {
@@ -1349,7 +1349,7 @@
     // Apply current edge/position immediately after render
     positionDockAndPanel();
 
-    // Force-responsive drag & throw via Enchant-compiled ui.patterns.dock physics
+    // Force-responsive drag & throw via Enchant-compiled ui.patterns.navigation.dock physics
     const handleEl = root.querySelector('[data-act="drag-handle"]');
     const dockEl = root.querySelector('.lp-dock');
     if (handleEl && dockEl) {

@@ -22,7 +22,7 @@
   "Whether two floats agree to a small tolerance — float paths (f32 pack,
    normalisation) never reproduce a decimal exactly."
   [a b]
-  (ec.core.compare/< (ec.core.number/abs (- a b)) 0.001))
+  (ec.lang.compare/< (ec.lang.numbers/abs (- a b)) 0.001))
 
 ;; ── the value ───────────────────────────────────────────────────────
 

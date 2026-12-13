@@ -87,7 +87,7 @@
 (deftest warm-header-lookup-does-not-parse-bodies-again
   (let [source "(ns loading.header.cached (:require [datom]))\n(defn f [x] (+ x 1))"
         expected (l/header-for "loading.header.cached" source)
-        pattern (tuple (elem (ec.runtime.invoke/function-info (BeamLisp.Env/fetch! "source-graph" "forms") :module) 1)
+        pattern (tuple (elem (ec.lang.functions/function-info (BeamLisp.Env/fetch! "source-graph" "forms") :module) 1)
                        :forms 1)]
     ; Count facade calls without replacing any definitions. A direct parse is
     ; the positive control: zero is meaningful only if this probe sees it.

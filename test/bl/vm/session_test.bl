@@ -14,7 +14,7 @@
 (gw/set-starter! (fn [_bin] :not-started))
 
 (defn- setup-tree []
-  (let [root (str "/tmp/bl-session-test-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+  (let [root (str "/tmp/bl-session-test-" (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! (str root "/priv/boot"))
     (File/write! (str root "/priv/boot/core.bl") "")
     root))
@@ -25,17 +25,17 @@
         token (File/read! (:token ep))
         conn (elem (gen_tcp/connect (tuple :local charlist) 0
                      (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                          (list (tuple :bl 1 :hello {:tree (paths/fingerprint root) :token token}))))
     (gen_tcp/recv conn 0 5000)
-    (let [id (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :lists :duplicate (list 16 65)))]
-      (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [id (ec.data.bytes/from-iolist (ec.lang.functions/apply :lists :duplicate (list 16 65)))]
+      (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                            (list (tuple :bl 1 :request id {:argv argv :cwd root :env {}})))))
     (loop [outs [] code nil]
       (let [r (gen_tcp/recv conn 0 10000)]
         (if (not= :ok (elem r 0))
           {:outs outs :code code}
-          (let [f (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem r 1)))
+          (let [f (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem r 1)))
                 tag (elem f 2)]
             (cond
               (= tag :stdout) (recur (conj outs (elem f 5)) code)
@@ -46,7 +46,7 @@
   (testing "eval streams stdout as frames and exits 0 — no Elixir on the path"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [r (client-run root (list "eval" "(println (* 6 7))"))]
         (session/stop listener)
         (is (= 0 (:code r)))
@@ -61,17 +61,17 @@
         token (File/read! (:token ep))
         conn (elem (gen_tcp/connect (tuple :local charlist) 0
                      (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                          (list (tuple :bl 1 :hello {:tree (paths/fingerprint root) :token token}))))
     (gen_tcp/recv conn 0 5000)
-    (let [id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-      (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+      (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                            (list (tuple :bl 1 :request id {:argv argv :cwd root :env env}))))
       (loop [outs [] code nil]
         (let [r (gen_tcp/recv conn 0 20000)]
           (if (not= :ok (elem r 0))
             {:outs outs :code code}
-            (let [f (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem r 1)))
+            (let [f (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem r 1)))
                   tag (elem f 2)]
               (cond
                 (= tag :stdout) (recur (conj outs (elem f 5)) code)
@@ -82,7 +82,7 @@
   (testing "a command reads its OWN request env via the osenv overlay, not a node table"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [r (client-run-env root (list "eval" "(vm.osenv/get \"BL_RACE_TEST\")") {"BL_RACE_TEST" "from-request"})]
         (session/stop listener)
         (is (= 0 (:code r)))
@@ -93,7 +93,7 @@
     (let [root (setup-tree)
           listener (:ok (session/start root))
           parent (ec.runtime.process/self)]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (spawn (fn [] (ec.runtime.process/send parent [:a (client-run-env root (list "eval" "(vm.osenv/get \"BL_RACE\")") {"BL_RACE" "alpha"})])))
       (spawn (fn [] (ec.runtime.process/send parent [:b (client-run-env root (list "eval" "(vm.osenv/get \"BL_RACE\")") {"BL_RACE" "beta"})])))
       (let [a (receive [:a r] r (after 25000 {:outs [] :code :timeout}))
@@ -107,9 +107,9 @@
     (let [root (setup-tree)
           listener (:ok (session/start root))
           parent (ec.runtime.process/self)]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (spawn (fn [] (ec.runtime.process/send parent [:slow (client-run root (list "eval" "(do (erlang/apply :timer :sleep (list 2000)) (println :slow))"))])))
-      (ec.runtime.invoke/apply :timer :sleep (list 200))
+      (ec.lang.functions/apply :timer :sleep (list 200))
       (let [t0 (System/monotonic_time :millisecond)
             fast (client-run root (list "eval" "(println :fast)"))
             dt (- (System/monotonic_time :millisecond) t0)]
@@ -124,15 +124,15 @@
   (testing "the security boundary is the token — a wrong one gets :reject"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [ep (:ok (paths/endpoints root))
             charlist (ec.data.bytes/to-list (:sock ep))
             conn (elem (gen_tcp/connect (tuple :local charlist) 0
                          (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)
-            bad-token (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :lists :duplicate (list 32 9)))]
-        (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+            bad-token (ec.data.bytes/from-iolist (ec.lang.functions/apply :lists :duplicate (list 32 9)))]
+        (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                              (list (tuple :bl 1 :hello {:tree (paths/fingerprint root) :token bad-token}))))
-        (let [reply (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem (gen_tcp/recv conn 0 5000) 1)))]
+        (let [reply (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem (gen_tcp/recv conn 0 5000) 1)))]
           (session/stop listener)
           (is (= :reject (elem reply 2))))))))
 
@@ -140,11 +140,11 @@
   (let [ep (:ok (paths/endpoints root))
         conn (elem (gen_tcp/connect (tuple :local (ec.data.bytes/to-list (:sock ep))) 0
                      (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                          (list (tuple :bl 1 :hello {:tree (paths/fingerprint root)
                                                     :token (File/read! (:token ep))
                                                     :build build}))))
-    (let [reply (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem (gen_tcp/recv conn 0 5000) 1)))]
+    (let [reply (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem (gen_tcp/recv conn 0 5000) 1)))]
       (gen_tcp/close conn)
       reply)))
 
@@ -152,7 +152,7 @@
   (testing "the hello names the build; a different one gets :restart_required, never a run"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [mine (paths/build-id)
             other (hello-reply root (str mine "x"))
             same (hello-reply root mine)]
@@ -167,7 +167,7 @@
     (let [root (setup-tree)
           listener (:ok (session/start root))
           ep (:ok (paths/endpoints root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [meta (net/read-meta (:meta ep))]
         (is (= (paths/build-id) (:build meta)))
         (is (= root (:root meta))))
@@ -187,7 +187,7 @@
   (loop [left ms]
     (cond (pred) true
           (<= left 0) false
-          :else (do (ec.runtime.invoke/apply :timer :sleep (list 50)) (recur (- left 50))))))
+          :else (do (ec.lang.functions/apply :timer :sleep (list 50)) (recur (- left 50))))))
 
 (deftest stopping-an-inner-session-leaves-the-outer-one-serving
   (testing "an inner stop waits only for its own requests and closes only its own realms"
@@ -198,7 +198,7 @@
         (let [inner (:ok (session/start inner-root))
               inner-ep (:ok (paths/endpoints inner-root))
               base (idle/running)]
-          (ec.runtime.invoke/apply :timer :sleep (list 150))
+          (ec.lang.functions/apply :timer :sleep (list 150))
           (is (= 0 (:code (client-run inner-root (list "eval" "1")))) "the inner session serves")
           (spawn (fn [] (ec.runtime.process/send parent [:outer (client-run outer-root (list "eval" "(do (erlang/apply :timer :sleep (list 1500)) (println :outer))"))])))
           (is (wait-until (fn [] (> (idle/running) base)) 5000) "an outer request is in flight")
@@ -221,7 +221,7 @@
   (testing "println, a non-ASCII string, and a multi-call command"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [out (fn [src]
                   (let [r (client-run root (list "eval" src))]
                     (ec.data.bytes/from-iolist (to-list (:outs r)))))]
@@ -245,13 +245,13 @@
   (let [me (ec.runtime.process/self)
         sent (atom 0)
         send (fn [_bytes] (swap! sent inc) nil)
-        beat (session/start-heartbeat send (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16)) interval-ms)]
-    (ec.runtime.invoke/apply :timer :sleep (list ms))
+        beat (session/start-heartbeat send (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16)) interval-ms)]
+    (ec.lang.functions/apply :timer :sleep (list ms))
     (session/stop-heartbeat beat)
-    (ec.runtime.invoke/apply :timer :sleep (list (* 2 interval-ms)))
+    (ec.lang.functions/apply :timer :sleep (list (* 2 interval-ms)))
     (let [n @sent]
       ;; and it really stopped
-      (ec.runtime.invoke/apply :timer :sleep (list (* 3 interval-ms)))
+      (ec.lang.functions/apply :timer :sleep (list (* 3 interval-ms)))
       {:beats n :after-stop (- @sent n)})))
 
 (deftest a-quiet-command-still-sends-heartbeats-and-they-stop-with-it
@@ -270,10 +270,10 @@
   (let [parent (ec.runtime.process/self)
         sent (atom 0)
         send (fn [_bytes] (swap! sent inc) nil)
-        child (spawn (fn [] (ec.runtime.invoke/apply :timer :sleep (list ms)) (ec.runtime.process/send parent [:command-done code])))
-        result (session/await-command child send (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16)) interval-ms)
+        child (spawn (fn [] (ec.lang.functions/apply :timer :sleep (list ms)) (ec.runtime.process/send parent [:command-done code])))
+        result (session/await-command child send (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16)) interval-ms)
         n @sent]
-    (ec.runtime.invoke/apply :timer :sleep (list (* 3 interval-ms)))
+    (ec.lang.functions/apply :timer :sleep (list (* 3 interval-ms)))
     {:result result :beats n :after (- @sent n)}))
 
 (deftest a-waiting-command-beats-from-its-waiter-and-stops-with-it
@@ -283,11 +283,11 @@
       (is (>= (:beats r) 4) "the client sees life while the command is quiet")
       (is (= 0 (:after r)) "a finished command leaves no beat behind")))
   (testing "a client that leaves cancels the command and ends its process"
-    (let [child (spawn (fn [] (ec.runtime.invoke/apply :timer :sleep (list 60000))))
+    (let [child (spawn (fn [] (ec.lang.functions/apply :timer :sleep (list 60000))))
           me (ec.runtime.process/self)]
       (ec.runtime.timer/send-after 50 me :client_gone)
       (is (= :cancelled (session/await-command child (fn [_] nil) (ec.data.bytes/from-iolist (list 65)) 1000)))
-      (ec.runtime.invoke/apply :timer :sleep (list 50))
+      (ec.lang.functions/apply :timer :sleep (list 50))
       (is (not (ec.runtime.process/alive? child)))))
   (testing "a command whose process dies without answering is exit 1, with a reason on stderr"
     (let [errs (atom [])
@@ -316,17 +316,17 @@
         token (File/read! (:token ep))
         conn (elem (gen_tcp/connect (tuple :local charlist) 0
                      (list (tuple :inet_backend :inet) :local :binary (tuple :packet 4) (tuple :active false))) 1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                          (list (tuple :bl 1 :hello {:tree (paths/fingerprint root) :token token}))))
     (gen_tcp/recv conn 0 5000)
-    (let [id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-      (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+      (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                            (list (tuple :bl 1 :request id {:argv argv :cwd root :env {}}))))
       (loop [outs [] errs [] order []]
         (let [r (gen_tcp/recv conn 0 20000)]
           (if (not= :ok (elem r 0))
             {:out "" :err "" :code nil :order order}
-            (let [f (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem r 1)))
+            (let [f (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem r 1)))
                   tag (elem f 2)]
               (cond
                 (= tag :stdout) (recur (conj outs (elem f 5)) errs (conj order :stdout))
@@ -340,7 +340,7 @@
   (testing "an undefined var, a badarg and an explicit stderr write all reach the client"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (let [undef (client-run-streams root (list "eval" "(println undefined-thing-xyz)"))
             badarg (client-run-streams root (list "eval" "(erlang/element 5 (tuple 1))"))
             written (client-run-streams root (list "eval" "(do (println :before) (IO/puts :stderr \"to-stderr\") (println :after))"))
@@ -361,7 +361,7 @@
   (testing "the router passes a write with no request proxy to the original device"
     (let [root (setup-tree)
           listener (:ok (session/start root))]
-      (ec.runtime.invoke/apply :timer :sleep (list 150))
+      (ec.lang.functions/apply :timer :sleep (list 150))
       (is (= :ok (IO/puts :stderr "session-test: outside any request")))
       (is (ec.runtime.process/process? (ec.runtime.process/lookup :standard_error)))
       (session/stop listener))))

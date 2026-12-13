@@ -31,9 +31,9 @@
      (is (seq beams))
      (is (= false (File/exists? path)))
      (is (= false (BeamLisp.Env/loaded_ns? ns)))
-     (ec.runtime.invoke/apply module :__bl_init__ (list))
+     (ec.lang.functions/apply module :__bl_init__ (list))
      (is (= "firstsecond" (File/read! path)))
-     (is (= ["second" "firstsecond"] (ec.runtime.invoke/apply module :fetch (list))))
+     (is (= ["second" "firstsecond"] (ec.lang.functions/apply module :fetch (list))))
      (is (= :error (BeamLisp.Env/lookup (tuple ns nil)))))))))
 
 (deftest ordinary-sdk-clause-extension-is-collected-without-registering-before-replay
@@ -52,7 +52,7 @@
          module (BeamLisp.Link/module_for ns)]
     (is (seq beams))
     (is (= false (lookup)))
-    (ec.runtime.invoke/apply module :__bl_init__ (list))
+    (ec.lang.functions/apply module :__bl_init__ (list))
     (is (= true (lookup)))
     (is (fn? (get @(BeamLisp.Env/fetch_exact! "proc.server" "registry") key)))))))
 

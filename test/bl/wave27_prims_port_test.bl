@@ -64,7 +64,7 @@
   (is (= :map (type {:a 1})))
   (is (= :nil (type nil)))
   ; the module is a beam-lisp record module, and the Specter shape works
-  (is (ec.core.type/atom? (type (->W27ET 1 2))))
+  (is (ec.lang.types/atom? (type (->W27ET 1 2))))
   (is (contains? #{W27ET} (type (->W27ET 1 2)))))
 
 (deftest instance-checks-type-identity-for-builtins-and-user-types

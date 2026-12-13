@@ -9,11 +9,11 @@
 
 (defn- reads []
  (let [count (elem (erlang/trace_info uncached :call_count) 1)]
-  (if (ec.core.type/integer? count) count 0)))
+  (if (ec.lang.types/integer? count) count 0)))
 
 (defn- timed [f]
- (let [t (ec.core.time/monotonic-time :millisecond) out (f)]
-  [(- (ec.core.time/monotonic-time :millisecond) t) out]))
+ (let [t (ec.lang.time/monotonic-time :millisecond) out (f)]
+  [(- (ec.lang.time/monotonic-time :millisecond) t) out]))
 
 (deftest a-second-walk-of-an-unchanged-image-hashes-no-files
  (BeamLisp.Env/ensure_sdk_runtime!)

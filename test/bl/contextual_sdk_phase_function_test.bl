@@ -11,7 +11,7 @@
               "(defsyntax label [form ctx] (syntax-literal (name 'ns/answer))) "
               "[(inc 41) (answer 41) (answer 42) (label)]")))
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.SDKPhaseFunction" (ec.runtime.system/unique-id (list :positive))))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.SDKPhaseFunction" (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 (defn- refused? [action] (try (action) false (catch _ true)))
 

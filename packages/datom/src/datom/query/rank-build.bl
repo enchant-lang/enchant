@@ -12,7 +12,7 @@
 (def COOLDOWN-MS 300000)
 (defn cooling? [s id]
  (some (fn [record] (and (= id (:ident record))
-                         (< (ec.core.time/system-time :millisecond) (:until record))))
+                         (< (ec.lang.time/system-time :millisecond) (:until record))))
        (or (derived/get-record s RETIRED) [])))
 (def BATCH-ROWS 16)
 (def TURN-TARGET-US 20000)
@@ -20,8 +20,8 @@
  ;; Forecast next occupancy from the whole previous writer turn, including
  ;; commit. A single entity/store call is atomic and cannot be preempted: this
  ;; is adaptive admission, not a hard real-time wall-clock guarantee.
- (if (and (map? sample) (ec.core.type/integer? (:rows sample)) (< 0 (:rows sample))
-          (ec.core.type/integer? (:elapsed-us sample)) (< 0 (:elapsed-us sample)))
+ (if (and (map? sample) (ec.lang.types/integer? (:rows sample)) (< 0 (:rows sample))
+          (ec.lang.types/integer? (:elapsed-us sample)) (< 0 (:elapsed-us sample)))
    (max 1 (min BATCH-ROWS (quot (* TURN-TARGET-US (:rows sample)) (:elapsed-us sample))))
    1))
 (defn batch-rows [_definition] (turn-rows (Process/get :datom_rank_writer_turn)))
@@ -50,7 +50,7 @@
  (try
   (let [epoch (BeamLisp.Env/publication_epoch)
         before (BeamLisp.Env/namespace_generations NAMESPACES)
-        bytes (mapv (fn [ns] (ec.runtime.invoke/apply (BeamLisp.Emit/module_for ns) :module_info (list :md5))) NAMESPACES)]
+        bytes (mapv (fn [ns] (ec.lang.functions/apply (BeamLisp.Emit/module_for ns) :module_info (list :md5))) NAMESPACES)]
    ;; Generations cover value rebindings as well as emitted functions. The
    ;; VM incarnation makes this certificate explicitly ephemeral: reopening
    ;; cannot accidentally accept reused generation numbers from another VM.
@@ -154,12 +154,12 @@
    (or ids [])))))
 (defn transaction-ops [database datoms tx trusted?]
  (let [measured? (identical? (db/store-of database) (Process/get :datom_rank_maintenance_store))
-       started (when measured? (ec.core.time/monotonic-time :microsecond))
+       started (when measured? (ec.lang.time/monotonic-time :microsecond))
        ops (transaction-ops* database datoms tx trusted?)]
   (when (and measured? (seq (Process/get :datom_rank_maintenance)))
    (Process/put :datom_rank_prepare_us
      (+ (Process/get :datom_rank_prepare_us 0)
-        (- (ec.core.time/monotonic-time :microsecond) started))))
+        (- (ec.lang.time/monotonic-time :microsecond) started))))
   ops))
 (defn- complete-groups [raw end?]
  (loop [rows raw current [] groups []]
@@ -242,7 +242,7 @@
  [database id generation]
  (let [s (db/store-of database) h (rank/header s id)]
   (when (and (= :complete (:status h)) (= generation (:generation h)))
-   (let [now (ec.core.time/system-time :millisecond)
+   (let [now (ec.lang.time/system-time :millisecond)
          recent (filterv (fn [record] (and (not= id (:ident record))
                                           (< now (:until record))))
                          (or (derived/get-record s RETIRED) []))

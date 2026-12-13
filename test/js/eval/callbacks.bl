@@ -42,8 +42,8 @@
 (vec (filter :k [{:k 1} {} {:k 2}]))
 
 ;; A variadic rest is always a proper list, including exactly the minimum.
-[(ec.core.type/list? ((fn [& xs] xs)))
- (ec.core.type/list? ((fn [x & xs] xs) :x))
- (ec.core.type/list? ((fn [x y & xs] xs) :x :y))
- (ec.core.type/list? (apply list []))
- (ec.core.type/list? (apply list (map identity [])))]
+[(ec.lang.types/list? ((fn [& xs] xs)))
+ (ec.lang.types/list? ((fn [x & xs] xs) :x))
+ (ec.lang.types/list? ((fn [x y & xs] xs) :x :y))
+ (ec.lang.types/list? (apply list []))
+ (ec.lang.types/list? (apply list (map identity [])))]

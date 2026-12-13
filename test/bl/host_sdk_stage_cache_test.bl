@@ -20,7 +20,7 @@
           (ec.data.bytes/term-encode m (list :compressed))
           (ec.data.bytes/term-encode (dissoc m :digests))
           (ec.data.bytes/term-encode (assoc m :modules (list module module)))
-          (ec.data.bytes/term-encode (assoc m :modules (ec.core.seq/append (list module) :bad-tail)))
+          (ec.data.bytes/term-encode (assoc m :modules (ec.lang.collections.seq/append (list module) :bad-tail)))
           (ec.data.bytes/term-encode (assoc m :modules (list (ec.runtime.process/make-ref))))
           (ec.data.bytes/term-encode (assoc m :modules (list (fn [] (throw (ex-info "Must never run" {}))))))
           (ec.data.bytes/term-encode {:version 2 :modules (list module) :digests {module "short"}})
@@ -40,11 +40,11 @@
                       (encoded "modules") (list 108 0 0 0 1) (encoded name) (list 106)
                       (encoded "digests") (list 116 0 0 0 1) (encoded name)
                       (list 109 0 0 0 32) (to-list (repeat 32 0))))
-        absent-before (refused? (fn [] (ec.data.convert/string-to-existing-atom name :utf8)))
+        absent-before (refused? (fn [] (ec.data.codec/string-to-existing-atom name :utf8)))
         value (parse bytes)]
     (is absent-before)
     (is (= (list name) (:modules value)))
-    (is (refused? (fn [] (ec.data.convert/string-to-existing-atom name :utf8))))))
+    (is (refused? (fn [] (ec.data.codec/string-to-existing-atom name :utf8))))))
 
 (deftest bounded-native-reader-refuses-overflow-before-unbounded-read
   (let [root (Path/join (System/user_home!) "tmp")
@@ -76,12 +76,12 @@
         effect (tuple :call 1 (tuple :remote 1 (tuple :atom 1 :erlang) (tuple :atom 1 :error))
                             (list (tuple :atom 1 :must-never-execute)))]
     (is (refused? (fn [] (BeamLisp.AOT/sdk_stage_literal_definitions! on-load (native-object on-load true body)))))
-    (is (not (ec.runtime.invoke/loaded? on-load)))
+    (is (not (ec.lang.functions/loaded? on-load)))
     (is (refused? (fn [] (BeamLisp.AOT/sdk_stage_literal_definitions! executable (native-object executable false effect)))))
-    (is (not (ec.runtime.invoke/loaded? executable)))))
+    (is (not (ec.lang.functions/loaded? executable)))))
 
 (deftest actual-literal-definition-table-can-be-read-without-loading-native-object
   (let [module :Elixir.BeamLisp.CacheProbe.Literal
         bytes (native-object module false (tuple :map 1 (list)))]
     (is (= {} (BeamLisp.AOT/sdk_stage_literal_definitions! module bytes)))
-    (is (not (ec.runtime.invoke/loaded? module)))))
+    (is (not (ec.lang.functions/loaded? module)))))

@@ -53,8 +53,8 @@
 (def ^:private PROBE :Elixir.BeamLisp.AotCacheProbe)
 (def ^:private LIVE :Elixir.BeamLisp.AOTCache)
 
-(defn- t [k v] (ec.core.tuple/from-list (list k v)))
-(defn- pair [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t [k v] (ec.lang.collections.tuple/from-list (list k v)))
+(defn- pair [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- root
   "Explicit fixture root for packaged gates, otherwise the launcher's BL_ROOT
@@ -65,23 +65,23 @@
 
 (defn- probe-source [] (Path/join (root) "priv/host/aot_cache.bl"))
 
-(defn- exports [mod] (ec.runtime.invoke/apply mod :module_info (list :exports)))
+(defn- exports [mod] (ec.lang.functions/apply mod :module_info (list :exports)))
 
 (defn- attr [mod key]
-  (some (fn [a] (when (= key (ec.core.tuple/element-at-1 1 a)) (ec.core.tuple/element-at-1 2 a)))
-        (ec.runtime.invoke/apply mod :module_info (list :attributes))))
+  (some (fn [a] (when (= key (ec.lang.collections.tuple/element-at-1 1 a)) (ec.lang.collections.tuple/element-at-1 2 a)))
+        (ec.lang.functions/apply mod :module_info (list :attributes))))
 
 (defn- ensure-probe!
   "The pinned `AOTCache`, compiled from `priv/host/aot_cache.bl` at `PROBE` with
    `load? false`, then loaded here. Compiled once per VM."
   []
-  (if (not= false (ec.runtime.invoke/apply :code :is_loaded (list PROBE)))
+  (if (not= false (ec.lang.functions/apply :code :is_loaded (list PROBE)))
     PROBE
     (let [out (str (System/tmp_dir!) "/bl_aot_cache_probe_"
                    (ec.runtime.system/unique-id (list :positive)))
           result (BeamLisp.AOT/compile_host_file (probe-source)
                    (list (t :module PROBE) (t :output_dir out) (t :load? false)))
-          path (ec.core.tuple/element-at-1 2 result)]
+          path (ec.lang.collections.tuple/element-at-1 2 result)]
       (code/purge PROBE)
       (code/delete PROBE)
       (code/load_binary PROBE (ec.data.bytes/to-list path) (File/read! path))
@@ -105,17 +105,17 @@
 
 (deftest implicit-codegen-root-belongs-to-the-runtime-and-explicit-checkout-root-wins
  (let [probe (ensure-probe!)
-       prior (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_ROOT"))
+       prior (ec.lang.functions/apply :Elixir.System :get_env (list "BL_ROOT"))
        owned (Path/join (Path/dirname (BeamLisp.Tiers/priv_root)) "lib")]
   (try
-   (ec.runtime.invoke/apply :Elixir.System :delete_env (list "BL_ROOT"))
-   (is (= owned (first (ec.runtime.invoke/apply probe :codegen_source_roots (list)))))
-   (ec.runtime.invoke/apply :Elixir.System :put_env (list "BL_ROOT" "/tmp/explicit-compiler-checkout"))
+   (ec.lang.functions/apply :Elixir.System :delete_env (list "BL_ROOT"))
+   (is (= owned (first (ec.lang.functions/apply probe :codegen_source_roots (list)))))
+   (ec.lang.functions/apply :Elixir.System :put_env (list "BL_ROOT" "/tmp/explicit-compiler-checkout"))
    (is (= "/tmp/explicit-compiler-checkout/lib"
-          (first (ec.runtime.invoke/apply probe :codegen_source_roots (list)))))
+          (first (ec.lang.functions/apply probe :codegen_source_roots (list)))))
    (finally
-    (if prior (ec.runtime.invoke/apply :Elixir.System :put_env (list "BL_ROOT" prior))
-              (ec.runtime.invoke/apply :Elixir.System :delete_env (list "BL_ROOT")))))))
+    (if prior (ec.lang.functions/apply :Elixir.System :put_env (list "BL_ROOT" prior))
+              (ec.lang.functions/apply :Elixir.System :delete_env (list "BL_ROOT")))))))
 
 (defn- sha256-hex [data]
   (String/downcase (Base/encode16 (crypto/hash :sha256 data))))
@@ -262,7 +262,7 @@
   (let [out (str (System/tmp_dir!) "/bl_aot_cache_repro_"
                  (ec.runtime.system/unique-id (list :positive)))]
     (let [build (fn []
-                  (ec.core.tuple/element-at-1 2
+                  (ec.lang.collections.tuple/element-at-1 2
                     (BeamLisp.AOT/compile_host_file (probe-source)
                       (list (t :module :Elixir.BeamLisp.AotCacheRepro)
                             (t :output_dir out) (t :load? false)))))]
@@ -277,7 +277,7 @@
    `[:raise Class message]`, so a divergence in the exception CLASS is a
    failure too."
   [mod name args]
-  (try [:value (ec.runtime.invoke/apply mod name args)]
+  (try [:value (ec.lang.functions/apply mod name args)]
        (catch e [:raise (Map/get e :__struct__) (ex-message e)])))
 
 (defn- same-answer? [a b q]
@@ -338,20 +338,20 @@
     (fn [_]
       (let [m (ensure-probe!)
             priv (Path/join (root) "priv")
-            ck (ec.runtime.invoke/apply m :compiler_key (list))
-            bk (ec.runtime.invoke/apply m :build_key (list))]
-        (is (= bk (ec.runtime.invoke/apply m :key_for_tier (list :build))))
-        (is (= bk (ec.runtime.invoke/apply m :key_for_source
+            ck (ec.lang.functions/apply m :compiler_key (list))
+            bk (ec.lang.functions/apply m :build_key (list))]
+        (is (= bk (ec.lang.functions/apply m :key_for_tier (list :build))))
+        (is (= bk (ec.lang.functions/apply m :key_for_source
                     (list (Path/join (BeamLisp.Tiers/priv_root) "build/build.bl"))))
             "the default root is the running runtime's priv directory")
-        (is (= bk (ec.runtime.invoke/apply m :key_for_source (list (Path/join priv "build/build.bl") priv)))
+        (is (= bk (ec.lang.functions/apply m :key_for_source (list (Path/join priv "build/build.bl") priv)))
             "an explicitly rooted checkout build source uses the DRIVER key")
-        (is (= ck (ec.runtime.invoke/apply m :key_for_source (list (Path/join priv "boot/core.bl"))))
+        (is (= ck (ec.lang.functions/apply m :key_for_source (list (Path/join priv "boot/core.bl"))))
             "a codegen source is stamped with the codegen key")
-        (is (= ck (ec.runtime.invoke/apply m :key_for_source (list (Path/join priv "boot/core.bl") priv)))
+        (is (= ck (ec.lang.functions/apply m :key_for_source (list (Path/join priv "boot/core.bl") priv)))
             "the two-arity form takes an explicit root")
-        (is (= ck (ec.runtime.invoke/apply m :key_for_ns (list "core"))))
-        (is (= bk (ec.runtime.invoke/apply m :key_for_ns (list "build-plan"))))))))
+        (is (= ck (ec.lang.functions/apply m :key_for_ns (list "core"))))
+        (is (= bk (ec.lang.functions/apply m :key_for_ns (list "build-plan"))))))))
 
 ; ── 3. the compiler key: provenance and SHA, preserved ──────────────────────
 
@@ -397,7 +397,7 @@
     (fn [_]
       (let [probe (ensure-probe!)
             predicted (predicted-key)]
-        (is (= predicted (ec.runtime.invoke/apply probe :current_compiler_key (list)))
+        (is (= predicted (ec.lang.functions/apply probe :current_compiler_key (list)))
             "the pinned key must equal the key of the LIVE codegen sources,
              computed by the documented rule — provenance and SHA preserved")
         (is (= predicted (BeamLisp.AOTCache/current_compiler_key))
@@ -409,7 +409,7 @@
         original (when (File/exists? path) (File/read! path))]
     (try
       (let [probe (ensure-probe!)
-            _ (ec.runtime.invoke/apply probe :current_compiler_key (list))
+            _ (ec.lang.functions/apply probe :current_compiler_key (list))
             baked (String/trim (File/read! path))]
         (is (Regex/match? (Regex/compile! "^[0-9a-f]{64}$") baked)
             "the baked digest must be the shape the drop's fallback accepts")
@@ -422,7 +422,7 @@
 
 (deftest the-codegen-module-list-is-the-recalled-one-and-excludes-aotcache
   (let [probe (ensure-probe!)
-        from-port (ec.runtime.invoke/apply probe :codegen_modules (list))
+        from-port (ec.lang.functions/apply probe :codegen_modules (list))
         from-source (map first (codegen-modules))]
     (is (= from-source from-port)
         "the hashed members are `@codegen_modules`, in order")
@@ -442,23 +442,23 @@
     (doseq [m (codegen-modules)]
       (let [mod (first m)
             rel (second m)
-            path (ec.runtime.invoke/apply probe :codegen_source_path (list mod))]
+            path (ec.lang.functions/apply probe :codegen_source_path (list mod))]
         (is (String/ends_with? path rel)
             (str mod " must resolve to " rel ", got " path))
         (is (File/exists? path) (str rel " must exist — the digest names it"))))))
 
 (deftest the-legacy-beam-bytes-fallback-is-the-pre-bug-048-rule
   (let [probe (ensure-probe!)
-        expected (filter (fn [x] (ec.core.type/binary? x))
+        expected (filter (fn [x] (ec.lang.types/binary? x))
                    (map (fn [m]
-                          (let [r (ec.runtime.invoke/apply :code :get_object_code (list m))]
+                          (let [r (ec.lang.functions/apply :code :get_object_code (list m))]
                             (cond
-                              (and (ec.core.type/tuple? r) (= 3 (ec.core.tuple/size r))
-                                   (= m (ec.core.tuple/element-at-1 1 r)))
-                              (ec.core.tuple/element-at-1 2 r)
+                              (and (ec.lang.types/tuple? r) (= 3 (ec.lang.collections.tuple/size r))
+                                   (= m (ec.lang.collections.tuple/element-at-1 1 r)))
+                              (ec.lang.collections.tuple/element-at-1 2 r)
                               :else nil)))
                         (map first (codegen-modules))))]
-    (is (= expected (ec.runtime.invoke/apply probe :legacy_codegen_beam_bytes (list)))
+    (is (= expected (ec.lang.functions/apply probe :legacy_codegen_beam_bytes (list)))
         "the kept pre-BUG-048 branch hashes the same beam bytes the live rule did")))
 
 ; ── 4. the cache layout, store/fetch/cleanup ────────────────────────────────
@@ -472,9 +472,9 @@
     (fn [_]
       (let [m (ensure-probe!)]
         (is (thrown-with-msg? "safe path components"
-              (ec.runtime.invoke/apply m :store (list ".." "entry" (System/tmp_dir!) '()))))
+              (ec.lang.functions/apply m :store (list ".." "entry" (System/tmp_dir!) '()))))
         (is (thrown-with-msg? "safe path components"
-              (ec.runtime.invoke/apply m :fetch (list ".." "entry" (System/tmp_dir!)))))))))
+              (ec.lang.functions/apply m :fetch (list ".." "entry" (System/tmp_dir!)))))))))
 
 (deftest a-symlinked-generation-is-refused
   (with-cache-dir
@@ -487,7 +487,7 @@
         (File/mkdir_p! cache)
         (File/ln_s! target (Path/join cache key))
         (is (thrown-with-msg? "cannot be a symlink"
-              (ec.runtime.invoke/apply m :store (list key "entry" (System/tmp_dir!) '()))))
+              (ec.lang.functions/apply m :store (list key "entry" (System/tmp_dir!) '()))))
         (File/rm_rf! target)))))
 
 (deftest the-port-and-the-live-module-publish-one-cache-layout
@@ -504,12 +504,12 @@
         (File/write! (Path/join src (beam-name mod)) bytes)
         ; the LIVE module publishes; the PORT reads
         (is (= :ok (BeamLisp.AOTCache/store "livekey" "closure" src (list mod))))
-        (let [res (ec.runtime.invoke/apply m :fetch (list "livekey" "closure" out-a))]
+        (let [res (ec.lang.functions/apply m :fetch (list "livekey" "closure" out-a))]
           (is (= :ok (elem res 0)))
           (is (= (list mod) (elem res 1)))
           (is (= bytes (File/read! (Path/join out-a (beam-name mod))))))
         ; the PORT publishes; the LIVE module reads
-        (is (= :ok (ec.runtime.invoke/apply m :store (list "portkey" "closure" src (list mod)))))
+        (is (= :ok (ec.lang.functions/apply m :store (list "portkey" "closure" src (list mod)))))
         (let [res (BeamLisp.AOTCache/fetch "portkey" "closure" out-b)]
           (is (= :ok (elem res 0)))
           (is (= (list mod) (elem res 1)))
@@ -529,17 +529,17 @@
             bytes (crypto/strong_rand_bytes 64)]
         (File/mkdir_p! src)
         (File/write! (Path/join src (beam-name mod)) bytes)
-        (is (= :ok (ec.runtime.invoke/apply m :store (list "key" "closure" src (list mod)))))
-        (let [res (ec.runtime.invoke/apply m :fetch (list "key" "closure" out))]
+        (is (= :ok (ec.lang.functions/apply m :store (list "key" "closure" src (list mod)))))
+        (let [res (ec.lang.functions/apply m :fetch (list "key" "closure" out))]
           (is (= :ok (elem res 0)))
           (is (= (list mod) (elem res 1))))
         (is (= bytes (File/read! (Path/join out (beam-name mod))))
             "the fetched beam is byte-identical to the stored one")
-        (is (File/exists? (Path/join (Path/join (Path/join (ec.runtime.invoke/apply m :dir (list)) "key")
+        (is (File/exists? (Path/join (Path/join (Path/join (ec.lang.functions/apply m :dir (list)) "key")
                                                 "closure")
                                      "manifest.term"))
             "the entry carries the v2 manifest")
-        (is (= :miss (ec.runtime.invoke/apply m :fetch (list "key" "never-stored" out))))
+        (is (= :miss (ec.lang.functions/apply m :fetch (list "key" "never-stored" out))))
         (File/rm_rf! src)
         (File/rm_rf! out)))))
 
@@ -555,7 +555,7 @@
         (let [tasks (mapv (fn [i]
                            (Task/async (fn []
                              (doseq [_ (range 20)]
-                               (ec.runtime.invoke/apply (if (even? i) live m) :link_beams (list entry out (list mod)))))))
+                               (ec.lang.functions/apply (if (even? i) live m) :link_beams (list entry out (list mod)))))))
                          (range 16))]
           (doseq [task tasks] (Task/await task 60000)))
         (is (= bytes (File/read! (Path/join entry (beam-name mod))))
@@ -575,14 +575,14 @@
             entry (Path/join (Path/join cache "integrity") "entry")]
         (File/mkdir_p! src)
         (File/write! (Path/join src (beam-name mod)) "original")
-        (is (= :ok (ec.runtime.invoke/apply m :store (list "integrity" "entry" src (list mod)))))
+        (is (= :ok (ec.lang.functions/apply m :store (list "integrity" "entry" src (list mod)))))
         ; corrupt one beam: the manifest's digest no longer matches
         (File/write! (Path/join entry (beam-name mod)) "corrupt")
-        (is (= :miss (ec.runtime.invoke/apply m :fetch (list "integrity" "entry" out))))
+        (is (= :miss (ec.lang.functions/apply m :fetch (list "integrity" "entry" out))))
         ; a legacy manifest (no version/digests) is on-disk input, never trusted
         (File/write! (Path/join entry "manifest.term")
                      (ec.data.bytes/term-encode {:modules (list mod)}))
-        (is (= :miss (ec.runtime.invoke/apply m :fetch (list "integrity" "entry" out))))
+        (is (= :miss (ec.lang.functions/apply m :fetch (list "integrity" "entry" out))))
         (File/rm_rf! src)
         (File/rm_rf! out)))))
 
@@ -597,9 +597,9 @@
         (File/mkdir_p! (Path/join cache old1))
         (File/mkdir_p! (Path/join cache old2))
         (File/mkdir_p! (Path/join cache "not-a-key"))
-        (let [res (ec.runtime.invoke/apply m :cleanup_obsolete_generations
+        (let [res (ec.lang.functions/apply m :cleanup_obsolete_generations
                     (list active (list (t :keep_generations 1) (t :max_delete 4))))]
-          (is (= 2 (ec.core.tuple/size res)))
+          (is (= 2 (ec.lang.collections.tuple/size res)))
           (is (= :ok (elem res 0)))
           (is (Enum/member? (elem res 1) old1))
           (is (Enum/member? (elem res 1) old2)))
@@ -609,7 +609,7 @@
         (is (not (File/dir? (Path/join cache old1))))
         (is (not (File/dir? (Path/join cache old2))))
         (is (= :ok
-               (elem (ec.runtime.invoke/apply m :cleanup_obsolete_generations (list active)) 0)))))))
+               (elem (ec.lang.functions/apply m :cleanup_obsolete_generations (list active)) 0)))))))
 
 (deftest closure-key-moves-with-a-dependencys-content-and-only-then
   (with-cache-dir
@@ -618,10 +618,10 @@
             deps {"a.bl" (list "b.bl") "b.bl" (list)}
             hashes-a {"a.bl" "1" "b.bl" "2" "c.bl" "9"}
             hashes-b {"a.bl" "1" "b.bl" "3" "c.bl" "9"}]
-        (is (not= (ec.runtime.invoke/apply m :closure_key (list "a.bl" deps hashes-a))
-                  (ec.runtime.invoke/apply m :closure_key (list "a.bl" deps hashes-b))))
-        (is (= (ec.runtime.invoke/apply m :closure_key (list "c.bl" deps hashes-a))
-               (ec.runtime.invoke/apply m :closure_key (list "c.bl" deps hashes-b)))
+        (is (not= (ec.lang.functions/apply m :closure_key (list "a.bl" deps hashes-a))
+                  (ec.lang.functions/apply m :closure_key (list "a.bl" deps hashes-b))))
+        (is (= (ec.lang.functions/apply m :closure_key (list "c.bl" deps hashes-a))
+               (ec.lang.functions/apply m :closure_key (list "c.bl" deps hashes-b)))
             "a source that does not depend on b.bl is unaffected")))))
 
 (deftest run-init-modules-invokes-bl-init-on-shims-only
@@ -631,13 +631,13 @@
             n (ec.runtime.system/unique-id (list :positive))
             shim (str "Elixir.BeamLisp.Ns.Spike" n)
             companion (str "Elixir.BeamLisp.Ns.Init.Spike" n)
-            shim-mod (ec.data.convert/string-to-atom shim :utf8)
-            companion-mod (ec.data.convert/string-to-atom companion :utf8)]
+            shim-mod (ec.data.codec/string-to-atom shim :utf8)
+            companion-mod (ec.data.codec/string-to-atom companion :utf8)]
         (Code/compile_string
           (str "defmodule " shim " do\n  def __bl_init__, do: send(self(), :init_ran)\nend\n"))
         (Code/compile_string
           (str "defmodule " companion " do\n  def __bl_init_values__, do: :ok\nend\n"))
-        (is (= :ok (ec.runtime.invoke/apply m :run_init_modules
+        (is (= :ok (ec.lang.functions/apply m :run_init_modules
                       (list (list companion-mod shim-mod) (System/tmp_dir!)))))
         (is (receive :init_ran true (after 200 false))
             "run_init_modules must call __bl_init__/0 on the shim")))))
@@ -649,14 +649,14 @@
     (with-cache-dir
       (fn [cache]
         (let [m (ensure-probe!)]
-          (is (= cache (ec.runtime.invoke/apply m :dir (list))))
-          (is (ec.runtime.invoke/apply m :"enabled?" (list)))
-          (is (= "BEAM_LISP_AOT_CACHE" (ec.runtime.invoke/apply m :enabled_off_env (list))))
+          (is (= cache (ec.lang.functions/apply m :dir (list))))
+          (is (ec.lang.functions/apply m :"enabled?" (list)))
+          (is (= "BEAM_LISP_AOT_CACHE" (ec.lang.functions/apply m :enabled_off_env (list))))
           (doseq [v (list "off" "0" "false")]
             (System/put_env "BEAM_LISP_AOT_CACHE" v)
-            (is (not (ec.runtime.invoke/apply m :"enabled?" (list))) (str "off for " v)))
+            (is (not (ec.lang.functions/apply m :"enabled?" (list))) (str "off for " v)))
           (System/delete_env "BEAM_LISP_AOT_CACHE")
-          (is (ec.runtime.invoke/apply m :"enabled?" (list))))
+          (is (ec.lang.functions/apply m :"enabled?" (list))))
         (if (nil? prev-off)
           (System/delete_env "BEAM_LISP_AOT_CACHE")
           (System/put_env "BEAM_LISP_AOT_CACHE" prev-off))))))
@@ -667,19 +667,19 @@
     (try
       (Application/put_env :beam_lisp :aot_backend :elixir)
         (is (= :Elixir.ArgumentError
-               (try (ec.runtime.invoke/apply m :aot_backend (list))
+               (try (ec.lang.functions/apply m :aot_backend (list))
                     :returned
                     (catch e (Map/get e :__struct__)))))
-        (ec.runtime.invoke/apply m :reset_keys (list))
+        (ec.lang.functions/apply m :reset_keys (list))
         (is (= :Elixir.ArgumentError
-               (try (ec.runtime.invoke/apply m :current_compiler_key (list))
+               (try (ec.lang.functions/apply m :current_compiler_key (list))
                     :returned
                     (catch e (Map/get e :__struct__)))))
         (Application/put_env :beam_lisp :aot_backend :core)
-        (ec.runtime.invoke/apply m :reset_keys (list))
-        (is (= :core (ec.runtime.invoke/apply m :aot_backend (list))))
+        (ec.lang.functions/apply m :reset_keys (list))
+        (is (= :core (ec.lang.functions/apply m :aot_backend (list))))
         (is (= (BeamLisp.AOTCache/current_compiler_key)
-               (ec.runtime.invoke/apply m :compiler_key (list))))
+               (ec.lang.functions/apply m :compiler_key (list))))
       (finally
         (if (nil? prev)
           (Application/delete_env :beam_lisp :aot_backend)
@@ -689,11 +689,11 @@
   (with-cache-dir
     (fn [_]
       (let [m (ensure-probe!)]
-        (is (= (ec.runtime.invoke/apply m :compiler_key (list))
-               (ec.runtime.invoke/apply m :compiler_key (list))))
-        (is (= :ok (ec.runtime.invoke/apply m :reset_keys (list))))
-        (is (= (ec.runtime.invoke/apply m :current_compiler_key (list))
-               (ec.runtime.invoke/apply m :compiler_key (list))))))))
+        (is (= (ec.lang.functions/apply m :compiler_key (list))
+               (ec.lang.functions/apply m :compiler_key (list))))
+        (is (= :ok (ec.lang.functions/apply m :reset_keys (list))))
+        (is (= (ec.lang.functions/apply m :current_compiler_key (list))
+               (ec.lang.functions/apply m :compiler_key (list))))))))
 
 ; ── 6. the isolated preboot proof ───────────────────────────────────────────
 
@@ -703,17 +703,17 @@
         build-memo (tuple m :build_key)
         old-compiler (persistent_term/get compiler-memo :undefined)
         old-build (persistent_term/get build-memo :undefined)
-        live (ec.runtime.invoke/apply m :current_build_key (list))]
+        live (ec.lang.functions/apply m :current_build_key (list))]
     (try
       (persistent_term/put compiler-memo "executing-compiler-from-another-source-snapshot")
       (persistent_term/put build-memo "executing-build-driver-from-another-source-snapshot")
-      (is (= live (ec.runtime.invoke/apply m :current_build_key (list))))
-      (is (= (tuple (ec.runtime.invoke/apply m :current_compiler_key (list)) live)
-             (ec.runtime.invoke/apply m :current_keys (list))))
+      (is (= live (ec.lang.functions/apply m :current_build_key (list))))
+      (is (= (tuple (ec.lang.functions/apply m :current_compiler_key (list)) live)
+             (ec.lang.functions/apply m :current_keys (list))))
       (is (= "executing-compiler-from-another-source-snapshot"
-             (ec.runtime.invoke/apply m :compiler_key (list))))
+             (ec.lang.functions/apply m :compiler_key (list))))
       (is (= "executing-build-driver-from-another-source-snapshot"
-             (ec.runtime.invoke/apply m :build_key (list))))
+             (ec.lang.functions/apply m :build_key (list))))
       (finally
         (if (= :undefined old-compiler) (persistent_term/erase compiler-memo)
           (persistent_term/put compiler-memo old-compiler))
@@ -721,9 +721,9 @@
           (persistent_term/put build-memo old-build))))))
 
 (defn- beam-atoms [path]
-  (let [r (ec.runtime.invoke/apply :beam_lib :chunks (list (ec.data.bytes/to-list path) (list :atoms)))]
-    (Enum/map (ec.core.tuple/element-at-1 2 (first (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 r))))
-              (fn [a] (ec.core.tuple/element-at-1 2 a)))))
+  (let [r (ec.lang.functions/apply :beam_lib :chunks (list (ec.data.bytes/to-list path) (list :atoms)))]
+    (Enum/map (ec.lang.collections.tuple/element-at-1 2 (first (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 r))))
+              (fn [a] (ec.lang.collections.tuple/element-at-1 2 a)))))
 
 (defn- runtime-atoms []
   (list :"Elixir.BeamLisp.Ns.Core" :"Elixir.BeamLisp.Ns.Rt"
@@ -735,7 +735,7 @@
         result (BeamLisp.AOT/compile_host_file (probe-source)
                  (list (t :module :Elixir.BeamLisp.AotCacheAtoms) (t :output_dir out)
                        (t :load? false)))
-        atoms (beam-atoms (ec.core.tuple/element-at-1 2 result))]
+        atoms (beam-atoms (ec.lang.collections.tuple/element-at-1 2 result))]
     (is (pos? (count atoms)) "the emitted beam was read back")
     (doseq [a (runtime-atoms)]
       (is (not (Enum/member? atoms a))
@@ -871,31 +871,31 @@
             dir (str (System/tmp_dir!) "/cache_authority_" (ec.runtime.system/unique-id (list :positive)))
             mod :Elixir.BeamLisp.Ns.CacheAuthorityFixture
             key "authority-compiler" closure "authority-closure"
-            entry (ec.runtime.invoke/apply m :entry_dir (list key closure))
+            entry (ec.lang.functions/apply m :entry_dir (list key closure))
             out (Path/join dir "out")]
         (try
           (let [bad (provenance-fixture! (Path/join dir "bad") "wrong-source")
                 listed (provenance-fixture! (Path/join dir "listed") closure)
                 good (emitted-provenance-fixture! (Path/join dir "good") closure)]
-            (is (= false (ec.runtime.invoke/apply m :beam_provenance_matches? (list bad key closure))))
-            (is (= true (ec.runtime.invoke/apply m :beam_provenance_matches? (list good key closure))))
-            (is (= true (ec.runtime.invoke/apply m :beam_provenance_matches? (list listed key closure))))
-            (is (= false (ec.runtime.invoke/apply m :beam_provenance_matches? (list good "wrong-compiler" closure))))
-            (is (= false (ec.runtime.invoke/apply m :beam_provenance_matches? (list (Path/join dir "absent.beam") key closure))))
+            (is (= false (ec.lang.functions/apply m :beam_provenance_matches? (list bad key closure))))
+            (is (= true (ec.lang.functions/apply m :beam_provenance_matches? (list good key closure))))
+            (is (= true (ec.lang.functions/apply m :beam_provenance_matches? (list listed key closure))))
+            (is (= false (ec.lang.functions/apply m :beam_provenance_matches? (list good "wrong-compiler" closure))))
+            (is (= false (ec.lang.functions/apply m :beam_provenance_matches? (list (Path/join dir "absent.beam") key closure))))
             ; A digest-valid v2 entry reproduces the poisoned SDK cache.
             (File/mkdir_p! entry)
             (File/cp! bad (Path/join entry (beam-name mod)))
             (File/write! (Path/join entry "manifest.term")
               (ec.data.bytes/term-encode {:version 2 :modules (list mod)
                 :digests {mod (crypto/hash :sha256 (File/read! bad))}}))
-            (is (= :miss (ec.runtime.invoke/apply m :fetch (list key closure out))))
+            (is (= :miss (ec.lang.functions/apply m :fetch (list key closure out))))
             (is (not (File/exists? (Path/join out (beam-name mod)))))
-            (ec.runtime.invoke/apply m :store (list key closure (Path/dirname good) (list mod)))
-            (is (= :ok (elem (ec.runtime.invoke/apply m :fetch (list key closure out)) 0)))
+            (ec.lang.functions/apply m :store (list key closure (Path/dirname good) (list mod)))
+            (is (= :ok (elem (ec.lang.functions/apply m :fetch (list key closure out)) 0)))
             (is (= (File/read! good) (File/read! (Path/join out (beam-name mod)))))
             ; A stale publisher cannot replace the healed entry.
-            (ec.runtime.invoke/apply m :store (list key closure (Path/dirname bad) (list mod)))
-            (is (= true (ec.runtime.invoke/apply m :beam_provenance_matches?
+            (ec.lang.functions/apply m :store (list key closure (Path/dirname bad) (list mod)))
+            (is (= true (ec.lang.functions/apply m :beam_provenance_matches?
                         (list (Path/join entry (beam-name mod)) key closure)))))
           (finally
             (code/purge mod) (code/delete mod) (File/rm_rf! dir)))))))
@@ -905,8 +905,8 @@
         path (str (System/tmp_dir!) "/precompiled-read-" (System/unique_integer (list :positive)))]
     (try
       (File/write! path "abc")
-      (is (= "abc" (ec.runtime.invoke/apply m :read_precompiled_bytes! (list path 3))))
-      (is (= :refused (try (ec.runtime.invoke/apply m :read_precompiled_bytes! (list path 2))
+      (is (= "abc" (ec.lang.functions/apply m :read_precompiled_bytes! (list path 3))))
+      (is (= :refused (try (ec.lang.functions/apply m :read_precompiled_bytes! (list path 2))
                            (catch _ :refused))))
       (finally (File/rm path)))))
 
@@ -920,11 +920,11 @@
             good (emitted-provenance-fixture! (Path/join dir "good") source)
             out (Path/join dir "out")]
         (try
-          (ec.runtime.invoke/apply m :store (list key context (Path/dirname good) (list mod) source))
-          (is (= :ok (elem (ec.runtime.invoke/apply m :fetch (list key context out source)) 0)))
-          (is (= :miss (ec.runtime.invoke/apply m :fetch (list key context out "wrong-source"))))
-          (is (= :miss (ec.runtime.invoke/apply m :fetch (list key context out))))
-          (is (= :miss (ec.runtime.invoke/apply m :fetch (list key "other-realm" out source))))
+          (ec.lang.functions/apply m :store (list key context (Path/dirname good) (list mod) source))
+          (is (= :ok (elem (ec.lang.functions/apply m :fetch (list key context out source)) 0)))
+          (is (= :miss (ec.lang.functions/apply m :fetch (list key context out "wrong-source"))))
+          (is (= :miss (ec.lang.functions/apply m :fetch (list key context out))))
+          (is (= :miss (ec.lang.functions/apply m :fetch (list key "other-realm" out source))))
           (is (= (File/read! good) (File/read! (Path/join out (beam-name mod)))))
           (finally (File/rm_rf! dir)))))))
 
@@ -942,7 +942,7 @@
                   (fn [suffix]
                     (list suffix
                           (not (empty? (Path/wildcard (Path/join dir (str "**/*" suffix)))))
-                          (ec.runtime.invoke/apply probe :any_wildcard_suffix? (list dir suffix))))))]
+                          (ec.lang.functions/apply probe :any_wildcard_suffix? (list dir suffix))))))]
    (try
     (mk "empty/deeper")
     (is (every? (fn [c] (= (nth c 1) (nth c 2))) (cases)) "empty tree")
@@ -955,5 +955,5 @@
     (File/ln_s! (Path/join dir "a") (Path/join dir "link"))
     (touch "deep/1/2/3/4/f.bl")
     (is (every? (fn [c] (= (nth c 1) (nth c 2))) (cases)) (pr-str (cases)))
-    (is (= false (ec.runtime.invoke/apply probe :any_wildcard_suffix? (list (Path/join dir "absent") ".bl"))))
+    (is (= false (ec.lang.functions/apply probe :any_wildcard_suffix? (list (Path/join dir "absent") ".bl"))))
     (finally (File/rm_rf! dir)))))

@@ -4,10 +4,10 @@
            [reload.state :as state]))
 
 (defn- await [pred]
- (let [until (+ (ec.core.time/monotonic-time :millisecond) 10000)]
+ (let [until (+ (ec.lang.time/monotonic-time :millisecond) 10000)]
   (loop []
    (cond (pred) true
-         (> (ec.core.time/monotonic-time :millisecond) until) false
+         (> (ec.lang.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (defn- opts [table] {:table table :limit 1 :max-pending 4})
@@ -265,7 +265,7 @@
                      (let [slot (prepare-slot server stage
                                   (fn [[event _]] (when (= :run event) (swap! runs inc))))
                            prepared (:prepared slot)]
-                      (ec.runtime.invoke/apply PROBE :handoff_code!
+                      (ec.lang.functions/apply PROBE :handoff_code!
                         (list (:lease (BeamLisp.Env/execution_registration_state (:source prepared)))
                               (:lease (BeamLisp.Env/execution_registration_state (:accepted prepared)))
                           (assoc (:request slot) :observer parent :fault-stage stage))))))]
@@ -322,8 +322,8 @@
        parent (ec.runtime.process/self) calls (atom 0)
        receiver (spawn (fn []
                    (receive [:accept prepared]
-                    (ec.runtime.invoke/apply PROBE :accept_execution_handoff!
-                      (list prepared {:owner parent :deadline-ms (+ 10000 (ec.core.time/monotonic-time :millisecond))
+                    (ec.lang.functions/apply PROBE :accept_execution_handoff!
+                      (list prepared {:owner parent :deadline-ms (+ 10000 (ec.lang.time/monotonic-time :millisecond))
                                       :observer parent :fault-stage :before-source-delete})))))
        monitor (Process/monitor receiver)
        source (callback/register! (fn [] (swap! calls inc)))
@@ -365,7 +365,7 @@
    (reset! closer (spawn (fn []
                           ;; Test observer address only; it grants no custody.
                           (Process/put :close-fault-observer parent)
-                          (ec.runtime.invoke/apply PROBE :close_execution_registration! (list source)))))
+                          (ec.lang.functions/apply PROBE :close_execution_registration! (list source)))))
    (let [pid @closer monitor (Process/monitor pid)]
     (is (fault-reached :after-close-consume))
     (is (receive [:DOWN seen :process stopped _] :when (and (= seen monitor) (= stopped pid)) true

@@ -1,5 +1,5 @@
 (ns continuity.studio
-  (:require [ui.components :as p] [ui.patterns.review :as review] [ui.patterns.experiment :as experiment]))
+  (:require [ui.components :as p] [enchant.review :as review] [enchant.experiment :as experiment]))
 
 (def flat-price "(defn price [cents] 1500)")
 (def surcharge "(defn price [cents] (+ cents 300))")

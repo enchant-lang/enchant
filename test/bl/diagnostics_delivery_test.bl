@@ -70,11 +70,11 @@
         safe (otp/redact-report raw config)]
     (is (not @called))
     (is (not (String/contains? (pr-str safe) "secret")))
-    (is (= :diagnostics.otp/report-observed (:diagnostics/event (ec.core.tuple/element-at-1 2 (:msg safe)))))
+    (is (= :diagnostics.otp/report-observed (:diagnostics/event (ec.lang.collections.tuple/element-at-1 2 (:msg safe)))))
     (let [trusted (otp/redact-report
                     {:msg (tuple :report {:diagnostics/event :example/done :example/count 4 :body "secret"})
                      :meta {:bl_diagnostics_token token :secret "secret"}} config)
-          record (ec.core.tuple/element-at-1 2 (:msg trusted))
+          record (ec.lang.collections.tuple/element-at-1 2 (:msg trusted))
           line (otp/format-record record (:events config))]
       (is (= 4 (:example/count record)))
       (is (not (String/contains? line "secret")))

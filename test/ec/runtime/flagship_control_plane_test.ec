@@ -1,11 +1,11 @@
 (ns test.ec.runtime.flagship-control-plane-test
-  (:require [ec.concurrent.distribution           :as dist]
+  (:require [ec.runtime.concurrent.distribution           :as dist]
             [ec.compute.gpu.diff       :as gdiff]
             [ec.compute.gpu.sidecar    :as sc]
             [ec.compute.simd           :as simd]
-            [ec.display.gpu-dom     :as gdom]
-            [ec.display.train-board :as tb]
-            [ec.dev.test]))
+            [ui.render.web.gpu.dom     :as gdom]
+            [enchant.dashboard.training :as tb]
+            [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; PHASE C — GRAND FLAGSHIP END-TO-END SHOWCASE:
@@ -20,9 +20,9 @@
 ;;                   RPC (`ec.rpc/serve-bin!`) updating live VRAM mirrors
 ;;     3. Pillar II  (`ec.compute.gpu.diff` F34+F37): Real 2-layer ReLU MLP (XOR, MSE<0.01)
 ;;                   + Vulkan 1.1+ `OpGroupNonUniformFAdd` warp-shuffle regressor
-;;     4. Pillar V   (`ec.concurrent.distribution` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
+;;     4. Pillar V   (`ec.runtime.concurrent.distribution` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
 ;;                   3-shard TCP 2PC federated GPU learning + 32-event HLC DAG
-;;     5. Pillar III (`ec.display.gpu-dom` + `ec.display.train-board` F24+F35): Live
+;;     5. Pillar III (`ui.render.web.gpu.dom` + `enchant.dashboard.training` F24+F35): Live
 ;;                   `io_uring` SSR + `OpAtomicIAdd` HTML patches + validated
 ;;                   `/putback` steering (422/200) + `/as-of/:tx` time-travel!
 ;; ============================================================================
@@ -30,7 +30,7 @@
 (defn- approx= [a b eps]
   (< (if (< (- a b) 0.0) (- b a) (- a b)) eps))
 
-(let [t-all (ec.core.time/monotonic :nanosecond)
+(let [t-all (ec.lang.time/monotonic :nanosecond)
 
       ;; ----------------------------------------------------------------------
       ;; STAGE 1 (Pillar I): 256-bit AVX2 Feature Preprocessing (16,384 pts)
@@ -92,22 +92,22 @@
           tb-ok    (tb/steer-lr! tboard 0.22)
           tb-s2    (tb/step-epochs! tboard 30)
           tb-past  (tb/checkpoint-as-of tboard 1)
-          wall-ms  (/ (- (ec.core.time/monotonic :nanosecond) t-all) 1000000.0)]
+          wall-ms  (/ (- (ec.lang.time/monotonic :nanosecond) t-all) 1000000.0)]
 
       ;; Assertions across ALL 5 Pillars!
-      (ec.dev.test/assert-eq! "Pillar I: AVX2 JIT active" (:avx2? norm-k) true)
-      (ec.dev.test/assert-eq! "Pillar I: fused run-sum! == buf sum" (approx= (:sum sum-res) (simd/sum out-buf) 0.5) true)
-      (ec.dev.test/assert-eq! "Pillar IV: F39 uring binary RPC exact (10*2.5+1=26)"
+      (ec.dev.check.test/assert-eq! "Pillar I: AVX2 JIT active" (:avx2? norm-k) true)
+      (ec.dev.check.test/assert-eq! "Pillar I: fused run-sum! == buf sum" (approx= (:sum sum-res) (simd/sum out-buf) 0.5) true)
+      (ec.dev.check.test/assert-eq! "Pillar IV: F39 uring binary RPC exact (10*2.5+1=26)"
                      [(:ok rpc-rep) (approx= (:val rpc-rep) 26.0 0.01)] [true true])
-      (ec.dev.test/assert-eq! "Pillar II: F34 2-Layer ReLU MLP solved XOR (MSE < 0.01)" (< (:mse mlp-res) 0.01) true)
-      (ec.dev.test/assert-eq! "Pillar II: F37 warp-shuffle learned w0 ~2.0" (approx= (nth (:weights sg-res) 0) 2.0 0.05) true)
-      (ec.dev.test/assert-eq! "Pillar V: F36 MPK-sealed federated scale ~3.0" (approx= (:scale fed-res) 3.0 0.04) true)
-      (ec.dev.test/assert-eq! "federated shard rings match the device's sealed DMA capability"
+      (ec.dev.check.test/assert-eq! "Pillar II: F34 2-Layer ReLU MLP solved XOR (MSE < 0.01)" (< (:mse mlp-res) 0.01) true)
+      (ec.dev.check.test/assert-eq! "Pillar II: F37 warp-shuffle learned w0 ~2.0" (approx= (nth (:weights sg-res) 0) 2.0 0.05) true)
+      (ec.dev.check.test/assert-eq! "Pillar V: F36 MPK-sealed federated scale ~3.0" (approx= (:scale fed-res) 3.0 0.04) true)
+      (ec.dev.check.test/assert-eq! "federated shard rings match the device's sealed DMA capability"
                      [(count (:mpk-rings fed-res)) (:mpk-isolated? fed-res)]
                      (if (:mpk-dma? (ec.compute.gpu/info)) [(count fed-ds) true] [0 false]))
-      (ec.dev.test/assert-eq! "Pillar III: GPU live-dom delta + 422 putback guard"
+      (ec.dev.check.test/assert-eq! "Pillar III: GPU live-dom delta + 422 putback guard"
                      [(:status dom-d) (:status dom-rej)] [200 422])
-      (ec.dev.test/assert-eq! "Pillar III: train-board converged & time-travel tx=1 epoch=0"
+      (ec.dev.check.test/assert-eq! "Pillar III: train-board converged & time-travel tx=1 epoch=0"
                      [(approx= (:scale tb-s2) 3.0 0.02) (:epoch tb-past) (:status tb-ok)]
                      [true 0 200])
 

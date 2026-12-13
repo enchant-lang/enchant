@@ -94,9 +94,9 @@
                   body (ec.data.bytes/from-iolist
                          (to-list (mapv (fn [p] (:body (get p 1))) all)))]
               (mapv (fn [trip]
-                      (emit (ec.core.tuple/element-at-1 1 trip)
-                            (ec.core.tuple/element-at-1 2 trip)
-                            (ec.core.tuple/element-at-1 3 trip)))
+                      (emit (ec.lang.collections.tuple/element-at-1 1 trip)
+                            (ec.lang.collections.tuple/element-at-1 2 trip)
+                            (ec.lang.collections.tuple/element-at-1 3 trip)))
                     (into [] (datom.vector/vec-knn-all
                                (to-list ids) body dim k threshold))))))))))
 
@@ -114,7 +114,7 @@
                        (datom.db/attr-datoms db attr))
             close? (fn [x y]
                      (if (and (number? x) (number? y))
-                       (<= (ec.core.number/abs (- x y)) tol)
+                       (<= (ec.lang.numbers/abs (- x y)) tol)
                        (= x y)))]
         (reduce (fn [acc ra]
                   (reduce (fn [a2 rb]
@@ -206,10 +206,10 @@
   (let [existing (ec.runtime.process/lookup INDEX-STORE)]
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
-                                 (to-list [(ec.core.tuple/from-list (to-list [:name INDEX-STORE]))]))]
-        (if (= :ok (ec.core.tuple/element-at-1 1 started))
-          (ec.core.tuple/element-at-1 2 started)
-          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
+                                 (to-list [(ec.lang.collections.tuple/from-list (to-list [:name INDEX-STORE]))]))]
+        (if (= :ok (ec.lang.collections.tuple/element-at-1 1 started))
+          (ec.lang.collections.tuple/element-at-1 2 started)
+          (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 started))))
       existing)))
 
 (defn- fold-delta
@@ -285,8 +285,8 @@
         ratio (get-in cfg [:rebuild :tombstone-ratio])]
     (if (some? ratio)
       (let [stats (v/hnsw-stats (get built :index))
-            live-n (max 1 (ec.core.tuple/element-at-1 1 stats))
-            tomb (ec.core.tuple/element-at-1 2 stats)]
+            live-n (max 1 (ec.lang.collections.tuple/element-at-1 1 stats))
+            tomb (ec.lang.collections.tuple/element-at-1 2 stats)]
         (if (> (/ tomb live-n) ratio)
           (hnsw-build db attr cfg (get built :builds) (get built :reads))
           built))
@@ -348,14 +348,14 @@
                         body (ec.data.bytes/from-iolist
                                (to-list (mapv (fn [p] (:body (get p 1))) all)))]
                     (mapv (fn [trip]
-                            (emit (ec.core.tuple/element-at-1 1 trip)
-                                  (ec.core.tuple/element-at-1 2 trip)
-                                  (ec.core.tuple/element-at-1 3 trip)))
+                            (emit (ec.lang.collections.tuple/element-at-1 1 trip)
+                                  (ec.lang.collections.tuple/element-at-1 2 trip)
+                                  (ec.lang.collections.tuple/element-at-1 3 trip)))
                           (into [] (v/vec-knn-all (to-list ids) body dim k threshold))))))))
         neighbours-of (fn [idx live src-e src-dv]
                         (let [hits (v/hnsw-search-packed idx (:body src-dv) (+ k 1))]
                           (reduce (fn [acc hit]
-                                    (let [e (ec.core.tuple/element-at-1 1 hit) s (ec.core.tuple/element-at-1 2 hit)]
+                                    (let [e (ec.lang.collections.tuple/element-at-1 1 hit) s (ec.lang.collections.tuple/element-at-1 2 hit)]
                                       (if (and (not (= e src-e)) (contains? live e)
                                                (>= s threshold) (< (count acc) k))
                                         (conj acc (emit src-e e s))

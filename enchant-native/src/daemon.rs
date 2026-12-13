@@ -74,7 +74,7 @@ impl Drop for ActiveDaemonGuard {
     }
 }
 
-const EMBEDDED_MCP_EC_NS: &str = include_str!("../../src/ec/dev/repl/mcp.ec");
+const EMBEDDED_MCP_EC_NS: &str = include_str!("../../src/ec/dev/live/repl/mcp.ec");
 
 fn val_to_str(v: &Value) -> String {
     if let Some(s) = v.as_str_owned() {
@@ -142,7 +142,7 @@ fn boot_mcp_repl(repo_root: &Path) -> Result<ReplState, String> {
     if let Some(env_bl) = crate::discover_env_bl(repo_root) {
         crate::apply_env_bl(&mut st.rt, &env_bl);
     }
-    st.rt.eval_source(include_bytes!("../../src/ec/dev/repl/remote.ec"))?;
+    st.rt.eval_source(include_bytes!("../../src/ec/dev/live/repl/remote.ec"))?;
     let (res, _, _) = st.eval_code(EMBEDDED_MCP_EC_NS, None);
     res.map_err(|e| format!("boot ec MCP helper namespace failed: {}", e))?;
     st.rt.set_current_ns("user".to_string());
@@ -578,7 +578,7 @@ impl DaemonState {
             }
             let (_, ref mut repl) = slot.as_mut().unwrap();
             if let Some(p) = port {
-                let request = format!("(ec.dev.repl.remote/request \"127.0.0.1\" {} {})",
+                let request = format!("(ec.dev.live.repl.remote/request \"127.0.0.1\" {} {})",
                                       p, pr_str_val(&Value::string(code)));
                 let result = repl.rt.eval_source(request.as_bytes());
                 let (ok, key, value) = match result {
@@ -1333,7 +1333,7 @@ pub fn run_pure_enchant_entry(
 
 /// Entrypoint for `ec mcp [--index PATH] [--root DIR] [--self-test] [--legacy]`.
 /// Serves the pure-Enchant stateful project-realm MCP JSON-RPC 2.0 server over stdio
-/// (`src/ec/dev/mcp/server.ec`), with `--legacy` fallback to the static Rust MCP loop.
+/// (`src/ec/dev/tools/mcp/server.ec`), with `--legacy` fallback to the static Rust MCP loop.
 pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     let mut index_path: Option<PathBuf> = None;
     let mut root = default_root.to_path_buf();
@@ -1359,32 +1359,32 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     if self_test {
         run_mcp_stdio_self_test(&root)?;
         let core_p = crate::discover_core_bl(None);
-        if root.join("src/ec/dev/mcp/server.ec").is_file() {
+        if root.join("src/ec/dev/tools/mcp/server.ec").is_file() {
             let check_code = format!(
-                "(require [ec.dev.mcp.server :as mcp])
+                "(require [ec.dev.tools.mcp.server :as mcp])
                  (let [s (mcp/new-server {:?} {{:socket \"/tmp/ec-mcp-selftest-none.sock\"}})
-                       ir (ec.data.json/decode (mcp/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{{\\\"protocolVersion\\\":\\\"2024-11-05\\\"}}}}\"))]
+                       ir (ec.data.codec.json/decode (mcp/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{{\\\"protocolVersion\\\":\\\"2024-11-05\\\"}}}}\"))]
                    (when-not (ec.str/contains? (get (get ir \"result\") \"instructions\") \"enchant_repl_eval\")
                      (throw \"pure-Enchant MCP missing REPL-first instructions\")))",
                 root.to_string_lossy()
             );
             run_pure_enchant_entry(&root, &core_p, &[], &check_code)?;
-            println!("[ec mcp --self-test] pure-Enchant stateful realm MCP (ec.dev.mcp.server) verified!");
+            println!("[ec mcp --self-test] pure-Enchant stateful realm MCP (ec.dev.tools.mcp.server) verified!");
         }
         return Ok(());
     }
 
     if !legacy {
         let core_p = crate::discover_core_bl(None);
-        let has_ec_mcp = root.join("src/ec/dev/mcp/server.ec").is_file()
+        let has_ec_mcp = root.join("src/ec/dev/tools/mcp/server.ec").is_file()
             || core_p
                 .parent()
                 .and_then(|p| p.parent())
-                .map(|p| p.join("../src/ec/dev/mcp/server.ec").is_file())
+                .map(|p| p.join("../src/ec/dev/tools/mcp/server.ec").is_file())
                 .unwrap_or(false);
         if has_ec_mcp {
             let boot_code = format!(
-                "(require [ec.dev.mcp.server :as mcp]) (mcp/serve-stdio! {:?})",
+                "(require [ec.dev.tools.mcp.server :as mcp]) (mcp/serve-stdio! {:?})",
                 root.to_string_lossy()
             );
             return run_pure_enchant_entry(&root, &core_p, &[], &boot_code);

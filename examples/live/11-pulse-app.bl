@@ -7,7 +7,7 @@
 ; ONE small app that exercises the WHOLE stack we built, so you can see how
 ; the backend and the frontend are the same program:
 ;
-;   • BRAND        a theme installed as a VALUE (ui.token) — Pulse purple
+;   • BRAND        a theme installed as a VALUE (ui.design.tokens) — Pulse purple
 ;   • DESIGN       the page is built from the accessible component vocabulary
 ;                  (ui.controls): cards, headings, fields, buttons, badges
 ;   • SHARED WORLD durable team check-ins live in a datom database (the facts)
@@ -27,7 +27,7 @@
 ; database. That is the whole idea.
 
 (ns example.live.pulse
-  (:require [ui.controls :as ui] [ui.box :as b] [ui.token :as s] [live.hiccup :as h]
+  (:require [ui.controls :as ui] [ui.layout :as b] [ui.design.tokens :as s] [live.hiccup :as h]
             [live.socket :as sock] [datom]))
 
 ;; ════════════════════════════════════════════════════════════════════

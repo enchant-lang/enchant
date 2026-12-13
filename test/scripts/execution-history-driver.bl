@@ -32,8 +32,8 @@
      (let [available (Enum/flat_map (BeamLisp.TestRT/test_namespaces)
                        (fn [ns]
                         (Enum/map (BeamLisp.TestRT/registered_tests ns)
-                         (fn [pair] {:namespace ns :test (ec.core.tuple/element-at-1 1 pair)
-                                     :body (ec.core.tuple/element-at-1 2 pair)}))))
+                         (fn [pair] {:namespace ns :test (ec.lang.collections.tuple/element-at-1 1 pair)
+                                     :body (ec.lang.collections.tuple/element-at-1 2 pair)}))))
            selected (Enum/map (:selectors request)
                        (fn [selector]
                         (let [found (Enum/filter available
@@ -75,7 +75,7 @@
           (throw (ex-info "Historical child selected another runtime root" {})))
       packaged (BeamLisp.Bootstrap/packaged_keys!)
       key (BeamLisp.AOTCache/current_compiler_key)
-      _ (when-not (= key (ec.core.tuple/element-at-1 1 packaged))
+      _ (when-not (= key (ec.lang.collections.tuple/element-at-1 1 packaged))
           (throw (ex-info "Historical child selected a mixed compiler floor" {})))
       solver (BeamLisp.Z3Port/resolve_exe)
       image {:priv-root actual-root :compiler-key key

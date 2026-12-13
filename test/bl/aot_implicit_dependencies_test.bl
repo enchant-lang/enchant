@@ -50,7 +50,7 @@
      (BeamLisp.Loader/with_ambient_dirs (list source)
       (fn []
        (doseq [file [provider macro consumer cycle-a cycle-b]]
-        (ec.runtime.invoke/apply probe :compile_file (list file (list (tuple :output_dir out)))))))))
+        (ec.lang.functions/apply probe :compile_file (list file (list (tuple :output_dir out)))))))))
    (let [chunks (beam_lib/chunks (String/to_charlist (str out "/Elixir.BeamLisp.Ns.Implicit.Consumer.beam"))
                                 (list :attributes))
          attrs (Keyword/get (elem (elem chunks 1) 1) :attributes)
@@ -129,7 +129,7 @@
      (doseq [[file module] [["aot.bl" probe] ["aot_cache.bl" cache]]]
       (BeamLisp.AOT/compile_host_file (str (BeamLisp/cwd) "/priv/host/" file)
        (list (tuple :module module) (tuple :output_dir root) (tuple :load? true))))))
-   (let [entry (ec.runtime.invoke/apply cache :entry_dir (list key source))
+   (let [entry (ec.lang.functions/apply cache :entry_dir (list key source))
          name (str (Atom/to_string mod) ".beam")
          out (str root "/out")
          clauses (list
@@ -148,22 +148,22 @@
       (File/write! (str entry "/manifest.term")
        (ec.data.bytes/term-encode {:version 2 :modules (list mod)
                               :digests {mod (crypto/hash :sha256 bytes)}}))
-      (is (= false (ec.runtime.invoke/apply cache :beam_provenance_matches? (list path key source))))
-      (is (= :miss (ec.runtime.invoke/apply cache :fetch (list key source out))))
+      (is (= false (ec.lang.functions/apply cache :beam_provenance_matches? (list path key source))))
+      (is (= :miss (ec.lang.functions/apply cache :fetch (list key source out))))
       (code/purge mod) (code/delete mod)
       (code/load_binary mod (ec.data.bytes/to-list path) bytes)
-      (is (nil? (ec.runtime.invoke/apply probe :beam_provenance (list mod))))))
+      (is (nil? (ec.lang.functions/apply probe :beam_provenance (list mod))))))
     (let [attrs (conj base (tuple :bl_aot_replay_version 1))
           compiled (BeamLisp.Emit/compile_descriptor
             (BeamLisp.Emit/descriptor_for mod clauses attrs {:file "current-emitter.bl"}))
           good (str root "/good") path (str good "/" name)]
      (File/mkdir_p! good) (File/write! path (elem compiled 1))
-     (ec.runtime.invoke/apply cache :store (list key source good (list mod)))
-     (is (= :ok (elem (ec.runtime.invoke/apply cache :fetch (list key source out)) 0)))
+     (ec.lang.functions/apply cache :store (list key source good (list mod)))
+     (is (= :ok (elem (ec.lang.functions/apply cache :fetch (list key source out)) 0)))
      (is (= (File/read! path) (File/read! (str out "/" name))))
      (code/purge mod) (code/delete mod)
      (code/load_binary mod (ec.data.bytes/to-list path) (elem compiled 1))
-     (is (= (tuple source key) (ec.runtime.invoke/apply probe :beam_provenance (list mod))))))
+     (is (= (tuple source key) (ec.lang.functions/apply probe :beam_provenance (list mod))))))
    (finally
     (if (nil? previous) (System/delete_env "BEAM_LISP_AOT_CACHE_DIR")
                        (System/put_env "BEAM_LISP_AOT_CACHE_DIR" previous))

@@ -13,7 +13,7 @@
 (defn owner-pid
   "This OS process's pid, as a string."
   []
-  (rel/text (ec.runtime.invoke/apply :os :getpid (list))))
+  (rel/text (ec.lang.functions/apply :os :getpid (list))))
 
 (defn read-claim
   "The claim at `dir` as `{:pid :at :bin :token?}`, or nil when there is none (or it is

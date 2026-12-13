@@ -105,7 +105,7 @@
 (defn- settle!
   "Wait for queued publications; nothing to wait for while they are synchronous."
   []
-  (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :await_realm_unit_publications 1)
+  (when (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :await_realm_unit_publications 1)
     (BeamLisp.AOT/await_realm_unit_publications 120000)))
 
 (defn- with-publisher-held

@@ -39,23 +39,23 @@
 
 ;; ── small readers ───────────────────────────────────────────────────────────
 
-(defn- os-pid [] (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
+(defn- os-pid [] (ec.data.codec/digits-to-integer (ec.lang.functions/apply :os :getpid (list))))
 
-(defn- now [] (ec.core.time/system-time :second))
+(defn- now [] (ec.lang.time/system-time :second))
 
 (defn- boot-time
   "Wall seconds at which the kernel booted (/proc/stat btime), or nil."
   []
   (let [s (try (File/read! "/proc/stat") (catch e nil))]
-    (if (ec.core.type/binary? s)
+    (if (ec.lang.types/binary? s)
       (let [v (registry/capture s "btime (\\d+)")]
-        (if v (ec.data.convert/parse-integer v) nil))
+        (if v (ec.data.codec/parse-integer v) nil))
       nil)))
 
 (defn- cmdline [pid]
   (let [s (try (File/read! (str "/proc/" pid "/cmdline")) (catch e nil))]
-    (if (ec.core.type/binary? s)
-      (ec.runtime.invoke/apply :binary :replace (list s (ec.data.bytes/from-iolist (list 0)) " " (to-list [:global])))
+    (if (ec.lang.types/binary? s)
+      (ec.lang.functions/apply :binary :replace (list s (ec.data.bytes/from-iolist (list 0)) " " (to-list [:global])))
       "")))
 
 (defn- build-of-pid
@@ -74,8 +74,8 @@
 
 (defn- started-of [pid ticks]
   (let [bt (boot-time)]
-    (if (and bt (ec.core.type/integer? ticks) (> ticks 0))
-      (+ bt (ec.core.number/quot ticks 100))
+    (if (and bt (ec.lang.types/integer? ticks) (> ticks 0))
+      (+ bt (ec.lang.numbers/quot ticks 100))
       nil)))
 
 ;; ── sources ─────────────────────────────────────────────────────────────────
@@ -87,7 +87,7 @@
     (if (not (contains? rd :ok))
       (to-list [])
       (let [dir (:ok rd)
-            lr (ec.runtime.invoke/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
+            lr (ec.lang.functions/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
         (if (= :ok (elem lr 0))
           (to-list
             (keep (fn [nm]
@@ -138,7 +138,7 @@
 (defn- adopt-into
   "`rows` plus a row for `pid` unless one exists; returns the rows."
   [rows pid make]
-  (cond (not (ec.core.type/integer? pid)) rows
+  (cond (not (ec.lang.types/integer? pid)) rows
         (some? (by-pid rows pid)) rows
         (not (registry/live? {:pid pid :ticks nil})) rows
         :else (to-list (concat rows (list (make))))))
@@ -314,10 +314,10 @@
   (loop [t ms]
     (cond (not (registry/live? row)) true
           (<= t 0) false
-          :else (do (ec.runtime.invoke/apply :timer :sleep (list 100)) (recur (- t 100))))))
+          :else (do (ec.lang.functions/apply :timer :sleep (list 100)) (recur (- t 100))))))
 
 (defn- signal! [pid sig]
-  (ec.runtime.invoke/apply :os :cmd (list (ec.data.bytes/to-list (str "kill -" sig " " pid)))))
+  (ec.lang.functions/apply :os :cmd (list (ec.data.bytes/to-list (str "kill -" sig " " pid)))))
 
 (defn- may-signal?
   "A record carries start ticks, which prove the pid is still the VM that wrote

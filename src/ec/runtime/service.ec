@@ -1,5 +1,5 @@
 (ns ^:native ec.runtime.service
-  (:require [ec.data.history :as img] [ec.data.history.owner :as owner] [ec.dev.realm.revision :as rev] [ec.concurrent.cluster.trace :as causal] [ec.data.lens :as lens]))
+  (:require [ec.data.history :as img] [ec.data.history.owner :as owner] [ec.dev.live.realm.revision :as rev] [ec.runtime.cluster.trace :as causal] [ec.data.lens :as lens]))
 
 (defn- own-image [image]
   {:writer (owner/start! image) :bindings (atom {})})
@@ -95,7 +95,7 @@
             (and change (not= inputs (data-basis im name (:keys change))))
             [nil {:ok false :error :stale-data}]
             :else
-            (let [started (ec.core.time/mono :nanosecond)
+            (let [started (ec.lang.time/mono :nanosecond)
                   evidence (when before (migration-check f opts (:state before)))
                   state (cond
                           rebuild (fold-receipts f name (:entry rebuild) prepared
@@ -116,7 +116,7 @@
                                            (img/current-world im))]
                   (when (and (seq open-clients) (not (and (contains? exports 'decode) (contains? exports 'encode))))
                     (throw "open client protocol requires decode and encode"))))
-              (let [elapsed (- (ec.core.time/mono :nanosecond) started)
+              (let [elapsed (- (ec.lang.time/mono :nanosecond) started)
                     receipt (assoc receipt :migration-ns elapsed)]
                 (when (> elapsed (* 1000000 (get opts :migration-budget-ms 250)))
                   (throw "migration exceeded owner time budget"))

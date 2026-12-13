@@ -17,15 +17,15 @@
 (defn- writes-covered? [c committed]
   (let [through (or (:through c) (:basis c)) d (:definition c)
         attrs (conj (mapv first (:tuple d)) (:attr d))]
-    (and (ec.core.type/integer? through) (<= 0 through)
+    (and (ec.lang.types/integer? through) (<= 0 through)
          (every? (fn [a] (let [t (get committed a through)]
-                           (and (ec.core.type/integer? t) (<= 0 t through)))) attrs))))
+                           (and (ec.lang.types/integer? t) (<= 0 t through)))) attrs))))
 
 (defn derived-complete? [s sch attr basis]
   (let [c (certificate s attr)]
     (and (= :complete (:status c))
          (= (definition sch attr) (:definition c))
-         (ec.core.type/integer? (:basis c)) (<= (:basis c) basis)
+         (ec.lang.types/integer? (:basis c)) (<= (:basis c) basis)
          ;; A stale connection or bulk writer can change a component without
          ;; maintaining this tuple/index. Schema presence is not evidence of
          ;; maintenance: every source write must be covered by the checkpoint.

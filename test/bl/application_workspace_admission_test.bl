@@ -97,7 +97,7 @@
  (fixtures 1
   (fn [root rows marker]
    (let [source (first rows) module (BeamLisp.Emit/module_for (str (:namespace source)))
-         loaded (ec.runtime.invoke/loaded? module) before (BeamLisp.Env/capture)]
+         loaded (ec.lang.functions/loaded? module) before (BeamLisp.Env/capture)]
     (File/write! (:file source)
      (str "(ns " (:namespace source) " (:require [rt]))\n"
           "(defn value [x] (cond (rt/lazy? x) (vec x) :else x))\n"))
@@ -107,6 +107,6 @@
        (is (= :prepared-artifact-unit (:kind prepared)))
        (is (= :kernel-phase-world (get-in prepared [:phase-world :kind])))
        (is (seq (get-in (BeamLisp.AOT/compile_unit prepared) [:manifest :modules]))))))
-    (is (= loaded (ec.runtime.invoke/loaded? module)))
+    (is (= loaded (ec.lang.functions/loaded? module)))
     (is (= before (BeamLisp.Env/capture)))
     (is (not (File/exists? marker)))))))

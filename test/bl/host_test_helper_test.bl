@@ -18,21 +18,21 @@
       (code/delete shim)
       (testing "plain values pass through without coercion"
         (is (= :non_existing (code/which shim)))
-        (is (= (list 1 2) (ec.runtime.invoke/apply probe :realize (list (list 1 2)))))
-        (is (= 4 (ec.runtime.invoke/apply probe :realize (list 4))))
-        (is (nil? (ec.runtime.invoke/apply probe :realize (list nil))))
-        (is (ec.runtime.invoke/exported? probe :realize 1)))
+        (is (= (list 1 2) (ec.lang.functions/apply probe :realize (list (list 1 2)))))
+        (is (= 4 (ec.lang.functions/apply probe :realize (list 4))))
+        (is (nil? (ec.lang.functions/apply probe :realize (list nil))))
+        (is (ec.lang.functions/exported? probe :realize 1)))
       (testing "a native-backed lazy seq is realized once"
         (let [calls (atom 0)
               lazy (BeamLisp.LazySeq/new (fn [] (do (swap! calls inc) (list 1 2 3))))]
-          (is (= (list 1 2 3) (ec.runtime.invoke/apply probe :realize (list lazy))))
-          (is (= (list 1 2 3) (ec.runtime.invoke/apply probe :realize (list lazy))))
+          (is (= (list 1 2 3) (ec.lang.functions/apply probe :realize (list lazy))))
+          (is (= (list 1 2 3) (ec.lang.functions/apply probe :realize (list lazy))))
           (is (= 1 @calls))))
       (testing "an improper list ending in a lazy seq becomes a proper list"
         (let [tail (BeamLisp.LazySeq/new (fn [] (list 3 4)))
-              improper (ec.runtime.invoke/apply :lists :foldr
+              improper (ec.lang.functions/apply :lists :foldr
                          (list (fn [x acc] (cons x acc)) tail (list 1 2)))]
-          (is (= (list 1 2 3 4) (ec.runtime.invoke/apply probe :realize (list improper))))))
+          (is (= (list 1 2 3 4) (ec.lang.functions/apply probe :realize (list improper))))))
       (File/rm_rf! dir))))
 
 (run-tests)

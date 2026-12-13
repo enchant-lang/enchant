@@ -9,9 +9,9 @@
     (throw (ex-info "Invalid authenticator counter or digits" {})))
    (let [key (Base/decode32! secret (list (tuple :padding false) (tuple :case :mixed)))
          _ (when (< (ec.str/byte-size key) 20) (throw (ex-info "Authenticator secret is too short" {})))
-         bytes (ec.data.bytes/from-iolist (to-list (map #(ec.core.number/bit-and (ec.core.number/shift-right counter %) 255) [56 48 40 32 24 16 8 0])))
-         hash (crypto/mac :hmac :sha key bytes) offset (ec.core.number/bit-and (binary/at hash 19) 15)
-         truncated (ec.core.number/bit-and (binary/decode_unsigned (binary/part hash offset 4)) 2147483647)
+         bytes (ec.data.bytes/from-iolist (to-list (map #(ec.lang.numbers/bit-and (ec.lang.numbers/shift-right counter %) 255) [56 48 40 32 24 16 8 0])))
+         hash (crypto/mac :hmac :sha key bytes) offset (ec.lang.numbers/bit-and (binary/at hash 19) 15)
+         truncated (ec.lang.numbers/bit-and (binary/decode_unsigned (binary/part hash offset 4)) 2147483647)
          value (str (rem truncated (if (= digits 8) 100000000 1000000)))]
     (String/pad_leading value digits "0"))))
 (defn matching-counter

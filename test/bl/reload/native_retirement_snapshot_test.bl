@@ -10,7 +10,7 @@
   (try
    (is (= {:status :waiting :reason :executing-code} (g/retire! a)))
    (is (nil? (g/native-retirement-outcome a)))
-   (is (every? ec.runtime.invoke/loaded? (:modules a)))
+   (is (every? ec.lang.functions/loaded? (:modules a)))
    (is (= :unattested-retirement-outcome
           (kind #(g/retire! (assoc a :state (atom @(:state a)))))))
    (is (nil? (g/native-retirement-outcome a)))
@@ -18,7 +18,7 @@
    (BeamLisp.Env/release_code! lease) (reset! released true)
    (is (= :retired (:status (g/retire! a))))
    (is (= :complete (:phase (g/native-retirement-outcome a))))
-   (is (every? #(not (ec.runtime.invoke/loaded? %)) (:modules a)))
+   (is (every? #(not (ec.lang.functions/loaded? %)) (:modules a)))
    (finally
     (when-not @released (BeamLisp.Env/release_code! lease))
     (g/retire! a)))))

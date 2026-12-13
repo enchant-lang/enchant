@@ -75,7 +75,82 @@ fn files(paths: &[String]) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+// Discovery groups need no empty source modules. Only declarations own definitions.
+fn module_guide(name: &str) -> &'static str {
+    match name {
+        "ec" => "Explore a running project and the standard library",
+        "ec.lang" => "Work with values, collections, time and conditions",
+        "ec.data" => "Encode data, store records and maintain incremental views",
+        "ec.io" => "Read files, connect to networks and use connected APIs",
+        "ec.runtime" => "Manage processes, concurrency, clusters and compilation",
+        "ec.compute" => "Run numerical workloads, models and GPU kernels",
+        "ec.dev" => "Build projects, change source, check code and inspect live programs",
+        "ec.dev.build" => "Run tasks and build packages, images and Nix targets",
+        "ec.dev.source" => "Parse, edit and migrate source with Smell",
+        "ec.dev.check" => "Test, simulate, benchmark and verify programs",
+        "ec.dev.live" => "Inspect and debug a running project realm",
+        "ec.dev.tools" => "Integrate with the CLI, agents and MCP",
+        "ui" => "Build applications with ui/button, ui/column and ui/run!",
+        "ui.controls" => "Add buttons, fields and individual controls",
+        "ui.components" => "Compose dialogs, tables and tabs",
+        "ui.forms" => "Edit and validate structured data",
+        "ui.layout" => "Arrange children into rows, columns and grids",
+        "ui.theme" => "Choose application colors and appearance",
+        "ui.patterns" => "Compose navigation, input and drag interactions",
+        "ui.catalog" => "Register components and explore their examples",
+        "ui.design" => "Customize color, tokens, motion and styles",
+        "ui.behavior" => "Describe control state and interaction",
+        "ui.render" => "Run desktop, terminal, Android and browser surfaces",
+        "datom" => "Query and transact with an immutable database",
+        "datom.wal" => "Open the independent bitemporal write-ahead log store",
+        "auth" => "Manage identities, sessions and access",
+        "formal" => "Use logical reasoning and solvers",
+        "enchant" => "Explore first-party tools and applications",
+        _ => "",
+    }
+}
+
+fn visibility(name: &str, file: &str) -> &'static str {
+    let root = name.split('.').next().unwrap_or("");
+    let path = Path::new(file);
+    let library = path.components().any(|c| c.as_os_str() == "priv")
+        || path.ends_with("src/ec/compat.ec")
+        || path.ends_with("src/ec/compat/pure.ec")
+        || path.ends_with("src/ec/runtime/android/host.ec")
+        || path.ends_with("src/ec/io/net/ssh.ec")
+        || path.ends_with("src/ec/dev/live/repl/mcp.ec");
+    if library && module_guide(root).is_empty() {
+        "compatibility"
+    } else if name
+        .split('.')
+        .any(|part| part == "internal" || part == "compat")
+    {
+        "internal"
+    } else if [
+        "ui.design",
+        "ui.behavior",
+        "ui.render",
+        "ui.catalog",
+        "ec.compute.backend",
+    ]
+    .iter()
+    .any(|p| name == *p || name.starts_with(&format!("{p}.")))
+    {
+        "advanced"
+    } else {
+        "public"
+    }
+}
+
 pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
+    let tree = kind == "modules" && rest.iter().any(|v| v == "--tree");
+    let all = kind == "modules" && rest.iter().any(|v| v == "--all");
+    let args: Vec<_> = rest
+        .iter()
+        .filter(|v| kind != "modules" || !matches!(v.as_str(), "--tree" | "--all"))
+        .cloned()
+        .collect();
+    let rest = args.as_slice();
     let mut paths = rest;
     let target = if let Some(first) = rest
         .first()
@@ -97,11 +172,30 @@ pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
             let mut libraries = BTreeSet::new();
             for sub in [
                 "src/ec",
+                "src/enchant",
                 "packages/datom/src",
                 "packages/ui/src",
                 "packages/auth/src",
             ] {
                 let dir = root.join(sub);
+                if dir.is_dir() {
+                    collect(&dir, &mut libraries, false)?;
+                }
+            }
+            // Explicit inventory includes the same compatibility tiers as the checkout.
+            let tiers: &[&str] = if all {
+                &[
+                    "priv/boot",
+                    "priv/std",
+                    "priv/lib",
+                    "priv/enchant",
+                    "priv/compat",
+                ]
+            } else {
+                &["priv/lib/formal"]
+            };
+            for tier in tiers {
+                let dir = root.join(tier);
                 if dir.is_dir() {
                     collect(&dir, &mut libraries, false)?;
                 }
@@ -142,6 +236,45 @@ pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
     }
     rows.sort();
     rows.dedup();
+    if kind == "modules" && !all {
+        let mut modules = std::collections::BTreeMap::new();
+        let depth = if target.is_empty() {
+            1
+        } else {
+            target.split('.').count() + 1
+        };
+        for (name, file, line, doc, _) in rows {
+            if matches!(visibility(&name, &file), "internal" | "compatibility") {
+                continue;
+            }
+            let count = name.split('.').count();
+            let start = depth.min(count);
+            for end in start..=if tree { count } else { start } {
+                let group = name.split('.').take(end).collect::<Vec<_>>().join(".");
+                let description = module_guide(&group);
+                let row = modules.entry(group.clone()).or_insert_with(|| {
+                    (
+                        group,
+                        String::new(),
+                        0,
+                        description.to_string(),
+                        String::new(),
+                    )
+                });
+                if end == count && row.1.is_empty() {
+                    row.1 = file.clone();
+                    row.2 = line;
+                    if description.is_empty() {
+                        row.3 = doc.clone();
+                    }
+                }
+            }
+        }
+        if !tree && modules.len() > 1 {
+            modules.remove(target);
+        }
+        rows = modules.into_values().collect();
+    }
     if kind == "doc" && rows.is_empty() {
         return Err(format!(
             "no indexed definition for {target} ({} unreadable files)",
@@ -153,12 +286,15 @@ pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
             .iter()
             .map(|(name, p, line, doc, source)| {
                 format!(
-                    r#"{{"name":{},"file":{},"line":{},"doc":{},"source":{}}}"#,
+                    r#"{{"name":{},"file":{},"line":{},"doc":{},"source":{},"owner":{},"visibility":{},"group":{}}}"#,
                     json(name),
                     json(p),
                     line,
                     json(doc),
-                    json(source)
+                    json(source),
+                    json(name.split('.').next().unwrap_or(name)),
+                    json(visibility(name, p)),
+                    p.is_empty()
                 )
             })
             .collect::<Vec<_>>()
@@ -172,6 +308,19 @@ pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
         );
     } else {
         for (name, p, line, doc, source) in rows {
+            if kind == "modules" && !all {
+                let indent = if tree {
+                    "  ".repeat(
+                        name.matches('.')
+                            .count()
+                            .saturating_sub(target.matches('.').count()),
+                    )
+                } else {
+                    String::new()
+                };
+                println!("{indent}{name:<26} {}", doc.lines().next().unwrap_or(""));
+                continue;
+            }
             println!("{name}  {p}:{line}");
             if !source.is_empty() {
                 println!("{source}")

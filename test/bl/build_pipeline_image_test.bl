@@ -16,7 +16,7 @@
                 (filter (fn [path] (File/regular? path)) (Path/wildcard (Path/join directory "*"))))))
 
 (defn- read-only? [path]
-  (= 0 (ec.core.number/bit-and (:mode (File/stat! path)) 146)))   ; no 0o222 bit
+  (= 0 (ec.lang.numbers/bit-and (:mode (File/stat! path)) 146)))   ; no 0o222 bit
 
 (deftest restored-units-feed-byte-identical-serial-and-parallel-images
   (let [scratch (Path/join (System/tmp_dir!) (str "build-image-" (System/unique_integer (list :positive))))

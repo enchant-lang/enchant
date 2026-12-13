@@ -2,14 +2,14 @@
 ;; 1. Loop-Invariant Proof-Carrying Tier-1 JIT
 ;; 2. Call-#1 Pre-JITted Standalone .ecimg + ec.runtime.compiler.jit/pre-jit-stats
 ;; 3. Egglog/Algebraic Fusion -> AVX2 SIMD Auto-Lowering (ec.compute.simd)
-;; 4. Dogfooded Pure-Enchant CLI (ec.dev.cli.entry) & Extensible ec.code.verify
-;; 5. DBSP Z-Set Incremental Workspace Verifier (ec.code.verify.incremental)
+;; 4. Dogfooded Pure-Enchant CLI (ec.dev.tools.cli.entry) & Extensible ec.dev.check.verify
+;; 5. DBSP Z-Set Incremental Workspace Verifier (ec.dev.check.verify.incremental)
 (ns test.ec.maximal-enchant
-  (:require [ec.code.verify :as verify]
+  (:require [ec.dev.check.verify :as verify]
             [ec.compute.simd :as simd]
-            [ec.code.verify.incremental :as incv]
-            [ec.dev.watch :as watch]
-            [ec.surface.targets :as tui]))
+            [ec.dev.check.verify.incremental :as incv]
+            [ec.dev.build.watch :as watch]
+            [ui.render.engine.surface.targets :as tui]))
 
 (defn assert-eq [label expected actual]
   (when (not= expected actual)
@@ -19,7 +19,7 @@
   (when-not v
     (throw (str "FAIL [" label "]: expected truthy, got " (pr-str v)))))
 
-;; 1. Pure-Enchant ec.code.verify/audit-source catches QTT linear buf, IEEE-754 NaN, and div-by-zero
+;; 1. Pure-Enchant ec.dev.check.verify/audit-source catches QTT linear buf, IEEE-754 NaN, and div-by-zero
 (let [bad-src "(ns demo.bad)
                (defn bad-buf []
                  (let [b (ec.buf/new 16)]
@@ -121,7 +121,7 @@
   (ec.compute.simd/free buf)
   (assert-true "symbolic AST auto-vectorizes to exact AVX2 sum" (< diff 1.0e-3)))
 
-;; 9. DBSP ec.dev.watch incremental filesystem scan + steady-state 0-reverify hit
+;; 9. DBSP ec.dev.build.watch incremental filesystem scan + steady-state 0-reverify hit
 (let [w0 (watch/new-watcher)
       w1 (watch/scan-and-verify w0 "examples/coreutils")
       _  (assert-true "watch scanned coreutils" (>= (:scanned w1) 2))
@@ -130,7 +130,7 @@
   (assert-eq "steady-state second pass reverified 0 (DBSP O(0) hit)" 0 (:reverified w2)))
 
 
-;; 10. Cluster A: Metadata-driven ^:pure / ^:total proof contracts via ec.code.verify/audit-source
+;; 10. Cluster A: Metadata-driven ^:pure / ^:total proof contracts via ec.dev.check.verify/audit-source
 (let [rep (verify/audit-source "contracts.ec"
             "(ns c)
              (defn ^:pure bad-p [a] (swap! a inc))

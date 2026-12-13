@@ -75,7 +75,7 @@
    (BeamLisp.Env/publish_binaries! (list before) "running-fixture")
    (File/write! path (elem after 1))
    (is (= {:ok {:hash "disk-hash" :key "disk-key"}} (seed/stamp path)))
-   (is (= 1 (ec.runtime.invoke/apply module :value (list))))
+   (is (= 1 (ec.lang.functions/apply module :value (list))))
    (is (= "running-fixture" (ec.data.bytes/from-iolist (code/which module))))
    (is (= false (erlang/check_old_code module)))
    (finally (BeamLisp.Env/retire_module! module) (File/rm_rf! out)))))

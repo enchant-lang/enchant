@@ -23,7 +23,7 @@
 
 (defn bytes [values] (ec.data.bytes/from-iolist (to-list values)))
 (defn starts? [value prefix]
- (and (ec.core.type/binary? value) (<= (ec.str/byte-size prefix) (ec.str/byte-size value))
+ (and (ec.lang.types/binary? value) (<= (ec.str/byte-size prefix) (ec.str/byte-size value))
       (= (ec.data.bytes/to-list prefix)
          (ec.data.bytes/to-list (ec.str/binary-part value 0 (ec.str/byte-size prefix))))))
 ;; Native storage can return a byte slice for a key built from UTF-8 text.
@@ -52,7 +52,7 @@
 (defn- checked-slot-in [raw depth]
  ;; Lanes come from the shared payload table (value-codec LANES), the same
  ;; declaration the writer encodes against. An undeclared lane refuses.
- (when-not (and (ec.core.type/binary? raw) (< 0 (ec.str/byte-size raw) 16777217) (< depth 64))
+ (when-not (and (ec.lang.types/binary? raw) (< 0 (ec.str/byte-size raw) 16777217) (< depth 64))
   (refuse! :offline-invalid-slot))
  (let [n (ec.str/byte-size raw) lane (byte-at raw 0) spec (get slot/LANES lane)]
   (case (:shape spec)
@@ -83,9 +83,9 @@
 (defn checked-datom [raw basis]
  (let [d (checked-slot raw)]
   (when-not (and (vector? d) (= 5 (count d))
-                (ec.core.type/integer? (get d 0)) (keyword? (get d 1))
-                (ec.core.type/integer? (get d 3)) (<= FIRST-TX (get d 3) basis)
-                (or (ec.core.compare/= true (get d 4)) (ec.core.compare/= false (get d 4))))
+                (ec.lang.types/integer? (get d 0)) (keyword? (get d 1))
+                (ec.lang.types/integer? (get d 3)) (<= FIRST-TX (get d 3) basis)
+                (or (ec.lang.compare/= true (get d 4)) (ec.lang.compare/= false (get d 4))))
    (refuse! :offline-invalid-datom))
   d))
 
@@ -111,7 +111,7 @@
  "Every persisted namespace has a handler or refuses. Recognized disposable
   artifacts are invalidated; their original bytes remain in the sealed backup."
  [key]
- (when-not (and (ec.core.type/binary? key) (pos? (ec.str/byte-size key)))
+ (when-not (and (ec.lang.types/binary? key) (pos? (ec.str/byte-size key)))
   (refuse! :offline-unknown-namespace))
  (cond (get INDEXES (byte-at key 0)) {:kind :index :index (get INDEXES (byte-at key 0))}
        (or (same-key? key ENTITY-KEY) (same-key? key TX-KEY)) {:kind :counter}
@@ -129,13 +129,13 @@
  ;; remain lists; this does not conflate a vector with a protocol list.
  (cond
   (vector? value) (BeamLisp.Vector/new (Enum/map (to-list value) digest-value))
-  (ec.core.type/map? value)
+  (ec.lang.types/map? value)
    (maps/from_list (Enum/map (maps/to_list value)
                     (fn [pair] (tuple (digest-value (elem pair 0))
                                       (digest-value (elem pair 1))))))
-  (ec.core.type/tuple? value)
-   (ec.core.tuple/from-list (Enum/map (ec.core.tuple/to-list value) digest-value))
-  (ec.core.type/list? value) (Enum/map value digest-value)
+  (ec.lang.types/tuple? value)
+   (ec.lang.collections.tuple/from-list (Enum/map (ec.lang.collections.tuple/to-list value) digest-value))
+  (ec.lang.types/list? value) (Enum/map value digest-value)
   :else value))
 
 (defn digest [value]

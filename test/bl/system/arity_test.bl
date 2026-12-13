@@ -74,9 +74,9 @@
             there, 0.01–0.25 s here. A generous ceiling still catches that
             regression, which is invisible in the findings."
     (let [src (File/read! "priv/lib/lsp.bl")
-          t0 (ec.core.time/monotonic-time :millisecond)
+          t0 (ec.lang.time/monotonic-time :millisecond)
           _ (ar/diagnostics src)
-          ms (- (ec.core.time/monotonic-time :millisecond) t0)]
+          ms (- (ec.lang.time/monotonic-time :millisecond) t0)]
       (is (< ms 2000) (str "took " ms "ms")))))
 
 (deftest repeated-calls-resolve-one-arity-question

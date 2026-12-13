@@ -95,7 +95,7 @@ a host must meet.**
 
 ## 3. The components — five bands
 
-24 components. Each is a pure `(Run|Suite|…) → hiccup` fn on `ui.box`/`ui`/
+24 components. Each is a pure `(Run|Suite|…) → hiccup` fn on `ui.layout`/`ui`/
 `token`, ships as a `^:catalog` demo over a fixture run, and is **video-aware
 where marked ▶**. Bands map to the exploration flow: *find → control → SHOW →
 PROVE → frame*.

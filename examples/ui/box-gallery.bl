@@ -12,12 +12,12 @@
 ; the `:at` breakpoints reflow live.
 ;
 ; Every panel below is a point (or a few points) in the layout space. No panel
-; reaches for a component library or a stylesheet — just `ui.box` and
-; `ui.token`. The <style> block is COLLECTED from the classes the page used.
+; reaches for a component library or a stylesheet — just `ui.layout` and
+; `ui.design.tokens`. The <style> block is COLLECTED from the classes the page used.
 
 (ns example.ui.box-gallery
-  (:require [ui.box :as b]
-            [ui.token :as t]
+  (:require [ui.layout :as b]
+            [ui.design.tokens :as t]
             [live.hiccup :as h]
             [web]))
 

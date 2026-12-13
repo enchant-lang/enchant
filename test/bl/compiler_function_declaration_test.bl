@@ -26,7 +26,7 @@
   (is (empty? (BeamLisp.Env/ns_definition ns "work")))
   (is (= :error (BeamLisp.Env/meta ns "work")))
   ;; Deterministic prelinking is compile-time name planning, not publication.
-  (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for ns))))))
+  (is (not (ec.lang.functions/loaded? (BeamLisp.Link/module_for ns))))))
 
 (deftest publication-preserves-clauses-guards-metadata-and-nested-closures
  (let [ns (namespace) env (environment ns)
@@ -70,7 +70,7 @@
   (is (= (BeamLisp.Emit/attach_body_module (:entries declaration) (BeamLisp.Link/module_for ns))
          (BeamLisp.Env/ns_definition ns "f")))
   (is (= (tuple :ok (:metadata declaration)) (BeamLisp.Env/meta ns "f")))
-  (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for ns))))))
+  (is (not (ec.lang.functions/loaded? (BeamLisp.Link/module_for ns))))))
 
 (deftest actual-contextual-reference-identity-survives-function-declaration-preparation
  (let [source "(fn [x] x)" ns 'contextual-function-declaration

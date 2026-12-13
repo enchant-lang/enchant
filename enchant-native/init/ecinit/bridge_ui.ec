@@ -7,7 +7,7 @@
 ;;   - Zero external CDN assets, zero Node/Vite, zero forks — rendered directly
 ;;     inside PID 1 (`ecinit.ec`) with smooth live JSON polling (`/api/telemetry.json`).
 (ns ecinit.bridge-ui
-  (:require [clojure.string :as str] [ec.display.theme :as theme]))
+  (:require [clojure.string :as str] [ui.theme :as theme]))
 
 ;; ── Ad-hoc ui.patterns: OpenBridge Design Tokens ─────────────────────────
 

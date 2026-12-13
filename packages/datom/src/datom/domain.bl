@@ -31,7 +31,7 @@
 ;   (performers work)   live.app's :intents, each checked against the
 ;                       attributes it names before it writes, none hand-written
 ;   (entities work db :task)  every task as a map
-;   ui.shape          every screen
+;   ui.internal.projection          every screen
 ;
 ; A parameter names an ATTRIBUTE (:value :task/priority), not a repeated
 ; type, so a control's range, the server's check and the stored value can
@@ -82,7 +82,7 @@
 
 (def meanings
   "What an attribute can mean. Small on purpose: each one has an answer in
-   every job ui.shape knows."
+   every job ui.internal.projection knows."
   [:key :name :person :ref :measure :quantity :amount :choice :state :moment :deadline :prose :tags :text])
 
 (def store-types
@@ -457,7 +457,7 @@
 (def ^:private ref-mark (Regex/compile! "[@#^]\\[([^\\]\\[]+)\\]"))
 
 (defn- shown-prose
-  "Prose as a person reads it in one line: each reference (ui.edit's
+  "Prose as a person reads it in one line: each reference (ui.forms.edit's
    @[key]) by the name of what it points at, and no longer than a line."
   [dom db v]
   (let [pieces (Regex/split ref-mark (str v))
@@ -516,7 +516,7 @@
 
 (defn- number-of [v]
   (cond (int? v) v
-        (and (string? v) (not (nil? (Regex/run (Regex/compile! "^-?[0-9]+$") v)))) (ec.data.convert/parse-integer v)
+        (and (string? v) (not (nil? (Regex/run (Regex/compile! "^-?[0-9]+$") v)))) (ec.data.codec/parse-integer v)
         :else nil))
 
 (defn- type-of-param [dom t]
@@ -710,7 +710,7 @@
             base (reduce (fn [m a]
                            (cond (:key a) (assoc m (:ident a) k)
                                  (some? (:lifecycle a)) (assoc m (:ident a) (value-of-state dom a (first (:states (lifecycle dom a)))))
-                                 (= :now (:default a)) (assoc m (:ident a) (ec.core.time/system-time :millisecond))
+                                 (= :now (:default a)) (assoc m (:ident a) (ec.lang.time/system-time :millisecond))
                                  (contains? a :default) (assoc m (:ident a) (:default a))
                                  :else m))
                          {:db/id -1} (attrs dom ent))
@@ -910,7 +910,7 @@
                    (datom/q '[:find ?id ?t ?u :where [?m :seen/id ?id] [?m :seen/t ?t] [?m :seen/until ?u]] db))))))
 
 (defn- mentions-who?
-  "Whether change `t` wrote prose that points at `who` (ui.edit's @[who])."
+  "Whether change `t` wrote prose that points at `who` (ui.forms.edit's @[who])."
   [dom db t who]
   (let [needle (str "@[" who "]")]
     (some (fn [ea]
@@ -926,7 +926,7 @@
    first: [{:id :ent :key :name :changes [{:t :at :by :says :intent} …]
    :mentions-you :last}]. A thing put off (until a later instant than `now`)
    waits; its newer changes bring it back once that time has passed."
-  ([dom db who] (news dom db who (ec.core.time/system-time :millisecond)))
+  ([dom db who] (news dom db who (ec.lang.time/system-time :millisecond)))
   ([dom db who now]
    (let [ms (marks db who)
          all-t (get (get ms "*" {}) :t 0)
@@ -970,9 +970,9 @@
   "The mark that says `who` has seen `thing` (an id from `news`, or \"*\")
    up to transaction `t`, put off until `until` (ms) when given."
   [db who thing t until]
-  (let [t (if (string? t) (ec.data.convert/parse-integer t) t)
+  (let [t (if (string? t) (ec.data.codec/parse-integer t) t)
         t (if (nil? t) (datom/basis-t db) t)
-        until (cond (nil? until) 0 (string? until) (ec.data.convert/parse-integer until) :else until)]
+        until (cond (nil? until) 0 (string? until) (ec.data.codec/parse-integer until) :else until)]
     [{:db/id -1 :seen/id (str who "|" thing) :seen/t t :seen/until until}]))
 
 (defn perform
@@ -985,7 +985,7 @@
     (seen-tx (datom/db conn) who (get payload :thing "*") (get payload :t) (get payload :until))
   (if (= op :undo)
     (let [t (get payload :t)
-          t (if (string? t) (ec.data.convert/parse-integer t) t)]
+          t (if (string? t) (ec.data.codec/parse-integer t) t)]
       (undo-tx dom conn who t))
     (let [r (check dom (datom/db conn) op payload)]
       (if (contains? r :refused) r

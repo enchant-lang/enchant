@@ -33,7 +33,7 @@
 
 (def ^:private TABLE :datom_attr_basis)
 
-(defn- t2 [a b] (ec.core.tuple/from-list (to-list [a b])))
+(defn- t2 [a b] (ec.lang.collections.tuple/from-list (to-list [a b])))
 
 (defn- table []
   (when (= :undefined (ets/info TABLE))
@@ -67,7 +67,7 @@
       (if (empty? hit)
         (let [merged (marks/merge-marks {} incoming)]
           (if (ets/insert_new TABLE (t2 key merged)) merged (recur)))
-        (let [current (ec.core.tuple/element-at-1 2 (first (to-list hit)))
+        (let [current (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit)))
               merged (marks/merge-marks current incoming)]
           (if (= merged current) current
             ;; Keep the matched key variable in the replacement, as ETS requires.
@@ -144,7 +144,7 @@
       (try (durable-marks store) (catch _ {}))
       (if (hydrated? key)
         (let [hit (ets/lookup TABLE key)]
-          (if (empty? hit) {} (ec.core.tuple/element-at-1 2 (first (to-list hit)))))
+          (if (empty? hit) {} (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit)))))
         (let [durable (try (durable-marks store) (catch _ {}))
               merged (publish! key durable)]
           (mark-hydrated! key)
@@ -159,7 +159,7 @@
       (let [ek (t2 ckey :__retractions__)
             hit (ets/lookup TABLE ek)]
         (if (not (empty? hit))
-          (ec.core.tuple/element-at-1 2 (first (to-list hit)))
+          (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit)))
           (let [d (try (durable-retractions store) (catch _ nil))]
             (ets/insert TABLE (t2 ek d))
             d))))))

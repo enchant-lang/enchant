@@ -441,7 +441,7 @@
 (def ^:private MEMO-TABLE :datom_auto_memo)
 (def ^:private MEMO-MAX 1024)
 
-(defn- memo-t2 [a b] (ec.core.tuple/from-list (to-list [a b])))
+(defn- memo-t2 [a b] (ec.lang.collections.tuple/from-list (to-list [a b])))
 
 (defn- memo-table []
   (when (= :undefined (ets/info MEMO-TABLE))
@@ -488,7 +488,7 @@
       (let [tbl (memo-table)
             ek [ckey cache-key]
             hit (ets/lookup tbl ek)
-            entry (when (not (empty? hit)) (ec.core.tuple/element-at-1 2 (first (to-list hit))))]
+            entry (when (not (empty? hit)) (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit))))]
         (if (and (some? entry)
                  (let [cur-stamp (datom.cache-validity/read-stamp
                                    db (:attrs entry) {:prove-empty? true})]
@@ -722,19 +722,19 @@
 
 (defn- query-window [query database opts inputs]
  (let [offset (or (:offset opts) 0) limit (or (:limit opts) 50)
-       expiry (:expires-at (:authorization opts)) now (ec.core.time/system-time :millisecond)]
+       expiry (:expires-at (:authorization opts)) now (ec.lang.time/system-time :millisecond)]
   (cond
-   (not (and (ec.core.type/integer? offset) (<= 0 offset))) {:status :refused :reason :invalid-offset}
-   (not (and (ec.core.type/integer? limit) (<= 1 limit 1000))) {:status :refused :reason :invalid-limit}
+   (not (and (ec.lang.types/integer? offset) (<= 0 offset))) {:status :refused :reason :invalid-offset}
+   (not (and (ec.lang.types/integer? limit) (<= 1 limit 1000))) {:status :refused :reason :invalid-limit}
    (some? (:after opts)) {:status :refused :reason :invalid-cursor}
-   (and (some? expiry) (not (ec.core.type/integer? expiry))) {:status :refused :reason :invalid-authorization}
+   (and (some? expiry) (not (ec.lang.types/integer? expiry))) {:status :refused :reason :invalid-authorization}
    (and expiry (<= expiry now)) {:status :refused :reason :expired-authorization}
    :else
     (let [ranked (try (datom.query.rank-query/page-result query database (assoc opts :offset offset) inputs)
                       (catch _ nil))
           result (or ranked (if (zero? offset) (datom.query.page/page query database opts inputs)
                                {:status :refused :reason :rank-not-ready}))]
-     (if (and expiry (<= expiry (ec.core.time/system-time :millisecond)))
+     (if (and expiry (<= expiry (ec.lang.time/system-time :millisecond)))
       {:status :refused :reason :expired-authorization}
       result)))))
 

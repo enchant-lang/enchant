@@ -2,10 +2,10 @@
  (:require [proc.callback :as callback]))
 
 (defn measure [area variant trial operations action]
- (let [start (ec.core.time/monotonic-time :microsecond)
+ (let [start (ec.lang.time/monotonic-time :microsecond)
        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
        result (action)
-       elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+       elapsed (- (ec.lang.time/monotonic-time :microsecond) start)
        reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)]
   (println "ASYNC-BENCH" (pr-str {:area area :variant variant :trial trial
     :operations operations :elapsed-us elapsed :caller-reductions reductions :result result}))))

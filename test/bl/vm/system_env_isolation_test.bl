@@ -1,7 +1,7 @@
 (ns vm.system-env-isolation-test
  (:require [vm.osenv :as osenv] [env]))
 (def KEY "BL_NAV_ISOLATION_FIXTURE")
-(defn raw-value [] (ec.runtime.invoke/apply :Elixir.System :get_env (list KEY)))
+(defn raw-value [] (ec.lang.functions/apply :Elixir.System :get_env (list KEY)))
 (deftest ordinary-system-apis-and-handles-observe-overlay
  (let [raw (raw-value) handle System/get_env]
   (osenv/with-env {KEY "local"}
@@ -100,7 +100,7 @@
 (deftest subprocess-executable-lookup-follows-the-local-path-without-node-mutation
  (let [root (str (System/tmp_dir!) "/bl-command-path-" (ec.runtime.system/unique-id (list :positive)))
        a (str root "/a") b (str root "/b") command "bl-local-path-fixture"
-       raw-path (ec.runtime.invoke/apply :Elixir.System :get_env (list "PATH"))]
+       raw-path (ec.lang.functions/apply :Elixir.System :get_env (list "PATH"))]
   (try
    (doseq [[directory answer] [[a "first"] [b "second"]]]
     (File/mkdir_p! directory)
@@ -112,6 +112,6 @@
      (is (= (tuple "first" 0) (System/cmd command (list))))
      (is (= (tuple "second" 0)
             (System/cmd command (list) (list (tuple :env (list (tuple "PATH" b)))))))
-     (is (= raw-path (ec.runtime.invoke/apply :Elixir.System :get_env (list "PATH"))))))
-   (is (= raw-path (ec.runtime.invoke/apply :Elixir.System :get_env (list "PATH"))))
+     (is (= raw-path (ec.lang.functions/apply :Elixir.System :get_env (list "PATH"))))))
+   (is (= raw-path (ec.lang.functions/apply :Elixir.System :get_env (list "PATH"))))
    (finally (File/rm_rf! root)))))

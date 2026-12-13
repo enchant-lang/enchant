@@ -235,10 +235,10 @@
   (cond
     (= kind :num)
       (cond
-        (ec.core.type/integer? v) v
+        (ec.lang.types/integer? v) v
         ;; a float in an arithmetic column: the i64 kernel cannot add it.
         ;; Signal a fallback to bl rather than crashing on a valid program.
-        (ec.core.type/float? v)
+        (ec.lang.types/float? v)
           (throw (ex-info "native-datalog: float in an arithmetic column"
                           {:tag FALLBACK-TAG :val v}))
         :else
@@ -441,7 +441,7 @@
         rev (get (tget (get ir :ival)) :rev)
         arity (get result 0)
         flat (into [] (get result 1))
-        n (if (= arity 0) 0 (ec.core.number/quot (count flat) arity))]
+        n (if (= arity 0) 0 (ec.lang.numbers/quot (count flat) arity))]
     (loop [i 0 acc (transient [])]
       (if (< i n)
         (let [base (* i arity)]

@@ -54,7 +54,7 @@
 
 (defn fresh-tmp []
   (let [cur (ec.runtime.process/pdict-get :js-actors-tmp)
-        n (ec.core.number/+ (if (= cur :undefined) 0 cur) 1)]
+        n (ec.lang.numbers/+ (if (= cur :undefined) 0 cur) 1)]
     (ec.runtime.process/pdict-put :js-actors-tmp n)
     (str "t" n)))
 
@@ -62,9 +62,9 @@
   (sync/lit-js v {:runtime "H.values"
                   :keyword (fn [k] (str "H.kw(" (js-str (str k)) ")"))}))
 
-(def mod-rt (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Rt"))
-(def mod-core (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Core"))
-(def mod-transient (ec.data.convert/string-to-atom "Elixir.BeamLisp.Transient"))
+(def mod-rt (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.Rt"))
+(def mod-core (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.Core"))
+(def mod-transient (ec.data.codec/string-to-atom "Elixir.BeamLisp.Transient"))
 (def mod-host :host)
 (def mod-erlang :erlang)
 
@@ -211,7 +211,7 @@
    name — a reader node carries no separate namespace component."
   [s]
   (let [parts (String/split s "/")]
-    (if (and (ec.core.type/list? parts) (= 2 (ec.core.seq/count parts)))
+    (if (and (ec.lang.types/list? parts) (= 2 (ec.lang.collections.seq/count parts)))
       (symbol (first parts) (second parts))
       (symbol s))))
 
@@ -222,9 +222,9 @@
    DSL, and a position is not part of it."
   [n]
   (let [f (n-unwrap n)]
-    (if (ec.core.type/tuple? f)
-      (let [tag (ec.core.tuple/element-at-1 1 f)
-            v (ec.core.tuple/element-at-1 2 f)]
+    (if (ec.lang.types/tuple? f)
+      (let [tag (ec.lang.collections.tuple/element-at-1 1 f)
+            v (ec.lang.collections.tuple/element-at-1 2 f)]
         (cond
           (= tag :symbol) (symbol-for v)
           (= tag :keyword) (keyword v)
@@ -232,8 +232,8 @@
           (= tag :vector) (vec (map node->data v))
           (= tag :set) (set (map node->data v))
           (= tag :map) (reduce (fn [m pair]
-                                 (assoc m (node->data (ec.core.tuple/element-at-1 1 pair))
-                                          (node->data (ec.core.tuple/element-at-1 2 pair))))
+                                 (assoc m (node->data (ec.lang.collections.tuple/element-at-1 1 pair))
+                                          (node->data (ec.lang.collections.tuple/element-at-1 2 pair))))
                                {} v)
           :else f))
       f)))
@@ -834,8 +834,8 @@
                       (regex/re-matches #"[A-Za-z_$][A-Za-z0-9_$]*" (:export spec))
                       (set? (:arities spec))
                       (or (not (empty? (:arities spec)))
-                          (and (ec.core.type/integer? (:variadic-min spec)) (>= (:variadic-min spec) 0)))
-                      (every? (fn [n] (and (ec.core.type/integer? n) (>= n 0))) (:arities spec)))
+                          (and (ec.lang.types/integer? (:variadic-min spec)) (>= (:variadic-min spec) 0)))
+                      (every? (fn [n] (and (ec.lang.types/integer? n) (>= n 0))) (:arities spec)))
          (throw (ex-info "js-actors: invalid native link manifest" {:key key}))))
      (ec.runtime.process/pdict-put :js-actors-native-links links)
      (ec.runtime.process/pdict-put :js-actors-canonical canonical)

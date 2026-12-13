@@ -6,7 +6,7 @@
 ; and every class a patch introduces ships its rule with it.
 
 (ns ui.desktop-test
-  (:require [ui.desktop :as d] [ui.box :as b] [ui.controls :as ui] [live.diff :as diff]))
+  (:require [ui.render.desktop.webview :as d] [ui.layout :as b] [ui.controls :as ui] [live.diff :as diff]))
 
 (defn- view [s]
   (b/col {:pad :4}

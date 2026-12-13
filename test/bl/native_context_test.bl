@@ -4,7 +4,7 @@
 (deftest sdk-contexts-are-opaque-reused-and-owned-by-the-environment
  (let [scope (env/fork) token (env/with-env scope BeamLisp.Env/capture_native_context!)]
   (try
-   (is (tuple? token)) (is (= 3 (ec.core.tuple/size token)))
+   (is (tuple? token)) (is (= 3 (ec.lang.collections.tuple/size token)))
    (is (ec.runtime.process/ref? (elem token 2)))
    (is (= scope (:env (BeamLisp.Env/resolve_native_context! token))))
    (is (= false (Agent/get :Elixir.BeamLisp.Env #(contains? % :native-contexts))))

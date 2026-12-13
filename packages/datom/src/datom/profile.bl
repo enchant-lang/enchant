@@ -265,14 +265,14 @@
    before trusting it on something that does."
   []
   (let [r (try (File/read "/proc/self/io") (catch _ nil))
-        txt (if (and (tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r))) (ec.core.tuple/element-at-1 2 r) nil)]
+        txt (if (and (tuple? r) (= :ok (ec.lang.collections.tuple/element-at-1 1 r))) (ec.lang.collections.tuple/element-at-1 2 r) nil)]
     (if (nil? txt)
       nil
       (let [; `Integer/parse` answers `{n, rest}` — the number FIRST (bl/cli.bl).
             num (fn [s] (let [p (Integer/parse (String/trim s))]
                           (cond
                             (number? p) p
-                            (and (tuple? p) (number? (ec.core.tuple/element-at-1 1 p))) (ec.core.tuple/element-at-1 1 p)
+                            (and (tuple? p) (number? (ec.lang.collections.tuple/element-at-1 1 p))) (ec.lang.collections.tuple/element-at-1 1 p)
                             :else 0)))
             field (fn [k]
                     (let [l (first (filter (fn [x] (String/starts_with? x k))
@@ -296,7 +296,7 @@
 (defn reductions
   "This process's reduction count. The VM's unit of work."
   []
-  (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)))
+  (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)))
 
 (defn reduced
   "`f` run once, beside the reductions it cost: `{:value … :reductions n}`.

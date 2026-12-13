@@ -131,11 +131,11 @@
                                       (try
                                        (owners/register! (ec.runtime.process/self) :server other {} (elem other 2))
                                        (finally (BeamLisp.Env/release_code! other)))))))))))
-   (let [collector (Process/whereis owners/NAME) state (ec.runtime.invoke/apply :sys :get_state (list collector))
+   (let [collector (Process/whereis owners/NAME) state (ec.lang.functions/apply :sys :get_state (list collector))
          ref (get-in state [:pids (:pid owner) :ref])]
     (is (ec.runtime.process/ref? ref))
     (ec.runtime.process/send collector (tuple :DOWN ref :process (:pid owner) :spoofed))
-    (ec.runtime.invoke/apply :sys :get_state (list collector))
+    (ec.lang.functions/apply :sys :get_state (list collector))
     (is (= 1 (get-in (owners/page app nil 1) [:receipt :total]))))
    (let [receipt (:receipt (owners/page app nil 1))
          replacement (execute owner (fn [lease handle]
@@ -151,7 +151,7 @@
  (let [app "registry-close-recovery" owner (start-owner app)
        before (:receipt (owners/page app nil 1)) collector (Process/whereis owners/NAME)]
   (try
-   (ec.runtime.invoke/apply :sys :suspend (list collector))
+   (ec.lang.functions/apply :sys :suspend (list collector))
    (is (= :pending (:status (execute owner (fn [_ handle] (owners/unregister! handle))))))
    (is (Process/alive? (:pid owner)))
    (is (= :stale (:status (owners/recheck! before))))
@@ -163,5 +163,5 @@
     (is (= :current (:status (owners/recheck! (:receipt after)))))
     (is (Process/alive? (:pid owner))))
    (finally
-    (when (Process/alive? collector) (ec.runtime.invoke/apply :sys :resume (list collector)))
+    (when (Process/alive? collector) (ec.lang.functions/apply :sys :resume (list collector)))
     (stop-owner owner)))))

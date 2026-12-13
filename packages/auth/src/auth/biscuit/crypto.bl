@@ -55,7 +55,7 @@
    signs uses a u32 there — a shorter encoding would change the signed
    bytes and break verification."
   [alg]
-  (ec.data.bytes/from-iolist (list (ec.core.number/bit-and alg 255) 0 0 0)))
+  (ec.data.bytes/from-iolist (list (ec.lang.numbers/bit-and alg 255) 0 0 0)))
 
 ;; ── keys ────────────────────────────────────────────────────────────
 
@@ -86,10 +86,10 @@
   "A non-negative integer as a little-endian unsigned 32-bit binary."
   [n]
   (ec.data.bytes/from-iolist
-    (list (ec.core.number/bit-and n 255)
-          (ec.core.number/bit-and (ec.core.number/shift-right n 8) 255)
-          (ec.core.number/bit-and (ec.core.number/shift-right n 16) 255)
-          (ec.core.number/bit-and (ec.core.number/shift-right n 24) 255))))
+    (list (ec.lang.numbers/bit-and n 255)
+          (ec.lang.numbers/bit-and (ec.lang.numbers/shift-right n 8) 255)
+          (ec.lang.numbers/bit-and (ec.lang.numbers/shift-right n 16) 255)
+          (ec.lang.numbers/bit-and (ec.lang.numbers/shift-right n 24) 255))))
 
 (defn sign-payload
   "The exact bytes signed for a block, dispatched on the signed-payload

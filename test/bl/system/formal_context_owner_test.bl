@@ -157,7 +157,7 @@
      (reset! (:state session) 42)
      (let [answer (logic/solve-in session false-goal)]
       (is (= :refuted (:verdict answer)))
-      (is (ec.core.type/binary? (identity/bytes (:question answer)))))
+      (is (ec.lang.types/binary? (identity/bytes (:question answer)))))
      (reset! (:state session) nil)))
    (is (= true (:retired @(:state @escaped))))
    (is (= false (Process/alive? (:pid @escaped))))

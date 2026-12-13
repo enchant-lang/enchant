@@ -218,7 +218,7 @@
         context (cache/fingerprint [(store/identity-of st) attr
                                     (schema/attr-def (db/schema-of database) attr) VERSION])
         old (when (:after opts) (cache/lookup :datom.text.backfill (:after opts) context))
-        state (:value old) now (ec.core.time/system-time :millisecond)
+        state (:value old) now (ec.lang.time/system-time :millisecond)
         captured-through (or (:through state) (marks/write-basis-t-for st attr (db/basis-t database)))]
     (cond
       (not (enabled? database attr)) {:status :refused :reason :not-enabled}
@@ -310,7 +310,7 @@
       (or (not= :current (:filter-mode database)) (:since-t database)
           (:valid-at database) (:valid-between database) (:query-scope database))
         {:status :refused :reason :unsupported-view}
-      (not (every? (fn [k] (and (ec.core.type/integer? (get budget k))
+      (not (every? (fn [k] (and (ec.lang.types/integer? (get budget k))
                                 (< 0 (get budget k)) (<= (get budget k) 268435456))) [:rows :seeks :bytes]))
         {:status :refused :reason :invalid-budget}
       :else
@@ -325,7 +325,7 @@
                                        (let [ids (into #{} (mapcat (fn [t] (get results t)) group))]
                                          (reduce (fn [m e] (update m e (fn [n] (inc (or n 0))))) counts ids)))
                                      {} groups)
-                    required (ec.core.number/quot (inc (count qt)) 2)]
+                    required (ec.lang.numbers/quot (inc (count qt)) 2)]
                 {:status :exact :rows read :seeks seeks
                  :eids (into (get results phrase #{})
                              (keep (fn [kv] (when (>= (val kv) required) (key kv))) coverage))})

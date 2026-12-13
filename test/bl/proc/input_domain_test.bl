@@ -185,7 +185,7 @@
                :module (:module actual) :code-id (:code-id actual) :clauses []}]
   (try
    (is (= false (boolean (contract/inputs-valid? forged))))
-   (is (= false (ec.runtime.invoke/exported? :Elixir.BeamLisp.Ns.Proc.Contract :adoption-check 2)))
+   (is (= false (ec.lang.functions/exported? :Elixir.BeamLisp.Ns.Proc.Contract :adoption-check 2)))
    (is (= :refused (try (apply contract/adoption-check [forged forged]) :accepted
                    (catch _ :refused))))
    (finally (generation/retire! g)))))
@@ -216,10 +216,10 @@
    (is (not (contains? (:server-classes g) sdk-class)))
    (is (nil? (cast pid :no-worker)))
    ;; Same-sender sys request follows the cast and acknowledges actual dispatch.
-   (is (= {:sup pool-name :next 0} (ec.runtime.invoke/apply :sys :get_state (list pid))))
+   (is (= {:sup pool-name :next 0} (ec.lang.functions/apply :sys :get_state (list pid))))
    (is (Process/alive? pid))
    (is (= (:application-id g) (:application-id (generation/owner-evidence pid))))
-   (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :check_server_inputs! 3))
+   (is (ec.lang.functions/exported? :Elixir.BeamLisp.Env :check_server_inputs! 3))
    ;; A general full-G invocation is not a native actor callback entry.
    (is (= :refused (generation/with! g
           #(try (BeamLisp.Env/check_server_inputs! sdk-class nil {}) :accepted

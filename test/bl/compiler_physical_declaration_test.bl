@@ -24,10 +24,10 @@
    (is (empty? (BeamLisp.Env/ns_definition (:ns environment) "total")))
    (is (= (tuple :module old) (emit! a old)))
    (is (= (tuple :module new) (emit! b new)))
-   (is (= 16 (ec.runtime.invoke/apply old :total (list 3 0))))
-   (is (= 106 (ec.runtime.invoke/apply new :total (list 3 0))))
-   (is (= 16 (ec.runtime.invoke/apply old :total (list 3 0))))
-   (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for (:ns environment)))))
+   (is (= 16 (ec.lang.functions/apply old :total (list 3 0))))
+   (is (= 106 (ec.lang.functions/apply new :total (list 3 0))))
+   (is (= 16 (ec.lang.functions/apply old :total (list 3 0))))
+   (is (not (ec.lang.functions/loaded? (BeamLisp.Link/module_for (:ns environment)))))
    (finally (unload! old) (unload! new)))))
 
 (deftest variadic-recur-and-first-class-values-retain-the-chosen-physical-module
@@ -41,7 +41,7 @@
          value (BeamLisp.Emit/fn_value module (elem shapes 0) (elem shapes 1))]
     (is (= 13 (BeamLisp.Ns.Rt/invoke value (list 3))))
     (is (= 3 (BeamLisp.Ns.Rt/invoke value (list 3 :a :b :c))))
-    (is (= 2 (ec.runtime.invoke/apply module :choose__bl_v (list 5 (list :a :b))))))
+    (is (= 2 (ec.lang.functions/apply module :choose__bl_v (list 5 (list :a :b))))))
    (finally (unload! module)))))
 
 (deftest a-namespace-default-is-not-a-physical-revision-selection
@@ -49,8 +49,8 @@
        declaration (BeamLisp.Compiler/prepare_function_declaration (sum-source 10) (environment))]
   (try
    (is (= (tuple :module module) (emit! declaration module)))
-   (is (= 10 (ec.runtime.invoke/apply module :total (list 0 0))))
-   (is (refused? #(ec.runtime.invoke/apply module :total (list 1 0))))
+   (is (= 10 (ec.lang.functions/apply module :total (list 0 0))))
+   (is (refused? #(ec.lang.functions/apply module :total (list 1 0))))
    (finally (unload! module)))))
 
 (deftest malformed-physical-targets-refuse-before-prelink-publication-or-body-effects

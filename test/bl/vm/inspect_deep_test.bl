@@ -240,6 +240,6 @@
       (is (some (fn [t] (= "deep-probe" (get t "server"))) (get j "ticker")))
       (is (some? row))
       (is (contains? row "deep") "the deep row rides the row it belongs to")
-      (is (ec.core.type/binary? (get-in row ["deep" "state"]))
+      (is (ec.lang.types/binary? (get-in row ["deep" "state"]))
           "…and is string-keyed like every other JSON map"))
     (stop s)))

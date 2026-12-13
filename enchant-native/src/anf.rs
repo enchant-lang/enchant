@@ -738,7 +738,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 _ => {
-                    // Check for M/f remote host call (e.g. ec.core.seq/first, maps/get, BeamLisp.Env/lookup)
+                    // Check for M/f remote host call (e.g. ec.lang.collections.seq/first, maps/get, BeamLisp.Env/lookup)
                     if let Some(slash) = hname.find('/') {
                         if slash > 0 && slash + 1 < hname.len() {
                             let ns_part = &hname[..slash];

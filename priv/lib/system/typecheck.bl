@@ -54,8 +54,8 @@
 
 (defn- check-bodies [known roots]
   (loop [pending roots warnings ()]
-    (if (ec.core.compare/equivalent? pending ()) (lists/reverse warnings)
-      (let [node (ec.core.seq/first pending) remaining (ec.core.seq/rest pending)]
+    (if (ec.lang.compare/equivalent? pending ()) (lists/reverse warnings)
+      (let [node (ec.lang.collections.seq/first pending) remaining (ec.lang.collections.seq/rest pending)]
         (if (ir/node? node)
           (let [here (call-warnings known node)]
             (recur (lists/append (ir/child-nodes node) remaining)

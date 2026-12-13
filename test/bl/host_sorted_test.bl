@@ -32,7 +32,7 @@
 
 (ns host.sorted.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_sorted_" (ec.runtime.system/unique-id (list :positive))))
@@ -68,7 +68,7 @@
 (defn- compile-pinned [mod src dir]
   (let [res (BeamLisp.AOT/compile_host_file src
               (list (t2 :module mod) (t2 :output_dir dir) (t2 :load? false)))]
-    (load-pinned mod (ec.core.tuple/element-at-1 2 res))))
+    (load-pinned mod (ec.lang.collections.tuple/element-at-1 2 res))))
 
 (defn- compile-sorted [dir]
   (let [m (compile-pinned probe (sorted-source) dir)]
@@ -97,7 +97,7 @@
        (catch e (ex-message e))))
 
 ; The `__struct__` tag of a value, read WITHOUT dispatching through the module.
-(defn- tag-of [v] (ec.core.map/lookup :__struct__ v))
+(defn- tag-of [v] (ec.lang.collections.map/lookup :__struct__ v))
 
 ; ── the value battery (built ONCE, handed to both implementations) ─────────
 
@@ -163,11 +163,11 @@
     (let [dir (tmp-dir)]
       (compile-sorted dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list probe-shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list probe-shim))))
       ; Production and probe are now pinned; the complete exports match.
       ; Helpers remain named explicitly to guard against an accidental ABI drift.
-      (let [live-exports (ec.runtime.invoke/apply live :module_info (list :exports))
-            pinned (ec.runtime.invoke/apply probe :module_info (list :exports))
+      (let [live-exports (ec.lang.functions/apply live :module_info (list :exports))
+            pinned (ec.lang.functions/apply probe :module_info (list :exports))
             live-abi live-exports]
         (is (= (Enum/sort pinned)
                (Enum/sort live-abi)))
@@ -176,54 +176,54 @@
         (is (empty? (Enum/reject live-abi (fn [e] (Enum/member? pinned e))))
             "every production export exists on the probe beam"))
       ; Every public ABI function answers, at every arity.
-      (is (ec.runtime.invoke/exported? probe :encode_key 1))
-      (is (ec.runtime.invoke/exported? probe :map_new 0))
-      (is (ec.runtime.invoke/exported? probe :map_new 1))
-      (is (ec.runtime.invoke/exported? probe :set_new 0))
-      (is (ec.runtime.invoke/exported? probe :set_new 1))
-      (is (ec.runtime.invoke/exported? probe :map_put 3))
-      (is (ec.runtime.invoke/exported? probe :map_get 2))
-      (is (ec.runtime.invoke/exported? probe :map_get 3))
-      (is (ec.runtime.invoke/exported? probe :map_has_key? 2))
-      (is (ec.runtime.invoke/exported? probe :map_delete 2))
-      (is (ec.runtime.invoke/exported? probe :map_count 1))
-      (is (ec.runtime.invoke/exported? probe :map_to_list 1))
-      (is (ec.runtime.invoke/exported? probe :map_keys 1))
-      (is (ec.runtime.invoke/exported? probe :map_vals 1))
-      (is (ec.runtime.invoke/exported? probe :set_add 2))
-      (is (ec.runtime.invoke/exported? probe :set_del 2))
-      (is (ec.runtime.invoke/exported? probe :set_member? 2))
-      (is (ec.runtime.invoke/exported? probe :set_count 1))
-      (is (ec.runtime.invoke/exported? probe :set_to_list 1))
-      (is (ec.runtime.invoke/exported? probe :first_key 1))
-      (is (ec.runtime.invoke/exported? probe :first_entry 1))
-      (is (ec.runtime.invoke/exported? probe :last_key 1))
-      (is (ec.runtime.invoke/exported? probe :last_entry 1))
-      (is (ec.runtime.invoke/exported? probe :subseq_entries 3))
-      (is (ec.runtime.invoke/exported? probe :rsubseq_entries 3))
+      (is (ec.lang.functions/exported? probe :encode_key 1))
+      (is (ec.lang.functions/exported? probe :map_new 0))
+      (is (ec.lang.functions/exported? probe :map_new 1))
+      (is (ec.lang.functions/exported? probe :set_new 0))
+      (is (ec.lang.functions/exported? probe :set_new 1))
+      (is (ec.lang.functions/exported? probe :map_put 3))
+      (is (ec.lang.functions/exported? probe :map_get 2))
+      (is (ec.lang.functions/exported? probe :map_get 3))
+      (is (ec.lang.functions/exported? probe :map_has_key? 2))
+      (is (ec.lang.functions/exported? probe :map_delete 2))
+      (is (ec.lang.functions/exported? probe :map_count 1))
+      (is (ec.lang.functions/exported? probe :map_to_list 1))
+      (is (ec.lang.functions/exported? probe :map_keys 1))
+      (is (ec.lang.functions/exported? probe :map_vals 1))
+      (is (ec.lang.functions/exported? probe :set_add 2))
+      (is (ec.lang.functions/exported? probe :set_del 2))
+      (is (ec.lang.functions/exported? probe :set_member? 2))
+      (is (ec.lang.functions/exported? probe :set_count 1))
+      (is (ec.lang.functions/exported? probe :set_to_list 1))
+      (is (ec.lang.functions/exported? probe :first_key 1))
+      (is (ec.lang.functions/exported? probe :first_entry 1))
+      (is (ec.lang.functions/exported? probe :last_key 1))
+      (is (ec.lang.functions/exported? probe :last_entry 1))
+      (is (ec.lang.functions/exported? probe :subseq_entries 3))
+      (is (ec.lang.functions/exported? probe :rsubseq_entries 3))
       ; The struct atoms are the PRODUCTION ones — the runtime classifies a
       ; value by comparing `:__struct__` against these literals, so a tag read
       ; from the probe's own module would be a strand RT cannot recognise.
-      (let [m (ec.runtime.invoke/apply probe :map_new (list))
-            s (ec.runtime.invoke/apply probe :set_new (list))]
+      (let [m (ec.lang.functions/apply probe :map_new (list))
+            s (ec.lang.functions/apply probe :set_new (list))]
         (is (= sorted-tag (tag-of m)))
         (is (= set-tag (tag-of s)))
         (is (= live-map (tag-of m)))
         (is (= live-set (tag-of s)))
         ; ... and the backing really is a `:gb_trees`: an empty tree is the
         ; tuple `{0, nil}`, so a map or a list in disguise would not match.
-        (is (ec.core.type/tuple? (ec.core.map/lookup :tree m)))
-        (is (= 0 (ec.core.tuple/element-at-1 1 (ec.core.map/lookup :tree m))))
-        (is (= 0 (ec.runtime.invoke/apply probe :map_count (list m))))
-        (is (= 0 (ec.runtime.invoke/apply probe :set_count (list s)))))
+        (is (ec.lang.types/tuple? (ec.lang.collections.map/lookup :tree m)))
+        (is (= 0 (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.map/lookup :tree m))))
+        (is (= 0 (ec.lang.functions/apply probe :map_count (list m))))
+        (is (= 0 (ec.lang.functions/apply probe :set_count (list s)))))
       ; The SAME source compiled at its PRODUCTION atom: read, not loaded.
       (let [res (BeamLisp.AOT/compile_host_file (sorted-source)
                   (list (t2 :module live) (t2 :output_dir dir) (t2 :load? false)))]
-        (is (= live (ec.core.tuple/element-at-1 1 res)))
-        (is (File/exists? (ec.core.tuple/element-at-1 2 res))))
+        (is (= live (ec.lang.collections.tuple/element-at-1 1 res)))
+        (is (File/exists? (ec.lang.collections.tuple/element-at-1 2 res))))
       ; FUNCTIONS-ONLY: a pinned `Sorted` has no struct surface of its own.
-      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
+      (is (not (ec.lang.functions/exported? probe :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? probe :__info__ 1)))
       ; BOOT-SAFE BY CONSTRUCTION: the emitted beam names `BeamLisp.Env`
       ; nowhere, so no `str`/`concat`/`list`-as-a-var lookup survived into the
       ; pinned code. `rt.bl` reaches `Sorted` while the boot tier is still
@@ -241,47 +241,47 @@
           vs (all-values)]
       (compile-sorted dir)
       (is (= (Enum/map vs (fn [v] (BeamLisp.Sorted/encode_key v)))
-             (Enum/map vs (fn [v] (ec.runtime.invoke/apply probe :encode_key (list v))))))
+             (Enum/map vs (fn [v] (ec.lang.functions/apply probe :encode_key (list v))))))
       ; ... and the ranks themselves, pinned, so a silent renumbering — which
       ; would still agree with nothing — is caught.
-      (is (= (tuple 0 nil) (ec.runtime.invoke/apply probe :encode_key (list nil))))
-      (is (= (tuple 1 false) (ec.runtime.invoke/apply probe :encode_key (list false))))
-      (is (= (tuple 2 true) (ec.runtime.invoke/apply probe :encode_key (list true))))
+      (is (= (tuple 0 nil) (ec.lang.functions/apply probe :encode_key (list nil))))
+      (is (= (tuple 1 false) (ec.lang.functions/apply probe :encode_key (list false))))
+      (is (= (tuple 2 true) (ec.lang.functions/apply probe :encode_key (list true))))
       ; numbers: one exact payload, [floor | fraction digits], for every kind (Q3)
-      (is (= (tuple 3 (list 1)) (ec.runtime.invoke/apply probe :encode_key (list 1))))
-      (is (= (tuple 3 (list 1 5)) (ec.runtime.invoke/apply probe :encode_key (list 1.5))))
-      (is (= (tuple 3 (list 1 5)) (ec.runtime.invoke/apply probe :encode_key (list 1.50M))))
-      (is (= (tuple 3 (list -2 9)) (ec.runtime.invoke/apply probe :encode_key (list -1.1M))))
-      (is (ec.core.compare/< (ec.runtime.invoke/apply probe :encode_key (list 0.1M)) (ec.runtime.invoke/apply probe :encode_key (list 0.1))))
-      (is (ec.core.compare/< (ec.runtime.invoke/apply probe :encode_key (list 0.1M)) (ec.runtime.invoke/apply probe :encode_key (list [0]))))
-      (is (= (tuple 4 "s") (ec.runtime.invoke/apply probe :encode_key (list "s"))))
-      (is (= (tuple 5 "foo") (ec.runtime.invoke/apply probe :encode_key (list (quote foo)))))
-      (is (= (tuple 6 "apple") (ec.runtime.invoke/apply probe :encode_key (list :apple))))
+      (is (= (tuple 3 (list 1)) (ec.lang.functions/apply probe :encode_key (list 1))))
+      (is (= (tuple 3 (list 1 5)) (ec.lang.functions/apply probe :encode_key (list 1.5))))
+      (is (= (tuple 3 (list 1 5)) (ec.lang.functions/apply probe :encode_key (list 1.50M))))
+      (is (= (tuple 3 (list -2 9)) (ec.lang.functions/apply probe :encode_key (list -1.1M))))
+      (is (ec.lang.compare/< (ec.lang.functions/apply probe :encode_key (list 0.1M)) (ec.lang.functions/apply probe :encode_key (list 0.1))))
+      (is (ec.lang.compare/< (ec.lang.functions/apply probe :encode_key (list 0.1M)) (ec.lang.functions/apply probe :encode_key (list [0]))))
+      (is (= (tuple 4 "s") (ec.lang.functions/apply probe :encode_key (list "s"))))
+      (is (= (tuple 5 "foo") (ec.lang.functions/apply probe :encode_key (list (quote foo)))))
+      (is (= (tuple 6 "apple") (ec.lang.functions/apply probe :encode_key (list :apple))))
       ; A PLAIN map is the rank-8 catch-all: it has no language order, and the
       ; encoder must not pretend it has one.
-      (is (= (tuple 8 {:a 1}) (ec.runtime.invoke/apply probe :encode_key (list {:a 1}))))
+      (is (= (tuple 8 {:a 1}) (ec.lang.functions/apply probe :encode_key (list {:a 1}))))
       ; collections share one rank, so a list and a vector with equal contents
       ; encode IDENTICALLY — the language normalises both through `seq`.
-      (is (= (ec.runtime.invoke/apply probe :encode_key (list (list 1 2)))
-             (ec.runtime.invoke/apply probe :encode_key (list (BeamLisp.Vector/new (list 1 2))))))
-      (is (= (ec.runtime.invoke/apply probe :encode_key (list (BeamLisp.Set/new (list 1 2))))
-             (ec.runtime.invoke/apply probe :encode_key (list (BeamLisp.Sorted/set_new (list 1 2))))))
+      (is (= (ec.lang.functions/apply probe :encode_key (list (list 1 2)))
+             (ec.lang.functions/apply probe :encode_key (list (BeamLisp.Vector/new (list 1 2))))))
+      (is (= (ec.lang.functions/apply probe :encode_key (list (BeamLisp.Set/new (list 1 2))))
+             (ec.lang.functions/apply probe :encode_key (list (BeamLisp.Sorted/set_new (list 1 2))))))
       ; ... and a proper PREFIX sorts before its extension, which is what makes
       ; an index key scan possible.
-      (is (ec.core.compare/< (ec.runtime.invoke/apply probe :encode_key (list (list 1 2)))
-                    (ec.runtime.invoke/apply probe :encode_key (list (list 1 2 3)))))
+      (is (ec.lang.compare/< (ec.lang.functions/apply probe :encode_key (list (list 1 2)))
+                    (ec.lang.functions/apply probe :encode_key (list (list 1 2 3)))))
       ; a lazy tail is REALISED into the encoding, so `[1 | (2 3)]` encodes as
       ; the sequence (1,2,3) rather than as the opaque struct in its tail.
       (let [improper (BeamLisp.Ns.Rt/cons 1 (BeamLisp.LazySeq/new (fn [] [2 3])))]
         (is (= (tuple 7 (list (tuple 3 (list 1)) (tuple 3 (list 2)) (tuple 3 (list 3))))
-               (ec.runtime.invoke/apply probe :encode_key (list improper))))
-        (is (= (ec.runtime.invoke/apply probe :encode_key (list improper))
+               (ec.lang.functions/apply probe :encode_key (list improper))))
+        (is (= (ec.lang.functions/apply probe :encode_key (list improper))
                (BeamLisp.Sorted/encode_key improper))))
       ; an improper tail that is NOT a lazy seq is encoded as a final element
       ; rather than raising — a key that crashes on insert fails a whole
       ; transaction for a value the language allows.
       (is (= (tuple 7 (list (tuple 3 (list 1)) (tuple 6 "tail")))
-             (ec.runtime.invoke/apply probe :encode_key
+             (ec.lang.functions/apply probe :encode_key
                (list (ec.data.bytes/term-decode
                        (ec.data.bytes/from-iolist
                          (list 131 108 0 0 0 1 97 1 119 4 116 97 105 108)))))))
@@ -290,7 +290,7 @@
 ; ── §3 ordering: the language's order, not Erlang's ───────────────────────
 
 (defn- ordered [mod vs]
-  (ec.runtime.invoke/apply mod :set_to_list (list (ec.runtime.invoke/apply mod :set_new (list vs)))))
+  (ec.lang.functions/apply mod :set_to_list (list (ec.lang.functions/apply mod :set_new (list vs)))))
 
 (deftest ordering-reproduces-the-languages-compare
   (testing "sorted order agrees with RT.compare for every cross-type pair"
@@ -301,13 +301,13 @@
       ; THE STRONG CLAIM: for every ordered pair, the first element of the
       ; sorted set is whichever `RT.compare` says is smaller.
       (is (every? (fn [pair]
-                    (let [a (ec.core.tuple/element-at-1 1 pair)
-                          b (ec.core.tuple/element-at-1 2 pair)
+                    (let [a (ec.lang.collections.tuple/element-at-1 1 pair)
+                          b (ec.lang.collections.tuple/element-at-1 2 pair)
                           c (BeamLisp.Ns.Rt/compare a b)
                           l (ordered probe (list a b))]
                       (cond
-                        (ec.core.compare/< c 0) (ec.core.compare/equivalent? (ec.core.seq/first l) a)
-                        (ec.core.compare/> c 0) (ec.core.compare/equivalent? (ec.core.seq/first l) b)
+                        (ec.lang.compare/< c 0) (ec.lang.compare/equivalent? (ec.lang.collections.seq/first l) a)
+                        (ec.lang.compare/> c 0) (ec.lang.compare/equivalent? (ec.lang.collections.seq/first l) b)
                         :else true)))
                   pairs))
       ; numbers order numerically ACROSS int and float — the one place
@@ -315,11 +315,11 @@
       (is (= (list 1 1.5 2 2.5 3) (ordered probe (list 3 1.5 2 1 2.5))))
       (is (= (list 1 1.5 2 2.5 3) (ordered live (list 3 1.5 2 1 2.5))))
       ; nil first, then booleans grouped, then numbers, text, keywords.
-      (is (nil? (ec.core.seq/first (ordered probe (list :kw nil 5 "str")))))
+      (is (nil? (ec.lang.collections.seq/first (ordered probe (list :kw nil 5 "str")))))
       (let [l (ordered probe (list :a true :z false))]
         (is (= (list false true) (Enum/take l 2)))
         (is (empty? (Enum/filter (Enum/drop l 2)
-                                 (fn [x] (or (ec.core.compare/equivalent? x true) (ec.core.compare/equivalent? x false)))))))
+                                 (fn [x] (or (ec.lang.compare/equivalent? x true) (ec.lang.compare/equivalent? x false)))))))
       ; keywords compare by NAME, not by atom identity
       (is (= (list :apple :zebra) (ordered probe (list :zebra :apple))))
       ; tuples order element-wise — the datom key layout `{e, a, v, tx}`
@@ -347,8 +347,8 @@
       (let [vs (list (BeamLisp.Vector/new (list 1 2))
                      (BeamLisp.Vector/new (list 1 2))
                      (BeamLisp.Vector/new (list 1 1)))]
-        (is (= 2 (ec.runtime.invoke/apply probe :set_count
-                     (list (ec.runtime.invoke/apply probe :set_new (list vs))))))
+        (is (= 2 (ec.lang.functions/apply probe :set_count
+                     (list (ec.lang.functions/apply probe :set_new (list vs))))))
         (is (= (list (BeamLisp.Vector/new (list 1 1)) (BeamLisp.Vector/new (list 1 2)))
                (ordered probe vs))))
       ; a set of SETS — hashed and sorted siblings are ONE key, as `rt/compare`
@@ -356,37 +356,37 @@
       (let [vs (list (BeamLisp.Set/new (list 1 2))
                      (BeamLisp.Sorted/set_new (list 2 1))
                      (BeamLisp.Set/new (list 1 3)))]
-        (is (= 2 (ec.runtime.invoke/apply probe :set_count
-                     (list (ec.runtime.invoke/apply probe :set_new (list vs)))))))
+        (is (= 2 (ec.lang.functions/apply probe :set_count
+                     (list (ec.lang.functions/apply probe :set_new (list vs)))))))
       ; a sorted MAP nested as a key: its entries are pairs, encoded element-wise
       (let [m (BeamLisp.Sorted/map_new (list (t2 :a 1) (t2 :b 2)))
             m2 (BeamLisp.Sorted/map_new (list (t2 :b 2) (t2 :a 1)))]
         (is (= (BeamLisp.Sorted/encode_key m) (BeamLisp.Sorted/encode_key m2)))
-        (is (= (ec.runtime.invoke/apply probe :encode_key (list m))
+        (is (= (ec.lang.functions/apply probe :encode_key (list m))
                (BeamLisp.Sorted/encode_key m)))
-        (is (= 1 (ec.runtime.invoke/apply probe :set_count
-                     (list (ec.runtime.invoke/apply probe :set_new (list (list m m2))))))))
+        (is (= 1 (ec.lang.functions/apply probe :set_count
+                     (list (ec.lang.functions/apply probe :set_new (list (list m m2))))))))
       ; a TOP-LEVEL lazy sequence is the rank-8 catch-all, exactly as the live
       ; encoder leaves it: a lazy sequence is realised only in a TAIL (§2), so
       ; two distinct lazy values remain two members even with equal contents.
       (let [l1 (BeamLisp.LazySeq/new (fn [] [1 2]))
             l2 (BeamLisp.LazySeq/new (fn [] [1 2]))]
-        (is (= (ec.runtime.invoke/apply probe :encode_key (list l1))
+        (is (= (ec.lang.functions/apply probe :encode_key (list l1))
                (BeamLisp.Sorted/encode_key l1)))
-        (is (= (ec.runtime.invoke/apply probe :set_count
-                 (list (ec.runtime.invoke/apply probe :set_new (list (list l1 l2)))))
+        (is (= (ec.lang.functions/apply probe :set_count
+                 (list (ec.lang.functions/apply probe :set_new (list (list l1 l2)))))
                (BeamLisp.Sorted/set_count (BeamLisp.Sorted/set_new (list l1 l2)))))
-        (is (= 2 (ec.runtime.invoke/apply probe :set_count
-                     (list (ec.runtime.invoke/apply probe :set_new (list (list l1 l2))))))))
+        (is (= 2 (ec.lang.functions/apply probe :set_count
+                     (list (ec.lang.functions/apply probe :set_new (list (list l1 l2))))))))
       ; the improper `[head | LazySeq]` value `RT.cons/2` produces inserts
       ; WITHOUT raising (the whole reason the walk is explicit), and sorts by
       ; CONTENTS: (1,2,3) < (1,9).
       (let [improper (BeamLisp.Ns.Rt/cons 1 (BeamLisp.LazySeq/new (fn [] [2 3])))
             plain (list 1 9)
-            s (ec.runtime.invoke/apply probe :set_new (list (list plain improper)))]
-        (is (= 2 (ec.runtime.invoke/apply probe :set_count (list s))))
+            s (ec.lang.functions/apply probe :set_new (list (list plain improper)))]
+        (is (= 2 (ec.lang.functions/apply probe :set_count (list s))))
         (is (= 2 (BeamLisp.Sorted/set_count (BeamLisp.Sorted/set_new (list plain improper)))))
-        (let [first-key (ec.runtime.invoke/apply probe :first_key (list s))]
+        (let [first-key (ec.lang.functions/apply probe :first_key (list s))]
           ; the sorted-first member is the IMPROPER value (1 2 3), not (1 9) —
           ; read through the lazy tail to compare contents
           (is (= (list 1 2 3) (BeamLisp.LazySeq/to_list first-key)))))
@@ -395,25 +395,25 @@
 ; ── §5 bounded scans, ascending and descending ────────────────────────────
 
 (defn- scan-obs [mod]
-  (let [s (ec.runtime.invoke/apply mod :set_new (list (list 10 20 30 40)))
-        s20 (ec.runtime.invoke/apply mod :set_new (list (range-20)))
-        m (ec.runtime.invoke/apply mod :map_new (list (list (t2 1 :a) (t2 2 :b) (t2 3 :c))))
-        e (ec.runtime.invoke/apply mod :set_new (list))]
-    (list (ec.runtime.invoke/apply mod :subseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
-          (ec.runtime.invoke/apply mod :rsubseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
-          (ec.runtime.invoke/apply mod :subseq_entries (list s20 :unbounded (tuple :bound 3)))
-          (ec.runtime.invoke/apply mod :subseq_entries (list s20 (tuple :bound 18) :unbounded))
-          (ec.runtime.invoke/apply mod :subseq_entries (list s (tuple :bound 15) (tuple :bound 35)))
-          (ec.runtime.invoke/apply mod :subseq_entries (list s (tuple :bound 100) (tuple :bound 200)))
-          (ec.runtime.invoke/apply mod :subseq_entries (list s (tuple :bound 8) (tuple :bound 5)))
-          (ec.runtime.invoke/apply mod :rsubseq_entries (list s :unbounded :unbounded))
-          (ec.runtime.invoke/apply mod :subseq_entries (list e :unbounded :unbounded))
-          (ec.runtime.invoke/apply mod :subseq_entries (list (ec.runtime.invoke/apply mod :map_new (list)) (tuple :bound 1) (tuple :bound 5)))
-          (ec.runtime.invoke/apply mod :subseq_entries (list m (tuple :bound 2) :unbounded))
-          (ec.runtime.invoke/apply mod :rsubseq_entries (list m :unbounded :unbounded))
+  (let [s (ec.lang.functions/apply mod :set_new (list (list 10 20 30 40)))
+        s20 (ec.lang.functions/apply mod :set_new (list (range-20)))
+        m (ec.lang.functions/apply mod :map_new (list (list (t2 1 :a) (t2 2 :b) (t2 3 :c))))
+        e (ec.lang.functions/apply mod :set_new (list))]
+    (list (ec.lang.functions/apply mod :subseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
+          (ec.lang.functions/apply mod :rsubseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
+          (ec.lang.functions/apply mod :subseq_entries (list s20 :unbounded (tuple :bound 3)))
+          (ec.lang.functions/apply mod :subseq_entries (list s20 (tuple :bound 18) :unbounded))
+          (ec.lang.functions/apply mod :subseq_entries (list s (tuple :bound 15) (tuple :bound 35)))
+          (ec.lang.functions/apply mod :subseq_entries (list s (tuple :bound 100) (tuple :bound 200)))
+          (ec.lang.functions/apply mod :subseq_entries (list s (tuple :bound 8) (tuple :bound 5)))
+          (ec.lang.functions/apply mod :rsubseq_entries (list s :unbounded :unbounded))
+          (ec.lang.functions/apply mod :subseq_entries (list e :unbounded :unbounded))
+          (ec.lang.functions/apply mod :subseq_entries (list (ec.lang.functions/apply mod :map_new (list)) (tuple :bound 1) (tuple :bound 5)))
+          (ec.lang.functions/apply mod :subseq_entries (list m (tuple :bound 2) :unbounded))
+          (ec.lang.functions/apply mod :rsubseq_entries (list m :unbounded :unbounded))
           ; the TAGGED bound: `:unbounded` used as a real, LEGAL key
-          (ec.runtime.invoke/apply mod :subseq_entries
-            (list (ec.runtime.invoke/apply mod :set_new (list (list :a :unbounded :z)))
+          (ec.lang.functions/apply mod :subseq_entries
+            (list (ec.lang.functions/apply mod :set_new (list (list :a :unbounded :z)))
                   (tuple :bound :unbounded) (tuple :bound :unbounded))))))
 
 (deftest bounded-subseqs-ascending-and-reverse
@@ -422,34 +422,34 @@
           s20 (BeamLisp.Sorted/set_new (range-20))]
       (compile-sorted dir)
       (is (= (list 5 6 7 8)
-             (Enum/map (ec.runtime.invoke/apply probe :subseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
-               (fn [e] (ec.core.tuple/element-at-1 1 e)))))
+             (Enum/map (ec.lang.functions/apply probe :subseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
+               (fn [e] (ec.lang.collections.tuple/element-at-1 1 e)))))
       (is (= (list 8 7 6 5)
-             (Enum/map (ec.runtime.invoke/apply probe :rsubseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
-               (fn [e] (ec.core.tuple/element-at-1 1 e)))))
+             (Enum/map (ec.lang.functions/apply probe :rsubseq_entries (list s20 (tuple :bound 5) (tuple :bound 8)))
+               (fn [e] (ec.lang.collections.tuple/element-at-1 1 e)))))
       ; bounds that fall BETWEEN keys still bracket correctly
-      (let [s (ec.runtime.invoke/apply probe :set_new (list (list 10 20 30 40)))]
+      (let [s (ec.lang.functions/apply probe :set_new (list (list 10 20 30 40)))]
         (is (= (list 20 30)
-               (Enum/map (ec.runtime.invoke/apply probe :subseq_entries (list s (tuple :bound 15) (tuple :bound 35)))
-                 (fn [e] (ec.core.tuple/element-at-1 1 e))))))
+               (Enum/map (ec.lang.functions/apply probe :subseq_entries (list s (tuple :bound 15) (tuple :bound 35)))
+                 (fn [e] (ec.lang.collections.tuple/element-at-1 1 e))))))
       ; an empty or INVERTED range is empty, not an error
-      (let [s (ec.runtime.invoke/apply probe :set_new (list (list 10 20 30 40)))]
-        (is (= () (ec.runtime.invoke/apply probe :subseq_entries (list s (tuple :bound 100) (tuple :bound 200)))))
-        (is (= () (ec.runtime.invoke/apply probe :subseq_entries (list s (tuple :bound 8) (tuple :bound 5))))))
+      (let [s (ec.lang.functions/apply probe :set_new (list (list 10 20 30 40)))]
+        (is (= () (ec.lang.functions/apply probe :subseq_entries (list s (tuple :bound 100) (tuple :bound 200)))))
+        (is (= () (ec.lang.functions/apply probe :subseq_entries (list s (tuple :bound 8) (tuple :bound 5))))))
       ; a scan on an empty collection is empty
-      (is (= () (ec.runtime.invoke/apply probe :subseq_entries
-                   (list (ec.runtime.invoke/apply probe :set_new (list)) :unbounded :unbounded))))
+      (is (= () (ec.lang.functions/apply probe :subseq_entries
+                   (list (ec.lang.functions/apply probe :set_new (list)) :unbounded :unbounded))))
       ; the sentinel cannot be forged: scanning FOR the keyword `:unbounded`
       (is (= (list (tuple :unbounded nil))
-             (ec.runtime.invoke/apply probe :subseq_entries
-               (list (ec.runtime.invoke/apply probe :set_new (list (list :a :unbounded :z)))
+             (ec.lang.functions/apply probe :subseq_entries
+               (list (ec.lang.functions/apply probe :set_new (list (list :a :unbounded :z)))
                      (tuple :bound :unbounded) (tuple :bound :unbounded)))))
       ; ascending pairs come out in key order, descending in reverse
-      (let [m (ec.runtime.invoke/apply probe :map_new (list (list (t2 1 :a) (t2 2 :b) (t2 3 :c))))]
+      (let [m (ec.lang.functions/apply probe :map_new (list (list (t2 1 :a) (t2 2 :b) (t2 3 :c))))]
         (is (= (list (tuple 1 :a) (tuple 2 :b) (tuple 3 :c))
-               (ec.runtime.invoke/apply probe :subseq_entries (list m :unbounded :unbounded))))
+               (ec.lang.functions/apply probe :subseq_entries (list m :unbounded :unbounded))))
         (is (= (list (tuple 3 :c) (tuple 2 :b) (tuple 1 :a))
-               (ec.runtime.invoke/apply probe :rsubseq_entries (list m :unbounded :unbounded)))))
+               (ec.lang.functions/apply probe :rsubseq_entries (list m :unbounded :unbounded)))))
       ; the whole scan battery agrees with the live module
       (is (= (scan-obs live) (scan-obs probe)))
       File/rm_rf! dir)))
@@ -457,45 +457,45 @@
 ; ── §6 user-facing map/set behaviour ──────────────────────────────────────
 
 (defn- user-obs [mod]
-  (let [s (ec.runtime.invoke/apply mod :set_new (list (list 3 1 2 2)))
-        sc (ec.runtime.invoke/apply mod :set_count (list s))
-        sl (ec.runtime.invoke/apply mod :set_to_list (list s))
-        sm (ec.runtime.invoke/apply mod :set_member? (list s 2))
-        sm2 (ec.runtime.invoke/apply mod :set_member? (list s 9))
-        s9 (ec.runtime.invoke/apply mod :set_add (list s 9))
-        s9c (ec.runtime.invoke/apply mod :set_count (list s9))
-        s9b (ec.runtime.invoke/apply mod :set_add (list s9 9))
-        s9bc (ec.runtime.invoke/apply mod :set_count (list s9b))
-        sd (ec.runtime.invoke/apply mod :set_del (list s9 9))
-        sdc (ec.runtime.invoke/apply mod :set_count (list sd))
-        sdd (ec.runtime.invoke/apply mod :set_del (list sd 9))
-        sddc (ec.runtime.invoke/apply mod :set_count (list sdd))]
-    (let [m (ec.runtime.invoke/apply mod :map_new (list (list (t2 "c" 3) (t2 "a" 1) (t2 "b" 2))))
-          mc (ec.runtime.invoke/apply mod :map_count (list m))
-          ml (ec.runtime.invoke/apply mod :map_to_list (list m))
-          mk (ec.runtime.invoke/apply mod :map_keys (list m))
-          mv (ec.runtime.invoke/apply mod :map_vals (list m))
-          mg (ec.runtime.invoke/apply mod :map_get (list m "a"))
-          mg2 (ec.runtime.invoke/apply mod :map_get (list m "zz" :miss))
-          mg3 (ec.runtime.invoke/apply mod :map_get (list m "zz"))
-          mh (ec.runtime.invoke/apply mod :map_has_key? (list m "b"))
-          mh2 (ec.runtime.invoke/apply mod :map_has_key? (list m "zz"))
-          mp (ec.runtime.invoke/apply mod :map_put (list m "a" 9))
-          mpc (ec.runtime.invoke/apply mod :map_count (list mp))
-          mpg (ec.runtime.invoke/apply mod :map_get (list mp "a"))
-          md (ec.runtime.invoke/apply mod :map_delete (list m "a"))
-          mdc (ec.runtime.invoke/apply mod :map_count (list md))
-          mdd (ec.runtime.invoke/apply mod :map_delete (list md "a"))
-          mddc (ec.runtime.invoke/apply mod :map_count (list mdd))
-          fk (ec.runtime.invoke/apply mod :first_key (list m))
-          lk (ec.runtime.invoke/apply mod :last_key (list m))
-          fe (ec.runtime.invoke/apply mod :first_entry (list m))
-          le (ec.runtime.invoke/apply mod :last_entry (list m))
-          efk (ec.runtime.invoke/apply mod :first_key (list (ec.runtime.invoke/apply mod :map_new (list))))
-          elk (ec.runtime.invoke/apply mod :last_key (list (ec.runtime.invoke/apply mod :set_new (list))))
-          efs (ec.runtime.invoke/apply mod :first_key (list (ec.runtime.invoke/apply mod :set_new (list))))
-          sk (ec.runtime.invoke/apply mod :first_key (list s))
-          slk (ec.runtime.invoke/apply mod :last_key (list s))]
+  (let [s (ec.lang.functions/apply mod :set_new (list (list 3 1 2 2)))
+        sc (ec.lang.functions/apply mod :set_count (list s))
+        sl (ec.lang.functions/apply mod :set_to_list (list s))
+        sm (ec.lang.functions/apply mod :set_member? (list s 2))
+        sm2 (ec.lang.functions/apply mod :set_member? (list s 9))
+        s9 (ec.lang.functions/apply mod :set_add (list s 9))
+        s9c (ec.lang.functions/apply mod :set_count (list s9))
+        s9b (ec.lang.functions/apply mod :set_add (list s9 9))
+        s9bc (ec.lang.functions/apply mod :set_count (list s9b))
+        sd (ec.lang.functions/apply mod :set_del (list s9 9))
+        sdc (ec.lang.functions/apply mod :set_count (list sd))
+        sdd (ec.lang.functions/apply mod :set_del (list sd 9))
+        sddc (ec.lang.functions/apply mod :set_count (list sdd))]
+    (let [m (ec.lang.functions/apply mod :map_new (list (list (t2 "c" 3) (t2 "a" 1) (t2 "b" 2))))
+          mc (ec.lang.functions/apply mod :map_count (list m))
+          ml (ec.lang.functions/apply mod :map_to_list (list m))
+          mk (ec.lang.functions/apply mod :map_keys (list m))
+          mv (ec.lang.functions/apply mod :map_vals (list m))
+          mg (ec.lang.functions/apply mod :map_get (list m "a"))
+          mg2 (ec.lang.functions/apply mod :map_get (list m "zz" :miss))
+          mg3 (ec.lang.functions/apply mod :map_get (list m "zz"))
+          mh (ec.lang.functions/apply mod :map_has_key? (list m "b"))
+          mh2 (ec.lang.functions/apply mod :map_has_key? (list m "zz"))
+          mp (ec.lang.functions/apply mod :map_put (list m "a" 9))
+          mpc (ec.lang.functions/apply mod :map_count (list mp))
+          mpg (ec.lang.functions/apply mod :map_get (list mp "a"))
+          md (ec.lang.functions/apply mod :map_delete (list m "a"))
+          mdc (ec.lang.functions/apply mod :map_count (list md))
+          mdd (ec.lang.functions/apply mod :map_delete (list md "a"))
+          mddc (ec.lang.functions/apply mod :map_count (list mdd))
+          fk (ec.lang.functions/apply mod :first_key (list m))
+          lk (ec.lang.functions/apply mod :last_key (list m))
+          fe (ec.lang.functions/apply mod :first_entry (list m))
+          le (ec.lang.functions/apply mod :last_entry (list m))
+          efk (ec.lang.functions/apply mod :first_key (list (ec.lang.functions/apply mod :map_new (list))))
+          elk (ec.lang.functions/apply mod :last_key (list (ec.lang.functions/apply mod :set_new (list))))
+          efs (ec.lang.functions/apply mod :first_key (list (ec.lang.functions/apply mod :set_new (list))))
+          sk (ec.lang.functions/apply mod :first_key (list s))
+          slk (ec.lang.functions/apply mod :last_key (list s))]
       (list sc sl sm sm2 s9c s9bc sdc sddc
             mc ml mk mv mg mg2 mg3 mh mh2 mpc mpg mdc mddc
             fk lk fe le efk elk efs sk slk))))
@@ -542,21 +542,21 @@
       ; functions — the tag is the shared contract, not the builder
       (let [live-m (BeamLisp.Sorted/map_new (list (t2 :a 1)))
             live-s (BeamLisp.Sorted/set_new (list 1 2))]
-        (is (= (list (t2 :a 1)) (ec.runtime.invoke/apply probe :map_to_list (list live-m))))
-        (is (= 1 (ec.runtime.invoke/apply probe :map_get (list live-m :a nil))))
-        (is (= (list 1 2) (ec.runtime.invoke/apply probe :set_to_list (list live-s))))
-        (is (ec.runtime.invoke/apply probe :set_member? (list live-s 2))))
+        (is (= (list (t2 :a 1)) (ec.lang.functions/apply probe :map_to_list (list live-m))))
+        (is (= 1 (ec.lang.functions/apply probe :map_get (list live-m :a nil))))
+        (is (= (list 1 2) (ec.lang.functions/apply probe :set_to_list (list live-s))))
+        (is (ec.lang.functions/apply probe :set_member? (list live-s 2))))
       ; blank-slate constructors and the pair-list forms
-      (is (= (list 0) (list (ec.runtime.invoke/apply probe :map_count (list (ec.runtime.invoke/apply probe :map_new (list)))))))
+      (is (= (list 0) (list (ec.lang.functions/apply probe :map_count (list (ec.lang.functions/apply probe :map_new (list)))))))
       (is (= (list (t2 :a 1) (t2 :b 2))
-             (ec.runtime.invoke/apply probe :map_to_list
-               (list (ec.runtime.invoke/apply probe :map_new (list (list (t2 :b 2) (t2 :a 1))))))))
+             (ec.lang.functions/apply probe :map_to_list
+               (list (ec.lang.functions/apply probe :map_new (list (list (t2 :b 2) (t2 :a 1))))))))
       (is (= (list 1 2 3)
-             (ec.runtime.invoke/apply probe :set_to_list
-               (list (ec.runtime.invoke/apply probe :set_new (list (list 3 1 3 2 1)))))))
+             (ec.lang.functions/apply probe :set_to_list
+               (list (ec.lang.functions/apply probe :set_new (list (list 3 1 3 2 1)))))))
       ; the constructor REJECTS a bad pair shape the way `Enum.reduce` did
       (is (= (outcome (fn [] (BeamLisp.Sorted/map_new (list (list :bad)))))
-             (outcome (fn [] (ec.runtime.invoke/apply probe :map_new (list (list (list :bad))))))))
+             (outcome (fn [] (ec.lang.functions/apply probe :map_new (list (list (list :bad))))))))
       File/rm_rf! dir)))
 
 ; ── §7 refusals ───────────────────────────────────────────────────────────
@@ -585,66 +585,66 @@
                       (list :rsubseq_entries (list 42 :unbounded :unbounded)))]
       (compile-sorted dir)
       (is (every? (fn [c]
-                    (= (outcome (fn [] (ec.runtime.invoke/apply live (first c) (second c))))
-                       (outcome (fn [] (ec.runtime.invoke/apply probe (first c) (second c))))))
+                    (= (outcome (fn [] (ec.lang.functions/apply live (first c) (second c))))
+                       (outcome (fn [] (ec.lang.functions/apply probe (first c) (second c))))))
                   cases))
       ; the refusal NAMES the same function the live clause head did — the
       ; function name is part of the contract, the module is the probe's.
       (is (= "no function clause matching in BeamLisp.Sorted.map_put/3"
              (raised-message (fn [] (BeamLisp.Sorted/map_put 42 :a 1)))))
       (is (= "no function clause matching in BeamLisp.HostSortedProbe.map_put/3"
-             (raised-message (fn [] (ec.runtime.invoke/apply probe :map_put (list 42 :a 1))))))
+             (raised-message (fn [] (ec.lang.functions/apply probe :map_put (list 42 :a 1))))))
       ; `subseq_entries` reaches the private `tree/1` in the live module, so its
       ; refusal names THAT — the pinned port names it too, not `subseq_entries`.
       (is (= "no function clause matching in BeamLisp.Sorted.tree/1"
              (raised-message (fn [] (BeamLisp.Sorted/subseq_entries 42 :unbounded :unbounded)))))
       (is (= "no function clause matching in BeamLisp.HostSortedProbe.tree/1"
-             (raised-message (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+             (raised-message (fn [] (ec.lang.functions/apply probe :subseq_entries
                                      (list 42 :unbounded :unbounded))))))
       ; a malformed BOUND is refused as the live `case`/`stop_encoded/1`
       ; refused it — CaseClauseError for the start, FunctionClauseError for the
       ; stop — so the two implementations cannot be told apart by how they fail.
       (let [live-s (BeamLisp.Sorted/set_new (list 1 2 3))
-            probe-s (ec.runtime.invoke/apply probe :set_new (list (list 1 2 3)))]
+            probe-s (ec.lang.functions/apply probe :set_new (list (list 1 2 3)))]
         (is (= (outcome (fn [] (BeamLisp.Sorted/subseq_entries live-s :bogus :unbounded)))
-               (outcome (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+               (outcome (fn [] (ec.lang.functions/apply probe :subseq_entries
                                (list probe-s :bogus :unbounded))))))
         (is (= (list :raise :Elixir.CaseClauseError)
-               (outcome (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+               (outcome (fn [] (ec.lang.functions/apply probe :subseq_entries
                                (list probe-s :bogus :unbounded))))))
         (is (= (list :raise :Elixir.CaseClauseError)
-               (outcome (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+               (outcome (fn [] (ec.lang.functions/apply probe :subseq_entries
                                (list probe-s (tuple :bound) :unbounded))))))
         (is (= (outcome (fn [] (BeamLisp.Sorted/subseq_entries live-s :unbounded :bogus)))
-               (outcome (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+               (outcome (fn [] (ec.lang.functions/apply probe :subseq_entries
                                (list probe-s :unbounded :bogus))))))
         (is (= (list :raise :Elixir.FunctionClauseError)
-               (outcome (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+               (outcome (fn [] (ec.lang.functions/apply probe :subseq_entries
                                (list probe-s :unbounded :bogus))))))
         (is (= "no function clause matching in BeamLisp.Sorted.stop_encoded/1"
                (raised-message (fn [] (BeamLisp.Sorted/subseq_entries live-s :unbounded :bogus)))))
         ; The helper keeps the legacy snake_case name in diagnostics for both
         ; the production and probe atoms.
         (is (= "no function clause matching in BeamLisp.HostSortedProbe.stop_encoded/1"
-               (raised-message (fn [] (ec.runtime.invoke/apply probe :subseq_entries
+               (raised-message (fn [] (ec.lang.functions/apply probe :subseq_entries
                                        (list probe-s :unbounded :bogus)))))))
       ; a MAP operation refuses a sorted SET, and the entry accessors refuse it
       ; too — the struct-is-a-map hazard, in the direction that matters here
       (let [live-s (BeamLisp.Sorted/set_new (list 1))
-            probe-s (ec.runtime.invoke/apply probe :set_new (list (list 1)))]
+            probe-s (ec.lang.functions/apply probe :set_new (list (list 1)))]
         (is (= (outcome (fn [] (BeamLisp.Sorted/map_count live-s)))
-               (outcome (fn [] (ec.runtime.invoke/apply probe :map_count (list probe-s))))))
+               (outcome (fn [] (ec.lang.functions/apply probe :map_count (list probe-s))))))
         (is (= (list :raise :Elixir.FunctionClauseError)
-               (outcome (fn [] (ec.runtime.invoke/apply probe :first_entry (list probe-s))))))
+               (outcome (fn [] (ec.lang.functions/apply probe :first_entry (list probe-s))))))
         (is (= (list :raise :Elixir.FunctionClauseError)
-               (outcome (fn [] (ec.runtime.invoke/apply probe :map_get (list probe-s :k nil))))))
-        (is (nil? (ec.runtime.invoke/apply probe :first_entry
-                    (list (ec.runtime.invoke/apply probe :map_new (list)))))
+               (outcome (fn [] (ec.lang.functions/apply probe :map_get (list probe-s :k nil))))))
+        (is (nil? (ec.lang.functions/apply probe :first_entry
+                    (list (ec.lang.functions/apply probe :map_new (list)))))
             "first_entry on an empty MAP is nil, not a refusal"))
       ; a plain map carrying a `:tree` key is NOT a sorted map — tag dispatch,
       ; never shape dispatch
       (is (= (list :raise :Elixir.FunctionClauseError)
-             (outcome (fn [] (ec.runtime.invoke/apply probe :map_count
+             (outcome (fn [] (ec.lang.functions/apply probe :map_count
                              (list (maps/put :tree nil (maps/new))))))))
       File/rm_rf! dir)))
 
@@ -657,15 +657,15 @@
           with-meta (maps/put :meta (maps/put :line 7 (maps/new)) plain)]
       (compile-sorted dir)
       (is (= (BeamLisp.Sorted/encode_key plain) (BeamLisp.Sorted/encode_key with-meta)))
-      (is (= (ec.runtime.invoke/apply probe :encode_key (list plain))
-             (ec.runtime.invoke/apply probe :encode_key (list with-meta))))
+      (is (= (ec.lang.functions/apply probe :encode_key (list plain))
+             (ec.lang.functions/apply probe :encode_key (list with-meta))))
       ; ... so the pair is ONE member, not two — metadata is invisible to `=`
       ; and must be invisible to a keyed collection too
-      (is (= 1 (ec.runtime.invoke/apply probe :set_count
-                   (list (ec.runtime.invoke/apply probe :set_new (list (list plain with-meta)))))))
+      (is (= 1 (ec.lang.functions/apply probe :set_count
+                   (list (ec.lang.functions/apply probe :set_new (list (list plain with-meta)))))))
       (is (= 1 (BeamLisp.Sorted/set_count (BeamLisp.Sorted/set_new (list plain with-meta)))))
-      (is (ec.runtime.invoke/apply probe :set_member?
-            (list (ec.runtime.invoke/apply probe :set_new (list (list plain))) with-meta)))
+      (is (ec.lang.functions/apply probe :set_member?
+            (list (ec.lang.functions/apply probe :set_new (list (list plain))) with-meta)))
       File/rm_rf! dir)))
 
 ; ── §9 the two struct modules ─────────────────────────────────────────────
@@ -675,79 +675,79 @@
     (let [dir (tmp-dir)]
       (compile-map dir)
       (compile-set dir)
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list map-shim))))
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list set-shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list map-shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list set-shim))))
       ; the export surface IS the live module's, datum for datum
-      (is (= (Enum/sort (ec.runtime.invoke/apply live-map :module_info (list :exports)))
-             (Enum/sort (ec.runtime.invoke/apply map-probe :module_info (list :exports)))))
-      (is (= (Enum/sort (ec.runtime.invoke/apply live-set :module_info (list :exports)))
-             (Enum/sort (ec.runtime.invoke/apply set-probe :module_info (list :exports)))))
+      (is (= (Enum/sort (ec.lang.functions/apply live-map :module_info (list :exports)))
+             (Enum/sort (ec.lang.functions/apply map-probe :module_info (list :exports)))))
+      (is (= (Enum/sort (ec.lang.functions/apply live-set :module_info (list :exports)))
+             (Enum/sort (ec.lang.functions/apply set-probe :module_info (list :exports)))))
       (is (= (list (tuple :__info__ 1) (tuple :__struct__ 0) (tuple :__struct__ 1)
                    (tuple :module_info 0) (tuple :module_info 1))
-             (Enum/sort (ec.runtime.invoke/apply map-probe :module_info (list :exports)))))
-      (let [m0 (ec.runtime.invoke/apply map-probe :__struct__ (list))
-            s0 (ec.runtime.invoke/apply set-probe :__struct__ (list))]
+             (Enum/sort (ec.lang.functions/apply map-probe :module_info (list :exports)))))
+      (let [m0 (ec.lang.functions/apply map-probe :__struct__ (list))
+            s0 (ec.lang.functions/apply set-probe :__struct__ (list))]
         ; probe-tagged, so a hard-coded production atom would fail here
         (is (= map-probe (tag-of m0)))
         (is (= set-probe (tag-of s0)))
-        (is (= 2 (ec.core.map/size m0)) "the tag and the one field, nothing else")
-        (is (nil? (ec.core.map/lookup :tree m0)))
+        (is (= 2 (ec.lang.collections.map/size m0)) "the tag and the one field, nothing else")
+        (is (nil? (ec.lang.collections.map/lookup :tree m0)))
         ; `__info__(:struct)` is the live metadata datum for datum — INCLUDING
         ; declaration order — so `Inspect.Any` renders the same
-        (is (= (ec.runtime.invoke/apply live-map :__info__ (list :struct))
-               (ec.runtime.invoke/apply map-probe :__info__ (list :struct))))
-        (is (= (ec.runtime.invoke/apply live-set :__info__ (list :struct))
-               (ec.runtime.invoke/apply set-probe :__info__ (list :struct))))
+        (is (= (ec.lang.functions/apply live-map :__info__ (list :struct))
+               (ec.lang.functions/apply map-probe :__info__ (list :struct))))
+        (is (= (ec.lang.functions/apply live-set :__info__ (list :struct))
+               (ec.lang.functions/apply set-probe :__info__ (list :struct))))
         (is (= (list (maps/put :required false
                        (maps/put :default nil
                          (maps/put :field :tree (maps/new)))))
-               (ec.runtime.invoke/apply map-probe :__info__ (list :struct))))
-        (is (= (ec.runtime.invoke/apply live-map :__info__ (list :functions))
-               (ec.runtime.invoke/apply map-probe :__info__ (list :functions))))
-        (is (= map-probe (ec.runtime.invoke/apply map-probe :__info__ (list :module))))
-        (is (= () (ec.runtime.invoke/apply map-probe :__info__ (list :macros))))
-        (is (= () (ec.runtime.invoke/apply map-probe :__info__ (list :deprecated))))
+               (ec.lang.functions/apply map-probe :__info__ (list :struct))))
+        (is (= (ec.lang.functions/apply live-map :__info__ (list :functions))
+               (ec.lang.functions/apply map-probe :__info__ (list :functions))))
+        (is (= map-probe (ec.lang.functions/apply map-probe :__info__ (list :module))))
+        (is (= () (ec.lang.functions/apply map-probe :__info__ (list :macros))))
+        (is (= () (ec.lang.functions/apply map-probe :__info__ (list :deprecated))))
         ; inspect renders the struct identity, not a raw map
         (is (= "%BeamLisp.HostSortedMapProbe{tree: nil}" (Kernel/inspect m0)))
         (is (= "%BeamLisp.HostSortedSetProbe{tree: nil}" (Kernel/inspect s0)))
         (is (= "%BeamLisp.Sorted.SortedMap{tree: nil}"
-               (Kernel/inspect (ec.runtime.invoke/apply live-map :__struct__ (list)))))
+               (Kernel/inspect (ec.lang.functions/apply live-map :__struct__ (list)))))
         ; Map.from_struct strips exactly the tag
         (is (= (maps/put :tree nil (maps/new))
-               (ec.runtime.invoke/apply :Elixir.Map :from_struct (list m0))))
+               (ec.lang.functions/apply :Elixir.Map :from_struct (list m0))))
         ; `Kernel.struct!/2` folds over the same defaults, probe-tagged
         (is (= (maps/put :tree 5 (maps/put :__struct__ map-probe (maps/new)))
-               (ec.runtime.invoke/apply :Elixir.Kernel :struct! (list map-probe (list (t2 :tree 5))))))
+               (ec.lang.functions/apply :Elixir.Kernel :struct! (list map-probe (list (t2 :tree 5))))))
         (is (= "%BeamLisp.HostSortedMapProbe{tree: 5}"
-               (Kernel/inspect (ec.runtime.invoke/apply :Elixir.Kernel :struct!
+               (Kernel/inspect (ec.lang.functions/apply :Elixir.Kernel :struct!
                                   (list map-probe (list (t2 :tree 5)))))))
         ; the two-arity constructor folds an enumerable of pairs
         (is (= (maps/put :tree 7 (maps/put :__struct__ set-probe (maps/new)))
-               (ec.runtime.invoke/apply set-probe :__struct__ (list (list (t2 :tree 7))))))
+               (ec.lang.functions/apply set-probe :__struct__ (list (list (t2 :tree 7))))))
         (is (= (maps/put :tree 7 (maps/put :__struct__ map-probe (maps/new)))
-               (ec.runtime.invoke/apply map-probe :__struct__ (list {:tree 7})))))
+               (ec.lang.functions/apply map-probe :__struct__ (list {:tree 7})))))
       ; refusals, CLASS for class against the live beam
-      (is (= (outcome (fn [] (ec.runtime.invoke/apply live-map :__struct__ (list (list (t2 :zz 1))))))
-             (outcome (fn [] (ec.runtime.invoke/apply map-probe :__struct__ (list (list (t2 :zz 1))))))))
+      (is (= (outcome (fn [] (ec.lang.functions/apply live-map :__struct__ (list (list (t2 :zz 1))))))
+             (outcome (fn [] (ec.lang.functions/apply map-probe :__struct__ (list (list (t2 :zz 1))))))))
       (is (= (list :raise :Elixir.KeyError)
-             (outcome (fn [] (ec.runtime.invoke/apply map-probe :__struct__ (list (list (t2 :zz 1))))))))
+             (outcome (fn [] (ec.lang.functions/apply map-probe :__struct__ (list (list (t2 :zz 1))))))))
       (is (= (list :raise :Elixir.FunctionClauseError)
-             (outcome (fn [] (ec.runtime.invoke/apply map-probe :__struct__ (list (list :bad)))))))
+             (outcome (fn [] (ec.lang.functions/apply map-probe :__struct__ (list (list :bad)))))))
       (is (= (list :raise :Elixir.Protocol.UndefinedError)
-             (outcome (fn [] (ec.runtime.invoke/apply map-probe :__struct__ (list 42))))))
-      (is (= (outcome (fn [] (ec.runtime.invoke/apply live-map :__info__ (list :bogus))))
-             (outcome (fn [] (ec.runtime.invoke/apply map-probe :__info__ (list :bogus))))))
+             (outcome (fn [] (ec.lang.functions/apply map-probe :__struct__ (list 42))))))
+      (is (= (outcome (fn [] (ec.lang.functions/apply live-map :__info__ (list :bogus))))
+             (outcome (fn [] (ec.lang.functions/apply map-probe :__info__ (list :bogus))))))
       (is (= (list :raise :Elixir.FunctionClauseError)
-             (outcome (fn [] (ec.runtime.invoke/apply map-probe :__info__ (list :bogus))))))
+             (outcome (fn [] (ec.lang.functions/apply map-probe :__info__ (list :bogus))))))
       ; the same source compiled at the production atoms: read, not loaded
       (let [rm (BeamLisp.AOT/compile_host_file (map-source)
                  (list (t2 :module live-map) (t2 :output_dir dir) (t2 :load? false)))
             rs (BeamLisp.AOT/compile_host_file (set-source)
                  (list (t2 :module live-set) (t2 :output_dir dir) (t2 :load? false)))]
-        (is (= live-map (ec.core.tuple/element-at-1 1 rm)))
-        (is (= live-set (ec.core.tuple/element-at-1 1 rs)))
-        (is (File/exists? (ec.core.tuple/element-at-1 2 rm)))
-        (is (File/exists? (ec.core.tuple/element-at-1 2 rs))))
+        (is (= live-map (ec.lang.collections.tuple/element-at-1 1 rm)))
+        (is (= live-set (ec.lang.collections.tuple/element-at-1 1 rs)))
+        (is (File/exists? (ec.lang.collections.tuple/element-at-1 2 rm)))
+        (is (File/exists? (ec.lang.collections.tuple/element-at-1 2 rs))))
       ; the two struct beams carry no `BeamLisp.Env` reference either
       (is (not (includes? (File/read! (Path/join dir "Elixir.BeamLisp.HostSortedMapProbe.beam"))
                           "Elixir.BeamLisp.Env")))
@@ -787,7 +787,7 @@
 (deftest pinned-at-the-production-atom-drives-the-runtime
   (testing "the pinned beam loaded over Elixir.BeamLisp.Sorted answers RT, then restores"
     (let [dir (tmp-dir)
-          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-path (ec.lang.functions/apply :code :which (list live))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))
           beam (Path/join dir "Elixir.BeamLisp.Sorted.beam")
           m (BeamLisp.Sorted/map_new (list (t2 "b" 2) (t2 "a" 1)))
@@ -804,8 +804,8 @@
           ; value, including the printed form the user sees
           (is (= before (rt-obs m s)))
           ; ... and the runtime recognises values the PINNED beam BUILT
-          (let [m2 (ec.runtime.invoke/apply live :map_new (list (list (t2 "b" 2) (t2 "a" 1))))
-                s2 (ec.runtime.invoke/apply live :set_new (list (list 2 3 1)))]
+          (let [m2 (ec.lang.functions/apply live :map_new (list (list (t2 "b" 2) (t2 "a" 1))))
+                s2 (ec.lang.functions/apply live :set_new (list (list 2 3 1)))]
             (is (= before (rt-obs m2 s2))))
           ; a construction RT itself makes goes through the pinned ATOM
           (is (= (list 0 1 2 3)

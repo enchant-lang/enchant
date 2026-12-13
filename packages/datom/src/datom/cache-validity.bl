@@ -9,7 +9,7 @@
    known attribute write is positive and no later than its build. A future
    artifact is never evidence about a historical reader."
   [reader built mark]
-  (and (ec.core.type/integer? reader) (ec.core.type/integer? built) (ec.core.type/integer? mark)
+  (and (ec.lang.types/integer? reader) (ec.lang.types/integer? built) (ec.lang.types/integer? mark)
        (<= 0 built reader) (< 0 mark) (<= mark built)))
 
 (def QUERY-NAMESPACES
@@ -51,13 +51,13 @@
   ([database attrs] (read-stamp database attrs {}))
   ([database attrs opts]
   (let [s (db/store-of database) basis (db/basis-t database)]
-    (when (and (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :namespace_generations 1)
+    (when (and (ec.lang.functions/exported? :Elixir.BeamLisp.Env :namespace_generations 1)
                (= (store/identity-of s) (store/capability-target s))
                (= :current (:filter-mode database)) (nil? (:since-t database))
                (nil? (:valid-at database)) (nil? (:valid-between database)))
       (let [stamps (mapv (fn [a] (attribute-stamp database s basis a opts)) attrs)]
         (when (every? (fn [t] (or (= {:empty? true} t)
-                                 (and (ec.core.type/integer? t) (<= 0 t basis)))) stamps)
+                                 (and (ec.lang.types/integer? t) (<= 0 t basis)))) stamps)
           (when-let [providers (relation/stored-attributes-stamp attrs)]
             (when-let [generation (definition-stamp)] [generation stamps providers]))))))))
 
@@ -103,7 +103,7 @@
         (let [mark (marks/write-basis-t-for s attr nil)
               bt (db/basis-t db)]
           (cond
-            (and (ec.core.type/integer? mark) (<= mark bt))
+            (and (ec.lang.types/integer? mark) (<= mark bt))
               (let [lo (apply index/key-prefix index (or components '()))
                     hi (index/prefix-end lo)
                     res (store/count-range s lo hi COUNT-RANGE-LIMIT)]
@@ -160,7 +160,7 @@
         (let [mark (marks/write-basis-t-for s attr nil)
               bt (db/basis-t db)]
           (cond
-            (and (ec.core.type/integer? mark) (<= mark bt))
+            (and (ec.lang.types/integer? mark) (<= mark bt))
               (let [lo (apply index/key-prefix index (or components '()))
                     hi (index/prefix-end lo)
                     page (store/page-datoms s lo nil hi 1)

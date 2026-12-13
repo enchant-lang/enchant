@@ -35,6 +35,6 @@
   (when (and (not (contains? changes e)) (>= (count changes) 4096))
    (l/refuse! :offline-unique-turn-budget))
   (assoc state :changes
-   (assoc changes e (if (ec.core.compare/= false (get changes e)) false asserted?)))))
+   (assoc changes e (if (ec.lang.compare/= false (get changes e)) false asserted?)))))
 
 (defn complete [state] (finish-turn state))

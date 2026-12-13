@@ -227,8 +227,8 @@
          (is (= 42 (callback/invoke! old-closure [2])))
          (with-retained-entry old-package
           (fn [reopened _ _] (is (= 42 (callback/invoke! reopened [2])))))
-         (is (ec.runtime.invoke/loaded? old-module))
-         (is (ec.runtime.invoke/loaded? new-module))
+         (is (ec.lang.functions/loaded? old-module))
+         (is (ec.lang.functions/loaded? new-module))
          (is (= 0 (:built (build/produce! opts))))
          (File/write! (Path/join root "main.bl") "(ns main) (fn [x] (erlang/+ x 40))")
          (let [restored (build/produce! opts)]

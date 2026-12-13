@@ -13,8 +13,8 @@
 ;   • every process is a TILE with vital signs: liveness, mailbox depth,
 ;     memory, reductions (the BEAM's unit of work done), and a HEARTBEAT that
 ;     pulses each time the process has done work since the last frame;
-;   • the tiles are laid out with `ui.box` — the layout algebra — and skinned
-;     with `ui.token` colors, so this tool eats its own dog food;
+;   • the tiles are laid out with `ui.layout` — the layout algebra — and skinned
+;     with `ui.design.tokens` colors, so this tool eats its own dog food;
 ;   • a supervision TREE is drawn as nested boxes: supervisor over workers,
 ;     the way failure is actually contained;
 ;   • and the payoff: a [kill] button on any worker tile. Click it, watch the
@@ -32,7 +32,7 @@
 ; affordance — killing one to watch supervision heal it.
 
 (ns tooling.vitals
-  (:require [ui.box :as box]
+  (:require [ui.layout :as box]
             [live.hiccup :as h]
             [web]
             [interop]))
@@ -135,10 +135,10 @@
   (let [reg (deref registry)]
     {:workers (vec (map (fn [id] (pid-vitals id (get reg id) prev-beats))
                         (sort (keys reg))))
-     :proc-total (ec.core.seq/count (ec.runtime.process/list-active))}))
+     :proc-total (ec.lang.collections.seq/count (ec.runtime.process/list-active))}))
 
 ;; ════════════════════════════════════════════════════════════════════
-;; 3. RENDER — the vitals as a hiccup document, laid out with ui.box.
+;; 3. RENDER — the vitals as a hiccup document, laid out with ui.layout.
 ;; ════════════════════════════════════════════════════════════════════
 
 (defn- vital-row [label value]
@@ -232,7 +232,7 @@
   (when (nil? (deref system))
     (reset! system (start-system! 4)))
   ;; kick a self-tick loop: send ourselves :frame on an interval
-  (ec.runtime.invoke/apply :ec.runtime.timer :send-after (list 250 (ec.runtime.process/self) [:frame {}]))
+  (ec.lang.functions/apply :ec.runtime.timer :send-after (list 250 (ec.runtime.process/self) [:frame {}]))
   [:push (list (list :text (render (snapshot {})))) {:prev {}}])
 
 (defn- ws-handle-in [frame state]
@@ -251,7 +251,7 @@
             ;; remember this frame's tick counts so the NEXT frame can tell
             ;; which workers did work in between (the heartbeat)
             now  (reduce (fn [m w] (assoc m (:id w) (:ticks w))) {} (:workers snap))]
-        (ec.runtime.invoke/apply :ec.runtime.timer :send-after (list 250 (ec.runtime.process/self) [:frame {}]))
+        (ec.lang.functions/apply :ec.runtime.timer :send-after (list 250 (ec.runtime.process/self) [:frame {}]))
         [:push (list (list :text (render snap))) {:prev now}])
       [:ok state])))
 

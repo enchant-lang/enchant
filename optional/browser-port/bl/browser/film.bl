@@ -99,7 +99,7 @@
         scratch (str "/tmp/bl-multiscreen-" (ec.runtime.system/unique-id (list :positive)))
         root (Path/expand directory)
         movie (str root "/continuous.mp4")
-        clock (fn [] (ec.core.time/monotonic-time :millisecond))
+        clock (fn [] (ec.lang.time/monotonic-time :millisecond))
         ffmpeg (or (:ffmpeg opts) (System/find_executable "ffmpeg"))
         release (fn []
                   (doseq [[_ p] @owned] (try (page/close! p) (catch _ nil)))

@@ -12,10 +12,10 @@
  (handle-call :args [_from state] (reply state state)))
 
 (defn- await [pred]
- (let [until (+ (ec.core.time/monotonic-time :millisecond) 10000)]
+ (let [until (+ (ec.lang.time/monotonic-time :millisecond) 10000)]
   (loop []
    (cond (pred) true
-         (> (ec.core.time/monotonic-time :millisecond) until) false
+         (> (ec.lang.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (defn- compile-probe! [directory]
@@ -46,7 +46,7 @@
   (try
    (compile-probe! directory)
    (is (= :native_original_start_boundary_required
-          (try (ec.runtime.invoke/apply PROBE :start_link (list {:strategy :one-for-one :children (list)}))
+          (try (ec.lang.functions/apply PROBE :start_link (list {:strategy :one-for-one :children (list)}))
                :accepted (catch error (:original error)))))
    (let [factory (fn [] (swap! invocations inc) (list (probe-child {:observer parent})))
          spec {:__supervisor__ true :strategy :one-for-one :children-factory factory}

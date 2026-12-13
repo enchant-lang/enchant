@@ -56,5 +56,5 @@
  (is (= :erlang (env/module-atom "erlang")))
  (let [unknown (str "never-an-environment-module-" (ec.runtime.system/unique-id (list :positive)))]
   (is (nil? (env/module-atom unknown)))
-  (is (= :absent (try (ec.data.convert/string-to-existing-atom unknown :utf8) :unexpected (catch _ :absent)))))
+  (is (= :absent (try (ec.data.codec/string-to-existing-atom unknown :utf8) :unexpected (catch _ :absent)))))
  (is (nil? (env/module-atom 17))))

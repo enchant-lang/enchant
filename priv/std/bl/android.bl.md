@@ -170,9 +170,9 @@ naming the step and the tail of its output — never a stack trace through here.
                      (list (tuple :env (apply list (map (fn [[k v]] (tuple k v)) (:env opts)))))
                      (list)))
          r (System/cmd cmd (apply list args) (apply list o))]
-     {:ok? (= 0 (ec.core.tuple/element-at-1 2 r))
-      :status (ec.core.tuple/element-at-1 2 r)
-      :out (ec.core.tuple/element-at-1 1 r)
+     {:ok? (= 0 (ec.lang.collections.tuple/element-at-1 2 r))
+      :status (ec.lang.collections.tuple/element-at-1 2 r)
+      :out (ec.lang.collections.tuple/element-at-1 1 r)
       :cmd (join " " (vec (cons cmd args)))})))
 
 (defn- tail [s n]
@@ -201,7 +201,7 @@ naming the step and the tail of its output — never a stack trace through here.
                    (= (ec.data.bytes/term-encode [identity (crypto/hash :sha256 (File/read! beam))])
                       (File/read! stamp)))
       (println (str "  · " label))
-      (let [result (ec.runtime.invoke/apply :compile :file
+      (let [result (ec.lang.functions/apply :compile :file
                      (list (ec.data.bytes/to-list src)
                        (list (tuple :outdir (ec.data.bytes/to-list outdir)) :return_errors :return_warnings)))]
         (when-not (and (tuple? result) (= :ok (elem result 0)))
@@ -437,7 +437,7 @@ not an app that silently lacks its bridge.
 (defn- version-key [v]
   (vec (map (fn [part]
               (if (Regex/match? #"^[0-9]+$" part)
-                (ec.data.convert/parse-integer part)
+                (ec.data.codec/parse-integer part)
                 0))
             (String/split v "."))))
 
@@ -675,8 +675,8 @@ dependencies are missing.
 
 (defn- file-size [path]
   (let [r (File/stat path)]
-    (when (and (ec.core.type/tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
-      (:size (ec.core.tuple/element-at-1 2 r)))))
+    (when (and (ec.lang.types/tuple? r) (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+      (:size (ec.lang.collections.tuple/element-at-1 2 r)))))
 
 (defn- copy-file-if-changed! [source destination]
   (let [bytes (File/read! source)
@@ -741,7 +741,7 @@ dependencies are missing.
   (BeamLisp.Loader/ensure_loaded "artifact")
   (let [sdk (:sdk ((BeamLisp.Env/fetch! "artifact" "framework-context")))
         _ (when-not sdk (throw (ex-info "Android needs the selected managed SDK" {:kind :android-sdk-required})))
-        metadata (ec.runtime.invoke/apply :json :decode (list (File/read! (Path/join sdk "artifact.json"))))
+        metadata (ec.lang.functions/apply :json :decode (list (File/read! (Path/join sdk "artifact.json"))))
         executable (BeamLisp.AOT/physical_sdk_path (Path/join (get metadata "platform") "bin/elixir"))
         distribution (Path/join (Path/dirname (Path/dirname executable)) "lib/elixir/lib")]
   (reduce (fn [files app]
@@ -756,13 +756,13 @@ dependencies are missing.
    mtimes. `libraries` names the actual projected library directories."
   [src dst libraries]
   (let [present (set (map app-name-of libraries))
-        r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list src)))
-        term (ec.core.seq/first (ec.core.tuple/element-at-1 2 r))
-        nm (ec.core.tuple/element-at-1 2 term)
-        props (ec.core.tuple/element-at-1 3 term)
+        r (ec.lang.functions/apply :file :consult (list (ec.data.bytes/to-list src)))
+        term (ec.lang.collections.seq/first (ec.lang.collections.tuple/element-at-1 2 r))
+        nm (ec.lang.collections.tuple/element-at-1 2 term)
+        props (ec.lang.collections.tuple/element-at-1 3 term)
         keep (fn [k] (apply list (filter (fn [a] (contains? present (name a)))
                                          (proplists/get_value k props (list)))))
-        rest- (filter (fn [p] (not (contains? #{:applications :optional_applications} (ec.core.tuple/element-at-1 1 p))))
+        rest- (filter (fn [p] (not (contains? #{:applications :optional_applications} (ec.lang.collections.tuple/element-at-1 1 p))))
                       props)
         props (apply list (concat [(tuple :applications (keep :applications))
                                    (tuple :optional_applications (keep :optional_applications))]
@@ -831,7 +831,7 @@ dependencies are missing.
 (defn validate-native!
   "Verify the selected SDK's native Source/API contract against one Android product."
   [abi bundle contract-file]
-  (let [read-json (fn [file] (ec.runtime.invoke/apply :json :decode (list (File/read! file))))
+  (let [read-json (fn [file] (ec.lang.functions/apply :json :decode (list (File/read! file))))
         contract (read-json contract-file)
         directory (Path/join bundle abi) library (Path/join directory "liblazy_memo.so")
         artifact (read-json (Path/join directory "artifact.json"))
@@ -843,7 +843,7 @@ dependencies are missing.
                    (string? (get contract "source_sha256"))
                    (Regex/match? #"^[0-9a-f]{64}$" (get contract "source_sha256"))
                    (map? (get contract "source_files")) (seq (get contract "source_files"))
-                   (ec.core.type/list? (get contract "nifs")) (seq (get contract "nifs"))
+                   (ec.lang.types/list? (get contract "nifs")) (seq (get contract "nifs"))
                    (= abi (get artifact "abi")) (= target (get artifact "target"))
                    (= "liblazy_memo.so" (get artifact "library")) (= sha (get artifact "sha256"))
                    (= (get contract "source_sha256") (get artifact "source_sha256"))
@@ -1091,8 +1091,8 @@ messages the app sends itself, across a cable.
   (if (not (connect! t))
     (do (u/io-err (str "bl android: cannot reach " (node-name t) " — run bl android up")) 1)
     (let [r (rpc t :Elixir.BeamLisp :eval [(join " " (vec exprs))])]
-      (if (and (ec.core.type/tuple? r) (= :badrpc (ec.core.tuple/element-at-1 1 r)))
-        (do (u/io-err (str "on the phone: " (pr-str (ec.core.tuple/element-at-1 2 r)))) 1)
+      (if (and (ec.lang.types/tuple? r) (= :badrpc (ec.lang.collections.tuple/element-at-1 1 r)))
+        (do (u/io-err (str "on the phone: " (pr-str (ec.lang.collections.tuple/element-at-1 2 r)))) 1)
         (do (u/emit st r pr-str) 0)))))
 ```
 
@@ -1113,9 +1113,9 @@ shell can make them directly, so a test never taps through Settings.
     0))
 
 (defn shot [t args _st]
-  (let [out (u/resolve (or (first args) (str (:app t) "-" (ec.core.time/system-time :second) ".png")))
+  (let [out (u/resolve (or (first args) (str (:app t) "-" (ec.lang.time/system-time :second) ".png")))
         r (System/cmd (adb) (list "exec-out" "screencap" "-p"))]
-    (File/write! out (ec.core.tuple/element-at-1 1 r))
+    (File/write! out (ec.lang.collections.tuple/element-at-1 1 r))
     (println out)
     0))
 
@@ -1152,7 +1152,7 @@ whole first frame as `data:`, so it is shown cut short.
         (throw (ex-info (str "no DevTools answer on port " port " — is a WebView open in " (:id t) "?") {}))))))
 
 (defn devtools [t args st]
-  (let [port (if (seq args) (ec.data.convert/parse-integer (first args)) devtools-port)
+  (let [port (if (seq args) (ec.data.codec/parse-integer (first args)) devtools-port)
         pages (devtools-pages t port)
         short (fn [u] (if (> (count u) 60) (str (subs u 0 60) "…") u))]
     (u/emit st pages

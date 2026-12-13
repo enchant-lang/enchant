@@ -44,7 +44,7 @@
    (fn [db mode bounds args]
      (mapv (fn [pair]
              (let [a (get pair 0) b (get pair 1)]
-               [a b (ec.core.number/round (* 1000 (- 1.0 (score db a b))))]))
+               [a b (ec.lang.numbers/round (* 1000 (- 1.0 (score db a b))))]))
            (into [] (datom/q '[:find ?a ?b :where [?a :doc/cites ?b]] db))))})
 
 (def REACH

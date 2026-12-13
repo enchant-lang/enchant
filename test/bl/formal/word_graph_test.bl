@@ -6,7 +6,7 @@
  (let [data (g/encode terms) roots (second (nth (:nodes data) (:root data)))]
   (e/graph-values data roots assignments (assoc options :limits limits))))
 (defn- counted [function name arity action]
- (let [module (elem (ec.runtime.invoke/function-info function :module) 1) pattern (tuple module name arity)]
+ (let [module (elem (ec.lang.functions/function-info function :module) 1) pattern (tuple module name arity)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try (let [result (try {:value (action)} (catch error {:error (ex-message error)}))
              calls (elem (erlang/trace_info pattern :call_count) 1)] (assoc result :calls calls))
@@ -20,7 +20,7 @@
   (let [sort [:bv width] x (t/variable "word.x" sort) y (t/variable "word.y" sort)
         result-sort (if (contains? #{:bv-ult :bv-ule :bv-slt :bv-sle :eq :distinct} op) t/Bool sort)
         expression (t/app op result-sort [x y] nil)]
-   (doseq [a [0 (dec (ec.core.number/shift-left 1 width))] b [0 1]]
+   (doseq [a [0 (dec (ec.lang.numbers/shift-left 1 width))] b [0 1]]
     (let [point {"word.x" {:formal/bv [width a]} "word.y" {:formal/bv [width b]}}
           actual (evaluated [expression] point {})]
      (is (= :complete (:status actual)) (pr-str actual))
@@ -33,7 +33,7 @@
          width [1 8]]
   (let [x (t/variable "word.unary" [:bv width]) extension? (contains? #{:bv-zero-extend :bv-sign-extend} op)
         expression (t/app op [:bv (if extension? (+ width 3) width)] [x] (when extension? 3))
-        point {"word.unary" {:formal/bv [width (dec (ec.core.number/shift-left 1 width))]}}
+        point {"word.unary" {:formal/bv [width (dec (ec.lang.numbers/shift-left 1 width))]}}
         actual (evaluated [expression] point {})]
    (is (= :complete (:status actual)))
    (is (= [(e/value expression point)] (:values actual)))))
@@ -67,7 +67,7 @@
 
 (deftest point-work-precedes-value-checks-and-word-primitives
  (let [x (t/variable "guarded.word" [:bv 8]) expression (t/app :bv-add [:bv 8] [x (bv 8 1)] nil)
-       actual (evaluated [expression] {"guarded.word" {:formal/bv [8 (ec.core.number/shift-left 1 10000)]}} {:word {:work-units 1000}})]
+       actual (evaluated [expression] {"guarded.word" {:formal/bv [8 (ec.lang.numbers/shift-left 1 10000)]}} {:word {:work-units 1000}})]
   (is (= :incomplete (:status actual)))
   (is (= 0 (get-in actual [:resources :word-value-check-calls])))
   (is (= 0 (get-in actual [:resources :word-primitive-calls])))

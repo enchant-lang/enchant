@@ -265,8 +265,8 @@
 
 (defn- differing-lines [a b]
   (->> (map (fn [x y] [x y])
-            (to-list (ec.runtime.invoke/apply :string :split (list a "\n" :all)))
-            (to-list (ec.runtime.invoke/apply :string :split (list b "\n" :all))))
+            (to-list (ec.lang.functions/apply :string :split (list a "\n" :all)))
+            (to-list (ec.lang.functions/apply :string :split (list b "\n" :all))))
        (filter (fn [pair] (not= (first pair) (second pair))))))
 
 (deftest setting-a-binding-changes-that-binding-and-nothing-else

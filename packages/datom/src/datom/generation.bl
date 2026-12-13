@@ -7,7 +7,7 @@
 (defrecord Owner [handle root app])
 (defn dynamic-stores-version [] 1)
 (defn- result! [value]
- (when (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :error (elem value 0)))
+ (when (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value)) (= :error (elem value 0)))
   (throw (ex-info "Generation ownership refused" {:kind :generation-ownership-refused}))) value)
 (defn claim!
  "Retain independent app/data root claims and every closed declared store.
@@ -21,9 +21,9 @@
        ready-raw (journal/read-file root "READY.json" journal/LIMIT)
        ready (when ready-raw (Jason/decode! ready-raw))]
   (when-not (and (= #{"version" "protocol" "generation" "ready" "keyFormat" "dataVersion"} (set (keys marker)))
-                 (ec.core.compare/= 1 (get marker "version")) (= "datom-generation-v1" (get marker "protocol"))
-                 (ec.core.compare/= 2 (:key-format spec)) (ec.core.compare/= 2 (get marker "keyFormat"))
-                 (ec.core.compare/= (:data-version spec) (get marker "dataVersion"))
+                 (ec.lang.compare/= 1 (get marker "version")) (= "datom-generation-v1" (get marker "protocol"))
+                 (ec.lang.compare/= 2 (:key-format spec)) (ec.lang.compare/= 2 (get marker "keyFormat"))
+                 (ec.lang.compare/= (:data-version spec) (get marker "dataVersion"))
                  (= (get marker "generation") (get ready "generation"))
                  (journal/digest? (get marker "generation")) (= (get marker "ready") (l/digest ready))
                  (= "datom-offline-root-v1" (get ready "protocol"))
@@ -105,14 +105,14 @@
                 (when-not raw (throw (ex-info "No selected generation" {:kind :generation-selection-required})))
                 (let [info (File/lstat! (str state-dir "/activation.json"))]
                  (when-not (and (= :regular (:type info)) (= 0 (:uid info))
-                                (zero? (ec.core.number/bit-and (:mode info) 18)))
+                                (zero? (ec.lang.numbers/bit-and (:mode info) 18)))
                   (throw (ex-info "Unprotected activation record" {:kind :generation-selection-required}))))
                 (Jason/decode! raw))
                (finally (fs/close! state)))
        selected (get record "dataGeneration")]
-  (when-not (and (ec.core.compare/= 1 (get record "version")) (map? selected)
+  (when-not (and (ec.lang.compare/= 1 (get record "version")) (map? selected)
                  (int? (get record "journalRevision")) (<= 1 (get record "journalRevision") 9223372036854775807)
-                 (or (ec.core.compare/= false (get record "writesAdmitted")) (ec.core.compare/= true (get record "writesAdmitted")))
+                 (or (ec.lang.compare/= false (get record "writesAdmitted")) (ec.lang.compare/= true (get record "writesAdmitted")))
                  (contains? #{"starting" "read-only-ready" "write-admitted" "verified"} (get record "phase"))
                  (= (str state-dir "/writer") (get selected "writerRoot")))
    (throw (ex-info "Activation has no runnable generation selection" {:kind :generation-selection-required})))
@@ -125,9 +125,9 @@
             owner (claim! app root (assoc spec :key-format 2))]
        (try
         (select! owner)
-        (when-not (and (ec.core.compare/= selected (get (status! owner) "dataGeneration"))
+        (when-not (and (ec.lang.compare/= selected (get (status! owner) "dataGeneration"))
                        (= (get record "candidateReleaseId") (get selected "code"))
-                       (ec.core.compare/= (get record "dataVersion") (get selected "dataVersion")))
+                       (ec.lang.compare/= (get record "dataVersion") (get selected "dataVersion")))
          (throw (ex-info "Actual native generation differs from activation" {:kind :generation-selection-mismatch})))
         owner
         (catch error (release! owner) (throw error))))

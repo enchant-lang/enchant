@@ -2,10 +2,10 @@
  (:require [proc.callback :as callback] [reload.generation :as generation]))
 
 (defn- await [pred]
- (let [until (+ (ec.core.time/monotonic-time :millisecond) 5000)]
+ (let [until (+ (ec.lang.time/monotonic-time :millisecond) 5000)]
   (loop []
    (cond (pred) true
-         (> (ec.core.time/monotonic-time :millisecond) until) false
+         (> (ec.lang.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (deftest prepared-ticket-is-inactive-until-atomic-handoff
@@ -110,12 +110,12 @@
   (try
    (is (= :cancelled
         (callback/commit-transfer! prepared
-         {:owner (ec.runtime.process/self) :deadline-ms (dec (ec.core.time/monotonic-time :millisecond))})))
+         {:owner (ec.runtime.process/self) :deadline-ms (dec (ec.lang.time/monotonic-time :millisecond))})))
    (is (= true (callback/active? original)))
    (is (= false (callback/active? (:accepted prepared))))
    (is (try
         (callback/commit-transfer! prepared
-         {:owner owner :deadline-ms (+ 1000 (ec.core.time/monotonic-time :millisecond))})
+         {:owner owner :deadline-ms (+ 1000 (ec.lang.time/monotonic-time :millisecond))})
         false (catch _ true)))
    (is (= true (callback/active? original)))
    (is (= :live (callback/invoke! original [])))

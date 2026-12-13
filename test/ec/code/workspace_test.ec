@@ -1,7 +1,7 @@
 (ns workspace-test
-  (:require [ec.code.workspace :as w] [ec.code.notebook :as book]
-            [ec.code.harness :as harness] [ec.code.witness :as wi] [ec.code.change :as delta]
-            [ec.dev.mcp.server :as mcp] [clojure.string :as str]))
+  (:require [enchant.workspace :as w] [enchant.notebook :as book]
+            [ec.dev.tools.mcp.notebook :as harness] [enchant.notebook.witness :as wi] [ec.dev.source.change :as delta]
+            [ec.dev.tools.mcp.server :as mcp] [clojure.string :as str]))
 (defn check [label ok]
   (when-not ok (throw (str "Failed " label)))
   (println "PASS" label))
@@ -39,10 +39,10 @@
   "#+begin_src enchant :id a\n(defn f [a] (f a))\n#+end_src\n#+begin_src enchant :id b\n(= 1 (f 1))\n#+end_src"))))))
 (check "MCP stale basis" (= :stale (:error (harness/query source {"action" "trial" "basis" "old"}))))
 (let [response (mcp/handle-jsonrpc! {:root "."}
-                 (ec.data.json/encode {:jsonrpc "2.0" :id 1 :method "tools/call"
+                 (ec.data.codec.json/encode {:jsonrpc "2.0" :id 1 :method "tools/call"
                     :params {:name "enchant_notebook" :arguments {:action "trial" :cell "fare"
                              :file path :operation "thread"}}}))
-      receipt (ec.data.json/decode (get-in (ec.data.json/decode response) ["result" "content" 0 "text"]))]
+      receipt (ec.data.codec.json/decode (get-in (ec.data.codec.json/decode response) ["result" "content" 0 "text"]))]
   (check "Same MCP receipt" (= next-code (get-in receipt ["receipts" 0 "after"]))))
 (check "Editor and notebook advertised once" (= ["enchant_notebook" "enchant_edit"]
   (vec (filter #{"enchant_notebook" "enchant_edit"} (map :name mcp/tool-specs)))))

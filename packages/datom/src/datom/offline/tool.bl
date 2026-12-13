@@ -11,7 +11,7 @@
                 "datom.store-fjall" :Elixir.BeamLisp.Native.Datom.StoreFjall nil)]
   (when-not (string? library) (l/refuse! :offline-tool-unavailable))
   (let [file (str library ".so") size (:size (File/stat! file))]
-   (when-not (and (ec.core.type/integer? size) (<= 1 size 67108864))
+   (when-not (and (ec.lang.types/integer? size) (<= 1 size 67108864))
     (l/refuse! :offline-tool-native-byte-limit))
    (l/digest {:version 1 :protocol :offline-root-v1
               :sdk (BeamLisp.AOT/sdk_pipeline_identity! "datom.offline.root")

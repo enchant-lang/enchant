@@ -81,13 +81,13 @@
  (let [controller (work/start!) called (atom false)
        producer (atom nil) suspended (atom true)]
   (try
-   (ec.runtime.invoke/apply :sys :suspend (list controller))
+   (ec.lang.functions/apply :sys :suspend (list controller))
    (reset! producer (spawn #(work/submit! controller {} (fn [_] (reset! called true)))))
    ;; Suspend the actual receiver so the queued offer is observable before
    ;; its acceptance turn. No fabricated receipt or sleep-based race fixture.
    (is (wait-for (fn []
          (some (fn [envelope]
-                 (and (tuple? envelope) (= 3 (ec.core.tuple/size envelope))
+                 (and (tuple? envelope) (= 3 (ec.lang.collections.tuple/size envelope))
                       (= :"$gen_call" (elem envelope 0))
                       (= :submit (first (elem envelope 2)))))
                (elem (Process/info controller :messages) 1)))))
@@ -95,13 +95,13 @@
     (ec.runtime.process/exit source :kill)
     (is (receive [:DOWN seen :process pid _] :when (and (= seen monitor) (= pid source)) true
           (after 5000 false))))
-   (ec.runtime.invoke/apply :sys :resume (list controller))
+   (ec.lang.functions/apply :sys :resume (list controller))
    (reset! suspended false)
    ;; This call follows the queued submit in the receiver's mailbox.
    (is (= [] (work/snapshot controller)))
    (is (= false @called))
    (is (Process/alive? controller))
    (finally
-    (when @suspended (ec.runtime.invoke/apply :sys :resume (list controller)))
+    (when @suspended (ec.lang.functions/apply :sys :resume (list controller)))
     (when (and @producer (Process/alive? @producer)) (ec.runtime.process/exit @producer :kill))
     (work/stop! controller)))))

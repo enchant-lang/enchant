@@ -48,7 +48,7 @@
    can reason about a publication's bytes exactly."
   [n]
   (loop [i n acc ()]
-    (if (ec.core.compare/equivalent? i 0) acc (recur (ec.core.number/- i 1) (cons i acc)))))
+    (if (ec.lang.compare/equivalent? i 0) acc (recur (ec.lang.numbers/- i 1) (cons i acc)))))
 
 (defn- capture-force
   "`{:ok value}` or `{:error message}` — the producer's answer, or its refusal."
@@ -72,7 +72,7 @@
   "Run `f` under a ceiling set `extra` bytes above the retained total measured
    NOW: `:ok`, `:budget` (the cache refused) or `:other` (any other failure)."
   [extra f]
-  (let [budget (ec.core.number/+ (BeamLisp.LazyMemo/retained_bytes) extra)]
+  (let [budget (ec.lang.numbers/+ (BeamLisp.LazyMemo/retained_bytes) extra)]
     (with-cache-budget budget
       (fn []
         (try
@@ -86,10 +86,10 @@
    reservation lives inside ONE native call (reserve, then commit or release),
    so seeing it settle is the observable form of 'no reservation leaked'."
   [ceil]
-  (loop [deadline (ec.core.number/+ (System/monotonic_time :millisecond) 2000)]
+  (loop [deadline (ec.lang.numbers/+ (System/monotonic_time :millisecond) 2000)]
     (cond
-      (ec.core.compare/<= (BeamLisp.LazyMemo/reserved_bytes) ceil) true
-      (ec.core.compare/>= (System/monotonic_time :millisecond) deadline) false
+      (ec.lang.compare/<= (BeamLisp.LazyMemo/reserved_bytes) ceil) true
+      (ec.lang.compare/>= (System/monotonic_time :millisecond) deadline) false
       :else (do (Process/sleep 1) (recur deadline)))))
 
 (defn- await-waiter-registered
@@ -99,17 +99,17 @@
    answers the normalized 5-tuple, with a nil thunk slot, instead). Bounded by
    wall clock so a scheduler stall cannot spin forever."
   [l]
-  (let [deadline (ec.core.number/+ (System/monotonic_time :millisecond) 5000)]
+  (let [deadline (ec.lang.numbers/+ (System/monotonic_time :millisecond) 5000)]
     (loop []
-      (let [state (BeamLisp.LazyMemo/read (ec.core.map/lookup :resource l))]
+      (let [state (BeamLisp.LazyMemo/read (ec.lang.collections.map/lookup :resource l))]
         (cond
-          (and (ec.core.type/tuple? state)
-               (ec.core.compare/equivalent? 4 (ec.core.tuple/size state))
-               (ec.core.compare/equivalent? :running (ec.core.tuple/element-at-1 1 state))
-               (ec.core.type/list? (ec.core.tuple/element-at-1 4 state))
-               (not (ec.core.compare/equivalent? () (ec.core.tuple/element-at-1 4 state))))
+          (and (ec.lang.types/tuple? state)
+               (ec.lang.compare/equivalent? 4 (ec.lang.collections.tuple/size state))
+               (ec.lang.compare/equivalent? :running (ec.lang.collections.tuple/element-at-1 1 state))
+               (ec.lang.types/list? (ec.lang.collections.tuple/element-at-1 4 state))
+               (not (ec.lang.compare/equivalent? () (ec.lang.collections.tuple/element-at-1 4 state))))
           true
-          (ec.core.compare/>= (System/monotonic_time :millisecond) deadline) false
+          (ec.lang.compare/>= (System/monotonic_time :millisecond) deadline) false
           :else (do (Process/sleep 1) (recur)))))))
 
 (defn- capture-fold
@@ -124,8 +124,8 @@
   "`{:ok value}` / `{:error message}` as `:ok` / `:budget` / `:other`."
   [outcome]
   (cond
-    (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 outcome)) :ok
-    (includes? (ec.core.tuple/element-at-1 2 outcome) "lazy_cache_budget_exceeded") :budget
+    (ec.lang.compare/equivalent? :ok (ec.lang.collections.tuple/element-at-1 1 outcome)) :ok
+    (includes? (ec.lang.collections.tuple/element-at-1 2 outcome) "lazy_cache_budget_exceeded") :budget
     :else :other))
 
 (defn- await-held
@@ -216,13 +216,13 @@
             lpid (await-held)]
         (is (ec.runtime.process/process? fpid) "the fold claim is held")
         (is (ec.runtime.process/process? lpid) "the force claim is held")
-        (is (ec.core.compare/equivalent? :budget (held-verdict (ec.core.number/quot cost 4) fpid fowner))
+        (is (ec.lang.compare/equivalent? :budget (held-verdict (ec.lang.numbers/quot cost 4) fpid fowner))
             "the fold publication is refused")
-        (is (ec.core.compare/equivalent? :budget (held-verdict (ec.core.number/quot cost 4) lpid lowner))
+        (is (ec.lang.compare/equivalent? :budget (held-verdict (ec.lang.numbers/quot cost 4) lpid lowner))
             "the force publication is refused")))
     (testing "a ceiling that can hold it admits both, with the same answer"
-      (is (ec.core.compare/equivalent? :ok (verdict 8192 fold)))
-      (is (ec.core.compare/equivalent? :ok (verdict 8192 force)))
+      (is (ec.lang.compare/equivalent? :ok (verdict 8192 fold)))
+      (is (ec.lang.compare/equivalent? :ok (verdict 8192 force)))
       (is (= n (fold)))
       (is (= n (force))))))
 
@@ -243,18 +243,18 @@
       ; unrelated native reclamation after sampling occupancy cannot turn an
       ; expected publication refusal into a success.
       (let [owner-outcome (with-cache-budget
-                            (ec.core.number/quot (BeamLisp.LazyMemo/estimate_bytes (tuple :completed (payload-list 64))) 4)
+                            (ec.lang.numbers/quot (BeamLisp.LazyMemo/estimate_bytes (tuple :completed (payload-list 64))) 4)
                             (fn []
                               (ec.runtime.process/send owner-pid :release)
                               (Task/await owner 10000)))
             waiter-outcome (Task/await waiter 10000)]
-        (is (ec.core.compare/equivalent? :error (ec.core.tuple/element-at-1 1 owner-outcome))
+        (is (ec.lang.compare/equivalent? :error (ec.lang.collections.tuple/element-at-1 1 owner-outcome))
             "the owner replays a refusal instead of hanging")
-        (is (includes? (ec.core.tuple/element-at-1 2 owner-outcome) "lazy_cache_budget_exceeded"))
-        (is (ec.core.compare/equivalent? :error (ec.core.tuple/element-at-1 1 waiter-outcome))
+        (is (includes? (ec.lang.collections.tuple/element-at-1 2 owner-outcome) "lazy_cache_budget_exceeded"))
+        (is (ec.lang.compare/equivalent? :error (ec.lang.collections.tuple/element-at-1 1 waiter-outcome))
             "the waiter is woken with the same refusal")
-        (is (includes? (ec.core.tuple/element-at-1 2 waiter-outcome) "lazy_cache_budget_exceeded"))
-        (is (ec.core.compare/equivalent? :terminal (ec.core.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state l)))
+        (is (includes? (ec.lang.collections.tuple/element-at-1 2 waiter-outcome) "lazy_cache_budget_exceeded"))
+        (is (ec.lang.compare/equivalent? :terminal (ec.lang.collections.tuple/element-at-1 1 (BeamLisp.LazySeq/memo_state l)))
             "the cell is left TERMINAL, so a later force fails fast rather than hanging")))))
 
 ; ── 4. concurrent publishers cannot jointly exceed one ceiling ─────────────
@@ -268,23 +268,23 @@
   (let [n-publishers 8
         payload (payload-list 128)
         nodes (loop [i 0 acc ()]
-                (if (ec.core.compare/equivalent? i n-publishers)
+                (if (ec.lang.compare/equivalent? i n-publishers)
                   acc
-                  (recur (ec.core.number/+ i 1)
+                  (recur (ec.lang.numbers/+ i 1)
                          (cons (BeamLisp.LazySeq/new (fn [] (payload-list 128))) acc))))
         need (BeamLisp.LazyMemo/estimate_bytes (tuple :completed payload))
         base (BeamLisp.LazyMemo/retained_bytes)
-        extra (ec.core.number/+ need 200)
-        budget (ec.core.number/+ base extra)]
-    (is (ec.core.compare/> need 400) "the payload is big enough for the ceiling to bind")
+        extra (ec.lang.numbers/+ need 200)
+        budget (ec.lang.numbers/+ base extra)]
+    (is (ec.lang.compare/> need 400) "the payload is big enough for the ceiling to bind")
     (let [outcomes (with-cache-budget
                      budget
                      (fn []
                        (let [tasks (loop [ns nodes acc ()]
-                                     (if (ec.core.compare/equivalent? ns ())
+                                     (if (ec.lang.compare/equivalent? ns ())
                                        acc
-                                       (let [l (ec.core.seq/first ns)]
-                                         (recur (ec.core.seq/rest ns)
+                                       (let [l (ec.lang.collections.seq/first ns)]
+                                         (recur (ec.lang.collections.seq/rest ns)
                                                 (cons (Task/async
                                                         (fn []
                                                           (try
@@ -292,22 +292,22 @@
                                                             (catch e (ex-message e)))))
                                                       acc)))))
                              results (loop [ts tasks acc ()]
-                                       (if (ec.core.compare/equivalent? ts ())
+                                       (if (ec.lang.compare/equivalent? ts ())
                                          acc
-                                         (recur (ec.core.seq/rest ts)
-                                                (cons (Task/await (ec.core.seq/first ts) 10000) acc))))]
+                                         (recur (ec.lang.collections.seq/rest ts)
+                                                (cons (Task/await (ec.lang.collections.seq/first ts) 10000) acc))))]
                          results)))
           refusals (loop [rs outcomes acc 0]
-                     (if (ec.core.compare/equivalent? rs ())
+                     (if (ec.lang.compare/equivalent? rs ())
                        acc
-                       (recur (ec.core.seq/rest rs)
-                              (if (ec.core.compare/equivalent? :ok (ec.core.seq/first rs)) acc (ec.core.number/+ acc 1)))))]
-      (is (ec.core.compare/equivalent? (ec.core.seq/count outcomes) n-publishers))
-      (is (ec.core.compare/<= (BeamLisp.LazyMemo/retained_bytes) (ec.core.number/+ budget 512))
+                       (recur (ec.lang.collections.seq/rest rs)
+                              (if (ec.lang.compare/equivalent? :ok (ec.lang.collections.seq/first rs)) acc (ec.lang.numbers/+ acc 1)))))]
+      (is (ec.lang.compare/equivalent? (ec.lang.collections.seq/count outcomes) n-publishers))
+      (is (ec.lang.compare/<= (BeamLisp.LazyMemo/retained_bytes) (ec.lang.numbers/+ budget 512))
           "concurrent publications jointly respected the configured ceiling")
-      (is (ec.core.compare/>= refusals 1)
+      (is (ec.lang.compare/>= refusals 1)
           "the shared ceiling refused at least one publisher")
-      (is (ec.core.compare/>= (ec.core.number/- n-publishers refusals) 1)
+      (is (ec.lang.compare/>= (ec.lang.numbers/- n-publishers refusals) 1)
           "...and still admitted one: the ceiling bounds, it does not forbid"))))
 
 ; ── 5. reservations settle, and a cached failure still replays ─────────────
@@ -326,16 +326,16 @@
 
 (deftest a-cached-failure-replays-with-a-stable-frame-list
   (let [l (BeamLisp.LazySeq/new
-            (fn [] (ec.core.condition/error (Elixir.RuntimeError/exception "budget-replay"))))
+            (fn [] (ec.lang.conditions/error (Elixir.RuntimeError/exception "budget-replay"))))
         outcome (capture-force l)
         state (BeamLisp.LazySeq/memo_state l)]
-    (is (ec.core.compare/equivalent? :error (ec.core.tuple/element-at-1 1 outcome)))
-    (is (includes? (ec.core.tuple/element-at-1 2 outcome) "budget-replay"))
-    (is (ec.core.compare/equivalent? :failed (ec.core.tuple/element-at-1 1 state))
+    (is (ec.lang.compare/equivalent? :error (ec.lang.collections.tuple/element-at-1 1 outcome)))
+    (is (includes? (ec.lang.collections.tuple/element-at-1 2 outcome) "budget-replay"))
+    (is (ec.lang.compare/equivalent? :failed (ec.lang.collections.tuple/element-at-1 1 state))
         "the failure is cached on the cell, not re-derived")
-    (is (ec.core.compare/equivalent? 5 (ec.core.tuple/size state))
+    (is (ec.lang.compare/equivalent? 5 (ec.lang.collections.tuple/size state))
         "{:failed thunk kind reason stack} — the recalled shape")
-    (is (ec.core.type/list? (ec.core.tuple/element-at-1 5 state))
+    (is (ec.lang.types/list? (ec.lang.collections.tuple/element-at-1 5 state))
         "the recorded frame list is stable data, not an ephemeral VM token")))
 
 ; ── 6. the constant-size peek, and the full-state API it must not narrow ───
@@ -344,25 +344,25 @@
   (let [l (BeamLisp.LazySeq/new (fn [] (payload-list 512)))]
     (is (BeamLisp.LazySeq/pending? l) "a fresh node is pending")
     (is (= 512 (count (BeamLisp.LazySeq/to_list l))))
-    (is (ec.core.compare/equivalent? false (BeamLisp.LazySeq/pending? l)) "a realised node is not pending")
-    (let [peeked (BeamLisp.LazyMemo/peek (ec.core.map/lookup :resource l))
+    (is (ec.lang.compare/equivalent? false (BeamLisp.LazySeq/pending? l)) "a realised node is not pending")
+    (let [peeked (BeamLisp.LazyMemo/peek (ec.lang.collections.map/lookup :resource l))
           full (BeamLisp.LazySeq/memo_state l)]
-      (is (ec.core.compare/equivalent? :completed (ec.core.tuple/element-at-1 1 peeked)))
-      (is (ec.core.type/integer? (ec.core.tuple/element-at-1 2 peeked)) "the publication version")
-      (is (ec.core.compare/equivalent? (ec.core.number/* 3 (ec.runtime.system/info :wordsize))
+      (is (ec.lang.compare/equivalent? :completed (ec.lang.collections.tuple/element-at-1 1 peeked)))
+      (is (ec.lang.types/integer? (ec.lang.collections.tuple/element-at-1 2 peeked)) "the publication version")
+      (is (ec.lang.compare/equivalent? (ec.lang.numbers/* 3 (ec.runtime.system/info :wordsize))
                      (BeamLisp.LazyMemo/estimate_bytes peeked))
           "the peek answers an atom, an integer and a 2-tuple — constant size")
       (is (= (tuple :completed (payload-list 512)) full)
           "memo_state still returns the whole logical state")
-      (is (ec.core.compare/> (BeamLisp.LazyMemo/estimate_bytes full)
-                    (ec.core.number/* 100 (BeamLisp.LazyMemo/estimate_bytes peeked)))
+      (is (ec.lang.compare/> (BeamLisp.LazyMemo/estimate_bytes full)
+                    (ec.lang.numbers/* 100 (BeamLisp.LazyMemo/estimate_bytes peeked)))
           "the full state is linear in the published value; the peek is not"))))
 
 (deftest the-cheap-counter-agrees-with-the-stats-map
   (let [s (BeamLisp.LazyMemo/stats)]
-    (is (ec.core.compare/equivalent? (maps/get :retained_bytes s) (BeamLisp.LazyMemo/retained_bytes))
+    (is (ec.lang.compare/equivalent? (maps/get :retained_bytes s) (BeamLisp.LazyMemo/retained_bytes))
         "the one-load admission counter reports what the full stats map reports")
-    (is (ec.core.compare/equivalent? (maps/get :reserved_bytes s) (BeamLisp.LazyMemo/reserved_bytes))
+    (is (ec.lang.compare/equivalent? (maps/get :reserved_bytes s) (BeamLisp.LazyMemo/reserved_bytes))
         "and the new reservation counter is part of the same ledger")))
 
 (deftest dispatch-on-a-tag-takes-a-peek-not-a-read
@@ -375,25 +375,25 @@
     (let [before (BeamLisp.LazyMemo/stats)
           probe (BeamLisp.LazySeq/pending? l)
           after (BeamLisp.LazyMemo/stats)
-          reads-before (ec.core.number/+ (maps/get :op_read before) (maps/get :op_read_fast before))
-          reads-after (ec.core.number/+ (maps/get :op_read after) (maps/get :op_read_fast after))]
-      (is (ec.core.compare/equivalent? false probe) "a realised node is not pending")
-      (is (ec.core.compare/>= (ec.core.number/- (maps/get :op_peek after) (maps/get :op_peek before)) 1)
+          reads-before (ec.lang.numbers/+ (maps/get :op_read before) (maps/get :op_read_fast before))
+          reads-after (ec.lang.numbers/+ (maps/get :op_read after) (maps/get :op_read_fast after))]
+      (is (ec.lang.compare/equivalent? false probe) "a realised node is not pending")
+      (is (ec.lang.compare/>= (ec.lang.numbers/- (maps/get :op_peek after) (maps/get :op_peek before)) 1)
           "the tag came from a constant-size peek")
-      (is (ec.core.compare/<= (ec.core.number/- reads-after reads-before) 2)
+      (is (ec.lang.compare/<= (ec.lang.numbers/- reads-after reads-before) 2)
           "no state was exported to answer it"))))
 
 (deftest a-peek-version-that-moved-no-longer-yields-a-recipe
   (let [r (fn [acc _x] (tuple :cont acc))
         l (BeamLisp.LazySeq/new (fn [] (payload-list 4)) r)
         pending (BeamLisp.LazySeq/pending_recipe l)]
-    (is (ec.core.type/tuple? pending) "a pending node with a recipe answers one")
-    (is (ec.core.type/integer? (ec.core.tuple/element-at-1 2 pending)))
-    (let [version (ec.core.tuple/element-at-1 2 pending)]
+    (is (ec.lang.types/tuple? pending) "a pending node with a recipe answers one")
+    (is (ec.lang.types/integer? (ec.lang.collections.tuple/element-at-1 2 pending)))
+    (let [version (ec.lang.collections.tuple/element-at-1 2 pending)]
       (BeamLisp.LazySeq/force l)
-      (is (not (ec.core.compare/equivalent? version
-                          (ec.core.tuple/element-at-1 2 (BeamLisp.LazyMemo/peek
-                                              (ec.core.map/lookup :resource l)))))
+      (is (not (ec.lang.compare/equivalent? version
+                          (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.LazyMemo/peek
+                                              (ec.lang.collections.map/lookup :resource l)))))
           "the publication moved the version")
       (is (nil? (BeamLisp.LazySeq/pending_recipe l))
           "the version guard refuses a recipe read at a stale version"))))
@@ -416,7 +416,7 @@
     (testing "the fold runs the producer once and is refused; the cell is TERMINAL"
       ; The claim has already succeeded. Zero growth headroom is decisive even
       ; if unrelated native cells are reclaimed while the producer is suspended.
-      (is (ec.core.compare/equivalent? :budget
+      (is (ec.lang.compare/equivalent? :budget
             (with-cache-budget 0
               (fn []
                 (ec.runtime.process/send pid :release)
@@ -424,15 +424,15 @@
           "post-claim refusal must be terminal, not a pending producer to repeat")
       (is (= 40 @calls) "the producer ran once, to the end, before the refusal")
       (let [state (BeamLisp.LazySeq/memo_state s)]
-        (is (ec.core.compare/equivalent? :terminal (ec.core.tuple/element-at-1 1 state))
+        (is (ec.lang.compare/equivalent? :terminal (ec.lang.collections.tuple/element-at-1 1 state))
             "the refusal is TERMINAL — the node is not left pending to recompute")
-        (is (ec.core.compare/equivalent? :lazy_cache_budget_exceeded
-                       (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 state))))))
+        (is (ec.lang.compare/equivalent? :lazy_cache_budget_exceeded
+                       (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 state))))))
     (testing "a repeat consumer replays the refusal: no producer run again"
       (let [after @calls]
-        (is (ec.core.compare/equivalent? :budget (verdict 300 (fn [] (count s)))))
-        (is (ec.core.compare/equivalent? :budget (verdict 300 (fn [] (first s)))))
-        (is (ec.core.compare/equivalent? :budget (verdict 300 (fn [] (reduce + 0 s)))))
+        (is (ec.lang.compare/equivalent? :budget (verdict 300 (fn [] (count s)))))
+        (is (ec.lang.compare/equivalent? :budget (verdict 300 (fn [] (first s)))))
+        (is (ec.lang.compare/equivalent? :budget (verdict 300 (fn [] (reduce + 0 s)))))
         (is (= after @calls) "the producer's effect counter did not move")))))
 
 (deftest a-refused-fold-claim-never-runs-the-producer
@@ -440,7 +440,7 @@
     (let [calls (atom 0)
           s (map (fn [x] (swap! calls inc) x) (payload-list 40))]
       (is (refused? (fn [] (with-cache-budget 0 (fn [] (count s))))))
-      (is (ec.core.compare/equivalent? 0 @calls) "the fold was refused at the claim, before the recipe")
+      (is (ec.lang.compare/equivalent? 0 @calls) "the fold was refused at the claim, before the recipe")
       (is (BeamLisp.LazySeq/pending? s) "and the node is still claimable")
       (is (refused? (fn [] (with-cache-budget 0 (fn [] (count s))))))
-      (is (ec.core.compare/equivalent? 0 @calls) "a repeat is refused the same way, with no effects"))))
+      (is (ec.lang.compare/equivalent? 0 @calls) "a repeat is refused the same way, with no effects"))))

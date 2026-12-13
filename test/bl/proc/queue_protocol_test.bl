@@ -52,10 +52,10 @@
 (deftest old-attempt-cannot-publish-after-reclaim-or-expiry
  (boot-stop protocol-manual-q)
  (let [j (q/enqueue! :protocol-manual-q {:test/value 2}) c (q/conn :protocol-manual-q)
-       now (ec.core.time/system-time :millisecond)
+       now (ec.lang.time/system-time :millisecond)
        a (q/claim! c j now 1)]
   (Process/sleep 5)
-  (let [b (q/claim! c (d/entity (d/db c) (:db/id j)) (ec.core.time/system-time :millisecond) 60000)]
+  (let [b (q/claim! c (d/entity (d/db c) (:db/id j)) (ec.lang.time/system-time :millisecond) 60000)]
    (is (= :refused (:status (q/commit-attempt! :protocol-manual-q a [[:db/add (:db/id j) :job/result :wrong]]))))
    (is (= :committed (:status (q/commit-attempt! :protocol-manual-q b [[:db/add (:db/id j) :job/result :right]]))))
    (is (= :right (:job/result (d/entity (d/db c) (:db/id j)))))
@@ -90,7 +90,7 @@
   (d/transact! c [{:db/id -1 :queue/key (name srv)
                   :queue/decl (assoc (q/normalise-decl {:of :test/persist :protocol 3 :generation "g3"}) :server (name srv))}])
   (let [j (q/enqueue! srv {:test/value 5} {:source-id "document-5"})
-        claim (q/claim! c j (ec.core.time/system-time :millisecond) 60000)
+        claim (q/claim! c j (ec.lang.time/system-time :millisecond) 60000)
         recovered (dc/connect-with (:store c) [])
         again (d/pull (d/db recovered) '[*] [:job/id (:job/id j)])]
    (is (= (:job/source-id claim) (:job/source-id again)))
@@ -197,11 +197,11 @@
   (q/attach-store! srv c)
   (d/transact! c [{:db/id -1 :queue/key (name srv)
                   :queue/decl (assoc (q/normalise-decl {:of :test/effect}) :server (name srv))}])
-  (let [j (q/enqueue! srv {:test/value 11}) now (ec.core.time/system-time :millisecond)
+  (let [j (q/enqueue! srv {:test/value 11}) now (ec.lang.time/system-time :millisecond)
         a (q/claim! c j now 60000) first (q/begin-effect! srv a :upload)]
    (is (= :submit (:status first)))
-   (d/transact! c [[:db/add (:db/id j) :job/lease-until (- (ec.core.time/system-time :millisecond) 1)]])
-   (let [b (q/claim! c (d/entity (d/db c) (:db/id j)) (ec.core.time/system-time :millisecond) 60000)]
+   (d/transact! c [[:db/add (:db/id j) :job/lease-until (- (ec.lang.time/system-time :millisecond) 1)]])
+   (let [b (q/claim! c (d/entity (d/db c) (:db/id j)) (ec.lang.time/system-time :millisecond) 60000)]
     (is (= :stale-attempt (:kind (q/record-effect! srv a :upload :complete {}))))
     (is (= :reconcile (:status (q/begin-effect! srv b :upload))))
     (q/reconcile-effect! srv b :upload :absent {:provider-id "lookup-absent"})
@@ -265,7 +265,7 @@
                                :job/state :queued :job/attempts 0 :job/at 1
                                :job/payload {:test/value 15}}])
         j (d/entity (d/db c) (get (:tempids report) -1))
-        claimed (q/claim! c j (ec.core.time/system-time :millisecond) 60000)]
+        claimed (q/claim! c j (ec.lang.time/system-time :millisecond) 60000)]
    (is (string? (:job/id claimed)))
    (is (= (:job/id claimed) (:job/source-id claimed)))
    (is (= 1 (:job/protocol claimed)))
@@ -296,7 +296,7 @@
                               :retry {:max 3 :base 60000}})]
   (q/attach-store! srv c)
   (d/transact! c [{:db/id -1 :queue/key (name srv) :queue/decl (assoc decl :server (name srv))}])
-  (let [j (q/enqueue! srv {:test/value 19}) now (ec.core.time/system-time :millisecond)
+  (let [j (q/enqueue! srv {:test/value 19}) now (ec.lang.time/system-time :millisecond)
         claimed (q/claim! c j now 60000)
         state {:queue {:server srv :decl decl :clock (fn [] now)
                        :running {:one {:e (:db/id j) :token (:job/owner claimed) :attempts 1}}}}]
@@ -346,7 +346,7 @@
   (d/transact! c [{:db/id -1 :queue/key (name srv)
                   :queue/decl (assoc (q/normalise-decl {:of :test/sync :generation "old"}) :server (name srv))}])
   (let [j (q/enqueue! srv {:test/value 21})
-        claimed (q/claim! c j (ec.core.time/system-time :millisecond) 60000)]
+        claimed (q/claim! c j (ec.lang.time/system-time :millisecond) 60000)]
    (reset! observer (fn [] (get-in (q/effects srv (:db/id j)) [:submit :state])))
    (let [begun (q/begin-effect! srv claimed :submit)]
     (is (= :submit (:status begun)))
@@ -374,12 +374,12 @@
                   :queue/decl (assoc (q/normalise-decl {:of :test/adoption-race :generation "old"}) :server (name srv))}])
   (let [before (q/enqueue! srv {:test/value 22})]
    (is (= :adopted (:status (q/adopt-generation! srv (:db/id before) "old" "new" migration))))
-   (is (nil? (q/claim! c before (ec.core.time/system-time :millisecond) 60000)))
+   (is (nil? (q/claim! c before (ec.lang.time/system-time :millisecond) 60000)))
    (let [current (d/entity (d/db c) (:db/id before))]
     (is (= :queued (:job/state current)))
     (is (= "new" (:job/required-generation current)))
     (is (= true (:test/migrated (:job/adopted-payload current))))
-    (is (some? (q/claim! c current (ec.core.time/system-time :millisecond) 60000)))))))
+    (is (some? (q/claim! c current (ec.lang.time/system-time :millisecond) 60000)))))))
 
 
 (proc/defserver adoption-wakeup-q
@@ -394,7 +394,7 @@
    ;; Let the initial due pass observe and refuse the incompatible generation.
    ;; The following adoption is the only later datastore change in this queue.
    (Process/sleep 100)
-   (ec.runtime.invoke/apply :sys :get_state (list p))
+   (ec.lang.functions/apply :sys :get_state (list p))
    (is (= :queued (:job/state (d/entity (d/db (q/conn :adoption-wakeup-q)) (:db/id j)))))
    (is (= :adopted (:status
       (q/adopt-generation! :adoption-wakeup-q (:db/id j) "old" "new"

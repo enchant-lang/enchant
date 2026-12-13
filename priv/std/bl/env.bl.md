@@ -390,7 +390,7 @@ problems reports all three in one pass.
         (let [spec (get v k)
               port (if (map? spec) (if (contains? spec :port) (:port spec) 0) spec)
               [routes route-errors] (norm-port-routes (when (map? spec) (:routes spec)))
-              valid? (and (ec.core.type/integer? port) (<= 0 port 65535))
+              valid? (and (ec.lang.types/integer? port) (<= 0 port 65535))
               errors (concat route-errors
                        (when-not valid? [(str "port \"" k "\" must be 0..65535 or {:port N}")]))]
           [(if (and valid? (empty? route-errors))
@@ -413,7 +413,7 @@ problems reports all three in one pass.
   [k v what]
   (cond
     (= k :at)
-      (if (ec.core.type/integer? v)
+      (if (ec.lang.types/integer? v)
         [v []]
         [nil [(str what " :at must be an epoch in milliseconds")]])
 
@@ -422,12 +422,12 @@ problems reports all three in one pass.
     ;; and `:daily 4 10` cannot be told apart by shape alone: the key says which
     ;; it is, and checking the wrong one would refuse every correct file.
     (and (= k :every) (vector? v) (= 2 (count v))
-         (ec.core.type/integer? (nth v 0))
+         (ec.lang.types/integer? (nth v 0))
          (or (keyword? (nth v 1)) (string? (nth v 1))))
       [v []]
 
     (and (= k :daily) (vector? v) (= 2 (count v))
-         (ec.core.type/integer? (nth v 0)) (ec.core.type/integer? (nth v 1)))
+         (ec.lang.types/integer? (nth v 0)) (ec.lang.types/integer? (nth v 1)))
       ;; A time a clock can show. `:daily [25 0]` is not a late night — it is a
       ;; schedule that never fires, which is the failure a reader of the file is
       ;; least able to notice, so it is refused where the file is read.
@@ -469,7 +469,7 @@ problems reports all three in one pass.
                           (norm-when freq (get d freq) what))
             run (get d :run)
             rerrs (if (and (string? run)
-                           (= 2 (count (to-list (ec.runtime.invoke/apply :string :split
+                           (= 2 (count (to-list (ec.lang.functions/apply :string :split
                                                      (list run "/" :all))))))
                     []
                     [(str what " :run must be a \"namespace/verb\" string, as in"
@@ -583,7 +583,7 @@ problems reports all three in one pass.
             ; beneath it (the separator makes `src/foo` miss `src/foobar`).
             [xcl xerr]    (norm-strings (:exclude v) ":build :exclude" root)
             jobs          (:jobs v)
-            jerr          (if (or (nil? jobs) (ec.core.type/integer? jobs)) []
+            jerr          (if (or (nil? jobs) (ec.lang.types/integer? jobs)) []
                               [":build :jobs must be a number"])
             ex            (:ex v)
             [exv exerr]
@@ -839,7 +839,7 @@ problems reports all three in one pass.
             berr (if (or (nil? base) (string? base)) []
                      [":browser :base-url must be a string"])
             timeout (:timeout-ms v)
-            terr (if (or (nil? timeout) (and (ec.core.type/integer? timeout)
+            terr (if (or (nil? timeout) (and (ec.lang.types/integer? timeout)
                                              (pos? timeout)))
                    []
                    [":browser :timeout-ms must be a positive number"])
@@ -886,7 +886,7 @@ shape, whatever the file said.
                  (when (not= :journald (:transport o)) [":foundry :transport must be :journald"])
                  (when (not (relative? (:schema o))) [":foundry :schema must be a relative source path"])
                  (when (not (relative? (:local-command o))) [":foundry :local-command must be a relative source path"])
-                 (when (not (and (ec.core.type/integer? (:window-lines o)) (<= 1 (:window-lines o) 500)))
+                 (when (not (and (ec.lang.types/integer? (:window-lines o)) (<= 1 (:window-lines o) 500)))
                    [":foundry :window-lines must be 1..500"])
                  (when (not= 8192 (:max-record-bytes o)) [":foundry :max-record-bytes must be 8192"])
                  (when (not= :keyed-handles (:identity o)) [":foundry :identity must be :keyed-handles"])
@@ -915,7 +915,7 @@ shape, whatever the file said.
                    (when-not (and (map? entries) (<= (count entries) 32)
                                  (every? keyword? (keys entries)) (every? relative? (vals entries)))
                      [":foundry :application :entrypoints must map at most 32 keyword roles to relative source paths"])
-                   (when-not (and (ec.core.type/integer? (:data-version a)) (<= 1 (:data-version a) 2147483647))
+                   (when-not (and (ec.lang.types/integer? (:data-version a)) (<= 1 (:data-version a) 2147483647))
                      [":foundry :application :data-version must be a positive version integer"])))]
     [a errors]))
 

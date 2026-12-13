@@ -64,8 +64,8 @@
    A non-Decimal operand answers false; no numeric coercion is performed."
   [a b]
   (and (decimal? a) (decimal? b)
-       (ec.core.compare/= (BeamLisp.Decimal/unscaled a) (BeamLisp.Decimal/unscaled b))
-       (ec.core.compare/= (BeamLisp.Decimal/scale a) (BeamLisp.Decimal/scale b))))
+       (ec.lang.compare/= (BeamLisp.Decimal/unscaled a) (BeamLisp.Decimal/unscaled b))
+       (ec.lang.compare/= (BeamLisp.Decimal/scale a) (BeamLisp.Decimal/scale b))))
 
 ;; ── exact arithmetic ──────────────────────────────────────────────────
 

@@ -19,11 +19,11 @@ copy of the portable UI with the system patch tool.
 
 ## Shared editing primitives
 
-Require `[ec.code.selection :as sel]` in an editor, scenario or harness.
+Require `[ec.dev.source.selection :as sel]` in an editor, scenario or harness.
 `(sel/map-span [[1 2 "😀😀"]] [1 3])` returns `[1 4]`. Splices use sorted,
 non-overlapping, half-open code point offsets. The left endpoint stays
 before an insertion and the right endpoint follows it. Use `sel/map-pos`
-with explicit bias for carets. `ec.code.ops` delegates to this same source.
+with explicit bias for carets. `ec.dev.source.ops` delegates to this same source.
 
 The browser loads that namespace into Enchant WASM. `sel/step` takes an
 indexed tree of `[start end parent child-ids]`, a node ID and a direction
@@ -51,7 +51,7 @@ Never interpolate user text into VM expressions.
 3. Start **Record moves** in a clean cell. Press `j l l l T`, choose **Replay 5**
    and walk backwards. Branch at the calculation. This is a scratch rehearsal
    from the first form. Recording supports single structural commands listed in
-   [ec.code.notebook](../../priv/std/ec/code/notebook.ec). It stops on typing or a move it cannot reproduce.
+   [enchant.notebook](../../priv/std/ec/code/notebook.ec). It stops on typing or a move it cannot reproduce.
 4. **Notebook → Impact** follows possible readers in waves, across headings.
    Fold a passage, open a reader in the editor or compare it with the raw
    source. Symbol mentions can include local bindings and quoted names.

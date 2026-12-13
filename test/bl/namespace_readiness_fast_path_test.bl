@@ -38,10 +38,10 @@
             status (elem r 1)]
         (is (zero? status) (str "the child VM exited " status ":\n" text))
         (is (String/contains? text (str "env-md5="
-              (Base/encode16 (ec.runtime.invoke/apply :Elixir.BeamLisp.Env :module_info (list :md5)))))
+              (Base/encode16 (ec.lang.functions/apply :Elixir.BeamLisp.Env :module_info (list :md5)))))
             (str "Env differs from this exact SDK:\n" text))
         (is (String/contains? text (str "loader-md5="
-              (Base/encode16 (ec.runtime.invoke/apply :Elixir.BeamLisp.Loader :module_info (list :md5)))))
+              (Base/encode16 (ec.lang.functions/apply :Elixir.BeamLisp.Loader :module_info (list :md5)))))
             (str "Loader differs from this exact SDK:\n" text))
         ; (a) A deferred namespace still initializes exactly once, on the first
         ; direct call, and the guard is a no-op afterwards.

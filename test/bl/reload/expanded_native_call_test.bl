@@ -19,7 +19,7 @@
    (finally (generation/retire! g)))))
 
 (deftest expanded-native-arguments-preserve-evaluation-order-and-exceptions
- (let [reference #(try (ec.runtime.invoke/apply :ec.core.tuple :from-list
+ (let [reference #(try (ec.lang.functions/apply :ec.lang.collections.tuple :from-list
                         (list (list (throw (ex-info "first" {:kind :first}))
                                     (SourceEffectObserverFixture/put :expanded-after true))))
                     nil (catch error (:kind (ex-data error))))
@@ -30,7 +30,7 @@
        g (generation/prepare! (options
           "(defn run [] (when true (erlang/apply :erlang :list_to_tuple (list (list (do (SourceEffectObserverFixture/put :expanded-order [1]) 1) (do (SourceEffectObserverFixture/put :expanded-order (conj (SourceEffectObserverFixture/get :expanded-order) 2)) 2)))))) (defn fail [] (when true (erlang/apply :erlang :list_to_tuple (list (list (throw (ex-info \"first\" {:kind :first})) (SourceEffectObserverFixture/put :expanded-after true))))))"))]
   (try
-   (is (= [1 2] (vec (ec.core.tuple/to-list (generation/invoke! g "expanded.native/run" [])))))
+   (is (= [1 2] (vec (ec.lang.collections.tuple/to-list (generation/invoke! g "expanded.native/run" [])))))
    (is (= [1 2] (SourceEffectObserverFixture/get :expanded-order)))
    (is (= :first reference-error))
    (is (= reference-error (kind #(generation/invoke! g "expanded.native/fail" []))))

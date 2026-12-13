@@ -62,7 +62,7 @@
     (action root @listener vm @graph @held))
    (catch error
     (println :SESSION-RETIREMENT-ERROR (ex-data error) __STACKTRACE__)
-    (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))
+    (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))
    (finally
     (when @held (BeamLisp.Execution/close! @held))
     (when @listener (session/stop @listener))

@@ -80,7 +80,7 @@
 
 (defn reserve! [owner token weight]
   (when-not (Process/whereis NAME) (ready!))
-  (when (and (ec.core.type/integer? weight) (> weight 0) (ec.runtime.process/ref? token))
+  (when (and (ec.lang.types/integer? weight) (> weight 0) (ec.runtime.process/ref? token))
     (let [s (swap! (ledger)
               (fn [s] (if (and (contains? (:owners s) owner) (nil? (get-in s [:owners owner :pending]))
                                (not (contains? (:tickets s) token))

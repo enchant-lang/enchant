@@ -12,7 +12,7 @@
  ;; native parser is real; this mailbox driver grants no execution custody.
  (let [tag (ec.runtime.process/make-ref)
        send! (fn [text] (ec.runtime.process/send (ec.runtime.process/self) (tuple tag (tuple :data text))))
-       read! (fn [] (elem (ec.runtime.invoke/apply module :read_answer (list tag "")) 0))]
+       read! (fn [] (elem (ec.lang.functions/apply module :read_answer (list tag "")) 0))]
   (try
    (send! "(error \"rejected\")\n") (send! "sat\n")
    (let [a (read!)]

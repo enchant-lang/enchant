@@ -1,6 +1,6 @@
 (ns test.ec.ml.spirv-gemm-test
-  (:require [ec.compute.spirv :as spirv]
-            [ec.compute.spirv.gemm :as gemm]))
+  (:require [ec.compute.backend.spirv :as spirv]
+            [ec.compute.backend.spirv.gemm :as gemm]))
 
 ;; Two rows of W times two input vectors. The batched kernel interleaves
 ;; lanes at each column and stores the result in the same lane order.

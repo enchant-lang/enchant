@@ -47,14 +47,14 @@
          captured (BeamLisp.AOT/compile_unit unit) before (BeamLisp.Env/capture)
          g (execution/prepare-captured-unit! captured)]
     (try
-     (is (ec.core.compare/equivalent? g (generation/attested-prepared! g)))
+     (is (ec.lang.compare/equivalent? g (generation/attested-prepared! g)))
      (is (not (contains? g :instance)))
      (is (= :unready-prepared-generation (reason #(execution/invoke-instance-entry! g))))
-     (is (= :unadmitted_unit_factory (reason #(ec.runtime.invoke/apply module :__bl_unit__ (list)))))
+     (is (= :unadmitted_unit_factory (reason #(ec.lang.functions/apply module :__bl_unit__ (list)))))
      (execution/initialize-instance! g)
      (execution/complete-preparation! (:cache-key g) g)
      (let [token (execution/invoke-instance-entry! g)]
-      (is (ec.core.type/integer? token))
+      (is (ec.lang.types/integer? token))
       (is (= token (execution/invoke-instance-entry! g))))
      (is (= 42 (execution/invoke-instance-binding! g (reference prepared 'answer) [2])))
      (is (= before (BeamLisp.Env/capture)))

@@ -34,7 +34,7 @@
    (is (= (set (map :name (:bindings expected))) (set (map :name declarations))))
    (is (empty? (:expressions prepared)))
    (is (nil? (BeamLisp.Record/info module)))
-   (is (not (ec.runtime.invoke/loaded? module))))))
+   (is (not (ec.lang.functions/loaded? module))))))
 
 (deftest class-public-names-support-import-only-and-namespace-require-views
  (let [provider (unit 'provider "(defrecord Packet [payload])")
@@ -93,7 +93,7 @@
                       (defsyntax answer [form context] (syntax-literal (->Packet 42))) (answer)"))]
                               ['client 'current]))))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (ec.runtime.invoke/loaded? module)))))
+  (is (not (ec.lang.functions/loaded? module)))))
 
 (deftest class-binding-identities-ignore-display-paths-and-track-source-revisions
  (let [provider (unit 'provider "(defrecord Packet [payload])")

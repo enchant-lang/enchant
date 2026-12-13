@@ -18,18 +18,18 @@
 ;
 ; ── The no-ceiling contract, inherited ────────────────────────────────
 ;
-; Every component funnels its own attrs through ui.box, so it inherits the
+; Every component funnels its own attrs through ui.layout, so it inherits the
 ; box's escape hatches for FREE: a raw `:style` map that wins, arbitrary HTML
 ; attrs (events, ids, data-*, aria-*) forwarded to the element, and an author
 ; `:class` appended. A component author never re-implements these; a component
 ; USER is never boxed in.
 
 (ns ui.controls
-  (:require [ui.token :as t]
-            [ui.box :as b]
-            [ui.look :as look]
-            [ui.core :as part]
-            [ui.paint :as paint]))
+  (:require [ui.design.tokens :as t]
+            [ui.layout :as b]
+            [ui.design.styles :as look]
+            [ui.catalog :as part]
+            [ui.design.color :as paint]))
 
 ;; ── option plumbing ─────────────────────────────────────────────────
 ;;
@@ -329,7 +329,7 @@
 ;   alignment   :rows / :row share one set of columns, so a list reads down
 ;               as well as across; :terms and :matrix do the same for facts
 ;   region      :list, :panel — a ground around what belongs together
-;   emphasis    one accent-solid part per region (ui.space/check)
+;   emphasis    one accent-solid part per region (ui.layout.space/check)
 ;   reach       every pressable grows to a finger under [:touch]
 ;
 ; Everything that re-arranges does it on the width of its container, not the
@@ -855,7 +855,7 @@
 
 (defn sheet
   "The static stylesheet for every part here, under a system (default
-   ui.paint/loom) and an optional skin."
+   ui.design.color/loom) and an optional skin."
   ([] (sheet paint/loom {}))
   ([sys] (sheet sys {}))
   ([sys skin] (look/sheet sys skin)))

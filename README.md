@@ -32,7 +32,9 @@ After bootstrapping the CLI, run these from the repository root.
 The script accepts flake installables and maps the two ECVM guest names to
 attributes in `enchant-native/init/ecvm/guest`. ECVM host code runs on Enchant.
 Each build prints store paths without creating a result symlink. From Enchant,
-call `(ec.dev.nix/build! ".#enchant" {:offline true})` to use cached inputs.
+use `(ec.dev.build/package! :enchant)` for the compiler and
+`(ec.dev.build/package! :ecvm)` for both guest assets. Pass
+`{:offline true}` as a second argument to use cached inputs.
 Nix handles evaluation, building and storage. Building works independently of
 the optional `nix.native` codec for editing Nix source.
 
@@ -40,23 +42,35 @@ the optional `nix.native` codec for editing Nix source.
 
 | Goal | Namespace family |
 | --- | --- |
-| Work with time or handle conditions | `ec.core` |
+| Work with time or handle conditions | `ec.lang` |
 | Read files, use sockets or cryptography | `ec.io` |
 | Work with bytes, stores or incremental views | `ec.data` |
-| Coordinate actors and clusters | `ec.concurrent` |
+| Coordinate actors and clusters | `ec.runtime.concurrent`, `ec.runtime.cluster` |
+| Build a portable application | [`ui`](packages/ui/README.md) |
 | Combine components into interactions such as command palettes | `ui.patterns` |
-| Compose buttons, forms and shared components | `ui.controls`, `ui.components`, `ui.form` |
-| Run desktop, terminal or web interfaces | `ec.display` |
-| Analyze, edit and migrate source | `ec.code` |
-| Test, benchmark or debug | `ec.dev` |
+| Compose buttons, forms and shared components | `ui.controls`, `ui.components`, `ui.forms` |
+| Run desktop, terminal or web interfaces | `ui.render` |
+| Analyze, edit and migrate source | `ec.dev.source` |
+| Test and verify changes | `ec.dev.check` |
+| Inspect a live project and debug | `ec.dev.live` |
+| Build packages and run tasks | `ec.dev.build` |
+| Integrate CLI, MCP or agent tools | `ec.dev.tools` |
 | Manage processes, memory or compilation | `ec.runtime` |
 | Use accelerators, SIMD or [ONNX inference](native/ports/README.md) | `ec.compute` |
 
-Browse namespaces with `ec ask modules ec.io`. Read a function with
-`ec ask doc ec.code.smell/fix-source`. Supply paths to limit the search.
-Discovery reads source without evaluating project code. Host primitives
-may only have namespace declarations. The compatibility layer and the
-standalone `ec.datom` API remain separate.
+Use `ec ask modules` to see package roots. Browse one level with
+`ec ask modules ec.dev`, expand public descendants with
+`ec ask modules ui --tree`, or inspect every declaration with
+`ec ask modules --all --json`. A group is a navigation aid. Only entries
+with a source file declare a namespace. Read definitions without loading them
+with `ec ask doc ec.dev.source.smell/fix-source`.
+
+## Choose a Datom API
+
+Both APIs live in the independent [Datom package](packages/datom/README.md).
+For schema, queries and a connection, use `datom`. For an existing
+`ec.datom` write-ahead log, import `datom.wal` and keep the same directory.
+Smell changes the import. It never converts a database.
 
 ## Upgrade imports with Smell
 
@@ -71,17 +85,20 @@ ec gate --json src
 ```
 
 The first command previews changes. For example, `[ec.fs :as fs]` becomes
-`[ec.io.fs :as fs]` and `[deodorant :as s]` becomes `[ec.code.smell :as s]`.
+`[ec.io.fs :as fs]` and `[deodorant :as s]` becomes `[ec.dev.source.smell :as s]`.
 Smell preserves local aliases when migrating component and display imports.
 
 | Previous import | Current import |
 | --- | --- |
-| `loom.part`, `ui.part` | `ui.core` |
+| `ec.datom` | `datom.wal` |
+| `ec.dev.nix`, `ec.code.smell` | `ec.dev.build.nix`, `ec.dev.source.smell` |
+| `ec.display`, `ec.display.layout` | `ui.render`, `ui.render.engine.layout` |
+| `loom.part`, `ui.part`, `ui.core` | `ui.catalog` |
 | `loom.parts`, `ui.parts` | `ui.components` |
 | `loom.ui`, `loom.kit`, `ui.kit` | `ui.controls` |
-| `loom.motif.*`, `ui.motif.*` | `ui.patterns.*` |
-| `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ec.display`, `ec.display.session`, `ec.display.desktop` |
-| `onnx` | `ec.compute.onnx` |
+| `loom.motif.browse`, `ui.motif.entry` | `ui.patterns.navigation.browse`, `ui.patterns.input` |
+| `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ui.render`, `ui.render.session`, `ui.render.desktop` |
+| `onnx` | `ec.compute.ml.onnx` |
 
 If you maintain a custom browser region driver, update its literal region
 names to `ui/editable` and `ui/quick-add`. Replace explicit package paths in
@@ -89,7 +106,7 @@ your manifest with `packages/ui/src`.
 
 Smell also rewrites qualified runtime calls. For example, `erlang/self`
 becomes `ec.runtime.process/self`, and `erlang/element` becomes
-`ec.core.tuple/element-at-1` to preserve its index convention. Smell leaves
+`ec.lang.collections.tuple/element-at-1` to preserve its index convention. Smell leaves
 ordinary quoted data, strings and comments intact. Calls without a known
 equivalent stay visible for manual porting. Check for those separately.
 

@@ -2,10 +2,10 @@
   (:require [live.app :as app] [data.projection :as projection] [datom :as d]))
 
 (defn- await! [f]
-  (let [until (+ 5000 (ec.core.time/monotonic-time :millisecond))]
+  (let [until (+ 5000 (ec.lang.time/monotonic-time :millisecond))]
     (loop []
       (if-let [answer (f)] answer
-        (do (when (> (ec.core.time/monotonic-time :millisecond) until) (throw "Live projection did not settle"))
+        (do (when (> (ec.lang.time/monotonic-time :millisecond) until) (throw "Live projection did not settle"))
             (Process/sleep 1) (recur))))))
 (defn- quiet-sink [] (receive :stop nil _ (quiet-sink)))
 (defn- flush-frames [] (receive [:patch _] (flush-frames) [:mount _ _] (flush-frames) (after 0 nil)))
@@ -22,7 +22,7 @@
         started (start app/app-socket {:view app/dispatch :shared conn :sink sink :me "alice"
                                       :locals {:app application :me "alice" :route "/totals"}})
         pid (if (map? started) (:pid started) started)
-        now (ec.core.time/system-time :millisecond)]
+        now (ec.lang.time/system-time :millisecond)]
     (try
       (projection/delta! h {:sequence 1 :now now :upsert [{:id 1 :at now}]})
       (await! #(= 1 (get-in @seen [:totals :value :groups [] :count])))

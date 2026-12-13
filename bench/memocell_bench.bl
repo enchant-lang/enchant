@@ -54,10 +54,10 @@
 (defn- ns-per-op [t n] (Float/round (/ (* 1.0 t 1000) n) 0))
 
 (defn- flat-bytes [term]
-  (ec.core.number/* (ec.runtime.invoke/apply :erts_debug :flat_size (list term))
+  (ec.lang.numbers/* (ec.lang.functions/apply :erts_debug :flat_size (list term))
             (ec.runtime.system/info :wordsize)))
 
-(defn- total-mem [] (ec.runtime.invoke/apply :ec.runtime.system :memory (list :total)))
+(defn- total-mem [] (ec.lang.functions/apply :ec.runtime.system :memory (list :total)))
 
 (defn- gc-all
   "Collect every process, then this one, then let the reclaimer settle. A
@@ -65,15 +65,15 @@
    best-effort by design, which is why each collect is guarded."
   []
   (doseq [p (Process/list)]
-    (try (ec.runtime.invoke/apply :ec.runtime.system :collect (list p)) (catch _ :ok)))
-  (ec.runtime.invoke/apply :ec.runtime.system :collect (list))
+    (try (ec.lang.functions/apply :ec.runtime.system :collect (list p)) (catch _ :ok)))
+  (ec.lang.functions/apply :ec.runtime.system :collect (list))
   (Process/sleep 50))
 
 (defn- tc
   "Run `f` `n` times and print its cost per call, in nanoseconds. The label is
    the whole prefix of the line, so callers own the section tag."
   [label f n]
-  (let [res (ec.runtime.invoke/apply :timer :tc
+  (let [res (ec.lang.functions/apply :timer :tc
               (list (fn []
                       (loop [i 0]
                         (if (< i n) (do (f) (recur (+ i 1))) :done)))))]
@@ -86,9 +86,9 @@
   (let [cur (BeamLisp.LazyMemo/read r)
         ans (BeamLisp.LazyMemo/exchange r cur (f cur) (list))]
     (cond
-      (ec.core.compare/equivalent? ans :ok) :ok
-      (ec.core.compare/equivalent? ans :retry) (swap! r f)
-      :else (ec.core.condition/error (str "memo swap! gave up on " ans)))))
+      (ec.lang.compare/equivalent? ans :ok) :ok
+      (ec.lang.compare/equivalent? ans :retry) (swap! r f)
+      :else (ec.lang.conditions/error (str "memo swap! gave up on " ans)))))
 
 (defn- drain
   "Walk a raw cursor to exhaustion, timing one chunk pull. `pull` is the NIF
@@ -96,15 +96,15 @@
    answer is `{chunk, tail}`, and a `nil` tail marks the last chunk."
   [label pull big-list]
   (let [c0 (BeamLisp.LazyMemo/cursor big-list)
-        res (ec.runtime.invoke/apply :timer :tc
+        res (ec.lang.functions/apply :timer :tc
               (list (fn []
                       (loop [c c0 k 0]
                         (let [v (pull c)]
-                          (if (nil? (ec.core.tuple/element-at-1 2 v))
+                          (if (nil? (ec.lang.collections.tuple/element-at-1 2 v))
                             (+ k 1)
-                            (recur (ec.core.tuple/element-at-1 2 v) (+ k 1))))))))
+                            (recur (ec.lang.collections.tuple/element-at-1 2 v) (+ k 1))))))))
         t (first res)
-        chunks (ec.core.tuple/element-at-1 2 res)]
+        chunks (ec.lang.collections.tuple/element-at-1 2 res)]
     (println (str label "|ns_per_chunk=" (ns-per-op t chunks) "|chunks=" chunks))))
 
 ;; ── A. one shared immutable ─────────────────────────────────────────────────
@@ -164,15 +164,15 @@
   (let [iters 100000
         r (BeamLisp.LazyMemo/create 0)]
     (swap! r (fn [_] 0))
-    (let [t-cas (first (ec.runtime.invoke/apply :timer :tc
+    (let [t-cas (first (ec.lang.functions/apply :timer :tc
                        (list (fn []
                                (loop [i 0]
                                  (if (< i iters)
                                    (do (swap! r (fn [v] (+ v 1))) (recur (+ i 1)))
                                    :done))))))
           ag (Elixir.Agent/start_link (fn [] 0))
-          pid (ec.core.tuple/element-at-1 2 ag)
-          t-ag (first (ec.runtime.invoke/apply :timer :tc
+          pid (ec.lang.collections.tuple/element-at-1 2 ag)
+          t-ag (first (ec.lang.functions/apply :timer :tc
                       (list (fn []
                               (loop [i 0]
                                 (if (< i iters)
@@ -195,27 +195,27 @@
   []
   (let [n 200
         parent (ec.runtime.process/self)
-        ctr (ec.runtime.invoke/apply :counters :new (list 1 (list)))
-        work (fn [] (ec.runtime.invoke/apply :counters :add (list ctr 1 1)) (Process/sleep 30) :done)
+        ctr (ec.lang.functions/apply :counters :new (list 1 (list)))
+        work (fn [] (ec.lang.functions/apply :counters :add (list ctr 1 1)) (Process/sleep 30) :done)
         lazy (BeamLisp.LazySeq/new (fn [] (list (work))))
-        t-shared (first (ec.runtime.invoke/apply :timer :tc
+        t-shared (first (ec.lang.functions/apply :timer :tc
                     (list (fn []
                             (doseq [_ (range 1 (+ n 1))]
                               (spawn (fn []
                                        (BeamLisp.LazySeq/to_list lazy)
                                        (ec.runtime.process/send parent (tuple :ok)))))
                             (doseq [_ (range 1 (+ n 1))] (receive [:ok] :ok))))))
-        shared-runs (ec.runtime.invoke/apply :counters :get (list ctr 1))
-        ctr2 (ec.runtime.invoke/apply :counters :new (list 1 (list)))
-        work2 (fn [] (ec.runtime.invoke/apply :counters :add (list ctr2 1 1)) (Process/sleep 30) :done)
-        t-indep (first (ec.runtime.invoke/apply :timer :tc
+        shared-runs (ec.lang.functions/apply :counters :get (list ctr 1))
+        ctr2 (ec.lang.functions/apply :counters :new (list 1 (list)))
+        work2 (fn [] (ec.lang.functions/apply :counters :add (list ctr2 1 1)) (Process/sleep 30) :done)
+        t-indep (first (ec.lang.functions/apply :timer :tc
                    (list (fn []
                            (doseq [_ (range 1 (+ n 1))]
                              (spawn (fn []
                                       (work2)
                                       (ec.runtime.process/send parent (tuple :ok)))))
                            (doseq [_ (range 1 (+ n 1))] (receive [:ok] :ok))))))
-        indep-runs (ec.runtime.invoke/apply :counters :get (list ctr2 1))]
+        indep-runs (ec.lang.functions/apply :counters :get (list ctr2 1))]
     (println (str "C|n=" n
                   "|shared_runs=" shared-runs
                   "|indep_runs=" indep-runs
@@ -230,7 +230,7 @@
    NIF rejects the cycle; reverse-edge invalidation is not in the NIF."
   []
   (let [depth 2000
-        built (ec.runtime.invoke/apply :timer :tc
+        built (ec.lang.functions/apply :timer :tc
                 (list (fn []
                         (reduce (fn [acc i]
                                   (let [dep (if (empty? acc)
@@ -240,15 +240,15 @@
                                 (list)
                                 (range 1 (+ depth 1))))))
         t-build (first built)
-        chain (ec.core.tuple/element-at-1 2 built)
+        chain (ec.lang.collections.tuple/element-at-1 2 built)
         head (first chain)
         tail (last chain)
-        cyc (ec.runtime.invoke/apply :timer :tc
+        cyc (ec.lang.functions/apply :timer :tc
               (list (fn []
                       (BeamLisp.LazyMemo/exchange tail (BeamLisp.LazyMemo/read tail)
                                                   (tuple :back head) (list)))))
         t-cyc (first cyc)
-        res (ec.core.tuple/element-at-1 2 cyc)]
+        res (ec.lang.collections.tuple/element-at-1 2 cyc)]
     (println (str "D|depth=" depth
                   "|build_us=" (us t-build)
                   "|cycle_check_us=" (us t-cyc)
@@ -270,7 +270,7 @@
         wordsize (ec.runtime.system/info :wordsize)
         heap-msg (fn [tag]
                    (let [info (Process/info (ec.runtime.process/self) :total_heap_size)]
-                     (ec.runtime.process/send parent (tuple tag (* (ec.core.tuple/element-at-1 2 info) wordsize)))))]
+                     (ec.runtime.process/send parent (tuple tag (* (ec.lang.collections.tuple/element-at-1 2 info) wordsize)))))]
     ;; list consumer: the source is copied into the process that folds it, so
     ;; the walk has to make room for the whole list.
     (spawn (fn []
@@ -340,14 +340,14 @@
         plain-owner (spawn (fn []
                              (let [t (mk)]
                                (receive [:go] :ok)
-                               (let [res (ec.runtime.invoke/apply :timer :tc
-                                           (list (fn [] (ec.runtime.invoke/apply :ec.runtime.system :collect (list)))))]
+                               (let [res (ec.lang.functions/apply :timer :tc
+                                           (list (fn [] (ec.lang.functions/apply :ec.runtime.system :collect (list)))))]
                                  (ec.runtime.process/send parent (tuple :plain (first res)))))))
         cell-owner (spawn (fn []
                             (let [c (BeamLisp.LazyMemo/create (mk))]
                               (receive [:go] :ok)
-                              (let [res (ec.runtime.invoke/apply :timer :tc
-                                          (list (fn [] (ec.runtime.invoke/apply :ec.runtime.system :collect (list)))))]
+                              (let [res (ec.lang.functions/apply :timer :tc
+                                          (list (fn [] (ec.lang.functions/apply :ec.runtime.system :collect (list)))))]
                                 (ec.runtime.process/send parent (tuple :cell (first res)))))))
         _sent1 (ec.runtime.process/send plain-owner (tuple :go))
         t-plain (receive [:plain t] t (after 60000 -1))
@@ -452,11 +452,11 @@
         n)
     ;; a process-per-ref baseline, and the true lock-free primitive floor
     (let [ag (Elixir.Agent/start_link (fn [] 0))
-          pid (ec.core.tuple/element-at-1 2 ag)]
+          pid (ec.lang.collections.tuple/element-at-1 2 ag)]
       (tc "CAS|agent_update" (fn [] (Elixir.Agent/update pid (fn [v] (+ v 1)))) n)
       (Elixir.Agent/stop pid))
-    (let [a (ec.runtime.invoke/apply :atomics :new (list 1 (list)))]
-      (tc "CAS|atomics_add" (fn [] (ec.runtime.invoke/apply :atomics :add (list a 1 1))) n))))
+    (let [a (ec.lang.functions/apply :atomics :new (list 1 (list)))]
+      (tc "CAS|atomics_add" (fn [] (ec.lang.functions/apply :atomics :add (list a 1 1))) n))))
 
 ;; ── J. cell cost by what it holds (best of five, warm-up first) ────────────
 ;;
@@ -483,9 +483,9 @@
 (defn- once-us
   "One timed run of `f`, `n` times, as a mean in microseconds."
   [n f]
-  (let [t0 (ec.core.time/monotonic-time :microsecond)]
+  (let [t0 (ec.lang.time/monotonic-time :microsecond)]
     (loop [i 0] (when (< i n) (f) (recur (inc i))))
-    (/ (- (ec.core.time/monotonic-time :microsecond) t0) (* 1.0 n))))
+    (/ (- (ec.lang.time/monotonic-time :microsecond) t0) (* 1.0 n))))
 
 (defn- best-us-per
   "Best of `reps` measured means, after one untimed warm-up run (first-touch
@@ -494,7 +494,7 @@
   (f)
   (loop [i 0 b nil]
     (cond
-      (ec.core.compare/equivalent? i reps) b
+      (ec.lang.compare/equivalent? i reps) b
       :else (let [v (once-us n f)]
               (recur (inc i) (cond (nil? b) v (< v b) v :else b))))))
 
@@ -505,11 +505,11 @@
   (f)
   (loop [i 0 b nil]
     (cond
-      (ec.core.compare/equivalent? i reps) b
+      (ec.lang.compare/equivalent? i reps) b
       :else
-      (let [v (/ (* 1000.0 (let [t0 (ec.core.time/monotonic-time :millisecond)]
+      (let [v (/ (* 1000.0 (let [t0 (ec.lang.time/monotonic-time :millisecond)]
                              (f)
-                             (- (ec.core.time/monotonic-time :millisecond) t0)))
+                             (- (ec.lang.time/monotonic-time :millisecond) t0)))
                  k)]
         (recur (inc i) (cond (nil? b) v (< v b) v :else b))))))
 
@@ -517,7 +517,7 @@
   "One table line: the label padded to 44 columns, then the mean in us."
   [label v]
   (println (str (subs (str label "                                          ") 0 44)
-                (/ (ec.core.number/round (* 10 v)) 10.0)
+                (/ (ec.lang.numbers/round (* 10 v)) 10.0)
                 " us")))
 
 (defn- proto-j

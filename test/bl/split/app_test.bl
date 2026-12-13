@@ -34,7 +34,7 @@
   [stem]
   (BeamLisp.Loader/ensure_loaded stem)
   (let [src (source-of stem)
-        at (ec.core.tuple/element-at-1 1 (binary/match src "(split/defapp "))
+        at (ec.lang.collections.tuple/element-at-1 1 (binary/match src "(split/defapp "))
         rest-src (ec.str/binary-part src (+ at 14) 64)
         nm (first (String/split rest-src))]
     (BeamLisp.Compiler/eval_string (str stem "/" (String/trim nm)))))

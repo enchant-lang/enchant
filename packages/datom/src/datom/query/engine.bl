@@ -1083,12 +1083,12 @@
 
 (defn- offer-plan [state query entry charge]
  (let [entries (Map/get state :entries)
-       admitted? (and (ec.core.type/integer? charge) (> charge 0)
+       admitted? (and (ec.lang.types/integer? charge) (> charge 0)
                       (<= charge PLAN-CACHE-ENTRY-MAX))
        added? (and admitted? (not (maps/is_key query entries)))
        entries (if added? (Map/put entries query entry) entries)
        order (if added? (queue/in query (Map/get state :order)) (Map/get state :order))
-       popped (when (> (ec.core.map/size entries) PLAN-CACHE-MAX) (queue/out order))
+       popped (when (> (ec.lang.collections.map/size entries) PLAN-CACHE-MAX) (queue/out order))
        entries (if popped (Map/delete entries (elem (elem popped 0) 1)) entries)
        order (if popped (elem popped 1) order)]
   (Map/merge state
@@ -1447,7 +1447,7 @@
                (let [form (get forms i) value (get values i)]
                  (if (or (datom.query.parse/variable? form)
                          (and (datom.query.parse/collection-binding? form)
-                              (or (vector? value) (ec.core.type/list? value)))
+                              (or (vector? value) (ec.lang.types/list? value)))
                          (and (datom.query.parse/rules-var? form)
                               (vector? value)))
                    (recur (+ i 1)) false))))))))
@@ -1475,7 +1475,7 @@
                                 (datom.query.parse/rules-var? (nth forms i)) (get supplied i)
                                 :else (recur (inc i))))]
               (functions/guard! (:where (:parsed prepared)) rules relation/relation)))
-        ordinary-start (when (:rank-watch? prepared) (ec.core.time/monotonic-time :microsecond))
+        ordinary-start (when (:rank-watch? prepared) (ec.lang.time/monotonic-time :microsecond))
         collector (ec.runtime.process/pdict-get TRACE-KEY)
         tracing? (and (some? collector) (not= :undefined collector))
         attrs (when (and (not tracing?) (:result-cache? prepared)
@@ -1491,18 +1491,18 @@
           (when (:rank-watch? prepared)
             (rank-demand/record-ordinary!
               (cache-data/key-data (datom.store/identity-of (datom.db/store-of db)) 0)
-              query inputs (- (ec.core.time/monotonic-time :microsecond) ordinary-start)))
+              query inputs (- (ec.lang.time/monotonic-time :microsecond) ordinary-start)))
           (:value hit))
       (let [watch? (and (:rank-watch? prepared) (Process/whereis :datom.query.rank-demand))
-            started (when watch? (ec.core.time/monotonic-time :microsecond))
+            started (when watch? (ec.lang.time/monotonic-time :microsecond))
             executed (execute-prepared prepared db inputs) result (:value executed)]
         (when watch?
           (rank-demand/record-ordinary!
             (cache-data/key-data (datom.store/identity-of (datom.db/store-of db)) 0)
-            query inputs (- (ec.core.time/monotonic-time :microsecond) ordinary-start))
+            query inputs (- (ec.lang.time/monotonic-time :microsecond) ordinary-start))
           (rank-demand/record-scan!
             (cache-data/key-data (datom.store/identity-of (datom.db/store-of db)) 0)
-            query inputs {:elapsed-us (- (ec.core.time/monotonic-time :microsecond) started)
+            query inputs {:elapsed-us (- (ec.lang.time/monotonic-time :microsecond) started)
                           :work-steps (:work executed)
                           :rows (cond (nil? result) 0
                                       (or (sequential? result) (set? result) (map? result)) (count result)

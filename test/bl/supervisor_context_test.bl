@@ -29,7 +29,7 @@
                    (fn []
                      (BeamLisp.Env/declare_ns provider)
                      (BeamLisp.Env/intern provider "value" (fn [] 42))
-                     (ec.runtime.invoke/apply module :server
+                     (ec.lang.functions/apply module :server
                        (list :context context-child [provider] {:restart :permanent}))))
             started (DynamicSupervisor/start_child sup spec)]
         (is (= caller (BeamLisp.Env/capture)))

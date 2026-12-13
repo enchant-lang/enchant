@@ -2,7 +2,7 @@ use crate::value::{intern_atom, register_shape, ShapeId, Value};
 use std::sync::OnceLock;
 
 // ============================================================================
-// 5. Civil Calendar Time (`ec.core.time/*`) — Howard Hinnant Algorithm (0 crates)
+// 5. Civil Calendar Time (`ec.lang.time/*`) — Howard Hinnant Algorithm (0 crates)
 // ============================================================================
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {

@@ -7,7 +7,7 @@
 (def rounding-modes #{"RNE" "RNA" "RTP" "RTN" "RTZ"})
 (defn- require! [ok why]
  (when-not ok (throw (ex-info (str "formal.ieee-arithmetic: " why) {}))))
-(defn- power [n] (ec.core.number/shift-left 1 n))
+(defn- power [n] (ec.lang.numbers/shift-left 1 n))
 (defn format! [e s]
  (require! (and (int? e) (int? s) (<= 2 e 15) (<= 2 s 113)) "format exceeds exponent/significand capacity")
  [e s])
@@ -19,10 +19,10 @@
  (let [value (:formal/fp value)]
   (require! (and (vector? value) (= 3 (count value))) "typed FP data required")
   (let [[e s bits] value _ (data e s bits) f (dec s) bias (dec (power (dec e)))
-        fraction (ec.core.number/bit-and bits (dec (power f)))
-        exponent (ec.core.number/bit-and (ec.core.number/shift-right bits f) (dec (power e)))
+        fraction (ec.lang.numbers/bit-and bits (dec (power f)))
+        exponent (ec.lang.numbers/bit-and (ec.lang.numbers/shift-right bits f) (dec (power e)))
         special (= exponent (dec (power e)))]
-   {:e e :s s :bits bits :negative (not= 0 (ec.core.number/bit-and bits (power (dec (+ e s)))))
+   {:e e :s s :bits bits :negative (not= 0 (ec.lang.numbers/bit-and bits (power (dec (+ e s)))))
     :nan (and special (not= 0 fraction)) :infinite (and special (= 0 fraction))
     :zero (and (= exponent 0) (= fraction 0))
     :significand (+ fraction (if (= exponent 0) 0 (power f)))
@@ -30,23 +30,23 @@
 (defn- signed [e s negative magnitude]
  (data e s (+ (if negative (power (dec (+ e s))) 0) magnitude)))
 (defn zero [e s negative] (signed e s negative 0))
-(defn infinity [e s negative] (signed e s negative (ec.core.number/shift-left (dec (power e)) (dec s))))
-(defn nan [e s] (signed e s false (+ (ec.core.number/shift-left (dec (power e)) (dec s)) (power (- s 2)))))
+(defn infinity [e s negative] (signed e s negative (ec.lang.numbers/shift-left (dec (power e)) (dec s))))
+(defn nan [e s] (signed e s false (+ (ec.lang.numbers/shift-left (dec (power e)) (dec s)) (power (- s 2)))))
 (defn- maximum [e s negative]
- (signed e s negative (+ (ec.core.number/shift-left (- (power e) 2) (dec s)) (dec (power (dec s))))))
+ (signed e s negative (+ (ec.lang.numbers/shift-left (- (power e) 2) (dec s)) (dec (power (dec s))))))
 (defn- bit-length [n]
  (if (= n 0) 0
   (let [bytes (binary/encode_unsigned n) size (ec.str/byte-size bytes) head (binary/at bytes 0)]
-   (+ (* 8 (dec size)) (loop [head head n 0] (if (= head 0) n (recur (ec.core.number/shift-right head 1) (inc n))))))))
+   (+ (* 8 (dec size)) (loop [head head n 0] (if (= head 0) n (recur (ec.lang.numbers/shift-right head 1) (inc n))))))))
 (defn- log-ratio [n d]
  (let [k (- (bit-length n) (bit-length d))
-       at-least (if (>= k 0) (>= n (ec.core.number/shift-left d k)) (>= (ec.core.number/shift-left n (- k)) d))]
+       at-least (if (>= k 0) (>= n (ec.lang.numbers/shift-left d k)) (>= (ec.lang.numbers/shift-left n (- k)) d))]
   (if at-least k (dec k))))
 (defn- increment? [rounding negative quotient remainder denominator]
  (and (not= remainder 0)
   (case rounding
    "RNE" (or (> (* 2 remainder) denominator)
-             (and (= (* 2 remainder) denominator) (= 1 (ec.core.number/bit-and quotient 1))))
+             (and (= (* 2 remainder) denominator) (= 1 (ec.lang.numbers/bit-and quotient 1))))
    "RNA" (>= (* 2 remainder) denominator)
    "RTP" (not negative)
    "RTN" negative
@@ -68,17 +68,17 @@
   (let [f (dec s) bias (dec (power (dec e)))
         highest (+ exponent (log-ratio n d))
         quantum (max (- 1 bias f) (- highest f))
-        shift (- exponent quantum) numerator (ec.core.number/shift-left n (max 0 shift))
-        denominator (ec.core.number/shift-left d (max 0 (- shift)))
-        quotient (ec.core.number/quot numerator denominator) remainder (ec.core.number/rem numerator denominator)
+        shift (- exponent quantum) numerator (ec.lang.numbers/shift-left n (max 0 shift))
+        denominator (ec.lang.numbers/shift-left d (max 0 (- shift)))
+        quotient (ec.lang.numbers/quot numerator denominator) remainder (ec.lang.numbers/rem numerator denominator)
         rounded (+ quotient (if (increment? rounding negative quotient remainder denominator) 1 0))
         carry (>= rounded (power s))
-        significand (if carry (ec.core.number/shift-right rounded 1) rounded)
+        significand (if carry (ec.lang.numbers/shift-right rounded 1) rounded)
         quantum (if carry (inc quantum) quantum)
         unbiased (+ quantum f)]
    (cond (> unbiased bias) (overflow e s rounding negative)
          (< significand (power f)) (signed e s negative significand)
-         :else (signed e s negative (+ (ec.core.number/shift-left (+ unbiased bias) f) (- significand (power f))))))))
+         :else (signed e s negative (+ (ec.lang.numbers/shift-left (+ unbiased bias) f) (- significand (power f))))))))
 (defn from-integer [e s rounding n]
  (require! (int? n) "integer required")
  (round-ratio e s rounding (< n 0) (abs n) 1 0))
@@ -88,13 +88,13 @@
  [value]
  (let [{:keys [significand exponent negative nan infinite]} (parts value)]
   (require! (and (not nan) (not infinite)) "nonfinite has no rational projection")
-  (let [numerator (* (if negative -1 1) (ec.core.number/shift-left significand (max exponent 0)))
+  (let [numerator (* (if negative -1 1) (ec.lang.numbers/shift-left significand (max exponent 0)))
         denominator (power (max 0 (- exponent)))
         divisor (loop [a (abs numerator) b denominator]
-                  (if (= b 0) a (recur b (ec.core.number/rem a b))))]
-   [(ec.core.number/quot numerator divisor) (ec.core.number/quot denominator divisor)])))
+                  (if (= b 0) a (recur b (ec.lang.numbers/rem a b))))]
+   [(ec.lang.numbers/quot numerator divisor) (ec.lang.numbers/quot denominator divisor)])))
 (defn negate [value]
- (let [{:keys [e s bits]} (parts value)] (data e s (ec.core.number/bit-xor bits (power (dec (+ e s)))))))
+ (let [{:keys [e s bits]} (parts value)] (data e s (ec.lang.numbers/bit-xor bits (power (dec (+ e s)))))))
 
 (defn- add-in [rounding a b]
  (let [{:keys [e s]} a]
@@ -105,7 +105,7 @@
         :else
          (let [base (min (:exponent a) (:exponent b))
                signed-value (fn [x] (* (if (:negative x) -1 1)
-                                      (ec.core.number/shift-left (:significand x) (- (:exponent x) base))))
+                                      (ec.lang.numbers/shift-left (:significand x) (- (:exponent x) base))))
                sum (+ (signed-value a) (signed-value b))
                negative (if (= sum 0)
                           (if (and (:zero a) (:zero b) (= (:negative a) (:negative b))) (:negative a)

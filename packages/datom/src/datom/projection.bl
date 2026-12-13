@@ -163,7 +163,7 @@
     (throw (str "record-tx: state must be :pending, :applied or :skipped, got " (:state answer))))
   [(cond-> {:db/id -1 :proj/key (record-key p scope-key src-key) :proj/of (:ident p)
             :proj/scope scope :proj/source src :proj/rev rev :proj/state (:state answer)
-            :proj/at (ec.core.time/system-time :millisecond)}
+            :proj/at (ec.lang.time/system-time :millisecond)}
      (contains? answer :target) (assoc :proj/target (:target answer))
      (contains? answer :reason) (assoc :proj/reason (:reason answer)))])
 
@@ -172,7 +172,7 @@
    as history (a retired record answers nothing, so keeping it is safe)."
   [rec]
   [[:db/add rec :proj/state :retired]
-   [:db/add rec :proj/at (ec.core.time/system-time :millisecond)]])
+   [:db/add rec :proj/at (ec.lang.time/system-time :millisecond)]])
 
 (defn counts
   "{state n} over this projection's records for `scope` — a query, for consoles."

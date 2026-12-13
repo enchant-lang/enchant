@@ -7,7 +7,7 @@
 ; and the accessibility wiring inherited from ui.controls/field.
 
 (ns ui.form.test
-  (:require [ui.form :as form] [ui.token :as t] [live.hiccup :as h]))
+  (:require [ui.forms :as form] [ui.design.tokens :as t] [live.hiccup :as h]))
 
 ;; a fixture schema exercising every valueType branch + hints
 (def schema

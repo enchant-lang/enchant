@@ -26,4 +26,4 @@
     (let [action (BeamLisp.Env/convey (fn [_]
                    (ec.runtime.process/pdict-get (tuple :bl_namespace_lock_held ns))))]
      (is (= :undefined
-       (Task/await (Task/async (fn [] (ec.runtime.invoke/apply action (list nil)))) 5000))))))))
+       (Task/await (Task/async (fn [] (ec.lang.functions/apply action (list nil)))) 5000))))))))

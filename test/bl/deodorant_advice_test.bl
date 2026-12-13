@@ -7,7 +7,7 @@
 ; read real browser files from this checkout.
 
 (ns deodorant-advice-test
-  (:require [ec.code.smell.advice :as adv]))
+  (:require [ec.dev.source.smell.advice :as adv]))
 
 (defn- lines [findings] (mapv :line findings))
 

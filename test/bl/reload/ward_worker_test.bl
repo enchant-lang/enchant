@@ -70,7 +70,7 @@
     (is (= false (Process/alive? pid)))))))
 
 (defn fork-count []
- (Agent/get :Elixir.BeamLisp.Env (fn [state] (ec.core.map/size (get state :envs {})))))
+ (Agent/get :Elixir.BeamLisp.Env (fn [state] (ec.lang.collections.map/size (get state :envs {})))))
 
 (deftest host-handover-stops-only-between-complete-files-and-closes-the-base
  (let [before (fork-count) completed (atom 0)

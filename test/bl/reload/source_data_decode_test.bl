@@ -31,10 +31,10 @@
 (deftest actual-source-refuses-runtime-etf-tags-before-returning-any-value
  (let [generation (fixture) port (first (erlang/ports))
        values [(ec.runtime.process/self) (ec.runtime.process/make-ref) (fn [] :function)
-               (ec.runtime.invoke/capture :erlang :abs 1) port]
+               (ec.lang.functions/capture :erlang :abs 1) port]
        compressed (ec.data.bytes/term-encode (String/duplicate "x" 4096) (list :compressed))]
   (try
-   (is (ec.core.type/port? port))
+   (is (ec.lang.types/port? port))
    (doseq [value values]
     (let [bytes (ec.data.bytes/term-encode {:nested (tuple :data (list value))})]
      (is (= :unsafe-external-data

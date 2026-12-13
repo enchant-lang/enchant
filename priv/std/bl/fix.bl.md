@@ -26,7 +26,7 @@ refused: a fix has to write somewhere.
 
 ```beam-lisp
 (ns bl.fix
-  (:require [bl.util :as u] [bl.lint :as lint] [ec.code.smell]))
+  (:require [bl.util :as u] [bl.lint :as lint] [ec.dev.source.smell]))
 ```
 
 ## Which files can be fixed in place
@@ -61,7 +61,7 @@ it.
    case nothing was written, so the file is reported, not silently half-fixed."
   [rules p]
   (try
-    (let [r (ec.code.smell/fix-file-preserving! rules p)]
+    (let [r (ec.dev.source.smell/fix-file-preserving! rules p)]
       (if (:refused r)
         {:path (u/rel-path p) :error (:refused r)}
         {:path (u/rel-path p) :changed (> (:changed r) 0) :applied (:changed r)}))

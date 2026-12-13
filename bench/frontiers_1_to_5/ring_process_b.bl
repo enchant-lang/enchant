@@ -3,7 +3,7 @@
    with zero sockets, zero serialization, and Acquire atomic ordering."
   (:require [datom.slab :as slab]))
 
-(let [now-us (fn [] (ec.core.time/monotonic-time :microsecond))
+(let [now-us (fn [] (ec.lang.time/monotonic-time :microsecond))
       t0 (now-us)
       ring (slab/ring-attach "/dev/shm/ec_delta_ring_test.ring")
       t-att (- (now-us) t0)

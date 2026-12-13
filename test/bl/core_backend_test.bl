@@ -6,7 +6,7 @@
 (defn- via-runtime [src] (BeamLisp.Compiler/eval_string src))
 (def ctr (atom 0))
 (defn- eval-anf [node]
-  (sc/eval-anf (ec.data.convert/string-to-atom (str "bl_cbt_" (swap! ctr inc)))
+  (sc/eval-anf (ec.data.codec/string-to-atom (str "bl_cbt_" (swap! ctr inc)))
                node))
 (defn- via-core [src] (eval-anf (compile-anf src)))
 (defn- same? [src] (= (via-runtime src) (via-core src)))
@@ -82,7 +82,7 @@
               (let [seen (atom [])
                     result (try (f (fn [step]
                                     (swap! seen conj step)
-                                    (when (and fail? (= step :again-i)) (ec.core.condition/throw :abort))))
+                                    (when (and fail? (= step :again-i)) (ec.lang.conditions/throw :abort))))
                                 (catch-raw [kind reason stack] [kind reason]))]
                 [result @seen]))]
     (is (= [12 [:initial-i :initial-v :again-i :again-v :again-i :again-v]] (run false)))
@@ -98,6 +98,6 @@
         result (eval-anf expression)]
     (is (= false (local-recursion? expression)))
     (is (= 5 (elem result 0)))
-    (is (ec.core.type/fn? (elem result 1) 1))))
+    (is (ec.lang.types/fn? (elem result 1) 1))))
 
 (run-tests)

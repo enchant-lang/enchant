@@ -28,7 +28,7 @@
        first-entry (first entries)
        callback (BeamLisp.Env/fetch_exact! namespace name)
        environment (BeamLisp.Env/with_ns namespace #(BeamLisp.Env/capture_native_context!))
-       altered (ec.core.tuple/replace-at-1 4 first-entry
+       altered (ec.lang.collections.tuple/replace-at-1 4 first-entry
                  (assoc (elem first-entry 3) :body {:op :unsupported-publication-expression}))]
   (try
    (BeamLisp.Env/put_ns_definition namespace name (list altered))

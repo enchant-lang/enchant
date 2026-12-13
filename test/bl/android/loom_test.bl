@@ -77,8 +77,8 @@
     (let [js (str "var window=globalThis; var got; var MobNative={postMessage:function(s){got=s;}};" al/shim
                   "bl.send(JSON.stringify(['name','Sofia 😀 «é»']));"
                   "process.stdout.write(got)")
-          out (ec.core.tuple/element-at-1 1 (System/cmd "node" (list "-e" js) (list (tuple :stderr_to_stdout true))))]
+          out (ec.lang.collections.tuple/element-at-1 1 (System/cmd "node" (list "-e" js) (list (tuple :stderr_to_stdout true))))]
       (is (= :nomatch (re/run out "[^\\x00-\\x7f]")) "only ASCII crosses JNI")
       (is (= [:name "Sofia 😀 «é»"] (android.loom-test/parse out)) "and it reads back as the original text"))))
 
-(defn parse [s] (ui.surface/parse-event s))
+(defn parse [s] (ui.internal.host/parse-event s))

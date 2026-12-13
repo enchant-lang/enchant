@@ -9,7 +9,7 @@
   (let [[a b c d x y] m [px py] p] [(+ (* a px) (* c py) x) (+ (* b px) (* d py) y)]))
 (defn translate [x y] [1 0 0 1 x y])
 (defn rotate [degrees]
-  (let [r (* degrees (/ (ec.runtime.invoke/apply :math :pi (list)) 180)) c (ec.runtime.invoke/apply :math :cos (list r)) v (ec.runtime.invoke/apply :math :sin (list r))] [c v (- 0 v) c 0 0]))
+  (let [r (* degrees (/ (ec.lang.functions/apply :math :pi (list)) 180)) c (ec.lang.functions/apply :math :cos (list r)) v (ec.lang.functions/apply :math :sin (list r))] [c v (- 0 v) c 0 0]))
 (defn transform
   "Operations apply in listed order, independent of backend string conventions."
   [ops]

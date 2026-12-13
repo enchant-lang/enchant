@@ -11,16 +11,16 @@
   (try
    (File/mkdir_p! directory) (File/write! path source)
    (BeamLisp.AOT/compile_source source (list (tuple :file path) (tuple :output_dir directory)))
-   (is (ec.runtime.invoke/exported? companion :__bl_init_namespace__ 0))
-   (is (not (ec.runtime.invoke/exported? companion :__bl_init__ 0)))
+   (is (ec.lang.functions/exported? companion :__bl_init_namespace__ 0))
+   (is (not (ec.lang.functions/exported? companion :__bl_init__ 0)))
    (is (= :namespace
-          (Keyword/get (ec.runtime.invoke/apply companion :module_info (list :attributes)) :bl_sdk_initializer_lambda_kind)))
+          (Keyword/get (ec.lang.functions/apply companion :module_info (list :attributes)) :bl_sdk_initializer_lambda_kind)))
    (let [replacement (BeamLisp.Emit/compile_descriptor
           (BeamLisp.Emit/descriptor_for shim
            (list (BeamLisp.Emit/function_clause :answer (BeamLisp.Emit/remote body :answer (list)))
                  (BeamLisp.Emit/function_clause :extra (BeamLisp.Emit/lit 73)))))]
     (BeamLisp.Env/publish_binaries! (list replacement) "namespace-forwarder-extension"))
-   (is (not (ec.runtime.invoke/exported? shim :__bl_init__ 0)))
+   (is (not (ec.lang.functions/exported? shim :__bl_init__ 0)))
    (BeamLisp.Loader/with_search_dir directory
     (fn []
      (is (= :loaded (BeamLisp.AOT/ensure_loaded namespace)))
@@ -28,9 +28,9 @@
                    (fn [] (:module (elem (BeamLisp.Env/lookup (tuple :emitted_publication namespace)) 1))))))
      (doseq [_ (range 2)]
       (BeamLisp.Env/isolated :global (fn []
-       (is (= 1 (ec.runtime.invoke/apply shim :answer (list))))
-       (is (= 2 (ec.runtime.invoke/apply shim :answer (list))))
-       (is (= 73 (ec.runtime.invoke/apply shim :extra (list)))))))))
+       (is (= 1 (ec.lang.functions/apply shim :answer (list))))
+       (is (= 2 (ec.lang.functions/apply shim :answer (list))))
+       (is (= 73 (ec.lang.functions/apply shim :extra (list)))))))))
    (finally (File/rm_rf! directory)))))
 
 (deftest source-cannot-invoke-native-namespace-initialization

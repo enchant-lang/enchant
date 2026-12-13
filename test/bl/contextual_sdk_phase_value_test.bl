@@ -9,7 +9,7 @@
                "(defsyntax answer [form ctx] (syntax-literal (erlang/+ VERSION 41))) "
                "[schema/VERSION (answer)]")})
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.SDKPhaseValue" (ec.runtime.system/unique-id (list :positive))))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.SDKPhaseValue" (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 (defn- refused? [action] (try (action) false (catch _ true)))
 

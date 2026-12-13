@@ -1,6 +1,6 @@
 (ns ^:native ec.compute.gpu.mirror
   (:require [ec.data.history :as img]
-            [ec.compute.spirv :as spirv]))
+            [ec.compute.backend.spirv :as spirv]))
 
 ;; ============================================================================
 ;; ec.compute.gpu.mirror — Canonical Bitemporal DBSP <-> Vulkan VRAM Mirror

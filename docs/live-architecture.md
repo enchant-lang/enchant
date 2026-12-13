@@ -266,8 +266,8 @@ names the *intent*, never the actor. A check-in cannot lie about who checked in.
 ```
   concept in the loop          file                       key symbol
   ─────────────────────        ──────────────────────     ─────────────────────
-  brand as a value             packages/ui/src/ui/token.bl         install-theme!, tok, sx
-  layout algebra               packages/ui/src/ui/box.bl           box, col, row, grid
+  brand as a value             packages/ui/src/ui/design/tokens.bl         install-theme!, tok, sx
+  layout algebra               packages/ui/src/ui/layout.bl           box, col, row, grid
   accessible components        packages/ui/src/ui/ui.bl            button, field, card…
   view → HTML                  priv/lib/live/hiccup.bl        hiccup->html
   minimal patches              priv/lib/live/diff.bl          diff, apply-ops

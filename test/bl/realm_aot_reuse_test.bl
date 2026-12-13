@@ -48,7 +48,7 @@
                      ;; The first realm evaluates; its artifact is published
                      ;; off the request path and the next realm restores it.
                      (when restored?
-                       (is (ec.runtime.invoke/exported? (BeamLisp.Emit/module_for ns) :__bl_init__ 0)))))
+                       (is (ec.lang.functions/exported? (BeamLisp.Emit/module_for ns) :__bl_init__ 0)))))
                  (finally (BeamLisp.Env/destroy e)))))]
    (File/mkdir_p! (Path/dirname file))
    (File/write! file "(ns realm.cached.fixture) (def setting (System/get_env \"REALM_AOT_TEST_VALUE\")) (defn answer [] setting)")

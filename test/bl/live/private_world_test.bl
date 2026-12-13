@@ -76,7 +76,7 @@
                      :session-for (fn [me request]
                                     (swap! calls conj [me (:request_path request)]) alice)
                      :routes [["/" (fn [ctx] [:main (str (datom/q '[:find ?v :where [_ :draft/value ?v]] (:session ctx)))])]]}
-        request (fn [] (ec.runtime.invoke/apply :Elixir.Plug.Test :conn (list "GET" "/" "")))]
+        request (fn [] (ec.lang.functions/apply :Elixir.Plug.Test :conn (list "GET" "/" "")))]
     (try
       (datom/transact! alice (edit alice {:value "Restored draft"} nil))
       (let [response (app/router application (request))]

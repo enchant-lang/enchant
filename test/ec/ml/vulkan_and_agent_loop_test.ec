@@ -1,13 +1,13 @@
 (ns test.ec.ml.vulkan-and-agent-loop-test
-  (:require [ec.dev.agent :as agent]
-            [ec.compute.spirv :as spirv]
-            [ec.code.verify.rules :as rules]))
+  (:require [ec.dev.tools.agent :as agent]
+            [ec.compute.backend.spirv :as spirv]
+            [ec.dev.check.verify.rules :as rules]))
 
 ;; ============================================================================
 ;; Frontier 5 Production Test:
 ;;   1) Pure-Enchant SPIR-V 1.3 binary -> Lazy Vulkan 1.4 `ec.compute.gpu/compile-spirv`
 ;;      (real `vkCreateShaderModule` on available GPU, graceful skip otherwise)
-;;   2) Autonomous verifier-gated repair loop (`ec.dev.agent/run-repair-loop!`)
+;;   2) Autonomous verifier-gated repair loop (`ec.dev.tools.agent/run-repair-loop!`)
 ;;      with syntax rejection, witness rejection + byte-identical rollback,
 ;;      and certified formal commit!
 ;; ============================================================================

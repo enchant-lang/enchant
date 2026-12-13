@@ -200,7 +200,7 @@
    being avoided."
   []
   (let [opts (into {}
-                   (mapv (fn [o] [(ec.core.tuple/element-at-1 1 o) (ec.core.tuple/element-at-1 2 o)])
+                   (mapv (fn [o] [(ec.lang.collections.tuple/element-at-1 1 o) (ec.lang.collections.tuple/element-at-1 2 o)])
                          (to-list (io/getopts))))]
     (= true (get opts :stdin))))
 

@@ -8,7 +8,7 @@
 //!   - Memoized `LazySeq` (infinite streams, `take`, `drop`, `iterate`, `BeamLisp.LazySeq/*`)
 //!   - `try`/`catch`/`finally`, `throw`, `ex-info`/`ex-message`/`ex-data`
 //!   - Mutable `atom`/`deref`/`reset!`/`swap!` and `defmulti`/`defmethod`
-//!   - Full `priv/boot/core.bl` host interop (`ec.core.*`, `String/*`, `maps/*`, `lists/*`, `Enum/*`,
+//!   - Full `priv/boot/core.bl` host interop (`ec.lang.*`, `String/*`, `maps/*`, `lists/*`, `Enum/*`,
 //!     `BeamLisp.Vector/*`, `BeamLisp.Set/*`, `BeamLisp.LazySeq/*`, `BeamLisp.Ns.Rt/*`, `BeamLisp.Env/*`)
 
 use crate::numeric::{BigInt, Decimal, Ratio};
@@ -204,8 +204,8 @@ fn fast_op_table() -> &'static HashMap<AtomId, FastOp> {
             ("ec.str/length", FastOp::StrLen),
             ("ec.str/starts-with?", FastOp::StrStartsWith),
             ("ec.str/ends-with?", FastOp::StrEndsWith),
-            ("ec.core.time/from-unix", FastOp::TimeFromUnix),
-            ("ec.core.time/to-unix", FastOp::TimeToUnix),
+            ("ec.lang.time/from-unix", FastOp::TimeFromUnix),
+            ("ec.lang.time/to-unix", FastOp::TimeToUnix),
             ("ec.html/render", FastOp::HtmlRender),
             ("ec.html/escape", FastOp::HtmlEscape),
             ("ec.html/realize", FastOp::HtmlRealize),
@@ -458,7 +458,7 @@ impl EvalRuntime {
             protocol_meta_ext: HashMap::new(),
             loaded_ns: HashSet::from([
                 "core".to_string(),
-                "ec.core".to_string(),
+                "ec.lang".to_string(),
                 "clojure.core".to_string(),
                 "cljs.core".to_string(),
             ]),
@@ -622,7 +622,7 @@ impl EvalRuntime {
         let w = self.world.read().unwrap();
         if let Some((raw_prefix, short)) = name.split_once('/') {
             let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
-            if matches!(prefix, "core" | "ec.core" | "bl.core" | "clojure.core" | "cljs.core") {
+            if matches!(prefix, "core" | "ec.lang" | "bl.core" | "clojure.core" | "cljs.core") {
                 return intern_atom(short);
             }
             let target_ns = w
@@ -661,7 +661,7 @@ impl EvalRuntime {
         let name = atom_name(sym);
         let alt_q = if name.contains('/') {
             let (raw_prefix, short) = name.split_once('/').unwrap();
-            if matches!(raw_prefix, "core" | "ec.core" | "bl.core" | "clojure.core" | "cljs.core") {
+            if matches!(raw_prefix, "core" | "ec.lang" | "bl.core" | "clojure.core" | "cljs.core") {
                 Some(intern_atom(short))
             } else {
                 let w = self.world.read().unwrap();
@@ -692,7 +692,7 @@ impl EvalRuntime {
     fn active_math_context(&self) -> Option<(usize, String)> {
         let mc = self
             .lookup_dynamic(&self.current_ns, intern_atom("*math-context*"))
-            .or_else(|| self.lookup_dynamic("ec.core", intern_atom("*math-context*")))?;
+            .or_else(|| self.lookup_dynamic("ec.lang", intern_atom("*math-context*")))?;
         if !mc.is_map_like() {
             return None;
         }
@@ -734,7 +734,7 @@ impl EvalRuntime {
     fn emit_out(&mut self, s: &str, newline: bool) {
         let out_v = self
             .lookup_dynamic(&self.current_ns, intern_atom("*out*"))
-            .or_else(|| self.lookup_dynamic("ec.core", intern_atom("*out*")));
+            .or_else(|| self.lookup_dynamic("ec.lang", intern_atom("*out*")));
         if let Some(atom_v) = out_v {
             if atom_v.is_atom_ref() {
                 loop {
@@ -767,7 +767,7 @@ impl EvalRuntime {
         }
     }
 
-    /// Force a delay cell without `ec.core/force` (cold runs that do not load it).
+    /// Force a delay cell without `ec.lang/force` (cold runs that do not load it).
     fn force_delay_native(&mut self, v: &Value) -> Result<EvalFlow, String> {
         let st = crate::value::atom_deref(v)?;
         let status = st.map_get(&Value::keyword("status"));
@@ -802,13 +802,13 @@ impl EvalRuntime {
         let rm = v.raw_meta();
         if rm.is_map_like() {
             if rm.map_get(&Value::keyword("__ec_delay")).is_truthy() {
-                if let Some(f) = self.resolve_symbol(intern_atom("ec.core/force")) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lang/force")) {
                     return self.apply_value_flow(&f, &[v.clone()]);
                 }
                 return self.force_delay_native(v);
             }
             if rm.map_get(&Value::keyword("__ec_promise")).is_truthy() {
-                if let Some(f) = self.resolve_symbol(intern_atom("ec.core/deref-promise")) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lang/deref-promise")) {
                     return match timeout {
                         Some((ms, tv)) => self.apply_value_flow(&f, &[v.clone(), Value::int(ms), tv]),
                         None => self.apply_value_flow(&f, &[v.clone()]),
@@ -1090,7 +1090,7 @@ impl EvalRuntime {
     }
 
     pub fn is_root_ns(ns: &str) -> bool {
-        matches!(ns, "user" | "core" | "ec.core" | "bl.core")
+        matches!(ns, "user" | "core" | "ec.lang" | "bl.core")
     }
 
     pub(crate) fn sync_repl_history(&self, values: [Value; 4]) {
@@ -1182,13 +1182,13 @@ impl EvalRuntime {
         let w = self.world.read().unwrap();
         let name = atom_name(sym);
         match name.as_str() {
-            "datom.codec/encode-int" => return Some(Value::symbol("ec.datom/encode-int")),
-            "datom.codec/decode-int" => return Some(Value::symbol("ec.datom/decode-int")),
-            "datom.codec/encode-float" => return Some(Value::symbol("ec.datom/encode-float")),
-            "datom.codec/escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
+            "datom.codec/encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
+            "datom.codec/decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
+            "datom.codec/encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
+            "datom.codec/escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
             "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
             "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
-            "ui.token/realize" => return Some(Value::symbol("ec.html/realize")),
+            "ui.design.tokens/realize" => return Some(Value::symbol("ec.html/realize")),
             _ => {}
         }
         if let Some((raw_prefix, short)) = name.split_once('/') {
@@ -1205,10 +1205,10 @@ impl EvalRuntime {
             let short_id = intern_atom(short);
             if target_ns == "datom.codec" {
                 match short {
-                    "encode-int" => return Some(Value::symbol("ec.datom/encode-int")),
-                    "decode-int" => return Some(Value::symbol("ec.datom/decode-int")),
-                    "encode-float" => return Some(Value::symbol("ec.datom/encode-float")),
-                    "escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
+                    "encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
+                    "decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
+                    "encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
+                    "escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
                     _ => {}
                 }
             }
@@ -1218,7 +1218,7 @@ impl EvalRuntime {
             if target_ns == "live.diff" && short == "normalize" {
                 return Some(Value::symbol("ec.html/normalize"));
             }
-            if target_ns == "ui.token" && short == "realize" {
+            if target_ns == "ui.design.tokens" && short == "realize" {
                 return Some(Value::symbol("ec.html/realize"));
             }
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
@@ -1247,15 +1247,15 @@ impl EvalRuntime {
             }
             return w.globals.get(&sym).cloned();
         }
-        if self.current_ns == "ui.token" && name == "realize" {
+        if self.current_ns == "ui.design.tokens" && name == "realize" {
             return Some(Value::symbol("ec.html/realize"));
         }
         if self.current_ns == "datom.codec" {
             match name.as_str() {
-                "encode-int" => return Some(Value::symbol("ec.datom/encode-int")),
-                "decode-int" => return Some(Value::symbol("ec.datom/decode-int")),
-                "encode-float" => return Some(Value::symbol("ec.datom/encode-float")),
-                "escape-nul" => return Some(Value::symbol("ec.datom/escape-nul")),
+                "encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
+                "decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
+                "encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
+                "escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
                 _ => {}
             }
         }
@@ -1425,16 +1425,16 @@ impl EvalRuntime {
         let compat_bytes = compat_owned.as_deref().unwrap_or(EMBEDDED_COMPAT_EC.as_bytes());
         for (name, bytes) in [
             ("compat.ec", compat_bytes),
-            ("ec.core.time", include_bytes!("../../src/ec/core/time.ec").as_slice()),
-            ("ec.core.map", include_bytes!("../../src/ec/core/map.ec").as_slice()),
-            ("ec.core.number", include_bytes!("../../src/ec/core/number.ec").as_slice()),
+            ("ec.lang.time", include_bytes!("../../src/ec/lang/time.ec").as_slice()),
+            ("ec.lang.collections.map", include_bytes!("../../src/ec/lang/collections/map.ec").as_slice()),
+            ("ec.lang.numbers", include_bytes!("../../src/ec/lang/numbers.ec").as_slice()),
             ("ec.data.bytes", include_bytes!("../../src/ec/data/bytes.ec").as_slice()),
-            ("ec.data.convert", include_bytes!("../../src/ec/data/convert.ec").as_slice()),
-            ("ec.runtime.invoke", include_bytes!("../../src/ec/runtime/invoke.ec").as_slice()),
+            ("ec.data.codec", include_bytes!("../../src/ec/data/codec.ec").as_slice()),
+            ("ec.lang.functions", include_bytes!("../../src/ec/lang/functions.ec").as_slice()),
             ("ec.runtime.process", include_bytes!("../../src/ec/runtime/process.ec").as_slice()),
             ("ec.runtime.system", include_bytes!("../../src/ec/runtime/system.ec").as_slice()),
             ("ec.runtime.timer", include_bytes!("../../src/ec/runtime/timer.ec").as_slice()),
-            ("ec.datom", include_bytes!("../../src/ec/datom.ec").as_slice()),
+            ("datom.wal", include_bytes!("../../packages/datom/src/datom/wal.ec").as_slice()),
         ] {
             let mut ra = ReaderArena::new();
             let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
@@ -1458,11 +1458,11 @@ impl EvalRuntime {
                 let id = intern_atom(nm);
                 w.globals.remove(&id);
                 w.globals.remove(&intern_atom(&format!("core/{}", nm)));
-                w.globals.remove(&intern_atom(&format!("ec.core/{}", nm)));
+                w.globals.remove(&intern_atom(&format!("ec.lang/{}", nm)));
                 if let Some(m) = w.ns_vars.get_mut("core") {
                     m.remove(&id);
                 }
-                if let Some(m) = w.ns_vars.get_mut("ec.core") {
+                if let Some(m) = w.ns_vars.get_mut("ec.lang") {
                     m.remove(&id);
                 }
             }
@@ -2515,7 +2515,7 @@ impl EvalRuntime {
                     | HeapPayload::ShapeMap { .. }
                     | HeapPayload::SortedMap { .. } => {
                         if forced.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
-                            if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                            if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/eduction-seq")) {
                                 let eseq = self.apply_value(&f, &[forced])?;
                                 out.extend(self.seq_to_vec_forced(&eseq)?);
                                 break;
@@ -2743,7 +2743,7 @@ impl EvalRuntime {
                                 let mut w = self.world.write().unwrap();
                                 if let Some((ns_part, short)) = name.split_once('/') {
                                     w.globals.insert(sym, v.clone());
-                                    if matches!(ns_part, "core" | "ec.core" | "clojure.core" | "bl.core") {
+                                    if matches!(ns_part, "core" | "ec.lang" | "clojure.core" | "bl.core") {
                                         w.globals.insert(intern_atom(short), v.clone());
                                     } else {
                                         w.ns_vars
@@ -4887,7 +4887,7 @@ impl EvalRuntime {
                 return Ok(a == b);
             }
             let mut ca = if Self::is_eduction_val(a) {
-                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/eduction-seq")) {
                     self.apply_value(&f, &[a.clone()])?
                 } else {
                     a.clone()
@@ -4896,7 +4896,7 @@ impl EvalRuntime {
                 a.clone()
             };
             let mut cb = if Self::is_eduction_val(b) {
-                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/eduction-seq")) {
                     self.apply_value(&f, &[b.clone()])?
                 } else {
                     b.clone()
@@ -5439,10 +5439,10 @@ impl EvalRuntime {
 
     fn call_builtin_flow(&mut self, name: &str, args: &[Value]) -> Result<EvalFlow, String> {
         match name {
-            "ec.core.condition/raise" => {
+            "ec.lang.conditions/raise" => {
                 return Ok(EvalFlow::Throw(args.get(1).cloned().unwrap_or_else(Value::nil)));
             }
-            "ec.core.condition/error" | "ec.core.condition/throw" => {
+            "ec.lang.conditions/error" | "ec.lang.conditions/throw" => {
                 return Ok(EvalFlow::Throw(
                     args.first().cloned().unwrap_or_else(Value::nil),
                 ));
@@ -5509,13 +5509,13 @@ impl EvalRuntime {
     pub(crate) fn call_builtin(&mut self, raw_name: &str, args: &[Value]) -> Result<Value, String> {
         let name = raw_name
             .strip_prefix("core/")
-            .or_else(|| raw_name.strip_prefix("ec.core/"))
+            .or_else(|| raw_name.strip_prefix("ec.lang/"))
             .or_else(|| raw_name.strip_prefix("bl.core/"))
             .or_else(|| raw_name.strip_prefix("clojure.core/"))
             .or_else(|| raw_name.strip_prefix("cljs.core/"))
             .unwrap_or(raw_name);
         match name {
-            "+" | "ec.core.number/+" => {
+            "+" | "ec.lang.numbers/+" => {
                 if args.is_empty() {
                     return Ok(Value::int(0));
                 }
@@ -5528,7 +5528,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "-" | "ec.core.number/-" => {
+            "-" | "ec.lang.numbers/-" => {
                 if args.is_empty() {
                     return Err("- requires at least 1 arg".into());
                 }
@@ -5541,7 +5541,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "*" | "ec.core.number/*" => {
+            "*" | "ec.lang.numbers/*" => {
                 if args.is_empty() {
                     return Ok(Value::int(1));
                 }
@@ -5554,7 +5554,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "/" | "ec.core.number//" => {
+            "/" | "ec.lang.numbers//" => {
                 if args.is_empty() {
                     return Err("/ requires at least 1 arg".into());
                 }
@@ -5592,7 +5592,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "quot" | "ec.core.number/quot" => {
+            "quot" | "ec.lang.numbers/quot" => {
                 if args.len() < 2 { return Err("quot requires 2 args".into()); }
                 if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
                     let (q, _) = a.div_rem(&b)?;
@@ -5606,7 +5606,7 @@ impl EvalRuntime {
                 }
                 Err(format!("quot: non-number args {} and {}", args[0], args[1]))
             }
-            "rem" | "ec.core.number/rem" => {
+            "rem" | "ec.lang.numbers/rem" => {
                 if args.len() < 2 { return Err("rem requires 2 args".into()); }
                 if let (Some(a), Some(b)) = (args[0].as_bigint(), args[1].as_bigint()) {
                     let (_, r) = a.div_rem(&b)?;
@@ -5620,7 +5620,7 @@ impl EvalRuntime {
                 }
                 Err(format!("rem: non-number args {} and {}", args[0], args[1]))
             }
-            "ec.core.number/bit-xor" | "bit-xor" => {
+            "ec.lang.numbers/bit-xor" | "bit-xor" => {
                 // Variadic like Clojure: fold every argument, not just two.
                 if args.len() < 2 { return Err("bit-xor requires at least 2 args".into()); }
                 let mut acc = args[0].clone();
@@ -5635,7 +5635,7 @@ impl EvalRuntime {
                 }
                 Ok(acc)
             }
-            "ec.core.number/bit-not" | "bit-not" => {
+            "ec.lang.numbers/bit-not" | "bit-not" => {
                 if args.is_empty() { return Err("bit-not requires 1 arg".into()); }
                 if let Some(a) = args[0].as_int() {
                     return Ok(Value::int(!a));
@@ -5720,8 +5720,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "ec.core.compare/<" => {
-                if args.is_empty() { return Err("ec.core.compare/< requires at least 1 arg".into()); }
+            "ec.lang.compare/<" => {
+                if args.is_empty() { return Err("ec.lang.compare/< requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5747,8 +5747,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "ec.core.compare/<=" => {
-                if args.is_empty() { return Err("ec.core.compare/<= requires at least 1 arg".into()); }
+            "ec.lang.compare/<=" => {
+                if args.is_empty() { return Err("ec.lang.compare/<= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5774,8 +5774,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "ec.core.compare/>" => {
-                if args.is_empty() { return Err("ec.core.compare/> requires at least 1 arg".into()); }
+            "ec.lang.compare/>" => {
+                if args.is_empty() { return Err("ec.lang.compare/> requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5801,8 +5801,8 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(true))
             }
-            "ec.core.compare/>=" => {
-                if args.is_empty() { return Err("ec.core.compare/>= requires at least 1 arg".into()); }
+            "ec.lang.compare/>=" => {
+                if args.is_empty() { return Err("ec.lang.compare/>= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 Ok(Value::bool(args.windows(2).all(|w| {
                     if w[0].is_number() && w[1].is_number() {
@@ -5815,12 +5815,12 @@ impl EvalRuntime {
                     }
                 })))
             }
-            "ec.core.compare/equivalent?" | "ec.core.compare/not-equivalent?" => {
+            "ec.lang.compare/equivalent?" | "ec.lang.compare/not-equivalent?" => {
                 let [a,b] = args else { return Err("comparison requires two arguments".into()) };
                 let eq = if a.is_number() && b.is_number() { numeric_eq(a,b) } else { self.values_eq(a,b)? };
-                Ok(Value::bool(eq == (name == "ec.core.compare/equivalent?")))
+                Ok(Value::bool(eq == (name == "ec.lang.compare/equivalent?")))
             }
-            "=" | "ec.core.compare/=" => {
+            "=" | "ec.lang.compare/=" => {
                 if args.is_empty() { return Err("= requires at least 1 arg".into()); }
                 if args.len() == 1 { return Ok(Value::bool(true)); }
                 for w in args.windows(2) {
@@ -5844,7 +5844,7 @@ impl EvalRuntime {
                 if args.len() < 2 { return Err("identical? requires 2 args".into()); }
                 Ok(Value::bool(args[0].raw_bits() == args[1].raw_bits()))
             }
-            "not=" | "ec.core.compare/not=" => {
+            "not=" | "ec.lang.compare/not=" => {
                 if args.len() < 2 { return Err("not= requires at least 2 args".into()); }
                 for w in args.windows(2) {
                     let eq = if Self::needs_lazy_eq(&w[0], &w[1]) {
@@ -5858,7 +5858,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::bool(false))
             }
-            "not" | "ec.core.compare/not" => {
+            "not" | "ec.lang.compare/not" => {
                 if args.is_empty() { return Err("not requires 1 arg".into()); }
                 Ok(Value::bool(!args[0].is_truthy()))
             }
@@ -5944,12 +5944,12 @@ impl EvalRuntime {
             }
             "nil?" => Ok(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true))),
             "some?" => Ok(Value::bool(args.first().map(|v| !v.is_nil()).unwrap_or(false))),
-            "boolean?" | "ec.core.type/boolean?" => Ok(Value::bool(args.first().and_then(|v| v.as_bool()).is_some())),
+            "boolean?" | "ec.lang.types/boolean?" => Ok(Value::bool(args.first().and_then(|v| v.as_bool()).is_some())),
             "seq?" => Ok(Value::bool(args.first().map(|v|
                 v.is_empty_list()
                     || matches!(v.payload_ref(), Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)))
             ).unwrap_or(false))),
-            "list?" | "ec.core.type/list?" => Ok(Value::bool(args.first().map(|v|
+            "list?" | "ec.lang.types/list?" => Ok(Value::bool(args.first().map(|v|
                 v.is_empty_list()
                     || matches!(v.payload_ref(), Some(HeapPayload::Cons(_, _)))
             ).unwrap_or(false))),
@@ -5957,33 +5957,33 @@ impl EvalRuntime {
                 matches!(v.payload_ref(), Some(HeapPayload::Vec(_)))
                     && !v.raw_meta().map_get(&Value::keyword("__ec_queue")).is_truthy()
             }).unwrap_or(false))),
-            "map?" | "ec.core.type/map?" => Ok(Value::bool(args.first().map(|v| v.is_map_like()).unwrap_or(false))),
-            "tuple?" | "ec.core.type/tuple?" => Ok(Value::bool(args.first().map(|v| matches!(
+            "map?" | "ec.lang.types/map?" => Ok(Value::bool(args.first().map(|v| v.is_map_like()).unwrap_or(false))),
+            "tuple?" | "ec.lang.types/tuple?" => Ok(Value::bool(args.first().map(|v| matches!(
                 v.payload_ref(),
                 Some(HeapPayload::Tuple(_))
             )).unwrap_or(false))),
-            "keyword?" | "ec.core.type/atom?" => Ok(Value::bool(args.first().map(|v|
+            "keyword?" | "ec.lang.types/atom?" => Ok(Value::bool(args.first().map(|v|
                 v.as_atom().is_some() || v.as_bool().is_some() || v.is_nil()
             ).unwrap_or(false))),
             "symbol?" => Ok(Value::bool(args.first().and_then(|v| v.as_symbol()).is_some())),
-            "string?" | "ec.core.type/binary?" => Ok(Value::bool(args.first().map(|v|
+            "string?" | "ec.lang.types/binary?" => Ok(Value::bool(args.first().map(|v|
                 v.is_short_str()
                     || matches!(
                         v.as_heap().map(|h| &h.payload),
                         Some(HeapPayload::Str { .. } | HeapPayload::Bytes { .. })
                     )
             ).unwrap_or(false))),
-            "ec.core.type/port?" => Ok(Value::bool(args.first().and_then(|v| v.as_port()).is_some())),
-            "ec.core.number/float" => {
-                if args.is_empty() { return Err("ec.core.number/float requires 1 arg".into()); }
+            "ec.lang.types/port?" => Ok(Value::bool(args.first().and_then(|v| v.as_port()).is_some())),
+            "ec.lang.numbers/float" => {
+                if args.is_empty() { return Err("ec.lang.numbers/float requires 1 arg".into()); }
                 let f = args[0].as_float().or_else(|| args[0].as_int().map(|i| i as f64)).unwrap_or(0.0);
                 Ok(Value::float(f))
             }
-            "int?" | "integer?" | "ec.core.type/integer?" => {
+            "int?" | "integer?" | "ec.lang.types/integer?" => {
                 Ok(Value::bool(args[0].as_int().is_some() || args[0].as_bigint().is_some()))
             }
-            "float?" | "double?" | "ec.core.type/float?" => Ok(Value::bool(args[0].as_float().is_some())),
-            "number?" | "ec.core.type/number?" => Ok(Value::bool(args[0].is_number())),
+            "float?" | "double?" | "ec.lang.types/float?" => Ok(Value::bool(args[0].as_float().is_some())),
+            "number?" | "ec.lang.types/number?" => Ok(Value::bool(args[0].is_number())),
             "ratio?" => Ok(Value::bool(args[0].as_ratio().is_some())),
             "decimal?" => Ok(Value::bool(args[0].as_decimal().is_some())),
             "numerator" => {
@@ -6000,7 +6000,7 @@ impl EvalRuntime {
                     Err("denominator requires a Ratio".into())
                 }
             }
-            "fn?" | "ec.core.type/fn?" => Ok(Value::bool(matches!(
+            "fn?" | "ec.lang.types/fn?" => Ok(Value::bool(matches!(
                 args[0].payload_ref(),
                 Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
             ))),
@@ -6166,17 +6166,17 @@ impl EvalRuntime {
             }
             "BeamLisp.ExInfo/ex_original" => Ok(args[0].clone()),
             "tuple" => Ok(Value::tuple(args.to_vec())),
-            "ec.core.compare/and" => match args {
+            "ec.lang.compare/and" => match args {
                 [a, b] if a.as_bool().is_some() && b.as_bool().is_some() =>
                     Ok(Value::bool(a.as_bool().unwrap() && b.as_bool().unwrap())),
                 _ => Err("expected two booleans".into()),
             },
-            "ec.core.tuple/filled" => {
+            "ec.lang.collections.tuple/filled" => {
                 let [n, value] = args else { return Err("expected size and value".into()) };
                 let size = n.as_int().filter(|n| (0..=16_777_215).contains(n)).ok_or("invalid tuple size")?;
                 Ok(Value::tuple(vec![value.clone(); size as usize]))
             }
-            "ec.core.tuple/replace-at-1" => {
+            "ec.lang.collections.tuple/replace-at-1" => {
                 let [i, tuple, value] = args else { return Err("expected index, tuple and value".into()) };
                 let Some(HeapPayload::Tuple(items)) = tuple.as_heap().map(|h| &h.payload) else {
                     return Err("expected tuple".into());
@@ -6186,7 +6186,7 @@ impl EvalRuntime {
                 out[idx as usize - 1] = value.clone();
                 Ok(Value::tuple(out))
             }
-            "ec.core.tuple/element-at-1" => {
+            "ec.lang.collections.tuple/element-at-1" => {
                 let i = args[0].as_int().unwrap_or(1) as usize;
                 if let Some(h) = args[1].as_heap() {
                     if let HeapPayload::Tuple(xs) = &h.payload {
@@ -6195,7 +6195,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::nil())
             }
-            "ec.core.tuple/size" => {
+            "ec.lang.collections.tuple/size" => {
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::Tuple(xs) = &h.payload {
                         return Ok(Value::int(xs.len() as i64));
@@ -6240,12 +6240,12 @@ impl EvalRuntime {
                 };
                 Ok(Value::cons(args[0].clone(), tail))
             }
-            "first" | "ec.core.seq/first" => self.seq_first(&args[0]),
+            "first" | "ec.lang.collections.seq/first" => self.seq_first(&args[0]),
             "second" => {
                 let r = self.seq_rest(&args[0])?;
                 self.seq_first(&r)
             }
-            "rest" | "ec.core.seq/rest" => self.seq_rest(&args[0]),
+            "rest" | "ec.lang.collections.seq/rest" => self.seq_rest(&args[0]),
             "next" => {
                 let r = self.seq_rest(&args[0])?;
                 let forced = self.force_lazy(&r)?;
@@ -6290,7 +6290,7 @@ impl EvalRuntime {
                         | HeapPayload::ShapeMap { .. }
                         | HeapPayload::SortedMap { .. } => {
                             if forced.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
-                                if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/eduction-seq")) {
+                                if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/eduction-seq")) {
                                     return self.apply_value(&f, &[forced]);
                                 }
                             }
@@ -6307,7 +6307,7 @@ impl EvalRuntime {
                 }
                 Ok(forced)
             }
-            "ec.core.seq/append" => {
+            "ec.lang.collections.seq/append" => {
                 let a = self.seq_to_vec_forced(&args[0])?;
                 let mut acc = args.get(1).cloned().unwrap_or_else(Value::empty_list);
                 for item in a.into_iter().rev() {
@@ -6317,7 +6317,7 @@ impl EvalRuntime {
             }
             "concat" => {
                 if args.iter().any(|a| matches!(a.payload_ref(), Some(HeapPayload::LazySeq(_)))) {
-                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/concat")) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/concat")) {
                         return self.apply_value(&f, args);
                     }
                 }
@@ -6332,7 +6332,7 @@ impl EvalRuntime {
                 s.reverse();
                 Ok(Value::list_from_slice(&s))
             }
-            "count" | "ec.core.seq/count" => {
+            "count" | "ec.lang.collections.seq/count" => {
                 let target = if let Some(tv) = Self::unwrap_transient_val(&args[0])? {
                     tv
                 } else {
@@ -6453,7 +6453,7 @@ impl EvalRuntime {
                     return Err("take requires a numeric count".into());
                 }
                 if args[0].as_int().is_none() || matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
-                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/take")) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/take")) {
                         return self.apply_value(&f, args);
                     }
                 }
@@ -6486,7 +6486,7 @@ impl EvalRuntime {
                     return Err("drop requires a numeric count".into());
                 }
                 if args[0].as_int().is_none() || matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
-                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/drop")) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/drop")) {
                         return self.apply_value(&f, args);
                     }
                 }
@@ -6564,7 +6564,7 @@ impl EvalRuntime {
                 }
                 let all_i64 = args.iter().all(|a| a.as_int().is_some());
                 if !all_i64 {
-                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/range")) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/range")) {
                         return self.apply_value(&f, args);
                     }
                 }
@@ -6591,7 +6591,7 @@ impl EvalRuntime {
                     (span + st - 1) / st
                 };
                 if est_len > 256 {
-                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lazy/range")) {
+                    if let Some(f) = self.resolve_symbol(intern_atom("ec.lang.lazy/range")) {
                         return self.apply_value(&f, args);
                     }
                 }
@@ -6996,7 +6996,7 @@ impl EvalRuntime {
                     )?, &xenv);
                 }
                 if name == "map" && args.len() >= 2 && args[1..].iter().any(|a| matches!(a.payload_ref(), Some(HeapPayload::LazySeq(_)))) {
-                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/map")) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lang.lazy/map")) {
                         return self.apply_value(&lf, args);
                     }
                 }
@@ -7038,7 +7038,7 @@ impl EvalRuntime {
                     Ok(Value::list_from_slice(&out))
                 }
             }
-            "every?" | "ec.core/every?" if args.len() != 2 => {
+            "every?" | "ec.lang/every?" if args.len() != 2 => {
                 let pred = &args[0];
                 let coll = &args[1];
                 if coll.is_nil() || coll.is_empty_list() {
@@ -7123,7 +7123,7 @@ impl EvalRuntime {
                     )?, &xenv);
                 }
                 if name == "filter" && args.len() >= 2 && matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
-                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/filter")) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lang.lazy/filter")) {
                         return self.apply_value(&lf, args);
                     }
                 }
@@ -7211,7 +7211,7 @@ impl EvalRuntime {
             }
             "keep" if args.len() == 2 => {
                 if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
-                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lazy/keep")) {
+                    if let Some(lf) = self.resolve_symbol(intern_atom("ec.lang.lazy/keep")) {
                         return self.apply_value(&lf, args);
                     }
                 }
@@ -7310,7 +7310,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::nil())
             }
-            "every?" | "ec.core/every?" if args.len() == 2 => {
+            "every?" | "ec.lang/every?" if args.len() == 2 => {
                 let f = &args[0];
                 if matches!(args[1].payload_ref(), Some(HeapPayload::LazySeq(_))) {
                     let mut cur = args[1].clone();
@@ -7552,7 +7552,7 @@ impl EvalRuntime {
                 let f = &args[0];
                 let coll_arg = if args.len() >= 3 { &args[2] } else { &args[1] };
                 if coll_arg.is_map_like() && coll_arg.map_get(&Value::keyword("__type")) == Value::keyword("eduction") {
-                    if let Some(er) = self.resolve_symbol(intern_atom("ec.lazy/eduction-reduce")) {
+                    if let Some(er) = self.resolve_symbol(intern_atom("ec.lang.lazy/eduction-reduce")) {
                         return self.apply_value(&er, args);
                     }
                 }
@@ -7741,11 +7741,11 @@ impl EvalRuntime {
                 }
                 self.apply_value(f, &call_args)
             }
-                        "ec.core.tuple/from-list" => {
+                        "ec.lang.collections.tuple/from-list" => {
                 let xs = self.seq_to_vec_forced(&args[0])?;
                 Ok(Value::tuple(xs))
             }
-            "ec.core.tuple/to-list" => {
+            "ec.lang.collections.tuple/to-list" => {
                 if let Some(h) = args[0].as_heap() {
                     if let HeapPayload::Tuple(xs) = &h.payload {
                         return Ok(Value::list_from_slice(xs));
@@ -7753,7 +7753,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::empty_list())
             }
-            "ec.core.number/truncate" => {
+            "ec.lang.numbers/truncate" => {
                 if let Some(i) = args[0].as_int() {
                     Ok(Value::int(i))
                 } else if let Some(f) = args[0].as_float() {
@@ -8087,7 +8087,7 @@ impl EvalRuntime {
                 }
                 Ok(Value::pid(child_pid))
             }
-            "ec.datom/encode-int" => {
+            "datom.codec.native/encode-int" => {
                 let n = val_to_i128(&args[0]);
                 if n > i64::MAX as i128 || n < i64::MIN as i128 {
                     return Err(format!("integer out of the encodable 64-bit range: {}", n));
@@ -8095,16 +8095,16 @@ impl EvalRuntime {
                 let u = (n as i64 as u64) ^ 0x8000_0000_0000_0000u64;
                 Ok(Value::bytes(&u.to_be_bytes()))
             }
-            "ec.datom/decode-int" => {
+            "datom.codec.native/decode-int" => {
                 let b = crate::host_ec::value_bytes(&args[0]);
                 if b.len() != 8 {
-                    return Err(format!("ec.datom/decode-int: expected 8 bytes, got {}", b.len()));
+                    return Err(format!("datom.codec.native/decode-int: expected 8 bytes, got {}", b.len()));
                 }
                 let u = u64::from_be_bytes(b.try_into().unwrap());
                 let n = (u ^ 0x8000_0000_0000_0000u64) as i64;
                 Ok(Value::int(n))
             }
-            "ec.datom/encode-float" => {
+            "datom.codec.native/encode-float" => {
                 let f = args[0].as_float().or_else(|| args[0].as_int().map(|i| i as f64)).unwrap_or(0.0);
                 let bits = f.to_bits();
                 let ordered = if f >= 0.0 {
@@ -8114,7 +8114,7 @@ impl EvalRuntime {
                 };
                 Ok(Value::bytes(&ordered.to_be_bytes()))
             }
-            "ec.datom/escape-nul" => {
+            "datom.codec.native/escape-nul" => {
                 let b = crate::host_ec::value_bytes(&args[0]);
                 if !b.contains(&0u8) {
                     return Ok(Value::bytes(&b));
@@ -8179,13 +8179,13 @@ impl EvalRuntime {
                 let ns = crate::host_ec::value_to_string_loose(&args[0]);
                 Ok(Value::bool(self.world.read().unwrap().loaded_ns.contains(&ns)))
             }
-            "ec.runtime.invoke/loaded?" => {
+            "ec.lang.functions/loaded?" => {
                 let ns = crate::host_ec::value_to_string_loose(&args[0]);
                 let ns = ns.strip_prefix("Elixir.").unwrap_or(&ns);
                 let w = self.world.read().unwrap();
                 Ok(Value::bool(w.loaded_ns.contains(ns) || w.ns_vars.contains_key(ns) || w.ns_macros.contains_key(ns)))
             }
-            "ec.runtime.invoke/function-info" => {
+            "ec.lang.functions/function-info" => {
                 let f = match args.first().and_then(Value::as_heap).map(|h| &h.payload) {
                     Some(HeapPayload::Closure {func_id, ..}) => Some(self.get_user_fn(*func_id as usize)),
                     Some(HeapPayload::BoxedClosure(arc)) => Arc::clone(arc).downcast::<UserFn>().ok(),
@@ -8522,7 +8522,7 @@ impl EvalRuntime {
                     "ec.eval/eval-captured",
                     "ec.idx/ask", "ec.idx/callers", "ec.idx/impact", "ec.idx/symbols", "ec.idx/reload!",
                     "ec.anf/inspect", "ec.anf/source-view", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
-                    "ec.data.json/encode", "ec.data.json/decode", "ec.io/read-line",
+                    "ec.data.codec.json/encode", "ec.data.codec.json/decode", "ec.io/read-line",
                     "ec.io.fs/read", "ec.io.fs/write", "ec.io.fs/exists?", "ec.io.fs/ls", "ec.io.fs/glob",
                     "ec.io.net/listen-unix", "ec.io.net/connect-unix", "ec.io.net/listen-tcp",
                     "ec.io.net/connect-tcp", "ec.io.net/accept", "ec.io.net/recv", "ec.io.net/send", "ec.io.net/close",
@@ -8859,7 +8859,7 @@ impl EvalRuntime {
                 } else {
                     w.globals
                         .get(&qsym)
-                        .or_else(|| w.ns_vars.get("ec.core").and_then(|m| m.get(&qsym)))
+                        .or_else(|| w.ns_vars.get("ec.lang").and_then(|m| m.get(&qsym)))
                         .or_else(|| w.ns_vars.get("core").and_then(|m| m.get(&qsym)))
                         .cloned()
                         .unwrap_or_else(Value::nil)
@@ -8885,7 +8885,7 @@ impl EvalRuntime {
                     } else {
                         w.globals
                             .get(&qsym)
-                            .or_else(|| w.ns_vars.get("ec.core").and_then(|m| m.get(&qsym)))
+                            .or_else(|| w.ns_vars.get("ec.lang").and_then(|m| m.get(&qsym)))
                             .or_else(|| w.ns_vars.get("core").and_then(|m| m.get(&qsym)))
                             .cloned()
                             .unwrap_or_else(Value::nil)
@@ -8909,7 +8909,7 @@ impl EvalRuntime {
                         }
                     } else {
                         w.globals.insert(qsym, new_val.clone());
-                        for root_ns in ["ec.core", "core", "user"] {
+                        for root_ns in ["ec.lang", "core", "user"] {
                             if let Some(m) = w.ns_vars.get_mut(root_ns) {
                                 if m.contains_key(&qsym) {
                                     m.insert(qsym, new_val.clone());
@@ -9071,7 +9071,7 @@ impl EvalRuntime {
                     Err(format!("bigint: cannot coerce {}", v))
                 }
             }
-            "ec.code/analyze-source" => {
+            "ec.dev.source/analyze-source" => {
                 let filename = args.get(0).map(crate::host_ec::value_to_string_loose).unwrap_or_else(|| "source.bl".to_string());
                 let src_str = args.get(1).map(crate::host_ec::value_to_string_loose).unwrap_or_default();
                 let mut ra = crate::reader::ReaderArena::new();
@@ -9254,7 +9254,7 @@ impl EvalRuntime {
             }
             "BeamLisp.Deferred/delay" => {
                 // A delay is a memo cell, not its thunk: `@d` must run the body
-                // once and return its value. Same shape as `ec.core/make-delay`.
+                // once and return its value. Same shape as `ec.lang/make-delay`.
                 let thunk = args.first().cloned().ok_or("delay expects a thunk")?;
                 let state = Value::empty_map()
                     .map_assoc(Value::keyword("status"), Value::keyword("pending"))
@@ -9311,19 +9311,19 @@ impl EvalRuntime {
                 let fmt = crate::host_ec::value_to_string_loose(&args[0]);
                 Ok(Value::string(&simple_format(&fmt, &args[1..])))
             }
-            "ec.core.number/bit-and" => Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1]))),
-            "ec.core.number/bit-or" => Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1]))),
-            "ec.core.number/shift-left" => {
+            "ec.lang.numbers/bit-and" => Ok(i128_to_val(val_to_i128(&args[0]) & val_to_i128(&args[1]))),
+            "ec.lang.numbers/bit-or" => Ok(i128_to_val(val_to_i128(&args[0]) | val_to_i128(&args[1]))),
+            "ec.lang.numbers/shift-left" => {
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a.wrapping_shl(sh as u32) } else { a >> ((-sh) as u32) }))
             }
-            "ec.core.number/shift-right" => {
+            "ec.lang.numbers/shift-right" => {
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))
             }
-            "ec.runtime.invoke/apply" => {
+            "ec.lang.functions/apply" => {
                 if args.len() == 2 {
                     let call_args = self.seq_to_vec_forced(&args[1])?;
                     self.apply_value(&args[0], &call_args)
@@ -9345,7 +9345,7 @@ impl EvalRuntime {
                         self.apply_value(&Value::symbol(&qname), &call_args)
                     }
                 } else {
-                    Err("ec.runtime.invoke/apply expects 2 or 3 args".into())
+                    Err("ec.lang.functions/apply expects 2 or 3 args".into())
                 }
             }
             _ => {
@@ -9483,7 +9483,7 @@ impl EvalRuntime {
         }
         if pat.is_map_like() {
             if Self::needs_rich_map_destructure(pat, &val) {
-                if let Some(bind_fn) = self.resolve_symbol(intern_atom("ec.destructure/bind-map")) {
+                if let Some(bind_fn) = self.resolve_symbol(intern_atom("ec.lang.destructure/bind-map")) {
                     let pat_eval = self.eval_pattern_or_defaults(pat, env)?;
                     let res = self.apply_value(&bind_fn, &[pat_eval, val.clone()])?;
                     if res.is_map_like() {
@@ -9579,7 +9579,7 @@ impl EvalRuntime {
             let name = atom_name(sym);
             let short = name
                 .strip_prefix("core/")
-                .or_else(|| name.strip_prefix("ec.core/"))
+                .or_else(|| name.strip_prefix("ec.lang/"))
                 .or_else(|| name.strip_prefix("bl.core/"))
                 .or_else(|| name.strip_prefix("clojure.core/"))
                 .unwrap_or(&name);
@@ -9587,7 +9587,7 @@ impl EvalRuntime {
         }
         if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
             let uf = self.get_user_fn_cached(*func_id as usize);
-            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core" | "clojure.core") {
+            if matches!(uf.def_ns.as_str(), "ec.lang" | "core" | "bl.core" | "clojure.core") {
                 if let Some(nm) = uf.name {
                     return matches!(atom_name(nm).as_str(), "compare" | "<");
                 }
@@ -9601,7 +9601,7 @@ impl EvalRuntime {
             let name = atom_name(sym);
             let short = name
                 .strip_prefix("core/")
-                .or_else(|| name.strip_prefix("ec.core/"))
+                .or_else(|| name.strip_prefix("ec.lang/"))
                 .or_else(|| name.strip_prefix("bl.core/"))
                 .or_else(|| name.strip_prefix("clojure.core/"))
                 .unwrap_or(&name);
@@ -9609,7 +9609,7 @@ impl EvalRuntime {
         }
         if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
             let uf = self.get_user_fn_cached(*func_id as usize);
-            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core" | "clojure.core") {
+            if matches!(uf.def_ns.as_str(), "ec.lang" | "core" | "bl.core" | "clojure.core") {
                 if let Some(nm) = uf.name {
                     return atom_name(nm) == ">";
                 }
@@ -9623,7 +9623,7 @@ impl EvalRuntime {
             let name = atom_name(sym);
             let short = name
                 .strip_prefix("core/")
-                .or_else(|| name.strip_prefix("ec.core/"))
+                .or_else(|| name.strip_prefix("ec.lang/"))
                 .or_else(|| name.strip_prefix("bl.core/"))
                 .or_else(|| name.strip_prefix("clojure.core/"))
                 .unwrap_or(&name);
@@ -9631,7 +9631,7 @@ impl EvalRuntime {
         }
         if let Some(HeapPayload::Closure { func_id, .. }) = f.as_heap().map(|h| &h.payload) {
             let uf = self.get_user_fn_cached(*func_id as usize);
-            if matches!(uf.def_ns.as_str(), "ec.core" | "core" | "bl.core") {
+            if matches!(uf.def_ns.as_str(), "ec.lang" | "core" | "bl.core") {
                 if let Some(nm) = uf.name {
                     return atom_name(nm) == "identity";
                 }

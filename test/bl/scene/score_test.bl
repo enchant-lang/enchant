@@ -30,7 +30,7 @@
    (File/write! svg (s/svg (frame 1)))
    (let [result (System/cmd "rsvg-convert" (list "--output" png svg))
          bytes (File/read! png)]
-    (is (= 0 (ec.core.tuple/element-at-1 2 result)))
+    (is (= 0 (ec.lang.collections.tuple/element-at-1 2 result)))
     (is (= "89504E470D0A1A0A" (binary/encode_hex (binary/part bytes 0 8))))
     (is (= 160 (binary/decode_unsigned (binary/part bytes 16 4))))
     (is (= 80 (binary/decode_unsigned (binary/part bytes 20 4)))))

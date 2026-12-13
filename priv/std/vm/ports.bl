@@ -40,22 +40,22 @@
 ;; ── shape helpers ───────────────────────────────────────────────────────────
 
 (defn- to-str [x]
-  (cond (ec.core.type/binary? x) x
-        (ec.core.type/atom? x) (ec.data.convert/atom-to-string x :utf8)
-        (ec.core.type/list? x) (ec.data.bytes/from-iolist x)
+  (cond (ec.lang.types/binary? x) x
+        (ec.lang.types/atom? x) (ec.data.codec/atom-to-string x :utf8)
+        (ec.lang.types/list? x) (ec.data.bytes/from-iolist x)
         :else (str x)))
 
 (defn- normalize-hosts
   "Hosts are strings, lowercased and deduped: a Host: header is compared verbatim
    and no caller should guess the case a name was claimed in. Non-strings drop."
   [hosts]
-  (if (or (ec.core.type/list? hosts) (vector? hosts))
-    (to-list (distinct (map (fn [h] (ec.runtime.invoke/apply :string :lowercase (list h)))
-                            (filter ec.core.type/binary? hosts))))
+  (if (or (ec.lang.types/list? hosts) (vector? hosts))
+    (to-list (distinct (map (fn [h] (ec.lang.functions/apply :string :lowercase (list h)))
+                            (filter ec.lang.types/binary? hosts))))
     (to-list [])))
 
 (defn- os-pid []
-  (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
+  (ec.data.codec/digits-to-integer (ec.lang.functions/apply :os :getpid (list))))
 
 (defn- normalize-pid
   "os/getpid answers a CHARLIST; a pid kept in that shape compares unequal to the
@@ -63,8 +63,8 @@
    written. One shape: integers."
   [pid]
   (cond (nil? pid) (os-pid)
-        (ec.core.type/integer? pid) pid
-        (ec.core.type/list? pid) (ec.data.convert/digits-to-integer pid)
+        (ec.lang.types/integer? pid) pid
+        (ec.lang.types/list? pid) (ec.data.codec/digits-to-integer pid)
         :else pid))
 
 ;; ── liveness ────────────────────────────────────────────────────────────────
@@ -77,7 +77,7 @@
    is RESPECTED, not swept — refusing a port is recoverable, stealing one is not."
   [pid]
   (cond
-    (not (ec.core.type/integer? pid)) false
+    (not (ec.lang.types/integer? pid)) false
     (= pid (os-pid)) true
     (File/dir? "/proc") (File/dir? (str "/proc/" pid))
     :else true))
@@ -109,7 +109,7 @@
   "The claim's filename. Pinned → the name alone (one tree keeps the promise).
    Ephemeral (want=0) → name@tree-id (a session's own address, per-tree)."
   [name want root]
-  (let [safe (ec.runtime.invoke/apply :re :replace
+  (let [safe (ec.lang.functions/apply :re :replace
                (list (to-str name) "[^A-Za-z0-9_-]" "_"
                      (to-list [:global (tuple :return :binary)])))]
     (if (= want 0) (str safe "@" (paths/tree-id root)) safe)))
@@ -123,7 +123,7 @@
    claim written before hosts existed simply has none."
   [path]
   (let [r (try (File/read! path) (catch e nil))]
-    (if (or (nil? r) (not (ec.core.type/binary? r)))
+    (if (or (nil? r) (not (ec.lang.types/binary? r)))
       nil
       (let [term (try (BeamLisp.Env/decode_data_term! r) (catch e nil))]
         (if (and (map? term) (contains? term :name) (contains? term :port) (contains? term :pid))
@@ -134,10 +134,10 @@
   "Write `claim` to key atomically: term_to_binary → 0600 tmp → rename."
   [dir key claim]
   (let [path (str dir "/" key)
-        tmp (str path ".tmp." (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+        tmp (str path ".tmp." (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/write! tmp (ec.data.bytes/term-encode claim))
     (File/chmod tmp 384)   ; 0o600
-    (let [r (ec.runtime.invoke/apply :file :rename (list (ec.data.bytes/to-list tmp) (ec.data.bytes/to-list path)))]
+    (let [r (ec.lang.functions/apply :file :rename (list (ec.data.bytes/to-list tmp) (ec.data.bytes/to-list path)))]
       (if (= :ok r) :ok (do (File/rm tmp) {:error (tuple :write_claim r)})))))
 
 (defn- locked [dir action]
@@ -158,19 +158,19 @@
   [port]
   (let [opts (to-list [:binary (tuple :packet 4) (tuple :active false)
                        (tuple :reuseaddr true) (tuple :ip (tuple 0 0 0 0))])
-        r (ec.runtime.invoke/apply :gen_tcp :listen (list port opts))]
+        r (ec.lang.functions/apply :gen_tcp :listen (list port opts))]
     (if (= :ok (elem r 0))
       (let [lsock (elem r 1)
-            sn (ec.runtime.invoke/apply :inet :sockname (list lsock))
+            sn (ec.lang.functions/apply :inet :sockname (list lsock))
             actual (if (= :ok (elem sn 0)) (elem (elem sn 1) 1) port)]
-        (ec.runtime.invoke/apply :gen_tcp :close (list lsock))
+        (ec.lang.functions/apply :gen_tcp :close (list lsock))
         {:ok actual})
       {:error (elem r 1)})))
 
 (defn- bindable [want]
   (cond
     (= want 0) (probe 0)
-    (and (ec.core.type/integer? want) (> want 0))
+    (and (ec.lang.types/integer? want) (> want 0))
       (let [r (probe want)]
         (if (and (contains? r :ok) (= want (:ok r))) {:ok want} r))
     :else {:error (tuple :bad_port want)}))
@@ -193,7 +193,7 @@
   (let [d (ports-dir)]
     (if (contains? d :ok)
       (let [dir (:ok d)
-            lr (ec.runtime.invoke/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
+            lr (ec.lang.functions/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
         (if (= :ok (elem lr 0))
           (to-list
             (mapcat (fn [nm] (read-live (str dir "/" (ec.data.bytes/from-iolist nm))))
@@ -211,8 +211,8 @@
   "The live claim answering to `host`, or nil. Matched on the claim's own host
    list, lowercased — Host: headers arrive in whatever case, DNS is case-blind."
   [host]
-  (let [wanted (ec.runtime.invoke/apply :string :trim
-                 (list (ec.runtime.invoke/apply :string :lowercase (list host))))]
+  (let [wanted (ec.lang.functions/apply :string :trim
+                 (list (ec.lang.functions/apply :string :lowercase (list host))))]
     (first (filter (fn [c] (some #(= wanted %) (get c :hosts (to-list []))))
                    (list-claims)))))
 
@@ -266,7 +266,7 @@
                      :tree_id (paths/tree-id root)
                      :root root
                      :pid pid
-                     :claimed_at (ec.core.time/system-time :second)}
+                     :claimed_at (ec.lang.time/system-time :second)}
               claim (cond-> claim
                       owner (assoc :owner owner :generation generation :lease-path lease-path)
                       realm (assoc :realm-owned true))]

@@ -48,8 +48,8 @@
     (catch e nil)))
 
 (defn- sha256-hex [bin]
-  (ec.runtime.invoke/apply :string :lowercase
-    (list (ec.runtime.invoke/apply :binary :encode_hex (list (ec.runtime.invoke/apply :crypto :hash (list :sha256 bin)))))))
+  (ec.lang.functions/apply :string :lowercase
+    (list (ec.lang.functions/apply :binary :encode_hex (list (ec.lang.functions/apply :crypto :hash (list :sha256 bin)))))))
 
 (defn- untracked
   "Every untracked, non-ignored file under `dir`, sorted, as relative paths."
@@ -88,11 +88,11 @@
       :else c)))
 
 (defn- host []
-  (let [r (ec.runtime.invoke/apply :inet :gethostname (list))]
+  (let [r (ec.lang.functions/apply :inet :gethostname (list))]
     (if (= :ok (elem r 0)) (ec.data.bytes/from-iolist (elem r 1)) nil)))
 
 (defn- now-iso []
-  (DateTime/to_iso8601 (DateTime/from_unix! (ec.core.time/system-time :second))))
+  (DateTime/to_iso8601 (DateTime/from_unix! (ec.lang.time/system-time :second))))
 
 (defn- app-vsn []
   (try
@@ -161,7 +161,7 @@
    returned reproduces the same bytes."
   [dir info]
   (let [path (Path/join dir FILE)
-        tmp (str path ".tmp." (ec.runtime.invoke/apply :os :getpid (list)))]
+        tmp (str path ".tmp." (ec.lang.functions/apply :os :getpid (list)))]
     (File/write! tmp (str ";; BUILD_INFO.bl — where this build came from (provenance). Data, never evaluated.\n"
                           (canon info) "\n"))
     (File/rename! tmp path)
@@ -182,8 +182,8 @@
 (defn running-root
   "The root of the image this VM runs from: `<root>/lib/beam_lisp-<vsn>`, two up."
   []
-  (let [d (ec.runtime.invoke/apply :code :lib_dir (list :beam_lisp))]
-    (if (ec.core.type/list? d)
+  (let [d (ec.lang.functions/apply :code :lib_dir (list :beam_lisp))]
+    (if (ec.lang.types/list? d)
       (Path/dirname (Path/dirname (ec.data.bytes/from-iolist d)))
       nil)))
 

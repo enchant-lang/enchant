@@ -37,7 +37,7 @@
    (BeamLisp.AOT/compile_host_file app-file
      (list (tuple :module probe) (tuple :output_dir dir) (tuple :load? true)))
    (doseq [kind [:error :throw :exit]]
-    (let [failure (try (ec.runtime.invoke/apply probe :start (list :normal kind)) :unexpected-success
+    (let [failure (try (ec.lang.functions/apply probe :start (list :normal kind)) :unexpected-success
                    (catch error {:kind __EXCEPTION_KIND__ :error error :stack __STACKTRACE__}))]
      (is (= kind (:kind failure)))
      (is (= helper (elem (first (:stack failure)) 0)))

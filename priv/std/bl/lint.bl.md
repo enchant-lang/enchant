@@ -32,7 +32,7 @@ object for a machine.
 
 ```beam-lisp
 (ns bl.lint
-  (:require [bl.util :as u] [ec.code.smell] [reader-node] [span-rewrite]))
+  (:require [bl.util :as u] [ec.dev.source.smell] [reader-node] [span-rewrite]))
 ```
 
 ## Tiers name rulesets
@@ -50,10 +50,10 @@ rather than silently linting with some default.
    caller can report a usage error."
   [tier]
   (cond
-    (nil? tier)            (ec.code.smell/all-rules)
-    (= tier "idiomatic")   (ec.code.smell/all-rules)
-    (= tier "safe")        (ec.code.smell/safe-rules)
-    (= tier "every")       (ec.code.smell/every-rule)
+    (nil? tier)            (ec.dev.source.smell/all-rules)
+    (= tier "idiomatic")   (ec.dev.source.smell/all-rules)
+    (= tier "safe")        (ec.dev.source.smell/safe-rules)
+    (= tier "every")       (ec.dev.source.smell/every-rule)
     :else                  nil))
 ```
 
@@ -101,9 +101,9 @@ below reads those, and `lint-source` and `smell-count` count both kinds.
       (Map/new
        (u/to-list
         (map (fn [t]
-               (ec.core.tuple/from-list
-                (list (node->data (ec.core.tuple/element-at-1 1 t))
-                      (node->data (ec.core.tuple/element-at-1 2 t)))))
+               (ec.lang.collections.tuple/from-list
+                (list (node->data (ec.lang.collections.tuple/element-at-1 1 t))
+                      (node->data (ec.lang.collections.tuple/element-at-1 2 t)))))
              (reader-node/node-items n))))
       (= tag :symbol)  f
       (= tag :keyword) (keyword (reader-node/node-name f))
@@ -145,7 +145,7 @@ sweep; a linter reports what it can read and keeps going.
    entries the fixer will append — so the report names the whole diff, not
    just the rewritten line."
   [rule form pos]
-  (let [ensures (into [] (map pr-str (ec.code.smell/ensure-require-entries rule)))]
+  (let [ensures (into [] (map pr-str (ec.dev.source.smell/ensure-require-entries rule)))]
     (if (:advisory rule)
       {:name (str (:name rule))  ; a string, so `--json` can encode it
        :tier (:tier rule)
@@ -157,7 +157,7 @@ sweep; a linter reports what it can read and keeps going.
        :tier (:tier rule)
        :line (line-of pos)
        :before (pr-str form)
-       :after (pr-str (ec.code.smell/fix-with (list rule) form))
+       :after (pr-str (ec.dev.source.smell/fix-with (list rule) form))
        :ensures ensures})))
 
 (defn- line-at
@@ -176,7 +176,7 @@ sweep; a linter reports what it can read and keeps going.
    literal is one of the shapes the reader does not wrap, so there is no node to
    print, and `pr-str` of a literal would not round-trip."
   [rules src]
-  (let [text-rules (ec.code.smell/text-smells rules)]
+  (let [text-rules (ec.dev.source.smell/text-smells rules)]
     (if (empty? text-rules)
       []
       (let [cps (into [] (String/codepoints src))
@@ -199,18 +199,18 @@ sweep; a linter reports what it can read and keeps going.
   "Lint shared reader forms with a native-list preorder stack. Each node is
    pushed and popped once; visiting a node never copies the remaining file."
   [rules path src forms]
-  (let [prepared (ec.code.smell/prepare-rules rules)
+  (let [prepared (ec.dev.source.smell/prepare-rules rules)
         roots (to-list (map (fn [n] [n (node->data n) nil]) forms))
         walked (loop [pending roots found () visited 0]
-          (if (ec.core.compare/equivalent? pending ()) {:found (lists/reverse found) :visited visited}
-            (let [[node form inherited] (ec.core.seq/first pending)
+          (if (ec.lang.compare/equivalent? pending ()) {:found (lists/reverse found) :visited visited}
+            (let [[node form inherited] (ec.lang.collections.seq/first pending)
                   pos (or (reader-node/node-pos node) inherited)
                   tag (reader-node/node-tag (reader-node/node-form node))
                   kids (if (contains? #{:list :vector} tag)
                          (to-list (map (fn [n f] [n f pos]) (reader-node/node-items node) form)) ())
-                  at (try (mapv (fn [r] (smell r form pos)) (ec.code.smell/matches-prepared prepared form))
+                  at (try (mapv (fn [r] (smell r form pos)) (ec.dev.source.smell/matches-prepared prepared form))
                           (catch _ []))]
-              (recur (lists/append kids (ec.core.seq/rest pending))
+              (recur (lists/append kids (ec.lang.collections.seq/rest pending))
                      (reduce (fn [out x] (cons x out)) found at) (inc visited)))))]
     {:path path :smells (vec (sort-by :line (concat (:found walked) (text-smell-entries rules src))))
      :work {:nodes (:visited walked)}}))
@@ -224,7 +224,7 @@ sweep; a linter reports what it can read and keeps going.
   "Smell count sharing a diagnostic request's parsed reader forms."
   [rules src forms]
   (+ (count (text-smell-entries rules src))
-     (reduce + 0 (vals (ec.code.smell/report-forms rules (map node->data forms))))))
+     (reduce + 0 (vals (ec.dev.source.smell/report-forms rules (map node->data forms))))))
 
 (defn smell-count
   "How many smells `src` holds under `rules` — the count without the positions,
@@ -232,7 +232,7 @@ sweep; a linter reports what it can read and keeps going.
    `deodorant/report-source` sees, and the text rules it cannot."
   [rules src]
   (+ (count (text-smell-entries rules src))
-     (reduce + 0 (vals (ec.code.smell/report-source rules src)))))
+     (reduce + 0 (vals (ec.dev.source.smell/report-source rules src)))))
 
 (defn skipped-rule
   "One INERT rule as JSON-safe data: the rule's name and tier, the
@@ -253,7 +253,7 @@ sweep; a linter reports what it can read and keeps going.
   (let [files (into [] (map (fn [p] (lint-source rules (u/rel-path p) (BeamLisp.Loader/read_source p))) paths))]
     {:files files
      :total (reduce + 0 (map (fn [f] (count (:smells f))) files))
-     :skipped (into [] (map skipped-rule (ec.code.smell/skipped-rules rules)))}))
+     :skipped (into [] (map skipped-rule (ec.dev.source.smell/skipped-rules rules)))}))
 ```
 
 ## The report

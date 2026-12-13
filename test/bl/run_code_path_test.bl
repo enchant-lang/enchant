@@ -38,7 +38,7 @@
 ; Built from its NAME because a bare dotted symbol is not a value in source —
 ; only the call shape `Mod/fn` names a module.
 (def fixture-mod
-  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Rcp.Fixture" :utf8))
+  (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.Rcp.Fixture" :utf8))
 
 (def fixture-source "(ns rcp.fixture)\n(defn answer [] 42)\n")
 

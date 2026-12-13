@@ -53,7 +53,7 @@
             [datom.attr-marks]
             [auth]
             [diagnostics :as diag]
-            [ui.token :as t]))
+            [ui.design.tokens :as t]))
 
 ;; ── the event vocabulary (closed, refused by name) ──────────────────
 ;;
@@ -288,7 +288,7 @@
 
 ;; ── the stylesheet keeps up with the tree ───────────────────────────
 ;;
-;; A view registers its classes in the render process's sheet (ui.token/sx);
+;; A view registers its classes in the render process's sheet (ui.design.tokens/sx);
 ;; the page's <style> holds what the app's WARM renders reached. A patch ships
 ;; class NAMES, so a render that reaches a class the warm never did — a route
 ;; the warm list omits, a state no fixture showed — would paint unstyled. The
@@ -334,7 +334,7 @@
 ;; caused it (nil for an observed commit). The socket never knows who reads
 ;; the tap — a dashboard, a timeline, a test recorder. Without :tap this is a
 ;; no-op, so a production socket pays nothing.
-(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
+(defn- now-us [] (ec.lang.time/monotonic-time :microsecond))
 
 (defn- basis-of [state]
   (try (datom.db/basis-t (datom/db (:shared state))) (catch _ nil)))
@@ -585,8 +585,8 @@
    Erlang 2-tuple `{:messages, [...]}`, so the list is its SECOND element."
   []
   (let [r (ec.runtime.process/info (ec.runtime.process/self) :messages)]
-    (if (and (ec.core.type/tuple? r) (= :messages (ec.core.tuple/element-at-1 1 r)))
-      (ec.core.tuple/element-at-1 2 r)
+    (if (and (ec.lang.types/tuple? r) (= :messages (ec.lang.collections.tuple/element-at-1 1 r)))
+      (ec.lang.collections.tuple/element-at-1 2 r)
       [])))
 
 (defn- msg-head
@@ -595,7 +595,7 @@
    in-process callers may hand over a vector — accept both."
   [m]
   (cond
-    (ec.core.type/tuple? m) (ec.core.tuple/element-at-1 1 m)
+    (ec.lang.types/tuple? m) (ec.lang.collections.tuple/element-at-1 1 m)
     (seqish? m) (first m)
     :else nil))
 
@@ -608,8 +608,8 @@
    unwrap too — a peek that reads the raw message finds no event, so every
    keystroke renders, which is exactly the bug this helper exists to prevent."
   [m]
-  (if (and (ec.core.type/tuple? m) (= :"$gen_cast" (ec.core.tuple/element-at-1 1 m)))
-    (ec.core.tuple/element-at-1 2 m)
+  (if (and (ec.lang.types/tuple? m) (= :"$gen_cast" (ec.lang.collections.tuple/element-at-1 1 m)))
+    (ec.lang.collections.tuple/element-at-1 2 m)
     m))
 
 (defn- projection-message [m]
@@ -619,7 +619,7 @@
       (= head :"$gen_cast")
         (let [body (cast-body m)]
           (if (= :event (msg-head body))
-            (let [ev (normalize-event (ec.core.tuple/element-at-1 2 body))]
+            (let [ev (normalize-event (ec.lang.collections.tuple/element-at-1 2 body))]
               ;; Compound gestures may write, refuse, or read locals. Treat the
               ;; whole gesture as a barrier instead of peeking into its steps.
               (if (event-term? ev) ev [:barrier]))
@@ -717,7 +717,7 @@
       (auth/authorize (:root auth-info) (:token auth-info)
                       (auth/context
                         {:facts (into [["operation" (name op)]
-                                       ["time" {:date (ec.core.time/system-time :second)}]]
+                                       ["time" {:date (ec.lang.time/system-time :second)}]]
                                       (or (:facts auth-info) []))
                          :checks (or (:checks auth-info) [])
                          :policies (or (:policies auth-info) [(auth/allow [])])}))))
@@ -818,7 +818,7 @@
                   (nil? out) {:ok state :committed false}
                   ;; Direct writers already applied their action or verified its
                   ;; receipt. JSON cannot forge a tuple for this selected world.
-                  (and (ec.core.type/tuple? out) (= 2 (ec.core.tuple/size out))
+                  (and (ec.lang.types/tuple? out) (= 2 (ec.lang.collections.tuple/size out))
                        (= :live.socket/completed (elem out 0)))
                   (do
                     (when-not (= conn (elem out 1))

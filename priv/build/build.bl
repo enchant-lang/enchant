@@ -206,8 +206,8 @@
   (and (map? e)
        (string? (:hash e)) (string? (:key e))
        (let [mods (:modules e)]
-         (and (or (vector? mods) (ec.core.type/list? mods))
-              (every? (fn [m] (ec.core.type/atom? m)) mods)))))
+         (and (or (vector? mods) (ec.lang.types/list? mods))
+              (every? (fn [m] (ec.lang.types/atom? m)) mods)))))
 
 (defn read-manifest
   "The manifest at `path`, or {} when absent/unreadable. Malformed entries
@@ -218,8 +218,8 @@
    written before the log existed, and by `clean` when there is no log."
   [path]
   (let [r (File/read path)]
-    (if (= :ok (ec.core.tuple/element-at-1 1 r))
-      (let [bin (ec.core.tuple/element-at-1 2 r)
+    (if (= :ok (ec.lang.collections.tuple/element-at-1 1 r))
+      (let [bin (ec.lang.collections.tuple/element-at-1 2 r)
             t (if (= bin "") {} (try (ec.data.bytes/term-decode bin) (catch _ {})))]
         (if (map? t)
           (reduce (fn [m k] (let [e (get t k)] (if (and (string? k) (entry? e)) (assoc m k e) m)))
@@ -237,7 +237,7 @@
   ;; checkout READS this file while we write it, and a half-written manifest is a
   ;; build plan nobody can parse. Sibling temp + rename, so a reader sees the old
   ;; manifest or the new one.
-  (let [tmp (str path ".tmp-" (ec.runtime.invoke/apply :os :getpid (list)))]
+  (let [tmp (str path ".tmp-" (ec.lang.functions/apply :os :getpid (list)))]
     (File/write! tmp (ec.data.bytes/term-encode
                        (reduce (fn [acc k] (assoc acc k (update (get m k) :modules vec))) {} (keys m))))
     (File/rename! tmp path)))
@@ -301,9 +301,9 @@
 (defn- publish-one [input]
   (let [run (fn [] (build-one-unfenced (:path input) (:key input) (:tkey input)
                     (:closure-key input) (:out input) (:log input) (:prepared input) (:syntax? input)))
-        waiting (ec.core.time/monotonic-time :microsecond)]
+        waiting (ec.lang.time/monotonic-time :microsecond)]
     (global/trans (tuple :bl_build_unit_publication (ec.runtime.process/self))
-      (fn [] (assoc (run) :lock-wait-us (- (ec.core.time/monotonic-time :microsecond) waiting)))
+      (fn [] (assoc (run) :lock-wait-us (- (ec.lang.time/monotonic-time :microsecond) waiting)))
       (list (ec.runtime.system/node)))))
 
 ; ── parallel wave ────────────────────────────────────────────────────────────
@@ -556,8 +556,8 @@
   "The toolchain's version, as it names itself. Read from `cargo --version`,
    which reports the rustc it drives along with itself."
   []
-  (let [out (ec.runtime.invoke/apply :os :cmd (list (ec.data.bytes/to-list "cargo --version")))]
-    (String/trim (if (ec.core.type/binary? out) out (ec.data.bytes/from-iolist out)))))
+  (let [out (ec.lang.functions/apply :os :cmd (list (ec.data.bytes/to-list "cargo --version")))]
+    (String/trim (if (ec.lang.types/binary? out) out (ec.data.bytes/from-iolist out)))))
 
 (defn native-key
   "The content key of a crate: its declared inputs' digests in sorted path order,
@@ -703,7 +703,7 @@
                                                         (when-let [detail (:detail (ex-data error))] (str "\n" detail)))))))))
 
 (defn- native-one [acc request root log]
-  (if (= "nix" (or (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_NATIVE_PROVIDER")) "nix"))
+  (if (= "nix" (or (ec.lang.functions/apply :Elixir.System :get_env (list "BL_NATIVE_PROVIDER")) "nix"))
     (native-one-nix acc request root log)
     (assoc acc :errors (conj (:errors acc) "Native production requires Nix; local providers are unsupported"))))
 
@@ -858,8 +858,8 @@
         jobs (or (:jobs opts) (ec.runtime.system/info :schedulers_online)) log (:log opts)
         mpath (or (:manifest opts) (manifest-path out))
         lpath (or (:log-path opts) (blog/path-for mpath))
-        run-id (str (ec.core.time/system-time :millisecond))
-        started (blog/run-fact run-id (ec.core.time/system-time :millisecond))
+        run-id (str (ec.lang.time/system-time :millisecond))
+        started (blog/run-fact run-id (ec.lang.time/system-time :millisecond))
         cache? (and (BeamLisp.AOTCache/enabled?) (not force?))
         ; THE LOG IS THE MEMORY. A build directory written before the log
         ; existed is read from its manifest ONCE — the migration — so adopting

@@ -2,8 +2,8 @@
   (:require [scene-demo.postcard :as postcard] [scene.core :as scene] [interop]))
 (defn command! [args]
   (let [result (System/cmd "python3" (to-list args) (list (tuple :stderr_to_stdout true)))]
-    (when (not= 0 (ec.core.tuple/element-at-1 2 result))
-      (scene/fail "Studio export worker failed" {:diagnostic (ec.core.tuple/element-at-1 1 result)}))))
+    (when (not= 0 (ec.lang.collections.tuple/element-at-1 2 result))
+      (scene/fail "Studio export worker failed" {:diagnostic (ec.lang.collections.tuple/element-at-1 1 result)}))))
 (defn status! [context revision value]
   (ets/insert (:jobs context) (tuple revision (merge {:revision revision} value))))
 (defn run! [context prepared revision]

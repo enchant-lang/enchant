@@ -146,11 +146,11 @@
       (recur (+ i 1))))
   ;; A client can read the final response before the worker returns from its
   ;; handler and increments the completion counter.
-  (let [deadline (+ (ec.core.time/mono :millisecond) 2000)
+  (let [deadline (+ (ec.lang.time/mono :millisecond) 2000)
         st (loop []
              (let [stats (ec.http/pool-stats)]
                (if (or (>= (- (:completed stats) before-done) 12)
-                       (>= (ec.core.time/mono :millisecond) deadline))
+                       (>= (ec.lang.time/mono :millisecond) deadline))
                  stats
                  (do (ec.runtime.process/sleep 1) (recur)))))]
     (ec.http/stop! (:id srv))

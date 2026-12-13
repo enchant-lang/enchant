@@ -84,7 +84,7 @@
         record (fn [path raw] (BeamLisp.Loader/source_record_candidate manifest root path raw))]
     (record (str root "/a.bl") "abc")
     ;; forget this VM's memory of the manifest, as a restart does
-    (ec.runtime.invoke/apply :ets :match_delete (list :bl_realm_sources_seen (tuple :_ :_)))
+    (ec.lang.functions/apply :ets :match_delete (list :bl_realm_sources_seen (tuple :_ :_)))
     (record (str root "/a.bl") "abc")
     (record (str root "/b.bl") "abc")
     (is (= 3 (count (lines manifest))))

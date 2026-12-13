@@ -10,7 +10,7 @@
            :files ["config.json"] :directories ["empty"]})
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn native-refused? [value]
- (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :error (elem value 0))))
+ (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value)) (= :error (elem value 0))))
 (defn close [directory] (try (fs/close! directory) (catch _ nil)))
 (defn fixture-at [parent populate]
  (let [original (str parent "/original")

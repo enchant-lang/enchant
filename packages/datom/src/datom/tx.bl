@@ -129,11 +129,11 @@
   (let [existing (ec.runtime.process/lookup TX-FN-REGISTRY)]
     (if (= :undefined existing)
       (let [started (Agent/start (fn [] {})
-                                 (to-list [(ec.core.tuple/from-list
+                                 (to-list [(ec.lang.collections.tuple/from-list
                                              (to-list [:name TX-FN-REGISTRY]))]))]
-        (if (= :ok (ec.core.tuple/element-at-1 1 started))
-          (ec.core.tuple/element-at-1 2 started)
-          (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 started))))
+        (if (= :ok (ec.lang.collections.tuple/element-at-1 1 started))
+          (ec.lang.collections.tuple/element-at-1 2 started)
+          (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 started))))
       existing)))
 
 (defn register-fn!
@@ -174,23 +174,23 @@
   collection is realized, and no Source-shaped row grants Native authority."
  [forms]
  (let [items (cond (nil? forms) (list)
-                  (ec.core.type/list? forms) (do (ec.core.seq/count forms) forms)
-                  (and (ec.core.type/map? forms)
+                  (ec.lang.types/list? forms) (do (ec.lang.collections.seq/count forms) forms)
+                  (and (ec.lang.types/map? forms)
                        (= :Elixir.BeamLisp.Vector (maps/get :__struct__ forms nil)))
                     (BeamLisp.Vector/to_list forms)
                   :else (throw (ex-info "Closed policy requires eager transaction data"
                                 {:kind :native-command-eager-transaction-required})))
-       _ (when (> (ec.core.seq/count items) 1000000)
+       _ (when (> (ec.lang.collections.seq/count items) 1000000)
            (throw (ex-info "Closed transaction input limit" {:kind :native-command-transaction-capacity})))
        sanitized (Enum/map items
         (fn [form]
-         (if (and (ec.core.type/map? form)
+         (if (and (ec.lang.types/map? form)
                   (= :Elixir.BeamLisp.Vector (maps/get :__struct__ form nil)))
           (let [values (BeamLisp.Vector/to_list form)]
-           (if (and (not (= values (list))) (= :db/fn (ec.core.seq/first values)))
-            (do (when (< (ec.core.seq/count values) 2)
+           (if (and (not (= values (list))) (= :db/fn (ec.lang.collections.seq/first values)))
+            (do (when (< (ec.lang.collections.seq/count values) 2)
                   (throw (ex-info "Missing transaction function" {:kind :invalid-tx-function-result})))
-                (BeamLisp.Vector/new (cons :db/fn (cons nil (ec.core.seq/rest (ec.core.seq/rest values))))))
+                (BeamLisp.Vector/new (cons :db/fn (cons nil (ec.lang.collections.seq/rest (ec.lang.collections.seq/rest values))))))
             form)) form)))]
   (BeamLisp.CompilerData/check_first_order! (BeamLisp.Vector/new sanitized)
     {:max-nodes 131072 :max-depth 32 :max-bytes 16777216}) :validated))
@@ -223,7 +223,7 @@
                        (let [f (resolve-tx-fn (get form 1)) args (into [] (rest (rest form)))
                              produced (apply f db args)]
                         (when closed? (assert-eager-closed-input! produced)) produced))
-              produced (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
+              produced (if (ec.lang.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
                          (BeamLisp.Env/with_native_command_callback! action) (action))]
          (when-not (or (nil? produced) (sequential? produced))
           (throw (ex-info "Transaction function must return transaction data"

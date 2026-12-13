@@ -39,7 +39,7 @@
               (contains? #{:server :framework} (:kind parent))
               (= (:pid entry) (:pid parent)) (= (:application-id entry) (:application-id parent))
               (= (:proof-id entry) (:proof-id parent))
-              (tuple? lease) (= 3 (ec.core.tuple/size lease))
+              (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease))
               (= (:pid parent) (elem lease 1)) (= (:proof-id parent) (elem lease 2))
               (BeamLisp.Env/code_lease_active? lease))
     {:entry parent :lease lease}))))
@@ -63,7 +63,7 @@
                    (when row (elem row 1))))
        handle (:membership native) lease (:lease native)
        entry {:owner-parent handle :pid pid :application-id (:application-id native)
-              :proof-id (when (and (tuple? lease) (= 3 (ec.core.tuple/size lease))) (elem lease 2))}
+              :proof-id (when (and (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease))) (elem lease 2))}
        parent (when handle (owner-parent entry))]
   (when parent
    (assoc (select-keys (:entry parent) [:kind :module :application-id :origin-generation])
@@ -76,7 +76,7 @@
       (= (:key entry) (tuple (:application-id entry) (:pid entry) (:kind entry)))
       (ec.runtime.process/ref? (:ticket entry)) (ec.runtime.process/ref? (:proof-id entry))))
 (defn- caller-owns? [from entry]
- (and (tuple? from) (= 2 (ec.core.tuple/size from))
+ (and (tuple? from) (= 2 (ec.lang.collections.tuple/size from))
       (= (elem from 0) (:pid entry))))
 (defn- prune-dead-native! [entry]
  ; Framework native evidence shares the exact indexed row. No separate global
@@ -85,7 +85,7 @@
   (if (= :framework (:kind entry))
    (when-let [native (:framework-evidence entry)]
     (let [lease (:lease native)]
-     (when (and (tuple? lease) (= 3 (ec.core.tuple/size lease))
+     (when (and (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease))
                 (= (:pid entry) (elem lease 1)) (= (:proof-id entry) (elem lease 2)))
       (BeamLisp.Env/release_code! lease))))
    (let [kind (:kind entry)
@@ -96,7 +96,7 @@
          lease (:lease evidence)]
     (when (and evidence
                (if (= kind :evolve) (= (:proof-id entry) (:ticket evidence))
-                 (and (tuple? lease) (= 3 (ec.core.tuple/size lease))
+                 (and (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease))
                       (= (:pid entry) (elem lease 1)) (= (:proof-id entry) (elem lease 2)))))
      (when lease (BeamLisp.Env/release_code! lease))
      (when row (ets/delete_object :beam_lisp_vars row)))))))
@@ -122,14 +122,14 @@
 
 (defn- initial []
  (let [env (Process/whereis :Elixir.BeamLisp.Env)
-       latched (ec.runtime.invoke/apply :persistent_term :get (list :bl_owner_registry_environment nil))
+       latched (ec.lang.functions/apply :persistent_term :get (list :bl_owner_registry_environment nil))
        _ (when (and latched (not= latched env)) (fail :owner-environment-replaced))
-       _ (ec.runtime.invoke/apply :persistent_term :put (list :bl_owner_registry_environment env))
+       _ (ec.lang.functions/apply :persistent_term :put (list :bl_owner_registry_environment env))
        header {:epoch (ec.runtime.process/make-ref) :pid (ec.runtime.process/self) :environment env :ready false}
        _ (ets/insert META (tuple :registry header))
        _ (doseq [row (ets/tab2list META)]
            (when (and (tuple? (elem row 0)) (= :application (elem (elem row 0) 0)))
-            (ets/insert META (tuple (elem row 0) (* 2 (inc (ec.core.number/quot (elem row 1) 2))) 0))))
+            (ets/insert META (tuple (elem row 0) (* 2 (inc (ec.lang.numbers/quot (elem row 1) 2))) 0))))
        st (reduce (fn [state row]
                     (let [entry (elem row 1) app (:application-id entry)]
                      (if (and (Process/alive? (:pid entry))
@@ -244,7 +244,7 @@
                   (ec.runtime.process/process? pid) (= (ec.runtime.system/node) (ec.runtime.system/node pid))
                   (or (= pid (ec.runtime.process/self)) (= kind :supervisor))
                   (contains? #{:server :supervisor :evolve :queue} kind)
-                  (tuple? lease) (= 3 (ec.core.tuple/size lease)) (= pid (elem lease 1))
+                  (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease)) (= pid (elem lease 1))
                   (ec.runtime.process/ref? proof-id)
                   (BeamLisp.Env/code_lease_covers_generation? generation lease))
     (fail :invalid-owner-registration))
@@ -322,7 +322,7 @@
  [native]
  (let [pid (ec.runtime.process/self) app (:application-id native) lease (:lease native)]
   (when-not (and (= :framework (:kind native)) (valid-app? app)
-                 (tuple? lease) (= 3 (ec.core.tuple/size lease)) (= pid (elem lease 1))
+                 (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease)) (= pid (elem lease 1))
                  (BeamLisp.Env/code_lease_active? lease))
    (fail :invalid-framework-registration))
   (let [entry {:key (tuple app pid :framework) :pid pid :kind :framework :application-id app
@@ -372,18 +372,18 @@
       (try (BeamLisp.Env/ensure_sdk_owner_registry!) (catch _ nil))
       (header))))
 (defn- in-app? [key app]
- (and (tuple? key) (= 3 (ec.core.tuple/size key)) (= app (elem key 0))))
+ (and (tuple? key) (= 3 (ec.lang.collections.tuple/size key)) (= app (elem key 0))))
 (defn page
  "Bounded app-local ordered scan. Seqlock/registry incarnation changes refuse
   stale cursors. Counts include all registered roles, not all possible producers.
   Dead owners refuse until monitor cleanup catches up. No callbacks/RPCs run,
   except starting a never-started collector once."
  [app after limit]
- (when-not (and (valid-app? app) (ec.core.type/integer? limit) (<= 1 limit 1000)) (fail :invalid-inventory-page))
+ (when-not (and (valid-app? app) (ec.lang.types/integer? limit) (<= 1 limit 1000)) (fail :invalid-inventory-page))
  (let [h (started-header) [rev total] (if h (revision app) [0 0])]
   (cond
    (nil? h) {:status :unavailable :kind :owner-registry-unavailable}
-   (not (zero? (ec.core.number/rem rev 2))) {:status :stale :kind :inventory-changing}
+   (not (zero? (ec.lang.numbers/rem rev 2))) {:status :stale :kind :inventory-changing}
    (and after (not (and (= app (:application-id after)) (= (:epoch h) (:epoch after))
                         (= rev (:revision after)) (in-app? (:after after) app))))
     {:status :stale :kind :stale-inventory-cursor}
@@ -408,7 +408,7 @@
  (let [h (header) app (:application-id receipt) regs (:registrations receipt)
        [rev total] (if h (revision app) [0 0])
        valid? (and h (valid-app? app) (= (:epoch h) (:epoch receipt))
-                   (zero? (ec.core.number/rem rev 2)) (= rev (:revision receipt))
+                   (zero? (ec.lang.numbers/rem rev 2)) (= rev (:revision receipt))
                    (= total (:total receipt)) (= total (count regs))
                    (= total (count (set (map :key regs))))
                    (every? (fn [r]

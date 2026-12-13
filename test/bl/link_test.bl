@@ -40,7 +40,7 @@
 
 ; ── the pinned source, compiled once at a probe atom ────────────────────────
 
-(defn- t [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- link-source [] (Path/join (BeamLisp/cwd) "priv/host/link.bl"))
 
@@ -49,13 +49,13 @@
    `load? false`, then loaded here. Compiled once per VM: a second call returns
    the loaded atom without re-emitting."
   []
-  (if (not= false (ec.runtime.invoke/apply :code :is_loaded (list PROBE)))
+  (if (not= false (ec.lang.functions/apply :code :is_loaded (list PROBE)))
     PROBE
     (let [out (str (System/tmp_dir) "/bl_link_probe_"
                    (ec.runtime.system/unique-id (list :positive)))
           result (BeamLisp.AOT/compile_host_file (link-source)
                    (list (t :module PROBE) (t :output_dir out) (t :load? false)))
-          path (ec.core.tuple/element-at-1 2 result)]
+          path (ec.lang.collections.tuple/element-at-1 2 result)]
       (code/purge PROBE)
       (code/delete PROBE)
       (code/load_binary PROBE (ec.data.bytes/to-list path) (File/read! path))
@@ -109,39 +109,39 @@
    replaced by `:body`, both link rows, the live byte filename, the definition
    values' shapes and the answers through both the shim and the interned value."
   [link]
-  (let [mod (ec.runtime.invoke/apply link :module_for (list NS))
+  (let [mod (ec.lang.functions/apply link :module_for (list NS))
         values (Enum/map (entries)
                          (fn [pair]
-                           (ec.runtime.invoke/apply link :defvar
+                           (ec.lang.functions/apply link :defvar
                              (list NS (first pair) (second pair) LOCATION))))
         ; a def may wait behind the shim's forwarding handler until the load
         ; settles; settle exports every one (a no-op for the legacy module)
-        _ (when (ec.runtime.invoke/exported? link :settle 0) (ec.runtime.invoke/apply link :settle (list)))
+        _ (when (ec.lang.functions/exported? link :settle 0) (ec.lang.functions/apply link :settle (list)))
         row (fn [n] (BeamLisp.Env/lookup (tuple :link NS n)))
-        intern (fn [n] (ec.core.tuple/element-at-1 2 (BeamLisp.Env/fetch NS n)))
-        exports (ec.runtime.invoke/apply mod :module_info (list :exports))
+        intern (fn [n] (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.Env/fetch NS n)))
+        exports (ec.lang.functions/apply mod :module_info (list :exports))
         entry (fn [n]
                 (Enum/map (get (BeamLisp.Env/ns_defs NS) n)
-                          (fn [e] (list (ec.core.tuple/element-at-1 1 e) (ec.core.tuple/element-at-1 2 e)
-                                        (ec.core.tuple/element-at-1 3 e) :body))))
-        value-tag (fn [x] (if (ec.core.type/tuple? x) (ec.core.tuple/element-at-1 1 x) :capture))]
+                          (fn [e] (list (ec.lang.collections.tuple/element-at-1 1 e) (ec.lang.collections.tuple/element-at-1 2 e)
+                                        (ec.lang.collections.tuple/element-at-1 3 e) :body))))
+        value-tag (fn [x] (if (ec.lang.types/tuple? x) (ec.lang.collections.tuple/element-at-1 1 x) :capture))]
     {:exports (sort (Enum/map
-                      (filter (fn [x] (not= :module_info (ec.core.tuple/element-at-1 1 x))) exports)
-                      (fn [x] (tuple (ec.core.tuple/element-at-1 1 x) (ec.core.tuple/element-at-1 2 x)))))
+                      (filter (fn [x] (not= :module_info (ec.lang.collections.tuple/element-at-1 1 x))) exports)
+                      (fn [x] (tuple (ec.lang.collections.tuple/element-at-1 1 x) (ec.lang.collections.tuple/element-at-1 2 x)))))
      :ns-defs (reduce (fn [acc n] (assoc acc n (entry n))) {} NAMES)
      :link (reduce (fn [acc n]
-                     (let [r (ec.core.tuple/element-at-1 2 (row n))]
-                       (assoc acc n [(ec.core.tuple/element-at-1 2 r) (ec.core.tuple/element-at-1 3 r)])))
+                     (let [r (ec.lang.collections.tuple/element-at-1 2 (row n))]
+                       (assoc acc n [(ec.lang.collections.tuple/element-at-1 2 r) (ec.lang.collections.tuple/element-at-1 3 r)])))
                    {} NAMES)
      :filename (code/which mod)
      :value-tags (Enum/map values value-tag)
-     :shim-calls [(ec.runtime.invoke/apply mod :probe-one (list 7))
-                  (ec.runtime.invoke/apply mod :probe-id (list 7))
-                  (ec.runtime.invoke/apply mod :probe-id (list 3 4))
+     :shim-calls [(ec.lang.functions/apply mod :probe-one (list 7))
+                  (ec.lang.functions/apply mod :probe-id (list 7))
+                  (ec.lang.functions/apply mod :probe-id (list 3 4))
                   ; a variadic shim entry passes its arity-(min+1) arguments
                   ; STRAIGHT through, so the rest parameter arrives as the list
                   ; the dispatch collected — 5 + hd([6]).
-                  (ec.runtime.invoke/apply mod :probe-tally (list 5 (list 6)))]
+                  (ec.lang.functions/apply mod :probe-tally (list 5 (list 6)))]
      :interned-calls [(BeamLisp.Ns.Rt/invoke (intern "probe-one") (list 9))
                       (BeamLisp.Ns.Rt/invoke (intern "probe-id") (list 9))
                       (BeamLisp.Ns.Rt/invoke (intern "probe-id") (list 9 10))
@@ -155,7 +155,7 @@
   (let [mod (BeamLisp.Emit/module_for NS)]
     (doseq [n NAMES]
       (doseq [e (or (get (BeamLisp.Env/ns_defs NS) n) (list))]
-        (let [body (ec.core.tuple/element-at-1 5 e)]
+        (let [body (ec.lang.collections.tuple/element-at-1 5 e)]
           (code/purge body)
           (code/delete body))))
     (doseq [n NAMES] (BeamLisp.Env/undefine_var NS n))
@@ -169,8 +169,8 @@
 
 (deftest the-pinned-link-exports-exactly-the-recalled-abi
   (let [mod (ensure-probe!)
-        exports (sort (Enum/map (ec.runtime.invoke/apply mod :module_info (list :exports))
-                                (fn [x] (tuple (ec.core.tuple/element-at-1 1 x) (ec.core.tuple/element-at-1 2 x)))))]
+        exports (sort (Enum/map (ec.lang.functions/apply mod :module_info (list :exports))
+                                (fn [x] (tuple (ec.lang.collections.tuple/element-at-1 1 x) (ec.lang.collections.tuple/element-at-1 2 x)))))]
     (is (= (list (tuple :body_modules 1) (tuple :compile_shim 3) (tuple :defvar 3) (tuple :defvar 4)
                  (tuple :forward 3) (tuple :module_for 1) (tuple :module_info 0) (tuple :module_info 1)
                  (tuple :settle 0) (tuple :shim_clauses 1))
@@ -182,9 +182,9 @@
 (deftest every-abi-function-is-callable-at-its-arity
   (let [mod (ensure-probe!)]
     (is (= (BeamLisp.Emit/module_for "probe.link.ns")
-           (ec.runtime.invoke/apply mod :module_for (list "probe.link.ns"))))
-    (is (= (BeamLisp.Emit/shim_clauses {}) (ec.runtime.invoke/apply mod :shim_clauses (list {}))))
-    (is (= (BeamLisp.Emit/body_modules {}) (ec.runtime.invoke/apply mod :body_modules (list {}))))))
+           (ec.lang.functions/apply mod :module_for (list "probe.link.ns"))))
+    (is (= (BeamLisp.Emit/shim_clauses {}) (ec.lang.functions/apply mod :shim_clauses (list {}))))
+    (is (= (BeamLisp.Emit/body_modules {}) (ec.lang.functions/apply mod :body_modules (list {}))))))
 
 (deftest module-for-matches-the-live-module-over-representative-namespaces
   (let [mod (ensure-probe!)
@@ -192,14 +192,14 @@
                      "link_port_probe" "with-dash.and_under.score")]
     (doseq [ns corpus]
       (is (= (BeamLisp.Emit/module_for ns)
-             (ec.runtime.invoke/apply mod :module_for (list ns))
-             (ec.runtime.invoke/apply :Elixir.BeamLisp.Link :module_for (list ns)))
+             (ec.lang.functions/apply mod :module_for (list ns))
+             (ec.lang.functions/apply :Elixir.BeamLisp.Link :module_for (list ns)))
           (str "module_for " ns)))))
 
 (deftest non-binary-arguments-raise-the-recalled-function-clause-error
   (let [probe (ensure-probe!)
         outcome (fn [link]
-                  (try (ec.runtime.invoke/apply link :defvar (list :not-a-ns "x" (list) nil))
+                  (try (ec.lang.functions/apply link :defvar (list :not-a-ns "x" (list) nil))
                        :returned
                        (catch FunctionClauseError _e :function-clause)
                        (catch _e :other-class)))]
@@ -212,7 +212,7 @@
   (let [dir (str (System/tmp_dir) "/bl_link_repro_"
                  (ec.runtime.system/unique-id (list :positive)))
         build (fn []
-                (ec.core.tuple/element-at-1 2
+                (ec.lang.collections.tuple/element-at-1 2
                   (BeamLisp.AOT/compile_host_file (link-source)
                     (list (t :module :Elixir.BeamLisp.LinkRepro)
                           (t :output_dir dir) (t :load? false)))))]
@@ -250,7 +250,7 @@
     (let [mod (BeamLisp.Emit/module_for NS)
           e (first (entries))
           which (fn [link location]
-                  (ec.runtime.invoke/apply link :defvar (list NS (first e) (second e) location))
+                  (ec.lang.functions/apply link :defvar (list NS (first e) (second e) location))
                   (String.Chars/to_string (code/which mod)))
           corpus (list nil
                        (list (t :file "probe/one.bl"))
@@ -274,11 +274,11 @@
     (BeamLisp.Env/undefine_var ns "probe-bad")
     (code/purge mod)
     (code/delete mod)
-    (is (thrown? (ec.runtime.invoke/apply (ensure-probe!) :defvar (list ns "probe-bad" bad nil)))
+    (is (thrown? (ec.lang.functions/apply (ensure-probe!) :defvar (list ns "probe-bad" bad nil)))
         "a clause the canonical emitter refuses raises before anything loads")
     (is (= {} (BeamLisp.Env/ns_defs ns))
         "the ns_defs registry is untouched — compile happens before publish")
-    (is (= :non_existing (ec.runtime.invoke/apply :code :which (list mod)))
+    (is (= :non_existing (ec.lang.functions/apply :code :which (list mod)))
         "and no shim beam was loaded")))
 
 ; ── the isolated namespace is left exactly as it was found ──────────────────
@@ -286,7 +286,7 @@
 (deftest the-probe-namespace-leaves-no-trace
   (cleanup-ns!)
   (is (= {} (BeamLisp.Env/ns_defs NS)))
-  (is (= :non_existing (ec.runtime.invoke/apply :code :which (list (BeamLisp.Emit/module_for NS)))))
+  (is (= :non_existing (ec.lang.functions/apply :code :which (list (BeamLisp.Emit/module_for NS)))))
   (is (= :error (BeamLisp.Env/lookup (tuple :link NS "probe-id")))
       "no link row survives the run"))
 
@@ -300,13 +300,13 @@
                  "(def early (g39 1))\n")]
     (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "probe.link.fwd") nil)
     (is (= 40 (BeamLisp.Env/fetch! ns "early")) "a def is callable mid-load, through the shim")
-    (is (ec.runtime.invoke/exported? mod :g39 1) "eval_string settled: every def is exported")
-    (is (= 105 (ec.runtime.invoke/apply mod :g5 (list 100))))
+    (is (ec.lang.functions/exported? mod :g39 1) "eval_string settled: every def is exported")
+    (is (= 105 (ec.lang.functions/apply mod :g5 (list 100))))
     (BeamLisp.Compiler/eval_string "(defn g5 [x] :new)" (BeamLisp.Compiler/new_env ns) nil)
-    (is (= :new (ec.runtime.invoke/apply mod :g5 (list 1))) "a redefinition takes effect through the shim")
+    (is (= :new (ec.lang.functions/apply mod :g5 (list 1))) "a redefinition takes effect through the shim")
     (is (= :new ((BeamLisp.Env/fetch! ns "g5") 1)) "and through the var")
     (is (= :undefined
-           (try (ec.runtime.invoke/apply mod :nope (list 1)) :called
+           (try (ec.lang.functions/apply mod :nope (list 1)) :called
                 (catch _ :undefined)))
         "an unknown name is still undef, not routed anywhere")))
 
@@ -329,7 +329,7 @@
                                      (BeamLisp.Compiler/new_env ns))))))
 
 (defn- call-def [ns fname]
-  (try (ec.runtime.invoke/apply (BeamLisp.Emit/module_for ns) fname (list)) (catch e :undefined)))
+  (try (ec.lang.functions/apply (BeamLisp.Emit/module_for ns) fname (list)) (catch e :undefined)))
 
 (deftest a-def-behind-the-shim-survives-a-sibling-envs-settle
   (let [owner (BeamLisp.Env/fork :global (list))
@@ -346,7 +346,7 @@
           (is (= :hidden (deref p 3000 :timeout)))))
       (testing "the owner's own settle still exports everything"
         (BeamLisp.Env/with_env owner (fn [] (BeamLisp.Link/settle)))
-        (is (ec.runtime.invoke/exported? (BeamLisp.Emit/module_for FWD-NS) :hidden 0))
+        (is (ec.lang.functions/exported? (BeamLisp.Emit/module_for FWD-NS) :hidden 0))
         (is (= :hidden (call-def FWD-NS :hidden))))
       (finally
         (let [mod (BeamLisp.Emit/module_for FWD-NS)]

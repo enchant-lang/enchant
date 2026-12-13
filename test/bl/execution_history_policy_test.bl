@@ -143,7 +143,7 @@
     (ec.runtime.process/send tracer [tag :collect])
     (let [events (receive [seen events] :when (= seen tag) events
                   (after 5000 (throw :history-birth-trace-missing)))
-          spawned (Enum/filter events #(and (ec.core.type/tuple? %) (= 5 (ec.core.tuple/size %)) (= :spawn (elem % 2))))]
+          spawned (Enum/filter events #(and (ec.lang.types/tuple? %) (= 5 (ec.lang.collections.tuple/size %)) (= :spawn (elem % 2))))]
      {:result result :births (count spawned)}))
    (finally
     (erlang/trace parent false (list :procs))

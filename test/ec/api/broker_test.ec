@@ -1,14 +1,14 @@
 (ns ec.api.broker-test
   (:require [clojure.string :as str]
             [bl.json :as json]
-            [ec.api :as api]
-            [ec.api.policy :as routes]
-            [ec.api.station :as station]
-            [ec.api.broker :as broker]))
+            [ec.io.api :as api]
+            [ec.io.api.policy :as routes]
+            [enchant.broker.station :as station]
+            [enchant.broker :as broker]))
 
 ;; The broker end to end: a fake upstream on loopback, a system-mode policy
 ;; in the service-gateway's format, HTTP over TCP and the Unix socket, and
-;; the EDN protocol through the native ec.api/rpc.
+;; the EDN protocol through the native ec.io.api/rpc.
 
 (def DIR (str "/tmp/ec-api-test-" (ec.sys/pid)))
 (def SECRET "sk-test-SECRET-abcdefghijkl")
@@ -211,15 +211,15 @@
     (broker/revoke! (:id g))
     (check "revocation closes station route" (= :not-granted (:error (call))))))
 
-;; ── the EDN protocol through native ec.api/rpc ───────────────────────
+;; ── the EDN protocol through native ec.io.api/rpc ───────────────────────
 
 (let [w (api/whoami)]
   (check "whoami names this program by its realm statement"
          (and (:ok w) (some #(and (str/starts-with? % "realm:") (str/ends-with? % "broker_test.ec")) (:ids w)))))
 (let [r (api/post :fake "/v1/echo" {"n" 1})]
-  (check "ec.api call works with the policy's uid grant"
+  (check "ec.io.api call works with the policy's uid grant"
          (and (= 200 (:status r)) (true? (get-in r [:body "key_ok"])) (= "{\"n\":1}" (get-in r [:body "body"])))))
-(check "ec.api refuses a route the uid does not hold" (= :not-granted (:error (api/get :nogrant "/x"))))
+(check "ec.io.api refuses a route the uid does not hold" (= :not-granted (:error (api/get :nogrant "/x"))))
 
 (let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
       g (broker/grant! (broker/keys!) me "nogrant" ["get"])]
@@ -238,7 +238,7 @@
   (check "a tenant without :net cannot open a Unix socket" (denied (fn [] (ec.unix/connect SOCK))))
   (check "a tenant without :net cannot open TCP" (denied (fn [] (ec.tcp/connect "127.0.0.1" TCP))))
   (check "a tenant without :cmd cannot spawn a pty" (denied (fn [] (ec.pty/spawn "/bin/sh" []))))
-  (check "that tenant still reaches APIs through ec.api"
+  (check "that tenant still reaches APIs through ec.io.api"
          (= 200 (:status (ec.realm/run-isolated {:caps {:net false :cmd false} :env {"ENCHANT_API_SOCK" SOCK}}
                                                 (fn [] (api/get :fake "/v1/echo")))))))
 

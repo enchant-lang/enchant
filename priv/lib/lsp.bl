@@ -119,7 +119,7 @@
   ([name key before compute]
    (cache/ready! name)
    (let [[slot document-source] (Process/get :lsp/document-memo)
-         slot (when (= document-source (elem key (dec (ec.core.tuple/size key)))) slot)
+         slot (when (= document-source (elem key (dec (ec.lang.collections.tuple/size key)))) slot)
          revision (when before (if slot (tuple before key) before))
          key (if slot (document-key slot) key)
          run (fn []
@@ -247,7 +247,7 @@
    hover must NOT use on a string, because the pr-str of a string IS a quoted
    string, and those quotes arrive escaped."
   [v]
-  (if (ec.core.type/binary? v) (str "\"" v "\"") (pr-str v)))
+  (if (ec.lang.types/binary? v) (str "\"" v "\"") (pr-str v)))
 
 (defn callee-str
   "A resolved callee key as a name: a user function is its name, a host op is
@@ -1090,7 +1090,7 @@
    metadata in the same {:meta …} channel as source position, with the spec's
    keys — so a wrapped name whose map mentions :args or :ret is annotated."
   [nmnode]
-  (and (ec.core.type/tuple? nmnode)
+  (and (ec.lang.types/tuple? nmnode)
        (= :meta (rn/node-tag nmnode))
        (let [m (rn/node-pos nmnode)]
          (and (map? m) (or (contains? m :args) (contains? m :ret))))))

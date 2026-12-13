@@ -8,7 +8,7 @@
   (:require [vm.registry :as registry] [vm.paths :as paths]))
 
 (defn- fresh-runtime []
-  (let [d (str "/tmp/bl-registry-test-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+  (let [d (str "/tmp/bl-registry-test-" (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! d)
     (System/put_env "XDG_RUNTIME_DIR" d)
     d))
@@ -23,7 +23,7 @@
            (if (nil? prev) (System/delete_env "XDG_RUNTIME_DIR") (System/put_env "XDG_RUNTIME_DIR" prev))
            (File/rm_rf! rt)))))
 
-(defn- own-pid [] (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
+(defn- own-pid [] (ec.data.codec/digits-to-integer (ec.lang.functions/apply :os :getpid (list))))
 
 (deftest publishing-makes-this-vm-visible
   (testing "one live record, naming this pid, build and role"
@@ -146,6 +146,6 @@
       (fn [rt]
         (registry/publish! :warm)
         (let [mode (:mode (File/stat! (vms-dir rt)))]
-          (is (= 0 (ec.core.number/bit-and mode 63)) "no group or world bits"))))))
+          (is (= 0 (ec.lang.numbers/bit-and mode 63)) "no group or world bits"))))))
 
 (run-tests)

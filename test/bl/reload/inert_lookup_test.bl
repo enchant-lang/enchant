@@ -9,7 +9,7 @@
                (defn lookup [data] (:value data))
                (defn invoke [data] ((:internal data)))
                (defn carry [data] (let [callbacks [(fn [] data)]] ((first callbacks))))"}})
-       hidden (ec.runtime.invoke/capture :Elixir.BeamLisp.Env :env_id 0)
+       hidden (ec.lang.functions/capture :Elixir.BeamLisp.Env :env_id 0)
        data {:value 42 :internal hidden}
        inert (BeamLisp.Ns.Rt/raw-cons :head :tail)
        guarded (BeamLisp.Ns.Rt/raw-cons :head hidden)]

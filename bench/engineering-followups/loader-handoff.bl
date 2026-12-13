@@ -1,15 +1,15 @@
 (ns bench.loader-handoff)
 
 (def ^:private probe :Elixir.BeamLisp.LoaderHandoffBench)
-(defn invoke [name & args] (ec.runtime.invoke/apply probe name (to-list args)))
+(defn invoke [name & args] (ec.lang.functions/apply probe name (to-list args)))
 (defn worker [agent callback]
   (invoke :worker_call (fn [delegate] (Agent/get_and_update agent (delegate callback) 2000))))
 (defn sample [action n]
   (let [before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         vm-before (elem (ec.runtime.system/statistics :reductions) 0)
-        started (ec.core.time/monotonic-time :microsecond)]
+        started (ec.lang.time/monotonic-time :microsecond)]
     (doseq [_ (range n)] (assert (= :ok (action))))
-    {:wall-us (- (ec.core.time/monotonic-time :microsecond) started)
+    {:wall-us (- (ec.lang.time/monotonic-time :microsecond) started)
      :caller-reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)
      :vm-reductions (- (elem (ec.runtime.system/statistics :reductions) 0) vm-before)
      :iterations n}))
@@ -44,7 +44,7 @@
                                       :initializer-adapted initializer-adapted :causal causal) 100)))))
       ;; Same synchronous cycle without the cooperative boundary. The short
       ;; test deadline bounds the stall; the production writer deadline is 30s.
-      (let [started (ec.core.time/monotonic-time :microsecond)
+      (let [started (ec.lang.time/monotonic-time :microsecond)
             baseline (invoke :run (fn []
               (try
                 (Agent/get_and_update agent
@@ -56,7 +56,7 @@
                          (= :timeout (elem (elem e 1) 0)))
                   :bounded-timeout
                   (throw (ex-info "Cycle control failed for a reason other than timeout" {:caught e})))))))]
-        (println "HANDOFF_BASELINE" baseline (- (ec.core.time/monotonic-time :microsecond) started))
+        (println "HANDOFF_BASELINE" baseline (- (ec.lang.time/monotonic-time :microsecond) started))
         (assert (= :bounded-timeout baseline)))
       (assert (= :ok (causal)))
       (println "LOADER_HANDOFF_BENCH_OK")

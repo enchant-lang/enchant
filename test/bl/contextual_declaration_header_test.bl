@@ -7,7 +7,7 @@
 (defn- env [] (assoc (BeamLisp.Compiler/new_env "declaration.header") :file "declaration-header.bl"))
 (defn- kind [action] (try (action) nil (catch error (or (:kind (ex-data error)) (:__struct__ error)))))
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.DeclarationHeader." (ec.runtime.system/unique-id (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.DeclarationHeader." (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 
 (deftest compiler-header-projection-is-inert-and-agrees-with-canonical-declaration-metadata
  (ec.runtime.process/clear-local :declaration-header-effect)

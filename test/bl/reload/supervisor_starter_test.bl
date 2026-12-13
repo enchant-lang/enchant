@@ -4,7 +4,7 @@
  (:require [reload.generation :as g] [env] [proc.super :as super]))
 (defn- fixture-observer! []
  (let [module :Elixir.SupervisorObserverFixture]
-  (when-not (ec.runtime.invoke/exported? module :notify 2)
+  (when-not (ec.lang.functions/exported? module :notify 2)
    (Code/compile_string
     "defmodule SupervisorObserverFixture do
       def notify(target, message), do: send(target, message)
@@ -44,11 +44,11 @@
 (defn- replacement [sup before]
  ;; Probe only native OTP child inventory, never replay construction. Repeated
  ;; yield allows OTP to finish its actual restart; timeout is a test failure.
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 5000)]
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 5000)]
   (loop []
    (let [after (child sup)]
     (cond (and after (not= before after)) after
-          (> (ec.core.time/monotonic-time :millisecond) deadline) nil
+          (> (ec.lang.time/monotonic-time :millisecond) deadline) nil
           :else (do (Process/sleep 1) (recur)))))))
 
 (deftest managed-supervisor-owns-its-full-graph-before-initial-children-and-restarts

@@ -17,10 +17,10 @@
 ;; Press `?` for every key.
 (ns enchant-edit
   (:require [clojure.string]
-            [ec.display.session :as live]
-            [ec.display.portable :as portable]
-            [ec.code.editor :as ed]
-            [ec.code.view :as view]))
+            [ui.render.session :as live]
+            [ui.render.portable :as portable]
+            [enchant.editor :as ed]
+            [enchant.editor.view :as view]))
 
 (def sample-path "examples/enchant_edit/pricing.ec")
 
@@ -56,7 +56,7 @@
              (not (:repl-socket opts)) (not (ec.sys/env "ENCHANT_EDIT_CLASSIC"))
              (not (ec.sys/env "ENCHANT_EDIT_LIBRARY"))
              (not (clojure.string/ends-with? path ".org")) (ec.io.fs/exists? path))
-      (do (require 'ec.code.web) (ec.code.web/file! path (:port opts)))
+      (do (require 'enchant.editor.web) (enchant.editor.web/file! path (:port opts)))
       (do (reset! STATE (open-state path))
           (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))))
 

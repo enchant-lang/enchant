@@ -11,12 +11,12 @@
   ;; Common input reading and table clearing are outside both measurements.
   (plan/clear-memo)
   (let [f (if (= variant :parsed) parsed-header loading/header-for)
-        start (ec.core.time/monotonic-time :microsecond)
+        start (ec.lang.time/monotonic-time :microsecond)
         before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         headers (mapv (fn [[n source]] (f n source)) corpus)
         checksum (Base/encode16 (crypto/hash :sha256 (ec.data.bytes/term-encode headers)))]
     {:variant variant :sources (count corpus) :checksum checksum
-     :us (- (ec.core.time/monotonic-time :microsecond) start)
+     :us (- (ec.lang.time/monotonic-time :microsecond) start)
      :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)}))
 
 (let [root (or (System/get_env "KNOWLEDGER_BENCH_ROOT")

@@ -5,7 +5,7 @@
   (:require [vm.repl.surface :as s]
             [harness :as h]
             [harness.repl :as r]
-            [ec.code.smell.advice :as adv]))
+            [ec.dev.source.smell.advice :as adv]))
 
 (defn- arglists [n nm] (str "[" n "/" nm "]"))
 
@@ -32,7 +32,7 @@
 
 (deftest the-shelf-is-aliases-and-refers
   (BeamLisp.Env/in_ns "shelf-probe")
-  (require '[ec.code.smell.advice :as adv2] '[clojure.repl :refer [apropos dir]])
+  (require '[ec.dev.source.smell.advice :as adv2] '[clojure.repl :refer [apropos dir]])
   (let [rows (s/shelf "shelf-probe")
         by (into {} (map (fn [m] [(get m "ns") m]) rows))]
     (BeamLisp.Env/in_ns "repl-surface-test")

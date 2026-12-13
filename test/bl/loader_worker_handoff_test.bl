@@ -2,7 +2,7 @@
  (:require [reload.generation :as g] [reload.execution :as execution]))
 
 (def ^:private probe :Elixir.BeamLisp.LoaderHandoffProbe)
-(defn- call [name & args] (ec.runtime.invoke/apply probe name (to-list args)))
+(defn- call [name & args] (ec.lang.functions/apply probe name (to-list args)))
 (defn- setup []
   (let [dir (Path/join (System/tmp_dir!) (str "loader-handoff-" (ec.runtime.system/unique-id (list :positive))))]
     (File/mkdir_p! dir)

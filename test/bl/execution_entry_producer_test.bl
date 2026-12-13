@@ -13,7 +13,7 @@
        b (clause :choose param nil (anf/remote :erlang :tuple_size (list (anf/var "x"))))
        result (descriptors (list (entry :fixed 1 :choose a) (entry :fixed 1 :choose b)))
        descriptor (first result)]
-  (is (ec.core.type/list? result))
+  (is (ec.lang.types/list? result))
   (is (= 1 (count result)))
   (is (= (tuple :mfa :Elixir.ExecutionProducer.Body :choose 1) (:id descriptor)))
   (is (= (tuple :Elixir.ExecutionProducer.Body (get (hashes) :Elixir.ExecutionProducer.Body))

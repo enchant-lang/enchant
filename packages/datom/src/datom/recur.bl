@@ -583,7 +583,7 @@
 
 (defn- parse-num [k v]
   (try
-    (ec.data.convert/parse-integer v)
+    (ec.data.codec/parse-integer v)
     (catch e
       (refuse (str "RRULE " k " is not an integer: " (pr-str v)) {:part k :value v}))))
 

@@ -56,7 +56,7 @@
                                   [descriptor "wrong" expected schema]
                                   [descriptor expected nil schema]
                                   [(assoc descriptor :foreign true) expected expected schema]
-                                  [descriptor expected expected (ec.core.tuple/replace-at-1 5 schema (list "different"))]]]
+                                  [descriptor expected expected (ec.lang.collections.tuple/replace-at-1 5 schema (list "different"))]]]
    (is (= :source_class_initializer_mismatch
           (reason #(BeamLisp.Env/source_class_replay_identity! d expected md5 schema)))))
   (is (nil? (BeamLisp.Record/info (:name descriptor)))))))

@@ -85,7 +85,7 @@
 (def BUDGET-KEY :__budget_bytes__)
 (def DEFAULT-BUDGET (* 512 1024 1024)) ; 512 MiB of derived columns before eviction
 
-(defn- t2 [a b] (ec.core.tuple/from-list (to-list [a b])))
+(defn- t2 [a b] (ec.lang.collections.tuple/from-list (to-list [a b])))
 (defn- now-tick [] (ec.runtime.system/unique-id (to-list [:monotonic :positive])))
 
 (def OWNER :datom-corpus-cache-owner)
@@ -128,22 +128,22 @@
 
 ;; ── row accessors ─────────────────────────────────────────────────────
 
-(defn- r-key [row] (ec.core.tuple/element-at-1 1 row))
-(defn- r-atime [row] (ec.core.tuple/element-at-1 2 row))
-(defn- r-bytes [row] (ec.core.tuple/element-at-1 3 row))
-(defn- r-disc [row] (ec.core.tuple/element-at-1 4 row))
-(defn- r-rows [row] (ec.core.tuple/element-at-1 5 row))
-(defn- r-packed [row] (ec.core.tuple/element-at-1 6 row))
-(defn- r-resident [row] (ec.core.tuple/element-at-1 7 row))
-(defn- r-n [row] (ec.core.tuple/element-at-1 8 row))
-(defn- r-dim [row] (ec.core.tuple/element-at-1 9 row))
+(defn- r-key [row] (ec.lang.collections.tuple/element-at-1 1 row))
+(defn- r-atime [row] (ec.lang.collections.tuple/element-at-1 2 row))
+(defn- r-bytes [row] (ec.lang.collections.tuple/element-at-1 3 row))
+(defn- r-disc [row] (ec.lang.collections.tuple/element-at-1 4 row))
+(defn- r-rows [row] (ec.lang.collections.tuple/element-at-1 5 row))
+(defn- r-packed [row] (ec.lang.collections.tuple/element-at-1 6 row))
+(defn- r-resident [row] (ec.lang.collections.tuple/element-at-1 7 row))
+(defn- r-n [row] (ec.lang.collections.tuple/element-at-1 8 row))
+(defn- r-dim [row] (ec.lang.collections.tuple/element-at-1 9 row))
 
 (defn- ->row [k atime bytes disc rows packed resident n dim]
-  (ec.core.tuple/from-list (to-list [k atime bytes disc rows packed resident n dim])))
+  (ec.lang.collections.tuple/from-list (to-list [k atime bytes disc rows packed resident n dim])))
 
 ;; ── byte accounting ───────────────────────────────────────────────────
 
-(defn- words-for [dim] (ec.core.number/quot (+ dim 63) 64))
+(defn- words-for [dim] (ec.lang.numbers/quot (+ dim 63) 64))
 
 (defn- corpus-dim [rows]
   ;; Row-only columns can legally mix dimensions. Charge their maximum,
@@ -163,11 +163,11 @@
 
 (defn- current-total []
   (let [hit (ets/lookup TABLE TOTAL-KEY)]
-    (if (empty? hit) 0 (ec.core.tuple/element-at-1 2 (first (to-list hit))))))
+    (if (empty? hit) 0 (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit))))))
 
 (defn- get-budget []
   (let [hit (ets/lookup TABLE BUDGET-KEY)]
-    (if (empty? hit) DEFAULT-BUDGET (ec.core.tuple/element-at-1 2 (first (to-list hit))))))
+    (if (empty? hit) DEFAULT-BUDGET (ec.lang.collections.tuple/element-at-1 2 (first (to-list hit))))))
 
 (defn- projected-rows [guards fields]
   ;; Projection happens inside ETS: neither metadata readers nor a resident

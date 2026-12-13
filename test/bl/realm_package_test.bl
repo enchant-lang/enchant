@@ -18,7 +18,7 @@
  (list 'deftest name
   (list 'BeamLisp.Env/with_env :global
    (list 'fn [] (cons 'do
-    (ec.core.seq/append (list (list 'BeamLisp.Loader/ensure_loaded "application.package")
+    (ec.lang.collections.seq/append (list (list 'BeamLisp.Loader/ensure_loaded "application.package")
                      (list 'BeamLisp.Loader/ensure_loaded "vm.core")) body))))))
 
 (release-test compiler-time-source-drift-is-checked-after-the-shared-pass
@@ -83,7 +83,7 @@
        (is (= value (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "rp.fixture" "answer") (list))))
        (let [module (BeamLisp.Emit/module_for "rp.fixture")
              expected (elem (elem (beam_lib/md5 (File/read! (str output "/ebin/" (Atom/to_string module) ".beam"))) 1) 1)]
-        (is (= expected (ec.runtime.invoke/apply module :module_info (list :md5))))))))
+        (is (= expected (ec.lang.functions/apply module :module_info (list :md5))))))))
      ;; The immutable source copy remains usable without a live project file.
      (File/rm! file)
      (realm-run key-a (fn []
@@ -324,7 +324,7 @@
     ;; executable and certificate stay unchanged; mutable-image coverage above
     ;; still requires invalidation when publication is permitted.
     (do (is (= (elem (elem (beam_lib/md5 (elem original 1)) 1) 1)
-               (ec.runtime.invoke/apply body :module_info (list :md5))))
+               (ec.lang.functions/apply body :module_info (list :md5))))
         (is (= baseline (BeamLisp.AOT/local_package_authority))))))
   (is (= baseline (BeamLisp.AOT/local_package_authority)))))
 

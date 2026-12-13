@@ -50,7 +50,7 @@
      (initialize g)
      (let [[packet opaque] (execution/invoke-instance-entry! g)]
       (is (= 42 (:payload packet)))
-      (is (contains? (:classes g) (ec.core.map/lookup :__struct__ packet)))
+      (is (contains? (:classes g) (ec.lang.collections.map/lookup :__struct__ packet)))
       (is (= :bl_deftype (elem opaque 0)))
       (is (contains? (:classes g) (elem opaque 1)))
       (is (= (tuple 42) (elem opaque 2))))
@@ -74,7 +74,7 @@
    (let [[packet opaque] (execution/invoke-instance-entry! g)]
     (is (= 2 (count (:classes g))))
     (is (= 41 (:payload packet)))
-    (is (contains? (:classes g) (ec.core.map/lookup :__struct__ packet)))
+    (is (contains? (:classes g) (ec.lang.collections.map/lookup :__struct__ packet)))
     (is (= (tuple 42) (elem opaque 2)))
     (is (contains? (:classes g) (elem opaque 1)))))))
 
@@ -82,7 +82,7 @@
  (is (= :unbound-identifier
         (reason #(fixture [["activation" "(ns activation) (defrecord Packet [payload])
                                          (BeamLisp.Env/replay_source_class! {} nil)"]]
-                  "activation" (fn [g prepared verified] (ec.core.condition/error :unexpected-source-admission)))))))
+                  "activation" (fn [g prepared verified] (ec.lang.conditions/error :unexpected-source-admission)))))))
 
 (deftest a-delayed-canonical-consumer-retains-its-nominal-data-and-class-code
  (fixture [["activation" "(ns activation) (defrecord Packet [payload])
@@ -97,7 +97,7 @@
       (reset! held (generation/with! g #(callback/register! closure)))
       (is (= 42 (callback/invoke! @held [2])))
       (is (= :waiting (:status (generation/retire! g))))
-      (is (every? ec.runtime.invoke/loaded? (BeamLisp.Set/to_list (:classes g))))
+      (is (every? ec.lang.functions/loaded? (BeamLisp.Set/to_list (:classes g))))
       (is (= 43 (callback/invoke! @held [3])))
       (callback/unregister! @held)
       (is (= :cancelled (callback/invoke! @held [2])))

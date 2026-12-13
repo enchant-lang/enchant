@@ -185,9 +185,9 @@
 (defn- loopback-ip? [ip]
   (or (= ip (tuple 127 0 0 1))
       (= ip (tuple 0 0 0 0 0 0 0 1))
-      (and (ec.core.type/tuple? ip)
-           (= 4 (ec.core.tuple/size ip))
-           (= 127 (ec.core.tuple/element-at-1 1 ip)))))
+      (and (ec.lang.types/tuple? ip)
+           (= 4 (ec.lang.collections.tuple/size ip))
+           (= 127 (ec.lang.collections.tuple/element-at-1 1 ip)))))
 
 (defn- normalize-identity [raw]
   (when (and (string? raw) (seq (String/trim raw)))
@@ -281,7 +281,7 @@
      acc
      (let [dir (if (empty? rel) root (Path/join root rel))
            res (file/list_dir dir)]
-       (if (not= :ok (ec.core.tuple/element-at-1 1 res))
+       (if (not= :ok (ec.lang.collections.tuple/element-at-1 1 res))
          acc
          (reduce
            (fn [acc entry]
@@ -293,12 +293,12 @@
                  (cond
                    (String/starts_with? name ".") acc
                    (contains? SKIP-DIRS name) acc
-                   (= :ok (ec.core.tuple/element-at-1 1 (File/read_link child-abs))) acc
+                   (= :ok (ec.lang.collections.tuple/element-at-1 1 (File/read_link child-abs))) acc
                    (File/dir? child-abs) (list-source-files root child-rel (inc depth) acc)
                    (source-file? name)
                    (conj acc child-rel)
                    :else acc))))
-           acc (ec.core.tuple/element-at-1 2 res)))))))
+           acc (ec.lang.collections.tuple/element-at-1 2 res)))))))
 
 (defn- safe-read-source [root rel-or-abs]
   (when (and (string? rel-or-abs) (seq rel-or-abs))
@@ -308,7 +308,7 @@
       (when (and ext-ok? (String/starts_with? cand (str root-abs "/"))
                  (loop [p cand]
                    (or (= p root-abs)
-                       (and (not= :ok (ec.core.tuple/element-at-1 1 (File/read_link p)))
+                       (and (not= :ok (ec.lang.collections.tuple/element-at-1 1 (File/read_link p)))
                             (recur (Path/dirname p))))))
         (try
           (let [info (File/stat! cand)]
@@ -936,7 +936,7 @@
                               (catch e {:ok false :error (ex-message e)})))
                 thread-id (get inbox-res :thread)
                 batch-id (or (not-empty thread-id)
-                             (str "pin-" (ec.core.time/system-time :millisecond)))
+                             (str "pin-" (ec.lang.time/system-time :millisecond)))
                 saved-paths (save-screenshots-local! (:project-root cfg) batch-id pins)
                 launch-res (when launch?
                              (try
@@ -1032,10 +1032,10 @@
 (defn- handle-dock-physics-mjs [conn]
   (let [cached @!compiled-dock-js
         js (or cached
-               (let [src (let [p1 (try (BeamLisp.Loader/source_path "ui.patterns.dock") (catch _ nil))]
+               (let [src (let [p1 (try (BeamLisp.Loader/source_path "ui.patterns.navigation.dock") (catch _ nil))]
                            (if (and p1 (File/regular? p1))
                              (File/read! p1)
-                             (web/asset "../packages/ui/src/ui/patterns/dock.bl")))
+                             (web/asset "../packages/ui/src/ui/patterns/navigation/dock.bl")))
                      res (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
                      out (if (:ok res)
                            (:js res)
@@ -1053,10 +1053,10 @@
 (defn- handle-dimension-analyze [conn]
   (let [[body conn] (web/read-body* conn)
         src (if (string? body) body "")
-        t0 (ec.core.time/monotonic-time :microsecond)
+        t0 (ec.lang.time/monotonic-time :microsecond)
         anf-res (try (ec.anf/analyze-source src) (catch e {:ok false :error (str e)}))
         js-res  (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
-        dt-us (- (ec.core.time/monotonic-time :microsecond) t0)]
+        dt-us (- (ec.lang.time/monotonic-time :microsecond) t0)]
     (json-resp conn 200
       {:ok (boolean (:ok anf-res))
        :elapsed_us dt-us
@@ -1124,9 +1124,9 @@
             native-hdrs)
       (let [headers (maps/get :resp_headers conn (list))]
         (some (fn [pair]
-                (when (and (ec.core.type/tuple? pair) (= 2 (ec.core.tuple/size pair)))
-                  (when (= w (String/downcase (str (ec.core.tuple/element-at-1 1 pair))))
-                    (str (ec.core.tuple/element-at-1 2 pair)))))
+                (when (and (ec.lang.types/tuple? pair) (= 2 (ec.lang.collections.tuple/size pair)))
+                  (when (= w (String/downcase (str (ec.lang.collections.tuple/element-at-1 1 pair))))
+                    (str (ec.lang.collections.tuple/element-at-1 2 pair)))))
               headers)))))
 
 (defn- inject-html-body [body]
@@ -1148,7 +1148,7 @@
 (defn inject-response
   "Add the pin script to an eligible HTML response. Plug requires its before-send callback to return the connection."
   [conn]
-  (if-not (ec.core.type/map? conn) conn
+  (if-not (ec.lang.types/map? conn) conn
     (let [status (maps/get :status conn nil)
           ct (or (resp-header-value conn "content-type") "")
           ce (resp-header-value conn "content-encoding")
@@ -1180,7 +1180,7 @@
           (if (:authorized? viewer)
             (let [plug-conn? (= Conn (maps/get :__struct__ conn nil))
                   req-conn (if plug-conn?
-                             (ec.runtime.invoke/apply Conn :register_before_send (list conn inject-response))
+                             (ec.lang.functions/apply Conn :register_before_send (list conn inject-response))
                              conn)]
               (hiccup/with-source-map (and (:source-map? cfg) (:can-view-source? viewer))
                 (fn []

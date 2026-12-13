@@ -6,7 +6,7 @@
 (defn- owned-keys []
  (set (Enum/filter (erlang/get_keys)
         #(or (= :bl_contextual_constructor_sessions %)
-             (and (ec.core.type/tuple? %) (> (ec.core.tuple/size %) 0)
+             (and (ec.lang.types/tuple? %) (> (ec.lang.collections.tuple/size %) 0)
                   (= :contextual-constructor-frame (elem % 0)))))))
 
 (deftest requests-share-fuel-and-release-temporary-ownership

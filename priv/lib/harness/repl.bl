@@ -18,7 +18,7 @@
 ; into `user`; `keep!` keeps its bang because `keep` is core.
 
 (ns harness.repl
-  (:require [harness :as h] [ec.code.smell.advice :as adv]))
+  (:require [harness :as h] [ec.dev.source.smell.advice :as adv]))
 
 (def ^:private origins
   "Where each task was started from in this VM: {id ns}. Not persisted — the
@@ -52,7 +52,7 @@
 
 (defn- next-id []
   (let [ns (keep (fn [sid] (when (starts-with? sid "task-")
-                             (try (ec.data.convert/parse-integer (subs sid 5)) (catch _ nil))))
+                             (try (ec.data.codec/parse-integer (subs sid 5)) (catch _ nil))))
                  (h/sessions))]
     (str "task-" (inc (reduce max 0 ns)))))
 

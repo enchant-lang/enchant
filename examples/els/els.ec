@@ -600,7 +600,7 @@
     :else                    11))
 
 (defn format-time [mtime now-s time-style]
-  (let [[st dt] (ec.core.time/from-unix mtime :second)]
+  (let [[st dt] (ec.lang.time/from-unix mtime :second)]
     (if (not= st :ok)
       "            "
       (let [yr (:year dt)
@@ -1529,7 +1529,7 @@
                :groups (if (and need-ids? (not (:numeric-ids opts)) (or (:show-group opts) json?))
                          (load-id-table "/etc/group")
                          {})
-               :now-s (if long? (ec.core.time/unix-now :second) 0)}
+               :now-s (if long? (ec.lang.time/unix-now :second) 0)}
           paths (:paths opts)
           total-errs
           (cond
@@ -1556,7 +1556,7 @@
                             (recur (inc i)
                                    (conj acc (entry->json-map e ctx (when (:git opts) (load-git-status "."))))
                                    errs))))))]
-              (println (ec.data.json/encode items))
+              (println (ec.data.codec.json/encode items))
               errs)
 
             ;; Tree mode

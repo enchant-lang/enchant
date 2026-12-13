@@ -7,8 +7,8 @@
 (ns vm.wire-test
   (:require [vm.wire :as wire]))
 
-(defn- hex [b] (ec.runtime.invoke/apply :binary :encode_hex (list b)))
-(defn- dup [n c] (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :lists :duplicate (list n c))))
+(defn- hex [b] (ec.lang.functions/apply :binary :encode_hex (list b)))
+(defn- dup [n c] (ec.data.bytes/from-iolist (ec.lang.functions/apply :lists :duplicate (list n c))))
 
 (deftest encoders-are-byte-identical-to-elixir
   (testing "exit + stdout frames match the golden ETF bytes"
@@ -19,18 +19,18 @@
 
 (deftest decode-validates-client-frames
   (testing "a well-formed hello decodes to {:hello …}"
-    (let [hello (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [hello (ec.lang.functions/apply :ec.data.bytes :term-encode
                   (list (tuple :bl 1 :hello {:tree (dup 32 1) :token (dup 32 2)})))
           r (wire/decode hello)]
       (is (some? (:ok r)))
       (is (= :hello (elem (:ok r) 0)))))
   (testing "a hello naming a build carries it through"
-    (let [hello (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [hello (ec.lang.functions/apply :ec.data.bytes :term-encode
                   (list (tuple :bl 1 :hello {:tree (dup 32 1) :token (dup 32 2) :build "3ffa4c3a"})))
           r (wire/decode hello)]
       (is (= "3ffa4c3a" (:build (elem (:ok r) 1))))))
   (testing "a well-formed request decodes with argv + cwd"
-    (let [req (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [req (ec.lang.functions/apply :ec.data.bytes :term-encode
                 (list (tuple :bl 1 :request (dup 16 65)
                              {:argv (list "eval" "(+ 1 2)") :cwd "/tmp"})))
           r (wire/decode req)]
@@ -39,17 +39,17 @@
 
 (deftest decode-rejects-bad-frames
   (testing "a shape outside the schema is rejected, never executed"
-    (is (some? (:error (wire/decode (ec.runtime.invoke/apply :ec.data.bytes :term-encode (list (tuple :not :bl))))))))
+    (is (some? (:error (wire/decode (ec.lang.functions/apply :ec.data.bytes :term-encode (list (tuple :not :bl))))))))
   (testing "a hello with a short tree is malformed"
-    (let [bad (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [bad (ec.lang.functions/apply :ec.data.bytes :term-encode
                 (list (tuple :bl 1 :hello {:tree (dup 8 1) :token (dup 32 2)})))]
       (is (= {:error :malformed} (wire/decode bad)))))
   (testing "a hello whose build is not a binary is malformed"
-    (let [bad (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [bad (ec.lang.functions/apply :ec.data.bytes :term-encode
                 (list (tuple :bl 1 :hello {:tree (dup 32 1) :token (dup 32 2) :build 42})))]
       (is (= {:error :malformed} (wire/decode bad)))))
   (testing "a request with a non-16-byte id is malformed"
-    (let [bad (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [bad (ec.lang.functions/apply :ec.data.bytes :term-encode
                 (list (tuple :bl 1 :request "short" {:argv (list "x") :cwd "/tmp"})))]
       (is (= {:error :malformed} (wire/decode bad))))))
 

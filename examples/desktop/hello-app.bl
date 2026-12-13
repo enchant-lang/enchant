@@ -17,10 +17,10 @@
 ; to the app with zero extra wiring: you write the view, you get the events.
 
 (ns example.desktop.hello-app
-  (:require [ui.desktop :as d]
+  (:require [ui.render.desktop.webview :as d]
             [ui.controls :as ui]
-            [ui.box :as b]
-            [ui.token :as t]))
+            [ui.layout :as b]
+            [ui.design.tokens :as t]))
 
 ;; ── the view: state → loom hiccup ────────────────────────────────────
 

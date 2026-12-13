@@ -171,11 +171,11 @@
 
 (deftest transient-vector-100k-build-timing-and-correctness
   (let [[t-persist v]
-        (ec.runtime.invoke/apply :timer :tc
+        (ec.lang.functions/apply :timer :tc
           (list (fn []
                   (eval-in "(persistent! (reduce (fn [acc i] (conj! acc i)) (transient []) (range 100000)))"))))
         [t-plain pv]
-        (ec.runtime.invoke/apply :timer :tc
+        (ec.lang.functions/apply :timer :tc
           (list (fn []
                   (eval-in "(reduce (fn [acc i] (conj acc i)) [] (range 100000))"))))]
     (println

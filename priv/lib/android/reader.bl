@@ -99,11 +99,11 @@
    search empty and the next one whole)."
   ([label] (click! label 2000))
   ([label ms]
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) ms)]
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) ms)]
      (loop []
        (cond
          (jvm/call (service) :click-text label) true
-         (> (ec.core.time/monotonic-time :millisecond) deadline) false
+         (> (ec.lang.time/monotonic-time :millisecond) deadline) false
          :else (do (Process/sleep 150) (recur)))))))
 
 (defn tap!

@@ -22,13 +22,13 @@
  "A closed raw-value predicate. Never dispatches a user protocol."
  [domain value]
  (case domain
-  :number (ec.core.type/number? value)
-  :integer (ec.core.type/integer? value)
-  :float (ec.core.type/float? value)
-  :binary (ec.core.type/binary? value)
-  :utf8 (and (ec.core.type/binary? value) (String/valid? value))
+  :number (ec.lang.types/number? value)
+  :integer (ec.lang.types/integer? value)
+  :float (ec.lang.types/float? value)
+  :binary (ec.lang.types/binary? value)
+  :utf8 (and (ec.lang.types/binary? value) (String/valid? value))
   :pid (ec.runtime.process/process? value)
-  :list (ec.core.type/list? value)
+  :list (ec.lang.types/list? value)
   :any true
   false))
 (defn covered? [actual required]
@@ -48,7 +48,7 @@
  (if (contains? (:remotes state) module) state
   (let [identity (if (= module :erlang)
                    [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)]
-                   [:beam (ec.runtime.invoke/apply module :module_info (list :md5))])]
+                   [:beam (ec.lang.functions/apply module :module_info (list :md5))])]
    (assoc-in state [:remotes module] identity))))
 (defn- primitive [module function arity]
  ;; Exact MFAs, never a name-only match or an author annotation. Numeric
@@ -112,10 +112,10 @@
       ;; Prefix only bounds the search; actual publication/body membership
       ;; supplies the proof. Unknown native modules decline without scanning
       ;; every namespace merely to rediscover that they are not Source helpers.
-      (when (String/starts_with? (ec.data.convert/atom-to-string module :utf8) "Elixir.BeamLisp.Ns.Fn.")
+      (when (String/starts_with? (ec.data.codec/atom-to-string module :utf8) "Elixir.BeamLisp.Ns.Fn.")
        (first (filter
          (fn [ns]
-          (let [snapshot (publication/snapshot ns (ec.data.convert/atom-to-string function :utf8))]
+          (let [snapshot (publication/snapshot ns (ec.data.codec/atom-to-string function :utf8))]
            (and snapshot (contains? (get-in snapshot [:shim :bodies]) module))))
          (:namespaces state)))))))
 (defn- helper [state namespace name values]
@@ -160,7 +160,7 @@
            signature (primitive module function (:arity site))]
       (if signature (apply-primitive (remote-proof state module) signature values)
        (if-let [home (remote-home state module function)]
-        (helper state home (ec.data.convert/atom-to-string function :utf8) values)
+        (helper state home (ec.data.codec/atom-to-string function :utf8) values)
         (refuse :unknown-input-operation))))
     (= :global (:op target))
      (let [[state namespace name] (provider state target)] (helper state namespace name values))
@@ -203,7 +203,7 @@
    ;; nonexistent erlang:andalso/2 call. A true result with a RAW false else
    ;; requires both test and then. Other branch shapes remain unknown.
    (and (= :if (:op node)) (= :lit (:op (:else node)))
-        (ec.core.compare/equivalent? false (:val (:else node))))
+        (ec.lang.compare/equivalent? false (:val (:else node))))
     (merge-with meet (predicate-facts (:test node))
                      (predicate-facts (:then node)))
    :else {})))
@@ -270,17 +270,17 @@
 (defn bounded-proof! [proof]
  (metadata! (data-view proof)) proof)
 (defn- helper-code-valid? [rows]
- (if (ec.core.compare/equivalent? rows ()) true
-  (let [row (ec.core.seq/first rows) module (ec.core.tuple/element-at-1 1 row) md5 (ec.core.tuple/element-at-1 2 row)]
-   (and (= md5 (ec.runtime.invoke/apply module :module_info (list :md5)))
-        (helper-code-valid? (ec.core.seq/rest rows))))))
+ (if (ec.lang.compare/equivalent? rows ()) true
+  (let [row (ec.lang.collections.seq/first rows) module (ec.lang.collections.tuple/element-at-1 1 row) md5 (ec.lang.collections.tuple/element-at-1 2 row)]
+   (and (= md5 (ec.lang.functions/apply module :module_info (list :md5)))
+        (helper-code-valid? (ec.lang.collections.seq/rest rows))))))
 (defn- remote-code-valid? [rows]
- (if (ec.core.compare/equivalent? rows ()) true
-  (let [row (ec.core.seq/first rows) module (ec.core.tuple/element-at-1 1 row) identity (ec.core.tuple/element-at-1 2 row)
+ (if (ec.lang.compare/equivalent? rows ()) true
+  (let [row (ec.lang.collections.seq/first rows) module (ec.lang.collections.tuple/element-at-1 1 row) identity (ec.lang.collections.tuple/element-at-1 2 row)
         actual (if (= module :erlang)
                  [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)]
-                 [:beam (ec.runtime.invoke/apply module :module_info (list :md5))])]
-   (and (= identity actual) (remote-code-valid? (ec.core.seq/rest rows))))))
+                 [:beam (ec.lang.functions/apply module :module_info (list :md5))])]
+   (and (= identity actual) (remote-code-valid? (ec.lang.collections.seq/rest rows))))))
 (defn valid?
  "Exact epoch/code checks, no IR walk, lazy sequence, Atom or local closure.
   Env epochs cover bindings, negatives, bulk writes and in-flight publication."

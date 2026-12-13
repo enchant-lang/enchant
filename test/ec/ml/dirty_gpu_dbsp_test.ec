@@ -1,6 +1,6 @@
 (ns test.ec.ml.dirty-gpu-dbsp-test
   (:require [ec.compute.gpu.mirror :as gi]
-            [ec.compute.spirv :as spirv]))
+            [ec.compute.backend.spirv :as spirv]))
 
 ;; ============================================================================
 ;; Frontier 12 Production Test: True O(|Delta|) GPU DBSP (`vkCmdDispatchIndirect`)

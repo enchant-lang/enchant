@@ -12,7 +12,7 @@
 
 (defn- tmp-root []
   (str "/tmp/bl-index-test-"
-       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
+       (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
 
 (defn- fresh-owner
   "A private owner for one assertion, for a scratch root with no tree to index
@@ -37,12 +37,12 @@
     (let [o (fresh-owner)
           root (get o :root)]
       (index/run root (fn []
-                        (when (= :undefined (ec.runtime.invoke/apply :ets :whereis (list :vm_index_probe)))
-                          (ec.runtime.invoke/apply :ets :new
+                        (when (= :undefined (ec.lang.functions/apply :ets :whereis (list :vm_index_probe)))
+                          (ec.lang.functions/apply :ets :new
                             (list :vm_index_probe (to-list [:set :public :named_table]))))
                         :ok))
       ;; the calling (test) process has returned from run; the table is the owner's
-      (is (not= :undefined (ec.runtime.invoke/apply :ets :whereis (list :vm_index_probe))))
+      (is (not= :undefined (ec.lang.functions/apply :ets :whereis (list :vm_index_probe))))
       (index/stop-for root))))
 
 (deftest progress-reads-without-a-call
@@ -94,7 +94,7 @@
               (let [row (index/progress root)]
                 (if (or (= :error (:phase row)) (>= n 2400))
                   row
-                  (do (ec.runtime.invoke/apply :timer :sleep (list 25))
+                  (do (ec.lang.functions/apply :timer :sleep (list 25))
                       (recur (inc n))))))]
       (is (= :error (:phase p)) "the failed build is recorded, not swallowed")
       (is (= "code.index/ensure-tree" (:op p)) "the operation is on the frame")

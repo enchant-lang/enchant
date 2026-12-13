@@ -140,6 +140,198 @@ impl Source {
 
 // Each entry has a corresponding provider in the installed library tree.
 fn destination(ns: &str) -> Option<String> {
+    let previous = previous_destination(ns);
+    let current = previous.as_deref().unwrap_or(ns);
+    let target = match current {
+        "ec.api" => "ec.io.api",
+        "ec.api.access" => "ec.io.api.access",
+        "ec.api.broker" => "enchant.broker",
+        "ec.api.calendar" => "ec.io.api.calendar",
+        "ec.api.catalog" => "ec.io.api.catalog",
+        "ec.api.cli" => "enchant.broker.cli",
+        "ec.api.demo" => "enchant.broker.demo",
+        "ec.api.dlp" => "enchant.broker.dlp",
+        "ec.api.events" => "ec.io.api.events",
+        "ec.api.http" => "ec.io.api.http",
+        "ec.api.identity" => "ec.io.api.identity",
+        "ec.api.main" => "enchant.broker.main",
+        "ec.api.policy" => "ec.io.api.policy",
+        "ec.api.relay" => "enchant.broker.relay",
+        "ec.api.settings" => "enchant.broker.settings",
+        "ec.api.station" => "enchant.broker.station",
+        "ec.api.wire" => "enchant.broker.wire",
+        "ec.code" => "ec.dev.source",
+        "ec.code.change" => "ec.dev.source.change",
+        "ec.code.deduce" => "ec.dev.source.deduce",
+        "ec.code.desk" => "enchant.editor.desk",
+        "ec.code.edit" => "ec.dev.source.edit",
+        "ec.code.editor" => "enchant.editor",
+        "ec.code.experiment" => "enchant.editor.experiment",
+        "ec.code.flow" => "ec.dev.source.flow",
+        "ec.code.harness" => "ec.dev.tools.mcp.notebook",
+        "ec.code.history" => "ec.dev.source.history",
+        "ec.code.lessons" => "enchant.editor.lessons",
+        "ec.code.logic.evidence" => "ec.dev.source.logic.evidence",
+        "ec.code.logic.version-space" => "ec.dev.source.logic.version-space",
+        "ec.code.notebook" => "enchant.notebook",
+        "ec.code.ops" => "ec.dev.source.ops",
+        "ec.code.org" => "ec.dev.source.org",
+        "ec.code.parts" => "enchant.editor.parts",
+        "ec.code.rehearsal" => "enchant.editor.rehearsal",
+        "ec.code.selection" => "ec.dev.source.selection",
+        "ec.code.smell" => "ec.dev.source.smell",
+        "ec.code.smell.advice" => "ec.dev.source.smell.advice",
+        "ec.code.surface" => "enchant.editor.surface",
+        "ec.code.syntax" => "ec.dev.source.syntax",
+        "ec.code.transaction" => "ec.dev.source.transaction",
+        "ec.code.verify" => "ec.dev.check.verify",
+        "ec.code.verify.incremental" => "ec.dev.check.verify.incremental",
+        "ec.code.verify.rules" => "ec.dev.check.verify.rules",
+        "ec.code.verify.solver" => "ec.dev.check.verify.solver",
+        "ec.code.view" => "enchant.editor.view",
+        "ec.code.views" => "enchant.editor.views",
+        "ec.code.web" => "enchant.editor.web",
+        "ec.code.witness" => "enchant.notebook.witness",
+        "ec.code.workspace" => "enchant.workspace",
+        "ec.compat.runner" => "ec.runtime.internal.compat.runner",
+        "ec.compute.npu.place" => "ec.compute.backend.npu.place",
+        "ec.compute.onnx" => "ec.compute.ml.onnx",
+        "ec.compute.spirv" => "ec.compute.backend.spirv",
+        "ec.compute.spirv.asm" => "ec.compute.backend.spirv.asm",
+        "ec.compute.spirv.compile" => "ec.compute.backend.spirv.compile",
+        "ec.compute.spirv.gemm" => "ec.compute.backend.spirv.gemm",
+        "ec.compute.spirv.nn" => "ec.compute.backend.spirv.nn",
+        "ec.concurrent.actor" => "ec.runtime.concurrent.actor",
+        "ec.concurrent.choreography" => "ec.runtime.concurrent.choreography",
+        "ec.concurrent.cluster" => "ec.runtime.cluster",
+        "ec.concurrent.cluster.gpu" => "ec.runtime.cluster.gpu",
+        "ec.concurrent.cluster.recovery" => "ec.runtime.cluster.recovery",
+        "ec.concurrent.cluster.routing" => "ec.runtime.cluster.routing",
+        "ec.concurrent.cluster.sync" => "ec.runtime.cluster.sync",
+        "ec.concurrent.cluster.trace" => "ec.runtime.cluster.trace",
+        "ec.concurrent.distribution" => "ec.runtime.concurrent.distribution",
+        "ec.core" => "ec.lang",
+        "ec.core.compare" => "ec.lang.compare",
+        "ec.core.condition" => "ec.lang.conditions",
+        "ec.core.map" => "ec.lang.collections.map",
+        "ec.core.number" => "ec.lang.numbers",
+        "ec.core.seq" => "ec.lang.collections.seq",
+        "ec.core.time" => "ec.lang.time",
+        "ec.core.tuple" => "ec.lang.collections.tuple",
+        "ec.core.type" => "ec.lang.types",
+        "ec.data.convert" => "ec.data.codec",
+        "ec.data.json" => "ec.data.codec.json",
+        "ec.datom" => "datom.wal",
+        "ec.destructure" => "ec.lang.destructure",
+        "ec.dev.agent" => "ec.dev.tools.agent",
+        "ec.dev.benchmark" => "ec.dev.check.benchmark",
+        "ec.dev.cli" => "ec.dev.tools.cli",
+        "ec.dev.cli.entry" => "ec.dev.tools.cli.entry",
+        "ec.dev.harness" => "ec.dev.tools.agent.harness",
+        "ec.dev.mcp.instructions" => "ec.dev.tools.mcp.instructions",
+        "ec.dev.mcp.server" => "ec.dev.tools.mcp.server",
+        "ec.dev.nix" => "ec.dev.build.nix",
+        "ec.dev.project.tasks" => "ec.dev.build.tasks",
+        "ec.dev.realm.host" => "ec.dev.live.realm.host",
+        "ec.dev.realm.policy" => "ec.dev.live.realm.policy",
+        "ec.dev.realm.revision" => "ec.dev.live.realm.revision",
+        "ec.dev.repl" => "ec.dev.live.repl",
+        "ec.dev.repl.core" => "ec.dev.live.repl.core",
+        "ec.dev.repl.debugger" => "ec.dev.live.repl.debugger",
+        "ec.dev.repl.inspector" => "ec.dev.live.repl.inspector",
+        "ec.dev.repl.reload" => "ec.dev.live.repl.reload",
+        "ec.dev.repl.remote" => "ec.dev.live.repl.remote",
+        "ec.dev.repl.terminal" => "ec.dev.live.repl.terminal",
+        "ec.dev.replay" => "ec.dev.check.replay",
+        "ec.dev.simulation" => "ec.dev.check.simulation",
+        "ec.dev.test" => "ec.dev.check.test",
+        "ec.dev.watch" => "ec.dev.build.watch",
+        "ec.dev.workspace" => "ec.dev.live.workspace",
+        "ec.display" => "ui.render",
+        "ec.display.android" => "ui.render.android",
+        "ec.display.browser" => "ui.render.web.browser",
+        "ec.display.client" => "ui.internal.client",
+        "ec.display.desktop" => "ui.render.desktop",
+        "ec.display.desktop.wayland" => "ui.render.desktop.wayland",
+        "ec.display.diff" => "ui.render.engine.diff",
+        "ec.display.dom" => "ui.render.web.dom",
+        "ec.display.editor" => "enchant.editor.input",
+        "ec.display.gpu-dom" => "ui.render.web.gpu.dom",
+        "ec.display.gpu-gui" => "ui.render.desktop.gpu",
+        "ec.display.gpu-shader" => "ui.render.engine.shader",
+        "ec.display.keyboard" => "ui.render.input",
+        "ec.display.layout" => "ui.render.engine.layout",
+        "ec.display.live-compat" => "ui.internal.compat",
+        "ec.display.motifs" => "ui.patterns.keyboard",
+        "ec.display.oracle" => "ui.catalog.audit",
+        "ec.display.org" => "enchant.editor.org",
+        "ec.display.parts" => "ui.components.portable",
+        "ec.display.portable" => "ui.render.portable",
+        "ec.display.projection" => "ui.render.engine.projection",
+        "ec.display.region" => "ui.render.engine.region",
+        "ec.display.repl-client" => "ui.internal.repl",
+        "ec.display.router" => "ui.render.routing",
+        "ec.display.scene" => "ui.render.engine.scene",
+        "ec.display.session" => "ui.render.session",
+        "ec.display.terminal" => "ui.render.terminal",
+        "ec.display.terminal.dashboard" => "enchant.dashboard.terminal",
+        "ec.display.theme" => "ui.theme",
+        "ec.display.train-board" => "enchant.dashboard.training",
+        "ec.display.web" => "ui.render.web",
+        "ec.display.web.gpu" => "ui.render.web.gpu",
+        "ec.display.web.reactive" => "ui.render.web.reactive",
+        "ec.io.net.websockets" => "ec.io.net.websocket",
+        "ec.io.ssh" => "ec.io.net.ssh",
+        "ec.lazy" => "ec.lang.lazy",
+        "ec.multi" => "ec.lang.dispatch",
+        "ec.runtime.invoke" => "ec.lang.functions",
+        "ec.surface" => "ui.render.engine.surface",
+        "ec.surface.motif" => "ui.render.engine.surface.motif",
+        "ec.surface.targets" => "ui.render.engine.surface.targets",
+        "ui.box" => "ui.layout",
+        "ui.components.notebook" => "enchant.notebook.components",
+        "ui.core" => "ui.catalog",
+        "ui.desktop" => "ui.render.desktop.webview",
+        "ui.edit" => "ui.forms.edit",
+        "ui.fact" => "ui.behavior.state",
+        "ui.fold" => "ui.behavior.interaction",
+        "ui.fold.host" => "ui.behavior.interaction.host",
+        "ui.form" => "ui.forms",
+        "ui.gl" => "ui.render.engine.gl",
+        "ui.live" => "ui.internal.live",
+        "ui.look" => "ui.design.styles",
+        "ui.material" => "ui.design.styles.material",
+        "ui.motion" => "ui.design.motion",
+        "ui.paint" => "ui.design.color",
+        "ui.patterns.beat" => "ui.patterns.activity.beat",
+        "ui.patterns.browse" => "ui.patterns.navigation.browse",
+        "ui.patterns.carry" => "ui.patterns.drag",
+        "ui.patterns.carry.match" => "ui.patterns.drag.match",
+        "ui.patterns.command" => "ui.patterns.navigation.command",
+        "ui.patterns.connections" => "enchant.connections",
+        "ui.patterns.dock" => "ui.patterns.navigation.dock",
+        "ui.patterns.editor" => "enchant.editor.patterns",
+        "ui.patterns.entry" => "ui.patterns.input",
+        "ui.patterns.entry.read" => "ui.patterns.input.read",
+        "ui.patterns.experiment" => "enchant.experiment",
+        "ui.patterns.notebook" => "enchant.notebook.patterns",
+        "ui.patterns.review" => "enchant.review",
+        "ui.patterns.time" => "ui.patterns.activity",
+        "ui.patterns.workspace" => "enchant.workspace.patterns",
+        "ui.presence" => "ui.patterns.collaboration",
+        "ui.shape" => "ui.internal.projection",
+        "ui.space" => "ui.layout.space",
+        "ui.surface" => "ui.internal.host",
+        "ui.systems" => "ui.design.systems",
+        "ui.token" => "ui.design.tokens",
+        "ui.tone" => "ui.design.color.tone",
+        "ui.transform" => "ui.internal.transform",
+        _ => return previous,
+    };
+    Some(target.to_owned())
+}
+
+fn previous_destination(ns: &str) -> Option<String> {
     Some(
         match ns {
             "ec.fs" => "ec.io.fs",
@@ -261,77 +453,77 @@ fn destination(ns: &str) -> Option<String> {
 /// element indices are one-based and map lookup takes the key first.
 fn native_operation(name: &str) -> Option<&'static str> {
     Some(match name {
-        "and" => "ec.core.compare/and",
-        "setelement" => "ec.core.tuple/replace-at-1",
-        "make_tuple" => "ec.core.tuple/filled",
-        "module_loaded" => "ec.runtime.invoke/loaded?",
-        "make_fun" => "ec.runtime.invoke/capture",
+        "and" => "ec.lang.compare/and",
+        "setelement" => "ec.lang.collections.tuple/replace-at-1",
+        "make_tuple" => "ec.lang.collections.tuple/filled",
+        "module_loaded" => "ec.lang.functions/loaded?",
+        "make_fun" => "ec.lang.functions/capture",
         "processes" => "ec.runtime.process/list-active",
         "unregister" => "ec.runtime.process/unregister",
         "pid_to_list" | "ref_to_list" => "ec.runtime.process/id-chars",
         "group_leader" => "ec.runtime.process/io-leader",
         "port_info" => "ec.runtime.process/port-info",
-        "localtime" => "ec.core.time/local-now",
+        "localtime" => "ec.lang.time/local-now",
         "statistics" => "ec.runtime.system/statistics",
         "read_timer" => "ec.runtime.timer/remaining",
-        "hd" => "ec.core.seq/first",
-        "tl" => "ec.core.seq/rest",
-        "length" => "ec.core.seq/count",
-        "++" => "ec.core.seq/append",
-        "+" => "ec.core.number/+",
-        "-" => "ec.core.number/-",
-        "/" => "ec.core.number//",
-        "*" => "ec.core.number/*",
-        "div" => "ec.core.number/quot",
-        "rem" => "ec.core.number/rem",
-        "float" => "ec.core.number/float",
-        "trunc" => "ec.core.number/truncate",
-        "round" => "ec.core.number/round",
-        "abs" => "ec.core.number/abs",
-        "min" => "ec.core.number/min",
-        "max" => "ec.core.number/max",
-        "ceil" => "ec.core.number/ceil",
-        "floor" => "ec.core.number/floor",
-        "band" => "ec.core.number/bit-and",
-        "bor" => "ec.core.number/bit-or",
-        "bxor" => "ec.core.number/bit-xor",
-        "bnot" => "ec.core.number/bit-not",
-        "bsl" => "ec.core.number/shift-left",
-        "bsr" => "ec.core.number/shift-right",
-        "<" => "ec.core.compare/<",
-        ">" => "ec.core.compare/>",
-        "=<" => "ec.core.compare/<=",
-        ">=" => "ec.core.compare/>=",
-        "==" => "ec.core.compare/equivalent?",
-        "/=" => "ec.core.compare/not-equivalent?",
-        "not" => "ec.core.compare/not",
-        "=:=" => "ec.core.compare/=",
-        "=/=" => "ec.core.compare/not=",
-        "is_integer" => "ec.core.type/integer?",
-        "is_float" => "ec.core.type/float?",
-        "is_number" => "ec.core.type/number?",
-        "is_function" => "ec.core.type/fn?",
-        "is_list" => "ec.core.type/list?",
-        "is_binary" => "ec.core.type/binary?",
-        "is_bitstring" => "ec.core.type/binary?",
-        "is_boolean" => "ec.core.type/boolean?",
-        "is_tuple" => "ec.core.type/tuple?",
-        "is_atom" => "ec.core.type/atom?",
-        "is_map" => "ec.core.type/map?",
-        "is_port" => "ec.core.type/port?",
-        "element" => "ec.core.tuple/element-at-1",
-        "tuple_size" => "ec.core.tuple/size",
-        "list_to_tuple" => "ec.core.tuple/from-list",
-        "tuple_to_list" => "ec.core.tuple/to-list",
-        "is_map_key" => "ec.core.map/has-key?",
-        "map_get" => "ec.core.map/lookup",
-        "map_size" => "ec.core.map/size",
-        "error" => "ec.core.condition/error",
-        "throw" => "ec.core.condition/throw",
-        "raise" => "ec.core.condition/raise",
-        "apply" => "ec.runtime.invoke/apply",
-        "function_exported" => "ec.runtime.invoke/exported?",
-        "fun_info" => "ec.runtime.invoke/function-info",
+        "hd" => "ec.lang.collections.seq/first",
+        "tl" => "ec.lang.collections.seq/rest",
+        "length" => "ec.lang.collections.seq/count",
+        "++" => "ec.lang.collections.seq/append",
+        "+" => "ec.lang.numbers/+",
+        "-" => "ec.lang.numbers/-",
+        "/" => "ec.lang.numbers//",
+        "*" => "ec.lang.numbers/*",
+        "div" => "ec.lang.numbers/quot",
+        "rem" => "ec.lang.numbers/rem",
+        "float" => "ec.lang.numbers/float",
+        "trunc" => "ec.lang.numbers/truncate",
+        "round" => "ec.lang.numbers/round",
+        "abs" => "ec.lang.numbers/abs",
+        "min" => "ec.lang.numbers/min",
+        "max" => "ec.lang.numbers/max",
+        "ceil" => "ec.lang.numbers/ceil",
+        "floor" => "ec.lang.numbers/floor",
+        "band" => "ec.lang.numbers/bit-and",
+        "bor" => "ec.lang.numbers/bit-or",
+        "bxor" => "ec.lang.numbers/bit-xor",
+        "bnot" => "ec.lang.numbers/bit-not",
+        "bsl" => "ec.lang.numbers/shift-left",
+        "bsr" => "ec.lang.numbers/shift-right",
+        "<" => "ec.lang.compare/<",
+        ">" => "ec.lang.compare/>",
+        "=<" => "ec.lang.compare/<=",
+        ">=" => "ec.lang.compare/>=",
+        "==" => "ec.lang.compare/equivalent?",
+        "/=" => "ec.lang.compare/not-equivalent?",
+        "not" => "ec.lang.compare/not",
+        "=:=" => "ec.lang.compare/=",
+        "=/=" => "ec.lang.compare/not=",
+        "is_integer" => "ec.lang.types/integer?",
+        "is_float" => "ec.lang.types/float?",
+        "is_number" => "ec.lang.types/number?",
+        "is_function" => "ec.lang.types/fn?",
+        "is_list" => "ec.lang.types/list?",
+        "is_binary" => "ec.lang.types/binary?",
+        "is_bitstring" => "ec.lang.types/binary?",
+        "is_boolean" => "ec.lang.types/boolean?",
+        "is_tuple" => "ec.lang.types/tuple?",
+        "is_atom" => "ec.lang.types/atom?",
+        "is_map" => "ec.lang.types/map?",
+        "is_port" => "ec.lang.types/port?",
+        "element" => "ec.lang.collections.tuple/element-at-1",
+        "tuple_size" => "ec.lang.collections.tuple/size",
+        "list_to_tuple" => "ec.lang.collections.tuple/from-list",
+        "tuple_to_list" => "ec.lang.collections.tuple/to-list",
+        "is_map_key" => "ec.lang.collections.map/has-key?",
+        "map_get" => "ec.lang.collections.map/lookup",
+        "map_size" => "ec.lang.collections.map/size",
+        "error" => "ec.lang.conditions/error",
+        "throw" => "ec.lang.conditions/throw",
+        "raise" => "ec.lang.conditions/raise",
+        "apply" => "ec.lang.functions/apply",
+        "function_exported" => "ec.lang.functions/exported?",
+        "fun_info" => "ec.lang.functions/function-info",
         "self" => "ec.runtime.process/self",
         "link" => "ec.runtime.process/link",
         "unlink" => "ec.runtime.process/unlink",
@@ -367,10 +559,10 @@ fn native_operation(name: &str) -> Option<&'static str> {
         "garbage_collect" => "ec.runtime.system/collect",
         "yield" => "ec.runtime.system/yield",
         "unique_integer" => "ec.runtime.system/unique-id",
-        "monotonic_time" => "ec.core.time/monotonic-time",
-        "system_time" => "ec.core.time/system-time",
-        "os_time" => "ec.core.time/system-time",
-        "universaltime" => "ec.core.time/utc-now",
+        "monotonic_time" => "ec.lang.time/monotonic-time",
+        "system_time" => "ec.lang.time/system-time",
+        "os_time" => "ec.lang.time/system-time",
+        "universaltime" => "ec.lang.time/utc-now",
         "byte_size" => "ec.str/byte-size",
         "binary_part" => "ec.str/binary-part",
         "binary_to_float" => "ec.str/parse-float",
@@ -380,14 +572,14 @@ fn native_operation(name: &str) -> Option<&'static str> {
         "term_to_binary" => "ec.data.bytes/term-encode",
         "binary_to_term" => "ec.data.bytes/term-decode",
         "external_size" => "ec.data.bytes/encoded-size",
-        "binary_to_integer" => "ec.data.convert/parse-integer",
-        "list_to_integer" => "ec.data.convert/digits-to-integer",
-        "integer_to_binary" => "ec.data.convert/format-integer",
-        "float_to_binary" => "ec.data.convert/format-float",
-        "atom_to_binary" => "ec.data.convert/atom-to-string",
-        "atom_to_list" => "ec.data.convert/atom-to-list",
-        "binary_to_atom" => "ec.data.convert/string-to-atom",
-        "binary_to_existing_atom" => "ec.data.convert/string-to-existing-atom",
+        "binary_to_integer" => "ec.data.codec/parse-integer",
+        "list_to_integer" => "ec.data.codec/digits-to-integer",
+        "integer_to_binary" => "ec.data.codec/format-integer",
+        "float_to_binary" => "ec.data.codec/format-float",
+        "atom_to_binary" => "ec.data.codec/atom-to-string",
+        "atom_to_list" => "ec.data.codec/atom-to-list",
+        "binary_to_atom" => "ec.data.codec/string-to-atom",
+        "binary_to_existing_atom" => "ec.data.codec/string-to-existing-atom",
         "phash2" => "ec.io.crypto/term-hash",
         _ => return None,
     })
@@ -418,13 +610,13 @@ fn workbench_target(name: &str) -> Result<&'static str, String> {
         | "list-restarts"
         | "with-condition-handler"
         | "with-restarts"
-        | "signal-condition" => "ec.core.condition",
-        "bench-iters" => "ec.dev.benchmark",
+        | "signal-condition" => "ec.lang.conditions",
+        "bench-iters" => "ec.dev.check.benchmark",
         "dbsp-patch" => "ec.data.views",
         "begin-tx" | "stage-write" | "verify-tx" | "recover-tx!" | "commit-tx!"
-        | "rollback-tx!" => "ec.code.transaction",
+        | "rollback-tx!" => "ec.dev.source.transaction",
         "clear-examples!" | "register-example!" | "defexample" | "run-examples!" | "assert-eq!"
-        | "*examples*" => "ec.dev.test",
+        | "*examples*" => "ec.dev.check.test",
         _ => return Err(format!("unresolved workbench member {name}")),
     })
 }
@@ -443,7 +635,7 @@ impl Scope {
     fn finish(&mut self, edits: &mut Edits) {
         for (alias, (span, mut targets)) in std::mem::take(&mut self.split) {
             if targets.is_empty() {
-                targets.insert("ec.dev.test");
+                targets.insert("ec.dev.check.test");
             }
             let quoted = self.quoted.remove(&alias);
             edits.insert(
@@ -573,7 +765,7 @@ impl Source {
             // These keywords identify a callable only in the three-argument
             // dispatch form. Leave arbitrary data and dynamic targets untouched.
             if xs.len() == 4
-                && (head == "ec.runtime.invoke/apply"
+                && (matches!(head, "ec.runtime.invoke/apply" | "ec.lang.functions/apply")
                     || (head == "erlang/apply"
                         && !scope.local_host
                         && !scope.aliases.contains_key("erlang")))
@@ -592,7 +784,7 @@ impl Source {
             if xs.len() == 4
                 && (matches!(
                     head,
-                    "ec.runtime.invoke/apply" | "ec.runtime.invoke/exported?"
+                    "ec.runtime.invoke/apply" | "ec.runtime.invoke/exported?" | "ec.lang.functions/apply" | "ec.lang.functions/exported?"
                 ) || (matches!(head, "erlang/apply" | "erlang/function_exported")
                     && !scope.local_host
                     && !scope.aliases.contains_key("erlang")))
@@ -636,6 +828,7 @@ impl Source {
                                     | "ec.live-dom"
                                     | "ec.ui.web.reactive"
                                     | "ec.display.web.reactive"
+                                    | "ui.render.web.reactive"
                                     | "ec.dbsp"
                                     | "ec.dbsp-graph"
                                     | "ec.data.views"
@@ -812,24 +1005,24 @@ mod tests {
     fn migrate_native_calls_preserving_data_and_aliases() {
         assert_eq!(
             upgrade("(erlang/element 1 (erlang/list_to_tuple xs))"),
-            "(ec.core.tuple/element-at-1 1 (ec.core.tuple/from-list xs))"
+            "(ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/from-list xs))"
         );
         assert_eq!(
             upgrade("(erlang/map_get k m) (erlang/apply m f args)"),
-            "(ec.core.map/lookup k m) (ec.runtime.invoke/apply m f args)"
+            "(ec.lang.collections.map/lookup k m) (ec.lang.functions/apply m f args)"
         );
         let data = r#"(ns app (:require [my.module :as erlang])) (erlang/self) 'erlang/send "erlang/get" :erlang/self"#;
         assert_eq!(upgrade(data), data);
         assert_eq!(
             upgrade("(defmacro m [a] `(erlang/hd ~a))"),
-            "(defmacro m [a] `(ec.core.seq/first ~a))"
+            "(defmacro m [a] `(ec.lang.collections.seq/first ~a))"
         );
     }
     #[test]
     fn migrate_literal_dispatch_only() {
         assert_eq!(
             upgrade("(erlang/apply :erlang :iolist_to_binary (list xs))"),
-            "(ec.runtime.invoke/apply :ec.data.bytes :from-iolist (list xs))"
+            "(ec.lang.functions/apply :ec.data.bytes :from-iolist (list xs))"
         );
         let data = "[:erlang :hd] '(erlang/apply :erlang :hd xs) (other/apply :erlang :hd xs)";
         assert_eq!(upgrade(data), data);
@@ -838,7 +1031,7 @@ mod tests {
     fn preserve_literate_bytes() {
         let old="旅😀 (ec.actor/call x)\r\n#+begin_src enchant\r\n(ns x (:require [deodorant :as d])) ; æ\r\n(d/deodorize x)\r\n#+end_src\r\n";
         let expected = old
-            .replace("[deodorant", "[ec.code.smell")
+            .replace("[deodorant", "[ec.dev.source.smell")
             .replace("d/deodorize", "d/fix");
         assert_eq!(
             transform(Path::new("x.ec.org"), old, true).unwrap(),
@@ -856,12 +1049,12 @@ mod tests {
     }
     #[test]
     fn merge_aliases() {
-        assert_eq!(upgrade("(ns a (:require [ec.live-dom :as page] [ec.ui.live-dom :as ui])) (ui/stop! (page/mount-app! x))"),"(ns a (:require [ec.display.web.reactive :as page])) (page/stop! (page/mount! x))");
+        assert_eq!(upgrade("(ns a (:require [ec.live-dom :as page] [ec.ui.live-dom :as ui])) (ui/stop! (page/mount-app! x))"),"(ns a (:require [ui.render.web.reactive :as page])) (page/stop! (page/mount! x))");
     }
     #[test]
     fn split_quote() {
         for expr in ["'[ec.workbench :as wb]", "(quote [ec.workbench :as wb])"] {
-            assert_eq!(upgrade(&format!("(require {expr}) (wb/bench-iters x) (wb/assert-eq! x x x)")),"(require '[ec.dev.benchmark] '[ec.dev.test]) (ec.dev.benchmark/bench-iters x) (ec.dev.test/assert-eq! x x x)");
+            assert_eq!(upgrade(&format!("(require {expr}) (wb/bench-iters x) (wb/assert-eq! x x x)")),"(require '[ec.dev.check.benchmark] '[ec.dev.check.test]) (ec.dev.check.benchmark/bench-iters x) (ec.dev.check.test/assert-eq! x x x)");
         }
     }
     #[test]
@@ -877,8 +1070,8 @@ mod tests {
 
     #[test]
     fn consolidate_ui() {
-        let before = "(ns a (:require [ui.part :as p] [ui.parts.notebook :as n] [ui.kit :as k] [ui.controls :as c])) (k/button (c/button)) (ui.parts/table x) (loom.kit/badge x) (ec.runtime.invoke/apply :ui.kit :field xs)";
-        let after = "(ns a (:require [ui.core :as p] [ui.components.notebook :as n] [ui.controls :as k])) (k/styled-button (k/button)) (ui.components/table x) (ui.controls/styled-badge x) (ec.runtime.invoke/apply :ui.controls :styled-field xs)";
+        let before = "(ns a (:require [ui.part :as p] [ui.parts.notebook :as n] [ui.kit :as k] [ui.controls :as c])) (k/button (c/button)) (ui.parts/table x) (loom.kit/badge x) (ec.lang.functions/apply :ui.kit :field xs)";
+        let after = "(ns a (:require [ui.catalog :as p] [enchant.notebook.components :as n] [ui.controls :as k])) (k/styled-button (k/button)) (ui.components/table x) (ui.controls/styled-badge x) (ec.lang.functions/apply :ui.controls :styled-field xs)";
         assert_eq!(upgrade(before), after);
         assert_eq!(upgrade(after), after);
         assert!(transform(
@@ -892,7 +1085,7 @@ mod tests {
     #[test]
     fn patterns_migrate_in_one_pass() {
         let input = "(ns example (:require [loom.motif :as m] [ui.motif.entry.read :as r])) (ui.motif/keyed x) (loom.motif.browse/peek x) (ui.motifs/other x) 'ui.motif";
-        let expected = "(ns example (:require [ui.patterns :as m] [ui.patterns.entry.read :as r])) (ui.patterns/keyed x) (ui.patterns.browse/peek x) (ui.motifs/other x) 'ui.motif";
+        let expected = "(ns example (:require [ui.patterns :as m] [ui.patterns.input.read :as r])) (ui.patterns/keyed x) (ui.patterns.navigation.browse/peek x) (ui.motifs/other x) 'ui.motif";
         assert_eq!(upgrade(input), expected);
         assert_eq!(upgrade(expected), expected);
     }
@@ -900,12 +1093,12 @@ mod tests {
     #[test]
     fn ui_and_display_names_are_distinct() {
         let input = "(ns demo (:require [loom.ui :as ui] [ec.ui.gui :as gui] [loom.kit :as kit] [onnx :as ml])) (ui/button (gui/run (ec.ui.layout/size))) (kit/button x) (loom.paint/color) (ec.ui/start!) (onnx/backend) 'loom.kit";
-        let expected = "(ns demo (:require [ui.controls :as ui] [ec.display.desktop :as gui] [ec.compute.onnx :as ml])) (ui/button (gui/run (ec.display.layout/size))) (ui/styled-button x) (ui.paint/color) (ec.display/start!) (ec.compute.onnx/backend) 'loom.kit";
+        let expected = "(ns demo (:require [ui.controls :as ui] [ui.render.desktop :as gui] [ec.compute.ml.onnx :as ml])) (ui/button (gui/run (ui.render.engine.layout/size))) (ui/styled-button x) (ui.design.color/color) (ui.render/start!) (ec.compute.ml.onnx/backend) 'loom.kit";
         assert_eq!(upgrade(input), expected);
         assert_eq!(upgrade(expected), expected);
         assert_eq!(
-            upgrade("(require '[ec.ui :as app]) (ec.runtime.invoke/apply :loom.parts :row xs)"),
-            "(require '[ec.display :as app]) (ec.runtime.invoke/apply :ui.components :row xs)"
+            upgrade("(require '[ec.ui :as app]) (ec.lang.functions/apply :loom.parts :row xs)"),
+            "(require '[ui.render :as app]) (ec.lang.functions/apply :ui.components :row xs)"
         );
     }
 }

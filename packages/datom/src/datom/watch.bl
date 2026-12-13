@@ -404,7 +404,7 @@
  ([watch-ref] (unwatch watch-ref 5000))
  ([watch-ref timeout-ms]
   (when-not (and (ec.runtime.process/process? watch-ref) (= (ec.runtime.system/node watch-ref) (ec.runtime.system/node))
-                (ec.core.type/integer? timeout-ms) (<= 0 timeout-ms 60000))
+                (ec.lang.types/integer? timeout-ms) (<= 0 timeout-ms 60000))
    (throw (ex-info "Invalid watch drain request" {:kind :invalid-watch-drain})))
   (if (= watch-ref (ec.runtime.process/self))
    (do (ec.runtime.process/send watch-ref [:datom/watch-stop]) :stopping)

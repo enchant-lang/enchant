@@ -93,7 +93,7 @@
                         predicted (contract/admit? c :call [:take n] balance)
                         actual (try
                                  (Process/put :contract-observer (ec.runtime.process/self))
-                                 (let [result (ec.runtime.invoke/apply guarded :handle_call (list [:take n] nil balance))]
+                                 (let [result (ec.lang.functions/apply guarded :handle_call (list [:take n] nil balance))]
                                   {:accepted true :balance (elem result 2)})
                                  (catch _ {:accepted false :balance balance})
                                  (finally (Process/delete :contract-observer)))

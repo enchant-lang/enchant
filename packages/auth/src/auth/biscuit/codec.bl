@@ -53,8 +53,8 @@
          shift 0
          acc 0]
     (let [byte (binary/at bin p)
-          acc' (ec.core.number/bit-or acc (ec.core.number/shift-left (ec.core.number/bit-and byte 127) shift))]
-      (if (= 0 (ec.core.number/bit-and byte 128))
+          acc' (ec.lang.numbers/bit-or acc (ec.lang.numbers/shift-left (ec.lang.numbers/bit-and byte 127) shift))]
+      (if (= 0 (ec.lang.numbers/bit-and byte 128))
         [acc' (+ p 1)]
         (recur (+ p 1) (+ shift 7) acc')))))
 
@@ -68,7 +68,7 @@
   (let [pair (read-varint bin pos)
         tag (first pair)
         next (second pair)]
-    [(ec.core.number/shift-right tag 3) (ec.core.number/bit-and tag 7) next]))
+    [(ec.lang.numbers/shift-right tag 3) (ec.lang.numbers/bit-and tag 7) next]))
 
 (defn- read-len-delimited
   "Read a length-delimited field's bytes. Returns `[bytes next-pos]`.
@@ -227,13 +227,13 @@
              acc []]
         (if (< v 128)
           (conj acc v)
-          (recur (ec.core.number/shift-right v 7)
-                 (conj acc (ec.core.number/bit-or (ec.core.number/bit-and v 127) 128))))))))
+          (recur (ec.lang.numbers/shift-right v 7)
+                 (conj acc (ec.lang.numbers/bit-or (ec.lang.numbers/bit-and v 127) 128))))))))
 
 (defn write-tag
   "Encode a field tag (field number + wire type) as a byte list."
   [field wire]
-  (write-varint (ec.core.number/bit-or (ec.core.number/shift-left field 3) wire)))
+  (write-varint (ec.lang.numbers/bit-or (ec.lang.numbers/shift-left field 3) wire)))
 
 (defn write-len-field
   "Encode a length-delimited field `field` carrying `bytes` (a binary):

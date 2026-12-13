@@ -36,7 +36,7 @@
      (is (= value (second result)))
      (is (not (empty? (nth result 2))))
      (is (= before (preparations)))
-     (is (not (ec.runtime.invoke/loaded? module)))
+     (is (not (ec.lang.functions/loaded? module)))
      (is (= context (BeamLisp.Env/capture)))
      (is (= argv (BeamLisp/argv))))))))
 
@@ -54,7 +54,7 @@
                   (catch error (:kind (ex-data error))))]
     (is (= :invalid-unit-instance result))
     (is (= before (preparations)))
-    (is (not (ec.runtime.invoke/loaded? :Elixir.LoaderMalformedInstance)))))))
+    (is (not (ec.lang.functions/loaded? :Elixir.LoaderMalformedInstance)))))))
 
 (deftest failed-loader-cleanup-retains-a-real-shared-consumer-and-a-retryable-row
  (fixture "(if (erlang/get :loader-failure-test) (erlang/error :loader-shared-failure) 42)"
@@ -76,7 +76,7 @@
        (reset! pending failed)
        (is (= 1 (count added)))
        (is (= :instance-failed (:phase row)))
-       (is (ec.core.compare/equivalent? failed (generation/attested-prepared! failed)))
+       (is (ec.lang.compare/equivalent? failed (generation/attested-prepared! failed)))
        (is (= 42 (execution/invoke-instance-entry! sibling)))
        (is (= :retired (:status (generation/retire! sibling))))
        (is (= :retired (:status (generation/retire! failed))))
@@ -110,4 +110,4 @@
     (is (= :error (first result)))
     (is (= :loader-entry-failed (second result)))
     (is (= before (preparations)))
-    (is (not (ec.runtime.invoke/loaded? :Elixir.LoaderFailedEntry)))))))
+    (is (not (ec.lang.functions/loaded? :Elixir.LoaderFailedEntry)))))))

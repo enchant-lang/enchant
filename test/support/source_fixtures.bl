@@ -1,6 +1,6 @@
 (ns test.support.source-fixtures)
 (defn- fixture! [module filename function arity]
-  (when-not (ec.runtime.invoke/exported? module function arity)
+  (when-not (ec.lang.functions/exported? module function arity)
    (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (File/cwd!))
          before (BeamLisp.Env/capture)]
     (try

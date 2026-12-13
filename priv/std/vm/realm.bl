@@ -60,7 +60,7 @@
    which `spec/read` folds into a realm's id (`instance-of`). The realm keeps
    the id it was opened under until the bytes change or it is reopened."
   [root generation]
-  (let [id (get (ec.runtime.invoke/apply :persistent_term :get (list OPENED {})) (opened-key root generation))]
+  (let [id (get (ec.lang.functions/apply :persistent_term :get (list OPENED {})) (opened-key root generation))]
     (when (some? id)
       (let [vm (mgr/get-vm id)]
         (when (and (some? vm)
@@ -71,10 +71,10 @@
           vm)))))
 
 (defn- remember-opened! [root generation vm]
-  (let [table (ec.runtime.invoke/apply :persistent_term :get (list OPENED {}))
+  (let [table (ec.lang.functions/apply :persistent_term :get (list OPENED {}))
         k (opened-key root generation)]
     (when (not= (:id vm) (get table k))
-      (ec.runtime.invoke/apply :persistent_term :put
+      (ec.lang.functions/apply :persistent_term :put
         (list OPENED (assoc (if (>= (count table) OPENED-LIMIT) {} table) k (:id vm)))))))
 
 (defn open

@@ -21,8 +21,8 @@
     p))
 
 (defn- opts [module out]
-  (list (ec.core.tuple/from-list (list :module module))
-        (ec.core.tuple/from-list (list :output_dir out))))
+  (list (ec.lang.collections.tuple/from-list (list :module module))
+        (ec.lang.collections.tuple/from-list (list :output_dir out))))
 
 (defn- three-defns []
   (str "(ns host.probe)\n"
@@ -44,7 +44,7 @@
       (is (File/exists? path))
       ; The ordinary namespace compile still ran: its shim is loaded beside the
       ; pinned module. `compile_host_file` ADDS a beam; it replaces nothing.
-      (is (= :module (elem (ec.runtime.invoke/apply :code :ensure_loaded
+      (is (= :module (elem (ec.lang.functions/apply :code :ensure_loaded
                                 (list :Elixir.BeamLisp.Ns.Host.Probe)) 0)))
       ; FRESH STATE. Drop the pinned module AND the namespace shim the compiler
       ; loaded, then load the PINNED BEAM alone and call it. `probe-triple`
@@ -57,9 +57,9 @@
       (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
       ; A beam-lisp fn name IS its atom, hyphen and all (`probe-add`), exactly
       ; as the namespace shim exports it — the pinned module reuses that surface.
-      (is (= 5 (ec.runtime.invoke/apply mod :probe-add (list 2 3))))
-      (is (= 6 (ec.runtime.invoke/apply mod :probe-mul (list 2 3))))
-      (is (= 6 (ec.runtime.invoke/apply mod :probe-triple (list 2))))
+      (is (= 5 (ec.lang.functions/apply mod :probe-add (list 2 3))))
+      (is (= 6 (ec.lang.functions/apply mod :probe-mul (list 2 3))))
+      (is (= 6 (ec.lang.functions/apply mod :probe-triple (list 2))))
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes, so a host
       ; beam can be committed into the seed and re-derived (PLAN-150 W0).
       (is (= beam
@@ -68,12 +68,12 @@
       ; A `-behaviour` attribute rides through to the emitted module — what an
       ; OTP callback module (a ported `use GenServer`-style host module) needs.
       (let [res (BeamLisp.AOT/compile_host_file src
-                  (list (ec.core.tuple/from-list (list :module :Elixir.BeamLisp.HostProbeB))
-                        (ec.core.tuple/from-list (list :output_dir out))
-                        (ec.core.tuple/from-list (list :behaviour :gen_server))))
+                  (list (ec.lang.collections.tuple/from-list (list :module :Elixir.BeamLisp.HostProbeB))
+                        (ec.lang.collections.tuple/from-list (list :output_dir out))
+                        (ec.lang.collections.tuple/from-list (list :behaviour :gen_server))))
             bmod (elem res 0)]
         (is (some (fn [a] (= :behaviour (elem a 0)))
-                  (ec.runtime.invoke/apply bmod :module_info (list :attributes)))))
+                  (ec.lang.functions/apply bmod :module_info (list :attributes)))))
       (File/rm_rf! dir))))
 
 (deftest refuses-invalid-module-names
@@ -112,16 +112,16 @@
           out (str dir "/out")
           mod :Elixir.BeamLisp.HostQuiet
           result (BeamLisp.AOT/compile_host_file src
-                   (list (ec.core.tuple/from-list (list :module mod))
-                         (ec.core.tuple/from-list (list :output_dir out))
-                         (ec.core.tuple/from-list (list :load? false))))
+                   (list (ec.lang.collections.tuple/from-list (list :module mod))
+                         (ec.lang.collections.tuple/from-list (list :output_dir out))
+                         (ec.lang.collections.tuple/from-list (list :load? false))))
           path (elem result 1)]
       (is (File/exists? path) "the beam is still written — that is the artifact")
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list mod)))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list mod)))
           "`load? false` must not load the module: a pinned leaf may be a LIVE module in the compiling VM")
       ; it is a complete beam, loadable by the VM that wants it
       (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
-      (is (= 5 (ec.runtime.invoke/apply mod :probe-add (list 2 3))))
+      (is (= 5 (ec.lang.functions/apply mod :probe-add (list 2 3))))
       (code/purge mod)
       (code/delete mod)
       (File/rm_rf! dir))))
@@ -136,21 +136,21 @@
 ; primitive those impls hang off). The answers are pinned against what a
 ; `defstruct` beam answers: the same tag, the same defaults, the same refusal.
 
-(defn- sf [k v] (ec.core.tuple/from-list (list k v)))
+(defn- sf [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 ; NB: a MAP LITERAL whose VALUES are bare symbols is only compiled as a value
 ; where the compiler sees source; inside a `deftest`/`is` body (macro-synthesized
 ; code) it stays reader data. So the reference shape is built by CALLING this,
 ; never written inline in an assertion.
 (defn- struct-of [mod fields]
-  (reduce (fn [m kv] (ec.runtime.invoke/apply :maps :put (list (first kv) (second kv) m)))
+  (reduce (fn [m kv] (ec.lang.functions/apply :maps :put (list (first kv) (second kv) m)))
           {:__struct__ mod}
           fields))
 
 (defn- tagged-with? [mod m]
-  (and (ec.core.type/map? m)
-       (ec.core.map/has-key? :__struct__ m)
-       (= mod (ec.core.map/lookup :__struct__ m))))
+  (and (ec.lang.types/map? m)
+       (ec.lang.collections.map/has-key? :__struct__ m)
+       (= mod (ec.lang.collections.map/lookup :__struct__ m))))
 
 (defn- outcome [f]
   (try (list :value (f))
@@ -185,39 +185,39 @@
       (code/purge mod) (code/delete mod)
       (code/purge :Elixir.BeamLisp.Ns.Host.Struct) (code/delete :Elixir.BeamLisp.Ns.Host.Struct)
       (code/load_binary mod (ec.data.bytes/to-list path) (File/read! path))
-      (is (ec.runtime.invoke/exported? mod :__struct__ 0))
-      (is (ec.runtime.invoke/exported? mod :__struct__ 1))
+      (is (ec.lang.functions/exported? mod :__struct__ 0))
+      (is (ec.lang.functions/exported? mod :__struct__ 1))
       ; __info__/1 — the introspection `defstruct` also generates and the ONLY
       ; thing `Inspect.Any` reads to recognise the value as a struct. `:struct`
       ; is the exact field metadata in declaration order; `:module`,
       ; `:functions`, `:macros` and `:deprecated` answer from static data.
-      (is (ec.runtime.invoke/exported? mod :__info__ 1))
-      (is (= (struct-meta fields) (ec.runtime.invoke/apply mod :__info__ (list :struct))))
-      (is (= mod (ec.runtime.invoke/apply mod :__info__ (list :module))))
+      (is (ec.lang.functions/exported? mod :__info__ 1))
+      (is (= (struct-meta fields) (ec.lang.functions/apply mod :__info__ (list :struct))))
+      (is (= mod (ec.lang.functions/apply mod :__info__ (list :module))))
       (is (= (Enum/sort (list (sf :struct-probe-ping 0) (sf :__struct__ 0) (sf :__struct__ 1)))
-             (Enum/sort (ec.runtime.invoke/apply mod :__info__ (list :functions)))))
-      (is (= (list) (ec.runtime.invoke/apply mod :__info__ (list :macros))))
-      (is (= (list) (ec.runtime.invoke/apply mod :__info__ (list :deprecated))))
+             (Enum/sort (ec.lang.functions/apply mod :__info__ (list :functions)))))
+      (is (= (list) (ec.lang.functions/apply mod :__info__ (list :macros))))
+      (is (= (list) (ec.lang.functions/apply mod :__info__ (list :deprecated))))
       ; An unsupported key misses every clause — FunctionClauseError, exactly as
       ; a `defstruct` module's generated `__info__/1` refuses an unknown key.
       ; `:attributes`/`:compile`/`:md5` are the module_info pass-throughs this
       ; generator deliberately does NOT synthesize.
       (is (= (list :raise :Elixir.FunctionClauseError)
-             (outcome (fn [] (ec.runtime.invoke/apply mod :__info__ (list :bogus))))))
+             (outcome (fn [] (ec.lang.functions/apply mod :__info__ (list :bogus))))))
       ; `inspect/1` renders the struct identity now that the clause exists —
       ; before it, the same value printed as `%{__struct__: …, a: …}`.
       (is (= "%BeamLisp.HostStructProbe{a: nil, b: nil, c: 5}"
-             (Kernel/inspect (ec.runtime.invoke/apply mod :__struct__ (list)))))
+             (Kernel/inspect (ec.lang.functions/apply mod :__struct__ (list)))))
       (is (= "%BeamLisp.HostStructProbe{a: 1, b: nil, c: 5}"
-             (Kernel/inspect (ec.runtime.invoke/apply mod :__struct__ (list (list (sf :a 1)))))))
+             (Kernel/inspect (ec.lang.functions/apply mod :__struct__ (list (list (sf :a 1)))))))
       ; __struct__/0 — the tag plus every default, key for key, as `defstruct`
       ; builds it. `Map.from_struct/1` strips the tag and nothing else.
       (let [expected (struct-of mod fields)
-            s0 (ec.runtime.invoke/apply mod :__struct__ (list))]
+            s0 (ec.lang.functions/apply mod :__struct__ (list))]
         (is (tagged-with? mod s0))
         (is (= expected s0))
-        (is (= 4 (ec.core.map/size s0)) "the tag and three fields, nothing else")
-        (is (= {:a nil :b nil :c 5} (ec.runtime.invoke/apply :Elixir.Map :from_struct (list s0)))))
+        (is (= 4 (ec.lang.collections.map/size s0)) "the tag and three fields, nothing else")
+        (is (= {:a nil :b nil :c 5} (ec.lang.functions/apply :Elixir.Map :from_struct (list s0)))))
       ; __struct__/1 — a keyword list (2-tuples) and a raw map both fold the
       ; given values over the defaults, exactly as the reference beam does.
       ; `Kernel.struct!/2` is the canonical caller path; it must land on the
@@ -225,25 +225,25 @@
       (let [from-kw (struct-of mod (list (sf :a 1) (sf :b nil) (sf :c 5)))
             from-map (struct-of mod (list (sf :a nil) (sf :b 2) (sf :c 5)))
             from-struct! (struct-of mod (list (sf :a nil) (sf :b nil) (sf :c 9)))]
-        (is (= from-kw (ec.runtime.invoke/apply mod :__struct__ (list (list (sf :a 1))))))
-        (is (= from-map (ec.runtime.invoke/apply mod :__struct__ (list {:b 2}))))
-        (is (= from-struct! (ec.runtime.invoke/apply :Elixir.Kernel :struct! (list mod (list (sf :c 9)))))))
+        (is (= from-kw (ec.lang.functions/apply mod :__struct__ (list (list (sf :a 1))))))
+        (is (= from-map (ec.lang.functions/apply mod :__struct__ (list {:b 2}))))
+        (is (= from-struct! (ec.lang.functions/apply :Elixir.Kernel :struct! (list mod (list (sf :c 9)))))))
       ; an unknown key is refused as the reference beam refuses it: `:error
       ; {:badkey, key}`, which a `rescue`/`catch` reads as KeyError.
       (is (= (list :raise :Elixir.KeyError)
-             (outcome (fn [] (ec.runtime.invoke/apply mod :__struct__
+             (outcome (fn [] (ec.lang.functions/apply mod :__struct__
                               (list (list (sf :zz 1))))))))
       (is (= (list :raise :Elixir.KeyError)
-             (outcome (fn [] (ec.runtime.invoke/apply :Elixir.Kernel :struct!
+             (outcome (fn [] (ec.lang.functions/apply :Elixir.Kernel :struct!
                               (list mod (list (sf :zz 1))))))))
       ; a non-`{key, value}` element and a non-enumerable are refused with the
       ; reference fun's own classes.
       (is (= (list :raise :Elixir.FunctionClauseError)
-             (outcome (fn [] (ec.runtime.invoke/apply mod :__struct__ (list (list :bad)))))))
+             (outcome (fn [] (ec.lang.functions/apply mod :__struct__ (list (list :bad)))))))
       (is (= (list :raise :Elixir.Protocol.UndefinedError)
-             (outcome (fn [] (ec.runtime.invoke/apply mod :__struct__ (list 42))))))
+             (outcome (fn [] (ec.lang.functions/apply mod :__struct__ (list 42))))))
       ; the file's own defn still answers beside the constructor pair.
-      (is (= :pong (ec.runtime.invoke/apply mod :struct-probe-ping (list))))
+      (is (= :pong (ec.lang.functions/apply mod :struct-probe-ping (list))))
       (code/purge mod) (code/delete mod)
       (File/rm_rf! dir))))
 
@@ -262,30 +262,30 @@
           out (str dir "/out")
           mod :Elixir.BeamLisp.HostVectorProbe
           ref :Elixir.BeamLisp.Vector
-          fields (list (sf :items (ec.core.tuple/from-list (list))) (sf :meta nil))
+          fields (list (sf :items (ec.lang.collections.tuple/from-list (list))) (sf :meta nil))
           _ (BeamLisp.AOT/compile_host_file src
               (list (sf :module mod) (sf :output_dir out) (sf :struct_fields fields)))
-          r0 (ec.runtime.invoke/apply ref :__struct__ (list))
-          s0 (ec.runtime.invoke/apply mod :__struct__ (list))]
+          r0 (ec.lang.functions/apply ref :__struct__ (list))
+          s0 (ec.lang.functions/apply mod :__struct__ (list))]
       ; the field metadata IS the reference's, datum for datum — including the
       ; non-nil default `{}`
-      (is (= (ec.runtime.invoke/apply ref :__info__ (list :struct))
-             (ec.runtime.invoke/apply mod :__info__ (list :struct))))
+      (is (= (ec.lang.functions/apply ref :__info__ (list :struct))
+             (ec.lang.functions/apply mod :__info__ (list :struct))))
       ; the same rendering, modulo the pinned atom's own name
       (is (= "%BeamLisp.Vector{items: {}, meta: nil}" (Kernel/inspect r0)))
       (is (= "%BeamLisp.HostVectorProbe{items: {}, meta: nil}" (Kernel/inspect s0)))
       ; Map.from_struct strips the tag and nothing else, so the two plain maps
       ; are equal; `Kernel.struct!/2` folds over the same defaults.
-      (let [fr (ec.runtime.invoke/apply :Elixir.Map :from_struct (list r0))
-            fp (ec.runtime.invoke/apply :Elixir.Map :from_struct (list s0))]
+      (let [fr (ec.lang.functions/apply :Elixir.Map :from_struct (list r0))
+            fp (ec.lang.functions/apply :Elixir.Map :from_struct (list s0))]
         (is (= fr fp))
-        (is (= 2 (ec.core.map/size fp)))
-        (is (= (ec.core.tuple/from-list (list)) (ec.core.map/lookup :items fp)))
-        (is (nil? (ec.core.map/lookup :meta fp))))
+        (is (= 2 (ec.lang.collections.map/size fp)))
+        (is (= (ec.lang.collections.tuple/from-list (list)) (ec.lang.collections.map/lookup :items fp)))
+        (is (nil? (ec.lang.collections.map/lookup :meta fp))))
       (is (= "%BeamLisp.Vector{items: {}, meta: :forced}"
-             (Kernel/inspect (ec.runtime.invoke/apply :Elixir.Kernel :struct! (list ref (list (sf :meta :forced)))))))
+             (Kernel/inspect (ec.lang.functions/apply :Elixir.Kernel :struct! (list ref (list (sf :meta :forced)))))))
       (is (= "%BeamLisp.HostVectorProbe{items: {}, meta: :forced}"
-             (Kernel/inspect (ec.runtime.invoke/apply :Elixir.Kernel :struct! (list mod (list (sf :meta :forced)))))))
+             (Kernel/inspect (ec.lang.functions/apply :Elixir.Kernel :struct! (list mod (list (sf :meta :forced)))))))
       (code/purge mod) (code/delete mod)
       (File/rm_rf! dir))))
 
@@ -330,25 +330,25 @@
           _ (BeamLisp.AOT/compile_host_file src (list (sf :module plain) (sf :output_dir out)))
           _ (BeamLisp.AOT/compile_host_file src
               (list (sf :module shaped) (sf :output_dir out) (sf :struct_fields (list (sf :c 5)))))]
-      (is (not (ec.runtime.invoke/exported? plain :__struct__ 0))
+      (is (not (ec.lang.functions/exported? plain :__struct__ 0))
           "no `:struct_fields` ⇒ no struct surface, exactly as before")
-      (is (not (ec.runtime.invoke/exported? plain :__struct__ 1)))
-      (is (not (ec.runtime.invoke/exported? plain :__info__ 1))
+      (is (not (ec.lang.functions/exported? plain :__struct__ 1)))
+      (is (not (ec.lang.functions/exported? plain :__info__ 1))
           "and no __info__/1 either: the introspection rides with the struct surface")
-      (is (= want-exports (Enum/sort (ec.runtime.invoke/apply plain :module_info (list :exports))))
+      (is (= want-exports (Enum/sort (ec.lang.functions/apply plain :module_info (list :exports))))
           "a functions-only pinned module exports its defns and nothing else")
-      (is (ec.runtime.invoke/exported? shaped :__struct__ 0) "the opt-in adds exactly the pair")
-      (is (ec.runtime.invoke/exported? shaped :__struct__ 1))
-      (is (ec.runtime.invoke/exported? shaped :__info__ 1))
+      (is (ec.lang.functions/exported? shaped :__struct__ 0) "the opt-in adds exactly the pair")
+      (is (ec.lang.functions/exported? shaped :__struct__ 1))
+      (is (ec.lang.functions/exported? shaped :__info__ 1))
       ; `[]` is a legal tag-only struct, Elixir's `defstruct []`
       (let [bare :Elixir.BeamLisp.HostStructBare
             _ (BeamLisp.AOT/compile_host_file src
                 (list (sf :module bare) (sf :output_dir out) (sf :struct_fields (list))))
-            s (ec.runtime.invoke/apply bare :__struct__ (list))]
-        (is (= 1 (ec.core.map/size s)))
-        (is (= bare (ec.core.map/lookup :__struct__ s)))
+            s (ec.lang.functions/apply bare :__struct__ (list))]
+        (is (= 1 (ec.lang.collections.map/size s)))
+        (is (= bare (ec.lang.collections.map/lookup :__struct__ s)))
         ; even a tag-only struct answers the metadata `Inspect.Any` reads
-        (is (= (list) (ec.runtime.invoke/apply bare :__info__ (list :struct))))
+        (is (= (list) (ec.lang.functions/apply bare :__info__ (list :struct))))
         (is (= "%BeamLisp.HostStructBare{}" (Kernel/inspect s))))
       (File/rm_rf! dir))))
 
@@ -375,14 +375,14 @@
   (ec.data.bytes/term-decode
     (ec.data.bytes/from-iolist (list 131 108 0 0 0 1 97 1 119 4 116 97 105 108))))
 
-(defn- t [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- answer
   "The whole answer of `mod` applied to `name`/`args`, normalized so a raise is
    a value too: `[:value v]` or `[:raise Class message]`. Lets a corpus compare
    calls that may or may not raise, CLASS included."
   [mod name args]
-  (try [:value (ec.runtime.invoke/apply mod name args)]
+  (try [:value (ec.lang.functions/apply mod name args)]
        (catch e [:raise (:__struct__ e) (ex-message e)])))
 
 (defn- same-answer? [a b name args]
@@ -403,7 +403,7 @@
     (list :eager_filter (list (fn [x] x) (list false nil 0 :ok)))
     (list :eager_concat (list (list nil (list 1) (BeamLisp.Vector/new (list 2 3)) (list))))
     (list :eager_mapcat (list (fn [x] (list x (+ x 1))) (list 1 3)))
-    (list :eager_map_indexed (list (fn [i x] (ec.core.tuple/from-list (list i x))) (list :a :b)))
+    (list :eager_map_indexed (list (fn [i x] (ec.lang.collections.tuple/from-list (list i x))) (list :a :b)))
     (list :eager_sort_by (list (fn [x] (rem x 2)) (list 3 1 4 2 5)))
     (list :eager_group_by (list (fn [x] (rem x 2)) (list 3 1 2 4)))
     (list :eager_distinct (list (list 2 1 2 3 1)))
@@ -424,39 +424,39 @@
       (code/load_binary probe (ec.data.bytes/to-list path) (File/read! path))
 
       (is (= (list 2 4)
-             (ec.runtime.invoke/apply probe :eager_map
+             (ec.lang.functions/apply probe :eager_map
                (list (fn [x] (* x 2)) (BeamLisp.Vector/new (list 1 2))))))
       (is (= (list 11)
-             (ec.runtime.invoke/apply probe :eager_map (list (fn [a b] (+ a b)) (list 1 2) (list 10)))))
-      (is (= (list) (ec.runtime.invoke/apply probe :eager_map (list (fn [x] x) nil))))
+             (ec.lang.functions/apply probe :eager_map (list (fn [a b] (+ a b)) (list 1 2) (list 10)))))
+      (is (= (list) (ec.lang.functions/apply probe :eager_map (list (fn [x] x) nil))))
       (is (= (list (BeamLisp.Vector/new (list :a 1)))
-             (ec.runtime.invoke/apply probe :eager_to_list (list {:a 1}))))
-      (is (= (list (ec.core.tuple/from-list (list 0 :a)) (ec.core.tuple/from-list (list 1 :b)))
-             (ec.runtime.invoke/apply probe :eager_map_indexed
-               (list (fn [i x] (ec.core.tuple/from-list (list i x))) (list :a :b)))))
+             (ec.lang.functions/apply probe :eager_to_list (list {:a 1}))))
+      (is (= (list (ec.lang.collections.tuple/from-list (list 0 :a)) (ec.lang.collections.tuple/from-list (list 1 :b)))
+             (ec.lang.functions/apply probe :eager_map_indexed
+               (list (fn [i x] (ec.lang.collections.tuple/from-list (list i x))) (list :a :b)))))
       (is (= (list 0 :ok)
-             (ec.runtime.invoke/apply probe :eager_filter (list (fn [x] x) (list false nil 0 :ok)))))
+             (ec.lang.functions/apply probe :eager_filter (list (fn [x] x) (list false nil 0 :ok)))))
       (is (= (list 1 2 3)
-             (ec.runtime.invoke/apply probe :eager_concat
+             (ec.lang.functions/apply probe :eager_concat
                (list (list nil (list 1) (BeamLisp.Vector/new (list 2 3)) (list))))))
       (is (= (list 1 2 3 4)
-             (ec.runtime.invoke/apply probe :eager_mapcat (list (fn [x] (list x (+ x 1))) (list 1 3)))))
+             (ec.lang.functions/apply probe :eager_mapcat (list (fn [x] (list x (+ x 1))) (list 1 3)))))
       (is (= (list 4 2 3 1 5)
-             (ec.runtime.invoke/apply probe :eager_sort_by (list (fn [x] (rem x 2)) (list 3 1 4 2 5)))))
+             (ec.lang.functions/apply probe :eager_sort_by (list (fn [x] (rem x 2)) (list 3 1 4 2 5)))))
       (is (= {0 (list 2 4) 1 (list 3 1)}
-             (ec.runtime.invoke/apply probe :eager_group_by (list (fn [x] (rem x 2)) (list 3 1 2 4)))))
-      (is (= (list 2 1 3) (ec.runtime.invoke/apply probe :eager_distinct (list (list 2 1 2 3 1)))))
-      (is (= (list 0 1 2) (ec.runtime.invoke/apply probe :eager_range (list 3))))
-      (is (= (list 2 3) (ec.runtime.invoke/apply probe :eager_range (list 2 4))))
-      (is (= (list) (ec.runtime.invoke/apply probe :eager_range (list 4 2))))
+             (ec.lang.functions/apply probe :eager_group_by (list (fn [x] (rem x 2)) (list 3 1 2 4)))))
+      (is (= (list 2 1 3) (ec.lang.functions/apply probe :eager_distinct (list (list 2 1 2 3 1)))))
+      (is (= (list 0 1 2) (ec.lang.functions/apply probe :eager_range (list 3))))
+      (is (= (list 2 3) (ec.lang.functions/apply probe :eager_range (list 2 4))))
+      (is (= (list) (ec.lang.functions/apply probe :eager_range (list 4 2))))
 
       ; THE CLASS IS PART OF THE ABI: a caller's `rescue`/`catch` names it.
-      (is (try (ec.runtime.invoke/apply probe :eager_to_list (list (improper-list)))
+      (is (try (ec.lang.functions/apply probe :eager_to_list (list (improper-list)))
                false
                (catch ArgumentError e (includes? (ex-message e) "finite data"))
                (catch e false))
           "malformed input is refused with ArgumentError, as the compiler expects")
-      (is (try (ec.runtime.invoke/apply probe :eager_filter (list (fn [x] x) (improper-list)))
+      (is (try (ec.lang.functions/apply probe :eager_filter (list (fn [x] x) (improper-list)))
                false
                (catch ArgumentError e true)
                (catch e false))
@@ -483,14 +483,14 @@
         ; Authenticate the module actually called by the corpus against the
         ; selected SDK floor. Loading the checkout's bootstrap predecessor at
         ; this atom would replace compiler code for every following test file.
-        (let [loaded-before (ec.runtime.invoke/apply :Elixir.BeamLisp.CompilerData :module_info (list :md5))
+        (let [loaded-before (ec.lang.functions/apply :Elixir.BeamLisp.CompilerData :module_info (list :md5))
               seed-md5 (elem (elem (beam_lib/md5 (File/read! seed)) 1) 1)]
           (is (= seed-md5 loaded-before) "the corpus uses the selected SDK's exact executable")
           (is (every? (fn [q] (same-answer? probe :Elixir.BeamLisp.CompilerData
                                              (first q) (second q)))
                       corpus)
               "the freshly compiled probe answers the corpus exactly as the selected SDK seed does")
-          (is (= loaded-before (ec.runtime.invoke/apply :Elixir.BeamLisp.CompilerData :module_info (list :md5)))
+          (is (= loaded-before (ec.lang.functions/apply :Elixir.BeamLisp.CompilerData :module_info (list :md5)))
               "the corpus leaves the live compiler unchanged")
           (is (= (list) (BeamLisp.CompilerData/namespace_clauses (list)))
               "namespace parsing remains callable after the corpus"))

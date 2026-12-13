@@ -9,7 +9,7 @@
 ; (the two spellings evaluate identically on real maps).
 
 (ns deodorant.test
-  (:require [ec.code.smell :as d] [bl.lint :as lint]))
+  (:require [ec.dev.source.smell :as d] [bl.lint :as lint]))
 
 (defn- smell-named [n]
   (first (filter (fn [s] (= (:name s) n)) (d/all-smells))))

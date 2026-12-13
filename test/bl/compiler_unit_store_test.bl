@@ -35,7 +35,7 @@
       (is (= false (:compiled again)))
       (is (= (:key first) (:key again)))
       (is (= (get-in first [:verified :beams]) (get-in again [:verified :beams])))
-      (is (= false (ec.runtime.invoke/loaded? module)))
+      (is (= false (ec.lang.functions/loaded? module)))
       (is (= false (get-in again [:verified :native-admission])))
       ;; A real independent compilation remains available to the reproduction
       ;; stage; it must not consult the preceding stage's new cache entries.
@@ -47,7 +47,7 @@
     (fn [prepared]
      (let [changed (artifact! prepared d a)]
       (is (= true (:compiled changed)))
-      (is (= false (ec.runtime.invoke/loaded? module))))))
+      (is (= false (ec.lang.functions/loaded? module))))))
    (prepare file :Elixir.BeamLisp.CompilerCacheOtherFixture
     (fn [prepared]
      (is (= true (:compiled (artifact! prepared (Path/join root "other") d))))))
@@ -195,7 +195,7 @@
       (is (= :artifact-source-changed
              (try (artifact! prepared b a) nil (catch error (:kind (ex-data error))))))
       (is (= false (File/exists? b)))
-      (is (= false (ec.runtime.invoke/loaded? module))))))
+      (is (= false (ec.lang.functions/loaded? module))))))
    (finally (File/rm_rf! root)))))
 
 ; Existing unit-store owner tests. The target below writes inert fixture DATA;

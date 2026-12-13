@@ -42,7 +42,7 @@
     ; map branch below normalizes its tuple entries to vectors before recursing,
     ; so a vector reaching `walk` is genuine vector data and flows through the
     ; coll? branch (which preserves meta).
-    (and (ec.core.type/tuple? form) (= 2 (ec.core.tuple/size form)))
+    (and (ec.lang.types/tuple? form) (= 2 (ec.lang.collections.tuple/size form)))
       (let [wk (inner (key form))
             wv (inner (val form))]
         (outer (vector wk wv)))

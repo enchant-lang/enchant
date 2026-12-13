@@ -1,7 +1,7 @@
 (ns reload.source-same-scope-context-test (:require [reload.generation :as g] [env]))
 (defn- reason [action]
  (try (action) nil (catch error
-  (if (and (ec.core.type/map? error) (maps/is_key :original error))
+  (if (and (ec.lang.types/map? error) (maps/is_key :original error))
    (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn retain-callback [callback]
  {:callback callback :handle (BeamLisp.Env/retain_code! (BeamLisp.Env/callback_modules callback))})
@@ -17,7 +17,7 @@
   :stable-namespaces #{"env" "reload.source-context-fixture"}
   :application-id (str "context-test-" (ec.runtime.system/unique-id (list :positive)))
   :native-modules #{(String/replace_prefix
-                    (Atom/to_string (elem (ec.runtime.invoke/function-info retain-callback :module) 1)) "Elixir." "")}}))
+                    (Atom/to_string (elem (ec.lang.functions/function-info retain-callback :module) 1)) "Elixir." "")}}))
 
 (deftest source-context-is-small-nonauthorizing-and-restores-same-scope
  (let [caller (env/current) generation (prepared) token (g/invoke! generation "context.app/capture" [])]

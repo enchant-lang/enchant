@@ -29,15 +29,15 @@
    all three components are needed)."
   []
   (str (ec.data.bytes/from-iolist (os/getpid))
-       "_" (ec.core.time/monotonic-time :nanosecond)
+       "_" (ec.lang.time/monotonic-time :nanosecond)
        "_" (ec.runtime.system/unique-id (to-list [:positive]))))
 
 (defn- native! [result]
- (when (and (ec.core.type/tuple? result) (= 2 (ec.core.tuple/size result)) (= :error (elem result 0)))
+ (when (and (ec.lang.types/tuple? result) (= 2 (ec.lang.collections.tuple/size result)) (= :error (elem result 0)))
   (throw (ex-info "Blob access requires generation custody" {:kind :generation-blob-ownership-required})))
  result)
 (defn- native-ready! []
- (when-not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall_generation_blob_open 1)
+ (when-not (ec.lang.functions/exported? :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall_generation_blob_open 1)
   (BeamLisp.Loader/ensure_loaded "datom.store-fjall")))
 (defn- writable-path! [dir]
  ;; Resolve the physical path at the native boundary, including aliases and
@@ -51,7 +51,7 @@
    (throw (ex-info "Generation has no durable write admission" {:kind :generation-write-admission-required})))
   (writable-path! (:dir bs))))
 (defn- owned-write! [result]
- (when (and (ec.core.type/tuple? result) (= 2 (ec.core.tuple/size result)) (= :error (elem result 0)))
+ (when (and (ec.lang.types/tuple? result) (= 2 (ec.lang.collections.tuple/size result)) (= :error (elem result 0)))
   (throw (ex-info "Owned blob write refused" {:kind :generation-blob-write-refused})))
  result)
 
@@ -186,7 +186,7 @@
         ((fn next-chunk [offset]
            (lazy-seq
              (let [fd (File/open! p (to-list [:read :binary :raw]))
-                   r (try (ec.runtime.invoke/apply :file :pread (list fd offset CHUNK-BYTES))
+                   r (try (ec.lang.functions/apply :file :pread (list fd offset CHUNK-BYTES))
                           (finally (File/close fd)))]
                (cond (= r :eof) nil
                      (= :ok (elem r 0)) (cons (elem r 1) (next-chunk (+ offset (ec.str/byte-size (elem r 1)))))
@@ -219,15 +219,15 @@
                       (catch e (File/close input) (throw e)))]
       (try
         (let [result (loop [hash (crypto/hash_init :sha256) size 0]
-                       (let [r (ec.runtime.invoke/apply :file :read (list input 65536))]
+                       (let [r (ec.lang.functions/apply :file :read (list input 65536))]
                          (cond
                            (= r :eof) {:sha (crypto/hash_final hash) :size size}
                            (= :ok (elem r 0))
-                           (let [bytes (elem r 1) written (ec.runtime.invoke/apply :file :write (list output bytes))]
+                           (let [bytes (elem r 1) written (ec.lang.functions/apply :file :write (list output bytes))]
                              (when (not= :ok written) (throw (ex-info "Blob import write failed" {})))
                              (recur (crypto/hash_update hash bytes) (+ size (ec.str/byte-size bytes))))
                            :else (throw (ex-info "Blob import read failed" {})))))
-              _ (when (not= :ok (ec.runtime.invoke/apply :file :sync (list output)))
+              _ (when (not= :ok (ec.lang.functions/apply :file :sync (list output)))
                   (throw (ex-info "Blob import sync failed" {})))
               _ (File/close output)
               final (path-for bs (:sha result))]

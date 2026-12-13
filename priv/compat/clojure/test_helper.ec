@@ -29,4 +29,4 @@
   `(do ~@body))
 
 (defmacro with-var-roots [root-map & body]
-  `(ec.core/with-redefs-fn ~root-map (fn [] ~@body)))
+  `(ec.lang/with-redefs-fn ~root-map (fn [] ~@body)))

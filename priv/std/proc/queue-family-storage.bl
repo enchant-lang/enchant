@@ -117,7 +117,7 @@
                  (= (:membership member) (:membership native)))
    (refuse :queue-family-allocation-ticket-refused))
   {:membership (:membership native) :module (:module native) :starter starter
-   :module-md5 (ec.runtime.invoke/apply (:module native) :module_info (list :md5))}))
+   :module-md5 (ec.lang.functions/apply (:module native) :module_info (list :md5))}))
 (defn allocation-evidence!
  "Observe ONLY an already-issued private allocation in this exact native init.
   No caller role/purpose/receipt grants anything. Outside Conn metadata turns."

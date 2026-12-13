@@ -1,7 +1,7 @@
 (ns test.ec.repl.interactive-repl-test
-  (:require [ec.dev.repl.core :as repl]
-            [ec.dev.repl.debugger :as dbg]
-            [ec.dev.repl.inspector :as insp]))
+  (:require [ec.dev.live.repl.core :as repl]
+            [ec.dev.live.repl.debugger :as dbg]
+            [ec.dev.live.repl.inspector :as insp]))
 
 (defn assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -128,8 +128,8 @@
                   :frame-id fid
                   :code     "(defn buggy-pick [items idx] (let [offset 10] (+ offset (if (< idx (count items)) (nth items idx) 0))))"})]
     (assert-eq! "eval-in-frame sees let-bound offset + idx" (:value probe) 19)
-    (assert-true! "capture-example synthesized ec.dev.test/defexample"
-                  (ec.str/contains? (:form cap) "ec.dev.test/defexample"))
+    (assert-true! "capture-example synthesized ec.dev.check.test/defexample"
+                  (ec.str/contains? (:form cap) "ec.dev.check.test/defexample"))
     (assert-eq! "restarted frame completed" (:status fixed) :ok)
     (assert-eq! "buggy-pick([1 2], 9) now returns 10" (:value fixed) 10)))
 
@@ -170,8 +170,8 @@
       (assert (= (str original "; concurrent edit\n") (ec.io.fs/read path))))
     (finally (ec.io.fs/rm path))))
 
-(require '[ec.dev.repl.reload :as reload])
-(let [dir (str "/tmp/ec-reload-" (ec.core.time/mono :nanosecond))
+(require '[ec.dev.live.repl.reload :as reload])
+(let [dir (str "/tmp/ec-reload-" (ec.lang.time/mono :nanosecond))
       a (str dir "/a.ec.org") b (str dir "/b.ec")
       doc (fn [n] (str "* Résumé\n#+begin_src enchant\n(ns ^:native reload.a)\n"
                        "(def cache (atom 14))\n(defn amount [x] (+ x " n "))\n#+end_src\n"))

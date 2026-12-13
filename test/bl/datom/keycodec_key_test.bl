@@ -14,13 +14,13 @@
 ;; Classify a datom component into the NIF's {lane ival sval bval} tuple.
 (defn- classify [x]
   (cond
-    (ec.core.type/integer? x) (ec.core.tuple/from-list (to-list [:int x "" false]))
-    (ec.core.type/binary? x)  (ec.core.tuple/from-list (to-list [:str 0 x false]))
+    (ec.lang.types/integer? x) (ec.lang.collections.tuple/from-list (to-list [:int x "" false]))
+    (ec.lang.types/binary? x)  (ec.lang.collections.tuple/from-list (to-list [:str 0 x false]))
     (or (= x true) (= x false))
-                 (ec.core.tuple/from-list (to-list [:boolean 0 "" x]))
-    (ec.core.type/atom? x)    (ec.core.tuple/from-list
-                   (to-list [:kw 0 (ec.data.convert/atom-to-string x :utf8) false]))
-    :else        (ec.core.tuple/from-list (to-list [:other 0 "" false]))))
+                 (ec.lang.collections.tuple/from-list (to-list [:boolean 0 "" x]))
+    (ec.lang.types/atom? x)    (ec.lang.collections.tuple/from-list
+                   (to-list [:kw 0 (ec.data.codec/atom-to-string x :utf8) false]))
+    :else        (ec.lang.collections.tuple/from-list (to-list [:other 0 "" false]))))
 
 (def IDX-TAG {:eavt 1 :aevt 2 :avet 3 :vaet 4})
 

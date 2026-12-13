@@ -26,8 +26,8 @@
           path (sc/write-beam! dir module beam)]
       ; load the on-disk beam fresh and call it
       (code/load_binary module (ec.data.bytes/to-list path) (File/read! path))
-      (is (= 27 (ec.runtime.invoke/apply module :ca-cube (list 3))))
-      (is (ec.core.type/binary? beam))
+      (is (= 27 (ec.lang.functions/apply module :ca-cube (list 3))))
+      (is (ec.lang.types/binary? beam))
       (File/rm_rf! dir))))
 
 (deftest core-beam-is-reproducible
@@ -58,11 +58,11 @@
     (let [d (complete-descriptor) built (sc/descriptor->beam d)
           mod (elem built 0) beam (elem built 1)]
       (code/load_binary mod (ec.data.bytes/to-list "descriptor.core") beam)
-      (is (= :positive (ec.runtime.invoke/apply mod :choose (list 2))))
-      (is (= :other (ec.runtime.invoke/apply mod :choose (list -1))))
-      (is (= :initialized (ec.runtime.invoke/apply mod :__bl_init__ (list))))
-      (is (= {:source "demo.bl" :digest {:sha 1}} (ec.runtime.invoke/apply mod :__bl_provenance__ (list))))
-      (is (some (fn [e] (= :bl_freshness (elem e 0))) (ec.runtime.invoke/apply mod :module_info (list :attributes)))))))
+      (is (= :positive (ec.lang.functions/apply mod :choose (list 2))))
+      (is (= :other (ec.lang.functions/apply mod :choose (list -1))))
+      (is (= :initialized (ec.lang.functions/apply mod :__bl_init__ (list))))
+      (is (= {:source "demo.bl" :digest {:sha 1}} (ec.lang.functions/apply mod :__bl_provenance__ (list))))
+      (is (some (fn [e] (= :bl_freshness (elem e 0))) (ec.lang.functions/apply mod :module_info (list :attributes)))))))
 
 (deftest descriptor-boundary-rejects-malformed-input
   (testing "schema, quoted payload, exports, reserved names, and paths"

@@ -10,7 +10,7 @@
                     (not (Regex/match? #"^[0-9]+(,[0-9]+)*$" raw))))
    (scene/fail "Review selection must contain comma-separated frame numbers" {}))
   (let [indices (if (= mode "film") (vec (range total))
-                  (if raw (mapv (fn [value] (ec.data.convert/parse-integer value)) (String/split raw ",")) defaults))]
+                  (if raw (mapv (fn [value] (ec.data.codec/parse-integer value)) (String/split raw ",")) defaults))]
    (when-not (and (seq indices) (or (= mode "film") (<= (count indices) 64))
                  (= (count indices) (count (set indices)))
                  (every? #(and (int? %) (<= 0 %) (< % total)) indices))

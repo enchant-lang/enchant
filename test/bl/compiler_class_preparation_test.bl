@@ -19,7 +19,7 @@
    (is (= prepared native))
    (is (= (dissoc (:node prepared) :ann) (dissoc (BeamLisp.Compiler/compile reader env) :ann)))
    (is (= kind (BeamLisp.Record/declaration_kind (:descriptor prepared) namespace "Packet")))
-   (is (not (ec.runtime.invoke/loaded? (:module prepared))))
+   (is (not (ec.lang.functions/loaded? (:module prepared))))
    (is (nil? (BeamLisp.Record/info (:module prepared)))))
  ))
 
@@ -34,7 +34,7 @@
   (is (= module (:module (boundary/class! (:node prepared) namespace "Packet" :record #{} (fn [_] nil)))))
   (is (= :error (BeamLisp.Env/lookup (tuple namespace "Packet"))))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (ec.runtime.invoke/loaded? module)))))
+  (is (not (ec.lang.functions/loaded? module)))))
 
 (deftest validated-physical-scaffold-publishes-constructors-through-original-runtime
  (let [scope (BeamLisp.Env/fork)]
@@ -71,7 +71,7 @@
                       (cons (assoc-in (first stmts) [:args] (list {:op :lit :val "foreign"} {:op :lit :val "Packet"} {:op :var :name "mod"}))
                             (rest stmts))))))
   (is (refused? #(check {:op :lit :val descriptor})))
-  (is (not (ec.runtime.invoke/loaded? module)))
+  (is (not (ec.lang.functions/loaded? module)))
   (is (nil? (BeamLisp.Record/info module)))))
 
 (deftest inline-methods-retain-the-original-delayed-body-check
@@ -91,5 +91,5 @@
   (is (refused? #(boundary/class! (:node prepared) namespace "Packet" :deftype #{namespace}
                                  (fn [_] (throw :delayed-body-refused)))))
   (is (= :undefined (ec.runtime.process/pdict-get :class-prepared-method)))
-  (is (not (ec.runtime.invoke/loaded? module)))
+  (is (not (ec.lang.functions/loaded? module)))
   (is (nil? (BeamLisp.Record/info module)))))

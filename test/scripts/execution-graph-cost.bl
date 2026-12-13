@@ -2,18 +2,18 @@
 ;; registrations; numbers describe this host, not a portable timing threshold.
 (ns graph.custody.cost (:require [reload.generation :as generation]))
 (defn- summary [values]
- (let [sorted (Enum/sort values)] {:min (first sorted) :median (nth sorted (ec.core.number/quot (count sorted) 2)) :max (last sorted)}))
+ (let [sorted (Enum/sort values)] {:min (first sorted) :median (nth sorted (ec.lang.numbers/quot (count sorted) 2)) :max (last sorted)}))
 (defn- time-call [action]
- (let [start (ec.core.time/monotonic-time :microsecond) value (action)]
-  [value (- (ec.core.time/monotonic-time :microsecond) start)]))
+ (let [start (ec.lang.time/monotonic-time :microsecond) value (action)]
+  [value (- (ec.lang.time/monotonic-time :microsecond) start)]))
 (doseq [n [1 4 16]]
  (let [root (str "pin.probe.root" n)
        sources (into {root (str "(ns " root ") (defn callback [] (fn [] 42))")}
                  (map (fn [i] (let [name (str "pin.probe.leaf" n "_" i)]
                                 [name (str "(ns " name ") (defn value [] " i ")")])) (range n)))
-       started (ec.core.time/monotonic-time :microsecond)
+       started (ec.lang.time/monotonic-time :microsecond)
        graph (generation/prepare! {:application-id (str "pin-probe-" n) :sources sources})
-       preparation (- (ec.core.time/monotonic-time :microsecond) started)]
+       preparation (- (ec.lang.time/monotonic-time :microsecond) started)]
   (try
    (let [row (generation/with! graph
                (fn []

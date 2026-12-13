@@ -69,7 +69,7 @@
   "UTC now as calendar:datetime() — what aws_signature formats to the
    x-amz-date stamp. MUST be UTC: the signature and the date scope agree."
   []
-  (ec.core.time/utc-now))
+  (ec.lang.time/utc-now))
 
 (defn- sign
   "Signed headers for a request: sigv4 over method/url/body with the host
@@ -78,10 +78,10 @@
   [bs method url body]
   (aws_signature/sign_v4 (:access-key bs) (:secret bs) (:region bs) "s3"
                          (now-amz) method url
-                         (to-list [(ec.core.tuple/from-list
+                         (to-list [(ec.lang.collections.tuple/from-list
                                      (to-list ["host" (host-of bs)]))])
                          body
-                         (to-list [(ec.core.tuple/from-list
+                         (to-list [(ec.lang.collections.tuple/from-list
                                      (to-list [:uri_encode_path false]))])))
 
 (defn- request
@@ -94,14 +94,14 @@
          method (String/upcase method)
          url (str (:endpoint bs) "/" (:bucket bs) "/" path query)
          resp (Req/request
-                (to-list [(ec.core.tuple/from-list (to-list [:method method]))
-                          (ec.core.tuple/from-list (to-list [:url url]))
-                          (ec.core.tuple/from-list (to-list [:headers (sign bs method url body)]))
-                          (ec.core.tuple/from-list (to-list [:body body]))
-                          (ec.core.tuple/from-list (to-list [:retry false]))]))]
-     (if (= :error (ec.core.tuple/element-at-1 1 resp))
-       (throw (ex-info "s3 request failed" {:path path :reason (ec.core.tuple/element-at-1 2 resp)}))
-       (let [r (ec.core.tuple/element-at-1 2 resp)]
+                (to-list [(ec.lang.collections.tuple/from-list (to-list [:method method]))
+                          (ec.lang.collections.tuple/from-list (to-list [:url url]))
+                          (ec.lang.collections.tuple/from-list (to-list [:headers (sign bs method url body)]))
+                          (ec.lang.collections.tuple/from-list (to-list [:body body]))
+                          (ec.lang.collections.tuple/from-list (to-list [:retry false]))]))]
+     (if (= :error (ec.lang.collections.tuple/element-at-1 1 resp))
+       (throw (ex-info "s3 request failed" {:path path :reason (ec.lang.collections.tuple/element-at-1 2 resp)}))
+       (let [r (ec.lang.collections.tuple/element-at-1 2 resp)]
          {:status (get r :status) :headers (get r :headers) :body (get r :body)})))))
 
 (defn- check
@@ -196,8 +196,8 @@
       ; A query-auth canonical request carries UNSIGNED-PAYLOAD, not the
       ; empty-body hash — the lib defaults to hashing {body, <<>>}, which
       ; every S3 server rejects with Invalid signature.
-      (to-list [(ec.core.tuple/from-list (to-list [:ttl (get opts :expires 900)]))
-                (ec.core.tuple/from-list
+      (to-list [(ec.lang.collections.tuple/from-list (to-list [:ttl (get opts :expires 900)]))
+                (ec.lang.collections.tuple/from-list
                   (to-list [:body_digest "UNSIGNED-PAYLOAD"]))]))))
 
 ; Streaming: the object arrives whole (Req body), then leaves in chunks —

@@ -71,7 +71,7 @@ window.Folio = (() => {
     const dir=directions[k.key==='char'?k.ch:k.key];
     if(!cursor || !Number.isInteger(dir) || k.ctrl || k.alt){cursor=null;CSS.highlights?.delete('form');return}
     try {
-      const result=evaluate('(ec.code.selection/step tree '+cursor.id+' '+dir+')');
+      const result=evaluate('(ec.dev.source.selection/step tree '+cursor.id+' '+dir+')');
       if(!/^\[\d+ \d+ \d+\]$/.test(result)) throw Error('Invalid selection');
       const [id,a,b]=result.slice(1,-1).split(' ').map(Number),ranges=[];
       cursor.id=id;

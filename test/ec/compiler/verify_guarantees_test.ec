@@ -1,5 +1,5 @@
 (ns ec.compiler.verify-guarantees-test
-  (:require [ec.code.verify :as v]))
+  (:require [ec.dev.check.verify :as v]))
 
 ;; 1. AARA Heap Bound & Monotone-Leak Gate
 (let [ok (v/check-server-memory

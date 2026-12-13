@@ -34,9 +34,9 @@
             (str "Guards exposes " (first f) "/" (second f))))
       (is (not (s/has? exports (tuple :__struct__ 0)))
           "Guards is functions-only: the published beam carries no struct surface")
-      (is (ec.core.compare/equivalent? (list (tuple :is_bl_map 1) (tuple :is_data_tuple 1) (tuple :is_ref_type 1))
+      (is (ec.lang.compare/equivalent? (list (tuple :is_bl_map 1) (tuple :is_data_tuple 1) (tuple :is_ref_type 1))
                      (s/with-swapped-module :"Elixir.BeamLisp.Guards" beam
-                       (fn [m] (ec.runtime.invoke/apply m :__info__ (list :macros)))))
+                       (fn [m] (ec.lang.functions/apply m :__info__ (list :macros)))))
           "the published beam advertises all three macros — `__info__(:macros)` is SORTED, unlike the mapping's declaration order — so `require BeamLisp.Guards` expands them"))
     (File/rm_rf! out)
     (File/rm_rf! hd)))
@@ -61,8 +61,8 @@
     (is (:ok? r) (str "the floor is generated: " (pr-str (:errors r))))
     (let [beam (Path/join out "Elixir.BeamLisp.Record.beam")
           exports (s/beam-exports beam)
-          live (ec.runtime.invoke/apply :"Elixir.BeamLisp.Record" :module_info (list :exports))
-          want (Enum/sort (filter (fn [e] (not (ec.core.compare/equivalent? :__info__ (elem e 0)))) live))]
+          live (ec.lang.functions/apply :"Elixir.BeamLisp.Record" :module_info (list :exports))
+          want (Enum/sort (filter (fn [e] (not (ec.lang.compare/equivalent? :__info__ (elem e 0)))) live))]
       (is (File/exists? beam) "Record is COMPILED into the floor")
       (is (every? (fn [e] (s/has? exports e)) want)
           "the published Record beam exports every live callable, arity for arity")

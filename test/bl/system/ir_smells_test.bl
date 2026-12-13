@@ -1,6 +1,6 @@
 ; test/bl/system/ir_smells_test.bl — the ANF-access house smells detect and fix.
 (ns system.ir-smells-test
-  (:require [ec.code.smell :as deo] [system.ir-smells]))
+  (:require [ec.dev.source.smell :as deo] [system.ir-smells]))
 
 ; deodorant matches PEELED data (native forms), not reader nodes — the same
 ; input deo/fix-source reads. read_all_data is that reader.

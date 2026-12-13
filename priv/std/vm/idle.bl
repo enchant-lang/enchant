@@ -42,14 +42,14 @@
 (def PT-IN-FLIGHT (tuple :vm_idle :in-flight))
 (def PT-LAST (tuple :vm_idle :last-active))
 
-(defn- now-s [] (ec.core.number/quot (System/monotonic_time :millisecond) 1000))
+(defn- now-s [] (ec.lang.numbers/quot (System/monotonic_time :millisecond) 1000))
 
 (defn last-active
   "The monotonic second the VM was last in use (started now if never stamped)."
   []
-  (ec.runtime.invoke/apply :persistent_term :get (list PT-LAST (now-s))))
+  (ec.lang.functions/apply :persistent_term :get (list PT-LAST (now-s))))
 
-(defn- stamp! [] (ec.runtime.invoke/apply :persistent_term :put (list PT-LAST (now-s))))
+(defn- stamp! [] (ec.lang.functions/apply :persistent_term :put (list PT-LAST (now-s))))
 
 ;; The counter is an `:atomics` cell, and only the cell's REFERENCE is a
 ;; persistent_term. The cell must exist exactly once: `persistent_term:put` is
@@ -64,42 +64,42 @@
   "The in-flight counter's cell, creating it if this is the first ask. Safe to call
    from any number of processes at once: exactly one cell is ever made."
   []
-  (let [c (ec.runtime.invoke/apply :persistent_term :get (list PT-IN-FLIGHT nil))]
+  (let [c (ec.lang.functions/apply :persistent_term :get (list PT-IN-FLIGHT nil))]
     (if (some? c)
       c
       (do
-        (ec.runtime.invoke/apply :global :set_lock (list (tuple CELL-LOCK (ec.runtime.process/self)) (to-list [(ec.runtime.system/node)])))
+        (ec.lang.functions/apply :global :set_lock (list (tuple CELL-LOCK (ec.runtime.process/self)) (to-list [(ec.runtime.system/node)])))
         (try
-          (let [again (ec.runtime.invoke/apply :persistent_term :get (list PT-IN-FLIGHT nil))]
+          (let [again (ec.lang.functions/apply :persistent_term :get (list PT-IN-FLIGHT nil))]
             (if (some? again)
               again
-              (let [fresh (ec.runtime.invoke/apply :atomics :new (list 1 (to-list [(tuple :signed false)])))]
-                (ec.runtime.invoke/apply :persistent_term :put (list PT-IN-FLIGHT fresh))
+              (let [fresh (ec.lang.functions/apply :atomics :new (list 1 (to-list [(tuple :signed false)])))]
+                (ec.lang.functions/apply :persistent_term :put (list PT-IN-FLIGHT fresh))
                 fresh)))
           (finally
-            (ec.runtime.invoke/apply :global :del_lock (list (tuple CELL-LOCK (ec.runtime.process/self)) (to-list [(ec.runtime.system/node)])))))))))
+            (ec.lang.functions/apply :global :del_lock (list (tuple CELL-LOCK (ec.runtime.process/self)) (to-list [(ec.runtime.system/node)])))))))))
 
 (defn- cell [] (ensure-cell!))
 
 (defn begin!
   "A request started."
   []
-  (ec.runtime.invoke/apply :atomics :add (list (cell) 1 1))
+  (ec.lang.functions/apply :atomics :add (list (cell) 1 1))
   (stamp!)
   :ok)
 
 (defn end!
   "A request finished: the clock starts from now."
   []
-  (ec.runtime.invoke/apply :atomics :sub (list (cell) 1 1))
+  (ec.lang.functions/apply :atomics :sub (list (cell) 1 1))
   (stamp!)
   :ok)
 
 (defn running
   "Requests running now, from the atomic count."
   []
-  (let [c (ec.runtime.invoke/apply :persistent_term :get (list PT-IN-FLIGHT nil))]
-    (if (nil? c) 0 (ec.runtime.invoke/apply :atomics :get (list c 1)))))
+  (let [c (ec.lang.functions/apply :persistent_term :get (list PT-IN-FLIGHT nil))]
+    (if (nil? c) 0 (ec.lang.functions/apply :atomics :get (list c 1)))))
 
 (def OWN-ROUTES
   "Routes a warm VM claims FOR ITSELF, which are not use. Every warm VM serves its
@@ -136,7 +136,7 @@
    means never. A busy VM never expires. Pure."
   [limit now last busy?]
   (cond
-    (not (ec.core.type/integer? limit)) false
+    (not (ec.lang.types/integer? limit)) false
     (<= limit 0) false
     busy? false
     :else (>= (- now last) limit)))
@@ -147,7 +147,7 @@
    the VM (claimed routes, running jobs); in-flight requests are counted here.
    Returns the watcher pid, or nil when `limit` is 0 (no clock to run)."
   [limit busy-fn on-expire]
-  (if (or (not (ec.core.type/integer? limit)) (<= limit 0))
+  (if (or (not (ec.lang.types/integer? limit)) (<= limit 0))
     nil
     (do
       (stamp!)

@@ -10,7 +10,7 @@
    {:db/ident :observation/coverage :db/valueType :db.type/term}
    {:db/ident :observation/payload :db/valueType :db.type/term}])
 (defn key [context query]
-  (when-not (and (:connection context) (:scope context) (ec.core.type/integer? (:grant-generation context)))
+  (when-not (and (:connection context) (:scope context) (ec.lang.types/integer? (:grant-generation context)))
     (throw (ex-info "Observation context needs connection, scope and grant generation" {:code :scope})))
   [(:connection context) (:scope context) (:grant-generation context) query])
 (defn put! [conn context query observation]

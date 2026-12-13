@@ -112,8 +112,8 @@
 (defn reverse-certificate [s a] (derived/get-record s (reverse-ident a)))
 (defn- reverse-current? [s sch a c]
  (and c (= (reverse-definition sch a) (:definition c))
-      (ec.core.type/integer? (:through c)) (>= (:through c) 0)
-      (ec.core.type/integer? (:epoch c)) (> (:epoch c) 0)
+      (ec.lang.types/integer? (:through c)) (>= (:through c) 0)
+      (ec.lang.types/integer? (:epoch c)) (> (:epoch c) 0)
       (= (committed-at s a) (:through c))))
 (defn- empty-prefix? [s prefix]
  (let [page (store/ordered-page s prefix nil (index/prefix-end prefix) 1 :asc)]
@@ -254,7 +254,7 @@
   coverage never authorizes a read; native source writes maintain the frontier."
  [s sch a basis limit]
  (cond
-  (not (and (ec.core.type/integer? limit) (<= 1 limit 1024)))
+  (not (and (ec.lang.types/integer? limit) (<= 1 limit 1024)))
    (throw (ex-info "Use a bounded current facet adoption page" {:kind :current-adoption-limit}))
   (not (schema/indexed? sch a)) {:status :unavailable :reason :attribute-not-indexed :ops [] :examined 0}
   (not (store/ordered-page-capable? s)) {:status :unavailable :reason :bounded-substrate-unavailable :ops [] :examined 0}

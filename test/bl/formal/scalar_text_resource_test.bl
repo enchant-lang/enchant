@@ -52,7 +52,7 @@
    (is (= :work-units (get-in (resource/plan op sizes ints {:work-units (dec work)}) [:reason :metric])))))
  (is (= :not-run (:forecast-execution (resource/plan :str-concat [65537 0] [] {}))))
  (is (= :incomplete (:status (resource/plan :str-concat [65536 1] [] {}))))
- (is (= :not-run (:forecast-execution (resource/plan :str-at [3] [(ec.core.number/shift-left 1 2048)] {}))))
+ (is (= :not-run (:forecast-execution (resource/plan :str-at [3] [(ec.lang.numbers/shift-left 1 2048)] {}))))
  (is (= :incomplete (:status (resource/plan :unknown-operation [] [] {}))))
  (is (thrown? (resource/plan :str-at [1] [] {})))
  (is (thrown? (resource/plan :str-concat [-1 0] [] {})))
@@ -63,7 +63,7 @@
    (is (= :not-run (:value-validation plan)))
    (is (= :not-run (:primitive-execution plan))))))
 (deftest planning-does-not-decode-text
- (let [module (elem (ec.runtime.invoke/function-info evaluate/value :module) 1) pattern (tuple module :codepoints 1)]
+ (let [module (elem (ec.lang.functions/function-info evaluate/value :module) 1) pattern (tuple module :codepoints 1)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (is (= :ready (:status (planned :str-contains ["é" "é"] [] {}))))

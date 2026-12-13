@@ -28,7 +28,7 @@
 
 (defn- read1 [s] (first (BeamLisp.Reader/read_string s)))
 (defn- h [t] (println (str "\n── " t " ──")))
-(defn- now [] (ec.core.time/monotonic-time :microsecond))
+(defn- now [] (ec.lang.time/monotonic-time :microsecond))
 
 ;; ── 1. repairable: a guard the vocabulary can supply ────────────────────────
 (def overdraft

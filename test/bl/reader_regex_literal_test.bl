@@ -29,8 +29,8 @@
 (def q "\"")
 
 (defn- read-1 [src] (first (BeamLisp.Reader/read_all src)))
-(defn- node-tag [n] (ec.core.tuple/element-at-1 1 n))
-(defn- node-items [n] (ec.core.tuple/element-at-1 2 n))
+(defn- node-tag [n] (ec.lang.collections.tuple/element-at-1 1 n))
+(defn- node-items [n] (ec.lang.collections.tuple/element-at-1 2 n))
 (defn- read-failure [src]
   (get (reader/read src {:file "regex_literal_test.bl" :diagnostics :collect}) :error))
 
@@ -39,7 +39,7 @@
 (deftest a-regex-literal-reads-as-a-re-pattern-call
   (let [form (read-1 (str "#" q "a+" q))]
     (is (= :list (node-tag form)))
-    (is (= [:symbol "clojure.re/re-pattern"] (vec (ec.core.tuple/to-list (first (node-items form))))))
+    (is (= [:symbol "clojure.re/re-pattern"] (vec (ec.lang.collections.tuple/to-list (first (node-items form))))))
     (is (= "a+" (second (node-items form))))))
 
 (deftest the-body-keeps-regex-escapes-verbatim

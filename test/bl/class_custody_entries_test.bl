@@ -26,7 +26,7 @@
   (is (= (tuple :bl_deftype module (tuple 42)) (generation/invoke! g "schema.entries/make" [42])))
   (let [packet (generation/invoke! g "schema.entries/packet" [7])]
    (is (= 7 (:payload packet)))
-   (is (contains? (:classes g) (ec.core.map/lookup :__struct__ packet))))
+   (is (contains? (:classes g) (ec.lang.collections.map/lookup :__struct__ packet))))
   (is (= :source_native_target_refused (reason #(generation/invoke! g "schema.entries/wrong" [:map_ctor]))))
   (is (= :source_native_target_refused (reason #(generation/invoke! g "schema.entries/wrong" [:unknown]))))
   (is (= :source_native_target_refused (reason #(generation/invoke! g "schema.entries/foreign" [:Elixir.BeamLisp.Env]))))

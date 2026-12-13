@@ -50,7 +50,7 @@
 (def DIR-NAME "vms")
 
 (defn- os-pid []
-  (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
+  (ec.data.codec/digits-to-integer (ec.lang.functions/apply :os :getpid (list))))
 
 (defn- ensure-dir
   "The registry directory, created 0700 beside the other runtime files.
@@ -72,10 +72,10 @@
    on the LAST `) ` — the only reliable anchor in that file."
   [pid]
   (let [r (try (File/read! (str "/proc/" pid "/stat")) (catch e nil))]
-    (if (ec.core.type/binary? r)
-      (let [parts (ec.runtime.invoke/apply :binary :split (list r ") " (to-list [:global])))
-            tail (ec.runtime.invoke/apply :lists :last (list parts))]
-        (to-list (ec.runtime.invoke/apply :binary :split (list tail " " (to-list [:global])))))
+    (if (ec.lang.types/binary? r)
+      (let [parts (ec.lang.functions/apply :binary :split (list r ") " (to-list [:global])))
+            tail (ec.lang.functions/apply :lists :last (list parts))]
+        (to-list (ec.lang.functions/apply :binary :split (list tail " " (to-list [:global])))))
       nil)))
 
 (defn start-ticks
@@ -86,7 +86,7 @@
   [pid]
   (let [f (stat-fields pid)]
     (if (and f (> (count f) 19))
-      (try (ec.data.convert/parse-integer (nth f 19)) (catch e nil))
+      (try (ec.data.codec/parse-integer (nth f 19)) (catch e nil))
       nil)))
 
 (defn capture
@@ -94,15 +94,15 @@
    `:re` directly: the `re-*` forms are not in scope inside `vm.*` namespaces, and
    this is the one place the machine's /proc parsing needs a regex."
   [text pattern]
-  (let [m (ec.runtime.invoke/apply :re :run
+  (let [m (ec.lang.functions/apply :re :run
             (list text pattern (to-list [(tuple :capture (to-list [1]) :binary)])))]
-    (if (and (ec.core.type/tuple? m) (= :match (elem m 0)))
+    (if (and (ec.lang.types/tuple? m) (= :match (elem m 0)))
       (first (elem m 1))
       nil)))
 
 (defn- status-kb [s field]
   (let [v (capture s (str field ":\\s+(\\d+) kB"))]
-    (if v (ec.data.convert/parse-integer v) 0)))
+    (if v (ec.data.codec/parse-integer v) 0)))
 
 (defn- status-memory-kb [status]
  (+ (status-kb status "VmRSS") (status-kb status "VmSwap")))
@@ -114,7 +114,7 @@
    says '8M' tells a person it is free to keep. Swapped memory is still the VM's."
   [record]
   (let [s (try (File/read! (str "/proc/" (:pid record) "/status")) (catch e nil))]
-    (if (ec.core.type/binary? s)
+    (if (ec.lang.types/binary? s)
       (status-memory-kb s)
       nil)))
 
@@ -128,7 +128,7 @@
   (let [pid (:pid record)
         ticks (:ticks record)]
     (cond
-      (not (ec.core.type/integer? pid)) false
+      (not (ec.lang.types/integer? pid)) false
       (= pid (os-pid)) true
       (not (File/dir? "/proc")) true
       (not (File/dir? (str "/proc/" pid))) false
@@ -138,7 +138,7 @@
 ;; ── the record on disk ──────────────────────────────────────────────────────
 
 (defn- safe-id [s]
-  (ec.runtime.invoke/apply :re :replace
+  (ec.lang.functions/apply :re :replace
     (list (str s) "[^A-Za-z0-9_-]" "_" (to-list [:global (tuple :return :binary)]))))
 
 (defn- file-of [dir id] (str dir "/" (safe-id id) ".rec"))
@@ -148,14 +148,14 @@
    write, a foreign term — is not one, and is swept."
   [t]
   (and (map? t)
-       (ec.core.type/binary? (:id t))
-       (ec.core.type/integer? (:pid t))
+       (ec.lang.types/binary? (:id t))
+       (ec.lang.types/integer? (:pid t))
        (contains? t :build)
        (contains? t :role)))
 
 (defn- read-record [path]
   (let [r (try (File/read! path) (catch e nil))]
-    (if (ec.core.type/binary? r)
+    (if (ec.lang.types/binary? r)
       ;; Our own write, trusted for atoms — but gated on SHAPE, as vm.ports
       ;; does: a thrown read must not silently empty the machine's inventory.
       (let [t (try (BeamLisp.Env/decode_data_term! r) (catch e nil))]
@@ -166,10 +166,10 @@
   "term_to_binary → 0600 tmp → rename, so a reader never sees half a record."
   [dir record]
   (let [path (file-of dir (:id record))
-        tmp (str path ".tmp." (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+        tmp (str path ".tmp." (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/write! tmp (ec.data.bytes/term-encode record))
     (File/chmod tmp 384)
-    (let [r (ec.runtime.invoke/apply :file :rename (list (ec.data.bytes/to-list tmp) (ec.data.bytes/to-list path)))]
+    (let [r (ec.lang.functions/apply :file :rename (list (ec.data.bytes/to-list tmp) (ec.data.bytes/to-list path)))]
       (if (= :ok r) :ok (do (File/rm tmp) {:error (tuple :write_record r)})))))
 
 (defn publish!
@@ -188,7 +188,7 @@
                      :build build
                      :pid pid
                      :ticks (or (start-ticks pid) 0)
-                     :started (ec.core.time/system-time :second)
+                     :started (ec.lang.time/system-time :second)
                      :label (get opts :label)
                      :log (get opts :log)}
              w (write-record! (:ok d) record)]
@@ -212,7 +212,7 @@
     (if (not (contains? d :ok))
       (to-list [])
       (let [dir (:ok d)
-            lr (ec.runtime.invoke/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
+            lr (ec.lang.functions/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
         (if (= :ok (elem lr 0))
           (to-list
             (keep (fn [nm]

@@ -31,7 +31,7 @@
 (defn- env [k] (let [v (ec.sys/env k)] (when-not (str/blank? (str (or v ""))) (str v))))
 
 (defn- env-int [k]
-  (let [n (try (ec.data.json/decode (str (env k))) (catch _ nil))] (when (number? n) (int n))))
+  (let [n (try (ec.data.codec.json/decode (str (env k))) (catch _ nil))] (when (number? n) (int n))))
 
 (defn init
   "The sidebar's starting state, or nil when ecwm is not the loom desktop."
@@ -60,12 +60,12 @@
   (let [lm (:loom @state-atom)
         c (try (ec.unix/try-connect (:sock lm)) (catch _ nil))]
     (if (and c (>= c 0))
-      (do (ec.unix/write c (str (ec.data.json/encode msg) "\n"))
+      (do (ec.unix/write c (str (ec.data.codec.json/encode msg) "\n"))
           (swap! state-atom update :loom assoc :fd c :buf "" :sent-ms now))
       (swap! state-atom update :loom assoc :sent-ms now :err "loom-mux is not running"))))
 
 (defn- adopt! [state-atom reply]
-  (let [m (try (ec.data.json/decode reply) (catch _ nil))]
+  (let [m (try (ec.data.codec.json/decode reply) (catch _ nil))]
     (cond
       (not (map? m)) nil
       (get m "same") nil
@@ -124,11 +124,11 @@
   "Send a gesture to loom-mux (queued behind a request in flight)."
   [state-atom msg]
   (when (enabled? @state-atom)
-    (when (= (get msg :act) "open") (ensure-stage! state-atom (ec.core.time/monotonic) true))
+    (when (= (get msg :act) "open") (ensure-stage! state-atom (ec.lang.time/monotonic) true))
     (let [msg (assoc msg :op "desktop-act")]
       (if (fd @state-atom)
         (swap! state-atom assoc-in [:loom :queued] msg)
-        (send! state-atom msg (ec.core.time/monotonic))))))
+        (send! state-atom msg (ec.lang.time/monotonic))))))
 
 (defn tick!
   "Poll the rail; keep the stage window open."

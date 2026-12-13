@@ -66,7 +66,7 @@
 
 (ns host.decimal.test (:require [decimal :as d]))
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_decimal_" (ec.runtime.system/unique-id (list :positive))))
@@ -99,14 +99,14 @@
   (let [res (BeamLisp.AOT/compile_host_file (dec-source)
               (list (t2 :module probe) (t2 :output_dir dir) (t2 :load? false)
                     (t2 :struct_fields (decimal-fields))))
-        m (load-pinned probe (ec.core.tuple/element-at-1 2 res))]
+        m (load-pinned probe (ec.lang.collections.tuple/element-at-1 2 res))]
     (drop! dec-shim)
     m))
 
 (defn- compile-inspect-probe [dir]
   (let [res (BeamLisp.AOT/compile_host_file (inspect-source)
               (list (t2 :module inspect-probe) (t2 :output_dir dir) (t2 :load? false)))
-        m (load-pinned inspect-probe (ec.core.tuple/element-at-1 2 res))]
+        m (load-pinned inspect-probe (ec.lang.collections.tuple/element-at-1 2 res))]
     (drop! inspect-shim)
     m))
 
@@ -115,11 +115,11 @@
 (defn- ex-data-of
   "The `:data` an exception carries, or nil — safe for any raised value."
   [e]
-  (if (and (ec.core.type/map? e) (ec.core.map/has-key? :data e)) (ec.core.map/lookup :data e) nil))
+  (if (and (ec.lang.types/map? e) (ec.lang.collections.map/has-key? :data e)) (ec.lang.collections.map/lookup :data e) nil))
 
 (defn- struct-tag [x]
-  (if (and (ec.core.type/map? x) (ec.core.map/has-key? :__struct__ x))
-    (ec.core.map/lookup :__struct__ x)
+  (if (and (ec.lang.types/map? x) (ec.lang.collections.map/has-key? :__struct__ x))
+    (ec.lang.collections.map/lookup :__struct__ x)
     nil))
 
 (defn- canon
@@ -129,21 +129,21 @@
    — compares raw."
   [x]
   (cond
-    (ec.core.type/map? x)
+    (ec.lang.types/map? x)
     (let [t (struct-tag x)]
       (cond
-        (or (ec.core.compare/equivalent? t probe) (ec.core.compare/equivalent? t live)) (maps/put :__struct__ :DECIMAL x)
-        (or (ec.core.compare/equivalent? t inspect-probe) (ec.core.compare/equivalent? t live-inspect)) (maps/put :__struct__ :INSPECT x)
+        (or (ec.lang.compare/equivalent? t probe) (ec.lang.compare/equivalent? t live)) (maps/put :__struct__ :DECIMAL x)
+        (or (ec.lang.compare/equivalent? t inspect-probe) (ec.lang.compare/equivalent? t live-inspect)) (maps/put :__struct__ :INSPECT x)
         :else (lists/foldl
-                (fn [kv acc] (maps/put (canon (ec.core.tuple/element-at-1 1 kv))
-                                       (canon (ec.core.tuple/element-at-1 2 kv)) acc))
+                (fn [kv acc] (maps/put (canon (ec.lang.collections.tuple/element-at-1 1 kv))
+                                       (canon (ec.lang.collections.tuple/element-at-1 2 kv)) acc))
                 (maps/new)
                 (maps/to_list x))))
 
-    (ec.core.type/tuple? x)
-    (ec.core.tuple/from-list (lists/map canon (ec.core.tuple/to-list x)))
+    (ec.lang.types/tuple? x)
+    (ec.lang.collections.tuple/from-list (lists/map canon (ec.lang.collections.tuple/to-list x)))
 
-    (and (ec.core.type/list? x) (ec.core.compare/not= x ())) (lists/map canon x)
+    (and (ec.lang.types/list? x) (ec.lang.compare/not= x ())) (lists/map canon x)
 
     :else x))
 
@@ -153,7 +153,7 @@
    live one (`BeamLisp.DecimalHostProbe` → `BeamLisp.Decimal`), so one replace
    covers both the type module and `Inspect.BeamLisp.Decimal`."
   [m]
-  (if (ec.core.type/binary? m)
+  (if (ec.lang.types/binary? m)
     (String/replace
       (String/replace m "BeamLisp.DecimalHostProbe" "BeamLisp.Decimal")
       "\"-inlined-__impl__/1-\""
@@ -165,7 +165,7 @@
    `data` are all part of the ABI a caller's `catch`/`ex-message`/`ex-data`
    reads."
   [mod fname args]
-  (try (list :value (canon (ec.runtime.invoke/apply mod fname args)))
+  (try (list :value (canon (ec.lang.functions/apply mod fname args)))
        (catch e (list :raise (canon (struct-tag e)) (norm (ex-message e)) (canon (ex-data-of e))))))
 
 (defn- answers [mod qs]
@@ -205,10 +205,10 @@
         "-" "+" "  " "00123" "1e999" "0.000" "١٢" "1e-3" "  +0.0M  " "1e+0"))
 
 (defn- ds [mod]
-  (lists/map (fn [p] (ec.runtime.invoke/apply mod :of p)) us-pairs))
+  (lists/map (fn [p] (ec.lang.functions/apply mod :of p)) us-pairs))
 
-(defn- un-of [u s] (ec.runtime.invoke/apply live :of (list u s)))
-(defn- un-new [x] (ec.runtime.invoke/apply live :new (list x)))
+(defn- un-of [u s] (ec.lang.functions/apply live :of (list u s)))
+(defn- un-new [x] (ec.lang.functions/apply live :new (list x)))
 
 (defn- queries-base
   "Constructors, conversions and the one-argument surface. Decimals are built
@@ -247,8 +247,8 @@
       (map (fn [p] (list :div p)) (for [a mixed b mixed] (list a b)))
       (mapcat (fn [p]
                 (mapcat (fn [scale]
-                          (map (fn [mode] (list :div (ec.core.seq/append p (list scale mode))))
-                               (concat (ec.runtime.invoke/apply mod :modes (list))
+                          (map (fn [mode] (list :div (ec.lang.collections.seq/append p (list scale mode))))
+                               (concat (ec.lang.functions/apply mod :modes (list))
                                        (list :bogus "half-even" nil))))
                         (list 0 1 3 5)))
               (for [a head b head] (list a b))))))
@@ -263,7 +263,7 @@
       (mapcat (fn [d]
                 (mapcat (fn [s]
                           (map (fn [mode] (list :rescale (list d s mode)))
-                               (concat (ec.runtime.invoke/apply mod :modes (list)) (list :bogus nil))))
+                               (concat (ec.lang.functions/apply mod :modes (list)) (list :bogus nil))))
                         scales))
               head))))
 
@@ -307,16 +307,16 @@
     (let [dir (tmp-dir)]
       (compile-probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list dec-shim))))
+      (is (ec.lang.compare/equivalent? :non_existing (ec.lang.functions/apply :code :which (list dec-shim))))
       ; STRUCT module: the synthesized constructor/introspection pair is here.
-      (is (ec.runtime.invoke/exported? probe :__struct__ 0))
-      (is (ec.runtime.invoke/exported? probe :__struct__ 1))
-      (is (ec.runtime.invoke/exported? probe :__info__ 1))
-      (is (= (ec.runtime.invoke/apply live :__info__ (list :struct))
-             (ec.runtime.invoke/apply probe :__info__ (list :struct)))
+      (is (ec.lang.functions/exported? probe :__struct__ 0))
+      (is (ec.lang.functions/exported? probe :__struct__ 1))
+      (is (ec.lang.functions/exported? probe :__info__ 1))
+      (is (= (ec.lang.functions/apply live :__info__ (list :struct))
+             (ec.lang.functions/apply probe :__info__ (list :struct)))
           "__info__(:struct) — same fields, same defaults, same order")
       (is (= (maps/put :__struct__ probe (maps/put :unscaled 0 (maps/put :scale 0 (maps/new))))
-             (ec.runtime.invoke/apply probe :__struct__ (list)))
+             (ec.lang.functions/apply probe :__struct__ (list)))
           "__struct__/0 is the zero decimal, tagged for THIS beam")
       ; The production module's ABI is present on the probe beam, and only ONE
       ; export is excluded: `__info__/1`, which the pinned emitter synthesizes
@@ -326,33 +326,33 @@
       ; function too. What makes it a MACRO to a `require`ing Elixir caller is
       ; the `__info__(:macros)` entry `:macro_exports` adds, asserted in
       ; `decimal-is-decimal-is-a-require-able-macro` below.
-      (is (ec.runtime.invoke/exported? live :add 2) "the production decimal is loaded")
-      (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e))
-                              (ec.runtime.invoke/exported? probe (ec.core.tuple/element-at-1 1 e) (ec.core.tuple/element-at-1 2 e))))
-                  (ec.runtime.invoke/apply live :module_info (list :exports)))
+      (is (ec.lang.functions/exported? live :add 2) "the production decimal is loaded")
+      (is (every? (fn [e] (or (ec.lang.compare/equivalent? :__info__ (ec.lang.collections.tuple/element-at-1 1 e))
+                              (ec.lang.functions/exported? probe (ec.lang.collections.tuple/element-at-1 1 e) (ec.lang.collections.tuple/element-at-1 2 e))))
+                  (ec.lang.functions/apply live :module_info (list :exports)))
           "the pinned ABI covers every live export")
-      (is (ec.runtime.invoke/exported? probe :"MACRO-is_decimal" 2)
+      (is (ec.lang.functions/exported? probe :"MACRO-is_decimal" 2)
           "the defguard's compile-time artifact is exported, as live's beam exports it")
-      (is (ec.core.compare/equivalent? :is_decimal (first (keys (ec.runtime.invoke/apply live :__info__ (list :macros)))))
+      (is (ec.lang.compare/equivalent? :is_decimal (first (keys (ec.lang.functions/apply live :__info__ (list :macros)))))
           "the live module's only macro is is_decimal/1")
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
-      (is (= "1.50M" (ec.runtime.invoke/apply probe :to_literal (list (ec.runtime.invoke/apply probe :of (list 150 2))))))
-      (is (= "0.001" (ec.runtime.invoke/apply probe :to_plain_string (list (ec.runtime.invoke/apply probe :of (list 1 3))))))
-      (is (= 12345 (ec.runtime.invoke/apply probe :unscaled (list (ec.runtime.invoke/apply probe :of (list 12345 2))))))
-      (is (= 2 (ec.runtime.invoke/apply probe :scale (list (ec.runtime.invoke/apply probe :of (list 12345 2))))))
-      (is (= 5 (ec.runtime.invoke/apply probe :precision (list (ec.runtime.invoke/apply probe :of (list 12345 2))))))
-      (is (= 123 (ec.runtime.invoke/apply probe :to_integer (list (ec.runtime.invoke/apply probe :of (list 12345 2))))))
-      (is (= 1.5 (ec.runtime.invoke/apply probe :to_float (list (ec.runtime.invoke/apply probe :of (list 15 1))))))
-      (is (= -1 (ec.runtime.invoke/apply probe :compare (list (ec.runtime.invoke/apply probe :of (list -15 1))
-                                                   (ec.runtime.invoke/apply probe :of (list 1 0))))))
-      (is (ec.runtime.invoke/apply probe :eq? (list (ec.runtime.invoke/apply probe :of (list 15 1))
-                                         (ec.runtime.invoke/apply probe :of (list 150 2)))))
-      (is (= "1000" (ec.runtime.invoke/apply probe :to_plain_string
-                                  (list (ec.runtime.invoke/apply probe :parse! (list "1e3"))))))
-      (is (ec.core.compare/equivalent? :unnecessary (lists/nth 8 (ec.runtime.invoke/apply probe :modes (list)))))
-      (is (= "1.5" (ec.runtime.invoke/apply probe :to_plain_string
-                                 (list (ec.runtime.invoke/apply probe :strip_zeros
-                                                     (list (ec.runtime.invoke/apply probe :of (list 1500 3))))))))
+      (is (= "1.50M" (ec.lang.functions/apply probe :to_literal (list (ec.lang.functions/apply probe :of (list 150 2))))))
+      (is (= "0.001" (ec.lang.functions/apply probe :to_plain_string (list (ec.lang.functions/apply probe :of (list 1 3))))))
+      (is (= 12345 (ec.lang.functions/apply probe :unscaled (list (ec.lang.functions/apply probe :of (list 12345 2))))))
+      (is (= 2 (ec.lang.functions/apply probe :scale (list (ec.lang.functions/apply probe :of (list 12345 2))))))
+      (is (= 5 (ec.lang.functions/apply probe :precision (list (ec.lang.functions/apply probe :of (list 12345 2))))))
+      (is (= 123 (ec.lang.functions/apply probe :to_integer (list (ec.lang.functions/apply probe :of (list 12345 2))))))
+      (is (= 1.5 (ec.lang.functions/apply probe :to_float (list (ec.lang.functions/apply probe :of (list 15 1))))))
+      (is (= -1 (ec.lang.functions/apply probe :compare (list (ec.lang.functions/apply probe :of (list -15 1))
+                                                   (ec.lang.functions/apply probe :of (list 1 0))))))
+      (is (ec.lang.functions/apply probe :eq? (list (ec.lang.functions/apply probe :of (list 15 1))
+                                         (ec.lang.functions/apply probe :of (list 150 2)))))
+      (is (= "1000" (ec.lang.functions/apply probe :to_plain_string
+                                  (list (ec.lang.functions/apply probe :parse! (list "1e3"))))))
+      (is (ec.lang.compare/equivalent? :unnecessary (lists/nth 8 (ec.lang.functions/apply probe :modes (list)))))
+      (is (= "1.5" (ec.lang.functions/apply probe :to_plain_string
+                                 (list (ec.lang.functions/apply probe :strip_zeros
+                                                     (list (ec.lang.functions/apply probe :of (list 1500 3))))))))
       ; THE DIFF. One question list, two modules, equal answers. The size is
       ; asserted first: a corpus that silently emptied would pass the diff.
       (is (< 10000 (count (corpus probe))) "the corpus is big enough to mean something")
@@ -368,11 +368,11 @@
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes, so the
       ; beam can be committed into the seed and re-derived.
       (let [dir2 (tmp-dir)
-            again (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file (dec-source)
+            again (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file (dec-source)
                                     (list (t2 :module probe) (t2 :output_dir dir2)
                                           (t2 :load? false)
                                           (t2 :struct_fields (decimal-fields)))))]
-        (is (= (File/read! (ec.core.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file (dec-source)
+        (is (= (File/read! (ec.lang.collections.tuple/element-at-1 2 (BeamLisp.AOT/compile_host_file (dec-source)
                               (list (t2 :module probe) (t2 :output_dir dir)
                                     (t2 :load? false)
                                     (t2 :struct_fields (decimal-fields))))))
@@ -382,9 +382,9 @@
       (let [res (BeamLisp.AOT/compile_host_file (dec-source)
                   (list (t2 :module live) (t2 :output_dir dir) (t2 :load? false)
                         (t2 :struct_fields (decimal-fields))))]
-        (is (ec.core.compare/equivalent? live (ec.core.tuple/element-at-1 1 res)))
-        (is (File/exists? (ec.core.tuple/element-at-1 2 res)))
-        (is (= "1.5M" (ec.runtime.invoke/apply live :to_literal (list (ec.runtime.invoke/apply live :of (list 15 1)))))
+        (is (ec.lang.compare/equivalent? live (ec.lang.collections.tuple/element-at-1 1 res)))
+        (is (File/exists? (ec.lang.collections.tuple/element-at-1 2 res)))
+        (is (= "1.5M" (ec.lang.functions/apply live :to_literal (list (ec.lang.functions/apply live :of (list 15 1)))))
             "the live module was never substituted mid-flight"))
       (File/rm_rf! dir))))
 
@@ -452,12 +452,12 @@
   "`(mod fun)` when `ast` is the remote-call node `{{:., _, [mod, fun]}, _, _}`,
    else nil. A macro's contract is a TERM, so the term is read as data."
   [ast]
-  (if (and (ec.core.type/tuple? ast) (ec.core.compare/equivalent? 3 (ec.core.tuple/size ast)))
-    (let [f (ec.core.tuple/element-at-1 1 ast)]
-      (if (and (ec.core.type/tuple? f)
-               (ec.core.compare/equivalent? 3 (ec.core.tuple/size f))
-               (ec.core.compare/equivalent? :"." (ec.core.tuple/element-at-1 1 f)))
-        (let [t (ec.core.tuple/element-at-1 3 f)]
+  (if (and (ec.lang.types/tuple? ast) (ec.lang.compare/equivalent? 3 (ec.lang.collections.tuple/size ast)))
+    (let [f (ec.lang.collections.tuple/element-at-1 1 ast)]
+      (if (and (ec.lang.types/tuple? f)
+               (ec.lang.compare/equivalent? 3 (ec.lang.collections.tuple/size f))
+               (ec.lang.compare/equivalent? :"." (ec.lang.collections.tuple/element-at-1 1 f)))
+        (let [t (ec.lang.collections.tuple/element-at-1 3 f)]
           (list (first t) (second t)))
         nil))
     nil))
@@ -473,27 +473,27 @@
                   (list (t2 :module probe) (t2 :output_dir dir) (t2 :load? false)
                         (t2 :struct_fields (decimal-fields))
                         (t2 :macro_exports (list (t2 :is_decimal 1)))))
-            m (load-pinned probe (ec.core.tuple/element-at-1 2 res))]
+            m (load-pinned probe (ec.lang.collections.tuple/element-at-1 2 res))]
         (drop! dec-shim)
-        (is (= (ec.runtime.invoke/apply live :__info__ (list :macros))
-               (ec.runtime.invoke/apply m :__info__ (list :macros)))
+        (is (= (ec.lang.functions/apply live :__info__ (list :macros))
+               (ec.lang.functions/apply m :__info__ (list :macros)))
             "`__info__(:macros)` is live's — [{:is_decimal, 1}] — so `require` expands it")
-        (is (not (Enum/member? (ec.runtime.invoke/apply m :__info__ (list :functions))
+        (is (not (Enum/member? (ec.lang.functions/apply m :__info__ (list :functions))
                                (tuple :"MACRO-is_decimal" 2)))
             "the MACRO- implementer is NOT in `:functions`, exactly as in Elixir")
         (let [arg {:x (quote ())}
-              plain-caller (ec.runtime.invoke/apply :Elixir.Macro.Env :__struct__ (list))
+              plain-caller (ec.lang.functions/apply :Elixir.Macro.Env :__struct__ (list))
               guard-caller (maps/put :context :guard plain-caller)
-              in-guard (ec.runtime.invoke/apply m :"MACRO-is_decimal" (list guard-caller arg))
-              in-body (ec.runtime.invoke/apply m :"MACRO-is_decimal" (list plain-caller arg))
-              stmts (ec.core.tuple/element-at-1 3 in-body)]
+              in-guard (ec.lang.functions/apply m :"MACRO-is_decimal" (list guard-caller arg))
+              in-body (ec.lang.functions/apply m :"MACRO-is_decimal" (list plain-caller arg))
+              stmts (ec.lang.collections.tuple/element-at-1 3 in-body)]
           (is (= (list :erlang :andalso) (ast_call_head in-guard))
               "in a guard it answers the GUARD EXPRESSION — `:erlang.andalso` at the head")
-          (is (ec.core.compare/equivalent? :__block__ (ec.core.tuple/element-at-1 1 in-body))
+          (is (ec.lang.compare/equivalent? :__block__ (ec.lang.collections.tuple/element-at-1 1 in-body))
               "outside a guard it binds the argument once first — defguard's own shape")
           (is (= (list :erlang :andalso) (ast_call_head (nth stmts 1)))
               "and the guard expression is that block's last statement")
-          (is (ec.core.compare/equivalent? arg (nth (ec.core.tuple/element-at-1 3 (nth stmts 0)) 1))
+          (is (ec.lang.compare/equivalent? arg (nth (ec.lang.collections.tuple/element-at-1 3 (nth stmts 0)) 1))
               "the binding's right-hand side is the caller's own argument AST")))
       ; (1b) `:macro_exports` may stand ALONE — a macro-only pinned module, with
       ; no struct surface at all. `__info__(:struct)` then answers `nil`, which
@@ -501,33 +501,33 @@
       (let [res (BeamLisp.AOT/compile_host_file (dec-source)
                   (list (t2 :module macro-probe) (t2 :output_dir dir) (t2 :load? false)
                         (t2 :macro_exports (list (t2 :is_decimal 1)))))
-            m (load-pinned macro-probe (ec.core.tuple/element-at-1 2 res))]
+            m (load-pinned macro-probe (ec.lang.collections.tuple/element-at-1 2 res))]
         (drop! dec-shim)
-        (is (ec.core.compare/equivalent? (list (tuple :is_decimal 1)) (ec.runtime.invoke/apply m :__info__ (list :macros))))
-        (is (ec.core.compare/equivalent? nil (ec.runtime.invoke/apply m :__info__ (list :struct)))))
+        (is (ec.lang.compare/equivalent? (list (tuple :is_decimal 1)) (ec.lang.functions/apply m :__info__ (list :macros))))
+        (is (ec.lang.compare/equivalent? nil (ec.lang.functions/apply m :__info__ (list :struct)))))
       ; (1c) THE REFUSALS: a spec with no implementer, and a spec that is not a
       ; `{name, arity}` pair. Advertising a macro whose `MACRO-` function does
       ; not exist would be an `undef` at the caller's first expansion, so it is
       ; refused here, by name — the message renders the implementer ATOM through
       ; `inspect` (`:"MACRO-nope"/2`), so the name and its arity are matched as
       ; substrings rather than as one quoting-dependent needle.
-      (is (ec.core.compare/equivalent? :refused
+      (is (ec.lang.compare/equivalent? :refused
                      (try (do (BeamLisp.AOT/compile_host_file (dec-source)
                                 (list (t2 :module probe) (t2 :output_dir dir) (t2 :load? false)
                                       (t2 :macro_exports (list (t2 :nope 1)))))
                               :compiled)
-                          (catch e (if (and (ec.core.compare/equivalent? :Elixir.ArgumentError (struct-tag e))
+                          (catch e (if (and (ec.lang.compare/equivalent? :Elixir.ArgumentError (struct-tag e))
                                             (includes? (ex-message e) "MACRO-nope")
                                             (includes? (ex-message e) "/2"))
                                       :refused
                                       (list :wrong (struct-tag e) (ex-message e))))))
           ":macro_exports with no implementer is refused BY NAME, not advertised")
-      (is (ec.core.compare/equivalent? :refused
+      (is (ec.lang.compare/equivalent? :refused
                      (try (do (BeamLisp.AOT/compile_host_file (dec-source)
                                 (list (t2 :module probe) (t2 :output_dir dir) (t2 :load? false)
                                       (t2 :macro_exports (list :is_decimal))))
                               :compiled)
-                          (catch e (if (and (ec.core.compare/equivalent? :Elixir.ArgumentError (struct-tag e))
+                          (catch e (if (and (ec.lang.compare/equivalent? :Elixir.ArgumentError (struct-tag e))
                                             (includes? (ex-message e) "{name, arity} pairs"))
                                       :refused
                                       (list :wrong (struct-tag e) (ex-message e))))))
@@ -536,7 +536,7 @@
       ; child whose only added code path entry is the beam's directory.
       (let [out (str dir "/guard")
             body (guard-fixture)
-            here (ec.core.tuple/element-at-1 1 (Code/eval_string (str body "out")))]
+            here (ec.lang.collections.tuple/element-at-1 1 (Code/eval_string (str body "out")))]
         (BeamLisp.AOT/compile_host_file (dec-source)
           (list (t2 :module live) (t2 :output_dir out) (t2 :load? false)
                 (t2 :struct_fields (decimal-fields))
@@ -547,8 +547,8 @@
                             (to-list [(tuple :cd (BeamLisp/cwd))
                                       (tuple :stderr_to_stdout true)
                                       (tuple :env (list (tuple "ERL_CRASH_DUMP" "/dev/null")))]))
-              text (ec.core.tuple/element-at-1 1 r)]
-          (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "the cold child exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
+              text (ec.lang.collections.tuple/element-at-1 1 r)]
+          (is (zero? (ec.lang.collections.tuple/element-at-1 2 r)) (str "the cold child exited " (ec.lang.collections.tuple/element-at-1 2 r) ":\n" text))
           (is (< 100 (count here)) "the observation is a real term, not an empty one")
           (is (includes? text (str "observed=" here))
               "the PINNED macro's guard answers exactly as the LIVE one's, value for value")
@@ -569,17 +569,17 @@
   (testing "coercion refusals, division refusals and clause names, class for class"
     (let [dir (tmp-dir)]
       (compile-probe dir)
-      (let [p1 (ec.runtime.invoke/apply probe :of (list 1 0))
-            p3 (ec.runtime.invoke/apply probe :of (list 3 0))
-            p0 (ec.runtime.invoke/apply probe :of (list 0 0))]
+      (let [p1 (ec.lang.functions/apply probe :of (list 1 0))
+            p3 (ec.lang.functions/apply probe :of (list 3 0))
+            p0 (ec.lang.functions/apply probe :of (list 0 0))]
 
         ; a FLOAT is refused, from `new/1`, with the tuned message and the value.
         (let [a (answer probe :new (list 1.0))]
-          (is (ec.core.compare/equivalent? :raise (first a)))
-          (is (ec.core.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
+          (is (ec.lang.compare/equivalent? :raise (first a)))
+          (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
           (is (= "a float is not an exact decimal: 1.0 (use decimal/from-float to approximate on purpose)"
                  (nth a 2)))
-          (is (ec.core.compare/equivalent? :"decimal/inexact-operand" (maps/get :type (nth a 3) nil)))
+          (is (ec.lang.compare/equivalent? :"decimal/inexact-operand" (maps/get :type (nth a 3) nil)))
           (is (= 1.0 (maps/get :value (nth a 3) nil)))
           (is (= a (answer live :new (list 1.0)))))
         (is (= (answer live :new (list :a)) (answer probe :new (list :a)))
@@ -588,26 +588,26 @@
 
         ; DIVISION by zero, from both arities.
         (let [a (answer probe :div (list p1 p0))]
-          (is (ec.core.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
+          (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
           (is (= "decimal division by zero" (nth a 2)))
-          (is (ec.core.compare/equivalent? :"decimal/divide-by-zero" (maps/get :type (nth a 3) nil)))
+          (is (ec.lang.compare/equivalent? :"decimal/divide-by-zero" (maps/get :type (nth a 3) nil)))
           (is (= a (answer live :div (list (un-of 1 0) (un-of 0 0))))))
         (is (= (answer live :div (list (un-of 1 0) (un-of 0 0) 2 :half-even))
                (answer probe :div (list p1 p0 2 :half-even))))
 
         ; NON-TERMINATING exact division carries BOTH operands as data.
         (let [a (answer probe :div (list p1 p3))]
-          (is (ec.core.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
+          (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
           (is (= "non-terminating decimal expansion; no exact representable decimal result"
                  (nth a 2)))
-          (is (ec.core.compare/equivalent? :"decimal/non-terminating" (maps/get :type (nth a 3) nil)))
+          (is (ec.lang.compare/equivalent? :"decimal/non-terminating" (maps/get :type (nth a 3) nil)))
           (is (= a (answer live :div (list (un-of 1 0) (un-of 3 0))))))
 
         ; `:unnecessary` refuses to round — on a value that WOULD lose a digit.
-        (let [a (answer probe :rescale (list (ec.runtime.invoke/apply probe :of (list 15 1)) 0))]
-          (is (ec.core.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
+        (let [a (answer probe :rescale (list (ec.lang.functions/apply probe :of (list 15 1)) 0))]
+          (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth a 1)))
           (is (= "rounding necessary" (nth a 2)))
-          (is (ec.core.compare/equivalent? :"decimal/rounding-necessary" (maps/get :type (nth a 3) nil)))
+          (is (ec.lang.compare/equivalent? :"decimal/rounding-necessary" (maps/get :type (nth a 3) nil)))
           (is (= a (answer live :rescale (list (un-of 15 1) 0)))))
 
         ; CLAUSE names: `add/2` reports `align/2`, `mul/2` reports `mul/2` — the
@@ -635,18 +635,18 @@
                (answer probe :parse (list 123))))
         ; module-exactness itself: the raised `:module` is the PROBE atom, which
         ; is what makes the same source raise `BeamLisp.Decimal` at production.
-        (is (ec.core.compare/equivalent? probe (maps/get :module (try (ec.runtime.invoke/apply probe :add (list :a 1)) nil (catch e e)))))
-        (is (ec.core.compare/equivalent? live (maps/get :module (try (ec.runtime.invoke/apply live :add (list :a 1)) nil (catch e e)))))
+        (is (ec.lang.compare/equivalent? probe (maps/get :module (try (ec.lang.functions/apply probe :add (list :a 1)) nil (catch e e)))))
+        (is (ec.lang.compare/equivalent? live (maps/get :module (try (ec.lang.functions/apply live :add (list :a 1)) nil (catch e e)))))
 
         ; `to_float` past binary64 is the live `MatchError` on the destructure
         ; (a plain string `Float.parse` cannot take). The SMALL side is not an
         ; error at all — it underflows to `0.0` — and both agree either way.
         (let [p (list (Integer/pow 10 400) 0)]
-          (is (ec.core.compare/equivalent? :Elixir.MatchError
-                         (nth (answer probe :to_float (list (ec.runtime.invoke/apply probe :of p))) 1)))
-          (is (= (answer live :to_float (list (ec.runtime.invoke/apply live :of p)))
-                 (answer probe :to_float (list (ec.runtime.invoke/apply probe :of p))))))
-        (is (= 0.0 (ec.runtime.invoke/apply probe :to_float (list (ec.runtime.invoke/apply probe :of (list 1 400))))))
+          (is (ec.lang.compare/equivalent? :Elixir.MatchError
+                         (nth (answer probe :to_float (list (ec.lang.functions/apply probe :of p))) 1)))
+          (is (= (answer live :to_float (list (ec.lang.functions/apply live :of p)))
+                 (answer probe :to_float (list (ec.lang.functions/apply probe :of p))))))
+        (is (= 0.0 (ec.lang.functions/apply probe :to_float (list (ec.lang.functions/apply probe :of (list 1 400))))))
         (is (= (answer live :to_float (list (un-of 1 0))) (answer probe :to_float (list p1)))))
       (File/rm_rf! dir))))
 
@@ -667,7 +667,7 @@
   (testing "codec_key_parts: the float prefix, the relation byte and the exact suffix"
     (let [dir (tmp-dir)]
       (compile-probe dir)
-      (let [k (fn [u s] (ec.runtime.invoke/apply probe :codec_key_parts (list (ec.runtime.invoke/apply probe :of (list u s)))))]
+      (let [k (fn [u s] (ec.lang.functions/apply probe :codec_key_parts (list (ec.lang.functions/apply probe :of (list u s)))))]
         ; an INTEGRAL decimal takes the integer anchor and an empty suffix: it
         ; must collide with the equal integer in datom's AVET index.
         (is (= (tuple 1.0 1 "") (k 1 0)))
@@ -689,7 +689,7 @@
         ; ... and the whole corpus agrees byte for byte — including the
         ; magnitudes where the tie-break actually fires.
         (doseq [p key-cases]
-          (is (= (ec.runtime.invoke/apply live :codec_key_parts (list (ec.runtime.invoke/apply live :of p)))
+          (is (= (ec.lang.functions/apply live :codec_key_parts (list (ec.lang.functions/apply live :of p)))
                  (k (first p) (second p)))
               (str "key " p)))
 
@@ -709,18 +709,18 @@
         (doseq [n (list 9007199254740993 9007199254740995 12345678901234567890123
                         -9007199254740993 -12345678901234567890123)]
           (let [p (k n 0)
-                q (ec.core.tuple/element-at-1 1 p)]
-            (is (= (cond (ec.core.compare/< n q) 0 (ec.core.compare/> n q) 2 :else 1) (ec.core.tuple/element-at-1 2 p))
+                q (ec.lang.collections.tuple/element-at-1 1 p)]
+            (is (= (cond (ec.lang.compare/< n q) 0 (ec.lang.compare/> n q) 2 :else 1) (ec.lang.collections.tuple/element-at-1 2 p))
                 (str "the marker is the exact relation to " q))
-            (is (= (BeamLisp.Ns.Datom.Codec/encode-bignum-magnitude n) (ec.core.tuple/element-at-1 3 p))
+            (is (= (BeamLisp.Ns.Datom.Codec/encode-bignum-magnitude n) (ec.lang.collections.tuple/element-at-1 3 p))
                 (str "the exact suffix IS codec.bl's bignum encoding " n))))
         ; ... while a value a double DOES represent exactly needs no tie-break:
         ; marker 1 and an empty suffix, which is what `codec.bl` writes for the
         ; equal integer and the equal float.
         (doseq [n (list 0 1 -1 100 9007199254740992 -9007199254740992)]
           (let [p (k n 0)]
-            (is (= 1 (ec.core.tuple/element-at-1 2 p)) (str "exactly representable " n))
-            (is (= "" (ec.core.tuple/element-at-1 3 p)) (str "no tie-break needed " n)))))
+            (is (= 1 (ec.lang.collections.tuple/element-at-1 2 p)) (str "exactly representable " n))
+            (is (= "" (ec.lang.collections.tuple/element-at-1 3 p)) (str "no tie-break needed " n)))))
       (File/rm_rf! dir))))
 
 ; ── the Inspect impl ─────────────────────────────────────────────────────
@@ -732,36 +732,36 @@
           bench (Path/join out "Elixir.Inspect.BeamLisp.Decimal.beam")
           d (un-of 150 2)]
       (compile-inspect-probe dir)
-      (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list inspect-shim))))
-      (is (not (ec.runtime.invoke/exported? inspect-probe :__struct__ 0))
+      (is (ec.lang.compare/equivalent? :non_existing (ec.lang.functions/apply :code :which (list inspect-shim))))
+      (is (not (ec.lang.functions/exported? inspect-probe :__struct__ 0))
           "the impl is FUNCTIONS-ONLY")
       ; the surface: `inspect/2` and `__impl__/1`, nothing more, as live — the
       ; live generated `__info__/1` is `module_info` pass-through metadata the
       ; pinned emitter deliberately does not synthesize, so it is excluded by
       ; name and asserted absent instead.
-      (is (not (ec.runtime.invoke/exported? inspect-probe :__info__ 1)))
-      (is (= (lists/filter (fn [e] (ec.core.compare/not= :__info__ (ec.core.tuple/element-at-1 1 e)))
-                           (lists/sort (ec.runtime.invoke/apply live-inspect :module_info (list :exports))))
-             (lists/sort (ec.runtime.invoke/apply inspect-probe :module_info (list :exports)))))
-      (is (= "1.50M" (ec.runtime.invoke/apply inspect-probe :inspect (list d {}))))
-      (is (= (ec.runtime.invoke/apply live-inspect :inspect (list d {}))
-             (ec.runtime.invoke/apply inspect-probe :inspect (list d {}))))
+      (is (not (ec.lang.functions/exported? inspect-probe :__info__ 1)))
+      (is (= (lists/filter (fn [e] (ec.lang.compare/not= :__info__ (ec.lang.collections.tuple/element-at-1 1 e)))
+                           (lists/sort (ec.lang.functions/apply live-inspect :module_info (list :exports))))
+             (lists/sort (ec.lang.functions/apply inspect-probe :module_info (list :exports)))))
+      (is (= "1.50M" (ec.lang.functions/apply inspect-probe :inspect (list d {}))))
+      (is (= (ec.lang.functions/apply live-inspect :inspect (list d {}))
+             (ec.lang.functions/apply inspect-probe :inspect (list d {}))))
       (is (= "1.50M" (Kernel/inspect d)) "the LIVE impl is the one that answers by default")
-      (is (ec.core.compare/equivalent? live (ec.runtime.invoke/apply inspect-probe :__impl__ (list :for))))
-      (is (ec.core.compare/equivalent? :Elixir.Inspect (ec.runtime.invoke/apply inspect-probe :__impl__ (list :protocol))))
+      (is (ec.lang.compare/equivalent? live (ec.lang.functions/apply inspect-probe :__impl__ (list :for))))
+      (is (ec.lang.compare/equivalent? :Elixir.Inspect (ec.lang.functions/apply inspect-probe :__impl__ (list :protocol))))
       ; the refusal differs ONLY in the generated inline name, normalized away —
       ; and the module inside it is the impl module that was actually raising.
-      (is (= (norm (ex-message (try (ec.runtime.invoke/apply live-inspect :__impl__ (list :nope)) nil (catch e e))))
-             (norm (ex-message (try (ec.runtime.invoke/apply inspect-probe :__impl__ (list :nope)) nil (catch e e))))))
-      (is (ec.core.compare/equivalent? inspect-probe
-                    (maps/get :module (try (ec.runtime.invoke/apply inspect-probe :__impl__ (list :nope)) nil (catch e e)))))
+      (is (= (norm (ex-message (try (ec.lang.functions/apply live-inspect :__impl__ (list :nope)) nil (catch e e))))
+             (norm (ex-message (try (ec.lang.functions/apply inspect-probe :__impl__ (list :nope)) nil (catch e e))))))
+      (is (ec.lang.compare/equivalent? inspect-probe
+                    (maps/get :module (try (ec.lang.functions/apply inspect-probe :__impl__ (list :nope)) nil (catch e e)))))
       ; a non-decimal is delegated, so it is refused by the TYPE module's own
       ; clause — the same class and the same named function as live.
-      (is (= (norm (ex-message (try (ec.runtime.invoke/apply live-inspect :inspect (list nil {})) nil (catch e e))))
-             (norm (ex-message (try (ec.runtime.invoke/apply inspect-probe :inspect (list nil {})) nil (catch e e))))))
+      (is (= (norm (ex-message (try (ec.lang.functions/apply live-inspect :inspect (list nil {})) nil (catch e e))))
+             (norm (ex-message (try (ec.lang.functions/apply inspect-probe :inspect (list nil {})) nil (catch e e))))))
       ; THE CUTOVER: the pinned impl at its production atom answers `Kernel.inspect`,
       ; then the live beam is restored.
-      (let [orig-path (ec.runtime.invoke/apply :code :which (list live-inspect))
+      (let [orig-path (ec.lang.functions/apply :code :which (list live-inspect))
             orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))]
         (is (not= :non_existing orig-path) "precondition: the live impl beam is readable")
         (BeamLisp.AOT/compile_host_file (inspect-source)
@@ -798,13 +798,13 @@
              (answer probe :move_point_right (list :x -1))))
       ; ... and every REACHABLE path is identical, including the delegation a
       ; negative count takes.
-      (let [p (ec.runtime.invoke/apply probe :of (list 15 1))]
+      (let [p (ec.lang.functions/apply probe :of (list 15 1))]
         (is (= (answer live :move_point_left (list (un-of 15 1) -2))
                (answer probe :move_point_left (list p -2))))
         (is (= (answer live :move_point_right (list (un-of 15 1) -2))
                (answer probe :move_point_right (list p -2))))
-        (is (= "150" (ec.runtime.invoke/apply probe :to_plain_string
-                                     (list (ec.runtime.invoke/apply probe :move_point_left (list p -2)))))))
+        (is (= "150" (ec.lang.functions/apply probe :to_plain_string
+                                     (list (ec.lang.functions/apply probe :move_point_left (list p -2)))))))
       (File/rm_rf! dir))))
 
 ; ── the pinned beam AT the production atom, through the language ─────────
@@ -819,7 +819,7 @@
     (let [dir (tmp-dir)
           out (str dir "/prod")
           beam (Path/join out "Elixir.BeamLisp.Decimal.beam")
-          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-path (ec.lang.functions/apply :code :which (list live))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))
           exprs (list
                   "(+ 1.5M 2.25M)"
@@ -859,9 +859,9 @@
               (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
               ; The test beam now owns the production atom; the helper and
               ; synthesized struct surface are available there.
-              (is (= (ec.data.bytes/to-list beam) (ec.runtime.invoke/apply :code :which (list live))))
-              (is (ec.runtime.invoke/exported? live :align 2))
-              (is (ec.runtime.invoke/exported? live :__struct__ 1))
+              (is (= (ec.data.bytes/to-list beam) (ec.lang.functions/apply :code :which (list live))))
+              (is (ec.lang.functions/exported? live :align 2))
+              (is (ec.lang.functions/exported? live :__struct__ 1))
               (run-all)
               (finally
                 (drop! live)
@@ -876,15 +876,15 @@
         (is (= (list :value "1.50M") (nth pinned-answers 15)))
         (is (= (list :value "33.333") (nth pinned-answers 17)))
         (is (= (list :value "13") (nth pinned-answers 18)))
-        (is (ec.core.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth (nth pinned-answers 4) 1))
+        (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth (nth pinned-answers 4) 1))
             "exact division refuses a non-terminating quotient")
-        (is (ec.core.compare/equivalent? :"decimal/non-terminating"
+        (is (ec.lang.compare/equivalent? :"decimal/non-terminating"
                       (maps/get :type (nth (nth pinned-answers 4) 3) nil)))
-        (is (ec.core.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth (nth pinned-answers 5) 1))
+        (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.ExInfo (nth (nth pinned-answers 5) 1))
             "a float beside a decimal is refused through the operator path")
         ; THE DIFF, through the language: the original production beam is
         ; restored and answers identically, even though it is now pinned too.
-        (is (= orig-path (ec.runtime.invoke/apply :code :which (list live)))
+        (is (= orig-path (ec.lang.functions/apply :code :which (list live)))
             "the original production beam owns the atom again")
         (is (= pinned-answers (run-all))
             "the live module answers the same corpus identically")))))
@@ -899,9 +899,9 @@
 (defn- ext-of
   "The `{:extfunc, mod, fun, arity}` of a call instruction, or nil."
   [ins]
-  (if (and (ec.core.type/tuple? ins) (ec.core.compare/> (ec.core.tuple/size ins) 2))
-    (let [e (ec.core.tuple/element-at-1 3 ins)]
-      (if (and (ec.core.type/tuple? e) (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 e))) e nil))
+  (if (and (ec.lang.types/tuple? ins) (ec.lang.compare/> (ec.lang.collections.tuple/size ins) 2))
+    (let [e (ec.lang.collections.tuple/element-at-1 3 ins)]
+      (if (and (ec.lang.types/tuple? e) (ec.lang.compare/equivalent? :extfunc (ec.lang.collections.tuple/element-at-1 1 e))) e nil))
     nil))
 
 (defn- ns-deps
@@ -909,13 +909,13 @@
    (`Elixir.BeamLisp.Ns.*`) — the modules interned DURING boot, so a call into
    one from a boot-path leaf is the circularity `priv/host/vector.bl` documents."
   [path]
-  (let [fns (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))
-        ins (Enum/flat_map (Enum/filter fns (fn [f] (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))))
-              (fn [f] (ec.core.tuple/element-at-1 5 f)))]
+  (let [fns (ec.lang.collections.tuple/element-at-1 6 (ec.lang.functions/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))
+        ins (Enum/flat_map (Enum/filter fns (fn [f] (ec.lang.compare/equivalent? :function (ec.lang.collections.tuple/element-at-1 1 f))))
+              (fn [f] (ec.lang.collections.tuple/element-at-1 5 f)))]
     (Enum/uniq
       (Enum/filter
         (Enum/map (Enum/filter (Enum/map ins ext-of) (fn [x] (not (nil? x))))
-          (fn [t] (ec.core.tuple/element-at-1 2 t)))
+          (fn [t] (ec.lang.collections.tuple/element-at-1 2 t)))
         (fn [m] (String/starts_with? (Atom/to_string m) "Elixir.BeamLisp.Ns."))))))
 
 (defn- env-fetch-ins?
@@ -923,22 +923,22 @@
    file does not define would compile to."
   [ins]
   (cond
-    (not (ec.core.type/tuple? ins)) false
-    (not (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))) false
-    (not (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins))) false
-    (not (ec.core.compare/equivalent? :extfunc (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 3 ins)))) false
-    :else (and (ec.core.compare/equivalent? :Elixir.BeamLisp.Env (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
-               (ec.core.compare/equivalent? :fetch! (ec.core.tuple/element-at-1 3 (ec.core.tuple/element-at-1 3 ins))))))
+    (not (ec.lang.types/tuple? ins)) false
+    (not (ec.lang.compare/equivalent? :call_ext (ec.lang.collections.tuple/element-at-1 1 ins))) false
+    (not (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 3 ins))) false
+    (not (ec.lang.compare/equivalent? :extfunc (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 3 ins)))) false
+    :else (and (ec.lang.compare/equivalent? :Elixir.BeamLisp.Env (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 3 ins)))
+               (ec.lang.compare/equivalent? :fetch! (ec.lang.collections.tuple/element-at-1 3 (ec.lang.collections.tuple/element-at-1 3 ins))))))
 
 (defn- env-fetch-sites [path]
-  (let [fns (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
+  (let [fns (ec.lang.collections.tuple/element-at-1 6 (ec.lang.functions/apply :beam_disasm :file (list (ec.data.bytes/to-list path))))]
     (reduce
       (fn [acc f]
-        (if (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))
-          (let [nm (ec.core.tuple/element-at-1 2 f)
-                ar (ec.core.tuple/element-at-1 3 f)]
+        (if (ec.lang.compare/equivalent? :function (ec.lang.collections.tuple/element-at-1 1 f))
+          (let [nm (ec.lang.collections.tuple/element-at-1 2 f)
+                ar (ec.lang.collections.tuple/element-at-1 3 f)]
             (reduce (fn [a ins] (if (env-fetch-ins? ins) (cons (tuple nm ar) a) a))
-                    acc (ec.core.tuple/element-at-1 5 f)))
+                    acc (ec.lang.collections.tuple/element-at-1 5 f)))
           acc))
       ()
       fns)))
@@ -1022,8 +1022,8 @@
                           (to-list (concat (child-code-args out) (list script)))
                           (to-list [(tuple :stderr_to_stdout true)
                                     (tuple :env (list (tuple "ERL_CRASH_DUMP" "/dev/null")))]))
-            text (ec.core.tuple/element-at-1 1 r)]
-        (is (zero? (ec.core.tuple/element-at-1 2 r)) (str "the child VM exited " (ec.core.tuple/element-at-1 2 r) ":\n" text))
+            text (ec.lang.collections.tuple/element-at-1 1 r)]
+        (is (zero? (ec.lang.collections.tuple/element-at-1 2 r)) (str "the child VM exited " (ec.lang.collections.tuple/element-at-1 2 r) ":\n" text))
         ; THE REPLACEMENT: the code server resolves the atom to the pinned beam,
         ; in a VM that never booted the language.
         (is (includes? text (str "which=" (Path/join out (str live ".beam")))) text)

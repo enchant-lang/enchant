@@ -47,14 +47,14 @@
 ; the public API the same way `Vector/new` output is.
 (defn- raw-tuple-vector [items]
   (maps/put :__struct__ :"Elixir.BeamLisp.Vector"
-    (maps/put :items (ec.core.tuple/from-list items)
+    (maps/put :items (ec.lang.collections.tuple/from-list items)
       (maps/put :meta nil (maps/new)))))
 
 (defn- refuses? [class needle f]
   (try
     (do (f) false)
     (catch e
-      (and (ec.core.compare/equivalent? class (ec.core.map/lookup :__struct__ e))
+      (and (ec.lang.compare/equivalent? class (ec.lang.collections.map/lookup :__struct__ e))
            (includes? (str (ex-message e)) needle)))))
 
 ; ── construction ───────────────────────────────────────────────────────────
@@ -68,7 +68,7 @@
   ; the compiler builds a literal as `%Vector{items: {…}}`; a small `new`
   ; produces exactly that shape, so the two are interchangeable values
   (is (= (maps/get :items (BeamLisp.Vector/new (list 1 2 3)))
-         (ec.core.tuple/from-list (list 1 2 3))))
+         (ec.lang.collections.tuple/from-list (list 1 2 3))))
   (is (= (BeamLisp.Vector/new (list 1 2 3)) [1 2 3])))
 
 (deftest new-preserves-element-order-and-count-at-every-boundary
@@ -270,7 +270,7 @@
 
 (deftest the-struct-name-is-stable-and-pattern-matchable
   (let [v (BeamLisp.Vector/conj (BeamLisp.Vector/new (list 1)) 2)]
-    (is (ec.core.compare/equivalent? :Elixir.BeamLisp.Vector (ec.core.map/lookup :__struct__ v)))
+    (is (ec.lang.compare/equivalent? :Elixir.BeamLisp.Vector (ec.lang.collections.map/lookup :__struct__ v)))
     (is (not (list? v)))
     (is (= (BeamLisp.Vector/to_list v) (list 1 2)))))
 

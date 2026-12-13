@@ -5,7 +5,7 @@
  (let [deadline (+ (System/monotonic_time :millisecond) 5000)]
   (loop []
    (if (Enum/any? (elem (Process/info owner :messages) 1)
-         (fn [m] (and (tuple? m) (= 3 (ec.core.tuple/size m)) (= :"$gen_call" (elem m 0))
+         (fn [m] (and (tuple? m) (= 3 (ec.lang.collections.tuple/size m)) (= :"$gen_call" (elem m 0))
                        (= :proc.evolve/automatic-prepare (first (elem m 2)))))) true
     (if (< (System/monotonic_time :millisecond) deadline)
      (do (Process/sleep 10) (recur)) false)))))
@@ -13,13 +13,13 @@
  ;; Native fixture observation only. The function returns the original state
  ;; unchanged and sends no Fn, context, owner value or private cell to the test.
  (let [parent (ec.runtime.process/self) token (ec.runtime.process/make-ref)]
-  (ec.runtime.invoke/apply :sys :replace_state
+  (ec.lang.functions/apply :sys :replace_state
    (list owner (fn [st]
-    (let [job (:analysis st) guardian (when job (ec.core.map/lookup :pid (:task job)))]
+    (let [job (:analysis st) guardian (when job (ec.lang.collections.map/lookup :pid (:task job)))]
      (ec.runtime.process/send parent
       (tuple token (when job
        {:guardian guardian
-        :ref (ec.core.map/lookup :ref (:task job)) :grant (:grant job)
+        :ref (ec.lang.collections.map/lookup :ref (:task job)) :grant (:grant job)
         :ready? (some? @(:cell job))
         :held (vec (remove nil? (map #(get (:held job) %)
                             [:handler :accept? :upcast :check-reply :downcast :migrate-state :check-state])))}))))
@@ -29,8 +29,8 @@
  ;; Attest the actual SDK entry once. Call events contain its arity only; no
  ;; captured registrations, private cell or Source metadata enter the trace.
  (let [entry (BeamLisp.Env/sdk_callable! "proc.evolve" "warm-analysis!" 2)]
-  (tuple (elem (ec.runtime.invoke/function-info entry :module) 1)
-         (elem (ec.runtime.invoke/function-info entry :name) 1) 2)))
+  (tuple (elem (ec.lang.functions/function-info entry :module) 1)
+         (elem (ec.lang.functions/function-info entry :name) 1) 2)))
 (defn- stop-entry-trace! [mfa pids]
  (erlang/trace_pattern mfa false (list :local))
  (doseq [pid pids]
@@ -57,10 +57,10 @@
          traced (atom [owner])]
     ;; Cold SDK dependency preparation belongs before the controlled owner
     ;; pause. This reads verified metadata and grants no candidate custody.
-    (ec.runtime.invoke/apply (BeamLisp.Env/sdk_callable! "reload.sdk-readiness" "prepare!" 1)
+    (ec.lang.functions/apply (BeamLisp.Env/sdk_callable! "reload.sdk-readiness" "prepare!" 1)
       (list [[:binding "proc.message-domain" "capture-current!"]
              [:binding "proc.message-domain" "cached-capture-current?"]]))
-    (ec.runtime.invoke/apply :sys :suspend (list owner))
+    (ec.lang.functions/apply :sys :suspend (list owner))
     (try
      (when-not (= 1 (erlang/trace_pattern entry true (list :local)))
       (throw :actual-analysis-entry-unavailable))
@@ -85,7 +85,7 @@
      ;; The actual public bundle/grant already retains candidate code. The owner
      ;; has not consumed it, and no metadata child can hold a lock yet.
      (when before-resume (before-resume fresh))
-     (ec.runtime.invoke/apply :sys :resume (list owner))
+     (ec.lang.functions/apply :sys :resume (list owner))
      ;; The arity-only trace identifies the actual metadata child; delivery is
      ;; asynchronous, so a call event alone does not prove its current location.
      (let [child (receive [:trace pid :call [m f a]]
@@ -96,7 +96,7 @@
                     (throw (ex-info "Actual metadata entry was not observed"
                       {:kind :actual-metadata-entry-missing :pending? (some? job)
                        :guardian-live? (boolean links) :ready? (boolean (:ready? job))
-                       :link-count (if (tuple? links) (ec.core.seq/count (elem links 1)) 0)})))))]
+                       :link-count (if (tuple? links) (ec.lang.collections.seq/count (elem links 1)) 0)})))))]
       (reset! worker child)
       (when-not (erlang/suspend_process child) (throw :actual-worker-not-suspended))
       (let [paused-at (System/monotonic_time :millisecond)
@@ -110,12 +110,12 @@
         (throw (ex-info "Actual pending metadata boundary was missed"
                  {:kind :actual-pending-metadata-boundary-missing
                   :pending? (some? observed) :linked? (boolean linked?)
-                  :link-count (if (tuple? links) (ec.core.seq/count (elem links 1)) 0)
+                  :link-count (if (tuple? links) (ec.lang.collections.seq/count (elem links 1)) 0)
                   :ready? (boolean (:ready? observed))})))
       (action owner fresh (first @publisher) (second @publisher) token job)))
      (finally
       (stop-entry-trace! entry @traced)
-      (try (ec.runtime.invoke/apply :sys :resume (list owner)) (catch _ nil))
+      (try (ec.lang.functions/apply :sys :resume (list owner)) (catch _ nil))
       (when (and @worker (Process/alive? @worker))
        (try (erlang/resume_process @worker) (catch _ nil))
        (Process/exit @worker :kill))
@@ -160,7 +160,7 @@
    (println "AUTH_PAUSED_MFA"
     (pr-str (Enum/map (elem (Process/info (:worker job) :current_stacktrace) 1)
       (fn [frame] (tuple (elem frame 0) (elem frame 1)
-                         (if (ec.core.type/integer? (elem frame 2)) (elem frame 2) :arity-redacted))))))
+                         (if (ec.lang.types/integer? (elem frame 2)) (elem frame 2) :arity-redacted))))))
    (println "AUTH_PAUSED_PHASE" :observed (- (System/monotonic_time :millisecond) (:paused-at job)))
    (is (= :pending (:phase (BeamLisp.Env/owner_transition_observation (:grant job)))))
    (is (:native-custody (BeamLisp.Env/owner_transition_observation (:grant job))))

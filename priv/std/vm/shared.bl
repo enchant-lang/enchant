@@ -44,15 +44,15 @@
  ;; host call compiled under one realm's caps must not bypass another's caps.
  (cond
   (tuple? node)
-   (or (and (>= (ec.core.tuple/size node) 2) (= :symbol (elem node 0))
+   (or (and (>= (ec.lang.collections.tuple/size node) 2) (= :symbol (elem node 0))
             (string? (elem node 1))
             (or (and (not= "/" (elem node 1)) (String/contains? (elem node 1) "/"))
                 (String/contains? (elem node 1) "BeamLisp.Ns.")))
-       (some qualified-reference? (ec.core.tuple/to-list node)))
+       (some qualified-reference? (ec.lang.collections.tuple/to-list node)))
   (list? node) (some qualified-reference? node)
   :else false))
 (defn- tagged? [node tag]
- (and (tuple? node) (= 2 (ec.core.tuple/size node)) (= tag (elem node 0))))
+ (and (tuple? node) (= 2 (ec.lang.collections.tuple/size node)) (= tag (elem node 0))))
 (defn- symbol-name [node] (when (tagged? node :symbol) (elem node 1)))
 (def SAFE-OPS #{"+" "-" "*" "/" "=" "<" ">" "<=" ">="})
 (def RESERVED (into SAFE-OPS ["ns" "def" "defn" "defn-" "fn" "let" "if" "do" "quote" "&"]))

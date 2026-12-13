@@ -301,7 +301,7 @@
     (str "Closed " (or (:title w) (:app-id w)))))
 
 (defn- launch-ecinit-app! [name-slug argv mem-max]
-  (let [unit (str "app-" name-slug "-" (mod (ec.core.time/monotonic) 100000))
+  (let [unit (str "app-" name-slug "-" (mod (ec.lang.time/monotonic) 100000))
         cmd (vec (concat ["/run/current-system/sw/bin/ecctl" "run"
                           "--name" unit
                           "--mem" (or mem-max "1G")

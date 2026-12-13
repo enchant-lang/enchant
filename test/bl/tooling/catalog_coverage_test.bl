@@ -98,14 +98,14 @@
 
 (deftest a-widely-used-prim-is-demonstrated
   ; every gallery composes with box/col — it must count as demonstrated
-  (is (contains? (set (c/demonstrated-prims db)) "ui.box/col")
-      "ui.box/col is referenced across the showcase"))
+  (is (contains? (set (c/demonstrated-prims db)) "ui.layout/col")
+      "ui.layout/col is referenced across the showcase"))
 
 (deftest an-internal-only-prim-is-a-gap
   ; the sheet machinery (sx*, style->css, reset-sheet!, …) is loom's internal
   ; plumbing — no gallery calls it by name, so it is honestly a coverage gap.
   ; (Scale-facing tokens like t/color ARE demonstrated by the token gallery.)
-  (is (contains? (set (c/undemonstrated-prims db)) "ui.token/style->css")
+  (is (contains? (set (c/undemonstrated-prims db)) "ui.design.tokens/style->css")
       "internal sheet plumbing is never demonstrated directly — a true gap"))
 
 ;; ── the coverage rollup ─────────────────────────────────────────────
@@ -120,7 +120,7 @@
 
 (deftest coverage-pct-matches-the-ratio
   (let [cov (c/coverage db)
-        expected (ec.core.number/round (* 100.0 (/ (:shown cov) (:total cov))))]
+        expected (ec.lang.numbers/round (* 100.0 (/ (:shown cov) (:total cov))))]
     (is (= (:pct cov) expected))))
 
 ;; ── per-module breakdown ────────────────────────────────────────────

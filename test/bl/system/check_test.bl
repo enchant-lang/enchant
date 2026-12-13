@@ -18,10 +18,10 @@
    captured output; restores the leader in a finally."
   [f]
   (let [prev (Process/group_leader)
-        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+        dev (ec.lang.collections.tuple/element-at-1 2 (StringIO/open ""))]
     (Process/group_leader (ec.runtime.process/self) dev)
     (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
-      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
+      (list r (ec.lang.collections.tuple/element-at-1 2 (StringIO/contents dev))))))
 
 (defn- tmp-dir []
   (let [d (str (System/tmp_dir!) "/bl_check_" (ec.runtime.system/unique-id (list :positive)))]
@@ -207,7 +207,7 @@
           (let [hook (str dir "/.git/hooks/pre-commit")]
             (is (File/exists? hook) "the hook is written")
             (is (includes? (File/read! hook) "bl check --changed") "it runs the gate over changed files")
-            (is (= 493 (ec.core.number/bit-and (:mode (second (File/stat hook))) 511))
+            (is (= 493 (ec.lang.numbers/bit-and (:mode (second (File/stat hook))) 511))
                 "it is executable (0755)"))
           (is (= 0 (first (capture (fn [] (check/run [] {:install-hook true}))))) "installing again is fine")))
       (finally (File/rm_rf! dir)))))

@@ -26,10 +26,10 @@
     (try
       (page/navigate! p origin) (page/wait! p "!!document.querySelector('#accept')")
       (is (= (str origin "/") (page/current-url p)))
-      (let [started (ec.core.time/monotonic-time :millisecond)]
+      (let [started (ec.lang.time/monotonic-time :millisecond)]
         (page/click! p "#accept")
         (is (page/wait-url! p #(= (str origin "/accepted") %) 45000))
-        (is (> (- (ec.core.time/monotonic-time :millisecond) started) 30000))
+        (is (> (- (ec.lang.time/monotonic-time :millisecond) started) 30000))
         (page/wait! p "!!document.querySelector('#accepted')")
         (is (= "Accepted" (page/evaluate! p "document.querySelector('#accepted').textContent")))
         (is (= 1 @posts)))

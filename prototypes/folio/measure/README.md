@@ -30,7 +30,7 @@ the deployed HTTPS URL.
 ## Findings and limits
 
 * The original patch adapter never booted WASM. The walker, now in
-  [ec.code.selection](../../../priv/std/ec/code/selection.ec),
+  [ec.dev.source.selection](../../../priv/std/ec/code/selection.ec),
   runs in Enchant WASM on a numeric projection of the native reader tree.
   The median synchronous key handler, including installing a CSS highlight,
   was 0.3 ms. It does not measure paint. The native editor confirms each move.
