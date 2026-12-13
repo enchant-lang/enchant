@@ -3564,7 +3564,41 @@ pub fn cmp_erlang_term(a: &Value, b: &Value) -> std::cmp::Ordering {
             }
             Ordering::Equal
         }
-        6 => a.map_len().cmp(&b.map_len()),
+        // Erlang map order: size, then keys in term order, then values in
+        // key order. Comparing size alone made every same-sized map an
+        // equal ETS key. Sets share the rank and compare by their elements.
+        6 => {
+            let (a, b) = (a.unwrap_meta(), b.unwrap_meta());
+            let entries = |v: &Value| -> Vec<(Value, Value)> {
+                let mut es = if v.is_set_like() {
+                    v.set_elems().into_iter().map(|e| (e, Value::nil())).collect()
+                } else {
+                    v.map_entries()
+                };
+                es.sort_by(|x, y| cmp_erlang_term(&x.0, &y.0));
+                es
+            };
+            let (ea, eb) = (entries(a), entries(b));
+            if a.is_set_like() != b.is_set_like() {
+                return a.is_set_like().cmp(&b.is_set_like());
+            }
+            if ea.len() != eb.len() {
+                return ea.len().cmp(&eb.len());
+            }
+            for (x, y) in ea.iter().zip(eb.iter()) {
+                let c = cmp_erlang_term(&x.0, &y.0);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            for (x, y) in ea.iter().zip(eb.iter()) {
+                let c = cmp_erlang_term(&x.1, &y.1);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            Ordering::Equal
+        }
         7 => {
             let collect_seq = |v: &Value| -> Vec<Value> {
                 let mut out = Vec::new();
