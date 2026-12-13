@@ -3532,17 +3532,55 @@ pub fn cmp_clojure(a: &Value, b: &Value) -> std::cmp::Ordering {
     compare_terms(a, b)
 }
 
+/// The total order behind ordered tables, sorted collections and sort.
+///
+/// Two values compare Equal exactly when they are `=`: tables key by this
+/// order, so an Equal between unequal values makes them one key. Each rank
+/// compares contents first and then, where contents tie, the kind of value
+/// that `=` distinguishes (1 and 1.0, :a and 'a, "a" and #"a"). Metadata is
+/// ignored at every depth, as `=` ignores it.
 pub fn compare_terms(a: &Value, b: &Value) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
+    let (a, b) = (a.unwrap_meta(), b.unwrap_meta());
     if a == b {
-        return Ordering::Equal;
+        return std::cmp::Ordering::Equal;
     }
-    let ra = term_rank(a);
-    let rb = term_rank(b);
-    if ra != rb {
-        return ra.cmp(&rb);
+    let rank = term_rank(a);
+    if rank != term_rank(b) {
+        return rank.cmp(&term_rank(b));
     }
-    match ra {
+    compare_within_rank(rank, a, b).then_with(|| kind_within_rank(a).cmp(&kind_within_rank(b)))
+}
+
+/// Within one rank, the kinds of value `=` keeps apart. Values of one
+/// kind with equal contents are `=`, so they keep comparing Equal.
+fn kind_within_rank(v: &Value) -> u8 {
+    if v.as_int().is_some() || v.is_nil() || v.is_short_str() {
+        return 0;
+    }
+    if v.as_float().is_some() {
+        return 3;
+    }
+    if v.as_bool().is_some() {
+        return 1;
+    }
+    if v.as_atom().is_some() {
+        return 2;
+    }
+    if v.as_symbol().is_some() {
+        return 3;
+    }
+    match v.as_heap().map(|h| &h.payload) {
+        Some(HeapPayload::Ratio(_)) => 1,
+        Some(HeapPayload::Decimal(_)) => 2,
+        Some(HeapPayload::Bytes { .. }) => 1,
+        Some(HeapPayload::Regex(_)) => 2,
+        _ => 0,
+    }
+}
+
+fn compare_within_rank(rank: u8, a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match rank {
         0 => {
             if let Some(ord) = numeric_partial_cmp(a, b) {
                 return ord;
@@ -3714,6 +3752,29 @@ mod short_str_ord_tests {
         assert_eq!(compare_terms(&m("a", 1), &m("a", 2)), Ordering::Less);
         assert_eq!(compare_terms(&m("a", 9), &m("b", 1)), Ordering::Less);
         assert_ne!(OrdValue(m("a", 1)), OrdValue(m("b", 1)));
+    }
+
+    #[test]
+    fn values_that_are_not_equal_never_order_as_equal() {
+        // Table keys use this order, so each pair below was one key.
+        let key = |v: Value| OrdValue(v);
+        assert_ne!(key(Value::keyword("a")), key(Value::symbol("a")));
+        assert_ne!(key(Value::int(1)), key(Value::float(1.0)));
+        assert_ne!(key(Value::nil()), key(Value::keyword("nil")));
+        assert_ne!(key(Value::bool(true)), key(Value::keyword("true")));
+        let tagged = |n: i64| Value::vec(vec![Value::int(n)]).with_meta(Value::keyword("m"));
+        assert_ne!(key(tagged(1)), key(tagged(2)));
+        let nested = |n: i64| Value::empty_map().map_assoc(Value::keyword("k"), tagged(n));
+        assert_ne!(key(nested(1)), key(nested(2)));
+    }
+
+    #[test]
+    fn values_that_are_equal_still_order_as_equal() {
+        let key = |v: Value| OrdValue(v);
+        assert_eq!(key(Value::float(0.0)), key(Value::float(-0.0)));
+        assert_eq!(key(Value::vec(vec![Value::int(1)])), key(Value::vec(vec![Value::int(1)]).with_meta(Value::keyword("m"))));
+        assert_eq!(compare_terms(&Value::int(1), &Value::float(1.0)), Ordering::Less);
+        assert_eq!(compare_terms(&Value::int(1), &Value::float(2.0)), Ordering::Less);
     }
 
     #[test]

@@ -334,6 +334,12 @@ fn destination(ns: &str) -> Option<String> {
     Some(target.to_owned())
 }
 
+/// The roots of the loom.* namespaces Enchant shipped before they became ui.*.
+const SHIPPED_LOOM_ROOTS: &[&str] = &[
+    "box", "carry-test", "catalog", "desktop", "desktop-test", "edit", "fact", "fold", "form", "gl",
+    "kit", "live", "look", "material", "motif", "motion", "paint", "part", "parts", "parts-test",
+    "presence", "shape", "space", "surface", "systems", "token", "tone", "transform", "ui",
+];
 fn previous_destination(ns: &str) -> Option<String> {
     Some(
         match ns {
@@ -444,9 +450,12 @@ fn previous_destination(ns: &str) -> Option<String> {
                 if let Some(suffix) = ns.strip_prefix("ec.ui.") {
                     return Some(format!("ec.display.{suffix}"));
                 }
-                return ns
-                    .strip_prefix("loom.")
-                    .map(|suffix| format!("ui.{suffix}"));
+                // Only namespaces Enchant shipped under loom. moved to ui.;
+                // a project's own loom.* namespaces (loom.mux, …) keep their names.
+                return ns.strip_prefix("loom.").filter(|suffix| {
+                    let root = suffix.split('.').next().unwrap_or("");
+                    SHIPPED_LOOM_ROOTS.contains(&root)
+                }).map(|suffix| format!("ui.{suffix}"));
             }
         }
         .to_owned(),
@@ -1091,6 +1100,13 @@ mod tests {
         let expected = "(ns example (:require [ui.patterns :as m] [ui.patterns.input.read :as r])) (ui.patterns/keyed x) (ui.patterns.navigation.browse/peek x) (ui.motifs/other x) 'ui.motif";
         assert_eq!(upgrade(input), expected);
         assert_eq!(upgrade(expected), expected);
+    }
+
+    #[test]
+    fn a_projects_own_loom_namespaces_keep_their_names() {
+        let input = "(ns loom.mux.jobs (:require [loom.mux.org-jobs :as oj] [loom.paint :as p])) (loom.mux/*state*) (loom.mux.org-jobs/run x)";
+        let expected = "(ns loom.mux.jobs (:require [loom.mux.org-jobs :as oj] [ui.design.color :as p])) (loom.mux/*state*) (loom.mux.org-jobs/run x)";
+        assert_eq!(upgrade(input), expected);
     }
 
     #[test]

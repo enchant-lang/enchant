@@ -28,7 +28,7 @@ trap 'exit 130' HUP INT TERM
 ip=$(ssh -n "$host" "set -e; umask 077; mkdir -p ~/.cache/ecvm-workspaces; mkdir $remote; tailscale ip -4")
 created=yes
 [[ $ip =~ ^[0-9.]+$ ]] || exit 2
-rsync -aq --safe-links "$stage/config.json" "$stage/project" "$host:$remote/" </dev/null
+rsync -aq --chmod=Du+w --safe-links "$stage/config.json" "$stage/project" "$host:$remote/" </dev/null
 secret=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 cmd="set -eu; cd $remote; export ECVM_RELEASE=${release:-\$HOME/ecvm/current}; cp -r \"\$ECVM_RELEASE/workspace/.\" .; exec bash prepare $ip"
 coproc SERVER { exec ssh -T "$host" "$cmd"; }

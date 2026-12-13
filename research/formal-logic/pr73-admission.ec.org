@@ -1,0 +1,37 @@
+#+title: Guarded obligations and native verification
+#+date: 2026-12-13
+
+On the 0.61.10 runtime at bb1515975, an explicit false safety goal
+and a decrement with an omitted state symbol both returned =:proven=.
+The original application model is part of the obligation. The kernel
+cannot repair a dropped goal or a stale state variable. The new wrapper
+checks explicit parameters and transition inputs, freshness, complete
+assignments and initial feasibility. The original transition syntax is
+restricted to conjunctions of explicit next-variable equalities.
+Use =:inputs ['amt]= for a transition-local amount and =:parameters=
+for immutable parameters. Missing bindings fail closed.
+
+The independent Loom review also identified clause guards, index upper
+bounds, allocation estimates and unsupported nested replay. The tests
+exercise these alongside the original proof and mutation suites. Source
+contract verdicts are conditional on the integer model. They cannot
+establish semantics for arbitrary native values, float arguments or
+overflow. Totality stays unknown. A count of allocation sites cannot
+establish a dynamic byte bound. Cache hits recompile the obligation and
+recheck the certificate or replay the model. No speedup is claimed.
+
+Run =ec run examples/verification/guard.ec=. This deliberately narrow
+instance of the [[file:../enchant-next/frontiers/04-six-stage-solver-ladder-and-qtt.bl.org][solver ladder]] computes an interval minimum, checks
+declared use grades, takes one exact predecessor step for integer
+translation, asks SMT, replays the extremal point with formal.term and
+formal.evaluate and checks a regenerated problem with the kernel and
+formal.obligation-policy. The guard recommendation never changes the
+claim. This fragment needs neither a general IC3 search nor unbounded
+concolic execution. Grades are declared evidence only. The API grants
+no compiler authority. The legacy formal namespaces stay under priv/.
+
+The original four verifier test files passed on build. With admission
+tests, five files passed including 42 signed guard/delta pairs. Remaining
+work includes general typed source lowering, compiler-resolved guards for
+destructuring, complete feasibility analysis and an independent audit of
+every certificate family. Keep unrestricted verification advisory.
