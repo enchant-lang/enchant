@@ -3583,10 +3583,10 @@ pub fn compare_terms(a: &Value, b: &Value) -> std::cmp::Ordering {
                 if xa.len() != xb.len() {
                     return xa.len().cmp(&xb.len());
                 }
-                xa.sort_by(cmp_erlang_term);
-                xb.sort_by(cmp_erlang_term);
+                xa.sort_by(compare_terms);
+                xb.sort_by(compare_terms);
                 for (x, y) in xa.iter().zip(xb.iter()) {
-                    let c = cmp_erlang_term(x, y);
+                    let c = compare_terms(x, y);
                     if c != Ordering::Equal {
                         return c;
                     }
@@ -3600,19 +3600,19 @@ pub fn compare_terms(a: &Value, b: &Value) -> std::cmp::Ordering {
             }
             let sorted = |v: &Value| -> Vec<(Value, Value)> {
                 let mut es = v.map_entries();
-                es.sort_by(|x, y| cmp_erlang_term(&x.0, &y.0));
+                es.sort_by(|x, y| compare_terms(&x.0, &y.0));
                 es
             };
             let ea = sorted(a);
             let eb = sorted(b);
             for ((ka, _), (kb, _)) in ea.iter().zip(eb.iter()) {
-                let c = cmp_erlang_term(ka, kb);
+                let c = compare_terms(ka, kb);
                 if c != Ordering::Equal {
                     return c;
                 }
             }
             for ((_, va), (_, vb)) in ea.iter().zip(eb.iter()) {
-                let c = cmp_erlang_term(va, vb);
+                let c = compare_terms(va, vb);
                 if c != Ordering::Equal {
                     return c;
                 }
@@ -3699,9 +3699,9 @@ mod short_str_ord_tests {
     #[test]
     fn same_sized_maps_order_by_keys_then_values() {
         let m = |k: &str, v: i64| Value::empty_map().map_assoc(Value::keyword(k), Value::int(v));
-        assert_eq!(cmp_erlang_term(&m("a", 1), &m("a", 1)), Ordering::Equal);
-        assert_eq!(cmp_erlang_term(&m("a", 1), &m("a", 2)), Ordering::Less);
-        assert_eq!(cmp_erlang_term(&m("a", 9), &m("b", 1)), Ordering::Less);
+        assert_eq!(compare_terms(&m("a", 1), &m("a", 1)), Ordering::Equal);
+        assert_eq!(compare_terms(&m("a", 1), &m("a", 2)), Ordering::Less);
+        assert_eq!(compare_terms(&m("a", 9), &m("b", 1)), Ordering::Less);
         assert_ne!(OrdValue(m("a", 1)), OrdValue(m("b", 1)));
     }
 

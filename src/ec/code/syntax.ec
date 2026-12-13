@@ -378,6 +378,9 @@
    :special :delim :prefix :error."
   ([tree] (paint tree 0 (:len tree)))
   ([tree a b]
+   (if-let [spans (:paint-spans tree)]
+     ;; documents read elsewhere (ec.code.org) bring their painting with them
+     (filterv (fn [[s e]] (and (< s b) (> e a))) spans)
    (let [nodes (:nodes tree) src (:src tree)
          walk (fn walk [id head acc]
                 (let [n (get nodes id) k (:kind n)]
@@ -395,7 +398,7 @@
                                      (and head (= :symbol k)) (if (contains? special-heads (subs src (:start n) (:end n))) :special :head)
                                      :else k)]
                       (conj acc [(:start n) (:end n) role id])))))]
-     (walk 0 false []))))
+     (walk 0 false [])))))
 
 (defn- find-errors [tree]
   (vec (sort-by :start (keep (fn [i] (let [n (get-in tree [:nodes i])] (when (:error n) (select-keys n [:id :kind :error :start]))))

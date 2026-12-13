@@ -68,7 +68,14 @@
   "Rows for the code surface: lines `top`..`top`+`h` of `src`, styled."
   [st src t top h]
   (let [n-lines (sx/line-count t)
-        last-ln (min (dec n-lines) (+ top h -1))
+        ;; the lines on screen: all from `top`, or only the visible ones when Org sections are folded
+        vis (ed/visible-lines st t)
+        lns (if vis
+              (let [i (loop [i 0] (if (and (< i (count vis)) (< (nth vis i) top)) (recur (inc i)) i))]
+                (vec (take h (drop i vis))))
+              (vec (range top (inc (min (dec n-lines) (+ top h -1))))))
+        top (or (first lns) top)
+        last-ln (or (peek lns) top)
         a (sx/line-start t top) b (sx/line-end t (max top last-ln))
         toks (sx/paint t a b)
         insert? (or (= :insert (:mode st)) (and (= :balance (:mode st)) (seq (:carets st))))
@@ -112,10 +119,11 @@
         carets (set (when insert? (:carets st)))
         overlapping (fn [spans ls le] (filterv (fn [[x y]] (and (< x le) (> y ls))) spans))]
     ;; tokens are sorted and disjoint: one pointer walks them line by line
-    (loop [ln top i 0 out []]
-      (if (> ln last-ln)
+    (loop [k 0 i 0 out []]
+      (if (>= k (count lns))
         out
-        (let [ls (sx/line-start t ln) le (sx/line-end t ln)
+        (let [ln (nth lns k)
+              ls (sx/line-start t ln) le (sx/line-end t ln)
               i (loop [i i] (if (and (< i n-toks) (<= (nth (nth toks i) 1) ls)) (recur (inc i)) i))
               line-toks (loop [j i acc []] (if (and (< j n-toks) (< (first (nth toks j)) le))
                                               (recur (inc j) (conj acc (nth toks j))) acc))
@@ -134,8 +142,9 @@
                              ink (cond (= fill :caret) :caret bold bold :else (or (covering line-toks x) :plain))]
                          (recur (rest cs) (if (< x y) (conj acc [(subs line (- x ls) (- y ls)) ink fill (boolean bold)]) acc)))))
               runs (cond-> runs
-                     (contains? carets le) (conj [" " :caret :caret false]))]
-          (recur (inc ln) i
+                     (contains? carets le) (conj [" " :caret :caret false])
+                     (ed/folded-line? st t ln) (conj [" …" :dim nil false]))]
+          (recur (inc k) i
                  (conj out {:n (str (inc ln)) :cur? (= ln cur-ln) :runs runs
                             :mark (cond (contains? err-lines ln) :error
                                         (and saved (not (str/blank? line)) (not (contains? saved (str/trimr line)))) :changed
@@ -292,7 +301,7 @@
         (kbd here)
         (tx {:ink :text :type :heading} (get prefix-names here "then")))
       (apply col {:gap 1}
-        (for [[k label] (ed/continuations pend)
+        (for [[k label] (ed/continuations pend (:lang st))
               :let [sub (str here " " k)]]
           (row {:gap 10 :align :center :pad (if (p/web?) [2 6] 0)} (kbd k 4)
                (tx {:ink (if (contains? prefix-names sub) :accent :text-2)}
@@ -302,7 +311,7 @@
   (apply col {:gap 16}
     (tx {:ink :text :type :title} "Every key")
     (for [[g title] ed/groups
-          :let [cs (filter (fn [c] (= g (:group c))) ed/commands)]
+          :let [cs (filter (fn [c] (= g (:group c))) (ed/commands-for (:lang st)))]
           :when (seq cs)]
       (col {:gap 2}
         (p/caption title)
@@ -337,7 +346,7 @@
           (p/button "Back to now" [:ed/key {:key :esc}] {:hint "Esc"}))))))
 
 (defn- palette-panel [st w]
-  (let [pr (:prompt st) hits (ed/palette-hits (:text pr)) cur (min (or (:cursor pr) 0) (max 0 (dec (count hits))))]
+  (let [pr (:prompt st) hits (ed/palette-hits (:text pr) (:lang st)) cur (min (or (:cursor pr) 0) (max 0 (dec (count hits))))]
     (col {:gap 10}
       (row {:gap 8} (tx {:ink :text :type :title} "Commands") (spacer) (tx {:ink :text-3 :type :small} (str (count hits))))
       (apply col {:gap 1}
@@ -453,7 +462,9 @@
                   mark (cond (contains? errs (:id r)) [(glyph :warn) :danger] (= ch :new) ["+" :success]
                              (= ch :changed) [(glyph :dot) :warning] :else nil)
                   [g tone] (def-glyph (:head r))]]
-        (p/nav-item {:glyph-k g :tone tone :nm (if (= "comment" (:head r)) "comment" (:name r)) :detail detail
+        (p/nav-item {:glyph-k g :tone tone :nm (cond (= "comment" (:head r)) "comment"
+                                (:level r) (str (apply str (repeat (dec (:level r)) " ")) (when (:todo r) (str (:todo r) " ")) (:name r))
+                                :else (:name r)) :detail detail
                      :here? here? :mark mark :w w
                      :event [:ed/goto (:start r)] :key (keyword (str "def-" (:id r)))
                      :title (or (:doc info) (when info (str (:role info) " · line " (:line info))))})))))
@@ -472,6 +483,7 @@
                             hd (or h (some-> (first (sx/forms t i)) (as-> f (when (contains? sx/leaf-kinds (:kind (sx/node t f))) (sx/text t f)))))]
                         (cond nm (str h " " nm) hd (str "(" (clip hd 14) ")") :else (str "(" (glyph :ell) ")")))
                 :vector (str "[" (glyph :ell) "]") :map (str "{" (glyph :ell) "}") :set (str "#{" (glyph :ell) "}") :fn (str "#(" (glyph :ell) ")")
+                :section (clip (str (apply str (repeat (:level n) "*")) " " (:title n)) 22)
                 (clip (sx/text t i) 18))
               [(:start n) (:end n)]])))))
 
@@ -486,6 +498,7 @@
                                 hd (or h (some-> (first (sx/forms t i)) (as-> f (when (contains? sx/leaf-kinds (:kind (sx/node t f))) (sx/text t f)))))]
                             (cond nm (str h " " nm) hd (str "(" (clip hd 14) ")") :else (str "(" (glyph :ell) ")")))
                     :vector (str "[" (glyph :ell) "]") :map (str "{" (glyph :ell) "}") :set (str "#{" (glyph :ell) "}") :fn (str "#(" (glyph :ell) ")")
+                    :section (clip (str (apply str (repeat (:level n) "*")) " " (:title n)) 22)
                     (clip (sx/text t i) 18)))))))
 
 (defn- top-bar [st t narrow?]
@@ -624,7 +637,7 @@
             (row {:gap 8 :pad (if web? [0 8] 0) :align :center}
               (if ns-name
                 (col {:gap 0} (p/caption "Namespace") (tx {:ink :text :type :heading} (clip ns-name (- outline-w 4))))
-                (p/caption "Definitions"))
+                (p/caption (if (ed/org? st) "Outline" "Definitions")))
               (spacer)
               (tx {:ink :text-3 :type :small} (str (count (remove (fn [r] (= "ns" (:head r))) (:rows (:views st)))))))
             ;; on the Web an outline row is taller than a code row

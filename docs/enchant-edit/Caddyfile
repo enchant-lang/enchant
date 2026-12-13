@@ -1,0 +1,26 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$PORT} {
+	bind 127.0.0.1
+	handle_path /editor* {
+		reverse_proxy 127.0.0.1:{$EDIT_PORT}
+	}
+	handle /__ec/* {
+		reverse_proxy 127.0.0.1:{$EDIT_PORT}
+	}
+	handle /__loom-pin/* {
+		reverse_proxy 127.0.0.1:{$EDIT_PORT}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:{$DOC_PORT}
+	}
+	handle_errors 502 {
+		header Content-Type "text/html; charset=utf-8"
+		header Retry-After "3"
+		respond `<!doctype html><meta http-equiv="refresh" content="3"><title>Starting</title><body style="font:16px system-ui;background:#f6f3ee;color:#3a2f28;padding:48px">The review is starting. This page reloads itself.</body>` 200
+	}
+}
