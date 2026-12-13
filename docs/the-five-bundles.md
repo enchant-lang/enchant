@@ -1,5 +1,7 @@
 # The five bundles: end-user syntax and implementation plan
 
+Use `[proc :as proc]` for the standard server form. See the [namespace map](the-process-pattern-language.md#current-namespaces) for the implementation modules. This design record includes proposals beyond the shipped API.
+
 > `the-process-pattern-language.md` gave 23 patterns and showed the forms are
 > bundles of them. Users don't write patterns; they write bundles. This document
 > specifies the five an end user reaches for — **server, fence, registry, bus,
@@ -142,8 +144,8 @@ Cut over: `spell` `fence.bl` (2 copies) and `ward`'s per-test wrapper.
 Bundle: Loop-Carried State (a relation) + Ask + Monitor (auto-retract).
 
 ```clojure
-(defregistry sessions
-  (keys :user-id :node))             ; attributes stored with each pid
+(proc/defserver sessions
+  (registry (keys :user-id :node)))             ; attributes stored with each pid
 
 (def r (start sessions))
 (proc.reg/register   r pid {:user-id 42 :node (node)})
@@ -162,7 +164,7 @@ Bundle: Loop-Carried State (a relation) + Ask + Monitor (auto-retract).
   …)
 ```
 
-**Implementation.** `defregistry` expands to a `defserver` whose state is a
+**Implementation.** The `registry` clause configures a `proc/defserver` whose state is a
 datom conn: `handle-call [:register pid attrs]` asserts `{:pid pid …attrs}`
 and `erlang/monitor`s; `[:whereis attrs]` / `[:where q]` query;
 `handle-info [:DOWN _ :process pid _]` retracts every datom with that `:pid`.
@@ -179,8 +181,8 @@ Bundle: Fan-Out (broadcast) + Demand + End-of-Stream — gen_event with
 backpressure.
 
 ```clojure
-(defbus payments
-  (demand 16))                       ; per-subscriber pull size (default 8)
+(proc/defserver payments
+  (bus (demand 16)))                       ; per-subscriber pull size (default 8)
 
 (def b (start payments))
 (proc.flow/subscribe b :ledger ledger/record!)                       ; a fn
@@ -195,7 +197,7 @@ queue to `:max-lag` (default 1024), then its policy fires: `:block` (the
 *publisher* is slowed — end-to-end backpressure), `:drop-oldest`, or `:detach`
 (unsubscribed, a `:lagged` event published).
 
-**Implementation.** `defbus` expands to a `defserver` with state
+**Implementation.** The `bus` clause configures a `proc/defserver` with state
 `{:subs {id {:pid :demand :queue :policy}} :closed? false}` speaking `flow`'s
 existing `[:subscribe]/[:demand]/[:events]/[:done]` protocol — so every flow
 consumer already speaks bus and `proc.flow/subscribe` needs no bus-specific code.
@@ -211,7 +213,7 @@ server started from a producer instead of `bus/publish`.
 Bundle: Monitor|Link + Healing Edge + Governor + Invariant Gate.
 
 ```clojure
-(defsupervisor billing
+(proc.super/defsupervisor billing
   (strategy  :one-for-one)
   (intensity 3 5000)                          ; Governor: 3 restarts / 5 s
   (child :acct    account 100)                ; anything startable + start args
@@ -278,11 +280,11 @@ wrap `Supervisor/which_children`/`terminate_child`/`restart_child` as maps.
       {:timeout}  (do (proc.bus/publish [:errors] {:job j :r :hung}) (noreply s))))
   (handle-call :stats [_ s] (reply s s)))
 
-(defbus results (demand 32))
-(defbus errors  (demand 8))
-(defregistry workers (keys :id))
+(proc/defserver results (bus (demand 32)))
+(proc/defserver errors (bus (demand 8)))
+(proc/defserver workers (registry (keys :id)))
 
-(defsupervisor app
+(proc.super/defsupervisor app
   (strategy :one-for-one)
   (intensity 5 10000)
   (child :workers-reg workers)
@@ -307,8 +309,8 @@ wrap `Supervisor/which_children`/`terminate_child`/`restart_child` as maps.
 | 2 | **Generic verbs**: `call` `cast` `start` `start-link` `stop` in prelude; name resolution hook (no-op until 5) | `priv/boot/core.bl` (where `server-call` lives), `priv/boot/compiler.bl` client API | `examples/server.bl`, `guards.bl` green using new names; `server-*` removed (cutover) |
 | 3 | **`fence`** | `priv/std/proc/fence.bl` | new `examples/fence.bl`: three outcomes green; `ward` per-test wrapper cut over; note for spell to cut its two copies |
 | 4 | **`defserver (invariant …)`** clause + `system/verify` on a server name | `priv/boot/compiler.bl`, `priv/lib/system/core.bl` | `guards.bl` `account` gains invariant; `(system/verify 'account)` → `:ok`; a deliberately bad server → `{:unsafe …}` |
-| 5 | **`defregistry`**, `(name …)` clause, name resolution in verbs | `priv/std/proc/reg.bl`, `priv/boot/compiler.bl`, `priv/boot/core.bl` | `examples/registry.bl`: register / whereis / where / auto-retract on kill; `examples/tooling/vitals.bl` atom registry cut over |
-| 6 | **`defbus`** on flow's protocol, `flow/broadcast` | `priv/std/proc/bus.bl`, `priv/std/proc/flow.bl` | `examples/bus.bl`: two subscribers, one slow, `:drop-oldest` observed; `stop` reaches both |
+| 5 | **`registry` clause**, `(name …)` clause, name resolution in verbs | `priv/std/proc/reg.bl`, `priv/boot/compiler.bl`, `priv/boot/core.bl` | `examples/registry.bl`: register / whereis / where / auto-retract on kill; `examples/tooling/vitals.bl` atom registry cut over |
+| 6 | **`bus` clause** on flow's protocol, `flow/broadcast` | `priv/std/proc/bus.bl`, `priv/std/proc/flow.bl` | `examples/bus.bl`: two subscribers, one slow, `:drop-oldest` observed; `stop` reaches both |
 | 7 | **`defsupervisor`**, `child`, `pool`, `super/*`, `system/verify` over a tree; `supervise`/`worker` as skin | `priv/std/proc/super.bl`, `lib/beam_lisp/rt.ex` (specs only), `priv/lib/system/core.bl` | `examples/supervision.bl` green; `system/verify` **rejects** a child with a lasso; `examples/tooling/vitals.bl` hand-rolled sup cut over |
 | 8 | **§6 example** + pattern ledger ◐/○ → ✅ | `examples/bundles/00-all-five.bl`, `the-process-pattern-language.md` | example green end to end |
 

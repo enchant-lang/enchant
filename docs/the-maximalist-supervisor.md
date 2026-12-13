@@ -1,5 +1,7 @@
 # The beam-lisp maximalist supervisor — and the OTP surface, reinterpreted
 
+**Historical design.** See the [current namespaces](the-process-pattern-language.md#current-namespaces). The library ships `proc.super/defsupervisor` and `proc/defserver` with `bus` and `registry` clauses. The separate machine and system forms below are proposals. Status and milestones below describe the original design date.
+
 > This is the piece that got dropped when the "build a tool" pivot swallowed the
 > turn. It is the *design*: what OTP's whole concurrency vocabulary becomes when
 > you interpret it "the beam-lisp way," and why that consecrates evolutionary

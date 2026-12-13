@@ -27,10 +27,11 @@ A pipeline has one downstream pace. A bus has one pace per subscriber. The ledge
 
 ```clojure
 (ns payments
-  (:require [proc.bus :as bus]
+  (:require [proc :as proc]
+            [proc.bus :as bus]
             [proc.flow :as flow]))
 
-(bus/defbus payments (demand 16))
+(proc/defserver payments (bus (demand 16)))
 
 (def b (start payments {}))
 

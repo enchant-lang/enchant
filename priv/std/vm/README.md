@@ -22,8 +22,8 @@ expressible.
 ## What the primitives answer
 
 - **GenServer** → `defserver` (real `:gen_server`)
-- **Supervisor** → `super/defsupervisor` + `pool`
-- **Registry (monitor-retract)** → `proc.reg/defregistry` — the key to env-scoped teardown
+- **Supervisor** → `proc.super/defsupervisor` + `pool`
+- **Registry (monitor-retract)** → `proc.server/defserver` with a `registry` clause from `proc.reg` — the key to env-scoped teardown
 - **named process / routing** → `{:name …}` at start + name-as-value in `call`/`cast`
 - **bounded child** → `fence`
 - **content-addressed warm base** → `BeamLisp.Sandbox/warm!` (`:persistent_term`), consumed as `:base`

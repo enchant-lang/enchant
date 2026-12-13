@@ -27,30 +27,28 @@ Format per pattern (Alexander-style, adapted):
 
 ---
 
-## Where a bundle lives
+## Current namespaces
 
-A **bundle** is one namespace that teaches one pattern language for a running
-process — a server and its clauses, a heartbeat, a bus, a registry, a
-supervision tree, a fence, a deadline queue — together with the verbs that act
-on it. Every bundle lives in one place, and the file name and the namespace are
-the same fact:
+The familiar process patterns describe behaviours. The public entry points depend on the target. This map was checked against main at `61748bb25`.
 
-    priv/std/proc/<name>.bl        (ns proc.<name>)
+| Need | Implementation |
+|---|---|
+| Standard server form | [proc](../priv/std/proc.bl) delegates `proc/defserver` to [proc.server](../priv/std/proc/server.bl) |
+| Bus and registry | `(bus (demand 16))` and `(registry (keys :id))` are server clauses. Use [proc.bus](../priv/std/proc/bus.bl) and [proc.reg](../priv/std/proc/reg.bl) for operations. |
+| Supervision and isolation | [proc.super](../priv/std/proc/super.bl) exports `defsupervisor`. [proc.fence](../priv/std/proc/fence.bl) provides bounded isolation. |
+| Pipelines and demand | [proc.flow](../priv/std/proc/flow.bl) implements subscriptions, broadcast and distribution. See also [proc.pipeline](../priv/std/proc/pipeline.bl). |
+| Time and work | [proc.tick](../priv/std/proc/tick.bl), [proc.sched](../priv/std/proc/sched.bl), [proc.queue](../priv/std/proc/queue.bl) and [proc.reconcile](../priv/std/proc/reconcile.bl) |
+| Native process primitives | [ec.runtime.process](../src/ec/runtime/process.ec) and [ec.runtime.concurrent.actor](../src/ec/runtime/concurrent/actor.ec) |
+| Native distributed protocols | [ec.runtime.concurrent.choreography](../src/ec/runtime/concurrent/choreography.ec) and [ec.runtime.concurrent.distribution](../src/ec/runtime/concurrent/distribution.ec) |
+| Verification | [system.core](../priv/lib/system/core.bl) analyzes supported definitions. [veritas.model](../priv/lib/veritas/model.bl) runs histories against a reference model. |
 
-`priv/std/proc.bl` — `(ns proc)` — is the tier's door. One require
-(`(:require [proc :as proc])`) reaches every bundle's verbs through it, while
-`(:require [proc.tick])` still loads one bundle on its own. `proc.server` is the
-expander that turns each bundle into a set of clauses on one server form, which
-is why a consumer writes the FORM once and the clauses come from wherever they
-live. The bundles are `proc.server`, `proc.tick`, `proc.sched`, `proc.table`,
-`proc.queue`, `proc.flow`, `proc.bus`, `proc.reg`, `proc.super` and
-`proc.fence`; `priv/std/proc.bl` carries the same list with a line on each.
+```clojure
+(ns example (:require [proc :as proc]))
+(proc/defserver events (bus (demand 16)))
+(proc/defserver peers (registry (keys :id)))
+```
 
-**To add a bundle: add `proc/<name>.bl`.** Nothing sits loose at the root of
-`priv/std`, so there is never a question of which of two paths is the real one —
-a bundle that is referenced as `proc.<name>` IS that file.
-
----
+In this document `flow`, `reg`, `super` and `bus` are aliases for the corresponding `proc.*` namespaces. `system` aliases `system.core`. Machine and system describe compositions. There are no public `defmachine` or `defsystem` macros in this revision. The native [compatibility layer](../src/ec/compat.ec) implements selected `proc.*` APIs. Check target support before assuming parity with the standard library.
 
 ## 0. The substrate: the receive loop, as the reader sees it
 
@@ -289,7 +287,7 @@ The pattern **categories** are the four things you can do with a relation:
   A Tell edge into a process with no Demand edge is the flagged hazard.
 - **API.** ✅ `flow/producer` `from-seq` `run` `run-each` (`batch` = demand
   size).
-- **Grounding.** all of `flow.bl`; "THAT quiet is the backpressure".
+- **Grounding.** all of `proc.flow`; "THAT quiet is the backpressure".
 - **Related.** Tell, Pipeline, Metered Stage, Fan-Out (demand splits).
 
 ### 2.3 Metered Stage (demand arithmetic)
@@ -309,7 +307,7 @@ The pattern **categories** are the four things you can do with a relation:
   `want > 0` then a pull edge is enabled (never starve). `09-multi-rate`
   proved both empirically (15 evens, byte-identical).
 - **API.** ✅ `flow/flat-transform` `expand-stage` `mapcat-stage`.
-- **Grounding.** the `MULTI-RATE stage` block in `flow.bl`.
+- **Grounding.** the `MULTI-RATE stage` block in `proc.flow`.
 - **Related.** Demand, Pipeline, Parked Waiter (buffer of *outputs* instead of
   *requesters*).
 
@@ -329,7 +327,7 @@ The pattern **categories** are the four things you can do with a relation:
   each event delivered exactly once — an `:emit` edge with N targets and a
   `one-of` guard; `simulates?` against the sequential fold.
 - **API.** ◐ `core.async` `mult`/`pub` (shim) · ◐ `vitals` shared-atom job
-  pull (distribute, hand-rolled) · ○ `flow/broadcast` `flow/distribute`.
+  pull (distribute, hand-rolled) · ✅ `proc.flow/broadcast` and `proc.flow/distribute`.
 - **Grounding.** `05-fan-in-out.bl`; `vitals` "a real shared-atom pull, the
   fan-out pattern".
 - **Related.** Demand, Fan-In, Bus (= Fan-Out broadcast + Demand).
@@ -389,7 +387,7 @@ The pattern **categories** are the four things you can do with a relation:
   established (a register edge without a `:DOWN` handler is a stale-entry
   leak). Backed by datom, lookup is `q` — so "all pids whose node died" is
   the same query language as reachability.
-- **API.** ◐ `vitals` `registry` atom + supervisor `:DOWN` · ○ `defregistry`
+- **API.** ◐ `vitals` `registry` atom + supervisor `:DOWN` · ✅ `registry` clause
   / `reg/register` `reg/whereis` `reg/where` (datalog).
 - **Grounding.** `vitals.bl` "The registry: process-name → pid".
 - **Related.** Monitor, Ask, Healing Edge (the restarted pid re-registers).
@@ -418,7 +416,7 @@ that add edges *out of* `⊥`.
   monitor is outstanding, else the message leaks (Selective Receive hazard).
   The verifier: "every `monitor` call site is dominated by a `:DOWN` handler".
 - **API.** ✅ `erlang/monitor` · ✅ `spawn-monitor` (ward).
-- **Grounding.** `fence.bl` one-shot; `ward` per test; `vitals` supervisor.
+- **Grounding.** `proc.fence` one-shot; `ward` per test; `vitals` supervisor.
 - **Related.** Link (the coupled dual), Healing Edge (what a supervisor does
   *with* the `:DOWN`), Bounded Isolation.
 
@@ -459,7 +457,7 @@ that add edges *out of* `⊥`.
   whole-graph query can express: under `one-for-all`, no sibling's `s0` is a
   state another sibling's invariant forbids.
 - **API.** ✅ `supervise` `worker` (native) · ◐ hand-rolled `vitals` sup ·
-  ○ `defsupervisor` with `:strategy`.
+  ✅ `proc.super/defsupervisor` with a `strategy` clause.
 - **Grounding.** `examples/supervision.bl`; `vitals` "turns a :DOWN into a
   fresh pid" (pid 777 → 781, observed).
 - **Related.** Monitor, Governor (bounds this edge), Registry (fixes the
@@ -484,7 +482,7 @@ that add edges *out of* `⊥`.
   *before boot*: "this child will exhaust its restart budget". This is the
   `{:liveness :bounded}` field in the maximalist supervisor design.
 - **API.** ✅ OTP `max_restarts`/`max_seconds` under `supervise` · ○
-  `defsupervisor :intensity [n t]`.
+  `proc.super/defsupervisor` with `(intensity n t)`.
 - **Grounding.** `staying-alive` "restart intensity = escalation"; the
   cybernetic *governor* framing.
 - **Related.** Healing Edge (what it guards), Link (how escalation propagates).
@@ -505,7 +503,7 @@ that add edges *out of* `⊥`.
   branch demonitors/flushes) — the classic bug in hand-rolled fences.
 - **API.** ✅ `ward` (per test) · ◐ `spell/fence.bl` (hand-rolled) · ○
   `(fence f ms)` in stdlib so both stop hand-rolling it.
-- **Grounding.** `fence.bl` `mon (erlang/monitor :process pid)` + `[:DOWN _
+- **Grounding.** `proc.fence` `mon (erlang/monitor :process pid)` + `[:DOWN _
   :process _ reason]`; ward's isolated forks.
 - **Related.** Monitor, Ask, Timeout Edge. **Not** Healing Edge — a fence
   never restarts; that distinction is why spell doesn't need a supervisor.
@@ -637,8 +635,7 @@ that add edges *out of* `⊥`.
 - **Guarantee.** Whatever the composed verbs prove. The **whole-graph**
   guarantees (the ones spanning process + supervisor + sibling) are only
   expressible here, because only here is the union graph in hand.
-- **API.** ✅ `system.core/verify-process` (single) · ○ `super/verify` /
-  `system/verify` (tree) · ○ `defsystem` runs it in `start`.
+- **API.** ✅ `system.core/verify-process` (single) · ✅ `system.core/verify` on supported trees.
 - **Grounding.** `the-maximalist-supervisor.md` "verify the tree before
   boot"; `system/core` verbs.
 - **Related.** every §1–3 pattern's *Guarantee* line is a clause of this
@@ -681,7 +678,7 @@ bundle is the spec. Nothing in a form is not a pattern above.
 Two consequences for the API:
 
 1. **Every stdlib fn names one pattern.** `flow/producer` is Demand;
-   `flow/flat-transform` is Metered Stage; `super/verify` is Invariant Gate;
+   `flow/flat-transform` is Metered Stage; `system.core/verify` is Invariant Gate;
    `(fence f ms)` is Bounded Isolation. If a proposed fn does two, split it.
 2. **Every guarantee is a pattern's Guarantee line.** The verifier's error
    messages should name the pattern: *"Tell edge into `p` with no Demand
@@ -699,15 +696,15 @@ Two consequences for the API:
 | Ask/Tell generic verbs | ✅ prelude `call`/`cast`/`start`/`start-link`/`stop`/`monitor`/`link`/`kill`; `[:registry key]` names resolve inside the verbs |
 | Correlated Reply | ✅ via `make_ref` + guard; ○ `^pin` |
 | Parked Waiter | ◐ in `impl.bl`; ○ prelude `park`/`drain` helpers |
-| Pipeline, Demand, Metered Stage, End-of-Stream | ✅ `flow.bl` |
-| Fan-Out | ✅ `flow/broadcast` + `bus.bl` (lag policies, tagged demand) |
-| Fan-In | ◐ `core.async merge` (shim); ○ `flow/merge` `flow/distribute` |
-| Registry | ✅ `reg.bl` — `defregistry`, monitor-retract, name-as-value; ◐ `vitals` atom cutover deferred |
+| Pipeline, Demand, Metered Stage, End-of-Stream | ✅ `proc.flow` |
+| Fan-Out | ✅ `flow/broadcast` + `proc.bus` (lag policies, tagged demand) |
+| Fan-In | ◐ `core.async merge` (shim); ○ `flow/merge` |
+| Registry | ✅ `proc.reg` — `registry` clause, monitor-retract, name-as-value; ◐ `vitals` atom cutover deferred |
 | Monitor, Link | ✅ native |
-| Healing Edge | ✅ `supervise` + `defsupervisor` (`super.bl`: strategies, intensity, pools, tree verbs) |
-| Heir | ✅ `proc/table` — `hold`/`owner`/`tid`/`live?`; one creator, an heir at creation, checked acquisition. ✅ first user: `proc.sched`'s store (a datom database, adopted via `store-ets/adopt`) |
+| Healing Edge | ✅ `supervise` + `defsupervisor` (`proc.super`: strategies, intensity, pools, tree verbs) |
+| Heir | ✅ `proc.table` — `hold`/`owner`/`tid`/`live?`; one creator, an heir at creation, checked acquisition. ✅ first user: `proc.sched`'s store (a datom database, adopted via `store-ets/adopt`) |
 | Governor | ✅ OTP intensity; `defsupervisor (intensity r s)`; ○ `find-lasso` pre-check wired in |
-| Bounded Isolation | ✅ `fence.bl` stdlib (ward cut over); ◐ hand-rolled copies in spell remain |
+| Bounded Isolation | ✅ `proc.fence` stdlib (ward cut over); ◐ hand-rolled copies in spell remain |
 | Heartbeat, Snapshot | ◐ `vitals.bl`; ○ stdlib fns |
 | Invariant Gate | ✅ per-process AND per-tree — `(invariant [s] pred)` clause or `^{:invariant}` meta; `system/verify 'ns/name` |
 | Simulation | ✅ verb; ○ wired to `flow` |
@@ -716,9 +713,3 @@ Two consequences for the API:
 bundles in one program — verify-gate `:ok` before boot, fence absorbing a
 crash and a hang onto the error bus, pool round-robin, name-as-value stats
 call, and a killed worker regrown with the registry re-pointing.
-
-**What remains (honest):** Tick and Heartbeat/Snapshot stdlib fns;
-`park`/`drain`; `^pin`; `flow/distribute`/`flow/merge`; the `vitals` cutovers
-to fence + registry; `defsystem` running tree-verify in `start`. The
-bootstrap ladder must be repaired before any further `priv/boot/` edit can
-run (PLAN-088).

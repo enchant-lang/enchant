@@ -21,17 +21,16 @@ re-registers; callers never notice.
 ## Making one
 
 ```clojure
-(ns my-app (:require [proc.reg :as reg]))
+(ns my-app (:require [proc :as proc] [proc.reg :as reg]))
 
-(reg/defregistry sessions (keys :user-id))
+(proc/defserver sessions (registry (keys :user-id)))
 
 (def r (start sessions nil {:name :sessions}))
 ```
 
 Three things to read here:
 
-1. **`defregistry`** defines a registry. It is a `defserver` underneath — same
-   clauses, same verbs — whose state is a pid ↔ attributes table.
+1. The **`registry` clause** gives a server a table of process IDs and attributes.
 2. **`(keys :user-id)`** declares what you may say about a process. Trying to
    register `{:oops 1}` is declined with `[:error {:unknown-keys (:oops)}]`.
 3. **`{:name :sessions}`** gives the *registry itself* an OTP name, so you can

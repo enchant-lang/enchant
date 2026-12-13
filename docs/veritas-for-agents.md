@@ -1,6 +1,25 @@
 # veritas, grown for the one who writes most of the code
 
-Status: design proposal, 2026-09-28. Nothing here is built. It extends the
+## Current starting point
+
+A useful Datom check can be a single law over ordinary transactions. In
+[the allocation regression](../test/ec/datom/batched_ids_test.ec) a set of
+distinct keys is the reference state. After each batch, its size must equal
+the increase in the entity counter. Change the history to exercise duplicate
+keys, upserts and mixed batches. Keep a separate check on the number of
+allocator calls, since the same final counter can hide excessive I/O.
+
+[veritas.model](../priv/lib/veritas/model.bl) implements replay, generated
+histories, shrinking and served models. For this native checkout use
+`replay` with explicit histories. The seeded generator calls `rand/seed_s`,
+which was unavailable in the tested native REPL. A successful replay covers
+that history only. A law needs an independent expected result and a check
+at the boundary it claims to protect. Local replay cannot establish power
+loss safety, throughput or quorum agreement.
+
+## Original design proposal, 2026-09-28
+
+This historical proposal extends the
 `veritas.*` family (`docs/one-verb-over-generators.md`) and changes no
 existing verb. It draws on the connector work of the same day
 (`docs/connectors/entities-and-projections.md`; knowledger docs 21 and 22).
