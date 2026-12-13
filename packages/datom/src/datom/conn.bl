@@ -2485,6 +2485,7 @@
         ; One atomic commit for every index of every datom: a transaction
         ; visible in EAVT but not AEVT would be a corrupt database. The
         ; per-attribute marks ride in the SAME commit — see `write-datoms`.
+        (datom.tx/check-identity-owners! store schema datoms)
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
         (datom.index/write-datoms store schema datoms

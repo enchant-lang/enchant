@@ -791,6 +791,32 @@
 
 ;; ── validation ──────────────────────────────────────────────────────
 
+(defn check-identity-owners!
+  "A resolved id can bypass tempid upsert. Check the net assertions against
+   each other and against the prior holder, including same-turn releases."
+  [store schema datoms]
+  (let [claims (reduce
+                 (fn [m [e a v _ added?]]
+                   (if (and (datom.schema/identity-attr? schema a)
+                            (not= a :db/ident) (nil? (datom.schema/tuple-attrs schema a)))
+                     (let [k (claim-key [a v]) prior (get m k)
+                           owner (:owner prior)]
+                       (when (and added? owner (not= owner e))
+                         (throw (ex-info "transaction rejected by schema"
+                                  {:problems [{:error :unique-value-conflict-within-transaction
+                                               :attr a :value v :claimed-by [owner e]}]})))
+                       (assoc m k (if added?
+                                    (assoc (or prior {}) :owner e :value v)
+                                    (assoc (or prior {}) :released e))))
+                     m))
+                 {} datoms)]
+    (doseq [[[a _] claim] claims]
+      (when-let [owner (:owner claim)]
+        (let [v (:value claim) held (current-holder store a v)]
+          (when (and held (not= owner held) (not= held (:released claim)))
+            (throw (ex-info "transaction rejected by schema"
+                     {:problems [{:error :unique-value-conflict :attr a :value v :held-by held}]}))))))))
+
 (defn- uniqueness-violation
   "A `:db.unique/value` conflict for `op`, or nil.
 
@@ -805,11 +831,9 @@
         a (get op 2)
         v (get op 3)]
     (if (and (= (get op 0) :db/add)
-             ; :db.unique/value always conflicts on a duplicate. A plain
-             ; :db.unique/identity attribute UPSERTS at tempid resolution, so it
-             ; is NOT re-checked here (that would reject the idempotent schema
-             ; re-install, where `:db/ident` is identity and the op's entity is
-             ; the existing holder). The exception is a DERIVED TUPLE identity
+             ; Plain identities are checked against the net datoms after
+             ; tempid resolution, so a transfer can release its old holder
+             ; in the same transaction. A DERIVED TUPLE identity
              ; (`:db/tupleAttrs`): its value is computed AFTER resolution, so two
              ; distinct already-resolved entities can carry the same tuple with
              ; no chance to merge — that IS a conflict, caught here.
