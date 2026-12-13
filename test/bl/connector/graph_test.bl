@@ -3,7 +3,7 @@
 ; Only base URLs and credentials differ from a live run.
 
 (ns connector.graph-test
-  (:require [datom] [files] [connector :as conn] [connector.keep :as keep]
+  (:require [clojure.test :refer [deftest is run-ns-report]] [clojure.set] [datom] [files] [connector :as conn] [connector.keep :as keep]
             [connector.microsoft.graph :as g]
             [connector.microsoft.fake-graph :as fg]
             [credential :as cred] [credential.store :as store]
@@ -265,3 +265,7 @@
       (println "  shrunk:" (pr-str (:shrunk r)) "broke:" (:broke r) (:kind r) (:error r)))
     (println (str "  model: " (:why r)))
     (is (= :witnessed (:modality r)))))
+
+(let [report (run-ns-report 'connector.graph-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))
