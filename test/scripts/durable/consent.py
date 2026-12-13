@@ -30,6 +30,6 @@ def check(kind, scenario):
         print(kind, scenario, "survived SIGKILL")
 
 
-for adapter in ("ec", "durable", "ranges"):
+for adapter in ("ec", "durable", "ranges", "paged-ranges"):
     for case in ("spend", "refresh", "replica"):
         check(adapter, case)

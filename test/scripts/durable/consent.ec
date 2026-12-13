@@ -47,6 +47,7 @@
 (let [root (ec.sys/env "STORE_DIR")
       open (case (ec.sys/env "STORE_KIND")
              "ec" disk/open
+             "paged-ranges" (fn [path] (durable/open path {:layout :paged-ranges}))
              "ranges" (fn [path] (durable/open path {:layout :ranges}))
              durable/open)
       ledger (a/open-ledger (open (str root "/store")))

@@ -35,6 +35,7 @@
 
 (doseq [[open checkpoint close] [[legacy/open legacy/checkpoint! legacy/close!]
                                  [disk/open disk/checkpoint! disk/close!]
+                                 [#(disk/open % {:layout :paged-ranges}) disk/checkpoint! disk/close!]
                                  [#(disk/open % {:layout :ranges}) disk/checkpoint! disk/close!]]]
   (let [p (str (ec.sys/tmp-dir) "/integers-" (ec.sys/pid) "-" (ec.sys/unique-id))
         entries (mapv (fn [n] [(key/encode-value n) [42 :test/n n 1000001 true]]) ordered)

@@ -26,4 +26,5 @@ in pkgs.runCommand "datom-qualification" {
   echo "$ENCHANT_NATIVE_BIN" > "$out/runtime"
   ./bin/ec --version
   MIB=1024 bash test/scripts/durable/engine.sh | tee "$out/report"
+  python3 test/scripts/durable/large_directory.py | tee -a "$out/report"
 ''

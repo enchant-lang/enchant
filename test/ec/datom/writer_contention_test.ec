@@ -43,8 +43,10 @@
 (def schema [{:db/ident :user/key :db/valueType :db.type/long :db/unique :db.unique/identity}
              {:db/ident :user/version :db/valueType :db.type/long}])
 
-(doseq [[open audit] [[legacy/open audit/check-store-ec!] [disk/open audit/check-durable!]
-                      [#(disk/open % {:layout :ranges}) audit/check-durable!]]]
+(doseq [[open checkpoint audit] [[legacy/open legacy/checkpoint! audit/check-store-ec!]
+                               [disk/open disk/checkpoint! audit/check-durable!]
+                               [#(disk/open % {:layout :paged-ranges}) disk/checkpoint! audit/check-durable!]
+                               [#(disk/open % {:layout :ranges}) disk/checkpoint! audit/check-durable!]]]
   (let [p (str (ec.sys/tmp-dir) "/writers-" (ec.sys/pid) "-" (ec.sys/unique-id))
         st (open p) a (d/connect-with st schema) b (d/connect-with st schema)
         before (d/db a) q '[:find ?e ?v :where [?e :user/key ?v]]]
@@ -58,6 +60,7 @@
         (assert (= (apply max txs) (d/basis-t (d/db a)) (d/basis-t (d/db b))))
         (assert (= 4 (count rows) (count (set (map #(get (:tempids %) -1) reports)))))
         (assert (empty? (d/q q before)))
+        (checkpoint st)
         (audit st)
         (d/close! a)
         (let [c (d/connect-with (open p) schema)]

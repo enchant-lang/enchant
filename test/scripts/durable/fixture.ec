@@ -1,5 +1,8 @@
 (ns durable.fixture (:require [ec.data.durable :as d]))
-(let [h (d/open (ec.sys/env "STORE_DIR") (if (= "ranges" (ec.sys/env "LAYOUT")) {:layout :ranges} {}))]
+(let [h (d/open (ec.sys/env "STORE_DIR") (case (ec.sys/env "LAYOUT")
+                                        "ranges" {:layout :ranges}
+                                        "paged-ranges" {:layout :paged-ranges}
+                                        {}))]
   (case (ec.sys/env "PHASE")
     "seed" (do (d/commit! h [[:put "kept" "stable"] [:put "gone" "before"]])
                (when-not (= "yes" (ec.sys/env "WAL_ONLY")) (d/checkpoint! h))

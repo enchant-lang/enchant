@@ -19,6 +19,9 @@ def run(root, phase, layout, injection=None, wal_only=False):
 
 for layout, phase, renames, syncs, data_syncs, wal_only in [
     ("ranges", "compact", 1, 7, 3, True),
+    ("paged-ranges", "compact", 1, 7, 3, True),
+    ("paged-ranges", "compact", 1, 6, 1, False),
+    ("paged-ranges", "vacuum", 1, 6, 1, False),
     ("legacy", "compact", 3, 6, 1, False),
     ("ranges", "compact", 1, 6, 1, False),
     ("ranges", "vacuum", 1, 6, 1, False),

@@ -16,6 +16,7 @@ shopt -s extglob
   test/bl/proc/owned_table_test.bl \
   test/ec/compat/harness_test.ec
 python3 test/scripts/durable/integer_oracle.py
+python3 test/scripts/durable/directory.py
 python3 research/connected-datom-consistency/replay.py
 python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/crash.py

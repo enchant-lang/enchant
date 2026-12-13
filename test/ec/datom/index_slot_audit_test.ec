@@ -5,6 +5,7 @@
 
 (doseq [[open check checkpoint] [[legacy/open audit/check-store-ec! legacy/checkpoint!]
                                  [disk/open audit/check-durable! disk/checkpoint!]
+                                 [#(disk/open % {:layout :paged-ranges}) audit/check-durable! disk/checkpoint!]
                                  [#(disk/open % {:layout :ranges}) audit/check-durable! disk/checkpoint!]]]
   (let [p (str (ec.sys/tmp-dir) "/audit-" (ec.sys/pid) "-" (ec.sys/unique-id))
         c (d/connect-with (open p) [{:db/ident :account/amount :db/valueType :db.type/long}])

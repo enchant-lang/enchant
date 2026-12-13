@@ -21,7 +21,7 @@
 (defn benchmark [mib]
   (assert (and (int? mib) (pos? mib)))
   (let [dir (str (ec.sys/tmp-dir) "/ranges-" (ec.sys/pid) "-" (ec.sys/unique-id))
-        n (* 32 mib) start (ms) h (d/open dir {:layout :ranges :wal-budget 16777216})]
+        n (* 32 mib) start (ms) h (d/open dir {:layout :paged-ranges :wal-budget 16777216})]
     (try
       (try
         (dotimes [i mib]
@@ -30,6 +30,8 @@
               _ (d/put! h (key-of (quot n 2)) "updated" true)
               t (ms) changed (d/checkpoint! h)]
           (assert (= n (:entries initial) (:entries changed)))
+          (assert (= :paged-ranges (:layout (d/stats h))))
+          (assert (< (:written changed) 65536))
           (println {:rows n :load-ms elapsed :total-bytes (:bytes initial)
                     :update-ms (- (ms) t) :checkpoint-bytes-written (:written changed)}))
         (finally (d/close h)))
