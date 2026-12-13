@@ -1,5 +1,6 @@
 (ns datom.current-reverse-test
- (:require [datom :as d] [datom.conn :as conn] [datom.current :as current]
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom :as d] [datom.conn :as conn] [datom.current :as current]
   [datom.index :as index] [datom.attr-basis :as marks] [datom.derived :as derived]
   [datom.store :as store] [datom.store-ets :as ets-store] [datom.store-fjall :as fjall]))
 (def schema [{:db/ident :r/value :db/valueType :db.type/long :db/index true}
@@ -167,3 +168,7 @@
     (is (nil? (current/reverse-values before :r/value)))
     (is (= 1 (:r/value (d/entity before 9000)))))
    (finally (conn/close! c)))))
+
+(let [r (run-ns-report 'datom.current-reverse-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

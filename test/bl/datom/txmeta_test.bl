@@ -22,7 +22,8 @@
 ; audit log is not a feature here; it is what the data model already is.
 
 (ns datom.txmeta.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.pull]
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.conn] [datom.db] [datom.index] [datom.pull]
             [datom.query.engine] [datom.time]))
 
 (defn- fixture
@@ -178,3 +179,7 @@
       (is (= 1 (count (datom.query.engine/q '[:find ?who :where [?tx :audit/by ?who]]
                                             (datom.time/as-of db2 (:tx r1)))))
           "at t1 only alice had made a change"))))
+
+(let [r (run-ns-report 'datom.txmeta.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

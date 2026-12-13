@@ -13,6 +13,7 @@ git rev-parse HEAD
   test/bl/connector/{keep,graph}_test.bl \
   test/ec/api/*.ec \
   test/ec/datom/*.ec \
+  test/bl/datom/{current_values,current_reverse,replica_apply,schema_noop,tuple_attrs,txfn,txfn_bounds,txops,txmeta}_test.bl \
   test/ec/data/*.ec \
   test/ec/runtime/{distributed_cluster,distributed_time_travel,self_healing_immune,auto_placement_and_federated_gpu,gpu_daemon_and_sharded_cluster}_test.ec \
   test/ec/reactive/{live_app_wasm_cutover,local_first_sync,dbsp_and_choreography,unified_image_dbsp_lens,unified_live_cutover}_test.ec \

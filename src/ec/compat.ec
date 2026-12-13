@@ -1875,7 +1875,7 @@
         r (ec.data.store/page h start after hi limit rev? max-bytes)
         rows (apply list (map (fn [e]
                                 (let [d (datom.value-codec/decode-slot (nth e 1))]
-                                  (if pairs? (tuple (nth e 0) d) d)))
+                                  (if pairs? [(nth e 0) d] d)))
                               (:entries r)))]
     {"n" (count (:entries r)) "last" (:last r) "datoms" rows "pairs" rows
      "bytes" (:bytes r) "byte-limited" (:byte-limited? r) "opaque-value" false}))

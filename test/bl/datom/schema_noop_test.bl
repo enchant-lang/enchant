@@ -1,5 +1,6 @@
 (ns datom.schema-noop-test
- (:require [datom :as d] [datom.conn :as dc] [datom.store-map :as sm]
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom :as d] [datom.conn :as dc] [datom.store-map :as sm]
            [datom.index-coverage :as coverage]))
 (def definitions
  [{:db/ident :test/id :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -29,3 +30,7 @@
   (is (nil? @(:schema-publication c)))
   (d/transact! c [{:db/id -1 :test/id "after-repair" :test/value 9}])
   (is (= #{[9]} (d/q '[:find ?v :where [_ :test/value ?v]] (d/db c))))))
+
+(let [r (run-ns-report 'datom.schema-noop-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

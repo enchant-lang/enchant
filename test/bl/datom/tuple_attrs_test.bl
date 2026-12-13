@@ -11,7 +11,8 @@
 ;   3. a partial entity gets nil in the missing slots.
 
 (ns datom.tuple-attrs.test
-  (:require [datom.conn] [datom.db] [datom.query.engine]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.conn] [datom.db] [datom.query.engine]))
 
 (defn- fresh []
   (datom.conn/connect
@@ -92,3 +93,7 @@
     (is (= [100 1] (:posting/key (datom.db/entity (datom.conn/db c) e))))
     (is (= :refused (try (datom.conn/transact! c [[:db/add e :posting/key [100]]])
                          :accepted (catch _ :refused))))))
+
+(let [r (run-ns-report 'datom.tuple-attrs.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))
