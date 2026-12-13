@@ -4,7 +4,8 @@ Run these commands from the checkout root with a matching native release.
 The examples use synthetic data and need no accounts or API keys.
 
 ```sh
-scripts/datom-examples dashboard
+export PATH="$PWD/bin:$PATH"
+ec run examples/datom-live/dashboard.ec
 ```
 
 Open the printed loopback address. North starts with 13 points and South
@@ -17,11 +18,19 @@ fresh query. Stop with Ctrl+C. All local tabs share the same demo board.
 ## Run the tour
 
 ```sh
-scripts/datom-examples
+ec run examples/datom-live/tour.ec
 ```
 
-Pick any example individually with `scripts/datom-examples NAME` or
-`./bin/ec run examples/datom-live/NAME.ec`.
+Each example is a standalone Enchant program. Try these directly.
+
+```sh
+ec run examples/datom-live/handoff.ec
+ec run examples/datom-live/connections.ec
+ec run examples/datom-live/browser.ec
+```
+
+The checkout wrapper selects the matching native runtime. You can also
+use `./bin/ec run` without changing your shell path.
 
 | Name | What to look for |
 |---|---|
@@ -29,6 +38,7 @@ Pick any example individually with `scripts/datom-examples NAME` or
 | [cache](cache.ec) | A build, a reused answer and a withdrawal. A reader refuses a minimum basis it cannot satisfy. |
 | [connections](connections.ec) | Two tasks share an owner and a calendar. A one-call limit pauses the graph. Resume, reuse four receipts, invalidate one result, trace the old answer and revoke access. Watch eight hours of schedulable work appear and disappear from a local query. |
 | [restart](restart.ec) | Close the durable store after an edit. Reopen the saved query and recover the missing retraction. |
+| [handoff](handoff.ec) | Two writable stores disagree about a task. The replacement refuses an early read, keeps both edits, then publishes an explicit resolution. |
 | [paths](paths.ec) | Remove one of two paths, introduce a cycle and break it. Compare each edit with recursive Datalog. |
 | [workers](workers.ec) | Lose a partition, retry it and duplicate a reply. Compare three CPU workers with Vulkan when available. Reuse a lookup table across two batches. |
 | [browser](browser.ec) | Restart a Web Worker offline. Observe conflict resolution, gap rejection and revocation in Chromium. Requires Node and Chromium. |
@@ -40,8 +50,22 @@ the wrapper at the resulting executable.
 ```sh
 runtime=$(nix build -j0 --no-link --print-out-paths .#enchant)
 export ENCHANT_NATIVE_BIN="$runtime/bin/enchant-native"
-scripts/datom-examples
+ec run examples/datom-live/tour.ec
 ```
+
+## How handoff works
+
+Each side can edit while disconnected. A read returns the IDs of all
+current versions of one key. Keep those IDs with the session. A new
+process must know those edits or refuse the read. An update describes
+which versions it replaces. Concurrent versions remain in the private
+store until a decision covers them. The query sees no disputed value.
+
+The example simulates exchange between two stores in one process.
+The [two-VM test](../../nix/datom-peers.nix) exercises actual process
+replacement and the authenticated network protocol. See the
+[handoff journal](../../research/connected-datom-consistency/journal/11-multi-writer.ec.org)
+for deployment limits.
 
 ## Use the APIs
 

@@ -23,7 +23,7 @@ python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/relay.py
 python3 test/scripts/durable/relay_limits.py
 python3 test/scripts/durable/partition.py
-for example in cache query connections workers restart paths; do ./bin/ec run "examples/datom-live/$example.ec"; done
+./bin/ec run examples/datom-live/tour.ec
 python3 test/scripts/durable/crash.py
 python3 test/scripts/durable/io_errors.py
 if [[ ${SPARSE:-1} == 1 ]]; then python3 test/scripts/durable/sparse.py; fi

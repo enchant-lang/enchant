@@ -251,7 +251,7 @@ history digests alone cannot authenticate a sender.
 
 ## Plan a graph of reviewed operations
 
-Run `scripts/datom-examples connections` from the checkout root. The
+Run `ec run examples/datom-live/connections.ec` from the checkout root. The
 [complete example](../../examples/datom-live/connections.ec) includes the
 catalog, host bindings, mock broker, review actions and assertions.
 Use `ec.io.api.operation/read-spec` for finite operations and

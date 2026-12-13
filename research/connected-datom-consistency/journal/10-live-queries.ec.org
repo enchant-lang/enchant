@@ -50,8 +50,9 @@ coverage and visibility independent from fast local query execution.
 * What shipped
 
 Start at [[file:../../../examples/datom-live/README.md][the runnable tour]]. From the checkout root run
-=scripts/datom-examples= for six command-line examples. The other two
-are =scripts/datom-examples browser= and =scripts/datom-examples dashboard=.
+=ec run examples/datom-live/tour.ec= for the command-line examples. The other two
+are =ec run examples/datom-live/browser.ec= and
+=ec run examples/datom-live/dashboard.ec=.
 The dashboard shows why a move can change nothing. A completed job is
 outside the query, even when its owner changes. Reopening it contributes
 points to the new owner. Every step compares the maintained result with
