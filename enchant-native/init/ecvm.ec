@@ -271,7 +271,7 @@
                  {:path "sys" :mode (cpio/dir 0x1ed)}
                  {:path "dev" :mode (cpio/dir 0x1ed)}
                  {:path "bin/busybox" :mode (cpio/reg 0x1ed) :data (cpio/file-bytes busybox)}
-                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.fs/read init) AGENT-INIT)}]))
+                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.io.fs/read init) AGENT-INIT)}]))
 
 (def RS 30) ; ASCII record separator
 (def RS-STR (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 RS])))

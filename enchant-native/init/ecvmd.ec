@@ -50,7 +50,7 @@
         work (get b "work")
         profile (get b "profile")
         path? (fn [p] (and (string? p) (re-matches #"/[a-zA-Z0-9_./+-]+" p)
-                           (ec.fs/exists? p)))]
+                           (ec.io.fs/exists? p)))]
     (cond
       (or (not required-key) (not= required-key (get-in conn [:headers "x-ecvm-local"])))
       {:status 403 :resp-body "local client only"}
@@ -64,7 +64,7 @@
                      (not (re-find #"[\x00-\x1f]" cmd)))))
       {:status 400 :resp-body "invalid console command"}
       (and (= action "open")
-           (not (and (path? snap) (ec.fs/exists? (str snap "/state.edn"))
+           (not (and (path? snap) (ec.io.fs/exists? (str snap "/state.edn"))
                      (or (nil? work) (path? work)) (or (nil? profile) (path? profile)))))
       {:status 400 :resp-body "invalid snapshot or disk"}
       :else (enqueue! {:op :lease :token token :action action :cmd cmd
