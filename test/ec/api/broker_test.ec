@@ -253,6 +253,28 @@
         (check "cache admits no arbitrary POST"
                (try (connected/read! c2 (assoc op :request (fn [_] {:method :post :path "/v1/echo"})) args)
                     false (catch e true)))
+        (let [other (connected/session conn2 :fake "l1" 1 60000)
+              op2 (assoc op :revision 13)
+              results (atom [])
+              n @calendar-calls]
+          (doseq [session [c2 other c2 other]]
+            (ec.runtime.process/spawn
+              (fn [] (swap! results conj
+                       (try (:source (connected/read! session op2 args)) (catch e :failed))))))
+          (loop [attempt 0]
+            (when (and (< (count @results) 4) (< attempt 500))
+              (ec.runtime.process/sleep 20) (recur (inc attempt))))
+          (check "four readers across two handles share one cache miss"
+                 (and (= {:provider 1 :cache 3} (frequencies @results))
+                      (= (inc n) @calendar-calls)))
+          (let [race (assoc op2 :project
+                       (fn [a body]
+                         (connected/invalidate! other op2 a)
+                         ((:project op2) a body)))]
+            (check "invalidation during a refresh vetoes the late answer"
+                   (and (try (connected/read! c2 race args :refresh) false
+                             (catch e (= :superseded (:reason (ex-data e)))))
+                        (= :miss (:source (connected/read! other op2 args :cache-only)))))))
         (check "connection change during projection prevents admission"
                (let [changed (assoc op :revision 9
                                  :project (fn [_ _] (broker/connect! (broker/keys!) "fake-key" SECRET) []))]

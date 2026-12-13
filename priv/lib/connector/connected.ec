@@ -1,15 +1,24 @@
 (ns connector.connected
   "Broker-backed connector reads. Provider code owns result validation.
    Only projected, scoped observations cross the Datom persistence boundary."
-  (:require [ec.io.api :as api] [datom :as d] [datom.store :as ds]
+  (:require [ec.io.api :as api] [datom :as d] [datom.store :as ds] [datom.conn :as writer]
             [connector.observation :as obs] [connector.google.gdrive :as drive] [clojure.string :as str]))
+
+;; Bound the number of concurrent provider calls without keeping a lock for
+;; every account ever seen. Collisions serialize unrelated reads. No results
+;; or authority are shared. A second handle for a lane waits and rechecks.
+(def ^:private lanes (mapv (fn [_] (ec.runtime.process/lock)) (range 16)))
+
+(defn- lane [service location]
+  (let [digest (ec.io.crypto/sha256 (ec.data.bytes/term-encode [service location]))]
+    (nth lanes (mod (ec.data.bytes/at digest 0) (count lanes)))))
 
 (defn session [conn service location generation ttl-ms]
   (when-not (and (string? location) (seq location)
                  (int? generation) (pos? generation) (int? ttl-ms) (pos? ttl-ms))
     (throw (ex-info "Invalid observation scope or TTL" {})))
   {:conn conn :service service :location location :generation generation
-   :ttl ttl-ms :lock (ec.runtime.process/lock)})
+   :ttl ttl-ms :lock (lane service location)})
 
 (def calendar-path "/calendar/v3/freeBusy")
 
@@ -75,6 +84,15 @@
   (when-not (= ctx (context! c path))
     (throw (ex-info "Connection changed during read" {:reason :connection-changed}))))
 
+(defn- publish! [c ctx query at expected complete? value]
+  (writer/serialized! (:conn c)
+    (fn []
+      (let [latest (obs/latest (d/db (:conn c)) ctx query at)]
+        (when (or (not= expected (:db/id latest))
+                  (and latest (> (:observation/at latest) at)))
+          (throw (ex-info "Observation changed during read" {:reason :superseded})))
+        (persist! c ctx query at complete? value)))))
+
 (defn- resolve! [c ctx query req project mode]
   (let [path (:path req) at (now)
         receipt {:context ctx :query query :ttl (:ttl c)}
@@ -83,19 +101,24 @@
     (when (and (nil? hit) (not= mode :cache-only))
       ;; A refresh supersedes old evidence even if the provider times out or
       ;; returns partial coverage. Persist the barrier before network I/O.
-      (when (= mode :refresh)
-        (persist! c ctx query at false {:refreshing true}))
-      (let [reply (api/call (:service c) (assoc req :expected-scope (second (:scope ctx))))]
+      (let [start-id (:db/id (obs/latest before ctx query at))
+            expected (if (= mode :refresh)
+                       (writer/serialized! (:conn c)
+                         (fn []
+                           (publish! c ctx query at start-id false {:refreshing true})
+                           (:db/id (obs/latest (d/db (:conn c)) ctx query at))))
+                       start-id)
+            reply (api/call (:service c) (assoc req :expected-scope (second (:scope ctx))))]
         (when-not (api/ok? reply)
           (throw (ex-info "Provider read failed" {:status (:status reply) :reason (:error reply)})))
         (let [value (project (:body reply))]
           (when (nil? value) (throw (ex-info "Incomplete projection" {:reason :incomplete})))
           (same-scope! c ctx path)
-          (persist! c ctx query at true value))))
+          (publish! c ctx query at expected true value))))
+    (same-scope! c ctx path)
     (let [db (d/db (:conn c))
           row (if (and hit (= (d/basis-t db) (d/basis-t before)))
                 hit (query-at db receipt (now)))
-          _ (same-scope! c ctx path)
           checked (now)
           answer (when (and row (<= at checked) (< checked (:expires-at row))) row)]
       (when (and (nil? answer) (not= mode :cache-only))
@@ -120,10 +143,15 @@
   "Record a loss of freshness after an authenticated change."
   [c operation args]
   (let [{:keys [request query]} (plan operation args)]
-    (ec.runtime.process/with-lock (:lock c)
-      (fn []
-        (persist! c (context! c (:path request)) query (now) false {:invalidated true})
-        :ok))))
+    (let [ctx (context! c (:path request))]
+      ;; Do not queue invalidation behind the network request it cancels.
+      (writer/serialized! (:conn c)
+        (fn []
+          (let [at (now)
+                previous (obs/latest (d/db (:conn c)) ctx query at)]
+            (persist! c ctx query (max at (or (:observation/at previous) at))
+                      false {:invalidated true})
+            :ok))))))
 
 (defn fetch!
   "Compatibility helper for trusted adapters with a pre-existing query key.
