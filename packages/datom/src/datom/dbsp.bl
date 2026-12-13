@@ -9,7 +9,8 @@
 
    Returns `{:changed-eids #{...} :changed-attrs #{...} :applied k}` on every
    transaction so downstream views skip work in O(1) when `:changed-attrs` does
-   not intersect their statically inferred `:read-set`.")
+   not intersect their statically inferred `:read-set`."
+  (:require [datom.dbsp.join :as join]))
 
 (defn create-stream
   "Create an incremental DBSP stream over `entities` with columnar `schema`
@@ -194,7 +195,7 @@
         l-by-k (reduce (fn [m l]
                          (let [k (get l left-fk)
                                lid (get l left-id-kw)]
-                           (assoc m k (conj (or (get m k) #{}) lid))))
+                           (assoc m k (assoc (or (get m k) {}) lid true))))
                        {}
                        left-entities)
         l-map (reduce (fn [m l] (assoc m (get l left-id-kw) l)) {} left-entities)
@@ -211,45 +212,7 @@
      :right-pk right-pk
      :state (atom {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined})}))
 
-(defn- replace-left [fk st lid row]
-  (let [old (get-in st [:l-map lid])
-        k (get old fk)
-        remaining (when old (disj (get-in st [:l-by-k k]) lid))
-        idx (cond (nil? old) (:l-by-k st)
-                  (seq remaining) (assoc (:l-by-k st) k remaining)
-                  :else (dissoc (:l-by-k st) k))]
-    (if row
-      (let [next-k (get row fk)]
-        (assoc st :l-map (assoc (:l-map st) lid row)
-                  :l-by-k (assoc idx next-k (conj (get idx next-k #{}) lid))))
-      (assoc st :l-map (dissoc (:l-map st) lid) :l-by-k idx))))
-
-(defn join-step
-  "Pure keyed inner join tick. Left changes by entity ID, right changes by
-   unique join key. A nil row retracts. Represent a right key move as delete
-   plus insert. Return signed differences against the previous complete tick."
-  [jn before left right]
-  (let [indexed (reduce (fn [s [lid row]] (replace-left (:left-fk jn) s lid row))
-                        before left)
-        next-r (reduce (fn [m [k row]]
-                         (if row (assoc m k row) (dissoc m k)))
-                       (:r-by-k before) right)
-        affected (reduce (fn [ids k] (into ids (get-in indexed [:l-by-k k] #{})))
-                         (set (keys left)) (keys right))
-        [joined delta]
-        (reduce (fn [[out changes] lid]
-                  (let [l (get-in indexed [:l-map lid])
-                        r (when l (get next-r (get l (:left-fk jn))))
-                        old (get out lid)
-                        pair (when r [l r])]
-                    (if (= old pair) [out changes]
-                      [(if pair (assoc out lid pair) (dissoc out lid))
-                       (cond-> changes
-                         old (conj [-1 old])
-                         pair (conj [1 pair]))])))
-                [(:joined before) []] affected)]
-    {:state (assoc indexed :r-by-k next-r :joined joined)
-     :delta delta :visited (count affected)}))
+(def join-step join/join-step)
 
 (defn apply-join-left-deltas!
   "Compatibility entry point for left changes only."

@@ -1,0 +1,42 @@
+(ns ec.datom.targets-test
+  (:require [datom.dbsp.join :as j] [ec.compute.gpu.mirror :as gpu] [live.app :as app]))
+
+(let [srv (app/serve
+            {:home "/" :principal (fn [_] "test")
+             :worlds (fn [_ _] {})
+             :routes [["/" (fn [_] [:main "local projection"])]]}
+            {:port 0 :ip (tuple 127 0 0 1)})]
+  (try
+    (let [[out code] (ec.sys/cmd "node" ["test/browser/datom-join.cjs" (:url srv)])]
+      (println out)
+      (assert (= 0 code)))
+    (finally (app/stop! srv))))
+
+;; The device sees only synthetic dense slot indices and projected codes.
+(defn cells [view]
+  (let [touched (set (map (fn [[_ [l _]]] (:id l)) (:delta view)))]
+    (mapv (fn [i] [i (case (get-in view [:state :joined i 1 :value])
+                       :busy 1.0 :free 2.0 0.0)]) touched)))
+
+(let [left {0 {:id 0 :slot :am} 1 {:id 1 :slot :am}}
+      a (j/replica "A" 10 :slot left {:am {:value :busy}})
+      b1 {:lineage "A" :position 11 :left {} :right {:am {:value :free}}}
+      b2 {:lineage "A" :position 12 :left {0 {:id 0 :slot :pm}}
+          :right {:am nil :pm {:value :busy}}}
+      b (j/advance a b1)
+      c (j/advance b b2)
+      mirror (gpu/create-mirror! (vec (repeat 64 0.0)) 1.0 0.0)]
+  (try
+    (assert (= :position-mismatch (:error (j/advance a b2))))
+    (assert (= :position-mismatch (:error (j/advance b (assoc b1 :right {})))))
+    (assert (= :wrong-lineage (:error (j/advance b (assoc b2 :lineage "B")))))
+    (assert (= (:state c) (:state (j/advance (j/replica "A" 11 :slot left (:right b1)) b2))))
+    (gpu/run-pass! mirror 0 2)
+    (doseq [[view expected] [[a [1.0 1.0]] [b [2.0 2.0]] [(j/advance b b1) [2.0 2.0]] [c [1.0 0.0]]]]
+      (let [edits (cells view)]
+        (when (seq edits) (gpu/patch-dirty-indirect! mirror edits))
+        (assert (= expected (if (:gpu? mirror)
+                              (ec.compute.gpu/read-ssbo (get-in mirror [:ssbos :out]) 0 2)
+                              (:values (gpu/run-pass! mirror 0 2)))))))
+    (println :gpu (:gpu? mirror) :verified 4)
+    (finally (gpu/destroy-mirror! mirror))))
