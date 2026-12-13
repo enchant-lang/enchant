@@ -93,3 +93,19 @@
     (assert (= 25 (:keys (d/stats r))))
     (d/close r))
   (ec.io.fs/rm-rf dir))
+
+;; WAL chunk boundaries must be invisible. Compare every encoded byte to a
+;; flat, independent reference including zero-length values and deletions.
+(doseq [n [0 1 127 128 129 255 256 257 513]]
+  (let [ops (mapv (fn [i]
+                    (let [k (str "key-" i)]
+                      (if (zero? (mod i 3)) [:delete k nil]
+                        [:put k (if (even? i) "" (str "value-" i))]))) (range n))
+        ref (ec.data.bytes/concat
+              (into [(ec.data.bytes/pack [:u32 n])]
+                (mapv (fn [[tag k v]]
+                        (ec.data.bytes/pack [:u8 (if (= :put tag) 1 2)
+                                             :u32 (count k) :u32 (count (or v ""))
+                                             :bytes k :bytes (or v "")])) ops)))]
+    (assert (zero? (ec.data.bytes/compare ref (d/batch-payload ops))))
+    (assert (zero? (ec.data.bytes/compare ref (old/batch-payload ops))))))
