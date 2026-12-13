@@ -4069,6 +4069,13 @@ pub fn dispatch_ec_native(
     if !name.starts_with("ec.") {
         return Ok(None);
     }
+    if name.starts_with("ec.sd/") || name == "ec.pty/adopt" {
+        // Only the host can adopt or send inherited descriptors.
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::pty_vt::dispatch(name, args);
+    }
     if name.starts_with("ec.pty/") || name.starts_with("ec.tty/") || name.starts_with("ec.vt/") || name.starts_with("ec.unix/") || name.starts_with("ec.tcp/") {
         // Raw sockets are network authority and a pty spawns processes: a
         // tenant without those capabilities must not reach them here either.

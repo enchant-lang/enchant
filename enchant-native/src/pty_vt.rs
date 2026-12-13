@@ -90,6 +90,7 @@ struct CMsgHdr {
     cmsg_type: c_int,
 }
 const SOCK_STREAM: c_int = 1;
+const SOCK_DGRAM: c_int = 2;
 const SOCK_NONBLOCK: c_int = 0x800;
 const SOCK_CLOEXEC: c_int = 0x80000;
 
@@ -1631,6 +1632,68 @@ fn scm_send_fds(sock_fd: c_int, fds: &[c_int], meta: &[u8]) -> Result<(), String
     Ok(())
 }
 
+/// sd_notify(3) with optional SCM_RIGHTS fds (FDSTORE=1). Returns Ok(false)
+/// when not started by a service manager.
+fn sd_notify_fds(state: &[u8], fds: &[c_int]) -> Result<bool, String> {
+    let path = match std::env::var("NOTIFY_SOCKET") {
+        Ok(p) if !p.is_empty() => p,
+        _ => return Ok(false),
+    };
+    let bytes = path.as_bytes();
+    if bytes.len() >= 107 {
+        return Err(format!("NOTIFY_SOCKET too long: {}", path));
+    }
+    let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
+    let len = if bytes[0] == b'@' {
+        // Abstract namespace: leading NUL, no trailing NUL counted.
+        sa.sun_path[1..bytes.len()].copy_from_slice(&bytes[1..]);
+        (2 + bytes.len()) as u32
+    } else {
+        sa.sun_path[..bytes.len()].copy_from_slice(bytes);
+        (2 + bytes.len() + 1) as u32
+    };
+    let fd = unsafe { socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(format!("notify socket failed: errno={}", errno()));
+    }
+    if unsafe { connect(fd, &sa as *const SockAddrUn as *const c_void, len) } != 0 {
+        let e = errno();
+        unsafe { close(fd); }
+        return Err(format!("notify connect({}) failed: errno={}", path, e));
+    }
+    let fds_bytes = fds.len() * std::mem::size_of::<c_int>();
+    let hdr_len = cmsg_align(std::mem::size_of::<CMsgHdr>());
+    let total_ctrl = if fds.is_empty() { 0 } else { cmsg_align(hdr_len + fds_bytes) };
+    let mut ctrl = vec![0usize; total_ctrl.div_ceil(std::mem::size_of::<usize>())];
+    if !fds.is_empty() {
+        unsafe {
+            let cmsg = ctrl.as_mut_ptr() as *mut CMsgHdr;
+            (*cmsg).cmsg_len = hdr_len + fds_bytes;
+            (*cmsg).cmsg_level = SOL_SOCKET;
+            (*cmsg).cmsg_type = SCM_RIGHTS;
+            let data_ptr = ctrl.as_mut_ptr().cast::<u8>().add(hdr_len) as *mut c_int;
+            ptr::copy_nonoverlapping(fds.as_ptr(), data_ptr, fds.len());
+        }
+    }
+    let mut iov = IoVec { iov_base: state.as_ptr() as *mut c_void, iov_len: state.len() };
+    let msg = MsgHdr {
+        msg_name: ptr::null_mut(),
+        msg_namelen: 0,
+        msg_iov: &mut iov,
+        msg_iovlen: 1,
+        msg_control: if total_ctrl > 0 { ctrl.as_mut_ptr() as *mut c_void } else { ptr::null_mut() },
+        msg_controllen: total_ctrl,
+        msg_flags: 0,
+    };
+    let n = unsafe { sendmsg(fd, &msg as *const MsgHdr as *const c_void, 0) };
+    let e = errno();
+    unsafe { close(fd); }
+    if n < 0 {
+        return Err(format!("sd_notify sendmsg failed: errno={}", e));
+    }
+    Ok(true)
+}
+
 fn scm_recv_fds(sock_fd: c_int) -> Result<(Vec<c_int>, Vec<u8>), String> {
     set_nonblock(sock_fd, false);
     let mut len_hdr = [0u8; 4];
@@ -2009,6 +2072,70 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
 
         // ── ec.pty/handoff-* (Zero-drop SCM_RIGHTS live PTY fd handoff) ─
+        "ec.sd/notify" => {
+            // (ec.sd/notify "FDSTORE=1\nFDNAME=x" [pty-id ...]) -> true when sent
+            let state = args.first().map(value_bytes).unwrap_or_default();
+            let ids = args.get(1).map(val_to_items).unwrap_or_default();
+            let mut fds = Vec::new();
+            {
+                let map = ptys().lock().unwrap();
+                for v in &ids {
+                    if let Some(p) = v.as_int().and_then(|id| map.get(&id)) {
+                        if p.master_fd >= 0 {
+                            fds.push(p.master_fd);
+                        }
+                    }
+                }
+            }
+            if fds.len() != ids.len() {
+                return Err("ec.sd/notify: unknown or closed pty id".into());
+            }
+            Value::bool(sd_notify_fds(&state, &fds)?)
+        }
+        "ec.sd/listen-fds" => {
+            // fds handed over by the service manager (socket activation and
+            // the fd store): [{:fd n :name s}]. Consumed once.
+            let mine = std::env::var("LISTEN_PID").ok().and_then(|p| p.parse::<u32>().ok()) == Some(std::process::id());
+            let n = if mine {
+                std::env::var("LISTEN_FDS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)
+            } else {
+                0
+            };
+            if !(0..=65536).contains(&n) {
+                return Err("Invalid LISTEN_FDS".into());
+            }
+            let names: Vec<String> = std::env::var("LISTEN_FDNAMES")
+                .map(|v| v.split(':').map(|s| s.to_string()).collect())
+                .unwrap_or_default();
+            std::env::remove_var("LISTEN_PID");
+            std::env::remove_var("LISTEN_FDS");
+            std::env::remove_var("LISTEN_FDNAMES");
+            let mut out = Vec::new();
+            for i in 0..n {
+                let fd = (3 + i) as c_int;
+                if unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) } < 0 { return Err("Invalid inherited descriptor".into()); }
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("fd"), Value::int(fd as i64));
+                m = m.map_assoc(Value::keyword("name"), Value::string(names.get(i as usize).map(|s| s.as_str()).unwrap_or("")));
+                out.push(m);
+            }
+            Value::vec(out)
+        }
+        "ec.pty/adopt" => {
+            // (ec.pty/adopt fd pid) -> pty id for a PTY master fd received from elsewhere
+            let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.pty/adopt expects fd")? as c_int;
+            let pid = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as c_int;
+            if fd < 3 || unsafe { isatty(fd) } == 0 {
+                return Err("ec.pty/adopt expects a terminal descriptor".into());
+            }
+            let mut table = ptys().lock().unwrap();
+            if table.values().any(|p| p.master_fd == fd) {
+                return Err("PTY already adopted".into());
+            }
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            table.insert(id, PtyProc { master_fd: fd, child_pid: pid, exited: None });
+            Value::int(id)
+        }
         "ec.pty/handoff-send" => {
             ignore_sigpipe();
             let sock_path = value_to_string_loose(args.first().ok_or("ec.pty/handoff-send expects sock-path")?);
@@ -2159,6 +2286,19 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let lfd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/accept expects fd")? as c_int;
             let cfd = unsafe { accept4(lfd, ptr::null_mut(), ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
             if cfd >= 0 { Value::int(cfd as i64) } else { Value::nil() }
+        }
+        "ec.tcp/peer" => {
+            // (ec.tcp/peer fd) -> "a.b.c.d" of an accepted AF_INET connection, or nil
+            let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/peer expects fd")? as c_int;
+            let mut sa = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0u8; 8] };
+            let mut len = std::mem::size_of::<SockAddrIn>() as u32;
+            let r = unsafe { getpeername(fd, &mut sa as *mut SockAddrIn as *mut c_void, &mut len) };
+            if r != 0 || sa.sin_family != AF_INET as u16 {
+                Value::nil()
+            } else {
+                let b = sa.sin_addr.to_ne_bytes();
+                Value::string(&format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]))
+            }
         }
         "ec.tcp/connect" => {
             ignore_sigpipe();
