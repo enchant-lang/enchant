@@ -27,4 +27,4 @@
         (r/commit! c2 stream (assoc (batch 19) :left {"a" nil}))
         (assert (empty? (get-in (r/recover c2 stream 19) [:state :joined])))
         (finally (d/close! c2))))
-    (finally (d/close! c) (ec.io.fs/rm-rf path))))
+    (finally (d/close! c) (ec.io.fs/rm-rf path) (ec.io.fs/rm-rf (str path ".blobs")))))

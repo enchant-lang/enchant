@@ -111,3 +111,69 @@ For historical analysis on the host, use `relationship/replay` or Datalog with t
 ```
 
 Run `./bin/ec run test/ec/api/broker_test.ec` for a complete loopback example. The [journal](../../research/connected-datom-consistency/journal/02-dependent-reads.ec.org) includes a runnable fan-out experiment.
+
+## Connect Google Workspace
+
+Register the desktop client in Settings. Authorize each service separately with
+`./bin/ec api login google`, `./bin/ec api login gmail` or
+`./bin/ec api login google-drive`. Each grant has its own lifetime. Choose
+[Workspace projections](../../src/ec/io/api/workspace.ec) for a bounded app catalog.
+
+```clojure
+(require '[ec.io.api.workspace :as workspace])
+(def mail (workspace/message-label ["msg1" "msg2"] {"Label_1" "am"}))
+```
+
+Bind mail as the left operation and the approved Calendar windows as the right.
+Exactly one configured label must match each message. Two messages selecting
+the same window cause a single Calendar lookup. Keep previous ticks private.
+Pass a successful tick to the next call to reuse verified receipts.
+`:continued` counts those reads. Treat `:valid-until` as an upper bound.
+Recheck authorization on every release, including a warm one. A disconnect
+or denial can invalidate the result sooner.
+
+A 429 response pauses connected reads for that connection, grant and location
+in this process. Other fresh entries remain usable. Integer Retry-After values
+of one to eight digits are clamped to one second through one day. The fallback
+is one minute. The table holds up to 1,024 deadlines. Coordinate quotas at the
+gateway for multi-process deployments.
+
+## Issue a reviewed command
+
+Use [effect/dispatch!](../../src/ec/io/api/effect.ec) with a durable ledger
+and a one-use approval. Generate a unique intent for each business action
+and keep it stable through retries and reconnects. Bind the operation to a
+trusted POST builder and a provider-specific confirmation predicate. See
+`command-test!` in the [socket fixture](../../test/ec/api/broker_test.ec).
+
+Keep the key from `access/intent-key` on the host. Read `effect/status`
+after a timeout or restart. An uncertain intent may have succeeded upstream.
+Verify its outcome independently before calling `effect/reconcile!`.
+Keep it uncertain if the provider cannot establish the outcome. Never mint
+a new intent just to recover a missing reply.
+
+## Recover a private projection
+
+For an internal follower, create a separate durable Datom connection with
+`datom.replica.apply/schema`. Assign a dedicated stream ID to one authority
+partition. The publisher must authenticate the receiver and order batches
+under a single writer. Begin a fresh stream on a partition change.
+
+```clojure
+(require '[datom.dbsp.replica :as replica])
+(def stream "appointments.1")
+(replica/commit! follower stream (relationship/patch stream 1 nil first-read))
+(replica/commit! follower stream (relationship/patch stream 2 first-read refreshed))
+(def view (replica/recover follower stream 2))
+```
+
+The last argument to `recover` is the minimum committed position required.
+Install its state as a replacement. For subsequent ordered patches use
+`datom.dbsp.join/advance`. A gap or conflicting position requires recovery.
+Treat every patch as private data. The follower stores historical projections
+and cannot decide which results an app may see. Only the authorized host can
+release a fresh result. Suppress output on any failed tick.
+
+The [local qualification script](../../test/scripts/durable/qualify.sh) checks
+the native build, Chromium WASM, device execution and process recovery.
+Run it from the checkout root with Node, Chromium, Python 3 and strace.

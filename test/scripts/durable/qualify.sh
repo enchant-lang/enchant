@@ -2,6 +2,11 @@
 # From the checkout root with a matching release build. Local synthetic data only.
 set -euo pipefail
 for program in strace python3 node; do command -v "$program"; done
+# Keep socket paths short and clean up per-process fixture directories.
+scale_root=${TMPDIR:-/tmp}
+scratch=$(mktemp -d /tmp/ec-qual.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR="$scratch"
 git rev-parse HEAD
 ./bin/ec --version
 ./bin/ec test \
@@ -15,7 +20,8 @@ git rev-parse HEAD
   test/bl/credential/*.bl \
   test/bl/connector/transport_test.bl \
   test/bl/proc/owned_table_test.bl \
-  test/ec/runtime/table_take_test.ec
+  test/ec/compat/harness_test.ec \
+  test/ec/runtime/{gpu_live_dom_and_mpk_daemon,mpk_gpu_zero_copy,table_take}_test.ec
 python3 research/connected-datom-consistency/replay.py
 python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/crash.py
@@ -25,4 +31,4 @@ targets=$(./bin/ec run test/ec/datom/targets_test.ec)
 echo "$targets"
 grep -Fq ':gpu true :verified 4' <<<"$targets"
 ./bin/ec run research/connected-datom-consistency/veto.ec
-MIB="${MIB:-32}" ./bin/ec run test/scripts/durable/scale.ec
+TMPDIR="$scale_root" MIB="${MIB:-32}" ./bin/ec run test/scripts/durable/scale.ec
