@@ -5,7 +5,7 @@
             [connector.google.fake-drive :as fake]
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
-            [datom.store-durable :as durable]
+            [datom.store-durable :as durable] [datom.store-ec :as ec-store]
             [ec.io.api :as api] [ec.io.api.access :as access] [veritas :as v]
             [ec.io.api.policy :as routes]
             [enchant.broker.station :as station]
@@ -377,6 +377,41 @@
   (broker/revoke! (:id g))
   (check "revoking it closes the route again" (= :not-granted (:error (api/get :nogrant "/v1/echo")))))
 
+(defn check-reopen! [label open checkpoint! host request]
+  (let [dir (str DIR "/ledger-" label)
+        before (count @calls)
+        run-at (fn [location f]
+                 (let [store (open dir) ledger (access/open-ledger store)]
+                   (try
+                     (let [s (connected/session ledger :nogrant location 1 60000)
+                           spec (get-in host [:catalog (:operation request)])
+                           binding (access/bind-account! s spec (:resource request))
+                           bound (assoc-in host [:accounts (:account request)] binding)
+                           plan (access/prepare bound request)
+                           ticket (fn [] (:expected (access/view (d/db ledger) plan)))]
+                       (f (fn [] (access/run-connected! ledger bound request (ticket)))
+                          (fn [action] (access/apply! ledger plan (ticket) :owner action)))
+                       (checkpoint! store))
+                     (finally (d/close! ledger)))))]
+    (run-at "l1" (fn [run act]
+                   (act :allow)
+                   (check (str label " approved cold read") (= "Amal" (:ok (run))))))
+    (run-at "l2" (fn [run _]
+                   (check (str label " other location requires its own consent")
+                          (= :forbidden (:error (run))))))
+    (run-at "l1" (fn [run act]
+                   (check (str label " reopens approval and observation without HTTP")
+                          (and (= "Amal" (:ok (run))) (= (inc before) (count @calls))))
+                   (act :revoke)))
+    (run-at "l1" (fn [run act]
+                   (check (str label " revocation survives reopen") (= :forbidden (:error (run))))
+                   (act :review)
+                   (act :once)
+                   (check (str label " fresh approval reads again") (= "Amal" (:ok (run))))))
+    (run-at "l1" (fn [run _]
+                   (check (str label " one-use approval stays spent on reopen")
+                          (and (= :forbidden (:error (run))) (= (+ before 2) (count @calls))))))))
+
 ;; An app submits a named operation. The trusted host chooses the connection,
 ;; endpoint and permitted fields. The fixture exercises both authorization layers.
 (let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
@@ -384,21 +419,20 @@
       grant (broker/grant! keys me "nogrant" ["get"])
       scope (fn [] (:scope (api/read-scope :nogrant "/contacts/c1")))
       original (scope)
-      ledger (d/connect-with (durable/open (str DIR "/approved")) (into access/schema obs/schema))
+      ledger (access/open-ledger (durable/open (str DIR "/approved")))
       session (connected/session ledger :nogrant "l1" 1 60000)
       request {:operation "contact.name" :account "team" :resource "c1"}
+      spec {:provider "contacts" :effect :read :revision "1"
+            :resource (v/one-of "c1" "c2") :result (v/one-of "Amal" "Noor")
+            :read {:id :contact/name :revision 1
+                   :request (fn [id] {:method :get :path (str "/contacts/" id)})
+                   :project (fn [id body]
+                              (let [row (get body "contact")]
+                                (when (and (= id (get row "id")) (= "l1" (get row "locationId")))
+                                  (get row "name"))))}}
       host {:space "studio" :mode :personal :user "Sam" :app "example"
-            :accounts {"team" {:provider "contacts" :connected? true :generation 1
-                               :broker-scope original :session session}}
-            :catalog {"contact.name"
-                      {:provider "contacts" :effect :read :revision "1"
-                       :resource (v/one-of "c1" "c2") :result (v/one-of "Amal" "Noor")
-                       :read {:id :contact/name :revision 1
-                              :request (fn [id] {:method :get :path (str "/contacts/" id)})
-                              :project (fn [id body]
-                                         (let [row (get body "contact")]
-                                           (when (and (= id (get row "id")) (= "l1" (get row "locationId")))
-                                             (get row "name"))))}}}}
+            :accounts {"team" (access/bind-account! session spec (:resource request))}
+            :catalog {"contact.name" spec}}
       plan (access/prepare host request)
       ticket (fn [] (:expected (access/view (d/db ledger) plan)))
       act (fn [action] (access/apply! ledger plan (ticket) :owner action))
@@ -435,13 +469,15 @@
     (act :allow)
     (check "a new approval cannot consume the revoked projection"
            (and (= "Amal" (:ok (run))) (= (+ before 4) (count @calls))))
+    (check-reopen! "store-ec" ec-store/open ec-store/checkpoint! host request)
+    (check-reopen! "store-durable" durable/open durable/checkpoint! host request)
     (broker/revoke! (:id grant))
     (check "revoking a broker grant blocks an already cached result"
            (= :read-unavailable (:error (run))))
     (broker/grant! keys me "nogrant" ["get"])
     (check "reissuing the same grant cannot reuse the old binding"
            (and (string? original) (string? (scope)) (not= original (scope))
-                (= :read-unavailable (:error (run))) (= (+ before 4) (count @calls))))
+                (= :read-unavailable (:error (run))) (= (+ before 8) (count @calls))))
     (act :revoke)
     (check "application revocation also blocks execution" (= :forbidden (:error (run))))
     (finally (broker/revoke! (:id grant)) (d/close! ledger))))

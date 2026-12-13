@@ -63,6 +63,28 @@
         (assert (not (:raw saved)))
         (assert (not (:id-token saved))))
       (assert (= "Bearer access-fixture" (get-in (broker/credential-for ks (route "google")) [:headers "authorization"])))))
+  ;; Resolve the Calendar OAuth fixture with the same signed program grant
+  ;; that Settings displays. No provider request is needed for this check.
+  (let [program "fixture-calendar"
+        caller {:program program :ids [program] :uid 1000}
+        ask (fn [] (broker/handle-edn ks caller
+                     {:op :read-scope :service "google" :method "post" :path "/calendar/v3/freeBusy"}))
+        google (fn [] (settings/snapshot false "google" nil))]
+    (assert (= :not-granted (:error (ask))))
+    (let [g (broker/grant! ks program "google" ["post"])
+          first-scope (:scope (ask))
+          screen (google)]
+      (assert (and (string? first-scope) (seq first-scope)))
+      (assert (= [(:id g)] (mapv :id (:grants (settings/selected screen)))))
+      (assert (not (str/includes? (pr-str screen) "access-fixture")))
+      (settings/event screen [:vault :revoke (:id g)])
+      (assert (= :not-granted (:error (ask))))
+      (broker/grant! ks program "google" ["post"])
+      (let [second-scope (:scope (ask))]
+        (assert (and (string? second-scope) (not= first-scope second-scope))))
+      (assert (= "absent" (:status (settings/selected (act (google) :remove)))))
+      (assert (= :not-granted (:error (ask))))
+      (assert (nil? (store/-get (broker/credential-store ks) :connection "google")))))
   (let [payload {"ok" [{"provider" "é"}]} f (station/frame payload)
         pieces (atom [(ec.data.bytes/part f 0 2) (ec.data.bytes/part f 2 (- (ec.data.bytes/size f) 2))])]
     (assert (= payload (station/receive! #(let [v (first @pieces)] (swap! pieces rest) v))))

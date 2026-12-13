@@ -17,6 +17,20 @@
 (defn accepts? [g x]
   (boolean (some #(= x %) (choices g))))
 
+(defn bind-account!
+  "On the trusted host, resolve one reviewed resource through the broker.
+   The session owns location, generation and cache lifetime. Recheck at use."
+  [session spec resource]
+  (let [op (:read spec)]
+    (when-not (and (= :read (:effect spec)) (string? (:provider spec))
+                   (string? (:revision spec)) (= (:revision spec) (str (:revision op)))
+                   (string? resource) (accepts? (:resource spec) resource) (choices (:result spec)))
+      (throw (ex-info "Invalid account binding" {:reason :invalid-binding})))
+    (let [path (get-in (connected/plan op resource) [:request :path])
+          ctx (connected/context! session path)]
+      {:provider (:provider spec) :connected? true :generation (:grant-generation ctx)
+       :broker-scope (second (:scope ctx)) :session session})))
+
 (defn prepare
   "Resolve an app request using a trusted catalog and account directory.
    Unavailable operations return a repair action without echoing caller data."
@@ -44,7 +58,9 @@
       {:scope (cond-> [(:space host) (:mode host) (:user host) (:app host)
                         (:provider spec) operation (:revision spec) account
                         (:generation conn) (:connected? conn) resource]
-                (:broker-scope conn) (conj (:broker-scope conn)))
+                (:broker-scope conn) (conj [(:broker-scope conn)
+                                            (get-in conn [:session :service])
+                                            (get-in conn [:session :location])]))
        :spec spec :request request :mode (:mode host)
        :initial (if (:connected? conn) :review :disconnected)})))
 
@@ -81,8 +97,10 @@
    {:db/ident :access/action :db/valueType :db.type/keyword}
    {:db/ident :access/role :db/valueType :db.type/keyword}])
 
-(defn open-ledger []
-  (d/connect (into schema obs/schema)))
+(defn open-ledger
+  "Use the fixture ledger or a host-owned Datom store with both schemas."
+  ([] (d/connect (into schema obs/schema)))
+  ([store] (d/connect-with store (into schema obs/schema))))
 
 (defn history
   "Read only one host-resolved scope at the supplied Datom basis."
