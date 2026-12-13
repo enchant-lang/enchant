@@ -199,3 +199,20 @@ two-attribute intent and a private join shadow. The restarted worker
 reopened the drained outbox, confirmed the original write once and
 reconstructed its shadow. Another process compared results, switched
 and replayed the tail without a second publication.
+
+* Reproducing the gates
+
+For the quick live gate use =scripts/qualify-datom --live= from the
+checkout root. It delegates intensive work to the remote builder and
+runs the browser and GPU probes on the device host. To include the
+100-replacement exercise in the headless gate run
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-rolling
+#+end_src
+
+Both select the non-sparse fixture. The extended driver checks every
+response, including the additional recovery reads. It reports foreground
+latency and the gap between foreground completions separately. The
+30-second bound applies to a logical operation, including retries.
+A slow restart can still delay the next foreground submission.
