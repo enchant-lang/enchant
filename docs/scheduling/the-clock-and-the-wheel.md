@@ -1,5 +1,7 @@
 # The clock and the wheel — scheduling, recurrent work, and the pane that watches it
 
+**Current usage.** See the [process namespace map](../the-process-pattern-language.md#current-namespaces). The migration examples below retain earlier syntax for comparison. Use `proc/defserver` with `registry` and `bus` clauses for new code.
+
 > **Broadway and Oban are two different things and only one of them is missing
 > here.** Broadway is a *stream* processor (GenStage: demand + stages + batching)
 > — beam-lisp already has that, it's `flow`. Oban is a *durable clock* (a table +
@@ -115,8 +117,8 @@ substrate.
 ```
 server     ✅ defserver (init|handle-call|handle-cast|handle-info|name|invariant)
 supervisor ✅ super/defsupervisor, children, child-of, terminate, restart, pool
-registry   ✅ reg/defregistry (keys …), reg/register|whereis|where (datalog)
-bus        ✅ bus/defbus, bus/publish, flow/subscribe, flow/broadcast (lag policies)
+registry   ✅ proc/defserver with (registry (keys …)), reg/register|whereis|where (datalog)
+bus        ✅ proc/defserver with (bus (demand …)), proc.bus/publish, flow/subscribe, flow/broadcast (lag policies)
 fence      ✅ fence / fence-fn  (Monitor + Ask + Timeout Edge → a value)
 flow       ✅ producer, from-seq, transform, map-/filter-/expand-/mapcat-stage,
               run, run-each, subscribe, broadcast
@@ -308,11 +310,11 @@ could do. What runs today, exactly:
 
 ```clojure
 (ns jobs.house
-  ; the FORM from `server`, qualified (a bare `defserver` is the compiler's
-  ; own — a special form is checked before macros); requiring `tick` is what
+  ; the FORM from `proc.server`, qualified (a bare `defserver` is the compiler's
+  ; own — a special form is checked before macros); requiring `proc.tick` is what
   ; REGISTERS the `tick` clause
-  (:require [server :as server]
-            [tick :as tick]))
+  (:require [proc.server :as server]
+            [proc.tick :as tick]))
 
 (server/defserver reaper
   (init [_] (ok {:last nil}))
@@ -701,7 +703,7 @@ store it already uses for `:job/*`.
 
 ```clojure
 (defpipeline enrich
-  (source  (flow/from-conn conn {:attrs #{:datom/tx}}))  ; or a defbus, or from-seq
+  (source  (flow/from-conn conn {:attrs #{:datom/tx}}))  ; or a bus server, or from-seq
   (stage   :parse  parse-tx)
   (batch   :embed  32 {:timeout 200})                    ; ○ new stage: batch (Broadway's batcher)
   (stage   :write  write-embeddings!)

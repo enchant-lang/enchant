@@ -231,8 +231,13 @@
         m11 (get (:tempids tx) -11)
         r-tg (get (:tempids tx) -5)]
 
-    ;; Wait briefly for async T1 & T2 watches to fire
-    (Process/sleep 80)
+    ;; Wait for both observers, including when concurrent disk work delays delivery.
+    (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 2000)]
+      (loop []
+        (when (and (or (empty? @t1-events) (empty? @t2-events))
+                   (< (ec.lang.time/monotonic-time :millisecond) deadline))
+          (Process/sleep 5)
+          (recur))))
     (assert (seq @t1-events) "T1 pattern watch fired on commit")
     (assert (seq @t2-events) "T2 query diff watch fired on commit")
     (assert (= 3 (count (:added (first @t2-events)))) "T2 diff reports all 3 added messages")

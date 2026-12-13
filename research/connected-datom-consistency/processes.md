@@ -2,9 +2,15 @@
 
 Companion to [When may Enchant publish an answer?](README.md) · 13 December 2026 · Proposed architecture
 
-## 1. Run the business in Enchant
+**Scope update.** The CRM below is a synthetic pressure test only. The current
+work targets Datom storage and transaction costs. Use the [current namespace
+map](../../docs/the-process-pattern-language.md#current-namespaces) for actual
+process APIs. The form names below describe patterns, not an implementation
+plan or required declarations.
 
-The product is an internal CRM and operations system. The organization defines its contacts, companies, opportunities, staff responsibilities, assignments, conversations, campaigns, consent, calendars and procedures in Enchant. A sales assignment is a decision of the business. A mail account, calendar, phone service or accounting system can provide evidence and perform actions within its own authority. The earlier external opportunity example remains a connector fixture. It should have no privileged role in the product.
+## 1. A hypothetical workload
+
+Consider a mock internal CRM. The organization defines its contacts, companies, opportunities, staff responsibilities, assignments, conversations, campaigns, consent, calendars and procedures in Enchant. A sales assignment is a decision of the business. A mail account, calendar, phone service or accounting system can provide evidence and perform actions within its own authority. The earlier external opportunity example remains a connector fixture. It should have no privileged role in the product.
 
 Take a customer who is also a supplier and a former colleague. Preserve one internal party identity, time-bounded roles, source-specific identifiers and evidence for each proposed identity link. An email match can propose a merge. An authorized decision accepts it. Keep the old identifiers and a correction history so a mistaken merge can be undone without rewriting conversation history. Re-evaluate consent per purpose and channel. Never infer permission from a merge.
 
@@ -18,7 +24,7 @@ These capabilities would let a manager inspect an individual decision, test a pr
 
 ## 2. Extend the existing process language
 
-The [process pattern language](../../docs/the-process-pattern-language.md) already starts with a guarded transition and an invariant. Keep the existing seven forms. Give a selected transition durable meaning when its consequence must survive a process loss. A mouse move, kernel invocation or ordinary local message can stay transient.
+The [process pattern language](../../docs/the-process-pattern-language.md) already starts with a guarded transition and an invariant. Treat these seven categories as conceptual examples. Give a selected transition durable meaning when its consequence must survive a process loss. A mouse move, kernel invocation or ordinary local message can stay transient.
 
 ```text
 decide(version, prior facts, command, recorded inputs)
@@ -123,4 +129,4 @@ Build a team inbox with two reps, two simultaneous claimants, a capacity constra
 * Distribute pure scoring to two workers. Kill one, duplicate another result, change capacity before acceptance, veto a speculative device patch and replay the same commands. Compare decisions and durable obligations under the same recorded schedule.
 * Pause the authority, bring up a fenced successor, resume the old writer and attempt to deliver the delayed action after opt-out. Require rejection at the protected boundaries. Preserve an actionable unknown outcome if delivery may already have happened.
 
-Show a manager the actual process graph, who is waiting for whom, what is safe to retry and how a proposed rule would have changed these outcomes. That is the first useful internal product and the test of the distributed model.
+Show a manager the actual process graph, who is waiting for whom, what is safe to retry and how a proposed rule would have changed these outcomes. This would be an optional stress scenario.

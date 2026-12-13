@@ -417,8 +417,19 @@
 
 ;; ── realization ─────────────────────────────────────────────────────
 
-(defn resolve-tempids
-  "Map every tempid in `ops` to a real entity id.
+(defn- assign-fresh [tempids mapping allocate]
+  (let [fresh (filterv (fn [t] (= t (get mapping t))) tempids)]
+    (if (empty? fresh)
+      mapping
+      (let [ids (zipmap fresh (allocate (count fresh)))]
+        (reduce (fn [m t]
+                  (let [target (get mapping t)]
+                    (if (tempid? target) (assoc m t (get ids target)) m)))
+                mapping tempids)))))
+
+(defn resolve-tempids-batched
+  "Map tempids to entity ids. Call allocate once with the exact number of
+   fresh identities and consume the returned ids in encounter order.
 
    Returns `[resolved-ops tempid->id]`. The mapping is returned because
    the CALLER needs it: after transacting, `{-1 4711}` is how you learn
@@ -433,7 +444,7 @@
 
    created two entities sharing a value declared unique — a database that
    violates its own schema, with no error."
-  [store schema ops next-id-fn]
+  [store schema ops allocate]
   (let [; Tempids come from the entity slot AND from the value slot of a
         ; ref attribute. A tempid appearing ONLY as a ref value is how you
         ; say `link to the entity this transaction is about to create`
@@ -482,7 +493,8 @@
                                                    (get (get acc :by-claim) (claim-key c))))
                                                nil
                                                claims)
-                                  id (or twin (next-id-fn))]
+                                  ; A negative representative denotes one pending allocation.
+                                  id (or twin t)]
                               (assoc (reduce (fn [a c]
                                                (assoc a :by-claim
                                                       (assoc (or (get a :by-claim) {}) (claim-key c) id)))
@@ -498,7 +510,7 @@
                                        (filterv (fn [t] (contains? existing t)) tempids)))
                         tempids)
         ; the claim index is scaffolding, not part of the answer
-        mapping (dissoc mapping :by-claim)
+        mapping (assign-fresh tempids (dissoc mapping :by-claim) allocate)
         resolve (fn [x] (if (and (tempid? x) (contains? mapping x)) (get mapping x) x))]
     [(mapv (fn [op]
              ; Resolve the entity position AND the value position: a ref
@@ -520,6 +532,12 @@
                              (if (>= i (count op)) acc (recur (+ i 1) (conj acc i))))))))
            ops)
        mapping]))))
+
+(defn resolve-tempids
+  "Compatibility entry point for callers supplying one entity id at a time."
+  [store schema ops next-id-fn]
+  (resolve-tempids-batched store schema ops
+    (fn [n] (mapv (fn [_] (next-id-fn)) (range n)))))
 
 (defn current-values
   "The values `[e a]` currently holds — values, not datoms.

@@ -33,7 +33,7 @@ and only one of them is uncompromisingly native:
 
 | tier | file / ns | model | native? |
 |---|---|---|---|
-| **demand-flow** | `priv/std/flow.bl` / `flow` | **PULL** — consumer signals demand, producer cannot outrun it (GenStage) | ✅ **the native tier** |
+| **demand-flow** | `priv/std/proc/flow.bl` / `proc.flow` | **PULL** — consumer signals demand, producer cannot outrun it (GenStage) | ✅ **the native tier** |
 | CSP channel engine | `priv/std/clojure/core/async/impl.bl` / `clojure.core.async.impl` | **PUSH** — bounded buffer + rendezvous (Hoare CSP on actors) | ◐ core.async's *private engine*, filed under the compat tree (like `specter.engine`) — not native, not standalone |
 | core.async | `priv/std/clojure/core/async.bl` / `clojure.core.async` | Clojure's CSP API | ❌ compat shim over `…async.impl` |
 
