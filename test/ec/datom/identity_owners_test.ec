@@ -33,3 +33,19 @@
         (assert (= 9002 (d/lookup-ref (d/db reopened) [:person/key "same"])))
         (finally (d/close! reopened))))
     (finally (d/close! c) (ec.io.fs/rm-rf p) (ec.io.fs/rm-rf (str p ".blobs")))))
+
+;; Value uniqueness never upserts. A conflict within a batch reports all
+;; distinct participants, even when one entity repeats its claim.
+(let [c (d/connect [{:db/ident :code/a :db/valueType :db.type/long :db/unique :db.unique/value}
+                    {:db/ident :code/b :db/valueType :db.type/long :db/unique :db.unique/value}])
+      a [:db/add 9001 :code/a 10] b [:db/add 9002 :code/a 10] other [:db/add 9002 :code/b 10]]
+  (try
+    (let [bad (try (d/transact! c [a other a b [:db/add 9003 :code/a 10]]) nil
+                   (catch e (:problems (ex-data e))))]
+      (assert (= 4 (count bad)))
+      (assert (= [9001 9002 9003] (:claimed-by (first bad)))))
+    (d/transact! c [a a other])
+    (assert (= :unique-value-conflict (rejected c [b])))
+    (assert (= 9001 (d/lookup-ref (d/db c) [:code/a 10])))
+    (assert (= 9002 (d/lookup-ref (d/db c) [:code/b 10])))
+    (finally (d/close! c))))

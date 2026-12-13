@@ -817,62 +817,30 @@
             (throw (ex-info "transaction rejected by schema"
                      {:problems [{:error :unique-value-conflict :attr a :value v :held-by held}]}))))))))
 
-(defn- uniqueness-violation
-  "A `:db.unique/value` conflict for `op`, or nil.
+(defn- unique-claims
+  "Index claimants once. Plain identities are checked against net datoms."
+  [schema ops]
+  (reduce (fn [m [op e a v]]
+            (if (and (= op :db/add) (some? e)
+                     (or (= :db.unique/value (datom.schema/unique schema a))
+                         (= :db/ident a)
+                         (and (datom.schema/identity-attr? schema a)
+                              (some? (datom.schema/tuple-attrs schema a)))))
+              (update-in m [a (datom.index/value-key v)] (fn [ids] (conj (or ids []) e)))
+              m))
+          {} ops))
 
-   `:db.unique/value` promises the value appears at most once in the
-   database, and asserting a duplicate is an ERROR — that is the whole
-   difference from `:db.unique/identity`, which UPSERTS instead. The
-   schema declared the distinction from the start but nothing enforced
-   it, so two entities could hold the same unique value with no
-   complaint: a database violating its own schema, silently."
-  [store schema ops op]
-  (let [e (get op 1)
-        a (get op 2)
-        v (get op 3)]
-    (if (and (= (get op 0) :db/add)
-             ; Plain identities are checked against the net datoms after
-             ; tempid resolution, so a transfer can release its old holder
-             ; in the same transaction. A DERIVED TUPLE identity
-             ; (`:db/tupleAttrs`): its value is computed AFTER resolution, so two
-             ; distinct already-resolved entities can carry the same tuple with
-             ; no chance to merge — that IS a conflict, caught here.
-             ;
-             ; :db/ident too: it names an ATTRIBUTE, and a resolved id that
-             ; claims an ident another entity holds is a second definition of
-             ; that attribute, not an upsert (tempids still upsert). That hole
-             ; let runtimes through db92b849 duplicate the schema on each boot.
-             (or (= :db.unique/value (datom.schema/unique schema a))
-                 (= :db/ident a)
-                 (and (datom.schema/identity-attr? schema a)
-                      (some? (datom.schema/tuple-attrs schema a)))))
-      (let [holder (current-holder store a v)
-            ; The OTHER entities claiming this same value in THIS
-            ; transaction. Checking the store alone let two new entities
-            ; in one transaction both claim it: neither existed yet, so
-            ; neither saw a conflict, and the database ended up holding
-            ; a duplicate of a value declared unique. A schema violated
-            ; by the very transaction that was validated against it.
-            claimants (into [] (distinct
-                                 (filterv some?
-                                          (mapv (fn [o]
-                                                  (if (and (= (get o 0) :db/add)
-                                                           (= (get o 2) a)
-                                                           (= (get o 3) v))
-                                                    (get o 1)
-                                                    nil))
-                                                ops))))
-            others (filterv (fn [x] (not (= x e))) claimants)]
+(defn- uniqueness-violation [store claims [op e a v]]
+  (when-let [by-value (and (= op :db/add) (get claims a))]
+    (when-let [ids (get by-value (datom.index/value-key v))]
+      (let [holder (current-holder store a v)]
         (cond
-          ; A tempid has no id yet, so any existing holder is a conflict.
-          ; For a real id, re-asserting the entity's OWN value is fine.
-          (and (some? holder) (not (= holder e)))
-            {:error :unique-value-conflict :attr a :value v :held-by holder}
-          (seq others)
-            {:error :unique-value-conflict-within-transaction
-             :attr a :value v :claimed-by (into [e] others)}
-          :else nil))
-      nil)))
+          (and (some? holder) (not= holder e))
+          {:error :unique-value-conflict :attr a :value v :held-by holder}
+
+          (some (fn [id] (not= id e)) ids)
+          {:error :unique-value-conflict-within-transaction
+           :attr a :value v :claimed-by (into [e] (distinct (filterv (fn [id] (not= id e)) ids)))})))))
 
 (defn- entity-id-problem
   "An unusable entity id in `op`, or nil.
@@ -963,21 +931,14 @@
    Takes the store because uniqueness is not a property of a value in
    isolation — it is a question about the rest of the database."
   [store schema ops]
-  ; ONE pass, one accumulator. The previous form built THREE full vectors
-  ; (`mapv` value-checks, `mapv` id-checks, `mapv` uniqueness-checks) then
-  ; `into`+`filterv`'d them — 4 allocations of an ops-sized collection and 3N
-  ; lambda calls to usually produce `[]`. On the compiler's 11k ops that was
-  ; ~2s of pure allocation. Folding the three checks into a single reduce that
-  ; conj's only the actual problems keeps the same semantics (all violations
-  ; collected, not thrown one at a time) at one pass and one allocation.
-  (reduce
-    (fn [problems op]
-      (let [vp (datom.schema/validate-value schema (get op 2) (get op 3))
-            ip (entity-id-problem op)
-            up (uniqueness-violation store schema ops op)]
-        (cond-> problems
-          (some? vp) (conj vp)
-          (some? ip) (conj ip)
-          (some? up) (conj up))))
-    []
-    ops))
+  (let [claims (unique-claims schema ops)]
+    (reduce
+      (fn [problems op]
+        (let [vp (datom.schema/validate-value schema (get op 2) (get op 3))
+              ip (entity-id-problem op)
+              up (uniqueness-violation store claims op)]
+          (cond-> problems
+            (some? vp) (conj vp)
+            (some? ip) (conj ip)
+            (some? up) (conj up))))
+      [] ops)))
