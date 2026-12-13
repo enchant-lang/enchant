@@ -7856,6 +7856,9 @@ impl EvalRuntime {
                 Ok(Value::int((h.finish() & 0x7FFF_FFFF) as i64))
             }
             "ec.realm/current-id" => Ok(Value::int(self.realm_id as i64)),
+            #[cfg(not(unix))]
+            "ec.broker/rpc" => Ok(Value::empty_map().map_assoc(Value::keyword("error"), Value::keyword("broker-unavailable"))),
+            #[cfg(unix)]
             "ec.broker/rpc" => {
                 // [socket-path request-map timeout-ms] → reply value.
                 // The runtime, not the caller, states which program is asking:
@@ -10131,6 +10134,7 @@ fn rewrite_anon_body(v: &Value) -> Value {
 
 /// One request line out, one reply line back, over the API broker socket.
 /// Errors are kinds, never text from the peer.
+#[cfg(unix)]
 fn api_rpc_roundtrip(sock: &str, line: &[u8], timeout_ms: u64) -> Result<String, &'static str> {
     use std::io::{Read, Write};
     let mut s = std::os::unix::net::UnixStream::connect(sock).map_err(|_| "broker-unavailable")?;

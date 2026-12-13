@@ -307,6 +307,9 @@ fn render_attrs_into(parsed: &ParsedTag<'_>, attrs: Option<&Value>, out: &mut St
             continue;
         }
         if let Some(ev) = kn.strip_prefix("on-") {
+            if v.is_nil() || v.as_bool() == Some(false) {
+                continue;
+            }
             let j = json_encode(v)?;
             out.push_str(" data-ev-");
             out.push_str(ev);
@@ -1100,6 +1103,9 @@ fn compile_attrs_into(
             continue;
         }
         if let Some(ev) = kn.strip_prefix("on-") {
+            if v.is_nil() || v.as_bool() == Some(false) {
+                continue;
+            }
             let j = json_encode(v)?;
             b.push_str(" data-ev-");
             b.push_str(ev);

@@ -625,7 +625,7 @@ pub fn json_encode(v: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-fn json_escape_str(s: &str, out: &mut String) {
+pub(crate) fn escape_json_str(s: &str, out: &mut String) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -653,9 +653,9 @@ fn json_encode_into(v: &Value, out: &mut String) {
     } else if let Some(f) = v.as_float() {
         if f.is_finite() { out.push_str(&f.to_string()); } else { out.push_str("null"); }
     } else if let Some(a) = v.as_atom() {
-        json_escape_str(&atom_name(a), out);
+        escape_json_str(&atom_name(a), out);
     } else if let Some(s) = v.as_str_owned() {
-        json_escape_str(&s, out);
+        escape_json_str(&s, out);
     } else if v.is_empty_list() {
         out.push_str("[]");
     } else if let Some(h) = v.as_heap() {
@@ -696,16 +696,16 @@ fn json_encode_into(v: &Value, out: &mut String) {
                 out.push('{');
                 for (i, (k, val)) in v.map_entries().iter().enumerate() {
                     if i > 0 { out.push(','); }
-                    json_escape_str(&value_to_string_loose(k), out);
+                    escape_json_str(&value_to_string_loose(k), out);
                     out.push(':');
                     json_encode_into(val, out);
                 }
                 out.push('}');
             }
-            _ => json_escape_str(&value_to_string_loose(v), out),
+            _ => escape_json_str(&value_to_string_loose(v), out),
         }
     } else {
-        json_escape_str(&value_to_string_loose(v), out);
+        escape_json_str(&value_to_string_loose(v), out);
     }
 }
 

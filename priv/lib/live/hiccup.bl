@@ -138,6 +138,9 @@
       (= kn "key") (str " data-key=\"" (escape v) "\"")
       ;; :on-EVENT carries its term as a JSON attribute (single-quoted so the
       ;; JSON's double quotes need no escaping in the HTML attribute value).
+      ;; an absent binding is no binding: `:on-click nil` must not become a
+      ;; data-ev-click='null' that fires a null event on every press
+      (and (event-attr? k) (or (nil? v) (= false v))) ""
       (event-attr? k) (str " data-ev-" (subs kn 3 (count kn))
                            "='" (-> (interop/->json v)
                                     (replace-str "&" "&amp;")
