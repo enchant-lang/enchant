@@ -275,6 +275,13 @@
       (and (map? n) (= :enil (:op n))) nil
       :else n)))
 
+(defn- unpack-invocation [chain]
+  (loop [node chain args []]
+    (if (and (map? node) (= :cons (:op node)))
+      (recur (:tail node) (conj args (:head node)))
+      (if (and (map? node) (= :enil (:op node))) (tuple args nil)
+        (tuple args node)))))
+
 (defn call-site
   "Canonical reading of a CALL node `n`, else nil. One uniform map for the
    three call shapes (RT.invoke / native :apply / resolved :remote):
@@ -288,27 +295,21 @@
    nil when `n` is not a call — including the compiled loop scaffold, its recur
    back-edge and the self scaffold's knot, which are :apply terms but CONTROL."
   [n]
-  (let [invocation (anf/callable-invocation n)]
+  (let [op (:op n)]
    (cond
-    (not (node? n)) nil
-    invocation
-      (let [as (cons-args (:arguments invocation))
-            tail (cons-tail (:arguments invocation))]
-        ; When the chain does not end in `:enil` the argument LIST is computed
-        ; (`(RT/invoke f (apply list xs))`, as macro expansion does). Then
-        ; `:rest` is that tail node and `:args` carries it last too, so every
-        ; walk that evaluates `(cons callee args)` still sees all of it; the
-        ; arity is unknown (nil) — never the count of what happened to be literal.
+    (= :invoke op)
+      (let [[args tail] (unpack-invocation (:arguments n))]
+        ;; A computed argument list still contributes its tail expression,
+        ;; while its actual arity remains unknown.
         (if (nil? tail)
-          {:mode :invoke :callee (:callee invocation) :args as
-           :mod nil :fun nil :arity (count as)}
-          {:mode :invoke :callee (:callee invocation) :args (conj as tail) :heads as :rest tail
+          {:mode :invoke :callee (:callee n) :args args :mod nil :fun nil :arity (count args)}
+          {:mode :invoke :callee (:callee n) :args (conj args tail) :heads args :rest tail
            :mod nil :fun nil :arity nil}))
-    (= :remote (:op n))
+    (= :remote op)
       (let [as (vec (:args n))]
         {:mode :remote :callee nil :args as
          :mod (:mod n) :fun (:fun n) :arity (count as)})
-    (= :apply (:op n))
+    (= :apply op)
       (if (or (anf-loop? n) (recur? n) (knot? n))
         nil
         (let [as (vec (:args n))]
