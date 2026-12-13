@@ -1,7 +1,7 @@
 (ns ec.data.durable
   "A durable, ordered key/value store, written in Enchant over `ec.io.fd`.
 
-   On disk, a store directory holds the legacy files and a rebuildable index checksum:
+   The default layout retains the legacy files and adds a rebuildable index checksum:
 
      ec.wal   append-only log of CRC-32 framed records since the last checkpoint
      ec.snap  sorted snapshot: header, entries, CRC-32 trailer
@@ -12,9 +12,14 @@
    the snapshot. Open verifies its CRC in bounded chunks. A lookup searches
    the sparse index with pread and fetches only the matching payload.
 
+   With :layout :ranges, the first checkpoint writes an ECR1 directory
+   and an immutable page pack. Old binaries reject this layout. Subsequent
+   opens recognize it automatically. Payload verification happens on access
+   or via verify-ranges!. Compact explicitly to reclaim dead pages.
+
    Keys order by bytes. Strings and byte buffers compare by their bytes, so a
    caller may use either."
-  (:require [ec.data.sorted]))
+  (:require [ec.data.sorted] [ec.data.ranges :as ranges]))
 
 ;; ── formats ─────────────────────────────────────────────────────────────────
 
@@ -99,12 +104,13 @@
     [(checked-read (:fd snap) (+ pos 8) kl) start vl]))
 
 (defn- row-value [snap row]
-  (checked-read (:fd snap) (nth row 1) (nth row 2)))
+  (if (:generation snap) (ranges/value row)
+    (checked-read (:fd snap) (nth row 1) (nth row 2))))
 
 (defn- snap-key-at [snap off]
   (first (row-at snap off (:body-end snap))))
 
-(defn- read-block [snap blk]
+(defn- legacy-block [snap blk]
   (let [end (block-end snap blk)]
     (loop [pos (offset-at snap blk) out []]
       (if (= pos end)
@@ -113,6 +119,9 @@
           (when (>= (count out) BLOCK-STRIDE) (corrupt! :invalid-index))
           (recur (+ (nth row 1) (nth row 2)) (conj out row)))))))
 
+(defn- read-block [snap blk]
+  (if (:generation snap) (ranges/rows snap blk) (legacy-block snap blk)))
+
 (defn- block-count-below
   "How many blocks start with a key that `below?` accepts (a binary search
    over the sparse index; each probe reads one key)."
@@ -120,7 +129,7 @@
   (loop [lo 0 hi (:blocks snap)]
     (if (< lo hi)
       (let [mid (quot (+ lo hi) 2)]
-        (if (below? (snap-key-at snap (offset-at snap mid)))
+        (if (below? (if (:generation snap) (ranges/first-key snap mid) (snap-key-at snap (offset-at snap mid))))
           (recur (inc mid) hi)
           (recur lo mid)))
       lo)))
@@ -129,12 +138,15 @@
   (when (and snap (pos? (:blocks snap)))
     (let [n (block-count-below snap (fn [fk] (<= (cmp fk k) 0)))]
       (when (pos? n)
-        (let [blk (dec n) end (block-end snap blk)]
+        (if (:generation snap)
+          (let [rows (ranges/rows snap (dec n)) i (lbound (mapv first rows) k)]
+            (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i))))) (nth rows i)))
+          (let [blk (dec n) end (block-end snap blk)]
           (loop [pos (offset-at snap blk)]
             (when (< pos end)
               (let [row (row-at snap pos end) c (cmp (first row) k)]
                 (cond (zero? c) row
-                      (neg? c) (recur (+ (nth row 1) (nth row 2))))))))))))
+                      (neg? c) (recur (+ (nth row 1) (nth row 2)))))))))))))
 
 (defn- snap-get [snap k]
   (when-let [row (snap-row snap k)] (row-value snap row)))
@@ -390,7 +402,7 @@
 
 (defn- raw-bytes [x] (part x 0 (size x)))
 
-(defn- checkpoint-locked! [h]
+(defn- legacy-checkpoint! [h]
   (let [st (live! h)
         dir (:dir h)
         snap-path (path dir "ec.snap")
@@ -442,6 +454,43 @@
         (swap! (:state h) assoc :snap snap :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))
       {:entries (:i a) :bytes total})))
 
+(defn- range-checkpoint! [h compact?]
+  (let [st (live! h) old (:snap st) dir (:dir h) root (path dir "ec.snap")
+        generation (:generation old)
+        rebuild? (or compact? (nil? generation))
+        locate (fn [snap k] (max 0 (dec (block-count-below snap (fn [key] (<= (cmp key k) 0))))))
+        result (ranges/stage! dir old (:delta st) TOMB locate
+                 (fn [emit] (visit-state st nil nil false emit)) rebuild?)]
+    ;; Publish only after both new files and their directory entries are
+    ;; durable. A crash before WAL truncation replays idempotent assignments.
+    (sync-dir! dir)
+    (try
+      (ok! (ec.io.fs/rename (path dir "ec.snap.tmp") root) "publish range directory")
+      (sync-dir! dir)
+      (let [snap (ranges/load-root dir root)]
+        (ec.io.fd/truncate (:wal st) 0)
+        (ec.io.fd/sync (:wal st))
+        (swap! (:state h) assoc :snap snap :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))
+      (catch e (swap! (:state h) assoc :failed? true) (throw e)))
+    (when (and generation rebuild?)
+      ;; Open readers retain the old inode.
+      (ec.io.fs/rm (path dir (str "ec.pages." generation))))
+    result))
+
+(defn- checkpoint-locked! [h]
+  (if (or (= :ranges (:layout h)) (:generation (:snap (live! h))))
+    (range-checkpoint! h false)
+    (legacy-checkpoint! h)))
+
+(defn compact-ranges!
+  "Stream live rows into a fresh pack. Requires space for both generations."
+  [h]
+  (ec.runtime.process/with-lock (:lock h)
+    (fn []
+      (when-not (or (= :ranges (:layout h)) (:generation (:snap (live! h))))
+        (throw (ex-info "Open with :layout :ranges to convert a legacy snapshot" {})))
+      (range-checkpoint! h true))))
+
 (defn- write-locked! [h op payload sync? apply-fn]
   (when (> (size payload) MAX-FRAME) (corrupt! :oversize-frame))
   ;; Checkpoint before accepting the next frame so a failed checkpoint
@@ -486,7 +535,12 @@
       (try
         (let [_ (sync-dir! dir)
               snap-path (path dir "ec.snap")
-              snap (when (ec.io.fs/file? snap-path) (snap-open snap-path (path dir "ec.idx") true))
+              snap (when (ec.io.fs/file? snap-path)
+                     (let [fd (ec.io.fd/open snap-path :read)
+                           magic (try (ec.data.bytes/to-string (pread fd 0 4))
+                                      (finally (ec.io.fd/close fd)))]
+                       (if (= magic ranges/magic) (ranges/load-root dir snap-path)
+                         (snap-open snap-path (path dir "ec.idx") true))))
               r (replay wal)
               valid (nth r 2)]
           (when (> (ec.io.fd/size wal) valid)
@@ -506,9 +560,10 @@
   ([dir] (open dir {}))
   ([dir opts]
    (let [budget (or (:wal-budget opts) MAX-FRAME)]
+     (when-not (contains? #{nil :ranges} (:layout opts)) (corrupt! :invalid-layout))
      (when-not (and (int? budget) (pos? budget)) (corrupt! :invalid-budget))
      (if-let [h (try-open dir)]
-       (assoc h :wal-budget budget)
+       (assoc h :wal-budget budget :layout (:layout opts))
        (throw (ex-info "Store is already open" {:reason :store-already-open :path dir}))))))
 
 (defn alive?
@@ -740,4 +795,14 @@
   "{:keys :wal-records :wal-bytes :dir}"
   [h]
   (let [st (live! h)]
-    {:keys (live-count st) :wal-records (:wal-records st) :wal-bytes (:wal-bytes st) :dir (:dir h)}))
+    (cond-> {:keys (live-count st) :wal-records (:wal-records st) :wal-bytes (:wal-bytes st) :dir (:dir h)}
+      (get-in st [:snap :generation])
+      (assoc :layout :ranges :pages (get-in st [:snap :blocks])
+             :reclaimable-bytes (- (get-in st [:snap :pack-end]) (get-in st [:snap :live]))))))
+
+(defn verify-ranges!
+  "Verify the current on-disk range snapshot without applying the WAL delta."
+  [h]
+  (let [snap (:snap (live! h))]
+    (when-not (:generation snap) (corrupt! :no-range-snapshot))
+    (ranges/verify! snap)))

@@ -25,11 +25,12 @@
   "Open (or create) a durable Datom store at `path`. Takes the exclusive writer
    lock on its WAL; another open handle on `path` raises
    `{:reason :store-already-open}`."
-  [path]
-  (let [canon (ec.io.path/expand path)]
-    (if-let [h (ec.data.durable/try-open canon)]
-      (->DurableDatomStore h canon)
-      (throw (ex-info "Store is already open" {:reason :store-already-open :path canon})))))
+  ([path] (open path {}))
+  ([path opts]
+   (let [canon (ec.io.path/expand path)]
+     (->DurableDatomStore (ec.data.durable/open canon opts) canon))))
+
+(defn compact-ranges! [store] (ec.data.durable/compact-ranges! (:handle store)))
 
 (defn open-fresh
   "Open a fresh durable Datom store at a unique temporary path."
