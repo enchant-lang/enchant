@@ -1627,6 +1627,12 @@ fn main() {
             let core_p = discover_core_bl(core_override.as_deref());
             workbench::cmd_gate(&sub_args, Path::new("."), &core_p)
         }
+        "nix" => {
+            let core = discover_core_bl(core_override.as_deref());
+            let entry = core.ancestors().nth(3).unwrap_or(Path::new("."))
+                .join("src/ec/dev/nix/cli.ec");
+            cmd_run_source(&entry, &extra_paths, &extra_aliases, core_override.as_deref(), sub_args.to_vec())
+        }
         "fix" | "migrate" => match source_tools::change(cmd, &sub_args) {
             Ok(true) => std::process::exit(1),
             Ok(false) => Ok(()),

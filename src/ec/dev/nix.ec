@@ -1,5 +1,7 @@
 (ns ec.dev.nix
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [ec.dev.nix.data :as data]
+            [ec.dev.nix.host :as host]))
 
 (defn build-args
   "Build a flake installable, or an attribute from a Nix file with :file."
@@ -23,3 +25,21 @@
       (throw (ex-info (str "Nix build failed for " target "\n" out)
                       {:target target :status status})))
     (vec paths)))
+
+(defn emit
+  "Compile literal data to Nix. Never interpret strings as Nix expressions."
+  [value]
+  (data/emit value))
+
+(defn compile-file
+  "Read exactly one data form. Do not execute the input as an Enchant program."
+  [path]
+  (let [forms (read-string (str "[\n" (ec.io.fs/read path) "\n]"))]
+    (when-not (= 1 (count forms)) (throw "Expected one declarative value"))
+    (emit (first forms))))
+
+(defn compile-host [path]
+  (let [spec (host/load-host-spec path)
+        errors (host/verify-host spec)]
+    (when (seq errors) (throw (str/join "\n" errors)))
+    (host/emit-nixos-module spec (str/replace path #"[\r\n]" " "))))
