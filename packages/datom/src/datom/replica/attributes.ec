@@ -1,0 +1,152 @@
+(ns datom.replica.attributes
+  "Opt-in private replicated attributes. One schema per scoped history.
+   Stable subject strings travel between peers. Datom entity IDs stay local."
+  (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]))
+
+(def schema
+  [{:db/ident :sync/cell :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :sync/subject :db/valueType :db.type/string}
+   {:db/ident :sync/attr :db/valueType :db.type/keyword}
+   {:db/ident :sync/state :db/valueType :db.type/term}
+   {:db/ident :sync/value :db/valueType :db.type/term}
+   {:db/ident :sync/id :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :sync/edit :db/valueType :db.type/term}
+   {:db/ident :sync/slot :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :sync/prefix :db/valueType :db.type/string}
+   {:db/ident :sync/scope :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :sync/version :db/valueType :db.type/string}
+   {:db/ident :sync/high :db/valueType :db.type/long}])
+
+(defn check [ok kind]
+  (when-not ok (throw (ex-info "Replicated attribute refused" {:kind kind}))))
+(defn digest [xs]
+  (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (ec.data.bytes/term-encode xs)) :lower))
+(defn label? [s] (and (string? s) (re-matches #"[A-Za-z0-9_.-]{1,128}" s)))
+(defn plan [scope policies]
+  (check (and (label? scope) (map? policies) (<= 1 (count policies) 128)
+              (every? keyword? (keys policies))
+              (every? #{:register :set :counter} (vals policies))) :invalid-policy)
+  {:scope scope :policies policies
+   :version (digest ["attributes.v1" scope (mapv (fn [k] [k (get policies k)]) (sort-by str (keys policies)))])})
+
+(defn head [db p]
+  (check (= p (plan (:scope p) (:policies p))) :schema-mismatch)
+  (let [r (d/entity db [:sync/scope (:scope p)])]
+    (when r (check (= (:version p) (:sync/version r)) :schema-mismatch))
+    {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p))}))
+(defn entry [db p i]
+  (d/entity db [:sync/slot (str (:scope p) "/" i)]))
+(defn event [db id] (:sync/edit (d/entity db [:sync/id id])))
+(defn- cell-id [p subject attr] (digest [(:version p) subject attr]))
+(defn- row [db p s a] (d/entity db [:sync/cell (cell-id p s a)]))
+
+(defn snapshot!
+  "The floor is a collection of edit hashes. Pin the immutable result for a complete read."
+  ([c p] (snapshot! c p []))
+  ([c p floor]
+   (check (and (store/durable? (:store c)) (vector? floor)) :invalid-snapshot)
+   (conn/serialized! c
+     (fn []
+       (let [db (d/db c)]
+         (head db p)
+         (doseq [id floor]
+           (check (and (string? id) (= (:version p) (:version (event db id)))) :behind))
+         (store/sync! (:store c))
+         db)))))
+
+(defn inspect [db p subject attr]
+  (head db p)
+  (let [r (row db p subject attr) st (:sync/state r) kind (get (:policies p) attr)]
+    (check kind :unknown-attribute)
+    (cond
+      (nil? r) {:status :absent}
+      (and (= :register kind) (> (count st) 1))
+      {:status :conflict :versions (mapv (fn [id] [id (get st id)]) (sort (keys st)))}
+      (nil? (:sync/value r)) {:status :deleted}
+      :else {:status :present :value (:sync/value r)})))
+
+(defn- validate-op [p op]
+  (let [[s a verb x seen] op]
+    (check (and (vector? op) (= 5 (count op)) (label? s) (vector? seen)
+                (every? string? seen) (= seen (vec (sort (distinct seen))))
+                (case (get (:policies p) a)
+                  :register (and (= verb :put) (or (nil? x) (string? x)))
+                  :counter (and (= verb :add) (int? x) (<= -1000000 x 1000000) (empty? seen))
+                  :set (and (contains? #{:insert :remove} verb) (label? x)
+                            (or (= :remove verb) (empty? seen)))
+                  false)) :invalid-op)
+    op))
+
+(defn- envelope [p nonce ops]
+  (check (and (label? nonce) (vector? ops) (<= 1 (count ops) 64)
+              (= (count ops) (count (set (map #(take 2 %) ops))))) :invalid-batch)
+  (doseq [op ops] (validate-op p op))
+  (let [payload [(:version p) nonce ops]]
+    (check (<= (ec.data.bytes/size (ec.data.bytes/term-encode payload)) 131072) :oversize-edit)
+    {:id (digest payload) :version (:version p) :nonce nonce :ops ops}))
+
+(defn prepare [db p nonce edits]
+  (head db p)
+  (check (vector? edits) :invalid-batch)
+  (envelope p nonce
+    (mapv (fn [requested]
+            (let [[s a verb x] requested]
+              (check (and (vector? requested) (= 4 (count requested))) :invalid-op)
+              (let [st (:sync/state (row db p s a))
+                    seen (case verb :put (keys st) :remove (get st x) [])]
+                [s a verb x (vec (sort seen))]))) edits)))
+
+(defn- calculate [db p id [s a verb x seen]]
+  (let [r (row db p s a) old (:sync/value r) st (:sync/state r)]
+    (doseq [parent seen]
+      (let [e (event db parent)]
+        (check (and (= (:version p) (:version e))
+                    (some (fn [[s0 a0 op v _]]
+                            (and (= s s0) (= a a0)
+                                 (if (= verb :put) (= op :put)
+                                   (and (= op :insert) (= v x))))) (:ops e))) :missing-parent)))
+    (let [new (case verb
+                :put (assoc (reduce dissoc (or st {}) seen) id x)
+                :add (+ (or st 0) x)
+                :insert (assoc (or st {}) x (conj (get st x #{}) id))
+                :remove (let [remaining (reduce disj (get st x #{}) seen)]
+                          (if (seq remaining) (assoc st x remaining) (dissoc (or st {}) x))))
+          value (case verb
+                  :put (when (= 1 (count new)) (first (vals new)))
+                  :add new
+                  (vec (sort (keys new))))
+          cell (cond-> {:sync/cell (cell-id p s a) :sync/subject s :sync/attr a :sync/state new}
+                 (some? value) (assoc :sync/value value))]
+      {:cell cell :old old :value value :eid (:db/id r) :key [s a]})))
+
+(defn accept!
+  "One private transaction per envelope. Exact retries return an empty delta.
+   The stream limit ensures the signed accumulator stays inside the integer domain."
+  [c p {:keys [id nonce ops] :as e}]
+  (check (and (store/durable? (:store c)) (= e (envelope p nonce ops))) :invalid-envelope)
+  (conn/serialized! c
+    (fn []
+      (let [db (d/db c) {:keys [high prefix]} (head db p) prior (event db id)
+            result
+            (if prior
+              (do (check (= prior e) :id-conflict) {:id id :duplicate true :delta []})
+              (let [_ (check (< high 100000000) :history-limit)
+                    i (inc high) h (digest [prefix id])
+                    cells (mapv #(calculate db p id %) ops)
+                    rows (mapv (fn [j] (assoc (:cell (nth cells j)) :db/id (- -10 j))) (range (count cells)))
+                    drops (for [{:keys [old value eid]} cells :when (and (some? old) (nil? value))]
+                            [:db/retract eid :sync/value old])
+                    tx (into (conj rows
+                                   {:db/id -1 :sync/scope (:scope p) :sync/version (:version p)
+                                    :sync/high i :sync/prefix h}
+                                   {:db/id -2 :sync/id id :sync/edit e
+                                    :sync/slot (str (:scope p) "/" i) :sync/prefix h}) drops)
+                    report (d/transact! c tx)]
+                {:id id :position i :report report
+                 :delta (vec (mapcat (fn [{:keys [key old value]}]
+                                       (when-not (= old value)
+                                         (cond-> []
+                                           (some? old) (conj [-1 key old])
+                                           (some? value) (conj [1 key value])))) cells))}))]
+        (store/sync! (:store c))
+        result))))

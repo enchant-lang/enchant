@@ -1,0 +1,35 @@
+#+title: Delivering the six milestones
+#+date: 2026-12-13
+
+* 1. Replicated attributes
+
+The proof admission changes and PR review are recorded in
+[[file:../../formal-logic/pr73-admission.ec.org][the verifier journal]]. The independent Loom reviewer found additional
+guard, resource-bound and replay gaps. The PR head passed 107 tests
+after supplying Chromium and fonts in the remote environment.
+
+Run =ec run examples/datom-live/attributes.ec=. A private policy maps
+keywords to registers, observed-remove sets or additive counters.
+A subject is a stable string, including when it occurs as a member
+of a relationship. Local IDs never cross the wire. The explicit
+prepare/accept interface keeps ordinary d/transact! behaviour intact.
+It rejects unsupported or duplicate cells before writing. Accept the
+same prepared envelope on every replica. Repreparing a command against
+new observations can denote another operation.
+
+Observed contributions are content addressed. Deletes name only known
+tags. Concurrent insertions survive. Registers hide conflicts and
+counter replays are deduplicated by the durable edit record. Emit signed
+withdrawals and additions for the touched cells in one transaction.
+A full query on each prefix agreed with integrated changes and an
+independent reference for all six orders of three concurrent edits.
+A checkpoint and reopen retained the results on build.
+
+One scope admits up to 100 million distinct edits with counter magnitude
+at most one million each, keeping the sum within signed 48-bit range.
+A batch has at most 64 cells and a 128 KiB encoded payload. Extremely
+wide conflicts or sets require sharding before these limits. Enroll
+new policy versions in separate scopes and replay validated inputs on
+a copy. Changing a policy in place fails. Retain the old scope until
+verification and rollback windows close. No automatic schema conversion
+or replica-wide uniqueness is implied.
