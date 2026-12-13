@@ -32,3 +32,29 @@
     (sample h)
     (println :reopened :ok)
     (finally (d/close h))))
+
+;; Odd stride gives distinct positions modulo 2^24. Check untouched neighbours
+;; too, so a misplaced subtree cannot pass by returning only updated values.
+(defn position [i] (mod (+ 71213 (* 7393913 i)) n))
+(defn batch [round]
+  (mapv (fn [j]
+          (let [i (+ j (* 64 round))]
+            [:put (k (position i)) (str "v" i)]))
+        (range 64)))
+(dotimes [round 4]
+  (let [h (d/open path)]
+    (try
+      (d/commit! h (batch round))
+      (let [start (ms) cp (d/checkpoint! h)]
+        (assert (= n (:entries cp)))
+        (assert (< (:written cp) (* 64 40000)))
+        (println {:spread round :written (:written cp) :elapsed-ms (- (ms) start)}))
+      (finally (d/close h)))))
+(let [h (d/open path)]
+  (try
+    (dotimes [i 256]
+      (let [id (position i)]
+        (assert (= [[(k (dec id)) (k (dec id))] [(k id) (str "v" i)] [(k (inc id)) (k (inc id))]]
+                   (d/range h (k (dec id)) (k (+ 2 id)))))))
+    (println :spread-reopened :ok)
+    (finally (d/close h))))

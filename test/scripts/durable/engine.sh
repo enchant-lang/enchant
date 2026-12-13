@@ -17,8 +17,10 @@ shopt -s extglob
   test/ec/compat/harness_test.ec
 python3 test/scripts/durable/integer_oracle.py
 python3 test/scripts/durable/directory.py
+python3 test/scripts/durable/restore.py
 python3 research/connected-datom-consistency/replay.py
 python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/crash.py
+python3 test/scripts/durable/io_errors.py
 python3 test/scripts/durable/sparse.py
 TMPDIR="${SCALE_ROOT:-${TMPDIR:-/tmp}}" MIB="${MIB:-32}" ./bin/ec run test/scripts/durable/scale.ec
