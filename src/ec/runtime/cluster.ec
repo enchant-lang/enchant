@@ -78,11 +78,11 @@
                                        datoms (get-in st [:prepared tx-id])]
                                    (if datoms
                                      (let [res (img/transact (:image st) datoms)]
-                                       [[:committed node-id (:tx-id res)]
+                                       [[:committed node-id (:tx-id res) tx-id]
                                         (-> st
                                             (assoc :image (:image res))
                                             (assoc :prepared (dissoc (:prepared st) tx-id)))])
-                                     [[:already-applied node-id tx-id] st]))
+                                     [[:unknown-transaction node-id tx-id] st]))
 
                                  (= tag :abort)
                                  (let [tx-id (nth req 1)]
@@ -146,11 +146,11 @@
     (chor/project-all global (into [coord] replicas))))
 
 (defn transact-2pc!
-  "Execute an atomic Two-Phase Commit of `datoms` under `tx-id` across `nodes`.
-   If EVERY node votes `:vote-yes`, commits atomically on all nodes.
-   If ANY node votes `:vote-no` or fails RPC, broadcasts `:abort` to all nodes
-   so staging buffers roll back cleanly with zero partial commits."
+  "Coordinate live nodes. Missing commit acknowledgements leave the outcome
+   uncertain. A caller must reconcile before publishing derived results."
   [nodes tx-id datoms]
+  (when-not (and (seq nodes) (= (count nodes) (count (set (map :id nodes)))))
+    (throw (ex-info "Expected distinct participants" {})))
   (let [votes   (mapv (fn [n]
                         (let [r (rpc! (:host n) (:port n) [:prepare tx-id datoms] 2000)]
                           {:node (:id n) :rpc r}))
@@ -158,7 +158,7 @@
         all-yes (reduce (fn [ok v]
                           (and ok
                                (some? (:ok (:rpc v)))
-                               (= (first (:ok (:rpc v))) :vote-yes)))
+                               (= [:vote-yes (:node v) tx-id] (:ok (:rpc v)))))
                         true
                         votes)]
     (if all-yes
@@ -166,7 +166,14 @@
                             {:node (:id n)
                              :rpc  (rpc! (:host n) (:port n) [:commit tx-id] 2000)})
                           nodes)]
-        {:status :committed :tx-id tx-id :votes votes :results commits})
+        {:status (if (every? (fn [ack]
+                               (let [r (get-in ack [:rpc :ok])]
+                                 (and (vector? r) (= :committed (first r))
+                                      (= (:node ack) (second r)) (= 4 (count r))
+                                      (= tx-id (nth r 3)))))
+                             commits)
+                   :committed :uncertain)
+         :tx-id tx-id :votes votes :results commits})
       (let [aborts (mapv (fn [n]
                            {:node (:id n)
                             :rpc  (rpc! (:host n) (:port n) [:abort tx-id] 2000)})
