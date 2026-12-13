@@ -24,12 +24,13 @@ if [[ ! -e $base/ready ]]; then
     mkdir -p "$base/guest"
     cp -r "$runtime/." "$base/guest/"
     cp -r "$guest/." "$base/guest/"
-    for name in "$@"; do
+    for name in bridge "$@"; do
       src=$name.ec
+      if [[ "$name" == bridge ]]; then src=$runtime/bridge.ec; fi
       if [[ -f "$guest/$name.ec" ]]; then src=$guest/$name.ec; fi
       "$ec" image build "$src" -I . -I "$guest" -I "$priv/compat" -I "$priv/lib" -I "$priv/std" --core="$priv/boot/core.bl" --keep-repl -o "$base/guest/$name.img"
     done
-    python=$(nix build --no-write-lock-file --out-link "$base/python" --print-out-paths nixpkgs#python3Minimal | head -1)
+    tools=$(nix build --no-write-lock-file --out-link "$base/tools" --print-out-paths nixpkgs#diffutils | head -1)
     # The snapshot builder needs a live stdin until the guest's READY marker.
     rm -f "$base/input"
     mkfifo "$base/input"
@@ -37,7 +38,7 @@ if [[ ! -e $base/ready ]]; then
     rm "$base/input"
     timeout 40 "$ec" exec-image "$release/share/ecvm.ecimg" '(apply ecvm/-main *command-line-args*)' -- template \
       :out "$base/boot" :ec "$ec" :ec-deps "$deps" :kernel "$kernel" :busybox "$busy" \
-      :paths "$python" :mem 768 :cid "$((RANDOM+40000))" :profile true \
+      :paths "$tools" :mem 768 :cid "$((RANDOM+40000))" :profile true \
       :guest "$base/guest" :init "$base/guest/init" <&8
     test -s "$base/boot/snap/state.edn"
     touch "$base/ready"

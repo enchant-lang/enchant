@@ -4,7 +4,7 @@ The Build service owns one fleet for one-shot jobs, the showcase and interactive
 
 ## Template and disks
 
-`ecvm/prepare-template GUEST_DIR ecinit ecwm note` prints a cache directory. The helper compiles the named guest images from the release or guest directory, builds a Python-enabled base disk and creates a snapshot. Supply a guest activation script called `activate` and any application-specific sources. The helper uses the kernel and BusyBox from the installed systemd unit.
+`ecvm/prepare-template GUEST_DIR ecinit ecwm note` prints a cache directory. The helper compiles the named guest images from the release or guest directory, builds a base disk with a native vsock bridge and diffutils and creates a snapshot. Supply a guest activation script called `activate` and any application-specific sources. The helper uses the kernel and BusyBox from the installed systemd unit.
 
 The lower-level `ecvm template` command accepts `:guest DIR`, `:init FILE`, `:profile true` and `:cid N` independently. With the profile enabled, the guest sees the store on vda, work on vdb and packages on vdc. Restore accepts independent `work=PATH` and `profile=PATH` overrides. Existing templates and jobs retain the original work slot and default init.
 
