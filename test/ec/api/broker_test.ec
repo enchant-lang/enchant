@@ -3,7 +3,7 @@
             [bl.json :as json]
             [ec.api :as api]
             [connector.relationships :as rel] [connector.connected :as connected]
-            [connector.google.fake-drive :as fake] [connector.google.gdrive :as drive]
+            [connector.google.fake-drive :as fake]
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
             [datom.store-durable :as durable]
@@ -213,10 +213,9 @@
       (finally (d/close! conn2)))))
 
 (let [dir (str DIR "/drive")
-      feed (drive/feed "account")
-      get! (connected/google-get :fake)
-      sync! (fn [conn] (keep/step! {:conn conn :feed feed :get get!
-                                    :roots (fn [_] [[:gdrive "account" "folder"]])}))
+      mirror (fn [conn] (connected/drive-keep
+                           (connected/session conn :fake "account" 1 60000) ["folder"]))
+      sync! (fn [conn] (keep/step! (mirror conn)))
       store (durable/open dir)
       conn (d/connect-with store (keep/full-schema))]
   (fake/add! remote "folder" {:name "Folder" :parent "root" :folder? true})
@@ -231,6 +230,12 @@
       (check "resume Drive cursor after reopen" (= :paged (:ok (sync! c))))
       (check "projected tree excludes unrelated roots"
              (= #{["updated"] ["Folder"]} (d/q '[:find ?n :where [?e :file/name ?n]] (d/db c))))
+      (let [before (mirror c)]
+        (broker/connect! (broker/keys!) "fake-key" SECRET)
+        (check "new connection cannot resume another account cursor"
+               (not= (:namespace (:feed before)) (:namespace (:feed (mirror c)))))
+        (check "old feed refuses page after reconnect"
+               (some? (:error ((:get before) "https://www.googleapis.com/drive/v3/changes/startPageToken")))))
       (finally (d/close! c)))))
 
 (defn http [method path & [opts]]

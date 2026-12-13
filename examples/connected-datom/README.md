@@ -34,7 +34,7 @@ The broker test starts temporary loopback listeners, a Unix socket, synthetic pr
   (finally (d/close! conn)))
 ```
 
-Use a separate private store per trust boundary. The host supplies the trusted location, grant generation and freshness interval in milliseconds. Share one session for fetches and invalidations. Use `crm/invalidate!` after authenticating a change. Call `connected/calendar-busy!` with a Google session, calendar ID and two RFC 3339 strings. For a Drive keep, supply `(connected/google-get :google)` as its GET function. The credential must cover the operation. The existing Calendar-only grant cannot read Drive.
+Use a separate private store per trust boundary. The host supplies the trusted location, grant generation and freshness interval in milliseconds. Share one session for fetches and invalidations. Use `crm/invalidate!` after authenticating a change. Call `connected/calendar-busy!` with a Google session, calendar ID and two RFC 3339 strings. For Drive, pass `(connected/drive-keep google-session ["root-id"])` to `connector.keep/step!` on a connection with `connector.keep/full-schema`. The credential must cover the operation. The existing Calendar-only grant cannot read Drive.
 
 The example CRM route expects a HighLevel-style JSON schema with opportunity and contact resources. It requires a configured broker route and GET grants. The test pins the projected fields. Production onboarding, OAuth registration, webhook authentication, provider-specific headers and rate policy remain deployment work.
 

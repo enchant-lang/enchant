@@ -403,9 +403,9 @@
   ;; credential. Never return credential material or a reusable grant.
   (let [pol (current-policy) service (:service req) path (:path req)
         route (get-in pol [:routes service])
-        op (if (= path "/calendar/v3/freeBusy") "post" "get")]
+        op (:method req)]
     (cond
-      (or (nil? route) (not (string? path))
+      (or (nil? route) (not (contains? #{"get" "post"} op)) (not (string? path))
           (not (re-matches #"/[a-zA-Z0-9_/-]+" path)) (str/starts-with? path "//")
           (not (policy/allowed? route op path))) {:error :path-not-allowed}
       (or (:vault-resolver ks) (nil? (:store ks))) {:error :cache-identity-unavailable}

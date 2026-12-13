@@ -2,7 +2,7 @@
   "Broker-backed connector reads. Provider code owns result validation.
    Only projected, scoped observations cross the Datom persistence boundary."
   (:require [ec.api :as api] [datom :as d] [datom.store :as ds]
-            [connector.observation :as obs] [clojure.string :as str]))
+            [connector.observation :as obs] [connector.google.gdrive :as drive] [clojure.string :as str]))
 
 (defn session [conn service location generation ttl-ms]
   (when-not (and (string? location) (seq location)
@@ -11,9 +11,12 @@
   {:conn conn :service service :location location :generation generation
    :ttl ttl-ms :lock (ec.runtime.process/lock)})
 
+(def calendar-path "/calendar/v3/freeBusy")
+
 (defn context! [c path]
-  (let [r (api/read-scope (:service c) path)]
-    (when-not (:scope r) (throw (ex-info "Read unavailable" {:reason (:error r)})))
+  (let [method (if (= calendar-path path) :post :get)
+        r (api/read-scope (:service c) method path)]
+    (when-not (and (string? (:scope r)) (seq (:scope r))) (throw (ex-info "Read unavailable" {:reason (:error r)})))
     {:connection (:service c) :scope [(:location c) (:scope r)]
      :grant-generation (:generation c)}))
 
@@ -37,10 +40,13 @@
   "Call while holding the session lock. A projection throws on incomplete
    provider data. A refused or changed grant cannot provide a cache hit."
   [c ctx query path request project]
+  (when-not (= (:method request) (if (= path calendar-path) :post :get))
+    (throw (ex-info "Only provider read operations may be cached" {})))
   (let [at (now)]
     (when-not (= ctx (context! c path))
       (throw (ex-info "Connection changed before read" {})))
-    (if-let [hit (usable (d/db (:conn c)) ctx query at)]
+    (if-let [hit (let [row (usable (d/db (:conn c)) ctx query at)]
+                   (when (and row (< (- at (:observation/at row)) (:ttl c))) row))]
       [(:observation/payload hit) true]
       (let [reply (api/call (:service c) (assoc request :path path :expected-scope (second (:scope ctx))))]
         (when-not (and (api/ok? reply) (= ctx (context! c path)))
@@ -52,18 +58,28 @@
 (defn google-get
   "Adapt Google provider URLs to the connector.keep GET contract. Preserve
    opaque page tokens. Writes and credential handling stay inside the broker."
-  [service]
+  [service expected-scope]
   (fn [url]
     (let [origin "https://www.googleapis.com"]
       (if (and (string? url) (str/starts-with? url (str origin "/"))
                (not (str/includes? url "#")))
-        (let [reply (api/get service (subs url (count origin)))]
+        (let [reply (api/get service (subs url (count origin)) {:expected-scope expected-scope})]
           (if (api/ok? reply)
             {:ok (:body reply)}
             {:error {:status (or (:status reply) 0) :reason (:error reply)}}))
         {:error {:status 0 :reason :unexpected-origin}}))))
 
-(def calendar-path "/calendar/v3/freeBusy")
+(defn drive-keep
+  "One feed namespace per authorized account lifetime. Reopen the same
+   session to resume, or get a fresh namespace after a reconnect. Pin
+   every HTTP page to the connection that owns the cursor."
+  [c roots]
+  (let [ctx (context! c "/drive/v3/changes/startPageToken")
+        account (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (pr-str [(:connection ctx)
+                         (:scope ctx) (:grant-generation ctx)])) :lower)]
+    {:conn (:conn c) :feed (drive/feed account)
+     :get (google-get (:service c) (second (:scope ctx)))
+     :roots (fn [_] (mapv (fn [id] [:gdrive account id]) roots))}))
 
 (defn calendar-busy!
   "Google Calendar free/busy is a read-only POST. Cache only the requested

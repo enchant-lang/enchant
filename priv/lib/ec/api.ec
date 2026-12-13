@@ -68,6 +68,7 @@
 
 (defn read-scope
   "Ask the broker for the current caller and connection partition for a
-   permitted GET. This opaque value carries no authority. Recheck on every hit."
-  [service path]
-  (send-rpc {:op :read-scope :service (name service) :path path} 5000))
+   permitted operation. This opaque value carries no authority. Recheck on every hit."
+  ([service path] (read-scope service :get path))
+  ([service method path]
+   (send-rpc {:op :read-scope :service (name service) :method (name method) :path path} 5000)))
