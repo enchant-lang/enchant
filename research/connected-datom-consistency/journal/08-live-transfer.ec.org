@@ -1,0 +1,112 @@
+#+title: How does a running publisher serve a recovering follower?
+#+date: 2026-12-13
+
+* The missing path
+
+The previous guest test handed the receiver files prepared ahead of
+time. A live follower needs to ask the owner for the next part of the
+stream while the owner continues accepting writes. Opening the source
+database from a second process would contend for its writer lock.
+Giving a remote caller general access to the process would grant far
+more than reading one projection requires.
+
+The [[file:../../../packages/datom/src/datom/dbsp/transfer.ec][Enchant transfer module]] uses the source connection already held by
+the host. The follower reads its own synced position and requests a
+single page. The request has three fields, a stream ID, an offset and
+a count. The host takes a synced basis, then retrieves immutable receipts
+outside the writer turn. No writer waits on a network reply. The receiver
+checks the offset and count before invoking the existing verified
+page path. A dropped response requires no server-side session state.
+
+The initial page's high position gives a finite catch-up target, even
+when writes continue during recovery. A follower can stop at that floor
+and schedule another pass. It still needs the application's required
+position to answer a stronger freshness question.
+
+* Trust and resource bounds
+
+The [[file:../../../scripts/datom-relay][relay executable]] handles one configured stream between two peers.
+It uses Python's standard SSL implementation, TLS 1.3, exact leaf pins
+and the application protocol =datom-projection/1=. The remote endpoint
+and the local Unix socket have different jobs. The local endpoint is
+private to the trusted service account. Only authenticated, bounded
+frames should reach the Enchant decoder. A peer trusted to publish
+projection facts must also be trusted to produce Enchant terms.
+Keep provider responses behind the reviewed adapter.
+
+Both relay roles validate the stream and request bounds. They buffer a
+complete line before forwarding it. The maximum frame is 1 MiB, including
+the base64 expansion and newline. The source stops accumulating patches
+once their encoded sizes exhaust the raw budget, then checks the final
+framed length. It can shrink a page to fit framing overhead. One large
+receipt still has to be read to determine its size. The bound applies
+to transmission and page assembly, not total process memory.
+
+The [[file:../../../test/ec/datom/transfer_test.ec][local transfer check]] requested 64 changes with four 256 KiB values.
+It received two changes, then two more and then an empty page. A single
+1 MiB value could not fit. The source returned =:oversize-patch= and
+the follower stayed at position four. This is a permanent delivery
+failure until the producer reduces its projection and rebuilds a stream.
+The network peer receives a closed exchange. Inspect the source's
+local error when diagnosing repeated failures.
+
+[[file:../../../test/scripts/durable/relay_limits.py][Protocol tests]] cover the largest signed position, negative and malformed
+offsets, a wrong stream, count bounds, timeout, fragmentation, malformed
+input and missing line termination. No partial response may be forwarded.
+The [[file:../../../docs/connectors/projection-relay.md][operator guide]] describes the processes, socket ownership, error handling
+and rotation. Use a protected network. The current relay is serial per
+stream and a slow connection can delay the next request.
+
+* Two-guest rehearsal
+
+The [[file:../../../nix/datom-peers.nix][guest suite]] keeps the staged-page checks as a control and also runs the
+packaged relay against an open source writer. Both guests used separate
+credentials and storage on build.
+
+1. The source contained 18 changes. A fresh follower requested seven.
+   It recorded the sampled high position of 18 and committed through 7.
+2. The open source published a nineteenth edit after serving that request.
+3. Replacing either peer pin with an unrelated certificate stopped pulls.
+   The follower's transaction basis and position stayed unchanged.
+4. The driver replaced both identities and pins. The running relays
+   reloaded them for the next exchange without a restart. The remote
+   server accepted the new client identity and the follower accepted the
+   new server identity.
+5. While accepting positions 8 through 14 the follower stopped immediately
+   after committing 10. The test driver forcibly stopped its VM. A fresh
+   relay after reboot used a new runtime socket. Enchant read the position
+   from the follower disk, advanced from 10 to 17 and then 19. An empty
+   pull retained 19. The final join contained only the newly assigned
+   contact with the expected availability.
+6. The independent staged follower completed its earlier prefix after
+   the source guest stopped. Neither follower attempted authority takeover.
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-relay .#datom-peers
+#+end_src
+
+* Qualification and remaining boundaries
+
+On 13 December the remote builder completed the five flake targets
+=datom-relay=, =datom-qualification=, =datom-peers=, =datom-publisher-power=
+and =datom-full-disk= at =0c0a0c66c=. The runtime was
+=/nix/store/h93myxcx3ram7s5304mfs5f5rx5iy1x0-enchant-0.61.6/bin/enchant-native=.
+All 20 compiler and semantic gates and 61 headless files passed. The
+headless run took 81.49 seconds with a reported peak of 184 MB. Eleven
+runtime and reactive checks ran separately. The stronger key replacement
+and interrupted pull fixture at =2b332e061= passed a second guest run.
+The additional relay limits script also passed separately on build.
+
+The controller killed QEMU with writeback caching at spend, refresh,
+replica and handoff boundaries. Each guest reopened the same disk. Vacuum
+and compaction recovered from genuine ENOSPC on both layouts. Reading
+back 32,768 rows of the populated GiB took 7.877 seconds. The sparse
+1 TiB case reopened after four widely separated updates with 16,777,216
+real page descriptors. Directory bytes alone reached 815,874,688.
+
+Two guests on one host establish neither independent failure domains nor
+physical power-loss behavior. The builder volume cannot hold a populated
+terabyte. Real grants, renewal and revocation still require isolated
+provider accounts. Keep one fenced writer and a private authenticated
+peer per stream. Reconcile older stores against trusted records before
+migration as described in journal 04.
