@@ -6,7 +6,7 @@
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
             [datom.store-durable :as durable] [datom.store-ec :as ec-store]
-            [ec.io.api.workspace :as workspace] [ec.io.api.availability :as availability] [ec.io.api.relationship :as relationship]
+            [ec.io.api.effect :as effect] [ec.io.api.workspace :as workspace] [ec.io.api.availability :as availability] [ec.io.api.relationship :as relationship]
             [ec.io.api :as api] [ec.io.api.access :as access] [veritas :as v]
             [ec.io.api.policy :as routes]
             [enchant.broker.station :as station]
@@ -74,6 +74,7 @@
 (def remote (fake/make))
 (def calendar-state (atom :busy))
 (def preferred (atom "am"))
+(def submitted (atom []))
 (def mail-calls (atom 0))
 (def mail-labels (atom ["Label_A"]))
 (def calendar-calls (atom 0))
@@ -84,6 +85,13 @@
   (let [{:keys [head body]} (up-read fd)
         path (second (str/split (first (str/split head #"\r\n")) #" "))]
     (cond
+      (= path "/v1/submit")
+      (let [key (header head "idempotency-key")
+            accepted (swap! submitted conj key)]
+        (when (> (count accepted) 1)
+          (let [raw (json/encode {"accepted" key})]
+            (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+                                   (ec.data.bytes/size raw) "\r\n\r\n" raw)))))
       (str/starts-with? path "/gmail/v1/users/me/messages/m1?")
       (let [raw (json/encode {"id" "m1" "labelIds" @mail-labels "headers" ["private-header"]})]
         (swap! mail-calls inc)
@@ -477,6 +485,59 @@
 (defn decision! [ledger host template id action]
   (let [p (access/prepare host (assoc template :resource id))]
     (access/apply! ledger p (:expected (access/view (d/db ledger) p)) :owner action)))
+
+(defn command-test! []
+  (let [dir (str DIR "/commands")
+        req {:operation "fixture.submit" :account "team" :resource "sample"}
+        spec {:provider "fixture" :effect :write :revision "1" :resource (v/one-of "sample")
+              :write {:revision 1 :intent "ticket-1" :idempotent? true
+                      :request (fn [id] {:method :post :path "/v1/submit" :body {"ref" id}})
+                      :confirm (fn [body key] (= key (get body "accepted")))}}
+        make-host (fn [c]
+                    {:space "studio" :user "Sam" :mode :personal :app "desk"
+                     :catalog {"fixture.submit" spec}
+                     :accounts {"team" (access/bind-account! (connected/session c :fake "desk" 1 60000)
+                                                          spec "sample")}})
+        open (fn [] (access/open-ledger (durable/open dir {:layout :ranges})))
+        ticket (fn [c h] (:expected (access/view (d/db c) (access/prepare h req))))
+        c (open) h (make-host c) p (access/prepare h req) key (access/intent-key p)]
+    (try
+      (check "commands cannot receive reusable approval"
+             (= :forbidden (:error (decision! c h req "sample" :allow))))
+      (decision! c h req "sample" :once)
+      (let [t (ticket c h)
+            other (assoc-in h [:catalog "fixture.submit" :write :request]
+                    (fn [_] {:method :post :path "/v1/submit" :body {"ref" "changed"}}))]
+        (check "changed command payload needs a new review"
+               (= :stale-view (:error (effect/dispatch! c other req t))))
+        (check "read entry point refuses writes before spending consent"
+               (= :unsupported-contract (:error (access/run-connected! c h req t))))
+        (check "lost acknowledgement leaves a durable unresolved intent"
+               (and (= {:status :uncertain} (effect/dispatch! c h req t))
+                    (= [key] @submitted)
+                    (= :uncertain (effect/status (d/db c) key)))))
+      (durable/checkpoint! (:store c))
+      (finally (d/close! c)))
+    (let [c2 (open) h2 (make-host c2)]
+      (try
+        (decision! c2 h2 req "sample" :review)
+        (decision! c2 h2 req "sample" :once)
+        (check "fresh consent cannot resend an uncertain intent after restart"
+               (and (= :already-attempted (:error (effect/dispatch! c2 h2 req (ticket c2 h2))))
+                    (= [key] @submitted)))
+        (check "reconcile with provider evidence and reject contradictory outcomes"
+               (and (= key (first @submitted))
+                    (= {:status :confirmed} (effect/reconcile! c2 key :confirmed))
+                    (= :decision-conflict (:error (effect/reconcile! c2 key :rejected)))))
+        (let [h3 (assoc-in h2 [:catalog "fixture.submit" :write :intent] "ticket-2")]
+          (decision! c2 h3 req "sample" :once)
+          (check "a different reviewed command commits with its own idempotency key"
+                 (and (= {:status :confirmed} (effect/dispatch! c2 h3 req (ticket c2 h3)))
+                      (= 2 (count (set @submitted)))
+                      (empty? (d/q '[:find ?e :where [?e :observation/key ?k]] (d/db c2))))))
+        (finally (d/close! c2))))))
+
+(command-test!)
 
 (defn workspace-test! []
   (let [ledger (access/open-ledger)

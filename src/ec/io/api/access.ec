@@ -1,7 +1,7 @@
-;; A bounded read-only host. Catalog and account bindings are trusted inputs.
+;; A bounded host for reviewed reads and one-use commands. Catalog and account bindings are trusted inputs.
 ;; No network, credential or identity assertions cross the application interface.
 (ns ^:native ec.io.api.access
-  (:require [veritas :as v]
+  (:require [veritas :as v] [ec.io.api :as api]
             [datom :as d]
             [datom.conn :as conn]
             [datom.store :as store]
@@ -17,19 +17,45 @@
 (defn accepts? [g x]
   (boolean (some #(= x %) (choices g))))
 
+(defn- write? [spec] (= :write (:effect spec)))
+
+(defn- resolve-operation [spec resource]
+  (if-not (write? spec) (connected/plan (:read spec) resource)
+    (let [op (:write spec) intent (:intent op)
+          req ((:request op) resource)]
+      (when-not (and (string? intent) (re-matches #"[A-Za-z0-9_-]{1,128}" intent)
+                     (fn? (:confirm op)) (= (:revision spec) (str (:revision op)))
+                     (int? (:revision op)) (pos? (:revision op))
+                     (= #{:method :path :body} (set (keys req)))
+                     (= :post (:method req)) (map? (:body req))
+                     (re-matches #"/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*" (:path req)))
+        (throw (ex-info "Invalid command contract" {})))
+      {:request req
+       :query [:write intent (ec.io.crypto/hex-encode
+                     (ec.io.crypto/sha256 (ec.data.bytes/term-encode [req (:idempotent? op)])) :lower)]})))
+
+(defn intent-key [plan]
+  (when (write? (:spec plan))
+    (let [[space mode user app provider] (:scope plan)]
+      (ec.io.crypto/hex-encode
+        (ec.io.crypto/sha256 (ec.data.bytes/term-encode
+          [space mode user app provider (get-in plan [:spec :write :intent])])) :lower))))
+
 (defn bind-account!
   "On the trusted host, resolve one reviewed resource through the broker.
    The session owns location, generation and cache lifetime. Recheck at use."
   [session spec resource]
-  (let [op (:read spec)]
-    (when-not (and (= :read (:effect spec)) (string? (:provider spec))
+  (let [op (get spec (:effect spec))]
+    (when-not (and (contains? #{:read :write} (:effect spec)) (string? (:provider spec))
                    (string? (:revision spec)) (= (:revision spec) (str (:revision op)))
-                   (string? resource) (accepts? (:resource spec) resource) (choices (:result spec)))
+                   (string? resource) (accepts? (:resource spec) resource) (or (write? spec) (choices (:result spec))))
       (throw (ex-info "Invalid account binding" {:reason :invalid-binding})))
-    (let [path (get-in (connected/plan op resource) [:request :path])
-          ctx (connected/context! session path)]
-      {:provider (:provider spec) :connected? true :generation (:grant-generation ctx)
-       :broker-scope (second (:scope ctx)) :session session})))
+    (let [req (:request (resolve-operation spec resource))
+          scope (:scope (api/read-scope (:service session) (:method req) (:path req)))]
+      (when-not (and (string? scope) (seq scope))
+        (throw (ex-info "Broker refused account binding" {})))
+      {:provider (:provider spec) :connected? true :generation (:generation session)
+       :broker-scope scope :session session})))
 
 (defn prepare
   "Resolve an app request using a trusted catalog and account directory.
@@ -46,8 +72,9 @@
                 (every? string? [(:space host) (:user host) (:app host)])))
       {:error :unverified-host}
       (nil? spec) {:error :missing-operation :action :request-provider}
-      (not (and (= :read (:effect spec)) (string? (:revision spec))
-                (string? (:provider spec)) (choices (:result spec))))
+      (not (and (string? (:revision spec)) (string? (:provider spec))
+                (or (and (= :read (:effect spec)) (choices (:result spec)))
+                    (and (write? spec) (:write spec) (:broker-scope conn)))))
       {:error :unsupported-contract}
       (not (accepts? (:resource spec) resource)) {:error :invalid-resource}
       (or (nil? conn) (not= (:provider spec) (:provider conn)))
@@ -56,7 +83,7 @@
       {:error :unverified-account}
       :else
       (let [resolved (when (:broker-scope conn)
-                       (try (connected/plan (:read spec) resource) (catch e nil)))]
+                       (try (resolve-operation spec resource) (catch e nil)))]
         (if (and (:broker-scope conn) (nil? resolved))
           {:error :unbound-operation}
           {:scope (cond-> [(:space host) (:mode host) (:user host) (:app host)
@@ -92,10 +119,15 @@
 
 (defn step [plan state role action]
   (when-let [next-status (get (transitions (:mode plan) (:status state) role) action)]
-    {:status next-status :revision (inc (:revision state))}))
+    (when-not (and (write? (:spec plan)) (= action :allow))
+      {:status (if (and (write? (:spec plan)) (= action :approve)) :once next-status)
+       :revision (inc (:revision state))})))
 
 (def schema
-  [{:db/ident :access/head :db/valueType :db.type/term :db/unique :db.unique/identity}
+  [{:db/ident :effect/key :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :effect/decision :db/valueType :db.type/ref}
+   {:db/ident :effect/status :db/valueType :db.type/keyword}
+   {:db/ident :access/head :db/valueType :db.type/term :db/unique :db.unique/identity}
    {:db/ident :access/decision :db/valueType :db.type/ref}
    {:db/ident :access/approval :db/valueType :db.type/long}
    {:db/ident :access/scope :db/valueType :db.type/term :db/index true}
@@ -148,19 +180,23 @@
   (if (:error plan) plan
     (let [before (decision (d/db ledger) plan)
           after (step plan before role action)
+          key (when (= action :run) (intent-key plan))
           approval (if (= action :run) (:approval before) (:revision after))]
       (cond
         (not= expected [(:scope plan) (:revision before)]) {:error :stale-view}
         (nil? after) {:error :forbidden}
+        (and key (not (store/durable? (:store ledger)))) {:error :durable-ledger-required}
+        (and key (d/lookup-ref (d/db ledger) [:effect/key key])) {:error :already-attempted}
         :else
-        (do (d/transact! ledger [{:db/id -1 :access/scope (:scope plan)
-                                  :access/revision (:revision after)
-                                  :access/status (:status after)
-                                  :access/role role :access/action action
-                                  :access/approval approval}
-                                 {:db/id -2 :access/head (:scope plan) :access/decision -1}])
-            (when (store/durable? (:store ledger)) (store/sync! (:store ledger)))
-            (assoc after :approval approval))))))
+        (let [tx [{:db/id -1 :access/scope (:scope plan)
+                   :access/revision (:revision after) :access/status (:status after)
+                   :access/role role :access/action action :access/approval approval}
+                  {:db/id -2 :access/head (:scope plan) :access/decision -1}]]
+          (d/transact! ledger (cond-> tx
+                                key (conj {:db/id -3 :effect/key key :effect/decision -1
+                                           :effect/status :uncertain})))
+          (when (store/durable? (:store ledger)) (store/sync! (:store ledger)))
+          (assoc after :approval approval))))))
 
 (defn apply!
   "Check and spend the expected revision in one writer turn. Network work
@@ -170,10 +206,12 @@
 
 (defn view [db plan]
   (if (:error plan) plan
-    (let [s (current db plan)]
+    (let [s (current db plan) k (intent-key plan)
+          attempted? (and k (d/lookup-ref db [:effect/key k]))]
       (assoc s :expected [(:scope plan) (:revision s)]
-               :actions (transitions (:mode plan) (:status s) :owner)
-               :can-run? (boolean (:run (transitions (:mode plan) (:status s) :app)))))))
+               :actions (cond-> (transitions (:mode plan) (:status s) :owner)
+                          (write? (:spec plan)) (dissoc :allow))
+               :can-run? (boolean (and (not attempted?) (:run (transitions (:mode plan) (:status s) :app))))))))
 
 (defn context [plan revision]
   {:connection (get-in plan [:request :account]) :scope (:scope plan)
@@ -184,7 +222,8 @@
    Spend one-use authority before dispatch. Recheck before releasing a result."
   [ledger host request expected execute now]
   (let [p (prepare host request)
-        admission (apply! ledger p expected :app :run)]
+        admission (if (write? (:spec p)) {:error :unsupported-contract}
+                    (apply! ledger p expected :app :run))]
     (if (:error admission) admission
       (let [value (try (execute (:request p)) (catch e nil))
             revision (:revision admission)]
@@ -220,6 +259,7 @@
         domain (get-in p [:spec :result])]
     (cond
       (:error p) p
+      (write? (:spec p)) {:error :unsupported-contract}
       (not (and (map? session) (identical? ledger (:conn session)) (= (:generation session) (:generation account))
                 (string? scope) (seq scope) (map? op)
                 (= (str (:revision op)) (get-in p [:spec :revision]))))
