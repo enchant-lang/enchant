@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+case "${1:-}" in
+  --record|--bench)
+    # Prefer the caller's Playwright installation. Work also keeps an npm cache.
+    if ! node -e 'require.resolve("playwright")' 2>/dev/null; then
+      for pkg in "$HOME"/.npm/_npx/*/node_modules/playwright/package.json; do
+        if [[ -f "$pkg" ]]; then
+          export NODE_PATH="$(dirname "$(dirname "$pkg")")${NODE_PATH:+:$NODE_PATH}"
+          break
+        fi
+      done
+    fi
+esac
+exec bash "$here/workspace/launch" "$@"

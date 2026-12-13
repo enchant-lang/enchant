@@ -19,12 +19,36 @@ Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
 The project manifest is `env.ec`. The default source roots include the
 platform in `src/ec` and Datom, Auth, UI and ECVM in `packages/<name>/src`.
 
+## Compile to Nix
+
+`ec nix compile` translates a single declarative Enchant value into a Nix
+expression. It accepts nested maps, vectors and scalar data. Strings stay
+literal, including shell variables. Use `ec.dev.nix/emit` from Enchant code.
+
+```sh
+./bin/ec nix compile examples/ecvm/project/ecvm.ec > /tmp/orbit.nix
+nix-instantiate --eval --strict --json /tmp/orbit.nix
+```
+
+`ec nix host FILE.ec.org` checks dependencies, cycles, ports and declared
+resource policies before emitting an ecinit NixOS module. This is the
+existing ecctl demo host format. Review its machine settings before use,
+including the demo root password and disabled firewall. Neither compiler
+requires a running Nix daemon or the optional native codec.
+
+## Run an ECVM workspace
+
+[Launch the browser walkthrough](examples/ecvm/) or use the
+[ECVM package](packages/ecvm/) directly. The example stages projects over
+SSH and builds the guest on Build. It runs independently of Workstation.
+
 ## Build with Nix
 
 After bootstrapping the CLI, run these from the repository root.
 
 ```sh
-./bin/ec run scripts/build-package.ec -- .#enchant
+./bin/ec nix build .#enchant
+# On Build, for the guest assets
 ./bin/ec run scripts/build-package.ec -- ecvm-kernel ecvm-busybox
 ./bin/ec run scripts/build-package.ec -- .#artifact-platform .#command-executor
 ```

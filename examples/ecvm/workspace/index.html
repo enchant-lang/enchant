@@ -1,0 +1,844 @@
+<!doctype html> <meta charset="utf-8" /><meta
+  name="viewport"
+  content="width=device-width, initial-scale=1"
+/>
+<title>ECVM · Workspaces</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    background: #f4f6fa;
+    color: #17243b;
+    font:
+      15px/1.5 system-ui,
+      sans-serif;
+    --dim: #596a82;
+    --line: #dce2ed;
+    --primary: #4946ce;
+    --mint: #087759;
+  }
+  header,
+  .row,
+  nav,
+  button {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  header {
+    height: 64px;
+    padding: 0 4%;
+    border-bottom: 1px solid var(--line);
+    background: #fff;
+    font-weight: 550;
+    color: var(--dim);
+  }
+  .mark {
+    font-size: 21px;
+    letter-spacing: -0.7px;
+    color: #16203b;
+  }
+  header span:last-of-type {
+    margin-left: auto;
+    font: 600 13px system-ui;
+  }
+  header b:not(.mark),
+  #live {
+    color: var(--mint);
+  }
+  a {
+    color: var(--primary);
+    text-decoration: none;
+  }
+  header a {
+    margin-left: 10px;
+    border-left: 1px solid var(--line);
+    padding-left: 18px;
+  }
+  main {
+    max-width: 1480px;
+    padding: 22px 4% 36px;
+    margin: auto;
+  }
+  h1 {
+    font-size: 30px;
+    letter-spacing: -1px;
+    margin: 0 0 16px;
+  }
+  h2 {
+    font-size: 17px;
+    letter-spacing: -0.35px;
+    margin: 0;
+  }
+  small,
+  label,
+  .muted {
+    color: var(--dim);
+  }
+  small,
+  label {
+    font: 550 13px system-ui;
+  }
+  .launch {
+    display: grid;
+    grid-template-columns: 1fr 1.85fr 165px 80px auto;
+    gap: 14px;
+    align-items: end;
+  }
+  button,
+  input,
+  select {
+    font: 550 14px system-ui;
+    border: 1px solid #ced6e4;
+    background: white;
+    color: inherit;
+    padding: 9px 14px;
+    border-radius: 8px;
+    min-width: 0;
+    box-shadow: 0 1px 2px #18274309;
+  }
+  button,
+  select {
+    cursor: pointer;
+  }
+  input,
+  select {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+    height: 42px;
+  }
+  input,
+  pre,
+  .mono,
+  #machines button {
+    font:
+      15px/1.6 ui-monospace,
+      monospace;
+  }
+  button:hover,
+  button.on {
+    border-color: #b7bafa;
+    background: #f1f2ff;
+    color: var(--primary);
+  }
+  :focus-visible {
+    outline: 2px solid #8985ee;
+    outline-offset: 2px;
+  }
+  #launch,
+  #terminal button,
+  #apps button {
+    background: var(--primary);
+    color: white;
+    border: 0;
+    height: 42px;
+    padding: 0 21px;
+    justify-content: center;
+  }
+  #launch:hover,
+  #terminal button:hover,
+  #apps button:hover {
+    background: #3531af;
+  }
+  section,
+  aside,
+  .launch {
+    border: 1px solid var(--line);
+    background: white;
+    border-radius: 14px;
+    padding: 20px;
+    box-shadow:
+      0 3px 7px #17243b04,
+      0 1px 2px #17243b04;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 238px minmax(0, 1fr);
+    gap: 18px;
+    margin-top: 18px;
+  }
+  aside {
+    min-height: 448px;
+    padding: 20px 14px;
+  }
+  aside h2 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 7px 12px;
+  }
+  #total {
+    background: #eef1f7;
+    border-radius: 12px;
+    padding: 3px 9px;
+  }
+  #machines {
+    max-height: 590px;
+    overflow: auto;
+  }
+  #machines button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    margin-top: 6px;
+    padding: 10px 14px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  #machines button:not(.on) {
+    border-color: transparent;
+    box-shadow: none;
+  }
+  #machines small {
+    display: block;
+    margin-top: 3px;
+    font-weight: 450;
+  }
+  #machines small:before,
+  #detail span:first-child:before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 7px;
+    background: #dc991b;
+    vertical-align: 2px;
+  }
+  #machines .ready:before,
+  #detail .ready:first-child:before {
+    background: #0da780;
+  }
+  #machines .failed:before,
+  #detail .failed:first-child:before {
+    background: #da3851;
+  }
+  #title {
+    margin-right: auto;
+    font-size: 19px;
+    font-weight: 650;
+  }
+  #detail {
+    display: flex;
+    gap: 8px;
+    font-size: 13px;
+    flex-wrap: wrap;
+    margin: 8px 0 12px;
+  }
+  #detail span {
+    padding: 4px 9px;
+    background: #f2f5f9;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+  }
+  #detail .ready {
+    background: #e6f8f2;
+    color: #07624c;
+  }
+  nav {
+    margin: 0 0 18px;
+    border-bottom: 1px solid var(--line);
+    gap: 4px;
+    overflow: auto;
+  }
+  nav button {
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    color: var(--dim);
+    box-shadow: none;
+    padding: 13px 16px;
+  }
+  nav button.on {
+    background: none;
+    border-color: var(--primary);
+  }
+  pre,
+  iframe {
+    width: 100%;
+    background: #131d30;
+    color: #e9f0ff;
+    border-radius: 10px;
+    padding: 21px;
+    white-space: pre-wrap;
+    overflow: auto;
+    min-height: 200px;
+    max-height: 400px;
+    border: 0;
+  }
+  pre::first-line {
+    color: #93ead2;
+  }
+  iframe {
+    height: 285px;
+    padding: 0;
+    margin-top: 14px;
+  }
+  #cmd,
+  #app {
+    margin: 0;
+  }
+  #message,
+  .danger {
+    color: #b12841;
+  }
+  #message {
+    white-space: pre-wrap;
+  }
+  #message:empty,
+  [hidden] {
+    display: none !important;
+  }
+  #desktop > div:first-child {
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  #live {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 550;
+  }
+  #app {
+    width: 188px;
+  }
+  #screen {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16/9;
+    overflow: hidden;
+    border-radius: 9px;
+    background: #344b68;
+  }
+  #screen canvas {
+    outline: none;
+  }
+  #note {
+    display: block;
+    width: min(100%, 780px);
+    margin: auto;
+    outline: none;
+    object-fit: contain;
+  }
+  #note:focus {
+    box-shadow: 0 0 0 1px var(--mint);
+  }
+  .service {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+    font: 14px monospace;
+  }
+  .service button:first-of-type {
+    margin-left: auto;
+  }
+  .service button {
+    padding: 7px 13px;
+  }
+  #services:not(:empty) {
+    color: var(--mint);
+    font-weight: 600;
+  }
+  .service {
+    color: #26354c;
+  }
+  #empty {
+    text-align: center;
+    padding: 105px 0;
+    color: var(--dim);
+  }
+  #empty h2 {
+    color: #192741;
+    font-size: 24px;
+  }
+  #empty svg {
+    background: #eff0ff;
+    color: var(--primary);
+    border-radius: 16px;
+    padding: 13px;
+    margin-bottom: 12px;
+  }
+  #empty p {
+    margin: 6px auto;
+  }
+  @media (max-width: 1120px) {
+    .launch {
+      grid-template-columns: 1fr 1fr 100px;
+    }
+    .launch label:nth-child(2) {
+      grid-column: span 2;
+    }
+    .grid {
+      grid-template-columns: 202px minmax(0, 1fr);
+    }
+    nav button {
+      padding: 12px 10px;
+    }
+  }
+  @media (max-width: 850px) {
+    .grid,
+    .launch {
+      grid-template-columns: 100%;
+    }
+    .launch label:nth-child(2) {
+      grid-column: auto;
+    }
+    aside {
+      min-height: auto;
+    }
+    .row,
+    header {
+      flex-wrap: wrap;
+    }
+    header {
+      height: auto;
+      padding: 12px 4%;
+      font-size: 13px;
+    }
+    #machines {
+      max-height: 200px;
+    }
+    #empty {
+      padding: 50px 0;
+    }
+    #apps {
+      width: 100%;
+    }
+    #app {
+      flex: 1;
+    }
+    .service button:first-of-type {
+      margin-left: 0;
+    }
+  }
+  @media (max-width: 680px) {
+    nav {
+      flex-wrap: wrap;
+    }
+    nav button {
+      flex: none;
+      padding: 10px 8px;
+      gap: 5px;
+    }
+    section {
+      padding: 14px;
+    }
+    #title {
+      width: 100%;
+    }
+  }
+</style>
+<header>
+  <svg
+    width="32"
+    height="32"
+    viewBox="0 0 32 32"
+    fill="none"
+    aria-hidden="true"
+  >
+    <rect width="32" height="32" rx="9" fill="#4946ce" />
+    <path
+      d="m6 11 10-5 10 5-10 5zM6 16l10 5 10-5M6 21l10 5 10-5"
+      stroke="white"
+      stroke-width="2"
+      stroke-linejoin="round"
+    /></svg
+  ><b class="mark">ECVM</b> <span>/ &nbsp; Workspaces</span
+  ><span><b>●</b> &nbsp; Build &nbsp; / &nbsp; KVM</span>
+</header>
+<main>
+  <h1 id="name">Workspace</h1>
+  <form id="new" class="launch">
+    <label>Nix packages<input id="packages" placeholder="jq ripgrep" /></label>
+    <label>First command<input id="task" required /></label>
+    <label
+      >Desktop<select id="mode">
+        <option value="ecwm">Quick note</option>
+        <option value="labwc">Wayland · labwc</option>
+      </select></label
+    >
+    <label
+      >VMs<select id="count">
+        <option>1</option>
+        <option>3</option>
+        <option>8</option>
+        <option>16</option>
+        <option>32</option>
+        <option>64</option>
+      </select></label
+    >
+    <button id="launch">+ Launch</button>
+  </form>
+  <p id="message"></p>
+  <div class="grid">
+    <aside>
+      <h2>Machines &nbsp; <small id="total"></small></h2>
+      <div id="machines"></div>
+    </aside>
+    <section>
+      <div id="empty">
+        <svg
+          aria-hidden="true"
+          width="62"
+          height="62"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+        >
+          <rect x="2" y="3" width="20" height="15" rx="3" />
+          <path d="M12 18v4m-5 0h10M6 7l3 3-3 3m5 0h5" />
+        </svg>
+        <h2>Ready to launch</h2>
+        <p>Each machine gets a private, writable copy of this project.</p>
+      </div>
+      <div id="panel" hidden>
+        <div class="row">
+          <h2 class="mono" id="title"></h2>
+          <button id="fork" title="Start a sibling from the original project">
+            New sibling</button
+          ><button id="kill" class="danger">Destroy</button>
+        </div>
+        <p class="muted" id="detail"></p>
+        <nav id="tabs"></nav>
+        <div id="services"></div>
+        <div id="desktop" hidden>
+          <div class="row">
+            <p id="live" role="status"></p>
+            <form id="apps" class="row" hidden>
+              <input
+                id="app"
+                aria-label="Installed executable"
+                placeholder="e.g. foot"
+                required
+              /><button>Open app</button>
+            </form>
+          </div>
+          <div id="screen" hidden></div>
+          <canvas id="note" tabindex="0" width="1000" height="600"></canvas>
+        </div>
+        <pre id="output"></pre>
+        <iframe sandbox hidden></iframe>
+        <form id="terminal" class="row">
+          <input
+            id="cmd"
+            aria-label="Command"
+            placeholder="Run a command in /work"
+            required
+          /><button>Run</button>
+        </form>
+      </div>
+    </section>
+  </div>
+</main>
+<script src="/delta.js"></script>
+<script>
+  const $ = (s) => document.querySelector(s),
+    text = (s, t) => ($(s).textContent = t);
+  // The HTTPS station gateway supplies its own credential. Direct sessions
+  // receive a launch token in the URL fragment and keep it across reloads.
+  function directToken() {
+    if (location.protocol === "https:") return null;
+    const slot = "ecvm.launchToken";
+    const token =
+      location.hash.slice(1).split("/")[0] || sessionStorage.getItem(slot);
+    if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
+    sessionStorage.setItem(slot, token);
+    history.replaceState(null, "", location.pathname);
+    return token;
+  }
+  const guest = location.hash.match(/^#[a-f0-9]{64}\/([a-f0-9]{10})$/)?.[1];
+  const token = directToken();
+  let selected = guest,
+    rows = [],
+    tab = guest ? "Desktop" : undefined,
+    disconnect,
+    config;
+  const current = () => rows.find((r) => r.id === selected);
+  function error(e) {
+    text("#message", String(e));
+  }
+  window.onunhandledrejection = (e) => error(e.reason);
+  async function api(op, b = {}) {
+    const res = await fetch("/", {
+      method: "POST",
+      headers: token ? { Authorization: "Bearer " + token } : {},
+      body: JSON.stringify({ op, id: selected, ...b }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw Error(data.error);
+    return data;
+  }
+  function button(parent, label, fn, active = false) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.onclick = fn;
+    b.classList.toggle("on", active);
+    parent.append(b);
+    return b;
+  }
+  let viewRevision = 0;
+  async function view(name) {
+    if (disconnect) {
+      disconnect();
+      disconnect = null;
+    }
+    tab = name;
+    const r = current();
+    const revision = ++viewRevision;
+    if (!r) return;
+    text("#message", "");
+    text("#services", "");
+    text("#output", "");
+    text("#tabs", "");
+    for (const t of [
+      "Terminal",
+      "Services",
+      "Desktop",
+      "Changes",
+      "Timeline",
+    ]) {
+      const icons = {
+        Terminal: "M4 6l6 6-6 6m8 0h8",
+        Services: "M3 4h18v6H3zM3 14h18v6H3zM6 7h2m-2 10h2",
+        Desktop: "M2 4h20v14H2zM12 18v3m-5 0h10",
+        Changes: "M5 2h9l5 5v15H5zM9 11h6m-6 5h6m-3-3v6",
+        Timeline: "M12 7v5l4 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0",
+      };
+      button($("#tabs"), t, () => view(t), name === t).insertAdjacentHTML(
+        "afterbegin",
+        `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="${icons[t]}"/></svg>`,
+      );
+    }
+    $("#terminal").hidden = name !== "Terminal" || r.state !== "ready";
+    $("#desktop").hidden = name !== "Desktop";
+    $("#output").hidden = ["Desktop", "Services"].includes(name);
+    $("iframe").hidden = true;
+    if (name === "Terminal")
+      text("#output", "$ " + r.task + "\n" + (r.output || r.state));
+    if (name === "Timeline")
+      text(
+        "#output",
+        r.events
+          .map(([phase, ms]) => ms.toFixed(2).padStart(10) + " ms   " + phase)
+          .join("\n") +
+          "\n\n" +
+          (r.pid1 || ""),
+      );
+    if (r.state !== "ready") return;
+    if (name === "Changes") {
+      const changes = await api("changes");
+      if (revision === viewRevision)
+        text("#output", changes.output || "No changes");
+    }
+    if (name === "Services") {
+      const st = await api("status");
+      if (tab !== name || selected !== r.id) return;
+      text(
+        "#services",
+        "ecinit   /   PID 1 " +
+          (st.pid1 ? "✓" : "unverified") +
+          "   /   " +
+          st.mem_used_mb +
+          " MiB used",
+      );
+      for (const [service, s] of Object.entries(st.services)) {
+        const line = document.createElement("div");
+        line.className = "service row";
+        $("#services").append(line);
+        line.textContent =
+          service + "   ·   " + s.status + "   ·   PID " + (s.pid || "–");
+        if (!config.services?.[service]) continue;
+        for (const op of [
+          "restart",
+          s.status === "running" ? "stop" : "start",
+          "logs",
+          "preview",
+        ]) {
+          if (op === "preview" && !config.services[service].port) continue;
+          button(line, op, async () => {
+            const result = await api(op, { service });
+            if (op === "preview") {
+              $("iframe").hidden = false;
+              $("iframe").srcdoc = result;
+            } else if (op === "logs") {
+              $("#output").hidden = false;
+              text("#output", result.output);
+            } else {
+              if (!result.ok)
+                throw Error(result.error || "Service action failed");
+              for (let attempt = 0; attempt < 32; attempt++) {
+                await new Promise((resolve) => setTimeout(resolve, 350));
+                if (tab !== name || selected !== r.id) return;
+                const next = (await api("status")).services[service];
+                const done =
+                  op === "stop"
+                    ? next.status === "stopped"
+                    : next.status === "running" &&
+                      (op !== "restart" || next.pid !== s.pid);
+                if (done) return view(name);
+              }
+              await view(name);
+              throw Error("Service transition still pending. Check its logs.");
+            }
+          });
+        }
+      }
+    }
+    if (name === "Desktop") {
+      const full = r.desktop === "labwc";
+      $("#note").hidden = full;
+      $("#apps").hidden = $("#screen").hidden = !full;
+      text("#live", "Starting " + r.desktop + "…");
+      if (full) {
+        const [{ default: RFB }] = await Promise.all([
+          import("/viewer.js"),
+          api("desktop"),
+        ]);
+        if (revision !== viewRevision || selected !== r.id || tab !== name)
+          return;
+        $("#app").value = "";
+        disconnect = connectLabwc(RFB, $("#screen"), socketURL(r), (msg) =>
+          text("#live", msg),
+        );
+        return;
+      }
+      await api("desktop");
+      if (revision !== viewRevision || selected !== r.id || tab !== name)
+        return;
+      const canvas = $("#note");
+      delete canvas.dataset.live;
+      disconnect = desktop(canvas, socketURL(r), (msg) => text("#live", msg));
+    }
+  }
+  const socketURL = (r) =>
+    (location.protocol === "https:" ? "wss://" : "ws://") +
+    location.host +
+    "/ws/" +
+    r.id +
+    (token ? "?" + token : "");
+  $("#apps").onsubmit = async (e) => {
+    e.preventDefault();
+    const app = $("#app").value.trim();
+    text("#message", "");
+    await api("app", { app });
+    $("#screen canvas")?.focus();
+  };
+  function render() {
+    const r = current();
+    text("#total", rows.filter((x) => x.state !== "closed").length);
+    text("#machines", "");
+    for (const row of rows.filter((x) => x.state !== "closed")) {
+      const b = button(
+        $("#machines"),
+        "vm-" + row.id,
+        () => {
+          selected = row.id;
+          render();
+          view("Terminal");
+        },
+        row === r,
+      );
+      const sub = document.createElement("small");
+      sub.className = row.state;
+      sub.textContent = row.state + " · " + (row.ms || 0) + " ms";
+      b.append(sub);
+    }
+    $("#panel").hidden = !r;
+    $("#empty").hidden = !!r;
+    if (!r) return;
+    text("#title", "vm-" + r.id);
+    text("#detail", "");
+    for (const label of [
+      r.state,
+      r.pid1 && "ecinit PID 1",
+      r.cached && "Nix cache hit",
+      r.desktop,
+      r.packages.join(" · "),
+    ].filter(Boolean)) {
+      const chip = document.createElement("span");
+      chip.textContent = label;
+      if (label === r.state) chip.className = r.state;
+      $("#detail").append(chip);
+    }
+  }
+  let before = "",
+    timer,
+    generation = 0;
+  async function poll() {
+    clearTimeout(timer);
+    const epoch = ++generation;
+    const next = await api("list");
+    if (epoch !== generation) return;
+    const lastState = current()?.state;
+    rows = next;
+    const sig = JSON.stringify(rows);
+    if (before !== sig) {
+      before = sig;
+      render();
+      if (
+        current() &&
+        (!tab || current().state !== lastState || tab === "Timeline")
+      )
+        await view(tab || "Terminal");
+    }
+    if (epoch === generation)
+      timer = setTimeout(
+        poll,
+        rows.some((r) => !["ready", "failed", "closed"].includes(r.state))
+          ? 16
+          : 650,
+      );
+  }
+  async function start(op, opts) {
+    if (disconnect) {
+      disconnect();
+      disconnect = null;
+    }
+    const ids = await api(op, opts);
+    selected = ids[0];
+    tab = null;
+    before = "";
+    $("#terminal").hidden = true;
+    await poll();
+  }
+  $("#new").onsubmit = (e) => {
+    e.preventDefault();
+    start("launch", {
+      task: $("#task").value,
+      packages: $("#packages").value.split(/[ ,]+/).filter(Boolean),
+      desktop: $("#mode").value,
+      count: +$("#count").value,
+    });
+  };
+  $("#fork").onclick = () => start("fork", {});
+  $("#kill").onclick = async () => {
+    await api("kill");
+    selected = null;
+    render();
+    if (disconnect) disconnect();
+    await poll();
+  };
+  $("#terminal").onsubmit = async (e) => {
+    e.preventDefault();
+    const cmd = $("#cmd").value;
+    $("#cmd").value = "";
+    const id = selected;
+    const result = await api("exec", { cmd });
+    if (id !== selected || tab !== "Terminal") return;
+    $("#output").textContent +=
+      "\n$ " + cmd + "\n" + result.output + "[exit " + result.exit + "]\n";
+    $("#output").scrollTop = 999999;
+  };
+  (async () => {
+    config = await api("config");
+    text("#name", config.name || "Workspace");
+    $("#packages").value = (config.packages || []).join(" ");
+    $("#mode").value = config.desktop || "ecwm";
+    $("#task").value = config.command || "uname -a";
+    poll();
+  })();
+</script>

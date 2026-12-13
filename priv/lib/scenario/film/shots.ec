@@ -25,7 +25,7 @@
         frames (reduce (fn [frames shot]
                          (let [at (get shot "at") src (get shot "source")]
                            (when-not (and (<= 0 at) (< at 1) (re-matches #"[a-zA-Z0-9_./-]+" src)
-                                          (ec.fs/exists? src)) (throw "Invalid capture"))
+                                          (ec.io.fs/exists? src)) (throw "Invalid capture"))
                            (assoc frames (min (dec length) (int (+ 0.5 (* at length)))) src)))
                        {} (:shots scene))
         ticks (sort (keys frames))]
@@ -69,12 +69,12 @@
                    "subtitles=" (path "subtitles.srt")
                    ":force_style='Fontname=DejaVu Sans,Fontsize=9,PrimaryColour=&H0024282B,Outline=0,Shadow=0,MarginV=9,MarginL=36,MarginR=36',format=yuv420p[v]")
         movie (path "demo.mp4")]
-    (ec.fs/mkdir-p dir)
-    (doseq [i indices] (ec.fs/write (path (str i ".title")) (:title (nth rows i))))
-    (ec.fs/write (path "label") label)
-    (ec.fs/write (path "shots.ffconcat") (playlist rows))
-    (ec.fs/write (path "subtitles.srt") (subtitles rows ","))
-    (ec.fs/write (path "subtitles.vtt") (str "WEBVTT\n\n" (subtitles rows ".")))
+    (ec.io.fs/mkdir-p dir)
+    (doseq [i indices] (ec.io.fs/write (path (str i ".title")) (:title (nth rows i))))
+    (ec.io.fs/write (path "label") label)
+    (ec.io.fs/write (path "shots.ffconcat") (playlist rows))
+    (ec.io.fs/write (path "subtitles.srt") (subtitles rows ","))
+    (ec.io.fs/write (path "subtitles.vtt") (str "WEBVTT\n\n" (subtitles rows ".")))
     (command "ffmpeg" (vec (concat ["-v" "error" "-y" "-f" "concat" "-safe" "0" "-i" (path "shots.ffconcat")] args
       ["-i" (path "subtitles.srt") "-filter_complex_threads" "2" "-filter_complex" (str audio mix video)
        "-map" "[v]" "-map" "[a]" "-map" (str (inc n) ":s") "-t" (seconds total)
@@ -83,5 +83,5 @@
     (let [streams (str/split-lines (command "ffprobe" ["-v" "error" "-show_entries" "stream=codec_type" "-of" "csv=p=0" movie]))]
       (when-not (and (every? (set streams) ["audio" "video" "subtitle"])
                      (>= (+ (duration movie) 0.04) (/ total 25.0))) (throw "Incomplete movie")))
-    (ec.fs/write (path "manifest.json") (ec.json/encode {:fps fps :frames total :scenes rows}))
+    (ec.io.fs/write (path "manifest.json") (ec.data.json/encode {:fps fps :frames total :scenes rows}))
     (println "Rendered" n "scenes," (seconds total) "seconds")))

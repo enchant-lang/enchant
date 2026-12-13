@@ -1,0 +1,20 @@
+[
+  ["intro", "ECVM Workspaces", "We’ll launch a machine, restart a service, drive a Wayland desktop, and compare the work of three parallel workers."],
+  ["launch", "Launch a workspace", "Add Galculator to the Nix packages, select the Wayland desktop, and launch a private machine on Build."],
+  ["tools", "Check the environment", "The first command reads the project name with jq and checks the installed version of ripgrep."],
+  ["timeline", "See where the time went", "The timeline shows a cached package profile, a restored machine, and the first result."],
+  ["service", "Control a service", "Here, ecinit runs as process one. Restart the web service and watch its process ID change."],
+  ["preview", "Open the running app", "Preview connects to the web server inside this machine. Here’s version one of Orbit."],
+  ["desktop", "Open a Wayland desktop", "This is labwc, a lightweight Wayland window manager. The terminal here runs inside our virtual machine."],
+  ["drive", "Let an agent use the desktop", "An agent can type into the focused window with wtype. Here it writes a note in the project."],
+  ["app", "Launch a graphical Nix package", "Enter the executable name and choose Open app. Galculator opens beside the terminal."],
+  ["calculate", "Use the app from your browser", "Click seven, times six, equals. The calculator inside the machine sends the result back to the browser."],
+  ["terminal", "Read the same file", "Back in the terminal, read the file. There’s the note we just typed."],
+  ["diff", "Review the edit", "Changes compares this machine with the original project. The plus sign marks our new line."],
+  ["update", "Check the result", "Open the preview again. The running app picks up the note from the workspace."],
+  ["sibling", "Start with a clean copy", "A new sibling starts from the original project. Its preview has no note."],
+  ["workers", "Run three workers", "Give three workers the same command. Each writes its own number to the same file path."],
+  ["outputs", "Compare the results", "Switch between machines. One, two, and three each have a different result."],
+  ["patch", "Inspect one worker’s patch", "The third worker’s patch contains only its own line. You can review each change separately."],
+  ["cleanup", "Release the machines", "Destroy discards a machine and its private edits. The original project stays untouched."]
+]
