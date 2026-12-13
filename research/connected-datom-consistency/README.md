@@ -26,6 +26,10 @@ Research monograph · 13 December 2026 · Enchant at `f393de101` · Design propo
 
 [Writable peers and process handoff](journal/11-multi-writer.ec.org) explains how concurrent edits, read floors and durable retries fit together.
 
+[Verifier admission experiments](journal/12-formal-admission.ec.org) records the PR 73 probes, including two model binding failures and a successful finite Datom check.
+
+[Six proposed milestones](journal/13-six-milestones.ec.org) lists the research, implementation sequence, examples and acceptance criteria for review.
+
 **Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The internal CRM lives in a separate mock pressure test. Its opportunity and contact records exercise the same dependency pattern as messages and Calendar slots.
 
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?
