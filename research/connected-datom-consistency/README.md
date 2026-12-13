@@ -22,6 +22,8 @@ Research monograph · 13 December 2026 · Enchant at `f393de101` · Design propo
 
 [Provider response boundaries](journal/09-provider-boundaries.ec.org) traces incomplete replies from the socket to the observation cache and gives the split qualification command.
 
+[Live query milestones](journal/10-live-queries.ec.org) follows both tracks from bulk import to incremental, distributed and browser execution.
+
 **Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The internal CRM lives in a separate mock pressure test. Its opportunity and contact records exercise the same dependency pattern as messages and Calendar slots.
 
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?
