@@ -10,7 +10,8 @@
 ; a bug in the first ten seconds (BUG-022).
 
 (ns datom.concurrency.test
-  (:require [datom] [datom.conn] [datom.db] [datom.store-ets]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom] [datom.conn] [datom.db] [datom.store-ets]))
 
 (defn- unique-conn []
   (datom/connect
@@ -73,14 +74,9 @@
         _ (concurrent-writes conn 12)
         db (datom/db conn)
         q '[:find (count ?e) :where [?e :o/id _]]
-        results (to-list
-                  (Enum/to_list
-                    (Task/async_stream (range 8) (fn [_] (datom/q q db)))))]
+        results (await-all (mapv (fn [_] (Task/async (fn [] (datom/q q db)))) (range 8)))]
     (is (= 8 (count results)))
-    (let [answers (into #{} (map (fn [r]
-                                   (let [[_ok v] (to-list (ec.lang.collections.tuple/to-list r))]
-                                     v))
-                                 results))]
+    (let [answers (into #{} results)]
       (is (= 1 (count answers)) "eight processes, one answer")
       ; And that answer must be the RIGHT one. Agreement alone is not
       ; evidence: before the basis fix, eight readers agreed perfectly
@@ -168,3 +164,7 @@
                                  (keys (datom/schema (datom/connect-with store [])))))]
     (is (= n live) "every install is live")
     (is (= n reopened) "and every one of them survived the reopen")))
+
+(let [r (run-ns-report 'datom.concurrency.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))
