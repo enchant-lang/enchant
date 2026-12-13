@@ -126,3 +126,17 @@
                   :valid-until expiry :continued (count (filter :continued? evidence))
                   :proof {:left (receipts l) :right (receipts r)}))
     (catch e {:error :relationship-unavailable})))
+
+(defn patch
+  "Project a successful private tick onto a trusted ordered stream. Start
+   every new authority partition at position one with nil previous. The
+   publisher supplies the actual predecessor and fences concurrent writers.
+   Only internal replicas with the same data permissions may receive this."
+  [stream position previous tick]
+  (ensure! (and (string? stream) (seq stream) (int? position) (pos? position)
+                (:state tick) (:partition tick)
+                (if (= 1 position) (nil? previous)
+                  (and (:state previous) (= (:partition previous) (:partition tick))))))
+  {:lineage stream :position position
+   :left (changes (get-in previous [:state :l-map]) (get-in tick [:state :l-map]))
+   :right (changes (get-in previous [:state :r-by-k]) (get-in tick [:state :r-by-k]))})

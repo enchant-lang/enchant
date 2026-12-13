@@ -5,6 +5,7 @@
             [connector.google.fake-drive :as fake]
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
+            [datom.replica.apply :as log] [datom.dbsp.replica :as replica]
             [datom.store-durable :as durable] [datom.store-ec :as ec-store]
             [ec.io.api.effect :as effect] [ec.io.api.workspace :as workspace] [ec.io.api.availability :as availability] [ec.io.api.relationship :as relationship]
             [ec.io.api :as api] [ec.io.api.access :as access] [veritas :as v]
@@ -643,6 +644,19 @@
             (check "reassignment reads the new target and changes one edge"
                    (and (= {"c1" ["pm" :free] "c2" ["am" :free]} (:rows moved))
                         (= 1 (:visited moved)) (= 2 (count (:delta moved)))))
+            (let [follower (d/connect-with (durable/open (str DIR "/follower")) log/schema)
+                  stream "calendar.1"]
+              (try
+                (doseq [[n prev tick] [[1 nil first-tick] [2 first-tick warm]
+                                       [3 warm changed] [4 changed moved]]]
+                  (let [patch (relationship/patch stream n prev tick)]
+                    (replica/commit! follower stream patch)
+                    (check "ordered replica matches host projection"
+                           (= (:state tick) (:state (replica/recover follower stream n))))))
+                (check "authority changes require a fresh replica stream"
+                       (try (relationship/patch stream 5 moved (assoc moved :partition [:other]))
+                            false (catch e true)))
+                (finally (d/close! follower))))
             (durable/checkpoint! s)
             (d/close! ledger)
             (let [db2 (access/open-ledger (durable/open dir)) h (join-host db2)
