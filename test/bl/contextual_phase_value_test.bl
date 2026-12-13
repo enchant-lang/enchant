@@ -4,7 +4,7 @@
 (defn- unit [namespace revision source]
  {:namespace namespace :revision revision :file (str namespace ".bl") :source source})
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom
+ (lower/eval-anf (ec.data.codec/string-to-atom
                   (str "Elixir.ContextualPhaseValue." (ec.runtime.system/unique-id (list :positive))))
                 (:node program)))
 (defn- provider [revision offset]

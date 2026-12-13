@@ -62,9 +62,9 @@
      (is (seq beams))
      (is (= false (BeamLisp.Env/loaded_ns? provider)))
      (is (= false (File/exists? flag)))
-     (ec.runtime.invoke/apply module :__bl_init__ (list))
+     (ec.lang.functions/apply module :__bl_init__ (list))
      (is (= false (BeamLisp.Env/loaded_ns? provider)))
-     (is (= 42 (ec.runtime.invoke/apply module :run (list))))
+     (is (= 42 (ec.lang.functions/apply module :run (list))))
      (is (= "+" (File/read! flag))))))))
 
 (deftest fully-qualified-private-names-refuse-from-source-metadata-before-initialization

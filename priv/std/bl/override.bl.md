@@ -169,7 +169,7 @@ override, which `list` reports as `:identical`.
         (not (File/exists? ovr)) (u/usage-error (str "bl override diff: " ns " is not vendored here"))
         :else
         (let [r (System/cmd "diff" (u/to-list ["-u" (:path f) ovr]))]
-          (println (ec.core.tuple/element-at-1 1 r))
+          (println (ec.lang.collections.tuple/element-at-1 1 r))
           0)))))
 
 (defn- cmd-revert [args]
@@ -280,8 +280,8 @@ exit code is `1`.
   []
   (let [priv (BeamLisp.Tiers/priv_root)
         real (let [r (File/read_link priv)]
-               (if (and (tuple? r) (= :ok (ec.core.tuple/element-at-1 1 r)))
-                 (let [target (ec.core.tuple/element-at-1 2 r)]
+               (if (and (tuple? r) (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+                 (let [target (ec.lang.collections.tuple/element-at-1 2 r)]
                    (if (= "/" (subs target 0 1))
                      target
                      (str (Path/dirname priv) "/" target)))

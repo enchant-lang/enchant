@@ -15,7 +15,7 @@
 (defn open!
   "One writer process and a fixed number of admission credits. No producer IO."
   [capacity writer]
-  (when (or (not (ec.core.type/integer? capacity)) (< capacity 1) (> capacity 65536)
+  (when (or (not (ec.lang.types/integer? capacity)) (< capacity 1) (> capacity 65536)
             (not (fn? writer)))
     (throw (ex-info "diagnostics: invalid delivery configuration" {:kind :invalid-config})))
   (let [c (atomics/new 8 (list (tuple :signed false))) token (ec.runtime.process/make-ref)
@@ -48,7 +48,7 @@
   "Stop admission, drain for at most ms, then terminate a blocked writer.
    Pending counts abandoned work; close never waits indefinitely."
   [channel ms]
-  (when (or (not (ec.core.type/integer? ms)) (< ms 0))
+  (when (or (not (ec.lang.types/integer? ms)) (< ms 0))
     (throw (ex-info "diagnostics: invalid close deadline" {:kind :invalid-config})))
   (let [c (:counters channel) pid (:pid channel) ref (ec.runtime.process/watch :process pid)]
     (atomics/put c 6 1)

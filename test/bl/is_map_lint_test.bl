@@ -71,10 +71,10 @@
 (defn- triple-quote?
   "Whether `cs` opens (or closes) a `\"\"\"` heredoc."
   [cs]
-  (and (ec.core.compare/equivalent? 34 (first cs))
+  (and (ec.lang.compare/equivalent? 34 (first cs))
        (>= (count cs) 3)
-       (ec.core.compare/equivalent? 34 (nth cs 1))
-       (ec.core.compare/equivalent? 34 (nth cs 2))))
+       (ec.lang.compare/equivalent? 34 (nth cs 1))
+       (ec.lang.compare/equivalent? 34 (nth cs 2))))
 
 ; The state machine over the file's bytes. :code — normal text; `#` opens a
 ; comment, `\"\"\"` a heredoc, `\"` a string. Every masked byte becomes a space so
@@ -84,39 +84,39 @@
   (if (empty? cs)
     (list)
     (cond
-      (ec.core.compare/equivalent? state :code)
+      (ec.lang.compare/equivalent? state :code)
       (cond
-        (triple-quote? cs) (ec.core.seq/append (list 32 32 32) (do-mask (drop 3 cs) :heredoc))
-        (ec.core.compare/equivalent? 35 (first cs)) (ec.core.seq/append (list 32) (do-mask (rest cs) :comment))
-        (ec.core.compare/equivalent? 34 (first cs)) (ec.core.seq/append (list 32) (do-mask (rest cs) :string))
-        :else (ec.core.seq/append (list (first cs)) (do-mask (rest cs) :code)))
+        (triple-quote? cs) (ec.lang.collections.seq/append (list 32 32 32) (do-mask (drop 3 cs) :heredoc))
+        (ec.lang.compare/equivalent? 35 (first cs)) (ec.lang.collections.seq/append (list 32) (do-mask (rest cs) :comment))
+        (ec.lang.compare/equivalent? 34 (first cs)) (ec.lang.collections.seq/append (list 32) (do-mask (rest cs) :string))
+        :else (ec.lang.collections.seq/append (list (first cs)) (do-mask (rest cs) :code)))
 
       ; :comment — through end of line (newline returns to :code).
-      (ec.core.compare/equivalent? state :comment)
-      (if (ec.core.compare/equivalent? 10 (first cs))
-        (ec.core.seq/append (list 10) (do-mask (rest cs) :code))
-        (ec.core.seq/append (list 32) (do-mask (rest cs) :comment)))
+      (ec.lang.compare/equivalent? state :comment)
+      (if (ec.lang.compare/equivalent? 10 (first cs))
+        (ec.lang.collections.seq/append (list 10) (do-mask (rest cs) :code))
+        (ec.lang.collections.seq/append (list 32) (do-mask (rest cs) :comment)))
 
       ; :string — a `"..."` literal; `\"` is escaped, a newline is preserved
       ; defensively (a real Elixir string cannot span lines).
-      (ec.core.compare/equivalent? state :string)
+      (ec.lang.compare/equivalent? state :string)
       (cond
-        (and (ec.core.compare/equivalent? 92 (first cs))
+        (and (ec.lang.compare/equivalent? 92 (first cs))
              (not (empty? (rest cs)))
-             (ec.core.compare/equivalent? 34 (first (rest cs))))
-        (ec.core.seq/append (list 32 32) (do-mask (drop 2 cs) :string))
+             (ec.lang.compare/equivalent? 34 (first (rest cs))))
+        (ec.lang.collections.seq/append (list 32 32) (do-mask (drop 2 cs) :string))
 
-        (or (ec.core.compare/equivalent? 10 (first cs)) (ec.core.compare/equivalent? 34 (first cs)))
-        (ec.core.seq/append (list (first cs)) (do-mask (rest cs) :code))
+        (or (ec.lang.compare/equivalent? 10 (first cs)) (ec.lang.compare/equivalent? 34 (first cs)))
+        (ec.lang.collections.seq/append (list (first cs)) (do-mask (rest cs) :code))
 
-        :else (ec.core.seq/append (list 32) (do-mask (rest cs) :string)))
+        :else (ec.lang.collections.seq/append (list 32) (do-mask (rest cs) :string)))
 
       ; :heredoc — a `\"\"\"...\"\"\"` moduledoc/docstring; newlines preserved.
       :else
       (cond
-        (triple-quote? cs) (ec.core.seq/append (list 32 32 32) (do-mask (drop 3 cs) :code))
-        (ec.core.compare/equivalent? 10 (first cs)) (ec.core.seq/append (list 10) (do-mask (rest cs) :heredoc))
-        :else (ec.core.seq/append (list 32) (do-mask (rest cs) :heredoc))))))
+        (triple-quote? cs) (ec.lang.collections.seq/append (list 32 32 32) (do-mask (drop 3 cs) :code))
+        (ec.lang.compare/equivalent? 10 (first cs)) (ec.lang.collections.seq/append (list 10) (do-mask (rest cs) :heredoc))
+        :else (ec.lang.collections.seq/append (list 32) (do-mask (rest cs) :heredoc))))))
 
 (defn- mask
   "Mask every comment/string/heredoc span of `source` to spaces, preserving
@@ -132,7 +132,7 @@
 ; `is_map_key(`) and `is_bl_map(` (which reads `is_bl_map(`) never match here
 ; by construction.
 (defn- is-map-call-indexes [code]
-  (map (fn [m] (ec.core.tuple/element-at-1 1 (first m)))
+  (map (fn [m] (ec.lang.collections.tuple/element-at-1 1 (first m)))
        (Regex/scan is-map-call-re code (list (tuple :return :index)))))
 
 ; `not is_map(x)` / `not(is_map(x))` — negation, safe (see the header).

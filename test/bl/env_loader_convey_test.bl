@@ -24,7 +24,7 @@
              (doseq [k keys] (assert (= (list "caller") (Process/get k))))
              (throw "fixture failure")))]
     (doseq [k keys] (Process/put k (list "worker")))
-    (try (ec.runtime.invoke/apply f (list nil)) (catch _ nil))
+    (try (ec.lang.functions/apply f (list nil)) (catch _ nil))
     (doseq [k keys] (is (= (list "worker") (Process/get k)))))
    (BeamLisp.Env/bind (dissoc before :loader-resolution :loader-ambient))
    (doseq [k keys] (is (nil? (Process/get k))))

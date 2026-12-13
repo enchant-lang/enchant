@@ -5,7 +5,7 @@
 (ns vm.manager-trans-test
   (:require [vm.manager :as mgr]))
 
-(defn- now [] (ec.core.time/monotonic-time :millisecond))
+(defn- now [] (ec.lang.time/monotonic-time :millisecond))
 
 (defn- contend
   "A holder keeps the lock 200 ms; a second requester asks 20 ms in. How long

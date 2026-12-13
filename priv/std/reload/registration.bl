@@ -9,7 +9,7 @@
  (loop [node node result [] left 255]
   (case (:op node)
    :enil result
-   :lit (when (and (ec.core.type/list? (:val node)) (<= (count (:val node)) left))
+   :lit (when (and (ec.lang.types/list? (:val node)) (<= (count (:val node)) left))
           (into result (mapv (fn [value] {:op :lit :val value :ann {}}) (:val node))))
    :cons (do (when (zero? left) (refuse! :registration-analysis-budget {}))
              (recur (:tail node) (conj result (:head node)) (dec left)))
@@ -81,13 +81,13 @@
                 (and (= :remote (:op next)) (= :Elixir.BeamLisp.Link (:mod next))
                      (= :defvar (:fun next)) (= 4 (count (:args next))))
                  (let [payload (nth (:args next) 2)]
-                  (when-not (and (= :lit (:op payload)) (ec.core.type/list? (:val payload)))
+                  (when-not (and (= :lit (:op payload)) (ec.lang.types/list? (:val payload)))
                    (refuse! :invalid-compiled-definition {}))
                   (let [entries (mapv (fn [entry]
-                                       (when-not (and (tuple? entry) (= 4 (ec.core.tuple/size entry))
+                                       (when-not (and (tuple? entry) (= 4 (ec.lang.collections.tuple/size entry))
                                                       (= :defn-clause (:op (elem entry 3))))
                                         (refuse! :invalid-compiled-definition {}))
-                                       (ec.core.tuple/replace-at-1 4 entry (walk (elem entry 3) (inc depth))))
+                                       (ec.lang.collections.tuple/replace-at-1 4 entry (walk (elem entry 3) (inc depth))))
                                       (:val payload))]
                    (assoc next :args (to-list (assoc (vec (:args next)) 2
                                                    (assoc payload :val (to-list entries)))))))
@@ -102,8 +102,8 @@
                   (refuse! :dynamic-executable-registration {:kind-of-declaration (:kind contract)}) next)
                 :else next)))))
             (vector? node) (mapv #(walk % (inc depth)) node)
-            (ec.core.type/list? node) (to-list (mapv #(walk % (inc depth)) node))
-            (tuple? node) (ec.core.tuple/from-list (to-list (mapv #(walk % (inc depth)) (ec.core.tuple/to-list node))))
+            (ec.lang.types/list? node) (to-list (mapv #(walk % (inc depth)) node))
+            (tuple? node) (ec.lang.collections.tuple/from-list (to-list (mapv #(walk % (inc depth)) (ec.lang.collections.tuple/to-list node))))
             :else node))]
    (let [result (walk expression 0)]
     {:expression result :registrations @registrations})))))

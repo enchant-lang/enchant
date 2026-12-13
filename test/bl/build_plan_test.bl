@@ -87,7 +87,7 @@
   ;; prelude is 13 waves deep with Σ|closure| ≈ 9·V.)
   (let [star (fn [n] (cons (node "root" "root" (vec (map str (range 1 n))) "hr")
                            (Enum/to_list (map (fn [i] (node (str i) (str i) [] (str "h" i))) (range 1 n)))))
-        t (fn [f] (let [a (ec.core.time/monotonic-time :microsecond)] (f) (- (ec.core.time/monotonic-time :microsecond) a)))
+        t (fn [f] (let [a (ec.lang.time/monotonic-time :microsecond)] (f) (- (ec.lang.time/monotonic-time :microsecond) a)))
         small (t (fn [] (bp/plan (star 400))))
         big (t (fn [] (bp/plan (star 4000))))]
     (is (< big (* 30 (max small 2000))) (str "400→" small "µs, 4000→" big "µs"))))

@@ -10,8 +10,8 @@
   (when (neg? (swap! (:work ctx) dec)) (throw {:refused :rank-work-limit}))
   (or (get @(:new ctx) id) (get @(:reads ctx) id)
       (let [n ((:fetch ctx) id)]
-       (when-not (and (map? n) (= id (:id n)) (ec.core.type/integer? (:size n)) (pos? (:size n))
-                      (ec.core.type/integer? (:height n)) (<= 1 (:height n) 64))
+       (when-not (and (map? n) (= id (:id n)) (ec.lang.types/integer? (:size n)) (pos? (:size n))
+                      (ec.lang.types/integer? (:height n)) (<= 1 (:height n) 64))
         (throw {:refused :rank-node-missing :id id}))
        (swap! (:reads ctx) assoc id n) n))))
 (defn size [ctx id] (if id (:size (node ctx id)) 0))

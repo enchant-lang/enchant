@@ -110,7 +110,7 @@
   Successful unconnected handles stay indexed; unknown outcomes stay held."
  [kind argument]
  (when-not (and (execution/owned?) (nil? (Process/get :datom.store-opening/producer))
-                (or (and (= kind :ets) (ec.core.type/atom? argument))
+                (or (and (= kind :ets) (ec.lang.types/atom? argument))
                     (and (= kind :fjall) (string? argument))))
   (fail :invalid-store-producer))
  (let [namespace (if (= kind :ets) "datom.store-ets" "datom.store-fjall")
@@ -124,7 +124,7 @@
    ;; This is an internal fixed SDK target, already byte/source/MD5 checked
    ;; above. Invoke it as native SDK code; Source cannot select this private
    ;; callable, and assert-producer! still checks the original opening ticket.
-   (let [store (ec.runtime.invoke/apply producer (list argument))]
+   (let [store (ec.lang.functions/apply producer (list argument))]
     (decide! (fn [cells]
      (let [row (get-in cells [:datom.conn/store-openings (:ticket opening)])]
       (when-not (and row (= :pending (:phase row))
@@ -142,7 +142,7 @@
  (let [rows (get cells :datom.conn/store-openings {})
        matches (filterv (fn [[_ row]] (= store (:store row))) rows)
        origins (set (map (fn [[_ row]] (:creator row)) matches))
-       path (when (ec.core.type/map? store) (maps/get :path store nil))]
+       path (when (ec.lang.types/map? store) (maps/get :path store nil))]
   ;; A second handle over the same path cannot launder an earlier unknown open
   ;; into new creator authority. Require its exact known returned raw value.
   (when (some (fn [[_ row]]
@@ -166,7 +166,7 @@
   read. This neither claims a Conn nor releases its opening guardian."
  [cells store creator owner path]
  (let [rows (get cells :datom.conn/store-openings {})
-       exact (filterv (fn [[_ row]] (ec.core.compare/= store (:store row))) rows)]
+       exact (filterv (fn [[_ row]] (ec.lang.compare/= store (:store row))) rows)]
   (when (some (fn [[_ row]] (some? (:queue-role row))) exact)
    (let [view (opening-view! cells store creator) matches (:matches view)
          entry (first exact) ticket (first entry) row (second entry) role (:queue-role row)]
@@ -174,7 +174,7 @@
     (when-not (and (= :returned (:phase row)) (= :fjall (:producer row))
                    (ec.runtime.process/ref? ticket) (= ticket (:ticket row))
                    (= owner (:owner row)) (= creator (:creator row))
-                   (ec.core.type/map? store) (string? path)
+                   (ec.lang.types/map? store) (string? path)
                    (= path (:path row)) (= path (maps/get :path store nil))
                    (= :native-queue-allocation (:kind role))
                    (= ticket (:opening-ticket role)) (= owner (:owner role))
@@ -218,7 +218,7 @@
  "Clear only exact returned raw ETS handles whose native table is already gone.
   No boolean/path/owner-death claim proves closure; borrowed live tables refuse."
  [store]
- (let [table (when (ec.core.type/map? store) (maps/get :table store nil))]
+ (let [table (when (ec.lang.types/map? store) (maps/get :table store nil))]
   (when-not (and table (= :undefined (ets/info table))) (fail :store-opening-still-live))
   (let [guardians (decide! (fn [cells]
     (let [rows (get cells :datom.conn/store-openings {})

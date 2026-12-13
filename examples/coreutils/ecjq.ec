@@ -1,10 +1,10 @@
 ;; examples/coreutils/ecjq.ec — Pure-Enchant + Loom JSON/EDN query & projection CLI.
-;; Built on `cheshire.core` (`ec.data.json/*`) + Loom rendering.
+;; Built on `cheshire.core` (`ec.data.codec.json/*`) + Loom rendering.
 ;; Install to ~/.local/bin/ecjq in one command:
 ;;   ec install --verify examples/coreutils/ecjq.ec
 (ns coreutils.ecjq
   (:require [cheshire.core :as json]
-            [ec.surface.targets :as tui]))
+            [ui.render.engine.surface.targets :as tui]))
 
 (defn query-json-str [json-s key-path]
   (let [data (json/parse-string json-s true)]

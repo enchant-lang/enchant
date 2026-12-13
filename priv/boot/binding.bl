@@ -9,10 +9,10 @@
  (throw (ex-info (str "Binding contract: " kind) (assoc data :kind kind))))
 
 (defn- fields! [value allowed required]
- (when-not (and (ec.core.type/map? value) (not (contains? value :__struct__))
+ (when-not (and (ec.lang.types/map? value) (not (contains? value :__struct__))
                 (every? #(contains? allowed %) (keys value))
                 (every? #(contains? value %) required))
-  (refuse! :binding-fields {:actual (when (ec.core.type/map? value) (keys value))
+  (refuse! :binding-fields {:actual (when (ec.lang.types/map? value) (keys value))
                             :allowed allowed :required required}))
  value)
 
@@ -20,39 +20,39 @@
  "Check an unqualified logical binding/namespace name and return its bytes.
   Archive admission and binding construction share this identity grammar."
  [value]
- (when-not (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value))
-                (= :symbol (elem value 0)) (ec.core.type/binary? (elem value 1))
+ (when-not (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value))
+                (= :symbol (elem value 0)) (ec.lang.types/binary? (elem value 1))
                 (<= 1 (ec.str/byte-size (elem value 1)) 512)
                 (not (String/contains? (elem value 1) "/")))
   (refuse! :binding-symbol {:value value}))
  (elem value 1))
 
 (defn- digest! [value]
- (when-not (and (ec.core.type/binary? value) (= 32 (ec.str/byte-size value)))
+ (when-not (and (ec.lang.types/binary? value) (= 32 (ec.str/byte-size value)))
   (refuse! :binding-digest {}))
  value)
 
 (defn- finite! [value maximum]
- (when-not (or (vector? value) (ec.core.type/list? value)) (refuse! :binding-collection {}))
+ (when-not (or (vector? value) (ec.lang.types/list? value)) (refuse! :binding-collection {}))
  (let [items (try (BeamLisp.CompilerData/eager_to_list value)
               (catch Elixir.ArgumentError _ (refuse! :binding-collection {})))]
-  (when (> (ec.core.seq/count items) maximum) (refuse! :binding-bound {:maximum maximum}))
+  (when (> (ec.lang.collections.seq/count items) maximum) (refuse! :binding-bound {:maximum maximum}))
   items))
 
 (defn- phase! [value]
- (when-not (and (ec.core.type/integer? value) (<= -4096 value 4096))
+ (when-not (and (ec.lang.types/integer? value) (<= -4096 value 4096))
   (refuse! :binding-phase {}))
  value)
 
 (defn- path! [value]
  (let [items (finite! value 64)]
-  (when-not (every? #(and (ec.core.type/integer? %) (<= 0 % 1073741823)) items)
+  (when-not (every? #(and (ec.lang.types/integer? %) (<= 0 % 1073741823)) items)
    (refuse! :binding-path {}))
   items))
 
 (defn- selection! [selection]
  (fields! selection #{:version :profile :target :sources} [:version :profile :target :sources])
- (when-not (ec.core.compare/= 1 (:version selection)) (refuse! :binding-version {}))
+ (when-not (ec.lang.compare/= 1 (:version selection)) (refuse! :binding-version {}))
  (check-name! (:profile selection)) (check-name! (:target selection))
  (let [sources (Enum/sort_by
                 (Enum/map (finite! (:sources selection) 4096)
@@ -60,8 +60,8 @@
                   (fields! source #{:namespace :digest :revision} [:namespace :digest])
                   (when (contains? source :revision)
                    (let [r (:revision source)]
-                    (when-not (and (ec.core.type/tuple? r) (= 2 (ec.core.tuple/size r))
-                                   (= :symbol (elem r 0)) (ec.core.type/binary? (elem r 1))
+                    (when-not (and (ec.lang.types/tuple? r) (= 2 (ec.lang.collections.tuple/size r))
+                                   (= :symbol (elem r 0)) (ec.lang.types/binary? (elem r 1))
                                    (<= 1 (ec.str/byte-size (elem r 1)) 512))
                      (refuse! :binding-revision {}))))
                   (check-name! (:namespace source)) (digest! (:digest source)) source))
@@ -122,7 +122,7 @@
   (refuse! :binding-declaration-kind {}))
  (when-not (contains? #{:public :private :local} (:visibility declaration))
   (refuse! :binding-visibility {}))
- (when-not (and (ec.core.type/integer? (:available-from declaration))
+ (when-not (and (ec.lang.types/integer? (:available-from declaration))
                 (<= 0 (:available-from declaration) 1073741823))
   (refuse! :binding-position {}))
  (let [d (assoc declaration :path (path! (:path declaration))
@@ -155,7 +155,7 @@
                   (fields! record #{:version :kind :world :owner :path :role :id}
                                   [:version :kind :world :owner :path :role :id])
                   (let [expected (scope-record key (owner! selected (:owner record)) (path! (:path record)) (:role record))]
-                   (when (or (not (ec.core.compare/= record expected)) (contains? out (:id record)))
+                   (when (or (not (ec.lang.compare/= record expected)) (contains? out (:id record)))
                     (refuse! :binding-scope-record {}))
                    (assoc out (:id record) record))))
        rows (Enum/sort_by
@@ -180,7 +180,7 @@
  (let [base (world (:selection value) (Map/values (:scopes value))
                    (Enum/map (:declarations value) #(dissoc % :id)))
        expected (Enum/reduce (finite! (:imports value) 256) base (fn [request w] (import-view w request)))]
-  (when-not (ec.core.compare/= expected value) (refuse! :binding-invalid-world {}))
+  (when-not (ec.lang.compare/= expected value) (refuse! :binding-invalid-world {}))
   value))
 
 (defn reference-id
@@ -209,7 +209,7 @@
        _ (when (or (empty? names) (not= names (Enum/uniq names)))
            (refuse! :binding-import-names {}))
        renames (if (nil? (:rename request)) {} (:rename request))
-       _ (when-not (and (ec.core.type/map? renames) (not (contains? renames :__struct__)) (<= (ec.core.map/size renames) 256))
+       _ (when-not (and (ec.lang.types/map? renames) (not (contains? renames :__struct__)) (<= (ec.lang.collections.map/size renames) 256))
            (refuse! :binding-import-rename {}))
        _ (Enum/each (Map/to_list renames)
            (fn [pair]
@@ -271,7 +271,7 @@
  (Enum/reduce (Map/to_list right) left
   (fn [pair out]
    (let [key (elem pair 0) value (elem pair 1)]
-    (when (and (contains? out key) (not (ec.core.compare/= (Map/get out key) value)))
+    (when (and (contains? out key) (not (ec.lang.compare/= (Map/get out key) value)))
      (refuse! :binding-identity-collision {}))
     (Map/put out key value)))))
 
@@ -363,11 +363,11 @@
  (when-not (= :binding-selection (:kind selection)) (refuse! :binding-context {}))
  (let [w (selected-world! (:worlds selection) (:world record))
        expected (scope-record (:key w) (owner! (:owners w) (:owner record)) (path! (:path record)) (:role record))]
-  (when-not (ec.core.compare/= record expected) (refuse! :binding-scope-record {}))
+  (when-not (ec.lang.compare/= record expected) (refuse! :binding-scope-record {}))
   (if-let [existing (Map/get (:scopes selection) (:id record))]
-   (if (ec.core.compare/= existing record) selection (refuse! :binding-identity-collision {}))
+   (if (ec.lang.compare/= existing record) selection (refuse! :binding-identity-collision {}))
    (do
-    (when (>= (ec.core.map/size (:scopes selection)) 65536) (refuse! :binding-bound {:maximum 65536}))
+    (when (>= (ec.lang.collections.map/size (:scopes selection)) 65536) (refuse! :binding-bound {:maximum 65536}))
     (assoc selection :scopes (Map/put (:scopes selection) (:id record) record)
                      :introduced-scopes (cons record (:introduced-scopes selection)) :state-key nil)))))
 
@@ -383,12 +383,12 @@
        coordinate (tuple origin (:namespace d) (:phase d) (:space d) (:path d))
        binding-coordinate (tuple origin (:namespace d) (:phase d) (:space d) (:name d) (:scopes d))]
   (if-let [existing (Map/get (:by-id selection) (:id d))]
-   (if (ec.core.compare/= existing entry) selection (refuse! :binding-identity-collision {}))
+   (if (ec.lang.compare/= existing entry) selection (refuse! :binding-identity-collision {}))
    (do
     (when (or (contains? (:coordinates selection) coordinate)
               (contains? (:binding-coordinates selection) binding-coordinate))
      (refuse! :binding-duplicate-declaration {}))
-    (when (or (>= (:entry-count selection) 131072) (>= (ec.core.map/size (:by-id selection)) 65536))
+    (when (or (>= (:entry-count selection) 131072) (>= (ec.lang.collections.map/size (:by-id selection)) 65536))
      (refuse! :binding-bound {:maximum 65536}))
     (assoc selection :by-id (Map/put (:by-id selection) (:id d) entry)
                      :index (insert-entries (:index selection) (list entry))
@@ -418,7 +418,7 @@
  (let [base (select (Map/values (:worlds value)) (:imports value))
        instanced (Enum/reduce (finite! (:instances value) 256) base
                     (fn [instance out]
-                     (when-not (and (ec.core.type/tuple? instance) (= 2 (ec.core.tuple/size instance)))
+                     (when-not (and (ec.lang.types/tuple? instance) (= 2 (ec.lang.collections.tuple/size instance)))
                       (refuse! :binding-instance {}))
                      (instantiate out (elem instance 0) (elem instance 1))))
        scoped (Enum/reduce (finite! (:introduced-scopes value) 65536) instanced
@@ -428,7 +428,7 @@
        expected (if (:state-key value) (freeze declared)
                     (assoc declared :introduced-scopes (:introduced-scopes value)
                                     :introduced-declarations (:introduced-declarations value)))]
-  (when-not (ec.core.compare/= expected value) (refuse! :binding-invalid-selection {})) value))
+  (when-not (ec.lang.compare/= expected value) (refuse! :binding-invalid-selection {})) value))
 
 (defn- subset? [left right]
  (every? #(Map/has_key? right %) left))
@@ -438,11 +438,11 @@
   position. Bucketed lookup uses scope containment, never a spelling fallback.
   Unavailable inner declarations do not silently select an outer binding."
  [world identifier phase position]
- (when-not (and (ec.core.compare/= 1 (:version world)) (contains? #{:binding-world :binding-selection} (:kind world))
+ (when-not (and (ec.lang.compare/= 1 (:version world)) (contains? #{:binding-world :binding-selection} (:kind world))
                 (syn/identifier? identifier))
   (refuse! :binding-context {}))
  (phase! phase)
- (when-not (and (ec.core.type/integer? position) (<= 0 position 1073741823))
+ (when-not (and (ec.lang.types/integer? position) (<= 0 position 1073741823))
   (refuse! :binding-position {}))
  (let [context (syn/context (:context identifier)) name (:value identifier) space (:space context)
        selected? (= :binding-selection (:kind world))
@@ -475,7 +475,7 @@
        ;; A greatest candidate must contain every applicable candidate's scopes.
        ;; Compare the union once instead of comparing all pairs of candidates.
        union (Enum/uniq (Enum/flat_map candidates (fn [d] (if (:view d) (get-in d [:view :scopes]) (:scopes d)))))
-       union-count (ec.core.seq/count union)
+       union-count (ec.lang.collections.seq/count union)
        greatest (Enum/filter candidates #(= (count (if (:view %) (get-in % [:view :scopes]) (:scopes %))) union-count))
        selected (when (= 1 (count greatest)) (first greatest))
        status (cond (empty? candidates) :unbound

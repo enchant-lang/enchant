@@ -8,7 +8,7 @@
               "priv/lib/scene/material.bl" "priv/lib/scene/atelier.bl" "priv/lib/live/hiccup.bl"])
 (defn command! [args]
   (let [result (System/cmd "python3" (to-list args) (list (tuple :stderr_to_stdout true)))]
-    (when (not= 0 (ec.core.tuple/element-at-1 2 result)) (scene/fail "Postcard graphics failed" {:diagnostic (ec.core.tuple/element-at-1 1 result)}))))
+    (when (not= 0 (ec.lang.collections.tuple/element-at-1 2 result)) (scene/fail "Postcard graphics failed" {:diagnostic (ec.lang.collections.tuple/element-at-1 1 result)}))))
 (let [args (clojure.io/current-command-line-args)
       out (Path/expand (or (first args) "/tmp/bl-postcard"))
       mode (second args) film? (= "film" mode) count (if film? 144 1)
@@ -24,7 +24,7 @@
       backend (System/cmd rsvg (list "--version"))
       identity {:sources (mapv (fn [[p bytes]] {:path p :sha256 (digest bytes)}) captured)
                 :fonts (mapv (fn [[p bytes]] {:path p :sha256 (digest bytes)}) font-bytes)
-                :config (merge postcard/defaults config) :backend (ec.core.tuple/element-at-1 1 backend)
+                :config (merge postcard/defaults config) :backend (ec.lang.collections.tuple/element-at-1 1 backend)
                 :frames count :fps [24 1] :quality "2x Lanczos / outlined Pango / paper tile v1"}
       revision (digest (interop/->json identity))
       final-dir (str out "/" revision) dir (str out "/.pending-" revision "-" (System/pid))]
@@ -47,7 +47,7 @@
     (File/rename! dir final-dir))
   (File/write! (str out "/manifest.json.tmp")
     (interop/->json {:revision revision :frames count :fps [24 1] :duration (/ count 24) :width 1080 :height 1080
-                    :backend (ec.core.tuple/element-at-1 1 backend) :seed 41 :quality (:quality identity)}))
+                    :backend (ec.lang.collections.tuple/element-at-1 1 backend) :seed 41 :quality (:quality identity)}))
   (File/rename! (str out "/manifest.json.tmp") (str out "/manifest.json"))
   (when film? (command! [(str final-dir "/sources/examples__scene-renderer__raster.py") "export" out
                        "--out" (str out "/living-postcard.mp4")]))

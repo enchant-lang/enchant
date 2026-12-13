@@ -2,11 +2,11 @@
 ;; Measures: ByteBuf vs str concat, ec.str/join, ec.io.fs/ls-stat, native sort-by, and Loom render-tui.
 (ns bench.master-vision
   (:require [clojure.string :as str]
-            [ec.surface.targets :as tui]
-            [ec.dev.cli :as cli]
-            [ec.dev.project.tasks :as tasks]))
+            [ui.render.engine.surface.targets :as tui]
+            [ec.dev.tools.cli :as cli]
+            [ec.dev.build.tasks :as tasks]))
 
-(defn now-ms [] (ec.core.time/monotonic :millisecond))
+(defn now-ms [] (ec.lang.time/monotonic :millisecond))
 
 (defn bench [label f]
   (let [t0 (now-ms)

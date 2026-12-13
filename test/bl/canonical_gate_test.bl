@@ -65,7 +65,7 @@
 
 (defn- sha256-hex [bytes]
   (String/downcase
-    (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 bytes)))))
+    (Base/encode16 (ec.lang.functions/apply :crypto :hash (list :sha256 bytes)))))
 
 (defn- term-manifest
   "The seed manifest as DATA, read the way the pre-`elixirc` stage reads it:
@@ -73,16 +73,16 @@
    is data, and the moment it stops being readable as data the stage has nothing
    to read before the runtime exists."
   [path]
-  (let [r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list path)))]
-    (when-not (= :ok (ec.core.tuple/element-at-1 1 r))
+  (let [r (ec.lang.functions/apply :file :consult (list (ec.data.bytes/to-list path)))]
+    (when-not (= :ok (ec.lang.collections.tuple/element-at-1 1 r))
       (throw (str "the manifest at " path " is not consultable: " (pr-str r))))
-    (ec.core.seq/first (ec.core.tuple/element-at-1 2 r))))
+    (ec.lang.collections.seq/first (ec.lang.collections.tuple/element-at-1 2 r))))
 
 (defn- exports [mod]
-  (ec.runtime.invoke/apply mod :module_info (list :exports)))
+  (ec.lang.functions/apply mod :module_info (list :exports)))
 
 (defn- exported? [es name]
-  (some? (some (fn [pair] (= name (ec.core.tuple/element-at-1 1 pair))) es)))
+  (some? (some (fn [pair] (= name (ec.lang.collections.tuple/element-at-1 1 pair))) es)))
 
 (defn- check! [opts]
   ;; Provenance inspection reads beam chunks; it never installs old code.
@@ -131,7 +131,7 @@
           (str "the selected SDK floor is current: " (pr-str (take 3 (:moved verdict)))))
       (is (empty? (:moved verdict)) "no namespace or host leaf has moved")
       (is (empty? (:unjudged verdict)) "every stamped shim was judged")
-      (is (ec.core.compare/> (:namespaces verdict) 0) "the floor names namespaces"))))
+      (is (ec.lang.compare/> (:namespaces verdict) 0) "the floor names namespaces"))))
 
 ; ── 2. canonical compiler ───────────────────────────────────────────────────
 
@@ -148,9 +148,9 @@
     (BeamLisp.Loader/ensure_loaded ns)
     (let [defs (BeamLisp.Env/ns_defs ns)
           entries (mapcat (fn [name] (get defs name)) (keys defs))
-          legacy (vec (filter (fn [e] (not= :"defn-clause" (get (ec.core.tuple/element-at-1 4 e) :op)))
+          legacy (vec (filter (fn [e] (not= :"defn-clause" (get (ec.lang.collections.tuple/element-at-1 4 e) :op)))
                               entries))]
-      (is (ec.core.compare/> (count entries) 0) (str ns " has interned definitions"))
+      (is (ec.lang.compare/> (count entries) 0) (str ns " has interned definitions"))
       (is (empty? legacy)
           (str ns " stores only canonical :defn-clause definitions; found "
                (pr-str (take 3 legacy))))))

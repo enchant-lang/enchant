@@ -17,7 +17,7 @@
   (is (nil? (code/snapshot "local_fixture"))))
 (deftest independent-health-does-not-need-a-sink
   (is (= 1 (:version (health/sample))))
-  (is (ec.core.type/integer? (:sampled-at (health/sample)))))
+  (is (ec.lang.types/integer? (:sampled-at (health/sample)))))
 
 (deftest blocked-writer-has-independent-private-health
   (let [path (str (System/tmp_dir) "/diagnostic-health-" (d/new-id))
@@ -33,7 +33,7 @@
         (is (= 1 (get value "capacity")))
         (is (= 1 (get value "pending")))
         (is (= 1 (get value "dropped")))
-        (is (= 0 (ec.core.number/bit-and (:mode (File/stat! path)) 63)))
+        (is (= 0 (ec.lang.numbers/bit-and (:mode (File/stat! path)) 63)))
         (is (<= (:size (File/stat! path)) 4096))
         (is (some? (get-in value ["identity" "diagnostics/boot-id"]))))
       (delivery/close! channel 0)
@@ -52,7 +52,7 @@
     (let [supervisor (health/start! path)]
       (try
         (is (ec.runtime.process/process? supervisor))
-        (let [children (fn [] (ec.runtime.invoke/apply :"Elixir.Supervisor" :which_children (list supervisor)))
+        (let [children (fn [] (ec.lang.functions/apply :"Elixir.Supervisor" :which_children (list supervisor)))
               original (elem (first (children)) 1)]
           (ec.runtime.process/exit original :kill)
           (loop [left 100]

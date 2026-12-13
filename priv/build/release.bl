@@ -44,7 +44,7 @@
   [x]
   (cond
     (string? x) x
-    (ec.core.type/list? x) (ec.data.bytes/from-iolist x)
+    (ec.lang.types/list? x) (ec.data.bytes/from-iolist x)
     :else (str x)))
 
 (defn spec-of
@@ -59,7 +59,7 @@
    path that is never booted behaves exactly as before."
   [app key]
   (or (Application/spec app key)
-      (do (ec.runtime.invoke/apply :application :load (list app))
+      (do (ec.lang.functions/apply :application :load (list app))
           (Application/spec app key))))
 
 (defn- vsn-of
@@ -80,9 +80,9 @@
    `:code.lib_dir(:sasl)` answers `{:error, :bad_name}` — so it is resolved from
    the ERTS root's own `lib/`, which is where `ensure-systools!` looks too."
   [app]
-  (let [on-path (ec.runtime.invoke/apply :code :lib_dir (list app))]
+  (let [on-path (ec.lang.functions/apply :code :lib_dir (list app))]
     (cond
-      (ec.core.type/list? on-path)
+      (ec.lang.types/list? on-path)
       (let [dir (text on-path)]
         {:app app :vsn (text (vsn-of app dir)) :dir dir})
 
@@ -98,7 +98,7 @@
   "The ERTS install root — `<root>/erts-<vsn>` lives under it, and so does the
    `lib/` a tool app is resolved from."
   []
-  (text (ec.runtime.invoke/apply :code :root_dir (list))))
+  (text (ec.lang.functions/apply :code :root_dir (list))))
 
 (defn app-closure
   "Every application the root app needs, transitively, in `:applications`
@@ -129,7 +129,7 @@
          base {:name (text root)
                :vsn (text (or (Application/spec root :vsn) "0.1.0"))
                :erts {:vsn erts-vsn
-                      :dir (text (ec.runtime.invoke/apply :code :root_dir (list)))}
+                      :dir (text (ec.lang.functions/apply :code :root_dir (list)))}
                :apps apps}]
      (if (some? (:optional opts))
        (assoc base :optional (:optional opts))
@@ -185,13 +185,13 @@
    The app list must be a REAL list: a lazy seq would print as a closure and
    `systools` would reject the file."
   [v name permanent]
-  (ec.core.tuple/from-list
+  (ec.lang.collections.tuple/from-list
     (list :release
-          (ec.core.tuple/from-list (list (String/to_charlist name)
+          (ec.lang.collections.tuple/from-list (list (String/to_charlist name)
                                       (String/to_charlist (:vsn v))))
-          (ec.core.tuple/from-list (list :erts (String/to_charlist (:vsn (:erts v)))))
+          (ec.lang.collections.tuple/from-list (list :erts (String/to_charlist (:vsn (:erts v)))))
           (Enum/to_list (map (fn [a]
-                               (ec.core.tuple/from-list
+                               (ec.lang.collections.tuple/from-list
                                  (list (:app a) (String/to_charlist (:vsn a))
                                        (if (contains? permanent (:app a)) :permanent :none))))
                              (:apps v))))))
@@ -214,7 +214,7 @@
    it."
   [v name permanent]
   (ec.data.bytes/from-iolist
-    (ec.runtime.invoke/apply :io_lib :format (list "~p.~n" (list (rel-term v name permanent))))))
+    (ec.lang.functions/apply :io_lib :format (list "~p.~n" (list (rel-term v name permanent))))))
 
 (defn rel-file
   "The `.rel` path: `releases/<vsn>/<name>.rel` under the tree."
@@ -265,7 +265,7 @@
   (let [dest (Path/join lib-dir (str (str (:app app)) "-" (:vsn app)))]
     (File/mkdir_p! dest)
     (File/cp_r! (Path/join (:dir app) "ebin") (Path/join dest "ebin")
-                (list (ec.core.tuple/from-list (list :dereference_symlinks true))))
+                (list (ec.lang.collections.tuple/from-list (list :dereference_symlinks true))))
     ; `dereference_symlinks: true` is not fastidiousness: Mix makes
     ; `_build/<env>/lib/<app>/priv` a RELATIVE SYMLINK (`../../../../priv`), so a
     ; release copied with links intact ships a priv pointing at nothing — the
@@ -274,7 +274,7 @@
     ; very directory this function had just written.
     (when (File/exists? (Path/join (:dir app) "priv"))
       (File/cp_r! (Path/join (:dir app) "priv") (Path/join dest "priv")
-                  (list (ec.core.tuple/from-list (list :dereference_symlinks true))))
+                  (list (ec.lang.collections.tuple/from-list (list :dereference_symlinks true))))
       (when (File/exists? (Path/join dest "priv/.spell"))
         (File/rm_rf! (Path/join dest "priv/.spell"))))
     dest))
@@ -296,19 +296,19 @@
         paths (cons (String/to_charlist rel-dir)
                 (Enum/map (Path/wildcard (Path/join lib-dir "*/ebin"))
                   (fn [path] (String/to_charlist path))))
-        r (ec.runtime.invoke/apply :systools :make_script
+        r (ec.lang.functions/apply :systools :make_script
                         (list (String/to_charlist name)
-                              (list (ec.core.tuple/from-list
+                              (list (ec.lang.collections.tuple/from-list
                                       (list :path paths))
-                                    (ec.core.tuple/from-list (list :outdir (String/to_charlist rel-dir)))
+                                    (ec.lang.collections.tuple/from-list (list :outdir (String/to_charlist rel-dir)))
                                     :silent)))]
-    (if (= :error (ec.core.tuple/element-at-1 1 r))
-      {:ok? false :reason (pr-str (ec.core.tuple/element-at-1 3 r))}
+    (if (= :error (ec.lang.collections.tuple/element-at-1 1 r))
+      {:ok? false :reason (pr-str (ec.lang.collections.tuple/element-at-1 3 r))}
       (do
         (File/write! script (String/replace (File/read! script) "$ROOT/lib" "$RELEASE_LIB"))
-        (let [boot (ec.runtime.invoke/apply :systools :script2boot (list (String/to_charlist (Path/join rel-dir name))))]
+        (let [boot (ec.lang.functions/apply :systools :script2boot (list (String/to_charlist (Path/join rel-dir name))))]
           {:ok? (= :ok boot)
-           :warnings (count (ec.core.tuple/element-at-1 3 r))
+           :warnings (count (ec.lang.collections.tuple/element-at-1 3 r))
            :reason (if (= :ok boot) nil (pr-str boot))})))))
 
 (defn- write-templates!
@@ -341,7 +341,7 @@
   "The HOST install's `bin`: the `elixir` app lives at `lib/elixir`, so its
    wrappers are two levels up."
   []
-  (Path/expand (Path/join (Path/join (text (ec.runtime.invoke/apply :code :lib_dir (list :elixir))) "../..") "bin")))
+  (Path/expand (Path/join (Path/join (text (ec.lang.functions/apply :code :lib_dir (list :elixir))) "../..") "bin")))
 
 (defn- elixir-cli-src
   "The directory holding the `elixir`/`iex` wrappers for the new release.
@@ -453,7 +453,7 @@
     (cond
       (File/exists? ours) (String/trim (File/read! ours))
       :else (try
-              (Base/encode16 (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 32)))
+              (Base/encode16 (ec.lang.functions/apply :crypto :strong_rand_bytes (list 32)))
               (catch _ "bl-local-cookie")))))
 
 (defn- ensure-systools!
@@ -562,7 +562,7 @@
     (File/mkdir_p! (Path/dirname stem))
     (File/write! (str stem ".script")
       (String/replace (File/read! clean) "$RELEASE_LIB" "$ROOT/lib"))
-    (let [result (ec.runtime.invoke/apply :systools :script2boot (list (String/to_charlist stem)))]
+    (let [result (ec.lang.functions/apply :systools :script2boot (list (String/to_charlist stem)))]
       {:ok? (= :ok result) :reason (when (not= :ok result) (pr-str result))})))
 
 (defn- assemble-tree

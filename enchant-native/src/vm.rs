@@ -230,9 +230,9 @@ impl<'a> FnCompiler<'a> {
                     self.emit_expr(*a, base + i as u16);
                 }
                 let bid = match (m, f) {
-                    ("ec.core.seq", "first") => Some(BUILTIN_HD),
-                    ("ec.core.seq", "rest") => Some(BUILTIN_TL),
-                    ("ec.core.number", "rem") => Some(BUILTIN_REM),
+                    ("ec.lang.collections.seq", "first") => Some(BUILTIN_HD),
+                    ("ec.lang.collections.seq", "rest") => Some(BUILTIN_TL),
+                    ("ec.lang.numbers", "rem") => Some(BUILTIN_REM),
                     _ => None,
                 };
                 if let Some(b) = bid {

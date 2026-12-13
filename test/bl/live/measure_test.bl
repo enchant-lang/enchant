@@ -73,8 +73,8 @@
   (diag/with-options {:sink nil}
    (is (nil? (measure/navigation-arrival))))
   (diag/with-options {:sink (fn [event] (swap! records conj event)) :min-level :info}
-   (is (ec.core.type/integer? (measure/navigation-arrival)))
-   (let [arrival (- (ec.core.time/monotonic-time :microsecond) 1000)]
+   (is (ec.lang.types/integer? (measure/navigation-arrival)))
+   (let [arrival (- (ec.lang.time/monotonic-time :microsecond) 1000)]
     (is (= :caught (try (measure/with-arrival-fn arrival
                           (fn [] (measure/navigation (throw :fixture))))
                        (catch _ :caught))))

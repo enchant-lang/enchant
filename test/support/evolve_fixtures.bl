@@ -57,11 +57,11 @@
      (finally (when (and @pid (Process/alive? @pid)) (GenServer/stop @pid))))))))
 
 (defn with-counter [callback action]
- (when-not (= :external (elem (ec.runtime.invoke/function-info callback :type) 1))
+ (when-not (= :external (elem (ec.lang.functions/function-info callback :type) 1))
   (throw (ex-info "Named admitted Source callback required" {})))
- (let [mfa (tuple (elem (ec.runtime.invoke/function-info callback :module) 1)
-                  (elem (ec.runtime.invoke/function-info callback :name) 1)
-                  (elem (ec.runtime.invoke/function-info callback :arity) 1))]
+ (let [mfa (tuple (elem (ec.lang.functions/function-info callback :module) 1)
+                  (elem (ec.lang.functions/function-info callback :name) 1)
+                  (elem (ec.lang.functions/function-info callback :arity) 1))]
   (try
    (when-not (= 1 (erlang/trace_pattern mfa true (list :call_count)))
     (throw (ex-info "Native call counter unavailable" {:mfa mfa})))

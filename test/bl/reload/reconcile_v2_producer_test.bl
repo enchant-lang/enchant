@@ -39,8 +39,8 @@
    (is (= 3 (count (:callback-constructors actual))))
    (is (= [0 1 1] (sort (map #(count (:capture-kinds %)) (vals (:callback-constructors actual))))))
    (is (= [[:connection] [:data] []] (sort-by pr-str (map :capture-kinds (vals (:callback-constructors actual))))))
-   (is (ec.core.type/fn? (get (:callables graph) (:instance actual)) 2))
-   (is (ec.core.type/fn? (get (:callables graph) (:reifier actual)) 4))
+   (is (ec.lang.types/fn? (get (:callables graph) (:instance actual)) 2))
+   (is (ec.lang.types/fn? (get (:callables graph) (:reifier actual)) 4))
    (finally (g/retire! graph)))))
 (deftest real-emitted-callback-references-are-in-the-exact-native-graph
  (let [graph (graph :proved nil) actual (recipe graph)]
@@ -48,7 +48,7 @@
    (doseq [[_ spec] (:callback-constructors actual)]
     (let [callable (get (:callables graph) (:reference spec))
           arity (+ (:arity spec) (count (:capture-kinds spec)))]
-     (is (ec.core.type/fn? callable arity))
+     (is (ec.lang.types/fn? callable arity))
      (is (every? (set (:modules graph)) (BeamLisp.Env/callback_modules callable)))))
    (is (= false (snapshot/consumer-enabled?)))
    (is (= :native-boundary-unaccepted

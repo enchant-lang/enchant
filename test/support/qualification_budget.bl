@@ -3,7 +3,7 @@
 (ns test.support.qualification-budget)
 
 (defn usage []
- (ec.runtime.invoke/apply :persistent_term :get (list :bl_sealed_generation_budget {})))
+ (ec.lang.functions/apply :persistent_term :get (list :bl_sealed_generation_budget {})))
 
 (defn handover-reason []
  ;; Retiring graphs does not replenish node-lifetime atoms or compact native

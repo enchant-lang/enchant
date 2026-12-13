@@ -27,8 +27,8 @@
   decoding refuses new atoms; the receiving contract/schema must exist first."
  ([bytes] (decode! bytes {}))
  ([bytes options]
-  (when-not (and (ec.core.type/binary? bytes) (map? options)
-                 (ec.core.type/integer? (:max-bytes options 1048576))
+  (when-not (and (ec.lang.types/binary? bytes) (map? options)
+                 (ec.lang.types/integer? (:max-bytes options 1048576))
                  (<= 1 (:max-bytes options 1048576) 1048576)
                  (<= (ec.str/byte-size bytes) (:max-bytes options 1048576)))
    (throw (ex-info "First-order wire exceeds its byte budget" {:kind :data/wire-too-large})))

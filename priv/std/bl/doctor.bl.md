@@ -252,7 +252,7 @@ verdict is `Bootstrap/key_matches?/1` rather than a second copy of the rule.
    question about a module that may not be there cannot require it to be there."
   []
   (Enum/any? (Application/started_applications)
-             (fn [t] (= :mix (ec.core.tuple/element-at-1 1 t)))))
+             (fn [t] (= :mix (ec.lang.collections.tuple/element-at-1 1 t)))))
 
 (defn- residue
   "What is left of Mix in this tree, as named pieces. A directory is named with

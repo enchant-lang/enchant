@@ -89,10 +89,10 @@
      :by-name (into {} (map (fn [x] [(:name x) x]) results))}))
 
 (defn- consult! [path]
-  (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list path))))
+  (ec.lang.functions/apply :file :consult (list (ec.data.bytes/to-list path))))
 
 (defn- prop [props k]
-  (ec.runtime.invoke/apply :proplists :get_value (list k props)))
+  (ec.lang.functions/apply :proplists :get_value (list k props)))
 
 (defn- has?
   "Whether `coll` holds `x` — collection membership, where `includes?` is
@@ -103,11 +103,11 @@
 ; The `.app` a compile wrote, opened as an Erlang term: `{:application, app, props}`.
 (defn- consulted-app [path]
   (let [r (consult! path)
-        term (first (ec.core.tuple/element-at-1 2 r))]
-    {:ok? (= :ok (ec.core.tuple/element-at-1 1 r))
-     :term (ec.core.tuple/element-at-1 1 term)
-     :app (ec.core.tuple/element-at-1 2 term)
-     :props (ec.core.tuple/element-at-1 3 term)}))
+        term (first (ec.lang.collections.tuple/element-at-1 2 r))]
+    {:ok? (= :ok (ec.lang.collections.tuple/element-at-1 1 r))
+     :term (ec.lang.collections.tuple/element-at-1 1 term)
+     :app (ec.lang.collections.tuple/element-at-1 2 term)
+     :props (ec.lang.collections.tuple/element-at-1 3 term)}))
 
 (defn- ebin-path [name vsn d]
   (Path/join (Path/join cache "beam_lisp/ebin")

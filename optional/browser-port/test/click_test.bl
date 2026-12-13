@@ -1,7 +1,7 @@
 (ns browser.click-test (:require [browser.page :as page]))
 
 (deftest clicks-land-on-visible-inline-fragments-and-refuse-covered-targets
-  (let [root (str "/tmp/bl-native-click-" (ec.core.time/system-time :millisecond))
+  (let [root (str "/tmp/bl-native-click-" (ec.lang.time/system-time :millisecond))
         p (page/open! {:width 800 :height 600
                        :launch {"profile" (str root "/profile") "runtime" (str root "/runtime")
                                 "chromium" (System/get_env "CHROMIUM") "compositor" (System/get_env "SWAY")

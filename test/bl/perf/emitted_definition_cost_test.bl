@@ -12,9 +12,9 @@
 
 (defn- best-ms [f]
  (Enum/min (Enum/map (range 5)
-  (fn [_] (let [t (ec.core.time/monotonic-time :microsecond)]
+  (fn [_] (let [t (ec.lang.time/monotonic-time :microsecond)]
            (f)
-           (/ (- (ec.core.time/monotonic-time :microsecond) t) 1000.0))))))
+           (/ (- (ec.lang.time/monotonic-time :microsecond) t) 1000.0))))))
 
 (deftest republishing-cli-definitions
  (Enum/each namespaces (fn [ns] (BeamLisp.Loader/ensure_loaded ns)))

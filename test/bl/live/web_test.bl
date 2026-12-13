@@ -22,19 +22,19 @@
 
 (ns live.web.test)
 
-(def ^:private Adapter (ec.data.convert/string-to-atom "Elixir.BeamLisp.WebSocket"))
+(def ^:private Adapter (ec.data.codec/string-to-atom "Elixir.BeamLisp.WebSocket"))
 (def ^:private shim :Elixir.BeamLisp.Ns.Host.WebSocket)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- host-source [] (Path/join (BeamLisp/cwd) "priv/host/web_socket.bl"))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_live_ws_" (ec.runtime.system/unique-id (list :positive))))
 
-(defn- wrap [handlers state] (ec.runtime.invoke/apply Adapter :wrap (list handlers state)))
-(defn- init [w] (ec.runtime.invoke/apply Adapter :init (list w)))
-(defn- handle-in [frame w] (ec.runtime.invoke/apply Adapter :handle_in (list frame w)))
+(defn- wrap [handlers state] (ec.lang.functions/apply Adapter :wrap (list handlers state)))
+(defn- init [w] (ec.lang.functions/apply Adapter :init (list w)))
+(defn- handle-in [frame w] (ec.lang.functions/apply Adapter :handle_in (list frame w)))
 
 (defn- drop! [mod] (do (code/purge mod) (code/delete mod) :ok))
 
@@ -65,13 +65,13 @@
                               (BeamLisp.Env/link ns name)))))))
 
 (defn- restore-ns! [ns snap]
-  (doseq [e (ec.core.tuple/element-at-1 2 snap)]
-    (let [name (ec.core.tuple/element-at-1 1 e)
-          value (ec.core.tuple/element-at-1 2 e)
-          link (ec.core.tuple/element-at-1 3 e)]
+  (doseq [e (ec.lang.collections.tuple/element-at-1 2 snap)]
+    (let [name (ec.lang.collections.tuple/element-at-1 1 e)
+          value (ec.lang.collections.tuple/element-at-1 2 e)
+          link (ec.lang.collections.tuple/element-at-1 3 e)]
       (BeamLisp.Env/intern ns name value)
       (if (nil? link) :ok (BeamLisp.Env/put_link ns name link))))
-  (BeamLisp.Env/put_ns_defs ns (ec.core.tuple/element-at-1 1 snap))
+  (BeamLisp.Env/put_ns_defs ns (ec.lang.collections.tuple/element-at-1 1 snap))
   :ok)
 
 (defn- with-pinned-adapter
@@ -82,8 +82,8 @@
    and restored whatever `f` does."
   [f]
   (let [dir (tmp-dir)
-        orig-path (ec.runtime.invoke/apply :code :which (list Adapter))
-        orig-bin (if (ec.core.type/list? orig-path)
+        orig-path (ec.lang.functions/apply :code :which (list Adapter))
+        orig-bin (if (ec.lang.types/list? orig-path)
                    (File/read! (ec.data.bytes/from-iolist orig-path))
                    nil)
         res (BeamLisp.AOT/compile_host_file (host-source)
@@ -104,8 +104,8 @@
 
 ;; a text frame as WebSock delivers it: {payload, [opcode: :text]}
 (defn- text-frame [s]
-  (ec.core.tuple/from-list
-    (list s (list (ec.core.tuple/from-list (list :opcode :text))))))
+  (ec.lang.collections.tuple/from-list
+    (list s (list (ec.lang.collections.tuple/from-list (list :opcode :text))))))
 
 ;; ── init returns a push ──────────────────────────────────────────────
 
@@ -116,22 +116,22 @@
             w (wrap handlers nil)
             r (init w)]
         ; {:push, [{:text, "hi"}], wrap}
-        (is (= :push (ec.core.tuple/element-at-1 1 r)))
-        (is (= (ec.core.tuple/from-list (list :text "hi"))
-               (first (ec.core.tuple/element-at-1 2 r)))))
+        (is (= :push (ec.lang.collections.tuple/element-at-1 1 r)))
+        (is (= (ec.lang.collections.tuple/from-list (list :text "hi"))
+               (first (ec.lang.collections.tuple/element-at-1 2 r)))))
 
       ; TWO messages take the `Enum/map` lane — the mapper that must be a CALL on
       ; this module, never a `host.web-socket` var lookup.
       (let [handlers {:init (fn [s] [:push [[:text "a"] [:ping "p"]] s])}
             r (init (wrap handlers nil))]
-        (is (= :push (ec.core.tuple/element-at-1 1 r)))
-        (is (= (list (ec.core.tuple/from-list (list :text "a"))
-                     (ec.core.tuple/from-list (list :ping "p")))
-               (ec.core.tuple/element-at-1 2 r))))
+        (is (= :push (ec.lang.collections.tuple/element-at-1 1 r)))
+        (is (= (list (ec.lang.collections.tuple/from-list (list :text "a"))
+                     (ec.lang.collections.tuple/from-list (list :ping "p")))
+               (ec.lang.collections.tuple/element-at-1 2 r))))
 
       ; ... and the adapter stands ALONE: no shim module, no namespace vars.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
-      (is (= 0 (ec.core.map/size (BeamLisp.Env/ns_defs "host.web-socket")))))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list shim))))
+      (is (= 0 (ec.lang.collections.map/size (BeamLisp.Env/ns_defs "host.web-socket")))))))
 
 ;; ── handle-in (hyphenated key!) echoes ───────────────────────────────
 
@@ -143,16 +143,16 @@
                                    [:push [[:text (str "echo:" (nth frame 1))]] s])}
             w (wrap handlers nil)
             r (handle-in (text-frame "yo") w)]
-        (is (= :push (ec.core.tuple/element-at-1 1 r)))
-        (is (= (ec.core.tuple/from-list (list :text "echo:yo"))
-               (first (ec.core.tuple/element-at-1 2 r)))))
+        (is (= :push (ec.lang.collections.tuple/element-at-1 1 r)))
+        (is (= (ec.lang.collections.tuple/from-list (list :text "echo:yo"))
+               (first (ec.lang.collections.tuple/element-at-1 2 r)))))
 
       ; two outbound messages — the map lane again, this time through handle_in
       (let [handlers {:handle-in (fn [frame s] [:push [[:text "one"] [:text "two"]] s])}
             r (handle-in (text-frame "x") (wrap handlers nil))]
-        (is (= 2 (ec.core.seq/count (ec.core.tuple/element-at-1 2 r))))
-        (is (= (ec.core.tuple/from-list (list :text "one"))
-               (first (ec.core.tuple/element-at-1 2 r))))))))
+        (is (= 2 (ec.lang.collections.seq/count (ec.lang.collections.tuple/element-at-1 2 r))))
+        (is (= (ec.lang.collections.tuple/from-list (list :text "one"))
+               (first (ec.lang.collections.tuple/element-at-1 2 r))))))))
 
 ;; ── :ok return keeps the connection, updates state ───────────────────
 
@@ -162,9 +162,9 @@
       (let [handlers {:handle-in (fn [frame s] [:ok (+ s 1)])}
             w (wrap handlers 0)
             r (handle-in (text-frame "x") w)]
-        (is (= :ok (ec.core.tuple/element-at-1 1 r)))
+        (is (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
         ; the wrap's :state field advanced to 1
-        (is (= 1 (ec.core.map/lookup :state (ec.core.tuple/element-at-1 2 r))))))))
+        (is (= 1 (ec.lang.collections.map/lookup :state (ec.lang.collections.tuple/element-at-1 2 r))))))))
 
 ;; ── a missing optional callback is a no-op (stays connected) ─────────
 
@@ -173,8 +173,8 @@
     (fn []
       (let [w (wrap {} 42)
             r (handle-in (text-frame "anything") w)]
-        (is (= :ok (ec.core.tuple/element-at-1 1 r)))
-        (is (= 42 (ec.core.map/lookup :state (ec.core.tuple/element-at-1 2 r)))))
+        (is (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+        (is (= 42 (ec.lang.collections.map/lookup :state (ec.lang.collections.tuple/element-at-1 2 r)))))
 
       ; and a state that is not the wrap is refused at the exact atom too
       (is (= :Elixir.FunctionClauseError
@@ -190,5 +190,5 @@
     ; removal were not undone, the namespace would be EMPTY here and a later
     ; file in the same image would find the adapter's helpers dangling.
     (with-pinned-adapter (fn [] :ok))
-    (is (ec.core.compare/> (ec.core.map/size (BeamLisp.Env/ns_defs "host.web-socket")) 0))
-    (is (= :value (ec.core.tuple/element-at-1 1 (fetch-var "host.web-socket" "normalize-msg"))))))
+    (is (ec.lang.compare/> (ec.lang.collections.map/size (BeamLisp.Env/ns_defs "host.web-socket")) 0))
+    (is (= :value (ec.lang.collections.tuple/element-at-1 1 (fetch-var "host.web-socket" "normalize-msg"))))))

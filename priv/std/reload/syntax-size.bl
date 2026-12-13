@@ -11,8 +11,8 @@
 
 (defn- data-size [value budget depth]
  (when (or (> depth 64) (neg? (swap! budget dec))) (refuse!))
- (let [children (cond (tuple? value) (ec.core.tuple/to-list value)
-                      (or (ec.core.type/list? value) (vector? value)) value
+ (let [children (cond (tuple? value) (ec.lang.collections.tuple/to-list value)
+                      (or (ec.lang.types/list? value) (vector? value)) value
                       (set? value) (BeamLisp.Set/to_list value)
                       (map? value) (mapcat (fn [[k v]] (list k v)) value) :else [])]
   (reduce (fn [size child]

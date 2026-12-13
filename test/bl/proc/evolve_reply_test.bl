@@ -29,25 +29,25 @@
          publisher (atom nil)]
     (try
      (is (= :prepared (:status prepared)))
-     (ec.runtime.invoke/apply :sys :suspend (list p))
+     (ec.lang.functions/apply :sys :suspend (list p))
      (reset! publisher (spawn-monitor #(ec.runtime.process/send parent [:published
                         (g/with! fresh (fn [] (ev/commit-upgrade! p (:ticket prepared))))])))
      ;; Observe the genuine public wrapper's opaque control in the paused
      ;; mailbox, then queue old work behind it. No test creates native grants.
      (let [queued (loop [left 1000]
                     (let [messages (elem (Process/info p :messages) 1)]
-                     (if (some #(and (tuple? %) (= 3 (ec.core.tuple/size %))
+                     (if (some #(and (tuple? %) (= 3 (ec.lang.collections.tuple/size %))
                                      (= :"$gen_call" (elem % 0))
                                      (= :proc.evolve/automatic-commit (first (elem % 2)))) messages) true
                       (if (pos? left) (do (Process/sleep 1) (recur (dec left))) false))))]
       (is queued))
      (ec.runtime.process/send p (tuple :"$gen_call" (tuple parent request) [:proc.evolve/request 1 6]))
-     (ec.runtime.invoke/apply :sys :resume (list p))
+     (ec.lang.functions/apply :sys :resume (list p))
      (is (= :applied (:status (receive [:published r] r (after 5000 nil)))))
      (is (= 6 (receive [tag r] :when (= tag request) r (after 5000 nil))))
      (is (= p (:pid (ev/status p))))
      (finally
-      (try (ec.runtime.invoke/apply :sys :resume (list p)) (catch _ nil))
+      (try (ec.lang.functions/apply :sys :resume (list p)) (catch _ nil))
       (ec.runtime.process/unalias request)
       (when @publisher
        (let [[pid monitor] @publisher]

@@ -23,7 +23,7 @@
 (defn- validate! [{:keys [stream position id command input] :as entry}]
  (when-not (and (map? entry) (= #{:stream :position :id :command :input} (set (keys entry)))
                 (identifier? stream) (identifier? id) (identifier? command)
-                (ec.core.type/integer? position) (<= 1 position 9223372036854775807) (map? input))
+                (ec.lang.types/integer? position) (<= 1 position 9223372036854775807) (map? input))
   (refuse :invalid-entry)))
 
 (defn- lookup [db attribute value]
@@ -40,7 +40,7 @@
   The caller obtains that floor from the authoritative log. Poll catch-up
   outside the Datom writer turn."
  [connection stream required]
- (when-not (and (identifier? stream) (ec.core.type/integer? required) (<= 0 required 9223372036854775807))
+ (when-not (and (identifier? stream) (ec.lang.types/integer? required) (<= 0 required 9223372036854775807))
   (refuse :invalid-position))
  (let [db (d/db connection)]
   (when (< (position db stream) required) (refuse :replica-behind))

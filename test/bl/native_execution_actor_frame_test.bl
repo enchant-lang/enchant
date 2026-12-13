@@ -4,7 +4,7 @@
 (defn- graph [notify]
  (try (generation/prepare!
   {:application-id "native-actor-frame" :stable-namespaces #{"reload.execution"}
-   :native-modules #{(String/replace_prefix (Atom/to_string (elem (ec.runtime.invoke/function-info notify :module) 1)) "Elixir." "")}
+   :native-modules #{(String/replace_prefix (Atom/to_string (elem (ec.lang.functions/function-info notify :module) 1)) "Elixir." "")}
    :sources {"actor.frame"
     (str "(ns actor.frame (:require [reload.execution :as execution])) "
      "(defserver owner "

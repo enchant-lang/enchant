@@ -6,14 +6,14 @@
 (defn registry-cell? [[key cell]]
  (and (not (contains? #{:datom.conn/guard-admissions :datom.conn/store-openings
                        :datom.conn/migration-policies} key))
-      (ec.core.type/map? cell) (:basis cell) (:writer cell)))
+      (ec.lang.types/map? cell) (:basis cell) (:writer cell)))
 (defn canonical-schema [value]
  (data/check! value {:max-nodes 65536 :max-depth 64 :max-bytes 1048576})
- (when-not (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value))
-                (<= (ec.core.map/size value) 512)) (fail :migration-schema-budget))
+ (when-not (and (ec.lang.types/map? value) (not (ec.lang.collections.map/has-key? :__struct__ value))
+                (<= (ec.lang.collections.map/size value) 512)) (fail :migration-schema-budget))
  (into {} (map (fn [[ident definition]]
-  (when-not (and (keyword? ident) (ec.core.type/map? definition)
-                 (not (ec.core.map/has-key? :__struct__ definition))
+  (when-not (and (keyword? ident) (ec.lang.types/map? definition)
+                 (not (ec.lang.collections.map/has-key? :__struct__ definition))
                  (= ident (:db/ident definition)) (nil? (schema/validate-attr-def definition))
                  (not (seq (:db/tupleAttrs definition))))
    ;; Derived tuple/index conversion requires another proved producer lane.
@@ -38,18 +38,18 @@
   (apply dissoc all (keys expected))))
 (defn validate-plan [value]
  (data/check! value {:max-nodes 65536 :max-depth 64 :max-bytes 1048576})
- (when-not (and (ec.core.type/map? value) (= #{:version :families} (set (keys value)))
+ (when-not (and (ec.lang.types/map? value) (= #{:version :families} (set (keys value)))
                 (= 1 (:version value)) (vector? (:families value))
                 (<= 1 (count (:families value)) 8)) (fail :invalid-migration-policy))
  (let [families (mapv
   (fn [family]
-   (when-not (and (ec.core.type/map? family) (= #{:family :schema :phase :migration} (set (keys family)))
+   (when-not (and (ec.lang.types/map? family) (= #{:family :schema :phase :migration} (set (keys family)))
                   (string? (:family family)) (<= 1 (ec.str/byte-size (:family family)) 64))
     (fail :invalid-migration-family))
    ;; Contract is rejected before reading/opening a native resource.
    (when-not (= :expand (:phase family)) (fail :migration-contract-drain-proof-required))
    (let [m (:migration family) before (canonical-schema (:schema family))
-         _ (when-not (and (ec.core.type/map? m)
+         _ (when-not (and (ec.lang.types/map? m)
                           (= #{:migration/id :migration/digest :migration/grows} (set (keys m)))
                           (keyword? (:migration/id m)) (string? (:migration/digest m))
                           (Regex/match? #"^[a-f0-9]{64}$" (:migration/digest m))
@@ -88,7 +88,7 @@
                      :schemas (set (mapcat #(identity [(:before %) (:after %)]) steps)))) chains)]
    {:version 1 :families terminals :history families})))
 (defn prefix? [previous candidate]
- (and (ec.core.type/map? previous) (ec.core.type/map? candidate)
+ (and (ec.lang.types/map? previous) (ec.lang.types/map? candidate)
       (= (set (keys previous)) #{:version :families})
       (= (set (keys candidate)) #{:version :families})
       (= 1 (:version previous) (:version candidate))
@@ -164,9 +164,9 @@
           (= owner (:pid entry)) (= (:application-id creator) (:application-id entry))
           (not (ets/member :beam_lisp_owner_revisions (tuple :closed (:ticket entry))))
           (= (:module role) (:module entry)) (= (:starter role) (:starter native))
-          (tuple? lease) (= 3 (ec.core.tuple/size lease)) (= owner (elem lease 1))
+          (tuple? lease) (= 3 (ec.lang.collections.tuple/size lease)) (= owner (elem lease 1))
           (= (:proof-id entry) (elem lease 2)) (BeamLisp.Env/code_lease_active? lease)
-          (= (:module-md5 role) (ec.runtime.invoke/apply (:module role) :module_info (list :md5)))
+          (= (:module-md5 role) (ec.lang.functions/apply (:module role) :module_info (list :md5)))
           root-cell (= :open @(:lifetime root-cell)) (= (:lifetime root) (:lifetime root-cell))
           (= (:custody root) (:creation-custody root-cell)) (Process/alive? (:owner root))))
     (catch _ false)))))
@@ -203,7 +203,7 @@
   (fail :invalid-migration-policy-declaration))
  (keyword value))
 (defn- declaration-attribute! [value]
- (when-not (and (ec.core.type/map? value)
+ (when-not (and (ec.lang.types/map? value)
                 (every? #{"db/ident" "db/valueType" "db/cardinality" "db/unique" "db/index" "db/fulltext"} (keys value))
                 (contains? value "db/ident") (contains? value "db/valueType")
                 (or (not (contains? value "db/cardinality"))
@@ -220,16 +220,16 @@
   returns data, never Root/Conn authority, callbacks or executable references."
  [value]
  (data/check! value {:max-nodes 65536 :max-depth 64 :max-bytes 1048576})
- (when-not (and (ec.core.type/map? value) (= #{"version" "families"} (set (keys value)))
+ (when-not (and (ec.lang.types/map? value) (= #{"version" "families"} (set (keys value)))
                 (= 1 (get value "version")) (vector? (get value "families"))
                 (<= 1 (count (get value "families")) 8))
   (fail :invalid-migration-policy-declaration))
  (let [raw {:version 1 :families
        (mapv (fn [family]
         (let [migration (get family "migration")]
-         (when-not (and (ec.core.type/map? family) (= #{"family" "schema" "phase" "migration"} (set (keys family)))
+         (when-not (and (ec.lang.types/map? family) (= #{"family" "schema" "phase" "migration"} (set (keys family)))
                         (vector? (get family "schema")) (<= (count (get family "schema")) 512)
-                        (ec.core.type/map? migration)
+                        (ec.lang.types/map? migration)
                         (= #{"migration/id" "migration/digest" "migration/grows"} (set (keys migration)))
                         (vector? (get migration "migration/grows")) (<= 1 (count (get migration "migration/grows")) 32))
           (fail :invalid-migration-policy-declaration))

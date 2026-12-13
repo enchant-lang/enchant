@@ -49,7 +49,7 @@
       (finally
         (restore-env "XDG_CACHE_HOME" prev)
         (doseq [[key _] (Process/get)]
-          (when (and (tuple? key) (= 2 (ec.core.tuple/size key))
+          (when (and (tuple? key) (= 2 (ec.lang.collections.tuple/size key))
                      (= :build-claim (elem key 0))
                      (String/starts_with? (elem key 1) (str cache "/")))
             (claim/release! (elem key 1))))

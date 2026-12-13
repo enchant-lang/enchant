@@ -7,14 +7,14 @@
 (defn- require! [ok reason]
  (when-not ok (throw (ex-info (str "formal.refutation: " reason) {}))))
 (defn- gcd [a b]
- (loop [a (abs a) b (abs b)] (if (= b 0) a (recur b (ec.core.number/rem a b)))))
+ (loop [a (abs a) b (abs b)] (if (= b 0) a (recur b (ec.lang.numbers/rem a b)))))
 (declare binary-form)
 (defn- joined [tag identity forms]
  (let [forms (vec forms) n (count forms)]
   (case n
    0 [:constant identity]
    1 (binary-form (first forms))
-   (let [middle (ec.core.number/quot n 2)]
+   (let [middle (ec.lang.numbers/quot n 2)]
     [tag (joined tag identity (take middle forms)) (joined tag identity (drop middle forms))]))))
 (defn- binary-form [form]
  (case (first form)

@@ -1,12 +1,12 @@
 (ns ^:native ec.data.views.service
-  (:require [ec.concurrent.actor :as actor]
+  (:require [ec.runtime.concurrent.actor :as actor]
             [ec.data.views :as dg]
             [ec.data.history :as img]))
 
 ;; ============================================================================
 ;; ec.data.views.service — Live Reactive DBSP + Bidirectional Putback View Server
 ;;
-;; Runs on a 160-byte stackless M:N fiber (`ec.concurrent.actor/start-server`), combining:
+;; Runs on a 160-byte stackless M:N fiber (`ec.runtime.concurrent.actor/start-server`), combining:
 ;;   - Bitemporal `ec.data.history` transaction log (time-travel + zero image rot)
 ;;   - Algebraically fused `ec.data.views` O(|delta|) incremental materialized view
 ;;   - Bidirectional `ec.data.history/putback` UI edit validation & commit

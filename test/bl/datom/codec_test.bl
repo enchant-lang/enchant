@@ -20,7 +20,7 @@
 (defn- before?
   "Whether `a` encodes to bytes that sort before `b`'s."
   [a b]
-  (ec.core.compare/< (datom.codec/encode-value a) (datom.codec/encode-value b)))
+  (ec.lang.compare/< (datom.codec/encode-value a) (datom.codec/encode-value b)))
 
 ;; ── integers ────────────────────────────────────────────────────────
 
@@ -112,17 +112,17 @@
   ; order by the FIRST differing component — the property that makes
   ; EAVT sort by entity, then attribute, then value.
   (let [k (fn [& parts] (datom.codec/concat-bins (mapv datom.codec/encode-value parts)))]
-    (is (ec.core.compare/< (k 1 :a) (k 1 :b)))
-    (is (ec.core.compare/< (k 1 :b) (k 2 :a)) "the first component dominates")
-    (is (ec.core.compare/< (k 1 :a "x") (k 1 :a "y")))))
+    (is (ec.lang.compare/< (k 1 :a) (k 1 :b)))
+    (is (ec.lang.compare/< (k 1 :b) (k 2 :a)) "the first component dominates")
+    (is (ec.lang.compare/< (k 1 :a "x") (k 1 :a "y")))))
 
 (deftest a-shorter-key-is-a-prefix-of-its-extensions
   ; This is what BUG-005 broke for tuple keys and what binary keys fix:
   ; `[1]` must sort immediately before `[1 :a]`, NOT before every key.
   (let [k (fn [& parts] (datom.codec/concat-bins (mapv datom.codec/encode-value parts)))]
-    (is (ec.core.compare/< (k 1) (k 1 :a)))
-    (is (ec.core.compare/< (k 1 :a) (k 2)))
-    (is (ec.core.compare/< (k 1) (k 2)))))
+    (is (ec.lang.compare/< (k 1) (k 1 :a)))
+    (is (ec.lang.compare/< (k 1 :a) (k 2)))
+    (is (ec.lang.compare/< (k 1) (k 2)))))
 
 ;; ── review-gate regressions (wave 2 swarm) ──────────────────────────────────
 ;;

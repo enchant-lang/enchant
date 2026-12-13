@@ -1,14 +1,14 @@
 (ns test.ec.runtime.self-healing-immune-test
-  (:require [ec.concurrent.cluster          :as cl]
-            [ec.concurrent.cluster.trace    :as cdbg]
+  (:require [ec.runtime.cluster          :as cl]
+            [ec.runtime.cluster.trace    :as cdbg]
             [ec.compute.gpu.mirror        :as gi]
-            [ec.concurrent.cluster.recovery           :as imm]
-            [ec.dev.workspace :as lw]
-            [ec.code.verify.rules     :as rules]))
+            [ec.runtime.cluster.recovery           :as imm]
+            [ec.dev.live.workspace :as lw]
+            [ec.dev.check.verify.rules     :as rules]))
 
 ;; ============================================================================
 ;; Frontier 15 Production Test (100% Pure Enchant):
-;;   `ec.concurrent.cluster.recovery` — Closed-Loop Self-Healing Autonomous Distributed Cluster:
+;;   `ec.runtime.cluster.recovery` — Closed-Loop Self-Healing Autonomous Distributed Cluster:
 ;;     1) HLC causal DAG + deterministic schedule shrink (`diagnose-and-shrink`)
 ;;     2) Hardware-MPK sandboxed speculative repair filtering (`verify-candidates-mpk!`)
 ;;     3) Live GPU speculative policy rollout (`select-policy-on-gpu!`)
@@ -65,7 +65,7 @@
           (recur (+ i 1))))
       (let [resp (ec.http/request {:method "POST"
                                    :url    (str (:url ws) "/restart")
-                                   :body   (ec.data.json/encode {:id "immune-1" :choice "approve-patch"})})]
+                                   :body   (ec.data.codec.json/encode {:id "immune-1" :choice "approve-patch"})})]
         (loop [i 0]
           (when (and (nil? @done) (< i 200))
             (ec.runtime.process/sleep 2)

@@ -24,9 +24,9 @@
   "\n(ns benchmark.target)\n(def value 1)\n"))
 (defn sample [which namespace]
   (let [before (elem (ec.runtime.system/statistics :reductions) 0)
-        start (ec.core.time/monotonic-time :microsecond)
-        result (ec.runtime.invoke/apply (if (= which :old) old-probe probe) :declares? (list content namespace))
-        elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+        start (ec.lang.time/monotonic-time :microsecond)
+        result (ec.lang.functions/apply (if (= which :old) old-probe probe) :declares? (list content namespace))
+        elapsed (- (ec.lang.time/monotonic-time :microsecond) start)
         reductions (- (elem (ec.runtime.system/statistics :reductions) 0) before)]
     (when-not (= result (= namespace "benchmark.target"))
       (throw (ex-info "scanner result differs from fixture's declared namespace" {:algorithm which :result result})))

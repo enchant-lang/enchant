@@ -44,7 +44,7 @@
   (is (= :committed (get-in result [:publication :status])))
   (is (= :complete (get-in (q/effects :checkpoint-past-clock-q (:job result)) [:provider :state])))))
 (deftest future-logical-clock-does-not-authorize-an-expired-attempt
- (let [result (exercise checkpoint-future-clock-q :checkpoint-future-clock-q (+ (ec.core.time/system-time :millisecond) 86400000) true)]
+ (let [result (exercise checkpoint-future-clock-q :checkpoint-future-clock-q (+ (ec.lang.time/system-time :millisecond) 86400000) true)]
   (is (= :refused (get-in result [:effect :status])))
   (is (= :refused (get-in result [:publication :status])))
   (is (empty? (q/effects :checkpoint-future-clock-q (:job result))))))

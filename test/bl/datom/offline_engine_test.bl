@@ -4,7 +4,7 @@
 (def marker (ec.data.bytes/term-encode {:version 1 :job (l/digest :fixture-job)}))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn native-refused? [value]
- (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :error (elem value 0))))
+ (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value)) (= :error (elem value 0))))
 (defn fixture []
  (let [source (fj/open-fresh) root (fs/claim! (s/fresh-path ".offline-engine") {:create true})]
   (try

@@ -8,7 +8,7 @@
 (def ^:private seed-dir (BeamLisp.Bootstrap/seed_dir))
 
 (defn- once [f]
- (let [t (ec.core.time/monotonic-time :microsecond)] (f) (/ (- (ec.core.time/monotonic-time :microsecond) t) 1000.0)))
+ (let [t (ec.lang.time/monotonic-time :microsecond)] (f) (/ (- (ec.lang.time/monotonic-time :microsecond) t) 1000.0)))
 
 (deftest derive-every-seed-versus-read-the-table
  (let [table (BeamLisp.AOT/seed_metadata_table seed-dir)
@@ -27,7 +27,7 @@
                  (Enum/each names
                   (fn [name]
                    (when-not (BeamLisp.AOT/seed_metadata_sealed decoded name (:sha-hex (Map/get rows name)))
-                    (ec.core.condition/error (tuple :sealed_row_missing name)))))))
+                    (ec.lang.conditions/error (tuple :sealed_row_missing name)))))))
        ;; What the reader pays: read the file and decode the row map only.
        read-ms (once (fn [] (ec.data.bytes/term-decode bytes (list :safe))))
        derive-ms (once derive)
@@ -36,10 +36,10 @@
        row-ms (once (fn [] (Enum/each names
                  (fn [name] (BeamLisp.AOT/seed_metadata_sealed decoded
                               name (:sha-hex (Map/get rows name)))))))]
-  (println "SEED-METADATA-COST rows" (ec.core.seq/count names)
+  (println "SEED-METADATA-COST rows" (ec.lang.collections.seq/count names)
            "derive-ms" derive-ms "table-bytes" (ec.str/byte-size bytes)
            "table-read-ms" read-ms "rows-only-ms" sealed-ms "rows-with-read-ms" row-ms
-           "derive-us-per-seed" (/ (* 1000.0 derive-ms) (ec.core.seq/count names))
-           "sealed-us-per-seed" (/ (* 1000.0 row-ms) (ec.core.seq/count names)))
-  (is (> (ec.core.seq/count names) 50))
+           "derive-us-per-seed" (/ (* 1000.0 derive-ms) (ec.lang.collections.seq/count names))
+           "sealed-us-per-seed" (/ (* 1000.0 row-ms) (ec.lang.collections.seq/count names)))
+  (is (> (ec.lang.collections.seq/count names) 50))
   (is (<= (ec.str/byte-size bytes) (* 8 1024 1024)))))

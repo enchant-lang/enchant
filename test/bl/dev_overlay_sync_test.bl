@@ -14,9 +14,9 @@
     root))
 
 (defn- timed [f]
-  (let [t (ec.core.time/monotonic-time :microsecond)
+  (let [t (ec.lang.time/monotonic-time :microsecond)
         r (try {:ok (f)} (catch e {:error (ex-message e)}))]
-    (assoc r :us (- (ec.core.time/monotonic-time :microsecond) t))))
+    (assoc r :us (- (ec.lang.time/monotonic-time :microsecond) t))))
 
 (deftest a-broken-file-compiles-once-and-blocks-cheaply
   (let [root (checkout)

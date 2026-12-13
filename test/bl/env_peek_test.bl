@@ -5,17 +5,17 @@
 (def PROBE :Elixir.BeamLisp.PeekInitializedProbe)
 (deftest installed-host-exports-initialized-observation
   ;; Source-probe parity alone cannot establish the shipped host ABI.
-  (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :peek_initialized 2))
+  (is (ec.lang.functions/exported? :Elixir.BeamLisp.Env :peek_initialized 2))
   (is (= :error (BeamLisp.Env/peek_initialized "peek.missing" "value"))))
 
 (defn peek [ns name]
-  (when-not (ec.runtime.invoke/exported? PROBE :peek_initialized 2)
+  (when-not (ec.lang.functions/exported? PROBE :peek_initialized 2)
     (let [dir (str (System/tmp_dir!) "/bl-peek-" (ec.runtime.system/unique-id (list :positive)))
           result (BeamLisp.AOT/compile_host_file (Path/join (BeamLisp/cwd) "priv/host/env.bl")
                    (list (tuple :module PROBE) (tuple :output_dir dir) (tuple :load? false)))
           path (elem result 1)]
       (code/load_binary PROBE (ec.data.bytes/to-list path) (File/read! path))))
-  (ec.runtime.invoke/apply PROBE :peek_initialized (list ns name)))
+  (ec.lang.functions/apply PROBE :peek_initialized (list ns name)))
 
 
 (deftest observation-does-not-initialize-or-follow-a-fallback

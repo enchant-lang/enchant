@@ -10,7 +10,7 @@
 (ns vm.console-guard-test
   (:require [web] [vm.http :as http]))
 
-(def TOKEN (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 32)))
+(def TOKEN (ec.lang.functions/apply :crypto :strong_rand_bytes (list 32)))
 (def HEX (String/downcase (Base/encode16 TOKEN)))
 (def EVIL "evil.example.com")
 
@@ -20,17 +20,17 @@
 (def FIRST-RENDER-MS 30000)   ; the dashboard's first render builds the model: seconds, measured 5.4 s
 
 (defn- read-all [cs acc]
-  (let [r (ec.runtime.invoke/apply :gen_tcp :recv (list cs 0 FIRST-RENDER-MS))]
-    (if (and (ec.core.type/tuple? r) (= :ok (elem r 0))) (read-all cs (str acc (elem r 1))) acc)))
+  (let [r (ec.lang.functions/apply :gen_tcp :recv (list cs 0 FIRST-RENDER-MS))]
+    (if (and (ec.lang.types/tuple? r) (= :ok (elem r 0))) (read-all cs (str acc (elem r 1))) acc)))
 
 (defn- request
   ([port method path headers] (request port method path headers ""))
   ([port method path headers body]
-   (let [cs (elem (ec.runtime.invoke/apply :gen_tcp :connect
+   (let [cs (elem (ec.lang.functions/apply :gen_tcp :connect
                     (list (tuple 127 0 0 1) port
                           (to-list [:binary (tuple :packet :raw) (tuple :active false)]) CONNECT-MS)) 1)
          hdr (join "" (map (fn [kv] (str (first kv) ": " (second kv) "\r\n")) headers))]
-     (ec.runtime.invoke/apply :gen_tcp :send
+     (ec.lang.functions/apply :gen_tcp :send
        (list cs (str method " " path " HTTP/1.1\r\n" hdr "content-length: " (ec.str/byte-size body)
                      "\r\nconnection: close\r\n\r\n" body)))
      (read-all cs ""))))
@@ -38,10 +38,10 @@
 (defn- status-of [resp] (second (split (first (split resp "\r\n")) " ")))
 (defn- body-of [resp] (let [p (split resp "\r\n\r\n")] (if (> (count p) 1) (join "\r\n\r\n" (rest p)) "")))
 
-(def PORT (let [p (+ 28000 (rem (ec.core.time/system-time :millisecond) 3000))]
+(def PORT (let [p (+ 28000 (rem (ec.lang.time/system-time :millisecond) 3000))]
             (http/serve p {:root (BeamLisp/cwd) :tree-id "t" :token TOKEN
-                           :started-at (ec.core.time/system-time :second)})
-            (ec.runtime.invoke/apply :timer :sleep (list 500))
+                           :started-at (ec.lang.time/system-time :second)})
+            (ec.lang.functions/apply :timer :sleep (list 500))
             p))
 
 (def READ-ROUTES ["/" "/model" "/ports" "/index" "/schedules" "/pipelines" "/repl" "/catalog"])

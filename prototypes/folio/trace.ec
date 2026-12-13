@@ -1,4 +1,4 @@
-(ns trace (:require [ec.code.notebook :as f]))
+(ns trace (:require [enchant.notebook :as f]))
 (ec.sys/load-file "prototypes/folio/lesson.ec.org")
 (let [[file id & cmds] (ec.sys/argv)
       doc (f/document (ec.io.fs/read (or file "prototypes/folio/journey.ec.org")))

@@ -42,7 +42,7 @@
           (recur (concat (dependencies n) (rest pending)) (conj seen n)))))))
 
 (defn- reductions [] (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1))
-(defn- now [] (ec.core.time/monotonic-time :microsecond))
+(defn- now [] (ec.lang.time/monotonic-time :microsecond))
 
 (defn- admitted! [namespace result]
   (when (= :cancelled result)

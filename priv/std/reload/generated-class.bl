@@ -5,7 +5,7 @@
  (when-not (= :lit (:op node)) (refuse)) (:val node))
 (defn- remote? [node mod fun arity]
  (and (= :remote (:op node)) (= mod (:mod node)) (= fun (:fun node))
-      (ec.core.type/list? (:args node)) (= arity (count (:args node)))))
+      (ec.lang.types/list? (:args node)) (= arity (count (:args node)))))
 (defn- variable? [node variable]
  (and (= :var (:op node)) (= variable (:name node))))
 (defn- protocol-extension! [node type? namespaces check-body!]
@@ -28,8 +28,8 @@
  (let [descriptor (when (remote? publish :Elixir.BeamLisp.Record :publish_declaration! 1)
                     (literal (first (:args publish))))
        metadata (when descriptor (BeamLisp.Record/declaration_metadata descriptor))
-       _ (when-not (and (tuple? metadata) (= 5 (ec.core.tuple/size metadata))
-                         (= [1 namespace name kind] (vec (take 4 (ec.core.tuple/to-list metadata))))) (refuse))
+       _ (when-not (and (tuple? metadata) (= 5 (ec.lang.collections.tuple/size metadata))
+                         (= [1 namespace name kind] (vec (take 4 (ec.lang.collections.tuple/to-list metadata))))) (refuse))
        fields (elem metadata 4)
        canonical (BeamLisp.Record/declaration_descriptor namespace name kind fields (:name descriptor))]
   (when-not (= canonical descriptor) (refuse))

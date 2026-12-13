@@ -63,7 +63,7 @@
  [value]
  (let [value (BeamLisp.Ns.Rt/unwrap-meta value)]
   (cond
-   (or (ec.core.type/integer? value) (ec.core.type/binary? value) (ec.core.type/atom? value)) value
+   (or (ec.lang.types/integer? value) (ec.lang.types/binary? value) (ec.lang.types/atom? value)) value
    (number? value)
     (let [key (BeamLisp.Ns.Rt/semantic-key value)]
      (if (= 1 (elem key 2)) (elem key 1) (tuple :datom.index/number-key key)))
@@ -270,7 +270,7 @@
 (defn- datom->tuple
   "A datom as the erlang 5-tuple {e a v tx op} the batch key NIF reads."
   [d]
-  (ec.core.tuple/from-list (to-list [(-e d) (-a d) (-v d) (-tx d) (-op d)])))
+  (ec.lang.collections.tuple/from-list (to-list [(-e d) (-a d) (-v d) (-tx d) (-op d)])))
 
 (defn- native-lane?
   "Whether the native codec encodes `x` byte-identically to the bl codec.
@@ -283,11 +283,11 @@
    outside, so a datom holding one goes to the bl codec."
   [x]
   (cond
-    (ec.core.type/integer? x) (and (<= x datom.codec/MAX-EXACT-INT)
+    (ec.lang.types/integer? x) (and (<= x datom.codec/MAX-EXACT-INT)
                                (>= x (- 0 datom.codec/MAX-EXACT-INT)))
-    (ec.core.type/binary? x) true
+    (ec.lang.types/binary? x) true
     (keyword? x) true
-    (ec.core.type/boolean? x) true
+    (ec.lang.types/boolean? x) true
     :else false))
 
 (defn- native-datom?
@@ -421,14 +421,14 @@
           ops (if (empty? extra-ops) ops (into ops extra-ops))
           measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
                          (seq (Process/get :datom_rank_maintenance)))
-          started (when measured? (ec.core.time/monotonic-time :microsecond))
+          started (when measured? (ec.lang.time/monotonic-time :microsecond))
           result (datom.store/-commit store ops)]
       ;; Commit-inclusive telemetry stays process-local here; publication runs
       ;; after returning from the source writer. Guard overlays never count.
       (when measured?
         (Process/put :datom_rank_commit_us
           (+ (Process/get :datom_rank_commit_us 0)
-             (- (ec.core.time/monotonic-time :microsecond) started))))
+             (- (ec.lang.time/monotonic-time :microsecond) started))))
       result)))))
 
 ;; ── reading ──────────────────────────────────────────────────────────

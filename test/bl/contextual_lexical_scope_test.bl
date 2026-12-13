@@ -72,7 +72,7 @@
        normalized (compile-source "(try (erlang/error :example) (catch e [__EXCEPTION_KIND__ __STACKTRACE__]))")
        raw (compile-source "(try (erlang/error :example) (catch-raw [kind reason stack] [kind reason (erlang/is_list stack)]))")]
   (is (= :error (first normalized)))
-  (is (ec.core.type/list? (second normalized)))
+  (is (ec.lang.types/list? (second normalized)))
   (is (= [:error :example true] raw))))
 
 (deftest fresh-phase-facts-cannot-certify-a-coherent-but-lexically-open-unit

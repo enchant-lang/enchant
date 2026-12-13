@@ -14,7 +14,7 @@
              (lazy-seq (swap! calls inc) (list 1))
              (maps/put :__struct__ :Elixir.File.Stream {:path "synthetic-unused"})
              (maps/put :__struct__ (lazy-seq (swap! calls inc) nil) {})
-             (ec.core.seq/append (list :head) :improper-tail)
+             (ec.lang.collections.seq/append (list :head) :improper-tail)
              (tuple :$transient :map :synthetic-key) (tuple :$remote :Elixir.File :read!)
              (with-meta [1] {:hidden (fn [] (swap! calls inc))})]]
    (is (some? (reason #(data/check! v)))))
@@ -28,10 +28,10 @@
   (is (some? (reason #(data/check! (maps/put :__struct__ :Elixir.BeamLisp.Vector fields)))))))
 
 (deftest sparse-vector-placement-and-forged-set-storage-refuse
- (let [v (vec (range 33)) items (ec.core.map/lookup :items v)
+ (let [v (vec (range 33)) items (ec.lang.collections.map/lookup :items v)
        root (elem items 3) leaf (elem root 0)
-       bad-root (ec.core.tuple/replace-at-1 2 (ec.core.tuple/replace-at-1 1 root nil) leaf)
-       bad (maps/put :items (ec.core.tuple/replace-at-1 4 items bad-root) v)]
+       bad-root (ec.lang.collections.tuple/replace-at-1 2 (ec.lang.collections.tuple/replace-at-1 1 root nil) leaf)
+       bad (maps/put :items (ec.lang.collections.tuple/replace-at-1 4 items bad-root) v)]
   (is (= :vector-placement (reason #(data/check! bad)))))
  (doseq [v [(maps/put :__struct__ :Elixir.BeamLisp.Set {:members (fn [] nil)})
              (maps/put :__struct__ :Elixir.BeamLisp.Set
@@ -48,7 +48,7 @@
  (let [node (first (BeamLisp.Reader/read_string
                     "^{:private true :doc \"owner\" :nested {:type T}} fixture/Owner"
                     "symbol-data.bl"))
-       value (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Compiler :datum (list node))
+       value (ec.lang.functions/apply :Elixir.BeamLisp.Ns.Compiler :datum (list node))
        metadata {:private true :doc "owner" :nested {:type 'T}}]
   (is (= metadata (meta value)))
   (is (= value (data/check! value)))
@@ -99,8 +99,8 @@
 (deftest canonical-set-storage-admits-reserved-member-keys-without-loosening-public-maps
  (doseq [value [(BeamLisp.Set/new (list :__struct__))
                 (BeamLisp.Set/new (list :__struct__ :map :__struct__))]]
-  (let [entries (ec.core.map/lookup :map (ec.core.map/lookup :members value))]
-   (is (= (list) (ec.core.map/lookup :__struct__ entries)))
+  (let [entries (ec.lang.collections.map/lookup :map (ec.lang.collections.map/lookup :members value))]
+   (is (= (list) (ec.lang.collections.map/lookup :__struct__ entries)))
    (is (= value (data/check! value)))
    (is (= value (BeamLisp.CompilerData/check_first_order! value)))
    (is (pos? (:nodes (BeamLisp.CompilerData/constructor_data_cost! value

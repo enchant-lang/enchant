@@ -41,7 +41,7 @@
                        ;; then read back — a shared table would show another's
                        got (osenv/with-env {"FOO" want}
                              (fn []
-                               (ec.runtime.invoke/apply :timer :sleep (list 1))
+                               (ec.lang.functions/apply :timer :sleep (list 1))
                                (osenv/get "FOO")))]
                    (ec.runtime.process/send parent [:result i want got])))))
       (let [ok (loop [seen 0 good 0]

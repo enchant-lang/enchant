@@ -166,13 +166,13 @@
   ; after the prefix, and WITHOUT replaying any element.
   (let [seen (atom [])
         step (fn [a x] (swap! seen conj x) (+ a x))
-        e (err-str (fn [] (reduce step 0 (ec.core.seq/append (list 1 2) :tail))))]
+        e (err-str (fn [] (reduce step 0 (ec.lang.collections.seq/append (list 1 2) :tail))))]
     (is (String/contains? e "FunctionClauseError"))
     (is (String/contains? e "count")
         "shaped as the historical `empty?` first call, not the kernel's `seq`")
     (is (= [1 2] @seen)
         "the prefix folded once, in order, with no replay on the raise")
-    (is (= 3 (BeamLisp.Ns.Rt/k-reduce + 0 (ec.core.seq/append (list 1 2) :tail)))
+    (is (= 3 (BeamLisp.Ns.Rt/k-reduce + 0 (ec.lang.collections.seq/append (list 1 2) :tail)))
         "the 3-arity kernel default is unchanged: it stops at the tail")))
 
 (deftest a-halting-step-before-an-unknown-tail-never-reaches-the-tail
@@ -180,14 +180,14 @@
   ; `empty?` refusal is never taken and no element is replayed.
   (let [seen (atom [])
         step (fn [a x] (swap! seen conj x) (if (= x 3) (reduced a) (+ a x)))]
-    (is (= 3 (reduce step 0 (ec.core.seq/append (list 1 2 3 4) :tail))))
+    (is (= 3 (reduce step 0 (ec.lang.collections.seq/append (list 1 2 3 4) :tail))))
     (is (= [1 2 3] @seen) "no callback past the halt; the tail is never reached")))
 
 (deftest a-supported-collection-tail-still-folds-like-the-historical-loop
   ; HISTORICAL: the loop's `first`/`rest` view continued INTO a supported
   ; non-list tail. `:compat` keeps that; `:kernel` stops at the tail.
-  (is (= [1 2 3 4] (reduce conj [] (ec.core.seq/append (list 1 2) (vec [3 4])))))
-  (is (= [1 2] (BeamLisp.Ns.Rt/k-reduce conj [] (ec.core.seq/append (list 1 2) (vec [3 4]))))
+  (is (= [1 2 3 4] (reduce conj [] (ec.lang.collections.seq/append (list 1 2) (vec [3 4])))))
+  (is (= [1 2] (BeamLisp.Ns.Rt/k-reduce conj [] (ec.lang.collections.seq/append (list 1 2) (vec [3 4]))))
       "the 3-arity kernel default stops at the non-list tail"))
 
 (deftest a-foreign-struct-folds-one-nil-callback-as-it-always-did
@@ -213,7 +213,7 @@
 (deftest a-lazy-improper-tail-is-folded-and-forced-once
   (let [forced (atom 0)
         tail (BeamLisp.LazySeq/new (fn [] (swap! forced inc) (list 3 4)))]
-    (is (= 10 (reduce + 0 (ec.core.seq/append (list 1 2) tail))))
+    (is (= 10 (reduce + 0 (ec.lang.collections.seq/append (list 1 2) tail))))
     (is (= 1 @forced) "the lazy tail is forced exactly once")))
 
 ;; ── 4. live `core/reduced?` binding under :compat ─────────────────────────
@@ -342,9 +342,9 @@
     (is (= 3 r) "live predicate true at exhaustion peels the initial Reduced"))
   (is (= 3 (BeamLisp.Ns.Rt/k-reduce
              (fn [a x] (if (= x 3) (reduced a) (+ a x))) 0
-             (ec.core.seq/append (list 1 2 3 4) :tail) :compat)))
+             (ec.lang.collections.seq/append (list 1 2 3 4) :tail) :compat)))
   (is (String/contains?
-        (err-str (fn [] (BeamLisp.Ns.Rt/k-reduce + 0 (ec.core.seq/append (list 1 2) :tail) :compat)))
+        (err-str (fn [] (BeamLisp.Ns.Rt/k-reduce + 0 (ec.lang.collections.seq/append (list 1 2) :tail) :compat)))
         "count")))
 
 (deftest compat-live-binding-restored
@@ -444,7 +444,7 @@
 
 (deftest prepared-plus-keeps-the-original-numeric-op-and-errors
   (is (= 4.0 (rd-prepared + 0 [1.5 2.5] :kernel)))
-  (is (ec.core.compare/equivalent? (rd-prepared + 0 [(* -1.0 0.0) (* -1.0 0.0)] :kernel) (* -1.0 0.0))
+  (is (ec.lang.compare/equivalent? (rd-prepared + 0 [(* -1.0 0.0) (* -1.0 0.0)] :kernel) (* -1.0 0.0))
       "signed zero is preserved by the original +, not substituted")
   (is (= 9007199254740993 (rd-prepared + 0 [9007199254740992 1] :kernel)))
   (is (= 6 (rd-prepared + 0 [1 2 3] :kernel)))

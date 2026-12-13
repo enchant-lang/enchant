@@ -19,10 +19,10 @@
    the captured output; restores the leader in a finally."
   [f]
   (let [prev (Process/group_leader)
-        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+        dev (ec.lang.collections.tuple/element-at-1 2 (StringIO/open ""))]
     (Process/group_leader (ec.runtime.process/self) dev)
     (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
-      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
+      (list r (ec.lang.collections.tuple/element-at-1 2 (StringIO/contents dev))))))
 
 (defn- with-tmp [f]
   (let [root (tmp-root)]

@@ -348,9 +348,9 @@
   (let [old (numbered-list (range n))
         new (assoc old n [:li {:key (str (- n 1))} "changed"])
         _ (d/diff old new)
-        before (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))
+        before (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions))
         ops (d/diff old new)
-        reds (- (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)) before)]
+        reds (- (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :reductions)) before)]
     (is (= [[:text [(- n 1) 0] "changed"]] ops))
     reds))
 

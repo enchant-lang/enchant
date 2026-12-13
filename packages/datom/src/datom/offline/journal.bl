@@ -17,7 +17,7 @@
  "Explicit code/runtime/source/manifest binding. The coordinator must derive
   :tool from its selected SDK; a supplied digest alone grants no authority."
  [value]
- (when-not (and (ec.core.type/map? value)
+ (when-not (and (ec.lang.types/map? value)
                 (= #{:source :destination :source-runtime :tool :code :manifest} (set (keys value)))
                 (every? digest? [(:source-runtime value) (:tool value) (:code value)]))
   (l/refuse! :offline-invalid-job-intent))
@@ -29,7 +29,7 @@
            (manifest/within? (:destination value) (:source value)))
   (l/refuse! :offline-overlapping-roots))
  (manifest/validate! (:manifest value))
- (when-not (ec.core.compare/= 1 (get-in value [:manifest :key-format]))
+ (when-not (ec.lang.compare/= 1 (get-in value [:manifest :key-format]))
   (l/refuse! :offline-unsupported-source-format))
  value)
 (defn marker [intent]
@@ -40,7 +40,7 @@
  "Bounded pinned metadata read. Absence is checked by directory inventory;
   permission/identity/read errors never masquerade as a missing journal."
  [root name limit]
- (when-not (and (ec.core.type/integer? limit) (<= 1 limit LIMIT)) (l/refuse! :offline-journal-byte-limit))
+ (when-not (and (ec.lang.types/integer? limit) (<= 1 limit LIMIT)) (l/refuse! :offline-journal-byte-limit))
  (loop [after nil]
   (let [page (fs/entries root after 512) entry (some #(when (= name (:name %)) %) (:entries page))]
    (cond
@@ -60,16 +60,16 @@
 (defn- checked! [state]
  (BeamLisp.CompilerData/check_first_order! state
   {:max-nodes 131072 :max-depth 64 :max-bytes LIMIT})
- (when-not (and (ec.core.type/map? state) (= FIELDS (set (keys state)))
-                (ec.core.compare/= 1 (:version state)) (contains? TRANSITIONS (:phase state))
+ (when-not (and (ec.lang.types/map? state) (= FIELDS (set (keys state)))
+                (ec.lang.compare/= 1 (:version state)) (contains? TRANSITIONS (:phase state))
                 (vector? (:proofs state)) (<= (count (:proofs state)) 256)
-                (or (nil? (:snapshot state)) (ec.core.type/map? (:snapshot state)))
-                (or (nil? (:ready state)) (ec.core.type/map? (:ready state))))
+                (or (nil? (:snapshot state)) (ec.lang.types/map? (:snapshot state)))
+                (or (nil? (:ready state)) (ec.lang.types/map? (:ready state))))
   (l/refuse! :offline-invalid-journal))
  (intent! (:intent state))
  (when-not (= :capturing (:phase state))
   (let [snapshot (:snapshot state)]
-   (when-not (and (ec.core.compare/= 1 (:version snapshot)) (= :physical (:kind snapshot))
+   (when-not (and (ec.lang.compare/= 1 (:version snapshot)) (= :physical (:kind snapshot))
                   (= :captured (:status snapshot)) (digest? (:tree-digest snapshot))
                   (= (l/digest (get-in state [:intent :manifest])) (:manifest-digest snapshot)))
     (l/refuse! :offline-invalid-journal-snapshot))))
@@ -97,7 +97,7 @@
   are progress hints; they are never whole-root READY or activation evidence."
  [root intent]
  (BeamLisp.Env/assert_native_framework_execution!)
- (when-not (ec.core.compare/= (marker intent) (read-file root MARKER 1048576))
+ (when-not (ec.lang.compare/= (marker intent) (read-file root MARKER 1048576))
   (l/refuse! :offline-job-intent-changed))
  (let [bytes (read-file root FILE LIMIT)]
   (when (nil? bytes) (l/refuse! :offline-incomplete-journal))
@@ -114,14 +114,14 @@
  ;; Authenticate the envelope against its exact prior bytes without assuming
  ;; that default ETF map ordering is stable across VM restarts. The native CAS
  ;; still compares those original bytes, not a re-encoding.
- (when-not (ec.core.compare/= (:state previous) (checked! (l/checked-slot (:bytes previous))))
+ (when-not (ec.lang.compare/= (:state previous) (checked! (l/checked-slot (:bytes previous))))
   (l/refuse! :offline-invalid-journal-envelope))
  (when-not (and (= (:intent (:state previous)) (:intent next))
                 (contains? (get TRANSITIONS (:phase (:state previous))) (:phase next))
                 (or (nil? (:snapshot (:state previous)))
                     (= (:snapshot (:state previous)) (:snapshot next))))
   (l/refuse! :offline-invalid-journal-transition))
- (when-not (ec.core.compare/= (marker (:intent next)) (read-file root MARKER 1048576))
+ (when-not (ec.lang.compare/= (marker (:intent next)) (read-file root MARKER 1048576))
   (l/refuse! :offline-job-intent-changed))
  (let [bytes (encoded next)]
   (when-not (fs/put! root FILE (:bytes previous) bytes) (l/refuse! :offline-journal-changed))

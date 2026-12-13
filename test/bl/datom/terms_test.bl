@@ -32,15 +32,15 @@
   (:require [datom.codec] [datom.conn] [datom.db] [datom.pull]
             [datom.query.engine] [datom.schema] [datom.time]))
 
-(def T ec.core.tuple/from-list)
+(def T ec.lang.collections.tuple/from-list)
 
 (defn- enc [v] (datom.codec/encode-value v))
 
 (defn- byte-order
   "How the ENCODINGS of `a` and `b` compare: -1, 0 or 1."
   [a b]
-  (cond (ec.core.compare/< (enc a) (enc b)) -1
-        (ec.core.compare/> (enc a) (enc b)) 1
+  (cond (ec.lang.compare/< (enc a) (enc b)) -1
+        (ec.lang.compare/> (enc a) (enc b)) 1
         :else 0))
 
 (defn- term-order
@@ -128,7 +128,7 @@
 (deftest tuple-and-identity-order-preserves-existing-index-tags
  (let [identity (ec.runtime.process/make-ref) value (tuple 1)]
   (is (< (compare identity value) 0))
-  (is (ec.core.compare/< (enc identity) (enc value)))
+  (is (ec.lang.compare/< (enc identity) (enc value)))
   (is (= 118 (binary/at (enc identity) 0)))
   (is (= 122 (binary/at (enc value) 0)))))
 
@@ -289,7 +289,7 @@
   (let [c (datom.conn/connect
             [{:db/ident :w/coord :db/valueType :db.type/term :db/index true}
              {:db/ident :w/label :db/valueType :db.type/string}])
-        pt (fn [x y] (ec.core.tuple/from-list (to-list [x y])))]
+        pt (fn [x y] (ec.lang.collections.tuple/from-list (to-list [x y])))]
     (datom.conn/transact! c [{:db/id -1 :w/coord (pt 3 7) :w/label "here"}])
     (is (= (set [["here"]])
            (datom.query.engine/q
@@ -304,7 +304,7 @@
             [{:db/ident :w/any :db/valueType :db.type/term}
              {:db/ident :w/name :db/valueType :db.type/string}])]
     (is (nil? (datom.schema/validate-value (datom.conn/schema c) :w/any
-                                           (ec.core.tuple/from-list (to-list [1 2]))))
+                                           (ec.lang.collections.tuple/from-list (to-list [1 2]))))
         "a tuple inhabits :db.type/term")
     (is (nil? (datom.schema/validate-value (datom.conn/schema c) :w/any 42)))
     (is (some? (datom.schema/validate-value (datom.conn/schema c) :w/name 42))

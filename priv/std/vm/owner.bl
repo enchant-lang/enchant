@@ -60,7 +60,7 @@
   (start)
   ;; `:since` is when it joined, in unix seconds: the BEAM keeps no start time per
   ;; process, and `bl realm members` shows how long each member has run
-  (reg/register REGISTRY pid {:vm vm :role role :since (ec.core.time/system-time :second)})
+  (reg/register REGISTRY pid {:vm vm :role role :since (ec.lang.time/system-time :second)})
   pid)
 
 (defn spawn

@@ -15,12 +15,12 @@
 
 (defn- cycle! []
   (let [a (atom nil) b (atom a)]
-    (reset! a {:peer b :payload (ec.core.tuple/filled 131072 7) :answer 42})
+    (reset! a {:peer b :payload (ec.lang.collections.tuple/filled 131072 7) :answer 42})
     a))
 
 (defn- dead-cycle! []
   (let [started (ec.runtime.process/start-monitored (fn [] (cycle!) :finished))
-        pid (ec.core.tuple/element-at-1 1 started) monitor (ec.core.tuple/element-at-1 2 started)]
+        pid (ec.lang.collections.tuple/element-at-1 1 started) monitor (ec.lang.collections.tuple/element-at-1 2 started)]
     (receive
       [:DOWN seen :process sender :normal]
       :when (and (= seen monitor) (= sender pid)) :finished
@@ -89,10 +89,10 @@
     (try
       (with-budget budget
         (fn []
-          (is (= 8192 (ec.core.seq/count (BeamLisp.LazySeq/force value))))
+          (is (= 8192 (ec.lang.collections.seq/count (BeamLisp.LazySeq/force value))))
           (is (>= @occupied @publication-budget) "real publication pressure AFTER admission")
           (is (< @publication-budget budget) "test lowers the ceiling only")
-          (is (= 8192 (ec.core.seq/count (BeamLisp.LazySeq/force value))))))
+          (is (= 8192 (ec.lang.collections.seq/count (BeamLisp.LazySeq/force value))))))
       (let [after (receipt :publication before started)]
         (is (> (:cycle_runs after) (:cycle_runs before)))
         (is (> (:cycle_collected after) (:cycle_collected before)))
@@ -107,7 +107,7 @@
         value (BeamLisp.LazySeq/new (fn [] (swap! calls inc) (list 1)))
         cell (BeamLisp.LazyMemo/create (tuple :running (ec.runtime.process/self) (ec.runtime.process/make-ref) ()))
         snapshot (BeamLisp.LazyMemo/read_versioned cell)
-        version (ec.core.tuple/element-at-1 1 snapshot) original (ec.core.tuple/element-at-1 2 snapshot)
+        version (ec.lang.collections.tuple/element-at-1 1 snapshot) original (ec.lang.collections.tuple/element-at-1 2 snapshot)
         budget (+ base 262144)
         before (BeamLisp.LazyMemo/stats) started (System/monotonic_time :microsecond)]
     (try
@@ -126,7 +126,7 @@
       (is (= (tuple version original) (BeamLisp.LazyMemo/read_versioned cell))
           "refused publication leaves the exact version/state unchanged")
       (is (= 42 (:answer @live)))
-      (is (= 131072 (ec.core.tuple/size (:payload @live))))
+      (is (= 131072 (ec.lang.collections.tuple/size (:payload @live))))
       (let [after (receipt :live-only before started)]
         (is (> (:cycle_runs after) (:cycle_runs before)))
         (is (>= (:retained_bytes after) budget)))
@@ -167,7 +167,7 @@
         (is (<= (:retained_bytes after) (+ (:retained_bytes before) 8388608))
             "most of 32MiB dead committed payload was actually reclaimed")
         (is (= 42 (:answer @live)))
-        (is (= 131072 (ec.core.tuple/size (:payload @live))))
+        (is (= 131072 (ec.lang.collections.tuple/size (:payload @live))))
         (println {:case :automatic-committed-growth
                   :elapsed-us (- (System/monotonic_time :microsecond) started)
                   :acknowledged-dead-workers 32 :committed-payload-bytes 33554432

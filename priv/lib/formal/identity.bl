@@ -26,7 +26,7 @@
              (int? value) (tuple "int" value)
              (float? value) (tuple "float64" (encoded value))
              (string? value) (tuple "binary" value)
-             (keyword? value) (tuple "keyword" (ec.data.convert/atom-to-string value))
+             (keyword? value) (tuple "keyword" (ec.data.codec/atom-to-string value))
              (symbol? value) (tuple "symbol" (str value))
              (vector? value) (tuple "vector" (to-list (map #(walk % (inc depth)) value)))
              (list? value) (tuple "list" (to-list (map #(walk % (inc depth)) value)))
@@ -41,7 +41,7 @@
                                        [(encoded k) (tuple k v)])) value))]
                (require! (= (count entries) (count (distinct (map first entries)))) "ambiguous canonical map keys")
                (tuple "map" (to-list (map second entries))))
-             (ec.core.type/tuple? value) (tuple "tuple" (to-list (map #(walk % (inc depth)) (ec.core.tuple/to-list value))))
+             (ec.lang.types/tuple? value) (tuple "tuple" (to-list (map #(walk % (inc depth)) (ec.lang.collections.tuple/to-list value))))
              :else (throw (ex-info "formal.identity: value is not portable formal data" {:kind :identity-data :profile profile}))))]
    (let [result (encoded (tuple "bl/canonical-formal-data-v1" (walk value 0)))]
     (require! (<= (ec.str/byte-size result) (:bytes limits)) "encoded byte capacity") result))))

@@ -38,7 +38,7 @@
 
 (def KEEP "Events kept per feed after a prune." 200)
 
-(defn- now [] (ec.core.time/system-time :millisecond))
+(defn- now [] (ec.lang.time/system-time :millisecond))
 
 (defn- compact
   "The part of a report worth keeping: counts and errors, never bytes."
@@ -74,9 +74,9 @@
 (defn timed-step!
   "`connector.keep/step!` that records its own event."
   [conn k]
-  (let [t0 (ec.core.time/monotonic-time :millisecond)
+  (let [t0 (ec.lang.time/monotonic-time :millisecond)
         r (keep/step! k)]
-    (record! conn (keep/feed-key (:feed k)) :keep r (- (ec.core.time/monotonic-time :millisecond) t0) nil)
+    (record! conn (keep/feed-key (:feed k)) :keep r (- (ec.lang.time/monotonic-time :millisecond) t0) nil)
     r))
 
 (defn timed-drain!

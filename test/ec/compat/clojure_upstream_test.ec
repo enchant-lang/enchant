@@ -5,7 +5,7 @@
 ;; any regression in a passing deftest fails immediately.
 
 (ns ec.compat.clojure-upstream-test
-  (:require [ec.compat.runner :as runner]))
+  (:require [ec.runtime.internal.compat.runner :as runner]))
 
 (ec.sys/add-load-path "test/fixtures/clojure-compat/clojure")
 

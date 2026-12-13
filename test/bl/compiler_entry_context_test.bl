@@ -40,7 +40,7 @@
    (is (invalid-context? #(BeamLisp.AOT/compile_initializer source env)))
    (is (= :error (BeamLisp.Env/lookup (tuple :link ns "answer"))))
    (is (empty? (BeamLisp.Env/ns_definition ns "answer")))
-   (is (not (ec.runtime.invoke/loaded? (BeamLisp.Link/module_for ns)))))))
+   (is (not (ec.lang.functions/loaded? (BeamLisp.Link/module_for ns)))))))
 
 (deftest empty-context-is-explicit-and-does-not-enable-ambient-name-fallback
  (let [env (assoc (environment) :contextual-bindings {}) literal (form "42")

@@ -4,10 +4,10 @@
                         [build-execution :as execution]))
 
 (defn- measure [timings stage run]
-  (let [started (ec.core.time/monotonic-time :microsecond)]
+  (let [started (ec.lang.time/monotonic-time :microsecond)]
     (try (run)
       (finally (swap! timings update stage (fn [elapsed]
-        (+ (or elapsed 0) (- (ec.core.time/monotonic-time :microsecond) started))))))))
+        (+ (or elapsed 0) (- (ec.lang.time/monotonic-time :microsecond) started))))))))
 
 (defn- hex [bytes] (Base/encode16 bytes (list (tuple :case :lower))))
 (defn- digest [text] (hex (crypto/hash :sha256 text)))
@@ -79,29 +79,29 @@
         _ (when-not (and info (= :regular (elem info 2)) (<= (elem info 1) 1048576))
             (refuse-restored! :manifest directory))
         encoded (elem (prim_file/read_file manifest-file) 1)
-        _ (when-not (and (ec.core.type/binary? encoded) (>= (ec.str/byte-size encoded) 2)
+        _ (when-not (and (ec.lang.types/binary? encoded) (>= (ec.str/byte-size encoded) 2)
                          (not= 80 (binary/at encoded 1)))
             (refuse-restored! :manifest directory))
         manifest (BeamLisp.CompilerData/decode_closed_etf! encoded
                    {:max-nodes 16384 :max-bytes 1048576 :max-depth 64})
         rows (:modules manifest)
-        _ (when-not (and (= 1 (:version manifest)) (ec.core.type/binary? (:namespace manifest))
+        _ (when-not (and (= 1 (:version manifest)) (ec.lang.types/binary? (:namespace manifest))
                          (= (BeamLisp.AOTCache/compiler_key) (:compiler-key manifest))
-                         (ec.core.type/list? rows) (<= 1 (count rows) 256))
+                         (ec.lang.types/list? rows) (<= 1 (count rows) 256))
             (refuse-restored! :manifest directory))
         names (mapv (fn [row]
                 (let [name (:module row)]
-                  (when-not (and (ec.core.type/binary? name) (<= 1 (ec.str/byte-size name) 512)
+                  (when-not (and (ec.lang.types/binary? name) (<= 1 (ec.str/byte-size name) 512)
                                  (= name (Path/basename name)) (not (contains? #{"." ".."} name))
                                  (not (String/contains? name "\\"))
                                  (not (String/contains? name (ec.data.bytes/from-iolist (list 0))))
-                                 (ec.core.type/binary? (:sha256 row)) (= 32 (ec.str/byte-size (:sha256 row))))
+                                 (ec.lang.types/binary? (:sha256 row)) (= 32 (ec.str/byte-size (:sha256 row))))
                     (refuse-restored! :manifest directory))
                   name)) rows)
         listed (prim_file/list_dir directory)
         expected (sort (cons "artifact-unit.term" (map #(str % ".beam") names)))]
     (when-not (and (= names (distinct names)) (= :ok (elem listed 0))
-                   (= expected (sort (map #(if (ec.core.type/binary? %) % (ec.data.bytes/from-iolist %)) (elem listed 1)))))
+                   (= expected (sort (map #(if (ec.lang.types/binary? %) % (ec.data.bytes/from-iolist %)) (elem listed 1)))))
       (refuse-restored! :membership directory))
     {:manifest manifest
      :refs (first (reduce (fn [[acc remaining] row]
@@ -110,7 +110,7 @@
                    size (when info (elem info 1))]
                (when-not (and info (= :regular (elem info 2)) (<= size (min remaining 33554432)))
                  (refuse-restored! :member directory))
-               [(conj acc [(ec.data.convert/string-to-atom (:module row) :utf8) file (:sha256 row)])
+               [(conj acc [(ec.data.codec/string-to-atom (:module row) :utf8) file (:sha256 row)])
                 (- remaining size)]))
              [[] 268435456] rows))}))
 
@@ -120,12 +120,12 @@
   [path]
   (let [info (prim_file/read_file_info path)
         mode (when (= :ok (elem info 0)) (elem (elem info 1) 7))]
-    (boolean (and (ec.core.type/integer? mode)
-                  (or (= 0 (ec.core.number/bit-and mode 146))   ; no 0o222 bit
+    (boolean (and (ec.lang.types/integer? mode)
+                  (or (= 0 (ec.lang.numbers/bit-and mode 146))   ; no 0o222 bit
                       (= :ok (prim_file/write_file_info path
-                               (ec.core.tuple/replace-at-1 1
-                                 (ec.core.tuple/replace-at-1 8 (ec.core.tuple/filled 14 :undefined)
-                                   (ec.core.number/bit-and mode (ec.core.number/bit-not 146)))
+                               (ec.lang.collections.tuple/replace-at-1 1
+                                 (ec.lang.collections.tuple/replace-at-1 8 (ec.lang.collections.tuple/filled 14 :undefined)
+                                   (ec.lang.numbers/bit-and mode (ec.lang.numbers/bit-not 146)))
                                  :file_info))))))))
 
 (defn link-or-copy!
@@ -192,7 +192,7 @@
               (mapv (fn [chunk]
                       (let [id (elem chunk 0) data (elem chunk 1)]
                         (if (= id attr)
-                          [id (to-list (remove #(and (ec.core.type/tuple? %) (= 2 (ec.core.tuple/size %))
+                          [id (to-list (remove #(and (ec.lang.types/tuple? %) (= 2 (ec.lang.collections.tuple/size %))
                                                      (= :bl_source_hash (elem % 0)))
                                                (ec.data.bytes/term-decode data)))]
                           [id data])))
@@ -247,7 +247,7 @@
 (defn- floor-identity-count [watch]
   (reduce (fn [total [module function arity]]
             (let [r (erlang/trace_info (tuple module function arity) :call_count)]
-              (if (ec.core.type/integer? (elem r 1)) (+ total (elem r 1))
+              (if (ec.lang.types/integer? (elem r 1)) (+ total (elem r 1))
                 (throw (ex-info "Floor identity watch was disarmed" {:kind :floor-watch})))))
           0 (:entries watch)))
 
@@ -273,7 +273,7 @@
    its units' floor identity reads, so it is not reused: the first version 2
    store compiles every unit once."
   [candidate key runtime library]
-  (when (and (ec.core.type/map? candidate) (= key (get candidate "compiler")))
+  (when (and (ec.lang.types/map? candidate) (= key (get candidate "compiler")))
     (let [exact? (and (= 2 (get candidate "version")) (= runtime (get candidate "runtime")))
           code? (and (= 2 (get candidate "version")) (string? library)
                      (= library (get candidate "library-runtime")))]
@@ -298,7 +298,7 @@
  ;; compile_unit already owns these same exact Source/compiler checks. Until
  ;; the new validator exists, use that producer without publishing its bytes.
  ;; B/C and ordinary new-SDK reuse take the cheap factored validator instead.
- (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :check_prepared_unit! 1)
+ (if (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :check_prepared_unit! 1)
   (BeamLisp.AOT/check_prepared_unit! prepared)
   (do (BeamLisp.AOT/compile_unit prepared) prepared)))
 
@@ -331,9 +331,9 @@
 
 
 (defn- target-selection [prepared target]
- (when-not (and (ec.core.type/map? target)
+ (when-not (and (ec.lang.types/map? target)
                 (= #{:identity :emit! :verify!} (set (keys target)))
-                (ec.core.type/map? (:identity target))
+                (ec.lang.types/map? (:identity target))
                 (fn? (:emit! target)) (fn? (:verify! target)))
   (throw (ex-info "Invalid compiler target adapter" {:kind :invalid-artifact-target})))
  ;; Identity is bounded plain compiler data. A target's implementation and ABI
@@ -354,7 +354,7 @@
  (BeamLisp.AOT/check_prepared_unit! prepared)
  (let [verified ((:verify! target) directory selection)]
   (BeamLisp.AOT/check_prepared_unit! prepared)
-  (when-not (and (ec.core.type/map? verified)
+  (when-not (and (ec.lang.types/map? verified)
                  (= selection (get-in verified [:manifest :selection])))
    (throw (ex-info "Compiler target artifact selection disagrees"
             {:kind :artifact-target-selection :namespace (:namespace prepared)})))
@@ -504,7 +504,7 @@
                   :modules (get-in verified [:manifest :modules])}})))))))
 
 (defn- produce-watched! [opts watch]
-  (let [started (ec.core.time/monotonic-time :microsecond) timings (atom {})
+  (let [started (ec.lang.time/monotonic-time :microsecond) timings (atom {})
         out (:out opts) root (BeamLisp.AOT/physical_sdk_path (:root opts))
         sdk (BeamLisp.AOT/physical_sdk_path (BeamLisp.Tiers/priv_root))
         _ (when-not (and root (= root sdk))
@@ -659,7 +659,7 @@
     (when-let [log (:log-path opts)]
       (blog/write! log (blog/facts-of (blog/state-of-manifest (:manifest result)))))
     (println (str "SDK-UNIT-PHASES " (Jason/encode!
-      {:elapsed-us (- (ec.core.time/monotonic-time :microsecond) started)
+      {:elapsed-us (- (ec.lang.time/monotonic-time :microsecond) started)
        :phases-us @timings :compiled (:compiled result) :cached (:cached result) :jobs width
        :reuse (cond (nil? reusable-old) "none" exact? "exact-runtime" :else "library-runtime")
        :floor-identity-reads (count (filter #(not= false (get % "floor-identity")) (vals (:units result))))

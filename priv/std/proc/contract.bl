@@ -5,16 +5,16 @@
            [reload.server-entry :as entry] [data.first-order :as data] [env]))
 
 (defn- code-id [module]
- (Base/encode16 (ec.runtime.invoke/apply module :module_info (list :md5)) (list (tuple :case :lower))))
+ (Base/encode16 (ec.lang.functions/apply module :module_info (list :md5)) (list (tuple :case :lower))))
 
 (defn snapshot
  "Read the compiler-owned callback contract of a loaded native server. Includes
   exact code identity and canonical patterns/guards, without handler bodies.
   Returns nil for old/uninstrumented modules. Does not load or start a server."
  [module]
- (when (and (ec.core.type/atom? module) (ec.runtime.invoke/exported? module :__bl_contract__ 0))
+ (when (and (ec.lang.types/atom? module) (ec.lang.functions/exported? module :__bl_contract__ 0))
   (try (let [before (code-id module)
-        descriptor (ec.runtime.invoke/apply module :__bl_contract__ (list))]
+        descriptor (ec.lang.functions/apply module :__bl_contract__ (list))]
    (when (and (= 1 (:version descriptor)) (= :beam (:target descriptor))
               (= :callback-admission (:scope descriptor)) (= before (code-id module)))
     (assoc descriptor :module module :code-id before)))
@@ -34,14 +34,14 @@
   (cond
    (nil? f) {:status :refused :kind :unknown-callback}
    (not (and (= 1 (:version contract)) (= :callback-admission (:scope contract))
-             (ec.core.type/atom? module) (string? (:code-id contract))))
+             (ec.lang.types/atom? module) (string? (:code-id contract))))
     {:status :refused :kind :missing-contract}
    :else
     (try
      (if-not (= (:code-id contract) (code-id module))
       {:status :refused :kind :stale-code}
       (let [args (if (= kind :call) (list message from state) (list message state))
-            accepted (ec.runtime.invoke/apply module f args)]
+            accepted (ec.lang.functions/apply module f args)]
        (cond
         (not= (:code-id contract) (code-id module)) {:status :refused :kind :stale-code}
         (= true accepted) {:status :accepted :scope :callback-admission}
@@ -70,7 +70,7 @@
                     (if (= key :ann) [names out]
                      (let [[after value] (normalize-input value names)] [after (assoc out key value)])))
                   [names {}] node))
-  (or (vector? node) (ec.core.type/list? node))
+  (or (vector? node) (ec.lang.types/list? node))
    (let [[after out] (reduce (fn [[names out] value]
                               (let [[after value] (normalize-input value names)] [after (conj out value)]))
                             [names []] node)]
@@ -162,12 +162,12 @@
       (finally (execution/release-ticket! candidate-generation new-ticket))))
     (finally (execution/release-ticket! current-generation old-ticket)))))
 (defn- require-inputs! [rows bindings]
- (when-not (ec.core.compare/equivalent? rows ())
-  (let [row (ec.core.seq/first rows) name (ec.core.tuple/element-at-1 1 row) domain (ec.core.tuple/element-at-1 2 row)]
-   (when-not (and (ec.core.type/map? bindings) (ec.core.map/has-key? name bindings)
-                  (inputs/accepts? domain (ec.core.map/lookup name bindings)))
+ (when-not (ec.lang.compare/equivalent? rows ())
+  (let [row (ec.lang.collections.seq/first rows) name (ec.lang.collections.tuple/element-at-1 1 row) domain (ec.lang.collections.tuple/element-at-1 2 row)]
+   (when-not (and (ec.lang.types/map? bindings) (ec.lang.collections.map/has-key? name bindings)
+                  (inputs/accepts? domain (ec.lang.collections.map/lookup name bindings)))
     (throw (ex-info "Actor argument shape refused" {:kind :invalid-actor-body-input})))
-   (require-inputs! (ec.core.seq/rest rows) bindings))))
+   (require-inputs! (ec.lang.collections.seq/rest rows) bindings))))
 (defn check-entry!
  "Fixed compiler-emitted entry inside actual native callback admission.
   Only generation-owned proved/covered rows enforce input requirements; legacy,

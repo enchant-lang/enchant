@@ -22,7 +22,7 @@
 
 (defn- force-reason [lazy]
   (try (do (BeamLisp.LazySeq/force lazy) :no-error)
-       (catch BeamLisp.LazySeq.ForceError e (ec.core.map/lookup :reason e))))
+       (catch BeamLisp.LazySeq.ForceError e (ec.lang.collections.map/lookup :reason e))))
 
 ;; If create walked the thunk's capture, `inner`'s cell would hold an edge to
 ;; `outer`'s resource, and publishing `outer` with a value holding `inner`
@@ -31,11 +31,11 @@
 (deftest creating-a-cell-records-no-edges-for-its-capture
   (let [outer (BeamLisp.LazySeq/new (fn [] :outer))
         inner (BeamLisp.LazySeq/new (fn [] (list outer)))
-        resource (ec.core.map/lookup :resource outer)
+        resource (ec.lang.collections.map/lookup :resource outer)
         current (BeamLisp.LazyMemo/read_versioned resource)]
-    (is (= :ok (BeamLisp.LazyMemo/exchange_version resource (ec.core.tuple/element-at-1 1 current)
-                 (tuple :completed (list inner)) (list (ec.core.map/lookup :resource inner)))))
-    (is (ec.core.compare/= (list inner) (BeamLisp.LazySeq/force outer)))))
+    (is (= :ok (BeamLisp.LazyMemo/exchange_version resource (ec.lang.collections.tuple/element-at-1 1 current)
+                 (tuple :completed (list inner)) (list (ec.lang.collections.map/lookup :resource inner)))))
+    (is (ec.lang.compare/= (list inner) (BeamLisp.LazySeq/force outer)))))
 
 (deftest publishing-records-no-edges-for-the-value
   ;; `a` publishes a value holding `b`; then `b` publishes a value holding `a`.
@@ -44,13 +44,13 @@
         a (BeamLisp.LazySeq/new (fn [] (list :a @holder)))
         b (BeamLisp.LazySeq/new (fn [] (list :b a)))]
     (reset! holder b)
-    (is (ec.core.compare/= b (second (BeamLisp.LazySeq/force a))))
-    (is (ec.core.compare/= a (second (BeamLisp.LazySeq/force b))))))
+    (is (ec.lang.compare/= b (second (BeamLisp.LazySeq/force a))))
+    (is (ec.lang.compare/= a (second (BeamLisp.LazySeq/force b))))))
 
 (deftest the-walk-and-the-clean-value-memo-are-gone
   (doseq [[f n] [[:dependencies 1] [:deps_walk 6] [:deps_env 3] [:deps_clean_hit? 2]
                  [:deps_clean_remember! 1] [:plain! 1]]]
-    (is (not (ec.runtime.invoke/exported? :Elixir.BeamLisp.LazyMemo f n)) (str f "/" n))))
+    (is (not (ec.lang.functions/exported? :Elixir.BeamLisp.LazyMemo f n)) (str f "/" n))))
 
 (deftest a-value-aliasing-its-own-node-is-cyclic
   (let [holder (atom nil)
@@ -62,7 +62,7 @@
         left (BeamLisp.LazySeq/new (fn [] (:right @holder)))
         right (BeamLisp.LazySeq/new (fn [] (:left @holder)))]
     (reset! holder {:left left :right right})
-    (is (ec.core.compare/= right (BeamLisp.LazySeq/force left)))
+    (is (ec.lang.compare/= right (BeamLisp.LazySeq/force left)))
     (is (= :cyclic_memo (force-reason right)) "a chain of completed aliases closes the cycle")))
 
 (deftest a-re-entrant-force-is-recursive
@@ -83,7 +83,7 @@
         a (BeamLisp.LazySeq/new (step :a :b))
         b (BeamLisp.LazySeq/new (step :b :a))
         run (fn [l] (fn [] [(try (BeamLisp.LazySeq/force l) :no-error
-                                 (catch BeamLisp.LazySeq.ForceError e (ec.core.map/lookup :reason e)))
+                                 (catch BeamLisp.LazySeq.ForceError e (ec.lang.collections.map/lookup :reason e)))
                             (ec.runtime.process/pdict-get :bl_lazy_waits_on)]))]
     (reset! holder {:a a :b b})
     (let [ta (Task/async (run a))
@@ -102,5 +102,5 @@
     (reset! holder ones)
     (let [v (BeamLisp.LazySeq/force ones)]
       (is (= 1 (first v)))
-      (is (ec.core.compare/= ones (second v))))
+      (is (ec.lang.compare/= ones (second v))))
     (is (= 1 (first (second (BeamLisp.LazySeq/force ones)))) "never refused")))

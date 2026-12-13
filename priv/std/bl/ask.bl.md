@@ -405,7 +405,7 @@ definition is not self-recursive.
       (contains? #{:list :vector :set} tag) (mapcat node-refs (typed/node-items n))
       (= tag :map)
         (mapcat (fn [pair]
-                  (let [[k v] (ec.core.tuple/to-list pair)]
+                  (let [[k v] (ec.lang.collections.tuple/to-list pair)]
                     (concat (node-refs k) (node-refs v))))
                 (typed/node-items n))
       :else [])))

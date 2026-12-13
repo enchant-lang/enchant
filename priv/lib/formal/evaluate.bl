@@ -12,7 +12,7 @@
 (defn unavailable? [value] (and (map? value) (contains? value :formal/unavailable)))
 (defn real [n d] {:formal/real (t/rational n d)})
 (defn bv [width value]
- {:formal/bv [width (ec.core.number/bit-and value (dec (ec.core.number/shift-left 1 width)))]})
+ {:formal/bv [width (ec.lang.numbers/bit-and value (dec (ec.lang.numbers/shift-left 1 width)))]})
 (defn- wrapped? [key n data]
  (and (map? data) (= #{key} (set (keys data))) (vector? (get data key)) (= n (count (get data key)))))
 (defn- checks [items]
@@ -37,12 +37,12 @@
     (scalar (and (wrapped? :formal/bv 2 data)
                   (let [[width bits] (:formal/bv data)]
                    (and (int? width) (= width (second sort)) (int? bits)
-                        (<= 0 bits) (< bits (ec.core.number/shift-left 1 width))))))
+                        (<= 0 bits) (< bits (ec.lang.numbers/shift-left 1 width))))))
    (= kind :fp)
     (scalar (and (wrapped? :formal/fp 3 data)
                   (let [[e s bits] (:formal/fp data)]
                    (and (int? e) (int? s) (= [e s] [(second sort) (nth sort 2)])
-                        (int? bits) (<= 0 bits) (< bits (ec.core.number/shift-left 1 (+ e s)))))))
+                        (int? bits) (<= 0 bits) (< bits (ec.lang.numbers/shift-left 1 (+ e s)))))))
    (= kind :enum)
     (scalar (and (wrapped? :formal/enum 2 data)
                   (= (second sort) (first (:formal/enum data)))
@@ -88,7 +88,7 @@
   (cond (< left right) -1 (> left right) 1 :else 0)))
 (defn- ediv [a b]
  (if (zero? b) (unavailable :unspecified-integer-division-by-zero)
-  (let [q (ec.core.number/quot a b) r (ec.core.number/rem a b)]
+  (let [q (ec.lang.numbers/quot a b) r (ec.lang.numbers/rem a b)]
    (if (>= r 0) q (if (> b 0) (dec q) (inc q))))))
 (defn- emod [a b]
  (let [q (ediv a b)] (if (unavailable? q) q (- a (* b q)))))
@@ -104,11 +104,11 @@
 
 (declare value equal)
 (defn- fp-parts [value]
- (let [[e s bits] (:formal/fp value) fraction (ec.core.number/bit-and bits (dec (ec.core.number/shift-left 1 (dec s))))
-       exponent (ec.core.number/bit-and (ec.core.number/shift-right bits (dec s)) (dec (ec.core.number/shift-left 1 e)))]
-  {:e e :s s :bits bits :negative (>= bits (ec.core.number/shift-left 1 (dec (+ e s))))
-   :nan (and (= exponent (dec (ec.core.number/shift-left 1 e))) (not= fraction 0))
-   :inf (and (= exponent (dec (ec.core.number/shift-left 1 e))) (= fraction 0))
+ (let [[e s bits] (:formal/fp value) fraction (ec.lang.numbers/bit-and bits (dec (ec.lang.numbers/shift-left 1 (dec s))))
+       exponent (ec.lang.numbers/bit-and (ec.lang.numbers/shift-right bits (dec s)) (dec (ec.lang.numbers/shift-left 1 e)))]
+  {:e e :s s :bits bits :negative (>= bits (ec.lang.numbers/shift-left 1 (dec (+ e s))))
+   :nan (and (= exponent (dec (ec.lang.numbers/shift-left 1 e))) (not= fraction 0))
+   :inf (and (= exponent (dec (ec.lang.numbers/shift-left 1 e))) (= fraction 0))
    :zero (and (= exponent 0) (= fraction 0))}))
 (defn- fp-compare [op a b]
  (let [a (fp-parts a) b (fp-parts b)
@@ -159,23 +159,23 @@
   :else (= a b)))
 
 (defn- signed [width bits]
- (if (>= bits (ec.core.number/shift-left 1 (dec width))) (- bits (ec.core.number/shift-left 1 width)) bits))
+ (if (>= bits (ec.lang.numbers/shift-left 1 (dec width))) (- bits (ec.lang.numbers/shift-left 1 width)) bits))
 (defn- bv-op [op sort args data]
  (let [[width a] (:formal/bv (first args)) b (second (:formal/bv (second args)))]
   (cond
    (= op :bv-add) (bv width (+ a b)) (= op :bv-sub) (bv width (- a b))
-   (= op :bv-mul) (bv width (* a b)) (= op :bv-and) (bv width (ec.core.number/bit-and a b))
-   (= op :bv-or) (bv width (ec.core.number/bit-or a b)) (= op :bv-xor) (bv width (ec.core.number/bit-xor a b))
-   (= op :bv-not) (bv width (ec.core.number/bit-not a)) (= op :bv-neg) (bv width (- a))
-   (= op :bv-shl) (bv width (if (>= b width) 0 (ec.core.number/shift-left a b)))
-   (= op :bv-lshr) (bv width (if (>= b width) 0 (ec.core.number/shift-right a b)))
-   (= op :bv-ashr) (bv width (ec.core.number/shift-right (signed width a) (min b width)))
+   (= op :bv-mul) (bv width (* a b)) (= op :bv-and) (bv width (ec.lang.numbers/bit-and a b))
+   (= op :bv-or) (bv width (ec.lang.numbers/bit-or a b)) (= op :bv-xor) (bv width (ec.lang.numbers/bit-xor a b))
+   (= op :bv-not) (bv width (ec.lang.numbers/bit-not a)) (= op :bv-neg) (bv width (- a))
+   (= op :bv-shl) (bv width (if (>= b width) 0 (ec.lang.numbers/shift-left a b)))
+   (= op :bv-lshr) (bv width (if (>= b width) 0 (ec.lang.numbers/shift-right a b)))
+   (= op :bv-ashr) (bv width (ec.lang.numbers/shift-right (signed width a) (min b width)))
    (= op :bv-ult) (< a b) (= op :bv-ule) (<= a b)
    (= op :bv-slt) (< (signed width a) (signed width b))
    (= op :bv-sle) (<= (signed width a) (signed width b))
    (= op :bv-concat) (let [[bw bv-value] (:formal/bv (second args))]
-                      (bv (+ width bw) (+ (ec.core.number/shift-left a bw) bv-value)))
-   (= op :bv-extract) (let [[high low] data] (bv (inc (- high low)) (ec.core.number/shift-right a low)))
+                      (bv (+ width bw) (+ (ec.lang.numbers/shift-left a bw) bv-value)))
+   (= op :bv-extract) (let [[high low] data] (bv (inc (- high low)) (ec.lang.numbers/shift-right a low)))
    (= op :bv-zero-extend) (bv (second sort) a)
    (= op :bv-sign-extend) (bv (second sort) (signed width a))
    :else (unavailable :unsupported-bv-evaluation))))
@@ -236,7 +236,7 @@
        (contains? #{:fp-add :fp-sub :fp-mul :fp-div} op)
         (try (ieee/operate op a (second args) (nth args 2))
              (catch error (unavailable {:fp-arithmetic (ex-message error)})))
-       (= op :fp-neg) (let [[e s bits] (:formal/fp a)] {:formal/fp [e s (ec.core.number/bit-xor bits (ec.core.number/shift-left 1 (dec (+ e s))))]})
+       (= op :fp-neg) (let [[e s bits] (:formal/fp a)] {:formal/fp [e s (ec.lang.numbers/bit-xor bits (ec.lang.numbers/shift-left 1 (dec (+ e s))))]})
        (= op :fp-to-ieee-bv)
         (let [{:keys [e s bits nan]} (fp-parts a)]
          (if nan (unavailable :unspecified-nan-bit-pattern) (bv (+ e s) bits)))
@@ -386,7 +386,7 @@
 (defn- graph-point-index [roots prepared]
  (let [incomplete? (= :incomplete (get-in prepared [:admission :status]))]
   {:nodes (into {} (map (fn [[id op sort children datum]]
-                         [id {:op (ec.data.convert/string-to-existing-atom op :utf8)
+                         [id {:op (ec.data.codec/string-to-existing-atom op :utf8)
                               :sort sort :children children :data datum}]) (:nodes prepared)))
    :root-ids (zipmap roots (if incomplete? roots (:roots prepared)))
    :admission-incomplete? incomplete?}))

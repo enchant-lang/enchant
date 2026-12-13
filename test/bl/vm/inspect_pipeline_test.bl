@@ -141,7 +141,7 @@
       (is (some? live))
       (is (= true (:alive live)) "a live worker is reported alive…")
       (is (some? (:state live)) "…with the state the VM gives it")
-      (is (ec.core.type/integer? (:message_queue_len live)))
+      (is (ec.lang.types/integer? (:message_queue_len live)))
       (kill victim)
       (is (await (fn [] (not (:alive (pipeline/worker-vitals victim)))) 8000)
           "the VM sees it die — liveness is READ, never stored")
@@ -208,14 +208,14 @@
     (is (await (fn [] (= 3 (cell :one-stage :sift :out))) 8000))
     (stop s)
     (Process/sleep 80)
-    (let [size (ec.runtime.invoke/apply :ets :info (list pipeline/TABLE :size))
+    (let [size (ec.lang.functions/apply :ets :info (list pipeline/TABLE :size))
           before (:pipelines (inspect/model {}))]
       (doseq [_ (range 50)]
         (inspect/model {})
         (inspect/render-text (inspect/model {}))
         (inspect/json {})
         (inspect/pipelines-json {}))
-      (is (= size (ec.runtime.invoke/apply :ets :info (list pipeline/TABLE :size)))
+      (is (= size (ec.lang.functions/apply :ets :info (list pipeline/TABLE :size)))
           "fifty renders changed the row count — the pane wrote")
       (is (= before (:pipelines (inspect/model {})))
           "…and changed a value — a render is a read, not a writer"))))
@@ -228,13 +228,13 @@
   ;; a raise there is an EMPTY section, never a 500 for the page it is one part
   ;; of. The junk is removed again (whether or not the render raised) so the pane
   ;; is left as it was found.
-  (ec.runtime.invoke/apply :ets :insert (list pipeline/TABLE (tuple "corrupt/row" "corrupt")))
+  (ec.lang.functions/apply :ets :insert (list pipeline/TABLE (tuple "corrupt/row" "corrupt")))
   (let [raised (try
                  (do (inspect/model {}) (inspect/pipelines-json {})
                      (inspect/render-text (inspect/model {}))
                      nil)
                  (catch e (str e)))]
-    (ec.runtime.invoke/apply :ets :delete (list pipeline/TABLE "corrupt/row"))
+    (ec.lang.functions/apply :ets :delete (list pipeline/TABLE "corrupt/row"))
     (is (nil? raised) "the three faces render with an unreadable row present")
     (is (seq (:pipelines (inspect/model {})))
         "…and the rows that CAN be read are back once the junk is gone")))

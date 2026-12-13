@@ -46,10 +46,10 @@
    the captured output; restores the leader in a finally."
   [f]
   (let [prev (Process/group_leader)
-        dev (ec.core.tuple/element-at-1 2 (StringIO/open ""))]
+        dev (ec.lang.collections.tuple/element-at-1 2 (StringIO/open ""))]
     (Process/group_leader (ec.runtime.process/self) dev)
     (let [r (try (f) (finally (Process/group_leader (ec.runtime.process/self) prev)))]
-      (list r (ec.core.tuple/element-at-1 2 (StringIO/contents dev))))))
+      (list r (ec.lang.collections.tuple/element-at-1 2 (StringIO/contents dev))))))
 
 (defn- run-in
   "The CLI, cold: cwd bound the way a daemon request binds its client's."
@@ -271,13 +271,13 @@
       ; the module while `deftest` still resolves in core's ENV. ward's guard
       ; checked the env alone, said "available", skipped the load, and every
       ; file in the run died on `is-report/4 is undefined`.
-      (let [core (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Core")
-            _p (ec.runtime.invoke/apply :code :purge (list core))
-            _d (ec.runtime.invoke/apply :code :delete (list core))
-            _l (ec.runtime.invoke/apply :code :load_file (list core))
+      (let [core (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.Core")
+            _p (ec.lang.functions/apply :code :purge (list core))
+            _d (ec.lang.functions/apply :code :delete (list core))
+            _l (ec.lang.functions/apply :code :load_file (list core))
             ; compute BEFORE any `is` runs: once is-report/4 is gone from the
             ; module, an `is` would itself be the failure it is testing for.
-            gone (not (ec.runtime.invoke/exported? core :is-report 4))
+            gone (not (ec.lang.functions/exported? core :is-report 4))
             [code out] (run-in dir (list "test"))]
         (is gone "precondition: the beam carries core.bl alone")
         (is (= 0 code) (str "a run in this state must still work; it said:\n" out))))))
@@ -388,7 +388,7 @@
    `cwd`, return `{:outs [...] :code n}`, then stop the daemon."
   [root argv cwd]
   (let [listener (:ok (session/start root))
-        _ (ec.runtime.invoke/apply :timer :sleep (list 200))
+        _ (ec.lang.functions/apply :timer :sleep (list 200))
         ep (:ok (paths/endpoints root))
         charlist (ec.data.bytes/to-list (:sock ep))
         token (File/read! (:token ep))
@@ -396,19 +396,19 @@
                                     (list (tuple :inet_backend :inet) :local :binary
                                           (tuple :packet 4) (tuple :active false)))
                    1)]
-    (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                                      (list (tuple :bl 1 :hello
                                                   {:tree (paths/fingerprint root) :token token}))))
     (gen_tcp/recv conn 0 5000)
-    (let [id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-      (gen_tcp/send conn (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+    (let [id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+      (gen_tcp/send conn (ec.lang.functions/apply :ec.data.bytes :term-encode
                                        (list (tuple :bl 1 :request id
                                                     {:argv argv :cwd cwd :env {}}))))
       (let [r (loop [outs [] code nil]
                 (let [rr (gen_tcp/recv conn 0 120000)]
                   (if (not= :ok (elem rr 0))
                     {:outs outs :code code}
-                    (let [f (ec.runtime.invoke/apply :ec.data.bytes :term-decode (list (elem rr 1)))
+                    (let [f (ec.lang.functions/apply :ec.data.bytes :term-decode (list (elem rr 1)))
                           tag (elem f 2)]
                       (cond
                         (= tag :stdout) (recur (conj outs (elem f 5)) code)

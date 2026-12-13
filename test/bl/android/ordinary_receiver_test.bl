@@ -106,12 +106,12 @@
              (invoke "with-source-root" [source
                (fn []
                 (BeamLisp.Loader/ensure_loaded "android.receiver.fixture")
-                (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :answer (list)))])))]
+                (ec.lang.functions/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :answer (list)))])))]
      (is (= 42 answer))
      (is (= 0 calls))
      (is (= (Path/join directory "Elixir.BeamLisp.Ns.Android.Receiver.Fixture.beam")
             (ec.data.bytes/from-iolist (code/which :Elixir.BeamLisp.Ns.Android.Receiver.Fixture))))
-     (is (= 0 (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :__mob_vsn__ (list))))))
+     (is (= 0 (ec.lang.functions/apply :Elixir.BeamLisp.Ns.Android.Receiver.Fixture :__mob_vsn__ (list))))))
    (finally
     (restore "BEAM_LISP_AOT_CACHE_DIR" old-cache) (restore "BEAM_LISP_AOT_CACHE" old-on)
     (restore "BEAM_LISP_AOT_STRICT" old-strict) (restore "BEAM_LISP_AOT_REPAIR" old-repair)

@@ -7,8 +7,8 @@
 (def ink "#25364a")
 (def palette ["#b9c99b" "#e9c45e" "#dd8067" "#b3c9d1" "#e8dfc6" "#496b59"])
 ; These are OTP math calls even when an ordinary namespace named math is loaded.
-(defn radians [degrees] (* degrees (/ (ec.runtime.invoke/apply :math :pi (list)) 180)))
-(defn polar [r angle] [(* r (ec.runtime.invoke/apply :math :cos (list (radians angle)))) (* r (ec.runtime.invoke/apply :math :sin (list (radians angle))))])
+(defn radians [degrees] (* degrees (/ (ec.lang.functions/apply :math :pi (list)) 180)))
+(defn polar [r angle] [(* r (ec.lang.functions/apply :math :cos (list (radians angle)))) (* r (ec.lang.functions/apply :math :sin (list (radians angle))))])
 (defn key [i] (str "idea/" i))
 (defn node [i at angle scale parent] {:id (key i) :at at :angle angle :scale scale :parent (when parent (key parent))})
 (def bloom
@@ -18,15 +18,15 @@
         (node i (polar (+ 160 (* ring 52)) angle) (+ angle 90) (+ 0.65 (* ring 0.1)) (if (= ring 0) 0 (- i 8)))))) (range count-nodes))))
 (def tree
   (choreo/formation (mapv (fn [i]
-    (let [depth (ec.runtime.invoke/apply :math :floor (list (/ (ec.runtime.invoke/apply :math :log (list (+ i 1))) (ec.runtime.invoke/apply :math :log (list 2))))) first (- (ec.runtime.invoke/apply :math :pow (list 2 depth)) 1)
-          local (- i first) size (ec.runtime.invoke/apply :math :pow (list 2 depth))]
+    (let [depth (ec.lang.functions/apply :math :floor (list (/ (ec.lang.functions/apply :math :log (list (+ i 1))) (ec.lang.functions/apply :math :log (list 2))))) first (- (ec.lang.functions/apply :math :pow (list 2 depth)) 1)
+          local (- i first) size (ec.lang.functions/apply :math :pow (list 2 depth))]
       (node i [(- (* (/ (+ local 0.5) size) 1400) 700) (- 360 (* depth 150))]
             (if (= 0 (mod i 2)) 28 -28) (if (= i 0) 1 (+ 0.5 (* 0.04 depth)))
             (when (> i 0) (quot (- i 1) 2))))) (range count-nodes))))
 (def ribbon
   (choreo/formation (mapv (fn [i]
-    (node i [(* (- i 23.5) 34) (* 170 (ec.runtime.invoke/apply :math :sin (list (* i 0.21))))]
-          (+ 90 (* 22 (ec.runtime.invoke/apply :math :cos (list (* i 0.21))))) (if (= i 0) 1 0.52) (when (> i 0) (- i 1)))) (range count-nodes))))
+    (node i [(* (- i 23.5) 34) (* 170 (ec.lang.functions/apply :math :sin (list (* i 0.21))))]
+          (+ 90 (* 22 (ec.lang.functions/apply :math :cos (list (* i 0.21))))) (if (= i 0) 1 0.52) (when (> i 0) (- i 1)))) (range count-nodes))))
 (def cosmos
   (choreo/formation (mapv (fn [i]
     (if (= i 0) (node i [0 0] 0 1 nil)
@@ -119,7 +119,7 @@
             {:id (str (:id node) "/attachment") :curve [px py (+ px (* 0.33 dx) (* -0.12 dy)) (+ py (* 0.33 dy) (* 0.12 dx))
                             (+ px (* 0.66 dx) (* -0.12 dy)) (+ py (* 0.66 dy) (* 0.12 dx)) x y] :stroke "#929681" :width 0.85})) (rest nodes))
         objects (mapv (fn [node]
-          (let [id (:id node) i (Integer/parse (replace-str id "idea/" "")) i (ec.core.tuple/element-at-1 1 i)
+          (let [id (:id node) i (Integer/parse (replace-str id "idea/" "")) i (ec.lang.collections.tuple/element-at-1 1 i)
                 asset (cond (= i 0) "seed" (= i 31) "component" (= i 47) "inspector" :else (str "leaf/" (mod i 6)))]
             (let [value (object cam id asset (:at node) (if (contains? #{0 31 47} i) 0 (:angle node)) (if (contains? #{0 31 47} i) 1 (:scale node)))]
               (if (= i 0) (assoc value :commands (seed-path t)) value)))) nodes)

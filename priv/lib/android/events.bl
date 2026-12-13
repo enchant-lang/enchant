@@ -35,7 +35,7 @@
     (doseq [[pid subs] (:subs state)]
       (when (some (fn [s] (matches? s topic)) subs)
         (ec.runtime.process/send pid msg)))
-    (let [ev {:topic topic :payload payload :at (ec.core.time/system-time :millisecond)}
+    (let [ev {:topic topic :payload payload :at (ec.lang.time/system-time :millisecond)}
           r (conj (:recent state) ev)]
       (assoc state :recent (if (> (count r) keep-last) (vec (drop 1 r)) r)))))
 
@@ -120,9 +120,9 @@
   ([topic timeout-ms] (await-event topic (fn [_] true) timeout-ms))
   ([topic pred timeout-ms]
    (subscribe! [topic])
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)]
      (loop []
-       (let [left (max 0 (- deadline (ec.core.time/monotonic-time :millisecond)))]
+       (let [left (max 0 (- deadline (ec.lang.time/monotonic-time :millisecond)))]
          (receive
            [:android t p] (if (and (matches? topic t) (pred p)) p (recur))
            (after left nil)))))))

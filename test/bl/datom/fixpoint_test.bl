@@ -55,7 +55,7 @@
                               []
                               (range 1 (+ n 1))))]
     ;; chain 1..n: reachable = all (i,j), 1<=i<j<=n  =>  n(n-1)/2 pairs
-    (is (= (ec.core.number/quot (* n (- n 1)) 2) (count result))
+    (is (= (ec.lang.numbers/quot (* n (- n 1)) 2) (count result))
         "chain of n has n(n-1)/2 reachable pairs")
     (is (= expected (set (into [] result)))
         "every (i,j) with i<j is present, and only those")))

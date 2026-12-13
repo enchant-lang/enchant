@@ -13,26 +13,26 @@
 (defn- fallback ([] (fallback :warning)) ([level]
   {:diagnostics/schema-version 1 :diagnostics/event REPORT-EVENT
    :diagnostics/level :warning :diagnostics/event-id (diag/new-id)
-   :diagnostics/at (ec.core.time/system-time :millisecond)
+   :diagnostics/at (ec.lang.time/system-time :millisecond)
    :diagnostics.otp/severity (if (contains? #{:debug :info :notice :warning :error :critical :alert :emergency} level) level :warning)}))
 
 (defn- report-kind [msg]
   (try
-    (let [report (when (and (ec.core.type/tuple? msg) (= 2 (ec.core.tuple/size msg))
-                           (= :report (ec.core.tuple/element-at-1 1 msg))) (ec.core.tuple/element-at-1 2 msg))
-          label (when (ec.core.type/map? report) (maps/get :label report nil))
-          tag (when (and (ec.core.type/tuple? label) (> (ec.core.tuple/size label) 0))
-                (ec.core.tuple/element-at-1 1 label))]
+    (let [report (when (and (ec.lang.types/tuple? msg) (= 2 (ec.lang.collections.tuple/size msg))
+                           (= :report (ec.lang.collections.tuple/element-at-1 1 msg))) (ec.lang.collections.tuple/element-at-1 2 msg))
+          label (when (ec.lang.types/map? report) (maps/get :label report nil))
+          tag (when (and (ec.lang.types/tuple? label) (> (ec.lang.collections.tuple/size label) 0))
+                (ec.lang.collections.tuple/element-at-1 1 label))]
       (get {:gen_server :process :supervisor :supervisor :proc_lib :crash} tag :unknown))
     (catch _ :unknown)))
 
 (defn- failure-fields [msg]
   (try
-    (when (and (ec.core.type/tuple? msg) (= 2 (ec.core.tuple/size msg)) (= :report (ec.core.tuple/element-at-1 1 msg)))
-      (let [report (ec.core.tuple/element-at-1 2 msg) reason (when (map? report) (get report :reason))
-            cause (if (and (ec.core.type/tuple? reason) (= 2 (ec.core.tuple/size reason))) (ec.core.tuple/element-at-1 1 reason) reason)
-            frames (when (and (ec.core.type/tuple? reason) (= 2 (ec.core.tuple/size reason))
-                              (ec.core.type/list? (ec.core.tuple/element-at-1 2 reason))) (ec.core.tuple/element-at-1 2 reason))]
+    (when (and (ec.lang.types/tuple? msg) (= 2 (ec.lang.collections.tuple/size msg)) (= :report (ec.lang.collections.tuple/element-at-1 1 msg)))
+      (let [report (ec.lang.collections.tuple/element-at-1 2 msg) reason (when (map? report) (get report :reason))
+            cause (if (and (ec.lang.types/tuple? reason) (= 2 (ec.lang.collections.tuple/size reason))) (ec.lang.collections.tuple/element-at-1 1 reason) reason)
+            frames (when (and (ec.lang.types/tuple? reason) (= 2 (ec.lang.collections.tuple/size reason))
+                              (ec.lang.types/list? (ec.lang.collections.tuple/element-at-1 2 reason))) (ec.lang.collections.tuple/element-at-1 2 reason))]
         (merge {:diagnostics.otp/failure-kind (:diagnostics/error-kind (diag/safe-error cause))}
                (select-keys (first (code/stack frames)) [:code/site-id :code/line :code/arity]))))
     (catch _ {})))
@@ -43,10 +43,10 @@
   [event config]
   (try
     (let [msg (maps/get :msg event nil) meta (maps/get :meta event {})
-          trusted? (and (ec.core.type/map? meta) (:token config)
+          trusted? (and (ec.lang.types/map? meta) (:token config)
                         (= (:token config) (maps/get :bl_diagnostics_token meta nil)))
-          report (when (and trusted? (ec.core.type/tuple? msg) (= 2 (ec.core.tuple/size msg))
-                            (= :report (ec.core.tuple/element-at-1 1 msg))) (ec.core.tuple/element-at-1 2 msg))
+          report (when (and trusted? (ec.lang.types/tuple? msg) (= 2 (ec.lang.collections.tuple/size msg))
+                            (= :report (ec.lang.collections.tuple/element-at-1 1 msg))) (ec.lang.collections.tuple/element-at-1 2 msg))
           safe (or (diag/project-record report (:events config)) (merge (assoc (fallback (maps/get :level event :warning)) :diagnostics.otp/report-kind (report-kind msg)) (failure-fields msg)))]
       {:level (:diagnostics.otp/severity safe (:diagnostics/level safe)) :msg (tuple :report safe)
        :meta {:domain (list :beam_lisp :diagnostics)}})
@@ -80,7 +80,7 @@
 (defn removing_handler [_] :ok)
 (defn log [event config]
   (try
-    (let [c (:config config) record (ec.core.tuple/element-at-1 2 (:msg event))]
+    (let [c (:config config) record (ec.lang.collections.tuple/element-at-1 2 (:msg event))]
       (delivery/submit! (:channel c) record))
     (catch _ nil))
   :ok)
@@ -101,7 +101,7 @@
   (try
     (let [c (persistent_term/get CONFIG-KEY {})
           result (logger/get_handler_config HANDLER)
-          handler (when (= :ok (ec.core.tuple/element-at-1 1 result)) (ec.core.tuple/element-at-1 2 result))]
+          handler (when (= :ok (ec.lang.collections.tuple/element-at-1 1 result)) (ec.lang.collections.tuple/element-at-1 2 result))]
       (and (:channel c) (= MODULE (:module handler))
            (= (:channel c) (get-in handler [:config :channel]))
            (= (list (tuple FILTER (tuple redact-report c)))

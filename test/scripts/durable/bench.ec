@@ -1,5 +1,5 @@
 (ns durable.bench (:require [ec.data.durable :as d] [ec.data.store :as old]))
-(defn micros [] (ec.core.time/monotonic-time :microsecond))
+(defn micros [] (ec.lang.time/monotonic-time :microsecond))
 (defn trial [label open! batch! checkpoint! lookup close!]
   (let [dir (str (ec.sys/tmp-dir) "/bench-" (ec.sys/pid) "-" label "-" (ec.sys/unique-id))
         n (parse-long (or (ec.sys/env "ROWS") "10000"))

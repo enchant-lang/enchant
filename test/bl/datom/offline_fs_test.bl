@@ -117,17 +117,17 @@
    (is (not (File/exists? (str path "/activation.json"))))
    (is (fs/group-readable! cap 65534))
    (let [info (File/stat! path)]
-    (is (= [0 65534 488] [(:uid info) (:gid info) (ec.core.number/bit-and (:mode info) 511)])))
+    (is (= [0 65534 488] [(:uid info) (:gid info) (ec.lang.numbers/bit-and (:mode info) 511)])))
    (is (fs/put! cap "activation.json" nil "prepared" {:read-group 65534}))
    (let [info (File/stat! (str path "/activation.json"))]
-    (is (= [0 65534 416] [(:uid info) (:gid info) (ec.core.number/bit-and (:mode info) 511)])))
+    (is (= [0 65534 416] [(:uid info) (:gid info) (ec.lang.numbers/bit-and (:mode info) 511)])))
    (is (not (fs/put! cap "activation.json" "stale" "grant" {:read-group 65534})))
    (is (= "prepared" (File/read! (str path "/activation.json"))))
    (is (fs/put! cap "activation.json" "prepared" "grant" {:read-group 65534}))
    (let [info (File/stat! (str path "/activation.json"))]
-    (is (= [0 65534 416] [(:uid info) (:gid info) (ec.core.number/bit-and (:mode info) 511)])))
+    (is (= [0 65534 416] [(:uid info) (:gid info) (ec.lang.numbers/bit-and (:mode info) 511)])))
    (is (fs/put! cap "private.json" nil "private"))
-   (is (= 384 (ec.core.number/bit-and (:mode (File/stat! (str path "/private.json"))) 511)))
+   (is (= 384 (ec.lang.numbers/bit-and (:mode (File/stat! (str path "/private.json"))) 511)))
    (is (= :offline-filesystem-refused (refusal #(fs/put! cap "bad" nil "bad" {:read-group 65533}))))
    (File/chmod! path 504)
    (is (= :offline-filesystem-refused (refusal #(fs/put! cap "bad" nil "bad" {:read-group 65534}))))

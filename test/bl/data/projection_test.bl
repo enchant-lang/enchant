@@ -11,11 +11,11 @@
 (defn- settled [h]
   ;; The deadline only detects a stuck protocol; assertions use exact work
   ;; counts. No assertion depends on completing within a performance ratio.
-  (let [until (+ 10000 (ec.core.time/monotonic-time :millisecond))]
+  (let [until (+ 10000 (ec.lang.time/monotonic-time :millisecond))]
     (loop []
       (let [r (projection/read h)]
         (if (or (contains? #{:ready :blocked} (:status r))
-                (> (ec.core.time/monotonic-time :millisecond) until)) r
+                (> (ec.lang.time/monotonic-time :millisecond) until)) r
           (do (Process/sleep 1) (recur)))))))
 
 (deftest reads-do-not-admit-work-and-reader-handles-cannot-refresh
@@ -144,7 +144,7 @@
         (d/close! c)))))
 
 (deftest incremental-publication-is-owned-and-reads-never-replay-deltas
-  (let [now (ec.core.time/system-time :millisecond)
+  (let [now (ec.lang.time/system-time :millisecond)
         h (projection/start-incremental! :projection/incremental
             {:source-id "events/v1" :group-by [:user] :sum [:tokens] :max-events 2})
         r (projection/reader h)
@@ -164,7 +164,7 @@
       (is (= :aggregate-checkpoint-gap
              (:reason (projection/delta! h {:sequence 3 :now now :upsert []}))))
       (is (= 1 (get-in (projection/read r) [:value :cursor])))
-      (projection/delta! h {:sequence 2 :now (ec.core.time/system-time :millisecond) :upsert [{:id 1 :at now :user "bob" :tokens nil}]})
+      (projection/delta! h {:sequence 2 :now (ec.lang.time/system-time :millisecond) :upsert [{:id 1 :at now :user "bob" :tokens nil}]})
       (is (= {["bob"] {:count 1 :sums {:tokens nil}}} (get-in (projection/read r) [:value :groups])))
       (is (= 2 (get-in (projection/read r) [:counts :started])))
       (projection/evict! h)
@@ -174,7 +174,7 @@
       (finally (projection/stop! h)))))
 
 (deftest incremental-output-budget-failure-is-sticky-and-controller-survives
-  (let [now (ec.core.time/system-time :millisecond)
+  (let [now (ec.lang.time/system-time :millisecond)
         h (projection/start-incremental! :projection/incremental-budget
             {:source-id "events/v1" :group-by [:user]} {:max-steps 4})]
     (try
@@ -199,7 +199,7 @@
       (finally (d/close! c)))))
 
 (deftest idle-expiry-observation-never-drains-the-reducer
-  (let [now (- (ec.core.time/system-time :millisecond) 1000)
+  (let [now (- (ec.lang.time/system-time :millisecond) 1000)
         h (projection/start-incremental! :projection/idle-expiry
             {:source-id "expiry/v1" :group-by [:user] :window-ms 1})]
     (try
@@ -235,7 +235,7 @@
 (deftest subscriber-wakes-coalesce-until-an-authorized-read
   (drain-projection-wakes)
   (let [h (projection/start-incremental! :projection/wakes {:source-id "wakes"})
-        now (ec.core.time/system-time :millisecond)]
+        now (ec.lang.time/system-time :millisecond)]
     (try
       (projection/subscribe! h)
       (is (= 1 (drain-projection-wakes)))
@@ -262,16 +262,16 @@
     (try
       (projection/subscribe! h)
       (is (= :ready (:status (settled h))))
-      (ec.runtime.invoke/apply :sys :suspend (list (:owner h) 1000))
+      (ec.lang.functions/apply :sys :suspend (list (:owner h) 1000))
       (try
         (doseq [n (range 8)] (d/transact! c [{:db/id -1 :projection/value n}]))
-        (finally (ec.runtime.invoke/apply :sys :resume (list (:owner h) 1000))))
+        (finally (ec.lang.functions/apply :sys :resume (list (:owner h) 1000))))
       (let [expected (conj (set (range 8)) 10)
-            until (+ 10000 (ec.core.time/monotonic-time :millisecond))
+            until (+ 10000 (ec.lang.time/monotonic-time :millisecond))
             result (loop []
               (let [r (projection/read h)]
                 (if (or (= expected (set (map second (:value r))))
-                        (> (ec.core.time/monotonic-time :millisecond) until)) r
+                        (> (ec.lang.time/monotonic-time :millisecond) until)) r
                   (do (Process/sleep 1) (recur)))))]
         (is (= expected (set (map second (:value result)))))
         (is (= 2 (get-in result [:counts :started])) "one initial query and one burst query"))

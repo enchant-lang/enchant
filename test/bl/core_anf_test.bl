@@ -6,7 +6,7 @@
 (defn- via-runtime [src] (BeamLisp.Compiler/eval_string src))
 (def ctr (atom 0))
 (defn- eval-anf [node]
-  (sc/eval-anf (ec.data.convert/string-to-atom (str "bl_cat_" (swap! ctr inc))) node))
+  (sc/eval-anf (ec.data.codec/string-to-atom (str "bl_cat_" (swap! ctr inc))) node))
 (defn- via-core [src] (eval-anf (compile-anf src)))
 (defn- same? [src] (= (via-runtime src) (via-core src)))
 

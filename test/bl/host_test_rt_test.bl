@@ -43,7 +43,7 @@
 
 (ns host.test_rt.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_test_rt_" (ec.runtime.system/unique-id (list :positive))))
@@ -75,7 +75,7 @@
 ; pinned bytes with no namespace behind them.
 (defn- compile-probe [dir]
   (let [res (BeamLisp.AOT/compile_host_file (trt-source) (probe-opts dir))
-        m (load-pinned probe (ec.core.tuple/element-at-1 2 res))]
+        m (load-pinned probe (ec.lang.collections.tuple/element-at-1 2 res))]
     (drop! shim)
     m))
 
@@ -86,7 +86,7 @@
   (let [res (BeamLisp.AOT/compile_host_file
               (trt-source)
               (to-list (list (t2 :module live) (t2 :output_dir out) (t2 :load? false))))]
-    (ec.core.tuple/element-at-1 2 res)))
+    (ec.lang.collections.tuple/element-at-1 2 res)))
 
 ; ── the pinned ABI, on a probe beam ──────────────────────────────────────
 
@@ -108,32 +108,32 @@
     (let [dir (tmp-dir)
           m (compile-probe dir)]
       ; NO SHIM: the compile's namespace module is gone; the pinned beam answers.
-      (is (ec.core.compare/equivalent? :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
+      (is (ec.lang.compare/equivalent? :non_existing (ec.lang.functions/apply :code :which (list shim))))
       ; THE PUBLIC ABI, pinned absolutely.
-      (is (ec.core.compare/equivalent? pinned-exports
-                     (lists/sort (ec.runtime.invoke/apply m :module_info (list :exports))))
+      (is (ec.lang.compare/equivalent? pinned-exports
+                     (lists/sort (ec.lang.functions/apply m :module_info (list :exports))))
           "the pinned module is the live module's public API and nothing else")
       ; EVERY LIVE EXPORT is present, `__info__/1` excepted by name — the ONE
       ; documented divergence for a functions-only pinned module.
-      (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (ec.core.tuple/element-at-1 1 e))
-                              (ec.runtime.invoke/exported? m (ec.core.tuple/element-at-1 1 e)
-                                                        (ec.core.tuple/element-at-1 2 e))))
-                  (ec.runtime.invoke/apply live :module_info (list :exports)))
+      (is (every? (fn [e] (or (ec.lang.compare/equivalent? :__info__ (ec.lang.collections.tuple/element-at-1 1 e))
+                              (ec.lang.functions/exported? m (ec.lang.collections.tuple/element-at-1 1 e)
+                                                        (ec.lang.collections.tuple/element-at-1 2 e))))
+                  (ec.lang.functions/apply live :module_info (list :exports)))
           "the pinned ABI covers every live export")
-      (is (not (ec.runtime.invoke/exported? m :__info__ 1))
+      (is (not (ec.lang.functions/exported? m :__info__ 1))
           "no synthesized `__info__/1`, exactly as a struct-less live surface")
       ; THE EMBEDDED TEST LIBRARY: the live module's byte for byte, and
       ; `priv/std/test.bl`'s — the drift gate `@external_resource` used to give.
-      (is (ec.core.compare/equivalent? (ec.runtime.invoke/apply live :test_lib_source (list))
-                     (ec.runtime.invoke/apply m :test_lib_source (list)))
+      (is (ec.lang.compare/equivalent? (ec.lang.functions/apply live :test_lib_source (list))
+                     (ec.lang.functions/apply m :test_lib_source (list)))
           "the embedded test library is the live module's")
-      (is (ec.core.compare/equivalent? (File/read! (test-lib-path))
-                     (ec.runtime.invoke/apply m :test_lib_source (list)))
+      (is (ec.lang.compare/equivalent? (File/read! (test-lib-path))
+                     (ec.lang.functions/apply m :test_lib_source (list)))
           "…and is priv/std/test.bl itself, so an edit to the library cannot go stale silently")
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes.
       (let [dir2 (tmp-dir)]
-        (is (ec.core.compare/equivalent? (File/read! (Path/join dir "Elixir.BeamLisp.TestRTHostProbe.beam"))
-                       (File/read! (ec.core.tuple/element-at-1
+        (is (ec.lang.compare/equivalent? (File/read! (Path/join dir "Elixir.BeamLisp.TestRTHostProbe.beam"))
+                       (File/read! (ec.lang.collections.tuple/element-at-1
                                      2 (BeamLisp.AOT/compile_host_file
                                          (trt-source) (probe-opts dir2)))))
             "the pinned beam is a pure function of its source")
@@ -145,19 +145,19 @@
 (defn- remote-mods
   "Every remote module the beam calls."
   [path]
-  (let [funs (ec.core.tuple/element-at-1 6 (ec.runtime.invoke/apply :beam_disasm :file
+  (let [funs (ec.lang.collections.tuple/element-at-1 6 (ec.lang.functions/apply :beam_disasm :file
                                              (list (ec.data.bytes/to-list path))))]
     (Enum/uniq
       (Enum/flat_map
-        (Enum/filter funs (fn [f] (ec.core.compare/equivalent? :function (ec.core.tuple/element-at-1 1 f))))
+        (Enum/filter funs (fn [f] (ec.lang.compare/equivalent? :function (ec.lang.collections.tuple/element-at-1 1 f))))
         (fn [f]
-          (Enum/flat_map (ec.core.tuple/element-at-1 5 f)
+          (Enum/flat_map (ec.lang.collections.tuple/element-at-1 5 f)
             (fn [ins]
-              (if (and (ec.core.type/tuple? ins)
-                       (ec.core.compare/> (ec.core.tuple/size ins) 2)
-                       (ec.core.compare/equivalent? :call_ext (ec.core.tuple/element-at-1 1 ins))
-                       (ec.core.type/tuple? (ec.core.tuple/element-at-1 3 ins)))
-                (list (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 3 ins)))
+              (if (and (ec.lang.types/tuple? ins)
+                       (ec.lang.compare/> (ec.lang.collections.tuple/size ins) 2)
+                       (ec.lang.compare/equivalent? :call_ext (ec.lang.collections.tuple/element-at-1 1 ins))
+                       (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 3 ins)))
+                (list (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 3 ins)))
                 (list)))))))))
 
 (deftest trt-pinned-dependency-contract
@@ -166,8 +166,8 @@
       (compile-probe dir)
       (let [deps (lists/sort (Enum/reject
                                (remote-mods (Path/join dir "Elixir.BeamLisp.TestRTHostProbe.beam"))
-                               (fn [m] (ec.core.compare/equivalent? m probe))))]
-        (is (ec.core.compare/equivalent? (lists/sort
+                               (fn [m] (ec.lang.compare/equivalent? m probe))))]
+        (is (ec.lang.compare/equivalent? (lists/sort
                          (list :erlang :"Elixir.BeamLisp" :"Elixir.BeamLisp.Compiler"
                                :"Elixir.BeamLisp.Env" :"Elixir.BeamLisp.ExInfo"
                                :"Elixir.BeamLisp.Loader" :"Elixir.BeamLisp.Ns.Core"
@@ -203,8 +203,8 @@
 (defn- write-fixtures! [dir]
   (File/mkdir_p! dir)
   (Enum/each (fixture)
-             (fn [f] (File/write! (Path/join dir (ec.core.tuple/element-at-1 1 f))
-                                  (ec.core.tuple/element-at-1 2 f))))
+             (fn [f] (File/write! (Path/join dir (ec.lang.collections.tuple/element-at-1 1 f))
+                                  (ec.lang.collections.tuple/element-at-1 2 f))))
   dir)
 
 (def ^:private scenario-helpers
@@ -346,7 +346,7 @@
             (marks text))))
 
 (defn- decode [b64]
-  (ec.core.tuple/element-at-1 2 (Base/decode64 b64)))
+  (ec.lang.collections.tuple/element-at-1 2 (Base/decode64 b64)))
 
 (defn- line-index
   "The 0-based line of `needle` in `text`, or -1: used to assert the ORDER of two
@@ -355,26 +355,26 @@
   (loop [ls (String/split text "\n")
          i 0]
     (cond (empty? ls) -1
-          (ec.core.compare/equivalent? (first ls) needle) i
-          :else (recur (rest ls) (ec.core.number/+ i 1)))))
+          (ec.lang.compare/equivalent? (first ls) needle) i
+          :else (recur (rest ls) (ec.lang.numbers/+ i 1)))))
 
 ; ── the differential assertions ──────────────────────────────────────────
 
 (defn- assert-same-observation [lm pm beam]
   ; (1) THE SAME OBSERVATION, mark for mark — with `which` masked, because
   ; naming the beam that answered is the one thing that MUST differ.
-  (is (ec.core.compare/equivalent? (sort (keys lm)) (sort (keys pm)))
+  (is (ec.lang.compare/equivalent? (sort (keys lm)) (sort (keys pm)))
       "both passes produced the same set of marks")
-  (is (ec.core.compare/equivalent? (assoc lm "which" "masked") (assoc pm "which" "masked"))
+  (is (ec.lang.compare/equivalent? (assoc lm "which" "masked") (assoc pm "which" "masked"))
       (str "the PINNED module answers the LIVE module's observation, value for value.\n"
            "live:\n" (pr-str lm) "\npinned:\n" (pr-str pm)))
   ; (2) THE PROOF THAT THE PINNED BYTES RAN — and that the live pass ran the
   ; live module, so the differential is not a tautology.
-  (is (ec.core.compare/equivalent? beam (get pm "which"))
+  (is (ec.lang.compare/equivalent? beam (get pm "which"))
       (str "the pinned pass's TestRT module IS the beam compiled from priv/host/test_rt.bl\n"
            "beam:  " (pr-str beam) "\npinned which: " (pr-str (get pm "which"))
            "\nlive which:   " (pr-str (get lm "which"))))
-  (is (not (ec.core.compare/equivalent? beam (get lm "which")))
+  (is (not (ec.lang.compare/equivalent? beam (get lm "which")))
       "the live pass answered from this vm's own beam"))
 
 (defn- assert-absolute
@@ -382,19 +382,19 @@
    is not enough on its own — both could be wrong the same way. These pin the
    counters, the RENDERED output and the pure surface the module exists for."
   [lm]
-  (is (ec.core.compare/equivalent? "(2 5 0 0)" (get lm "pass.totals")) "a green file counts and passes")
-  (is (ec.core.compare/equivalent? "(2 5 0 0)" (get lm "pass2.totals"))
+  (is (ec.lang.compare/equivalent? "(2 5 0 0)" (get lm "pass.totals")) "a green file counts and passes")
+  (is (ec.lang.compare/equivalent? "(2 5 0 0)" (get lm "pass2.totals"))
       "re-running the same file sees only its own registrations: the fork isolates them")
-  (is (ec.core.compare/equivalent? "(2 1 1 0)" (get lm "fail.totals")) "a red file counts its failure")
-  (is (ec.core.compare/equivalent? "(3 0 0 3)" (get lm "err.totals"))
+  (is (ec.lang.compare/equivalent? "(2 1 1 0)" (get lm "fail.totals")) "a red file counts its failure")
+  (is (ec.lang.compare/equivalent? "(3 0 0 3)" (get lm "err.totals"))
       "a throwing and an exiting test BODY are errors, as is a raise inside `is`")
-  (is (ec.core.compare/equivalent? "(3 1 1 1)" (get lm "mixed.totals"))
+  (is (ec.lang.compare/equivalent? "(3 1 1 1)" (get lm "mixed.totals"))
       "pass, fail and error coexist in ONE file")
-  (is (ec.core.compare/equivalent? "(3 3 0 0)" (get lm "cross.totals"))
+  (is (ec.lang.compare/equivalent? "(3 3 0 0)" (get lm "cross.totals"))
       "both namespaces in one file are registered and run")
-  (is (ec.core.compare/equivalent? "(4 6 1 0)" (get lm "async.totals"))
+  (is (ec.lang.compare/equivalent? "(4 6 1 0)" (get lm "async.totals"))
       "the forked async mode aggregates every file")
-  (is (ec.core.compare/equivalent? "(2 1 1 0)" (get lm "single.totals"))
+  (is (ec.lang.compare/equivalent? "(2 1 1 0)" (get lm "single.totals"))
       "`run_ns/1` runs exactly the registered namespace")
 
   (let [fout (decode (get lm "fail.out"))
@@ -426,23 +426,23 @@
     (is (< (line-index aout "Testing trt.pass") (line-index aout "Testing trt.fail"))
         "async output replays in the ORIGINAL path order"))
 
-  (is (ec.core.compare/equivalent? "(2 4 6 8 \"x\")" (get lm "merged"))
+  (is (ec.lang.compare/equivalent? "(2 4 6 8 \"x\")" (get lm "merged"))
       "merge_totals sums the four counters and keeps the left map's ns")
-  (is (ec.core.compare/equivalent? "(5 4 1 2)" (get lm "agg")) "aggregate sums a list of results")
-  (is (ec.core.compare/equivalent? "true" (get lm "passed-green")) "passed? sees a green totals map")
-  (is (ec.core.compare/equivalent? "false" (get lm "passed-red")) "…and a red one")
-  (is (ec.core.compare/equivalent? "(\"abc\" nil)" (get lm "sym")) "sym_name unwraps a symbol datum")
-  (is (ec.core.compare/equivalent? "(true false)" (get lm "eq")) "eq_form? sees a three-element `=` datum")
-  (is (ec.core.compare/equivalent? "(+ 1 2)" (get lm "subst")) "subst substitutes symbol datums")
-  (is (ec.core.compare/equivalent? "[+ 1 2]" (get lm "subst-vec")) "…and rebuilds a vector datum as a vector")
-  (is (ec.core.compare/equivalent? "4" (get lm "reg-count")) "four registrations under one ns")
-  (is (ec.core.compare/equivalent? "4" (get lm "reg-redef"))
+  (is (ec.lang.compare/equivalent? "(5 4 1 2)" (get lm "agg")) "aggregate sums a list of results")
+  (is (ec.lang.compare/equivalent? "true" (get lm "passed-green")) "passed? sees a green totals map")
+  (is (ec.lang.compare/equivalent? "false" (get lm "passed-red")) "…and a red one")
+  (is (ec.lang.compare/equivalent? "(\"abc\" nil)" (get lm "sym")) "sym_name unwraps a symbol datum")
+  (is (ec.lang.compare/equivalent? "(true false)" (get lm "eq")) "eq_form? sees a three-element `=` datum")
+  (is (ec.lang.compare/equivalent? "(+ 1 2)" (get lm "subst")) "subst substitutes symbol datums")
+  (is (ec.lang.compare/equivalent? "[+ 1 2]" (get lm "subst-vec")) "…and rebuilds a vector datum as a vector")
+  (is (ec.lang.compare/equivalent? "4" (get lm "reg-count")) "four registrations under one ns")
+  (is (ec.lang.compare/equivalent? "4" (get lm "reg-redef"))
       "re-registering a name REPLACES it rather than duplicating")
-  (is (ec.core.compare/equivalent? "()" (get lm "nss-after")) "clear_registry drops every registration")
+  (is (ec.lang.compare/equivalent? "()" (get lm "nss-after")) "clear_registry drops every registration")
   (is (includes? (get lm "nss") "trt.reg") "test_namespaces lists a registered ns")
-  (is (ec.core.compare/equivalent? "nil" (get lm "green-cli"))
+  (is (ec.lang.compare/equivalent? "nil" (get lm "green-cli"))
       "cli on a green suite does not halt and answers nil")
-  (is (ec.core.compare/equivalent? "\nRan 2 tests containing 8 assertions.\n1 failures, 4 errors.\n"
+  (is (ec.lang.compare/equivalent? "\nRan 2 tests containing 8 assertions.\n1 failures, 4 errors.\n"
                  (decode (get lm "summary")))
       "print_summary is the clojure.test shape, byte for byte"))
 
@@ -459,15 +459,15 @@
         (is (File/exists? beam))
         (is (not (includes? (Elixir.List/to_string (code/which live)) out))
             "this vm still runs the live module, not the pinned beam")
-        (is (ec.runtime.invoke/exported? live :run_suite 2)
+        (is (ec.lang.functions/exported? live :run_suite 2)
             "the live module was never substituted mid-flight")
         (let [r (child-run (scenario fix beam))
-              text (ec.core.tuple/element-at-1 1 r)
-              status (ec.core.tuple/element-at-1 2 r)]
+              text (ec.lang.collections.tuple/element-at-1 1 r)
+              status (ec.lang.collections.tuple/element-at-1 2 r)]
           ; the child ENDS on `cli` over a red suite, which halts with 1 — so the
           ; status is the CLI observation, and an early crash would show as
           ; missing marks below rather than as this exit code.
-          (is (ec.core.compare/equivalent? 1 status)
+          (is (ec.lang.compare/equivalent? 1 status)
               (str "the pinned `cli` halts 1 on a red suite (child exited " status "):\n" text))
           (let [lm (phase-marks text "live")
                 pm (phase-marks text "pinned")]
@@ -487,9 +487,9 @@
       (write-fixtures! fix)
       (let [r (child-run (str "(ns trt.cli)\n"
                               "(BeamLisp.TestRT/cli (list \"" (Path/join fix "fail.bl") "\"))\n"))]
-        (is (ec.core.compare/equivalent? 1 (ec.core.tuple/element-at-1 2 r))
-            (str "the live CLI exits 1 on a red suite:\n" (ec.core.tuple/element-at-1 1 r)))
-        (is (ec.runtime.invoke/exported? live :run_suite 2)
+        (is (ec.lang.compare/equivalent? 1 (ec.lang.collections.tuple/element-at-1 2 r))
+            (str "the live CLI exits 1 on a red suite:\n" (ec.lang.collections.tuple/element-at-1 1 r)))
+        (is (ec.lang.functions/exported? live :run_suite 2)
             "and this vm still runs the live module"))
       (File/rm_rf! dir))))
 

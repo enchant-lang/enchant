@@ -28,7 +28,7 @@
 (def REJECT-REASONS
   #{:unauthorized :wrong_tree :protocol_mismatch :restart_required :shutting_down :malformed})
 
-(defn- encode [term] (ec.runtime.invoke/apply :ec.data.bytes :term-encode (list term)))
+(defn- encode [term] (ec.lang.functions/apply :ec.data.bytes :term-encode (list term)))
 
 ;; ── server → client encoders ────────────────────────────────────────────────
 
@@ -52,17 +52,17 @@
 
 ;; ── decode + validate (total, allowlisted) ──────────────────────────────────
 
-(defn- opt-bin? [v] (or (nil? v) (ec.core.type/binary? v)))
+(defn- opt-bin? [v] (or (nil? v) (ec.lang.types/binary? v)))
 
 (defn- valid-arg? [a]
-  (and (ec.core.type/binary? a) (<= (ec.str/byte-size a) MAX-PATH)))
+  (and (ec.lang.types/binary? a) (<= (ec.str/byte-size a) MAX-PATH)))
 
 (defn- valid-env? [env]
   (and (map? env)
        (<= (count env) MAX-ENV)
        (every? (fn [kv]
                  (let [k (first kv) v (second kv)]
-                   (and (ec.core.type/binary? k) (ec.core.type/binary? v)
+                   (and (ec.lang.types/binary? k) (ec.lang.types/binary? v)
                         (<= (ec.str/byte-size v) MAX-ENV-VALUE))))
                (seq env))))
 
@@ -78,13 +78,13 @@
    with `op` from `REALM-OPS` and `root` the realm's directory."
   [op]
   (or (contains? CONTROL-OPS op)
-      (and (ec.core.type/tuple? op) (= 2 (ec.core.tuple/size op))
+      (and (ec.lang.types/tuple? op) (= 2 (ec.lang.collections.tuple/size op))
            (contains? REALM-OPS (elem op 0))
-           (ec.core.type/binary? (elem op 1)) (<= (ec.str/byte-size (elem op 1)) MAX-PATH))))
+           (ec.lang.types/binary? (elem op 1)) (<= (ec.str/byte-size (elem op 1)) MAX-PATH))))
 
 (defn- validate [term]
   ;; term is an Erlang tuple {:bl, 1, tag, ...}
-  (if (not (and (ec.core.type/tuple? term) (>= (ec.core.tuple/size term) 3)
+  (if (not (and (ec.lang.types/tuple? term) (>= (ec.lang.collections.tuple/size term) 3)
                 (= :bl (elem term 0)) (= VERSION (elem term 1))))
     {:error :unknown_frame}
     (let [tag (elem term 2)]
@@ -95,8 +95,8 @@
         (let [m (elem term 3)
               tree (get m :tree) token (get m :token)]
           (if (and (map? m)
-                   (ec.core.type/binary? tree) (= 32 (ec.str/byte-size tree))
-                   (ec.core.type/binary? token) (= 32 (ec.str/byte-size token))
+                   (ec.lang.types/binary? tree) (= 32 (ec.str/byte-size tree))
+                   (ec.lang.types/binary? token) (= 32 (ec.str/byte-size token))
                    (opt-bin? (get m :build))
                    (opt-bin? (get m :checkout_generation)))
             {:ok (tuple :hello {:tree tree :token token :build (get m :build)
@@ -111,12 +111,12 @@
               tty (or (get m :tty) {})
               env (or (get m :env) {})]
           (cond
-            (not (and (ec.core.type/binary? id) (= 16 (ec.str/byte-size id))
-                      (ec.core.type/list? argv) (ec.core.type/binary? cwd))) {:error :malformed}
+            (not (and (ec.lang.types/binary? id) (= 16 (ec.str/byte-size id))
+                      (ec.lang.types/list? argv) (ec.lang.types/binary? cwd))) {:error :malformed}
             (> (count argv) MAX-ARGV) {:error :argv_too_long}
             (not (every? valid-arg? (seq argv))) {:error :malformed}
             (> (ec.str/byte-size cwd) MAX-PATH) {:error :malformed}
-            (not (and (ec.core.type/list? env-paths) (every? valid-arg? (seq env-paths)))) {:error :malformed}
+            (not (and (ec.lang.types/list? env-paths) (every? valid-arg? (seq env-paths)))) {:error :malformed}
             (not (map? tty)) {:error :malformed}
             (not (valid-env? env)) {:error :malformed}
             :else {:ok (tuple :request id {:argv argv :cwd cwd :env-paths env-paths :tty tty :env env})}))
@@ -124,8 +124,8 @@
         ;; {:bl 1 :stdin_reply id seq data}
         (= tag :stdin_reply)
         (let [id (elem term 3) seq (elem term 4) data (elem term 5)]
-          (if (and (ec.core.type/binary? id) (ec.core.type/integer? seq)
-                   (or (ec.core.type/binary? data) (= data :eof)))
+          (if (and (ec.lang.types/binary? id) (ec.lang.types/integer? seq)
+                   (or (ec.lang.types/binary? data) (= data :eof)))
             {:ok (tuple :stdin_reply id seq data)}
             {:error :malformed}))
 
@@ -134,7 +134,7 @@
         ;; leave the VM and every other realm running.
         (= tag :control)
         (let [id (elem term 3) op (elem term 4)]
-          (if (and (ec.core.type/binary? id) (control-op? op))
+          (if (and (ec.lang.types/binary? id) (control-op? op))
             {:ok (tuple :control id op)}
             {:error :malformed}))
 

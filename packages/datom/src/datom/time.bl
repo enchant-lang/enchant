@@ -688,7 +688,7 @@
 ;; the uncertain/zone extensions (see 07); this crisp core is what makes
 ;; 01-06 run. A malformed literal raises HERE, at read time.
 
-(defn- parse-int [s] (ec.data.convert/parse-integer s))
+(defn- parse-int [s] (ec.data.codec/parse-integer s))
 
 (defn- strip-suffix
   "Drop an IXDTF suffix ([zone], [u-ca=…]) and any EDTF qualification

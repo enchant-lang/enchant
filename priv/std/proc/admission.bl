@@ -2,14 +2,14 @@
 (ns proc.admission)
 (defn token [owner budget-ms]
  (when-not (and (ec.runtime.process/process? owner) (= (ec.runtime.system/node owner) (ec.runtime.system/node))
-                (ec.core.type/integer? budget-ms) (<= 0 budget-ms))
+                (ec.lang.types/integer? budget-ms) (<= 0 budget-ms))
   (throw (ex-info "Admission requires a local owner and nonnegative budget" {})))
- {:owner owner :deadline-ms (+ (ec.core.time/monotonic-time :millisecond) budget-ms)})
+ {:owner owner :deadline-ms (+ (ec.lang.time/monotonic-time :millisecond) budget-ms)})
 (defn live? [request]
  (and (map? request) (ec.runtime.process/process? (:owner request))
       (= (ec.runtime.system/node (:owner request)) (ec.runtime.system/node)) (Process/alive? (:owner request))
-      (ec.core.type/integer? (:deadline-ms request))
-      (< (ec.core.time/monotonic-time :millisecond) (:deadline-ms request))))
+      (ec.lang.types/integer? (:deadline-ms request))
+      (< (ec.lang.time/monotonic-time :millisecond) (:deadline-ms request))))
 (defn with-request [request action]
  "Bind a request budget; registered Env conveyance crosses worker boundaries.
   This only sets admission context. Accepted shared operations clear it."

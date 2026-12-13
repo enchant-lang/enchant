@@ -442,4 +442,4 @@
   ; gated on `(steppair 0)` — an RT.invoke gap, not this wave — so the original
   ; `match?({:"$macro", _}, …)` is preserved as ONE tuple + element check.
   (let [r (load-slice "slice_17_doseq.bl" "w15.doseq")]
-    (is (and (ec.core.type/tuple? r) (= (keyword "$macro") (ec.core.tuple/element-at-1 1 r))))))
+    (is (and (ec.lang.types/tuple? r) (= (keyword "$macro") (ec.lang.collections.tuple/element-at-1 1 r))))))

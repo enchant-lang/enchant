@@ -19,11 +19,11 @@
 ;; Trace events, not a quiet timing window, distinguish locked from unlocked code.
 (defn- hold-realm-lock [resource parent]
   (let [id (tuple resource (ec.runtime.process/self)) nodes (list (ec.runtime.system/node))]
-    (ec.runtime.invoke/apply :global :set_lock (list id nodes))
+    (ec.lang.functions/apply :global :set_lock (list id nodes))
     (ec.runtime.process/send parent :lock-held)
     (try
       (receive :release :ok (after 60000 :timeout))
-      (finally (ec.runtime.invoke/apply :global :del_lock (list id nodes))))))
+      (finally (ec.lang.functions/apply :global :del_lock (list id nodes))))))
 
 (defn- drain-worker [parent project tag]
   (receive
@@ -93,7 +93,7 @@
         parent (ec.runtime.process/self)
         worker (ec.runtime.process/start (fn [] (f parent) (ec.runtime.process/send parent :finished)))
         next-env (BeamLisp.Env/fork)
-        session (ec.runtime.invoke/apply :trace :session_create (list :realm_retirement parent (list)))
+        session (ec.lang.functions/apply :trace :session_create (list :realm_retirement parent (list)))
         locker (ec.runtime.process/start (fn [] (hold-realm-lock resource parent)))
         d1 (ec.runtime.process/start (fn [] (drain-worker parent project :one)))
         d2 (ec.runtime.process/start (fn [] (drain-worker parent project :two)))]
@@ -102,10 +102,10 @@
       (is (= :lock-held (receive :lock-held :lock-held (after 30000 :timeout))))
       (let [body (body-module-of worker)]
         (is (String/starts_with? (Atom/to_string body) "Elixir.BeamLisp.Ns.Fn.Rconcurrency."))
-        (is (= 1 (ec.runtime.invoke/apply :trace :function
+        (is (= 1 (ec.lang.functions/apply :trace :function
                    (list session (tuple :global :trans 2) true (list)))))
         (doseq [pid [d1 d2]]
-          (is (= 1 (ec.runtime.invoke/apply :trace :process (list session pid true (list :call)))))
+          (is (= 1 (ec.lang.functions/apply :trace :process (list session pid true (list :call)))))
           (ec.runtime.process/send pid :begin))
         (let [entry (await-retirement-calls [d1 d2] resource)]
           (is (= :entered entry) "both drains enter the SAME retirement lock before completing")
@@ -118,8 +118,8 @@
                   b (receive [:drained :two r] r (after 30000 :timeout))]
               (is (map? a))
               (is (map? b))
-              (is (ec.core.type/integer? (:purged a)))
-              (is (ec.core.type/integer? (:purged b)))
+              (is (ec.lang.types/integer? (:purged a)))
+              (is (ec.lang.types/integer? (:purged b)))
               (is (Process/alive? worker) "the unowned caller survives both drains")
               (is (= false (code/is_loaded body)))
               (is (erlang/check_old_code body))
@@ -137,6 +137,6 @@
       (finally
         (doseq [pid [worker locker d1 d2]]
           (when (Process/alive? pid) (ec.runtime.process/exit pid :kill)))
-        (ec.runtime.invoke/apply :trace :session_destroy (list session))
+        (ec.lang.functions/apply :trace :session_destroy (list session))
         (vmc/drain project)
         (BeamLisp.Env/destroy next-env)))))

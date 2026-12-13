@@ -2,7 +2,7 @@
  (:require [formal.backend :as backend] [formal.term :as t] [formal.query :as q]
            [formal.question-graph :as qg] [formal.point-profile :as policy] [formal.data-graph :as graph]))
 (defn- counted [action]
- (let [module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
+ (let [module (elem (ec.lang.functions/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try (let [result (action) calls (elem (erlang/trace_info pattern :call_count) 1)] {:result result :calls calls})
    (finally (erlang/trace_pattern pattern false (list :local :call_count))))))

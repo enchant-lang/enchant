@@ -19,7 +19,7 @@
             page {:port p :session (get attached "sessionId")
                   :target (get target "targetId")
                   :width (or (:width opts) 1440) :height (or (:height opts) 900)
-                  :started (ec.core.time/monotonic-time :millisecond) :gestures (atom [])
+                  :started (ec.lang.time/monotonic-time :millisecond) :gestures (atom [])
                   :pointer (atom {"x" 0 "y" 0})}]
         (cdp! page "Page.enable" {})
         (cdp! page "Emulation.setDeviceMetricsOverride"
@@ -105,10 +105,10 @@
    predicate errors propagate; an uncertain operation is never retried."
   ([page predicate] (wait-url! page predicate 30000))
   ([page predicate timeout-ms]
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)]
      (loop []
        (if (= true (predicate (current-url page))) true
-         (if (>= (ec.core.time/monotonic-time :millisecond) deadline)
+         (if (>= (ec.lang.time/monotonic-time :millisecond) deadline)
            (throw (ex-info "Browser URL condition timed out" {}))
            (do (Process/sleep 50) (recur))))))))
 
@@ -117,10 +117,10 @@
    execution failure, never a witness. Calls stay with the page's port owner."
   ([page script] (wait! page script 30000))
   ([page script timeout-ms]
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)]
      (loop []
        (if (= true (evaluate! page script)) true
-         (if (>= (ec.core.time/monotonic-time :millisecond) deadline)
+         (if (>= (ec.lang.time/monotonic-time :millisecond) deadline)
            (throw (ex-info "Browser condition timed out" {}))
            (do (Process/sleep 50) (recur))))))))
 
@@ -140,9 +140,9 @@
                   (string? expected-url) (or (starts-with? expected-url "http://") (starts-with? expected-url "https://"))
                   (integer? timeout-ms) (pos? timeout-ms))
      (throw (ex-info "Document navigation requires HTTP(S) request/arrival URLs and positive timeout" {})))
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)
          marker (str "__blDepartingDocument" (ec.runtime.system/unique-id (list :positive)))
-         remaining (fn [] (let [ms (- deadline (ec.core.time/monotonic-time :millisecond))]
+         remaining (fn [] (let [ms (- deadline (ec.lang.time/monotonic-time :millisecond))]
                            (when-not (pos? ms) (throw (ex-info "Browser document navigation timed out" {}))) ms))]
     (evaluate! page (str "(()=>{window[" (interop/->json marker) "]=true;setTimeout(()=>location.assign("
                          (interop/->json url) "),0);return true})()"))
@@ -178,7 +178,7 @@
     (doseq [kind ["mousePressed" "mouseReleased"]]
       (cdp! page "Input.dispatchMouseEvent" {"type" kind "x" x "y" y
             "button" (if (= kind "mouseMoved") "none" "left") "clickCount" (if (= kind "mouseMoved") 0 1)}))
-    (let [gesture {:at (/ (- (ec.core.time/monotonic-time :millisecond) (:started page)) 1000.0)
+    (let [gesture {:at (/ (- (ec.lang.time/monotonic-time :millisecond) (:started page)) 1000.0)
                    :x (/ x (:width page)) :y (/ y (:height page)) :click true :selector selector}]
       (swap! (:gestures page) conj gesture)
       gesture)))
@@ -282,7 +282,7 @@
        (finally
          (cdp! page "Input.dispatchMouseEvent" {"type" "mouseReleased" "x" (get b "x") "y" (get b "y") "button" "left" "buttons" 0 "clickCount" 1})))
      (let [gesture {:kind :drag :source source :target target :duration-ms duration-ms
-                    :at (/ (- (ec.core.time/monotonic-time :millisecond) (:started page)) 1000.0)}]
+                    :at (/ (- (ec.lang.time/monotonic-time :millisecond) (:started page)) 1000.0)}]
        (swap! (:gestures page) conj gesture) gesture))))
 
 (defn screenshot!

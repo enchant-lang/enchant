@@ -6,7 +6,7 @@
 (defn original [] (request/prepare (qg/prepare (q/prove (t/bool true))) {:policy {:profile policy/numeric-word}}))
 (defn handle [r _] (evidence/propose r {:certificate (proof/candidate r)}))
 (deftest generic-oracle-map-handles-evidence-and-restores-its-scope
- (let [r (original) module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
+ (let [r (original) module (elem (ec.lang.functions/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (oracle/with-oracle {:request-evidence handle} #(runtime/execute-evidence r))]

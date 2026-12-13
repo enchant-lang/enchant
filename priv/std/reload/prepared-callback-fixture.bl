@@ -5,8 +5,8 @@
 (defn- private-value [value] value)
 (defn late-private-carrier []
  (let [definition (first (Map/fetch! (BeamLisp.Env/ns_defs "reload.prepared-callback-fixture") "private-value"))]
-  (ec.runtime.invoke/capture (elem definition 4) (elem definition 2)
-                  (ec.core.seq/count (:params (elem definition 3))))))
+  (ec.lang.functions/capture (elem definition 4) (elem definition 2)
+                  (ec.lang.collections.seq/count (:params (elem definition 3))))))
 (defn observe1 [calls value] (swap! calls inc) :observed)
 (defn observe2 [calls left right] (swap! calls inc) :observed)
 (defn observe3 [calls left right more] (swap! calls inc) :observed)
@@ -17,21 +17,21 @@
 ; Explicit native callback dispatch controls: the Source generator produces
 ; the argument AFTER the public helper's initial argument/capture validation.
 (defn invoke-prepared1 [prepared generator]
- (ec.runtime.invoke/apply prepared (list (generator))))
+ (ec.lang.functions/apply prepared (list (generator))))
 (defn invoke-prepared2 [prepared generator]
- (ec.runtime.invoke/apply prepared (list 0 (generator))))
+ (ec.lang.functions/apply prepared (list 0 (generator))))
 (defn add-one [value] (inc value))
 (defn add-two [left right] (+ left right))
 (defn benchmark-prepared [prepared arity repeats]
  (let [source? (BeamLisp.Env/source_execution_active?)
        before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
-       start (ec.core.time/monotonic-time :microsecond)
+       start (ec.lang.time/monotonic-time :microsecond)
        answer (loop [remaining repeats total 0]
                 (if (zero? remaining) total
                  (recur (dec remaining)
-                  (if (= arity 1) (ec.runtime.invoke/apply prepared (list total))
-                                 (ec.runtime.invoke/apply prepared (list total 1))))))
-       elapsed (- (ec.core.time/monotonic-time :microsecond) start)
+                  (if (= arity 1) (ec.lang.functions/apply prepared (list total))
+                                 (ec.lang.functions/apply prepared (list total 1))))))
+       elapsed (- (ec.lang.time/monotonic-time :microsecond) start)
        after (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
   {:source-active source? :answer answer :repeats repeats
    :elapsed-us elapsed :reductions (- after before)}))

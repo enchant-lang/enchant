@@ -65,7 +65,7 @@
     (erlang/trace_pattern pattern true (list))
     (erlang/trace (ec.runtime.process/self) true (list :call (tuple :tracer tracer)))
     (try
-      (ec.runtime.invoke/apply thunk (quote ()))
+      (ec.lang.functions/apply thunk (quote ()))
       (finally
         (erlang/trace (ec.runtime.process/self) false (list :call))
         (erlang/trace_pattern pattern false (list))
@@ -81,8 +81,8 @@
 (def add-one (fn [x] (+ x 1)))
 (def zero-fn (fn [] :zero))
 (def multi-2 (fn ([] 0) ([a] a)))
-(def throws (fn [] (ec.core.condition/error (Elixir.ArgumentError/exception "boom"))))
-(def errors (fn [] (ec.core.condition/error :kaboom)))
+(def throws (fn [] (ec.lang.conditions/error (Elixir.ArgumentError/exception "boom"))))
+(def errors (fn [] (ec.lang.conditions/error :kaboom)))
 (def exits (fn [] (ec.runtime.process/exit :bye)))
 
 ; ── the fast path: a plain fn ───────────────────────────────────────────────
@@ -104,7 +104,7 @@
   ; `length/1` refuses it — the fn is never entered. If the count moved into
   ; the non-fn branch, this would instead reach `apply` and raise a different
   ; error, so the message pins WHICH validation ran.
-  (let [improper (ec.core.seq/append (list 41) 42)]
+  (let [improper (ec.lang.collections.seq/append (list 41) 42)]
     (is (thrown? (BeamLisp.Ns.Rt/invoke add-one improper)))
     (is (thrown-with-msg? "not a list" (BeamLisp.Ns.Rt/invoke add-one improper)))))
 
@@ -121,7 +121,7 @@
   (is (= 1 (kind-kind-calls (fn [] (BeamLisp.Ns.Rt/kind-kind :x))))))
 
 (deftest a-plain-fn-invocation-never-consults-the-classifier
-  (is (ec.core.type/fn? add-one))
+  (is (ec.lang.types/fn? add-one))
   (is (zero? (kind-kind-calls (fn [] (BeamLisp.Ns.Rt/invoke (fn [x] x) (list 41)))))
       "a plain closure is answered by is_function, so kind-kind never runs")
   (is (zero? (kind-kind-calls (fn [] (BeamLisp.Ns.Rt/invoke (fn [] :x) (list)))))
@@ -141,7 +141,7 @@
   ; to `is_function` just like a closure, so it is answered without the
   ; classifier; `BeamLisp.Env/fetch!` hands back such a value.
   (let [external (BeamLisp.Env/fetch! "core" "first")]
-    (is (ec.core.type/fn? external))
+    (is (ec.lang.types/fn? external))
     (is (= 1 (BeamLisp.Ns.Rt/invoke external (list (list 1 2)))))))
 
 ; ── every other callable still uses its own clause ──────────────────────────

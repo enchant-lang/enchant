@@ -9,10 +9,10 @@
 (defn- portable? [value depth]
  (and (< depth 128)
   (cond
-   (ec.core.type/tuple? value) (every? (fn [v] (portable? v (inc depth))) (ec.core.tuple/to-list value))
-   (ec.core.type/list? value) (every? (fn [v] (portable? v (inc depth))) value)
-   (ec.core.type/map? value) (every? (fn [pair] (and (portable? (elem pair 0) (inc depth)) (portable? (elem pair 1) (inc depth)))) (maps/to_list value))
-   :else (or (number? value) (string? value) (ec.core.type/atom? value)))))
+   (ec.lang.types/tuple? value) (every? (fn [v] (portable? v (inc depth))) (ec.lang.collections.tuple/to-list value))
+   (ec.lang.types/list? value) (every? (fn [v] (portable? v (inc depth))) value)
+   (ec.lang.types/map? value) (every? (fn [pair] (and (portable? (elem pair 0) (inc depth)) (portable? (elem pair 1) (inc depth)))) (maps/to_list value))
+   :else (or (number? value) (string? value) (ec.lang.types/atom? value)))))
 (defn key-for [prepared options]
  (when (and (:cache-eligible? prepared) (not (:check-node options))
             (= "on" (System/get_env "BL_JS_CACHE")))

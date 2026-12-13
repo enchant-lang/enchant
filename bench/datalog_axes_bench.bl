@@ -19,7 +19,7 @@
 
 ;; ── timing: median of N trials after a warmup ────────────────────────
 
-(defn- now [] (ec.core.time/monotonic-time :millisecond))
+(defn- now [] (ec.lang.time/monotonic-time :millisecond))
 
 (defn- median [xs]
   ; `sort` returns a LIST; `get` indexes vectors/maps, not lists — so
@@ -27,8 +27,8 @@
   ; directly corrupts into a charlist read.
   (let [s (into [] (sort (into [] xs))) n (count s)]
     (if (= 0 (rem n 2))
-      (ec.core.number/quot (+ (get s (- (ec.core.number/quot n 2) 1)) (get s (ec.core.number/quot n 2))) 2)
-      (get s (ec.core.number/quot n 2)))))
+      (ec.lang.numbers/quot (+ (get s (- (ec.lang.numbers/quot n 2) 1)) (get s (ec.lang.numbers/quot n 2))) 2)
+      (get s (ec.lang.numbers/quot n 2)))))
 
 (defn- time-ms
   "Median wall-clock ms of `f` over `trials` runs, after one warmup.
@@ -122,7 +122,7 @@
         nsz (closure-size (run-value (fn [] (nd/eval NATIVE-REACH [1] ndb 1 1))))
         ok (= bsz nsz)]
     (row n bl-ms nt-ms
-         (str (if (> nt-ms 0) (ec.core.number/quot bl-ms nt-ms) "-") "x")
+         (str (if (> nt-ms 0) (ec.lang.numbers/quot bl-ms nt-ms) "-") "x")
          (str nsz (if ok " ✓" " ✗MISMATCH")))))
 
 ;; ── AXIS 2: native nested vs indexed join (branchy graph) ───────────
@@ -136,7 +136,7 @@
         isz (closure-size (run-value (fn [] (nd/eval NATIVE-REACH [1] e 1 2))))
         ok (= nsz isz)]
     (row m nest-ms idx-ms
-         (str (if (> idx-ms 0) (ec.core.number/quot nest-ms idx-ms) "-") "x")
+         (str (if (> idx-ms 0) (ec.lang.numbers/quot nest-ms idx-ms) "-") "x")
          (str nsz (if ok " ✓" " ✗MISMATCH")))))
 
 ;; ── AXIS 1: full closure vs magic-sets demand (forest) ──────────────

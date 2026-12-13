@@ -12,7 +12,17 @@ echo '{:paths ["src"]}' >env.ec
 cat >src/demo.ec.org <<'ORG'
 * Keep ec.fs, deodorant and erlang/self in this literal prose
 #+begin_src enchant
-(ns demo (:require [ec.fs :as fs] [deodorant :as d] [loom.ui :as widgets] [ec.ui :as display] [onnx :as inference]))
+(ns demo (:require [ec.fs :as fs] [deodorant :as d] [loom.ui :as widgets] [ec.ui :as display] [onnx :as inference] [ui.motif :as patterns] [loom.motif.entry.read :as reader] [ui.kit :as kit] [ui.parts :as components] [loom.part :as part] [ec.datom :as wal] [ec.dev.nix :as nix]))
+(def conn (wal/open "db"))
+(wal/transact! conn [[:db/add :item :price 10]])
+(wal/close conn)
+(def reopened (wal/open "db"))
+(assert (= 10 (:price (wal/entity (wal/db reopened) :item))))
+(wal/close reopened)
+(assert (= :button (first (kit/button "Save"))))
+(assert (= :button (first (widgets/button "Save"))))
+(assert (= :button (first (components/button "Save"))))
+(assert (= "save" (part/text-of :save)))
 (assert (fs/exists? "env.ec"))
 (assert (= 3 (erlang/apply :erlang :length (list [1 2 3]))))
 (assert (erlang/is_pid (erlang/self)))
@@ -30,7 +40,10 @@ cmp original src/demo.ec.org
 receipt=$(python3 -c 'import json;print(json.load(open("applied"))["receipt"])')
 "$ec" migrate --to native-v1 --check --json
 grep -qF 'erlang/self in this literal prose' src/demo.ec.org
-grep -qF "[ui.controls :as widgets] [ec.display :as display] [ec.compute.onnx :as inference]" src/demo.ec.org
+grep -qF "[ui.controls :as widgets] [ui.render :as display] [ec.compute.ml.onnx :as inference] [ui.patterns :as patterns] [ui.patterns.input.read :as reader]" src/demo.ec.org
+grep -qF '[datom.wal :as wal] [ec.dev.build.nix :as nix]' src/demo.ec.org
+grep -qF '(widgets/styled-button "Save")' src/demo.ec.org
+grep -qF '[ui.components :as components] [ui.catalog :as part]' src/demo.ec.org
 grep -qF '(ec.runtime.process/self)' src/demo.ec.org
 "$ec" run src/demo.ec.org
 "$ec" migrate --undo "$receipt" --json >undo

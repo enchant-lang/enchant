@@ -1,15 +1,15 @@
 (ns examples.enchant-control-plane-app
-  (:require [ec.concurrent.cluster          :as cl]
-            [ec.concurrent.cluster.trace    :as cdbg]
-            [ec.concurrent.distribution             :as dist]
+  (:require [ec.runtime.cluster          :as cl]
+            [ec.runtime.cluster.trace    :as cdbg]
+            [ec.runtime.concurrent.distribution             :as dist]
             [ec.compute.gpu.place        :as place]
-            [ec.concurrent.cluster.recovery           :as immune]
-            [ec.dev.workspace :as lw]
+            [ec.runtime.cluster.recovery           :as immune]
+            [ec.dev.live.workspace :as lw]
             [ec.compute.simd             :as simd]
-            [ec.compute.spirv            :as spirv]
-            [ec.compute.spirv.nn         :as nn]
-            [ec.display           :as ui-app]
-            [ec.core.condition]))
+            [ec.compute.backend.spirv            :as spirv]
+            [ec.compute.backend.spirv.nn         :as nn]
+            [ui.render           :as ui-app]
+            [ec.lang.conditions]))
 
 ;; ============================================================================
 ;; Enchant Native · The Living Silicon Canvas
@@ -420,7 +420,7 @@
          [:span {:class "pill"} (if fed (str "FedAvg (" (:scale fed) ", " (:bias fed) ") · 0 raw rows shared") "ready")]]]]]]))
 
 ;; Pure-Enchant isomorphic event handler — auto-serialized into `enchant-browser.wasm`
-;; by `ec.display` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
+;; by `ui.render` (ZERO `:client-src` string duplication, 100% `ec verify --deep --strict`!)
 (defn- handle-canvas-event [_kind term raw-val st]
   (let [id    (+ (or (get-in st [:locals :seq]) 100) 1)
         brush (or (get-in st [:locals :brush]) 1)
@@ -428,7 +428,7 @@
         cur-k (keys (or (get w :canvas/pts) {}))]
     (cond
       (= term "jump-live")
-      (do (ec.display.browser/set-as-of! nil) {:locals {:seq id :did-time? true}})
+      (do (ui.render.web.browser/set-as-of! nil) {:locals {:seq id :did-time? true}})
 
       (= term "brush-0") {:locals {:seq id :brush 0}}
       (= term "brush-1") {:locals {:seq id :brush 1}}
@@ -605,7 +605,7 @@
           :reject
           120000
           (fn []
-            (ec.core.condition/signal-condition {:type :agent/canvas-repair
+            (ec.lang.conditions/signal-condition {:type :agent/canvas-repair
                                   :id   "card-canvas-1"
                                   :arg  {:patch (:id win) :pkey (:mpk-pkey win)}}))))
 

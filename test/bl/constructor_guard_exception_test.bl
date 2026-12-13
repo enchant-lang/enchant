@@ -8,6 +8,6 @@
                              (a/remote :erlang :map_get (list (a/lit :absent) (a/var "value"))) (a/lit 0))
                            (a/clause (list (a/pvar "fallback")) nil (a/lit 42))))]
    (is (= 42 (lower/eval-anf
-               (ec.data.convert/string-to-atom (str "Elixir.ConstructorMapGuard." (ec.runtime.system/unique-id (list :positive))))
+               (ec.data.codec/string-to-atom (str "Elixir.ConstructorMapGuard." (ec.runtime.system/unique-id (list :positive))))
                expression)))
    (is (= 42 (BeamLisp.AOT/interpret_constructor! expression {} {}))))))

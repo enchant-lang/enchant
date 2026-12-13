@@ -55,8 +55,8 @@
   [src]
   (get (reader/read src {:file "raw_string_test.bl" :diagnostics :collect}) :error))
 
-(defn- node-tag [n] (ec.core.tuple/element-at-1 1 n))
-(defn- node-items [n] (ec.core.tuple/element-at-1 2 n))
+(defn- node-tag [n] (ec.lang.collections.tuple/element-at-1 1 n))
+(defn- node-items [n] (ec.lang.collections.tuple/element-at-1 2 n))
 
 ; ── 1. the bare form ─────────────────────────────────────────────────────────
 
@@ -118,7 +118,7 @@
   (let [forms (BeamLisp.Reader/read_string (str "#" pp "a" pp " (inc 1)") "raw_string_test.bl")
         _ (is (= "a" (first forms)) "the raw string is the first form")
         second-form (second forms)
-        pos (ec.core.tuple/element-at-1 3 second-form)]
+        pos (ec.lang.collections.tuple/element-at-1 3 second-form)]
     (is (= 1 (get pos :line)) "the list after the literal is still on line 1")
     (is (= 6 (get pos :col)) "and its column counts the pipes it follows")))
 
@@ -130,7 +130,7 @@
 (deftest a-registered-tag-takes-a-raw-payload
   (let [form (read-1 (str "#shout" pp "hi" pp))]
     (is (= :list (node-tag form)) "a tagged literal reads as a call")
-    (is (= "shout" (ec.core.tuple/element-at-1 2 (first (node-items form)))) "to the registered reader fn")
+    (is (= "shout" (ec.lang.collections.tuple/element-at-1 2 (first (node-items form)))) "to the registered reader fn")
     (is (= "hi" (second (node-items form))) "with the raw body as its only argument")))
 
 (deftest a-tagged-body-may-carry-quotes

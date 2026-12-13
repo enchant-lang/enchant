@@ -1,10 +1,10 @@
 (ns test.ec.ml.spirv-dsl-compiler-test
-  (:require [ec.compute.spirv :as spirv]))
+  (:require [ec.compute.backend.spirv :as spirv]))
 
 ;; ============================================================================
 ;; Frontier 14 Production Test (100% Pure Enchant):
 ;;   General-purpose Enchant Expression AST -> SPIR-V 1.3 GLCompute SSBO Compiler
-;;   (`ec.compute.spirv/compile-expr-kernel`) with pure-Enchant IEEE-754 f32 encoding,
+;;   (`ec.compute.backend.spirv/compile-expr-kernel`) with pure-Enchant IEEE-754 f32 encoding,
 ;;   executed LIVE on Vulkan GPU with 100% bit-exact parity against CPU Enchant!
 ;; ============================================================================
 

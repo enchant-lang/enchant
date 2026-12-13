@@ -52,10 +52,10 @@
    collection: {:meta, {:list, items}, pos}."
   [n]
   (cond
-    (and (ec.core.type/tuple? n) (= 3 (ec.core.tuple/size n)) (= :meta (ec.core.tuple/element-at-1 1 n)))
-      (list-items (ec.core.tuple/element-at-1 2 n))
-    (and (ec.core.type/tuple? n) (= 2 (ec.core.tuple/size n)) (= :list (ec.core.tuple/element-at-1 1 n)))
-      (ec.core.tuple/element-at-1 2 n)
+    (and (ec.lang.types/tuple? n) (= 3 (ec.lang.collections.tuple/size n)) (= :meta (ec.lang.collections.tuple/element-at-1 1 n)))
+      (list-items (ec.lang.collections.tuple/element-at-1 2 n))
+    (and (ec.lang.types/tuple? n) (= 2 (ec.lang.collections.tuple/size n)) (= :list (ec.lang.collections.tuple/element-at-1 1 n)))
+      (ec.lang.collections.tuple/element-at-1 2 n)
     :else nil))
 
 ; ── 1. a string is literal ───────────────────────────────────────────────────
@@ -90,9 +90,9 @@
         src (str "(defn f " (quoted doc) " [a] a)")
         items (list-items (read-1 src))
         [_ nm d] items]
-    (is (= 5 (ec.core.seq/count items))
+    (is (= 5 (ec.lang.collections.seq/count items))
         "a defn is (defn name doc params body) — five elements, never more")
-    (is (= "f" (ec.core.tuple/element-at-1 2 nm))
+    (is (= "f" (ec.lang.collections.tuple/element-at-1 2 nm))
         "element 2 is the name symbol")
     (is (= doc d)
         "element 3 is the docstring, whole")))
@@ -103,10 +103,10 @@
   ; rather than a wish — the two shapes differ in a way a checker can see.
   (let [mangled "(defn f \"a \" no source \" b\" [a] a)"
         items (list-items (read-1 mangled))]
-    (is (> (ec.core.seq/count items) 5)
+    (is (> (ec.lang.collections.seq/count items) 5)
         "the mangled shape is LONGER than a defn — the difference is the tell")))
 
 (deftest a-defn-without-a-docstring-is-still-four-or-more
   (let [items (list-items (read-1 "(defn f [a] a)"))]
-    (is (= 4 (ec.core.seq/count items))
+    (is (= 4 (ec.lang.collections.seq/count items))
         "(defn name params body) has no docstring element at all")))

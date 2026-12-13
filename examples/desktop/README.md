@@ -1,6 +1,6 @@
 # examples/desktop — native apps as a loom view over live state
 
-Two desktop programs built on `ui.desktop`, the grammar that makes a **native
+Two desktop programs built on `ui.render.desktop.webview`, the grammar that makes a **native
 window a pure projection of state** — the same one-commit / re-render loop the
 `live` web stack uses, but the viewer is a real OS window (wry → WebKitGTK) and
 the transport is the wry `eval` channel instead of a WebSocket.
@@ -11,7 +11,7 @@ step.
 ## The grammar
 
 ```clojure
-(require '[ui.desktop :as d])
+(require '[ui.render.desktop.webview :as d])
 
 (d/app
   {:title "Counter" :width 360 :height 220
@@ -21,7 +21,7 @@ step.
 ```
 
 - **`:view`** — a pure function `state → loom hiccup`. Use any loom component
-  (`ui.controls`, `ui.box`, `ui.token`); they render here unchanged.
+  (`ui.controls`, `ui.layout`, `ui.design.tokens`); they render here unchanged.
 - **`:on-event`** — a pure reducer `(state, event) → new-state`. The `event` is
   exactly the term you wrote in the view (`[:inc]`, `[:assign …]`), parsed back
   to beam-lisp data.
@@ -35,7 +35,7 @@ step.
 
 A loom button already carries `:on-click [:term …]`, and `live/hiccup` already
 renders that to a `data-ev-click` marker. A tiny client hook (in
-`ui.desktop`) binds those markers to `bl.send` via event delegation — so
+`ui.render.desktop.webview`) binds those markers to `bl.send` via event delegation — so
 **every loom component is live in a native window with zero extra wiring**. The
 same view drives a web page over a socket or a window over `eval`; only the
 mount differs.

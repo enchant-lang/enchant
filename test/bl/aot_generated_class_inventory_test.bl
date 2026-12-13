@@ -4,7 +4,7 @@
  (str (System/get_env "HOME") "/tmp/bl-class-inventory-" (ec.runtime.system/unique-id (list :positive))))
 (defn- attribute [attrs key]
  (let [value (Keyword/get attrs key)]
-  (if (and (ec.core.type/list? value) (= 1 (count value))) (first value) value)))
+  (if (and (ec.lang.types/list? value) (= 1 (count value))) (first value) value)))
 (defn- original [action]
  (try (action) :unexpected-success (catch error (BeamLisp.ExInfo/ex_original error))))
 

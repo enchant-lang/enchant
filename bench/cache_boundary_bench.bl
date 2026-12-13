@@ -15,7 +15,7 @@
 (ns bench.cache-boundary
   (:require [datom.store-fjall :as fj]))
 
-(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
+(defn- now-us [] (ec.lang.time/monotonic-time :microsecond))
 (defn- stats [] (BeamLisp.LazyMemo/stats))
 (defn- delta [s0 s1 k] (- (get s1 k 0) (get s0 k 0)))
 (defn- row [& parts] (println (str "  " (join "  |  " (to-list (mapv str parts))))))
@@ -66,12 +66,12 @@
   (fj/fjall-sync handle))
 
 (defn probe-range [handle n]
-  (let [_ (ec.runtime.invoke/apply :ec.runtime.system :collect (list))
-        mem0 (ec.runtime.invoke/apply :ec.runtime.system :memory (list :total))
+  (let [_ (ec.lang.functions/apply :ec.runtime.system :collect (list))
+        mem0 (ec.lang.functions/apply :ec.runtime.system :memory (list :total))
         t0 (now-us)
         pairs (fj/fjall-range handle nil nil)
         t1 (now-us)
-        mem1 (ec.runtime.invoke/apply :ec.runtime.system :memory (list :total))
+        mem1 (ec.lang.functions/apply :ec.runtime.system :memory (list :total))
         cnt (count pairs)]
     {:rows cnt :of n
      :ms (/ (* 1.0 (- t1 t0)) 1000.0)
@@ -96,11 +96,11 @@
                    (doseq [_ (range 40)]
                      (fj/fjall-range handle nil nil))
                    (reset! done true)))
-        _ (loop [] (if (deref started) nil (do (ec.runtime.invoke/apply :timer :sleep (list 1)) (recur))))
-        _ (ec.runtime.invoke/apply :timer :sleep (list 50))
+        _ (loop [] (if (deref started) nil (do (ec.lang.functions/apply :timer :sleep (list 1)) (recur))))
+        _ (ec.lang.functions/apply :timer :sleep (list 50))
         loaded (sort (gets))
-        queues (ec.runtime.invoke/apply :ec.runtime.system :statistics (list :run_queue_lengths_all))
-        _ (loop [] (if (deref done) nil (do (ec.runtime.invoke/apply :timer :sleep (list 5)) (recur))))]
+        queues (ec.lang.functions/apply :ec.runtime.system :statistics (list :run_queue_lengths_all))
+        _ (loop [] (if (deref done) nil (do (ec.lang.functions/apply :timer :sleep (list 5)) (recur))))]
     {:n n-gets
      :get-us-p50-idle (pct idle 50) :get-us-p99-idle (pct idle 99)
      :get-us-p50-loaded (pct loaded 50) :get-us-p99-loaded (pct loaded 99)

@@ -6,7 +6,7 @@
  (let [previous (BeamLisp.Env/capture)
        prior-context (Process/get :bl_sdk_constructor_context)
        _ (when (or (:generation previous) (:application-identity previous))
-           (ec.core.condition/error :component-harness-requires-kernel-context))
+           (ec.lang.conditions/error :component-harness-requires-kernel-context))
        path (BeamLisp.Loader/source_path "core")
        source (BeamLisp.Loader/read_source path)
        input (BeamLisp.AOT/constructor_source_input! "core" path source)

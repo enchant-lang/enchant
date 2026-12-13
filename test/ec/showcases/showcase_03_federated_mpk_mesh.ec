@@ -1,10 +1,10 @@
 (ns test.ec.showcases.showcase-03-federated-mpk-mesh
-  (:require [ec.concurrent.cluster       :as cl]
-            [ec.concurrent.cluster.trace :as cdbg]
-            [ec.concurrent.distribution          :as dist]
+  (:require [ec.runtime.cluster       :as cl]
+            [ec.runtime.cluster.trace :as cdbg]
+            [ec.runtime.concurrent.distribution          :as dist]
             [ec.compute.gpu.sidecar   :as sc]
-            [ec.concurrent.cluster.recovery        :as immune]
-            [ec.dev.test]))
+            [ec.runtime.cluster.recovery        :as immune]
+            [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; SHOWCASE 3 — Hardware-Sealed Multi-Tenant Federated GPU Mesh & Live Immune
@@ -16,7 +16,7 @@
 ;;        weight datoms synchronize over live TCP 2PC + HLC causal DAG!
 ;;   2. Batched `io_uring` Binary GPU Sidecar RPC (`ec.rpc/*`):
 ;;        Updates 16 scattered dirty VRAM slots in 1 binary ETF RPC + 1 dispatch!
-;;   3. Live Fault Injection -> `ec.concurrent.cluster.recovery` Self-Healing Loop:
+;;   3. Live Fault Injection -> `ec.runtime.cluster.recovery` Self-Healing Loop:
 ;;        - Stitches multi-node HLC causal DAG & shrinks 12-event noisy fault
 ;;          schedule to its minimal root-cause trace!
 ;;        - Evaluates competing repair patches inside hardware-MPK sandboxes
@@ -25,7 +25,7 @@
 ;;        - Atomically commits the verified repair across a live 3-node TCP cluster!
 ;; ============================================================================
 
-(let [t0 (ec.core.time/monotonic :nanosecond)]
+(let [t0 (ec.lang.time/monotonic :nanosecond)]
 
   ;; ── 1. Hardware-MPK Sealed Non-IID Federated GPU Training (3 Shards, pkeys=[1 2 3]) ──
   (let [ast [:+ [:* [:+ [:* :x :x] [:* :x 2.0]] :scale] :bias]
@@ -36,11 +36,11 @@
                       {:id (nth [:tenant-alpha :tenant-beta :tenant-gamma] s) :xs xs :ys ys}))
                   [0 1 2])
         fed (dist/train-mpk-federated! ast ds {:rounds 8 :local-steps 15 :lr 0.15})]
-    (ec.dev.test/assert-eq! "federated ring count for this device" (count (:mpk-rings fed))
+    (ec.dev.check.test/assert-eq! "federated ring count for this device" (count (:mpk-rings fed))
                    (if (:mpk-dma? (ec.compute.gpu/info)) (count ds) 0))
-    (ec.dev.test/assert-eq! "Federated global scale converged near 3.0" (< (abs (- (:scale fed) 3.0)) 0.05) true)
-    (ec.dev.test/assert-eq! "Federated global bias converged near 1.5"  (< (abs (- (:bias fed)  1.5)) 0.05) true)
-    (ec.dev.test/assert-eq! "HLC causal DAG recorded >= 24 events" (>= (:dag-len fed) 24) true)
+    (ec.dev.check.test/assert-eq! "Federated global scale converged near 3.0" (< (abs (- (:scale fed) 3.0)) 0.05) true)
+    (ec.dev.check.test/assert-eq! "Federated global bias converged near 1.5"  (< (abs (- (:bias fed)  1.5)) 0.05) true)
+    (ec.dev.check.test/assert-eq! "HLC causal DAG recorded >= 24 events" (>= (:dag-len fed) 24) true)
     (println (str "  [S3.1] MPK Federated GPU (pkeys=" (mapv :pkey (:mpk-rings fed)) "): global=("
                   (:scale fed) ", " (:bias fed) ") | HLC events=" (:dag-len fed))))
 
@@ -48,12 +48,12 @@
   (let [sc-h (sc/start-uring-binary-sidecar! (vec (repeat 4096 1.0)) 2.5 10.0)]
     (try
       (let [batch-pairs (mapv (fn [i] [(* i 64) (double (+ 10 i))]) (range 16))
-            tb0         (ec.core.time/monotonic :nanosecond)
+            tb0         (ec.lang.time/monotonic :nanosecond)
             rep         (sc/uring-batch-dirty! sc-h batch-pairs)
-            batch-us    (/ (- (ec.core.time/monotonic :nanosecond) tb0) 1000.0)
+            batch-us    (/ (- (ec.lang.time/monotonic :nanosecond) tb0) 1000.0)
             vals-out    (:vals rep)]
-        (ec.dev.test/assert-eq! "Batched io_uring binary RPC succeeded" (:ok rep) true)
-        (ec.dev.test/assert-eq! "All 16 dirty GPU slots updated exactly (val[0]=35.0, val[15]=72.5)"
+        (ec.dev.check.test/assert-eq! "Batched io_uring binary RPC succeeded" (:ok rep) true)
+        (ec.dev.check.test/assert-eq! "All 16 dirty GPU slots updated exactly (val[0]=35.0, val[15]=72.5)"
                        (and (< (abs (- (nth vals-out 0)  35.0)) 0.01)
                             (< (abs (- (nth vals-out 15) 72.5)) 0.01))
                        true)
@@ -88,14 +88,14 @@
       (let [commit-r (cl/transact-2pc! [n1 n2 n3] 102
                                        [[:add :code/policy :version 3]
                                         [:add :code/policy :patch-id (:id winner)]])
-            dt-ms    (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)]
-        (ec.dev.test/assert-eq! "HLC shrunk 8-event noisy schedule to exact 2-event root cause!"
+            dt-ms    (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000000.0)]
+        (ec.dev.check.test/assert-eq! "HLC shrunk 8-event noisy schedule to exact 2-event root cause!"
                        (count (:shrunk diag)) 2)
-        (ec.dev.test/assert-eq! "MPK verifier rejected bad-patch and selected :verified-patch"
+        (ec.dev.check.test/assert-eq! "MPK verifier rejected bad-patch and selected :verified-patch"
                        (:id winner) :verified-patch)
-        (ec.dev.test/assert-eq! "MPK sandbox winner verified hardware-isolated"
+        (ec.dev.check.test/assert-eq! "MPK sandbox winner verified hardware-isolated"
                        (:verified? winner) true)
-        (ec.dev.test/assert-eq! "Live 3-node TCP cluster committed verified repair atomically!"
+        (ec.dev.check.test/assert-eq! "Live 3-node TCP cluster committed verified repair atomically!"
                        (:status commit-r) :committed)
         (println (str "  [S3.3] Live Immune System: shrunk 8->2 causal events (" (:shrunk diag)
                       ") | MPK winner=" (:id winner) " (hw-mpk=" (:mpk-active winner) ", pkey=" (:mpk-pkey winner)

@@ -19,8 +19,8 @@ require exact replay before offering a learned transformation.
 
 ** One portable application
 Loom parts and motifs describe the interface. Share state transitions between
-the browser node, native GUI, terminal and headless clients. Reuse ec.display,
-ec.display.browser, ec.data.history, lenses and incremental projections. The browser host
+the browser node, native GUI, terminal and headless clients. Reuse ui.render,
+ui.render.web.browser, ec.data.history, lenses and incremental projections. The browser host
 owns platform input, accessibility, measurement and painting. Local navigation,
 typing, selection mapping and undo must work without waiting on a network.
 Keep project authority, file writes and evaluation in the realm.
@@ -67,8 +67,8 @@ Start with [[file:../../examples/studio/README.md][The garden line]]. Read the [
 The shipped prototype shares the reader, structural choices and inverse changes. It has two host interfaces. The browser rehearses a catalog in a tab. Native Studio embeds Enchant Edit and handles disk history. The current mention graph, three structural commands and closed arithmetic checks leave binding resolution, general refactoring and arbitrary evaluation to future work.
 
 * One browser workspace for code and Org
-=ec.code.web= mounts =ec.code.desk= on an Enchant browser node. A plain file has a single cell spanning the buffer. An Org catalog gives each cell a reader span, including separate anchors for insertion after results. The same Enchant selection walk, command menu and review operate on either representation. =ui.motif.editor= derives light and dark paint roles from Loom systems. The workspace motif owns controls. The DOM bridge measures the caret and returns focus.
+=enchant.editor.web= mounts =enchant.editor.desk= on an Enchant browser node. A plain file has a single cell spanning the buffer. An Org catalog gives each cell a reader span, including separate anchors for insertion after results. The same Enchant selection walk, command menu and review operate on either representation. =enchant.editor.patterns= derives light and dark paint roles from UI systems. The workspace motif owns controls. The DOM bridge measures the caret and returns focus.
 
-=ec.code.flow= and =ec.code.rehearsal= run in WASM. They splice blocks, select forms and replay changes locally. =ec.code.surface/preview= is a native, pathless adapter over Enchant Edit. Its input is source, a reader node and an allowed command. Its reply includes the original text, changed lines, forward steps, inverse steps and a new projection. Reject stale selections. Check both directions before recording one undo step. A harness can exercise the adapter directly without browser coordinates. Node numbers belong to a particular read of the source.
+=ec.dev.source.flow= and =enchant.editor.rehearsal= run in WASM. They splice blocks, select forms and replay changes locally. =enchant.editor.surface/preview= is a native, pathless adapter over Enchant Edit. Its input is source, a reader node and an allowed command. Its reply includes the original text, changed lines, forward steps, inverse steps and a new projection. Reject stale selections. Check both directions before recording one undo step. A harness can exercise the adapter directly without browser coordinates. Node numbers belong to a particular read of the source.
 
 Typing stays local. Explicit re-reading of Org sends the whole draft. A form command sends just the current code. Neither operation grants file or evaluator access. The native host retains those capabilities under its own authority.

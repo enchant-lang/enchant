@@ -24,7 +24,7 @@
   ;; shim without changing the compiler ABI. Boot source/codegen identity is
   ;; already bound by :compiler; accidental producer dispatch state is not a
   ;; release identity and cannot be required of a fresh consumer.
-  :hosts (mapv (fn [module] [module (ec.runtime.invoke/apply module :module_info (list :md5))])
+  :hosts (mapv (fn [module] [module (ec.lang.functions/apply module :module_info (list :md5))])
            [:Elixir.BeamLisp.Env :Elixir.BeamLisp.Loader :Elixir.BeamLisp.Loader.Server
             :Elixir.BeamLisp.AOT :Elixir.BeamLisp.AOTCache :Elixir.BeamLisp.Emit
             :Elixir.BeamLisp.Link])})
@@ -136,7 +136,7 @@
                 (and (vector? names) (<= 1 (count names) 5) (= (count names) (count (distinct names)))
                      (every? (fn [name]
                        (and (string? name)
-                            (let [base (ec.data.convert/atom-to-string (BeamLisp.Emit/base_module_for n) :utf8)
+                            (let [base (ec.data.codec/atom-to-string (BeamLisp.Emit/base_module_for n) :utf8)
                                   suffix (subs base (count "Elixir.BeamLisp.Ns."))
                                   segment (:segment (get (:homes m) n))]
                               (contains? #{(str "Elixir.BeamLisp.Ns." segment "." suffix)
@@ -158,7 +158,7 @@
             (let [path (BeamLisp.Loader/source_path n)
                   emitted (BeamLisp.AOT/compile_source (:source unit)
                             (list (tuple :file path) (tuple :output_dir ebin)))
-                  modules (mapv (fn [[module _]] (ec.data.convert/atom-to-string module :utf8)) emitted)]
+                  modules (mapv (fn [[module _]] (ec.data.codec/atom-to-string module :utf8)) emitted)]
              (when (empty? modules)
                (throw (ex-info "Realm package compilation emitted no namespace" {:namespace n})))
              (-> result (update :built inc) (assoc-in [:modules n] modules)))))
@@ -258,7 +258,7 @@
       (when-not closure
        (throw (ex-info "Ordinary application closure is unavailable" {:kind :application-unit-source :namespace n})))
       (when-not previous-exact?
-       (if (and previous (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOTCache :replace 4))
+       (if (and previous (ec.lang.functions/exported? :Elixir.BeamLisp.AOTCache :replace 4))
         (BeamLisp.AOTCache/replace key closure (:directory unit) modules)
         (BeamLisp.AOTCache/store key closure (:directory unit) modules)))
       (let [prepared (BeamLisp.AOTCache/prepare_fetch key closure)]

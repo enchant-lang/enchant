@@ -9,13 +9,13 @@
   (:require [vm.ca :as ca]))
 
 (defn- fresh-ca []
-  (ec.runtime.invoke/apply :code :ensure_loaded (list :public_key))
-  (ec.runtime.invoke/apply :persistent_term :erase (list (tuple :vm-ca :root)))
-  (ec.runtime.invoke/apply :persistent_term :erase (list (tuple :vm-ca :leaves)))
+  (ec.lang.functions/apply :code :ensure_loaded (list :public_key))
+  (ec.lang.functions/apply :persistent_term :erase (list (tuple :vm-ca :root)))
+  (ec.lang.functions/apply :persistent_term :erase (list (tuple :vm-ca :leaves)))
   (ca/ensure-started))
 
 (defn- cert-of [opts]
-  (ec.core.tuple/element-at-1 2 (some (fn [o] (if (= :cert (ec.core.tuple/element-at-1 1 o)) o nil)) opts)))
+  (ec.lang.collections.tuple/element-at-1 2 (some (fn [o] (if (= :cert (ec.lang.collections.tuple/element-at-1 1 o)) o nil)) opts)))
 
 (deftest root-is-a-self-signed-ca
   (testing "ensure-started mints a root cert with a PEM the client can trust"
@@ -28,9 +28,9 @@
     (fresh-ca)
     (let [opts (:ok (ca/ssl-opts "web.blueprint.test"))
           leaf (cert-of opts)]
-      (is (= true (ec.runtime.invoke/apply :public_key :pkix_is_issuer (list leaf (ca/root-der)))))
-      (is (= :ok (ec.core.tuple/element-at-1 1
-                   (ec.runtime.invoke/apply :public_key :pkix_path_validation
+      (is (= true (ec.lang.functions/apply :public_key :pkix_is_issuer (list leaf (ca/root-der)))))
+      (is (= :ok (ec.lang.collections.tuple/element-at-1 1
+                   (ec.lang.functions/apply :public_key :pkix_path_validation
                      (list (ca/root-der) (list leaf) (list)))))))))
 
 (deftest leaves-are-cached
@@ -42,7 +42,7 @@
   (testing "the sni_fun returns a leaf's opts for a handshake name"
     (fresh-ca)
     (let [sf (ca/sni-fun)]
-      (is (ec.core.type/list? (sf (ec.data.bytes/to-list "b.test"))))
+      (is (ec.lang.types/list? (sf (ec.data.bytes/to-list "b.test"))))
       (is (= :undefined (sf ""))))))
 
 (run-tests)

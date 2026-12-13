@@ -51,13 +51,13 @@
          path (write-manifest dir (manifest [(client)] ["validation.phase"]))
          prepared (world/prepare path)
          module :Elixir.WorldCliArchiveFixture
-         _ (assert (= false (ec.runtime.invoke/loaded? module)))
+         _ (assert (= false (ec.lang.functions/loaded? module)))
          pair (world/artifact prepared module)
          attrs (Keyword/get (elem (elem (beam_lib/chunks (elem pair 1) (list :attributes)) 1) 1) :attributes)
          bindings (ec.data.bytes/term-decode (BeamLisp.AOT/normalized_attribute attrs :bl_contextual_bindings) (list :safe))]
     (is (= false (File/exists? (Path/join dir "validation.bl"))))
     (is (= [42 99 42] (world/execute prepared [])))
-    (is (= false (ec.runtime.invoke/loaded? module)))
+    (is (= false (ec.lang.functions/loaded? module)))
     (is (= module (elem pair 0)))
     (is (= (get-in prepared [:facts :snapshot]) (:snapshot bindings)))
     (is (= 3 (count (:expansions bindings))))))))
@@ -81,7 +81,7 @@
     (is (= "proved" (:phase-check (world/describe prepared))))
     (is (= "" preparation-output))
     (is (= "" emission-output))
-    (is (= false (ec.runtime.invoke/loaded? (elem pair 0))))
+    (is (= false (ec.lang.functions/loaded? (elem pair 0))))
     (let [[value output] (capture #(try (world/execute prepared ["argument"])
                                    (catch error (BeamLisp.ExInfo/ex_original error))))]
      (is (= :world-cli-effect value))
@@ -120,7 +120,7 @@
     (File/write! (Path/join dir "main.bl") "(ns showcase) 99")
     (is (= :world-input-changed (kind-of #(world/execute prepared []))))
     (is (= :world-input-changed (kind-of #(world/artifact prepared :Elixir.WorldCliChangedFixture))))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.WorldCliChangedFixture)))))))
+    (is (= false (ec.lang.functions/loaded? :Elixir.WorldCliChangedFixture)))))))
 
 (deftest captured-file-bytes-use-the-existing-literate-and-shebang-adapter
  (fixture

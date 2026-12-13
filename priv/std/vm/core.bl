@@ -189,7 +189,7 @@
   "Serialize scan, soft retirement, inventory publication and counter reset for
    one realm. An aborted acquisition mutates nothing; a later drain retries."
   [key]
-  (let [outcome (ec.runtime.invoke/apply :global :trans
+  (let [outcome (ec.lang.functions/apply :global :trans
                   (list (tuple (tuple :vm_retired_modules key) (ec.runtime.process/self))
                         (fn [] (purge-realm-modules-locked! key))))]
     (if (= :aborted outcome) 0 outcome)))
@@ -222,7 +222,7 @@
     ;; the realm's own loader (its lane) ends with it: its requesters are halted,
     ;; and the state its loads made (an ETS table a namespace created) is the
     ;; realm's, so it goes before the realm's modules are retired
-    (when (ec.runtime.invoke/exported? :Elixir.BeamLisp.Loader.Server :stop_lane 1)
+    (when (ec.lang.functions/exported? :Elixir.BeamLisp.Loader.Server :stop_lane 1)
       (BeamLisp.Loader.Server/stop_lane env-id))
     (env/destroy (:env vm))
     (let [children (retire (:env vm))]

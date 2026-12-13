@@ -2,8 +2,8 @@
 //!
 //! Only 6 host imports (`ec_dom_op`, `ec_ws_send_bin`, `ec_storage_put`,
 //! `ec_storage_get`, `ec_now_ms`, `ec_log`) bridge WASM to the browser.
-//! All Live UI logic (bitemporal `ec.image`, `ec.dbsp`, `ec.lens`, `ec.display.diff`,
-//! `ec.display.dom`, `ec.display.sync`) runs in 100% pure Enchant inside WASM!
+//! All Live UI logic (bitemporal `ec.image`, `ec.dbsp`, `ec.data.lens`, `ui.render.engine.diff`,
+//! `ui.render.web.dom`, `ui.render.web.reactive`) runs in 100% pure Enchant inside WASM!
 
 use crate::macro_eval::EvalRuntime;
 use crate::value::{atom_name, HeapPayload, Value};
@@ -617,7 +617,7 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// ── 4b. Minimal JSON Encoder (used by html_ec & ec.data.json/encode) ─────────────
+// ── 4b. Minimal JSON Encoder (used by html_ec & ec.data.codec.json/encode) ─────────────
 
 pub fn json_encode(v: &Value) -> Result<String, String> {
     let mut out = String::new();
@@ -791,7 +791,7 @@ pub fn dispatch_ec_native(
         }
         "ec.html/realize-tree" => crate::html_ec::realize_tree(rt, &args[0])?,
         "ec.html/escape" => Value::string(&crate::html_ec::escape_html(&value_to_string_loose(&args[0]))),
-        "ec.data.json/encode" => Value::string(&json_encode(&args[0])?),
+        "ec.data.codec.json/encode" => Value::string(&json_encode(&args[0])?),
         // ── Binary ETF & Bytes ──────────────────────────────────────────────
         "ec.data.bytes/term-encode" => {
             let mut out = vec![131u8];
@@ -904,7 +904,7 @@ pub fn dispatch_ec_native(
             }
         }
         // ── Time ────────────────────────────────────────────────────────────
-        "ec.core.time/monotonic" => {
+        "ec.lang.time/monotonic" => {
             let ms = unsafe { ec_now_ms() };
             let unit = args.get(0).and_then(|v| v.as_atom()).map(atom_name);
             let out = match unit.as_deref() {
@@ -914,7 +914,7 @@ pub fn dispatch_ec_native(
             };
             Value::int(out)
         }
-        "ec.core.time/now-ms" => Value::int(unsafe { ec_now_ms() } as i64),
+        "ec.lang.time/now-ms" => Value::int(unsafe { ec_now_ms() } as i64),
         "ec.sys/platform" => Value::keyword("wasm32-browser"),
         "ec.runtime.process/self" => Value::pid(1),
         "ec.runtime.process/make-ref" => Value::reference(procs().make_ref()),
@@ -1056,7 +1056,7 @@ pub extern "C" fn ec_eval(ptr: *const u8, len: usize) -> i32 {
     ec_boot_source(ptr, len)
 }
 
-/// Dispatch a browser DOM event into `(ec.display.browser/on-dom-event! kind term value)`.
+/// Dispatch a browser DOM event into `(ui.render.web.browser/on-dom-event! kind term value)`.
 #[no_mangle]
 pub extern "C" fn ec_on_dom_event(
     kind_ptr: *const u8,
@@ -1070,8 +1070,8 @@ pub extern "C" fn ec_on_dom_event(
     let term = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(term_ptr, term_len) }).into_owned();
     let val = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(val_ptr, val_len) }).into_owned();
     with_rt(|rt| {
-        let Some(handler) = rt.global_get("ec.display.browser/on-dom-event!") else {
-            set_last_res(b"no ec.display.browser/on-dom-event!");
+        let Some(handler) = rt.global_get("ui.render.web.browser/on-dom-event!") else {
+            set_last_res(b"no ui.render.web.browser/on-dom-event!");
             return -1;
         };
         match rt.apply_value(
@@ -1091,14 +1091,14 @@ pub extern "C" fn ec_on_dom_event(
     })
 }
 
-/// Dispatch a raw binary WebSocket frame (ETF datom delta) into `(ec.display.browser/on-ws-bin! bytes)`.
+/// Dispatch a raw binary WebSocket frame (ETF datom delta) into `(ui.render.web.browser/on-ws-bin! bytes)`.
 #[no_mangle]
 pub extern "C" fn ec_on_ws_bin(ptr: *const u8, len: usize) -> i32 {
     let raw = unsafe { std::slice::from_raw_parts(ptr, len) };
     let val = Value::bytes(raw);
     with_rt(|rt| {
-        let Some(handler) = rt.global_get("ec.display.browser/on-ws-bin!") else {
-            set_last_res(b"no ec.display.browser/on-ws-bin!");
+        let Some(handler) = rt.global_get("ui.render.web.browser/on-ws-bin!") else {
+            set_last_res(b"no ui.render.web.browser/on-ws-bin!");
             return -1;
         };
         match rt.apply_value(&handler, &[val]) {
@@ -1115,11 +1115,11 @@ pub extern "C" fn ec_on_ws_bin(ptr: *const u8, len: usize) -> i32 {
     })
 }
 
-/// Dispatch WebSocket connection status into `(ec.display.browser/on-ws-state! connected?)`.
+/// Dispatch WebSocket connection status into `(ui.render.web.browser/on-ws-state! connected?)`.
 #[no_mangle]
 pub extern "C" fn ec_on_ws_state(connected: u32) -> i32 {
     with_rt(|rt| {
-        let Some(handler) = rt.global_get("ec.display.browser/on-ws-state!") else {
+        let Some(handler) = rt.global_get("ui.render.web.browser/on-ws-state!") else {
             return 0;
         };
         match rt.apply_value(&handler, &[Value::bool(connected != 0)]) {

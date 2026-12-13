@@ -8,17 +8,17 @@
 (defn- metadata-depth [value]
  ;; Match the native walk's container depth without invoking value protocols.
  (cond
-  (ec.core.type/tuple? value)
-   (inc (reduce max 0 (map metadata-depth (ec.core.tuple/to-list value))))
-  (ec.core.type/list? value) (inc (reduce max 0 (map metadata-depth value)))
-  (ec.core.type/map? value)
+  (ec.lang.types/tuple? value)
+   (inc (reduce max 0 (map metadata-depth (ec.lang.collections.tuple/to-list value))))
+  (ec.lang.types/list? value) (inc (reduce max 0 (map metadata-depth value)))
+  (ec.lang.types/map? value)
    (inc (reduce max 0 (map (fn [pair]
                             (max (metadata-depth (elem pair 0))
                                  (metadata-depth (elem pair 1)))) (maps/to_list value))))
   :else 0))
 
 (defn- original [error]
- (if (ec.core.type/map? error) (maps/get :original error error) error))
+ (if (ec.lang.types/map? error) (maps/get :original error error) error))
 
 (deftest fixed-inspection-reads-deep-source-metadata-without-executing-a-callback
  (let [graph (generation/prepare!
@@ -112,7 +112,7 @@
        entries (BeamLisp.Env/ns_definition namespace "identity-value")
        entry (first entries) touched (atom 0)
        delayed (lazy-seq (do (swap! touched inc) (list {:pop :pvar :name "value"})))
-       changed (ec.core.tuple/replace-at-1 4 entry (assoc (elem entry 3) :params delayed))]
+       changed (ec.lang.collections.tuple/replace-at-1 4 entry (assoc (elem entry 3) :params delayed))]
   (try
    (BeamLisp.Env/put_ns_definition namespace "identity-value" (list changed))
    (raw-refusal namespace)

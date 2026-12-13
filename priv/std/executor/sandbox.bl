@@ -99,7 +99,7 @@
 (defn- with-ambient-time [ctx]
   (if (has-time-fact? ctx)
     ctx
-    (let [now (ec.runtime.invoke/apply (ec.data.convert/string-to-atom "Elixir.System") :system_time (list :second))]
+    (let [now (ec.lang.functions/apply (ec.data.codec/string-to-atom "Elixir.System") :system_time (list :second))]
       (assoc ctx :facts (into (or (:facts ctx) []) [["time" {:date now}]])))))
 
 ;; ── admission ────────────────────────────────────────────────────────

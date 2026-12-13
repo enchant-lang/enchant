@@ -48,7 +48,7 @@
          binding (BeamLisp.Env/lookup (tuple namespace "answer"))
          generations (BeamLisp.Env/namespace_generations (list namespace))
          module (BeamLisp.Emit/module_for namespace)
-         identity (ec.runtime.invoke/apply module :module_info (list :md5))
+         identity (ec.lang.functions/apply module :module_info (list :md5))
          provider-before (BeamLisp.Env/loaded_ns? "artifact.demo.values")
          workspace (BeamLisp.AOT/open_workspace (inputs) {})]
     (try
@@ -60,7 +60,7 @@
       (is (= 7 (BeamLisp.Ns.Rt/invoke (second binding) (list))))
       (is (= binding (BeamLisp.Env/lookup (tuple namespace "answer"))))
       (is (= generations (BeamLisp.Env/namespace_generations (list namespace))))
-      (is (= identity (ec.runtime.invoke/apply module :module_info (list :md5))))
+      (is (= identity (ec.lang.functions/apply module :module_info (list :md5))))
       (is (= provider-before (BeamLisp.Env/loaded_ns? "artifact.demo.values")))
       (is (nil? (Process/get :artifact-demo-initialized)))
       (is (= :inactive (BeamLisp.AOT/staged_macro_kind "user" "when")))
@@ -212,7 +212,7 @@
   (try
    (let [ready (receive [:compiler-scope view reaper] (tuple view reaper) (after 5000 :timeout))]
     (is (not= :timeout ready))
-    (when (ec.core.type/tuple? ready)
+    (when (ec.lang.types/tuple? ready)
      (let [view (elem ready 0) reaper (elem ready 1) monitor (Process/monitor reaper)]
       (is (= 0 (BeamLisp.Env/definition_revision view)))
       (Process/exit worker :kill)

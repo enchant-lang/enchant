@@ -46,8 +46,8 @@
   [x]
   (cond
     (map? x) x
-    (and (ec.core.type/tuple? x) (= :ok (ec.core.tuple/element-at-1 1 x)))    {:ok (ec.core.tuple/element-at-1 2 x)}
-    (and (ec.core.type/tuple? x) (= :error (ec.core.tuple/element-at-1 1 x)))  {:error (ec.core.tuple/element-at-1 2 x)}
+    (and (ec.lang.types/tuple? x) (= :ok (ec.lang.collections.tuple/element-at-1 1 x)))    {:ok (ec.lang.collections.tuple/element-at-1 2 x)}
+    (and (ec.lang.types/tuple? x) (= :error (ec.lang.collections.tuple/element-at-1 1 x)))  {:error (ec.lang.collections.tuple/element-at-1 2 x)}
     :else {:ok x}))
 
 (defn ok?
@@ -85,8 +85,8 @@
   [m]
   (Enum/to_list
     (Enum/map (Enum/to_list m)
-      (fn [t] (ec.core.tuple/from-list
-                (list (ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t)))))))
+      (fn [t] (ec.lang.collections.tuple/from-list
+                (list (ec.lang.collections.tuple/element-at-1 1 t) (ec.lang.collections.tuple/element-at-1 2 t)))))))
 
 (defn kwlist->
   "An Erlang keyword list back into a beam-lisp map — the inverse of
@@ -94,8 +94,8 @@
   [kw]
   (Map/new
     (Enum/map (Enum/to_list kw)
-      (fn [t] (ec.core.tuple/from-list
-                (list (ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t)))))))
+      (fn [t] (ec.lang.collections.tuple/from-list
+                (list (ec.lang.collections.tuple/element-at-1 1 t) (ec.lang.collections.tuple/element-at-1 2 t)))))))
 
 ;; ── JSON ─────────────────────────────────────────────────────────────────────
 
@@ -132,4 +132,4 @@
    `:\"Elixir.ReqLLM.Response\"`; `module` is the form for a name computed at
    runtime."
   [name]
-  (ec.data.convert/string-to-existing-atom name :utf8))
+  (ec.data.codec/string-to-existing-atom name :utf8))

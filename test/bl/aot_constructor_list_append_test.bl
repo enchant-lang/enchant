@@ -8,7 +8,7 @@
 
 (deftest exact-proper-list-append-retains-syntax-and-empty-list-semantics
  (doseq [[left right] [[() ()] [() '(x)] ['(a b) ()] ['(a [1 2]) '(c {:x 3})]]]
-  (is (= (ec.core.seq/append left right)
+  (is (= (ec.lang.collections.seq/append left right)
        (BeamLisp.AOT/interpret_constructor! (append-node left right) {} {})))))
 
 (deftest append-refuses-nonlists-and-excessive-combined-output

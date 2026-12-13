@@ -53,15 +53,15 @@
    list — and a NESTED form is wrapped in `{:meta, form, position}`, so
    meta unwraps first. Scalars through."
   [f]
-  (if (ec.core.type/tuple? f)
-    (let [k (ec.core.tuple/element-at-1 1 f) v (ec.core.tuple/element-at-1 2 f)]
+  (if (ec.lang.types/tuple? f)
+    (let [k (ec.lang.collections.tuple/element-at-1 1 f) v (ec.lang.collections.tuple/element-at-1 2 f)]
       (cond (= k :meta)   (node->data v)   ; nested forms carry position meta
             (= k :symbol)  (symbol v)
             (= k :keyword) (keyword v)
             (= k :list)    (apply list (map node->data v))
             (= k :vector)  (vec (map node->data v))
-            (= k :map)     (into {} (map (fn [kv] [(node->data (ec.core.tuple/element-at-1 1 kv))
-                                                   (node->data (ec.core.tuple/element-at-1 2 kv))])
+            (= k :map)     (into {} (map (fn [kv] [(node->data (ec.lang.collections.tuple/element-at-1 1 kv))
+                                                   (node->data (ec.lang.collections.tuple/element-at-1 2 kv))])
                                          v))
             :else f))
     f))

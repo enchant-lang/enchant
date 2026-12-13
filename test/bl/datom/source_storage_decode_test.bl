@@ -73,7 +73,7 @@
 
 (deftest caller-cannot-select-trusted-native-decode-mode-under-source
  (let [generation (prepared) s (fjall/open-fresh)
-       raw (ec.runtime.invoke/capture :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall-resolve-chunk 6)]
+       raw (ec.lang.functions/capture :Elixir.BeamLisp.Native.Datom.StoreFjall :fjall-resolve-chunk 6)]
   (try
    (is (refused? #(g/invoke! generation "storage.source/call-raw"
        [raw [(:handle s) nil nil nil 1 :datoms]])))

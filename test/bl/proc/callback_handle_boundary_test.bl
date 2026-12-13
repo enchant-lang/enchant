@@ -19,7 +19,7 @@
   (try
    (let [handle (g/invoke! graph "callback.handle.app/register" [])]
     (reset! retained handle)
-    (is (= 3 (ec.core.tuple/size handle)))
+    (is (= 3 (ec.lang.collections.tuple/size handle)))
     (is (= :bl-execution (elem handle 0)))
     (is (= (ec.runtime.process/self) (elem handle 1)))
     (is (ec.runtime.process/ref? (elem handle 2)))
@@ -82,8 +82,8 @@
        live (BeamLisp.Env/fetch_exact! "proc.dispatch" "prepare!")]
   (try
    (is (= :reserved (:status reserved)))
-   (is (= false (ec.core.type/fn? original)))
-   (let [st (ec.runtime.invoke/apply :sys :get_state (list server))
+   (is (= false (ec.lang.types/fn? original)))
+   (let [st (ec.lang.functions/apply :sys :get_state (list server))
          before (ets/lookup (:table st) :opaque-handle)
          [current function-shaped] (dispatch-probes scope)
          args (list st :opaque-handle (:ticket reserved) prepared

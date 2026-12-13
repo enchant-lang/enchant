@@ -2,7 +2,7 @@
 ;; Replaces systemd-cgls + pstree with live cgroup v2 RAM/PIDs accounting.
 (ns ecinit.ps
   (:require [clojure.string :as str]
-            [ec.surface.targets :as tui]))
+            [ui.render.engine.surface.targets :as tui]))
 
 (defn to-int [s]
   (let [v (try (read-string (str/trim (str s))) (catch e nil))]

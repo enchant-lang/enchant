@@ -50,7 +50,7 @@
 
 (deftest keywords-encode-identically
   (doseq [s ["fn" "call" "fn/name" "call/caller" "db/id"]]
-    (let [kw (ec.data.convert/string-to-atom s :utf8)]
+    (let [kw (ec.data.codec/string-to-atom s :utf8)]
       (is (= (codec/encode-value kw) (nat-kw s))
           (str "keyword :" s " native == bl")))))
 

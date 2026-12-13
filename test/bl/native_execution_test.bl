@@ -1,7 +1,7 @@
 (ns native-execution-test)
 
 (deftest native-registration-retains-private-callable-and-context-with-an-opaque-ticket
- (let [registration (BeamLisp.Execution/register! (fn [x] (ec.core.number/+ x 40)))]
+ (let [registration (BeamLisp.Execution/register! (fn [x] (ec.lang.numbers/+ x 40)))]
   (try
    (is (= :bl-execution (elem registration 0)))
    (is (ec.runtime.process/ref? (elem registration 2)))

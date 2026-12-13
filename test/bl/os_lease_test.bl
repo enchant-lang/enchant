@@ -24,10 +24,10 @@
    (is (= :busy (:error (lease/acquire! path))))
    (ec.runtime.process/exit owner :kill)
    (receive [:DOWN ref _ _ _] :when (= ref monitor) nil)
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 5000)
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 5000)
          r (loop []
              (let [r (lease/acquire! path)]
-              (if (and (= :busy (:error r)) (< (ec.core.time/monotonic-time :millisecond) deadline))
+              (if (and (= :busy (:error r)) (< (ec.lang.time/monotonic-time :millisecond) deadline))
                (do (Process/sleep 10) (recur)) r)))]
     (is (some? (:ok r))) (lease/release! (:ok r)))
    (finally (ec.runtime.process/exit owner :kill) (File/rm path)))))
@@ -68,11 +68,11 @@
        lock (str dir "/lock") original (System/get_env "PATH") held (atom nil)]
   (File/mkdir_p! dir)
   (try
-   (ec.runtime.invoke/apply :os :putenv (list (String/to_charlist "PATH") (String/to_charlist dir)))
+   (ec.lang.functions/apply :os :putenv (list (String/to_charlist "PATH") (String/to_charlist dir)))
    (reset! held (:ok (lease/acquire! lock)))
    (is (some? @held))
    (is (= :busy (:error (lease/acquire! lock))))
    (finally
-    (ec.runtime.invoke/apply :os :putenv (list (String/to_charlist "PATH") (String/to_charlist original)))
+    (ec.lang.functions/apply :os :putenv (list (String/to_charlist "PATH") (String/to_charlist original)))
     (lease/release! @held)
     (File/rm_rf! dir)))))

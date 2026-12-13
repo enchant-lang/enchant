@@ -23,7 +23,7 @@
   (doseq [declared (:stores spec)]
    (let [store (fjall/open (str (:path (:root owner)) "/" (:path declared)))]
     (try
-     (when-not (ec.core.compare/= {:version 2} (store/-get store format/KEY))
+     (when-not (ec.lang.compare/= {:version 2} (store/-get store format/KEY))
       (throw (ex-info "Selected store has no prepared format2 descriptor" {:kind :generation-store-format-invalid})))
      (when (store/write-admitted? store)
       (throw (ex-info "Preflight store is already writable" {:kind :generation-preflight-not-readonly})))
@@ -41,7 +41,7 @@
                          (let [file (File/open! path (list :read :binary))
                                bytes (try (IO/binread file 1048577) (finally (File/close file)))]
                           (and (string? bytes) (<= (ec.str/byte-size bytes) 1048576)
-                               (ec.core.compare/= true (get (Jason/decode! bytes) "writesAdmitted"))))))
+                               (ec.lang.compare/= true (get (Jason/decode! bytes) "writesAdmitted"))))))
                    (catch _ false)))]
   (loop []
    (when (>= (System/monotonic_time :millisecond) deadline)

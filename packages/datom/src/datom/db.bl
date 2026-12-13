@@ -397,12 +397,12 @@
   [db attr after-eid limit]
   (when-not (datom.schema/known? (schema-of db) attr)
     (throw (ex-info "attribute-page: unknown attribute" {:attr attr})))
-  (when-not (and (ec.core.type/integer? limit) (> limit 0))
+  (when-not (and (ec.lang.types/integer? limit) (> limit 0))
     (throw (ex-info "attribute-page: limit must be a positive integer"
                     {:limit limit})))
   ; A cursor is an ENTITY id (an integer); anything else would build a bogus
   ; lower bound and silently page the wrong slice, so it fails loud here.
-  (when-not (or (nil? after-eid) (ec.core.type/integer? after-eid))
+  (when-not (or (nil? after-eid) (ec.lang.types/integer? after-eid))
     (throw (ex-info "attribute-page: after-eid must be nil or an entity id"
                     {:after-eid after-eid})))
   (when (marks/tracking?)

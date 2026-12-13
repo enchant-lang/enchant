@@ -3,7 +3,7 @@
 (defn- source [namespace revision file text]
  {:namespace namespace :revision revision :file file :source text})
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.RevisionIdentity.R" (ec.runtime.system/unique-id (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.RevisionIdentity.R" (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 (defn- twin-sources [text]
  [(source 'provider 'a "a.bl" text) (source 'provider 'z "z.bl" text)])
 (defn- client [body]

@@ -3,10 +3,10 @@
 (ns datom.blob-retention)
 (def ^:private registry-key :datom.blob-retention/registry)
 (defn- registry []
- (or (ec.runtime.invoke/apply :persistent_term :get (list registry-key nil))
+ (or (ec.lang.functions/apply :persistent_term :get (list registry-key nil))
   (BeamLisp.Env/with_generation_lock (tuple :blob-retention :registry)
-   (fn [] (or (ec.runtime.invoke/apply :persistent_term :get (list registry-key nil))
-    (let [r (atom {})] (ec.runtime.invoke/apply :persistent_term :put (list registry-key r)) r))))))
+   (fn [] (or (ec.lang.functions/apply :persistent_term :get (list registry-key nil))
+    (let [r (atom {})] (ec.lang.functions/apply :persistent_term :put (list registry-key r)) r))))))
 (defn- locked [identity f]
  (BeamLisp.Env/with_generation_lock (tuple :blob-retention identity)
   (fn []

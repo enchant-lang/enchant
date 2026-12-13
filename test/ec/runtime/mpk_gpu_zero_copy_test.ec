@@ -1,11 +1,11 @@
 (ns test.ec.runtime.mpk-gpu-zero-copy-test
-  (:require [ec.concurrent.cluster.routing :as mesh]))
+  (:require [ec.runtime.cluster.routing :as mesh]))
 
 ;; ============================================================================
 ;; Frontier 13 Production Test:
 ;;   1) Hardware MPK LRU Multiplexer managing 64 logical realms over hw pkeys
 ;;   2) QTT-linear CPU-PKRU-SEALED host page -> Vulkan `VK_EXT_external_memory_host`
-;;      zero-copy GPU DMA (`ec.concurrent.cluster.routing/send-mpk-gpu!`)!
+;;      zero-copy GPU DMA (`ec.runtime.cluster.routing/send-mpk-gpu!`)!
 ;; ============================================================================
 
 ;; 1. Exercise hardware MPK LRU multiplexer across 64 logical realms (hot locality)

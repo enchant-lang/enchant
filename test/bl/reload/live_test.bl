@@ -82,4 +82,4 @@
     (is (= :refused (:status (generation/with! fresh #(reload/activate! pid 1 bad)))))
     (is (= 1 (:version (ev/status pid))))
     (is (= 1 (ev/request! pid 1 :inc)))
-    (is (ec.core.compare/equivalent? fresh (generation/attested-prepared! fresh)))))))
+    (is (ec.lang.compare/equivalent? fresh (generation/attested-prepared! fresh)))))))

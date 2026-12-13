@@ -20,14 +20,14 @@
 
 (deftest unchanged-executable-bytes-cannot-bypass-the-open-graph-schema-fence
  (let [g (graph) module (generation/invoke! g "schema.idle/module" [])
-       before (ec.runtime.invoke/apply module :module_info (list :md5))
+       before (ec.lang.functions/apply module :module_info (list :md5))
        pair (BeamLisp.Emit/compile_descriptor (replacement module))]
   (try
    (is (= before (elem (elem (beam_lib/md5 (second pair)) 1) 1)))
    (is (not (BeamLisp.Env/live_code_leases? module)))
    (is (= (tuple :class_schema_leased module)
           (reason #(BeamLisp.Env/publish_binaries! (list pair) "idle-schema-conflict"))))
-   (is (= before (ec.runtime.invoke/apply module :module_info (list :md5))))
+   (is (= before (ec.lang.functions/apply module :module_info (list :md5))))
    (is (= (list :payload) (BeamLisp.Record/fields_of module)))
    (finally (generation/retire! g)))))
 

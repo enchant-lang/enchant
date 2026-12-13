@@ -184,7 +184,7 @@
   "Epoch milliseconds as a wall-clock time. The VM's own calendar does the
    conversion, so the page shows the time the OPERATOR's clock shows."
   [ms]
-  (let [lt (to-list (ec.runtime.invoke/apply :calendar :system_time_to_local_time
+  (let [lt (to-list (ec.lang.functions/apply :calendar :system_time_to_local_time
                                   (list ms :millisecond)))
         t (to-list (nth lt 1))]
     (str (pad2 (nth t 0)) ":" (pad2 (nth t 1)) ":" (pad2 (nth t 2)))))

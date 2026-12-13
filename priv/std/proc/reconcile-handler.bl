@@ -27,18 +27,18 @@
   (when-not (= actual recipe) (refuse :unsealed-reconcile-recipe)) actual))
 (defn- resource-ticket [handler]
  ;; Inspect raw maps only, before any domain Lookup/protocol could run.
- (let [context (when (and (ec.core.type/map? handler) (not (maps/is_key :__struct__ handler)))
+ (let [context (when (and (ec.lang.types/map? handler) (not (maps/is_key :__struct__ handler)))
                  (maps/get :reconcile handler nil))
-       resources (when (and (ec.core.type/map? context) (not (maps/is_key :__struct__ context)))
+       resources (when (and (ec.lang.types/map? context) (not (maps/is_key :__struct__ context)))
                    (maps/get :resources context nil))]
-  (when (and (ec.core.type/map? resources) (not (maps/is_key :__struct__ resources)))
+  (when (and (ec.lang.types/map? resources) (not (maps/is_key :__struct__ resources)))
    (maps/get :ticket resources nil))))
 (defn attested!
  "Exact SDK-issued immutable handler, not a caller-nominated cfg/perform/body.
   Native installation may add only its own lease. No API grants publication."
  ([handler] (attested! handler false))
  ([handler installed?]
-  (when-not (and (ec.core.type/map? handler) (not (maps/is_key :__struct__ handler)))
+  (when-not (and (ec.lang.types/map? handler) (not (maps/is_key :__struct__ handler)))
    (refuse :unsealed-reconcile-handler))
   (let [ticket (resource-ticket handler) record (get @issued ticket)
         base (if installed? (dissoc handler :lease) handler)]
@@ -147,7 +147,7 @@
  "Fixed SDK owner-DOWN cleanup; resource key only, never a captured Source
   graph/config/handler. This same action serves normal retirement and hard kill."
  [key]
- (when-not (and (tuple? key) (= 2 (ec.core.tuple/size key)) (ec.runtime.process/ref? (elem key 1)))
+ (when-not (and (tuple? key) (= 2 (ec.lang.collections.tuple/size key)) (ec.runtime.process/ref? (elem key 1)))
   (refuse :invalid-reconcile-resource-key))
  (reconcile/discard-resources! key)
  (swap! issued dissoc (elem key 1))

@@ -3,6 +3,6 @@
 (ns system.ca-store-test)
 
 (deftest otp-can-load-the-system-certificate-authorities
- (let [certificates (ec.runtime.invoke/apply :public_key :cacerts_get (list))]
-  (is (ec.core.type/list? certificates))
-  (is (pos? (ec.core.seq/count certificates)))))
+ (let [certificates (ec.lang.functions/apply :public_key :cacerts_get (list))]
+  (is (ec.lang.types/list? certificates))
+  (is (pos? (ec.lang.collections.seq/count certificates)))))

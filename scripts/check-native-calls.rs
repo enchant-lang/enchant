@@ -32,7 +32,7 @@ fn walk(a: &reader::ReaderArena, s: &[u8], i: FormId, p: &str) {
                 if let Some(k) = kids.first() {
                     if let FormKind::Symbol(v) = a.forms[k.0 as usize] {
                         let head = a.slice_str(s, v);
-                        if head == "ec.runtime.invoke/apply" && kids.len() == 4 {
+                        if head == "ec.lang.functions/apply" && kids.len() == 4 {
                             let pos = a.spans[kids[1].0 as usize];
                             let start = pos.start as usize;
                             if &s[start..start + pos.len as usize] == b":erlang" {

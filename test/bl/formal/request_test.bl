@@ -10,7 +10,7 @@
 (def original (request/prepare subject))
 
 (defn- counted [function name arity action]
- (let [module (elem (ec.runtime.invoke/function-info function :module) 1) pattern (tuple module name arity)]
+ (let [module (elem (ec.lang.functions/function-info function :module) 1) pattern (tuple module name arity)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (action) calls (elem (erlang/trace_info pattern :call_count) 1)] {:result result :calls calls})

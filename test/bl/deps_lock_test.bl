@@ -68,9 +68,9 @@
   [path]
   (into {}
     (map (fn [t]
-           (let [entry (ec.core.tuple/element-at-1 2 t)]
-             [(ec.core.tuple/element-at-1 1 t)
-              [(ec.core.tuple/element-at-1 3 entry) (ec.core.tuple/element-at-1 8 entry)]]))
+           (let [entry (ec.lang.collections.tuple/element-at-1 2 t)]
+             [(ec.lang.collections.tuple/element-at-1 1 t)
+              [(ec.lang.collections.tuple/element-at-1 3 entry) (ec.lang.collections.tuple/element-at-1 8 entry)]]))
          (Enum/to_list (elem (Code/eval_file path) 0)))))
 
 (deftest bl-lock-names-the-same-deps-with-the-same-digests-as-mix-lock

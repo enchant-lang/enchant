@@ -134,7 +134,7 @@
   [v]
   (or (nil? v) (= :undefined v)))
 
-(defn- tid-of [nm] (ec.runtime.invoke/apply :ets :whereis (list nm)))
+(defn- tid-of [nm] (ec.lang.functions/apply :ets :whereis (list nm)))
 
 (defn tid
   "The ETS table for `nm`, or nil when it does not exist."
@@ -149,7 +149,7 @@
    invariant nobody can read is a comment."
   [nm]
   (let [t (tid-of nm)]
-    (when (not (missing? t)) (ec.runtime.invoke/apply :ets :info (list t :owner)))))
+    (when (not (missing? t)) (ec.lang.functions/apply :ets :info (list t :owner)))))
 
 ;; ── the heir ────────────────────────────────────────────────────────────
 ;;
@@ -181,7 +181,7 @@
   (handle-call [:give-to nm pid] [_from st]
     (let [t (get st nm)]
       (if (some? t)
-        (do (ec.runtime.invoke/apply :ets :give_away (list t pid nil))
+        (do (ec.lang.functions/apply :ets :give_away (list t pid nil))
             (reply :given (assoc st nm nil)))
         (reply :nothing st)))))
 
@@ -194,7 +194,7 @@
         base (or (:options spec) [:public :named_table])
         heir (Process/whereis HEIR)
         opts (concat [type] base (if (some? heir) [(tuple :heir heir nm)] []))]
-    (ec.runtime.invoke/apply :ets :new (list nm (to-list opts)))))
+    (ec.lang.functions/apply :ets :new (list nm (to-list opts)))))
 
 (defserver table-keeper
   (init [spec]
@@ -287,7 +287,7 @@
    The owner must outlive all users; contents remain in memory only."
   ([cell owner] (hold-owned! cell owner {}))
   ([cell owner spec]
-   (when-not (and (ec.core.type/map? cell)
+   (when-not (and (ec.lang.types/map? cell)
                  (= :Elixir.BeamLisp.Atom (maps/get :__struct__ cell nil))
                  (ec.runtime.process/process? owner) (= (ec.runtime.system/node owner) (ec.runtime.system/node))
                  (Process/alive? owner))

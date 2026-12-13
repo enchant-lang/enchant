@@ -3,11 +3,11 @@
 ;; Any regression in a currently-passing deftest fails this test immediately.
 
 ;; Allow ClojureScript `#js` tagged literals in JS-specific xfailed tests to read cleanly.
-(ns ec.core)
+(ns ec.lang)
 (def *data-readers* (assoc *data-readers* 'js identity))
 
 (ns ec.compat.clojurescript-upstream-test
-  (:require [ec.compat.runner :as runner]))
+  (:require [ec.runtime.internal.compat.runner :as runner]))
 
 (def ^:private specs
   [

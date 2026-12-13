@@ -35,7 +35,7 @@
         (is (= :dead (receive [:DOWN received :process _ _] :when (= received ref)
                       :dead (after 5000 :timeout))))
         (is (= (tuple :reply (tuple :ok :cancelled) :state)
-          (ec.runtime.invoke/apply probe :handle_call
+          (ec.lang.functions/apply probe :handle_call
             (list (tuple :run (fn [] (ec.runtime.process/send parent :unexpected-evaluation)))
                   (tuple dead (ec.runtime.process/make-ref)) :state))))
         (is (= :none (receive :unexpected-evaluation :ran (after 0 :none)))))
@@ -47,9 +47,9 @@
     (stop-probe!)
     (try
       (let [px probe
-            server (ec.runtime.invoke/apply probe :run (list (fn [] (ec.runtime.process/self))))
+            server (ec.lang.functions/apply probe :run (list (fn [] (ec.runtime.process/self))))
             caller (ec.runtime.process/start (fn []
-                     (ec.runtime.invoke/apply px :run
+                     (ec.lang.functions/apply px :run
                        (list (fn []
                          (ec.runtime.process/send parent :initializer-admitted)
                          (receive :finish-initializer nil (after 5000 nil))
@@ -58,5 +58,5 @@
         (Process/exit caller :kill)
         (ec.runtime.process/send server :finish-initializer)
         (is (= :drained (receive :initializer-drained :drained (after 5000 :timeout))))
-        (is (= :healthy (ec.runtime.invoke/apply probe :run (list (fn [] :healthy))))))
+        (is (= :healthy (ec.lang.functions/apply probe :run (list (fn [] :healthy))))))
       (finally (stop-probe!) (File/rm_rf! dir)))))

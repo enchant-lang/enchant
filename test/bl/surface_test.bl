@@ -1,9 +1,9 @@
-;; Upstream Enchant Standard Library Test: `ec.surface`, `ec.surface.targets`, `ec.surface.motif`
+;; Upstream Enchant Standard Library Test: `ui.render.engine.surface`, `ui.render.engine.surface.targets`, `ui.render.engine.surface.motif`
 (ns ec-surface-test
   (:require [clojure.string :as str]
-            [ec.surface :as surface]
-            [ec.surface.targets :as targets]
-            [ec.surface.motif :as m]))
+            [ui.render.engine.surface :as surface]
+            [ui.render.engine.surface.targets :as targets]
+            [ui.render.engine.surface.motif :as m]))
 
 (defn assert-eq [a b label]
   (when (not= a b)
@@ -53,7 +53,7 @@
       entry (m/catalog-entry :ec/demo-pill)]
   (assert-eq (first node) :span "defmotif defines callable fn")
   (assert-eq (get-in node [1 :data-motif]) "demo-pill" "attaches :data-motif")
-  (assert-eq (:id entry) :ec/demo-pill "registered in ec.surface.motif/registry")
+  (assert-eq (:id entry) :ec/demo-pill "registered in ui.render.engine.surface.motif/registry")
   (assert-true (some? (get-in entry [:targets :tui :preview])) "catalog-entry has 4 targets"))
 
 
@@ -102,4 +102,4 @@
   (assert-true (:interactive? entry) "catalog marks interactive motif")
   (assert-eq (:events entry) [:approve :request-changes :reset] "catalog lists events"))
 
-(println "EC_SURFACE_UPSTREAM_TESTS_PASSED (ec.surface + targets + paint-vars-typst + cross-ns defmotif)")
+(println "EC_SURFACE_UPSTREAM_TESTS_PASSED (ui.render.engine.surface + targets + paint-vars-typst + cross-ns defmotif)")

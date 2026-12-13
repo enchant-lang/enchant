@@ -4,9 +4,9 @@
 ;; the text, the selection and the mode. Structure must survive every step.
 (ns editor-test
   (:require [clojure.string :as str]
-            [ec.code.syntax :as sx]
-            [ec.code.editor :as ed]
-            [ec.code.history :as hist]))
+            [ec.dev.source.syntax :as sx]
+            [enchant.editor :as ed]
+            [ec.dev.source.history :as hist]))
 
 (def pass (atom 0))
 (def fail (atom 0))

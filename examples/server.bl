@@ -44,7 +44,7 @@
 (println (str "generated module:   " (pr-str counter)))
 ; erlang/apply wants a real Erlang list, and a beam-lisp vector is a
 ; struct — `list` builds the shape the BIF expects.
-(println (str "declared behaviour: " (pr-str (Keyword/get (ec.runtime.invoke/apply counter :module_info (list :attributes)) :behaviour))))
+(println (str "declared behaviour: " (pr-str (Keyword/get (ec.lang.functions/apply counter :module_info (list :attributes)) :behaviour))))
 
 (stop c)
 (println "")

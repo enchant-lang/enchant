@@ -61,11 +61,11 @@
  (doseq [mode [:nil :foreign :subset] op [:ets :conn :fjall :server :task :callback]]
   (let [root (str (System/get_env "HOME") "/tmp/origin-fjall-" (ec.runtime.system/unique-id (list :positive)))
         effect (atom false) payload (if (= :fjall op) root effect)
-        before (count (ec.runtime.invoke/apply :ets :all (list))) result (invoke op mode payload)]
+        before (count (ec.lang.functions/apply :ets :all (list))) result (invoke op mode payload)]
    (is (= :refused (:status result)))
    (is (String/contains? (:error result) "source_execution_context_mismatch") (pr-str result))
    (is (= false @effect)) (is (not (File/exists? root)))
-   (is (= before (count (ec.runtime.invoke/apply :ets :all (list))))))))
+   (is (= before (count (ec.lang.functions/apply :ets :all (list))))))))
 
 (deftest actual-source-actor-task-and-retained-callback-cannot-bind-away-native-origin
  (let [graph (graph) actor (g/invoke! graph "origin.fixture/start-owner" [{}])

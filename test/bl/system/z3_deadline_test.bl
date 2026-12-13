@@ -73,9 +73,9 @@
   ;; :timeout …)` sent later replaces it. 50 ms against an instance that needs
   ;; more than 30 s is only fast if the CALLER's number is the one in force, so
   ;; the speed is the evidence — with a 60x margin against the other ceiling.
-  (let [t0 (ec.core.time/monotonic-time :millisecond)
+  (let [t0 (ec.lang.time/monotonic-time :millisecond)
         said (z3/check nil (hard 50))
-        ms (- (ec.core.time/monotonic-time :millisecond) t0)]
+        ms (- (ec.lang.time/monotonic-time :millisecond) t0)]
     (is (oracle/undecided? said) "the solver gives up instead of answering — a verdict, not a crash")
     (is (< ms 3000) "because the caller's 50 ms is what made it give up")))
 
@@ -84,9 +84,9 @@
   ;; FUP-057 regression in one line. Before the ordered chain, this query killed
   ;; its caller at 5624 ms on the transport's compiled-in 5000 ms. Now the
   ;; innermost bound is z3's, and what comes back is a VERDICT.
-  (let [t0 (ec.core.time/monotonic-time :millisecond)
+  (let [t0 (ec.lang.time/monotonic-time :millisecond)
         said (z3/check nil (hard nil))
-        ms (- (ec.core.time/monotonic-time :millisecond) t0)]
+        ms (- (ec.lang.time/monotonic-time :millisecond) t0)]
     (is (oracle/undecided? said) "unknown, not a crash and not a silence")
     (is (< ms 20000)
         "and some ceiling fired: z3 alone needs more than 30 s on this instance")))

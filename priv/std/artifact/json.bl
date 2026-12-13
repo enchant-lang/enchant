@@ -70,7 +70,7 @@
 (defn- decode-node [value depth remaining]
   (when (or (> depth depth-limit) (<= remaining 0)) (refuse! "Artifact JSON exceeds its structure budget"))
   (cond
-    (and (ec.core.type/map? value) (= :"Elixir.Jason.OrderedObject" (Map/get value :__struct__)))
+    (and (ec.lang.types/map? value) (= :"Elixir.Jason.OrderedObject" (Map/get value :__struct__)))
       (reduce
         (fn [[out budget] pair]
           (let [key (elem pair 0)]
@@ -80,7 +80,7 @@
             (let [[child budget] (decode-node (elem pair 1) (inc depth) (dec budget))]
               [(assoc out key child) budget])))
         [{} (dec remaining)] (Map/fetch! value :values))
-    (ec.core.type/list? value)
+    (ec.lang.types/list? value)
       (let [[items budget] (reduce (fn [[out budget] item]
                                     (let [[child budget] (decode-node item (inc depth) budget)]
                                       [(conj out child) budget])) [[] (dec remaining)] value)]
@@ -106,7 +106,7 @@
                 (when-not (string? key) (refuse! "Artifact JSON output fields must be strings"))
                 (let [[child budget] (encode-node (get value key) (inc depth) (dec budget))]
                   [(assoc out key child) budget])) [{} (dec remaining)] (keys value))
-    (or (vector? value) (ec.core.type/list? value))
+    (or (vector? value) (ec.lang.types/list? value))
       (let [[items budget] (reduce (fn [[out budget] item]
                                     (let [[child budget] (encode-node item (inc depth) budget)]
                                       [(conj out child) budget])) [[] (dec remaining)] value)]
@@ -140,7 +140,7 @@
             (File/chmod! temporary 384)
             (when-not (= :ok (IO/binwrite file body))
               (refuse! "Artifact JSON temporary write failed"))
-            (when-not (= :ok (ec.runtime.invoke/apply :file :sync (list file)))
+            (when-not (= :ok (ec.lang.functions/apply :file :sync (list file)))
               (refuse! "Artifact JSON temporary file could not be synchronized"))
             (when-not (= :ok (File/close file))
               (refuse! "Artifact JSON temporary close failed"))

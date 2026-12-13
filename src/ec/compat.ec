@@ -3,7 +3,7 @@
 ;; Architecture:
 ;;   * The native Rust kernel (`src/host_ec.rs`) exposes ONLY minimal,
 ;;     capability-shaped Enchant primitives (`ec.sys/*`, `ec.io.fs/*`, `ec.str/*`,
-;;     `ec.re/*`, `ec.data.json/*`, `ec.io.crypto/*`, `ec.core.time/*`, `ec.table/*`,
+;;     `ec.re/*`, `ec.data.codec.json/*`, `ec.io.crypto/*`, `ec.lang.time/*`, `ec.table/*`,
 ;;     `ec.runtime.process/*`, `ec.io.net/*`).
 ;;   * Path manipulation (`ec.io.path`), reactive actor servers (`proc.server`,
 ;;     `proc.bus`, `proc.reg`), and legacy BEAM/Elixir host module adapters
@@ -13,7 +13,7 @@
 ;; 1. Core Enchant Extensions (loaded into root/core namespace)
 ;; ============================================================================
 
-(ns ^:native ec.core)
+(ns ^:native ec.lang)
 
 (defn seq-map [f xs] (map f xs))
 (defn seq-filter [f xs] (filter f xs))
@@ -753,7 +753,7 @@
            :handle-cast build-cast-fn
            :handle-info build-info-fn})))
 
-(ns ec.core)
+(ns ec.lang)
 (def start proc.server/start)
 (def start-link proc.server/start-link)
 (def call proc.server/call)
@@ -777,24 +777,24 @@
     (vector? v) (mapv (fn [x] (key-convert x mode)) v)
     :else v))
 (defn encode
-  ([v] (ec.data.json/encode v))
-  ([v _opts] (ec.data.json/encode v)))
+  ([v] (ec.data.codec.json/encode v))
+  ([v _opts] (ec.data.codec.json/encode v)))
 (defn decode
-  ([s] (ec.data.json/decode s))
+  ([s] (ec.data.codec.json/decode s))
   ([s opts]
-   (let [res (ec.data.json/decode s)
+   (let [res (ec.data.codec.json/decode s)
          mode (if (map? opts) (or (:keys opts) :string) :string)]
      (if (= mode :string) res (key-convert res mode)))))
-(defn try-encode [v] (try [:ok (ec.data.json/encode v)] (catch e [:error (ex-message e)])))
+(defn try-encode [v] (try [:ok (ec.data.codec.json/encode v)] (catch e [:error (ex-message e)])))
 (defn try-decode
   ([s] (try [:ok (decode s)] (catch e [:error (ex-message e)])))
   ([s opts] (try [:ok (decode s opts)] (catch e [:error (ex-message e)]))))
 
 (ns Jason)
-(defn encode! [v] (ec.data.json/encode v))
-(defn decode! [s] (ec.data.json/decode s))
-(defn encode [v] (try [:ok (ec.data.json/encode v)] (catch e [:error (ex-message e)])))
-(defn decode [s] (try [:ok (ec.data.json/decode s)] (catch e [:error (ex-message e)])))
+(defn encode! [v] (ec.data.codec.json/encode v))
+(defn decode! [s] (ec.data.codec.json/decode s))
+(defn encode [v] (try [:ok (ec.data.codec.json/encode v)] (catch e [:error (ex-message e)])))
+(defn decode [s] (try [:ok (ec.data.codec.json/decode s)] (catch e [:error (ex-message e)])))
 
 (ns clojure.edn)
 (defn- resolve-tagged [val readers default-fn]
@@ -843,16 +843,16 @@
              prev-default *default-data-reader-fn*]
          (try
            (when (map? readers)
-             (set! ec.core/*data-readers* (merge prev-readers readers)))
+             (set! ec.lang/*data-readers* (merge prev-readers readers)))
            (when default-fn
-             (set! ec.core/*default-data-reader-fn* default-fn))
+             (set! ec.lang/*default-data-reader-fn* default-fn))
            (let [raw (ec.edn/read-string (str s))]
              (if (or (map? readers) default-fn)
                (resolve-tagged raw (or readers {}) default-fn)
                raw))
            (finally
-             (set! ec.core/*data-readers* prev-readers)
-             (set! ec.core/*default-data-reader-fn* prev-default))))))))
+             (set! ec.lang/*data-readers* prev-readers)
+             (set! ec.lang/*default-data-reader-fn* prev-default))))))))
 
 (defn read
   ([stream] (read {} stream))
@@ -1066,14 +1066,14 @@
          r (ec.sys/cmd prog args m)]
      (tuple (first r) (second r)))))
 (defn monotonic_time
-  ([] (ec.core.time/monotonic :nanosecond))
-  ([unit] (ec.core.time/monotonic unit)))
+  ([] (ec.lang.time/monotonic :nanosecond))
+  ([unit] (ec.lang.time/monotonic unit)))
 (defn system_time
-  ([] (ec.core.time/unix-now :nanosecond))
-  ([unit] (ec.core.time/unix-now unit)))
+  ([] (ec.lang.time/unix-now :nanosecond))
+  ([unit] (ec.lang.time/unix-now unit)))
 (defn os_time
-  ([] (ec.core.time/unix-now :nanosecond))
-  ([unit] (ec.core.time/unix-now unit)))
+  ([] (ec.lang.time/unix-now :nanosecond))
+  ([unit] (ec.lang.time/unix-now unit)))
 (defn halt
   ([] (ec.sys/exit 0))
   ([code] (ec.sys/exit code)))
@@ -1117,15 +1117,15 @@
 
 (ns DateTime)
 (defn from_unix
-  ([ts] (ec.core.time/from-unix ts :second))
-  ([ts unit] (ec.core.time/from-unix ts unit)))
+  ([ts] (ec.lang.time/from-unix ts :second))
+  ([ts unit] (ec.lang.time/from-unix ts unit)))
 (defn to_unix
-  ([dt] (ec.core.time/to-unix dt :second))
-  ([dt unit] (ec.core.time/to-unix dt unit)))
-(defn from_iso8601 [s] (ec.core.time/from-iso8601 s))
+  ([dt] (ec.lang.time/to-unix dt :second))
+  ([dt unit] (ec.lang.time/to-unix dt unit)))
+(defn from_iso8601 [s] (ec.lang.time/from-iso8601 s))
 
 (ns Calendar)
-(defn strftime [dt fmt] (ec.core.time/strftime dt fmt))
+(defn strftime [dt fmt] (ec.lang.time/strftime dt fmt))
 
 (ns Integer)
 (defn parse
@@ -1203,7 +1203,7 @@
          :protection :public
          :undefined)))))
 (defn- insert-one [tab row]
-  (let [k (if (tuple? row) (elem row 0) (ec.core.seq/first row))
+  (let [k (if (tuple? row) (elem row 0) (ec.lang.collections.seq/first row))
         full (if (tuple? row) row (apply tuple row))]
     (ec.table/put tab k full)))
 (defn insert [tab obj]
@@ -1211,8 +1211,8 @@
     (do (doseq [row obj] (insert-one tab row)) true)
     (do (insert-one tab obj) true)))
 (defn insert_new [tab obj]
-  (let [row (if (or (list? obj) (vector? obj) (seq? obj)) (ec.core.seq/first obj) obj)
-        k (if (tuple? row) (elem row 0) (ec.core.seq/first row))
+  (let [row (if (or (list? obj) (vector? obj) (seq? obj)) (ec.lang.collections.seq/first obj) obj)
+        k (if (tuple? row) (elem row 0) (ec.lang.collections.seq/first row))
         full (if (tuple? row) row (apply tuple row))]
     (ec.table/put-new tab k full)))
 (defn lookup [tab k]
@@ -1227,7 +1227,7 @@
   ([tab k] (ec.table/delete tab k) true))
 (defn delete_all_objects [tab] (ec.table/clear tab) true)
 (defn delete_object [tab obj]
-  (let [k (if (tuple? obj) (elem obj 0) (ec.core.seq/first obj))
+  (let [k (if (tuple? obj) (elem obj 0) (ec.lang.collections.seq/first obj))
         cur (ec.table/get tab k :__ets_miss__)]
     (when (= cur obj) (ec.table/delete tab k))
     true))
@@ -1246,7 +1246,7 @@
          inc-by (if (tuple? op) (elem op 1) op)
          prev-n (or (elem row pos) 0)
          next-n (+ prev-n inc-by)
-         elems (vec (ec.core.tuple/to-list row))
+         elems (vec (ec.lang.collections.tuple/to-list row))
          new-row (apply tuple (assoc elems pos next-n))]
      (ec.table/put tab k new-row)
      next-n)))
@@ -1255,7 +1255,7 @@
     (if (= cur :__ets_miss__)
       false
       (let [row (if (tuple? cur) cur (tuple k cur))
-            elems (vec (ec.core.tuple/to-list row))
+            elems (vec (ec.lang.collections.tuple/to-list row))
             specs (if (tuple? spec) [spec] (vec spec))
             updated (reduce (fn [v sp] (assoc v (dec (elem sp 0)) (elem sp 1))) elems specs)]
         (ec.table/put tab k (apply tuple updated))
@@ -1288,10 +1288,10 @@
   (cond
     (string? addr) addr
     (tuple? addr)
-    (let [n (ec.core.tuple/size addr)]
+    (let [n (ec.lang.collections.tuple/size addr)]
       (cond
         (= n 4) (str (elem addr 0) "." (elem addr 1) "." (elem addr 2) "." (elem addr 3))
-        (= n 8) (string/join ":" (map #(ec.str/int-to-str % 16) (ec.core.tuple/to-list addr)))
+        (= n 8) (string/join ":" (map #(ec.str/int-to-str % 16) (ec.lang.collections.tuple/to-list addr)))
         :else (str addr)))
     (and (or (list? addr) (vector? addr)) (not (empty? addr)) (integer? (first addr)))
     (ec.str/from-unicode addr)
@@ -1396,7 +1396,7 @@
 (ns interop)
 ;; Native Enchant interop marker
 
-(ns ec.core)
+(ns ec.lang)
 (defn keyword
   ([x]
    (cond
@@ -1467,10 +1467,10 @@
 (defn erase [k] (ec.table/delete :__ec_persistent_term__ k))
 
 (ns interop)
-(defn ->json [v] (ec.data.json/encode v))
-(defn from-json [s] (ec.data.json/decode s))
+(defn ->json [v] (ec.data.codec.json/encode v))
+(defn from-json [s] (ec.data.codec.json/decode s))
 
-(ns ec.core)
+(ns ec.lang)
 (defn sorted-map? [x] (ec.coll/sorted-map? x))
 (defn sorted-set? [x] (ec.coll/sorted-set? x))
 (defn sorted-dissoc [m k] (ec.map/dissoc m k))
@@ -1482,8 +1482,8 @@
 (defn char? [x] (int? x))
 (defn bytes? [_] false)
 (defn double [x] (if (float? x) x (+ 0.0 x)))
-(defn int [x] (ec.core.number/truncate x))
-(defn long [x] (ec.core.number/truncate x))
+(defn int [x] (ec.lang.numbers/truncate x))
+(defn long [x] (ec.lang.numbers/truncate x))
 
 (ns BeamLisp.Record)
 (defn record? [x] (and (map? x) (some? (:__type x))))
@@ -1527,7 +1527,7 @@
 (ns BeamLisp.Reactive)
 (defn derive [_deps f] {:__ec_derived_fn__ f})
 
-(ns ec.core)
+(ns ec.lang)
 (defn name [x]
   (let [raw (cond
               (string? x) x
@@ -1546,18 +1546,18 @@
         idx (ec.str/index-of raw "/")]
     (when (some? idx) (ec.str/subs raw 0 idx))))
 
-(ns ec.core)
-(defn compare [a b] (ec.core/native-compare a b))
+(ns ec.lang)
+(defn compare [a b] (ec.lang/native-compare a b))
 
 (defn sort
-  ([coll] (ec.core/native-sort coll))
-  ([comp-fn coll] (ec.core/native-sort comp-fn coll)))
+  ([coll] (ec.lang/native-sort coll))
+  ([comp-fn coll] (ec.lang/native-sort comp-fn coll)))
 
 (defn sort-by
-  ([keyfn coll] (ec.core/native-sort-by keyfn coll))
-  ([keyfn cmp coll] (ec.core/native-sort-by keyfn cmp coll)))
+  ([keyfn coll] (ec.lang/native-sort-by keyfn coll))
+  ([keyfn cmp coll] (ec.lang/native-sort-by keyfn cmp coll)))
 
-(ns ec.core)
+(ns ec.lang)
 (defn disj
   ([s]
    (when-not (or (nil? s) (set? s))
@@ -1585,7 +1585,7 @@
        (if m (with-meta res m) res))))
   ([s k & ks] (reduce disj (disj s k) ks)))
 
-(ns ec.core)
+(ns ec.lang)
 (defn repeat
   ([x] (lazy-seq (cons x (repeat x))))
   ([n x]
@@ -1692,7 +1692,7 @@
   ([conn code data]
    (-> conn (status code)
        (resp-header "content-type" "application/json; charset=utf-8")
-       (assoc :resp-body (if (string? data) data (ec.data.json/encode data))))))
+       (assoc :resp-body (if (string? data) data (ec.data.codec.json/encode data))))))
 
 (defn bytes
   ([conn ct data] (bytes conn 200 ct data))
@@ -1733,7 +1733,7 @@
   ([conn data] (sse-event conn nil data))
   ([conn ev data]
    (let [chunk (str (when ev (str "event: " ev "\n"))
-                    "data: " (if (string? data) data (ec.data.json/encode data)) "\n\n")]
+                    "data: " (if (string? data) data (ec.data.codec.json/encode data)) "\n\n")]
      (ec.http/sse-write! conn chunk))))
 (defn sse-comment [conn text]
   (ec.http/sse-write! conn (str ": " text "\n\n")))
@@ -1800,7 +1800,7 @@
 (defn stop [server]
   (ec.http/stop! (if (tuple? server) (elem server 1) server)))
 
-;; ── Native `live.app` Adapter (Unified Zero-JS WASM `ec.display.live-compat`) ──
+;; ── Native `live.app` Adapter (Unified Zero-JS WASM `ui.internal.compat`) ──
 
 (ns live.app)
 (defmacro defscreen [nm params & body] `(defn ~nm ~params ~@body))
@@ -1810,18 +1810,18 @@
     (if (ec.io.fs/exists? p) (ec.io.fs/read p) "")))
 
 (defn render-page [app-spec me route]
-  (ec.sys/ensure-loaded "ec.display.live-compat")
-  ((ec.ns/fetch "ec.display.live-compat" "render-page") app-spec me route))
+  (ec.sys/ensure-loaded "ui.internal.compat")
+  ((ec.ns/fetch "ui.internal.compat" "render-page") app-spec me route))
 
 (defn serve
   ([app-spec] (serve app-spec {}))
   ([app-spec opts]
-   (ec.sys/ensure-loaded "ec.display.live-compat")
-   ((ec.ns/fetch "ec.display.live-compat" "serve") app-spec opts)))
+   (ec.sys/ensure-loaded "ui.internal.compat")
+   ((ec.ns/fetch "ui.internal.compat" "serve") app-spec opts)))
 
 (defn stop! [srv]
-  (ec.sys/ensure-loaded "ec.display.live-compat")
-  ((ec.ns/fetch "ec.display.live-compat" "stop!") srv))
+  (ec.sys/ensure-loaded "ui.internal.compat")
+  ((ec.ns/fetch "ui.internal.compat" "stop!") srv))
 
 ;; ── Thin Adapter for Legacy `fjall/*` & `BeamLisp.Native.Datom.StoreFjall/*` ─
 
@@ -1862,7 +1862,7 @@
   (datom.value-codec/decode-slot raw))
 (defn fjall_resolve_chunk [h start after hi limit mode]
   (let [mode-kw (if (tuple? mode) (elem mode 0) mode)
-        max-bytes (when (and (tuple? mode) (>= (ec.core.tuple/size mode) 2)) (elem mode 1))
+        max-bytes (when (and (tuple? mode) (>= (ec.lang.collections.tuple/size mode) 2)) (elem mode 1))
         rev? (or (= mode-kw :datoms-reverse) (= mode-kw :datoms-data-reverse))
         pairs? (or (= mode-kw :pairs) (= mode-kw :pairs-data))]
     (ec.data.store/resolve-chunk h start after hi limit rev? pairs? max-bytes)))
@@ -1895,12 +1895,12 @@
 (defn start-incremental! [id opts] (atom {:id id :opts opts :value {}}))
 (defn reader [proj] (fn [] @proj))
 
-(ns ec.core)
+(ns ec.lang)
 (defn hash-map [& kvs]
   (if (empty? kvs) {} (apply assoc {} kvs)))
 (defn hash-set [& xs] (set xs))
 
-(ns ec.core)
+(ns ec.lang)
 (defmacro defnative [crate & sigs]
   (cons 'do
     (map (fn [sig]
@@ -2077,8 +2077,8 @@
 
 (ns DateTime)
 (defn utc_now []
-  (let [inst (ec.core.time/instant)]
-    (ec.core.time/iso8601 inst)))
+  (let [inst (ec.lang.time/instant)]
+    (ec.lang.time/iso8601 inst)))
 
 (ns File)
 (defn mkdir! [p] (ec.io.fs/mkdir p))
@@ -2112,8 +2112,8 @@
 
 (ns Map)
 (defn get
-  ([m k] (ec.core/map-get m k nil))
-  ([m k default] (ec.core/map-get m k default)))
+  ([m k] (ec.lang/map-get m k nil))
+  ([m k default] (ec.lang/map-get m k default)))
 (defn put [m k v] (assoc (or m {}) k v))
 
 (ns Plug.Conn)
@@ -2213,13 +2213,13 @@
 
 (ns lsp)
 (defn analyzed
-  ([src] (ec.code/analyze-source "buffer.bl" (str src)))
-  ([path src] (ec.code/analyze-source (str path) (str src))))
+  ([src] (ec.dev.source/analyze-source "buffer.bl" (str src)))
+  ([path src] (ec.dev.source/analyze-source (str path) (str src))))
 
 (ns bl.check)
 (defn analyze-source
-  ([src] (ec.code/analyze-source "source.bl" (str src)))
-  ([path src] (ec.code/analyze-source (str path) (str src))))
+  ([src] (ec.dev.source/analyze-source "source.bl" (str src)))
+  ([path src] (ec.dev.source/analyze-source (str path) (str src))))
 
 (ns codebase)
 (defn node-form [n] n)
@@ -2244,18 +2244,18 @@
 (defn index-source
   ([idx ns-name src] (index-source idx ns-name src {}))
   ([idx ns-name src _opts]
-   (let [info (ec.code/analyze-source (str ns-name ".bl") (str src))]
+   (let [info (ec.dev.source/analyze-source (str ns-name ".bl") (str src))]
      (assoc (or idx {}) (str ns-name) info))))
 
 (ns bl.dev-source)
 (defn inspect-source [mode _opts src]
-  (let [info (ec.code/analyze-source "playground.bl" (str src))]
+  (let [info (ec.dev.source/analyze-source "playground.bl" (str src))]
     (case mode
       :quick-check {:ok (:ok info) :diagnostics (:diagnostics info) :forms (:forms info)}
       :outline {:ok (:ok info) :ns (:ns info) :outline (:outline info)}
       info)))
 
-(ns ec.core)
+(ns ec.lang)
 (defn take-while [pred coll]
   (loop [xs (seq coll) acc []]
     (if (and (seq xs) (pred (first xs)))
@@ -2288,7 +2288,7 @@
 ;; 9. Wave 2b — Reader, Erlang Calendar & Global `defserver` Dispatch
 ;; ============================================================================
 
-(ns ec.core)
+(ns ec.lang)
 (defmacro defserver [name & clauses]
   (list* 'proc.server/defserver name clauses))
 
@@ -2337,11 +2337,11 @@
      (inc r))))
 
 (defn universal_time []
-  (let [c (ec.core.time/civil (ec.core.time/instant))]
+  (let [c (ec.lang.time/civil (ec.lang.time/instant))]
     (tuple (tuple (:year c) (:month c) (:day c))
            (tuple (:hour c) (:minute c) (:second c)))))
 
-(ns ec.core)
+(ns ec.lang)
 (defn symbol
   ([x]
    (cond
@@ -2368,7 +2368,7 @@
 (defn convey [f] f)
 (defn callback_modules [_f] '())
 
-(ns ec.core)
+(ns ec.lang)
 (defn subvec
   ([v start] (ec.vec/subvec v start))
   ([v start end] (ec.vec/subvec v start end)))
@@ -2397,10 +2397,10 @@
 ;; ── Wave 3 Datom Host & Runtime Adapters ───────────────────────────────────
 
 (ns BeamLisp.Ns.Rt)
-(defn decimal? [x] (ec.core/decimal? x))
+(defn decimal? [x] (ec.lang/decimal? x))
 (defn invocable?
-  ([x] (ec.core/ifn? x))
-  ([x _arity] (ec.core/ifn? x)))
+  ([x] (ec.lang/ifn? x))
+  ([x _arity] (ec.lang/ifn? x)))
 (defn semantic-key [x] x)
 
 (ns BeamLisp.CompilerData)
@@ -2514,7 +2514,7 @@
           :error))
       (ec.ns/has-var? ns vn) [:ok (ec.ns/fetch ns vn)]
       (contains? __core_ops vn) [:ok (get __core_ops vn)]
-      (ec.ns/has-var? "ec.core" vn) [:ok (ec.ns/fetch "ec.core" vn)]
+      (ec.ns/has-var? "ec.lang" vn) [:ok (ec.ns/fetch "ec.lang" vn)]
       (ec.ns/has-var? "core" vn) [:ok (ec.ns/fetch "core" vn)]
       :else :error)))
 (defn source_execution_observation! [& _args] {:ok true})
@@ -2549,7 +2549,7 @@
 (defn valid? [s] (ec.data.bytes/valid-utf8? s))
 
 (ns Map)
-(defn merge [a b] (ec.core/map-merge (or a {}) (or b {})))
+(defn merge [a b] (ec.lang/map-merge (or a {}) (or b {})))
 
 (ns binary)
 (defn at [b pos] (ec.data.bytes/at b pos))
@@ -2578,18 +2578,18 @@
   ([xs] (apply list (apply concat xs)))
   ([a b] (apply list (concat a b))))
 (defn sort
-  ([xs] (apply list (ec.core/seq-sort xs)))
-  ([f xs] (apply list (ec.core/seq-sort f xs))))
+  ([xs] (apply list (ec.lang/seq-sort xs)))
+  ([f xs] (apply list (ec.lang/seq-sort f xs))))
 
 (ns maps)
 (defn new [] {})
 (defn get
-  ([k m] (ec.core/map-get m k))
-  ([k m default] (ec.core/map-get m k default)))
+  ([k m] (ec.lang/map-get m k))
+  ([k m default] (ec.lang/map-get m k default)))
 (defn put [k v m] (assoc (or m {}) k v))
 (defn remove [k m] (ec.map/dissoc (or m {}) k))
 (defn is_key [k m] (contains? (or m {}) k))
-(defn keys [m] (apply list (ec.core/map-keys (or m {}))))
+(defn keys [m] (apply list (ec.lang/map-keys (or m {}))))
 (defn to_list [m] (apply list (map (fn [[k v]] (tuple k v)) (seq (or m {})))))
 (defn from_list [xs]
   (reduce (fn [acc pair]
@@ -2636,12 +2636,12 @@
 (ns lists)
 (defn join [sep xs] (apply list (interpose sep xs)))
 (defn flatten [xs] (apply list (flatten xs)))
-(defn usort [xs] (apply list (distinct (ec.core/seq-sort xs))))
+(defn usort [xs] (apply list (distinct (ec.lang/seq-sort xs))))
 (defn member [x xs] (boolean (some #(= % x) xs)))
 (defn nth [n xs] (nth (vec xs) (dec n)))
 (defn foldl [f acc xs] (reduce (fn [a x] (f x a)) acc xs))
-(defn map [f xs] (apply list (ec.core/seq-map f xs)))
-(defn filter [f xs] (apply list (ec.core/seq-filter f xs)))
+(defn map [f xs] (apply list (ec.lang/seq-map f xs)))
+(defn filter [f xs] (apply list (ec.lang/seq-filter f xs)))
 (defn any [f xs] (boolean (some f xs)))
 (defn all [f xs] (every? f xs))
 (defn keyfind [k n xs]
@@ -2650,19 +2650,19 @@
 
 (ns ets)
 (defn- unwrap-const [x]
-  (if (and (tuple? x) (= 2 (ec.core.tuple/size x)) (= :const (elem x 0)))
+  (if (and (tuple? x) (= 2 (ec.lang.collections.tuple/size x)) (= :const (elem x 0)))
     (elem x 1)
     x))
 (defn select_replace [tab spec]
-  (let [clause (ec.core.seq/first spec)
+  (let [clause (ec.lang.collections.seq/first spec)
         guards (elem clause 1)
-        body (ec.core.seq/first (elem clause 2))
+        body (ec.lang.collections.seq/first (elem clause 2))
         ;; Extract {:const key} and {:const current} from guards when present
         eq-guards (filter (fn [g] (and (tuple? g) (= :"=:=" (elem g 0)))) guards)
         k-g (some (fn [g] (when (= :"$1" (elem g 1)) (unwrap-const (elem g 2)))) eq-guards)
         v-g (some (fn [g] (when (= :"$2" (elem g 1)) (unwrap-const (elem g 2)))) eq-guards)
-        rep-tup (if (and (tuple? body) (= 1 (ec.core.tuple/size body))) (elem body 0) body)
-        new-v (when (and (tuple? rep-tup) (>= (ec.core.tuple/size rep-tup) 2)) (unwrap-const (elem rep-tup 1)))]
+        rep-tup (if (and (tuple? body) (= 1 (ec.lang.collections.tuple/size body))) (elem body 0) body)
+        new-v (when (and (tuple? rep-tup) (>= (ec.lang.collections.tuple/size rep-tup) 2)) (unwrap-const (elem rep-tup 1)))]
     (if (some? k-g)
       (let [cur (ec.table/get tab k-g :__ets_miss__)
             cur-v (if (tuple? cur) (elem cur 1) cur)]
@@ -2671,13 +2671,13 @@
           0))
       0)))
 (defn select_delete [tab spec]
-  (let [clause (ec.core.seq/first spec)
+  (let [clause (ec.lang.collections.seq/first spec)
         pat (elem clause 0)
-        want-arity (when (tuple? pat) (ec.core.tuple/size pat))
+        want-arity (when (tuple? pat) (ec.lang.collections.tuple/size pat))
         rows (ec.table/entries tab)]
     (reduce (fn [cnt pair]
               (let [k (elem pair 0) v (elem pair 1)]
-                (if (or (nil? want-arity) (and (tuple? v) (= want-arity (ec.core.tuple/size v))))
+                (if (or (nil? want-arity) (and (tuple? v) (= want-arity (ec.lang.collections.tuple/size v))))
                   (do (ec.table/delete tab k) (inc cnt))
                   cnt)))
             0 rows)))
@@ -2685,7 +2685,7 @@
 (defn select [tab _spec] (tab2list tab))
 
 (ns Atom)
-(defn to_string [a] (ec.data.convert/atom-to-string a :utf8))
+(defn to_string [a] (ec.data.codec/atom-to-string a :utf8))
 
 (ns clojure.edn)
 (defn read-string-all [s] (ec.edn/read-string-all s))
@@ -2773,9 +2773,9 @@
    (try
      (let [url (to-str (elem req 0))
            m-str (ec.str/upcase (name method))
-           raw-hdrs (when (>= (ec.core.tuple/size req) 2) (elem req 1))
-           ct (when (>= (ec.core.tuple/size req) 3) (to-str (elem req 2)))
-           body (when (>= (ec.core.tuple/size req) 4) (elem req 3))
+           raw-hdrs (when (>= (ec.lang.collections.tuple/size req) 2) (elem req 1))
+           ct (when (>= (ec.lang.collections.tuple/size req) 3) (to-str (elem req 2)))
+           body (when (>= (ec.lang.collections.tuple/size req) 4) (elem req 3))
            hdrs (parse-httpc-headers raw-hdrs ct)
            timeout-ms (extract-timeout http-opts)
            sync? (opt-val opts :sync true)
@@ -2798,7 +2798,7 @@
 
 (ns BeamLisp.SourceGraph)
 (defn header [src]
-  (let [info (ec.code/analyze-source "src.bl" (str src))]
+  (let [info (ec.dev.source/analyze-source "src.bl" (str src))]
     [(:ns info) (vec (or (:requires info) []))]))
 (defn header* [src] (header src))
 (defn cycles [_ks _m] [])
@@ -2944,12 +2944,12 @@
   (apply list (or (ec.table/get __logger_tbl :handler_ids nil) #{})))
 (defn add_primary_filter [fid f]
   (let [cur (get_primary_config)
-        fs (filter (fn [x] (not= fid (ec.core.tuple/element-at-1 1 x))) (or (:filters cur) (list)))]
+        fs (filter (fn [x] (not= fid (ec.lang.collections.tuple/element-at-1 1 x))) (or (:filters cur) (list)))]
     (ec.table/put __logger_tbl :primary (assoc cur :filters (cons (tuple fid f) fs)))
     :ok))
 (defn remove_primary_filter [fid]
   (let [cur (get_primary_config)
-        fs (filter (fn [x] (not= fid (ec.core.tuple/element-at-1 1 x))) (or (:filters cur) (list)))]
+        fs (filter (fn [x] (not= fid (ec.lang.collections.tuple/element-at-1 1 x))) (or (:filters cur) (list)))]
     (ec.table/put __logger_tbl :primary (assoc cur :filters (apply list fs)))
     :ok))
 (defn log [& _] :ok)
@@ -2957,8 +2957,8 @@
 
 (ns Port)
 (defn info
-  ([p] (when (ec.core.type/port? p) (list (tuple :name "port"))))
-  ([p _item] (when (ec.core.type/port? p) (tuple :name "port"))))
+  ([p] (when (ec.lang.types/port? p) (list (tuple :name "port"))))
+  ([p _item] (when (ec.lang.types/port? p) (tuple :name "port"))))
 (defn close [p] (ec.runtime.process/port-close p) true)
 (defn command [p data] (ec.runtime.process/write-port p data))
 
@@ -3018,7 +3018,7 @@
 (defn hash_equals [a b] (ec.io.crypto/ct-eq a b))
 
 
-(ns ec.core)
+(ns ec.lang)
 (defn tree-seq [branch? children root]
   (if (branch? root)
     (cons root (mapcat (fn [c] (tree-seq branch? children c)) (children root)))
@@ -3158,7 +3158,7 @@
 (defn new! [y m d] {:__struct__ :Elixir.Date :year y :month m :day d})
 (defn from_gregorian_days [gdays] (civil-from-unix-days (- gdays 719528)))
 (defn to_gregorian_days [d] (+ (unix-days-from-civil (:year d) (:month d) (:day d)) 719528))
-(defn utc_today [] (civil-from-unix-days (floor-div (ec.core.time/system-time :millisecond) 86400000)))
+(defn utc_today [] (civil-from-unix-days (floor-div (ec.lang.time/system-time :millisecond) 86400000)))
 (defn add [d n] (civil-from-unix-days (+ (unix-days-from-civil (:year d) (:month d) (:day d)) n)))
 (defn diff [a b] (- (to_gregorian_days a) (to_gregorian_days b)))
 (defn- pad2 [n] (if (< n 10) (str "0" n) (str n)))
@@ -3189,14 +3189,14 @@
 (defn from_unix
   ([ts] (from_unix ts :second))
   ([ts unit]
-   (let [r (ec.core.time/from-unix ts unit)]
+   (let [r (ec.lang.time/from-unix ts unit)]
      (if (and (vector? r) (= :ok (first r)))
        (tuple :ok (second r))
        (tuple :error r)))))
 (defn from_unix!
   ([ts] (from_unix! ts :second))
   ([ts unit]
-   (let [r (ec.core.time/from-unix ts unit)]
+   (let [r (ec.lang.time/from-unix ts unit)]
      (if (and (vector? r) (= :ok (first r)))
        (second r)
        (throw (ex-info "DateTime/from_unix! failed" {:ts ts :unit unit}))))))
@@ -3206,7 +3206,7 @@
     (and (map? dt) (some? (:year dt)))
     (str (dt-pad4 (:year dt)) "-" (dt-pad2 (:month dt)) "-" (dt-pad2 (:day dt))
          "T" (dt-pad2 (:hour dt)) ":" (dt-pad2 (:minute dt)) ":" (dt-pad2 (:second dt)) "Z")
-    :else (ec.core.time/iso8601 dt)))
+    :else (ec.lang.time/iso8601 dt)))
 
 (ns calendar)
 (defn local_time [] (universal_time))
@@ -3413,16 +3413,16 @@
           :ok)))))
 
 
-(ns ec.core)
+(ns ec.lang)
 ;; `==` is handled by native exact numeric equality (`numeric_eq`).
 
 ;; OTP 27 `:json` module adapter (`:json/decode`, `:json/encode`).
 (ns json)
 (defn decode
-  ([s] (ec.data.json/decode s))
-  ([s _acc _decoders] (tuple (ec.data.json/decode s) nil "")))
-(defn encode [x] (ec.data.json/encode x))
-(defn encode_value [x _enc] (ec.data.json/encode x))
+  ([s] (ec.data.codec.json/decode s))
+  ([s _acc _decoders] (tuple (ec.data.codec.json/decode s) nil "")))
+(defn encode [x] (ec.data.codec.json/encode x))
+(defn encode_value [x _enc] (ec.data.codec.json/encode x))
 
 ;; ============================================================================
 ;; 11. Wave 7b — DynamicSupervisor, Task, Plug.Head, Plug.Conn/send_file,
@@ -3489,8 +3489,8 @@
           start-fn (if (map? spec) (:start spec) nil)
           res (cond
                 (fn? start-fn) (start-fn)
-                (and (tuple? start-fn) (>= (ec.core.tuple/size start-fn) 3))
-                  (ec.runtime.invoke/apply (elem start-fn 0) (elem start-fn 1) (elem start-fn 2))
+                (and (tuple? start-fn) (>= (ec.lang.collections.tuple/size start-fn) 3))
+                  (ec.lang.functions/apply (elem start-fn 0) (elem start-fn 1) (elem start-fn 2))
                 (fn? spec) (let [p (ec.runtime.process/spawn spec)] (tuple :ok p))
                 :else (tuple :error :invalid-child-spec))]
       (if (and (tuple? res) (= :ok (elem res 0)))
@@ -3579,7 +3579,7 @@
         ip (:ip m)
         host (cond
                (string? ip) ip
-               (tuple? ip) (join "." (map str (ec.core.tuple/to-list ip)))
+               (tuple? ip) (join "." (map str (ec.lang.collections.tuple/to-list ip)))
                :else "127.0.0.1")
         plug (:plug m)
         handler (cond
@@ -3592,7 +3592,7 @@
                           (throw e)))))
                   (tuple? plug)
                   (let [pmod (elem plug 0) popts (elem plug 1)]
-                    (fn [conn] (ec.runtime.invoke/apply pmod :call (list conn popts))))
+                    (fn [conn] (ec.lang.functions/apply pmod :call (list conn popts))))
                   :else (fn [conn] conn))
         srv (ec.http/serve! host port handler)]
     (tuple :ok srv)))
@@ -3615,10 +3615,10 @@
   (let [s (str s) n (max 0 (or n 0))]
     (apply str (repeat n s))))
 (defn reverse [s]
-  (apply str (ec.core/reverse (seq (str s)))))
+  (apply str (ec.lang/reverse (seq (str s)))))
 (defn to_integer
-  ([s] (ec.data.convert/parse-integer (ec.str/trim (str s))))
-  ([s base] (ec.data.convert/parse-integer (ec.str/trim (str s)) base)))
+  ([s] (ec.data.codec/parse-integer (ec.str/trim (str s))))
+  ([s base] (ec.data.codec/parse-integer (ec.str/trim (str s)) base)))
 
 (ns DateTime)
 (defn shift_zone! [dt tz]
@@ -3628,8 +3628,8 @@
                      (= tz "Europe/Paris") 3600
                      (= tz "Europe/London") 0
                      :else 0)
-        unix-ms (if (map? dt) (ec.core.time/to-unix dt :millisecond) 0)
-        shifted (ec.core.time/from-unix (+ unix-ms (* offset-sec 1000)) :millisecond)]
+        unix-ms (if (map? dt) (ec.lang.time/to-unix dt :millisecond) 0)
+        shifted (ec.lang.time/from-unix (+ unix-ms (* offset-sec 1000)) :millisecond)]
     (if (map? shifted) (assoc shifted :time_zone tz :utc_offset offset-sec) shifted)))
 
 (ns System)
@@ -3699,7 +3699,7 @@
     (= m 2) (if (is_leap_year y) 29 28)
     :else 0))
 (defn valid_date
-  ([tup] (and (tuple? tup) (= 3 (ec.core.tuple/size tup))
+  ([tup] (and (tuple? tup) (= 3 (ec.lang.collections.tuple/size tup))
               (valid_date (elem tup 0) (elem tup 1) (elem tup 2))))
   ([y m d]
    (and (integer? y) (integer? m) (integer? d)
@@ -3828,7 +3828,7 @@
 (defn delete [p]
   (try (ec.io.fs/rm (path->str p)) :ok (catch e (tuple :error (ex-message e)))))
 
-(ns ec.core)
+(ns ec.lang)
 (defn dorun
   ([coll] (loop [s (seq coll)] (when s (recur (next s)))) nil)
   ([n coll] (loop [i n s (seq coll)] (when (and (> i 0) s) (recur (dec i) (next s)))) nil))
@@ -3864,11 +3864,11 @@
 ;; Iterative O(1)-stack, O(N) zero-copy `every?` / `not-every?` overriding core.bl recursive every?
 (ns core)
 (defn second [xs] (first (next xs)))
-(defn every? [pred coll] (ec.core/every? pred coll))
-(defn not-every? [pred coll] (not (ec.core/every? pred coll)))
+(defn every? [pred coll] (ec.lang/every? pred coll))
+(defn not-every? [pred coll] (not (ec.lang/every? pred coll)))
 
-(ns ec.core)
-(defn not-every? [pred coll] (not (ec.core/every? pred coll)))
+(ns ec.lang)
+(defn not-every? [pred coll] (not (ec.lang/every? pred coll)))
 
 (ns BeamLisp.AOTCache)
 (defn enabled? [] false)
@@ -3925,8 +3925,8 @@
 (defn foldl [f acc xs]
   (core/reduce (fn [a x] (f x a)) acc xs))
 (defn usort
-  ([xs] (apply list (distinct (ec.core/seq-sort xs))))
-  ([f xs] (apply list (distinct (ec.core/seq-sort f xs)))))
+  ([xs] (apply list (distinct (ec.lang/seq-sort xs))))
+  ([f xs] (apply list (distinct (ec.lang/seq-sort f xs)))))
 
 (ns inet)
 (defn port [sock] (ec.io.net/port sock))
@@ -4091,7 +4091,7 @@
       (loop [i 0 acc (list)]
         (if (>= i n)
           (reverse acc)
-          (recur (+ i 1) (conj acc (ec.core.number/bit-xor (ec.data.bytes/at a i) (ec.data.bytes/at b i)))))))))
+          (recur (+ i 1) (conj acc (ec.lang.numbers/bit-xor (ec.data.bytes/at a i) (ec.data.bytes/at b i)))))))))
 
 ;; ============================================================================
 ;; Clojure Numeric Tower, Parsers & Portable Math Host Constants (Pure Enchant)
@@ -4614,7 +4614,7 @@
 (def read-instant-calendar read-instant-date)
 (def read-instant-timestamp read-instant-date)
 
-(ns ec.core)
+(ns ec.lang)
 (defn class [x]
   (cond
     (nil? x) nil
@@ -4693,9 +4693,9 @@
   x)
 
 ;; ---------------------------------------------------------------------------
-;; Pure-Enchant Option A Hybrid Lazy Engine (`ec.lazy`)
+;; Pure-Enchant Option A Hybrid Lazy Engine (`ec.lang.lazy`)
 ;; ---------------------------------------------------------------------------
-(ns ec.lazy)
+(ns ec.lang.lazy)
 
 (defn range
   ([end] (range 0 end 1))
@@ -4759,10 +4759,10 @@
   ([f c1 c2 c3 & colls]
    (letfn [(step [cs]
              (lazy-seq
-               (let [ss (ec.core/mapv seq cs)]
+               (let [ss (ec.lang/mapv seq cs)]
                  (when (every? identity ss)
-                   (cons (apply f (ec.core/mapv first ss))
-                         (step (ec.core/mapv rest ss)))))))]
+                   (cons (apply f (ec.lang/mapv first ss))
+                         (step (ec.lang/mapv rest ss)))))))]
      (step (cons c1 (cons c2 (cons c3 colls)))))))
 
 (defn filter [pred coll]
@@ -4818,13 +4818,13 @@
 ;; ---------------------------------------------------------------------------
 ;; Pure-Enchant Lazy Seqs, Lazy `for`/`doseq`, and Full Clojure Transducers
 ;; ---------------------------------------------------------------------------
-(ns ec.core)
+(ns ec.lang)
 
 (defn realized? [x]
   (ec.val/realized? x))
 
 (defmacro lazy-cat [& colls]
-  `(ec.lazy/concat ~@(map (fn [c] (list 'lazy-seq c)) colls)))
+  `(ec.lang.lazy/concat ~@(map (fn [c] (list 'lazy-seq c)) colls)))
 
 (defn- parse-for-groups [seq-exprs]
   (when (odd? (count seq-exprs))
@@ -4864,7 +4864,7 @@
         s-sym (gensym "for_s_")
         r-sym (gensym "for_r_")
         inner (if more
-                `(ec.lazy/concat ~(emit-for-groups more body-expr) (~step-sym ~r-sym))
+                `(ec.lang.lazy/concat ~(emit-for-groups more body-expr) (~step-sym ~r-sym))
                 `(cons ~body-expr (~step-sym ~r-sym)))
         wrapped (emit-for-mods (:mods g) step-sym r-sym inner)]
     `((fn ~step-sym [~s-sym]
@@ -5044,7 +5044,7 @@
        (letfn [(step [s]
                  (lazy-seq
                    (when-let [s (seq s)]
-                     (ec.lazy/concat (first s) (step (rest s))))))]
+                     (ec.lang.lazy/concat (first s) (step (rest s))))))]
          (step mapped))
        (apply concat mapped)))))
 
@@ -5182,7 +5182,7 @@
              (lazy-seq
                (let [ss (mapv seq cs)]
                  (when (every? identity ss)
-                   (ec.lazy/concat (mapv first ss) (step (mapv rest ss)))))))]
+                   (ec.lang.lazy/concat (mapv first ss) (step (mapv rest ss)))))))]
      (step (cons c1 (cons c2 colls))))))
 
 (defn interpose
@@ -5324,7 +5324,7 @@
                        (if (reduced? buf)
                          (let [done (step-fn (unreduced buf))]
                            (seq done))
-                         (ec.lazy/concat buf (drive (rest s)))))
+                         (ec.lang.lazy/concat buf (drive (rest s)))))
                      (seq (step-fn [])))))]
          (or (drive coll) ()))
        (apply list (transduce xform conj [] coll)))))
@@ -5338,7 +5338,7 @@
                      (let [buf (apply step-fn [] (mapv first ss))]
                        (if (reduced? buf)
                          (seq (step-fn (unreduced buf)))
-                         (ec.lazy/concat buf (drive (mapv rest ss)))))
+                         (ec.lang.lazy/concat buf (drive (mapv rest ss)))))
                      (seq (step-fn []))))))]
        (or (drive all-colls) ())))))
 
@@ -5494,7 +5494,7 @@
       (some? top-data) (assoc :data top-data))))
 
 (defn java.util.Date.
-  ([] {:__type :inst :ms (ec.core.time/unix-now :millisecond)})
+  ([] {:__type :inst :ms (ec.lang.time/unix-now :millisecond)})
   ([ms] {:__type :inst :ms (int ms)}))
 
 (defn Object. []
@@ -5538,7 +5538,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Pure-Enchant Delays, Promises, Futures (meta-tagged atoms)
 ;; ---------------------------------------------------------------------------
-(ns ec.core)
+(ns ec.lang)
 
 (defn delay? [x]
   (boolean (:__ec_delay (ec.val/raw-meta x))))
@@ -5547,7 +5547,7 @@
   (ec.val/with-raw-meta (atom {:status :pending :thunk thunk}) {:__ec_delay true}))
 
 (defmacro delay [& body]
-  `(ec.core/make-delay (fn [] ~@body)))
+  `(ec.lang/make-delay (fn [] ~@body)))
 
 (defn- atom-deref-raw [a]
   ;; Read underlying atom state directly via swap! identity (bypasses delay deref hook)
@@ -5601,7 +5601,7 @@
     d))
 
 (defmacro future [& body]
-  `(ec.core/future-call (fn [] ~@body)))
+  `(ec.lang/future-call (fn [] ~@body)))
 
 (defn future? [x]
   (delay? x))
@@ -5632,7 +5632,7 @@
       (ec.var/pop-bindings))))
 
 (defmacro with-bindings [binding-map & body]
-  `(ec.core/with-bindings* ~binding-map (fn [] ~@body)))
+  `(ec.lang/with-bindings* ~binding-map (fn [] ~@body)))
 
 (defmacro binding [bindings & body]
   (let [pairs (partition 2 bindings)
@@ -5640,7 +5640,7 @@
                        (assoc m `(var ~sym) expr))
                      {}
                      pairs)]
-    `(ec.core/with-bindings* ~bmap (fn [] ~@body))))
+    `(ec.lang/with-bindings* ~bmap (fn [] ~@body))))
 
 (defn with-redefs-fn [binding-map func]
   (let [entries (vec binding-map)
@@ -5659,7 +5659,7 @@
                        (assoc m `(var ~sym) expr))
                      {}
                      pairs)]
-    `(ec.core/with-redefs-fn ~bmap (fn [] ~@body))))
+    `(ec.lang/with-redefs-fn ~bmap (fn [] ~@body))))
 
 (defmacro with-local-vars [name-vals-vec & body]
   (let [pairs (partition 2 name-vals-vec)
@@ -5683,27 +5683,27 @@
 ;; ---------------------------------------------------------------------------
 ;; Pure-Enchant Full Clojure Multimethods (zero new Rust types)
 ;; ---------------------------------------------------------------------------
-(ns ec.multi)
+(ns ec.lang.dispatch)
 
 (defn- get-hierarchy [st]
   (let [h (:hierarchy st)]
     (cond
-      (nil? h) ec.core/global-hierarchy
-      (ec.core/var? h) (deref h)
+      (nil? h) ec.lang/global-hierarchy
+      (ec.lang/var? h) (deref h)
       (atom? h) @h
       (map? h) h
-      :else ec.core/global-hierarchy)))
+      :else ec.lang/global-hierarchy)))
 
 (defn- prefers-pair? [h pref-table x y]
   (let [x-prefs (get pref-table x)]
     (or (and x-prefs (contains? x-prefs y))
-        (some (fn [p] (ec.core/isa? h y p)) x-prefs)
+        (some (fn [p] (ec.lang/isa? h y p)) x-prefs)
         (some (fn [anc] (prefers-pair? h pref-table anc y))
-              (ec.core/parents h x)))))
+              (ec.lang/parents h x)))))
 
 (defn- dominates? [h pref-table x y]
   (or (prefers-pair? h pref-table x y)
-      (ec.core/isa? h x y)))
+      (ec.lang/isa? h x y)))
 
 (defn- find-best-method [st dval]
   (let [mt (:methods st)
@@ -5711,7 +5711,7 @@
         h (get-hierarchy st)]
     (if (contains? mt dval)
       (get mt dval)
-      (let [matches (filter (fn [[k _]] (ec.core/isa? h dval k)) mt)]
+      (let [matches (filter (fn [[k _]] (ec.lang/isa? h dval k)) mt)]
         (cond
           (empty? matches)
           (get mt (:default st))
@@ -5765,7 +5765,7 @@
   (or (:__ec_multi (ec.val/raw-meta mm))
       (throw (ex-info "Expected a multimethod" {:value mm}))))
 
-(ns ec.core)
+(ns ec.lang)
 
 (defmacro defmulti [name & args]
   (let [args (if (string? (first args)) (rest args) args)
@@ -5774,36 +5774,36 @@
         opts (apply hash-map (rest args))
         default-val (get opts :default :default)
         hierarchy (get opts :hierarchy nil)]
-    `(def ~name (ec.multi/make-multi '~name ~dispatch-fn ~default-val ~hierarchy))))
+    `(def ~name (ec.lang.dispatch/make-multi '~name ~dispatch-fn ~default-val ~hierarchy))))
 
 (defmacro defmethod [multifn dispatch-val & fn-tail]
   `(do
-     (swap! (ec.multi/multi-state ~multifn)
+     (swap! (ec.lang.dispatch/multi-state ~multifn)
             assoc-in [:methods ~dispatch-val] (fn ~@fn-tail))
      ~multifn))
 
 (defn remove-method [multifn dispatch-val]
-  (swap! (ec.multi/multi-state multifn) update :methods dissoc dispatch-val)
+  (swap! (ec.lang.dispatch/multi-state multifn) update :methods dissoc dispatch-val)
   multifn)
 
 (defn remove-all-methods [multifn]
-  (swap! (ec.multi/multi-state multifn) assoc :methods {})
+  (swap! (ec.lang.dispatch/multi-state multifn) assoc :methods {})
   multifn)
 
 (defn prefer-method [multifn dispatch-val-x dispatch-val-y]
-  (swap! (ec.multi/multi-state multifn)
+  (swap! (ec.lang.dispatch/multi-state multifn)
          update-in [:prefers dispatch-val-x]
          (fn [s] (conj (or s #{}) dispatch-val-y)))
   multifn)
 
 (defn prefers [multifn]
-  (:prefers @(ec.multi/multi-state multifn)))
+  (:prefers @(ec.lang.dispatch/multi-state multifn)))
 
 (defn methods [multifn]
-  (:methods @(ec.multi/multi-state multifn)))
+  (:methods @(ec.lang.dispatch/multi-state multifn)))
 
 (defn get-method [multifn dispatch-val]
-  (let [st @(ec.multi/multi-state multifn)]
+  (let [st @(ec.lang.dispatch/multi-state multifn)]
     (or (get (:methods st) dispatch-val)
         (get (:methods st) (:default st)))))
 
@@ -5944,7 +5944,7 @@
         (odd? n) (merge (apply hash-map (pop xs)) (peek xs))
         :else (apply hash-map xs)))))
 
-(ns ec.destructure)
+(ns ec.lang.destructure)
 
 (defn- unwrap-quote [x]
   (if (and (seq? x) (= 2 (count x)) (= 'quote (first x)))
@@ -6015,7 +6015,7 @@
   (let [m (cond
             (nil? raw-val) nil
             (map? raw-val) raw-val
-            (or (sequential? raw-val) (seq? raw-val)) (ec.core/seq-to-map-for-destructuring raw-val)
+            (or (sequential? raw-val) (seq? raw-val)) (ec.lang/seq-to-map-for-destructuring raw-val)
             :else raw-val)
         as-sym (get pat :as)
         or-map (let [om (get pat :or)] (if (map? om) om {}))
@@ -6231,7 +6231,7 @@
 (defn bind-map [pat val]
   (destructure-map-rec pat val false))
 
-(ns ec.core)
+(ns ec.lang)
 
 (defmacro selector [pat]
   (when-not (map? pat)
@@ -6255,7 +6255,7 @@
           body (if (= 1 (count present))
                  (get syms (first present))
                  (reduce (fn [form d]
-                           (list 'ec.core/assoc-some form d (get syms d)))
+                           (list 'ec.lang/assoc-some form d (get syms d)))
                          {}
                          present))]
       `(fn [~arg-sym]
@@ -6265,7 +6265,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Wave 2A: Core Compatibility Extensions (Pure Enchant)
 ;; ---------------------------------------------------------------------------
-(ns ec.core)
+(ns ec.lang)
 
 (def ^:dynamic *out* nil)
 
@@ -6411,7 +6411,7 @@
 (ns clojure.lang.PersistentQueue)
 (def EMPTY (ec.val/with-raw-meta [] {:__ec_queue true}))
 
-(ns ec.core)
+(ns ec.lang)
 
 (defn Long. [x]
   (if (string? x) (parse-long x) (int x)))
@@ -6469,7 +6469,7 @@
 (defn- format-var-str [v]
   (let [ns-s (namespace v)
         nm (name v)
-        full-ns (if (or (nil? ns-s) (= ns-s "ec.core") (= ns-s "core") (= ns-s "bl.core"))
+        full-ns (if (or (nil? ns-s) (= ns-s "ec.lang") (= ns-s "core") (= ns-s "bl.core"))
                   "clojure.core"
                   ns-s)]
     (str "#'" full-ns "/" nm)))
@@ -6719,4 +6719,4 @@
                     (cons v (when (some? nk) (go nk))))))))]
     (go initk)))
 
-(ns ec.core)
+(ns ec.lang)

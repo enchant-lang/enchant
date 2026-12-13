@@ -9,7 +9,7 @@
       (println (str i "\t"
                     (try (let [v (BeamLisp.Compiler/eval_form f (BeamLisp.Compiler/new_env "eval-user"))]
                            (cond (fn? v) "#fn"
-                                 (and (ec.core.type/tuple? v) (= :$macro (ec.core.tuple/element-at-1 1 v))) "#macro"
+                                 (and (ec.lang.types/tuple? v) (= :$macro (ec.lang.collections.tuple/element-at-1 1 v))) "#macro"
                                  :else (pr-str v)))
                          (catch e (str "#error " (ex-message e)))))))))
 (run)

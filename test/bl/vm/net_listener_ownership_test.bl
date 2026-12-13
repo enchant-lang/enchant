@@ -62,7 +62,7 @@
      (is (some? (:exception result)))
      (is (not (net/answering? (:sock endpoint))))
      (is (not (File/exists? (:sock endpoint))))
-     (is (not (File/exists? (str (:meta endpoint) ".tmp." (ec.runtime.invoke/apply :os :getpid (list))))))
+     (is (not (File/exists? (str (:meta endpoint) ".tmp." (ec.lang.functions/apply :os :getpid (list))))))
      (finally (when (:ok result) (net/stop (:ok result))))))))))
 
 (deftest retiring-an-old-listener-cannot-unlink-its-replacement

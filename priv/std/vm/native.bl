@@ -26,8 +26,8 @@
 (defn- rep-bin
   "erlang:string:replace with :all returns IODATA (a list); flatten to a binary."
   [s a b]
-  (ec.runtime.invoke/apply :ec.data.bytes :from-iolist
-    (list (ec.runtime.invoke/apply :string :replace (list s a b :all)))))
+  (ec.lang.functions/apply :ec.data.bytes :from-iolist
+    (list (ec.lang.functions/apply :string :replace (list s a b :all)))))
 
 ;; ── the declarations registry ───────────────────────────────────────────────
 ;;
@@ -40,11 +40,11 @@
 (def TABLE :beam_lisp_native_declarations)
 
 (defn- ensure-table []
-  (if (= :undefined (ec.runtime.invoke/apply :ets :whereis (list TABLE)))
+  (if (= :undefined (ec.lang.functions/apply :ets :whereis (list TABLE)))
     (BeamLisp.Loader.Server/run
       (fn []
         (try
-          (ec.runtime.invoke/apply :ets :new
+          (ec.lang.functions/apply :ets :new
             (list TABLE (list :named_table :public :set (tuple :read_concurrency true))))
           (catch _ :ok))
         TABLE))
@@ -62,28 +62,28 @@
   "`store_fjall` → `StoreFjall`. Upcase the first char of each `_`-part, drop
    the separators (the Macro.camelize rule native.ex used)."
   [s]
-  (let [parts (ec.runtime.invoke/apply :string :split (list s "_" :all))]
-    (ec.runtime.invoke/apply :ec.data.bytes :from-iolist
+  (let [parts (ec.lang.functions/apply :string :split (list s "_" :all))]
+    (ec.lang.functions/apply :ec.data.bytes :from-iolist
       (list (to-list (map (fn [p]
                    (if (= p "")
                      ""
-                     (str (ec.runtime.invoke/apply :string :uppercase (list (ec.runtime.invoke/apply :string :slice (list p 0 1))))
-                          (ec.runtime.invoke/apply :string :slice (list p 1)))))
+                     (str (ec.lang.functions/apply :string :uppercase (list (ec.lang.functions/apply :string :slice (list p 0 1))))
+                          (ec.lang.functions/apply :string :slice (list p 1)))))
                  parts))))))
 
 (defn host-module
   "The BEAM module atom hosting `ns`'s NIF. THE rustler::init! contract."
   [ns]
-  (let [segs (ec.runtime.invoke/apply :string :split (list ns "." :all))
+  (let [segs (ec.lang.functions/apply :string :split (list ns "." :all))
         camel (map (fn [seg] (camelize (rep-bin seg "-" "_"))) segs)
-        joined (ec.runtime.invoke/apply :ec.data.bytes :from-iolist
-                 (list (ec.runtime.invoke/apply :lists :join (list "." (to-list camel)))))]
-    (ec.data.convert/string-to-atom (str "Elixir.BeamLisp.Native." joined) :utf8)))
+        joined (ec.lang.functions/apply :ec.data.bytes :from-iolist
+                 (list (ec.lang.functions/apply :lists :join (list "." (to-list camel)))))]
+    (ec.data.codec/string-to-atom (str "Elixir.BeamLisp.Native." joined) :utf8)))
 
 (defn- snake
   "kebab var name → snake NIF fname atom: `compare-and-swap` → `:compare_and_swap`."
   [name]
-  (ec.data.convert/string-to-atom (rep-bin name "-" "_") :utf8))
+  (ec.data.codec/string-to-atom (rep-bin name "-" "_") :utf8))
 
 ;; ── lib-path resolution: consumer apps first, beam_lisp last ────────────────
 ;;
@@ -111,7 +111,7 @@
   []
   (let [s (System/get_env "BEAM_LISP_PATH")
         env (if (and (string? s) (not= s ""))
-              (to-list (ec.runtime.invoke/apply :string :split (list s ":" :all)))
+              (to-list (ec.lang.functions/apply :string :split (list s ":" :all)))
               (list))
         pushed (to-list (BeamLisp.Env/search_paths))]
     (concat (list (BeamLisp/cwd)) env pushed)))
@@ -119,10 +119,10 @@
 (defn- app-priv-dir [app]
   (if (= app :beam_lisp)
     (BeamLisp.Tiers/priv_root)
-    (let [d (ec.runtime.invoke/apply :code :priv_dir (list app))]
-      (if (and (not (and (ec.core.type/tuple? d) (= :error (elem d 0))))
-               (File/dir? (ec.runtime.invoke/apply :ec.data.bytes :from-iolist (list d))))
-        (ec.runtime.invoke/apply :ec.data.bytes :from-iolist (list d))
+    (let [d (ec.lang.functions/apply :code :priv_dir (list app))]
+      (if (and (not (and (ec.lang.types/tuple? d) (= :error (elem d 0))))
+               (File/dir? (ec.lang.functions/apply :ec.data.bytes :from-iolist (list d))))
+        (ec.lang.functions/apply :ec.data.bytes :from-iolist (list d))
         nil))))
 
 (defn- sdk-native-path
@@ -145,10 +145,10 @@
   ;; embed` from the checkout root failed with
   ;; :sdk_native_library_outside_selected_sdk.
   (or (sdk-native-path crate)
-      (let [apps (ec.runtime.invoke/apply :lists :map
+      (let [apps (ec.lang.functions/apply :lists :map
                    (list (fn [a] (elem a 0))
-                         (ec.runtime.invoke/apply :application :loaded_applications (list))))
-            others (ec.runtime.invoke/apply :lists :filter (list (fn [a] (not= a :beam_lisp)) apps))
+                         (ec.lang.functions/apply :application :loaded_applications (list))))
+            others (ec.lang.functions/apply :lists :filter (list (fn [a] (not= a :beam_lisp)) apps))
             found (or (some (fn [app]
                               (let [dir (app-priv-dir app)]
                                 (if (nil? dir)
@@ -252,7 +252,7 @@
    boundary validates current physical SDK source and library before on_load."
   [ns crate signatures lib]
   (let [mod (host-module ns)]
-    (ec.runtime.invoke/apply :global :trans
+    (ec.lang.functions/apply :global :trans
       (list (tuple mod (ec.runtime.process/self))
         (fn []
           ;; Even an already-loaded host is reconstructed/validated exactly;
@@ -267,7 +267,7 @@
     ;; put_link → the compiler emits a direct remote call (no dispatch cost);
     ;; intern → the name is also a VALUE (passable to map, stored, applied).
     (BeamLisp.Env/put_link ns name (tuple mod (assoc {} arity fname) nil))
-    (BeamLisp.Env/intern ns name (ec.runtime.invoke/apply :ec.runtime.invoke :capture (list mod fname arity)))))
+    (BeamLisp.Env/intern ns name (ec.lang.functions/apply :ec.lang.functions :capture (list mod fname arity)))))
 
 ;; ── guards ──────────────────────────────────────────────────────────────────
 
@@ -284,14 +284,14 @@
    VERBATIM — the first port printed `(\"get\")` where a reader needs `get`.
    Flatten, so the message is text."
   [names]
-  (ec.runtime.invoke/apply :ec.data.bytes :from-iolist
-    (list (ec.runtime.invoke/apply :lists :join (list ", " (to-list names))))))
+  (ec.lang.functions/apply :ec.data.bytes :from-iolist
+    (list (ec.lang.functions/apply :lists :join (list ", " (to-list names))))))
 
 (defn- tag
   "The prefix the fix suggests: the ns's last segment minus a `store-`.
    `datom.store-fjall` → `fjall`, so the fix reads `fjall-get`."
   [ns]
-  (rep-bin (last (ec.runtime.invoke/apply :string :split (list ns "." :all))) "store-" ""))
+  (rep-bin (last (ec.lang.functions/apply :string :split (list ns "." :all))) "store-" ""))
 
 (defn- guard-duplicates! [ns signatures]
   (let [names (map first signatures)
@@ -304,7 +304,7 @@
 (defn- guard-shadowing! [ns signatures]
   (let [clashes (filter (fn [name]
                           (let [r (BeamLisp.Env/fetch "core" name)]
-                            (and (ec.core.type/tuple? r) (= :ok (elem r 0)))))
+                            (and (ec.lang.types/tuple? r) (= :ok (elem r 0)))))
                         (map first signatures))]
     (when (not (empty? clashes))
       (throw (ex-info (str "defnative in " ns ": " (names-str clashes) " would shadow core.\n"
@@ -326,7 +326,7 @@
    section (per host module) guards concurrent same-ns loads."
   [ns crate signatures]
   (let [mod (host-module ns)]
-    (ec.runtime.invoke/apply :global :trans
+    (ec.lang.functions/apply :global :trans
       (list (tuple mod (ec.runtime.process/self))
             (fn []
               (guard-duplicates! ns signatures)
@@ -336,11 +336,11 @@
               (if (BeamLisp.AOT/sdk_native_source? ns)
                 ;; SDK code-path artifacts carry on_load too: synthesize the
                 ;; exact proved host instead of executing an unproved cache.
-                (when-not (ec.runtime.invoke/loaded? mod) (create-host mod ns crate signatures))
-                (when (= :error (elem (ec.runtime.invoke/apply :code :ensure_loaded (list mod)) 0))
+                (when-not (ec.lang.functions/loaded? mod) (create-host mod ns crate signatures))
+                (when (= :error (elem (ec.lang.functions/apply :code :ensure_loaded (list mod)) 0))
                   (create-host mod ns crate signatures)))
               (ensure-table)
-              (ec.runtime.invoke/apply :ets :insert
+              (ec.lang.functions/apply :ets :insert
                 (list TABLE (tuple (tuple :native ns) (tuple crate signatures))))
               (doseq [sig signatures] (link-var ns mod (first sig) (second sig)))
               mod)))))
@@ -349,7 +349,7 @@
   "The declaration for `ns` as {:crate c :sigs [[n a]…]}, or nil."
   [ns]
   (ensure-table)
-  (let [hits (ec.runtime.invoke/apply :ets :lookup (list TABLE (tuple :native ns)))]
+  (let [hits (ec.lang.functions/apply :ets :lookup (list TABLE (tuple :native ns)))]
     (if (empty? hits)
       nil
       (let [decl (elem (first hits) 1)]
@@ -364,7 +364,7 @@
          (let [ns (elem (elem row 0) 1)
                decl (elem row 1)]
            {:ns ns :crate (elem decl 0) :sigs (elem decl 1)}))
-       (ec.runtime.invoke/apply :ets :match_object (list TABLE (tuple (tuple :native :_) :_)))))
+       (ec.lang.functions/apply :ets :match_object (list TABLE (tuple (tuple :native :_) :_)))))
 
 (defn available?
   "Whether the NIF for `ns` loaded. A capability question — never raises. The
@@ -372,9 +372,9 @@
   [ns]
   (let [mod (host-module ns)]
     (try
-      (and (ec.core.type/tuple? (ec.runtime.invoke/apply :code :ensure_loaded (list mod)))
-           (= :module (elem (ec.runtime.invoke/apply :code :ensure_loaded (list mod)) 0))
-           (ec.runtime.invoke/apply mod :__nif_loaded__ (list)))
+      (and (ec.lang.types/tuple? (ec.lang.functions/apply :code :ensure_loaded (list mod)))
+           (= :module (elem (ec.lang.functions/apply :code :ensure_loaded (list mod)) 0))
+           (ec.lang.functions/apply mod :__nif_loaded__ (list)))
       (catch _ false))))
 
 ;; ── the build: cargo in, cdylib out (folds native_task + cargo) ─────────────
@@ -445,7 +445,7 @@
 (defn- source-native-roots
   ;; A source-backed consumer and engine each retain their own publication root.
   ([] (source-native-roots (BeamLisp/cwd)
-        (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_ROOT"))))
+        (ec.lang.functions/apply :Elixir.System :get_env (list "BL_ROOT"))))
   ([project platform]
    (vec (filter (fn [root] (seq (native-refresh-crates root)))
                 (distinct (map Path/expand (remove nil? [project platform])))))))
@@ -489,7 +489,7 @@
                                   {:kind :native-refresh-capacity :path path})))
                 (recur remaining
                        (conj rows [(Path/relative_to path source) :regular
-                                   (ec.core.number/bit-and (:mode info) 511)
+                                   (ec.lang.numbers/bit-and (:mode info) 511)
                                    (crypto/hash :sha256 (File/read! path))]) entries total))
             :else
               (throw (ex-info "Native source inventory refuses symlinks and special files"
@@ -524,7 +524,7 @@
                    (= inputs (native-refresh-inputs root producer cargo)))
           (when-let [after (native-refresh-state artifacts inputs)]
             (File/mkdir_p! (Path/dirname receipt))
-            (let [tmp (str receipt ".tmp-" (ec.runtime.invoke/apply :os :getpid (list)) "-"
+            (let [tmp (str receipt ".tmp-" (ec.lang.functions/apply :os :getpid (list)) "-"
                            (ec.runtime.system/unique-id (list :positive)))]
               (try
                 (File/write! tmp after)

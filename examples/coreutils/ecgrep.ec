@@ -2,8 +2,8 @@
 ;; Install to ~/.local/bin/ecgrep in one command:
 ;;   ec install --verify examples/coreutils/ecgrep.ec
 (ns coreutils.ecgrep
-  (:require [ec.dev.project.tasks :as tasks]
-            [ec.surface.targets :as tui]))
+  (:require [ec.dev.build.tasks :as tasks]
+            [ui.render.engine.surface.targets :as tui]))
 
 (defn grep-file [path needle]
   (let [content (ec.io.fs/read path)]

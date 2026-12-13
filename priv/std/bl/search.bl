@@ -86,7 +86,7 @@
    single sentence in one document."
   []
   (let [s (System/get_env "BL_INDEX_WORKERS")]
-    (if (ec.core.type/binary? s) (cli/parse-int s) nil)))
+    (if (ec.lang.types/binary? s) (cli/parse-int s) nil)))
 
 (defn- show-rows
   "One line per hit: `ns/name  line N  score`."

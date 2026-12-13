@@ -2,7 +2,7 @@
 ;; Compile to a ~1 ms standalone binary:
 ;;   ec image build --standalone examples/coreutils/els.ec --root=coreutils.els/main -o els
 (ns coreutils.els
-  (:require [ec.surface.targets :as tui]))
+  (:require [ui.render.engine.surface.targets :as tui]))
 
 (defn fmt-mode [m]
   (str (if (pos? (bit-and m 256)) "r" "-")
@@ -31,8 +31,8 @@
       [:div {:look [:stack]}
        (for [e sorted]
          (let [dir? (= :directory (:type e))
-               [_ dt] (ec.core.time/from-unix (:mtime e))
-               ts (let [r (ec.core.time/strftime dt "%Y-%m-%d %H:%M")]
+               [_ dt] (ec.lang.time/from-unix (:mtime e))
+               ts (let [r (ec.lang.time/strftime dt "%Y-%m-%d %H:%M")]
                     (if (vector? r) (second r) (str r)))
                nm (if dir? (str (:name e) "/") (:name e))]
            (if (:long? opts)

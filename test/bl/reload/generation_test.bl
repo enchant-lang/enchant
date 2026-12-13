@@ -331,7 +331,7 @@
   (try
    (is (= [4 4 3] (gen/invoke! old "computed/screen" [3])))
    (is (= [5 5 3] (gen/invoke! fresh "computed/screen" [3])))
-   (is (some #(String/starts_with? (ec.data.convert/atom-to-string % :utf8) "Elixir.BeamLisp.Eval.") (:modules old)))
+   (is (some #(String/starts_with? (ec.data.codec/atom-to-string % :utf8) "Elixir.BeamLisp.Eval.") (:modules old)))
    (is (= :effectful-generation
           (refused #(gen/prepare! {:sources {"unsafe-macro" "(ns unsafe-macro (:require [generation.macros :as view])) (view/unsafe state)"}
                                   :stable-namespaces #{"generation.macros"}}))))

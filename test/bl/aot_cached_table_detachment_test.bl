@@ -3,7 +3,7 @@
 (defn clause [name value]
  (BeamLisp.Emit/function_clause name (BeamLisp.Emit/lit value)))
 (defn definitions [mod name value]
- {(ec.data.convert/atom-to-string name :utf8)
+ {(ec.data.codec/atom-to-string name :utf8)
   (list (tuple :fixed 0 name (clause name value) mod))})
 (defn provider-beam [mod name value defs]
  (BeamLisp.Emit/compile_descriptor
@@ -21,7 +21,7 @@
        initial (provider-beam mod :old_value 11 old-defs)
        replacement (provider-beam mod :new_value 22 new-defs)
        directory (Path/join (System/tmp_dir!) (str "aot-table-" (System/unique_integer (list :positive))))
-       filename (str (ec.data.convert/atom-to-string mod :utf8) ".beam")]
+       filename (str (ec.data.codec/atom-to-string mod :utf8) ".beam")]
   (try
    (File/mkdir_p! directory)
    (BeamLisp.Emit/load_binary! initial)
@@ -32,12 +32,12 @@
     (fn []
      ;; The old ABI permits an actual negative reproduction before the fix.
      ;; The new ABI explicitly carries namespace ownership, not ambient state.
-     (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :load_cached_entry 4)
-      (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :load_cached_entry
+     (if (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :load_cached_entry 4)
+      (ec.lang.functions/apply :Elixir.BeamLisp.AOT :load_cached_entry
                     (list ns (list mod) directory directory))
-      (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :load_cached_entry
+      (ec.lang.functions/apply :Elixir.BeamLisp.AOT :load_cached_entry
                     (list (list mod) directory directory)))))))
-   (is (= 22 (ec.runtime.invoke/apply mod :new_value (list))))
+   (is (= 22 (ec.lang.functions/apply mod :new_value (list))))
    (is (= old-defs (BeamLisp.Env/with_env old-scope (fn [] (BeamLisp.Env/ns_defs ns)))))
    (finally
     (BeamLisp.Env/destroy old-scope)
@@ -59,16 +59,16 @@
                         (list (BeamLisp.Emit/lit marker) (BeamLisp.Emit/lit true)))))))]
   (try
    (File/mkdir_p! directory)
-   (File/write! (Path/join directory (str (ec.data.convert/atom-to-string mod :utf8) ".beam")) (elem beam 1))
+   (File/write! (Path/join directory (str (ec.data.codec/atom-to-string mod :utf8) ".beam")) (elem beam 1))
    (BeamLisp.Env/destroy scope)
    (is (= :retired
     (try
      (BeamLisp.Env/with_env scope
       (fn []
-       (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :load_cached_entry 4)
-        (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :load_cached_entry
+       (if (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :load_cached_entry 4)
+        (ec.lang.functions/apply :Elixir.BeamLisp.AOT :load_cached_entry
                       (list ns (list mod) directory directory))
-        (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :load_cached_entry
+        (ec.lang.functions/apply :Elixir.BeamLisp.AOT :load_cached_entry
                       (list (list mod) directory directory)))))
      :incorrect
      (catch _ :retired))))
@@ -100,16 +100,16 @@
     (BeamLisp.Emit/load_binary! initial)
     (BeamLisp.Env/with_env old-scope (fn [] (BeamLisp.Env/link_ns_defs ns mod)))
     (is (= old (BeamLisp.Env/with_env old-scope (fn [] (BeamLisp.Env/ns_defs ns)))))
-    (File/write! (Path/join directory (str (ec.data.convert/atom-to-string mod :utf8) ".beam")) (elem replacement 1)))
+    (File/write! (Path/join directory (str (ec.data.codec/atom-to-string mod :utf8) ".beam")) (elem replacement 1)))
    (is (= :ok (BeamLisp.Env/with_env new-scope
     (fn []
-     (if (ec.runtime.invoke/exported? :Elixir.BeamLisp.AOT :load_cached_entry 4)
-      (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :load_cached_entry
+     (if (ec.lang.functions/exported? :Elixir.BeamLisp.AOT :load_cached_entry 4)
+      (ec.lang.functions/apply :Elixir.BeamLisp.AOT :load_cached_entry
        (list first-ns (mapv second providers) directory directory))
-      (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :load_cached_entry
+      (ec.lang.functions/apply :Elixir.BeamLisp.AOT :load_cached_entry
        (list (mapv second providers) directory directory)))))))
    (doseq [[ns mod old _ _ new-value] providers]
-    (is (= new-value (ec.runtime.invoke/apply mod :new_value (list))))
+    (is (= new-value (ec.lang.functions/apply mod :new_value (list))))
     (is (= old (BeamLisp.Env/with_env old-scope (fn [] (BeamLisp.Env/ns_defs ns))))))
    (finally
     (BeamLisp.Env/destroy old-scope)
@@ -127,7 +127,7 @@
    (BeamLisp.Env/with_env scope (fn [] (BeamLisp.Env/put_ns_defs ns (tuple :"$beam" mod))))
    (is (= {} (BeamLisp.Env/with_env scope (fn [] (BeamLisp.Env/ns_defs ns)))))
    (is (= :ok (BeamLisp.Env/publish_binaries! (list beam) "absent-provider-probe")))
-   (is (= 55 (ec.runtime.invoke/apply mod :new_value (list))))
+   (is (= 55 (ec.lang.functions/apply mod :new_value (list))))
    (is (= {} (BeamLisp.Env/with_env scope (fn [] (BeamLisp.Env/ns_defs ns)))))
    (finally
     (BeamLisp.Env/destroy scope)
@@ -135,7 +135,7 @@
     (code/delete mod)))))
 
 (defn wait-for-scope-reader [pid]
- (let [deadline (+ 5000 (ec.core.time/monotonic-time :millisecond))]
+ (let [deadline (+ 5000 (ec.lang.time/monotonic-time :millisecond))]
   (loop []
    (let [info (ec.runtime.process/info pid :current_stacktrace)
          blocked? (and (tuple? info)
@@ -144,7 +144,7 @@
                            (contains? #{:acquire_local_lock :acquire_scope_lock :with_local_lock} (elem frame 1))))
                      (elem info 1)))]
     (cond blocked? :waiting
-          (> (ec.core.time/monotonic-time :millisecond) deadline) (throw (ex-info "reader barrier timeout" {:frames (when (tuple? info) (mapv (fn [f] [(elem f 0) (elem f 1) (elem f 2)]) (elem info 1)))}))
+          (> (ec.lang.time/monotonic-time :millisecond) deadline) (throw (ex-info "reader barrier timeout" {:frames (when (tuple? info) (mapv (fn [f] [(elem f 0) (elem f 1) (elem f 2)]) (elem info 1)))}))
           :else (do (Process/sleep 1) (recur)))))))
 
 (deftest reader-rechecks-lazy-root-after-waiting-for-owner-scope
@@ -204,13 +204,13 @@
                 {:kind kind :round round :acquired-row @acquired-row :reductions-before before :reductions-after after
                  :all-locks (Enum/filter (ets/tab2list :beam_lisp_vars)
                               (fn [r] (let [k (elem r 0)]
-                                (and (tuple? k) (> (ec.core.tuple/size k) 0)
+                                (and (tuple? k) (> (ec.lang.collections.tuple/size k) 0)
                                      (contains? #{:bl_scope_commit_lock :bl_native_publication_lock} (elem k 0))))))
                  :lock-markers (let [d (ec.runtime.process/info (:pid @reader) :dictionary)]
                                  (when (tuple? d)
                                   (Enum/filter (elem d 1)
                                    (fn [r] (let [k (elem r 0)]
-                                     (and (tuple? k) (> (ec.core.tuple/size k) 0)
+                                     (and (tuple? k) (> (ec.lang.collections.tuple/size k) 0)
                                       (contains? #{:bl_scope_commit_held :bl_native_publication_held} (elem k 0))))))))
                  :old-scope old-scope
                  :status (ec.runtime.process/info (:pid @reader) :status)
@@ -247,19 +247,19 @@
      (let [pid (spawn (fn [] (BeamLisp.Env/with_env old-scope
                               (fn [] (BeamLisp.Env/put_ns_defs ns (tuple :"$beam" mod))))))
            monitor (ec.runtime.process/watch :process pid)
-           deadline (+ 5000 (ec.core.time/monotonic-time :millisecond))]
+           deadline (+ 5000 (ec.lang.time/monotonic-time :millisecond))]
       (reset! worker pid)
       (is (= :owned
        (loop []
         (let [rows (ets/lookup :beam_lisp_vars key)]
          (cond (and (seq rows) (= pid (elem (first rows) 1))) :owned
-               (> (ec.core.time/monotonic-time :millisecond) deadline) :timeout
+               (> (ec.lang.time/monotonic-time :millisecond) deadline) :timeout
                :else (do (Process/sleep 1) (recur)))))))
       (ec.runtime.process/exit pid :kill)
       (is (= :killed (receive [:DOWN _ :process _ reason] reason (after 5000 :timeout)))))))
    (is (= :ok (BeamLisp.Env/with_env new-scope
                 (fn [] (BeamLisp.Env/publish_binaries! (list replacement) "provider-owner-probe")))))
-   (is (= 22 (ec.runtime.invoke/apply mod :new_value (list))))
+   (is (= 22 (ec.lang.functions/apply mod :new_value (list))))
    (is (= old-defs (BeamLisp.Env/with_env old-scope (fn [] (BeamLisp.Env/ns_defs ns)))))
    (is (= (list) (ets/lookup :beam_lisp_vars key)))
    (finally

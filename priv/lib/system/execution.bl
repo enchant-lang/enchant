@@ -6,7 +6,7 @@
 
 (def VERSION 1)
 (defn- finite-sequence? [value]
- (or (ec.core.type/list? value) (BeamLisp.Ns.Rt/vector? value)))
+ (or (ec.lang.types/list? value) (BeamLisp.Ns.Rt/vector? value)))
 
 (defn- obligation [kind witness]
  {:kind kind :status :unknown :witness witness})

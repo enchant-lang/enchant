@@ -57,7 +57,7 @@
    (is (= #{["accepted"]} (source-query f q)))
    (let [refusal (try
                    (g/invoke! (:graph f) "cache.source/callback"
-                    [(ec.runtime.invoke/capture :erlang :send 2) (ec.runtime.process/self)])
+                    [(ec.lang.functions/capture :erlang :send 2) (ec.runtime.process/self)])
                    nil (catch error (:original error)))]
     (is (= :source_native_target_refused refusal))
     (is (= :none (receive :plan-cache-callback-effect :unexpected (after 0 :none)))))

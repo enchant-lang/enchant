@@ -76,11 +76,11 @@
 (def INDEX-TTL-MS 30000)
 
 (defn- index-read [sid]
-  (let [r (ec.runtime.invoke/apply :ets :lookup (list INDEX sid))]
+  (let [r (ec.lang.functions/apply :ets :lookup (list INDEX sid))]
     (if (empty? r) :cold (elem (first r) 1))))
 
 (defn- index-write [sid v]
-  (ec.runtime.invoke/apply :ets :insert (list INDEX (tuple sid v))))
+  (ec.lang.functions/apply :ets :insert (list INDEX (tuple sid v))))
 
 (defn- index-build
   "Scan the corpus visible from THIS process's env (call under the session
@@ -121,7 +121,7 @@
     (cond
       (= r :cold)
       (do (index-write sid :building) (index-builder sid row))
-      (and (ec.core.type/tuple? r) (= false (elem r 3)))
+      (and (ec.lang.types/tuple? r) (= false (elem r 3)))
       (do (index-write sid (tuple :ready (elem r 1) (elem r 2) true))
           (index-builder sid row))
       :else :already-building)))
@@ -166,7 +166,7 @@
     ;; the completion index lives here: this process is long-lived, so a
     ;; table it owns survives every connection (see the header's Phase-2 note)
     (try
-      (ec.runtime.invoke/apply :ets :new (list INDEX (list :named_table :public :set)))
+      (ec.lang.functions/apply :ets :new (list INDEX (list :named_table :public :set)))
       (catch _ex :already-exists))
     (ok {:sessions {} :n 0}))
 
@@ -228,34 +228,34 @@
   [row]
   (let [ev (:eval row)]
     (and (map? ev) (contains? ev :worker)
-         (= true (ec.runtime.invoke/apply :ec.runtime.process :alive? (list (:worker ev)))))))
+         (= true (ec.lang.functions/apply :ec.runtime.process :alive? (list (:worker ev)))))))
 
 ;; ── stdout: a text group-leader proxy (vm.io's protocol, JSON not ETF) ──────
 
 (defn- normalize [chars]
   (cond
-    (ec.core.type/binary? chars) chars
-    (ec.core.type/list? chars) (ec.runtime.invoke/apply :ec.data.bytes :from-iolist (list chars))
-    :else (ec.runtime.invoke/apply :ec.data.bytes :from-iolist
-            (list (ec.runtime.invoke/apply :io_lib :format (list "~p" (list chars)))))))
+    (ec.lang.types/binary? chars) chars
+    (ec.lang.types/list? chars) (ec.lang.functions/apply :ec.data.bytes :from-iolist (list chars))
+    :else (ec.lang.functions/apply :ec.data.bytes :from-iolist
+            (list (ec.lang.functions/apply :io_lib :format (list "~p" (list chars)))))))
 
 (defn- handle-text-io [ws id from reply-as req]
   (cond
-    (and (ec.core.type/tuple? req) (= :put_chars (elem req 0)))
+    (and (ec.lang.types/tuple? req) (= :put_chars (elem req 0)))
     (do (ec.runtime.process/send ws (tuple :push {"kind" "out" "id" id
-                                      "text" (normalize (elem req (- (ec.core.tuple/size req) 1)))}))
+                                      "text" (normalize (elem req (- (ec.lang.collections.tuple/size req) 1)))}))
         (ec.runtime.process/send from (tuple :io_reply reply-as :ok)))
 
-    (and (ec.core.type/tuple? req) (= :setopts (elem req 0)))
+    (and (ec.lang.types/tuple? req) (= :setopts (elem req 0)))
     (ec.runtime.process/send from (tuple :io_reply reply-as :ok))
 
     (= req :getopts)
     (ec.runtime.process/send from (tuple :io_reply reply-as (list (tuple :binary true) (tuple :encoding :unicode))))
 
-    (and (ec.core.type/tuple? req) (= :get_geometry (elem req 0)))
+    (and (ec.lang.types/tuple? req) (= :get_geometry (elem req 0)))
     (ec.runtime.process/send from (tuple :io_reply reply-as (if (= :columns (elem req 1)) 80 24)))
 
-    (and (ec.core.type/tuple? req) (contains? #{:get_line :get_chars :get_until} (elem req 0)))
+    (and (ec.lang.types/tuple? req) (contains? #{:get_line :get_chars :get_until} (elem req 0)))
     (ec.runtime.process/send from (tuple :io_reply reply-as :eof))
 
     :else (ec.runtime.process/send from (tuple :io_reply reply-as (tuple :error :request)))))
@@ -315,7 +315,7 @@
 (defn- eval-wait [ws sid id proxy mref t0]
   (receive
     [:eval-finished kind payload ns']
-    (do (ec.runtime.invoke/apply :ec.runtime.process :unwatch (list mref (list :flush)))
+    (do (ec.lang.functions/apply :ec.runtime.process :unwatch (list mref (list :flush)))
         (ec.runtime.process/send proxy (tuple :stop))
         (call SERVER [:eval-ended sid ns'])
         (eval-ended sid)
@@ -347,7 +347,7 @@
         proxy (io-text-proxy ws id)
         runner (ec.runtime.process/self)
         t0 (System/monotonic_time :millisecond)
-        sm (ec.runtime.invoke/apply :ec.runtime.process :start-monitored
+        sm (ec.lang.functions/apply :ec.runtime.process :start-monitored
              (list (fn [] (eval-worker runner (:env row) (:ns row) (:root row) src proxy))))
         worker (elem sm 0)
         mref (elem sm 1)]
@@ -403,7 +403,7 @@
     (if (= 1 (count parts))
       pname
       (let [r (try (Integer/parse (last parts)) (catch _e nil))
-            numeric? (and (ec.core.type/tuple? r) (= "" (ec.core.tuple/element-at-1 2 r)))]
+            numeric? (and (ec.lang.types/tuple? r) (= "" (ec.lang.collections.tuple/element-at-1 2 r)))]
         (if (not numeric?)
           pname
           (let [base (join "_" (butlast parts))]
@@ -432,25 +432,25 @@
     (catch _e nil)))
 
 (defn- macro-value? [v]
-  (and (ec.core.type/tuple? v) (= 2 (ec.core.tuple/size v)) (= "$macro" (str (elem v 0)))))
+  (and (ec.lang.types/tuple? v) (= 2 (ec.lang.collections.tuple/size v)) (= "$macro" (str (elem v 0)))))
 
 (defn- value-arities
   "Arities a fn VALUE knows: a bl/prim multi-fn's fixed arities plus its
    variadic minimum, or a plain fun's arity."
   [v]
   (cond
-    (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= "$blfn" (str (elem v 0))))
+    (and (ec.lang.types/tuple? v) (= 3 (ec.lang.collections.tuple/size v)) (= "$blfn" (str (elem v 0))))
       (let [fixed (elem v 1)
             variadic (elem v 2)
             ks (sort (vec (maps/keys fixed)))]
         (if (nil? variadic)
           ks
-          (concat ks (list (str (ec.core.tuple/element-at-1 1 variadic) "+")))))
-    (ec.core.type/fn? v)
+          (concat ks (list (str (ec.lang.collections.tuple/element-at-1 1 variadic) "+")))))
+    (ec.lang.types/fn? v)
       ;; :erlang.fun_info/2 answers a PAIR ({:arity, N}), not a bare N
-      (let [fi (ec.runtime.invoke/function-info v :arity)]
-        (list (if (and (ec.core.type/tuple? fi) (= 2 (ec.core.tuple/size fi)))
-                (ec.core.tuple/element-at-1 2 fi) fi)))
+      (let [fi (ec.lang.functions/function-info v :arity)]
+        (list (if (and (ec.lang.types/tuple? fi) (= 2 (ec.lang.collections.tuple/size fi)))
+                (ec.lang.collections.tuple/element-at-1 2 fi) fi)))
     :else (list)))
 
 (defn- arglists-str*
@@ -465,7 +465,7 @@
       ;; no compiled clause — ask the VALUE (a core prim, a macro, a `def`
       ;; holding a fn). peek does not materialize a per-env def.
       (let [r (try (BeamLisp.Env/peek nsname name) (catch _e :error))
-            v (if (and (ec.core.type/tuple? r) (= :ok (elem r 0))) (elem r 1) nil)
+            v (if (and (ec.lang.types/tuple? r) (= :ok (elem r 0))) (elem r 1) nil)
             ars (sort (value-arities v))]
         (cond
           ;; a macro's fn takes the call FORM and the call-site env ahead of
@@ -485,8 +485,8 @@
   (let [d (try (BeamLisp.Env/doc_string nsname name) (catch _ex nil))
         doc (cond
               (map? d) (or (:doc d) "")
-              (and (ec.core.type/tuple? d) (= :ok (elem d 0))) (elem d 1)
-              (ec.core.type/binary? d) d
+              (and (ec.lang.types/tuple? d) (= :ok (elem d 0))) (elem d 1)
+              (ec.lang.types/binary? d) d
               :else "")]
     {"doc" doc "arglists" (arglists-str nsname name)}))
 
@@ -620,7 +620,7 @@
       (= op "interrupt")
       (let [row (get-session sid)]
         (if (busy? row)
-          (do (ec.runtime.invoke/apply :ec.runtime.process :exit (list (:worker (:eval row)) :kill))
+          (do (ec.lang.functions/apply :ec.runtime.process :exit (list (:worker (:eval row)) :kill))
               (ec.runtime.process/send ws (tuple :push {"kind" "interrupt-sent" "id" id})))
           (ec.runtime.process/send ws (tuple :push {"kind" "not-busy" "id" id}))))
 
@@ -680,7 +680,7 @@
                         [:ok sid]))
                     [:ok sid]))
      :handle-info (fn [msg sid]
-                    (if (and (ec.core.type/tuple? msg) (= :push (elem msg 0)))
+                    (if (and (ec.lang.types/tuple? msg) (= :push (elem msg 0)))
                       [:push [[:text (bl.json/encode (elem msg 1))]] sid]
                       [:ok sid]))}))
 
@@ -698,9 +698,9 @@
    bundle changes only with a rebundle — which ships with a daemon restart."
   []
   (let [key (tuple :vm-repl :bundle)
-        cached (ec.runtime.invoke/apply :persistent_term :get (list key nil))]
+        cached (ec.lang.functions/apply :persistent_term :get (list key nil))]
     (if (nil? cached)
       (let [b (File/read! (str (BeamLisp.Tiers/priv_root) "/std/vm/repl/editor.bundle.js"))]
-        (ec.runtime.invoke/apply :persistent_term :put (list key b))
+        (ec.lang.functions/apply :persistent_term :put (list key b))
         b)
       cached)))

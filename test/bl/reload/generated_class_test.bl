@@ -24,7 +24,7 @@
   (is (nil? (BeamLisp.Record/declaration_kind
        (update descriptor :attrs #(to-list (concat % (list (tuple :unknown_class_authority true)))))
        namespace "Shape")))
-  (is (nil? (BeamLisp.Record/info module))) (is (not (ec.runtime.invoke/loaded? module)))
+  (is (nil? (BeamLisp.Record/info module))) (is (not (ec.lang.functions/loaded? module)))
   (is (= :error (BeamLisp.Env/lookup (tuple namespace "Shape"))))
   (is (nil? (BeamLisp.Record/declaration_kind (assoc descriptor :name :Elixir.WrongClass) namespace "Shape")))
   (is (nil? (BeamLisp.Record/declaration_kind (assoc descriptor :clauses (list)) namespace "Shape")))
@@ -93,7 +93,7 @@
   (is (= (:name descriptor) (:val (nth (:args compiled) 2))))
   (is (= :error (BeamLisp.Env/lookup (tuple namespace "FutureStore"))))
   (is (nil? (BeamLisp.Record/info (:name descriptor))))
-  (is (not (ec.runtime.invoke/loaded? (:name descriptor))))))
+  (is (not (ec.lang.functions/loaded? (:name descriptor))))))
 
 (deftest inline-deftype-protocol-scaffold-seals-generated-class-and-methods
  (let [source "(ns class.inline (:require [credential.store :as store]))

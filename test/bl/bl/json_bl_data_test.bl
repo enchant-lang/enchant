@@ -36,12 +36,12 @@
 (defn- compile-warnings
   "Stderr warnings from compiling `src` as file json_warn.bl."
   [src]
-  (let [dev (second (ec.core.tuple/to-list (StringIO/open "")))]
+  (let [dev (second (ec.lang.collections.tuple/to-list (StringIO/open "")))]
     (ec.runtime.process/pdict-put :bl-compile-warnings dev)
     (try
       (BeamLisp.Compiler/eval_string src (BeamLisp.Compiler/new_env "json-warn-fixture") "json_warn.bl")
       (finally (ec.runtime.process/clear-local :bl-compile-warnings)))
-    (let [text (second (ec.core.tuple/to-list (StringIO/contents dev)))]
+    (let [text (second (ec.lang.collections.tuple/to-list (StringIO/contents dev)))]
       (StringIO/close dev)
       text)))
 

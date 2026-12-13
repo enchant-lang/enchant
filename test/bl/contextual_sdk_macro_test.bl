@@ -7,7 +7,7 @@
  {:namespace 'macro.client :revision 'current :file "macro-client.bl"
   :source (str "(ns macro.client) " text)})
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.SDKMacro" (ec.runtime.system/unique-id (list :positive))))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.SDKMacro" (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 (defn- refused? [action] (try (action) false (catch _ true)))
 (defn- example []

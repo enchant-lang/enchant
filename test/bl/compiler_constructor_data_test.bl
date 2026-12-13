@@ -45,10 +45,10 @@
   (is (= 0 @calls))))
 
 (deftest same-canonical-storage-checks-protect-internal-vector-and-set-data
- (let [witness (proof {}) value (vec (range 33)) items (ec.core.map/lookup :items value)
+ (let [witness (proof {}) value (vec (range 33)) items (ec.lang.collections.map/lookup :items value)
        root (elem items 3) leaf (elem root 0)
-       bad-root (ec.core.tuple/replace-at-1 2 (ec.core.tuple/replace-at-1 1 root nil) leaf)
-       bad (maps/put :items (ec.core.tuple/replace-at-1 4 items bad-root) value)]
+       bad-root (ec.lang.collections.tuple/replace-at-1 2 (ec.lang.collections.tuple/replace-at-1 1 root nil) leaf)
+       bad (maps/put :items (ec.lang.collections.tuple/replace-at-1 4 items bad-root) value)]
   (is (= :vector-placement (reason #(cost bad witness)))))
  (doseq [value [(maps/put :items (fn [] nil) [])
                 (maps/put :extra :bad [])
@@ -70,8 +70,8 @@
  (let [before (BeamLisp.LazyMemo/stats)
        result (action)
        after (BeamLisp.LazyMemo/stats)]
-  (tuple (ec.core.number/- (maps/get :op_new after) (maps/get :op_new before))
-         (ec.core.number/- (maps/get :op_new_fast after) (maps/get :op_new_fast before))
+  (tuple (ec.lang.numbers/- (maps/get :op_new after) (maps/get :op_new before))
+         (ec.lang.numbers/- (maps/get :op_new_fast after) (maps/get :op_new_fast before))
          result)))
 
 (deftest raw-public-validation-allocates-no-native-memo-resource

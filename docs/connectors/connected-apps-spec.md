@@ -1,6 +1,6 @@
 # Connected apps interface · proposed version 1
 
-[Architecture](connected-apps.md) · [Qualification](connected-apps-plan.md) · [Executable subset](../../priv/lib/ec/api/access.ec)
+[Architecture](connected-apps.md) · [Qualification](connected-apps-plan.md) · [Executable subset](../../src/ec/io/api/access.ec)
 
 This document defines the target contract. Only the [fixture subset](../../examples/api-settings/README.md) is executable here. Names in the following examples describe the proposed public interface.
 

@@ -9,7 +9,7 @@
  (cond (string? value) value (keyword? value) (subs (pr-str value) 1) :else (refuse)))
 (defn field-key [key]
  (if (keyword? key) key
-  (try (ec.data.convert/string-to-existing-atom key :utf8)
+  (try (ec.data.codec/string-to-existing-atom key :utf8)
    (catch _ (throw (ex-info "Registry field is not declared by application code"
                     {:kind :unknown-registry-field}))))))
 (defn- data? [value]

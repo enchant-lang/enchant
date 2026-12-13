@@ -7,7 +7,7 @@
   (if (contains? #{:list :vector :set :map} tag)
    (let [items (rn/node-items node)]
     ;; length refuses improper lists; it must not realize a hidden lazy tail.
-    (and (ec.core.type/list? items) (ec.core.type/integer? (ec.core.seq/count items))
+    (and (ec.lang.types/list? items) (ec.lang.types/integer? (ec.lang.collections.seq/count items))
          (every? proper-tree?
           (if (= :map tag)
            (Enum/flat_map items (fn [pair] (list (elem pair 0) (elem pair 1)))) items))))

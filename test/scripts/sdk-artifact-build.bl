@@ -15,7 +15,7 @@
  (let [tracer (Process/get :sdk_artifact_tracer)]
   (erlang/trace :all true (list :call :set_on_spawn (tuple :tracer tracer))))
  (try
-  (let [started (ec.core.time/monotonic-time :millisecond) result (action)
+  (let [started (ec.lang.time/monotonic-time :millisecond) result (action)
         counts (into {} (map (fn [[name pattern]] [name (elem (erlang/trace_info pattern :call_count) 1)]) patterns))]
    (println "SDK-ARTIFACT-OBSERVED" (pr-str counts) (pr-str (:errors result)))
    (assert (= 0 (:legacy-compile counts)))
@@ -30,7 +30,7 @@
        (pr-str {:targets (:targets publications) :infrastructure-modules (count (:all publications))}))
      (assert (= {} (:targets publications)))
      [result (assoc counts :target-publications (count (:targets publications)))
-      (- (ec.core.time/monotonic-time :millisecond) started)])))
+      (- (ec.lang.time/monotonic-time :millisecond) started)])))
   (finally
    (erlang/trace :all false (list :call :set_on_spawn))
    (doseq [pattern (vals patterns)] (erlang/trace_pattern pattern false (list :local :call_count))))))

@@ -56,7 +56,7 @@
 (defn supported-format-version!
  "Fail closed when the selected index encoder has not been implemented."
  [version]
- (when-not (or (ec.core.compare/= 1 version) (ec.core.compare/= 2 version))
+ (when-not (or (ec.lang.compare/= 1 version) (ec.lang.compare/= 2 version))
   (throw (ex-info "Unsupported Datom ordered key encoder version"
            {:kind :unsupported-key-encoder-version})))
  version)
@@ -157,7 +157,7 @@
 (defn- byte-at
   "The `i`-th byte (0 = most significant) of a 64-bit unsigned value."
   [n i]
-  (rem (ec.core.number/shift-right n (* 8 (- 7 i))) 256))
+  (rem (ec.lang.numbers/shift-right n (* 8 (- 7 i))) 256))
 
 (def INT-MAX 9223372036854775807)
 (def INT-MIN -9223372036854775808)
@@ -215,7 +215,7 @@
   "An unsigned 64-bit integer as 8 big-endian bytes."
   [n]
   (ec.data.bytes/from-iolist
-    (to-list (mapv (fn [i] (rem (ec.core.number/shift-right n (* 8 (- 7 i))) 256)) [0 1 2 3 4 5 6 7]))))
+    (to-list (mapv (fn [i] (rem (ec.lang.numbers/shift-right n (* 8 (- 7 i))) 256)) [0 1 2 3 4 5 6 7]))))
 
 (defn encode-float
   "A float as 8 order-preserving bytes.
@@ -228,8 +228,8 @@
   [f]
   (let [bits (bits-of-float f)]
     (encode-uint64 (if (>= f 0.0)
-                     (ec.core.number/bit-or bits 9223372036854775808)
-                     (ec.core.number/bit-xor bits 18446744073709551615)))))
+                     (ec.lang.numbers/bit-or bits 9223372036854775808)
+                     (ec.lang.numbers/bit-xor bits 18446744073709551615)))))
 
 (defn- tag-byte
   "A one-byte binary holding `t`."
@@ -276,7 +276,7 @@
     (loop [v n acc []]
       (if (= v 0)
         acc
-        (recur (ec.core.number/shift-right v 8) (into [(rem v 256)] acc))))))
+        (recur (ec.lang.numbers/shift-right v 8) (into [(rem v 256)] acc))))))
 
 (defn encode-bignum-magnitude
   "An integer's exact value as order-preserving bytes, for use as a
@@ -345,9 +345,9 @@
    makes with strings."
   [n]
   (ec.data.bytes/from-iolist
-    (to-list [(rem (ec.core.number/shift-right n 24) 256)
-              (rem (ec.core.number/shift-right n 16) 256)
-              (rem (ec.core.number/shift-right n 8) 256)
+    (to-list [(rem (ec.lang.numbers/shift-right n 24) 256)
+              (rem (ec.lang.numbers/shift-right n 16) 256)
+              (rem (ec.lang.numbers/shift-right n 8) 256)
               (rem n 256)])))
 
 (declare encode-value-in)
@@ -389,9 +389,9 @@
     ; tested unit); here we reuse `encode-float` for the shared 8-byte prefix.
     (BeamLisp.Ns.Rt/decimal? v)
       (let [parts (BeamLisp.Decimal/codec_key_parts v)
-            q (ec.core.tuple/element-at-1 1 parts)
-            rel (ec.core.tuple/element-at-1 2 parts)
-            suffix (ec.core.tuple/element-at-1 3 parts)]
+            q (ec.lang.collections.tuple/element-at-1 1 parts)
+            rel (ec.lang.collections.tuple/element-at-1 2 parts)
+            suffix (ec.lang.collections.tuple/element-at-1 3 parts)]
         (ec.data.bytes/from-iolist
           (to-list [(tag-byte TAG-NUM) (encode-float q) (tag-byte rel) suffix])))
     ; ── numbers ───────────────────────────────────────────
@@ -445,8 +445,8 @@
     (int? v)
       (if (and (<= v MAX-EXACT-INT) (>= v (- 0 MAX-EXACT-INT)))
         (ec.data.bytes/from-iolist
-          (to-list [(tag-byte TAG-NUM) (encode-float (ec.core.number/float v)) (tag-byte 1)]))
-        (let [prefix (ec.core.number/float v) rounded (ec.core.number/truncate prefix)]
+          (to-list [(tag-byte TAG-NUM) (encode-float (ec.lang.numbers/float v)) (tag-byte 1)]))
+        (let [prefix (ec.lang.numbers/float v) rounded (ec.lang.numbers/truncate prefix)]
           (if (and (= 2 encoding) (= v rounded))
             (ec.data.bytes/from-iolist
               (to-list [(tag-byte TAG-NUM) (encode-float prefix) (tag-byte 1)]))
@@ -468,7 +468,7 @@
                   (to-list [(tag-byte TAG-STR) (escape-nul v) (tag-byte 0)]))
     (keyword? v) (ec.data.bytes/from-iolist
                    (to-list [(tag-byte TAG-KEYWORD)
-                             (escape-nul (ec.data.convert/atom-to-string v :utf8))
+                             (escape-nul (ec.data.codec/atom-to-string v :utf8))
                              (tag-byte 0)]))
     ; ── composites ───────────────────────────────────────
     ;
@@ -479,8 +479,8 @@
     ;
     ; The elements are encoded recursively, so a tuple of tuples sorts
     ; correctly all the way down.
-    (ec.core.type/tuple? v)
-      (let [elements (to-list (ec.core.tuple/to-list v))]
+    (ec.lang.types/tuple? v)
+      (let [elements (to-list (ec.lang.collections.tuple/to-list v))]
         (ec.data.bytes/from-iolist
           (to-list [(tag-byte TAG-TUPLE)
                     (encode-count (count elements))
@@ -502,7 +502,7 @@
       (ec.data.bytes/from-iolist
         (to-list [(tag-byte TAG-VECTOR) (encode-seq encoding (into [] (seq v))) (tag-byte 0)]))
 
-    (ec.core.type/list? v)
+    (ec.lang.types/list? v)
       (ec.data.bytes/from-iolist
         (to-list [(tag-byte (if (= 1 encoding) TAG-LIST TAG-VECTOR)) (encode-seq encoding (to-list v)) (tag-byte 0)]))
 
@@ -584,12 +584,12 @@
     ; restart — but refusing it would mean the database is less capable
     ; than the language it is written in, and that is a worse failure.
     (ec.runtime.process/process? v) (tagged-opaque TAG-PID v)
-    (ec.core.type/port? v) (tagged-opaque TAG-PORT v)
+    (ec.lang.types/port? v) (tagged-opaque TAG-PORT v)
     (ec.runtime.process/ref? v) (tagged-opaque TAG-ERLREF v)
-    (ec.core.type/fn? v) (tagged-opaque TAG-FUN v)
+    (ec.lang.types/fn? v) (tagged-opaque TAG-FUN v)
 
     ; A bitstring that is not a valid binary string (a partial byte).
-    (ec.core.type/binary? v) (tagged-opaque TAG-BITSTRING v)
+    (ec.lang.types/binary? v) (tagged-opaque TAG-BITSTRING v)
 
     ; Anything still unrecognised: encoded faithfully, ordered by
     ; serialized shape. Reaching here means a type the codec has not been

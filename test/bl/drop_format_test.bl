@@ -114,7 +114,7 @@
   (fresh!)
   (let [payload "hello payload"
         sha (d/sha256-hex-of "/dev/null" 0 0)]
-    (is (ec.core.type/binary? sha) "hashing an empty slice must work")
+    (is (ec.lang.types/binary? sha) "hashing an empty slice must work")
 
     ; A synthesised compound: 3 bytes of launcher, a payload, our own trailer.
     (let [launcher "LCH"

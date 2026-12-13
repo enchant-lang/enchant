@@ -1,12 +1,12 @@
 (ns runtime-opportunities.snapshot-bench
   (:require [datom.conn :as conn] [datom.store-ets :as ets]))
 (defn measure [c iterations]
-  (let [start (ec.core.time/monotonic-time :microsecond)
+  (let [start (ec.lang.time/monotonic-time :microsecond)
         reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         checksum (loop [n iterations total 0]
                    (if (= n 0) total
                      (recur (dec n) (+ total (:basis-t (conn/db c))))))]
-    {:us (- (ec.core.time/monotonic-time :microsecond) start)
+    {:us (- (ec.lang.time/monotonic-time :microsecond) start)
      :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)
      :checksum checksum}))
 (let [s (ets/open) c (conn/connect-with s) legacy (dissoc c :snapshot)]

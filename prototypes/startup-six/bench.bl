@@ -2,8 +2,8 @@
 (ns startup-six.bench (:require [bl.loading :as loading] [env] [system.publication-closure :as closure]))
 (defn measure [label action]
  (let [before (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
-       start (ec.core.time/monotonic-time :microsecond) result (action)]
-  (println (pr-str {:label label :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+       start (ec.lang.time/monotonic-time :microsecond) result (action)]
+  (println (pr-str {:label label :elapsed-us (- (ec.lang.time/monotonic-time :microsecond) start)
                     :reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) before)
                     :result result}))))
 (def root (Path/join (System/tmp_dir) (str "startup-bench-" (ec.runtime.system/unique-id (list :positive)))))

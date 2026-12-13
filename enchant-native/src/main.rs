@@ -935,7 +935,7 @@ fn cmd_run_source(
 fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
     let priv_dir = core.parent().and_then(Path::parent)
         .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
-    let script = priv_dir.join("lib/ec/api/main.ec");
+    let script = priv_dir.join("../src/enchant/broker/main.ec");
     if !script.is_file() {
         return Err(format!("api: missing broker entry point {}", script.display()));
     }
@@ -1519,18 +1519,18 @@ fn main() {
             let use_classic = raw_sub_args.iter().any(|a| {
                 matches!(a.as_str(), "--classic" | "--socket" | "--image" | "--init" | "-i")
             });
-            let has_smart = Path::new("src/ec/dev/repl/terminal.ec").is_file()
+            let has_smart = Path::new("src/ec/dev/live/repl/terminal.ec").is_file()
                 || core_p
                     .parent()
                     .and_then(|p| p.parent())
-                    .map(|p| p.join("../src/ec/dev/repl/terminal.ec").is_file())
+                    .map(|p| p.join("../src/ec/dev/live/repl/terminal.ec").is_file())
                     .unwrap_or(false);
             if !use_classic && has_smart {
                 daemon::run_pure_enchant_entry(
                     Path::new("."),
                     &core_p,
                     &extra_paths,
-                    "(require [ec.dev.repl.terminal :as term]) (term/run-repl! \".\")",
+                    "(require [ec.dev.live.repl.terminal :as term]) (term/run-repl! \".\")",
                 )
             } else {
                 repl::cmd_repl(raw_sub_args, &extra_paths, &core_p)
@@ -1716,7 +1716,7 @@ fn main() {
                         }
                     }
                     let code = format!(
-                        "(require [ec.dev.realm.host :as rh]) (ec.io.fs/mkdir-p {:?}) (let [r (rh/boot-project-realm! {:?})] (println (str \"[ec realm] living project realm listening on unix://\" {:?} \" (project=\" (:project r) \", ns=\" (:init-ns r) \")\")) (rh/serve-unix! r {:?}))",
+                        "(require [ec.dev.live.realm.host :as rh]) (ec.io.fs/mkdir-p {:?}) (let [r (rh/boot-project-realm! {:?})] (println (str \"[ec realm] living project realm listening on unix://\" {:?} \" (project=\" (:project r) \", ns=\" (:init-ns r) \")\")) (rh/serve-unix! r {:?}))",
                         Path::new(&sock).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".into()),
                         root,
                         sock,
@@ -1727,7 +1727,7 @@ fn main() {
                 Some("repl") => {
                     let root = raw_sub_args.get(1).cloned().unwrap_or_else(|| ".".into());
                     let code = format!(
-                        "(require [ec.dev.repl.terminal :as term]) (term/run-repl! {:?})",
+                        "(require [ec.dev.live.repl.terminal :as term]) (term/run-repl! {:?})",
                         root
                     );
                     daemon::run_pure_enchant_entry(Path::new(&root), &core_p, &extra_paths, &code)

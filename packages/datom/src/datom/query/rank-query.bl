@@ -29,7 +29,7 @@
      (and stamp (= (:code (:value hit)) (cache/key-data stamp 0))))))))
 (defn- run-builder [c p]
  (let [target (build/ident p)
-       deadline (+ (ec.core.time/monotonic-time :millisecond) MAX-RUN-MS)
+       deadline (+ (ec.lang.time/monotonic-time :millisecond) MAX-RUN-MS)
        initial-id (conn/ensure-query-rank! c p)
        initial-header (when initial-id (rank/header (db/store-of (conn/db c)) initial-id))
        initial-refusal? (and (= target initial-id) (= :aborted (:status initial-header)))]
@@ -38,7 +38,7 @@
   (when initial-refusal? (remember-refusal! c target initial-header))
   (loop [step 0 id initial-id recorded? initial-refusal?]
    (when (and id (< step MAX-STEPS)
-              (< (ec.core.time/monotonic-time :millisecond) deadline)
+              (< (ec.lang.time/monotonic-time :millisecond) deadline)
               (conn/query-rank-worker-live? c (ec.runtime.process/self)))
     (let [h (conn/advance-query-rank! c id)]
      (cond
@@ -97,13 +97,13 @@
                  (if (keyword? fa)
                    (read-marks/record-attr! sid fa)
                    (read-marks/record-all! sid)))))
-         started (ec.core.time/monotonic-time :microsecond)
+         started (ec.lang.time/monotonic-time :microsecond)
          stamp (when h (build/code-stamp))
          result (when (and stamp (= stamp (:writer-code h)))
                   (rank/read-page database id p (:offset opts) (or (:limit opts) 50)))]
     (if (and result (= stamp (build/code-stamp)))
      (do (demand/record-cost! (cache/key-data (store/identity-of s) 0) id (:generation h)
-            {:kind :page :elapsed-us (- (ec.core.time/monotonic-time :microsecond) started)})
+            {:kind :page :elapsed-us (- (ec.lang.time/monotonic-time :microsecond) started)})
          result)
      (do
        ;; Existing stages must resume without buying demand again. New indexes

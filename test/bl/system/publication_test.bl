@@ -120,7 +120,7 @@
    (BeamLisp.AOT/compile_source (str "(ns " ns ") (defn choose [a b] b)")
        (list (tuple :output_dir dir)))
    (let [snapshot (publication/snapshot ns "choose")
-         actual (ec.runtime.invoke/apply (BeamLisp.Emit/module_for ns) :__bl_ns_defs__ (list))]
+         actual (ec.lang.functions/apply (BeamLisp.Emit/module_for ns) :__bl_ns_defs__ (list))]
     (is (some? snapshot))
     (is (= :bound (get-in snapshot [:execution :status])))
     (is (= {:kind :fixed :count 2} (:arity (first (get-in snapshot [:execution :entries])))))
@@ -132,7 +132,7 @@
 (deftest metadata-cannot-borrow-valid-body-bytes-for-fictional-ir
  (let [ns (fixture) original (BeamLisp.Env/ns_defs ns)
        entry (first (get original "choose"))
-       fake (ec.core.tuple/replace-at-1 4 entry (assoc (elem entry 3) :body (BeamLisp.Emit/lit 99)))]
+       fake (ec.lang.collections.tuple/replace-at-1 4 entry (assoc (elem entry 3) :body (BeamLisp.Emit/lit 99)))]
   (try
    (BeamLisp.Env/put_ns_defs ns (assoc original "choose" (list fake)))
    (is (= 1 (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! ns "choose") (list 1 2))))
@@ -184,7 +184,7 @@
    (is (< retained (quot expanded 4)))
    (println "cold-definition-storage-bytes" {:expanded expanded :retained retained}))
   (is (some? (publication/snapshot ns "fixture")))
-  (is (ec.core.compare/= stored (:receipt (publication/snapshot ns "fixture"))))
+  (is (ec.lang.compare/= stored (:receipt (publication/snapshot ns "fixture"))))
   (let [before (publication/snapshot ns "fixture")]
    (try
     (BeamLisp.Env/put_key key (assoc stored :data (ec.data.bytes/from-iolist (list 131 80 255 255 255 255))))

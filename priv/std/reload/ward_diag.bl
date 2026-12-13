@@ -76,9 +76,9 @@
   "Whether `x` is an env id: `:global` (the zero env) or a fork's `{:env, ref}`."
   [x]
   (or (= :global x)
-      (and (ec.core.type/tuple? x)
-           (> (ec.core.tuple/size x) 1)
-           (= :env (ec.core.tuple/element-at-1 1 x)))))
+      (and (ec.lang.types/tuple? x)
+           (> (ec.lang.collections.tuple/size x) 1)
+           (= :env (ec.lang.collections.tuple/element-at-1 1 x)))))
 
 (defn- key-owner
   "The env that wrote a memo entry, read from the entry's KEY — BUG-041's fix IS
@@ -121,14 +121,14 @@
    that is not watched, never an error."
   [var]
   (let [r (BeamLisp.Env/fetch "lsp" var)]
-    (if (= :error r) nil (ec.core.tuple/element-at-1 2 r))))
+    (if (= :error r) nil (ec.lang.collections.tuple/element-at-1 2 r))))
 
 (defn- normalized-owner [key]
-  (when (and (ec.core.type/tuple? key) (= :tuple (elem key 0)))
+  (when (and (ec.lang.types/tuple? key) (= :tuple (elem key 0)))
     (let [scope (first (elem key 1))]
       (cond
         (= scope (tuple :atom :global)) :global
-        (and (ec.core.type/tuple? scope) (= :tuple (elem scope 0))
+        (and (ec.lang.types/tuple? scope) (= :tuple (elem scope 0))
              (= (first (elem scope 1)) (tuple :atom :env)))
         (tuple :env (second (elem scope 1)))
         :else nil))))
@@ -166,7 +166,7 @@
   "This process's message queue. `process_info` does not CONSUME, so a finding
    never steals a message from the code that owns it."
   []
-  (ec.core.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :messages)))
+  (ec.lang.collections.tuple/element-at-1 2 (ec.runtime.process/info (ec.runtime.process/self) :messages)))
 
 (defn- ward-message?
   "ward's own result handoff — the one message the runner legitimately receives
@@ -180,7 +180,7 @@
    bl-level message because when the RUNNER is the daemon's worker they are its
    normal traffic, not a test's."
   [m]
-  (and (not (vector? m)) (ec.core.type/tuple? m)))
+  (and (not (vector? m)) (ec.lang.types/tuple? m)))
 
 (defn- daemon-executor?
   "Whether this process IS the daemon's sequencer — the runner whose mailbox
@@ -196,7 +196,7 @@
         (map (fn [kv]
                (let [kv (ec.data.bytes/from-iolist kv)]
                  (subs kv 0 (index-of kv "="))))
-             (ec.runtime.invoke/apply :os :getenv (list)))))
+             (ec.lang.functions/apply :os :getenv (list)))))
 
 (defn- msg-tag
   "What a message calls itself: the head of a bl vector, the tag of a BEAM tuple,
@@ -204,7 +204,7 @@
   [m]
   (cond
     (vector? m)        (get m 0)
-    (daemon-tuple? m)  (ec.core.tuple/element-at-1 1 m)
+    (daemon-tuple? m)  (ec.lang.collections.tuple/element-at-1 1 m)
     :else              m))
 
 (defn- msg-from
@@ -215,9 +215,9 @@
   [m]
   (cond
     (and (daemon-tuple? m)
-         (> (ec.core.tuple/size m) 1)
-         (ec.core.type/tuple? (ec.core.tuple/element-at-1 2 m)))
-      (let [p (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 m))]
+         (> (ec.lang.collections.tuple/size m) 1)
+         (ec.lang.types/tuple? (ec.lang.collections.tuple/element-at-1 2 m)))
+      (let [p (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 m))]
         (when (ec.runtime.process/process? p) p))
     (and (vector? m) (>= (count m) 2) (ec.runtime.process/process? (get m 1))) (get m 1)
     :else nil))

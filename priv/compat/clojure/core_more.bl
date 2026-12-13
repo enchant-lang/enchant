@@ -102,7 +102,7 @@
         hex (String/downcase (Base/encode16 b))
         ; version 4 in the 13th nibble, variant 10xx in the 17th
         v (str (subs hex 0 12) "4" (subs hex 13 16)
-               (subs "89ab" (let [k (rem (ec.data.convert/parse-integer (subs hex 16 17) 16) 4)] k) (inc (rem (ec.data.convert/parse-integer (subs hex 16 17) 16) 4)))
+               (subs "89ab" (let [k (rem (ec.data.codec/parse-integer (subs hex 16 17) 16) 4)] k) (inc (rem (ec.data.codec/parse-integer (subs hex 16 17) 16) 4)))
                (subs hex 17 32))]
     (str (subs v 0 8) "-" (subs v 8 12) "-" (subs v 12 16) "-" (subs v 16 20) "-" (subs v 20 32))))
 
@@ -125,8 +125,8 @@
   [s]
   (if (string? s)
     (let [r (string/to_integer (ec.data.bytes/to-list s))]
-      (if (and (not= :error (ec.core.tuple/element-at-1 1 r)) (empty? (ec.core.tuple/element-at-1 2 r)))
-        (ec.core.tuple/element-at-1 1 r)
+      (if (and (not= :error (ec.lang.collections.tuple/element-at-1 1 r)) (empty? (ec.lang.collections.tuple/element-at-1 2 r)))
+        (ec.lang.collections.tuple/element-at-1 1 r)
         nil))
     nil))
 
@@ -134,7 +134,7 @@
   [s]
   (if (string? s)
     (let [r (Float/parse s)]
-      (if (and (tuple? r) (= "" (ec.core.tuple/element-at-1 2 r))) (ec.core.tuple/element-at-1 1 r) nil))
+      (if (and (tuple? r) (= "" (ec.lang.collections.tuple/element-at-1 2 r))) (ec.lang.collections.tuple/element-at-1 1 r) nil))
     nil))
 
 (defn long
@@ -143,7 +143,7 @@
   [x]
   (cond
     (int? x) x
-    (float? x) (ec.core.number/truncate x)
+    (float? x) (ec.lang.numbers/truncate x)
     (d/decimal? x) (d/->long x)
     :else (throw (ex-info (str "cannot coerce to long: " (pr-str x)) {:value x}))))
 
@@ -170,8 +170,8 @@
                                   v (if (d/decimal? arg) arg (d/from-float (double arg)))]
                               (d/plain-str (d/rescale v p :half-up)))
                (= conv "e") (ec.data.bytes/from-iolist (io_lib/format (str "~." (if (nil? prec) 6 prec) "e") (list (double arg))))
-               (= conv "x") (String/downcase (ec.data.convert/format-integer (long arg) 16))
-               (= conv "X") (ec.data.convert/format-integer (long arg) 16)
+               (= conv "x") (String/downcase (ec.data.codec/format-integer (long arg) 16))
+               (= conv "X") (ec.data.codec/format-integer (long arg) 16)
                :else (throw (ex-info (str "format: unsupported directive %" conv) {:directive conv})))
         pad (if (nil? width) 0 (- width (count body)))]
     (cond

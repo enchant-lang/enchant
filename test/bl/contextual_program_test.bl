@@ -5,7 +5,7 @@
  {:namespace namespace :revision revision :source text :file (str namespace ".bl")})
 (defn- run [sources entry]
  (let [program (x/program sources entry)
-       module (ec.data.convert/string-to-atom (str "Elixir.ContextualProgram." (ec.runtime.system/unique-id (list :positive))))]
+       module (ec.data.codec/string-to-atom (str "Elixir.ContextualProgram." (ec.runtime.system/unique-id (list :positive))))]
   (tuple (lower/eval-anf module (:node program)) program)))
 (defn- kind-of [action]
  (try (action) nil (catch error (:kind (ex-data error)))))

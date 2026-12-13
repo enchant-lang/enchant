@@ -20,7 +20,7 @@
     (try (action (BeamLisp.AOT/compile_unit (world/prepare-unit prepared module)) reference)
      (catch error
       (println :REALM-RETIREMENT-ERROR (ex-data error) __STACKTRACE__)
-      (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))))
+      (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))))
    (finally (File/rm_rf! root)))))
 (defn- activate [parent captured]
  (BeamLisp.Env/with_env parent

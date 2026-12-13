@@ -41,7 +41,7 @@
 
 (ns host.reader.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_reader_" (ec.runtime.system/unique-id (list :positive))))
@@ -73,20 +73,20 @@
    compares equal to the live module's. Live messages never contain the probe
    string, so they pass through unchanged."
   [m]
-  (if (ec.core.type/binary? m)
+  (if (ec.lang.types/binary? m)
     (String/replace m "BeamLisp.ReaderHostProbe" "BeamLisp.Reader")
     m))
 
 (defn- ex-data-of
   "The `:data` an exception carries, or nil — safe for any raised value."
   [e]
-  (if (and (ec.core.type/map? e) (ec.core.map/has-key? :data e)) (ec.core.map/lookup :data e) nil))
+  (if (and (ec.lang.types/map? e) (ec.lang.collections.map/has-key? :data e)) (ec.lang.collections.map/lookup :data e) nil))
 
 (defn- answer
   "`[:value v]` or `[:raise class message data]`. The class and message are the
    ABI a caller's `catch`/`ex-message` reads."
   [mod fname args]
-  (try (list :value (ec.runtime.invoke/apply mod fname args))
+  (try (list :value (ec.lang.functions/apply mod fname args))
        (catch e (list :raise (:__struct__ e) (norm (ex-message e)) (ex-data-of e)))))
 
 (defn- answers [mod qs]
@@ -135,27 +135,27 @@
     (let [dir (tmp-dir)]
       (compile-probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list shim))))
       ; FUNCTIONS-ONLY: no synthesized struct surface.
-      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
+      (is (not (ec.lang.functions/exported? probe :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? probe :__info__ 1)))
       ; The production module's FUNCTIONAL ABI is present on the probe beam —
       ; the helper `mapping_atom_limit/1` rides along, the live `defp` exported.
-      (is (ec.runtime.invoke/exported? live :read_string 2))
-      (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (elem e 0))
-                              (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1))))
-                  (ec.runtime.invoke/apply live :module_info (list :exports)))
+      (is (ec.lang.functions/exported? live :read_string 2))
+      (is (every? (fn [e] (or (ec.lang.compare/equivalent? :__info__ (elem e 0))
+                              (ec.lang.functions/exported? probe (elem e 0) (elem e 1))))
+                  (ec.lang.functions/apply live :module_info (list :exports)))
           "the pinned ABI covers every FUNCTIONAL live export")
-      (is (ec.runtime.invoke/exported? probe :read_string 1))
-      (is (ec.runtime.invoke/exported? probe :read_all 1))
-      (is (ec.runtime.invoke/exported? probe :read_one 1))
-      (is (ec.runtime.invoke/exported? probe :enable_bl_reader 0))
+      (is (ec.lang.functions/exported? probe :read_string 1))
+      (is (ec.lang.functions/exported? probe :read_all 1))
+      (is (ec.lang.functions/exported? probe :read_one 1))
+      (is (ec.lang.functions/exported? probe :enable_bl_reader 0))
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
       (is (= (list :value (list (tuple :symbol "foo")))
              (answer probe :read_all (list "foo"))))
       (is (= (list :value 42) (answer probe :read_one (list "42"))))
-      (is (= 2 (count (ec.runtime.invoke/apply probe :read_all (list "(one) (two)")))))
-      (is (= :bl (ec.runtime.invoke/apply probe :enable_bl_reader (list))))
+      (is (= 2 (count (ec.lang.functions/apply probe :read_all (list "(one) (two)")))))
+      (is (= :bl (ec.lang.functions/apply probe :enable_bl_reader (list))))
       ; THE DIFF. One question list, two modules, equal answers.
       (let [qs (queries)]
         (is (= (answers live qs) (answers probe qs))))
@@ -181,7 +181,7 @@
                   (list (t2 :module live) (t2 :output_dir dir) (t2 :load? false)))]
         (is (= live (elem res 0)))
         (is (File/exists? (elem res 1)))
-        (is (= 42 (ec.runtime.invoke/apply live :read_one (list "42")))
+        (is (= 42 (ec.lang.functions/apply live :read_one (list "42")))
             "the live module was never substituted mid-flight"))
       (File/rm_rf! dir))))
 
@@ -241,32 +241,32 @@
       ; guard is the ONLY class the facade claims beyond a diagnostic, so a
       ; plain error keeps its own type.
       (is (= :Elixir.ArithmeticError
-             (:__struct__ (try (ec.runtime.invoke/apply probe :mapping_atom_limit
-                                              (list (fn [] (ec.core.condition/error :badarith))))
+             (:__struct__ (try (ec.lang.functions/apply probe :mapping_atom_limit
+                                              (list (fn [] (ec.lang.conditions/error :badarith))))
                                nil
                                (catch e e)))))
       (is (= :Elixir.ArgumentError
-             (:__struct__ (try (ec.runtime.invoke/apply probe :mapping_atom_limit
-                                              (list (fn [] (ec.core.condition/error (Elixir.ArgumentError/exception "nope")))))
+             (:__struct__ (try (ec.lang.functions/apply probe :mapping_atom_limit
+                                              (list (fn [] (ec.lang.conditions/error (Elixir.ArgumentError/exception "nope")))))
                                nil
                                (catch e e)))))
       ; a `:diag` map whose `:msg` is NOT a binary is not a reader diagnostic
       ; (the guard is `is_binary(msg)`), so it stays an ErlangError.
       (is (= :Elixir.ErlangError
-             (:__struct__ (try (ec.runtime.invoke/apply probe :mapping_atom_limit
-                                              (list (fn [] (ec.core.condition/error (maps/put :diag true (maps/new))))))
+             (:__struct__ (try (ec.lang.functions/apply probe :mapping_atom_limit
+                                              (list (fn [] (ec.lang.conditions/error (maps/put :diag true (maps/new))))))
                                nil
                                (catch e e)))))
       ; the thunk's VALUE is returned untouched on the happy path.
-      (is (= :fine (ec.runtime.invoke/apply probe :mapping_atom_limit (list (fn [] :fine)))))
+      (is (= :fine (ec.lang.functions/apply probe :mapping_atom_limit (list (fn [] :fine)))))
 
       ; THE LEGACY MARKER: `:bl_diag` is the spelling the marker carried before
       ; the vocabulary landed as `diag.bl` (`:diag`). The live reader no longer
       ; emits it, so the clause is pinned by calling the pinned
       ; `mapping_atom_limit/1` directly — it must render as SyntaxError, exactly
       ; as `:diag` does.
-      (let [a (try (ec.runtime.invoke/apply probe :mapping_atom_limit
-                                 (list (fn [] (ec.core.condition/error
+      (let [a (try (ec.lang.functions/apply probe :mapping_atom_limit
+                                 (list (fn [] (ec.lang.conditions/error
                                                 (maps/put :bl_diag true
                                                           (maps/put :msg "legacy" (maps/new)))))))
                    nil
@@ -287,7 +287,7 @@
     (let [dir (tmp-dir)
           out (str dir "/prod")
           beam (Path/join out "Elixir.BeamLisp.Reader.beam")
-          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-path (ec.lang.functions/apply :code :which (list live))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))]
       (is (not= :non_existing orig-path) "precondition: the live beam is a readable file")
       (BeamLisp.AOT/compile_host_file (reader-source)
@@ -295,27 +295,27 @@
       (try
         (drop! live)
         (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
-        (is (not (ec.runtime.invoke/exported? live :__info__ 1))
+        (is (not (ec.lang.functions/exported? live :__info__ 1))
             "the pinned beam is functions-only; the language never calls __info__/1")
         (is (= (list (tuple :symbol "foo"))
-               (ec.runtime.invoke/apply live :read_all (list "foo"))))
-        (is (= 42 (ec.runtime.invoke/apply live :read_one (list "42"))))
-        (is (= 2 (count (ec.runtime.invoke/apply live :read_string (list "(one) (two)" "f.bl")))))
+               (ec.lang.functions/apply live :read_all (list "foo"))))
+        (is (= 42 (ec.lang.functions/apply live :read_one (list "42"))))
+        (is (= 2 (count (ec.lang.functions/apply live :read_string (list "(one) (two)" "f.bl")))))
         ; a diagnostic renders as SyntaxError, carrying the message verbatim.
-        (let [a (try (ec.runtime.invoke/apply live :read_string (list "(" "f.bl")) nil (catch e e))]
+        (let [a (try (ec.lang.functions/apply live :read_string (list "(" "f.bl")) nil (catch e e))]
           (is (= :Elixir.BeamLisp.Reader.SyntaxError (:__struct__ a)))
           (is (includes? (ex-message a) "unterminated collection")))
         ; the atom guard maps to its own type at this atom too.
         (let [a (with-tight-guard
-                  (fn [] (try (ec.runtime.invoke/apply live :read_all (list "reader-prod-sym")) nil (catch e e))))]
+                  (fn [] (try (ec.lang.functions/apply live :read_all (list "reader-prod-sym")) nil (catch e e))))]
           (is (= :Elixir.BeamLisp.Reader.AtomLimitError (:__struct__ a))))
-        (is (= :bl (ec.runtime.invoke/apply live :enable_bl_reader (list))))
+        (is (= :bl (ec.lang.functions/apply live :enable_bl_reader (list))))
         (finally
           (drop! live)
           (code/load_binary live orig-path orig-bin)))
       ; RESTORED: the live beam owns the atom and answers again.
-      (is (= orig-path (ec.runtime.invoke/apply :code :which (list live))))
-      (is (= 42 (ec.runtime.invoke/apply live :read_one (list "42"))))
+      (is (= orig-path (ec.lang.functions/apply :code :which (list live))))
+      (is (= 42 (ec.lang.functions/apply live :read_one (list "42"))))
       (File/rm_rf! dir))))
 
 ; ── the COLD CHILD: a fresh VM resolving the pinned beam ─────────────────

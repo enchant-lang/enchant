@@ -68,13 +68,13 @@
   (try
    (File/write! file "(ns rt) (defn invoke [f args] '(defn explicit [] 99)) (defmacro make-implicit [] ((fn [] '(defn implicit [] 42)))) (defmacro make-explicit [] (BeamLisp.Ns.Rt/invoke (fn [] '(defn ignored [] 0)) ())) (make-implicit) (make-explicit)")
    (let [workspace (BeamLisp.AOT/open_workspace {:version 1 :sources (list {:namespace 'rt :file file})} {})
-         module :Elixir.BeamLisp.Ns.Rt before (ec.runtime.invoke/apply module :module_info (list :md5))]
+         module :Elixir.BeamLisp.Ns.Rt before (ec.lang.functions/apply module :module_info (list :md5))]
     (try
      (let [prepared (BeamLisp.AOT/prepare_unit workspace 'rt)
            definitions (:definitions (first (:plans prepared)))
            body (fn [name] (:body (elem (first (get definitions name)) 3)))]
       (is (= 42 (:val (body "implicit"))))
       (is (= 99 (:val (body "explicit"))))
-      (is (= before (ec.runtime.invoke/apply module :module_info (list :md5)))))
+      (is (= before (ec.lang.functions/apply module :module_info (list :md5)))))
      (finally (BeamLisp.AOT/close_workspace! workspace))))
    (finally (File/rm_rf! directory)))))

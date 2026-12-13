@@ -59,7 +59,7 @@
   (is (= :reader-dispatch (:kind (closed/check source))))))
 
 (defn- existing-token [name]
- (try (ec.data.convert/string-to-existing-atom name :utf8) (catch _ :missing)))
+ (try (ec.data.codec/string-to-existing-atom name :utf8) (catch _ :missing)))
 
 (deftest metadata-cannot-intern-untrusted-keywords-before-preflight
  (let [prefix (str "closed-metadata-boundary-" (ec.runtime.system/unique-id (list :positive)))

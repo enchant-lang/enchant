@@ -4,7 +4,7 @@
 (defn- same? [left right] (= (identity/body-identity left) (identity/body-identity right)))
 (defn- closure [capture] (a/fnn (list (a/clause (list) nil (a/var capture)))))
 (defn- native-capture [node]
- (let [module (ec.data.convert/string-to-atom (str "Elixir.LexicalIdentityControl" (ec.runtime.system/unique-id (list :positive))))
+ (let [module (ec.data.codec/string-to-atom (str "Elixir.LexicalIdentityControl" (ec.runtime.system/unique-id (list :positive))))
        program (a/lett "left" (a/lit 42) (a/lett "right" (a/lit 99)
                   (a/invoke node (a/empty-list-node))))]
   (try (lower/eval-anf module program)

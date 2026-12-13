@@ -7,9 +7,9 @@
 
 (def CACHE-PREFIX (l/bytes [0 98]))
 (defn- descriptor! [value]
- (when-not (and (ec.core.type/map? value)
-                (ec.core.type/binary? (:sha value)) (= 32 (ec.str/byte-size (:sha value)))
-                (ec.core.type/integer? (:size value)) (<= 0 (:size value))
+ (when-not (and (ec.lang.types/map? value)
+                (ec.lang.types/binary? (:sha value)) (= 32 (ec.str/byte-size (:sha value)))
+                (ec.lang.types/integer? (:size value)) (<= 0 (:size value))
                 (or (nil? (:media-type value)) (string? (:media-type value)))
                 (not (contains? value :body)))
   (l/refuse! :offline-invalid-file-descriptor))
@@ -20,7 +20,7 @@
  (let [hex (file/sha-hex (:sha value)) key (ec.data.bytes/from-iolist (list CACHE-PREFIX (:sha value)))
        cached (fj/raw-get scratch key)]
   (if cached
-   (do (when-not (ec.core.compare/= (l/checked-slot cached) (:size value))
+   (do (when-not (ec.lang.compare/= (l/checked-slot cached) (:size value))
         (l/refuse! :offline-blob-size-mismatch)) false)
    (let [tier (manifest/directory root (:path binding))
          parent (fs/child! (fs/child! tier (String/slice hex 0 2)) (String/slice hex 2 2))
@@ -42,7 +42,7 @@
       (recur pending (conj out (descriptor! value)))
      (or (sequential? value) (set? value))
       (recur (reduce #(conj %1 [%2 false]) pending value) out)
-     (and (ec.core.type/map? value) (not (maps/is_key :__struct__ value)))
+     (and (ec.lang.types/map? value) (not (maps/is_key :__struct__ value)))
       (recur (reduce (fn [p [k v]] (conj (conj p [k false]) [v false])) pending value) out)
      :else (recur pending out))))))
 

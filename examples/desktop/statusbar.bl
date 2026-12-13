@@ -17,16 +17,16 @@
 ; exactly as from a window.
 
 (ns example.desktop.statusbar
-  (:require [ui.desktop :as d]
-            [ui.box :as b]
-            [ui.token :as t]))
+  (:require [ui.render.desktop.webview :as d]
+            [ui.layout :as b]
+            [ui.design.tokens :as t]))
 
 ;; ── the read-model: the VM's vital signs, as a plain map ──────────────
 ;;
 ;; A passive read of the runtime — nothing is disturbed. `erlang/memory` and
 ;; `erlang/system_info` are the BEAM describing itself.
 
-(defn- mb [bytes] (/ (ec.core.number/round (/ bytes 104857.6)) 10.0)) ; bytes → MB, 1dp
+(defn- mb [bytes] (/ (ec.lang.numbers/round (/ bytes 104857.6)) 10.0)) ; bytes → MB, 1dp
 
 (defn- vitals []
   (let [hms (parse-now)
@@ -43,14 +43,14 @@
 (defn- pad2 [n] (let [s (str n)] (if (= (count s) 1) (str "0" s) s)))
 (defn- get-mem [mem k]
   ;; erlang/memory returns a proplist (list of {k,v} tuples)
-  (let [pair (first (filter (fn [t] (= (ec.core.tuple/element-at-1 1 t) k)) mem))]
-    (if pair (ec.core.tuple/element-at-1 2 pair) 0)))
+  (let [pair (first (filter (fn [t] (= (ec.lang.collections.tuple/element-at-1 1 t) k)) mem))]
+    (if pair (ec.lang.collections.tuple/element-at-1 2 pair) 0)))
 (defn- parse-now []
-  (let [t (ec.core.time/local-now)               ; {{Y Mo D} {H Mi S}}
-        hms (ec.core.tuple/element-at-1 2 t)]
-    {:hour (ec.core.tuple/element-at-1 1 hms)
-     :minute (ec.core.tuple/element-at-1 2 hms)
-     :second (ec.core.tuple/element-at-1 3 hms)}))
+  (let [t (ec.lang.time/local-now)               ; {{Y Mo D} {H Mi S}}
+        hms (ec.lang.collections.tuple/element-at-1 2 t)]
+    {:hour (ec.lang.collections.tuple/element-at-1 1 hms)
+     :minute (ec.lang.collections.tuple/element-at-1 2 hms)
+     :second (ec.lang.collections.tuple/element-at-1 3 hms)}))
 
 ;; ── the view: vitals → a loom row of GLASS blocks ─────────────────────
 ;;

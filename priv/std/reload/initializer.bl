@@ -102,7 +102,7 @@
            (cond
             (map? value) (walk value locals active depth)
             (vector? value) (mapv #(parts % locals active depth) value)
-            (ec.core.type/list? value) (to-list (mapv #(parts % locals active depth) value))
+            (ec.lang.types/list? value) (to-list (mapv #(parts % locals active depth) value))
             :else value))
           (walk [n locals active depth]
            (spend! depth)

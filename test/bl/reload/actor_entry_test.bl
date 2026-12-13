@@ -52,9 +52,9 @@
      {:application-id "actor-entry" :entrypoint "actor.creator/start-owner"
       :fixed-runtime true
       :native-modules #{"erlang" (String/replace_prefix
-                                  (Atom/to_string (elem (ec.runtime.invoke/function-info (notify-parent (ec.runtime.process/self)) :module) 1)) "Elixir." "")
+                                  (Atom/to_string (elem (ec.lang.functions/function-info (notify-parent (ec.runtime.process/self)) :module) 1)) "Elixir." "")
                         (String/replace_prefix
-                          (Atom/to_string (elem (ec.runtime.invoke/function-info (source-domain-probe) :module) 1)) "Elixir." "")}})))))
+                          (Atom/to_string (elem (ec.lang.functions/function-info (source-domain-probe) :module) 1)) "Elixir." "")}})))))
 (defn- observed? [g root connection]
  (generation/with! g
   #(boolean (some (fn [row] (= (:lifetime connection) (:lifetime row)))

@@ -5,7 +5,7 @@
 
 (deftest all-three-node-graphs-preserve-closure-and-single-discovery
  (doseq [bits (range 512)]
-  (let [edges (fn [n] (vec (filter (fn [m] (not= 0 (ec.core.number/bit-and bits (ec.core.number/shift-left 1 (+ (* n 3) m)))) ) (range 3))))
+  (let [edges (fn [n] (vec (filter (fn [m] (not= 0 (ec.lang.numbers/bit-and bits (ec.lang.numbers/shift-left 1 (+ (* n 3) m)))) ) (range 3))))
         calls (atom {})
         seen (loading/discover [0 1 0] (fn [n] (swap! calls update n (fn [v] (inc (or v 0)))) (edges n)))
         expected (into (set (graph/closure 0 edges)) (graph/closure 1 edges))]

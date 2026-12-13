@@ -1,5 +1,5 @@
 (ns ec.api.access-test
-  (:require [ec.api.access :as a] [ec.api.demo :as demo]
+  (:require [ec.io.api.access :as a] [enchant.broker.demo :as demo]
             [datom :as d] [connector.observation :as obs]
             [veritas :as v] [veritas.model :as vm]))
 

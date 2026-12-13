@@ -34,7 +34,7 @@
             [live.app :as app]
             [live.diff :as diff]
             [live.hiccup :as lh]
-            [ui.token :as t]))
+            [ui.design.tokens :as t]))
 
 ;; the differ's round-trip contract is exercised per scrub below; op KIND
 ;; safety is asserted by `unsafe` (moves/positional) + `svg-born` (render hole)

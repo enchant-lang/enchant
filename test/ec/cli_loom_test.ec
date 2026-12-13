@@ -1,8 +1,8 @@
-;; Tests for Loom TUI renderer (`ec.surface.targets/render-tui`) and `ec.dev.cli`.
+;; Tests for Loom TUI renderer (`ui.render.engine.surface.targets/render-tui`) and `ec.dev.tools.cli`.
 (ns cli-loom-test
   (:require [clojure.string :as str]
-            [ec.surface.targets :as tui]
-            [ec.dev.cli :as cli]))
+            [ui.render.engine.surface.targets :as tui]
+            [ec.dev.tools.cli :as cli]))
 
 (defn assert-eq [label expected actual]
   (when (not= expected actual)
@@ -64,11 +64,11 @@
   (assert-true "bad cmd fails" (not (:ok bad)))
   (assert-true "bad cmd suggests check" (str/includes? (:error bad) "did you mean: ec check")))
 
-;; 6. JSON schema round-trip via native ec.data.json/decode
+;; 6. JSON schema round-trip via native ec.data.codec.json/decode
 (let [root-j (cli/render-help-json "ec" "0.1.0" nil)
       ask-j  (cli/render-help-json "ec" "0.1.0" "ask")
-      root-m (ec.data.json/decode (:text root-j))
-      ask-m  (ec.data.json/decode (:text ask-j))]
+      root-m (ec.data.codec.json/decode (:text root-j))
+      ask-m  (ec.data.codec.json/decode (:text ask-j))]
   (assert-true "root json ok" (:ok root-j))
   (assert-eq "schema version" 1 (get root-m "schema_version"))
   (assert-eq "command count in json" (count cli/commands) (count (get root-m "commands")))

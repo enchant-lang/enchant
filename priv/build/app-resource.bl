@@ -46,7 +46,7 @@
    already atoms. Coercing the second as a binary fails with 'not a binary' and
    names neither the list nor the package."
   [s]
-  (if (ec.core.type/binary? s) (ec.data.convert/string-to-atom s :utf8) s))
+  (if (ec.lang.types/binary? s) (ec.data.codec/string-to-atom s :utf8) s))
 
 (defn erl-list
   "An Erlang LIST from a collection.
@@ -70,10 +70,10 @@
   [mod]
   (if (nil? mod)
     nil
-    (let [m (if (ec.core.type/tuple? mod) (ec.core.tuple/element-at-1 1 mod) mod)
-          args (if (ec.core.type/tuple? mod) (ec.core.tuple/element-at-1 2 mod) (list))]
-      (ec.core.tuple/from-list
-        (list :mod (ec.core.tuple/from-list (list (atom-of m) args)))))))
+    (let [m (if (ec.lang.types/tuple? mod) (ec.lang.collections.tuple/element-at-1 1 mod) mod)
+          args (if (ec.lang.types/tuple? mod) (ec.lang.collections.tuple/element-at-1 2 mod) (list))]
+      (ec.lang.collections.tuple/from-list
+        (list :mod (ec.lang.collections.tuple/from-list (list (atom-of m) args)))))))
 
 (defn term
   "The `{application, Name, Props}` term, built in ERLANG terms so `io_lib` can
@@ -84,10 +84,10 @@
    holds it as a binary, and the two are not the same term."
   ([name vsn mods apps mod] (term name vsn mods apps mod (list)))
   ([name vsn mods apps mod environment]
-  (let [props (list (ec.core.tuple/from-list (list :description (list)))
-                    (ec.core.tuple/from-list (list :vsn (ec.data.bytes/to-list vsn)))
-                    (ec.core.tuple/from-list (list :modules (erl-list (map atom-of (erl-list mods)))))
-                    (ec.core.tuple/from-list (list :registered (list)))
+  (let [props (list (ec.lang.collections.tuple/from-list (list :description (list)))
+                    (ec.lang.collections.tuple/from-list (list :vsn (ec.data.bytes/to-list vsn)))
+                    (ec.lang.collections.tuple/from-list (list :modules (erl-list (map atom-of (erl-list mods)))))
+                    (ec.lang.collections.tuple/from-list (list :registered (list)))
                     ; DISTINCT after `atom-of`: a caller composes this list as
                     ; `kernel stdlib [elixir] ++ declared`, and an Erlang
                     ; package's `.app.src` ALREADY names `[kernel, stdlib]` in
@@ -98,13 +98,13 @@
                     ; level (not the mixed string/atom input) is the one place
                     ; that guarantees no `.app` this writer emits can carry a
                     ; duplicate application, whatever the caller passes.
-                    (ec.core.tuple/from-list (list :applications (erl-list (distinct (map atom-of (erl-list apps)))))))
+                    (ec.lang.collections.tuple/from-list (list :applications (erl-list (distinct (map atom-of (erl-list apps)))))))
         extra (mod-prop mod)
         props (if (nil? extra)
                 props
-                (ec.runtime.invoke/apply :lists :append (list props (list extra))))]
-    (ec.core.tuple/from-list (list :application (atom-of name)
-      (ec.core.seq/append props (list (tuple :env (erl-list (or environment (list)))))))))))
+                (ec.lang.functions/apply :lists :append (list props (list extra))))]
+    (ec.lang.collections.tuple/from-list (list :application (atom-of name)
+      (ec.lang.collections.seq/append props (list (tuple :env (erl-list (or environment (list)))))))))))
 
 (defn write!
   "Write one `.app` at `path` and CONSULT IT BACK. A term file nobody can read
@@ -114,12 +114,12 @@
   ([path name vsn mods apps mod environment]
   (File/mkdir_p! (Path/dirname path))
   (let [text (ec.data.bytes/from-iolist
-               (ec.runtime.invoke/apply :io_lib :format (list "~p.~n" (list (term name vsn mods apps mod environment)))))
+               (ec.lang.functions/apply :io_lib :format (list "~p.~n" (list (term name vsn mods apps mod environment)))))
         temp (str path ".tmp-" (ec.runtime.system/unique-id (list :positive :monotonic)))]
     (try
       (File/write! temp text (list :exclusive))
-      (let [r (ec.runtime.invoke/apply :file :consult (list (ec.data.bytes/to-list temp)))]
-        (if (= :ok (ec.core.tuple/element-at-1 1 r))
+      (let [r (ec.lang.functions/apply :file :consult (list (ec.data.bytes/to-list temp)))]
+        (if (= :ok (ec.lang.collections.tuple/element-at-1 1 r))
           (do (File/rename! temp path) {:ok? true :path path})
           {:ok? false :why (str "the .app just written will not read: " (pr-str r))}))
       (finally (File/rm temp))))))
@@ -159,7 +159,7 @@
           ; start spec with `{:badstartspec, {~c"Elixir.BeamLisp.Application",
           ; []}}`. Measured on the first version of this function.
           args (if (pos? (count start)) (erl-list (last start)) (list))]
-      (ec.core.tuple/from-list (list (atom-of (str "Elixir." (:name m))) args)))
+      (ec.lang.collections.tuple/from-list (list (atom-of (str "Elixir." (:name m))) args)))
     m))
 
 (defn of-project

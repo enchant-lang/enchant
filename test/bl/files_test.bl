@@ -66,8 +66,8 @@
                                      :file/parent (e c (if (= lvl 1) "L0" (str "L" (- lvl 1) "-" (rem i 50))))})
                             (range 0 500)))))
         r (e c "L0")
-        timed (fn [f] (let [t0 (ec.core.time/monotonic-time :millisecond) n (count (f))]
-                        [n (- (ec.core.time/monotonic-time :millisecond) t0)]))
+        timed (fn [f] (let [t0 (ec.lang.time/monotonic-time :millisecond) n (count (f))]
+                        [n (- (ec.lang.time/monotonic-time :millisecond) t0)]))
         [n ms] (timed (fn [] (datom/q '[:find ?f :in $ ?r :where [?f :~file/under ?r]] (datom/db c) r)))
         [_ fix] (timed (fn [] (datom/q '[:find ?f :in $ % ?r :where (under ?f ?r)] (datom/db c) files/under-rules r)))]
     (println (str "  :~file/under :fb over 5 000 nodes, depth 10: " n " rows in " ms

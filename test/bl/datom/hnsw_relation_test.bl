@@ -109,7 +109,7 @@
           st (rels/index-state db2 :h/vec nil)
           stats (v/hnsw-stats (get st :index))]
       (is (= 38 (count (get st :live))) "retracted docs leave the live map")
-      (is (= 2 (ec.core.tuple/element-at-1 2 stats)) "and become tombstones in the graph")
+      (is (= 2 (ec.lang.collections.tuple/element-at-1 2 stats)) "and become tombstones in the graph")
       (is (= 1 (get st :builds)) "still no rebuild below the ratio"))))
 
 ;; ── 4. re-embed: the old vector is orphaned, the new one serves ─────
@@ -127,7 +127,7 @@
           st (rels/index-state db1 :h/vec nil)
           stats (v/hnsw-stats (get st :index))]
       (is (= 20 (count (get st :live))) "still 20 live entities")
-      (is (= 1 (ec.core.tuple/element-at-1 2 stats)) "the old point is a tombstone")
+      (is (= 1 (ec.lang.collections.tuple/element-at-1 2 stats)) "the old point is a tombstone")
       (is (= new-vec (get (get st :live) 1)) "the live map holds the new vector"))))
 
 ;; ── 5. rebuild trigger: crossing the tombstone ratio rebuilds ───────
@@ -144,7 +144,7 @@
           st (rels/index-state db1 :h/vec nil)
           stats (v/hnsw-stats (get st :index))]
       (is (= 2 (get st :builds)) "the ratio trigger rebuilt the index")
-      (is (= 0 (ec.core.tuple/element-at-1 2 stats)) "tombstones are gone after rebuild")
+      (is (= 0 (ec.lang.collections.tuple/element-at-1 2 stats)) "tombstones are gone after rebuild")
       (is (= 14 (count (get st :live))) "only the surviving docs are indexed"))))
 
 ;; ── 6. as-of: past bases bypass the index and stay bit-exact ────────

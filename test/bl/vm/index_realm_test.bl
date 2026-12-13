@@ -14,7 +14,7 @@
 
 (defn- tmp-root [tag]
   (str (str (or (System/get_env "TMPDIR") (str (System/user_home!) "/tmp")) "/bl-realm-") tag "-"
-       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
+       (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
 
 (defn- wait-until [f n]
   "Poll `f` until it answers truthy, or give up after `n` tries. A fixed sleep
@@ -25,7 +25,7 @@
       (cond
         v v
         (>= i n) false
-        :else (do (ec.runtime.invoke/apply :timer :sleep (list 25)) (recur (inc i)))))))
+        :else (do (ec.lang.functions/apply :timer :sleep (list 25)) (recur (inc i)))))))
 
 (deftest two-roots-own-two-indexes
   (testing "each root gets its own owner and its own progress row"
@@ -105,7 +105,7 @@
       (index/start-for a "realm-a@test" {:build false})
       (index/progress! a {:phase :building :done 4 :total 9 :file "a.bl"})
       (is (= :building (:phase (index/progress a))))
-      (ec.runtime.invoke/apply :ec.runtime.process :exit (list (index/owner-pid a) :kill))
+      (ec.lang.functions/apply :ec.runtime.process :exit (list (index/owner-pid a) :kill))
       (is (wait-until (fn [] (= :cold (:phase (index/progress a)))) 200)
           "the progress row is cleared when the owner dies")
       (is (wait-until (fn [] (nil? (index/owner-pid a))) 200)

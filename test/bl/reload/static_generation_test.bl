@@ -23,7 +23,7 @@
  (let [graph (generation/prepare!
               (opts "(defn run [] (erlang/apply :erlang :list_to_tuple (list (list (do (SourceEffectObserverFixture/put :static-order [1]) 1) (do (SourceEffectObserverFixture/put :static-order (conj (SourceEffectObserverFixture/get :static-order) 2)) 2)))))" #{"erlang" "SourceEffectObserverFixture"}))]
   (try
-   (is (= {:tuple [1 2]} {:tuple (vec (ec.core.tuple/to-list (generation/invoke! graph "static.integration/run" [])))}))
+   (is (= {:tuple [1 2]} {:tuple (vec (ec.lang.collections.tuple/to-list (generation/invoke! graph "static.integration/run" [])))}))
    (is (= [1 2] (SourceEffectObserverFixture/get :static-order)))
    (finally (SourceEffectObserverFixture/delete :static-order) (generation/retire! graph)))))
 

@@ -11,8 +11,8 @@
   compiler separately proves the exact first-order predicate body without run."
  [predicate values]
  (data/check! values {:max-nodes 32768 :max-depth 64 :max-bytes 1048576})
- (when-not (or (nil? values) (ec.core.type/list? values)
-               (and (ec.core.type/map? values) (= :Elixir.BeamLisp.Vector (maps/get :__struct__ values nil))))
+ (when-not (or (nil? values) (ec.lang.types/list? values)
+               (and (ec.lang.types/map? values) (= :Elixir.BeamLisp.Vector (maps/get :__struct__ values nil))))
   (throw (ex-info "Finite reconciliation predicate source required"
            {:kind :unproved-reconcile-recipe :reason :non-finite-predicate-source})))
  (every? predicate values))
@@ -23,11 +23,11 @@
   only when the actual residual control flow reaches this exact sealed leaf.
   This is a value operation, never a Conn/G/SDK custody or writer grant."
  [snapshot id]
- (when-not (and (ec.core.type/map? snapshot) (not (maps/is_key :__struct__ snapshot)) (keyword? id))
+ (when-not (and (ec.lang.types/map? snapshot) (not (maps/is_key :__struct__ snapshot)) (keyword? id))
   (throw (ex-info "Raw reconciliation snapshot required"
            {:kind :unproved-reconcile-recipe :reason :unsealed-snapshot-operand})))
  (let [entry (maps/get id snapshot nil)]
-  (when-not (and (ec.core.type/map? entry) (not (maps/is_key :__struct__ entry)))
+  (when-not (and (ec.lang.types/map? entry) (not (maps/is_key :__struct__ entry)))
    (throw (ex-info "Sealed reconciliation operand required"
             {:kind :unproved-reconcile-recipe :reason :unsealed-snapshot-operand})))
   (case (maps/get :state entry nil)

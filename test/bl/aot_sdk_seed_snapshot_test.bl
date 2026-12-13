@@ -3,7 +3,7 @@
 (defn- native-error [action]
  (try (action) nil
   (catch error
-   (if (and (ec.core.type/map? error) (maps/is_key :original error))
+   (if (and (ec.lang.types/map? error) (maps/is_key :original error))
     (maps/get :original error) error))))
 
 (deftest actual-native-import-walk-parses-one-bootstrap-snapshot-and-rechecks-it
@@ -22,7 +22,7 @@
     (is (= (get seeds root) (get actual root)))
     (is (= (tuple :call_count 2) observed))
     (is (every? (fn [[module row]]
-                  (or (= (:md5 row) (ec.runtime.invoke/apply module :module_info (list :md5)))
+                  (or (= (:md5 row) (ec.lang.functions/apply module :module_info (list :md5)))
                       (and (= :mutable-forwarder (:role row))
                            (BeamLisp.Env/sdk_forwarder_current? module (:forwarder-routes row))))) actual))
     (is (= before (ets/lookup :beam_lisp_vars :bl_sdk_runtime_lease))))
@@ -48,7 +48,7 @@
        corrupted (assoc-in manifest ["modules" "Elixir.BeamLisp.Env.beam"]
                     "0000000000000000000000000000000000000000000000000000000000000000")]
   (is (= valid (BeamLisp.AOT/seed_dependency_from_manifest! root manifest)))
-  (is (= (ec.runtime.invoke/apply root :module_info (list :md5)) (:md5 valid)))
+  (is (= (ec.lang.functions/apply root :module_info (list :md5)) (:md5 valid)))
   (is (= :sdk_bootstrap_artifact_changed
          (native-error #(BeamLisp.AOT/seed_dependency_from_manifest! root corrupted))))
   (is (= nil (BeamLisp.AOT/seed_dependency_from_manifest! :lists manifest)))

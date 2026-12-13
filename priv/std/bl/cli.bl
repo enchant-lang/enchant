@@ -35,7 +35,7 @@
   "An integer from a flag value, or nil when the value is not one."
   [s]
   (let [r (Integer/parse s)]
-    (if (and (tuple? r) (= "" (ec.core.tuple/element-at-1 2 r))) (ec.core.tuple/element-at-1 1 r) nil)))
+    (if (and (tuple? r) (= "" (ec.lang.collections.tuple/element-at-1 2 r))) (ec.lang.collections.tuple/element-at-1 1 r) nil)))
 
 (def VALUED-FLAGS
   "The flags that take the NEXT token as their value. One list: the launcher keeps
@@ -1066,7 +1066,7 @@
 (def ^:private PROJECT-MEMO-LIMIT 64)
 
 (defn- read-bytes [path]
-  (let [r (ec.runtime.invoke/apply :file :read_file (list path))]
+  (let [r (ec.lang.functions/apply :file :read_file (list path))]
     (when (= :ok (elem r 0)) (elem r 1))))
 
 (defn project-of
@@ -1081,7 +1081,7 @@
         bytes (when path (read-bytes path))]
     (if (nil? bytes)
       (env/project cwd)
-      (let [memo (ec.runtime.invoke/apply :persistent_term :get (list PROJECT-MEMO {}))
+      (let [memo (ec.lang.functions/apply :persistent_term :get (list PROJECT-MEMO {}))
             hit (get memo path)]
         (if (and (some? hit) (= bytes (first hit)))
           (second hit)
@@ -1089,7 +1089,7 @@
             ;; remember only a literal file, and only the bytes the value was
             ;; read from: a write between the two reads is simply not remembered
             (when (and (not= :dynamic (env/literal path)) (= bytes (read-bytes path)))
-              (ec.runtime.invoke/apply :persistent_term :put
+              (ec.lang.functions/apply :persistent_term :put
                 (list PROJECT-MEMO (assoc (if (>= (count memo) PROJECT-MEMO-LIMIT) {} memo)
                                           path [bytes p]))))
             p))))))
@@ -1110,7 +1110,7 @@
     ;; preserves raw API behavior and lets an older floor run the seed command.
     ;; An explicit client overlay, even empty, always remains command-scoped.
     (when (or (not= :undefined (ec.runtime.process/pdict-get osenv/PDICT-KEY)) (seq (:env p)))
-      (when-not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :os_get_env 1)
+      (when-not (ec.lang.functions/exported? :Elixir.BeamLisp.Env :os_get_env 1)
         (throw (ex-info "command environment host is unavailable; regenerate the seed"
                         {:reason :command-environment-host-unavailable})))
       (ec.runtime.process/pdict-put osenv/PDICT-KEY (merge (osenv/overlay) (osenv/validate (:env p)))))

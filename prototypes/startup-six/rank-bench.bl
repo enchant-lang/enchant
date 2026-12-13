@@ -18,17 +18,17 @@
    (d/q Q (d/db c) 7)
    (let [database (d/db c) p (plan/descriptor Q (db/schema-of database) [7] ['?at :asc])
          id (conn/ensure-query-rank! c p)
-         before (writer-reductions c) start (ec.core.time/monotonic-time :microsecond)]
+         before (writer-reductions c) start (ec.lang.time/monotonic-time :microsecond)]
     (loop [steps 0 max-us 0]
      (when (> steps 500) (throw :rank-bench-timeout))
-     (let [t (ec.core.time/monotonic-time :microsecond)
+     (let [t (ec.lang.time/monotonic-time :microsecond)
            h (conn/advance-query-rank! c id)
-           max-us (max max-us (- (ec.core.time/monotonic-time :microsecond) t))]
+           max-us (max max-us (- (ec.lang.time/monotonic-time :microsecond) t))]
       (if (= :building (:status h)) (recur (inc steps) max-us)
        (do
         (when (not= :complete (:status h)) (throw {:header h}))
         {:steps (inc steps) :members (:members h)
-         :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+         :elapsed-us (- (ec.lang.time/monotonic-time :microsecond) start)
          :writer-reductions (- (writer-reductions c) before)
          :max-step-us max-us
          :deep-page-count (count (:rows (rank/read-page (d/db c) id p 950 50)))})))))

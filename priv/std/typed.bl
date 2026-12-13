@@ -277,9 +277,9 @@
   ; erlang/get's miss is the atom :undefined, not nil — some? alone would
   ; accept it and (:warnings :undefined) is nil (measured: swap! on nil).
   (let [s (ec.runtime.process/pdict-get state-key)]
-    (if (or (nil? s) (ec.core.compare/= s :undefined))
+    (if (or (nil? s) (ec.lang.compare/= s :undefined))
       (let [a (ec.runtime.process/pdict-get ambient-key)]
-        (if (or (nil? a) (ec.core.compare/= a :undefined))
+        (if (or (nil? a) (ec.lang.compare/= a :undefined))
           (let [fresh (fresh-state)]
             (ec.runtime.process/pdict-put ambient-key fresh)
             fresh)
@@ -292,7 +292,7 @@
    diagnostic reaches the wire instead of vanishing (or crashing didOpen)."
   []
   (let [a (ec.runtime.process/pdict-get ambient-key)]
-    (if (or (nil? a) (ec.core.compare/= a :undefined))
+    (if (or (nil? a) (ec.lang.compare/= a :undefined))
       []
       (deref (:warnings a)))))
 
@@ -367,7 +367,7 @@
   "A contextual ANF reference is keyed by its selected binding and phase.
    Its printed spelling never borrows a legacy name-based fact."
   [n]
-  (when (ec.core.type/map? n) (get-in n [:ann :binding-reference :id])))
+  (when (ec.lang.types/map? n) (get-in n [:ann :binding-reference :id])))
 
 (defn sym-type [env n]
   (get env (or (binding-key n) (node-name n)) any))
@@ -693,7 +693,7 @@
       (= tag :meta)
         (let [pos (node-pos node)
               ty  (walk sigs (assoc env :__pos pos)
-                        (second (ec.core.tuple/to-list node)))]
+                        (second (ec.lang.collections.tuple/to-list node)))]
           (record! pos ty)
           ty)
 
@@ -710,7 +710,7 @@
             #{:set})
 
       (= tag :map)
-        (do (doall (map (fn [p] (walk sigs env (second (ec.core.tuple/to-list p))))
+        (do (doall (map (fn [p] (walk sigs env (second (ec.lang.collections.tuple/to-list p))))
                         (node-items node)))
             #{:map})
 
@@ -803,8 +803,8 @@
       (= tg :map)
         (reduce
           (fn [e pair]
-            (let [k (node-form (first (ec.core.tuple/to-list pair)))
-                  v (second (ec.core.tuple/to-list pair))]
+            (let [k (node-form (first (ec.lang.collections.tuple/to-list pair)))
+                  v (second (ec.lang.collections.tuple/to-list pair))]
               (if (and (= :keyword (node-tag k))
                        (contains? #{"keys" "as" "or"} (node-name k)))
                 (cond
@@ -1000,7 +1000,7 @@
       (map
         (fn [form]
           (let [f (if (= :meta (node-tag form))
-                    (second (ec.core.tuple/to-list form))
+                    (second (ec.lang.collections.tuple/to-list form))
                     form)]
             (cond
               (not (= :list (node-tag f)))

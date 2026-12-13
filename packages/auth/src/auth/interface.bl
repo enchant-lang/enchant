@@ -15,7 +15,7 @@
 (defn- require! [condition kind]
  (when-not condition (throw (ex-info "Namespace invocation refused" {:kind kind}))))
 (defn- code-ids [callable]
- (into {} (map (fn [module] [module (ec.runtime.invoke/apply module :module_info (list :md5))])
+ (into {} (map (fn [module] [module (ec.lang.functions/apply module :module_info (list :md5))])
                (BeamLisp.Env/callback_modules callable))))
 (defn manifest [prepared] (contract/from-prepared prepared))
 (defn- guard-scope [owner closed creator]

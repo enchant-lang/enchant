@@ -64,7 +64,7 @@
 
 (deftest a-table-written-by-other-code-is-refused
  (let [table {:version 1 :compiler-key (BeamLisp.AOTCache/compiler_key)
-              :decoder (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) :rows {}}]
+              :decoder (ec.lang.functions/apply :Elixir.BeamLisp.AOT :module_info (list :md5)) :rows {}}]
   (is (BeamLisp.AOT/valid_image_table? table))
   (is (not (BeamLisp.AOT/valid_image_table? (assoc table :version 2))))
   (is (not (BeamLisp.AOT/valid_image_table? (assoc table :compiler-key "stale"))))
@@ -78,7 +78,7 @@
   (try
    (File/mkdir_p! dir)
    (File/write! path (ec.data.bytes/term-encode {:version 1 :compiler-key (BeamLisp.AOTCache/compiler_key)
-                                            :decoder (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5))
+                                            :decoder (ec.lang.functions/apply :Elixir.BeamLisp.AOT :module_info (list :md5))
                                             :rows {}}))
    (is (nil? (BeamLisp.AOT/sealed_image_table_at path)))
    (finally (File/rm_rf! dir)))))

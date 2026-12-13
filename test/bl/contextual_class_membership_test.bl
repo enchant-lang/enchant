@@ -51,7 +51,7 @@
     (is (= false (:native-admission checked)))
     (is (= :record (BeamLisp.Record/declaration_kind (first (:classes f)) "contextual.membership" "Packet")))
     (doseq [descriptor (:classes f)]
-     (is (not (ec.runtime.invoke/loaded? (:name descriptor)))))
+     (is (not (ec.lang.functions/loaded? (:name descriptor)))))
     (when-let [out (System/get_env "BL_COMPILER_COMPONENT_OUT")]
      (File/write! (Path/join out "preboot-classes.term") (ec.data.bytes/term-encode captured)))))))
 
@@ -64,7 +64,7 @@
     (is (= :world-artifact-membership
            (kind #(members (assoc captured :beams (cons (tuple :Elixir.ForgedClassName (elem class-beam 1))
                                                   (Enum/drop (:beams captured) -1)))))))
-    (is (not (ec.runtime.invoke/loaded? (elem class-beam 0))))))))
+    (is (not (ec.lang.functions/loaded? (elem class-beam 0))))))))
 
 (deftest class-owner-compiler-source-stamps-and-exports-are-part-of-the-membership-check
  (fixture :Elixir.ClassMembershipStamps

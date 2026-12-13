@@ -72,7 +72,7 @@
          answer (first (filter #(= "answer" (:name %)) (:defs compiled)))
          callback (lower/eval-anf :Elixir.JsHeaderMacro (:node answer))]
     (is (= 2 (count @modules) (count (set @modules))))
-    (is (every? #(ec.runtime.invoke/loaded? %) @modules))
+    (is (every? #(ec.lang.functions/loaded? %) @modules))
     (is (= 42 (callback)))
     (is (= true (:private? (first (:defs compiled)))))
     (is (= #{"answer"} (set (keys (get (build/native-module-metadata compiled) "exports")))))))))

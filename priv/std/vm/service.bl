@@ -75,11 +75,11 @@
                   ;; replace its service's caps/vars with the caller's Env.
                   (env/with-env target
                     (fn [] (scope/with-vm realm (fn [] (start init stop)))))))
-       modules (list (elem (ec.runtime.invoke/function-info init :module) 1)
-                     (elem (ec.runtime.invoke/function-info stop :module) 1)
-                     (elem (ec.runtime.invoke/function-info action :module) 1))
+       modules (list (elem (ec.lang.functions/function-info init :module) 1)
+                     (elem (ec.lang.functions/function-info stop :module) 1)
+                     (elem (ec.lang.functions/function-info action :module) 1))
        result (call manager/MANAGER
-                [:service realm slot identity (fn [target] (ec.runtime.invoke/apply action (list target))) modules] :infinity)]
+                [:service realm slot identity (fn [target] (ec.lang.functions/apply action (list target))) modules] :infinity)]
   (when (:error result) (throw (ex-info "service acquisition rejected" result)))
   (value (:pid result))))
 

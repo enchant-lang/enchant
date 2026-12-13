@@ -1,7 +1,7 @@
 (ns ec.runtime.delay-and-regex-test)
 
 ;; `delay` is a memo cell: `@d` runs the body once and returns its value,
-;; never the thunk. A cold run (no ec.core/force) must behave the same.
+;; never the thunk. A cold run (no ec.lang/force) must behave the same.
 (let [n (atom 0)
       d (delay (swap! n inc) [:v @n])]
   (assert (= [:v 1] @d))

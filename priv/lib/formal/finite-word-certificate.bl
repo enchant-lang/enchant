@@ -45,13 +45,13 @@
   (require! (= (count variables) (count (distinct (map :name variables)))) "one sort per variable name")
   ;; Refuse before constructing the domain power or any coordinate collection.
   (require! (<= bits (:domain-bits limits)) "combined domain capacity")
-  {:variables variables :bits bits :points (ec.core.number/shift-left 1 bits)}))
+  {:variables variables :bits bits :points (ec.lang.numbers/shift-left 1 bits)}))
 (defn- assignment [variables index]
  (loop [remaining variables code index out {}]
   (if (empty? remaining) out
-   (let [{:keys [name sort bits]} (first remaining) capacity (ec.core.number/shift-left 1 bits)
-         value (ec.core.number/rem code capacity)]
-    (recur (rest remaining) (ec.core.number/quot code capacity)
+   (let [{:keys [name sort bits]} (first remaining) capacity (ec.lang.numbers/shift-left 1 bits)
+         value (ec.lang.numbers/rem code capacity)]
+    (recur (rest remaining) (ec.lang.numbers/quot code capacity)
      (assoc out name (if (= [:bool] sort) (= 1 value) {:formal/bv [bits value]})))))))
 (defn check
  "Derive every valuation of a small finite word/Boolean question and replay it.

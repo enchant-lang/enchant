@@ -8,7 +8,7 @@
 
 (defn- record! [value allowed required]
   (when-not (map? value) (refuse! "Expected a replay runner record"))
-  (when (> (ec.core.map/size value) (count allowed)) (refuse! "Replay runner record exceeds its schema"))
+  (when (> (ec.lang.collections.map/size value) (count allowed)) (refuse! "Replay runner record exceeds its schema"))
   (let [row (reduce (fn [out key]
                       (let [key-name (if (keyword? key) (Atom/to_string key) key)]
                         (when-not (and (string? key-name) (contains? allowed key-name)
@@ -94,7 +94,7 @@
     sdk))
 
 (defn- tool-names! [input]
-  (when-not (or (vector? input) (ec.core.type/list? input)) (refuse! "Expected replay tool names"))
+  (when-not (or (vector? input) (ec.lang.types/list? input)) (refuse! "Expected replay tool names"))
   (let [names (Enum/take input 65)]
     (when (> (count names) 64) (refuse! "Too many replay tool names"))
     (doseq [name names]
@@ -122,7 +122,7 @@
                                       (refuse! "Observed replay tool is outside the immutable store"))
                                   _ (store! (str "/nix/store/" (nth (String/split path "/") 3)))
                                   info (File/lstat! path)
-                                  _ (when (= 0 (ec.core.number/bit-and (:mode info) 73))
+                                  _ (when (= 0 (ec.lang.numbers/bit-and (:mode info) 73))
                                       (refuse! "Observed replay tool is not executable"))
                                   facts (hash! path (min remaining 268435456))]
                               [(- remaining (get facts "bytes"))
@@ -137,7 +137,7 @@
   (when-not (= path (canonical! path)) (refuse! "Replay custody parent must be canonical"))
   (let [info (File/lstat! path)]
     (when-not (and (= :directory (:type info)) (= (:uid info) (:uid (File/stat! "/proc/self")))
-                   (= 0 (ec.core.number/bit-and (:mode info) 63)))
+                   (= 0 (ec.lang.numbers/bit-and (:mode info) 63)))
       (refuse! "Replay custody parent must be private to the current operator")))
   path)
 
@@ -204,7 +204,7 @@
             (let [parent (Path/dirname candidate)]
               (when (= candidate parent) (refuse! "Replay Source root has no physical ancestor"))
               (recur parent (cons (Path/basename candidate) suffix)))
-          (and (ec.core.type/tuple? found) (= :ok (elem found 0)))
+          (and (ec.lang.types/tuple? found) (= :ok (elem found 0)))
             (let [base (canonical! candidate)
                   _ (when-not (= :directory (:type (File/lstat! base)))
                       (refuse! "Replay Source root is not a directory"))
@@ -236,28 +236,28 @@
        (floor-namespace? "rt" inventory manifest)
        (let [module :Elixir.BeamLisp.Ns.Rt
              immutable? (BeamLisp.Bootstrap/packaged_member? module)
-             definitions (when immutable? (ec.runtime.invoke/apply module :__bl_ns_defs__ (list)))
+             definitions (when immutable? (ec.lang.functions/apply module :__bl_ns_defs__ (list)))
              entries (get definitions "seed-cpp-rows")
              entry (when (= 1 (count entries)) (first entries))
-             node (when (and entry (= 5 (ec.core.tuple/size entry))) (elem entry 3))
+             node (when (and entry (= 5 (ec.lang.collections.tuple/size entry))) (elem entry 3))
              body (when node (:body node))
              provider (when node (elem entry 4))
              rows (when (= :lit (:op body)) (:val body))]
          (and immutable? entry (= :fixed (elem entry 0)) (= 0 (elem entry 1))
               (empty? (:params node)) (nil? (:guard node))
               (BeamLisp.Bootstrap/packaged_member? provider)
-              (ec.core.type/list? rows) (<= 1 (count rows) 128)
+              (ec.lang.types/list? rows) (<= 1 (count rows) 128)
               (every? (fn [row]
-                        (and (ec.core.type/list? row) (= 4 (count row))
+                        (and (ec.lang.types/list? row) (= 4 (count row))
                              (string? (first row)) (<= 1 (ec.str/byte-size (first row)) 256)
-                             (ec.core.type/atom? (second row))
-                             (map? (nth row 2)) (<= 1 (ec.core.map/size (nth row 2)) 32)
+                             (ec.lang.types/atom? (second row))
+                             (map? (nth row 2)) (<= 1 (ec.lang.collections.map/size (nth row 2)) 32)
                              ;; This seeded ABI currently specifies fixed-only
                              ;; external functions, including multi-arity values.
                              (nil? (nth row 3))
                              (every? (fn [pair]
                                        (and (int? (elem pair 0)) (<= 0 (elem pair 0) 255)
-                                            (ec.core.type/atom? (elem pair 1))))
+                                            (ec.lang.types/atom? (elem pair 1))))
                                      (maps/to_list (nth row 2))))) rows)
               (let [names (Enum/map rows first)]
                 (and (= (count names) (count (distinct names)))
@@ -273,8 +273,8 @@
                                      target (if (= target :rt) module target)
                                      fixed (nth row 2)
                                      values (maps/map (fn [arity function]
-                                                        (ec.runtime.invoke/capture target function arity)) fixed)
-                                     expected (if (= 1 (ec.core.map/size values))
+                                                        (ec.lang.functions/capture target function arity)) fixed)
+                                     expected (if (= 1 (ec.lang.collections.map/size values))
                                                 (elem (first (maps/to_list values)) 1)
                                                 (tuple :"$blfn" values nil))]
                                  (= (tuple :ok expected)
@@ -296,13 +296,13 @@
                           (let [paths (Process/get key)]
                             (if (nil? paths) []
                               (do
-                                (when-not (ec.core.type/list? paths) (refuse! "Replay loader roots are not a proper path list"))
+                                (when-not (ec.lang.types/list? paths) (refuse! "Replay loader roots are not a proper path list"))
                                 paths))))
                         [:bl_ambient_dirs :bl_search_dirs :bl_fixed_dirs :bl_load_paths])
         deferred (BeamLisp.Env/match (tuple (tuple :deferred :_) :"$1"))
         deferred-roots (mapcat (fn [row]
                                   (let [paths (first row)]
-                                    (when-not (ec.core.type/list? paths)
+                                    (when-not (ec.lang.types/list? paths)
                                       (refuse! "Replay deferred loader roots are invalid"))
                                     paths)) deferred)
         env-path (System/get_env "BEAM_LISP_PATH")
@@ -321,7 +321,7 @@
       (refuse! "Replay requires a clean global SDK context, not a caller project realm"))
     (doseq [key [:realm_key :realm_decl :realm_uses_paths]]
       (let [row (BeamLisp.Env/lookup key)]
-        (when (and (ec.core.type/tuple? row) (= 2 (ec.core.tuple/size row))
+        (when (and (ec.lang.types/tuple? row) (= 2 (ec.lang.collections.tuple/size row))
                    (= :ok (elem row 0)) (not (nil? (elem row 1))))
           (refuse! "Replay refuses inherited project realm declarations"))))
     (when (Process/get :bl_load_realm) (refuse! "Replay refuses an active project loader realm"))

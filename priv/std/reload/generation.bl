@@ -40,7 +40,7 @@
    (let [[item depth] (first todo)]
     (if (or (neg? remaining) (> depth 64)) false
      (cond
-      (or (nil? item) (string? item) (number? item) (ec.core.type/atom? item))
+      (or (nil? item) (string? item) (number? item) (ec.lang.types/atom? item))
       (recur (rest todo) (dec remaining))
       (or (map? item) (vector? item) (list? item) (set? item))
       (let [items (if (map? item) (mapcat (fn [[k v]] (list k v)) item) item)]
@@ -244,15 +244,15 @@
 
 (defn- rewrite-edits [source edits]
  (if (empty? edits) source
-  (let [chars (unicode/characters_to_list source) size (ec.core.seq/count chars)]
+  (let [chars (unicode/characters_to_list source) size (ec.lang.collections.seq/count chars)]
    (loop [remaining edits tail chars cursor 0 chunks (list)]
     (if (empty? remaining)
      (unicode/characters_to_binary (reverse (cons tail chunks)))
      (let [edit (first remaining) start (:start edit) end (:end edit)]
-      (when-not (and (ec.core.type/integer? start) (ec.core.type/integer? end)
+      (when-not (and (ec.lang.types/integer? start) (ec.lang.types/integer? end)
                      (<= cursor start end size) (string? (:text edit)))
        (refuse! :invalid-rewrite-span {}))
-      (let [[prefix suffix] (ec.core.tuple/to-list (lists/split (- start cursor) tail))
+      (let [[prefix suffix] (ec.lang.collections.tuple/to-list (lists/split (- start cursor) tail))
             after (lists/nthtail (- end start) suffix)]
        (recur (rest remaining) after end (cons (:text edit) (cons prefix chunks))))))))))
 
@@ -527,7 +527,7 @@
  "Node-lifetime admission budget, including failed prepares. BEAM atoms cannot
   be collected; reaching this bound requires a runtime handover. Retirement
   does not replenish it. Two-argument form is the pure admission decision."
- ([] (capacity (ec.runtime.invoke/apply :persistent_term :get
+ ([] (capacity (ec.lang.functions/apply :persistent_term :get
                  (list :bl_sealed_generation_budget {:preparations 0 :namespaces 0})) 1))
  ([used namespaces] (capacity used namespaces 0))
  ([used namespaces source-bytes]
@@ -540,13 +540,13 @@
 (defn- reserve-capacity! [namespaces source-bytes]
  (with-lock :node-lifetime-capacity
   (fn []
-   (let [used (ec.runtime.invoke/apply :persistent_term :get
+   (let [used (ec.lang.functions/apply :persistent_term :get
                 (list :bl_sealed_generation_budget {:preparations 0 :namespaces 0}))
          decision (capacity used namespaces source-bytes)]
     (when (or (not= :available (:status decision))
               (< (- (ec.runtime.system/info :atom_limit) (ec.runtime.system/info :atom_count)) 65536))
      (refuse! :runtime-handover-required {:capacity decision}))
-    (ec.runtime.invoke/apply :persistent_term :put
+    (ec.lang.functions/apply :persistent_term :put
       (list :bl_sealed_generation_budget
         {:preparations (inc (:preparations used 0)) :namespaces (+ (:namespaces used 0) namespaces)
          :source-bytes (+ (:source-bytes used 0) source-bytes)}))))))
@@ -591,12 +591,12 @@
 
 (defn- native-hazard-symbol? [module name]
  (let [namespace (String/replace_prefix module "Elixir." "")
-       target (try (ec.data.convert/string-to-existing-atom
+       target (try (ec.data.codec/string-to-existing-atom
                      (if (String/starts_with? module "Elixir.") module
                       (if (String/starts_with? module "BeamLisp.") (str "Elixir." module)
                        (if (contains? #{"Agent" "Process" "GenServer" "Kernel"} module) (str "Elixir." module) module))) :utf8)
                 (catch _ nil))
-       function (try (ec.data.convert/string-to-existing-atom name :utf8) (catch _ nil))]
+       function (try (ec.data.codec/string-to-existing-atom name :utf8) (catch _ nil))]
   (or (unmanaged-producer? namespace name)
       (and target function (BeamLisp.Env/source_critical_target? target function))
       ;; Firstparty SDK producer identities are checked separately, before
@@ -607,8 +607,8 @@
       (and (= namespace "proc.tick") (contains? #{"watch" "debounce" "interval" "after"} name)))))
 
 (defn- native-hazard? [module function]
- (native-hazard-symbol? (ec.data.convert/atom-to-string module :utf8)
-                        (ec.data.convert/atom-to-string function :utf8)))
+ (native-hazard-symbol? (ec.data.codec/atom-to-string module :utf8)
+                        (ec.data.codec/atom-to-string function :utf8)))
 
 (def ^:private SYSTEM-BRIDGE-ARITIES
  {:os_get_env #{0 1 2} :os_fetch_env #{1} :os_fetch_env! #{1}
@@ -645,7 +645,7 @@
   (let [native (native-call/specialize
                 (declaration/specialize-registrations! (BeamLisp.Compiler/compile form (assoc env :managed-source true)))
                 (fn [{:keys [module function arity]}]
-                 (let [name (String/replace_prefix (ec.data.convert/atom-to-string module :utf8) "Elixir." "")]
+                 (let [name (String/replace_prefix (ec.data.codec/atom-to-string module :utf8) "Elixir." "")]
                   (when-not (or (contains? (:native-modules planned) name)
                                 (compiler-data-target? module function arity)
                                 (source-producer/compiler-runtime-call? module function arity))
@@ -671,7 +671,7 @@
   (nth args 2)))
 
 (defn- evaluate-exact! [compiled]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.BeamLisp.Eval.M"
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.BeamLisp.Eval.M"
                                       (ec.runtime.system/unique-id (list :positive)))) compiled))
 
 (defn- reflective-global? [node]
@@ -720,12 +720,12 @@
   (= :remote (:op node))
    ;; Exact actual named definitions, including stable body modules. Namespace
    ;; names/prefixes alone never exempt or authenticate a borrowed producer.
-   (let [name (ec.data.convert/atom-to-string (:fun node) :utf8)]
+   (let [name (ec.data.codec/atom-to-string (:fun node) :utf8)]
     (boolean (some (fn [[namespace names]]
      (and (unmanaged-store-name? namespace name)
           (or (= (:mod node) (BeamLisp.Emit/module_for namespace))
               (some (fn [entry]
-               (and (> (ec.core.tuple/size entry) 4) (= (:mod node) (elem entry 4))
+               (and (> (ec.lang.collections.tuple/size entry) 4) (= (:mod node) (elem entry 4))
                     (= (:fun node) (elem entry 2))))
                (BeamLisp.Env/ns_definition namespace name))))) STORE-PRODUCERS)))
   :else false))
@@ -770,7 +770,7 @@
                 (refuse! :dynamic-code-dependency {:namespace (:ns node) :module (:mod node) :function (:fun node)}))
                (when (and (= :global (:op node)) (not (contains? names (:ns node))))
                 (refuse! :unsealed-compiled-dependency {:namespace (:ns node)}))
-               (when (and (= :remote (:op node)) (ec.core.type/atom? (:mod node))
+               (when (and (= :remote (:op node)) (ec.lang.types/atom? (:mod node))
                           (native-hazard? (:mod node) (:fun node))
                           (not (authorized-system-bridge? planned node))
                           (not (source-producer/compiler-runtime-call? (:mod node) (:fun node) (count (:args node))))
@@ -783,8 +783,8 @@
                                     (= 3 (count (:args node)))
                                     (= :lit (:op (first (:args node))))
                                     (= :lit (:op (second (:args node))))
-                                    (ec.core.type/atom? (:val (first (:args node))))
-                                    (ec.core.type/atom? (:val (second (:args node)))))))
+                                    (ec.lang.types/atom? (:val (first (:args node))))
+                                    (ec.lang.types/atom? (:val (second (:args node)))))))
                 (refuse! :unmanaged-compiled-producer {:module (:mod node) :function (:fun node)}))
                (when (and (= :remote (:op node)) (= :Elixir.BeamLisp.Env (:mod node))
                           (= :invoke_source_native! (:fun node)))
@@ -811,8 +811,8 @@
                                     (= :lit (:op (first (:args node))))
                                     (contains? names (:val (first (:args node)))))))
                 (refuse! :unsealed-compiled-dependency {:module (:mod node) :function (:fun node) :arguments (:args node)}))
-               (when (and (= :remote (:op node)) (ec.core.type/atom? (:mod node))
-                          (String/starts_with? (ec.data.convert/atom-to-string (:mod node) :utf8)
+               (when (and (= :remote (:op node)) (ec.lang.types/atom? (:mod node))
+                          (String/starts_with? (ec.data.codec/atom-to-string (:mod node) :utf8)
                                                "Elixir.BeamLisp.Ns.")
                           (not (contains? modules (:mod node))))
                 (refuse! :unsealed-compiled-dependency {:module (:mod node)}))
@@ -825,7 +825,7 @@
                              (and (= :remote (:op node)) (= :Elixir.BeamLisp.Env (:mod node))
                                   (= :invoke_source_native! (:fun node))))
                 (doseq [child (vals node)] (walk child))))
-             (ec.core.type/tuple? node) (doseq [child (ec.core.tuple/to-list node)] (walk child))
+             (ec.lang.types/tuple? node) (doseq [child (ec.lang.collections.tuple/to-list node)] (walk child))
              (or (list? node) (vector? node)) (doseq [child node] (walk child))))]
    (walk expression))))
 
@@ -837,7 +837,7 @@
          (mapcat (fn [entry]
           (map (fn [module] [module (elem entry 2)])
                (distinct (filter some? [(BeamLisp.Emit/module_for namespace)
-                                        (when (> (ec.core.tuple/size entry) 4) (elem entry 4))]))))
+                                        (when (> (ec.lang.collections.tuple/size entry) 4) (elem entry 4))]))))
           (BeamLisp.Env/ns_definition namespace name))) forbidden))
        ["core" "env" "reload" "compiler"])))
 
@@ -871,7 +871,7 @@
                (and (= :fixed (elem entry 0)) (= 3 (elem entry 1))
                     (= (:fun node) (elem entry 2))
                     (or (= (:mod node) (BeamLisp.Emit/module_for "proc.super"))
-                        (and (> (ec.core.tuple/size entry) 4) (= (:mod node) (elem entry 4))))))
+                        (and (> (ec.lang.collections.tuple/size entry) 4) (= (:mod node) (elem entry 4))))))
              (BeamLisp.Env/ns_definition "proc.super" "pool-spec"))
        ;; A canonical SDK binding may compile through its mutable forwarder.
        ;; Authenticate the complete selected unit; an external shim fun is not
@@ -885,7 +885,7 @@
        entries (BeamLisp.Env/ns_definition namespace definition)]
   (doseq [entry entries]
    (let [clause (elem entry 3) fname (elem entry 2) arity (count (:params clause))
-         body-module (when (> (ec.core.tuple/size entry) 4) (elem entry 4))]
+         body-module (when (> (ec.lang.collections.tuple/size entry) 4) (elem entry 4))]
     (when (and (= :fixed (elem entry 0)) (= :defn-clause (:op clause)))
      (swap! targets update-in [:globals [namespace definition]] (fnil assoc {}) arity [shim fname arity])
      (doseq [module (distinct (filter some? [shim body-module]))]
@@ -941,7 +941,7 @@
             (case (:op n)
              :lit true :enil true
              :global (let [found (BeamLisp.Env/fetch (:ns n) (:name n))]
-                       (and (ec.core.type/tuple? found) (= :ok (elem found 0))
+                       (and (ec.lang.types/tuple? found) (= :ok (elem found 0))
                             (or (bounded-data? (elem found 1))
                                 (try (BeamLisp.Env/callback_modules (elem found 1)) true (catch _ false)))))
              :var (contains? bindings (:name n))
@@ -1001,11 +1001,11 @@
  ;; Include compiler eval companions retained by callback-valued defs. Ignoring
  ;; them would let graph retirement report success while a closure remains live.
  (cond
-  (ec.core.type/fn? value) (BeamLisp.Env/callback_modules value)
-  (and (ec.core.type/tuple? value) (= 3 (ec.core.tuple/size value)) (= :$blfn (elem value 0)))
+  (ec.lang.types/fn? value) (BeamLisp.Env/callback_modules value)
+  (and (ec.lang.types/tuple? value) (= 3 (ec.lang.collections.tuple/size value)) (= :$blfn (elem value 0)))
   (BeamLisp.Env/callback_modules value)
-  (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value))
-       (= (ec.data.convert/string-to-atom "$macro") (elem value 0))) (executable-values (elem value 1))
+  (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value))
+       (= (ec.data.codec/string-to-atom "$macro") (elem value 0))) (executable-values (elem value 1))
   (map? value) (mapcat executable-values (mapcat (fn [[k v]] (list k v)) value))
   (or (vector? value) (list? value) (set? value)) (mapcat executable-values value)
   :else []))
@@ -1089,7 +1089,7 @@
                 (swap! value-modules into (concat [value]
                     (mapcat executable-values (generated-class/method-values! class)))))
                (when (contains? #{"def" "defmacro"} head)
-                (swap! value-modules into (filter #(String/starts_with? (ec.data.convert/atom-to-string % :utf8)
+                (swap! value-modules into (filter #(String/starts_with? (ec.data.codec/atom-to-string % :utf8)
                                                     "Elixir.BeamLisp.Eval.") (executable-values value))))))
              (let [expanded (syntax-constructor/with-expansion!
                               #(BeamLisp.Compiler/macroexpand_1 (rn/node-form form) name))]
@@ -1123,8 +1123,8 @@
    (BeamLisp.Loader/ensure_loaded "reload.source-guard")
    (let [target (BeamLisp.AOT/sdk_named_constructor! "reload.source-guard" "http-request!" 1)]
     (BeamLisp.AOT/sdk_callable_evidence! target)
-    {:module (elem (ec.runtime.invoke/function-info target :module) 1)
-     :function (elem (ec.runtime.invoke/function-info target :name) 1)}))))
+    {:module (elem (ec.lang.functions/function-info target :module) 1)
+     :function (elem (ec.lang.functions/function-info target :name) 1)}))))
 
 
 (defn prepare!
@@ -1134,28 +1134,28 @@
  [proposal]
  ;; Refuse Source callbacks before loading/compiler/cache work. Genuine native
  ;; framework preparation under a selected generation remains usable.
- (when-not (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
+ (when-not (ec.lang.functions/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
   (refuse! :native_source_extent_unavailable {}))
  (BeamLisp.Env/assert_native_framework_execution!)
  ;; Freeze the existing exact SDK BEFORE returning any cached application graph.
  ;; Cache identity alone cannot protect already-running Source from SDK mutation.
  (BeamLisp.Env/ensure_sdk_runtime!)
- (when-not (and (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :with_source_execution! 1)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :check_source_callable! 1)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :check_source_invocation! 2)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :check_source_invocation1! 2)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :check_source_invocation2! 3)
-                 (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :source_capture_context! 0)
-                 (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :source_bind_context! 1)
-                 (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :source_with_env! 2)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :invoke_source_native! 3)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :source_target_declaration! 3)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :register_source_profile! 1)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :run_code_with_context! 4)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :code_callback_active? 2)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :register_code_callback! 2)
-                (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :run_code_callback! 3))
+ (when-not (and (ec.lang.functions/exported? :Elixir.BeamLisp.Env :with_source_execution! 1)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :check_source_callable! 1)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :check_source_invocation! 2)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :check_source_invocation1! 2)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :check_source_invocation2! 3)
+                 (ec.lang.functions/exported? :Elixir.BeamLisp.Env :source_capture_context! 0)
+                 (ec.lang.functions/exported? :Elixir.BeamLisp.Env :source_bind_context! 1)
+                 (ec.lang.functions/exported? :Elixir.BeamLisp.Env :source_with_env! 2)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :invoke_source_native! 3)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :source_target_declaration! 3)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :register_source_profile! 1)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :run_code_with_context! 4)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :code_callback_active? 2)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :register_code_callback! 2)
+                (ec.lang.functions/exported? :Elixir.BeamLisp.Env :run_code_callback! 3))
   (refuse! :native_source_extent_unavailable {}))
  (let [input (or (:input proposal) proposal)
        validation (plan-with-facts* input nil)
@@ -1607,7 +1607,7 @@
    (do
     ;; A genuine newly prepared instance sharing a completed plan key has no
     ;; outcome yet. Edited/unknown instances cannot borrow earlier proof.
-    (when (and (not (ec.core.compare/equivalent? original generation))
+    (when (and (not (ec.lang.compare/equivalent? original generation))
                (some (fn [[_ record]]
                         (= (:cache-key generation) (get-in record [:identity :cache-key])))
                      @native-retirements))
@@ -1619,7 +1619,7 @@
     ;; An unrelated later preparation under the same plan key does not erase
     ;; this original compact result. Pending cleanup keeps its own original.
     (when (and original (= (:scope original) (:scope generation))
-               (not (ec.core.compare/equivalent? original generation)))
+               (not (ec.lang.compare/equivalent? original generation)))
      (refuse! :unattested-retirement-outcome {}))
     (when (:native-retired saved)
      {:status :native-retired :identity (:identity saved)
@@ -1652,8 +1652,8 @@
 
 (defn- retirement-module-md5 [module]
  ;; Inspect actual loaded code; never load a missing module from the code path.
- (when (ec.runtime.invoke/loaded? module)
-  (ec.runtime.invoke/apply module :module_info (list :md5))))
+ (when (ec.lang.functions/loaded? module)
+  (ec.lang.functions/apply module :module_info (list :md5))))
 
 (defn- reserve-native-retirement! [generation modules]
  ;; Called only under the sorted full native module locks, after exact private

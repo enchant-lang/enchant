@@ -48,8 +48,8 @@
 
 (deftest warm-spawns-do-not-read-files-even-after-an-unrelated-module-load
   (spawn-and-join)
-  (let [mod (ec.data.convert/string-to-atom (str "spawn_cost_io_" (ec.runtime.system/unique-id (list :positive))))
-        bin (elem (ec.runtime.invoke/apply :compile :forms
+  (let [mod (ec.data.codec/string-to-atom (str "spawn_cost_io_" (ec.runtime.system/unique-id (list :positive))))
+        bin (elem (ec.lang.functions/apply :compile :forms
                     (list (list (tuple :attribute 1 :module mod)) (list :binary))) 2)
         _ (code/load_binary mod (ec.data.bytes/to-list "nofile") bin)
         traces [(tuple :Elixir.File :read! 1) (tuple :Elixir.File :read 1)
@@ -72,16 +72,16 @@
 (deftest a-cached-module-proof-cannot-authorize-a-local-macro-closure
   (let [carrier (BeamLisp.Env/fetch_exact! "core" "when")
         payload (elem carrier 1)
-        macro (if (ec.core.type/fn? payload) payload
+        macro (if (ec.lang.types/fn? payload) payload
                 (or (first (Map/values (elem payload 1))) (elem (elem payload 2) 1)))
-        mod (elem (ec.runtime.invoke/function-info macro :module) 1)
-        name (elem (ec.runtime.invoke/function-info macro :name) 1)
-        arity (elem (ec.runtime.invoke/function-info macro :arity) 1)]
-    (is (= :local (elem (ec.runtime.invoke/function-info macro :type) 1)))
+        mod (elem (ec.lang.functions/function-info macro :module) 1)
+        name (elem (ec.lang.functions/function-info macro :name) 1)
+        arity (elem (ec.lang.functions/function-info macro :arity) 1)]
+    (is (= :local (elem (ec.lang.functions/function-info macro :type) 1)))
     ;; A capture can be constructed even for an unexported MFA. Do not invoke
     ;; it: this specifically tests that warming a module/name/arity proof with
     ;; an external fun cannot skip local initializer checks on the next call.
-    (is (true? (BeamLisp.AOT/sdk_callable_evidence! (ec.runtime.invoke/capture mod name arity))))
+    (is (true? (BeamLisp.AOT/sdk_callable_evidence! (ec.lang.functions/capture mod name arity))))
     (is (= :refused
            (try (BeamLisp.AOT/sdk_callable_evidence! macro) :accepted (catch _ :refused))))))
 
@@ -92,9 +92,9 @@
         mfa (elem route 0)]
     (is (= :mutable-forwarder (:role row)))
     (is (true? (BeamLisp.AOT/sdk_callable_evidence!
-                 (ec.runtime.invoke/capture mod (elem mfa 0) (elem mfa 1)))))
+                 (ec.lang.functions/capture mod (elem mfa 0) (elem mfa 1)))))
     (is (= :refused
-           (try (BeamLisp.AOT/sdk_callable_evidence! (ec.runtime.invoke/capture mod :module_info 0))
+           (try (BeamLisp.AOT/sdk_callable_evidence! (ec.lang.functions/capture mod :module_info 0))
                 :accepted (catch _ :refused))))))
 
 (deftest a-seed-superseded-by-a-source-unit-is-not-a-refusal
@@ -105,5 +105,5 @@
   ;; Exercise actual source evidence rather than paying for an unrelated full
   ;; retention inventory (the existing SDK snapshot tests cover that boundary).
   (is (true? (BeamLisp.AOT/sdk_callable_evidence!
-               (ec.runtime.invoke/capture :Elixir.BeamLisp.Ns.Multi :parents 1))))
+               (ec.lang.functions/capture :Elixir.BeamLisp.Ns.Multi :parents 1))))
   (is (= :ok (spawn-and-join))))

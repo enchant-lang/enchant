@@ -10,9 +10,9 @@
 
 (def kenv (assoc (c/new-env "user") :ns "user"))
 (def ctr (atom 0))
-(defn- fresh [] (ec.data.convert/string-to-atom (str "bl_emr_" (swap! ctr inc))))
+(defn- fresh [] (ec.data.codec/string-to-atom (str "bl_emr_" (swap! ctr inc))))
 (defn- compile-anf [src] (c/compile (BeamLisp.Reader/read_one src) kenv))
-(defn- loaded? [m] (ec.runtime.invoke/loaded? m))
+(defn- loaded? [m] (ec.lang.functions/loaded? m))
 (defn- run [src] (let [m (fresh)] [m (sc/eval-anf m (compile-anf src))]))
 
 (deftest closure-free-form-is-unloaded

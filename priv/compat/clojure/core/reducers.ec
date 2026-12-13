@@ -34,7 +34,7 @@
   ([f init coll]
    (if (nil? coll)
      init
-     (ec.core/reduce f init coll))))
+     (ec.lang/reduce f init coll))))
 
 (defn fold
   "Reduces a collection using a (potentially parallel) reduce-combine strategy.
@@ -53,28 +53,28 @@
      (reduce-kv reducef (combinef) coll)
 
      :else
-     (ec.core/reduce reducef (combinef) coll))))
+     (ec.lang/reduce reducef (combinef) coll))))
 
 (defn map
   "Applies f to every value in the reduction of coll. Foldable."
-  ([f] (ec.core/map f))
-  ([f coll] (eduction (ec.core/map f) coll)))
+  ([f] (ec.lang/map f))
+  ([f coll] (eduction (ec.lang/map f) coll)))
 
 (defn mapcat
   "Applies f to every value in the reduction of coll, concatenating the result colls
    of (f val). Foldable."
-  ([f] (ec.core/mapcat f))
-  ([f coll] (eduction (ec.core/mapcat f) coll)))
+  ([f] (ec.lang/mapcat f))
+  ([f coll] (eduction (ec.lang/mapcat f) coll)))
 
 (defn filter
   "Retains values in the reduction of coll for which (pred val) returns logical true. Foldable."
-  ([pred] (ec.core/filter pred))
-  ([pred coll] (eduction (ec.core/filter pred) coll)))
+  ([pred] (ec.lang/filter pred))
+  ([pred coll] (eduction (ec.lang/filter pred) coll)))
 
 (defn remove
   "Removes values in the reduction of coll for which (pred val) returns logical true. Foldable."
-  ([pred] (ec.core/remove pred))
-  ([pred coll] (eduction (ec.core/remove pred) coll)))
+  ([pred] (ec.lang/remove pred))
+  ([pred coll] (eduction (ec.lang/remove pred) coll)))
 
 (defn flatten
   "Takes any nested combination of sequential things and returns their contents as
@@ -86,25 +86,25 @@
        ([acc] (f1 acc))
        ([acc x]
         (if (sequential? x)
-          (ec.core/reduce flat acc x)
+          (ec.lang/reduce flat acc x)
           (f1 acc x))))))
   ([coll]
    (eduction (flatten) coll)))
 
 (defn take-while
   "Ends the reduction of coll when (pred val) returns logical false."
-  ([pred] (ec.core/take-while pred))
-  ([pred coll] (eduction (ec.core/take-while pred) coll)))
+  ([pred] (ec.lang/take-while pred))
+  ([pred coll] (eduction (ec.lang/take-while pred) coll)))
 
 (defn take
   "Ends the reduction of coll after consuming n values."
-  ([n] (ec.core/take n))
-  ([n coll] (eduction (ec.core/take n) coll)))
+  ([n] (ec.lang/take n))
+  ([n coll] (eduction (ec.lang/take n) coll)))
 
 (defn drop
   "Elides the first n values from the reduction of coll."
-  ([n] (ec.core/drop n))
-  ([n coll] (eduction (ec.core/drop n) coll)))
+  ([n] (ec.lang/drop n))
+  ([n coll] (eduction (ec.lang/drop n) coll)))
 
 (defn append!
   "Appends x to mutable/persistent collection acc (returns updated vector)."

@@ -78,7 +78,7 @@
     (File/write! (Path/join path "marker") name)
     (let [seconds (- (System/os_time :second) (* days-ago 86400))]
       (File/touch path
-        (ec.runtime.invoke/apply :calendar :gregorian_seconds_to_datetime
+        (ec.lang.functions/apply :calendar :gregorian_seconds_to_datetime
           (list (+ seconds 62167219200)))))
     path))
 

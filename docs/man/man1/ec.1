@@ -52,7 +52,7 @@ Discover live before editing (Smalltalk style): inspect live namespaces, vars, v
 .IP \(bu 2
 Reload `.ec` changes live with ZERO process restart (`(ec/load path)`, `ec.sys/load\-file`, or `(gui/reload!)` in live UI apps); only native Rust `enchant\-native` rebuilds require restarting.
 .IP \(bu 2
-For live UI apps (`ec.display.*` running with `\-\-repl\-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot "/tmp/ui.png"))`.
+For live UI apps (`ui.render.*` running with `\-\-repl\-port <port>`): pass `port: 7888` to `repl` or call `(ec/remote 7888 '(gui/reload!))` / `(ec/remote 7888 '(gui/stats))` / `(ec/remote 7888 '(gui/screenshot "/tmp/ui.png"))`.
 .IP \(bu 2
 Promote verified REPL definitions to source with `(ec/edit ...)` and finish with `(ec/verify file true)` / `ec gate` / `ec test`.
 .PP
@@ -259,8 +259,8 @@ Examples:
 Unified code\-intelligence entrypoint. Accepts either a structured graph query (`callers`, `impact`, `reachable`, `symbols`, `dead\-code`) or a free\-form natural\-language search query.
 .RS
 .TP
-.B modules [prefix] [paths...]
-Browse declared namespaces and their source files
+.B modules [prefix] [\-\-tree|\-\-all] [paths...]
+Browse direct children, expand public descendants with \-\-tree or show all declarations with \-\-all
 .TP
 .B doc <ns/name> [paths...]
 Show a definition, docstring and location without evaluation
@@ -299,7 +299,9 @@ Emit structured JSON results
 Examples:
 .nf
   ec ask modules ec
-  ec ask doc ec.code.smell/fix
+  ec ask modules ec.dev \-\-tree
+  ec ask modules \-\-all \-\-json
+  ec ask doc ec.dev.source.smell/fix
   ec ask "validate transaction schema" priv/
   ec ask \-\-json impact datom.tx/validate priv/
   ec ask callers core/map priv/boot

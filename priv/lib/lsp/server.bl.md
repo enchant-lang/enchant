@@ -111,7 +111,7 @@ allowed to end the process.
   ;; translatable (`{:no_translation, :unicode, :latin1}` on any multi-byte
   ;; body). Latin1 makes the device byte-transparent in both directions: one
   ;; read byte is one binary byte, and one written byte is emitted as-is.
-  (io/setopts :standard_io (list (ec.core.tuple/from-list (list :encoding :latin1))))
+  (io/setopts :standard_io (list (ec.lang.collections.tuple/from-list (list :encoding :latin1))))
   (loop [state (rpc/initial-state)]
     (let [fr (read-frame)]
       (cond

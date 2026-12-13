@@ -10,7 +10,7 @@
  {:namespace 'client :revision 'current :file "client.bl"
   :source (str "(ns client) (import-world 'query 'current :only [query]) " source)})
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.ContextualQuery." (ec.runtime.system/unique-id (list :positive))))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.ContextualQuery." (ec.runtime.system/unique-id (list :positive))))
                  (:node program)))
 
 (deftest vector-query-is-hygienic-fused-and-does-not-link-compile-time-helpers-at-runtime

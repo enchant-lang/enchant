@@ -19,7 +19,7 @@
   allocating only its binary digit representation, never an arithmetic result."
  [value]
  (require! (int? value) "integer operand required")
- (if (zero? value) 0 (ec.str/byte-size (ec.data.convert/format-integer (if (< value 0) (- value) value) 2))))
+ (if (zero? value) 0 (ec.str/byte-size (ec.data.codec/format-integer (if (< value 0) (- value) value) 2))))
 
 (defn plan
  "Forecast one admitted integer primitive as portable data. No arithmetic

@@ -29,7 +29,7 @@
 
 (ns host.set.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_set_" (ec.runtime.system/unique-id (list :positive))))
@@ -87,42 +87,42 @@
     (let [dir (tmp-dir)]
       (compile-set dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list set-shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list set-shim))))
       ; The export surface IS the live module's, datum for datum.
-      (is (= (Enum/sort (ec.runtime.invoke/apply live-set :module_info (list :exports)))
-             (Enum/sort (ec.runtime.invoke/apply set-mod :module_info (list :exports)))))
-      (is (ec.runtime.invoke/exported? set-mod :new 0))
-      (is (ec.runtime.invoke/exported? set-mod :new 1))
-      (is (ec.runtime.invoke/exported? set-mod :add 2))
-      (is (ec.runtime.invoke/exported? set-mod :del 2))
-      (is (ec.runtime.invoke/exported? set-mod :member? 2))
-      (is (ec.runtime.invoke/exported? set-mod :count 1))
-      (is (ec.runtime.invoke/exported? set-mod :to_list 1))
+      (is (= (Enum/sort (ec.lang.functions/apply live-set :module_info (list :exports)))
+             (Enum/sort (ec.lang.functions/apply set-mod :module_info (list :exports)))))
+      (is (ec.lang.functions/exported? set-mod :new 0))
+      (is (ec.lang.functions/exported? set-mod :new 1))
+      (is (ec.lang.functions/exported? set-mod :add 2))
+      (is (ec.lang.functions/exported? set-mod :del 2))
+      (is (ec.lang.functions/exported? set-mod :member? 2))
+      (is (ec.lang.functions/exported? set-mod :count 1))
+      (is (ec.lang.functions/exported? set-mod :to_list 1))
       ; __struct__/0 — the tag is the PROBE atom, and the one field defaults nil.
-      (let [s0 (ec.runtime.invoke/apply set-mod :__struct__ (list))]
-        (is (ec.core.type/map? s0))
-        (is (= 2 (ec.core.map/size s0)))
-        (is (= set-mod (ec.core.map/lookup :__struct__ s0)))
-        (is (nil? (ec.core.map/lookup :members s0))))
+      (let [s0 (ec.lang.functions/apply set-mod :__struct__ (list))]
+        (is (ec.lang.types/map? s0))
+        (is (= 2 (ec.lang.collections.map/size s0)))
+        (is (= set-mod (ec.lang.collections.map/lookup :__struct__ s0)))
+        (is (nil? (ec.lang.collections.map/lookup :members s0))))
       ; new/0 is the empty set, tagged with the PROBE atom — a hard-coded
       ; `BeamLisp.Set` tag would make the next line false.
-      (let [e (ec.runtime.invoke/apply set-mod :new (list))]
-        (is (= set-mod (ec.core.map/lookup :__struct__ e)))
-        (is (= 0 (ec.runtime.invoke/apply set-mod :count (list e))))
-        (is (= () (ec.runtime.invoke/apply set-mod :to_list (list e)))))
+      (let [e (ec.lang.functions/apply set-mod :new (list))]
+        (is (= set-mod (ec.lang.collections.map/lookup :__struct__ e)))
+        (is (= 0 (ec.lang.functions/apply set-mod :count (list e))))
+        (is (= () (ec.lang.functions/apply set-mod :to_list (list e)))))
       ; __info__(:struct) is the live beam's list, datum for datum, so
       ; `Inspect.Any` renders the same.
-      (is (= (ec.runtime.invoke/apply live-set :__info__ (list :struct))
-             (ec.runtime.invoke/apply set-mod :__info__ (list :struct))))
+      (is (= (ec.lang.functions/apply live-set :__info__ (list :struct))
+             (ec.lang.functions/apply set-mod :__info__ (list :struct))))
       (is (= "%BeamLisp.HostSetProbe{members: MapSet.new([])}"
-             (Kernel/inspect (ec.runtime.invoke/apply set-mod :new (list)))))
+             (Kernel/inspect (ec.lang.functions/apply set-mod :new (list)))))
       ; The struct leaks NO extra structural key: exactly the tag and `:members`.
       (is (= (list :__struct__ :members)
-             (Enum/sort (maps/keys (ec.runtime.invoke/apply set-mod :new (list))))))
+             (Enum/sort (maps/keys (ec.lang.functions/apply set-mod :new (list))))))
       ; ... and a probe set carries NO Enumerable impl while the enum probe is
       ; not loaded: the impl atom derives from the tag and nothing is there.
-      (is (nil? (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-                              (list (ec.runtime.invoke/apply set-mod :new (list))))))
+      (is (nil? (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+                              (list (ec.lang.functions/apply set-mod :new (list))))))
       ; The SAME source compiles at its PRODUCTION atom — read, not loaded:
       ; `:load? false` writes the beam without replacing the live module.
       (let [res (BeamLisp.AOT/compile_host_file (set-source)
@@ -137,26 +137,26 @@
 ; because beam-lisp evaluates a call's arguments right-to-left and the sequence
 ; matters here (add then count, etc.).
 (defn- api-obs [mod]
-  (let [v (ec.runtime.invoke/apply mod :new (list [1 2 2 3]))            ; bl VECTOR input
-        c (ec.runtime.invoke/apply mod :count (list v))
-        l (Enum/sort (ec.runtime.invoke/apply mod :to_list (list v)))
-        m1 (ec.runtime.invoke/apply mod :member? (list v 2))
-        m2 (ec.runtime.invoke/apply mod :member? (list v 9))
-        a (ec.runtime.invoke/apply mod :add (list v 9))
-        c2 (ec.runtime.invoke/apply mod :count (list a))
-        a2 (ec.runtime.invoke/apply mod :add (list a 9))                 ; idempotent
-        c3 (ec.runtime.invoke/apply mod :count (list a2))
-        d (ec.runtime.invoke/apply mod :del (list a 9))
-        c4 (ec.runtime.invoke/apply mod :count (list d))
-        d2 (ec.runtime.invoke/apply mod :del (list d 9))                 ; idempotent
-        c5 (ec.runtime.invoke/apply mod :count (list d2))
+  (let [v (ec.lang.functions/apply mod :new (list [1 2 2 3]))            ; bl VECTOR input
+        c (ec.lang.functions/apply mod :count (list v))
+        l (Enum/sort (ec.lang.functions/apply mod :to_list (list v)))
+        m1 (ec.lang.functions/apply mod :member? (list v 2))
+        m2 (ec.lang.functions/apply mod :member? (list v 9))
+        a (ec.lang.functions/apply mod :add (list v 9))
+        c2 (ec.lang.functions/apply mod :count (list a))
+        a2 (ec.lang.functions/apply mod :add (list a 9))                 ; idempotent
+        c3 (ec.lang.functions/apply mod :count (list a2))
+        d (ec.lang.functions/apply mod :del (list a 9))
+        c4 (ec.lang.functions/apply mod :count (list d))
+        d2 (ec.lang.functions/apply mod :del (list d 9))                 ; idempotent
+        c5 (ec.lang.functions/apply mod :count (list d2))
         ; metadata normalization on add/member?
-        wm (ec.runtime.invoke/apply mod :add (list (ec.runtime.invoke/apply mod :new (list)) (meta-vec {:a 1} [4 5])))
-        cm (ec.runtime.invoke/apply mod :count (list wm))
-        fm (ec.runtime.invoke/apply mod :member? (list wm [4 5]))
-        fm2 (ec.runtime.invoke/apply mod :member? (list wm (meta-vec {:b 2} [4 5])))
+        wm (ec.lang.functions/apply mod :add (list (ec.lang.functions/apply mod :new (list)) (meta-vec {:a 1} [4 5])))
+        cm (ec.lang.functions/apply mod :count (list wm))
+        fm (ec.lang.functions/apply mod :member? (list wm [4 5]))
+        fm2 (ec.lang.functions/apply mod :member? (list wm (meta-vec {:b 2} [4 5])))
         ; del by the metadata-bearing twin removes the plain member
-        dm (ec.runtime.invoke/apply mod :count (list (ec.runtime.invoke/apply mod :del (list wm (meta-vec {:c 3} [4 5])))))]
+        dm (ec.lang.functions/apply mod :count (list (ec.lang.functions/apply mod :del (list wm (meta-vec {:c 3} [4 5])))))]
     (list c l m1 m2 c2 c3 c4 c5 cm fm fm2 dm)))
 
 (deftest set-pinned-api-matches-the-live-module
@@ -170,27 +170,27 @@
       (is (= (api-obs live-set) (api-obs set-mod)))
       ; `to_list` order is set-internal, not sorted — so equal members answer
       ; equal SORTED (already done above), and the raw order is the MapSet's.
-      (is (= (ec.runtime.invoke/apply live-set :to_list (list (ec.runtime.invoke/apply live-set :new (list [3 1 2]))))
-             (ec.runtime.invoke/apply set-mod :to_list (list (ec.runtime.invoke/apply set-mod :new (list [3 1 2]))))))
+      (is (= (ec.lang.functions/apply live-set :to_list (list (ec.lang.functions/apply live-set :new (list [3 1 2]))))
+             (ec.lang.functions/apply set-mod :to_list (list (ec.lang.functions/apply set-mod :new (list [3 1 2]))))))
       ; A production-tagged Set routes keyword lookup through membership.
       ; Reading the private backing field must bypass that dispatch, or
       ; member? recurses into itself during prelude/source-graph loading.
-      (let [s (maps/put :__struct__ live-set (ec.runtime.invoke/apply set-mod :new (list [1 2 2])))]
-        (is (= 2 (ec.runtime.invoke/apply set-mod :count (list s))))
-        (is (= (list 1 2) (Enum/sort (ec.runtime.invoke/apply set-mod :to_list (list s)))))
-        (is (ec.runtime.invoke/apply set-mod :member? (list s 2)))
-        (is (not (ec.runtime.invoke/apply set-mod :member? (list s 9))))
-        (let [a (ec.runtime.invoke/apply set-mod :add (list s 9))
-              d (ec.runtime.invoke/apply set-mod :del (list a 2))]
-          (is (= live-set (ec.core.map/lookup :__struct__ a)))
-          (is (= 3 (ec.runtime.invoke/apply set-mod :count (list a))))
-          (is (= (list 1 9) (Enum/sort (ec.runtime.invoke/apply set-mod :to_list (list d)))))))
+      (let [s (maps/put :__struct__ live-set (ec.lang.functions/apply set-mod :new (list [1 2 2])))]
+        (is (= 2 (ec.lang.functions/apply set-mod :count (list s))))
+        (is (= (list 1 2) (Enum/sort (ec.lang.functions/apply set-mod :to_list (list s)))))
+        (is (ec.lang.functions/apply set-mod :member? (list s 2)))
+        (is (not (ec.lang.functions/apply set-mod :member? (list s 9))))
+        (let [a (ec.lang.functions/apply set-mod :add (list s 9))
+              d (ec.lang.functions/apply set-mod :del (list a 2))]
+          (is (= live-set (ec.lang.collections.map/lookup :__struct__ a)))
+          (is (= 3 (ec.lang.functions/apply set-mod :count (list a))))
+          (is (= (list 1 9) (Enum/sort (ec.lang.functions/apply set-mod :to_list (list d)))))))
       ; A metadata-bearing value is ONE member with its plain twin: the struct
       ; leaks no second slot for the same `=` value.
-      (let [wm (ec.runtime.invoke/apply set-mod :add
-                 (list (ec.runtime.invoke/apply set-mod :new (list)) (meta-vec {:a 1} [4 5])))]
-        (is (= 2 (ec.core.map/size wm)))
-        (is (= 1 (ec.runtime.invoke/apply set-mod :count (list wm)))))
+      (let [wm (ec.lang.functions/apply set-mod :add
+                 (list (ec.lang.functions/apply set-mod :new (list)) (meta-vec {:a 1} [4 5])))]
+        (is (= 2 (ec.lang.collections.map/size wm)))
+        (is (= 1 (ec.lang.functions/apply set-mod :count (list wm)))))
       (File/rm_rf! dir))))
 
 ; ── the Enumerable impl: direct probe invocation ─────────────────────────
@@ -200,43 +200,43 @@
     (let [dir (tmp-dir)]
       (compile-set dir)
       ; Before the impl beam exists, the tag-derived impl atom resolves to nothing.
-      (is (nil? (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-                   (list (ec.runtime.invoke/apply set-mod :new (list))))))
+      (is (nil? (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+                   (list (ec.lang.functions/apply set-mod :new (list))))))
       (compile-enum dir)
       ; After it exists, the SAME derivation (tag → `Enumerable.<tag>`) finds it.
-      (is (= enum-mod (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-                          (list (ec.runtime.invoke/apply set-mod :new (list))))))
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list enum-shim))))
-      (is (ec.runtime.invoke/exported? enum-mod :__impl__ 1))
-      (is (ec.runtime.invoke/exported? enum-mod :count 1))
-      (is (ec.runtime.invoke/exported? enum-mod :member? 2))
-      (is (ec.runtime.invoke/exported? enum-mod :reduce 3))
-      (is (ec.runtime.invoke/exported? enum-mod :slice 1))
+      (is (= enum-mod (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+                          (list (ec.lang.functions/apply set-mod :new (list))))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list enum-shim))))
+      (is (ec.lang.functions/exported? enum-mod :__impl__ 1))
+      (is (ec.lang.functions/exported? enum-mod :count 1))
+      (is (ec.lang.functions/exported? enum-mod :member? 2))
+      (is (ec.lang.functions/exported? enum-mod :reduce 3))
+      (is (ec.lang.functions/exported? enum-mod :slice 1))
       ; FUNCTIONS-ONLY: no synthesized struct surface.
-      (is (not (ec.runtime.invoke/exported? enum-mod :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? enum-mod :__info__ 1)))
+      (is (not (ec.lang.functions/exported? enum-mod :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? enum-mod :__info__ 1)))
       ; __impl__/1 answers exactly the live impl's pair; unknown key refuses.
-      (is (= (ec.runtime.invoke/apply live-enum :__impl__ (list :for))
-             (ec.runtime.invoke/apply enum-mod :__impl__ (list :for))))
-      (is (= (ec.runtime.invoke/apply live-enum :__impl__ (list :protocol))
-             (ec.runtime.invoke/apply enum-mod :__impl__ (list :protocol))))
-      (is (= :Elixir.BeamLisp.Set (ec.runtime.invoke/apply enum-mod :__impl__ (list :for))))
-      (is (= :Elixir.Enumerable (ec.runtime.invoke/apply enum-mod :__impl__ (list :protocol))))
+      (is (= (ec.lang.functions/apply live-enum :__impl__ (list :for))
+             (ec.lang.functions/apply enum-mod :__impl__ (list :for))))
+      (is (= (ec.lang.functions/apply live-enum :__impl__ (list :protocol))
+             (ec.lang.functions/apply enum-mod :__impl__ (list :protocol))))
+      (is (= :Elixir.BeamLisp.Set (ec.lang.functions/apply enum-mod :__impl__ (list :for))))
+      (is (= :Elixir.Enumerable (ec.lang.functions/apply enum-mod :__impl__ (list :protocol))))
       (is (= :Elixir.FunctionClauseError
-             (raise-class (fn [] (ec.runtime.invoke/apply enum-mod :__impl__ (list :bogus))))))
+             (raise-class (fn [] (ec.lang.functions/apply enum-mod :__impl__ (list :bogus))))))
       ; The impl is FOR `BeamLisp.Set`: direct-invoke its functions on a LIVE
       ; Set value — the tag its `BeamLisp.Set/*` calls resolve against.
-      (let [s (ec.runtime.invoke/apply live-set :new (list [1 2 3]))]
-        (is (= (tuple :ok 3) (ec.runtime.invoke/apply enum-mod :count (list s))))
-        (is (= (tuple :ok true) (ec.runtime.invoke/apply enum-mod :member? (list s 2))))
-        (is (= (tuple :ok false) (ec.runtime.invoke/apply enum-mod :member? (list s 9))))
-        (is (= (tuple :error enum-mod) (ec.runtime.invoke/apply enum-mod :slice (list s))))
-        (is (= (tuple :error live-enum) (ec.runtime.invoke/apply live-enum :slice (list s))))
+      (let [s (ec.lang.functions/apply live-set :new (list [1 2 3]))]
+        (is (= (tuple :ok 3) (ec.lang.functions/apply enum-mod :count (list s))))
+        (is (= (tuple :ok true) (ec.lang.functions/apply enum-mod :member? (list s 2))))
+        (is (= (tuple :ok false) (ec.lang.functions/apply enum-mod :member? (list s 9))))
+        (is (= (tuple :error enum-mod) (ec.lang.functions/apply enum-mod :slice (list s))))
+        (is (= (tuple :error live-enum) (ec.lang.functions/apply live-enum :slice (list s))))
         ; reduce/3 straight through the tagged accumulator protocol.
         (is (= (list 1 2 3)
                (Enum/sort
-                 (ec.core.tuple/element-at-1 2
-                   (ec.runtime.invoke/apply enum-mod :reduce
+                 (ec.lang.collections.tuple/element-at-1 2
+                   (ec.lang.functions/apply enum-mod :reduce
                      (list s (tuple :cont ()) (fn [x acc] (tuple :cont (cons x acc))))))))))
       (File/rm_rf! dir))))
 
@@ -245,7 +245,7 @@
 (deftest enum-pinned-live-dispatch-at-the-exact-atom
   (testing "loads at Elixir.Enumerable.BeamLisp.Set, dispatches the live Set, restores"
     (let [dir (tmp-dir)
-          orig-path (ec.runtime.invoke/apply :code :which (list live-enum))
+          orig-path (ec.lang.functions/apply :code :which (list live-enum))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))
           probe (Path/join dir "Elixir.Enumerable.BeamLisp.Set.beam")]
       (is (not= :non_existing orig-path)
@@ -256,21 +256,21 @@
           (list (t2 :module live-enum) (t2 :output_dir dir) (t2 :load? false)))
         (drop! live-enum)
         (code/load_binary live-enum (ec.data.bytes/to-list probe) (File/read! probe))
-        (let [s (ec.runtime.invoke/apply live-set :new (list [1 2 3]))]
-          (is (= live-enum (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list s))))
+        (let [s (ec.lang.functions/apply live-set :new (list [1 2 3]))]
+          (is (= live-enum (ec.lang.functions/apply :Elixir.Enumerable :impl_for (list s))))
           (is (= (tuple :ok 3) (Elixir.Enumerable/count s)))
           (is (= (tuple :ok true) (Elixir.Enumerable/member? s 2)))
           (is (= (list 1 2 3) (Enum/sort (Enum/to_list s))))
           (is (= (tuple :error live-enum) (Elixir.Enumerable/slice s)))
           (is (= :Elixir.FunctionClauseError
-                 (raise-class (fn [] (ec.runtime.invoke/apply live-enum :__impl__ (list :bogus)))))))
+                 (raise-class (fn [] (ec.lang.functions/apply live-enum :__impl__ (list :bogus)))))))
         (finally
           (drop! live-enum)
           (code/load_binary live-enum orig-path orig-bin)))
       ; RESTORED: the live impl answers again at the same atom.
       (is (= live-enum
-             (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for
-               (list (ec.runtime.invoke/apply live-set :new (list [1]))))))
+             (ec.lang.functions/apply :Elixir.Enumerable :impl_for
+               (list (ec.lang.functions/apply live-set :new (list [1]))))))
       (is (= (list 1 2 3)
-             (Enum/sort (Enum/to_list (ec.runtime.invoke/apply live-set :new (list [1 2 3]))))))
+             (Enum/sort (Enum/to_list (ec.lang.functions/apply live-set :new (list [1 2 3]))))))
       (File/rm_rf! dir))))

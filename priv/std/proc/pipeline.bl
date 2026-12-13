@@ -111,7 +111,7 @@
 (def POS-DROPPED 12)
 (def POS-WORKERS 15)
 
-(defn- ets [verb args] (ec.runtime.invoke/apply :ets verb (to-list args)))
+(defn- ets [verb args] (ec.lang.functions/apply :ets verb (to-list args)))
 
 (defn ensure-table!
   "Make the read model exist, with an owner and an heir that outlive every
@@ -165,7 +165,7 @@
 
 (defn- row-map [t]
   (let [m (reduce (fn [acc i]
-                    (assoc acc (nth ROW-KEYS (dec i)) (ec.core.tuple/element-at-1 i t)))
+                    (assoc acc (nth ROW-KEYS (dec i)) (ec.lang.collections.tuple/element-at-1 i t)))
                   {}
                   (range 1 (+ 1 (count ROW-KEYS))))]
     (assoc m :workers (vec (to-list (:workers m))))))
@@ -629,7 +629,7 @@
   opts)
 
 (defn- positive-int [where entry v what]
-  (when-not (and (ec.core.type/integer? v) (> v 0))
+  (when-not (and (ec.lang.types/integer? v) (> v 0))
     (refuse! where entry (str what " — got " (pr-str v))))
   v)
 

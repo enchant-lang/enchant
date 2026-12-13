@@ -35,7 +35,7 @@
 ; and assert they agree — the oracle's success condition, checked without the
 ; external binary.
 
-(def wrap (ec.core.number/shift-left 1 64))
+(def wrap (ec.lang.numbers/shift-left 1 64))
 
 (defn- lcg-bytes
   "The probe's reproducible fill: a byte stream from an LCG, so both sides run
@@ -43,13 +43,13 @@
   [n]
   (loop [i 0 s 2685821657736338717 acc []]
     (if (< i n)
-      (let [s2 (ec.core.number/rem (+ (* s 6364136223846793005) 1442695040888963407) wrap)
-            b (ec.core.number/bit-and (ec.core.number/shift-right s2 33) 255)]
+      (let [s2 (ec.lang.numbers/rem (+ (* s 6364136223846793005) 1442695040888963407) wrap)
+            b (ec.lang.numbers/bit-and (ec.lang.numbers/shift-right s2 33) 255)]
         (recur (+ i 1) s2 (conj acc b)))
       acc)))
 
 (defn- beam-checksum [bytes]
-  (reduce (fn [acc b] (ec.core.number/rem (+ (* 31 acc) b) wrap)) 0 bytes))
+  (reduce (fn [acc b] (ec.lang.numbers/rem (+ (* 31 acc) b) wrap)) 0 bytes))
 
 (deftest beam-baseline-is-deterministic-and-wraps-like-the-jit
   (testing "the BEAM checksum is a pure u64 fold — the oracle's baseline side"

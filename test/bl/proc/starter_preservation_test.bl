@@ -23,11 +23,11 @@
     (is (ec.runtime.process/ref? (:attempt receipt))) (is (ec.runtime.process/ref? (:ticket receipt)))
     ;; Runtime state replacement is trusted fixture control; it mutates only
     ;; the child-owned OTP ancestry field, never native owner/index evidence.
-    (ec.runtime.invoke/apply :sys :replace_state
+    (ec.lang.functions/apply :sys :replace_state
       (list @pid (fn [st] (Process/put :"$ancestors" (list :pretend-parent)) st)))
     (is (= native (framework/owner-evidence @pid)))
     (let [module (:module native)
-          observed (ec.runtime.invoke/apply :sys :replace_state
+          observed (ec.lang.functions/apply :sys :replace_state
                      (list @pid (fn [st] (assoc st :test-init-active
                                            (BeamLisp.Env/server_initializing? module)))))]
      (is (= false (:test-init-active observed))))
@@ -48,7 +48,7 @@
    (let [before (framework/owner-evidence @pid)]
     (is (= @peer (get-in before [:starter :creator])))
     (is (not= parent (get-in before [:starter :creator])))
-    (ec.runtime.invoke/apply :sys :replace_state
+    (ec.lang.functions/apply :sys :replace_state
       (list @pid (fn [st] (Process/put :"$ancestors" (list parent)) st)))
     (is (= before (framework/owner-evidence @pid)))
     (is (= @peer (get-in (framework/owner-evidence @pid) [:starter :creator])))
@@ -87,7 +87,7 @@
     (is (= @pid (receive [:init-returned seen child] :when (= seen ticket) child
                        (after 15000 :missing))))
     (let [native (BeamLisp.Env/framework_owner_evidence @pid) module (:module native) lease (:lease native)
-          result (ec.runtime.invoke/apply :sys :replace_state
+          result (ec.lang.functions/apply :sys :replace_state
                    (list @pid (fn [st]
                     (Process/put :bl_server_init_gate selector)
                     (let [active (BeamLisp.Env/server_initializing? module)
@@ -114,14 +114,14 @@
        pid (g/invoke! graph "starter.replay/start-owner" [])]
   (try
    (let [selector (:saved-gate (GenServer/call pid :read)) native (g/owner-evidence pid) module (:module native)
-         result (ec.runtime.invoke/apply :sys :replace_state
+         result (ec.lang.functions/apply :sys :replace_state
           (list pid (fn [st]
             (let [before [(Process/get :bl_server_execution_extent) (Process/get :bl_executing_code_lease)
                           (Process/get :bl_executing_generation)]
                   _ (Process/put :bl_server_init_gate selector)
                   active (BeamLisp.Env/server_initializing? module)
                   replay (try (BeamLisp.Env/with_server_execution! module :init
-                                (ec.runtime.invoke/capture module :__bl_contract__ 0)) :allowed
+                                (ec.lang.functions/capture module :__bl_contract__ 0)) :allowed
                             (catch _ :refused))
                   after [(Process/get :bl_server_execution_extent) (Process/get :bl_executing_code_lease)
                          (Process/get :bl_executing_generation)]]

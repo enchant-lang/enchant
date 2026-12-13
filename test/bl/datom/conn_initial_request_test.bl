@@ -99,8 +99,8 @@
        receipt (conn/commit-lifetime-request! request)
        evidence (elem request 4)
        edited-connection (maps/put :schema (atom {}) c)
-       edited-request (ec.core.tuple/replace-at-1 5 request (assoc evidence :connection edited-connection))
-       edited-custody (ec.core.tuple/replace-at-1 5 request
+       edited-request (ec.lang.collections.tuple/replace-at-1 5 request (assoc evidence :connection edited-connection))
+       edited-custody (ec.lang.collections.tuple/replace-at-1 5 request
                        (assoc-in evidence [:custody :ticket] (ec.runtime.process/make-ref)))]
   (try
    (is (= :connection-borrow-unavailable (kind #(conn/prepare-lifetime-request! edited-connection))))

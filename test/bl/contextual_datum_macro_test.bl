@@ -5,7 +5,7 @@
 (defn- unit [namespace text]
  {:namespace namespace :revision 'current :file (str namespace ".bl") :source (str "(ns " namespace ") " text)})
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom (str "Elixir.DatumMacro" (ec.runtime.system/unique-id (list :positive)))) (:node program)))
+ (lower/eval-anf (ec.data.codec/string-to-atom (str "Elixir.DatumMacro" (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 
 (deftest authored-datum-macros-use-the-original-function-abi-and-first-order-facts
@@ -190,8 +190,8 @@
                   (names)")]
        first (execute (expand/program sources ['client 'current]))
        second (execute (expand/program sources ['client 'current]))
-       nested-a (nth (ec.core.seq/first (ec.core.seq/rest (nth first 2))) 0)
-       nested-b (nth (ec.core.seq/first (ec.core.seq/rest (nth first 3))) 0)]
+       nested-a (nth (ec.lang.collections.seq/first (ec.lang.collections.seq/rest (nth first 2))) 0)
+       nested-b (nth (ec.lang.collections.seq/first (ec.lang.collections.seq/rest (nth first 3))) 0)]
   (is (= first second))
   (is (= (nth first 0) (nth first 1)))
   (is (not= (nth first 0) nested-a))

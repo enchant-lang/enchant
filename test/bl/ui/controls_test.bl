@@ -6,11 +6,11 @@
 ;   1. A11Y GUARANTEES — the semantics you cannot ship broken: real labels tied
 ;      to inputs, ARIA state on error, disabled controls that carry no handler,
 ;      correct roles, focusable structure.
-;   2. NO CEILING — inherited from ui.box: a raw :style that wins, arbitrary
+;   2. NO CEILING — inherited from ui.layout: a raw :style that wins, arbitrary
 ;      attrs forwarded (events, ids, data-*), an author :class appended.
 
 (ns ui.controls.test
-  (:require [ui.controls :as ui] [ui.token :as t] [live.hiccup :as h]))
+  (:require [ui.controls :as ui] [ui.design.tokens :as t] [live.hiccup :as h]))
 
 (defn- render [node] (do (t/reset-sheet!) (h/hiccup->html node)))
 ;; css takes a THUNK so the node is BUILT under a fresh sheet (its sx calls run

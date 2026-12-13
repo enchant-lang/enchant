@@ -168,7 +168,7 @@
            current (BeamLisp.AOT/sdk_source_current? root module claimed)
            calls (trace/info session pattern :call_time)
            ;; Prove that the same trace sees a known call on the measured process.
-           _ (ec.runtime.invoke/apply module-name :call-invoke (list (fn [] true) (list)))
+           _ (ec.lang.functions/apply module-name :call-invoke (list (fn [] true) (list)))
            calibrated (trace/info session pattern :call_time)]
       (is (= 1 started traced))
       (is (= file path))

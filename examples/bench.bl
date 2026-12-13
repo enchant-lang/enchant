@@ -2,7 +2,7 @@
 ; direct BEAM calls, no ETS lookup, no invoke dispatch.
 ; Run: bl run examples/bench.bl
 
-(defn now [] (ec.core.time/monotonic-time :millisecond))
+(defn now [] (ec.lang.time/monotonic-time :millisecond))
 (defn time-it [f] (let [t (now)] (f) (- (now) t)))
 
 (println (str "1M-iteration loop: "

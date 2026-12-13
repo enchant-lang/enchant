@@ -37,7 +37,7 @@ serves its complete demo history at =POST /history= on the local listener.
 
 | Module | Responsibility |
 |--------+----------------|
-| =ec.time= and =ec.datom= | Effective intervals, durable facts and transaction coordinates |
+| =ec.time= and =datom.wal= | Effective intervals, durable facts and transaction coordinates |
 | =ec.image=, =ec.image-owner= and =ec.sync= | Materialized reads, serialized commits, ordered history exchange and conflict resolution |
 | =ec.revision= | Compile and verify a closed callback graph and its executable examples |
 | =ec.live-service= | Publish a checked graph, migrate current state, retain old work and replay receipts |

@@ -35,14 +35,14 @@
   "A match/replacement argument may be a char (an integer codepoint on the
    BEAM). Normalize a char to a one-grapheme string; leave a string as-is."
   [x]
-  (if (ec.core.type/integer? x)
+  (if (ec.lang.types/integer? x)
     (List/to_string (list x))
     x))
 
 (defn- global-false
   "The Elixir option list requesting a FIRST-only (non-global) replace."
   []
-  (list (ec.core.tuple/from-list (list :global false))))
+  (list (ec.lang.collections.tuple/from-list (list :global false))))
 
 (defn- java-template->erlang
   "Translate a Java/Clojure regex-replacement TEMPLATE STRING into the spelling
@@ -172,7 +172,7 @@
      (= limit -1) (vec (String/split s (clojure.re/re-pattern re)))
      (<= limit 0) (drop-trailing-empties (String/split s (clojure.re/re-pattern re)))
      :else (vec (String/split s (clojure.re/re-pattern re)
-                              (list (ec.core.tuple/from-list (list :parts limit))))))))
+                              (list (ec.lang.collections.tuple/from-list (list :parts limit))))))))
 
 (defn split-lines
   "Splits `s` on `\\n` or `\\r\\n`, returning a vector of lines. Trailing empty
@@ -337,6 +337,6 @@
                  rep (get cmap c)]
              (cond
                (nil? rep) g
-               (ec.core.type/integer? rep) (List/to_string (list rep))
+               (ec.lang.types/integer? rep) (List/to_string (list rep))
                :else rep)))
          (String/graphemes s))))

@@ -61,8 +61,8 @@
       (is (= (ports/port-of "tport" ROOT) (get c :port)))
       (is (= false (get c :pinned)))
       (is (= (paths/tree-id ROOT) (get c :tree_id)))
-      (is (ec.core.type/integer? (get c :pid)))
-      (is (ec.core.type/integer? (get c :claimed_at))))
+      (is (ec.lang.types/integer? (get c :pid)))
+      (is (ec.lang.types/integer? (get c :claimed_at))))
     (cleanup)))
 
 (deftest shared-os-pid-does-not-authorize-another-roots-pinned-claim

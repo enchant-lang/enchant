@@ -30,24 +30,24 @@
   [v]
   (cond
     (nil? v) nil
-    (ec.core.type/binary? v) v
-    (ec.core.type/list? v) (ec.data.bytes/from-iolist v)
-    (ec.core.type/atom? v) (ec.data.convert/atom-to-string v)
+    (ec.lang.types/binary? v) v
+    (ec.lang.types/list? v) (ec.data.bytes/from-iolist v)
+    (ec.lang.types/atom? v) (ec.data.codec/atom-to-string v)
     :else (str v)))
 
 (defn- starts-with? [s pre]
   (let [n (ec.str/byte-size s) m (ec.str/byte-size pre)]
-    (if (ec.core.compare/< n m) false
+    (if (ec.lang.compare/< n m) false
         (= (ec.str/binary-part s 0 m) pre))))
 
 (defn- ends-with? [s suf]
   (let [n (ec.str/byte-size s) m (ec.str/byte-size suf)]
-    (if (ec.core.compare/< n m) false
-        (= (ec.str/binary-part s (ec.core.number/- n m) m) suf))))
+    (if (ec.lang.compare/< n m) false
+        (= (ec.str/binary-part s (ec.lang.numbers/- n m) m) suf))))
 
 (defn- drop-suffix [s suf]
   (if (ends-with? s suf)
-    (ec.str/binary-part s 0 (ec.core.number/- (ec.str/byte-size s) (ec.str/byte-size suf)))
+    (ec.str/binary-part s 0 (ec.lang.numbers/- (ec.str/byte-size s) (ec.str/byte-size suf)))
     s))
 
 (defn- after-marker
@@ -137,12 +137,12 @@
   "A frame's `[file line]`. The BEAM spells the location as a keyword list; a
    BIF frame carries no file, and a frame with no position carries nothing."
   [f]
-  (let [loc (ec.core.tuple/element-at-1 4 f)]
+  (let [loc (ec.lang.collections.tuple/element-at-1 4 f)]
     (cond
-      (ec.core.type/list? loc)
+      (ec.lang.types/list? loc)
         (list (as-string (proplists/get_value :file loc nil))
               (proplists/get_value :line loc nil))
-      (ec.core.type/map? loc)
+      (ec.lang.types/map? loc)
         (list (as-string (maps/get loc :file nil)) (maps/get loc :line nil))
       :else (list nil nil))))
 
@@ -155,14 +155,14 @@
    when the frame names no beam-lisp namespace, which the renderer prints as the
    function alone."
   [f]
-  (let [module (ec.core.tuple/element-at-1 1 f)
-        slot (ec.core.tuple/element-at-1 3 f)
+  (let [module (ec.lang.collections.tuple/element-at-1 1 f)
+        slot (ec.lang.collections.tuple/element-at-1 3 f)
         loc (frame-location f)
         shown (path-of-file (first loc))]
     {:module module
-     :fn (as-string (ec.core.tuple/element-at-1 2 f))
-     :arity (if (ec.core.type/integer? slot) slot nil)
-     :args (if (ec.core.type/integer? slot) nil slot)
+     :fn (as-string (ec.lang.collections.tuple/element-at-1 2 f))
+     :arity (if (ec.lang.types/integer? slot) slot nil)
+     :args (if (ec.lang.types/integer? slot) nil slot)
      :file shown
      :line (second loc)
      :ns (or (ns-of-file shown) (module-ns module))}))
@@ -181,6 +181,6 @@
   "A caught exception's frame list as beam-lisp text, one frame per line; an
    empty string when there is nothing to say."
   [frames]
-  (if (or (nil? frames) (not (ec.core.type/list? frames)) (empty? frames))
+  (if (or (nil? frames) (not (ec.lang.types/list? frames)) (empty? frames))
     ""
     (join "\n" (map render-frame (map frame->bl (to-list frames))))))

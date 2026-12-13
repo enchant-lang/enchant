@@ -18,7 +18,7 @@
    (is (= :proved (get-in (phase/analyze program) [:report :status])))
    (is (= (list) (get-in program [:unit :exports])))
    (is (nil? (BeamLisp.Record/info module)))
-   (is (not (ec.runtime.invoke/loaded? module)))
+   (is (not (ec.lang.functions/loaded? module)))
    (let [instance (execute program)]
     (is (= (Map/put {:payload 42} :__struct__ module) ((:entry instance))))
     (is (= :error (BeamLisp.Env/lookup (tuple "class-provider" "Packet")))))
@@ -34,7 +34,7 @@
    (is (not (contains? (first (:units library)) :source)))
    (is (= 1 (count (:classes program))))
    (is (= :proved (get-in (phase/analyze program) [:report :status])))
-   (is (not (ec.runtime.invoke/loaded? module)))
+   (is (not (ec.lang.functions/loaded? module)))
    (is (= (tuple :bl_deftype module (tuple 42)) ((:entry (execute program)))))
    (finally (cleanup program)))))
 
@@ -54,7 +54,7 @@
    (let [values ((:entry (execute program)))]
     (is (= 40 (:payload (first values))))
     (is (= 3 (:extra (second values))))
-    (is (not= (ec.core.map/lookup :__struct__ (first values)) (ec.core.map/lookup :__struct__ (second values)))))
+    (is (not= (ec.lang.collections.map/lookup :__struct__ (first values)) (ec.lang.collections.map/lookup :__struct__ (second values)))))
    (finally (cleanup program)))))
 
 (deftest class-inventory-is-in-the-facts-snapshot-and-private-imports-stay-private
@@ -62,7 +62,7 @@
        program (expand/program [source] ['facts-class 'current])
        original (:snapshot (codebase/facts program))]
   (is (not= original (:snapshot (codebase/facts (assoc program :classes (list))))))
-  (is (not (ec.runtime.invoke/loaded? (:name (first (:classes program)))))))
+  (is (not (ec.lang.functions/loaded? (:name (first (:classes program)))))))
  (is (= :binding-import-private
         (kind #(expand/program [(unit 'private-class 'current "(defrecord ^:private Packet [payload])")
                                 (unit 'private-client 'current "(import-world 'private-class 'current :only [->Packet])")]

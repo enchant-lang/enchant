@@ -71,7 +71,7 @@
 (defn- aot-opts
   "The `output_dir` keyword list `BeamLisp.AOT/compile_source` takes."
   [out]
-  (list (ec.core.tuple/from-list (list :output_dir out))))
+  (list (ec.lang.collections.tuple/from-list (list :output_dir out))))
 
 (defn- beam-name
   "The beam file for a module atom, as the cache and the build name it."
@@ -245,8 +245,8 @@
       (let [n (ec.runtime.system/unique-id (list :positive))
             shim (str "Elixir.BeamLisp.Ns.Spike" n)
             companion (str "Elixir.BeamLisp.Ns.Init.Spike" n)
-            shim-mod (ec.data.convert/string-to-atom shim :utf8)
-            companion-mod (ec.data.convert/string-to-atom companion :utf8)]
+            shim-mod (ec.data.codec/string-to-atom shim :utf8)
+            companion-mod (ec.data.codec/string-to-atom companion :utf8)]
         (Code/compile_string
           (str "defmodule " shim " do\n  def __bl_init__, do: send(self(), :init_ran)\nend\n"))
         ; The companion shape: holds __bl_init_values__, NOT __bl_init__ —

@@ -10,13 +10,13 @@
 ; protected native producer; the trusted test still sends the explicit drain
 ; command and verifies real monitor/termination receipts.
 (defn- observation [events tag timeout-ms]
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)]
   (loop []
    (if-let [event (first @events)]
     (do (swap! events (fn [current] (vec (rest current))))
         (if (vector? event) (when (= tag (first event)) (second event))
             (when (= tag event) event)))
-    (when (< (ec.core.time/monotonic-time :millisecond) deadline)
+    (when (< (ec.lang.time/monotonic-time :millisecond) deadline)
      (Process/sleep 5) (recur))))))
 
 (defn- prepare-source [application namespace source entry]

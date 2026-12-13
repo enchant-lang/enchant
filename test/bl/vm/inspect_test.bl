@@ -36,7 +36,7 @@
 
 (deftest render-text-shows-identity-and-tree
   (testing "the terminal face renders from the model — pid, tree_id, uptime"
-    (let [m (insp/model {:root ROOT :started-at (- (ec.core.time/system-time :second) 5)})
+    (let [m (insp/model {:root ROOT :started-at (- (ec.lang.time/system-time :second) 5)})
           txt (insp/render-text m)]
       (is (clojure.string/starts-with? txt "bl realm"))
       (is (clojure.string/includes? txt "tree_id"))
@@ -48,6 +48,6 @@
       (is (contains? j "identity"))
       (is (contains? j "ports"))
       (is (contains? j "index"))
-      (is (ec.core.type/binary? (get (get j "identity") "tree-id"))))))
+      (is (ec.lang.types/binary? (get (get j "identity") "tree-id"))))))
 
 (run-tests)

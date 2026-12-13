@@ -107,7 +107,7 @@
       (cond
        (= "int" kind)
         (do (refuse! :integer-carrier-bytes (ec.data.bytes/encoded-size body) 40)
-            (refuse! :integer-magnitude (if (< body 0) (- body) body) (dec (ec.core.number/shift-left 1 (:integer-bits limits)))))
+            (refuse! :integer-magnitude (if (< body 0) (- body) body) (dec (ec.lang.numbers/shift-left 1 (:integer-bits limits)))))
        (contains? #{"binary" "symbol" "keyword"} kind)
         (refuse! :scalar-bytes (ec.str/byte-size body) (:scalar-bytes limits)))))
     (doseq [[_ f] @records]

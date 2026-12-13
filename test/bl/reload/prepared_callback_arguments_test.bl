@@ -4,10 +4,10 @@
 (defn- refusal [action]
  (try (action) nil
   (catch error
-   (if (and (ec.core.type/map? error) (maps/is_key :original error))
+   (if (and (ec.lang.types/map? error) (maps/is_key :original error))
     (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn- prepare-arm [f arity]
- (ec.runtime.invoke/apply :Elixir.BeamLisp.Ns.Rt :"call-prepare-callback" (list f arity)))
+ (ec.lang.functions/apply :Elixir.BeamLisp.Ns.Rt :"call-prepare-callback" (list f arity)))
 (defn- fixture []
  (g/prepare!
   {:application-id (str "prepared-args-" (ec.runtime.system/unique-id (list :positive)))
@@ -35,7 +35,7 @@
    :stable-namespaces #{"reload.prepared-callback-fixture"}}))
 (defn- private-target []
  (let [value (sdk/late-private-carrier)]
-  [(elem (ec.runtime.invoke/function-info value :module) 1) (elem (ec.runtime.invoke/function-info value :name) 1)]))
+  [(elem (ec.lang.functions/function-info value :module) 1) (elem (ec.lang.functions/function-info value :name) 1)]))
 
 (deftest late-computed-private-arguments-never-reach-map-reduce-or-sort-sdk-callbacks
  (let [graph (fixture) calls (atom 0) [module function] (private-target)
@@ -133,6 +133,6 @@
 (deftest malformed-callables-still-fail-only-at-the-first-invocation
  (doseq [value [7 nil (tuple :$blfn {1 7} nil) (tuple :$blfn {} (tuple 1 7))]]
   (let [prepared (prepare-arm value 1)]
-   (is (ec.core.type/fn? prepared 1))
+   (is (ec.lang.types/fn? prepared 1))
    (is (some? (refusal #(prepared 1))))))
  (is (= :untouched (BeamLisp.Ns.Rt/k-reduce nil :untouched [] :kernel :normalized))))

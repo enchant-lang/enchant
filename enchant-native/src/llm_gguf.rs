@@ -12,7 +12,7 @@
 //!   - Prefix share: the prompt is prefilled once; every rollout reads the same prompt
 //!                   KV cache and only owns its own tail.
 //!   - GPU engine  : `GpuOpts` routes every weight matrix product to a Vulkan compute kernel that
-//!                   Enchant emits itself (`ec.compute.spirv.gemm`), with f32 weights resident in VRAM.
+//!                   Enchant emits itself (`ec.compute.backend.spirv.gemm`), with f32 weights resident in VRAM.
 //!                   The same kernel carries the matrix products of `forward_backward`, so the
 //!                   GPU engine can train (LoRA on the output projection) as well as sample.
 //!   - NPU engine  : `NpuOpts` routes EVERY weight matrix product (q/k/v/o, SwiGLU gate/up/down

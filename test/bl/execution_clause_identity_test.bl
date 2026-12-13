@@ -17,7 +17,7 @@
         "IO.puts(\"HISTORY-CLAUSE-IDENTITIES \" <> encoded)\n")
        results (mapv
                  (fn [order]
-                  (let [[output status] (System/cmd "elixir" (ec.core.seq/append paths (list "-e" script "--" order))
+                  (let [[output status] (System/cmd "elixir" (ec.lang.collections.seq/append paths (list "-e" script "--" order))
                                           (list (tuple :stderr_to_stdout true)
                                            (tuple :env (list (tuple "BL_DAEMON" "off")
                                                              (tuple "BL_ROOT" (Path/dirname (BeamLisp.Tiers/priv_root)))))))

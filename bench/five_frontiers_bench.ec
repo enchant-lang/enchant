@@ -1,9 +1,9 @@
 ;; bench/five_frontiers_bench.ec — Head-to-head benchmark showcase for all 5 Maximal Enchant Frontiers.
 (ns bench.five-frontiers
   (:require [ec.compute.simd :as simd]
-            [ec.code.verify.incremental :as incv]))
+            [ec.dev.check.verify.incremental :as incv]))
 
-(defn now-us [] (ec.core.time/monotonic :microsecond))
+(defn now-us [] (ec.lang.time/monotonic :microsecond))
 
 ;; Frontier 1: Loop-invariant proof-carrying Tier-1 JIT loop (200k iters)
 (defn certified-loop-hash [seed]

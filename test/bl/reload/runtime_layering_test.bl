@@ -11,8 +11,8 @@
  (let [key (str "runtime-cell-control-" (ec.runtime.system/unique-id (list :positive)))
        prior @runtime/policy-override]
   (try
-   (is (ec.core.compare/equivalent? public/live-generations runtime/live-generations))
-   (is (ec.core.compare/equivalent? public/policy-override runtime/policy-override))
+   (is (ec.lang.compare/equivalent? public/live-generations runtime/live-generations))
+   (is (ec.lang.compare/equivalent? public/policy-override runtime/policy-override))
    (swap! public/live-generations assoc key :from-public)
    (is (= :from-public (get @runtime/live-generations key)))
    (swap! runtime/live-generations assoc key :from-leaf)

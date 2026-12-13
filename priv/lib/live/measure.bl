@@ -12,11 +12,11 @@
   "Measure this process's work only. Nested durations are inclusive. The event
    schema admits fixed phase names and numeric costs, never view/query data."
   [phase f]
-  (let [start (ec.core.time/monotonic-time :microsecond)
+  (let [start (ec.lang.time/monotonic-time :microsecond)
         reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)]
     (try (f)
       (finally
-        (let [us (- (ec.core.time/monotonic-time :microsecond) start)
+        (let [us (- (ec.lang.time/monotonic-time :microsecond) start)
               phases (ec.runtime.process/pdict-get NAVIGATION-KEY)]
           (when (and (map? phases) (contains? PHASE-FIELDS phase))
             (let [field (get PHASE-FIELDS phase)]
@@ -43,15 +43,15 @@
    is a pressure hint, never a duration. Restore collection even if rendering fails."
   [f]
   (let [previous (ec.runtime.process/pdict-get NAVIGATION-KEY)
-        started (ec.core.time/monotonic-time :microsecond)
+        started (ec.lang.time/monotonic-time :microsecond)
         reductions (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1)
         queued (elem (ec.runtime.process/info (ec.runtime.process/self) :message_queue_len) 1)
         arrival (ec.runtime.process/pdict-get ARRIVAL-KEY)
-        queue-us (when (and (ec.core.type/integer? arrival) (<= arrival started)) (- started arrival))
+        queue-us (when (and (ec.lang.types/integer? arrival) (<= arrival started)) (- started arrival))
         finish (fn [outcome]
                  (diag/emit! :live.navigation/completed
                    (merge (ec.runtime.process/pdict-get NAVIGATION-KEY)
-                     {:live.navigation/duration-us (- (ec.core.time/monotonic-time :microsecond) started)
+                     {:live.navigation/duration-us (- (ec.lang.time/monotonic-time :microsecond) started)
                       :live.navigation/reductions (- (elem (ec.runtime.process/info (ec.runtime.process/self) :reductions) 1) reductions)
                       :live.navigation/mailbox-count queued :live.navigation/outcome outcome
                       :live.navigation/queue-us queue-us})))]
@@ -64,7 +64,7 @@
 
 (defn navigation-arrival
   "A trusted same-VM receipt clock. Never taken from browser frame data."
-  [] (when (diag/enabled? :live.navigation/completed) (ec.core.time/monotonic-time :microsecond)))
+  [] (when (diag/enabled? :live.navigation/completed) (ec.lang.time/monotonic-time :microsecond)))
 
 (defn with-arrival-fn [arrival f]
   (let [previous (ec.runtime.process/pdict-get ARRIVAL-KEY)]

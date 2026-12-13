@@ -70,7 +70,7 @@
   (let [tag (node-tag node)]
     (cond
       (= tag :meta)
-        (walk-calls-at caller ns-str (second (ec.core.tuple/to-list node))
+        (walk-calls-at caller ns-str (second (ec.lang.collections.tuple/to-list node))
                        acc next-id (node-pos node) depth bound)
 
       (contains? #{:vector :set} tag)
@@ -80,9 +80,9 @@
       (= tag :map)
         (reduce (fn [[a i] pair]
                   (let [[a2 i2] (walk-calls-at caller ns-str
-                                            (first (ec.core.tuple/to-list pair)) a i hint depth bound)]
+                                            (first (ec.lang.collections.tuple/to-list pair)) a i hint depth bound)]
                     (walk-calls-at caller ns-str
-                                (second (ec.core.tuple/to-list pair)) a2 i2 hint depth bound)))
+                                (second (ec.lang.collections.tuple/to-list pair)) a2 i2 hint depth bound)))
                 [acc next-id] (node-items node))
 
       (= tag :list)
@@ -319,8 +319,8 @@
         (reduce (fn [s x] (into s (form-bound-names x))) #{} (node-items f))
       (= :map t)
         (reduce (fn [s pair]
-                  (into (into s (form-bound-names (first (ec.core.tuple/to-list pair))))
-                        (form-bound-names (second (ec.core.tuple/to-list pair)))))
+                  (into (into s (form-bound-names (first (ec.lang.collections.tuple/to-list pair))))
+                        (form-bound-names (second (ec.lang.collections.tuple/to-list pair)))))
                 #{} (node-items f))
       :else #{})))
 

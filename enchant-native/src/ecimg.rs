@@ -217,7 +217,7 @@ impl<'a> Shaker<'a> {
             };
             let vid = intern_atom(var_part);
             self.mark_ns_var(target_ns, vid);
-            if target_ns == "core" || target_ns == "clojure.core" || target_ns == "ec.core" {
+            if target_ns == "core" || target_ns == "clojure.core" || target_ns == "ec.lang" {
                 self.mark_global(vid);
             }
             let fq = intern_atom(&format!("{}/{}", target_ns, var_part));
@@ -252,8 +252,8 @@ impl<'a> Shaker<'a> {
         // The two native dispatches on :eduction resolve their callees by
         // name at runtime. Neither call appears in the user's bytecode.
         if v.as_atom().is_some_and(|id| id == intern_atom("eduction")) {
-            self.mark_ns_var("ec.lazy", intern_atom("eduction-seq"));
-            self.mark_ns_var("ec.lazy", intern_atom("eduction-reduce"));
+            self.mark_ns_var("ec.lang.lazy", intern_atom("eduction-seq"));
+            self.mark_ns_var("ec.lang.lazy", intern_atom("eduction-reduce"));
         }
         if trace_syms {
             if let Some(sym) = v.as_symbol() {
@@ -506,7 +506,7 @@ impl<'a> Shaker<'a> {
             if let Some((ns, name)) = root.split_once('/') {
                 let sym = intern_atom(name);
                 self.mark_ns_var(ns, sym);
-                if ns == "core" || ns == "clojure.core" || ns == "ec.core" {
+                if ns == "core" || ns == "clojure.core" || ns == "ec.lang" {
                     self.mark_global(sym);
                 }
             } else {

@@ -37,8 +37,8 @@
   (File/write! fixture-file src))
 
 (defn- opts-for [path out]
-  (list (ec.core.tuple/from-list (list :output_dir out))
-        (ec.core.tuple/from-list (list :file path))))
+  (list (ec.lang.collections.tuple/from-list (list :output_dir out))
+        (ec.lang.collections.tuple/from-list (list :file path))))
 
 (defn- load-fixture!
   "Compile the fixture to a real stamped beam, put its directory on the code path
@@ -93,7 +93,7 @@
         "moved? is exactly the key comparison, not a second rule")))
 
 (deftest a-window-of-the-callers-own-can-be-asked
-  (let [d (reload/drift {:since (ec.core.time/system-time :millisecond)})]
+  (let [d (reload/drift {:since (ec.lang.time/system-time :millisecond)})]
     (is (= [] (:changed d)) "no source moved in a window that starts now")
     (is (or (= :none (:class d)) (= :toolchain (:class d)))
         "with no namespace move, the only class left is the toolchain's")

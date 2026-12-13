@@ -34,7 +34,7 @@
 
 (ns host.num.test (:require [decimal :as d]))
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_num_" (ec.runtime.system/unique-id (list :positive))))
@@ -67,20 +67,20 @@
 (defn- ex-data-of
   "The `:data` an exception carries, or nil — safe for any raised value."
   [e]
-  (if (and (ec.core.type/map? e) (ec.core.map/has-key? :data e)) (ec.core.map/lookup :data e) nil))
+  (if (and (ec.lang.types/map? e) (ec.lang.collections.map/has-key? :data e)) (ec.lang.collections.map/lookup :data e) nil))
 
 (defn- norm
   "Map the probe's own atom out of a message, so a `FunctionClauseError` name
    compares equal to the live module's. Live messages never contain the probe
    string, so they pass through unchanged."
   [m]
-  (if (ec.core.type/binary? m) (String/replace m "BeamLisp.NumHostProbe" "BeamLisp.Num") m))
+  (if (ec.lang.types/binary? m) (String/replace m "BeamLisp.NumHostProbe" "BeamLisp.Num") m))
 
 (defn- answer
   "`[:value v]` or `[:raise class message data]`. The class, message and data
    are all part of the ABI a caller's `catch`/`ex-message`/`ex-data` reads."
   [mod fname args]
-  (try (list :value (ec.runtime.invoke/apply mod fname args))
+  (try (list :value (ec.lang.functions/apply mod fname args))
        (catch e (list :raise (:__struct__ e) (norm (ex-message e)) (ex-data-of e)))))
 
 (defn- answers [mod qs]
@@ -104,9 +104,9 @@
 (def singles
   "Every 1-arity input class: zero, sign, floats, decimals (exact and with a
    scale), and the non-numbers."
-  (list 0 1 (ec.core.number/- 1) 5 (ec.core.number/- 5)
-        0.0 1.5 (ec.core.number/- 1.5) 1.0
-        (dec 0) (dec 1) (dec (ec.core.number/- 1)) (of 0 0) (of 15 1) (dec 100)
+  (list 0 1 (ec.lang.numbers/- 1) 5 (ec.lang.numbers/- 5)
+        0.0 1.5 (ec.lang.numbers/- 1.5) 1.0
+        (dec 0) (dec 1) (dec (ec.lang.numbers/- 1)) (of 0 0) (of 15 1) (dec 100)
         :x "s" nil (list) (list 1) {} {:a 1} true [1 2]))
 
 (defn- queries
@@ -125,17 +125,17 @@
     (let [dir (tmp-dir)]
       (compile-probe dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list shim))))
       ; FUNCTIONS-ONLY: no synthesized struct surface.
-      (is (not (ec.runtime.invoke/exported? probe :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
+      (is (not (ec.lang.functions/exported? probe :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? probe :__info__ 1)))
       ; The production module's functional ABI is present on the probe beam.
       ; The seeded BL module intentionally has no Elixir-generated __info__/1.
-      (is (ec.runtime.invoke/exported? live :add 2)
+      (is (ec.lang.functions/exported? live :add 2)
           "the production numeric module is loaded")
-      (is (every? (fn [e] (or (ec.core.compare/equivalent? :__info__ (elem e 0))
-                              (ec.runtime.invoke/exported? probe (elem e 0) (elem e 1))))
-                  (ec.runtime.invoke/apply live :module_info (list :exports)))
+      (is (every? (fn [e] (or (ec.lang.compare/equivalent? :__info__ (elem e 0))
+                              (ec.lang.functions/exported? probe (elem e 0) (elem e 1))))
+                  (ec.lang.functions/apply live :module_info (list :exports)))
           "the pinned ABI covers every FUNCTIONAL live export")
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
       (is (= (list :value 3) (answer probe :add (list 1 2))))
@@ -177,7 +177,7 @@
                   (list (t2 :module live) (t2 :output_dir dir) (t2 :load? false)))]
         (is (= live (elem res 0)))
         (is (File/exists? (elem res 1)))
-        (is (= 3 (ec.runtime.invoke/apply live :add (list 1 2)))
+        (is (= 3 (ec.lang.functions/apply live :add (list 1 2)))
             "the live module was never substituted mid-flight"))
       (File/rm_rf! dir))))
 
@@ -240,9 +240,9 @@
              (answer probe :neg (list :x))))
       ; the module-exactness itself: the raised `:module` is the probe atom,
       ; which is what makes the same source raise `BeamLisp.Num` at production.
-      (is (= probe (ec.core.map/lookup :module (try (ec.runtime.invoke/apply probe :neg (list :x)) nil
+      (is (= probe (ec.lang.collections.map/lookup :module (try (ec.lang.functions/apply probe :neg (list :x)) nil
                                                 (catch e e)))))
-      (is (= live (ec.core.map/lookup :module (try (ec.runtime.invoke/apply live :neg (list :x)) nil
+      (is (= live (ec.lang.collections.map/lookup :module (try (ec.lang.functions/apply live :neg (list :x)) nil
                                                (catch e e)))))
 
       ; ORDERING over two non-decimals is the total Erlang term order — a
@@ -272,22 +272,22 @@
         (is (= 0 (BeamLisp.Decimal/scale b)))
         (is (= 1 (BeamLisp.Decimal/scale c)))
         ; ... while the tower's numeric equality does not.
-        (is (ec.runtime.invoke/apply probe :num_eq (list a b)))
-        (is (ec.runtime.invoke/apply probe :num_eq (list a c)))
-        (is (= 0 (ec.runtime.invoke/apply probe :cmp (list a b))))
-        (is (ec.runtime.invoke/apply probe :le (list a b)))
-        (is (ec.runtime.invoke/apply probe :ge (list a b)))
-        (is (not (ec.runtime.invoke/apply probe :lt (list a b))))
+        (is (ec.lang.functions/apply probe :num_eq (list a b)))
+        (is (ec.lang.functions/apply probe :num_eq (list a c)))
+        (is (= 0 (ec.lang.functions/apply probe :cmp (list a b))))
+        (is (ec.lang.functions/apply probe :le (list a b)))
+        (is (ec.lang.functions/apply probe :ge (list a b)))
+        (is (not (ec.lang.functions/apply probe :lt (list a b))))
         (doseq [f (list :num_eq :cmp :lt :gt :le :ge)]
-          (is (= (ec.runtime.invoke/apply live f (list a b)) (ec.runtime.invoke/apply probe f (list a b)))
+          (is (= (ec.lang.functions/apply live f (list a b)) (ec.lang.functions/apply probe f (list a b)))
               (str "decimal scale on " f)))
         ; Generic equality uses exact numeric value across representations.
         (is (= 1 1.0))
         (is (= a b))
         (is (not (d/same-representation? a b)))
-        (is (ec.runtime.invoke/apply probe :num_eq (list 1 1.0)))
-        (is (not (ec.runtime.invoke/apply probe :lt (list 1 1.0))))
-        (is (= 0 (ec.runtime.invoke/apply probe :cmp (list 1 1.0)))))
+        (is (ec.lang.functions/apply probe :num_eq (list 1 1.0)))
+        (is (not (ec.lang.functions/apply probe :lt (list 1 1.0))))
+        (is (= 0 (ec.lang.functions/apply probe :cmp (list 1 1.0)))))
       (File/rm_rf! dir))))
 
 ; ── the pinned beam AT the production atom ───────────────────────────────
@@ -304,7 +304,7 @@
     (let [dir (tmp-dir)
           out (str dir "/prod")
           beam (Path/join out "Elixir.BeamLisp.Num.beam")
-          orig-path (ec.runtime.invoke/apply :code :which (list live))
+          orig-path (ec.lang.functions/apply :code :which (list live))
           orig-bin (File/read! (ec.data.bytes/from-iolist orig-path))]
       (is (not= :non_existing orig-path) "precondition: the live beam is a readable file")
       (BeamLisp.AOT/compile_host_file (num-source)
@@ -312,7 +312,7 @@
       (try
         (drop! live)
         (code/load_binary live (ec.data.bytes/to-list beam) (File/read! beam))
-        (is (not (ec.runtime.invoke/exported? live :__info__ 1))
+        (is (not (ec.lang.functions/exported? live :__info__ 1))
             "the pinned beam is functions-only; the language never calls __info__/1")
         ; int/float pairs keep the BIF fast path ...
         (is (= 3 (BeamLisp/eval "(+ 1 2)")))
@@ -336,7 +336,7 @@
           (drop! live)
           (code/load_binary live orig-path orig-bin)))
       ; RESTORED: the live module answers again at the same atom.
-      (is (= 3 (ec.runtime.invoke/apply live :add (list 1 2))))
+      (is (= 3 (ec.lang.functions/apply live :add (list 1 2))))
       (is (= :Elixir.BeamLisp.ExInfo
-             (:__struct__ (try (ec.runtime.invoke/apply live :add (list 1.0 (dec 1))) nil (catch e e)))))
+             (:__struct__ (try (ec.lang.functions/apply live :add (list 1.0 (dec 1))) nil (catch e e)))))
       (File/rm_rf! dir))))

@@ -37,8 +37,8 @@
    :map, :set, :keyword, :record, or :meta — or :scalar for a bare value
    like a number or string that is not wrapped in a tuple at all."
   [n]
-  (if (ec.core.type/tuple? n)
-    (ec.core.tuple/element-at-1 1 n)
+  (if (ec.lang.types/tuple? n)
+    (ec.lang.collections.tuple/element-at-1 1 n)
     :scalar))
 
 (defn node-form
@@ -51,9 +51,9 @@
    Use it before asking what a node contains, so the metadata wrapper does
    not get in the way."
   [n]
-  (if (and (ec.core.type/tuple? n)
-           (ec.core.compare/equivalent? :meta (ec.core.tuple/element-at-1 1 n)))
-    (ec.core.tuple/element-at-1 2 n)
+  (if (and (ec.lang.types/tuple? n)
+           (ec.lang.compare/equivalent? :meta (ec.lang.collections.tuple/element-at-1 1 n)))
+    (ec.lang.collections.tuple/element-at-1 2 n)
     n))
 
 (defn node-items
@@ -64,7 +64,7 @@
    It unwraps a metadata layer first, so you can call it on a node straight
    from the reader without peeling by hand."
   [n]
-  (ec.core.tuple/element-at-1 2 (node-form n)))
+  (ec.lang.collections.tuple/element-at-1 2 (node-form n)))
 
 (defn node-pos
   "The source location of a node — {:line n :col n :file ...} — or nil.
@@ -74,8 +74,8 @@
    which is the honest answer: it came from no particular place in your
    source."
   [n]
-  (when (and (ec.core.type/tuple? n)
-           (ec.core.compare/equivalent? :meta (ec.core.tuple/element-at-1 1 n))) (ec.core.tuple/element-at-1 3 n)))
+  (when (and (ec.lang.types/tuple? n)
+           (ec.lang.compare/equivalent? :meta (ec.lang.collections.tuple/element-at-1 1 n))) (ec.lang.collections.tuple/element-at-1 3 n)))
 
 (defn node-name
   "The text of a symbol or keyword node — the name you actually wrote.
@@ -84,7 +84,7 @@
    \"timeout\". Call node-form first if the node might be wrapped in
    metadata."
   [n]
-  (ec.core.tuple/element-at-1 2 n))
+  (ec.lang.collections.tuple/element-at-1 2 n))
 
 ; --- building nodes ----------------------------------------------------------
 ;
@@ -105,12 +105,12 @@
   (let [n (node-form n)
         tag (node-tag n)]
     (cond
-      (or (ec.core.compare/equivalent? :symbol tag) (ec.core.compare/equivalent? :scalar tag)) n
-      (ec.core.compare/equivalent? :keyword tag) (keyword (node-name n))
-      (ec.core.compare/equivalent? :list tag) (Enum/map (node-items n) (fn [item] (form item)))
-      (ec.core.compare/equivalent? :vector tag)
+      (or (ec.lang.compare/equivalent? :symbol tag) (ec.lang.compare/equivalent? :scalar tag)) n
+      (ec.lang.compare/equivalent? :keyword tag) (keyword (node-name n))
+      (ec.lang.compare/equivalent? :list tag) (Enum/map (node-items n) (fn [item] (form item)))
+      (ec.lang.compare/equivalent? :vector tag)
         (BeamLisp.Vector/new (Enum/map (node-items n) (fn [item] (form item))))
-      :else (ec.core.condition/error (str "reader-node/form: cannot convert a " (pr-str tag)
+      :else (ec.lang.conditions/error (str "reader-node/form: cannot convert a " (pr-str tag)
                                " node to a form — convert it at the callsite")))))
 
 (defn ->tuple
@@ -121,8 +121,8 @@
    compiler expect. Everything else in this section is a friendly name for a
    common shape."
   [xs]
-  (ec.core.tuple/from-list
-    (if (ec.core.type/list? xs) xs (BeamLisp.Vector/to_list xs))))
+  (ec.lang.collections.tuple/from-list
+    (if (ec.lang.types/list? xs) xs (BeamLisp.Vector/to_list xs))))
 
 (defn sym-node
   "Build a symbol node for the name `s` — the node for writing `s` in code."

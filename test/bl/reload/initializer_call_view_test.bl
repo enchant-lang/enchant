@@ -29,7 +29,7 @@
        result (evaluate (init/inline (a/lett "factory" constructor
                            (a/invoke (a/var "factory") a/enil)) {:entries {} :globals {}}))]
   ;; Calling the returned closure needs the original outer constructor cell.
-  (is (ec.core.type/fn? (result) 0))))
+  (is (ec.lang.types/fn? (result) 0))))
 
 (deftest actual-source-constructor-keeps-delayed-ingress-after-eager-inlining
  (let [node (compiled "(let [factory (fn [amount] (fn [] amount))] (factory 42))")

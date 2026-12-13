@@ -105,7 +105,7 @@
    ;; `state` binds this URL to this run. It is not a secret; it is a
    ;; session binding, and a callback carrying a different one did not come
    ;; from the URL we printed.
-   :state (binary/encode_hex (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16)))
+   :state (binary/encode_hex (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16)))
    ;; `:consent` forces the screen again and is what makes Google return a
    ;; REFRESH token on a repeat authorization — but it is also the heavier flow,
    ;; and a consent screen that will not finish is worth less than a grant that
@@ -113,7 +113,7 @@
    ;; to try it, and expect no refresh token on a repeat.
    :prompt (keyword (or (setting e "GOOGLE_OAUTH_PROMPT") "consent"))
    :port (let [p (setting e "GOOGLE_OAUTH_PORT")]
-           (if (nil? p) nil (ec.data.convert/parse-integer p)))})
+           (if (nil? p) nil (ec.data.codec/parse-integer p)))})
 
 ;; ── the browser ──────────────────────────────────────────────────────
 
@@ -216,7 +216,7 @@
                          :refresh (:refresh tok)
                          :scopes (:scopes tok)
                          :expires-at (:expires-at tok)
-                         :obtained-at (ec.core.time/system-time :millisecond)
+                         :obtained-at (ec.lang.time/system-time :millisecond)
                          :client-id (:client-id cfg)}]
               (store/-put st SERVICE sub grant)
               (summarize! grant)

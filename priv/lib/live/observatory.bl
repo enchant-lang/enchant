@@ -17,7 +17,7 @@
 (defn- state-label [value] (label (if (keyword? value) (name value) value)))
 
 (defn- sdk-id []
-  (let [selected (ec.runtime.invoke/apply :Elixir.System :get_env (list "BL_SDK_PRODUCT"))
+  (let [selected (ec.lang.functions/apply :Elixir.System :get_env (list "BL_SDK_PRODUCT"))
         path (if (and (string? selected) (String/starts_with? selected "/nix/store/"))
                selected (BeamLisp.Tiers/priv_root))
         hash (when (and (string? path) (String/starts_with? path "/nix/store/"))
@@ -90,7 +90,7 @@
    Reductions are cumulative; this sample does not estimate CPU percentage."
   ([observatory] (snapshot observatory nil))
   ([observatory principal]
-  {:schema schema :sampled-at (ec.core.time/system-time :millisecond)
+  {:schema schema :sampled-at (ec.lang.time/system-time :millisecond)
    :versions (:versions observatory)
    :runtime (runtime/query (:scope observatory) max-rows)
    :activity (activity-links (activity/snapshot (:activity observatory)) (:receipt-origin observatory)
@@ -239,7 +239,7 @@
 
 (defn- receipt-number [text]
   (let [parsed (Integer/parse text)]
-    (when (and (ec.core.type/tuple? parsed) (= "" (elem parsed 1)))
+    (when (and (ec.lang.types/tuple? parsed) (= "" (elem parsed 1)))
       (let [n (elem parsed 0)] (when (<= 0 n 9223372036854775807) n)))))
 
 (defn- receipt-route [requested-path]

@@ -3,11 +3,11 @@
 ; same NIF in this test VM: the crate rejects a second/module-mismatched load.
 (ns host.lazy-memo.test)
 
-(defn- t2 [a b] (ec.core.tuple/from-list (list a b)))
+(defn- t2 [a b] (ec.lang.collections.tuple/from-list (list a b)))
 
 (deftest native-build-identity-is-returned-by-the-loaded-runtime
  (let [identity (BeamLisp.LazyMemo/runtime_identity!)]
-  (is (ec.core.type/binary? identity))
+  (is (ec.lang.types/binary? identity))
   (is (= 64 (ec.str/byte-size identity)))
   (is (= identity (BeamLisp.LazyMemo/runtime_identity!)))))
 (def ^:private probe :Elixir.BeamLisp.HostLazyMemoProbe)
@@ -45,10 +45,10 @@
         path (compile-probe dir)]
     (testing "the NIF binder sees every Rust registration at its exact arity"
       (is (= 32 (count nif-stubs)))
-      (is (every? (fn [entry] (ec.runtime.invoke/exported? probe (elem entry 0) (elem entry 1)))
+      (is (every? (fn [entry] (ec.lang.functions/exported? probe (elem entry 0) (elem entry 1)))
                   nif-stubs))
       (is (every? (fn [entry]
-                    (ec.runtime.invoke/exported? probe (elem entry 0) (elem entry 1)))
+                    (ec.lang.functions/exported? probe (elem entry 0) (elem entry 1)))
                   (list (t2 :ensure_loaded! 0) (t2 :create 1) (t2 :create_ref 1)
                         (t2 :exchange_ref 3) (t2 :exchange_ref 4)
                         (t2 :exchange 3) (t2 :exchange 4)
@@ -64,14 +64,14 @@
                         (t2 :compare_exchange 5) (t2 :id 1) (t2 :stats 0))))
       (is (= :non_existing (code/which shim))
           "the host beam answers without its compiler namespace shim")
-      (is (= false (ec.runtime.invoke/apply probe :nif_loaded? (list)))
+      (is (= false (ec.lang.functions/apply probe :nif_loaded? (list)))
           "a probe atom cannot accidentally claim the production NIF")
       (is (= :nif_not_loaded
-             (try (ec.runtime.invoke/apply probe :nif_stats (list))
+             (try (ec.lang.functions/apply probe :nif_stats (list))
                   (catch e (BeamLisp.ExInfo/ex_original e))))
           "the unbound stub refuses without touching the production NIF")
-      (is (not (ec.runtime.invoke/exported? probe :__info__ 1)))
-      (is (every? (fn [entry] (not (ec.runtime.invoke/exported? probe (elem entry 0) (elem entry 1))))
+      (is (not (ec.lang.functions/exported? probe :__info__ 1)))
+      (is (every? (fn [entry] (not (ec.lang.functions/exported? probe (elem entry 0) (elem entry 1))))
                   (list (t2 :dependencies 1) (t2 :deps_walk 6) (t2 :deps_env 3)
                         (t2 :deps_clean_hit? 2) (t2 :plain! 1)))
           "big-O item M: no dependency walk and no clean-value memo remain")
@@ -95,9 +95,9 @@
 (deftest estimate-bytes-answers-without-the-nif
   (let [dir (str (System/tmp_dir!) "/bl_lazy_host_" (ec.runtime.system/unique-id (list :positive)))
         _ (compile-probe dir)]
-    (is (= (ec.runtime.invoke/apply :Elixir.BeamLisp.LazyMemo :estimate_bytes (list (list 1 2 3)))
-           (ec.runtime.invoke/apply probe :estimate_bytes (list (list 1 2 3)))))
-    (is (= 64 (ec.runtime.invoke/apply probe :estimate_bytes (list (tuple :running (ec.runtime.process/self) 1 ())))))
+    (is (= (ec.lang.functions/apply :Elixir.BeamLisp.LazyMemo :estimate_bytes (list (list 1 2 3)))
+           (ec.lang.functions/apply probe :estimate_bytes (list (list 1 2 3)))))
+    (is (= 64 (ec.lang.functions/apply probe :estimate_bytes (list (tuple :running (ec.runtime.process/self) 1 ())))))
     (File/rm_rf! dir)))
 
 (deftest filesystem-lock-loads-before-any-language-module-is-available

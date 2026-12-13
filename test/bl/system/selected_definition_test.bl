@@ -47,7 +47,7 @@
      (BeamLisp.AOT/compile_source (str "(ns " ns ") (defn chosen [x] x)")
        (list (tuple :output_dir dir)))
      (let [mod (BeamLisp.Emit/module_for ns)]
-      (is (ec.runtime.invoke/exported? mod :__bl_ns_defs__ 0))
+      (is (ec.lang.functions/exported? mod :__bl_ns_defs__ 0))
       (BeamLisp.Env/put_ns_defs ns (tuple :"$beam" mod))
       (is (= (get (BeamLisp.Env/ns_defs ns) "chosen") (selected ns "chosen")))
       (is (some? (selected ns "chosen")))

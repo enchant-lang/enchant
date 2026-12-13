@@ -23,30 +23,30 @@
 (defn- real-path
   "realpath via readlink chasing; falls back to expand when the path is absent."
   [path]
-  (let [r (ec.runtime.invoke/apply :file :read_link_all (list (ec.data.bytes/to-list path)))]
-    (if (and (ec.core.type/tuple? r) (= :ok (elem r 0)))
+  (let [r (ec.lang.functions/apply :file :read_link_all (list (ec.data.bytes/to-list path)))]
+    (if (and (ec.lang.types/tuple? r) (= :ok (elem r 0)))
       (let [target (ec.data.bytes/from-iolist (elem r 1))
-            abs (if (= :absolute (ec.runtime.invoke/apply :filename :pathtype (list target)))
+            abs (if (= :absolute (ec.lang.functions/apply :filename :pathtype (list target)))
                   target
-                  (ec.runtime.invoke/apply :filename :join
-                    (list (ec.runtime.invoke/apply :filename :dirname (list path)) target)))]
-        (real-path (ec.runtime.invoke/apply :filename :absname (list abs))))
-      (ec.runtime.invoke/apply :filename :absname (list path)))))
+                  (ec.lang.functions/apply :filename :join
+                    (list (ec.lang.functions/apply :filename :dirname (list path)) target)))]
+        (real-path (ec.lang.functions/apply :filename :absname (list abs))))
+      (ec.lang.functions/apply :filename :absname (list path)))))
 
 (defn- canonical [root]
-  (if (File/exists? root) (real-path root) (ec.runtime.invoke/apply :filename :absname (list root))))
+  (if (File/exists? root) (real-path root) (ec.lang.functions/apply :filename :absname (list root))))
 
 (defn fingerprint
   "The 32-byte sha256 of `root`'s real path — the hello :tree field."
   [root]
-  (ec.runtime.invoke/apply :crypto :hash (list :sha256 (canonical root))))
+  (ec.lang.functions/apply :crypto :hash (list :sha256 (canonical root))))
 
 (defn tree-id
   "The canonical 16-hex tree id for `root`."
   [root]
-  (ec.runtime.invoke/apply :string :lowercase
-    (list (ec.runtime.invoke/apply :binary :part
-            (list (ec.runtime.invoke/apply :binary :encode_hex (list (fingerprint root))) 0 TREE-ID-LEN)))))
+  (ec.lang.functions/apply :string :lowercase
+    (list (ec.lang.functions/apply :binary :part
+            (list (ec.lang.functions/apply :binary :encode_hex (list (fingerprint root))) 0 TREE-ID-LEN)))))
 
 ;; ── endpoint identity: which VM answers for a project ───────────────────────
 ;;
@@ -113,18 +113,18 @@
    field."
   [root build shared]
   (if (served-shared? build shared)
-    (ec.runtime.invoke/apply :crypto :hash (list :sha256 SHARED-KEY))
+    (ec.lang.functions/apply :crypto :hash (list :sha256 SHARED-KEY))
     (fingerprint root)))
 
 ;; ── the user's real uid (probe once, memoise) ───────────────────────────────
 
 (defn- probe-uid []
-  (let [path (str (ec.runtime.invoke/apply :filename :basedir (list :user_cache "beam_lisp"))
-                  "/uid-probe-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
-    (File/mkdir_p! (ec.runtime.invoke/apply :filename :dirname (list path)))
+  (let [path (str (ec.lang.functions/apply :filename :basedir (list :user_cache "beam_lisp"))
+                  "/uid-probe-" (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+    (File/mkdir_p! (ec.lang.functions/apply :filename :dirname (list path)))
     (File/write! path "")
-    (let [info (ec.runtime.invoke/apply :file :read_file_info (list (ec.data.bytes/to-list path)))
-          uid (if (and (ec.core.type/tuple? info) (= :ok (elem info 0)))
+    (let [info (ec.lang.functions/apply :file :read_file_info (list (ec.data.bytes/to-list path)))
+          uid (if (and (ec.lang.types/tuple? info) (= :ok (elem info 0)))
                 (elem (elem info 1) 12)   ; file_info: uid is element 12 (0-indexed)
                 0)]
       (File/rm path)
@@ -133,31 +133,31 @@
 (defn- current-uid []
   (let [override (System/get_env "BL_TEST_UID")]
     (if (and (string? override) (not= override ""))
-      (ec.data.convert/parse-integer override)
-      (let [cached (ec.runtime.invoke/apply :persistent_term :get (list (tuple :vm-paths :uid) :undefined))]
+      (ec.data.codec/parse-integer override)
+      (let [cached (ec.lang.functions/apply :persistent_term :get (list (tuple :vm-paths :uid) :undefined))]
         (if (= cached :undefined)
           (let [uid (probe-uid)]
-            (ec.runtime.invoke/apply :persistent_term :put (list (tuple :vm-paths :uid) uid))
+            (ec.lang.functions/apply :persistent_term :put (list (tuple :vm-paths :uid) uid))
             uid)
           cached)))))
 
 ;; ── the runtime dir (0700, owned, XDG-preferred) ────────────────────────────
 
 (defn- ensure-secure-dir [dir]
-  (let [info (ec.runtime.invoke/apply :file :read_link_info (list (ec.data.bytes/to-list dir)))]
+  (let [info (ec.lang.functions/apply :file :read_link_info (list (ec.data.bytes/to-list dir)))]
     (cond
-      (and (ec.core.type/tuple? info) (= :ok (elem info 0)))
+      (and (ec.lang.types/tuple? info) (= :ok (elem info 0)))
         (let [fi (elem info 1)
               type (elem fi 2) mode (elem fi 7) uid (elem fi 12)]
           (cond
             (not= type :directory) {:error (tuple :not_a_directory dir)}
             (not= uid (current-uid)) {:error (tuple :wrong_owner dir uid)}
-            (not= 0 (ec.core.number/bit-and mode 63)) (do (File/chmod dir 448) :ok)  ; 0o077 mask, tighten to 0o700
+            (not= 0 (ec.lang.numbers/bit-and mode 63)) (do (File/chmod dir 448) :ok)  ; 0o077 mask, tighten to 0o700
             :else :ok))
-      (and (ec.core.type/tuple? info) (= :error (elem info 1)) (= :enoent (elem info 1)))
+      (and (ec.lang.types/tuple? info) (= :error (elem info 1)) (= :enoent (elem info 1)))
         (do (File/mkdir_p! dir) (File/chmod dir 448) :ok)
       ;; enoent may arrive as {:error :enoent}
-      (and (ec.core.type/tuple? info) (= :error (elem info 0)))
+      (and (ec.lang.types/tuple? info) (= :error (elem info 0)))
         (if (= :enoent (elem info 1))
           (do (File/mkdir_p! dir) (File/chmod dir 448) :ok)
           {:error (tuple :stat_failed dir (elem info 1))})
@@ -170,7 +170,7 @@
   (let [xdg (System/get_env "XDG_RUNTIME_DIR")
         base (if (and (string? xdg) (not= xdg ""))
                (str xdg "/beam_lisp")
-               (str (ec.runtime.invoke/apply :filename :basedir (list :user_cache ""))
+               (str (ec.lang.functions/apply :filename :basedir (list :user_cache ""))
                     "/../beam_lisp-" (current-uid)))]
     ;; normalise the tmp fallback to the real tmp dir
     (let [base (if (and (string? xdg) (not= xdg ""))
@@ -188,8 +188,8 @@
    Unset or empty answers `src`: a VM that nobody labelled is a source run."
   []
   (let [raw (or (System/get_env "BL_BUILD_ID") "")
-        clean (ec.runtime.invoke/apply :re :replace
-                (list (ec.runtime.invoke/apply :string :lowercase (list raw)) "[^a-z0-9]" ""
+        clean (ec.lang.functions/apply :re :replace
+                (list (ec.lang.functions/apply :string :lowercase (list raw)) "[^a-z0-9]" ""
                       (to-list [:global (tuple :return :binary)])))]
     (cond
       (= clean "") "src"
@@ -281,7 +281,7 @@
   (cond
     (tree-root? dir) {:ok (real-path dir)}
     (or (= dir "/") (= dir ".")) {:error :no-root}
-    :else (find-root (ec.runtime.invoke/apply :filename :dirname (list dir)))))
+    :else (find-root (ec.lang.functions/apply :filename :dirname (list dir)))))
 
 (defn resolve-root
   "The root a warm VM is keyed on, for `cwd`: the nearest ancestor that looks like
@@ -294,7 +294,7 @@
   ([cwd override]
    (if (and (string? override) (not= override ""))
      {:ok (real-path override)}
-     (find-root (ec.runtime.invoke/apply :filename :absname (list cwd))))))
+     (find-root (ec.lang.functions/apply :filename :absname (list cwd))))))
 
 ;; ── the cache tier: where derived beam-lisp state lives (ports Cache) ────────
 ;;
@@ -334,16 +334,16 @@
             (Path/join (if (and xdg (= :absolute (Path/type xdg))) xdg (Path/join home ".cache")) "beam_lisp")))))
 
 (defn- cache-project? [dir]
-  (or (some (fn [m] (File/exists? (ec.runtime.invoke/apply :filename :join (list dir m))))
+  (or (some (fn [m] (File/exists? (ec.lang.functions/apply :filename :join (list dir m))))
             CACHE-MARKERS)
-      (and (File/exists? (ec.runtime.invoke/apply :filename :join (list dir "bin/bl")))
-           (File/dir? (ec.runtime.invoke/apply :filename :join (list dir "releases"))))))
+      (and (File/exists? (ec.lang.functions/apply :filename :join (list dir "bin/bl")))
+           (File/dir? (ec.lang.functions/apply :filename :join (list dir "releases"))))))
 
 (defn- cache-walk [dir fallback]
   (cond
     (or (= dir "/") (= dir ".")) fallback
     (cache-project? dir) dir
-    :else (cache-walk (ec.runtime.invoke/apply :filename :dirname (list dir)) fallback)))
+    :else (cache-walk (ec.lang.functions/apply :filename :dirname (list dir)) fallback)))
 
 (defn cache-project-root
   "The project root containing `path`: the nearest ancestor that looks like a
@@ -352,9 +352,9 @@
    cache must never land."
   [path]
   (let [start (if (File/dir? path)
-                (ec.runtime.invoke/apply :filename :absname (list path))
-                (ec.runtime.invoke/apply :filename :dirname
-                  (list (ec.runtime.invoke/apply :filename :absname (list path)))))]
+                (ec.lang.functions/apply :filename :absname (list path))
+                (ec.lang.functions/apply :filename :dirname
+                  (list (ec.lang.functions/apply :filename :absname (list path)))))]
     (cache-walk start start)))
 
 (defn cache-tree-id

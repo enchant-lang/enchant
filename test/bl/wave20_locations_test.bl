@@ -31,12 +31,12 @@
 ; namespace module — that is the user's code.
 (defn- user-frame [stack]
   (first (filter (fn [fr]
-                   (and (ec.core.type/tuple? fr)
-                        (= 4 (ec.core.tuple/size fr))
-                        (let [mod (ec.core.tuple/element-at-1 1 fr)]
-                          (and (ec.core.type/atom? mod)
+                   (and (ec.lang.types/tuple? fr)
+                        (= 4 (ec.lang.collections.tuple/size fr))
+                        (let [mod (ec.lang.collections.tuple/element-at-1 1 fr)]
+                          (and (ec.lang.types/atom? mod)
                                (starts-with? (Atom/to_string mod) "Elixir.BeamLisp.Ns.")
-                               (some? (Keyword/get (ec.core.tuple/element-at-1 4 fr) :file nil))))))
+                               (some? (Keyword/get (ec.lang.collections.tuple/element-at-1 4 fr) :file nil))))))
                  stack)))
 
 (defn- run-forms [path]
@@ -56,7 +56,7 @@
         (let [stack (try (do (run-forms path) nil) (catch _e __STACKTRACE__))
               frame (user-frame stack)]
           (is (some? frame) (str "no generated-namespace frame in: " (pr-str stack)))
-          (let [loc (ec.core.tuple/element-at-1 4 frame)]
+          (let [loc (ec.lang.collections.tuple/element-at-1 4 frame)]
             (is (= path (String.Chars/to_string (Keyword/get loc :file nil))))
             ; `(+ y nil)` is on line 4 — not line 2 where the defn opens, and
             ; not line 1. Per-expression accuracy is the whole point.
@@ -88,7 +88,7 @@
         (let [stack (try (do (run-forms path) nil) (catch _e __STACKTRACE__))
               frame (user-frame stack)]
           (is (some? frame))
-          (is (= 4 (Keyword/get (ec.core.tuple/element-at-1 4 frame) :line nil))))))))
+          (is (= 4 (Keyword/get (ec.lang.collections.tuple/element-at-1 4 frame) :line nil))))))))
 
 (deftest a-form-with-no-position-metadata-still-compiles
   ; Forms built at runtime by a macro carry no wrapper. Position is
@@ -117,9 +117,9 @@
               ; artifact rather than trusting the in-memory module. Release
               ; beams carry no abstract code, so use the compile-info chunk,
               ; which records the source path the compiler was given.
-              (let [r (ec.runtime.invoke/apply :beam_lib :chunks
+              (let [r (ec.lang.functions/apply :beam_lib :chunks
                                     (list (ec.data.bytes/to-list beam) (list :compile_info)))
-                    info (Keyword/get (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 r)) :compile_info)
+                    info (Keyword/get (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 r)) :compile_info)
                     source-attr (String.Chars/to_string (Keyword/get info :source nil))]
                 (is (= path source-attr)
                     (str "expected the .beam to name " path ", got: " source-attr))))

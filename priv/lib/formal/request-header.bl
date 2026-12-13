@@ -11,7 +11,7 @@
  "Check the original canonical graph once, then inspect raw header rows.
   This does not validate terms, perform point replay or open a native owner."
  [subject]
- (require! (and (= :map (rt/kind-kind subject)) (= 3 (ec.core.map/size subject))
+ (require! (and (= :map (rt/kind-kind subject)) (= 3 (ec.lang.collections.map/size subject))
                 (= #{:formal/question-graph :profile :graph} (set (keys subject)))
                 (or (nil? (meta subject)) (= {} (meta subject)))
                 (int? (:formal/question-graph subject)) (= 1 (:formal/question-graph subject))

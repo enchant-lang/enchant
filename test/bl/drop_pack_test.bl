@@ -209,7 +209,7 @@
     (is (= (dr/gunzip (dr/payload release-dir)) (dr/tar release-dir)))
 
     ; It is executable, and the launcher prefix is intact.
-    (is (not= 0 (ec.core.number/bit-and (:mode (File/stat! ours-out)) 73)))  ; 73 = 0o111
+    (is (not= 0 (ec.lang.numbers/bit-and (:mode (File/stat! ours-out)) 73)))  ; 73 = 0o111
     (is (= (binary/part (File/read! ours-out) 0 (ec.str/byte-size (File/read! launcher-path)))
            (File/read! launcher-path)))))
 

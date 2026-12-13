@@ -166,7 +166,7 @@ server; a program that starts its server and returns parks here forever.
               (when (nil? policy)
                 (throw (ex-info "Invalid loading configuration" {:errors (:errors project)})))
               (let [mode (devtools-mode project (:dev st)
-                                        (= "release" (ec.runtime.invoke/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
+                                        (= "release" (ec.lang.functions/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
                                         (System/get_env (:environment-env policy)))]
                 (loading/prepare! project entry)
                 (run-entry! entry mode)

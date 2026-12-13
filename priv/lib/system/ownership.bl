@@ -43,15 +43,15 @@
 (defn- protocol! [protocol]
  (BeamLisp.CompilerData/check_first_order! protocol {:max-nodes 16384 :max-depth 32 :max-bytes 1048576})
  (when-not (and (= #{:version :id :rules} (set (keys protocol))) (contains? #{1 2} (:version protocol))
-                (symbol? (:id protocol)) (ec.core.type/map? (:rules protocol))
+                (symbol? (:id protocol)) (ec.lang.types/map? (:rules protocol))
                 (<= (count (:rules protocol)) 256)) (fail! :ownership-protocol))
  (doseq [[key rule] (:rules protocol)]
   (when-not (and (vector? key)
                  (or (and (= :remote (first key)) (= 4 (count key))
-                           (ec.core.type/atom? (nth key 1)) (ec.core.type/atom? (nth key 2)))
-                     (and (= :binding (first key)) (= 3 (count key)) (ec.core.type/binary? (nth key 1))))
+                           (ec.lang.types/atom? (nth key 1)) (ec.lang.types/atom? (nth key 2)))
+                     (and (= :binding (first key)) (= 3 (count key)) (ec.lang.types/binary? (nth key 1))))
                  (int? (last key)) (<= 0 (last key) 64)
-                 (ec.core.type/map? rule)
+                 (ec.lang.types/map? rule)
                  (every? #{:action :arg :throws :runtime :idempotent :result} (keys rule))
                  (contains? #{:acquire :borrow :move :accept :release :escape :use :pure
                               :native-prepare :native-accept :native-close} (:action rule))
@@ -609,19 +609,19 @@
  ;; Keep only VM-supplied names and arities. Never inspect a reason, retain
  ;; stack arguments, or invoke a user exception/printing protocol here.
  (let [tag (cond
-             (ec.core.type/atom? reason) reason
-             (and (ec.core.type/map? reason) (ec.core.map/has-key? :__struct__ reason)
-                  (ec.core.type/atom? (ec.core.map/lookup :__struct__ reason)))
-              (ec.core.map/lookup :__struct__ reason)
-             (and (ec.core.type/tuple? reason) (> (ec.core.tuple/size reason) 0)
-                  (ec.core.type/atom? (ec.core.tuple/element-at-1 1 reason)))
-              (ec.core.tuple/element-at-1 1 reason)
+             (ec.lang.types/atom? reason) reason
+             (and (ec.lang.types/map? reason) (ec.lang.collections.map/has-key? :__struct__ reason)
+                  (ec.lang.types/atom? (ec.lang.collections.map/lookup :__struct__ reason)))
+              (ec.lang.collections.map/lookup :__struct__ reason)
+             (and (ec.lang.types/tuple? reason) (> (ec.lang.collections.tuple/size reason) 0)
+                  (ec.lang.types/atom? (ec.lang.collections.tuple/element-at-1 1 reason)))
+              (ec.lang.collections.tuple/element-at-1 1 reason)
              :else :opaque)
        frames (Enum/map (Enum/take stack 8)
                 (fn [frame]
-                  (let [arity (ec.core.tuple/element-at-1 3 frame)]
-                   {:module (ec.core.tuple/element-at-1 1 frame) :function (ec.core.tuple/element-at-1 2 frame)
-                    :arity (if (ec.core.type/integer? arity) arity (ec.core.seq/count arity))}))) ]
+                  (let [arity (ec.lang.collections.tuple/element-at-1 3 frame)]
+                   {:module (ec.lang.collections.tuple/element-at-1 1 frame) :function (ec.lang.collections.tuple/element-at-1 2 frame)
+                    :arity (if (ec.lang.types/integer? arity) arity (ec.lang.collections.seq/count arity))}))) ]
   {:class kind :reason tag :frames (vec frames)}))
 
 (defn check
@@ -632,7 +632,7 @@
  ([entries protocol options]
   (try
    (protocol! protocol)
-   (when-not (and (ec.core.type/map? options)
+   (when-not (and (ec.lang.types/map? options)
                   (every? #{:max-steps :max-states :max-paths :max-summaries :max-loop-states} (keys options))
                   (every? (fn [[key maximum]]
                             (let [n (get options key maximum)] (and (int? n) (<= 1 n maximum))))
@@ -640,7 +640,7 @@
                            [:max-loop-states 1024]]))
     (fail! :ownership-budget-options))
    (BeamLisp.CompilerData/check_first_order! entries {:max-nodes 262144 :max-depth 128 :max-bytes 16777216})
-   (when-not (and (or (vector? entries) (ec.core.type/list? entries)) (<= 1 (count entries) 128))
+   (when-not (and (or (vector? entries) (ec.lang.types/list? entries)) (<= 1 (count entries) 128))
     (fail! :ownership-entries))
    (let [limits (merge {:max-steps 100000 :max-states 4096 :max-paths 256
                         :max-summaries 512 :max-loop-states 1024} options)

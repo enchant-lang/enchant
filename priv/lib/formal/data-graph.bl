@@ -47,12 +47,12 @@
  (require! (<= (ec.str/byte-size payload) 1020) "keyword name byte capacity")
  (require! (not (contains? #{"nil" "true" "false"} payload)) "nil and Boolean names are not keywords")
  (let [chars (unicode/characters_to_list payload :utf8)]
-  (require! (and (ec.core.type/list? chars) (<= (ec.core.seq/count chars) 255)) "invalid keyword name")))
+  (require! (and (ec.lang.types/list? chars) (<= (ec.lang.collections.seq/count chars) 255)) "invalid keyword name")))
 (defn- float-bytes! [payload]
  (require! (and (string? payload) (= 10 (ec.str/byte-size payload))
                 (= 131 (binary/at payload 0)) (= 70 (binary/at payload 1))) "canonical Float64 payload required")
  (let [bits (binary/decode_unsigned (binary/part payload 2 8))]
-  (require! (not= 2047 (ec.core.number/bit-and 2047 (ec.core.number/shift-right bits 52))) "nonfinite runtime Float64 refused")))
+  (require! (not= 2047 (ec.lang.numbers/bit-and 2047 (ec.lang.numbers/shift-right bits 52))) "nonfinite runtime Float64 refused")))
 (defn- row! [row index rows infos]
  (plain-vector! row) (require! (= 2 (count row)) "two-field node required")
  (let [[kind payload] row]
@@ -61,7 +61,7 @@
                                                          "vector" "list" "set" "tuple" "map"} kind)) "unknown node kind")
   (cond
    (= "nil" kind) (require! (nil? payload) "nil payload required")
-   (= "bool" kind) (require! (ec.core.type/boolean? payload) "Boolean payload required")
+   (= "bool" kind) (require! (ec.lang.types/boolean? payload) "Boolean payload required")
    (= "int" kind) (require! (int? payload) "integer payload required")
    (= "float64" kind) (float-bytes! payload)
    (= "keyword" kind) (keyword-name! payload)
@@ -94,8 +94,8 @@
  [graph]
  (clean! graph)
  (require! (and (= :map (rt/kind-kind graph))
-                (= 4 (ec.core.map/size graph))
-                (every? #(ec.core.map/has-key? % graph) [:formal/data-graph :profile :root :nodes])
+                (= 4 (ec.lang.collections.map/size graph))
+                (every? #(ec.lang.collections.map/has-key? % graph) [:formal/data-graph :profile :root :nodes])
                 (int? (:formal/data-graph graph)) (= 1 (:formal/data-graph graph))
                 (= profile (:profile graph))) "closed versioned graph required")
  (let [rows (plain-vector! (:nodes graph)) root (:root graph) n (count rows)
@@ -165,12 +165,12 @@
                   (= :int kind) ["int" x]
                   (= :float kind) ["float64" (encoded x)]
                   (= :text kind) ["binary" x]
-                  (= :atom kind) ["keyword" (ec.data.convert/atom-to-string x :utf8)]
+                  (= :atom kind) ["keyword" (ec.data.codec/atom-to-string x :utf8)]
                   (= :symbol kind)
-                   (do (require! (and (ec.core.type/tuple? x) (= 2 (ec.core.tuple/size x)) (string? (ec.core.tuple/element-at-1 2 x)))
-                                 "plain symbol datum required") ["symbol" (ec.core.tuple/element-at-1 2 x)])
+                   (do (require! (and (ec.lang.types/tuple? x) (= 2 (ec.lang.collections.tuple/size x)) (string? (ec.lang.collections.tuple/element-at-1 2 x)))
+                                 "plain symbol datum required") ["symbol" (ec.lang.collections.tuple/element-at-1 2 x)])
                   :else
-                   (let [items (if (= :tuple kind) (ec.core.tuple/to-list x) x)]
+                   (let [items (if (= :tuple kind) (ec.lang.collections.tuple/to-list x) x)]
                     (require! (<= (count items) (:edges limits)) "input edge capacity")
                     (cond
                      (= :map kind)
@@ -225,13 +225,13 @@
               (= "float64" kind) (BeamLisp.Env/decode_data_term! payload (list :safe))
               (= "binary" kind) payload
               (= "keyword" kind)
-               (let [a (ec.data.convert/string-to-existing-atom payload :utf8)]
+               (let [a (ec.data.codec/string-to-existing-atom payload :utf8)]
                 (require! (keyword? a) "keyword must remain a keyword, not nil or Boolean") a)
               (= "symbol" kind) (symbol payload)
               (= "vector" kind) cs
               (= "list" kind) (to-list cs)
               (= "tuple" kind)
-               (let [t (ec.core.tuple/from-list (to-list cs))]
+               (let [t (ec.lang.collections.tuple/from-list (to-list cs))]
                 (require! (= :tuple (rt/kind-kind t)) "tuple must remain plain runtime data") t)
               (= "set" kind) (let [s (set cs)] (require! (= (count s) (count cs)) "runtime set equality collapses graph elements") s)
               (= "map" kind)
@@ -367,7 +367,7 @@
  (require! (and (<= (count names) 128) (every? keyword? names)) "keyword field selector capacity")
  (let [rows (:nodes data) [kind entries] (nth rows (:root data))
        _ (require! (= "map" kind) "map graph required")
-       wanted (into {} (mapv (fn [name] [(ec.data.convert/atom-to-string name :utf8) name]) names))]
+       wanted (into {} (mapv (fn [name] [(ec.data.codec/atom-to-string name :utf8) name]) names))]
   (into {} (keep (fn [[key value]]
                   (let [[tag name] (nth rows key)]
                    (when (and (= "keyword" tag) (contains? wanted name)) [(get wanted name) value]))) entries))))

@@ -64,7 +64,7 @@
                           start (:receipt-start state)]
                       (-> (record-receipt state phase (:basis running) ticket
                             {:start-id (:id start)
-                             :elapsed-ms (when start (max 0 (- (ec.core.time/monotonic-time :millisecond) (:at start))))
+                             :elapsed-ms (when start (max 0 (- (ec.lang.time/monotonic-time :millisecond) (:at start))))
                              :reason (case phase
                                        :refused (receipt-reason (:reason after))
                                        :discarded :superseded
@@ -77,7 +77,7 @@
           state)]
     (if run
       (let [started (record-receipt changed :started (:basis run) (:ticket run) {})]
-        (assoc started :receipt-start {:id (:receipt-id started) :at (ec.core.time/monotonic-time :millisecond)}))
+        (assoc started :receipt-start {:id (:receipt-id started) :at (ec.lang.time/monotonic-time :millisecond)}))
       changed)))
 
 (defn- produce [parent tag ticket query source revision options context]
@@ -187,7 +187,7 @@
 (defn- expire-state! [state]
   (if-let [a (:aggregate state)]
     (refresh-source! (assoc state :aggregate
-      (aggregate/expire a (max (:now a) (ec.core.time/system-time :millisecond))))) state))
+      (aggregate/expire a (max (:now a) (ec.lang.time/system-time :millisecond))))) state))
 
 (defn- schedule-expiry! [state]
   (when (:expiry-timer state) (ec.runtime.timer/cancel (:expiry-timer state)))
@@ -195,7 +195,7 @@
         at (when (:aggregate after) (aggregate/next-expiry (:aggregate after)))]
     (if (and at (pos? (get-in after [:policy :demand])) (not= :closed (get-in after [:policy :status])))
       (let [ticket (ec.runtime.process/make-ref)
-            delay (max 1 (min 2678400000 (- at (ec.core.time/system-time :millisecond))))]
+            delay (max 1 (min 2678400000 (- at (ec.lang.time/system-time :millisecond))))]
         (assoc after :expiry-ticket ticket
           :expiry-timer (ec.runtime.timer/send-after delay (ec.runtime.process/self) [(:completion after) :expire ticket])))
       after)))
@@ -203,7 +203,7 @@
 (defn- observed-state [state]
   (let [view (policy/observe (:policy state))
         expired? (when-let [a (:aggregate state)]
-                   (when-let [at (aggregate/next-expiry a)] (<= at (ec.core.time/system-time :millisecond))))
+                   (when-let [at (aggregate/next-expiry a)] (<= at (ec.lang.time/system-time :millisecond))))
         view (if expired? (assoc view :status :stale :reason :expired) view)
         view (if (:dirty? state) (assoc view :status :stale :reason :unobserved-source) view)]
     view))

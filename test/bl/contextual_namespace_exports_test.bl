@@ -42,7 +42,7 @@
   (try
    (is (= :undefined (ec.runtime.process/pdict-get :contextual-export-effect)))
    (is (= (tuple :module module) (code/load_binary module '() beam)))
-   (let [instance (ec.runtime.invoke/apply module :__bl_unit__ (list))
+   (let [instance (ec.lang.functions/apply module :__bl_unit__ (list))
          touch (get (:exports instance) (named-reference (:program bundle) 'touch))]
     (is (= :entry (ec.runtime.process/pdict-get :contextual-export-effect)))
     (touch)
@@ -50,7 +50,7 @@
     (is (= 42 ((:entry instance))))
     (is (= :body (ec.runtime.process/pdict-get :contextual-export-effect)))
     (ec.runtime.process/clear-local :contextual-export-effect)
-    (is (= 42 (ec.runtime.invoke/apply module :run (list))))
+    (is (= 42 (ec.lang.functions/apply module :run (list))))
     (is (= :entry (ec.runtime.process/pdict-get :contextual-export-effect))))
    (finally (ec.runtime.process/clear-local :contextual-export-effect) (unload module)))))
 
@@ -63,10 +63,10 @@
        new-reference (named-reference (:program new) 'answer)]
   (try
    (code/load_binary old-module '() old-beam)
-   (let [old-instance (ec.runtime.invoke/apply old-module :__bl_unit__ (list))
+   (let [old-instance (ec.lang.functions/apply old-module :__bl_unit__ (list))
          old-answer (get (:exports old-instance) old-reference)]
     (code/load_binary new-module '() new-beam)
-    (let [new-instance (ec.runtime.invoke/apply new-module :__bl_unit__ (list))
+    (let [new-instance (ec.lang.functions/apply new-module :__bl_unit__ (list))
           new-answer (get (:exports new-instance) new-reference)]
      (is (not= old-reference new-reference))
      (is (= 42 (old-answer 2)))
@@ -113,7 +113,7 @@
        module :Elixir.ContextualExportArities beam (emit bundle module)]
   (try
    (code/load_binary module '() beam)
-   (let [instance (ec.runtime.invoke/apply module :__bl_unit__ (list))
+   (let [instance (ec.lang.functions/apply module :__bl_unit__ (list))
          answer (get (:exports instance) (named-reference (:program bundle) 'answer))
          count-to (get (:exports instance) (named-reference (:program bundle) 'count-to))]
     (is (= 42 (answer 2)))
@@ -134,10 +134,10 @@
          private-reference (named-reference (:program prepared) 'hidden)
          changed (assoc-in prepared [:program :unit :exports] (list private-reference))]
     (is (= :world-analysis-changed (kind #(world/artifact changed module))))
-    (is (not (ec.runtime.invoke/loaded? module)))
+    (is (not (ec.lang.functions/loaded? module)))
     (let [pair (world/artifact prepared module)]
      (code/load_binary module '() (elem pair 1))
-     (is (= :unadmitted_unit_factory (reason #(ec.runtime.invoke/apply module :__bl_unit__ (list))))))
+     (is (= :unadmitted_unit_factory (reason #(ec.lang.functions/apply module :__bl_unit__ (list))))))
     ;; Artifact bytes are passive evidence. The positive export/entry checks
     ;; must use the original private instance owner, as ordinary Loader does.
     (unload module)
@@ -158,14 +158,14 @@
   (try
    (code/load_binary module '() beam)
    (ec.runtime.process/pdict-put :contextual-instance-value 42)
-   (let [left (get (:exports (ec.runtime.invoke/apply module :__bl_unit__ (list))) reference)]
+   (let [left (get (:exports (ec.lang.functions/apply module :__bl_unit__ (list))) reference)]
     (ec.runtime.process/pdict-put :contextual-instance-value 99)
-    (let [right (get (:exports (ec.runtime.invoke/apply module :__bl_unit__ (list))) reference)]
+    (let [right (get (:exports (ec.lang.functions/apply module :__bl_unit__ (list))) reference)]
      (is (= 42 (left)))
      (is (= 99 (right)))
      (is (= 42 (left)))
-     (is (= (ec.runtime.invoke/function-info left :module) (ec.runtime.invoke/function-info right :module)))
-     (is (= (ec.runtime.invoke/function-info left :new_uniq) (ec.runtime.invoke/function-info right :new_uniq)))
+     (is (= (ec.lang.functions/function-info left :module) (ec.lang.functions/function-info right :module)))
+     (is (= (ec.lang.functions/function-info left :new_uniq) (ec.lang.functions/function-info right :new_uniq)))
      (is (not= left right))
-     (is (not= (ec.runtime.invoke/function-info left :env) (ec.runtime.invoke/function-info right :env)))))
+     (is (not= (ec.lang.functions/function-info left :env) (ec.lang.functions/function-info right :env)))))
    (finally (ec.runtime.process/clear-local :contextual-instance-value) (unload module)))))

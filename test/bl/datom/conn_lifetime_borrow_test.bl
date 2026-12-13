@@ -53,14 +53,14 @@
    (is (= :connection-borrow-unavailable
           (kind #(conn/retain-lifetime! (maps/put :basis (atom 0) c)))))
    (is (= :stale-connection-borrow
-          (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 5 ticket (ec.runtime.process/make-ref))))))
+          (kind #(conn/release-lifetime! (ec.lang.collections.tuple/replace-at-1 5 ticket (ec.runtime.process/make-ref))))))
    (is (= :stale-connection-borrow
-          (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 4 ticket (ec.runtime.process/make-ref))))))
+          (kind #(conn/release-lifetime! (ec.lang.collections.tuple/replace-at-1 4 ticket (ec.runtime.process/make-ref))))))
    (is (= :stale-connection-borrow
-          (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 3 ticket (atom :open))))))
+          (kind #(conn/release-lifetime! (ec.lang.collections.tuple/replace-at-1 3 ticket (atom :open))))))
    (let [other (spawn (fn [] nil))]
     (is (= :stale-connection-borrow
-           (kind #(conn/release-lifetime! (ec.core.tuple/replace-at-1 6 ticket other))))))
+           (kind #(conn/release-lifetime! (ec.lang.collections.tuple/replace-at-1 6 ticket other))))))
    (is (conn/lifetime-borrow-active? ticket))
    (is (= :released (conn/release-lifetime! ticket)))
    (is (= :stale-connection-borrow (kind #(conn/release-lifetime! ticket))))
@@ -291,9 +291,9 @@
    (is (= :absent (conn/lifetime-borrow-state (:receipt private-issued))))
    (is (= :stale-connection-borrow (kind #(conn/release-lifetime! ticket))))
    (is (= :unknown (conn/lifetime-borrow-state
-                    (ec.core.tuple/replace-at-1 3 ticket (atom :open)))))
+                    (ec.lang.collections.tuple/replace-at-1 3 ticket (atom :open)))))
    (is (= :unknown (conn/lifetime-borrow-state
-                    (ec.core.tuple/replace-at-1 4 ticket (ec.runtime.process/make-ref)))))
+                    (ec.lang.collections.tuple/replace-at-1 4 ticket (ec.runtime.process/make-ref)))))
    (is (= :ok (conn/release! c)))
    (finally (when (= :held (conn/lifetime-borrow-state ticket))
               (conn/release-lifetime! ticket))

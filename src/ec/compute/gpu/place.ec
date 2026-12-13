@@ -1,6 +1,6 @@
 (ns ^:native ec.compute.gpu.place
   (:require [ec.compute.simd  :as buf]
-            [ec.compute.spirv :as spirv]))
+            [ec.compute.backend.spirv :as spirv]))
 
 ;; ============================================================================
 ;; ec.compute.gpu.place — Frontiers 28, 30, 31 & 32: Proof-Directed 3-Tier Silicon
@@ -11,7 +11,7 @@
 ;;   - Compiles ONE unannotated pure Enchant `(defn name [x scale bias] body)`
 ;;     gated by `ec.anf/inspect` (`:pure true`, 0 witnesses) to BOTH:
 ;;       1) Native 256-bit x86_64 AVX2 machine code (`ec.buf/compile-defn->avx2`)
-;;       2) Executable Vulkan SPIR-V 1.3 (`ec.compute.spirv/compile-defn->spirv`)
+;;       2) Executable Vulkan SPIR-V 1.3 (`ec.compute.backend.spirv/compile-defn->spirv`)
 ;;   - Pre-warms reusable Vulkan SSBOs (`:pool`) with ZERO-BOXING `ec.buf` DMA!
 ;;   - `map-placed!`     (convenience API for ordinary Enchant vectors)
 ;;   - `map-placed-buf!` (ZERO-BOXING silicon API over unboxed `ec.buf` handles:
@@ -60,10 +60,10 @@
    to `:cpu-jit` and large N to warm `:vulkan-gpu`."
   [placed xs scale bias]
   (let [n  (count xs)
-        t0 (ec.core.time/monotonic :nanosecond)]
+        t0 (ec.lang.time/monotonic :nanosecond)]
     (if (or (not (:gpu? placed)) (< n (:crossover placed)))
       (let [out (mapv (fn [x] ((:cpu-fn placed) x scale bias)) xs)
-            us  (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000.0)]
+            us  (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000.0)]
         {:device :cpu-jit :n n :us us :dispatch-us 0.0 :values out})
       (let [groups (max 1 (quot (+ n 63) 64))
             padded (* groups 64)
@@ -75,7 +75,7 @@
                                           [(:in pool) (:params pool) (:out pool)]
                                           groups)
                 out     (ec.compute.gpu/read-ssbo (:out pool) 0 n)
-                us      (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000.0)]
+                us      (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000.0)]
             {:device :vulkan-gpu :n n :us us :dispatch-us disp-us :reused-pool? true :values out})
           (let [xs-pad (if (= n padded) xs (loop [v (vec xs)] (if (< (count v) padded) (recur (conj v 0.0)) v)))
                 b-in   (ec.compute.gpu/alloc-ssbo xs-pad)
@@ -84,7 +84,7 @@
             (try
               (let [disp-us (ec.compute.gpu/dispatch! (:bytes (:shader placed)) [b-in b-par b-out] groups)
                     out     (ec.compute.gpu/read-ssbo b-out 0 n)
-                    us      (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000.0)]
+                    us      (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000.0)]
                 {:device :vulkan-gpu :n n :us us :dispatch-us disp-us :reused-pool? false :values out})
               (finally
                 (ec.compute.gpu/free-ssbo! b-in)
@@ -114,7 +114,7 @@
          {:device :avx2-par :n n :us (:us res) :threads (:threads res)})
 
        :else
-       (let [t0     (ec.core.time/monotonic :nanosecond)
+       (let [t0     (ec.lang.time/monotonic :nanosecond)
              groups (max 1 (quot (+ n 63) 64))
              padded (* groups 64)
              pool   (:pool placed)]
@@ -125,7 +125,7 @@
                                            [(:in pool) (:params pool) (:out pool)]
                                            groups)
                  dn-us   (ec.compute.gpu/read-ssbo-buf! (:out pool) 0 out-buf n)
-                 tot-us  (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000.0)]
+                 tot-us  (/ (- (ec.lang.time/monotonic :nanosecond) t0) 1000.0)]
              {:device :vulkan-gpu-zerobox :n n :us tot-us
               :upload-us up-us :dispatch-us disp-us :readback-us dn-us})
            (let [us (buf/run! (:avx2 placed) in-buf out-buf scale bias)]

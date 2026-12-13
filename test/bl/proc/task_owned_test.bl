@@ -24,7 +24,7 @@
 (deftest owned-tasks-preserve-native-yield-and-actual-callback-module-retention
  (let [module :bl_owned_task_callback]
   (lower/reload-descriptor! (callback-descriptor module))
-  (let [action (ec.runtime.invoke/apply module :factory (list))
+  (let [action (ec.lang.functions/apply module :factory (list))
         work (task/async-nolink action) pid (task/pid work)]
    (try
     (is (nil? (task/yield work 0)))
@@ -112,7 +112,7 @@
  (let [parent (ec.runtime.process/self)
        work (task/async-nolink (fn [] (ec.runtime.process/send parent :ignored-task-entered)
                                 (receive :finish :late-result)))
-       pid (task/pid work) reference (ec.core.map/lookup :ref work)]
+       pid (task/pid work) reference (ec.lang.collections.map/lookup :ref work)]
   (try
    (is (= :ignored-task-entered (receive :ignored-task-entered :ignored-task-entered (after 5000 nil))))
    (is (nil? (task/yield work 0)))

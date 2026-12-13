@@ -417,7 +417,7 @@
   ([n] (workers-for n {}))
   ([n opts]
    (let [asked (:workers opts)
-         asked (if (ec.core.type/integer? asked) asked DEFAULT-WORKERS)]
+         asked (if (ec.lang.types/integer? asked) asked DEFAULT-WORKERS)]
      (max 1 (min asked n MAX-WORKERS)))))
 
 (defn- source-of
@@ -757,7 +757,7 @@
   (let [src (second (File/read path))]
     ; `second` of `{:error, :enoent}` is the ATOM `:enoent`, not nil — so the
     ; question is whether what came back is a binary, not whether it is absent.
-    (if (ec.core.type/binary? src)
+    (if (ec.lang.types/binary? src)
       (let [m (Regex/run (Regex/compile! "\\(ns\\s+([^\\s\\)\\]]+)") src)]
         (if (some? m) (second m) (last (re/split path "/"))))
       (last (re/split path "/")))))

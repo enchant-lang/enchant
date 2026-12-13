@@ -49,7 +49,7 @@ auth                                identity, sessions and authorization
 └── identity   session   policy   token   audit
 
 ui                                  design system and reusable visual designs
-└── token   paint   controls   kit   motif
+└── token   paint   core   controls   components   patterns
 
 enchant                             applications built using the platform
 └── editor   notebook   dashboard   agent
@@ -153,8 +153,8 @@ A module that only forwards names should disappear after migration.
 | Current names | Destination | Decision |
 |---------------+-------------+----------|
 | ec.ui.app, ec.ui.live, ec.ui.gui | ec.display, ec.display.session, ec.display.desktop | Route mount/update/stop, shared live state and desktop-only behavior separately. Preserve the live reload entry through migration. |
-| ec.ui.parts, loom.part, loom.parts, loom.ui | ec.display.parts, ui.part, ui.parts, ui.controls | Keep the surface adapter separate from reusable component definitions. |
-| ec.ui.motifs, loom.motif | ec.display.motifs, ui.motif | Surface interaction and reusable compositions respectively. |
+| ec.ui.parts, loom.part, loom.parts, loom.ui | ec.display.parts, ui.core, ui.components, ui.controls | Keep the surface adapter separate from reusable component definitions. |
+| ec.ui.motifs, loom.motif | ec.display.motifs, ui.patterns | Surface interaction and reusable compositions respectively. |
 | ec.live-dom, ec.ui.live-dom | ec.display.web.reactive | Move the implementation to the owning namespace and discard the forwarding file. |
 | live.diff, ec.ui.diff, ec.ui.dom | ec.display.diff, ec.display.dom | Share tree comparison. Keep batch moves and sequential DOM application distinct and test both. |
 | ec.ui.gui, ec.ui.tui, ec.ui.wayland-client | ec.display.desktop, ec.display.terminal, ec.display.desktop.wayland | Name the surface first and isolate platform bindings. |

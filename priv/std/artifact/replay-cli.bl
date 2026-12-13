@@ -25,7 +25,7 @@
           (recur candidate (next parts)))))
     (let [info (File/lstat! path)]
       (when-not (and (= :directory (:type info)) (= (:uid info) (:uid (File/stat! "/proc/self")))
-                     (= 0 (ec.core.number/bit-and (:mode info) 63)))
+                     (= 0 (ec.lang.numbers/bit-and (:mode info) 63)))
         (refuse! "Replay cache must be private to the current operator")))
     path))
 

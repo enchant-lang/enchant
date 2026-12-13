@@ -21,15 +21,15 @@
    (let [caller (spawn (fn []
                  (reload/with-target target
                    (fn [] (ec.runtime.process/send parent [:result
-                     (ec.runtime.invoke/apply probe :apply_change
+                     (ec.lang.functions/apply probe :apply_change
                        (list "(ns sequenced.target.fixture) (defn answer [] 42)" "handoff fixture" true))])))))]
     (is (= :waiting (receive [:result _] :premature (after 100 :waiting))))
     (is (= :empty (:status (reload/status))))
     (ec.runtime.process/send p :release)
     (is (= :applied (:status (receive [:result value] value (after 30000 nil)))))
     (is (= 42 (env/with-env target (fn []
-                   (ec.runtime.invoke/apply (BeamLisp.Env/fetch! "sequenced.target.fixture" "answer") (list)))))))
-   (let [bad (ec.runtime.invoke/apply probe :apply_change (list "(" "invalid fixture" true))]
+                   (ec.lang.functions/apply (BeamLisp.Env/fetch! "sequenced.target.fixture" "answer") (list)))))))
+   (let [bad (ec.lang.functions/apply probe :apply_change (list "(" "invalid fixture" true))]
     (is (tuple? bad))
     (is (= :error (elem bad 0))))
    (is (= baseline-target (reload/commit-target)))

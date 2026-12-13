@@ -20,14 +20,14 @@
       (BeamLisp.Env/put_key (tuple :realm_decl) {:shadow [] :uses {}})
       (BeamLisp.Loader/with_search_dir root
        (fn []
-        (let [start (ec.core.time/monotonic-time :microsecond)
+        (let [start (ec.lang.time/monotonic-time :microsecond)
               before (elem (ec.runtime.system/statistics :reductions) 0)]
          (BeamLisp.Loader/ensure_loaded ns)
          (when (not= value (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! ns "answer") (list)))
           (throw :stale-initializer))
-         {:elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+         {:elapsed-us (- (ec.lang.time/monotonic-time :microsecond) start)
           :whole-vm-reductions (- (elem (ec.runtime.system/statistics :reductions) 0) before)
-          :aot? (ec.runtime.invoke/exported? (BeamLisp.Emit/module_for ns) :__bl_init__ 0)})))))
+          :aot? (ec.lang.functions/exported? (BeamLisp.Emit/module_for ns) :__bl_init__ 0)})))))
    (finally (BeamLisp.Env/destroy e)))))
 (try
  (println (pr-str {:warm-up (run :cache)}))

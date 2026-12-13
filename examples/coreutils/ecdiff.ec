@@ -3,7 +3,7 @@
 ;;   ec install --verify examples/coreutils/ecdiff.ec
 (ns coreutils.ecdiff
   (:require 
-            [ec.surface.targets :as tui]))
+            [ui.render.engine.surface.targets :as tui]))
 
 (defn diff-val [a b]
   (cond

@@ -3,7 +3,7 @@
 (defn- refusal [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- workspace-keys []
- (set (filter #(and (ec.core.type/tuple? %) (= 2 (ec.core.tuple/size %))
+ (set (filter #(and (ec.lang.types/tuple? %) (= 2 (ec.lang.collections.tuple/size %))
                     (= :bl_artifact_workspace (elem % 0))) (Process/get_keys))))
 
 (deftest one-unit-scopes-preserve-frozen-selection-and-explicit-macro-limits

@@ -21,7 +21,7 @@
  (let [chunks (beam_lib/chunks bytes (list :attributes))
        attrs (Keyword/get (elem (elem chunks 1) 1) :attributes)
        value (Keyword/get attrs key)]
-  (if (and (ec.core.type/list? value) (= 1 (ec.core.seq/count value))) (ec.core.seq/first value) value)))
+  (if (and (ec.lang.types/list? value) (= 1 (ec.lang.collections.seq/count value))) (ec.lang.collections.seq/first value) value)))
 
 (defn- refusal [action]
  (try (action) nil (catch error (ex-message error))))

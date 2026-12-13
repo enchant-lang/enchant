@@ -100,12 +100,12 @@
 (defn- ->tuple
   "A beam-lisp `[k v]` pair as the `{k, v}` tuple ETS stores."
   [k v]
-  (ec.core.tuple/from-list (to-list [k v])))
+  (ec.lang.collections.tuple/from-list (to-list [k v])))
 
 (defn- tuple->entry
   "An ETS `{k, v}` tuple back as a beam-lisp `[k v]` vector."
   [t]
-  [(ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t)])
+  [(ec.lang.collections.tuple/element-at-1 1 t) (ec.lang.collections.tuple/element-at-1 2 t)])
 
 (def ^:private END-OF-TABLE
   ; ETS signals exhaustion with the atom `$end_of_table`. Now spelled as the
@@ -139,8 +139,8 @@
                     (if descending? (ets/last table) (ets/first table))))
           inside? (fn [k]
                     (and (not (end-of-table? k))
-                         (or (nil? lo) (not (ec.core.compare/< k lo)))
-                         (or (nil? hi) (not (ec.core.compare/> k hi)))))]
+                         (or (nil? lo) (not (ec.lang.compare/< k lo)))
+                         (or (nil? hi) (not (ec.lang.compare/> k hi)))))]
       (loop [k start out [] last nil bytes 0]
         (if (or (= limit (count out)) (not (inside? k)))
           {:datoms out :last last :bytes bytes :end? (not (inside? k))}
@@ -149,7 +149,7 @@
               (nil? weight) {:refused :opaque-value :datoms [] :last last :bytes bytes}
               (> (+ bytes weight) max-bytes)
                 {:datoms out :last last :bytes bytes :end? false :byte-limited? true}
-              :else (recur (step k) (conj out (ec.core.tuple/element-at-1 2 entry)) k (+ bytes weight)))))))))
+              :else (recur (step k) (conj out (ec.lang.collections.tuple/element-at-1 2 entry)) k (+ bytes weight)))))))))
 
 (defn- walk-from
   "Ascending `[k v]` entries starting at ETS key `k`, up to `stop`
@@ -164,7 +164,7 @@
    `empty?`: those cost ~170 reductions a call here and this runs once per
    scanned key (a full scan was 1 240 reductions a datom)."
   [table k stop acc]
-  (if (ec.core.compare/= k END-OF-TABLE)
+  (if (ec.lang.compare/= k END-OF-TABLE)
     (lists/reverse acc)
     ; The bound test MUST use the same order the cursor walks in. ETS
     ; `:ordered_set` uses ERLANG term order; beam-lisp's `compare` uses
@@ -173,15 +173,15 @@
     ; scan stop early and silently drop valid entries — a range that
     ; returns a SUBSET is worse than one that returns a superset, because
     ; no filter above can recover the missing rows.
-    (if (and (ec.core.compare/not= stop nil) (ec.core.compare/> k stop))
+    (if (and (ec.lang.compare/not= stop nil) (ec.lang.compare/> k stop))
       (lists/reverse acc)
       (let [hit (ets/lookup table k)]
         (recur table
                (ets/next table k)
                stop
-               (if (ec.core.compare/= hit '())
+               (if (ec.lang.compare/= hit '())
                  acc
-                 (let [t (ec.core.seq/first hit)] (cons [(ec.core.tuple/element-at-1 1 t) (ec.core.tuple/element-at-1 2 t)] acc))))))))
+                 (let [t (ec.lang.collections.seq/first hit)] (cons [(ec.lang.collections.tuple/element-at-1 1 t) (ec.lang.collections.tuple/element-at-1 2 t)] acc))))))))
 
 (defn- start-key
   "The ETS key a scan should begin at.
@@ -203,7 +203,7 @@
 (extend-type EtsStore datom.store/Store
   (-get [store k]
     (let [hit (ets/lookup (:table store) k)]
-      (if (empty? hit) nil (ec.core.tuple/element-at-1 2 (first hit)))))
+      (if (empty? hit) nil (ec.lang.collections.tuple/element-at-1 2 (first hit)))))
 
   (-range [store start stop]
     (walk-from (:table store) (start-key (:table store) start) stop '()))
@@ -229,7 +229,7 @@
     ; database (which wave 2 does), so correctness does not rest on this
     ; method being more than it is.
     (let [current (let [hit (ets/lookup (:table store) k)]
-                    (if (empty? hit) nil (ec.core.tuple/element-at-1 2 (first hit))))
+                    (if (empty? hit) nil (ec.lang.collections.tuple/element-at-1 2 (first hit))))
           updated (f current)]
       (ets/insert (:table store) (->tuple k updated))
       [store updated]))
@@ -286,7 +286,7 @@
 (defn- count-keys
   [table k stop limit n]
   (if (or (end-of-table? k)
-          (and (some? stop) (ec.core.compare/> k stop)))
+          (and (some? stop) (ec.lang.compare/> k stop)))
     {:count n :capped false}
     (let [counted (+ n 1)]
       (if (>= counted limit)

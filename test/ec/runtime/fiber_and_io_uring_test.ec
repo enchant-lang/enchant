@@ -1,7 +1,7 @@
 (ns test.ec.runtime.fiber-and-io-uring-test
-  (:require [ec.concurrent.actor :as actor]
-            [ec.dev.replay :as replay]
-            [ec.dev.test]))
+  (:require [ec.runtime.concurrent.actor :as actor]
+            [ec.dev.check.replay :as replay]
+            [ec.dev.check.test]))
 
 ;; ============================================================================
 ;; Workstream B Verification:
@@ -21,8 +21,8 @@
                  :cast (fn [delta st] (+ st delta))})]
   (actor/cast counter 10)
   (actor/cast counter 25)
-  (ec.dev.test/assert-eq! "stackless GenServer call after casts" (actor/call counter :get 1000) 35)
-  (ec.dev.test/assert-eq! "stackless GenServer call inc" (actor/call counter 7 1000) 42)
+  (ec.dev.check.test/assert-eq! "stackless GenServer call after casts" (actor/call counter :get 1000) 35)
+  (ec.dev.check.test/assert-eq! "stackless GenServer call inc" (actor/call counter 7 1000) 42)
   (actor/stop! counter))
 
 ;; 2. Self-hosted :one-for-one Supervisor automatically restarting a killed fiber child
@@ -34,8 +34,8 @@
                          {:call (fn [req st] [[:alive req st] st])}))}]
             3)
       p1  (actor/supervisor-child sup :worker-1)]
-  (ec.dev.test/assert-eq! "supervisor booted child" (ec.runtime.process/alive? p1) true)
-  (ec.dev.test/assert-eq! "child responds before crash" (first (actor/call p1 :ping 1000)) :alive)
+  (ec.dev.check.test/assert-eq! "supervisor booted child" (ec.runtime.process/alive? p1) true)
+  (ec.dev.check.test/assert-eq! "child responds before crash" (first (actor/call p1 :ping 1000)) :alive)
   ;; Kill child forcefully -> supervisor catches :DOWN and spawns replacement fiber!
   (ec.runtime.process/exit p1 :kill)
   (loop [tries 0]
@@ -45,9 +45,9 @@
         (recur (+ tries 1)))))
   (let [p2 (actor/supervisor-child sup :worker-1)
         st (actor/supervisor-stats sup)]
-    (ec.dev.test/assert-eq! "supervisor replaced dead child with new pid" (not= p1 p2) true)
-    (ec.dev.test/assert-eq! "replacement child alive & serving" (first (actor/call p2 :after-restart 1000)) :alive)
-    (ec.dev.test/assert-eq! "supervisor recorded 1 restart" (:restarts st) 1)
+    (ec.dev.check.test/assert-eq! "supervisor replaced dead child with new pid" (not= p1 p2) true)
+    (ec.dev.check.test/assert-eq! "replacement child alive & serving" (first (actor/call p2 :after-restart 1000)) :alive)
+    (ec.dev.check.test/assert-eq! "supervisor recorded 1 restart" (:restarts st) 1)
     (actor/stop! p2)
     (ec.runtime.process/exit sup :kill)))
 
@@ -76,18 +76,18 @@
                     :workers (:workers st)
                     :sum-2   (+ r1 r2)}))))
       res  (:result meta)]
-  (ec.dev.test/assert-eq! "2,000 live fiber actors spawned" (:count res) 2000)
-  (ec.dev.test/assert-eq! "bounded M:N worker count <= 16" (<= (:workers res) 16) true)
+  (ec.dev.check.test/assert-eq! "2,000 live fiber actors spawned" (:count res) 2000)
+  (ec.dev.check.test/assert-eq! "bounded M:N worker count <= 16" (<= (:workers res) 16) true)
   ;; First actor has id 0 -> 1, last has id 1999 -> 2000, sum = 2001
-  (ec.dev.test/assert-eq! "first & last of 2,000 fibers replied" (:sum-2 res) 2001)
+  (ec.dev.check.test/assert-eq! "first & last of 2,000 fibers replied" (:sum-2 res) 2001)
   (ec.runtime.process/reap-realm (:realm-id meta)))
 
 ;; 4. Live Linux io_uring batched SQE/CQE ring check
 (let [caps (ec.sys/hw-caps)]
   (when (:io-uring caps)
     (let [u (ec.sys/io-uring-batch 16)]
-      (ec.dev.test/assert-eq! "io_uring 16-SQE batch ok" (:ok u) true)
-      (ec.dev.test/assert-eq! "io_uring completed 16 CQEs" (:completed u) 16))))
+      (ec.dev.check.test/assert-eq! "io_uring 16-SQE batch ok" (:ok u) true)
+      (ec.dev.check.test/assert-eq! "io_uring completed 16 CQEs" (:completed u) 16))))
 
 ;; 5. Deterministic Flight-Recorder capture, replay & minimal failure shrinking
 (ec.trace/reset!)
@@ -105,8 +105,8 @@
         synthetic [{:k :a} {:k :b} {:k :poison} {:k :c} {:k :d} {:k :e}]
         shrunk (replay/shrink-schedule synthetic
                  (fn [xs] (some (fn [e] (= (:k e) :poison)) xs)))]
-    (ec.dev.test/assert-eq! "captured live trace events" (> (count sched) 0) true)
-    (ec.dev.test/assert-eq! "replayed spawn count >= 1" (>= (:spawns counts) 1) true)
-    (ec.dev.test/assert-eq! "shrinker reduced 6 events to minimal 1-event repro" shrunk [{:k :poison}])))
+    (ec.dev.check.test/assert-eq! "captured live trace events" (> (count sched) 0) true)
+    (ec.dev.check.test/assert-eq! "replayed spawn count >= 1" (>= (:spawns counts) 1) true)
+    (ec.dev.check.test/assert-eq! "shrinker reduced 6 events to minimal 1-event repro" shrunk [{:k :poison}])))
 
 (println "ALL fiber_and_io_uring_test checks passed!")

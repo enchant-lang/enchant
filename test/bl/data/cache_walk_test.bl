@@ -14,18 +14,18 @@
   ;; on the preceding floor. Inspect the actual installed beam, not a probe.
   ;; The public cache must activate a lazy host leaf; the test must not load it
   ;; with module_info before checking that production first-use behaviour.
-  (is (ec.core.compare/= (tuple :integer 7) (cache/key-data 7 0)))
-  (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.CacheWalk :key-data 2))
-  (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.CacheWalk :footprint 1))
+  (is (ec.lang.compare/= (tuple :integer 7) (cache/key-data 7 0)))
+  (is (ec.lang.functions/exported? :Elixir.BeamLisp.CacheWalk :key-data 2))
+  (is (ec.lang.functions/exported? :Elixir.BeamLisp.CacheWalk :footprint 1))
   (let [object (code/get_object_code :Elixir.BeamLisp.CacheWalk)
-        chunks (beam_lib/chunks (ec.core.tuple/element-at-1 2 object) (list :imports))
-        imports (proplists/get_value :imports (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 chunks)))]
-    (is (= :ok (ec.core.tuple/element-at-1 1 chunks)))
+        chunks (beam_lib/chunks (ec.lang.collections.tuple/element-at-1 2 object) (list :imports))
+        imports (proplists/get_value :imports (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 chunks)))]
+    (is (= :ok (ec.lang.collections.tuple/element-at-1 1 chunks)))
     (is (seq imports))
     (is (every? (fn [entry]
                   (contains? #{:erlang :maps :binary :erts_debug
                                :Elixir.BeamLisp.Vector :Elixir.BeamLisp.CacheWalk}
-                             (ec.core.tuple/element-at-1 1 entry))) imports))))
+                             (ec.lang.collections.tuple/element-at-1 1 entry))) imports))))
 
 (deftest installed-walk-and-public-cache-match-the-frozen-physical-oracle
   (let [local (ec.runtime.process/make-ref)
@@ -41,7 +41,7 @@
         slice (binary/part parent 0 256)
         port (first (erlang/ports))
         values (concat
-                 [nil false true :leaf 0 -1 1 1.0 -0.25 (ec.core.number/shift-left 1 128) "" "é" slice
+                 [nil false true :leaf 0 -1 1 1.0 -0.25 (ec.lang.numbers/shift-left 1 128) "" "é" slice
                   () [] {} (tuple) (tuple 1 1.0 false nil "x") local foreign
                   (ec.runtime.process/self) port (fn [] nil) improper
                   {:items (list (tuple 1 1.0 false nil slice))}
@@ -49,18 +49,18 @@
                  (map nest (range 132))
                  (map (fn [n] (vec (range n))) [1 31 32 33 64 65 1024 1025])
                  (map (fn [n]
-                        (into {} (map (fn [i] [(str i) [i (ec.core.number/float i) false nil]])
+                        (into {} (map (fn [i] [(str i) [i (ec.lang.numbers/float i) false nil]])
                                       (range n)))) [1 31 32 33 64]))]
     (is (ec.runtime.process/ref? foreign))
     (is (not= (ec.runtime.system/node) (ec.runtime.system/node foreign)))
-    (is (ec.core.type/port? port))
+    (is (ec.lang.types/port? port))
     (is (> (binary/referenced_byte_size slice) 1048576))
     (doseq [value values]
       (let [key (reference/key-data value 0) weight (reference/footprint value)]
-        (is (ec.core.compare/= key (BeamLisp.CacheWalk/key-data value 0)))
-        (is (ec.core.compare/= key (cache/key-data value 0)))
-        (is (ec.core.compare/= weight (BeamLisp.CacheWalk/footprint value)))
-        (is (ec.core.compare/= weight (cache/footprint value)))))
+        (is (ec.lang.compare/= key (BeamLisp.CacheWalk/key-data value 0)))
+        (is (ec.lang.compare/= key (cache/key-data value 0)))
+        (is (ec.lang.compare/= weight (BeamLisp.CacheWalk/footprint value)))
+        (is (ec.lang.compare/= weight (cache/footprint value)))))
     (is (some? (cache/key-data local 0)))
     (is (nil? (cache/key-data foreign 0)))
     (is (nil? (cache/footprint local)))
@@ -70,10 +70,10 @@
   (doseq [depth [-1 0 1 127 127.5 128 128.5 129]
           value [nil () (tuple) {} (tuple :leaf)]]
     (let [expected (reference/key-data value depth)]
-      (is (ec.core.compare/= expected (BeamLisp.CacheWalk/key-data value depth)))
-      (is (ec.core.compare/= expected (cache/key-data value depth)))))
+      (is (ec.lang.compare/= expected (BeamLisp.CacheWalk/key-data value depth)))
+      (is (ec.lang.compare/= expected (cache/key-data value depth)))))
   (doseq [depth [nil false :depth "0" []] value [nil (tuple :leaf)]]
-    (is (ec.core.compare/= (outcome (fn [] (reference/key-data value depth)))
+    (is (ec.lang.compare/= (outcome (fn [] (reference/key-data value depth)))
                    (outcome (fn [] (cache/key-data value depth)))))))
 
 (deftest nil-logical-revision-is-retained-with-an-explicit-native-code-receipt
@@ -85,7 +85,7 @@
       (is (cache/put! name :key nil :answer))
       (is (= {:hit? true :value :answer} (cache/lookup name :key nil)))
       (let [entry (first (ets/lookup name (cache/key-data :key 0)))]
-        (is (ec.core.compare/= (cache/key-data revision 0) (ec.core.tuple/element-at-1 2 entry)))
+        (is (ec.lang.compare/= (cache/key-data revision 0) (ec.lang.collections.tuple/element-at-1 2 entry)))
         (is (= (cache/footprint entry) (:bytes (cache/stats name)))))
       (is (not (:hit? (cache/lookup name :key :different))))
       (is (cache/forget! name :key))

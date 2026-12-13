@@ -65,7 +65,7 @@
            (loop [remaining 500]
             (let [found (Enum/find (elem (Process/info env :messages) 1)
                          (fn [message]
-                          (and (ec.core.type/tuple? message) (= 3 (ec.core.tuple/size message))
+                          (and (ec.lang.types/tuple? message) (= 3 (ec.lang.collections.tuple/size message))
                                (= :"$gen_call" (elem message 0))
                                (= @worker (elem (elem message 1) 0))
                                (or (nil? operation) (= operation (elem (elem message 2) 0))))))]

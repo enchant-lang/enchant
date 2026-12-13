@@ -15,11 +15,11 @@
 (ns floor-claim.test)
 
 (def ^:private probe-name "Elixir.BeamLisp.Ns.FloorClaimProbe.beam")
-(def ^:private probe-mod (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.FloorClaimProbe" :utf8))
+(def ^:private probe-mod (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.FloorClaimProbe" :utf8))
 
-(defn- t [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
-(defn- tup [& xs] (ec.core.tuple/from-list xs))
+(defn- tup [& xs] (ec.lang.collections.tuple/from-list xs))
 
 (defn- keyless-beam
   "A floor-shaped beam: `__bl_provenance__/0` -> `{hash, :floor}`, no key attribute."
@@ -29,13 +29,13 @@
                     (tup :attribute 1 :export (list (t :value 0) (t :__bl_provenance__ 0)))
                     (tup :function 1 :value 0 (clause value))
                     (tup :function 1 :__bl_provenance__ 0 (clause (t "hash" :floor))))]
-    (elem (ec.runtime.invoke/apply :compile :forms (list (to-list forms) (list :binary :deterministic))) 2)))
+    (elem (ec.lang.functions/apply :compile :forms (list (to-list forms) (list :binary :deterministic))) 2)))
 
 (defn- sha-of [bytes]
-  (String/downcase (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 bytes)))))
+  (String/downcase (Base/encode16 (ec.lang.functions/apply :crypto :hash (list :sha256 bytes)))))
 
 (defn- term-text [term]
-  (str (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :io_lib :format (list "~p" (list term)))) ".\n"))
+  (str (ec.data.bytes/from-iolist (ec.lang.functions/apply :io_lib :format (list "~p" (list term)))) ".\n"))
 
 (defn- with-dirs [f]
   (let [root (Path/join (System/tmp_dir!) (str "bl_floor_claim_" (ec.runtime.system/unique-id (list :positive))))
@@ -52,7 +52,7 @@
 (deftest a-keyless-beam-carries-no-generation-in-its-bytes
   (let [one (keyless-beam :v)]
     (is (= one (keyless-beam :v)) "the same code is the same bytes, whatever the generation")
-    (is (nil? (Keyword/get (elem (ec.core.seq/first (elem (elem (beam_lib/chunks one (list :attributes)) 1) 1)) 1)
+    (is (nil? (Keyword/get (elem (ec.lang.collections.seq/first (elem (elem (beam_lib/chunks one (list :attributes)) 1) 1)) 1)
                            :bl_compiler_key))
         "no bl_compiler_key attribute")))
 

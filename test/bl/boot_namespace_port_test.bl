@@ -84,8 +84,8 @@
                       (str "defmodule BeamLisp.ColdProvenanceFixture do\n"
                            "  def __bl_provenance__, do: {\"source\", \"generation\"}\n"
                            "end\n")))
-        module (ec.core.tuple/element-at-1 1 pair)
-        beam (ec.core.tuple/element-at-1 2 pair)]
+        module (ec.lang.collections.tuple/element-at-1 1 pair)
+        beam (ec.lang.collections.tuple/element-at-1 2 pair)]
     (code/purge module)
     (code/delete module)
     (File/write! (Path/join root (str (Atom/to_string module) ".beam")) beam)

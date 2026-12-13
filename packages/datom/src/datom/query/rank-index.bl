@@ -30,11 +30,11 @@
  [s sch h basis]
  (let [d (:definition h) committed (marks/committed-marks s)]
   (and (= VERSION (:version h)) (= :complete (:status h))
-       (ec.core.type/integer? (:origin h)) (ec.core.type/integer? (:through h))
+       (ec.lang.types/integer? (:origin h)) (ec.lang.types/integer? (:through h))
        (<= 0 (:origin h) (:through h) basis)
        (= (:schema d) (select-keys sch (:required d)))
        (every? (fn [a] (let [t (get committed a (:origin h))]
-                        (and (ec.core.type/integer? t) (<= 0 t (:through h))))) (:required d)))))
+                        (and (ec.lang.types/integer? t) (<= 0 t (:through h))))) (:required d)))))
 (defn read-fields
  "Read one entity's required fields through physically bounded complete groups.
   Refuse deep history and unsupported substrates; never use a truncated group."
@@ -103,8 +103,8 @@
                 (when (or (nil? weight) (neg? (swap! bytes (fn [left] (- left weight)))))
                  (throw {:refused :rank-page-byte-limit})) node)) (:next before))]
    (when (and (= (definition plan) (:definition before))
-              (ec.core.type/integer? offset) (<= 0 offset)
-              (ec.core.type/integer? limit) (<= 1 limit 1000)
+              (ec.lang.types/integer? offset) (<= 0 offset)
+              (ec.lang.types/integer? limit) (<= 1 limit 1000)
               (= :current (:filter-mode database)) (nil? (:since-t database))
               (nil? (:valid-at database)) (nil? (:valid-between database))
               (= (store/identity-of s) (store/capability-target s))

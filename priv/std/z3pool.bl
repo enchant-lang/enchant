@@ -298,7 +298,7 @@
   ([f] (with-solver 30000 f))
   ([ms f]
    (ensure!)
-   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) ms)]
+   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) ms)]
      (loop []
        (let [got (call (registry) [:checkout (ec.runtime.process/self)] call-timeout-ms)]
          (cond
@@ -327,7 +327,7 @@
                  (ec.runtime.process/pdict-put :z3-current nil)
                  (call (registry) [:checkin (:lease got)] call-timeout-ms))))
 
-           (< (ec.core.time/monotonic-time :millisecond) deadline)
+           (< (ec.lang.time/monotonic-time :millisecond) deadline)
            (do (Process/sleep 5) (recur))
 
            :else

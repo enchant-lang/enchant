@@ -19,9 +19,9 @@
     (elem pair 0)))
 
 (defn- caller [source enabled]
-  (emit (descriptor (ec.data.convert/string-to-atom (unique-name "Elixir.OptimizerWorld.Caller")) source) enabled))
+  (emit (descriptor (ec.data.codec/string-to-atom (unique-name "Elixir.OptimizerWorld.Caller")) source) enabled))
 
-(defn- run [mod] (ec.runtime.invoke/apply mod :run '()))
+(defn- run [mod] (ec.lang.functions/apply mod :run '()))
 (defn- outcome [mod]
   (try [:ok (run mod)] (catch-raw [kind reason stack] [kind reason])))
 
@@ -35,11 +35,11 @@
 
 (deftest helper-body-only-replacement-is-observed-by-an-existing-caller
   (let [ns (unique-name "optimizer-world-")
-        helper (ec.data.convert/string-to-atom (unique-name "Elixir.OptimizerWorld.Helper"))
+        helper (ec.data.codec/string-to-atom (unique-name "Elixir.OptimizerWorld.Helper"))
         source (pipeline ns)
-        desc (descriptor (ec.data.convert/string-to-atom (unique-name "Elixir.OptimizerWorld.Probe")) source)]
+        desc (descriptor (ec.data.codec/string-to-atom (unique-name "Elixir.OptimizerWorld.Probe")) source)]
     (emit (descriptor helper "(+ 2 5)") true)
-    (BeamLisp.Env/intern ns "helper" (fn [] (ec.runtime.invoke/apply helper :run '())))
+    (BeamLisp.Env/intern ns "helper" (fn [] (ec.lang.functions/apply helper :run '())))
     (let [baseline (caller source false) optimized (caller source true)]
       (is (not (fused? desc)) "an opaque helper body is not a totality or stability proof")
       (is (= 45 (run baseline)))
@@ -80,11 +80,11 @@
       (BeamLisp.Env/intern ns "helper" (fn [] 1))
       (is (= 42 (run optimized)))
       (is (= [0 1 2 3 4] @seen))
-      (is (not (fused? (descriptor (ec.data.convert/string-to-atom (unique-name "Elixir.OptimizerWorld.MidProbe")) source)))))))
+      (is (not (fused? (descriptor (ec.data.codec/string-to-atom (unique-name "Elixir.OptimizerWorld.MidProbe")) source)))))))
 
 (deftest unavailable-proof-services-and-author-claims-cannot-authorize-unknowns
   (let [source "(fn [f xs] (lists/foldl f 0 (lists/map f xs)))"
-        desc (descriptor (ec.data.convert/string-to-atom (unique-name "Elixir.OptimizerWorld.Unknown")) source)
+        desc (descriptor (ec.data.codec/string-to-atom (unique-name "Elixir.OptimizerWorld.Unknown")) source)
         normal (o/explain desc)
         claimed (o/explain desc {:solver :unavailable :solver-timeout 0
                                 :verified true :pure true :facts {:f :total-integer}})]

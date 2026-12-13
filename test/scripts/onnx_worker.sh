@@ -10,7 +10,7 @@ export EC_TEST_LOGITS="$dir/logits.onnx" EC_TEST_WORDS="$dir/words.json"
 echo 'CAg6hQEKJAoJaW5wdXRfaWRzEgZsb2dpdHMiBENhc3QqCQoCdG8YAaABAhIEY2FzdFobCglpbnB1dF9pZHMSDgoMCAcSCAoCCAIKAggCWiAKDmF0dGVudGlvbl9tYXNrEg4KDAgHEggKAggCCgIIAmIYCgZsb2dpdHMSDgoMCAESCAoCCAIKAggCQgIQDQ==' | base64 -d >"$EC_TEST_LOGITS"
 echo '{"model":{"type":"WordLevel","vocab":{"[UNK]":0,"a":1,"b":2},"unk_token":"[UNK]"}}' >"$EC_TEST_WORDS"
 cat >"$dir/test.ec" <<'EC'
-(ns probe (:require [ec.compute.onnx :as o]))
+(ns probe (:require [ec.compute.ml.onnx :as o]))
 (def g (o/open-graph {:model-path (ec.sys/env "EC_TEST_MODEL") :force? true :ram-mb 1}))
 (assert (:open (o/graph-info g)))
 (def result (first (o/run-graph g [{:name "x" :dtype :f32 :shape [2] :data (ec.io.crypto/b64-decode "AACAPwAAAEA=")}])))

@@ -36,7 +36,7 @@
 (def SIGCHLD 17)
 (def SIGPWR 30)
 
-(defn now [] (ec.core.time/monotonic-time :millisecond))
+(defn now [] (ec.lang.time/monotonic-time :millisecond))
 
 (defn log [& xs]
   (println (str "[ecinit +" (now) "ms] " (str/join " " (map str xs)))))

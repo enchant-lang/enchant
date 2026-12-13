@@ -60,7 +60,7 @@
 ; only the call shape `Mod/fn` names a module — and the fixture does not exist as
 ; a module at all until `compile!` has run once.
 (def fixture-mod
-  (ec.data.convert/string-to-atom "Elixir.BeamLisp.Ns.Drift.Fixture" :utf8))
+  (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.Drift.Fixture" :utf8))
 
 ; The shared AOT cache is OFF for this file, as in the gate-cost suite: `compile!`
 ; below must be a real cold compile, and a cache hit would make `:built` zero.
@@ -79,7 +79,7 @@
 (def code-dir
   (Path/dirname
     (ec.data.bytes/from-iolist
-      (code/which (ec.data.convert/string-to-atom "Elixir.BeamLisp" :utf8)))))
+      (code/which (ec.data.codec/string-to-atom "Elixir.BeamLisp" :utf8)))))
 
 (defn- fresh!
   "A clean fixture tree with its output on the code path — what the ExUnit
@@ -143,7 +143,7 @@
 (defn- beam-provenance
   "The fixture beam's `{source-hash, tier-key}` stamp, read without loading it."
   []
-  (ec.runtime.invoke/apply fixture-mod :__bl_provenance__ (list)))
+  (ec.lang.functions/apply fixture-mod :__bl_provenance__ (list)))
 
 (defn- gate! []
  (let [scope (BeamLisp.Env/fork :global) search src-dir target ns-name]
@@ -278,7 +278,7 @@
       (erlang/trace parent true (list :call (tuple :tracer tracer)))
       (try
         (is (nil? (BeamLisp.Loader/with_search_dir empty
-                    (fn [] (ec.runtime.invoke/apply probe :ns_closure_hash (list "mobile.source.free.fixture"))))))
+                    (fn [] (ec.lang.functions/apply probe :ns_closure_hash (list "mobile.source.free.fixture"))))))
         (finally
           (erlang/trace parent false (list :call))
           (erlang/trace_pattern pattern false (list :global))

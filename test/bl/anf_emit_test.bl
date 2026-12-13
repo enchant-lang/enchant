@@ -99,14 +99,14 @@
     (is (= :module (:op body)))
     (is (= 1 (count (:exports body))))
     (is (vector? (first (:exports body))))
-    (is (= (tuple :identity 1) (ec.core.map/lookup :items (first (:exports body))))
+    (is (= (tuple :identity 1) (ec.lang.collections.map/lookup :items (first (:exports body))))
         "an export is a Vector `{fname, arity}` pair")
     (is (= 1 (count (:clauses shim))))
     (is (= :"defn-clause" (:op (first (:clauses shim)))))
     (is (nil? (:guard (first (:clauses shim)))))
     (let [built (BeamLisp.Emit/compile_descriptor body)]
       (is (= descriptor-body-mod (first built)))
-      (is (ec.core.type/binary? (second built))))))
+      (is (ec.lang.types/binary? (second built))))))
 
 ; ── AOT: guarded and multi-arity defns compile, publish and run ──────────────
 
@@ -134,7 +134,7 @@
             "its body module is emitted")
         ; Emission publishes body code before namespace shims. No manual load or
         ; purge should be needed for the running compiler to use the new body.
-        (is (= :ok (ec.runtime.invoke/apply mod :__bl_init__ (list))))
+        (is (= :ok (ec.lang.functions/apply mod :__bl_init__ (list))))
         (is (= :positive (BeamLisp.Ns.AnfEmitFixture/classify 4)))
         (is (= :negative (BeamLisp.Ns.AnfEmitFixture/classify -4)))
         (is (= :zero (BeamLisp.Ns.AnfEmitFixture/classify 0)))

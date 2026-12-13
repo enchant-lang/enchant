@@ -9,7 +9,7 @@
       bytes (elem (world/artifact prepared :Elixir.Contextual.Showcase) 1)]
  (assert (= :proved (get-in prepared [:phase :status])))
  (assert (= (File/read! (Path/join output "showcase.beam")) bytes))
- (assert (= false (ec.runtime.invoke/loaded? :Elixir.Contextual.Showcase)))
+ (assert (= false (ec.lang.functions/loaded? :Elixir.Contextual.Showcase)))
  (File/write! (Path/join output "recompiler.json")
   (Jason/encode! {:status "passed" :provider-source-text false :byte-identical true
                  :native-admission false :target-loaded false}))
@@ -28,7 +28,7 @@
                        :libraries ["unit-import.phase"]})))
    (let [prepared (world/prepare manifest-path)]
     (assert (= :proved (get-in prepared [:phase :status])))
-    (assert (not (ec.runtime.invoke/loaded? :Elixir.Contextual.UnitShowcase.PhaseLibrary)))
+    (assert (not (ec.lang.functions/loaded? :Elixir.Contextual.UnitShowcase.PhaseLibrary)))
     (BeamLisp.AOT/emit_unit (world/prepare-unit prepared :Elixir.Contextual.UnitImport) (Path/join output "unit-import-artifact"))
     (world/package-runtime! (Path/join output "unit-import-artifact") (Path/join output "runtime/unit-import")))
    (File/write! (Path/join output "unit-recompiler.json")

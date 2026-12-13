@@ -69,7 +69,7 @@
       (throw "invalid image datom")))
   (when window
     (when-not (and (vector? window) (= 2 (count window))) (throw "invalid effective interval"))
-    (ec.core.time/span (first window) (second window)))
+    (ec.lang.time/span (first window) (second window)))
   (let [e {:tx tx :datoms (vec datoms) :id (entry-id parent tx datoms window)}]
     (if window (assoc e :valid window) e)))
 
@@ -192,7 +192,7 @@
   (reduce (fn [w e]
             (let [window (:valid e)]
               (if (or (nil? window)
-                      (ec.core.time/contains-instant? (ec.core.time/span (first window) (second window)) instant))
+                      (ec.lang.time/contains-instant? (ec.lang.time/span (first window) (second window)) instant))
                 (apply-datoms w (:datoms e)) w)))
           {} (subvec (:tx-log img) 0 basis)))
 

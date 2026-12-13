@@ -70,8 +70,8 @@
     (is (= 3 (count (File/ls! output))))
     (is (= 1 (count (:runtime-beams verified))))
     (is (= false (:native-admission verified)))
-    (is (= false (ec.runtime.invoke/loaded? module)))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
+    (is (= false (ec.lang.functions/loaded? module)))
+    (is (= false (ec.lang.functions/loaded? :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
     (is (= [42 99] (lower/eval-anf :Elixir.ContextualUnitPhaseConsumer (:node imported))))
     (is (= module (elem runtime 0)))
     ;; Runtime packaging carries only this captured BEAM. No phase module is
@@ -79,7 +79,7 @@
     (is (= (tuple :module module) (code/load_binary module '() (elem runtime 1))))
     (try (is (= [42 99 42] (world/run-unit output [])))
      (finally (code/delete module) (code/purge module)))
-    (is (= false (ec.runtime.invoke/loaded? :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
+    (is (= false (ec.lang.functions/loaded? :Elixir.ContextualArtifactUnitProgram.PhaseLibrary)))
     (File/write! (Path/join output "unexpected.evidence") "extra")
     (is (= :artifact-membership-changed (kind #(world/read-unit output))))))))
 
@@ -144,7 +144,7 @@
   (is (= "run" (:name declaration)))
   (is (= (get-in prepared [:program :node]) (:body (elem entry 3))))
   (is (some #(= (tuple :__bl_unit__ 0) %) (Keyword/get (elem (elem parsed 1) 1) :exports)))
-  (is (not (ec.runtime.invoke/loaded? module)))
+  (is (not (ec.lang.functions/loaded? module)))
   (is (= (tuple :module module) (code/load_binary module '() (elem beam 1))))
   (try (is (= [42 99 42] (BeamLisp.Loader/run_prepared_artifact_unit (world/prepare-unit prepared module) (list))))
    (finally (code/delete module) (code/purge module)))

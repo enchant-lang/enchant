@@ -23,7 +23,7 @@
    (is (= 2 (count (:protocol-forms source))))
    (is (= :undefined (ec.runtime.process/pdict-get :class-source-effect)))
    (is (nil? (BeamLisp.Record/info module)))
-   (is (not (ec.runtime.invoke/loaded? module))))
+   (is (not (ec.lang.functions/loaded? module))))
   (finally (ec.runtime.process/clear-local :class-source-effect))))
 
 (deftest ordinary-class-compilation-and-source-projection-use-the-same-scaffold
@@ -40,7 +40,7 @@
    (is (= names (vec (map :name (:bindings source)))))
    (is (= :publish_declaration! (:fun (:init node))))
    (is (= :Elixir.BeamLisp.Record (:mod (:init node))))
-   (is (not (ec.runtime.invoke/loaded? (:name descriptor)))))))
+   (is (not (ec.lang.functions/loaded? (:name descriptor)))))))
 
 (deftest prelinking-publishes-only-the-same-compiler-owned-type-metadata
  (let [scope (BeamLisp.Env/fork) namespace (namespace!) env (compiler/new-env namespace)
@@ -55,7 +55,7 @@
      (is (= :error (BeamLisp.Env/lookup (tuple namespace "Packet"))))
      (is (= :error (BeamLisp.Env/lookup (tuple namespace "->Packet"))))
      (is (nil? (BeamLisp.Record/info (get-in source [:descriptor :name]))))
-     (is (not (ec.runtime.invoke/loaded? (get-in source [:descriptor :name]))))))
+     (is (not (ec.lang.functions/loaded? (get-in source [:descriptor :name]))))))
    (finally (BeamLisp.Env/destroy scope)))))
 
 (deftest class-header-validation-is-shared-before-publication-or-prelinking
@@ -105,6 +105,6 @@
   (is (= (BeamLisp.Record/declaration_descriptor namespace "Packet" :record (list "payload") module) (:descriptor source)))
   (is (= :record (BeamLisp.Record/declaration_kind (:descriptor source) namespace "Packet")))
   (is (nil? (BeamLisp.Record/info module)))
-  (is (not (ec.runtime.invoke/loaded? module)))
+  (is (not (ec.lang.functions/loaded? module)))
   (doseq [target [true false "Module" 42]]
    (is (refused? #(compiler/class-declaration-source reader env target))))))

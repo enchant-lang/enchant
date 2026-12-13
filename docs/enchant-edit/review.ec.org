@@ -42,13 +42,13 @@ Keys you will reach for: =?= every key · =space= the menu · =space space= find
 
 #+begin_graph :title "Seven namespaces, one loop"
 node keys | A key | terminal, window or page | 0,1 | you
-node editor | ec.code.editor | modes, commands as data | 1,1 | station
-node ops | ec.code.ops | structural edits as splices | 2,0 | station
-node syntax | ec.code.syntax | lossless reader, local re-read | 2,1 | station
-node history | ec.code.history | ec.image transactions | 3,0 | builder
-node views | ec.code.views | Z-set deltas | 3,1 | builder
-node lessons | ec.code.lessons | what the form means | 2,2 | station
-node view | ec.code.view | one tree for every target | 3,2 | door
+node editor | enchant.editor | modes, commands as data | 1,1 | station
+node ops | ec.dev.source.ops | structural edits as splices | 2,0 | station
+node syntax | ec.dev.source.syntax | lossless reader, local re-read | 2,1 | station
+node history | ec.dev.source.history | ec.image transactions | 3,0 | builder
+node views | enchant.editor.views | Z-set deltas | 3,1 | builder
+node lessons | enchant.editor.lessons | what the form means | 2,2 | station
+node view | enchant.editor.view | one tree for every target | 3,2 | door
 edge keys -> editor | :on-key | solid
 edge editor -> ops | a change | solid
 edge ops -> syntax | splices | solid
@@ -60,7 +60,7 @@ edge lessons -> view | card | solid
 #+end_graph
 
 #+begin_sequence :title "One keystroke: > (slurp) on a list"
-lanes you · keyboard | editor · ec.code.editor | ops · ec.code.ops | syntax · ec.code.syntax | history · ec.image
+lanes you · keyboard | editor · enchant.editor | ops · ec.dev.source.ops | syntax · ec.dev.source.syntax | history · ec.image
 you -> editor : ">" over the WebSocket, or a terminal byte
 editor -> ops : slurp-forward(tree, selection)
 ops --> editor : a change: remove the closer, insert it after the next form
@@ -128,7 +128,7 @@ Bug | What happens | Where
 =eval-captured= of an =ns= form | switches the runtime's namespace for everything afterwards; other namespaces stop resolving | =ec.eval/eval-captured=
 =recur= with destructured params | the locals are not re-bound: loops forever | function =recur=
 Vectors and strings | =conj= copies the vector; =(vec "s")= is =[]=; =nth= on a string is O(position) | builders that grow vectors, scanning by index
-=when-let= as a value | once returned its expansion as text inside an =or= in a map literal | =ec.code.lessons= before the fix
+=when-let= as a value | once returned its expansion as text inside an =or= in a map literal | =enchant.editor.lessons= before the fix
 #+end_rosetta
 
 * Decide

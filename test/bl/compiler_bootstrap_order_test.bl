@@ -21,8 +21,8 @@
        (BeamLisp.Link/settle)
        (if (= "private-var?" (BeamLisp.AOT/stage-symbol (second (BeamLisp.AOT/stage-items form :list))))
         (let [module (BeamLisp.Emit/module_for namespace)]
-         {:private (ec.runtime.invoke/apply module :private-var? (list subject "private-value"))
-          :public (ec.runtime.invoke/apply module :private-var? (list subject "public-value"))})
+         {:private (ec.lang.functions/apply module :private-var? (list subject "private-value"))
+          :public (ec.lang.functions/apply module :private-var? (list subject "public-value"))})
         result)))))
    (catch error (println :bootstrap-order-error (ex-data error)) (throw error))
    (finally (BeamLisp.Env/destroy scope)))))

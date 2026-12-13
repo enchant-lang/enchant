@@ -1,11 +1,11 @@
 (ns test.ec.workbench.living-workspace-test
-  (:require [ec.dev.workspace :as lw]
-            [ec.code.verify.rules :as rules]
-            [ec.core.condition]))
+  (:require [ec.dev.live.workspace :as lw]
+            [ec.dev.check.verify.rules :as rules]
+            [ec.lang.conditions]))
 
 ;; ============================================================================
 ;; Frontier 6 Production Test (100% Pure Enchant):
-;;   `ec.dev.workspace`:
+;;   `ec.dev.live.workspace`:
 ;;     1) Shared bitemporal code + state transactions & `as-of` time-travel
 ;;     2) Parallel hardware-MPK sandboxed speculative agent branch evaluation
 ;;     3) Live HTTP human-in-the-loop resumable condition (`POST /restart`)
@@ -45,7 +45,7 @@
                                :reject-422
                                2000
                                (fn []
-                                 (ec.core.condition/signal-condition {:type :domain-ambiguity
+                                 (ec.lang.conditions/signal-condition {:type :domain-ambiguity
                                                        :id   "card-7"
                                                        :arg  7500})))]
                      (when (= (:action res) :clamped)
@@ -57,10 +57,10 @@
           (ec.runtime.process/sleep 2)
           (recur (+ i 1))))
 
-      (let [lst  (ec.data.json/decode (:body (ec.http/request {:method "GET" :url (str (:url ws) "/restarts")})))
+      (let [lst  (ec.data.codec.json/decode (:body (ec.http/request {:method "GET" :url (str (:url ws) "/restarts")})))
             pick (ec.http/request {:method "POST"
                                    :url    (str (:url ws) "/restart")
-                                   :body   (ec.data.json/encode {:id "card-7" :choice "clamp-5000"})})]
+                                   :body   (ec.data.codec.json/encode {:id "card-7" :choice "clamp-5000"})})]
         (loop [i 0]
           (when (and (nil? @done) (< i 200))
             (ec.runtime.process/sleep 2)

@@ -10,7 +10,7 @@
        literal {:op :lit :val payload :ann {}}
        children (anf/executable-children {:op :map :pairs [[a b] [c d]]})]
   (is (= (list) (anf/executable-children literal)))
-  (is (ec.core.type/list? children))
+  (is (ec.lang.types/list? children))
   (is (= (list a b c d) children))
   (is (= children (ir/child-nodes {:op :map :pairs [[a b] [c d]]})))))
 

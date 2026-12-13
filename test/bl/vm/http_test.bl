@@ -13,29 +13,29 @@
 (def RECV-MS 30000)   ; the dashboard's first render builds the model: ~5 s, measured; a short wait read as a failure
 
 (def ROOT (BeamLisp/cwd))
-(def TOKEN (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 32)))
+(def TOKEN (ec.lang.functions/apply :crypto :strong_rand_bytes (list 32)))
 
 ;; a tiny loopback HTTP client (gen_tcp) — the corpus has no http client dep
 (defn- http-get [port path]
-  (let [cs (elem (ec.runtime.invoke/apply :gen_tcp :connect
+  (let [cs (elem (ec.lang.functions/apply :gen_tcp :connect
                    (list (tuple 127 0 0 1) port
                          (to-list [:binary (tuple :packet :raw) (tuple :active false)]) 3000)) 1)]
-    (ec.runtime.invoke/apply :gen_tcp :send (list cs (str "GET " path " HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n")))
+    (ec.lang.functions/apply :gen_tcp :send (list cs (str "GET " path " HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n")))
     (read-all cs "")))
 
 (defn- http-post [port path body headers]
-  (let [cs (elem (ec.runtime.invoke/apply :gen_tcp :connect
+  (let [cs (elem (ec.lang.functions/apply :gen_tcp :connect
                    (list (tuple 127 0 0 1) port
                          (to-list [:binary (tuple :packet :raw) (tuple :active false)]) 3000)) 1)
         hdr (join "" (map (fn [kv] (str (first kv) ": " (second kv) "\r\n")) headers))]
-    (ec.runtime.invoke/apply :gen_tcp :send
+    (ec.lang.functions/apply :gen_tcp :send
       (list cs (str "POST " path " HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: " (count body)
                     "\r\nconnection: close\r\n" hdr "\r\n" body)))
     (read-all cs "")))
 
 (defn- read-all [cs acc]
-  (let [r (ec.runtime.invoke/apply :gen_tcp :recv (list cs 0 RECV-MS))]
-    (if (and (ec.core.type/tuple? r) (= :ok (elem r 0)))
+  (let [r (ec.lang.functions/apply :gen_tcp :recv (list cs 0 RECV-MS))]
+    (if (and (ec.lang.types/tuple? r) (= :ok (elem r 0)))
       (read-all cs (str acc (elem r 1)))
       acc)))
 
@@ -43,9 +43,9 @@
 (defn- body-of [resp] (let [p (split resp "\r\n\r\n")] (if (> (count p) 1) (join "\r\n\r\n" (rest p)) "")))
 
 ;; a fixed port for the whole suite — one server, many requests
-(def PORT (let [p (+ 21000 (rem (ec.core.time/system-time :millisecond) 4000))]
-            (http/serve p {:root ROOT :tree-id "test" :token TOKEN :started-at (ec.core.time/system-time :second)})
-            (ec.runtime.invoke/apply :timer :sleep (list 400))
+(def PORT (let [p (+ 21000 (rem (ec.lang.time/system-time :millisecond) 4000))]
+            (http/serve p {:root ROOT :tree-id "test" :token TOKEN :started-at (ec.lang.time/system-time :second)})
+            (ec.lang.functions/apply :timer :sleep (list 400))
             p))
 
 (deftest the-dashboard-renders-html

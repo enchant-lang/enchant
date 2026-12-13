@@ -54,7 +54,7 @@
   (fn [captured]
    (at-profile-boundary captured
     (fn [g]
-     (is (ec.core.compare/equivalent? g (generation/attested-prepared! g)))
+     (is (ec.lang.compare/equivalent? g (generation/attested-prepared! g)))
      (is (nil? (BeamLisp.Env/source_policy_row (tuple :execution_graph_marker (:scope g)))))
      ;; Native retirement must close the unpublished generation without
      ;; manufacturing an executable profile or skipping physical deletion.
@@ -67,7 +67,7 @@
        (is (some (fn [row] (= (:scope g) (elem (elem row 0) 2))) rows))))
      (is (nil? (execution/prepared-generation (:cache-key g))))
      (is (= :native-retired (:status (generation/native-retirement-outcome g))))
-     (is (not (ec.runtime.invoke/loaded? :Elixir.ProfileUnpublishedRetirement))))))))
+     (is (not (ec.lang.functions/loaded? :Elixir.ProfileUnpublishedRetirement))))))))
 
 (deftest a-retirement-barrier-never-reopens-for-a-late-profile-publisher
  (fixture :Elixir.ProfileLatePublisher

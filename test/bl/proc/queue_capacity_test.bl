@@ -43,7 +43,7 @@
                 (catch e (:kind (ex-data e))))))
     ;; Held effects continue to occupy the original budget; a retry of this
     ;; same held obligation does not allocate it twice.
-    (let [claimed (q/claim! (:conn f) winner (ec.core.time/system-time :millisecond) 60000)]
+    (let [claimed (q/claim! (:conn f) winner (ec.lang.time/system-time :millisecond) 60000)]
      (q/begin-effect! (:server f) claimed :provider)
      (d/transact! (:conn f) [[:db/cas (:db/id winner) :job/state :running :held]])
      (is (= :deferred (:status (admit! f (payload "blocked" "hotel:a" :meta)))))

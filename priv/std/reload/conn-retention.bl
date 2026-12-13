@@ -16,7 +16,7 @@
 (defn- authorized! [g c]
  (framework!)
  (BeamLisp.Env/assert_execution_context!)
- (when-not (and (execution/owned?) (ec.core.compare/equivalent? g (execution/current)))
+ (when-not (and (execution/owned?) (ec.lang.compare/equivalent? g (execution/current)))
   (refuse :typed-resource-owned-execution-required))
  (generation/attested-prepared! g)
  (let [evidence (conn/creation-evidence! c) actual (:connection evidence)
@@ -28,8 +28,8 @@
                    (catch error
                     (if (= :queue-root-stale-custody (:kind (ex-data error))) nil (throw error)))))
        allowed (or (and (:application-id creator) (= (:application-id g) (:application-id creator)))
-                   (some (fn [[_ value]] (ec.core.compare/equivalent? value actual)) declared))]
-  (when-not (and (ec.core.compare/equivalent? c actual) allowed
+                   (some (fn [[_ value]] (ec.lang.compare/equivalent? value actual)) declared))]
+  (when-not (and (ec.lang.compare/equivalent? c actual) allowed
                  (BeamLisp.AOT/sdk_generated_class? (maps/get :__struct__ actual nil)))
    (refuse :typed-connection-authority-required)) evidence))
 (defn retain!

@@ -21,7 +21,7 @@
    (is (= [14 1 :ok] (generation/invoke! old "factory.router/run" [10])))
    (is (= [15 2 :ok] (generation/invoke! fresh "factory.router/run" [10])))
    (is (not= (:digest old) (:digest fresh)))
-   (is (some #(String/starts_with? (ec.data.convert/atom-to-string % :utf8) "Elixir.BeamLisp.Eval.") (:modules old)))
+   (is (some #(String/starts_with? (ec.data.codec/atom-to-string % :utf8) "Elixir.BeamLisp.Eval.") (:modules old)))
    (finally (generation/retire! old) (generation/retire! fresh)))))
 
 (deftest unknown-effectful-recursive-and-dynamic-factories-never-run

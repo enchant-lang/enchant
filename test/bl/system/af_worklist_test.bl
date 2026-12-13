@@ -14,9 +14,9 @@
 (deftest all-two-state-graphs-and-goal-subsets-match-the-path-oracle
  (doseq [edges (range 16) goal-mask (range 4)]
   (let [graph (into {} (map (fn [from]
-                             [from (vec (filter #(not (zero? (ec.core.number/bit-and edges (ec.core.number/shift-left 1 (+ (* 2 from) %))))) [0 1]))])
+                             [from (vec (filter #(not (zero? (ec.lang.numbers/bit-and edges (ec.lang.numbers/shift-left 1 (+ (* 2 from) %))))) [0 1]))])
                            [0 1]))
-        goals (set (filter #(not (zero? (ec.core.number/bit-and goal-mask (ec.core.number/shift-left 1 %)))) [0 1]))
+        goals (set (filter #(not (zero? (ec.lang.numbers/bit-and goal-mask (ec.lang.numbers/shift-left 1 %)))) [0 1]))
         expected (set (filter #(all-paths-hit-goal? graph goals %) [0 1]))]
    (is (= expected (gfp/af [0 1] #(get graph %) #(contains? goals %))) (pr-str [edges goal-mask])))))
 

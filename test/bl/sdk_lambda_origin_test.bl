@@ -11,8 +11,8 @@
                     (list (tuple :module module) (tuple :output_dir directory) (tuple :load? false)))
          bytes (File/read! (elem compiled 1)) routes (BeamLisp.AOT/sdk_lambda_routes! bytes)]
     (code/load_binary module (String/to_charlist (elem compiled 1)) bytes)
-    (doseq [f [(ec.runtime.invoke/apply module :z (list 7)) (ec.runtime.invoke/apply module :a (list 1 2))]]
-     (is (= (tuple (elem (ec.runtime.invoke/function-info f :name) 1) (elem (ec.runtime.invoke/function-info f :arity) 1)
-                   (ec.core.seq/count (elem (ec.runtime.invoke/function-info f :env) 1)))
-            (get routes (elem (ec.runtime.invoke/function-info f :new_index) 1))))))
+    (doseq [f [(ec.lang.functions/apply module :z (list 7)) (ec.lang.functions/apply module :a (list 1 2))]]
+     (is (= (tuple (elem (ec.lang.functions/function-info f :name) 1) (elem (ec.lang.functions/function-info f :arity) 1)
+                   (ec.lang.collections.seq/count (elem (ec.lang.functions/function-info f :env) 1)))
+            (get routes (elem (ec.lang.functions/function-info f :new_index) 1))))))
    (finally (code/purge module) (code/delete module) (File/rm_rf! directory)))))

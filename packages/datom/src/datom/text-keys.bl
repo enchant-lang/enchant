@@ -10,7 +10,7 @@
 (defn- chunk-ops [ds opts]
   (let [ks (when (and (not (:force-floor? opts)) (native/available? "datom.store-fjall"))
              (BeamLisp.Native.Datom.StoreFjall/keycodec_batch
-               (to-list (mapv (fn [d] (ec.core.tuple/from-list (to-list d))) ds))
+               (to-list (mapv (fn [d] (ec.lang.collections.tuple/from-list (to-list d))) ds))
                (to-list (mapv (fn [_] (list 3)) ds))))]
     (if (nil? ks)
       (if (:force-floor? opts) (floor-ops ds opts) (cached-ops ds opts))

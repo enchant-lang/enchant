@@ -15,8 +15,8 @@
    ;; Erlang error atoms are normalized by the Source exception boundary. Only
    ;; unwrap this exact native exception class; unrelated failures still fail
    ;; the expected-atom assertion rather than becoming generic refusals.
-   (if (and (ec.core.type/map? error)
-            (ec.core.compare/equivalent? :Elixir.ErlangError (Map/get error :__struct__)))
+   (if (and (ec.lang.types/map? error)
+            (ec.lang.compare/equivalent? :Elixir.ErlangError (Map/get error :__struct__)))
     (Map/get error :original) error))))
 
 (deftest unnamed-ordered-actor-actions-keep-their-exact-embedded-owner
@@ -26,7 +26,7 @@
   (is (some? beam))
   (is (= (tuple namespace "worker") (attr beam :bl_declaration_owner)))
   (is (= :actor (attr beam :bl_aot_artifact_role)))
-  (is (= false (ec.runtime.invoke/loaded? module)))
+  (is (= false (ec.lang.functions/loaded? module)))
   (is (= :replay_generated_module! (:fun (first (:stmts (elem prepared 0))))))
   (let [alias (prepare compiled namespace "outer-alias")]
    (is (= (tuple namespace "worker") (attr (Map/get (elem alias 1) module) :bl_declaration_owner)))
@@ -60,5 +60,5 @@
        beam (Map/get (elem prepared 1) module)]
   (is (= (tuple namespace "Box") (attr beam :bl_declaration_owner)))
   (is (= :generated-class (attr beam :bl_aot_artifact_role)))
-  (is (= false (ec.runtime.invoke/loaded? module)))
+  (is (= false (ec.lang.functions/loaded? module)))
   (is (= :invalid_generated_class_owner (refusal node "aot.ordered.foreign.fixture")))))

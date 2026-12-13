@@ -10,7 +10,7 @@
 ;; These are strings, never keyword literals or names to be interned.
 (def outer-name "formal.keys.test/outer.never.interned.20261113")
 (def nested-name "formal.keys.test/nested.never.interned.20261113")
-(defn- absent? [name] (try (ec.data.convert/string-to-existing-atom name :utf8) false (catch _ true)))
+(defn- absent? [name] (try (ec.data.codec/string-to-existing-atom name :utf8) false (catch _ true)))
 (defn- key-graph [name]
  {:formal/data-graph 1 :profile graph/profile :root 0 :nodes [["keyword" name]]})
 (defn- original [pairs]
@@ -27,7 +27,7 @@
                            [(key-graph nested-name) (graph/encode (t/int 33))]])]]))
 
 (defn- counted [action]
- (let [module (elem (ec.runtime.invoke/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
+ (let [module (elem (ec.lang.functions/function-info backend/invoke :module) 1) pattern (tuple module :exchange! 4)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [result (action)] {:result result :calls (elem (erlang/trace_info pattern :call_count) 1)})
@@ -88,7 +88,7 @@
 
 (deftest real-encoding-is-not-normalized-by-coordinate-reading
  (let [data (graph/encode {"x" {:formal/real [2 4]}})
-       module (elem (ec.runtime.invoke/function-info t/rational :module) 1) pattern (tuple module :rational 2)]
+       module (elem (ec.lang.functions/function-info t/rational :module) 1) pattern (tuple module :rational 2)]
   (is (= 1 (erlang/trace_pattern pattern true (list :local :call_count))))
   (try
    (let [view (coordinates/prepare data)]

@@ -24,22 +24,22 @@
 
 (deftest catch-raw-binds-the-class-and-the-unnormalized-reason
   (testing "the class atom, and the raw reason before normalization"
-    (is (= [:throw :boom] (take 2 (raw-catch (fn [] (ec.core.condition/throw :boom))))))
+    (is (= [:throw :boom] (take 2 (raw-catch (fn [] (ec.lang.conditions/throw :boom))))))
     (is (= [:exit :bye] (take 2 (raw-catch (fn [] (ec.runtime.process/exit :bye))))))
-    (is (= [:error :badthing] (take 2 (raw-catch (fn [] (ec.core.condition/error :badthing))))))
+    (is (= [:error :badthing] (take 2 (raw-catch (fn [] (ec.lang.conditions/error :badthing))))))
     (is (= :error
-           (first (raw-catch (fn [] (ec.core.condition/error (Elixir.ArgumentError/exception "x")))))))
+           (first (raw-catch (fn [] (ec.lang.conditions/error (Elixir.ArgumentError/exception "x")))))))
     (is (= "x"
            (:message (second (raw-catch
-                              (fn [] (ec.core.condition/error (Elixir.ArgumentError/exception "x")))))))
+                              (fn [] (ec.lang.conditions/error (Elixir.ArgumentError/exception "x")))))))
         "an exception reason arrives as the struct itself, untouched")))
 
 (deftest catch-raw-stack-reraises-bit-for-bit
   (testing "the frame list survives storage and re-raising preserves class and reason"
-    (let [[k r s] (raw-catch (fn [] (ec.core.condition/error :inner)))
+    (let [[k r s] (raw-catch (fn [] (ec.lang.conditions/error :inner)))
           [k2 r2 _] (raw-catch
-                      (fn [] (ec.runtime.invoke/apply :ec.core.condition :raise (list k r s))))]
-      (is (ec.core.type/list? s) "the captured stack is a persistent frame list")
+                      (fn [] (ec.lang.functions/apply :ec.lang.conditions :raise (list k r s))))]
+      (is (ec.lang.types/list? s) "the captured stack is a persistent frame list")
       (is (= [:error :inner] [k2 r2])))))
 
 (deftest catch-raw-body-value-passes-through
@@ -47,11 +47,11 @@
 
 (deftest catch-raw-finally-still-runs
   (let [a (atom 0)]
-    (is (= 1 (try (ec.core.condition/throw 1) (catch-raw [k r s] r) (finally (swap! a inc)))))
+    (is (= 1 (try (ec.lang.conditions/throw 1) (catch-raw [k r s] r) (finally (swap! a inc)))))
     (is (= 1 @a))))
 
 (deftest ordinary-catch-is-unchanged-beside-catch-raw
-  (is (= "x" (ex-message (try (ec.core.condition/error (Elixir.ArgumentError/exception "x"))
+  (is (= "x" (ex-message (try (ec.lang.conditions/error (Elixir.ArgumentError/exception "x"))
                               (catch e e))))))
 
 (run-tests)

@@ -5,7 +5,7 @@
   [datom.store :as store] [datom.store-ets :as ets-store] [datom.store-fjall :as fjall]
   [decimal :as decimal]))
 
-(defn- sign [a b] (cond (ec.core.compare/< a b) -1 (ec.core.compare/> a b) 1 :else 0))
+(defn- sign [a b] (cond (ec.lang.compare/< a b) -1 (ec.lang.compare/> a b) 1 :else 0))
 (defn- close-store! [s]
  (let [path (:path s)]
   (store/close s)
@@ -47,21 +47,21 @@
  (let [base 9007199254740992
        integers (vec (concat (mapv #(+ base %) (range 5))
                              (mapv #(- 0 (+ base %)) (range 5))))
-       values (into integers (mapv #(ec.core.number/float %) integers))
+       values (into integers (mapv #(ec.lang.numbers/float %) integers))
        mismatches (reduce + 0
                     (for [a values b values]
                      (if (= (compare a b) (sign (codec/encode-value a) (codec/encode-value b))) 0 1)))]
   (is (= 0 mismatches) "byte order must follow exact values on both sides of a rounded float prefix")
   (doseq [n [base (+ base 2) (+ base 4) (- 0 base) (- 0 (+ base 2)) (- 0 (+ base 4))]]
-   (is (= n (ec.core.number/float n)))
-   (is (= true (= (codec/encode-value n) (codec/encode-value (ec.core.number/float n)))))
-   (is (= (index/value-key n) (index/value-key (ec.core.number/float n)))))))
+   (is (= n (ec.lang.numbers/float n)))
+   (is (= true (= (codec/encode-value n) (codec/encode-value (ec.lang.numbers/float n)))))
+   (is (= (index/value-key n) (index/value-key (ec.lang.numbers/float n)))))))
 
 (deftest canonical-keys-do-not-change-lossless-stored-payloads
  (doseq [value [(list 1 2) [1 2] {:items (list 1)} {:items [1]}]]
   (let [restored (payload/decode-slot (payload/encode-slot [101 :seq/value value 1000001 true]))
         actual (get restored 2)]
-   (is (ec.core.compare/= value actual))))
+   (is (ec.lang.compare/= value actual))))
  (let [list-value (list 1 2) vector-value [1 2]]
   (is (= (codec/encode-value list-value) (codec/encode-value vector-value)))
   (is (not= (payload/encode-slot list-value) (payload/encode-slot vector-value)))))
@@ -116,14 +116,14 @@
 (deftest large-number-indexes-and-identity-claims-use-exact-numeric-equality
  (doseq [open (openers)]
   (let [s (open) c (conn/connect-with s SCHEMA)
-        exact 9007199254740994 neighbor 9007199254740995 rounded (ec.core.number/float neighbor)]
+        exact 9007199254740994 neighbor 9007199254740995 rounded (ec.lang.numbers/float neighbor)]
    (try
     (let [report (d/transact! c [{:db/id -1 :seq/id exact}
-                                {:db/id -2 :seq/id (ec.core.number/float exact)}])
+                                {:db/id -2 :seq/id (ec.lang.numbers/float exact)}])
           entity (get (:tempids report) -1)]
      (is (= entity (get (:tempids report) -2)))
      (is (= #{entity} (matching-ids (d/db c) :seq/id exact)))
-     (is (= #{entity} (matching-ids (d/db c) :seq/id (ec.core.number/float exact)))))
+     (is (= #{entity} (matching-ids (d/db c) :seq/id (ec.lang.numbers/float exact)))))
     (d/transact! c [[:db/add 101 :seq/value neighbor]
                     [:db/add 102 :seq/value rounded]
                     [:db/add 103 :seq/value (- 0 neighbor)]
@@ -132,10 +132,10 @@
     (is (= [101 102] (mapv index/-e
                         (db/range-datoms (d/db c) :avet [:seq/value] neighbor rounded))))
     (d/transact! c [[:db/add 105 :seq/value exact]])
-    (let [report (d/transact! c [[:db/add 105 :seq/value (ec.core.number/float exact)]])]
+    (let [report (d/transact! c [[:db/add 105 :seq/value (ec.lang.numbers/float exact)]])]
      (is (empty? (filterv #(= :seq/value (index/-a %)) (:tx-datoms report)))))
-    (is (= #{105} (matching-ids (d/db c) :seq/value (ec.core.number/float exact))))
-    (d/transact! c [[:db/retract 105 :seq/value (ec.core.number/float exact)]])
+    (is (= #{105} (matching-ids (d/db c) :seq/value (ec.lang.numbers/float exact))))
+    (d/transact! c [[:db/retract 105 :seq/value (ec.lang.numbers/float exact)]])
     (is (= #{} (matching-ids (d/db c) :seq/value exact)))
     (is (= [] (current/values s 105 :seq/value)))
     (finally (conn/close! c) (when (:path s) (File/rm_rf! (:path s))))))))
@@ -164,7 +164,7 @@
     (let [database (d/db c)]
      (is (= [101 102 103] (mapv index/-e (db/datoms database :avet :seq/value))))
      (is (= [101 102] (mapv index/-e (db/range-datoms database :avet [:seq/value] [1] (list 1 2)))))
-     (is (ec.core.type/list? (:seq/value (d/entity database 101))))
+     (is (ec.lang.types/list? (:seq/value (d/entity database 101))))
      (is (vector? (:seq/value (d/entity database 102))))
      (is (= #{101} (matching-ids database :seq/value [1])))
      (is (= #{101 102 103} (set (mapv first (:rows (current/reverse-values database :seq/value)))))))
@@ -197,7 +197,7 @@
     (try
      (is (= index/KEY-FORMAT (store/-get again index/KEY-FORMAT-KEY)))
      (is (= #{101 102} (matching-ids (d/db reopened) :seq/value [1 2])))
-     (is (ec.core.type/list? (:seq/value (d/entity (d/db reopened) 101))))
+     (is (ec.lang.types/list? (:seq/value (d/entity (d/db reopened) 101))))
      (is (vector? (:seq/value (d/entity (d/db reopened) 102))))
      (finally (conn/close! reopened))))
    (finally (conn/close! c) (File/rm_rf! path)))))

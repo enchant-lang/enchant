@@ -187,7 +187,7 @@
     (is (= [] (:errors r)))
     ; systools validated the .rel against the tree; its warnings are about the
     ; apps' own code (an undefined function, say), not about the assembly.
-    (is (ec.core.type/integer? (:warnings r)))
+    (is (ec.lang.types/integer? (:warnings r)))
 
     (let [rel (Path/join (list out "releases" (:vsn value)))]
       (doseq [f ["beam_lisp.rel" "start_clean.rel" "beam_lisp.script" "beam_lisp.boot"

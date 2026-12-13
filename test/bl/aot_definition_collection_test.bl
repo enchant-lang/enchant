@@ -3,7 +3,7 @@
  (let [out (str (System/tmp_dir!) "/aot-collected-" (ec.runtime.system/unique-id (list :positive)))]
   (try
    (BeamLisp.AOT/compile_source source (list (tuple :output_dir out)))
-   (ec.runtime.invoke/apply (BeamLisp.Emit/module_for "collected.fixture") :__bl_ns_defs__ (list))
+   (ec.lang.functions/apply (BeamLisp.Emit/module_for "collected.fixture") :__bl_ns_defs__ (list))
    (finally (File/rm_rf! out)))))
 
 (deftest generated-definitions-are-emitted-without-inherited-asts
@@ -50,7 +50,7 @@
    (BeamLisp.Env/with_env replay-env
     (fn []
      (is (= :error (BeamLisp.Env/fetch_exact ns "tree")))
-     (ec.runtime.invoke/apply (BeamLisp.Link/module_for ns) :__bl_init__ (list))
+     (ec.lang.functions/apply (BeamLisp.Link/module_for ns) :__bl_init__ (list))
      (let [descriptor (BeamLisp.Env/fetch_exact! ns "tree")]
       (is (= true (:__supervisor__ descriptor)))
       (is (some? (:children-factory descriptor))))))

@@ -110,7 +110,7 @@
 (defn- byte-order
   [a b]
   (let [x (datom.codec/encode-value a) y (datom.codec/encode-value b)]
-    (cond (ec.core.compare/< x y) "<" (ec.core.compare/> x y) ">" :else "=")))
+    (cond (ec.lang.compare/< x y) "<" (ec.lang.compare/> x y) ">" :else "=")))
 
 (defn- compare-row
   [a b]

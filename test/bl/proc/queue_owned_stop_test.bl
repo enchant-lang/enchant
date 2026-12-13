@@ -2,9 +2,9 @@
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
   [datom :as d] [datom.store-fjall :as fjall] [veritas.model :as vm]))
 (defn await! [predicate]
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)
-   (when (>= (ec.core.time/monotonic-time :millisecond) deadline) (throw (ex-info "Owned queue boundary did not settle" {})))
+   (when (>= (ec.lang.time/monotonic-time :millisecond) deadline) (throw (ex-info "Owned queue boundary did not settle" {})))
    (Process/sleep 2) (recur)))))
 (defn fixture [perform now]
  (let [suffix (String/downcase (Base/encode16 (crypto/strong_rand_bytes 8))) path (str ".local/queue-owned-stop-" suffix ".fjall")
@@ -127,8 +127,8 @@
   (try
    (start! f) (enqueue! f "legacy-body" @now) (await! #(= 1 (count @workers)))
    ;; Model the exact older registry shape, without modifying durable claims.
-   (let [registered (ec.runtime.invoke/apply :persistent_term :get (list key))]
-    (ec.runtime.invoke/apply :persistent_term :put
+   (let [registered (ec.lang.functions/apply :persistent_term :get (list key))]
+    (ec.lang.functions/apply :persistent_term :put
      (list key (dissoc registered :worker-inventory-version :worker-inventory-complete? :worker-inventories))))
    (is (= :worker-lifetime-authority-required (:kind (runtime/stop! (:server f) {:workers :stop}))))
    (is (Process/alive? @(:pid f)))

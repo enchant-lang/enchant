@@ -129,7 +129,7 @@
   infer physical provider cancellation or retry safety from a stop request."
  [records timeout-ms]
  (when-not (and (vector? records) (<= (count records) 10000)
-                (ec.core.type/integer? timeout-ms) (<= 1 timeout-ms 30000))
+                (ec.lang.types/integer? timeout-ms) (<= 1 timeout-ms 30000))
   (refuse :invalid-background-drain))
  ;; Validate the entire finite inventory BEFORE sending even one stop. A
  ;; journal turn waits on at most one live child, so timeout bounds the turn;

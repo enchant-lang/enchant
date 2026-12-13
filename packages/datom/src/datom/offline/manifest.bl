@@ -27,19 +27,19 @@
  "Version 1 declares every persistent store, FS blob binding, additional file
   and empty directory. Unsupported blob tiers and overlapping sections refuse."
  [value]
- (when-not (and (ec.core.type/map? value)
+ (when-not (and (ec.lang.types/map? value)
                 (= #{:version :application :key-format :data-version :stores :files :directories} (set (keys value)))
-                (ec.core.compare/= 1 (:version value))
-                (ec.core.type/integer? (:key-format value)) (contains? #{1 2} (:key-format value))
-                (ec.core.type/integer? (:data-version value)) (<= 1 (:data-version value) 65535)
+                (ec.lang.compare/= 1 (:version value))
+                (ec.lang.types/integer? (:key-format value)) (contains? #{1 2} (:key-format value))
+                (ec.lang.types/integer? (:data-version value)) (<= 1 (:data-version value) 65535)
                 (vector? (:stores value)) (<= 1 (count (:stores value)) 256)
                 (<= (ec.str/byte-size (ec.data.bytes/term-encode value)) 1048576))
   (l/refuse! :offline-invalid-storage-manifest))
  (id! (:application value))
  (paths! (:files value)) (paths! (:directories value))
  (doseq [store (:stores value)]
-  (when-not (and (ec.core.type/map? store) (= #{:id :path :blobs} (set (keys store)))
-                (ec.core.type/map? (:blobs store))
+  (when-not (and (ec.lang.types/map? store) (= #{:id :path :blobs} (set (keys store)))
+                (ec.lang.types/map? (:blobs store))
                 (= #{:kind :path} (set (keys (:blobs store))))
                 (= :fs (get-in store [:blobs :kind])))
    (l/refuse! :offline-unsupported-storage-binding))
@@ -145,7 +145,7 @@
  [value]
  (when-not (and (map? value)
                 (= #{"version" "application" "keyFormat" "dataVersion" "stores" "files" "directories"} (set (keys value)))
-                (ec.core.compare/= 1 (get value "version"))
+                (ec.lang.compare/= 1 (get value "version"))
                 (every? #(sequential? (get value %)) ["stores" "files" "directories"])
                 (<= 1 (count (get value "stores")) 256)
                 (<= (count (get value "files")) 4096) (<= (count (get value "directories")) 4096))

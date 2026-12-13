@@ -204,8 +204,8 @@ anything reading the number rather than the picture.
       (let [out "/tmp/bl-test-support"]
         (File/mkdir_p! out)
         (Kernel.ParallelCompiler/compile_to_path
-          (to-list support) out (list (ec.core.tuple/from-list (list :return_diagnostics true))))
-        (ec.runtime.invoke/apply :code :add_patha (list (String/to_charlist out)))))))
+          (to-list support) out (list (ec.lang.collections.tuple/from-list (list :return_diagnostics true))))
+        (ec.lang.functions/apply :code :add_patha (list (String/to_charlist out)))))))
 
 (defn run-exunit
   "The `.exs` half: ExUnit on whatever Elixir is running this VM — the same
@@ -222,7 +222,7 @@ anything reading the number rather than the picture.
   (compile-test-support!)
   (let [run! (fn []
                (BeamLisp.Loader/ensure_loaded "vm.hotpatch")
-               (ec.runtime.invoke/apply :"Elixir.BeamLisp.Ns.Vm.Hotpatch" :apply-env! (list))
+               (ec.lang.functions/apply :"Elixir.BeamLisp.Ns.Vm.Hotpatch" :apply-env! (list))
                (start-exunit st)
                (u/each (fn [f] (Code/require_file f)) paths)
                (ExUnit/run))
@@ -241,9 +241,9 @@ anything reading the number rather than the picture.
   [st]
   (let [inc (:include st)
         exc (:exclude st)
-        opts (concat (list (ec.core.tuple/from-list (list :autorun false)))
-                     (if (nil? inc) [] [(ec.core.tuple/from-list (list :include (to-list inc)))])
-                     (if (nil? exc) [] [(ec.core.tuple/from-list (list :exclude (to-list exc)))]))]
+        opts (concat (list (ec.lang.collections.tuple/from-list (list :autorun false)))
+                     (if (nil? inc) [] [(ec.lang.collections.tuple/from-list (list :include (to-list inc)))])
+                     (if (nil? exc) [] [(ec.lang.collections.tuple/from-list (list :exclude (to-list exc)))]))]
     (ExUnit/start (to-list opts))))
 
 (defn run

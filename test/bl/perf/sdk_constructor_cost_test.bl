@@ -13,7 +13,7 @@
     (try
       (doseq [lookups [1 2]]
         (let [callback (BeamLisp.Env/sdk_callable! "proc.server" "clause-extension-form" 2)]
-          (is (ec.core.type/fn? callback 2))
+          (is (ec.lang.types/fn? callback 2))
           (doseq [[pattern expected] (map (fn [pattern expected] [pattern expected])
                                         patterns [lookups (* members lookups) lookups])]
             (is (= (tuple :call_count expected) (erlang/trace_info pattern :call_count))))))

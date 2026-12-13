@@ -128,8 +128,8 @@
    — but a path that is going to be printed or joined is a string."
   [x]
   (cond
-    (ec.core.type/binary? x) x
-    (ec.core.type/list? x) (ec.data.bytes/from-iolist x)
+    (ec.lang.types/binary? x) x
+    (ec.lang.types/list? x) (ec.data.bytes/from-iolist x)
     :else (str x)))
 
 (defn priv-root
@@ -142,7 +142,7 @@
    `BeamLisp.Tiers.priv_root/0`, the Elixir twin of these four lines, falls back
    to the tree."
   []
-  (or (let [d (to-path (ec.runtime.invoke/apply :code :priv_dir (list :beam_lisp)))]
+  (or (let [d (to-path (ec.lang.functions/apply :code :priv_dir (list :beam_lisp)))]
         (if (File/dir? d) d nil))
       (let [d (Path/join (System/cwd) "priv")]
         (if (File/dir? d) d nil))
@@ -165,7 +165,7 @@
    `vm.paths/cache-root` asks for; read PER CALL, never memoised, because a
    test sets the variable and expects the next call to see it."
   []
-  (to-path (ec.runtime.invoke/apply :filename :basedir (list :user_cache (ec.data.bytes/to-list "beam_lisp")))))
+  (to-path (ec.lang.functions/apply :filename :basedir (list :user_cache (ec.data.bytes/to-list "beam_lisp")))))
 
 (defn dir-env
   "The environment variable that overrides the ambient root — SET MEANS ANSWER."
@@ -326,11 +326,11 @@
    wrote in the Mix task, taken from OTP's own clock rather than Elixir's
    calendar."
   []
-  (let [t (ec.runtime.invoke/apply :calendar :universal_time (list))
-        date (ec.core.tuple/element-at-1 1 t)
-        time (ec.core.tuple/element-at-1 2 t)]
-    (str (ec.core.tuple/element-at-1 1 date) "-" (pad2 (ec.core.tuple/element-at-1 2 date)) "-" (pad2 (ec.core.tuple/element-at-1 3 date))
-         "T" (pad2 (ec.core.tuple/element-at-1 1 time)) ":" (pad2 (ec.core.tuple/element-at-1 2 time)) ":" (pad2 (ec.core.tuple/element-at-1 3 time))
+  (let [t (ec.lang.functions/apply :calendar :universal_time (list))
+        date (ec.lang.collections.tuple/element-at-1 1 t)
+        time (ec.lang.collections.tuple/element-at-1 2 t)]
+    (str (ec.lang.collections.tuple/element-at-1 1 date) "-" (pad2 (ec.lang.collections.tuple/element-at-1 2 date)) "-" (pad2 (ec.lang.collections.tuple/element-at-1 3 date))
+         "T" (pad2 (ec.lang.collections.tuple/element-at-1 1 time)) ":" (pad2 (ec.lang.collections.tuple/element-at-1 2 time)) ":" (pad2 (ec.lang.collections.tuple/element-at-1 3 time))
          "Z")))
 
 (defn- digest-lines

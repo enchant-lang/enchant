@@ -2,8 +2,8 @@
 ;; Compile to a ~1 ms standalone binary:
 ;;   ec image build --standalone examples/coreutils/ecfind.ec --root=coreutils.ecfind/main -o ecfind
 (ns coreutils.ecfind
-  (:require [ec.surface.targets :as tui]
-            [ec.dev.project.tasks :as tasks]))
+  (:require [ui.render.engine.surface.targets :as tui]
+            [ec.dev.build.tasks :as tasks]))
 
 (defn find-files [root ext-filter]
   (let [all (tasks/scan-tree-stat root)]

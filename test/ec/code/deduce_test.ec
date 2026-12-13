@@ -2,9 +2,9 @@
 ;; and pairing what typing left unpaired.
 (ns deduce-test
   (:require [clojure.string :as str]
-            [ec.code.deduce :as d]
-            [ec.code.ops :as ops]
-            [ec.code.syntax :as sx]))
+            [ec.dev.source.deduce :as d]
+            [ec.dev.source.ops :as ops]
+            [ec.dev.source.syntax :as sx]))
 
 (def pass (atom 0))
 (def fail (atom 0))

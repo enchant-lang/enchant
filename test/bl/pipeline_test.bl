@@ -40,12 +40,12 @@
    Sending exit signals is not a receipt that their targets have exited."
   [workers action]
   (let [watches (mapv (fn [pid] [pid (Process/monitor pid)]) (vec (set workers)))
-        deadline (+ (ec.core.time/monotonic-time :millisecond) 5000)]
+        deadline (+ (ec.lang.time/monotonic-time :millisecond) 5000)]
     (try
       (action)
       (every? true?
         (mapv (fn [[pid watch]]
-                (let [remaining (max 0 (- deadline (ec.core.time/monotonic-time :millisecond)))]
+                (let [remaining (max 0 (- deadline (ec.lang.time/monotonic-time :millisecond)))]
                   (receive
                     [:DOWN seen :process stopped _] :when (and (= watch seen) (= pid stopped)) true
                     (after remaining false)))) watches))
@@ -344,7 +344,7 @@
   (let [s (start line nil {})]
     (is (await (fn [] (= 20 (cell :line :cook :out))) 8000) "the line drains")
     (let [workers (vec (get (pipeline/pipeline-row :line :check) :workers))
-          size (ec.runtime.invoke/apply :ets :info (list :bl_pipeline :size))]
+          size (ec.lang.functions/apply :ets :info (list :bl_pipeline :size))]
       (is (await-worker-exits workers #(stop s)) "the worker exits are observed")
       (is (seq (pipeline/pipeline-of :line))
           "the rows are still there with the pipeline GONE: a fact, not a call")
@@ -354,7 +354,7 @@
       ;; a reader never writes: fifty reads change neither the rows nor the table
       (doseq [_ (range 50)] (pipeline/pipeline-rows))
       (is (= 20 (cell :line :cook :out)) "…and fifty renders changed nothing")
-      (is (= size (ec.runtime.invoke/apply :ets :info (list :bl_pipeline :size)))
+      (is (= size (ec.lang.functions/apply :ets :info (list :bl_pipeline :size)))
           "…not even the number of rows"))))
 
 ;; ── declarations ────────────────────────────────────────────────────────

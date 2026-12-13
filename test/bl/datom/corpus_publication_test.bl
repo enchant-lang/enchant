@@ -4,7 +4,7 @@
 (def S [{:db/ident :vec :db/valueType :db.type/vector}
         {:db/ident :tag :db/valueType :db.type/string}])
 (defn rows []
- (filterv (fn [r] (and (= 9 (ec.core.tuple/size r)) (tuple? (elem r 0))))
+ (filterv (fn [r] (and (= 9 (ec.lang.collections.tuple/size r)) (tuple? (elem r 0))))
           (ets/tab2list :datom_corpus_cache)))
 (defn assert-accounting []
  (let [entries (rows) stats (corpus/stats)]

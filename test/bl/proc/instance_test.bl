@@ -26,7 +26,7 @@
        pb (generation/invoke! b "instance.probe/start-owner" [:b])]
   (try
    (let [module (generation/invoke! a "instance.probe/owner-class" [])
-         exports (ec.runtime.invoke/apply module :module_info (list :exports))]
+         exports (ec.lang.functions/apply module :module_info (list :exports))]
     (is (some #(= (tuple :start 1) %) exports))
     (is (not-any? #(contains? #{:call :cast :stop} (elem % 0)) exports)))
    (is (not= pa pb))

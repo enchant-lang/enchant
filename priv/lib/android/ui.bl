@@ -40,7 +40,7 @@
    keyword, \"#RRGGBB\", \"#AARRGGBB\" or `[r g b]` / `[r g b a]`."
   [c]
   (cond
-    (ec.core.type/integer? c) c
+    (ec.lang.types/integer? c) c
     (keyword? c) (argb (or (get palette c)
                            (throw (ex-info (str "android.ui: unknown colour " c) {:colour c}))))
     (vector? c) (let [[r g b a] c] (argb-of (or a 255) r g b))

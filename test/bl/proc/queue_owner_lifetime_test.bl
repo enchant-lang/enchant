@@ -10,7 +10,7 @@
 (defn- ambient-generation [pid]
  ;; sys snapshots the dictionary between OTP turns. Process.info can sample a
  ;; legitimate temporary handler context and cannot prove the ambient scope.
- (Keyword/get (first (elem (ec.runtime.invoke/apply :sys :get_status (list pid)) 3)) :bl_generation))
+ (Keyword/get (first (elem (ec.lang.functions/apply :sys :get_status (list pid)) 3)) :bl_generation))
 (def SOURCE
  "(ns queue.lifetime (:require [proc.queue-runtime :as runtime] [reload.state :as state]))
   (defn handler []
@@ -73,7 +73,7 @@
      ;; The copied transition executes inside the real SDK owner, with its
      ;; actual state and handler leases. Failure restores that same state.
      (let [transition (fn [probe]
-                       (ec.runtime.invoke/apply :sys :replace_state
+                       (ec.lang.functions/apply :sys :replace_state
                         (list @p
                          (fn [st]
                           (try
@@ -91,7 +91,7 @@
       (is (= {:caught :unsealed-reconcile-handler} @outcome))
       (is (= (:digest old) (:generation (runtime/status srv))))
       (is (= (:digest old) (:generation (queue/declaration srv))))
-      (is (nil? (get-in (ec.runtime.invoke/apply :sys :get_state (list @p)) [:queue :handlers (:digest fresh)])))
+      (is (nil? (get-in (ec.lang.functions/apply :sys :get_state (list @p)) [:queue :handlers (:digest fresh)])))
       (is (= before (runtime/owner-evidence srv)))
       (transition good)
       (is (= :applied (:status @outcome)))
@@ -126,7 +126,7 @@
     (reset! p (runtime/start! a))
     (let [before (runtime/owner-evidence srv)
           native (framework/owner-evidence @p)
-          raw (ec.runtime.invoke/apply :sys :get_state (list @p))
+          raw (ec.lang.functions/apply :sys :get_state (list @p))
           old-handler (get-in raw [:queue :handlers (:digest old)])
           pending (generation/with! old
                     #(queue/enqueue! :imports {:test/id "old"} {:in [3600 :seconds]}))]
@@ -176,7 +176,7 @@
     (reset! p (runtime/start! a))
     (is (= :applied (:status (generation/publish! slot nil old))))
     (is (= :applied (:status (runtime/activate! srv (:digest old) b))))
-    (let [held (get-in (ec.runtime.invoke/apply :sys :get_state (list @p)) [:queue :handlers (:digest old)])]
+    (let [held (get-in (ec.lang.functions/apply :sys :get_state (list @p)) [:queue :handlers (:digest old)])]
      (reset! caller
       (generation/with! old
        #(spawn (fn []

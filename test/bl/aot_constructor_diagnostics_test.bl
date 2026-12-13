@@ -33,7 +33,7 @@
 
 (deftest unrelated-native-errors-and-private-value-fields-are-not-reformatted
  (let [native (Elixir.ArgumentError/exception "original-native-error")]
-  (is (ec.core.compare/= native (BeamLisp.AOT/constructor_diagnostic_error native [:erlang :length 1]))))
+  (is (ec.lang.compare/= native (BeamLisp.AOT/constructor_diagnostic_error native [:erlang :length 1]))))
  (let [marker "PRIVATE_CAPTURE_MUST_NOT_APPEAR_IN_DIAGNOSTIC"
        error (ex-info "original" {:kind :constructor-machine-refused
                                   :detail {:unrecognized marker} :arguments (list marker)})

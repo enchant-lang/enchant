@@ -6,7 +6,7 @@
  (BeamLisp.Env/ensure_sdk_owner_registry!)
  (let [registry (Process/whereis :beam_lisp_owner_registry)
        supervisor (Process/whereis :Elixir.BeamLisp.Supervisor)
-       spec (elem (ec.runtime.invoke/apply :supervisor :get_childspec (list supervisor :beam_lisp_owner_registry)) 1)
+       spec (elem (ec.lang.functions/apply :supervisor :get_childspec (list supervisor :beam_lisp_owner_registry)) 1)
        receipt (BeamLisp.Env/native_process_start_evidence! registry supervisor)]
   (is (and registry (Process/alive? registry)))
   (is (and supervisor (Process/alive? supervisor)))

@@ -143,12 +143,12 @@
           (finally (File/rm_rf root))))))
 
 (defn- ok-tag? [r]
-  (and (ec.core.type/tuple? r) (ec.core.compare/equivalent? :ok (ec.core.tuple/element-at-1 1 r))))
+  (and (ec.lang.types/tuple? r) (ec.lang.compare/equivalent? :ok (ec.lang.collections.tuple/element-at-1 1 r))))
 
 (defn- ok!
   "The payload of `{:ok, x}`, or `r` unchanged on anything else."
   [r]
-  (if (ok-tag? r) (ec.core.tuple/element-at-1 2 r) r))
+  (if (ok-tag? r) (ec.lang.collections.tuple/element-at-1 2 r) r))
 
 (defn- err [k] (tuple :error k))
 
@@ -184,8 +184,8 @@
               bad (BeamLisp.DevChange/verify failing)]
           (is (zero? (get evidence :exit_status)))
           (is (= :verified (get evidence :status)))
-          (is (= :error (ec.core.tuple/element-at-1 1 bad)))
-          (is (not= 0 (get (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 bad)) :exit_status)))
+          (is (= :error (ec.lang.collections.tuple/element-at-1 1 bad)))
+          (is (not= 0 (get (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 bad)) :exit_status)))
           (is (= (get passing :old_bytes) (File/read! (Path/join root "fixture.bl")))))
         (finally (File/rm_rf root))))))
 
@@ -245,11 +245,11 @@
               bytes (get plan :candidate_bytes)
               replacement (get plan :replacement)
               prefix (ec.str/binary-part source 0 start)
-              suffix (ec.str/binary-part source stop (ec.core.number/- (ec.str/byte-size source) stop))
+              suffix (ec.str/binary-part source stop (ec.lang.numbers/- (ec.str/byte-size source) stop))
               candidate-suffix (ec.str/binary-part bytes
-                                   (ec.core.number/+ start (ec.str/byte-size replacement))
-                                   (ec.core.number/- (ec.str/byte-size bytes)
-                                             (ec.core.number/+ start (ec.str/byte-size replacement))))]
+                                   (ec.lang.numbers/+ start (ec.str/byte-size replacement))
+                                   (ec.lang.numbers/- (ec.str/byte-size bytes)
+                                             (ec.lang.numbers/+ start (ec.str/byte-size replacement))))]
           (is (= prefix (ec.str/binary-part bytes 0 start)))
           (is (= suffix candidate-suffix))
           (is (includes? bytes "sibling [] \"text ) (def fake [] )\""))
@@ -309,9 +309,9 @@
               (is (= (get plan :old_hash) (get verified :basis_hash)))
               (is (= (get plan :new_hash) (get verified :candidate_hash)))))
           (let [bad (BeamLisp.DevChange/verify plan (runner (fn [_] (tuple :error :bad_fixture))))]
-            (is (= :error (ec.core.tuple/element-at-1 1 bad)))
-            (is (= :verification_failed (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 bad))))
-            (let [evidence (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 bad))]
+            (is (= :error (ec.lang.collections.tuple/element-at-1 1 bad)))
+            (is (= :verification_failed (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 bad))))
+            (let [evidence (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 bad))]
               (is (= :failed (get evidence :status)))
               (is (= 1 (get evidence :exit_status)))
               (is (includes? (get evidence :output) "bad_fixture")))))
@@ -430,8 +430,8 @@
                   (runner (fn [command]
                             (reset! seen (Path/dirname (get command :cwd)))
                             (ec.runtime.process/exit :runner_crash))))]
-          (is (= :error (ec.core.tuple/element-at-1 1 r)))
-          (is (= :runner_failed (ec.core.tuple/element-at-1 1 (ec.core.tuple/element-at-1 2 r))))
+          (is (= :error (ec.lang.collections.tuple/element-at-1 1 r)))
+          (is (= :runner_failed (ec.lang.collections.tuple/element-at-1 1 (ec.lang.collections.tuple/element-at-1 2 r))))
           (is (not (File/exists? @seen)) "the candidate copy was cleaned up"))
         (is (includes? (File/read! (Path/join root "fixture.bl")) "[] :ok"))
         (finally (File/rm_rf root))))))
@@ -479,7 +479,7 @@
               auth {:id (get plan :id) :candidate_hash (get plan :new_hash)}
               forged (Map/put evidence :candidate_hash (String/duplicate "0" 64))]
           (is (ok-tag? (BeamLisp.DevChange/apply! plan forged auth)))
-          (is (= 416 (ec.core.number/bit-and (get (ok! (File/stat path)) :mode) 511))))
+          (is (= 416 (ec.lang.numbers/bit-and (get (ok! (File/stat path)) :mode) 511))))
         (finally (File/rm_rf root))))
     (let [source "(ns demo)\n(defn target [] :ok)\n"
           root2 (fixture! "tamper" source)]

@@ -8,7 +8,7 @@
 (deftest entry-construction-is-finite-and-missing-dependency-evidence-stays-incomplete
  (let [entry (anf/execution-entry (assoc (fields) :edges
                [{:kind :captured-value :evidence [:capture :unknown]}]))]
-  (is (ec.core.type/list? (:edges entry)))
+  (is (ec.lang.types/list? (:edges entry)))
   (is (= false (:dependencies-complete entry)))
   (is (= nil (:target (first (:edges entry)))))
   (is (= entry (anf/validate-execution-entry! entry)))))

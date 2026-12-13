@@ -60,9 +60,9 @@
   ; offset must nonetheless point at the real `(` (codepoint 4).
   (let [pair (first (stream-forms "(a '(b))"))
         form (form-of pair)
-        items (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 form))
+        items (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 form))
         quote-list (nth items 1)
-        payload (second (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 quote-list)))]
+        payload (second (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 quote-list)))]
     (is (= "(a '(b))" (text-of pair)))
     (is (= 4 (get (pos quote-list) :col)))
     (is (= 4 (get (pos payload) :col)) "the `(` is col 5; the prefix column is the quirk")
@@ -75,7 +75,7 @@
 (deftest nested-prefixes-count-every-prefix
   (let [pair (first (stream-forms "''x"))
         form (form-of pair)
-        inner (second (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 form)))]
+        inner (second (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 form)))]
     (is (= "''x" (text-of pair)))
     (is (= 0 (get (pos form) :offset)))
     (is (= 3 (get (pos form) :end-offset)))
@@ -85,7 +85,7 @@
 (deftest a-prefix-then-deref-nests-without-double-counting
   (let [pair (first (stream-forms "'@x"))
         form (form-of pair)
-        inner (second (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 form)))]
+        inner (second (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 form)))]
     (is (= "'@x" (text-of pair)))
     (is (= 3 (get (pos form) :end-offset)))
     (is (= 1 (get (pos inner) :offset)))
@@ -144,7 +144,7 @@
     (is (= "(str \"a\" 1 :b nil)" (text-of (nth forms 1))))
     (is (= "(pr-str [1 \"s\" :k 'sym {:a 1}])" (text-of (nth forms 2))))
     (let [form0 (form-of (nth forms 0))
-          items (ec.core.tuple/element-at-1 2 (ec.core.tuple/element-at-1 2 form0))
+          items (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.tuple/element-at-1 2 form0))
           quote-list (nth items 2)]
       (is (= 0 (get (pos form0) :offset)))
       (is (= 16 (get (pos form0) :end-offset)) "the final `)` is inside the slice")
@@ -177,7 +177,7 @@
   (doseq [src (list "'foo" "`foo" "~foo" "~@foo" "@foo" "#'foo")]
     (let [r (BeamLisp.Ns.Reader/read-next (stream src))]
       (is (= :ok (first r)) (str "read-next " src))
-      (is (= :meta (ec.core.tuple/element-at-1 1 (second r))) (str "prefixed form is a wrapped list " src))
+      (is (= :meta (ec.lang.collections.tuple/element-at-1 1 (second r))) (str "prefixed form is a wrapped list " src))
       (is (= :eof (first (BeamLisp.Ns.Reader/read-next (nth r 2)))) (str "eof after " src)))))
 
 

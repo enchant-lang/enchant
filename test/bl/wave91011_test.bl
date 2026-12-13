@@ -37,7 +37,7 @@
 (defn- in-user! [] (BeamLisp.Env/in_ns "user"))
 (defn- raises-with? [klass needle f]
   (try (f) false
-       (catch e (and (ec.core.compare/equivalent? klass (get e :__struct__))
+       (catch e (and (ec.lang.compare/equivalent? klass (get e :__struct__))
                      (includes? (str (ex-message e)) needle)))))
 
 ; ═══════════════════════════════════════════════════════════════════════════
@@ -210,7 +210,7 @@
 (deftest printing-an-infinite-seq-is-bounded-not-a-hang
   (in-user!)
   (let [pr (ev "(pr-str (map inc (range)))")]
-    (is (ec.core.type/binary? pr))
+    (is (ec.lang.types/binary? pr))
     (is (includes? pr "(1 2 3"))
     (is (ends-with? pr "…)"))))
 

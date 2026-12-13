@@ -1,7 +1,7 @@
 ; Measure first use after optional warming; warming relocates work, not removes it.
 ; ready-us covers policy/hook scheduling, excluding VM and entry startup.
 (ns startup-six.async-bench (:require [bl.loading :as loading]))
-(defn now [] (ec.core.time/monotonic-time :microsecond))
+(defn now [] (ec.lang.time/monotonic-time :microsecond))
 (defn run [mode]
  (let [id (str (System/pid) "x" (ec.runtime.system/unique-id (list :positive)))
        ns (str "startup.async.p" id)

@@ -50,9 +50,9 @@
 (defn active-query [f]
  (set (d/q '[:find ?e ?state :where [(:~proc.capacity/active-state) [?e ?state]]] (d/db (:conn f)))))
 (defn await! [predicate]
- (let [until (+ (ec.core.time/monotonic-time :millisecond) 10000)]
+ (let [until (+ (ec.lang.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)
-   (when (>= (ec.core.time/monotonic-time :millisecond) until) (throw (ex-info "Native indexed fixture did not settle" {})))
+   (when (>= (ec.lang.time/monotonic-time :millisecond) until) (throw (ex-info "Native indexed fixture did not settle" {})))
    (Process/sleep 2) (recur)))))
 (deftest many-released-history-rows-never-hydrate-on-active-admission-or-finite-repair
  (let [f (fixture) a (:authority f) srv (:server f) c (:conn f) qc (:queue f)

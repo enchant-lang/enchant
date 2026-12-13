@@ -33,13 +33,13 @@
 (ns web (:require [proc.callback :as callback]))
 
 ;; ── the Elixir modules we lean on (loaded once) ───────────────────────
-(def ^:private Bandit (ec.data.convert/string-to-atom "Elixir.Bandit"))
-(def ^:private Conn (ec.data.convert/string-to-atom "Elixir.Plug.Conn"))
-(def ^:private WSA (ec.data.convert/string-to-atom "Elixir.WebSockAdapter"))
-(def ^:private Adapter (ec.data.convert/string-to-atom "Elixir.BeamLisp.WebSocket"))
-(def ^:private Code (ec.data.convert/string-to-atom "Elixir.Code"))
+(def ^:private Bandit (ec.data.codec/string-to-atom "Elixir.Bandit"))
+(def ^:private Conn (ec.data.codec/string-to-atom "Elixir.Plug.Conn"))
+(def ^:private WSA (ec.data.codec/string-to-atom "Elixir.WebSockAdapter"))
+(def ^:private Adapter (ec.data.codec/string-to-atom "Elixir.BeamLisp.WebSocket"))
+(def ^:private Code (ec.data.codec/string-to-atom "Elixir.Code"))
 
-(defn- ensure! [m] (ec.runtime.invoke/apply Code :ensure_loaded (list m)))
+(defn- ensure! [m] (ec.lang.functions/apply Code :ensure_loaded (list m)))
 (ensure! Bandit) (ensure! Conn) (ensure! WSA) (ensure! Adapter)
 
 ;; ── Plug.Conn wrappers ────────────────────────────────────────────────
@@ -47,23 +47,23 @@
 (defn method
   "The request method, lowercased: \"get\", \"post\", …"
   [conn]
-  (String/downcase (ec.core.map/lookup :method conn)))
+  (String/downcase (ec.lang.collections.map/lookup :method conn)))
 
 (defn path
   "The request path, e.g. \"/ws\"."
   [conn]
-  (ec.core.map/lookup :request_path conn))
+  (ec.lang.collections.map/lookup :request_path conn))
 
 (defn query
   "The raw query string (\"a=1&b=2\")."
   [conn]
-  (ec.core.map/lookup :query_string conn))
+  (ec.lang.collections.map/lookup :query_string conn))
 
 (defn req-cookie
   "One request cookie by name, or nil. Fetches cookies first."
   [conn name]
-  (let [c (ec.runtime.invoke/apply Conn :fetch_cookies (list conn (list)))
-        cookies (ec.core.map/lookup :req_cookies c)]
+  (let [c (ec.lang.functions/apply Conn :fetch_cookies (list conn (list)))
+        cookies (ec.lang.collections.map/lookup :req_cookies c)]
     (get cookies name)))
 
 (defn req-header
@@ -75,7 +75,7 @@
    bearer credential arrives on: `(req-header conn \"authorization\")` →
    \"Bearer <token>\". Absent header ⇒ nil, never a crash."
   [conn name]
-  (let [vs (ec.runtime.invoke/apply Conn :get_req_header (list conn name))]
+  (let [vs (ec.lang.functions/apply Conn :get_req_header (list conn name))]
     (if (empty? vs) nil (first vs))))
 
 (defn bearer-token
@@ -109,7 +109,7 @@
    complete — unlike the single-chunk convenience of the same name."
   [conn]
   (loop [conn conn acc []]
-    (let [res (ec.runtime.invoke/apply Conn :read_body (list conn (list)))
+    (let [res (ec.lang.functions/apply Conn :read_body (list conn (list)))
           tag (elem res 0)]
       (cond
         (= tag :ok) [(apply str (conj acc (elem res 1))) (elem res 2)]
@@ -131,14 +131,14 @@
   management and webhook endpoints should keep their small caps. A rejected
   body should be answered with Connection: close."
  [conn limit timeout-ms]
- (when-not (and (ec.core.type/integer? limit) (<= 1 limit 134217728)
-                (ec.core.type/integer? timeout-ms) (<= 1 timeout-ms 30000))
+ (when-not (and (ec.lang.types/integer? limit) (<= 1 limit 134217728)
+                (ec.lang.types/integer? timeout-ms) (<= 1 timeout-ms 30000))
   (throw (ex-info "Invalid request body budget" {:kind :invalid-body-budget})))
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) timeout-ms)]
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) timeout-ms)]
   (loop [c conn parts [] size 0]
-   (let [left (- deadline (ec.core.time/monotonic-time :millisecond))]
+   (let [left (- deadline (ec.lang.time/monotonic-time :millisecond))]
     (if (<= left 0) {:error :body-read-failed :conn c}
-     (let [r (try (ec.runtime.invoke/apply Conn :read_body
+     (let [r (try (ec.lang.functions/apply Conn :read_body
                 (list c (list (tuple :length (min 8192 (inc (- limit size))))
                               (tuple :read_length (min 8192 (inc (- limit size))))
                               (tuple :read_timeout left))))
@@ -181,7 +181,7 @@
   "Drain one multipart part's body (Plug.Conn.read_part_body loops until :ok)."
   [conn]
   (loop [conn conn acc []]
-    (let [res (ec.runtime.invoke/apply Conn :read_part_body (list conn (list)))
+    (let [res (ec.lang.functions/apply Conn :read_part_body (list conn (list)))
           tag (elem res 0)]
       (cond
         (= tag :ok) [(apply str (conj acc (elem res 1))) (elem res 2)]
@@ -214,7 +214,7 @@
   (if (not (String/starts_with? (content-type-of conn) "multipart/form-data"))
     [(form-params conn) conn]
     (loop [conn conn acc {}]
-      (let [res (ec.runtime.invoke/apply Conn :read_part_headers (list conn (list)))
+      (let [res (ec.lang.functions/apply Conn :read_part_headers (list conn (list)))
             tag (elem res 0)]
         (if (not= tag :ok)
           [acc (elem res 1)]
@@ -242,16 +242,16 @@
    (list (tuple :http_only false) (tuple :same_site \"Lax\"))."
   ([conn name value] (put-cookie conn name value (list)))
   ([conn name value opts]
-   (ec.runtime.invoke/apply Conn :put_resp_cookie (list conn name value opts))))
+   (ec.lang.functions/apply Conn :put_resp_cookie (list conn name value opts))))
 
 (defn- content-type [conn ct]
-  (ec.runtime.invoke/apply Conn :put_resp_content_type (list conn ct)))
+  (ec.lang.functions/apply Conn :put_resp_content_type (list conn ct)))
 
 (defn text
   "Send a plain-text response with `status`. Returns the (sent) conn."
   ([conn body] (text conn 200 body))
   ([conn status body]
-   (ec.runtime.invoke/apply Conn :send_resp (list (content-type conn "text/plain") status body))))
+   (ec.lang.functions/apply Conn :send_resp (list (content-type conn "text/plain") status body))))
 
 (defn json
   "Send a JSON response. `body` may be a pre-encoded string/iodata or any
@@ -260,18 +260,18 @@
   ([conn body] (json conn 200 body))
   ([conn status body]
    (let [payload (if (string? body) body (bl.json/encode body))]
-     (ec.runtime.invoke/apply Conn :send_resp
+     (ec.lang.functions/apply Conn :send_resp
        (list (content-type conn "application/json") status payload)))))
 
 (defn resp-header
   "Set a response header. Returns the updated conn (chain before a send)."
   [conn name value]
-  (ec.runtime.invoke/apply Conn :put_resp_header (list conn name value)))
+  (ec.lang.functions/apply Conn :put_resp_header (list conn name value)))
 
 (defn without-resp-header
   "Remove a response header before sending the response."
   [conn name]
-  (ec.runtime.invoke/apply Conn :delete_resp_header (list conn name)))
+  (ec.lang.functions/apply Conn :delete_resp_header (list conn name)))
 
 (def ^:private BEFORE-SEND :bl_web_before_send)
 
@@ -293,13 +293,13 @@
       (let [bound (fn [response]
                     (try (callback/invoke! registration [response])
                       (finally (callback/unregister! registration))))
-            result (ec.runtime.invoke/apply Conn :register_before_send (list conn bound))]
+            result (ec.lang.functions/apply Conn :register_before_send (list conn bound))]
         (when-let [pending (Process/get BEFORE-SEND)]
           (Process/put BEFORE-SEND (conj pending registration)))
         result)
       (catch error
         (try (callback/unregister! registration) (catch _ nil))
-        (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
+        (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
 
 (defn before-send-headers
  "Apply fixed response header data at send time. Useful for trusted ingress
@@ -316,7 +316,7 @@
  (let [bound (fn [response]
               (reduce (fn [response [name value]] (resp-header response name value))
                (reduce without-resp-header response remove) headers))]
-  (ec.runtime.invoke/apply Conn :register_before_send (list conn bound))))
+  (ec.lang.functions/apply Conn :register_before_send (list conn bound))))
 
 ;; ── Server-Sent Events (chunked streaming) ──────────────────────────
 ;; The transport an MCP server uses to PUSH notifications to a client over
@@ -331,7 +331,7 @@
               (resp-header "content-type" "text/event-stream")
               (resp-header "cache-control" "no-cache")
               (resp-header "connection" "keep-alive"))]
-    (ec.runtime.invoke/apply Conn :send_chunked (list c 200))))
+    (ec.lang.functions/apply Conn :send_chunked (list c 200))))
 
 (defn sse-event
   "Write one SSE frame. `data` is a string (already-encoded JSON, typically);
@@ -341,34 +341,34 @@
   ([conn event data]
    (let [frame (str (if (nil? event) "" (str "event: " event "\n"))
                     "data: " data "\n\n")
-         r (ec.runtime.invoke/apply Conn :chunk (list conn frame))]
-     (if (= (ec.core.tuple/element-at-1 1 r) :ok)
-       {:ok (ec.core.tuple/element-at-1 2 r)}
-       {:error (ec.core.tuple/element-at-1 2 r)}))))
+         r (ec.lang.functions/apply Conn :chunk (list conn frame))]
+     (if (= (ec.lang.collections.tuple/element-at-1 1 r) :ok)
+       {:ok (ec.lang.collections.tuple/element-at-1 2 r)}
+       {:error (ec.lang.collections.tuple/element-at-1 2 r)}))))
 
 (defn sse-comment
   "Write an SSE heartbeat comment (keeps the connection alive through proxies)."
   [conn]
-  (let [r (ec.runtime.invoke/apply Conn :chunk (list conn ": ping\n\n"))]
-    (if (= (ec.core.tuple/element-at-1 1 r) :ok) {:ok (ec.core.tuple/element-at-1 2 r)} {:error (ec.core.tuple/element-at-1 2 r)})))
+  (let [r (ec.lang.functions/apply Conn :chunk (list conn ": ping\n\n"))]
+    (if (= (ec.lang.collections.tuple/element-at-1 1 r) :ok) {:ok (ec.lang.collections.tuple/element-at-1 2 r)} {:error (ec.lang.collections.tuple/element-at-1 2 r)})))
 
 (defn html
   "Send an HTML response (200). Returns the sent conn."
   ([conn body] (html conn 200 body))
   ([conn status body]
-   (ec.runtime.invoke/apply Conn :send_resp (list (content-type conn "text/html") status body))))
+   (ec.lang.functions/apply Conn :send_resp (list (content-type conn "text/html") status body))))
 
 (defn js
   "Send a JavaScript response (200)."
   [conn body]
-  (ec.runtime.invoke/apply Conn :send_resp (list (content-type conn "application/javascript") 200 body)))
+  (ec.lang.functions/apply Conn :send_resp (list (content-type conn "application/javascript") 200 body)))
 
 (defn bytes
   "Send a response with an explicit content type and a binary/iodata body
    (200). For static assets (fonts, images, wasm) the text/html/js helpers
    can't express. Returns the sent conn."
   [conn ct body]
-  (ec.runtime.invoke/apply Conn :send_resp (list (content-type conn ct) 200 body)))
+  (ec.lang.functions/apply Conn :send_resp (list (content-type conn ct) 200 body)))
 
 (defn- compressible-ct? [ct]
   (let [s (str (or ct ""))]
@@ -387,26 +387,26 @@
    compression for compressible assets >= 1 KB."
   ([conn ct body] (bytes-cached conn ct body nil))
   ([conn ct body pre-gzipped]
-   (let [c0 (ec.runtime.invoke/apply Conn :put_resp_header
+   (let [c0 (ec.lang.functions/apply Conn :put_resp_header
                           (list conn "cache-control" "public, max-age=31536000, immutable"))
          comp? (compressible-ct? ct)
          c1 (let [c (content-type c0 ct)]
-              (if comp? (ec.runtime.invoke/apply Conn :put_resp_header (list c "vary" "Accept-Encoding")) c))
+              (if comp? (ec.lang.functions/apply Conn :put_resp_header (list c "vary" "Accept-Encoding")) c))
          use-gz? (and comp?
                       (accepts-gzip? conn)
                       (or (some? pre-gzipped)
-                          (and (ec.core.type/binary? body) (>= (ec.str/byte-size body) 1024))))]
+                          (and (ec.lang.types/binary? body) (>= (ec.str/byte-size body) 1024))))]
      (if use-gz?
-       (let [gz (or pre-gzipped (ec.runtime.invoke/apply :zlib :gzip (list body)))
-             c2 (ec.runtime.invoke/apply Conn :put_resp_header (list c1 "content-encoding" "gzip"))]
-         (ec.runtime.invoke/apply Conn :send_resp (list c2 200 gz)))
-       (ec.runtime.invoke/apply Conn :send_resp (list c1 200 body))))))
+       (let [gz (or pre-gzipped (ec.lang.functions/apply :zlib :gzip (list body)))
+             c2 (ec.lang.functions/apply Conn :put_resp_header (list c1 "content-encoding" "gzip"))]
+         (ec.lang.functions/apply Conn :send_resp (list c2 200 gz)))
+       (ec.lang.functions/apply Conn :send_resp (list c1 200 body))))))
 
 (defn redirect
   "302 redirect to `location`."
   [conn location]
-  (let [c (ec.runtime.invoke/apply Conn :put_resp_header (list conn "location" location))]
-    (ec.runtime.invoke/apply Conn :send_resp (list c 302 ""))))
+  (let [c (ec.lang.functions/apply Conn :put_resp_header (list conn "location" location))]
+    (ec.lang.functions/apply Conn :send_resp (list c 302 ""))))
 
 ;; ── routing ───────────────────────────────────────────────────────────
 ;;
@@ -470,9 +470,9 @@
    overlay, cwd, argv), as the request itself did."
   ([conn handlers] (upgrade conn handlers nil))
   ([conn handlers init-state]
-   (let [wrap (ec.runtime.invoke/apply Adapter :wrap (list (in-serving-scope handlers) init-state))
-         opts (list (ec.core.tuple/from-list (list :timeout 120000)))]
-     (ec.runtime.invoke/apply WSA :upgrade (list conn Adapter wrap opts)))))
+   (let [wrap (ec.lang.functions/apply Adapter :wrap (list (in-serving-scope handlers) init-state))
+         opts (list (ec.lang.collections.tuple/from-list (list :timeout 120000)))]
+     (ec.lang.functions/apply WSA :upgrade (list conn Adapter wrap opts)))))
 
 ;; ── push to a socket process ──────────────────────────────────────────
 ;;
@@ -487,20 +487,20 @@
 
 ;; ── misc helpers ──────────────────────────────────────────────────────
 
-(def ^:private URI (ec.data.convert/string-to-atom "Elixir.URI"))
+(def ^:private URI (ec.data.codec/string-to-atom "Elixir.URI"))
 (ensure! URI)
 
 (defn url-encode
   "Percent-encode `s` for a query-string value (www-form: space → +)."
   [s]
-  (ec.runtime.invoke/apply URI :encode_www_form (list (str s))))
+  (ec.lang.functions/apply URI :encode_www_form (list (str s))))
 
 (defn url-decode
   "Percent-decode a query/form value ('a%20b' -> 'a b', '+' -> space)."
   [s]
-  (ec.runtime.invoke/apply URI :decode_www_form (list s)))
+  (ec.lang.functions/apply URI :decode_www_form (list s)))
 
-(def ^:private CodeMod (ec.data.convert/string-to-atom "Elixir.Code"))
+(def ^:private CodeMod (ec.data.codec/string-to-atom "Elixir.Code"))
 
 (defn priv-dir
   "Absolute path to beam-lisp's priv/ directory (where lib/live/client.js
@@ -539,13 +539,13 @@
 (defn status
   "The response status of a (sent) conn, or nil before anything was sent."
   [conn]
-  (ec.core.map/lookup :status conn))
+  (ec.lang.collections.map/lookup :status conn))
 
 (defn put-private
   "Stash `v` under `k` on the conn — Plug's own place for data a later layer
    needs and the client must never see."
   [conn k v]
-  (ec.runtime.invoke/apply Conn :put_private (list conn k v)))
+  (ec.lang.functions/apply Conn :put_private (list conn k v)))
 
 (defn private
   "The `k` a previous layer stashed with `put-private`, or nil.
@@ -554,12 +554,12 @@
    ordinary case for a plain `web/serve` server, and a log field that is absent
    must be absent, not a KeyError."
   [conn k]
-  (get (ec.core.map/lookup :private conn) k))
+  (get (ec.lang.collections.map/lookup :private conn) k))
 
 (defn- elapsed-ms
   "Whole microseconds since `t0`, as milliseconds to one decimal."
   [t0]
-  (/ (ec.core.number/round (/ (- (ec.core.time/monotonic-time :microsecond) t0) 100.0)) 10.0))
+  (/ (ec.lang.numbers/round (/ (- (ec.lang.time/monotonic-time :microsecond) t0) 100.0)) 10.0))
 
 (defn- who
   "A principal as one short token for the log. The app's principal is whatever
@@ -615,7 +615,7 @@
       ;; and every field in it worth reading
       (let [pairs (into []
                         (keep (fn [kv] (if (some? (second kv)) kv nil))
-                              [[:at (ec.core.time/system-time :millisecond)]
+                              [[:at (ec.lang.time/system-time :millisecond)]
                                [:method (method conn)]
                                [:path (path conn)]
                                [:status (if (nil? code) 500 code)]
@@ -645,7 +645,7 @@
                            ;; every response, including from executable drops.
                            (let [started (Application/ensure_all_started :bandit)]
                              (if (= :ok (elem started 0))
-                               (ec.runtime.invoke/apply Bandit :start_link (list opts))
+                               (ec.lang.functions/apply Bandit :start_link (list opts))
                                started))
                            (catch e (tuple :error (ex-message e))))]
               (if (= :ok (elem result 0))
@@ -662,7 +662,7 @@
                     (after 30000 (Supervisor/stop listener :normal 30000))))
                 (ec.runtime.process/send owner [:listener-failed ref result])))))
         started (BeamLisp.Refs/spawn_owned
-                  (fn [] (ec.runtime.invoke/apply action (list nil))) :monitor modules)
+                  (fn [] (ec.lang.functions/apply action (list nil))) :monitor modules)
         worker (elem started 0) monitor (elem started 1)]
     (receive
       [:listener-started r listener] :when (= r ref)
@@ -686,7 +686,7 @@
   (fn [conn _opts]
     (BeamLisp/with_cwd cwd
       (fn [] (BeamLisp/with_argv argv
-        (fn [] (ec.runtime.invoke/apply @request-ref (list conn))))))))
+        (fn [] (ec.lang.functions/apply @request-ref (list conn))))))))
 
 (defn serve
   "Start a Bandit HTTP server. `opts` = {:port int :plug fn :ip tuple
@@ -709,9 +709,9 @@
                   raw-plug)
         sink (log-sink (get opts :log :stderr))
         modules (to-list (concat (BeamLisp.Env/callback_modules plug-fn)
-                        (list (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1))
-                        (if (or (ec.core.type/fn? sink)
-                                (and (ec.core.type/tuple? sink) (= 3 (ec.core.tuple/size sink))
+                        (list (elem (ec.lang.functions/function-info (fn [] nil) :module) 1))
+                        (if (or (ec.lang.types/fn? sink)
+                                (and (ec.lang.types/tuple? sink) (= 3 (ec.lang.collections.tuple/size sink))
                                      (= :"$blfn" (elem sink 0))))
                           (BeamLisp.Env/callback_modules sink) (list))))
         pretty? (get opts :log-pretty false)
@@ -728,7 +728,7 @@
                  (fn [conn]
                 (BeamLisp.Env/with_code_lease modules
                   (fn []
-                    (let [t0 (ec.core.time/monotonic-time :microsecond)
+                    (let [t0 (ec.lang.time/monotonic-time :microsecond)
                           previous-before-send (Process/get BEFORE-SEND)]
                       (Process/put BEFORE-SEND [])
                       (try
@@ -742,17 +742,17 @@
                           (doseq [registration (Process/get BEFORE-SEND [])]
                             (try (callback/unregister! registration) (catch _ nil)))
                           (access! sink pretty? conn nil t0 e)
-                          (ec.core.condition/raise __EXCEPTION_KIND__ e __STACKTRACE__))
+                          (ec.lang.conditions/raise __EXCEPTION_KIND__ e __STACKTRACE__))
                         (finally
                           (if previous-before-send
                             (Process/put BEFORE-SEND previous-before-send)
                             (Process/delete BEFORE-SEND)))))))))
         request-ref (atom request)
         plug2 (shared-request-plug request-ref cwd argv)
-        bopts (list (ec.core.tuple/from-list (list :plug plug2))
-                    (ec.core.tuple/from-list (list :port port))
-                    (ec.core.tuple/from-list (list :scheme :http)))
+        bopts (list (ec.lang.collections.tuple/from-list (list :plug plug2))
+                    (ec.lang.collections.tuple/from-list (list :port port))
+                    (ec.lang.collections.tuple/from-list (list :scheme :http)))
         bopts (if-let [ip (get opts :ip)]
-                (concat bopts (list (ec.core.tuple/from-list (list :ip ip))))
+                (concat bopts (list (ec.lang.collections.tuple/from-list (list :ip ip))))
                 bopts)]
     (start-listener bopts modules)))

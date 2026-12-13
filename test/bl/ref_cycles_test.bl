@@ -56,10 +56,10 @@
 ; facts must hold together — a status that disagrees with `:cycle_enabled`
 ; would mean the gate is lying about what it proved.
 (def ^:private calibration (BeamLisp.LazyMemo/collector_status))
-(def ^:private collector-on? (ec.core.compare/equivalent? "" calibration))
+(def ^:private collector-on? (ec.lang.compare/equivalent? "" calibration))
 
 (deftest the-collector-reports-its-calibration-honestly
-  (is (ec.core.type/binary? calibration))
+  (is (ec.lang.types/binary? calibration))
   (is (= collector-on? (:cycle_enabled (BeamLisp.LazyMemo/stats)))
       "cycle collection is on exactly when the emulator calibrated"))
 

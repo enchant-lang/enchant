@@ -199,7 +199,7 @@
   "The ^ map on a defn name node, as {kw → form-node}, or nil."
   [name-node]
   (if (= :meta (node-tag name-node))
-    (nth (ec.core.tuple/to-list name-node) 2)
+    (nth (ec.lang.collections.tuple/to-list name-node) 2)
     nil))
 
 (defn annotated-ret
@@ -232,16 +232,16 @@
         tag (node-tag f)]
     (cond
       (= tag :scalar)  f
-      (= tag :keyword) (keyword (second (ec.core.tuple/to-list f)))
-      (= tag :symbol)  (second (ec.core.tuple/to-list f))
+      (= tag :keyword) (keyword (second (ec.lang.collections.tuple/to-list f)))
+      (= tag :symbol)  (second (ec.lang.collections.tuple/to-list f))
       (= tag :vector)  (into [] (map node-data (node-items f)))
       (= tag :list)    (to-list (map node-data (node-items f)))
       (= tag :map)
       ;; a map node's items are {k, v} Erlang tuples (reader pair-items),
       ;; not a flat k v k v sequence
       (reduce (fn [m pair]
-                (assoc m (node-data (ec.core.tuple/element-at-1 1 pair))
-                         (node-data (ec.core.tuple/element-at-1 2 pair))))
+                (assoc m (node-data (ec.lang.collections.tuple/element-at-1 1 pair))
+                         (node-data (ec.lang.collections.tuple/element-at-1 2 pair))))
               {} (node-items f))
       :else nil)))
 
@@ -434,9 +434,9 @@
    unattributed too: guessing would be a false positive the gate must not inherit."
   [aliases refers locals bound ns-str written]
   (let [s (binary/split written "/")]
-    (if (= 2 (ec.core.seq/count s))
-      (let [prefix (ec.core.seq/first s)
-            nme (ec.core.seq/first (ec.core.seq/rest s))]
+    (if (= 2 (ec.lang.collections.seq/count s))
+      (let [prefix (ec.lang.collections.seq/first s)
+            nme (ec.lang.collections.seq/first (ec.lang.collections.seq/rest s))]
         (if (maps/is_key prefix aliases)
           (str (maps/get prefix aliases) "/" nme)
           nil))
@@ -565,15 +565,15 @@
 
 (defn- node-line-of [n]
   (let [pos (typed/node-pos n)]
-    (if (and (some? pos) (ec.core.type/tuple? pos)) (ec.core.tuple/element-at-1 1 pos) 0)))
+    (if (and (some? pos) (ec.lang.types/tuple? pos)) (ec.lang.collections.tuple/element-at-1 1 pos) 0)))
 
 (defn- extract-schema-map [ns-str node]
   (let [f (typed/node-form node)]
     (when (= :map (typed/node-tag f))
       (let [pairs (typed/node-items f)
             kv (reduce (fn [m p]
-                         (let [k (node-kw (first (ec.core.tuple/to-list p)))
-                               v (second (ec.core.tuple/to-list p))]
+                         (let [k (node-kw (first (ec.lang.collections.tuple/to-list p)))
+                               v (second (ec.lang.collections.tuple/to-list p))]
                            (if (some? k) (assoc m k v) m)))
                        {} pairs)
             ident (when-let [iv (get kv :db/ident)] (node-kw iv))]
@@ -610,7 +610,7 @@
                            ef)]
                   (or (and (= :symbol (typed/node-tag ef)) (= "*" (typed/node-name ef)))
                       (and (= :map (typed/node-tag ef))
-                           (some (fn [p] (pull-has-wildcard? (second (ec.core.tuple/to-list p))))
+                           (some (fn [p] (pull-has-wildcard? (second (ec.lang.collections.tuple/to-list p))))
                                  (typed/node-items ef))))))
               (typed/node-items f))))))
 
@@ -678,7 +678,7 @@
                     (when-let [sm (extract-schema-map ns-str node)]
                       (swap! schemas conj sm))
                     (doseq [p (typed/node-items f)]
-                      (walk-node caller (second (ec.core.tuple/to-list p)))))
+                      (walk-node caller (second (ec.lang.collections.tuple/to-list p)))))
                 (= t :vector)
                   (doseq [el (typed/node-items f)] (walk-node caller el))
                 (= t :set)
@@ -1469,7 +1469,7 @@
 ;; ── whole-program Datom & Auth static audits ──────────────────────────
 
 (defn- offset-fact-id [base m]
-  (if (and (map? m) (ec.core.type/integer? (:db/id m)))
+  (if (and (map? m) (ec.lang.types/integer? (:db/id m)))
     (if (< (:db/id m) 0)
       (assoc m :db/id (- (:db/id m) base))
       (assoc m :db/id (- 0 (+ base (:db/id m) 1))))

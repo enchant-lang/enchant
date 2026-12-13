@@ -130,10 +130,10 @@
    a `.bl` save arrives as a `[:file_event fs {path events}]` message. Returns
    the fs pid (kept so its inotify port lives as long as the socket)."
   [sock]
-  (let [res (ec.runtime.invoke/apply :"Elixir.FileSystem" :start_link
+  (let [res (ec.lang.functions/apply :"Elixir.FileSystem" :start_link
                           (list (interop/->kwlist {:dirs (list test-dir)})))
         fs  (second res)]
-    (ec.runtime.invoke/apply :"Elixir.FileSystem" :subscribe (list fs))
+    (ec.lang.functions/apply :"Elixir.FileSystem" :subscribe (list fs))
     fs))
 
 (def rerun-debounce-ms 150)
@@ -172,7 +172,7 @@
            (let [payload (nth msg 2)]
              (and payload (String/ends_with? (str (first payload)) ".bl"))))
       (let [g (+ 1 (get (or state {}) :gen 0))]
-        (ec.runtime.invoke/apply :ec.runtime.timer :send-after
+        (ec.lang.functions/apply :ec.runtime.timer :send-after
                       (list rerun-debounce-ms (ec.runtime.process/self) [:rerun g]))
         [:ok (assoc (or state {}) :gen g)])
 

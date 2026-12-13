@@ -4,7 +4,7 @@
 (defn- refusal [action]
  (try (action) nil
   (catch error
-   (if (and (ec.core.type/map? error) (maps/is_key :original error))
+   (if (and (ec.lang.types/map? error) (maps/is_key :original error))
     (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn- fixture []
  (g/prepare!
@@ -57,8 +57,8 @@
 
 (deftest unknown-rebound-predicate-cannot-observe-late-private-carriers
  (let [graph (fixture) calls (atom 0) hidden (carrier/late-private-carrier)
-       module (elem (ec.runtime.invoke/function-info hidden :module) 1)
-       function (elem (ec.runtime.invoke/function-info hidden :name) 1)
+       module (elem (ec.lang.functions/function-info hidden :module) 1)
+       function (elem (ec.lang.functions/function-info hidden :name) 1)
        original (g/with! graph #(BeamLisp.Env/fetch! "core" "reduced?"))]
   (try
    (doseq [kind [:remote :private-function]]

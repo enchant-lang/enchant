@@ -6,10 +6,10 @@
            [formal.query :as q] [formal.logic :as logic] [bl.json :as json]))
 
 (defn- until [pred]
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 3000)]
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 3000)]
   (loop []
    (if (pred) true
-    (if (>= (ec.core.time/monotonic-time :millisecond) deadline) false
+    (if (>= (ec.lang.time/monotonic-time :millisecond) deadline) false
      (do (Process/sleep 10) (recur)))))))
 (defn- os-alive? [pid] (File/exists? (str "/proc/" pid)))
 (defn- force-stop [session]

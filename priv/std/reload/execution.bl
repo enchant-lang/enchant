@@ -58,7 +58,7 @@
  (let [row (get @prepared key)]
   (when-not (and (contains? #{:prepared :instance-initialized} (:phase row))
                  (= (ec.runtime.process/self) (:owner row))
-                 (ec.core.compare/equivalent? generation (:generation row)))
+                 (ec.lang.compare/equivalent? generation (:generation row)))
    (refuse! :preparation-owner-changed {}))
   (when (:retired @(:state generation)) (refuse! :retired-generation {}))
   ;; Factory initialization's accepted lease may drain after a retirement has
@@ -91,7 +91,7 @@
 (defn ready-prepared! [generation]
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [row (get @prepared (:cache-key generation))]
-  (when-not (and (= :ready (:phase row)) (ec.core.compare/equivalent? generation (:generation row)))
+  (when-not (and (= :ready (:phase row)) (ec.lang.compare/equivalent? generation (:generation row)))
    (refuse! :unready-prepared-generation {})))
  generation)
 
@@ -103,15 +103,15 @@
  (BeamLisp.Env/assert_native_framework_execution!)
  (BeamLisp.CompilerData/check_first_order! exports
    {:max-nodes 16384 :max-bytes 1048576 :max-depth 64})
- (when-not (and (ec.core.type/atom? module) (not (contains? #{nil true false} module))
-                (ec.core.type/list? exports)
+ (when-not (and (ec.lang.types/atom? module) (not (contains? #{nil true false} module))
+                (ec.lang.types/list? exports)
                 (every? BeamLisp.CompilerData/binding_reference? exports))
   (refuse! :invalid-instance-factory {}))
  (let [expected (into {} (map (fn [reference] [reference true]) exports))
        key (:cache-key generation) row (get @prepared key)]
   (when-not (= (count exports) (count expected)) (refuse! :invalid-instance-factory {}))
   (when-not (and (= :prepared (:phase row)) (= (ec.runtime.process/self) (:owner row))
-                 (ec.core.compare/equivalent? generation (:generation row)))
+                 (ec.lang.compare/equivalent? generation (:generation row)))
    (refuse! :preparation-owner-changed {}))
   (swap! prepared assoc key (assoc row :phase :instance-prepared
                                   :factory {:module module :exports expected})))
@@ -120,11 +120,11 @@
 (defn- checked-instance! [instance expected]
  ;; Inspect the raw map only. No user sequence, callable, Atom, class constructor
  ;; or serialization is executed to validate the factory's result envelope.
- (when-not (and (ec.core.type/map? instance) (= 4 (ec.core.map/size instance))
+ (when-not (and (ec.lang.types/map? instance) (= 4 (ec.lang.collections.map/size instance))
                 (= 1 (:version instance)) (= :contextual-unit-instance (:kind instance))
-                (ec.core.type/fn? (:entry instance) 0) (ec.core.type/map? (:exports instance))
-                (= (ec.core.map/size expected) (ec.core.map/size (:exports instance)))
-                (every? (fn [key] (ec.core.map/has-key? key expected)) (maps/keys (:exports instance))))
+                (ec.lang.types/fn? (:entry instance) 0) (ec.lang.types/map? (:exports instance))
+                (= (ec.lang.collections.map/size expected) (ec.lang.collections.map/size (:exports instance)))
+                (every? (fn [key] (ec.lang.collections.map/has-key? key expected)) (maps/keys (:exports instance))))
   (refuse! :invalid-unit-instance {}))
  instance)
 
@@ -136,7 +136,7 @@
  [generation]
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [key (:cache-key generation) row (get @prepared key)]
-  (when-not (ec.core.compare/equivalent? generation (:generation row)) (refuse! :unattested-prepared-generation {}))
+  (when-not (ec.lang.compare/equivalent? generation (:generation row)) (refuse! :unattested-prepared-generation {}))
   (when (:retired @(:state generation)) (refuse! :retired-generation {}))
   (cond
    (and (:instance row) (contains? #{:instance-initialized :ready} (:phase row))) generation
@@ -167,9 +167,9 @@
         (fn [rows]
          (let [current (get rows key)]
           (if (and (= :initializing (:phase current)) (= (ec.runtime.process/self) (:owner current))
-                   (ec.core.compare/equivalent? generation (:generation current)))
+                   (ec.lang.compare/equivalent? generation (:generation current)))
            (assoc rows key (assoc row :phase :instance-failed)) rows))))
-       (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))))
+       (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))))
 
 (defn- reserve-contextual-preparation! [digest]
  ;; Record the fresh scope identity BEFORE allocation can reach the Env actor.
@@ -192,7 +192,7 @@
    (catch error
     (BeamLisp.Env/destroy scope)
     (abandon-preparation! key)
-    (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
+    (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__)))))
 
 (defn claim-contextual-scope!
  "Fixed native allocator hook. Consume only this caller's private fresh-scope
@@ -274,7 +274,7 @@
      ;; code loaded; deleting a physical module could invalidate another graph.
      (BeamLisp.Env/destroy scope)
      (abandon-preparation! key)
-     (ec.core.condition/raise __EXCEPTION_KIND__ error __STACKTRACE__))))))
+     (ec.lang.conditions/raise __EXCEPTION_KIND__ error __STACKTRACE__))))))
 
 (defn- instance-ready! [generation]
  (ready-prepared! generation)
@@ -290,7 +290,7 @@
 
 (defn- invoke-instance-binding* [generation reference args]
  (let [exports (:exports (instance-ready! generation))]
-  (when-not (ec.core.map/has-key? reference exports) (refuse! :unsealed-entrypoint {}))
+  (when-not (ec.lang.collections.map/has-key? reference exports) (refuse! :unsealed-entrypoint {}))
   (BeamLisp.Env/invoke_generation_value! (get exports reference) (BeamLisp.CompilerData/eager_to_list args))))
 
 (defn invoke-instance-binding!
@@ -329,7 +329,7 @@
  (BeamLisp.Env/assert_native_framework_execution!)
  (swap! prepared
   (fn [all]
-   (if (ec.core.compare/equivalent? generation (:generation (get all (:cache-key generation))))
+   (if (ec.lang.compare/equivalent? generation (:generation (get all (:cache-key generation))))
     (dissoc all (:cache-key generation)) all)))
  :ok)
 
@@ -341,8 +341,8 @@
  ([generation] (attested-prepared! generation false))
  ([generation allow-retired?]
  (when-not (and (or (= true allow-retired?) (= false allow-retired?))
-                (ec.core.type/map? generation)
-                (ec.core.compare/equivalent? generation (prepared-generation* (:cache-key generation)))
+                (ec.lang.types/map? generation)
+                (ec.lang.compare/equivalent? generation (prepared-generation* (:cache-key generation)))
                 (or allow-retired? (not (:retired @(:state generation)))))
   (refuse! :unattested-prepared-generation {}))
  generation))
@@ -365,7 +365,7 @@
  (with-lock (:cache-key generation)
   (fn []
    (let [row (get @prepared (:cache-key generation))]
-    (when-not (and (ec.core.compare/equivalent? generation (:generation row))
+    (when-not (and (ec.lang.compare/equivalent? generation (:generation row))
                    (or (= :ready (:phase row))
                        (and (= :initializing (:phase row)) (= (ec.runtime.process/self) (:owner row)))))
      (refuse! :unready-prepared-generation {})))
@@ -411,11 +411,11 @@
   (invoke-instance-binding* generation entry args)
  (if-let [f (get (:callables generation) entry)]
   (apply f args)
-  (let [_ (when-not (ec.core.type/binary? entry) (refuse! :unsealed-entrypoint {}))
+  (let [_ (when-not (ec.lang.types/binary? entry) (refuse! :unsealed-entrypoint {}))
         parts (String/split entry "/") name (get (:mapping generation) (first parts))]
    (when-not (and name (= 2 (count parts))) (refuse! :unsealed-entrypoint {:entrypoint entry}))
    (let [result (BeamLisp.Env/fetch_exact name (second parts))]
-    (when-not (and (ec.core.type/tuple? result) (= :ok (elem result 0)))
+    (when-not (and (ec.lang.types/tuple? result) (= :ok (elem result 0)))
      (refuse! :missing-entrypoint {:entrypoint entry}))
     (apply (elem result 1) args))))))
 
@@ -442,7 +442,7 @@
 (defn- class-evidence [generation module proofs]
  (if-let [cached (get proofs module)] [cached proofs 0]
   (let [info (BeamLisp.Record/info module)
-        registered? (and (ec.core.type/tuple? info) (= 4 (ec.core.tuple/size info)))
+        registered? (and (ec.lang.types/tuple? info) (= 4 (ec.lang.collections.tuple/size info)))
         app? (and registered? generation (contains? (:classes generation #{}) module))
         sdk? (and registered? (not app?) (BeamLisp.AOT/sdk_generated_class? module))
         entry {:info info :registered? registered? :permitted? (or app? sdk?)}]
@@ -473,46 +473,46 @@
                 left visited proofs sdk-checks mutable-cells opaque-handles)))
       :tuple
        (let [v (elem task 1) index (elem task 2) depth (elem task 3)]
-        (if (> index (ec.core.tuple/size v))
+        (if (> index (ec.lang.collections.tuple/size v))
          (recur rest-todo left visited proofs sdk-checks mutable-cells opaque-handles)
-         (recur (cons (tuple :value (ec.core.tuple/element-at-1 index v) depth)
+         (recur (cons (tuple :value (ec.lang.collections.tuple/element-at-1 index v) depth)
                  (cons (tuple :tuple v (inc index) depth) rest-todo))
                 left visited proofs sdk-checks mutable-cells opaque-handles)))
       :list
        (let [items (elem task 1) depth (elem task 2)]
         (cond
          (= (list) items) (recur rest-todo left visited proofs sdk-checks mutable-cells opaque-handles)
-         (not (ec.core.type/list? items)) {:status :refused :kind :invalid-runtime-value}
-         :else (recur (cons (tuple :value (ec.core.seq/first items) depth)
-                         (cons (tuple :list (ec.core.seq/rest items) depth) rest-todo))
+         (not (ec.lang.types/list? items)) {:status :refused :kind :invalid-runtime-value}
+         :else (recur (cons (tuple :value (ec.lang.collections.seq/first items) depth)
+                         (cons (tuple :list (ec.lang.collections.seq/rest items) depth) rest-todo))
                       left visited proofs sdk-checks mutable-cells opaque-handles)))
       :value
        (let [v (elem task 1) depth (elem task 2) next-left (dec left)]
         (cond
          (or (neg? next-left) (> depth 128)) {:status :refused :kind :runtime-value-budget}
-         (ec.core.type/fn? v) {:status :refused :kind :invalid-runtime-value}
-         (or (and (ec.core.type/map? v)
+         (ec.lang.types/fn? v) {:status :refused :kind :invalid-runtime-value}
+         (or (and (ec.lang.types/map? v)
                   (contains? #{:Elixir.BeamLisp.LazySeq :Elixir.BeamLisp.Delay
                                :Elixir.BeamLisp.Derived :Elixir.BeamLisp.Future :Elixir.BeamLisp.Promise}
                              (maps/get :__struct__ v nil)))
-             (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= :$transient (elem v 0))))
+             (and (ec.lang.types/tuple? v) (= 3 (ec.lang.collections.tuple/size v)) (= :$transient (elem v 0))))
           ;; These hide latent code or mutable contents behind an opaque cell.
           ;; Keep them with their owned old callback/task and drain explicitly;
           ;; never force them to make an inheritance snapshot appear safe.
           {:status :refused :kind :opaque-runtime-continuation}
-         (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= :$blfn (elem v 0)))
+         (and (ec.lang.types/tuple? v) (= 3 (ec.lang.collections.tuple/size v)) (= :$blfn (elem v 0)))
           {:status :refused :kind :invalid-runtime-value}
-         (or (and (ec.core.type/map? v) (ec.core.map/has-key? :__struct__ v))
-             (and (ec.core.type/tuple? v) (= 3 (ec.core.tuple/size v)) (= :bl_deftype (elem v 0))))
-          (let [record? (ec.core.type/map? v) module (if record? (ec.core.map/lookup :__struct__ v) (elem v 1))
+         (or (and (ec.lang.types/map? v) (ec.lang.collections.map/has-key? :__struct__ v))
+             (and (ec.lang.types/tuple? v) (= 3 (ec.lang.collections.tuple/size v)) (= :bl_deftype (elem v 0))))
+          (let [record? (ec.lang.types/map? v) module (if record? (ec.lang.collections.map/lookup :__struct__ v) (elem v 1))
                 [evidence next-proofs checks] (class-evidence generation module proofs)
                 info (:info evidence) registered? (:registered? evidence)
                 valid? (if record?
                          (or (not registered?)
                           (and (= :record (elem info 0)) (:permitted? evidence)
-                               (every? #(ec.core.map/has-key? % v) (elem info 3))))
+                               (every? #(ec.lang.collections.map/has-key? % v) (elem info 3))))
                          (and registered? (= :deftype (elem info 0)) (:permitted? evidence)
-                              (ec.core.type/tuple? (elem v 2)) (= (count (elem info 3)) (ec.core.tuple/size (elem v 2)))))
+                              (ec.lang.types/tuple? (elem v 2)) (= (count (elem info 3)) (ec.lang.collections.tuple/size (elem v 2)))))
                 cell? (and record? (contains? #{:Elixir.BeamLisp.Atom :Elixir.BeamLisp.Volatile} module))]
            (if-not valid? {:status :refused :kind :foreign-generation-runtime-value}
             (recur (cons (if cell?
@@ -523,17 +523,17 @@
                                        (tuple :tuple v 1 (inc depth)))) rest-todo)
                    next-left (inc visited) next-proofs (+ sdk-checks checks)
                    (+ mutable-cells (if cell? 1 0)) opaque-handles)))
-         (ec.core.type/map? v)
+         (ec.lang.types/map? v)
           (recur (cons (tuple :map (maps/iterator v) (inc depth)) rest-todo)
                  next-left (inc visited) proofs sdk-checks mutable-cells opaque-handles)
-         (ec.core.type/tuple? v)
+         (ec.lang.types/tuple? v)
           (recur (cons (tuple :tuple v 1 (inc depth)) rest-todo)
                  next-left (inc visited) proofs sdk-checks mutable-cells opaque-handles)
-         (ec.core.type/list? v)
+         (ec.lang.types/list? v)
           (recur (cons (tuple :list v (inc depth)) rest-todo)
                  next-left (inc visited) proofs sdk-checks mutable-cells opaque-handles)
          :else (recur rest-todo next-left (inc visited) proofs sdk-checks mutable-cells
-                      (+ opaque-handles (if (or (ec.runtime.process/process? v) (ec.runtime.process/ref? v) (ec.core.type/port? v)) 1 0)))))
+                      (+ opaque-handles (if (or (ec.runtime.process/process? v) (ec.runtime.process/ref? v) (ec.lang.types/port? v)) 1 0)))))
       {:status :refused :kind :invalid-runtime-value}))))
   (catch _ {:status :refused :kind :invalid-runtime-value})))
 

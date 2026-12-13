@@ -1,6 +1,6 @@
 (ns settings
-  (:require [clojure.string] [ec.api.access :as access] [ec.api.demo :as demo] [datom :as d]
-            [ui.motif.connections :as cx] [ui.parts :as p]))
+  (:require [clojure.string] [ec.io.api.access :as access] [enchant.broker.demo :as demo] [datom :as d]
+            [enchant.connections :as cx] [ui.components :as p]))
 
 ;; One demo process. Scope every Datom query to this viewer and workspace.
 (defonce ledger (access/open-ledger))
@@ -51,7 +51,7 @@
         action (:action b)
         r (cond
             (= :missing-operation (:error plan)) {:status (:target b) :revision (inc (:revision c))}
-            (= :run action) (access/run! ledger host request expected demo/answer (ec.core.time/system-time :second))
+            (= :run action) (access/run! ledger host request expected demo/answer (ec.lang.time/system-time :second))
             :else (access/apply! ledger plan expected (:role b) action))
         state (if (:error plan) r (access/current (d/db ledger) plan))]
     (-> s

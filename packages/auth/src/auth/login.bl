@@ -57,7 +57,7 @@
    an attacker precompute a signature, so this is `strong_rand_bytes`, never
    a timestamp or counter."
   []
-  (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list NONCE-BYTES)))
+  (ec.lang.functions/apply :crypto :strong_rand_bytes (list NONCE-BYTES)))
 
 (defn verify-challenge
   "Whether `signature` is a valid Ed25519 signature of `nonce` by the
@@ -71,7 +71,7 @@
   [public-key nonce signature]
   (if (or (nil? public-key) (nil? nonce) (nil? signature))
     false
-    (ec.runtime.invoke/apply :crypto :verify
+    (ec.lang.functions/apply :crypto :verify
                   (list :eddsa :none nonce signature (list public-key :ed25519)))))
 
 ;; ════════════════════════════════════════════════════════════════════
@@ -101,7 +101,7 @@
    token that goes in the emailed URL and is shown to no one else; store
    only its `token-hash`."
   []
-  (Base/url_encode64 (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list MAGIC-BYTES))))
+  (Base/url_encode64 (ec.lang.functions/apply :crypto :strong_rand_bytes (list MAGIC-BYTES))))
 
 (defn token-hash
   "The SHA-256 hex of a magic (or invite) token — what the server STORES.
@@ -111,7 +111,7 @@
    the server hashes the presented token and matches this. Same shape the
    `:invite/nonce-hash` column already expects."
   [raw]
-  (String/downcase (Base/encode16 (ec.runtime.invoke/apply :crypto :hash (list :sha256 raw)))))
+  (String/downcase (Base/encode16 (ec.lang.functions/apply :crypto :hash (list :sha256 raw)))))
 
 (defn magic-match?
   "Whether a `presented` raw token hashes to a `stored` hash, in constant
@@ -126,7 +126,7 @@
       ;; needs equal-length binaries, which same-length hex always are.
       (if (not= (count a) (count stored))
         false
-        (ec.runtime.invoke/apply :crypto :hash_equals (list a stored))))))
+        (ec.lang.functions/apply :crypto :hash_equals (list a stored))))))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 4. SESSION-OF — a verified principal from a wire token string

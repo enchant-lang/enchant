@@ -5,7 +5,7 @@
 (defn- prepare [text]
  (expand/program [(unit 'values (str "(ns values) " text))] ['values 'current]))
 (defn- execute [program]
- (lower/eval-anf (ec.data.convert/string-to-atom
+ (lower/eval-anf (ec.data.codec/string-to-atom
                   (str "Elixir.RuntimeValues." (ec.runtime.system/unique-id (list :positive)))) (:node program)))
 
 (deftest phase-zero-closure-values-are-runtime-bindings-not-constructor-literals
@@ -103,7 +103,7 @@
     (is (= 2 (get-in prepared [:program :unit :version])))
     (code/load_binary module '() (elem pair 1))
     (is (= :undefined (ec.runtime.process/pdict-get :runtime-world-order)))
-    (is (thrown? (ec.runtime.invoke/apply module :__bl_unit__ (list))))
+    (is (thrown? (ec.lang.functions/apply module :__bl_unit__ (list))))
     (is (= :undefined (ec.runtime.process/pdict-get :runtime-world-order)))
     ;; Prepare the complete bytes independently; no raw preloaded module can
     ;; acquire a factory claim or bypass mandatory Source effect admission.

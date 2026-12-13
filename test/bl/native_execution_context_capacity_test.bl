@@ -24,7 +24,7 @@
                    (do (reset! entered true) :unexpected-entry)
                    (do (ec.runtime.process/send parent (tuple :capacity-entered (ec.runtime.process/self)))
                     (receive :finish 42 (after 30000 :barrier-expired)))))
-       module (elem (ec.runtime.invoke/function-info callback :module) 1)
+       module (elem (ec.lang.functions/function-info callback :module) 1)
        allocator (ec.runtime.process/start
                    (fn []
                     (loop [n 0 first-registration nil]

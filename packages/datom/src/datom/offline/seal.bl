@@ -4,7 +4,7 @@
  (:require [datom.offline.manifest :as manifest] [datom.offline.layout :as l]
            [datom.store-fjall]))
 (defn- result! [value]
- (when (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value)) (= :error (elem value 0)))
+ (when (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value)) (= :error (elem value 0)))
   (l/refuse! :offline-sealed-publication-refused)) value)
 (defn target!
  "Require every declared engine closed, pin its flock, then permanently seal

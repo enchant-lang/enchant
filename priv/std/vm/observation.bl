@@ -13,8 +13,8 @@
        info (ec.runtime.process/info pid (list :status :memory :reductions :message_queue_len))]
   (merge {:id (pr-str pid) :kind "process" :role (str (:role member))
           :title (str (:role member)) :since (:since member)
-          :owner (:realm member) :available (ec.core.type/list? info)}
-         (when (ec.core.type/list? info)
+          :owner (:realm member) :available (ec.lang.types/list? info)}
+         (when (ec.lang.types/list? info)
           (into {} (map (fn [pair] [(elem pair 0) (elem pair 1)]) info))))))
 (defn query
  "Read a bounded owner projection without advancing the delivery sequence."
@@ -45,4 +45,4 @@
  ([captured requested]
   (assoc (query captured requested)
     :sequence (swap! (:sequence captured) inc)
-    :sampled-at (ec.core.time/system-time :millisecond))))
+    :sampled-at (ec.lang.time/system-time :millisecond))))

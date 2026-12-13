@@ -26,22 +26,22 @@
            (spend! depth)
            ;; Raw compiler data only. No protocol/Enumerable traversal or calls.
            (cond
-            (ec.core.type/map? value)
-             (do (when (and (maps/is_key :name value) (ec.core.type/binary? (maps/get :name value)))
+            (ec.lang.types/map? value)
+             (do (when (and (maps/is_key :name value) (ec.lang.types/binary? (maps/get :name value)))
                    (swap! reserved conj (maps/get :name value)))
                  (loop [it (maps/iterator value)]
                   (let [entry (maps/next it)]
                    (when-not (= :none entry)
-                    (names (ec.core.tuple/element-at-1 2 entry) (inc depth))
-                    (recur (ec.core.tuple/element-at-1 3 entry))))))
-            (ec.core.type/list? value)
+                    (names (ec.lang.collections.tuple/element-at-1 2 entry) (inc depth))
+                    (recur (ec.lang.collections.tuple/element-at-1 3 entry))))))
+            (ec.lang.types/list? value)
              (loop [values value]
               (when-not (= (list) values)
-               (names (ec.core.seq/first values) (inc depth)) (recur (ec.core.seq/rest values))))
-            (ec.core.type/tuple? value)
+               (names (ec.lang.collections.seq/first values) (inc depth)) (recur (ec.lang.collections.seq/rest values))))
+            (ec.lang.types/tuple? value)
              (loop [index 1]
-              (when (<= index (ec.core.tuple/size value))
-               (names (ec.core.tuple/element-at-1 index value) (inc depth)) (recur (inc index))))))
+              (when (<= index (ec.lang.collections.tuple/size value))
+               (names (ec.lang.collections.tuple/element-at-1 index value) (inc depth)) (recur (inc index))))))
           (fresh []
            (loop []
             (let [name (str "__reconcile_argument__" (swap! serial inc))]
@@ -75,7 +75,7 @@
                                (<= 1 (:arity call) 4)
                                (every? (fn [position]
                                          (or (nil? position)
-                                             (and (ec.core.type/integer? position) (<= 0 position) (< position (:arity call)))))
+                                             (and (ec.lang.types/integer? position) (<= 0 position) (< position (:arity call)))))
                                  (map #(get route %) [:class-position :argument-position :options-position :id-position]))
                                (or (not= :child-spec (:operation route)) (some? (:id-position route))))
                  (refuse :invalid-private-constructor-contract))
@@ -122,13 +122,13 @@
            (cond
             (and (= :remote (:op n)) (= :Elixir.BeamLisp.Link (:mod n)) (= :defvar (:fun n)) (= 4 (count (:args n))))
              (let [payload (nth (:args n) 2)]
-              (when-not (and (= :lit (:op payload)) (ec.core.type/list? (:val payload))) (refuse :invalid-definition-carrier))
+              (when-not (and (= :lit (:op payload)) (ec.lang.types/list? (:val payload))) (refuse :invalid-definition-carrier))
               (let [entries (mapv (fn [entry]
-                                  (when-not (and (ec.core.type/tuple? entry) (= 4 (ec.core.tuple/size entry))
+                                  (when-not (and (ec.lang.types/tuple? entry) (= 4 (ec.lang.collections.tuple/size entry))
                                                  (= :defn-clause (:op (elem entry 3))))
                                    (refuse :invalid-definition-carrier))
                                   (let [clause (elem entry 3)]
-                                   (ec.core.tuple/replace-at-1 4 entry
+                                   (ec.lang.collections.tuple/replace-at-1 4 entry
                                     (cond-> (assoc clause :body (ir/rewrite visit (:body clause)))
                                       (:guard clause) (assoc :guard (ir/rewrite visit (:guard clause))))))) (:val payload))]
                (assoc n :args (to-list (assoc (vec (:args n)) 2 (assoc payload :val (to-list entries)))))))

@@ -8,10 +8,10 @@
   (fn [] (when (compare-and-set! released false true) (ec.runtime.process/send pid message)))))
 
 (defn- await [pred]
- (let [until (+ (ec.core.time/monotonic-time :millisecond) 5000)]
+ (let [until (+ (ec.lang.time/monotonic-time :millisecond) 5000)]
   (loop []
    (cond (pred) true
-         (> (ec.core.time/monotonic-time :millisecond) until) false
+         (> (ec.lang.time/monotonic-time :millisecond) until) false
          :else (do (Process/sleep 5) (recur))))))
 
 (deftest invalid-options-refuse-before-any-transaction-effect

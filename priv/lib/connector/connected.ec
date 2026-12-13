@@ -1,7 +1,7 @@
 (ns connector.connected
   "Broker-backed connector reads. Provider code owns result validation.
    Only projected, scoped observations cross the Datom persistence boundary."
-  (:require [ec.api :as api] [datom :as d] [datom.store :as ds]
+  (:require [ec.io.api :as api] [datom :as d] [datom.store :as ds]
             [connector.observation :as obs] [connector.google.gdrive :as drive] [clojure.string :as str]))
 
 (defn session [conn service location generation ttl-ms]
@@ -20,7 +20,7 @@
     {:connection (:service c) :scope [(:location c) (:scope r)]
      :grant-generation (:generation c)}))
 
-(defn now [] (ec.core.time/system-time :millisecond))
+(defn now [] (ec.lang.time/system-time :millisecond))
 
 (defn persist! [c ctx query at complete? payload]
   (let [conn (:conn c)]

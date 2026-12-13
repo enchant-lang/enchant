@@ -9,7 +9,7 @@
 
 (defn- result [source]
  (let [compiled (x/compile-expression source "contextual-expression.bl" (options source))
-       module (ec.data.convert/string-to-atom
+       module (ec.data.codec/string-to-atom
                 (str "Elixir.ContextualExpression." (ec.runtime.system/unique-id (list :positive))))]
   (tuple (lower/eval-anf module (:node compiled)) compiled)))
 

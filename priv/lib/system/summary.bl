@@ -55,8 +55,8 @@
    A native-list stack avoids generating a set for every intermediate node."
   [root]
   (loop [pending (list root) calls #{}]
-    (if (ec.core.compare/equivalent? pending ()) calls
-      (let [node (ec.core.seq/first pending) remaining (ec.core.seq/rest pending)]
+    (if (ec.lang.compare/equivalent? pending ()) calls
+      (let [node (ec.lang.collections.seq/first pending) remaining (ec.lang.collections.seq/rest pending)]
         (if-not (ir/node? node)
           (recur remaining calls)
           (if-let [cs (ir/call-site node)]
@@ -77,13 +77,13 @@
 
 (defn- lit-tag [v]
   (cond
-    (ec.core.type/integer? v) :int
-    (ec.core.type/float? v) :float
-    (ec.core.type/binary? v) :string
+    (ec.lang.types/integer? v) :int
+    (ec.lang.types/float? v) :float
+    (ec.lang.types/binary? v) :string
     (or (= v true) (= v false)) :bool
     (nil? v) :nil
     (keyword? v) :kw
-    (ec.core.type/atom? v) :sym
+    (ec.lang.types/atom? v) :sym
     (map? v) :map
     (BeamLisp.Ns.Rt/vector? v) :vec
     :else nil))
@@ -116,7 +116,7 @@
        _ (atomics/put budget 1 100000)]
   (letfn [(join [a b] (into a b))
           (walk [n locals loops]
-           (if (or (ec.core.compare/< (atomics/sub_get budget 1 1) 0) (not (ir/node? n))) all-tags
+           (if (or (ec.lang.compare/< (atomics/sub_get budget 1 1) 0) (not (ir/node? n))) all-tags
             (cond
              (= :lit (:op n)) (let [tag (lit-tag (:val n))] (if tag #{tag} all-tags))
              (= :var (:op n)) (get locals (:name n) all-tags)
@@ -172,7 +172,7 @@
                 :else (get host-return target all-tags)))
              :else all-tags)))]
    (let [result (walk n {} {})]
-    (if (ec.core.compare/< (atomics/get budget 1) 0) all-tags result)))))
+    (if (ec.lang.compare/< (atomics/get budget 1) 0) all-tags result)))))
 
 ; ── the summary of one function ───────────────────────────────────────────
 

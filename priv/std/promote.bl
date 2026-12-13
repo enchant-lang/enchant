@@ -16,7 +16,7 @@
 ; veto. Promotion only ever moves a match idiomatic → safe.
 
 (ns promote
-  (:require [typed] [ec.code.smell] [codebase]))
+  (:require [typed] [ec.dev.source.smell] [codebase]))
 
 (def smells-with-needs
   "Idiomatic smells declaring :needs. Computed lazily via the fn below —
@@ -25,7 +25,7 @@
 
 (defn needs-smells []
   (filter (fn [s] (map? (:needs s)))
-          (ec.code.smell/all-smells)))
+          (ec.dev.source.smell/all-smells)))
 
 (defn form-data
   "A form as plain DATA (meta peeled recursively) — the shape
@@ -175,7 +175,7 @@
               data  (form-data node)
               hits  (reduce
                       (fn [acc s]
-                        (let [b (ec.code.smell/smell-match s data)]
+                        (let [b (ec.dev.source.smell/smell-match s data)]
                           (if (some? b)
                             (conj acc (assoc (check-match s b env)
                                              :line line :col col))

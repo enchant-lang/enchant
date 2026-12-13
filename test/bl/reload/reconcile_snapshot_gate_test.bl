@@ -11,7 +11,7 @@
                  :snapshot-scope :selected-versioned :reifier "typed.v2.negative/value"
                  :snapshot-slots [] :callback-constructors {}}]
   (try
-   (is (ec.runtime.invoke/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0))
+   (is (ec.lang.functions/exported? :Elixir.BeamLisp.Env :assert_native_framework_execution! 0))
    (is (= :missing-sealed-typed-recipe
          (reason #(g/with! graph (fn [] (snapshot/reify! graph proposed []))))))
    (is (= :original (g/invoke! graph "typed.v2.negative/value" [])))

@@ -5,7 +5,7 @@
 (def LOOKUP-BARRIER (atom nil))
 (defn lookup-barrier [name key revision]
  (let [state @LOOKUP-BARRIER
-       hit (ec.runtime.invoke/apply (:body state) (:fname state) (list name key revision))]
+       hit (ec.lang.functions/apply (:body state) (:fname state) (list name key revision))]
   (when (and @(:armed state) (= name (:name state)))
    (reset! (:armed state) false) (reset! (:observed state) (:hit? hit))
    (relation/register-relation! :provider/cache-name

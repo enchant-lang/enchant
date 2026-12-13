@@ -45,7 +45,7 @@
  (throw (ex-info "Closed expression refused" {:kind kind :detail detail})))
 
 (defn keyword-value [name]
- (try (ec.data.convert/string-to-existing-atom name :utf8)
+ (try (ec.data.codec/string-to-existing-atom name :utf8)
       (catch _ (refuse! :unknown-keyword name))))
 
 (defn- source-budget! [source]

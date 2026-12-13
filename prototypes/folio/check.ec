@@ -1,6 +1,6 @@
 (ns folio-check
   (:require [clojure.string :as str]
-            [ec.code.notebook :as f] [lab :as lab]
+            [enchant.notebook :as f] [lab :as lab]
             [scenario.runner.kit :as kit] [scenario.runner.nle :as nle]))
 
 (defn check [what ok]

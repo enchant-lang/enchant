@@ -17,8 +17,8 @@
    (one that declared `:vm \"shared\"`) was read back as this run's `no env.bl`."
   []
   (str "/tmp/bl-sharing-test-"
-       (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :os :getpid (list))) "-"
-       (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
+       (ec.data.bytes/from-iolist (ec.lang.functions/apply :os :getpid (list))) "-"
+       (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive])))))
 
 (defn- project
   "A fresh temp project whose env.bl is `text` (nil: no env.bl)."
@@ -74,7 +74,7 @@
 
 (deftest the-hello-field-is-the-checkout-unless-the-vm-is-shared
   (let [a (project nil) b (project nil)
-        shared-fp (ec.runtime.invoke/apply :crypto :hash (list :sha256 "warm"))]
+        shared-fp (ec.lang.functions/apply :crypto :hash (list :sha256 "warm"))]
     (is (= shared-fp (paths/hello-fingerprint a DROP true) (paths/hello-fingerprint b DROP true))
         "a shared VM checks the endpoint, not a project")
     (is (not= (paths/hello-fingerprint a DROP false) (paths/hello-fingerprint b DROP false)))

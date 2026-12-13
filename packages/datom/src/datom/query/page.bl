@@ -148,9 +148,9 @@
    optional :authorization context, with five-minute maximum lifetime."
   [query database opts inputs]
   (let [spec (descriptor query database inputs (:order-by opts))
-        limit (or (:limit opts) 50) now (ec.core.time/system-time :millisecond)
+        limit (or (:limit opts) 50) now (ec.lang.time/system-time :millisecond)
         permission-expiry (:expires-at (:authorization opts))
-        valid-expiry? (or (nil? permission-expiry) (ec.core.type/integer? permission-expiry))
+        valid-expiry? (or (nil? permission-expiry) (ec.lang.types/integer? permission-expiry))
         expiry (if valid-expiry? (min (+ now 300000) (or permission-expiry (+ now 300000))) now)
         _ (when spec
             (cache/ready! :datom.query.cursors)
@@ -162,20 +162,20 @@
                   (cache/fingerprint [(db/view-key database) query inputs (:order-by opts) (:physical spec)
                                       limit (:authorization opts) code page-code]))
         valid-token? (or (nil? (:after opts))
-                         (and (ec.core.type/binary? (:after opts)) (= 24 (ec.str/byte-size (:after opts)))))
+                         (and (ec.lang.types/binary? (:after opts)) (= 24 (ec.str/byte-size (:after opts)))))
         old (when (and (:after opts) valid-token?) (cache/lookup :datom.query.cursors (:after opts) context))
         state (:value old)
         budget (merge {:rows 4096 :seeks 4096 :bytes 8388608} (:budget opts))]
     (cond
-      (not (and (ec.core.type/integer? limit) (<= 1 limit 1000))) {:status :refused :reason :invalid-limit}
+      (not (and (ec.lang.types/integer? limit) (<= 1 limit 1000))) {:status :refused :reason :invalid-limit}
       (nil? spec) {:status :refused :reason :unsupported-plan}
       (not (store/ordered-page-capable? (db/store-of database))) {:status :refused :reason :unbounded-substrate}
       (nil? context) {:status :refused :reason :opaque-context}
       (not valid-expiry?) {:status :refused :reason :invalid-authorization}
       (<= expiry now) {:status :refused :reason :expired-authorization}
-      (not (and (ec.core.type/integer? (:rows budget)) (<= 1 (:rows budget) 100000)
-                (ec.core.type/integer? (:seeks budget)) (<= 1 (:seeks budget) 100000)
-                (ec.core.type/integer? (:bytes budget)) (<= 1 (:bytes budget) 268435456)))
+      (not (and (ec.lang.types/integer? (:rows budget)) (<= 1 (:rows budget) 100000)
+                (ec.lang.types/integer? (:seeks budget)) (<= 1 (:seeks budget) 100000)
+                (ec.lang.types/integer? (:bytes budget)) (<= 1 (:bytes budget) 268435456)))
         {:status :refused :reason :invalid-budget}
       (or (not valid-token?) (and (:after opts) (or (not (:hit? old)) (<= (:expires-at state) now))))
         {:status :refused :reason :invalid-cursor}
@@ -213,7 +213,7 @@
               reuse? (and (:hit? retained) (> (:expires-at cached) now)
                           (stable-code?))
               finish (fn [status rows position more?]
-                       (if (<= expires (ec.core.time/system-time :millisecond))
+                       (if (<= expires (ec.lang.time/system-time :millisecond))
                          {:status :refused :reason :expired-authorization}
                          (let [cursor (when more? (save-cursor context position
                                                               (if (= status :incomplete) rows []) expires))]

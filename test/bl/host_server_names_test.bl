@@ -16,7 +16,7 @@
           (tuple :source_hash (Base/encode16 (crypto/hash :sha256 (File/read! source)) (list (tuple :case :lower))))
           (tuple :load? true)))
    (is (= :native_original_start_boundary_required
-          (try (ec.runtime.invoke/apply probe :start (list named-owner nil)) :unexpected-success
+          (try (ec.lang.functions/apply probe :start (list named-owner nil)) :unexpected-success
                (catch error (:original error)))))
    (doseq [start [:start :start_link]
            kind [:local :global :via]]
@@ -25,20 +25,20 @@
                  :local (tuple :local :bl_host_otp_local)
                  :global (tuple :global key)
                  :via (tuple :via :global key))
-          pid (ec.runtime.invoke/apply :Elixir.BeamLisp.Server start (list named-owner key {:name name}))]
+          pid (ec.lang.functions/apply :Elixir.BeamLisp.Server start (list named-owner key {:name name}))]
      (swap! pids conj pid)
      (is (ec.runtime.process/process? pid))
-     (is (= key (ec.runtime.invoke/apply probe :call (list (if (= kind :local) :bl_host_otp_local name) :value))))
+     (is (= key (ec.lang.functions/apply probe :call (list (if (= kind :local) :bl_host_otp_local name) :value))))
      (is (= pid (if (= kind :local) (Process/whereis :bl_host_otp_local)
                   (global/whereis_name key))))
-     (is (try (ec.runtime.invoke/apply :Elixir.BeamLisp.Server start (list named-owner :duplicate {:name name})) false
+     (is (try (ec.lang.functions/apply :Elixir.BeamLisp.Server start (list named-owner :duplicate {:name name})) false
            (catch _ true)))
-     (ec.runtime.invoke/apply probe :stop (list pid))
+     (ec.lang.functions/apply probe :stop (list pid))
      (is (= (if (= kind :local) nil :undefined)
             (if (= kind :local) (Process/whereis :bl_host_otp_local) (global/whereis_name key))))))
    ;; Preserve rejection instead of silently starting an anonymous owner.
    (doseq [name [(tuple :local "bad") (tuple :via "bad" :key) (tuple :global :key :extra) [:global :key]]]
-    (is (try (ec.runtime.invoke/apply probe :start (list named-owner nil {:name name})) false
+    (is (try (ec.lang.functions/apply probe :start (list named-owner nil {:name name})) false
           (catch _ true))))
    (finally
     (doseq [pid @pids] (when (Process/alive? pid) (stop pid)))

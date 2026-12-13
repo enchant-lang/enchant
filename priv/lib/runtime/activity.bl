@@ -7,7 +7,7 @@
 (def ^:private ^:per-env tapes (atom {}))
 (defn- scope [] (or (Process/get :runtime.activity/scope)
                        (Process/get :bl-vm-scope) (BeamLisp.Env/env_id)))
-(defn- now [] (ec.core.time/monotonic-time :millisecond))
+(defn- now [] (ec.lang.time/monotonic-time :millisecond))
 (defn- label [s] (when (string? s) (subs s 0 (min 160 (count s)))))
 
 (defn open

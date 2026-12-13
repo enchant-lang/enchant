@@ -19,7 +19,7 @@
 (defn- attribute [bytes key]
  (let [attrs (Keyword/get (elem (elem (beam_lib/chunks bytes (list :attributes)) 1) 1) :attributes)
        value (Keyword/get attrs key)]
-  (if (and (ec.core.type/list? value) (= 1 (ec.core.seq/count value))) (first value) value)))
+  (if (and (ec.lang.types/list? value) (= 1 (ec.lang.collections.seq/count value))) (first value) value)))
 (defn- retire [beams] (doseq [beam beams] (BeamLisp.Env/retire_module! (first beam))))
 (defn- factory [unit]
  (lower/descriptor->beam (a/module :Elixir.ContextEmitFactory
@@ -41,7 +41,7 @@
     (is (= (key) (attribute bytes :bl_compiler_key)))
     (is (= (input) (attribute bytes :bl_source_hash)))
     (is (nil? (BeamLisp.Record/info module)))
-    (is (not (ec.runtime.invoke/loaded? module)))))))
+    (is (not (ec.lang.functions/loaded? module)))))))
 
 (deftest preloaded-class-replay-builds-constructors-with-zero-runtime-compilation
  (let [f (fixture) emitted (emit f) bytes (factory (:unit emitted)) record (first (first (:beams emitted)))
@@ -49,7 +49,7 @@
   (try
    (BeamLisp.Env/publish_binaries! (cons bytes (:beams emitted)) "context-class-emission")
    (erlang/trace_pattern target true (list :call_count))
-   (let [instance (ec.runtime.invoke/apply (first bytes) :run (list)) frame ((:entry instance))
+   (let [instance (ec.lang.functions/apply (first bytes) :run (list)) frame ((:entry instance))
          value (BeamLisp.Ns.Rt/invoke (elem frame 1) (list 42))]
     (is (= (Map/put {:payload 42} :__struct__ record) value))
     (is (= (tuple :call_count 0) (erlang/trace_info target :call_count)))
@@ -66,8 +66,8 @@
   (is (= :contextual_class_inventory_incomplete (reason #(emit (assoc f :unit empty)))))
   (is (= :contextual_class_publication_mismatch (reason #(emit (assoc f :unit repeated)))))
   (is (= :invalid_contextual_class_inventory (reason #(emit (assoc f :descriptors (list one one))))))
-  (is (not (ec.runtime.invoke/loaded? (:name (first (:descriptors f))))))
-  (is (not (ec.runtime.invoke/loaded? (:name (second (:descriptors f))))))))
+  (is (not (ec.lang.functions/loaded? (:name (first (:descriptors f))))))
+  (is (not (ec.lang.functions/loaded? (:name (second (:descriptors f))))))))
 
 (deftest descriptor-shaped-literal-data-does-not-become-a-class-publication
  (let [f (fixture) unit (assoc (:unit f) :steps (list) :entry (a/lit (first (:descriptors f))))

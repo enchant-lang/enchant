@@ -1,8 +1,8 @@
 (ns bench.checkpoints
  (:require [datom.store :as s] [datom.store-fjall :as fj] [datom.conn :as dc]))
-(defn micros [] (ec.core.time/monotonic-time :microsecond))
+(defn micros [] (ec.lang.time/monotonic-time :microsecond))
 (defn percentile [samples fraction]
- (let [ordered (vec (sort samples))] (nth ordered (min (dec (count ordered)) (ec.core.number/truncate (* fraction (count ordered)))))))
+ (let [ordered (vec (sort samples))] (nth ordered (min (dec (count ordered)) (ec.lang.numbers/truncate (* fraction (count ordered)))))))
 (defn summary [samples]
  {:n (count samples) :p50-us (percentile samples 0.5) :p95-us (percentile samples 0.95) :max-us (apply max samples)})
 (defn scenario [source c mode]

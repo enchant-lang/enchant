@@ -155,7 +155,7 @@
 (deftest owner-charges-the-validated-immutable-entry
   (cache/clear! NAME)
   (doseq [n (range 50)] (cache/put! NAME n 1 {:row n :data (str n)}))
-  (let [stored (filter (fn [row] (= 3 (ec.core.tuple/size row))) (ets/tab2list NAME))]
+  (let [stored (filter (fn [row] (= 3 (ec.lang.collections.tuple/size row))) (ets/tab2list NAME))]
     (is (= (:bytes (cache/stats NAME))
            (reduce (fn [n entry] (+ n (cache/footprint entry))) 0 stored)))))
 
@@ -285,7 +285,7 @@
         nest (fn [n] (loop [left n value :leaf]
                         (if (zero? left) value (recur (dec left) (tuple value)))))
         improper (ec.data.bytes/term-decode (ec.data.bytes/from-iolist (list 131 108 0 0 0 1 97 1 97 2)))]
-    (is (ec.core.compare/= expected (cache/key-data input 0)))
+    (is (ec.lang.compare/= expected (cache/key-data input 0)))
     (is (some? (cache/key-data (nest 128) 0)))
     (is (nil? (cache/key-data (nest 129) 0)))
     (is (some? (cache/footprint (nest 128))))

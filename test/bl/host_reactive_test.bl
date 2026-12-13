@@ -21,7 +21,7 @@
 
 (ns host.reactive.test)
 
-(defn- t2 [k v] (ec.core.tuple/from-list (list k v)))
+(defn- t2 [k v] (ec.lang.collections.tuple/from-list (list k v)))
 
 (defn- tmp-dir []
   (str (System/tmp_dir!) "/bl_host_reactive_" (ec.runtime.system/unique-id (list :positive))))
@@ -62,9 +62,9 @@
     (drop! reactive-shim)
     m))
 
-(defn- derive-of [mod deps thunk] (ec.runtime.invoke/apply mod :derive (list deps thunk)))
-(defn- deref-of [mod d] (ec.runtime.invoke/apply mod :deref (list d)))
-(defn- derived-of? [mod x] (ec.runtime.invoke/apply mod :derived? (list x)))
+(defn- derive-of [mod deps thunk] (ec.lang.functions/apply mod :derive (list deps thunk)))
+(defn- deref-of [mod d] (ec.lang.functions/apply mod :deref (list d)))
+(defn- derived-of? [mod x] (ec.lang.functions/apply mod :derived? (list x)))
 
 (defn- raise-class [f]
   (try (do (f) :no-raise)
@@ -77,41 +77,41 @@
     (let [dir (tmp-dir)]
       (compile-derived dir)
       ; NO SHIM: the compile's namespace shim is gone; the pinned beam answers.
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list derived-shim))))
-      (is (ec.runtime.invoke/exported? derived-mod :__struct__ 0))
-      (is (ec.runtime.invoke/exported? derived-mod :__struct__ 1))
-      (is (ec.runtime.invoke/exported? derived-mod :new 3))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list derived-shim))))
+      (is (ec.lang.functions/exported? derived-mod :__struct__ 0))
+      (is (ec.lang.functions/exported? derived-mod :__struct__ 1))
+      (is (ec.lang.functions/exported? derived-mod :new 3))
       ; __struct__/0 — the tag is the PROBE atom, and all three fields default nil.
-      (let [s0 (ec.runtime.invoke/apply derived-mod :__struct__ (list))]
-        (is (ec.core.type/map? s0))
-        (is (= 4 (ec.core.map/size s0)))
-        (is (= derived-mod (ec.core.map/lookup :__struct__ s0)))
-        (is (nil? (ec.core.map/lookup :cell s0)))
-        (is (nil? (ec.core.map/lookup :deps s0)))
-        (is (nil? (ec.core.map/lookup :thunk s0))))
+      (let [s0 (ec.lang.functions/apply derived-mod :__struct__ (list))]
+        (is (ec.lang.types/map? s0))
+        (is (= 4 (ec.lang.collections.map/size s0)))
+        (is (= derived-mod (ec.lang.collections.map/lookup :__struct__ s0)))
+        (is (nil? (ec.lang.collections.map/lookup :cell s0)))
+        (is (nil? (ec.lang.collections.map/lookup :deps s0)))
+        (is (nil? (ec.lang.collections.map/lookup :thunk s0))))
       ; __struct__/1 folds the given values over the defaults.
-      (let [s1 (ec.runtime.invoke/apply derived-mod :__struct__ (list (list (t2 :cell 9))))]
-        (is (= derived-mod (ec.core.map/lookup :__struct__ s1)))
-        (is (= 9 (ec.core.map/lookup :cell s1)))
-        (is (nil? (ec.core.map/lookup :deps s1))))
+      (let [s1 (ec.lang.functions/apply derived-mod :__struct__ (list (list (t2 :cell 9))))]
+        (is (= derived-mod (ec.lang.collections.map/lookup :__struct__ s1)))
+        (is (= 9 (ec.lang.collections.map/lookup :cell s1)))
+        (is (nil? (ec.lang.collections.map/lookup :deps s1))))
       ; new/3 returns EXACTLY __struct__/1's map — same tag, same fields — at
       ; whatever atom the file was compiled into.
-      (is (= (ec.runtime.invoke/apply derived-mod :__struct__
+      (is (= (ec.lang.functions/apply derived-mod :__struct__
                (list (list (t2 :cell 1) (t2 :deps 2) (t2 :thunk 3))))
-             (ec.runtime.invoke/apply derived-mod :new (list 1 2 3))))
-      (let [d (ec.runtime.invoke/apply derived-mod :new (list 1 2 3))]
-        (is (and (ec.core.type/map? d) (ec.core.map/has-key? :__struct__ d)))
-        (is (= derived-mod (ec.core.map/lookup :__struct__ d)))
+             (ec.lang.functions/apply derived-mod :new (list 1 2 3))))
+      (let [d (ec.lang.functions/apply derived-mod :new (list 1 2 3))]
+        (is (and (ec.lang.types/map? d) (ec.lang.collections.map/has-key? :__struct__ d)))
+        (is (= derived-mod (ec.lang.collections.map/lookup :__struct__ d)))
         ; a derived is NOT a sequence: no Enumerable impl hangs off it.
-        (is (nil? (ec.runtime.invoke/apply :Elixir.Enumerable :impl_for (list d)))))
+        (is (nil? (ec.lang.functions/apply :Elixir.Enumerable :impl_for (list d)))))
       ; __info__(:struct) is the committed Derived beam's list, datum for datum:
       ; `BeamLisp.Derived` is `defstruct [:cell, :deps, :thunk]`, and the pinned
       ; port must answer the same metadata so `Inspect.Any` renders it
       ; identically. Declaration order is the contract.
-      (let [live-info (ec.runtime.invoke/apply :Elixir.BeamLisp.Derived :__info__ (list :struct))
-            probe-info (ec.runtime.invoke/apply derived-mod :__info__ (list :struct))]
+      (let [live-info (ec.lang.functions/apply :Elixir.BeamLisp.Derived :__info__ (list :struct))
+            probe-info (ec.lang.functions/apply derived-mod :__info__ (list :struct))]
         (is (= live-info probe-info))
-        (is (= 3 (ec.core.seq/count probe-info)))
+        (is (= 3 (ec.lang.collections.seq/count probe-info)))
         (is (= {:field :cell :default nil :required false} (Enum/at probe-info 0)))
         (is (= {:field :deps :default nil :required false} (Enum/at probe-info 1)))
         (is (= {:field :thunk :default nil :required false} (Enum/at probe-info 2))))
@@ -119,9 +119,9 @@
       ; synthesized pair and introspection — never more.
       (is (= (Enum/sort (list (tuple :new 3) (tuple :__struct__ 0) (tuple :__struct__ 1)
                               (tuple :__info__ 1) (tuple :module_info 0) (tuple :module_info 1)))
-             (Enum/sort (ec.runtime.invoke/apply derived-mod :module_info (list :exports)))))
+             (Enum/sort (ec.lang.functions/apply derived-mod :module_info (list :exports)))))
       (is (= "%BeamLisp.HostDerivedProbe{cell: 1, deps: 2, thunk: 3}"
-             (Kernel/inspect (ec.runtime.invoke/apply derived-mod :new (list 1 2 3)))))
+             (Kernel/inspect (ec.lang.functions/apply derived-mod :new (list 1 2 3)))))
       (File/rm_rf! dir))))
 
 ; ── the Reactive ABI, diffed against the live module ──────────────────────
@@ -203,7 +203,7 @@
         _ (deref-of mod c)
         tasks (vec (map (fn [_] (Task/async (fn [] (deref-of mod c)))) (range 50)))
         results (map (fn [t] (Task/await t 5000)) tasks)]
-    (list (every? (fn [r] (ec.core.compare/equivalent? 1 r)) results) @runs)))
+    (list (every? (fn [r] (ec.lang.compare/equivalent? 1 r)) results) @runs)))
 
 ; RETRY: the thunk re-enters `deref` on its own derived, so the outer
 ; compare-exchange is made against a stale expectation and must re-read rather
@@ -215,7 +215,7 @@
         calls (atom 0)
         thunk (fn []
                 (swap! calls inc)
-                (if (ec.core.compare/equivalent? 1 @calls)
+                (if (ec.lang.compare/equivalent? 1 @calls)
                   (do (deref-of mod @holder) 99)
                   42))
         d (derive-of mod [] thunk)
@@ -230,20 +230,20 @@
   (testing "exact export surface, and probe answers equal the live module's"
     (let [dir (tmp-dir)]
       (compile-reactive dir)
-      (is (= :non_existing (ec.runtime.invoke/apply :code :which (list reactive-shim))))
+      (is (= :non_existing (ec.lang.functions/apply :code :which (list reactive-shim))))
       ; EXACTLY derive/2, deref/1, derived?/1 — the local `value`/`dep-value`
       ; closures are NOT exports, and a functions-only file gains no struct
       ; surface.
       (is (= (Enum/sort (list (tuple :derive 2) (tuple :deref 1) (tuple :derived? 1)
                               (tuple :module_info 0) (tuple :module_info 1)))
-             (Enum/sort (ec.runtime.invoke/apply reactive-mod :module_info (list :exports)))))
-      (is (ec.runtime.invoke/exported? reactive-mod :derive 2))
-      (is (ec.runtime.invoke/exported? reactive-mod :deref 1))
-      (is (ec.runtime.invoke/exported? reactive-mod :derived? 1))
-      (is (not (ec.runtime.invoke/exported? reactive-mod :value 1)))
-      (is (not (ec.runtime.invoke/exported? reactive-mod :dep-value 1)))
-      (is (not (ec.runtime.invoke/exported? reactive-mod :__struct__ 0)))
-      (is (not (ec.runtime.invoke/exported? reactive-mod :__info__ 1)))
+             (Enum/sort (ec.lang.functions/apply reactive-mod :module_info (list :exports)))))
+      (is (ec.lang.functions/exported? reactive-mod :derive 2))
+      (is (ec.lang.functions/exported? reactive-mod :deref 1))
+      (is (ec.lang.functions/exported? reactive-mod :derived? 1))
+      (is (not (ec.lang.functions/exported? reactive-mod :value 1)))
+      (is (not (ec.lang.functions/exported? reactive-mod :dep-value 1)))
+      (is (not (ec.lang.functions/exported? reactive-mod :__struct__ 0)))
+      (is (not (ec.lang.functions/exported? reactive-mod :__info__ 1)))
       ; PINNED ANSWERS first — the ABI itself, not merely probe == live.
       (is (= (list 102 102 (list 1 1) 104 104 (list 2 2)) (chain-obs reactive-mod)))
       (is (= (list 0 4 1) (pull-obs reactive-mod)))

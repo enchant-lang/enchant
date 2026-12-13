@@ -7,11 +7,11 @@
 ;; untouched document saves byte for byte.
 (ns org-test
   (:require [clojure.string :as str]
-            [ec.code.syntax :as sx]
-            [ec.code.org :as org]
-            [ec.code.editor :as ed]
-            [ec.code.views :as views]
-            [ec.code.lessons :as lessons]))
+            [ec.dev.source.syntax :as sx]
+            [ec.dev.source.org :as org]
+            [enchant.editor :as ed]
+            [enchant.editor.views :as views]
+            [enchant.editor.lessons :as lessons]))
 
 (def pass (atom 0))
 (def fail (atom 0))

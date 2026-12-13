@@ -24,7 +24,7 @@
 
 (deftest unknown-wire-atoms-are-not-interned
  (let [name (str "unregistered_wire_atom_" (System/system_time :nanosecond))
-       exists? #(try (ec.data.convert/string-to-existing-atom name :utf8) true (catch _ false))
+       exists? #(try (ec.data.codec/string-to-existing-atom name :utf8) true (catch _ false))
        bytes (ec.data.bytes/from-iolist (list (ec.data.bytes/from-iolist (list 131 119 (ec.str/byte-size name))) name))]
   (is (= false (exists?)))
   (is (= :data/invalid-wire (kind #(data/decode! bytes))))

@@ -212,6 +212,6 @@
         (is (contains? r :source))
         (is (contains? r :seed))
         (is (contains? r :loaded))
-        (is (ec.core.type/binary? (get (:seed r) :manifest_sha256)))))))
+        (is (ec.lang.types/binary? (get (:seed r) :manifest_sha256)))))))
 
 (run-tests)

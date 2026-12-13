@@ -113,7 +113,7 @@
   (cond
     (= kind :negate) (not x)
     (= kind :parens) x
-    (= kind :length) (cond (ec.core.type/binary? x) (ec.str/byte-size x)
+    (= kind :length) (cond (ec.lang.types/binary? x) (ec.str/byte-size x)
                            (string? x) (String/length x)
                            (vector? x) (count x)
                            :else (throw (ex-info "length on unsupported type" {:x x})))
@@ -157,7 +157,7 @@
     (= kind :add) (if (string? a) (str a b) (+ a b))
     (= kind :sub) (- a b)
     (= kind :mul) (* a b)
-    (= kind :div) (ec.core.number/quot a b)
+    (= kind :div) (ec.lang.numbers/quot a b)
     (= kind :prefix) (String/starts_with? a b)
     (= kind :suffix) (String/ends_with? a b)
     (= kind :regex) (regex-match? a b)

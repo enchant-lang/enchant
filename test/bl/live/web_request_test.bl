@@ -21,15 +21,15 @@
 ;; ── a keep-alive client (gen_tcp; the corpus has no http client dep) ──
 
 (defn- connect [port]
-  (elem (ec.runtime.invoke/apply :gen_tcp :connect
+  (elem (ec.lang.functions/apply :gen_tcp :connect
           (list (tuple 127 0 0 1) port
                 (to-list [:binary (tuple :packet :raw) (tuple :active false)]) 3000)) 1))
 
-(defn- send! [cs s] (ec.runtime.invoke/apply :gen_tcp :send (list cs s)))
+(defn- send! [cs s] (ec.lang.functions/apply :gen_tcp :send (list cs s)))
 
 (defn- recv [cs]
-  (let [r (ec.runtime.invoke/apply :gen_tcp :recv (list cs 0 3000))]
-    (if (and (ec.core.type/tuple? r) (= :ok (elem r 0))) (elem r 1) nil)))
+  (let [r (ec.lang.functions/apply :gen_tcp :recv (list cs 0 3000))]
+    (if (and (ec.lang.types/tuple? r) (= :ok (elem r 0))) (elem r 1) nil)))
 
 (defn- headers-of [head]
   (split head "\r\n"))
@@ -81,9 +81,9 @@
       (web/text conn 200 (str "echo:" body)))))
 
 (def ^:private PORT
-  (let [p (+ 23000 (rem (ec.core.time/system-time :millisecond) 3000))]
+  (let [p (+ 23000 (rem (ec.lang.time/system-time :millisecond) 3000))]
     (web/serve {:port p :ip (tuple 127 0 0 1) :log :off :plug echo-plug})
-    (ec.runtime.invoke/apply :timer :sleep (list 400))
+    (ec.lang.functions/apply :timer :sleep (list 400))
     p))
 
 (def ^:private BODY "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}")
@@ -110,7 +110,7 @@
       (let [r2 (response cs)]
         (is (= "200" (status-of r2)))
         (is (String/contains? r2 (str "echo:" BODY))))
-      (ec.runtime.invoke/apply :gen_tcp :close (list cs)))))
+      (ec.lang.functions/apply :gen_tcp :close (list cs)))))
 
 (deftest a-kept-alive-post-that-coalesces-answers-twice
   (testing "the control: one write hides the bug, so this passed even before the fix"
@@ -121,7 +121,7 @@
         (is (String/contains? r1 (str "echo:" BODY))))
       (send! cs (str (request-head BODY) BODY))
       (is (= "200" (status-of (response cs))))
-      (ec.runtime.invoke/apply :gen_tcp :close (list cs)))))
+      (ec.lang.functions/apply :gen_tcp :close (list cs)))))
 
 (deftest form-params*-threads-the-conn-too
   (testing "a urlencoded login body parses, and the socket survives the next request"
@@ -137,4 +137,4 @@
         (is (String/contains? r1 "form:ada@acme.com")))
       (send! cs (str (request-head BODY) BODY))
       (is (= "200" (status-of (response cs))))
-      (ec.runtime.invoke/apply :gen_tcp :close (list cs)))))
+      (ec.lang.functions/apply :gen_tcp :close (list cs)))))

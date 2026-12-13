@@ -97,11 +97,11 @@
      ;; Even coherent artifact membership cannot publish a false SDK claim.
      (is (refused? #(let [g (execution/prepare-captured-unit! forged)]
                      (generation/retire! g))))
-     (is (not (ec.runtime.invoke/loaded? :Elixir.ContextualSDKClaimFixture)))
+     (is (not (ec.lang.functions/loaded? :Elixir.ContextualSDKClaimFixture)))
      (is (refused? #(BeamLisp.Loader/run_prepared_artifact_unit (forge-sdk-claim unit) (list)))))
     (is (= "HELLO" (world/execute prepared [])))
     (let [pair (world/artifact prepared :Elixir.ContextualSDKPassiveFixture)]
-     (is (= false (ec.runtime.invoke/loaded? (first pair)))))
+     (is (= false (ec.lang.functions/loaded? (first pair)))))
     (is (refused? #(world/check-inputs! (assoc-in prepared [:sdk-inputs 0 :bindings] [])))))
    ;; A public SDK selection grants neither private SDK entries nor host effects.
    (let [binding (BeamLisp.AOT/sdk_function_binding! "clojure.string" "upper-case")

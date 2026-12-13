@@ -839,7 +839,7 @@ impl<'a> BcCompiler<'a> {
             let short_name = full_name
                 .strip_prefix("clojure.core/")
                 .or_else(|| full_name.strip_prefix("core/"))
-                .or_else(|| full_name.strip_prefix("ec.core/"))
+                .or_else(|| full_name.strip_prefix("ec.lang/"))
                 .unwrap_or(&full_name);
             // Local callability is a run-time property. Check the actual
             // binding before spelling-based opcode selection and fusion.
@@ -4243,10 +4243,10 @@ mod fbip_liveness_tests {
 
 /// Returns true for known eager native builtins and `ec.*` host primitives
 /// that can be safely dispatched via `Op::CallBuiltin` (never special forms,
-/// macros, or control-flow throwers like `ec.core.condition/throw` / `ec.core.condition/error`).
+/// macros, or control-flow throwers like `ec.lang.conditions/throw` / `ec.lang.conditions/error`).
 fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
     if full_name.starts_with("ec.") {
-        return !matches!(full_name, "ec.core.condition/error" | "ec.core.condition/throw" | "ec.core.condition/raise");
+        return !matches!(full_name, "ec.lang.conditions/error" | "ec.lang.conditions/throw" | "ec.lang.conditions/raise");
     }
     if full_name.starts_with("lists/")
         || full_name.starts_with("File/")

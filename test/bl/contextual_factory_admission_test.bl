@@ -2,7 +2,7 @@
  (:require [compile.world :as world] [anf :as a] [lower :as lower]))
 
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
-(defn- loaded? [module] (ec.runtime.invoke/loaded? module))
+(defn- loaded? [module] (ec.lang.functions/loaded? module))
 (defn- fixture [action]
  (let [dir (Path/join (System/tmp_dir!) (str "contextual-factory-admission-" (ec.runtime.system/unique-id (list :positive))))
        module :Elixir.ContextualFactoryAdmission]

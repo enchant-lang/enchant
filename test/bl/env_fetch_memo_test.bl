@@ -88,9 +88,9 @@
   [n f]
   (reduce (fn [a b] (if (< a b) a b))
           (map (fn [_]
-                 (let [t0 (ec.core.time/monotonic-time :microsecond)]
+                 (let [t0 (ec.lang.time/monotonic-time :microsecond)]
                    (f)
-                   (- (ec.core.time/monotonic-time :microsecond) t0)))
+                   (- (ec.lang.time/monotonic-time :microsecond) t0)))
                (range n))))
 
 (deftest a-hot-deref-of-a-large-var-stops-paying-the-ets-copy

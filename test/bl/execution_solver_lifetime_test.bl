@@ -50,9 +50,9 @@
          " *) for i in 1 2 3 4 5 6 7 8; do printf 'progress\\n'; sleep 0.02; done ;;\n"
          "esac\ndone\n")
     (fn [port]
-     (let [started (ec.core.time/monotonic-time :millisecond)
+     (let [started (ec.lang.time/monotonic-time :millisecond)
            result (BeamLisp.Z3Port/raw_command port "(chatter)")
-           elapsed (- (ec.core.time/monotonic-time :millisecond) started)]
+           elapsed (- (ec.lang.time/monotonic-time :millisecond) started)]
       (is (= false (:ok result)))
       (is (< elapsed 150) (str "frame took " elapsed "ms for a40ms budget"))
       (is (= false (BeamLisp.Z3Port/alive? port)))
@@ -109,12 +109,12 @@
   (fn []
    (with-fake-port "IFS= read -r line\nexit 0\n"
     (fn [port]
-     (let [tag (ec.runtime.process/make-ref) started (ec.core.time/monotonic-time :millisecond)]
+     (let [tag (ec.runtime.process/make-ref) started (ec.lang.time/monotonic-time :millisecond)]
       (ec.runtime.process/send (ec.runtime.process/self) [tag :unrelated])
       (let [result (BeamLisp.Z3Port/raw_command port "(close-before-ack)")]
        (is (= false (:ok result)))
        (is (= "z3 exited before acknowledgement" (:error result)))
-       (is (< (- (ec.core.time/monotonic-time :millisecond) started) 1000))
+       (is (< (- (ec.lang.time/monotonic-time :millisecond) started) 1000))
        (is (= false (BeamLisp.Z3Port/alive? port)))
        (is (receive [seen :unrelated] :when (= seen tag) true (after 0 false))))))))))
 

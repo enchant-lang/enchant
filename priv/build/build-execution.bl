@@ -40,7 +40,7 @@
               (Task/await task :infinity)
               (swap! active dissoc index)
               (if (= :error (first outcome))
-                (ec.core.condition/raise (second outcome) (nth outcome 2) (nth outcome 3))
+                (ec.lang.conditions/raise (second outcome) (nth outcome 2) (nth outcome 3))
                 (recur pending result (assoc ready index (second outcome)) next-index))))))
       (finally
         (doseq [[_ task] @active] (Task/shutdown task :brutal_kill))

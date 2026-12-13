@@ -3,7 +3,7 @@
 ;; Any regression in a required passing row fails immediately.
 
 (ns ec.compat.jolt-corpus-test
-  (:require [ec.compat.runner :as runner]))
+  (:require [ec.runtime.internal.compat.runner :as runner]))
 
 (def ^:private suite-specs
   [

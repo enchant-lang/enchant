@@ -14,7 +14,7 @@
                    "BeamLisp.Launcher.main([\"--cold\", \"test\" | System.argv()])\n")]
   (File/mkdir_p! scratch)
   (try
-   (let [[output status] (System/cmd "elixir" (ec.core.seq/append paths (list "-e" script "--" fixture))
+   (let [[output status] (System/cmd "elixir" (ec.lang.collections.seq/append paths (list "-e" script "--" fixture))
                          (list (tuple :cd scratch) (tuple :stderr_to_stdout true)
                           (tuple :env (list (tuple "BL_DAEMON" "off")
                                             (tuple "XDG_RUNTIME_DIR" scratch)

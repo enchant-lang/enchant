@@ -13,7 +13,7 @@
 (deftest two-concurrent-projects-restore-command-state
  (let [root (str (System/tmp_dir!) "/command-project-" (ec.runtime.system/unique-id (list :positive)))
        a (str root "/a") b (str root "/b") parent (ec.runtime.process/self) token (env/capture)
-       original (cli/project-value) raw (ec.runtime.invoke/apply :Elixir.System :get_env (list KEY))]
+       original (cli/project-value) raw (ec.lang.functions/apply :Elixir.System :get_env (list KEY))]
   (try
    (doseq [[path value] [[a "project-A"] [b "project-B"]]]
     (File/mkdir_p! path)
@@ -37,5 +37,5 @@
       (is (String/contains? (get-in result [1 1]) (first result)))
       (is (get result 2)) (is (get result 3)))))
    (is (= original (cli/project-value)))
-   (is (= raw (ec.runtime.invoke/apply :Elixir.System :get_env (list KEY))))
+   (is (= raw (ec.lang.functions/apply :Elixir.System :get_env (list KEY))))
    (finally (File/rm_rf! root)))))

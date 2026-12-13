@@ -1,7 +1,7 @@
 (ns continuity.native
-  (:require [clojure.string :as str] [ec.data.history :as img] [ec.data.history.owner :as owner] [ec.dev.realm.revision :as rev]
-            [ec.runtime.service :as service] [ec.concurrent.cluster.sync :as sync] [ec.display.portable :as portable]
-            [ui.parts :as p] [ui.motif.time :as time] [ui.motif.review :as review] [continuity.studio :as studio]))
+  (:require [clojure.string :as str] [ec.data.history :as img] [ec.data.history.owner :as owner] [ec.dev.live.realm.revision :as rev]
+            [ec.runtime.service :as service] [ec.runtime.cluster.sync :as sync] [ui.render.portable :as portable]
+            [ui.components :as p] [ui.patterns.activity :as time] [enchant.review :as review] [continuity.studio :as studio]))
 
 (def correct-price "(defn price [cents] cents)")
 (def faulty-price "(defn price [cents] (+ cents 1))")

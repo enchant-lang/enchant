@@ -62,16 +62,16 @@
   "Whether the bl-ANF tree `x` contains a node satisfying `pred`."
   [x pred]
   (cond
-    (ec.core.type/map? x)
+    (ec.lang.types/map? x)
       (if (pred x)
         true
-        (some (fn [kv] (anf-has? (ec.core.tuple/element-at-1 2 kv) pred)) (maps/to_list x)))
+        (some (fn [kv] (anf-has? (ec.lang.collections.tuple/element-at-1 2 kv) pred)) (maps/to_list x)))
 
-    (ec.core.type/list? x)
+    (ec.lang.types/list? x)
       (some (fn [v] (anf-has? v pred)) x)
 
-    (ec.core.type/tuple? x)
-      (some (fn [v] (anf-has? v pred)) (ec.core.tuple/to-list x))
+    (ec.lang.types/tuple? x)
+      (some (fn [v] (anf-has? v pred)) (ec.lang.collections.tuple/to-list x))
 
     :else false))
 
@@ -79,16 +79,16 @@
   "The `Loader/ensure_ready(ns)` call the compiler puts ahead of a direct
    cross-namespace call."
   [m]
-  (and (ec.core.type/map? m)
-       (ec.core.compare/equivalent? :remote (maps/get :op m nil))
-       (ec.core.compare/equivalent? :Elixir.BeamLisp.Loader (maps/get :mod m nil))
-       (ec.core.compare/equivalent? :ensure_ready (maps/get :fun m nil))))
+  (and (ec.lang.types/map? m)
+       (ec.lang.compare/equivalent? :remote (maps/get :op m nil))
+       (ec.lang.compare/equivalent? :Elixir.BeamLisp.Loader (maps/get :mod m nil))
+       (ec.lang.compare/equivalent? :ensure_ready (maps/get :fun m nil))))
 
 (defn- compile-anf
   "The bl-ANF tree for one form, compiled as if written in namespace `ns`."
   [ns source]
   (let [forms (Enum/to_list (BeamLisp.Ns.Reader/read_string source "probe"))]
-    (BeamLisp.Compiler/compile (ec.core.seq/first forms) (BeamLisp.Compiler/new_env ns))))
+    (BeamLisp.Compiler/compile (ec.lang.collections.seq/first forms) (BeamLisp.Compiler/new_env ns))))
 
 (defn- counter-body
   "A provider body whose `init-count` def appends one byte to `path` every time
@@ -127,7 +127,7 @@
               (is (not (BeamLisp.Env/loaded_ns? prov))
                   "an aliased require alone does not initialize its provider")
               (is (not (BeamLisp.Env/bound? prov "init-count")))
-              (is (ec.core.compare/equivalent? 0 (String/length (File/read! count)))
+              (is (ec.lang.compare/equivalent? 0 (String/length (File/read! count)))
                   "the provider's top-level forms never ran")))
           (finally (File/rm_rf! dir)))))))
 
@@ -152,7 +152,7 @@
               (is (BeamLisp.Env/loaded_ns? prov))
               (is (= 42 (BeamLisp/eval (str "(" caller "/use-it)")))
                   "later uses are ordinary calls")
-              (is (ec.core.compare/equivalent? 1 (String/length (File/read! count)))
+              (is (ec.lang.compare/equivalent? 1 (String/length (File/read! count)))
                   "the provider's init ran exactly once across two uses")))
           (finally (File/rm_rf! dir)))))))
 
@@ -226,8 +226,8 @@
               (write-mod! dir plain "" "(def ^:per-env scratch 1)\n(defn plain [] 1)")
               (BeamLisp.Loader/ensure_loaded plain)
               (let [r (BeamLisp.Env/peek plain "scratch")]
-                (is (= :ok (ec.core.tuple/element-at-1 1 r)))
-                (is (not (ec.core.type/integer? (ec.core.tuple/element-at-1 2 r)))
+                (is (= :ok (ec.lang.collections.tuple/element-at-1 1 r)))
+                (is (not (ec.lang.types/integer? (ec.lang.collections.tuple/element-at-1 2 r)))
                     "peek returns the descriptor, not a materialized value"))))
           (finally (File/rm_rf! dir)))))))
 
@@ -283,7 +283,7 @@
               (BeamLisp.Loader/ensure_loaded caller)
               (is (BeamLisp.Env/loaded_ns? prov)
                   "a bare (effect-only) require loads now")
-              (is (ec.core.compare/equivalent? 1 (String/length (File/read! count))))))
+              (is (ec.lang.compare/equivalent? 1 (String/length (File/read! count))))))
           (finally (File/rm_rf! dir)))))))
 
 (deftest refer-all-keeps-its-ns-time-snapshot
@@ -378,7 +378,7 @@
               (is (BeamLisp.Env/loaded_ns? prov))
               (is (= :ok (BeamLisp.Loader/ensure_ready prov))
                   "a second guard call is a no-op")
-              (is (ec.core.compare/equivalent? 1 (String/length (File/read! count)))
+              (is (ec.lang.compare/equivalent? 1 (String/length (File/read! count)))
                   "init ran exactly once")))
           (finally (File/rm_rf! dir)))))))
 

@@ -12,7 +12,7 @@
 ; never replaces, deodorant's built-ins.
 
 (ns system.ir-smells
-  (:require [ec.code.smell :as deo]))
+  (:require [ec.dev.source.smell :as deo]))
 
 ; :ann access — the substrate owns get/put, so a raw (get (:ann n) k) or a
 ; (get-in n [:ann k]) should say (system.ir/ann-get n k). Confined to a keyword

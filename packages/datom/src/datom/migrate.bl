@@ -475,11 +475,11 @@
   ([conn migration batch-fn] (step! conn migration batch-fn {}))
   ([conn migration batch-fn opts]
    (validate-spec! migration)
-   (let [requested (ec.core.time/monotonic-time :microsecond)
+   (let [requested (ec.lang.time/monotonic-time :microsecond)
          measured (atom {})
          result (datom.conn/serialized! conn
     (fn []
-     (let [entered (ec.core.time/monotonic-time :microsecond)]
+     (let [entered (ec.lang.time/monotonic-time :microsecond)]
       (reset! measured {:writer-wait-us (- entered requested)})
       (try
      (let [db (datom.conn/db conn) identity (identity-status db migration)]
@@ -494,9 +494,9 @@
               ;; authorization would shift tempids: policy would approve entity
               ;; A and the real commit could write entity B in the same turn.
               _ (reserve! conn migration)
-              selected-at (ec.core.time/monotonic-time :microsecond)
+              selected-at (ec.lang.time/monotonic-time :microsecond)
               [tx-data more?] (batch-fn (datom.conn/db conn))
-              _ (swap! measured assoc :selection-us (- (ec.core.time/monotonic-time :microsecond) selected-at)
+              _ (swap! measured assoc :selection-us (- (ec.lang.time/monotonic-time :microsecond) selected-at)
                                       :selected-tx-forms (count tx-data))
               speculative (when (seq tx-data) (datom.conn/with conn tx-data))]
          (when (and more?
@@ -513,7 +513,7 @@
              {:id (:migration/id migration) :status :progress :tx (:tx report)}
              (apply! conn migration (dissoc opts :expected-basis)))))))))
        (finally (swap! measured assoc :writer-occupancy-us
-                   (- (ec.core.time/monotonic-time :microsecond) entered)))))))]
+                   (- (ec.lang.time/monotonic-time :microsecond) entered)))))))]
     (assoc result :metrics @measured))))
 
 (defn apply-batched!
@@ -532,7 +532,7 @@
  [db migration]
  (BeamLisp.CompilerData/check_first_order! migration
    {:max-nodes 65536 :max-depth 64 :max-bytes 1048576})
- (when-not (and (ec.core.type/map? migration)
+ (when-not (and (ec.lang.types/map? migration)
                 (= #{:migration/id :migration/digest :migration/grows} (set (keys migration)))
                 (keyword? (:migration/id migration)) (string? (:migration/digest migration))
                 (Regex/match? #"^[a-f0-9]{64}$" (:migration/digest migration))

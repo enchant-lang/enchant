@@ -34,7 +34,7 @@
  (is (refused? #(guard/validate-http! (list))))
  (is (refused? #(guard/validate-http! (list 1 2 3))))
  (is (refused? #(guard/validate-http! (list 1 2 3 4 5 6))))
- (is (refused? #(guard/validate-http! (ec.core.seq/append (list "url") :improper))))
+ (is (refused? #(guard/validate-http! (ec.lang.collections.seq/append (list "url") :improper))))
  (is (refused? #(guard/validate-http! (list (to-list (range 32769))))))
  ;; One binary object repeated twice must still spend its byte quota twice.
  (let [chunk (binary/copy "x" 35000000)]

@@ -23,17 +23,17 @@
 
 (defn- calls [pattern]
  (let [count (elem (erlang/trace_info pattern :call_count) 1)]
-  (if (ec.core.type/integer? count) count 0)))
+  (if (ec.lang.types/integer? count) count 0)))
 
 (deftest first-load-of-the-cli-namespaces
  (let [preloaded? (BeamLisp.Env/loaded_ns? "bl.cli")
        bootstrap (ets/lookup :beam_lisp_vars :bl_sdk_native_bootstrap)
-       boot-us (when-not (= bootstrap (list)) (:elapsed-us (elem (ec.core.seq/first bootstrap) 1)))]
+       boot-us (when-not (= bootstrap (list)) (:elapsed-us (elem (ec.lang.collections.seq/first bootstrap) 1)))]
   (try
    (Enum/each compile-patterns (fn [p] (erlang/trace_pattern p true (list :local :call_count))))
-   (let [t (ec.core.time/monotonic-time :millisecond)]
+   (let [t (ec.lang.time/monotonic-time :millisecond)]
     (BeamLisp.Loader/ensure_loaded "bl.cli")
-    (let [ms (- (ec.core.time/monotonic-time :millisecond) t)
+    (let [ms (- (ec.lang.time/monotonic-time :millisecond) t)
           descriptor (calls (nth compile-patterns 0))
           sdk-source (calls (nth compile-patterns 1))
           receipts (calls (nth compile-patterns 2))]

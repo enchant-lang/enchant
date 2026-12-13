@@ -80,10 +80,10 @@
     (is (= 1 (:version (ev/status @p))))
     (reset! grant (g/with! fresh #(BeamLisp.Env/begin_owner_transition! @p)))
     (doseq [callback (mapv #(get candidate %) [:handler :accept? :check-state :migrate-state :upcast])]
-     (is (= :external (elem (ec.runtime.invoke/function-info callback :type) 1)))
-     (let [mfa (tuple (elem (ec.runtime.invoke/function-info callback :module) 1)
-                      (elem (ec.runtime.invoke/function-info callback :name) 1)
-                      (elem (ec.runtime.invoke/function-info callback :arity) 1))]
+     (is (= :external (elem (ec.lang.functions/function-info callback :type) 1)))
+     (let [mfa (tuple (elem (ec.lang.functions/function-info callback :module) 1)
+                      (elem (ec.lang.functions/function-info callback :name) 1)
+                      (elem (ec.lang.functions/function-info callback :arity) 1))]
       (is (= 1 (erlang/trace_pattern mfa true (list :call_count))))
       (swap! tracked conj mfa)))
     (let [raw (outcome #(call-probe historical))

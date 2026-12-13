@@ -3,7 +3,7 @@
 (defn entries-for [e ns]
  (filter (fn [row]
    (let [k (elem row 0)]
-    (and (tuple? k) (= 5 (ec.core.tuple/size k)) (= e (elem k 0))
+    (and (tuple? k) (= 5 (ec.lang.collections.tuple/size k)) (= e (elem k 0))
          (= :ns_definition (elem k 1)) (= ns (elem k 2)))))
    (ets/tab2list :beam_lisp_vars)))
 (deftest incremental-entries-preserve-parent-shadowing-nil-values-and-counts

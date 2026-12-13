@@ -17,8 +17,8 @@
                    (str "bl-source-less-control-" (System/unique_integer (list :positive))))
        file (Path/join directory "control.bl")
        module :Elixir.BeamLisp.SourceLessNamespaceControl
-       original-aot (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5))
-       original-loader (ec.runtime.invoke/apply :Elixir.BeamLisp.Loader :module_info (list :md5))
+       original-aot (ec.lang.functions/apply :Elixir.BeamLisp.AOT :module_info (list :md5))
+       original-loader (ec.lang.functions/apply :Elixir.BeamLisp.Loader :module_info (list :md5))
        ordinary (str "inmemory.control" (System/unique_integer (list :positive)))
        unclaimed (str ordinary ".unclaimed") unclaimed-module (BeamLisp.Emit/module_for unclaimed)
        environment (BeamLisp.Env/fork)
@@ -46,8 +46,8 @@
         classification
         (String/replace route "(BeamLisp.AOT/sdk_namespace_classification ns)" "(sdk_namespace_classification ns)")
         "(defn route [n] (source_less_namespace_route n))\n")
-       classify (fn [n] (ec.runtime.invoke/apply module :sdk_namespace_classification (list n)))
-       selected-route (fn [n] (ec.runtime.invoke/apply module :route (list n)))]
+       classify (fn [n] (ec.lang.functions/apply module :sdk_namespace_classification (list n)))
+       selected-route (fn [n] (ec.lang.functions/apply module :route (list n)))]
   (try
    (File/mkdir_p! directory) (File/write! file source)
    (BeamLisp.Env/with_env environment
@@ -97,8 +97,8 @@
      (Process/delete :source_less_control_mode)
      (is (= :source (selected-route ordinary)))
      (is (= 42 (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! ordinary "double") (list 21))))
-     (is (= original-aot (ec.runtime.invoke/apply :Elixir.BeamLisp.AOT :module_info (list :md5))))
-     (is (= original-loader (ec.runtime.invoke/apply :Elixir.BeamLisp.Loader :module_info (list :md5))))))
+     (is (= original-aot (ec.lang.functions/apply :Elixir.BeamLisp.AOT :module_info (list :md5))))
+     (is (= original-loader (ec.lang.functions/apply :Elixir.BeamLisp.Loader :module_info (list :md5))))))
    (finally
     (Process/delete :source_less_control_mode) (Process/delete :source_less_control_reads)
     (Process/delete :source_less_initializer)

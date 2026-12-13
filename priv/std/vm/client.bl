@@ -38,7 +38,7 @@
         (cond
           (contains? r :ok)
           (let [listener (:ok r)]
-            (ec.runtime.invoke/apply :persistent_term :put (list PT-STOP false))
+            (ec.lang.functions/apply :persistent_term :put (list PT-STOP false))
             (finish-session listener)
             :ok)
           ;; lost the race to another starter: that one IS the daemon, which is
@@ -56,14 +56,14 @@
    (do
     ;; Idle expiry or a concurrent accepted request may leave real custody.
     ;; Keep the foreground owner/listener and wait for an explicit stop retry.
-    (ec.runtime.invoke/apply :persistent_term :put (list PT-STOP false))
+    (ec.lang.functions/apply :persistent_term :put (list PT-STOP false))
     (recur))
    :ok)))
 
 (defn- wait-for-stop []
-  (if (ec.runtime.invoke/apply :persistent_term :get (list PT-STOP false))
+  (if (ec.lang.functions/apply :persistent_term :get (list PT-STOP false))
     :ok
-    (do (ec.runtime.invoke/apply :timer :sleep (list 200)) (wait-for-stop))))
+    (do (ec.lang.functions/apply :timer :sleep (list 200)) (wait-for-stop))))
 
 ;; ── the client side (status / stop / probe) ─────────────────────────────────
 
@@ -108,7 +108,7 @@
             (if (not (contains? c :ok))
               {:error (:error c)}
               (let [sock (:ok c)]
-                (gen_tcp/send sock (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+                (gen_tcp/send sock (ec.lang.functions/apply :ec.data.bytes :term-encode
                                      (list (tuple :bl 1 :hello {:tree (paths/hello-fingerprint root (:build em) (:shared em)) :token token
                                                                 :build (:build em)}))))
                 (let [f (recv-frame sock)]
@@ -148,7 +148,7 @@
    a frame receipt without a code is incomplete and cannot report success."
   [op ended]
   (cond
-    (= :exit (:ok ended)) (if (ec.core.type/integer? (:code ended)) (:code ended) 1)
+    (= :exit (:ok ended)) (if (ec.lang.types/integer? (:code ended)) (:code ended) 1)
     (and (= op :stop) (= :closed (:error ended))) 0
     :else 1))
 
@@ -157,8 +157,8 @@
         c (connect-hello root)]
     (if (contains? c :ok)
       (let [sock (:ok c)
-            id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-        (gen_tcp/send sock (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+            id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+        (gen_tcp/send sock (ec.lang.functions/apply :ec.data.bytes :term-encode
                              (list (tuple :bl 1 :control id op))))
         (let [ended (drain-to-exit sock id)
               code (outcome op ended)]
@@ -186,7 +186,7 @@
   [pid]
   (cond
     (not (File/dir? "/proc/self")) true
-    (not (ec.core.type/binary? pid)) true
+    (not (ec.lang.types/binary? pid)) true
     :else (not (File/dir? (str "/proc/" pid)))))
 
 (defn- retired?
@@ -208,11 +208,11 @@
    pending\" instead of starting a fresh one (batch 22, a checkout-root VM on
    most stop → run cycles)."
   [root pid limit-ms]
-  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) limit-ms)]
+  (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) limit-ms)]
     (loop []
       (cond
         (retired? root pid) :retired
-        (> (ec.core.time/monotonic-time :millisecond) deadline) :timeout
+        (> (ec.lang.time/monotonic-time :millisecond) deadline) :timeout
         :else (do (Process/sleep STOP-POLL-MS) (recur))))))
 
 (defn- stop-own
@@ -224,8 +224,8 @@
       c
       (let [sock (:ok c)
             pid (get (:ready c) :pid)
-            id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-        (gen_tcp/send sock (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+            id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+        (gen_tcp/send sock (ec.lang.functions/apply :ec.data.bytes :term-encode
                              (list (tuple :bl 1 :control id :stop))))
         (let [ended (drain-to-exit sock id)
               code (outcome :stop ended)]
@@ -252,7 +252,7 @@
         r (if shared
             (control root (tuple :close (ec.data.bytes/from-iolist (ec.data.bytes/to-list root))) nil)
             (stop-own root))]
-    (if (ec.core.type/integer? r) r
+    (if (ec.lang.types/integer? r) r
       (do (println (str "bl realm: not running for " root)) 1))))
 
 (defn- stdout-of
@@ -261,8 +261,8 @@
   [conn op]
   (if (contains? conn :ok)
     (let [sock (:ok conn)
-          id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-      (gen_tcp/send sock (ec.runtime.invoke/apply :ec.data.bytes :term-encode (list (tuple :bl 1 :control id op))))
+          id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+      (gen_tcp/send sock (ec.lang.functions/apply :ec.data.bytes :term-encode (list (tuple :bl 1 :control id op))))
       (let [text (loop [acc ""]
                    (let [f (recv-frame sock)]
                      (if (not (contains? f :ok))
@@ -270,7 +270,7 @@
                        (let [frame (:ok f) tag (elem frame 2)]
                          (cond
                            (and (= tag :stdout) (= (elem frame 3) id))
-                           (recur (str acc (ec.runtime.invoke/apply :unicode :characters_to_binary (list (elem frame 5)))))
+                           (recur (str acc (ec.lang.functions/apply :unicode :characters_to_binary (list (elem frame 5)))))
                            (and (= tag :exit) (= (elem frame 3) id))
                             (when (= 0 (elem frame 4)) acc)
                            :else (recur acc))))))]
@@ -296,7 +296,7 @@
       nil
       (vec (map (fn [line]
                   (let [[pid role age] (String/split line " ")]
-                    {:pid pid :role (keyword role) :age-s (ec.data.convert/parse-integer age)}))
+                    {:pid pid :role (keyword role) :age-s (ec.data.codec/parse-integer age)}))
                 (filter (fn [l] (not= "" l)) (String/split text "\n")))))))
 
 (defn show
@@ -348,8 +348,8 @@
   (let [c (connect-hello (resolve-root root) build)]
     (if (contains? c :ok)
       (let [sock (:ok c)
-            id (ec.runtime.invoke/apply :crypto :strong_rand_bytes (list 16))]
-        (gen_tcp/send sock (ec.runtime.invoke/apply :ec.data.bytes :term-encode
+            id (ec.lang.functions/apply :crypto :strong_rand_bytes (list 16))]
+        (gen_tcp/send sock (ec.lang.functions/apply :ec.data.bytes :term-encode
                              (list (tuple :bl 1 :control id :stop))))
         (gen_tcp/close sock)
         {:ok :asked})

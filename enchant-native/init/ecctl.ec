@@ -11,7 +11,7 @@
 ;;   ecctl vm <ls|run|fork|kill|keep|templates|build-template|journal>   (ecvm control plane)
 (ns ecinit.ctl
   (:require [clojure.string :as str]
-            [ec.surface.targets :as tui]
+            [ui.render.engine.surface.targets :as tui]
             [ecinit.nix :as nix]
             [ecinit.compile :as comp]
             [ecinit.vm :as vm]))

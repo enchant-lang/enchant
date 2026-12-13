@@ -325,8 +325,8 @@
     ; produces a conforming value.
     (= t :db.type/time)
       (and (map? v)
-           (ec.core.type/integer? (get v :from))
-           (ec.core.type/integer? (get v :to))
+           (ec.lang.types/integer? (get v :from))
+           (ec.lang.types/integer? (get v :to))
            (<= (get v :from) (get v :to))
            (keyword? (get v :resolution))
            (datom.value-codec/typed-record-admitted? v t))
@@ -355,9 +355,9 @@
     ; produces a conforming value.
     (= t :db.type/vector)
       (and (map? v)
-           (ec.core.type/integer? (get v :dim))
+           (ec.lang.types/integer? (get v :dim))
            (> (get v :dim) 0)
-           (ec.core.type/binary? (get v :body))
+           (ec.lang.types/binary? (get v :body))
            (= (ec.str/byte-size (get v :body)) (* 4 (get v :dim)))
            (datom.value-codec/typed-record-admitted? v t))
 
@@ -368,13 +368,13 @@
     ; Checked structurally: schema is a leaf below the file namespace.
     (= t :db.type/file)
       (and (map? v)
-           (ec.core.type/binary? (get v :sha))
+           (ec.lang.types/binary? (get v :sha))
            (= 32 (ec.str/byte-size (get v :sha)))
-           (ec.core.type/integer? (get v :size))
+           (ec.lang.types/integer? (get v :size))
            (>= (get v :size) 0)
            (or (nil? (get v :media-type)) (string? (get v :media-type)))
            (or (nil? (get v :body))
-               (and (ec.core.type/binary? (get v :body))
+               (and (ec.lang.types/binary? (get v :body))
                     (= (ec.str/byte-size (get v :body)) (get v :size))))
            (datom.value-codec/typed-record-admitted? v t))
 

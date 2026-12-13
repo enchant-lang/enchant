@@ -16,10 +16,10 @@
    defaults true."
   [opts f]
   (let [{:keys [ms kill?]} (norm-opts opts)
-        _ (when (or (not (ec.core.type/integer? ms)) (< ms 0)
+        _ (when (or (not (ec.lang.types/integer? ms)) (< ms 0)
                     (not (contains? #{true false} kill?)))
             (throw (ex-info "fence: invalid deadline or kill option" {:kind :invalid-config})))
-        start (ec.core.time/monotonic-time :millisecond)
+        start (ec.lang.time/monotonic-time :millisecond)
         reply (ec.runtime.process/create-alias)
         [pid ref]
           (spawn-monitor
@@ -49,7 +49,7 @@
     (diag/emit! :proc.fence/completed
       (merge {:proc.fence/outcome (cond (contains? outcome :ok) :returned
                                        (contains? outcome :crash) :crashed :else :timed-out)
-              :proc.fence/duration-ms (- (ec.core.time/monotonic-time :millisecond) start)
+              :proc.fence/duration-ms (- (ec.lang.time/monotonic-time :millisecond) start)
               :proc.fence/kill-requested? (and kill? (contains? outcome :timeout))}
              (when (contains? outcome :crash) (diag/safe-error (:crash outcome)))))
     outcome))

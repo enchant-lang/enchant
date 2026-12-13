@@ -9,8 +9,8 @@
  (when-not (= (tuple :unix :linux) (os/type)) (refuse :auth/unsupported-peer-transport))
  (let [result (try (inet/getopts socket (list (tuple :raw 1 17 12))) (catch _ nil))
        row (when (and (tuple? result) (= :ok (elem result 0))) (first (elem result 1)))
-       bytes (when (and (tuple? row) (= 4 (ec.core.tuple/size row))) (elem row 3))]
-  (when-not (and (ec.core.type/binary? bytes) (= 12 (ec.str/byte-size bytes)))
+       bytes (when (and (tuple? row) (= 4 (ec.lang.collections.tuple/size row))) (elem row 3))]
+  (when-not (and (ec.lang.types/binary? bytes) (= 12 (ec.str/byte-size bytes)))
    (refuse :auth/kernel-peer-unavailable))
   (let [read32 (fn [offset] (binary/decode_unsigned (binary/part bytes offset 4) (ec.runtime.system/info :endian)))
         pid (read32 0) uid (read32 4) gid (read32 8)]

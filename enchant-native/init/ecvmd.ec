@@ -28,10 +28,10 @@
 (def page (ec.io.fs/read (str here "/ecvm/fleet.html")))
 
 (defn json [x] {:status 200 :headers {"content-type" "application/json" "cache-control" "no-store"}
-                :resp-body (ec.data.json/encode x)})
+                :resp-body (ec.data.codec.json/encode x)})
 
 (defn body-of [conn]
-  (try (ec.data.json/decode (or (:body conn) "{}")) (catch e {})))
+  (try (ec.data.codec.json/decode (or (:body conn) "{}")) (catch e {})))
 
 (defn enqueue! [cmd] (swap! fleet/inbox conj cmd) (json {:ok true}))
 

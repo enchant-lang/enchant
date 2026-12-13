@@ -5,7 +5,7 @@
 (defn packet [rows] {:formal/data-graph 1 :profile graph/profile :root (dec (count rows)) :nodes rows})
 (defn raw-float [bits]
  (BeamLisp.Env/decode_data_term!
-  (ec.data.bytes/from-iolist (to-list (concat [131 70] (mapv #(ec.core.number/bit-and 255 (ec.core.number/shift-right bits (* 8 %))) (reverse (range 8))))))
+  (ec.data.bytes/from-iolist (to-list (concat [131 70] (mapv #(ec.lang.numbers/bit-and 255 (ec.lang.numbers/shift-right bits (* 8 %))) (reverse (range 8))))))
   (list :safe)))
 (defn exact? [a b] (= (identity/bytes a) (identity/bytes b)))
 (def negative-zero (raw-float 9223372036854775808))
@@ -137,5 +137,5 @@
  (is (= "formal.data-graph: closed versioned graph required"
         (refusal-reason #(graph/check! (assoc (packet [["keyword" (String/duplicate "x" 1048576)]]) :extra nil)))))
  (let [g (graph/encode 0) forged (maps/put (tuple :meta :root {:hidden true}) (:root g) g)]
-  (is (= 5 (ec.core.map/size forged)))
+  (is (= 5 (ec.lang.collections.map/size forged)))
   (is (refused? #(graph/check! forged)))))

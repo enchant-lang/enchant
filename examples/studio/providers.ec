@@ -1,6 +1,6 @@
 ;; Build a native source bundle from trusted sibling checkouts. Only read
 ;; library definitions here. An opened document never enters the compiler.
-(ns studio.providers (:require [ec.code.syntax :as sx] [clojure.string :as str]))
+(ns studio.providers (:require [ec.dev.source.syntax :as sx] [clojure.string :as str]))
 (def out ".local/studio")
 (def needed #{"bsize" "bpart" "leading-ws-re" "trailing-ws-re" "leading-ws-bytes"
               "trailing-ws-bytes" "split-unescaped-pipes" "span-pipe-row"

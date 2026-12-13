@@ -17,23 +17,23 @@
  ;; Error data is untrusted too. Never call Exception.message/Inspect or a
  ;; protocol on a thrown value, and never return arbitrary host ex-data.
  [error fallback]
- (let [raw (ex-data error) info (if (ec.core.type/map? raw) raw {})
+ (let [raw (ex-data error) info (if (ec.lang.types/map? raw) raw {})
        kind (maps/get :kind info nil) detail (maps/get :detail info nil)
-       message (when (ec.core.type/map? error) (maps/get :message error nil))
-       tag (when (ec.core.type/map? error) (maps/get :__struct__ error nil))]
-  {:kind (if (and (ec.core.type/atom? kind) (not (ec.core.compare/equivalent? nil kind))) kind fallback)
+       message (when (ec.lang.types/map? error) (maps/get :message error nil))
+       tag (when (ec.lang.types/map? error) (maps/get :__struct__ error nil))]
+  {:kind (if (and (ec.lang.types/atom? kind) (not (ec.lang.compare/equivalent? nil kind))) kind fallback)
    :detail (cond
-             (ec.core.type/binary? detail) (String/slice detail 0 1024)
-             (or (ec.core.type/atom? detail) (and (ec.core.type/number? detail) (<= (ec.data.bytes/encoded-size detail) 1024)))
-              (if (ec.core.compare/equivalent? nil detail)
-               (if (ec.core.type/binary? message) (String/slice message 0 1024)
-                {:exception (if (ec.core.type/atom? tag) tag :unknown)}) detail)
+             (ec.lang.types/binary? detail) (String/slice detail 0 1024)
+             (or (ec.lang.types/atom? detail) (and (ec.lang.types/number? detail) (<= (ec.data.bytes/encoded-size detail) 1024)))
+              (if (ec.lang.compare/equivalent? nil detail)
+               (if (ec.lang.types/binary? message) (String/slice message 0 1024)
+                {:exception (if (ec.lang.types/atom? tag) tag :unknown)}) detail)
              :else :opaque-error-detail)}))
 
-(defn- truthy? [value] (and (not (ec.core.compare/equivalent? nil value)) (not (ec.core.compare/equivalent? false value))))
+(defn- truthy? [value] (and (not (ec.lang.compare/equivalent? nil value)) (not (ec.lang.compare/equivalent? false value))))
 
 (defn- options! [options]
- (when-not (and (ec.core.type/map? options) (not (ec.core.map/has-key? :__struct__ options)))
+ (when-not (and (ec.lang.types/map? options) (not (ec.lang.collections.map/has-key? :__struct__ options)))
   (fail! :invalid-policy nil))
  (let [policy (merge DEFAULTS options) operations (get policy :operations {})]
   (when-not (and (map? operations)
@@ -80,13 +80,13 @@
             (or (get (worker-get :named) [kind name])
                 (let [value (cap kind {:name name})] (worker-update! :named assoc [kind name] value) value)))
           (descriptor [value]
-            (when (and (ec.core.type/tuple? value) (= 2 (ec.core.tuple/size value))
-                       (ec.core.compare/equivalent? :closed-expression (elem value 0)) (ec.runtime.process/ref? (elem value 1)))
+            (when (and (ec.lang.types/tuple? value) (= 2 (ec.lang.collections.tuple/size value))
+                       (ec.lang.compare/equivalent? :closed-expression (elem value 0)) (ec.runtime.process/ref? (elem value 1)))
              (or (get (worker-get :capabilities) (elem value 1)) (fail! :foreign-capability nil))))
           (first-order! [value]
             (data/check! value {:max-nodes (:max-data-nodes policy) :max-bytes (:max-data-bytes policy)}))
           (map-key! [key]
-            (when (ec.core.compare/equivalent? :__struct__ key) (fail! :foreign-struct nil)) key)
+            (when (ec.lang.compare/equivalent? :__struct__ key) (fail! :foreign-struct nil)) key)
           (emit! [text]
             (when (> (+ (ec.str/byte-size (worker-get :output)) (ec.str/byte-size text)) (:max-output-bytes policy))
              (fail! :output-limit nil))
@@ -97,13 +97,13 @@
              (cond
               (and d (= :sequence (:kind d))) value
               d (fail! :expected-sequence (:kind d))
-              (ec.core.compare/equivalent? nil value) nil
-              (ec.core.type/list? value)
-               (when-not (ec.core.compare/equivalent? (list) value)
-                (sequence-cap (fn [] [(ec.core.seq/first value) (ec.core.seq/rest value)])))
+              (ec.lang.compare/equivalent? nil value) nil
+              (ec.lang.types/list? value)
+               (when-not (ec.lang.compare/equivalent? (list) value)
+                (sequence-cap (fn [] [(ec.lang.collections.seq/first value) (ec.lang.collections.seq/rest value)])))
               (vector? value) (sequence-of (BeamLisp.Vector/to_list value))
               (set? value) (sequence-of (BeamLisp.Set/to_list value))
-              (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value)))
+              (and (ec.lang.types/map? value) (not (ec.lang.collections.map/has-key? :__struct__ value)))
                (sequence-of (mapv (fn [[k v]] [k v]) value))
               (string? value) (sequence-of (String/codepoints value))
               :else (fail! :expected-sequence nil))))
@@ -130,8 +130,8 @@
              (cond
               (vector? value) (mapv #(export % (inc depth)) value)
               (set? value) (BeamLisp.Set/new (to-list (mapv #(export % (inc depth)) (BeamLisp.Set/to_list value))))
-              (ec.core.type/list? value) (to-list (mapv #(export % (inc depth)) value))
-              (and (ec.core.type/map? value) (not (ec.core.map/has-key? :__struct__ value)))
+              (ec.lang.types/list? value) (to-list (mapv #(export % (inc depth)) value))
+              (and (ec.lang.types/map? value) (not (ec.lang.collections.map/has-key? :__struct__ value)))
                (into {} (map (fn [[k v]] [(map-key! (export k (inc depth))) (export v (inc depth))]) value))
               :else value)))
           (printed [value readable?]
@@ -166,18 +166,18 @@
               :host
                (let [name (:name d) entry (get (:operations policy) name)
                      f (if (map? entry) (:fn entry) entry)
-                     read? (and (map? entry) (ec.core.compare/equivalent? :read (:effect entry)))
+                     read? (and (map? entry) (ec.lang.compare/equivalent? :read (:effect entry)))
                      data-arguments (mapv #(first-order! (export % 0)) arguments)
                      previous @operation-state]
                 ;; A safe intermediate write result is not a delivered cell
                 ;; result. Preserve the last unknown operation through a later
                 ;; read/pure tail failure or lost final reply; never auto-replay.
-                (when (or (not read?) (nil? previous) (ec.core.compare/equivalent? :read (:effect previous)))
+                (when (or (not read?) (nil? previous) (ec.lang.compare/equivalent? :read (:effect previous)))
                  (reset! operation-state {:operation name :effect (if read? :read :unknown) :status :submitted}))
                 (let [result (query-functions/with-only #(apply f data-arguments))]
                  (first-order! result)
                  (if read?
-                  (when (ec.core.compare/equivalent? :read (:effect @operation-state)) (reset! operation-state nil))
+                  (when (ec.lang.compare/equivalent? :read (:effect @operation-state)) (reset! operation-state nil))
                   (reset! operation-state {:operation name :effect :unknown :status :result-verified}))
                  result))
               :closure
@@ -252,7 +252,7 @@
           (match-shape [result]
             (cond (nil? result) nil (= 1 (count result)) (first result) :else (vec result)))
           (number! [value]
-            (when-not (and (ec.core.type/number? value) (<= (ec.data.bytes/encoded-size value) 1024))
+            (when-not (and (ec.lang.types/number? value) (<= (ec.data.bytes/encoded-size value) 1024))
              (fail! :numeric-limit nil)) value)
           (arity! [arguments choices]
             (when-not (contains? choices (count arguments)) (fail! :arity nil)))
@@ -269,28 +269,28 @@
                  (contains? #{"s" "d"} directive)
                   (do (when (empty? args) (fail! :arity :format))
                       (let [text (if (= "s" directive) (printed (first args) false)
-                                   (do (when-not (ec.core.type/integer? (first args)) (fail! :format :integer-required))
-                                       (ec.data.convert/format-integer (first args))))]
+                                   (do (when-not (ec.lang.types/integer? (first args)) (fail! :format :integer-required))
+                                       (ec.data.codec/format-integer (first args))))]
                        (recur (drop 2 chars) (rest args) (str result text))))
                  :else (fail! :unsupported-format directive)))))))
           (primitive [name args]
             (step!)
             (let [a (first args) b (second args) c (nth args 2 nil)]
              (case name
-              "+" (reduce (fn [x y] (number! (ec.core.number/+ (number! x) (number! y)))) 0 args)
-              "*" (reduce (fn [x y] (number! (ec.core.number/* (number! x) (number! y)))) 1 args)
+              "+" (reduce (fn [x y] (number! (ec.lang.numbers/+ (number! x) (number! y)))) 0 args)
+              "*" (reduce (fn [x y] (number! (ec.lang.numbers/* (number! x) (number! y)))) 1 args)
               "-" (do (when (empty? args) (fail! :arity name))
-                       (if (= 1 (count args)) (number! (ec.core.number/- (number! a)))
-                        (reduce (fn [x y] (number! (ec.core.number/- (number! x) (number! y)))) a (rest args))))
+                       (if (= 1 (count args)) (number! (ec.lang.numbers/- (number! a)))
+                        (reduce (fn [x y] (number! (ec.lang.numbers/- (number! x) (number! y)))) a (rest args))))
               "/" (do (when (empty? args) (fail! :arity name))
-                       (reduce (fn [x y] (number! (ec.core.number// (number! x) (number! y))))
+                       (reduce (fn [x y] (number! (ec.lang.numbers// (number! x) (number! y))))
                                (if (= 1 (count args)) 1 a) (if (= 1 (count args)) args (rest args))))
-              "inc" (do (arity! args #{1}) (number! (ec.core.number/+ (number! a) 1)))
-              "dec" (do (arity! args #{1}) (number! (ec.core.number/- (number! a) 1)))
-              "quot" (do (arity! args #{2}) (ec.core.number/quot (number! a) (number! b)))
-              "rem" (do (arity! args #{2}) (ec.core.number/rem (number! a) (number! b)))
+              "inc" (do (arity! args #{1}) (number! (ec.lang.numbers/+ (number! a) 1)))
+              "dec" (do (arity! args #{1}) (number! (ec.lang.numbers/- (number! a) 1)))
+              "quot" (do (arity! args #{2}) (ec.lang.numbers/quot (number! a) (number! b)))
+              "rem" (do (arity! args #{2}) (ec.lang.numbers/rem (number! a) (number! b)))
               "mod" (do (arity! args #{2}) (mod (number! a) (number! b)))
-              "abs" (do (arity! args #{1}) (ec.core.number/abs (number! a)))
+              "abs" (do (arity! args #{1}) (ec.lang.numbers/abs (number! a)))
               "min" (reduce min args) "max" (reduce max args)
               "=" (every? #(= (first-order! (export a 0)) (first-order! (export % 0))) (rest args))
               "not=" (not (primitive "=" args))
@@ -299,11 +299,11 @@
               ">" (every? (fn [[x y]] (> x y)) (partition 2 1 args))
               ">=" (every? (fn [[x y]] (>= x y)) (partition 2 1 args))
               "not" (not (truthy? a)) "boolean" (truthy? a)
-              "nil?" (ec.core.compare/equivalent? nil a) "some?" (not (ec.core.compare/equivalent? nil a))
-              "true?" (ec.core.compare/equivalent? true a) "false?" (ec.core.compare/equivalent? false a)
-              "number?" (ec.core.type/number? a) "int?" (ec.core.type/integer? a) "string?" (ec.core.type/binary? a)
+              "nil?" (ec.lang.compare/equivalent? nil a) "some?" (not (ec.lang.compare/equivalent? nil a))
+              "true?" (ec.lang.compare/equivalent? true a) "false?" (ec.lang.compare/equivalent? false a)
+              "number?" (ec.lang.types/number? a) "int?" (ec.lang.types/integer? a) "string?" (ec.lang.types/binary? a)
               "keyword?" (keyword? a) "symbol?" (symbol? a) "vector?" (vector? a)
-              "map?" (map? a) "list?" (ec.core.type/list? a)
+              "map?" (map? a) "list?" (ec.lang.types/list? a)
               "coll?" (boolean (or (= :sequence (:kind (descriptor a))) (coll? a)))
               "fn?" (contains? #{:primitive :host :closure :composed} (:kind (descriptor a)))
               "identity" a
@@ -365,7 +365,7 @@
                                             (if (truthy? (invoke a [(first next)])) (recur (second next)) false) true))
               "apply" (do (when (< (count args) 2) (fail! :arity name))
                           (invoke a (into (vec (butlast (rest args))) (realize (last args)))))
-              "str" (apply str (mapv #(if (ec.core.compare/equivalent? nil %) "" (printed % false)) args))
+              "str" (apply str (mapv #(if (ec.lang.compare/equivalent? nil %) "" (printed % false)) args))
               "format" (do (when (empty? args) (fail! :arity name)) (format-text a (rest args)))
               "pr-str" (join " " (mapv #(printed % true) args))
               "println" (emit! (str (join " " (mapv #(printed % false) args)) "\n"))

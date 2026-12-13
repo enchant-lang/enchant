@@ -3,12 +3,12 @@
 (defn job-handler [] finish-job)
 (defn accepts [m]
  (and (vector? m) (= 3 (count m)) (= :order (first m))
-      (ec.core.type/binary? (nth m 1)) (ec.core.type/integer? (nth m 2)) (> (nth m 2) 0)))
+      (ec.lang.types/binary? (nth m 1)) (ec.lang.types/integer? (nth m 2)) (> (nth m 2) 0)))
 (defn check-state [s]
- (and (ec.core.type/map? s) (maps/get :store s nil)
-      (ec.core.type/integer? (maps/get :orders s nil)) (ec.core.type/integer? (maps/get :cents s nil))
+ (and (ec.lang.types/map? s) (maps/get :store s nil)
+      (ec.lang.types/integer? (maps/get :orders s nil)) (ec.lang.types/integer? (maps/get :cents s nil))
       (>= (maps/get :cents s nil) 0)))
-(defn check-reply [r] (ec.core.type/integer? r))
+(defn check-reply [r] (ec.lang.types/integer? r))
 (defn handler [m s]
  (let [t (receipts/record! (maps/get :store s nil) (nth m 1) (nth m 2))]
   {:reply (:orders t) :state (maps/put :orders (:orders t) (maps/put :cents (:cents t) s))}))

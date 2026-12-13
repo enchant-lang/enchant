@@ -58,7 +58,7 @@
 ; ── 4. the purity claim, proven file-wide ─────────────────────────────
 ; pure-forward CLAIMS ^:pure but calls erlang/send → :process.
 ; effects/check-purity-claims over this file must REJECT the claim.
-(def own-src (second (ec.core.tuple/to-list
+(def own-src (second (ec.lang.collections.tuple/to-list
                         (File/read "examples/typing/06_live_demo.bl"))))
 (def liars (effects/check-purity-claims own-src))
 (doall (map (fn [w] (println (str "  ✗ " (:name w)

@@ -22,14 +22,14 @@
                  (<= 1 (ec.str/byte-size path) 107) (not (String/contains? path (ec.data.bytes/from-iolist (list 0))))
                  (string? (:application o)) (<= 1 (ec.str/byte-size (:application o)) 128)
                  (BeamLisp.Ns.Rt/invocable? (:resolve-uid o) 1) (BeamLisp.Ns.Rt/invocable? (:handler o) 1)
-                 (ec.core.type/integer? (:concurrency o)) (<= 1 (:concurrency o) 64)
-                 (ec.core.type/integer? (:request-ms o)) (<= 1 (:request-ms o) 60000)
-                 (ec.core.type/integer? (:max-frame-bytes o)) (<= 128 (:max-frame-bytes o) 1048576)
+                 (ec.lang.types/integer? (:concurrency o)) (<= 1 (:concurrency o) 64)
+                 (ec.lang.types/integer? (:request-ms o)) (<= 1 (:request-ms o) 60000)
+                 (ec.lang.types/integer? (:max-frame-bytes o)) (<= 128 (:max-frame-bytes o) 1048576)
                  (contains? #{384 432} (:socket-mode o)))
    (refuse :rpc/invalid-options))
   (let [parent (File/stat! (Path/dirname path))]
    (when-not (and (= :directory (:type parent)) (= (:uid parent) (:uid (File/stat! "/proc/self")))
-                  (= 0 (ec.core.number/bit-and (:mode parent) 18)))
+                  (= 0 (ec.lang.numbers/bit-and (:mode parent) 18)))
     (refuse :rpc/unsafe-endpoint-directory))) o))
 (defn- envelope [value] {:protocol protocol :value value})
 (defn- error-envelope [category] {:protocol protocol :error category})
@@ -80,7 +80,7 @@
   (try
    (let [existing (stamp path)]
     (when existing
-     (when-not (and (= 49152 (ec.core.number/bit-and (:mode existing) 61440))
+     (when-not (and (= 49152 (ec.lang.numbers/bit-and (:mode existing) 61440))
                      (= (:uid existing) (:uid (File/stat! "/proc/self")))
                      (= :dead (net/probe path))) (refuse :rpc/endpoint-unverified))
      (File/rm! path))
@@ -153,8 +153,8 @@
   (admission/check!)
   (let [timeout (:timeout-ms options 3000) maximum (:max-frame-bytes options 65536)]
    (when-not (and (map? options) (every? #{:timeout-ms :max-frame-bytes} (keys options))
-                  (ec.core.type/integer? timeout) (<= 1 timeout 60000)
-                  (ec.core.type/integer? maximum) (<= 128 maximum 1048576)
+                  (ec.lang.types/integer? timeout) (<= 1 timeout 60000)
+                  (ec.lang.types/integer? maximum) (<= 128 maximum 1048576)
                   (string? path) (= path (Path/expand path)) (<= 1 (ec.str/byte-size path) 107))
     (refuse :rpc/invalid-options))
   (let [now (System/monotonic_time :millisecond)

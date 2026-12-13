@@ -9,7 +9,7 @@
                  ["vector-nodes" [1 2] {:max-nodes 3}] ["map-nodes" {:x 1} {:max-nodes 2}]
                  ["set-nodes" #{1} {:max-nodes 3}] ["nested-depth" (list (list (list 1))) {:max-depth 2}]
                  ["invalid-limits" 1 {:max-nodes 0}] ["native-tuple" (tuple :x 1) {}]
-                 ["improper-list" (ec.core.seq/append (list 1) :tail) {}] ["opaque-function" (fn [] 1) {}]
+                 ["improper-list" (ec.lang.collections.seq/append (list 1) :tail) {}] ["opaque-function" (fn [] 1) {}]
                  ["foreign-struct" (maps/put :__struct__ :foreign {}) {}]
                  ["symbol-metadata" (with-meta 'x {:owner "test"}) {}]
                  ["metadata-nodes" (with-meta 'x {:owner "test"}) {:max-nodes 2}]]

@@ -3,8 +3,8 @@
             [omega.document-source :as doc] [omega.org-heading-model :as h]
             [dossier.registry :as kit] [dossier.attrs :as attrs]
             [studio.spanned :as tm] [harness.doc :as harness]
-            [ec.code.notebook :as book] [ec.code.workspace :as work]
-            [ec.code.transaction] [ec.code.syntax :as sx] [ec.code.ops :as ops] [ec.code.history :as hist]))
+            [enchant.notebook :as book] [enchant.workspace :as work]
+            [ec.dev.source.transaction] [ec.dev.source.syntax :as sx] [ec.dev.source.ops :as ops] [ec.dev.source.history :as hist]))
 
 (def catalogue (kit/catalogue-entries))
 
@@ -90,7 +90,7 @@
   (let [path (:path s) src (:src s)]
     (when-not (and path (= (:saved s) (ec.io.fs/read path)))
       (throw "Disk changed. Copy your draft before reopening."))
-    (ec.code.transaction/commit-tx! (ec.code.transaction/stage-write (ec.code.transaction/begin-tx "Save document") path src {:existed true :content (:saved s)}))
+    (ec.dev.source.transaction/commit-tx! (ec.dev.source.transaction/stage-write (ec.dev.source.transaction/begin-tx "Save document") path src {:existed true :content (:saved s)}))
     (let [history (hist/mark-live (:hist s) src :save [])]
       (when (= path ".local/studio/practice.ec.org")
         (ec.io.fs/write ".local/studio/practice-saved" (str (count (:records history)) " " (hist/digest src))))

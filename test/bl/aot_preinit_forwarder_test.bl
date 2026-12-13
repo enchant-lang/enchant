@@ -8,7 +8,7 @@
        seed (BeamLisp.AOT/seed_artifact_metadata! core "Elixir.BeamLisp.Ns.Core.beam"
               (get-in manifest ["modules" "Elixir.BeamLisp.Ns.Core.beam"]))]
   (is (not (nil? seed)))
-  (is (not= (:md5 seed) (ec.runtime.invoke/apply core :module_info (list :md5))))
+  (is (not= (:md5 seed) (ec.lang.functions/apply core :module_info (list :md5))))
   (is (= true (BeamLisp.Env/sdk_forwarder_current? core (:forwarder-routes seed))))
   (is (= true (BeamLisp.AOT/sdk_preinit_floor_ready?)))
   (is (= 42 (BeamLisp.Compiler/eval_string

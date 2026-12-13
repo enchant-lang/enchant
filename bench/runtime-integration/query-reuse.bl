@@ -20,10 +20,10 @@
    (doseq [variant [:baseline :candidate :candidate :baseline :candidate :baseline :baseline :candidate]]
     (profile/reset! watch)
     (let [action (if (= variant :baseline) baseline candidate)
-          start (ec.core.time/monotonic-time :microsecond) before (reductions)]
+          start (ec.lang.time/monotonic-time :microsecond) before (reductions)]
      (doseq [_ (range 10)] (action))
      (println "RUNTIME-BENCH" (pr-str {:area :negative-query-reuse :variant variant
-        :operations 10 :entities 1000 :elapsed-us (- (ec.core.time/monotonic-time :microsecond) start)
+        :operations 10 :entities 1000 :elapsed-us (- (ec.lang.time/monotonic-time :microsecond) start)
         :reductions (- (reductions) before) :store (profile/counters watch)}))))
    (assert (= (baseline) (candidate)))
    (d/transact! c [[:db/retract 1 :item/blocked true]])

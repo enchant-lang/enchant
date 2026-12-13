@@ -57,7 +57,7 @@
 (defn- global-edge [state node]
  (let [value (value-of node)
        edge [(:ns node) (:name node) (:lookup node)]]
-  (if (ec.core.type/fn? value)
+  (if (ec.lang.types/fn? value)
    (let [home (function-home node value)]
     (when (nil? home) (refuse :unknown-function-provider))
     (add-definition (put-evidence state :bindings edge {:function home}) (first home) (second home)))
@@ -69,20 +69,20 @@
      (when (nil? identity) (refuse :opaque-global-value))
      (put-evidence state :bindings edge {:value identity}))))))
 (defn- remote-edge [state mod fun]
- (when (or (not (ec.core.type/atom? mod)) (not (ec.core.type/atom? fun))) (refuse :dynamic-remote))
+ (when (or (not (ec.lang.types/atom? mod)) (not (ec.lang.types/atom? fun))) (refuse :dynamic-remote))
  (let [home (first (filter (fn [ns] (= mod (BeamLisp.Emit/module_for ns)))
                           [(:walking-ns state) "core" "sugar"]))
-       bl? (or (ec.runtime.invoke/exported? mod :__bl_ns_defs__ 0)
-               (String/starts_with? (ec.data.convert/atom-to-string mod :utf8) "Elixir.BeamLisp.Ns."))
+       bl? (or (ec.lang.functions/exported? mod :__bl_ns_defs__ 0)
+               (String/starts_with? (ec.data.codec/atom-to-string mod :utf8) "Elixir.BeamLisp.Ns."))
        identity (if home [:definition home]
                   (if (= :erlang mod)
                   [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)]
-                  [:beam (ec.runtime.invoke/apply mod :module_info (list :md5))]))
+                  [:beam (ec.lang.functions/apply mod :module_info (list :md5))]))
        state (put-evidence state :remotes [mod fun] identity)]
   ;; Local calls lower to remote shim calls, not global nodes. Include their
   ;; actual helper clauses; a shim MD5 alone cannot close those body edges.
   (when (and bl? (nil? home)) (refuse :unknown-remote-provider))
-  (if home (add-definition state home (ec.data.convert/atom-to-string fun :utf8)) state)))
+  (if home (add-definition state home (ec.data.codec/atom-to-string fun :utf8)) state)))
 (defn- walk [state node]
  (when (or (not (ir/node? node)) (not (contains? OPS (:op node)))) (refuse :unknown-ir))
  (let [state (update state :nodes inc)
@@ -132,9 +132,9 @@
  (case (first identity)
    :definition (let [ns (second identity)]
                  (and (= mod (BeamLisp.Emit/module_for ns))
-                      (some? (publication/snapshot ns (ec.data.convert/atom-to-string fun :utf8)))))
+                      (some? (publication/snapshot ns (ec.data.codec/atom-to-string fun :utf8)))))
    :otp (= identity [:otp (ec.runtime.system/info :otp_release) (ec.runtime.system/info :version)])
-   :beam (= identity [:beam (ec.runtime.invoke/apply mod :module_info (list :md5))])
+   :beam (= identity [:beam (ec.lang.functions/apply mod :module_info (list :md5))])
    false))
 (defn valid?
  "Revalidate retained actual dependencies without walking their IR again.

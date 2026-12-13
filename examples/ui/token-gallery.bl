@@ -16,8 +16,8 @@
 ; Built from loom/token + loom/box + loom/ui — the scale shows itself.
 
 (ns example.ui.token-gallery
-  (:require [ui.token :as t]
-            [ui.box :as b]
+  (:require [ui.design.tokens :as t]
+            [ui.layout :as b]
             [ui.controls :as ui]
             [live.hiccup :as h]
             [web]))

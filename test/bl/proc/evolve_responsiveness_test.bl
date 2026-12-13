@@ -6,7 +6,7 @@
  ;; for the actual queue barrier; client calls still use their original 5s.
  (loop [deadline (+ (System/monotonic_time :millisecond) 120000)]
   (if (some (fn [message]
-              (and (tuple? message) (= 3 (ec.core.tuple/size message))
+              (and (tuple? message) (= 3 (ec.lang.collections.tuple/size message))
                    (= :"$gen_call" (elem message 0)) (= operation (first (elem message 2)))))
             (elem (Process/info owner :messages) 1)) true
    (if (< (System/monotonic_time :millisecond) deadline)
@@ -22,7 +22,7 @@
  (f/with-owner "reply-responsive-prepare" [:old-request :new-request]
   (fn [[_ fresh] owner]
    (let [parent (ec.runtime.process/self) children (atom [])]
-    (ec.runtime.invoke/apply :sys :suspend (list owner))
+    (ec.lang.functions/apply :sys :suspend (list owner))
     (try
      (let [publisher (spawn-monitor #(ec.runtime.process/send parent [:prepared
                         (g/with! fresh (fn [] (ev/prepare-upgrade! owner 1 (f/spec fresh 2))))]))]
@@ -33,7 +33,7 @@
        ;; Real public calls are queued in order while the owner is paused.
        ;; request! retains its production default five-second deadline.
        (is (queued? owner :proc.evolve/request))
-       (ec.runtime.invoke/apply :sys :resume (list owner))
+       (ec.lang.functions/apply :sys :resume (list owner))
        (is (= true (receive [:old-reply reply] reply (after 6500 :missing))))
        (is (normal-child? (second client)))
        (let [prepared (receive [:prepared result] result (after 35000 nil))]
@@ -50,7 +50,7 @@
           (do (is (= :stale-preparation (:kind result)))
               (is (= 1 (ev/request! owner 1 :read)))))))))
      (finally
-      (try (ec.runtime.invoke/apply :sys :resume (list owner)) (catch _ nil))
+      (try (ec.lang.functions/apply :sys :resume (list owner)) (catch _ nil))
       (doseq [child @children] (finish-child! child))))))))
 (deftest committed-publication-keeps-fifo-old-replies-within-the-original-request-deadline
  (f/with-owner "reply-responsive-commit" [:old-request :new-request]
@@ -58,7 +58,7 @@
    (let [prepared (g/with! fresh #(ev/prepare-upgrade! owner 1 (f/spec fresh 2)))
          parent (ec.runtime.process/self) children (atom [])]
     (is (= :prepared (:status prepared)))
-    (ec.runtime.invoke/apply :sys :suspend (list owner))
+    (ec.lang.functions/apply :sys :suspend (list owner))
     (try
      (let [publisher (spawn-monitor #(ec.runtime.process/send parent [:committed
                         (g/with! fresh (fn [] (ev/commit-upgrade! owner (:ticket prepared))))]))]
@@ -67,7 +67,7 @@
       (let [client (spawn-monitor #(ec.runtime.process/send parent [:old-reply (ev/request! owner 1 :write)]))]
        (swap! children conj client)
        (is (queued? owner :proc.evolve/request))
-       (ec.runtime.invoke/apply :sys :resume (list owner))
+       (ec.lang.functions/apply :sys :resume (list owner))
        (is (= true (receive [:old-reply reply] reply (after 6500 :missing))))
        (is (normal-child? (second client)))
        (let [result (receive [:committed value] value (after 35000 nil))]
@@ -78,5 +78,5 @@
         (is (= {:value 1} (ev/request! owner 2 {:operation :read})))
         (is (= 1 (ev/request! owner 1 :read))))))
      (finally
-      (try (ec.runtime.invoke/apply :sys :resume (list owner)) (catch _ nil))
+      (try (ec.lang.functions/apply :sys :resume (list owner)) (catch _ nil))
       (doseq [child @children] (finish-child! child))))))))

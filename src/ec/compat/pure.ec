@@ -1,8 +1,8 @@
 ;; Lean WASI/Zellij compatibility shim for Enchant Native Core.
 ;; Provides only the pure-functional stdlib & host adapters needed by
-;; core.bl + ui.tone + ui.paint + ui.look + ui.part + ui.palette + ui.zellij-bar.
+;; core.bl + ui.design.color.tone + ui.design.color + ui.design.styles + ui.catalog + ui.palette + ui.zellij-bar.
 
-(ns ^:native ec.core)
+(ns ^:native ec.lang)
 
 (defn seq-map [f xs] (map f xs))
 (defn seq-filter [f xs] (filter f xs))
@@ -77,8 +77,8 @@
   ([k default] (let [v (ec.sys/env k)] (if (nil? v) default v))))
 
 (ns bl.json)
-(defn encode [v] (ec.data.json/encode v))
-(defn decode [s] (ec.data.json/decode s))
+(defn encode [v] (ec.data.codec.json/encode v))
+(defn decode [s] (ec.data.codec.json/decode s))
 
 (ns persistent_term)
 (def ^:private store (atom {}))
@@ -93,11 +93,11 @@
   true)
 
 ;; Native operations available before project imports.
-(ns ec.core.number)
+(ns ec.lang.numbers)
 (defn round [x] (ec.math/round x))
 (defn truncate [x] (ec.math/trunc x))
 
-(ns ec.data.convert)
+(ns ec.data.codec)
 (defn parse-integer
   ([s] (ec.str/parse-int-raw s 10))
   ([s base] (ec.str/parse-int-raw s base)))
@@ -119,7 +119,7 @@
 (ns Env)
 (defn current_ns [] (ec.env/current-ns))
 
-(ns ec.core)
+(ns ec.lang)
 
 (ns BeamLisp.LazySeq)
 (defn share_callback [f] f)
@@ -161,7 +161,7 @@
   ([s pat] (ec.str/split s pat))
   ([s pat _opts] (ec.str/split s pat)))
 
-(ns ec.core)
+(ns ec.lang)
 (defn sorted-map? [_] false)
 (defn sorted-set? [_] false)
 
@@ -171,8 +171,8 @@
 (defn fields_of [x] (if (map? x) (vec (remove #(= % :__type) (keys x))) []))
 (defn info [x] (when (record? x) {:type (:__type x) :fields (fields_of x)}))
 
-(ns ec.core)
-(ns ec.core)
+(ns ec.lang)
+(ns ec.lang)
 (defn compare [a b]
   (cond
     (= a b) 0
@@ -233,9 +233,9 @@
     (list 'let steps g)))
 
 
-(ns ec.core)
+(ns ec.lang)
 
-(ns ec.core)
+(ns ec.lang)
 (defn disj
   ([s] s)
   ([s k] (if (nil? s) nil (set (remove #(= % k) s))))

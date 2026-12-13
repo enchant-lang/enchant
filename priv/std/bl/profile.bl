@@ -35,7 +35,7 @@
    `Elixir.BeamLisp.Ns[.Body|.Init].A.B` is namespace `a.b`; any other
    `Elixir.BeamLisp.X` is runtime module `X`; anything else is itself."
   [mod]
-  (let [s (ec.data.convert/atom-to-string mod)
+  (let [s (ec.data.codec/atom-to-string mod)
         parts (String/split s ".")]
     (cond
       (and (>= (count parts) 4) (= ["Elixir" "BeamLisp" "Ns"] (vec (take 3 parts))))
@@ -50,7 +50,7 @@
   "A BEAM function name → the Beam Lisp name it belongs to.
    `-work-row/3-anonymous-2-` → `work-row`; `render` → `render`."
   [fname]
-  (let [s (if (ec.core.type/atom? fname) (ec.data.convert/atom-to-string fname) (str fname))
+  (let [s (if (ec.lang.types/atom? fname) (ec.data.codec/atom-to-string fname) (str fname))
         m (Regex/run (Regex/compile! "^-(.+?)/\\d+-(?:anonymous|fun|lc|lbc)-") s)]
     (if m (second m) s)))
 
@@ -60,8 +60,8 @@
   [rows]
   (->> rows
        (reduce (fn [acc [mfa calls us]]
-                 (let [m (demangle-module (ec.core.tuple/element-at-1 1 mfa))
-                       k [(:ns m) (demangle-fn (ec.core.tuple/element-at-1 2 mfa))]
+                 (let [m (demangle-module (ec.lang.collections.tuple/element-at-1 1 mfa))
+                       k [(:ns m) (demangle-fn (ec.lang.collections.tuple/element-at-1 2 mfa))]
                        prev (get acc k {:ns (first k) :fn (second k) :calls 0 :us 0 :runtime? (:runtime? m)})]
                    (assoc acc k (assoc prev :calls (+ (:calls prev) calls) :us (+ (:us prev) us)))))
                {})
@@ -71,8 +71,8 @@
 
 (defn- tools-loaded? []
   (or (Code/ensure_loaded? :tprof)
-      (let [dirs (Path/wildcard (str (ec.data.bytes/from-iolist (ec.runtime.invoke/apply :code :root_dir (list))) "/lib/tools-*/ebin"))]
-        (doseq [d dirs] (ec.runtime.invoke/apply :code :add_patha (list (ec.data.bytes/to-list d))))
+      (let [dirs (Path/wildcard (str (ec.data.bytes/from-iolist (ec.lang.functions/apply :code :root_dir (list))) "/lib/tools-*/ebin"))]
+        (doseq [d dirs] (ec.lang.functions/apply :code :add_patha (list (ec.data.bytes/to-list d))))
         (Code/ensure_loaded? :tprof))))
 
 (defn call-time
@@ -84,27 +84,27 @@
   ([f] (call-time f {}))
   ([f opts]
   (if-not (tools-loaded?)
-    (let [t0 (ec.core.time/monotonic-time :microsecond) v (f)]
-      {:value v :total-us (- (ec.core.time/monotonic-time :microsecond) t0) :profiled? false :rows []})
+    (let [t0 (ec.lang.time/monotonic-time :microsecond) v (f)]
+      {:value v :total-us (- (ec.lang.time/monotonic-time :microsecond) t0) :profiled? false :rows []})
     (do
-      (ec.runtime.invoke/apply :tprof :start (list {:type :call_time}))
+      (ec.lang.functions/apply :tprof :start (list {:type :call_time}))
       (try
-        (ec.runtime.invoke/apply :tprof :enable_trace (list (if (:all? opts) :all (list (ec.runtime.process/self)))))
-        (ec.runtime.invoke/apply :tprof :set_pattern (list :_ :_ :_))
-        (let [t0 (ec.core.time/monotonic-time :microsecond)
-              v (try (f) (finally (ec.runtime.invoke/apply :tprof :disable_trace (list (if (:all? opts) :all (list (ec.runtime.process/self)))))))
-              total (- (ec.core.time/monotonic-time :microsecond) t0)
-              sample (ec.runtime.invoke/apply :tprof :collect (list))
-              inspected (ec.runtime.invoke/apply :tprof :inspect (list sample :total :measurement))
-              raw (ec.core.tuple/element-at-1 3 (ec.runtime.invoke/apply :maps :get (list :all inspected)))
+        (ec.lang.functions/apply :tprof :enable_trace (list (if (:all? opts) :all (list (ec.runtime.process/self)))))
+        (ec.lang.functions/apply :tprof :set_pattern (list :_ :_ :_))
+        (let [t0 (ec.lang.time/monotonic-time :microsecond)
+              v (try (f) (finally (ec.lang.functions/apply :tprof :disable_trace (list (if (:all? opts) :all (list (ec.runtime.process/self)))))))
+              total (- (ec.lang.time/monotonic-time :microsecond) t0)
+              sample (ec.lang.functions/apply :tprof :collect (list))
+              inspected (ec.lang.functions/apply :tprof :inspect (list sample :total :measurement))
+              raw (ec.lang.collections.tuple/element-at-1 3 (ec.lang.functions/apply :maps :get (list :all inspected)))
               ;; a tprof row is {Module, {Fun, Arity}, Calls, Measurement, …}
-              rows (mapv (fn [r] (let [l (ec.core.tuple/to-list r)
+              rows (mapv (fn [r] (let [l (ec.lang.collections.tuple/to-list r)
                                        fa (nth l 1)]
-                                   [(tuple (nth l 0) (ec.core.tuple/element-at-1 1 fa) (ec.core.tuple/element-at-1 2 fa))
+                                   [(tuple (nth l 0) (ec.lang.collections.tuple/element-at-1 1 fa) (ec.lang.collections.tuple/element-at-1 2 fa))
                                     (nth l 2) (nth l 3)]))
                          raw)]
           {:value v :total-us total :profiled? true :rows (aggregate rows)})
-        (finally (ec.runtime.invoke/apply :tprof :stop (list))))))))
+        (finally (ec.lang.functions/apply :tprof :stop (list))))))))
 
 (defn print!
   "Print the top `n` rows (default 30) of a `call-time` result."

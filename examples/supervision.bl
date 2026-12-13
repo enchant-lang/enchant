@@ -16,7 +16,7 @@
 
 ; which_children returns Erlang 4-tuples: {id, pid, type, modules}.
 (defn child-pid [s]
-  (ec.core.tuple/element-at-1 2 (ec.core.seq/first (Supervisor/which_children s))))
+  (ec.lang.collections.tuple/element-at-1 2 (ec.lang.collections.seq/first (Supervisor/which_children s))))
 
 (def before (child-pid sup))
 (println (str "child running: " (pr-str before)))

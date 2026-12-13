@@ -14,7 +14,7 @@
    (let [lease (BeamLisp.Env/retain_exact_binaries! beams "exact-members")]
     (try
      (is (BeamLisp.Env/code_lease_active? lease))
-     (is (= 42 (ec.runtime.invoke/apply factory :run (list))))
+     (is (= 42 (ec.lang.functions/apply factory :run (list))))
      (is (not (BeamLisp.Env/retire_module! factory)))
      (is (not (BeamLisp.Env/retire_module! module)))
      (is (nil? (BeamLisp.Record/info module)))
@@ -31,8 +31,8 @@
    (BeamLisp.Env/publish_binaries! (list before) "existing-member")
    (is (= (tuple :compiled_module_identity_conflict conflict)
           (reason #(BeamLisp.Env/retain_exact_binaries! (list (beam fresh 42) changed) "conflicting-members"))))
-   (is (not (ec.runtime.invoke/loaded? fresh)))
-   (is (= 9 (ec.runtime.invoke/apply conflict :run (list))))
+   (is (not (ec.lang.functions/loaded? fresh)))
+   (is (= 9 (ec.lang.functions/apply conflict :run (list))))
    (finally (retire [fresh conflict])))))
 
 (deftest the-entire-input-shape-and-module-identities-are-checked-before-publication
@@ -43,8 +43,8 @@
           (reason #(BeamLisp.Env/retain_exact_binaries! (list first (tuple :Elixir.ForgedMember (second other))) "bad-members"))))
    (is (= :duplicate_code_publication_module
           (reason #(BeamLisp.Env/retain_exact_binaries! (list first first) "duplicate-members"))))
-   (is (not (ec.runtime.invoke/loaded? fresh)))
-   (is (not (ec.runtime.invoke/loaded? actual)))
+   (is (not (ec.lang.functions/loaded? fresh)))
+   (is (not (ec.lang.functions/loaded? actual)))
    (finally (retire [fresh actual])))))
 
 (deftest identical-code-with-different-class-schema-refuses-even-after-borrow-release
@@ -58,7 +58,7 @@
     (BeamLisp.Env/release_code! lease))
    (is (= (tuple :compiled_module_identity_conflict module)
           (reason #(BeamLisp.Env/retain_exact_binaries! (list (beam fresh 42) after) "new-class"))))
-   (is (not (ec.runtime.invoke/loaded? fresh)))
+   (is (not (ec.lang.functions/loaded? fresh)))
    (is (nil? (BeamLisp.Record/info module)))
    (finally (retire [fresh module])))))
 
@@ -89,7 +89,7 @@
      (is (= (tuple :compiled_module_identity_conflict module)
             (reason #(BeamLisp.Env/retain_exact_binaries! (list (beam fresh 42) after) "new-provenance"))))
      (is (BeamLisp.Env/code_lease_active? lease))
-     (is (not (ec.runtime.invoke/loaded? fresh)))
+     (is (not (ec.lang.functions/loaded? fresh)))
      (finally (BeamLisp.Env/release_code! lease))))
    (is (= (tuple :compiled_module_identity_conflict module)
           (reason #(BeamLisp.Env/retain_exact_binary! after "released-provenance"))))
@@ -103,5 +103,5 @@
          (reason #(BeamLisp.Env/retain_exact_binaries! members "invalid-input")))))
  (is (= :invalid_compiled_member_set
         (reason #(BeamLisp.Env/retain_exact_binaries! (list (beam :Elixir.InvalidExactFilename 42)) nil))))
- (is (not (ec.runtime.invoke/loaded? :Elixir.InvalidExactMember)))
- (is (not (ec.runtime.invoke/loaded? :Elixir.InvalidExactFilename))))
+ (is (not (ec.lang.functions/loaded? :Elixir.InvalidExactMember)))
+ (is (not (ec.lang.functions/loaded? :Elixir.InvalidExactFilename))))

@@ -14,8 +14,8 @@
  (handle-call :state [_ state] (reply state state)))
 
 (defn- wait-for [action]
- (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
-  (loop [] (cond (action) true (> (ec.core.time/monotonic-time :millisecond) deadline) false
+ (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 10000)]
+  (loop [] (cond (action) true (> (ec.lang.time/monotonic-time :millisecond) deadline) false
                 :else (do (Process/sleep 10) (recur))))))
 (defn- hibernating? [pid]
  (let [info (Process/info pid :current_function)]

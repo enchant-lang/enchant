@@ -12,5 +12,5 @@
 (defn tail-recursive [n] (if (zero? n) 42 (tail-recursive (dec n))))
 (defn guarded-return [f] (try (f) (catch e (str "caught " (ex-message e)))))
 (defn identity-leaf [x] x)
-(defn bif-leaf [x] (ec.core.number/+ x 1))
+(defn bif-leaf [x] (ec.lang.numbers/+ x 1))
 (defn owned-receive [] (receive [:value value] value))

@@ -1,6 +1,6 @@
 (ns test.ec.ml.bitemporal-gpu-compute-test
   (:require [ec.compute.gpu.mirror :as gi]
-            [ec.compute.spirv :as spirv]))
+            [ec.compute.backend.spirv :as spirv]))
 
 ;; ============================================================================
 ;; Frontier 11 Production Test: Bitemporal DBSP <-> Vulkan GPU Computing

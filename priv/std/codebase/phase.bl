@@ -10,7 +10,7 @@
  (throw (ex-info "Invalid contextual facts" {:kind kind :origin (:origin node)})))
 
 (defn- finite-rows [rows]
- (when-not (or (ec.core.type/list? rows) (vector? rows)) (refuse! :phase-reference-collection nil))
+ (when-not (or (ec.lang.types/list? rows) (vector? rows)) (refuse! :phase-reference-collection nil))
  (let [rows (BeamLisp.CompilerData/eager_to_list rows)]
   (when (> (count rows) 100000) (refuse! :phase-reference-budget nil)) rows))
 
@@ -144,7 +144,7 @@
  "Reverse dependency cone of original declaration IDs. Different revisions
   of one namespace stay distinct; every selected reference phase participates."
  [program declarations]
- (when-not (or (vector? declarations) (ec.core.type/list? declarations))
+ (when-not (or (vector? declarations) (ec.lang.types/list? declarations))
   (refuse! :phase-impact-input nil))
  (let [declarations (BeamLisp.CompilerData/eager_to_list declarations)
        _ (when (> (count declarations) 16384) (refuse! :phase-dependency-budget nil))

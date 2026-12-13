@@ -70,9 +70,9 @@
   (clean!)
   (let [r (build-fixtures!)]
     (when (pos? (count (:errors r)))
-      (ec.core.condition/error (str "AOT fixture build failed: " (pr-str (:errors r)))))
+      (ec.lang.conditions/error (str "AOT fixture build failed: " (pr-str (:errors r)))))
     (when-not (pos? (:built r))
-      (ec.core.condition/error "AOT fixture build compiled nothing"))
+      (ec.lang.conditions/error "AOT fixture build compiled nothing"))
     ;; Compilation may leave its working modules loaded. Replay the written
     ;; files, rather than those process-local compiler products.
     (doseq [file (Path/wildcard (Path/join compile-path "*.beam"))]
@@ -94,7 +94,7 @@
         (when (or (not= :ok loaded)
                   (not= (Path/expand (beam-path mod))
                         (Path/expand (ec.data.bytes/from-iolist actual))))
-          (ec.core.condition/error (str "fixture ns " ns " did not load from its AOT beam: "
+          (ec.lang.conditions/error (str "fixture ns " ns " did not load from its AOT beam: "
                              (pr-str loaded) " from " (pr-str actual))))))))
     r))
 

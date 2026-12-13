@@ -10,7 +10,7 @@
 
 (defn- with-runtime [f]
   (let [prev (System/get_env "XDG_RUNTIME_DIR")
-        rt (str (System/user_home!) "/.tmp/bl-inventory-test-" (ec.runtime.invoke/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
+        rt (str (System/user_home!) "/.tmp/bl-inventory-test-" (ec.lang.functions/apply :ec.runtime.system :unique-id (list (to-list [:positive]))))]
     (File/mkdir_p! rt)
     (System/put_env "XDG_RUNTIME_DIR" rt)
     (try (f rt)
@@ -20,14 +20,14 @@
 
 (defn- includes? [s sub] (String/contains? (str s) sub))
 
-(defn- own-pid [] (ec.data.convert/digits-to-integer (ec.runtime.invoke/apply :os :getpid (list))))
+(defn- own-pid [] (ec.data.codec/digits-to-integer (ec.lang.functions/apply :os :getpid (list))))
 
 (defn- spawn-sleeper
   "A real, detached `sleep` process; returns its pid. Detached so killing it
    cannot touch this test's own process group."
   []
-  (let [out (ec.runtime.invoke/apply :os :cmd (list (ec.data.bytes/to-list "setsid sleep 300 >/dev/null 2>&1 & echo $!")))]
-    (ec.data.convert/parse-integer (ec.runtime.invoke/apply :string :trim (list (ec.data.bytes/from-iolist out))))))
+  (let [out (ec.lang.functions/apply :os :cmd (list (ec.data.bytes/to-list "setsid sleep 300 >/dev/null 2>&1 & echo $!")))]
+    (ec.data.codec/parse-integer (ec.lang.functions/apply :string :trim (list (ec.data.bytes/from-iolist out))))))
 
 (defn- pid-alive? [pid] (File/dir? (str "/proc/" pid)))
 
@@ -35,14 +35,14 @@
   "A registry record for a REAL pid, with the kernel's own start ticks."
   [pid role build]
   {:id (str build "-" pid) :role role :build build :pid pid
-   :ticks (registry/start-ticks pid) :started (ec.core.time/system-time :second) :label nil})
+   :ticks (registry/start-ticks pid) :started (ec.lang.time/system-time :second) :label nil})
 
 (defn- plant-record! [rt rec]
   (let [dir (str rt "/beam_lisp/vms")]
     (File/mkdir_p! dir)
     (File/write! (str dir "/" (:id rec) ".rec") (ec.data.bytes/term-encode rec))))
 
-(defn- reap [pid] (ec.runtime.invoke/apply :os :cmd (list (ec.data.bytes/to-list (str "kill -9 " pid " 2>/dev/null")))))
+(defn- reap [pid] (ec.lang.functions/apply :os :cmd (list (ec.data.bytes/to-list (str "kill -9 " pid " 2>/dev/null")))))
 
 ;; ── the join ────────────────────────────────────────────────────────────────
 
@@ -169,10 +169,10 @@
       (fn [rt]
         (let [pid (spawn-sleeper)
               ;; ignore TERM, as a wedged VM would: a shell that traps it
-              stubborn (ec.data.convert/parse-integer
-                         (ec.runtime.invoke/apply :string :trim
+              stubborn (ec.data.codec/parse-integer
+                         (ec.lang.functions/apply :string :trim
                            (list (ec.data.bytes/from-iolist
-                                   (ec.runtime.invoke/apply :os :cmd
+                                   (ec.lang.functions/apply :os :cmd
                                      (list (ec.data.bytes/to-list
                                              "setsid sh -c 'trap \"\" TERM; sleep 300' >/dev/null 2>&1 & echo $!")))))))]
           (reap pid)
@@ -307,7 +307,7 @@
             sock (str dir "/abc-unknown.sock")]
         (File/mkdir_p! dir)
         (File/write! blocker "not a directory")
-        (is (= :ok (ec.runtime.invoke/apply :file :make_symlink
+        (is (= :ok (ec.lang.functions/apply :file :make_symlink
                      (list (ec.data.bytes/to-list (str blocker "/endpoint"))
                            (ec.data.bytes/to-list sock)))))
         (File/write! (str dir "/abc-unknown.token") "keep")

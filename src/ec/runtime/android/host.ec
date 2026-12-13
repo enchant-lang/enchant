@@ -33,13 +33,13 @@
     (symbol? v) (name v)
     (map? v) (reduce (fn [acc [mk mv]] (assoc acc (key-str mk) (norm-json-val mv))) {} (seq v))
     (or (vector? v) (list? v) (seq? v)) (mapv norm-json-val v)
-    (tuple? v) (mapv norm-json-val (ec.core.tuple/to-list v))
+    (tuple? v) (mapv norm-json-val (ec.lang.collections.tuple/to-list v))
     :else (str v)))
 
 (defn- register-handle! [reg-atom h]
   (let [id (:next @reg-atom)
         entry (cond
-                (and (tuple? h) (>= (ec.core.tuple/size h) 2)) [(elem h 0) (elem h 1)]
+                (and (tuple? h) (>= (ec.lang.collections.tuple/size h) 2)) [(elem h 0) (elem h 1)]
                 (and (vector? h) (>= (count h) 2)) [(nth h 0) (nth h 1)]
                 (ec.runtime.process/pid? h) [h nil]
                 :else nil)]
@@ -87,8 +87,8 @@
     :else (str m)))
 
 (defn- call-screen [ns-str fn-kw args]
-  (if (ec.runtime.invoke/exported? (keyword ns-str) fn-kw (count args))
-    (ec.runtime.invoke/apply (keyword ns-str) fn-kw args)
+  (if (ec.lang.functions/exported? (keyword ns-str) fn-kw (count args))
+    (ec.lang.functions/apply (keyword ns-str) fn-kw args)
     nil))
 
 (def ^:private gl-touch-state (atom {:down-y nil :last-y nil :vel-y 0.0 :scroll-y 0.0 :dragged? false}))
@@ -98,17 +98,17 @@
   ([tree width height scroll-y] (gl-frame! tree width height scroll-y {}))
   ([tree width height scroll-y drafts]
    (if (vector? tree)
-     (do (require 'ec.display.scene 'ec.display.region)
+     (do (require 'ui.render.engine.scene 'ui.render.engine.region)
          (let [{theme :loom/theme nodes :loom/nodes} (meta tree)
                ui {:document-scroll (int scroll-y) :inspect? (some? nodes)}
-               frame (ec.display.scene/gl-frame (ec.display.region/project tree drafts)
+               frame (ui.render.engine.scene/gl-frame (ui.render.engine.region/project tree drafts)
                                             (int width) (int height) (or theme :loom) ui)]
            (when nodes (reset! nodes (:nodes frame)))
-           (ui.gl/submit! (dissoc frame :nodes))))
-     (ui.gl/render! tree width height scroll-y))))
+           (ui.render.engine.gl/submit! (dissoc frame :nodes))))
+     (ui.render.engine.gl/render! tree width height scroll-y))))
 
 (defn- gl-render-if-loaded! [tree scroll-y drafts]
-  (when (or (vector? tree) (ec.runtime.invoke/exported? :ui.gl :render! 4))
+  (when (or (vector? tree) (ec.lang.functions/exported? :ui.render.engine.gl :render! 4))
     (let [m (ec.gl/metrics)]
       (gl-frame! tree (or (:width m) 360) (or (:height m) 780) (or scroll-y 0) drafts))))
 
@@ -121,12 +121,12 @@
 (defn- callback-id [handles handler semantic?]
   (let [entry (cond (nil? handler) nil
                     semantic? [(ec.runtime.process/self) handler]
-                    (tuple? handler) (vec (ec.core.tuple/to-list handler))
+                    (tuple? handler) (vec (ec.lang.collections.tuple/to-list handler))
                     :else handler)]
     (first (keep (fn [[id stored]] (when (= stored entry) id)) (seq handles)))))
 
 (def ^:private gpu-root-json
-  (ec.data.json/encode (:json-map (serialize-tree {:type :gpu_view :props {:fill_width true :fill_height true :system_insets true}}))))
+  (ec.data.codec.json/encode (:json-map (serialize-tree {:type :gpu_view :props {:fill_width true :fill_height true :system_insets true}}))))
 
 (defn- render-and-push! [entry transition]
   (let [ns-str (:ns entry)
@@ -136,7 +136,7 @@
         gl-res (gl-render-if-loaded! tree (:scroll-y @gl-touch-state) (:drafts entry))
         semantic? (vector? tree)
         native (when-not semantic? (serialize-tree tree))
-        json (if semantic? gpu-root-json (ec.data.json/encode (:json-map native)))]
+        json (if semantic? gpu-root-json (ec.data.codec.json/encode (:json-map native)))]
     (when (or (not= json (:last-json entry)) (not= transition "none"))
       (ec.android/set-root! json (or transition "none")))
     (assoc entry :handles (if semantic? (semantic-handles (:hits gl-res)) (:handles native))
@@ -176,19 +176,19 @@
     stack
     (try
       (let [top (last stack)
-            tag (when (and (tuple? msg) (> (ec.core.tuple/size msg) 1)) (elem msg 1))
+            tag (when (and (tuple? msg) (> (ec.lang.collections.tuple/size msg) 1)) (elem msg 1))
             op (when (vector? tag) (first tag))
             change? (and (= op :region/input) (= (elem msg 0) :change))
             commit? (and (= op :region/commit) (= (elem msg 0) :submit))
             id (when (or change? commit?) (second tag))
             draft (get-in top [:drafts id])
-            term (when commit? (ec.display.region/commit-term draft))
-            updated (cond change? (update-in top [:drafts id] ec.display.region/input-draft (conj tag (elem msg 2)))
-                          (and commit? (ec.display.region/valid-draft? draft)) (update top :drafts dissoc id)
+            term (when commit? (ui.render.engine.region/commit-term draft))
+            updated (cond change? (update-in top [:drafts id] ui.render.engine.region/input-draft (conj tag (elem msg 2)))
+                          (and commit? (ui.render.engine.region/valid-draft? draft)) (update top :drafts dissoc id)
                           :else top)
             event (cond term (tuple :tap term) (or change? commit?) nil :else msg)
             res (when event (call-screen (:ns top) :handle_info (list event (:socket top))))
-            updated-top (if (and (tuple? res) (>= (ec.core.tuple/size res) 2))
+            updated-top (if (and (tuple? res) (>= (ec.lang.collections.tuple/size res) 2))
                           (assoc updated :socket (elem res 1)) updated)
             [next-stack tr] (apply-nav-ops stack updated-top)
             next-top (last next-stack)
@@ -295,8 +295,8 @@
                                   (recur (* v 0.88) (+ steps 1))))))))
                       stack)
                     (let [hit (try
-                                (when (ec.runtime.invoke/exported? :ui.gl :find-hit 3)
-                                  (ec.runtime.invoke/apply :ui.gl :find-hit (list (or (:gl-hits top) []) (double x) (double y))))
+                                (when (ec.lang.functions/exported? :ui.render.engine.gl :find-hit 3)
+                                  (ec.lang.functions/apply :ui.render.engine.gl :find-hit (list (or (:gl-hits top) []) (double x) (double y))))
                                 (catch _ nil))]
                       (cond
                         (nil? hit) stack
@@ -306,7 +306,7 @@
                               sb-h (callback-id (:handles top) (:on-submit hit) (vector? (:last-tree top)))]
                           (try
                             (ec.android/ui-call "show_keyboard"
-                              (ec.data.json/encode {"change_handle" (or ch-h 0)
+                              (ec.data.codec.json/encode {"change_handle" (or ch-h 0)
                                                "submit_handle" (or sb-h 0)
                                                "text" (or (:value hit) "")
                                                "multiline" (boolean (:multiline? hit))}))
@@ -320,7 +320,7 @@
                         (let [ot (:on-tap hit)
                               tag (cond
                                     (:action hit) (:action hit)
-                                    (and (tuple? ot) (>= (ec.core.tuple/size ot) 2)) (elem ot 1)
+                                    (and (tuple? ot) (>= (ec.lang.collections.tuple/size ot) 2)) (elem ot 1)
                                     (and (vector? ot) (>= (count ot) 2)) (nth ot 1)
                                     :else ot)]
                           (swap! gl-touch-state assoc :scroll-y 0.0)
@@ -372,7 +372,7 @@
             stack)
 
           [:ui_device_event kind json]
-          (let [p (try (ec.data.json/decode json) (catch _ {}))]
+          (let [p (try (ec.data.codec.json/decode json) (catch _ {}))]
             (cond
               (= kind :atom2)
               (handle-screen-msg stack (tuple (keyword (get p "a1")) (keyword (get p "a2"))))
@@ -383,7 +383,7 @@
                     sub (keyword (get p "sub"))
                     raw (get p "json")
                     payload (if (and (string? raw) (not= raw ""))
-                              (try (into {} (map (fn [[k v]] [(keyword k) v]) (seq (ec.data.json/decode raw)))) (catch _ {}))
+                              (try (into {} (map (fn [[k v]] [(keyword k) v]) (seq (ec.data.codec.json/decode raw)))) (catch _ {}))
                               {})]
                 (handle-screen-msg stack (tuple ev sub payload)))
               :else stack))
@@ -534,14 +534,14 @@
   (let [m (reduce
             (fn [acc pair]
               (cond
-                (and (tuple? pair) (>= (ec.core.tuple/size pair) 2))
+                (and (tuple? pair) (>= (ec.lang.collections.tuple/size pair) 2))
                 (assoc acc (name (elem pair 0)) (elem pair 1))
                 (and (vector? pair) (>= (count pair) 2))
                 (assoc acc (name (nth pair 0)) (nth pair 1))
                 :else acc))
             {}
             (or overrides (list)))]
-    (ec.android/set-theme! (ec.data.json/encode m))
+    (ec.android/set-theme! (ec.data.codec.json/encode m))
     :ok))
 (defn color_scheme [] :dark)
 
@@ -562,12 +562,12 @@
 
 (ns Mob.Permissions)
 (defn request [_socket cap]
-  (ec.android/ui-call "request_permission" (ec.data.json/encode {"cap" (name cap)}))
+  (ec.android/ui-call "request_permission" (ec.data.codec.json/encode {"cap" (name cap)}))
   :ok)
 
 (ns Mob.Audio)
 (defn start_recording [_socket opts]
-  (ec.android/ui-call "audio_start_recording" (ec.data.json/encode {"opts" (pr-str opts)}))
+  (ec.android/ui-call "audio_start_recording" (ec.data.codec.json/encode {"opts" (pr-str opts)}))
   :ok)
 (defn stop_recording [_socket]
   (ec.android/ui-call "audio_stop_recording" "{}")
@@ -575,12 +575,12 @@
 
 (ns Mob.Clipboard)
 (defn put [_socket text]
-  (ec.android/ui-call "clipboard_put" (ec.data.json/encode {"text" (str text)}))
+  (ec.android/ui-call "clipboard_put" (ec.data.codec.json/encode {"text" (str text)}))
   :ok)
 (defn get [_socket]
   (let [r (ec.android/ui-call "clipboard_get" "{}")]
     (if (= :ok (elem r 0))
-      (let [m (try (ec.data.json/decode (str (elem r 1))) (catch _ {}))
+      (let [m (try (ec.data.codec.json/decode (str (elem r 1))) (catch _ {}))
             t (get m "text")]
         (if (string? t) (tuple :ok :clipboard t) (tuple :error :empty)))
       (tuple :error :unavailable))))
@@ -598,4 +598,4 @@
       (loop [i 0 acc (list)]
         (if (>= i n)
           (reverse acc)
-          (recur (+ i 1) (conj acc (ec.core.number/bit-xor (ec.data.bytes/at a i) (ec.data.bytes/at b i)))))))))
+          (recur (+ i 1) (conj acc (ec.lang.numbers/bit-xor (ec.data.bytes/at a i) (ec.data.bytes/at b i)))))))))

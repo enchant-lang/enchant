@@ -230,7 +230,7 @@
     (ets/new memo-tab (to-list [:set :public :named_table])))
   memo-tab)
 
-(defn- ->tuple [k v] (ec.core.tuple/from-list (to-list [k v])))
+(defn- ->tuple [k v] (ec.lang.collections.tuple/from-list (to-list [k v])))
 
 (def ^:private memo-key :oracle-memo-on)
 
@@ -346,7 +346,7 @@
    execute supplies the owned native path when the effect is unhandled."
   [question execute]
   (query/validate! question)
-  (let [h (installed-handler) started (ec.core.time/monotonic-time :microsecond)
+  (let [h (installed-handler) started (ec.lang.time/monotonic-time :microsecond)
         answer (if h
                  (if-let [method (when (map? h) (:query h))]
                    (let [executed (atom nil)
@@ -355,7 +355,7 @@
                     (answer/check question response @executed))
                    (throw (ex-info "oracle: installed handler has no typed query method" {})))
                  (execute))
-        elapsed (- (ec.core.time/monotonic-time :microsecond) started)
+        elapsed (- (ec.lang.time/monotonic-time :microsecond) started)
         fragment (query-fragment question)]
     (ledger/record fragment :oracle (name (:solver-status answer)) elapsed (:why answer))
     (assoc answer :oracle-effect
@@ -373,7 +373,7 @@
   supplies the actual fallback; only a matching response retains its provenance."
  [context execute]
  (let [opened (question-graph/open! context) h (installed-handler)
-       started (ec.core.time/monotonic-time :microsecond) executed (atom nil)
+       started (ec.lang.time/monotonic-time :microsecond) executed (atom nil)
        fallback (fn [] (let [result (execute)] (reset! executed result) (query-graph-answer context result)))
        response (if h
                   (if-let [method (when (map? h) (:query-graph h))]
@@ -381,7 +381,7 @@
                     (throw (ex-info "oracle: installed handler has no graph query method" {})))
                   (fallback))
        result (answer/check-graph context response @executed)
-       elapsed (- (ec.core.time/monotonic-time :microsecond) started)
+       elapsed (- (ec.lang.time/monotonic-time :microsecond) started)
        fragment (query-fragment (:view opened))]
   (ledger/record fragment :oracle (name (:solver-status result)) elapsed (:why result))
   (assoc result :execution {:scope :provided-fallback :status (if @executed :returned :not-invoked)}
@@ -391,7 +391,7 @@
 
 (defn- prelude-text [] (let [p (ec.runtime.process/pdict-get session-prelude-key)] (if (= :undefined p) "" (or p ""))))
 
-(defn- now-us [] (ec.core.time/monotonic-time :microsecond))
+(defn- now-us [] (ec.lang.time/monotonic-time :microsecond))
 
 (defn ask
   "The ONE way to ask. obligation → verdict. Memo first, then the handler in
@@ -403,7 +403,7 @@
          memo? (and (memo-on?) (not (custom-handler?)))
          hit (if memo? (ets/lookup (memo!) k) (to-list []))]
      (if (and (seq hit) (not model?))
-       (let [v (ec.core.tuple/element-at-1 2 (first hit))]
+       (let [v (ec.lang.collections.tuple/element-at-1 2 (first hit))]
          (ledger/record (:frag obl) :memo (name (:status v)) 0 (:why v))
          (assoc v :tier :memo :us 0))
        (let [t0 (now-us)

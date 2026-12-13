@@ -69,7 +69,7 @@ Unmodified upstream tests load directly through `enchant-native`'s reader and mo
 
 ## Ratcheting `:xfail` → green
 
-When a fix in `enchant-native` makes a previously xfailed test pass, `ec.compat.runner` prints:
+When a fix in `enchant-native` makes a previously xfailed test pass, `ec.runtime.internal.compat.runner` prints:
 
 ```text
   [XPASS] <namespace> -> remove from :xfail: [...]

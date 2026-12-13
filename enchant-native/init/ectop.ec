@@ -9,7 +9,7 @@
 ;;   - Supports `--once` for single-frame snapshot rendering.
 (ns ecinit.top
   (:require [clojure.string :as str]
-            [ec.surface.targets :as tui]))
+            [ui.render.engine.surface.targets :as tui]))
 
 
 (defn to-int [s]

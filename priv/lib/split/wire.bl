@@ -57,7 +57,7 @@
    UTF-16 units in JavaScript: \"🍌\" is 1 there and 2 here), so the wire never
    asks it. The JS codec measures the same way (split-codec.mjs `textLength`)."
   [s]
-  (ec.core.seq/count (unicode/characters_to_list s)))
+  (ec.lang.collections.seq/count (unicode/characters_to_list s)))
 
 (defn wire-max-depth
   "How many lists and records may nest in one wire value. A recursive type

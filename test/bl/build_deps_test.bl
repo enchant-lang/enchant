@@ -80,7 +80,7 @@
     ; option (extract does) — so the fixture chdirs, the way the tool expects.
     (File/cd! src
       (fn []
-        (ec.runtime.invoke/apply :erl_tar :create
+        (ec.lang.functions/apply :erl_tar :create
                       (list (ec.data.bytes/to-list cgz)
                             (list (ec.data.bytes/to-list "lib")
                                   (ec.data.bytes/to-list "lib/thing.ex"))
@@ -112,7 +112,7 @@
      (let [out (Path/join dir (str name "-" vsn ".tar"))]
        (File/cd! work
          (fn []
-           (ec.runtime.invoke/apply :erl_tar :create
+           (ec.lang.functions/apply :erl_tar :create
                          (list (ec.data.bytes/to-list out)
                                (list (ec.data.bytes/to-list "VERSION")
                                      (ec.data.bytes/to-list "CHECKSUM")

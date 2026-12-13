@@ -6,7 +6,7 @@
             [datom.dbsp :as dbsp]
             [live.dimension :as dim]))
 
-(defn now-ms [] (/ (ec.core.time/monotonic-time :microsecond) 1000.0))
+(defn now-ms [] (/ (ec.lang.time/monotonic-time :microsecond) 1000.0))
 
 (println "==========================================================================")
 (println " NEW DIMENSION CONTENDER: Pure Idiomatic Enchant — 50,000-Entity Workspace")

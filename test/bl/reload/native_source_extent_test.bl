@@ -5,7 +5,7 @@
 (defn reason [action]
  (try (action) nil
   (catch error
-   (if (and (ec.core.type/map? error) (maps/is_key :original error))
+   (if (and (ec.lang.types/map? error) (maps/is_key :original error))
     (maps/get :original error) (or (:kind (ex-data error)) error)))))
 (defn framework-probe [] (BeamLisp.Env/assert_native_framework_execution!) :native)
 (defn source-probe [] (BeamLisp.Env/source_execution_active?))
@@ -37,7 +37,7 @@
        "(defn tail-observe [n probe] (if (zero? n) (probe) (recur (dec n) probe))) "
        "(defn guarded ([x] :when (number? x) (+ x 1)) ([_] :other))")}
   :native-modules (set (map (fn [f]
-    (String/replace_prefix (Atom/to_string (elem (ec.runtime.invoke/function-info f :module) 1)) "Elixir." ""))
+    (String/replace_prefix (Atom/to_string (elem (ec.lang.functions/function-info f :module) 1)) "Elixir." ""))
     (cons source-probe callbacks)))})))
 
 (defn checked-write! [cell data]
@@ -46,7 +46,7 @@
  (swap! cell conj data))
 (defn retain-current! []
  (let [generation (BeamLisp.Env/execution_origin)
-       module (elem (ec.runtime.invoke/function-info (fn [] nil) :module) 1)]
+       module (elem (ec.lang.functions/function-info (fn [] nil) :module) 1)]
   {:generation generation :context (env/capture)
    :handle (BeamLisp.Env/retain_code! (to-list (conj (:modules generation) module)))}))
 (defn retain-probe [] (retain-current!))
@@ -90,7 +90,7 @@
        seen (try (g/invoke! generation "extent.fixture/run" [fail])
               nil (catch error error))]
   (try
-   (is (ec.core.compare/equivalent? original seen))
+   (is (ec.lang.compare/equivalent? original seen))
    (is (= false (BeamLisp.Env/source_execution_active?)))
    (is (= :native (g/with! generation framework-probe)))
    (finally (g/retire! generation)))))
@@ -139,8 +139,8 @@
 
 (deftest actual-remote-native-multifunction-and-prepared-arms-share-refusal
  (let [generation (fixture)
-       read-only (ec.runtime.invoke/capture :Elixir.BeamLisp.Env :source_execution_active? 0)
-       binary-read (ec.runtime.invoke/capture :Elixir.BeamLisp.Env :source_critical_target? 2)
+       read-only (ec.lang.functions/capture :Elixir.BeamLisp.Env :source_execution_active? 0)
+       binary-read (ec.lang.functions/capture :Elixir.BeamLisp.Env :source_critical_target? 2)
        remote (tuple :$remote :Elixir.BeamLisp.Env :source_execution_active?)
        multi (tuple :$blfn {0 read-only} nil)
        unary (partial binary-read :erlang)]
@@ -210,8 +210,8 @@
 
 (defn generic-thunk [] :generic)
 (deftest public-action-apis-preserve-native-multi-and-remote-invocable-abi
- (let [module (elem (ec.runtime.invoke/function-info generic-thunk :module) 1)
-       function (elem (ec.runtime.invoke/function-info generic-thunk :name) 1)
+ (let [module (elem (ec.lang.functions/function-info generic-thunk :module) 1)
+       function (elem (ec.lang.functions/function-info generic-thunk :name) 1)
        targets [generic-thunk (tuple :$blfn {0 generic-thunk} nil)
                 (tuple :$remote module function)]]
   (doseq [action targets]
