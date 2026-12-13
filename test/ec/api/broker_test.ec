@@ -6,6 +6,7 @@
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
             [datom.store-durable :as durable] [datom.store-ec :as ec-store]
+            [ec.io.api.availability :as availability] [ec.io.api.relationship :as relationship]
             [ec.io.api :as api] [ec.io.api.access :as access] [veritas :as v]
             [ec.io.api.policy :as routes]
             [enchant.broker.station :as station]
@@ -71,6 +72,8 @@
 (def BIN (ec.data.bytes/from-iolist (vec (range 256))))
 
 (def remote (fake/make))
+(def calendar-state (atom :busy))
+(def preferred (atom "am"))
 (def calendar-calls (atom 0))
 (def calls (atom []))
 (def linked (atom "c1"))
@@ -82,8 +85,13 @@
       (or (str/starts-with? path "/drive/v3/") (= path "/calendar/v3/freeBusy"))
       (let [resp (if (= path "/calendar/v3/freeBusy")
                    (do (swap! calendar-calls inc)
-                       {:ok {"calendars" {"primary" {"busy" [{"start" "2026-01-01T09:00:00Z"
-                                                            "end" "2026-01-01T10:00:00Z"}]}}}})
+                       (let [req (json/decode body)]
+                         {:ok {"timeMin" (get req "timeMin") "timeMax" (get req "timeMax")
+                               "calendars" {"primary" (case @calendar-state
+                                                        :free {"busy" []}
+                                                        :error {"busy" [] "errors" [{"reason" "internalError"}]}
+                                                        {"busy" [{"start" "2026-01-01T09:00:00Z"
+                                                                  "end" "2026-01-01T10:00:00Z"}]})}}}))
                    ((fake/get-fn remote) (str "https://www.googleapis.com" path)))
             raw (json/encode (or (:ok resp) {}))]
         (ec.unix/write fd (str "HTTP/1.1 " (or (get-in resp [:error :status]) 200)
@@ -92,8 +100,8 @@
       (contains? #{"/opportunities/o1" "/contacts/c1" "/contacts/c2"} path)
       (let [v (case path
                 "/opportunities/o1" {"opportunity" {"id" "o1" "locationId" "l1" "contactId" @linked}}
-                "/contacts/c1" {"contact" {"id" "c1" "locationId" "l1" "name" "Amal"}}
-                "/contacts/c2" {"contact" {"id" "c2" "locationId" "l1" "name" "Noor"}})
+                "/contacts/c1" {"contact" {"id" "c1" "locationId" "l1" "name" "Amal" "slot" @preferred}}
+                "/contacts/c2" {"contact" {"id" "c2" "locationId" "l1" "name" "Noor" "slot" "am"}})
             body (json/encode v)]
         (swap! calls conj path)
         (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
@@ -412,6 +420,125 @@
                    (check (str label " one-use approval stays spent on reopen")
                           (and (= :forbidden (:error (run))) (= (+ before 2) (count @calls))))))))
 
+(def left {:operation "contact.slot" :account "team"})
+(def right {:operation "calendar.availability" :account "work"})
+(def morning {:calendar "primary" :start "2026-01-01T09:00:00Z" :end "2026-01-01T10:00:00Z"})
+(def afternoon (assoc morning :start "2026-01-01T13:00:00Z" :end "2026-01-01T14:00:00Z"))
+(def windows {"am" morning "pm" afternoon})
+
+(defn join-host [ledger]
+  (let [slot {:provider "contacts" :effect :read :revision "1"
+              :resource (v/one-of "c1" "c2") :result (v/one-of "am" "pm")
+              :read {:id :contact/slot :revision 1
+                     :request (fn [id] {:method :get :path (str "/contacts/" id)})
+                     :project (fn [id body]
+                                (let [row (get body "contact")]
+                                  (when (and (= id (get row "id")) (= "l1" (get row "locationId")))
+                                    (get row "slot"))))}}
+        cal (availability/operation windows)]
+    {:space "studio" :mode :personal :user "Sam" :app "schedule"
+     :accounts {"team" (access/bind-account! (connected/session ledger :nogrant "l1" 1 120000) slot "c1")
+                "work" (access/bind-account! (connected/session ledger :fake "desk" 1 120000) cal "am")}
+     :catalog {"contact.slot" slot "calendar.availability" cal}}))
+
+(defn decision! [ledger host template id action]
+  (let [p (access/prepare host (assoc template :resource id))]
+    (access/apply! ledger p (:expected (access/view (d/db ledger) p)) :owner action)))
+
+(defn relationship-test! []
+  (let [dir (str DIR "/relationships")
+        s (durable/open dir) ledger (access/open-ledger s)
+        host (join-host ledger)
+        q (relationship/plan host left ["c1" "c2" "c1"] right)
+        start @calendar-calls contacts (count @calls)
+        expected {"c1" ["am" :busy] "c2" ["am" :busy]}
+        am (assoc right :resource "am")
+        run (fn [prev refresh] (relationship/tick! ledger host q prev refresh))]
+    (try
+      (check "pure plan bounds distinct reads"
+             (and (= 2 (get-in q [:explain :left-reads])) (= start @calendar-calls)
+                  (= contacts (count @calls))))
+      (doseq [id ["c1" "c2"]] (decision! ledger host left id :allow))
+      (decision! ledger host right "am" :once)
+      (check "a reusable join cannot spend a one-shot calendar approval"
+             (and (:error (run nil #{})) (= start @calendar-calls)
+                  (= :once (:status (access/view (d/db ledger) (access/prepare host am))))))
+      (decision! ledger host right "am" :revoke)
+      (decision! ledger host right "am" :review)
+      (decision! ledger host right "am" :allow)
+      (let [changed (assoc-in host [:catalog "calendar.availability"]
+                              (availability/operation (assoc windows "am" afternoon)))]
+        (check "reusing a label with another window requires review"
+               (= :review (:status (access/view (d/db ledger) (access/prepare changed am))))))
+      (let [first-tick (run nil #{}) warm (run first-tick #{})]
+        (check "two distinct contacts share a single authorized calendar lookup"
+               (and (= expected (:rows first-tick)) (= 2 (count (:delta first-tick)))
+                    (= expected (:rows warm)) (= 0 (:visited warm))
+                    (= (inc start) @calendar-calls) (= (+ contacts 2) (count @calls))))
+        (reset! calendar-state :free)
+        (let [changed (run warm #{am})]
+          (check "one targeted refresh changes both edges without contact HTTP"
+                 (and (= {"c1" ["am" :free] "c2" ["am" :free]} (:rows changed))
+                      (= 4 (count (:delta changed))) (= (+ 2 start) @calendar-calls)
+                      (= (+ contacts 2) (count @calls))))
+          (reset! calendar-state :error)
+          (check "calendar partial error releases no rows"
+                 (= {:error :relationship-unavailable} (run changed #{am})))
+          (check "failed refresh cannot fall back to a prior free answer"
+                 (and (= {:error :relationship-unavailable} (run changed #{}))
+                      (= (+ start 4) @calendar-calls)))
+          (reset! calendar-state :free)
+          (reset! preferred "pm")
+          (decision! ledger host right "pm" :allow)
+          (let [moved (run changed #{(assoc left :resource "c1")})]
+            (check "reassignment reads the new target and changes one edge"
+                   (and (= {"c1" ["pm" :free] "c2" ["am" :free]} (:rows moved))
+                        (= 1 (:visited moved)) (= 2 (count (:delta moved)))))
+            (durable/checkpoint! s)
+            (d/close! ledger)
+            (let [db2 (access/open-ledger (durable/open dir)) h (join-host db2)
+                  counts [@calendar-calls (count @calls)]]
+              (try
+                (let [rebuilt (relationship/tick! db2 h q nil #{})
+                      old (d/as-of (d/db db2) (:basis first-tick))]
+                  (check "rebuild after checkpoint agrees with pure replay, no HTTP"
+                         (and (= (:rows moved) (:rows rebuilt))
+                              (= (:rows moved) (relationship/replay (d/db db2) (:proof rebuilt) (:at rebuilt)))
+                              (= counts [@calendar-calls (count @calls)])))
+                  (check "Datom computed relation explains earlier result"
+                         (= #{["c1" "am" :busy] ["c2" "am" :busy]}
+                            (set (relation/eval-relation old :~connector/dependent-read
+                                   [(:proof first-tick) (:at first-tick)] {}))))
+                  (check "Datalog pushes a bound contact through the relation"
+                         (= #{["am" :busy]}
+                            (set (d/q '[:find ?slot ?answer :in $ ?proof ?at ?contact
+                                       :where [(:~connector/dependent-read ?proof ?at)
+                                               [?contact ?slot ?answer]]]
+                                      old (:proof first-tick) (:at first-tick) "c1"))))
+                  (check "expired evidence yields no edges"
+                         (= {} (relationship/replay old (:proof first-tick) (+ 120001 (:at first-tick)))))
+                  (decision! db2 h right "pm" :revoke)
+                  (check "revoking one input blocks release of the whole cached join"
+                         (and (= {:error :relationship-unavailable} (relationship/tick! db2 h q rebuilt #{}))
+                              (= counts [@calendar-calls (count @calls)])))
+                  (let [smaller (relationship/plan h left ["c2"] right)
+                        one (relationship/tick! db2 h smaller rebuilt #{})
+                        project (get-in h [:catalog "calendar.availability" :read :project])
+                        during (assoc-in h [:catalog "calendar.availability" :read :project]
+                                 (fn [id body]
+                                   (decision! db2 h left "c2" :revoke)
+                                   (project id body)))]
+                    (check "dropping a root retracts only its row and skips its denied target"
+                           (and (= {"c2" ["am" :free]} (:rows one))
+                                (= [-1] (mapv first (:delta one)))))
+                    (check "left revocation during right refresh blocks the combined release"
+                           (and (= {:error :relationship-unavailable}
+                                   (relationship/tick! db2 during smaller one #{am}))
+                                (= :revoked (:status (access/current (d/db db2)
+                                                (access/prepare h (assoc left :resource "c2")))))))))
+                (finally (d/close! db2)))))))
+      (finally (reset! calendar-state :busy) (reset! preferred "am")))))
+
 ;; An app submits a named operation. The trusted host chooses the connection,
 ;; endpoint and permitted fields. The fixture exercises both authorization layers.
 (let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
@@ -479,6 +606,7 @@
            (and (string? original) (string? (scope)) (not= original (scope))
                 (= :read-unavailable (:error (run))) (= (+ before 8) (count @calls))))
     (act :revoke)
+    (relationship-test!)
     (check "application revocation also blocks execution" (= :forbidden (:error (run))))
     (finally (broker/revoke! (:id grant)) (d/close! ledger))))
 

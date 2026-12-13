@@ -55,14 +55,18 @@
       (not (and (boolean? (:connected? conn)) (int? (:generation conn)) (pos? (:generation conn))))
       {:error :unverified-account}
       :else
-      {:scope (cond-> [(:space host) (:mode host) (:user host) (:app host)
-                        (:provider spec) operation (:revision spec) account
-                        (:generation conn) (:connected? conn) resource]
-                (:broker-scope conn) (conj [(:broker-scope conn)
-                                            (get-in conn [:session :service])
-                                            (get-in conn [:session :location])]))
-       :spec spec :request request :mode (:mode host)
-       :initial (if (:connected? conn) :review :disconnected)})))
+      (let [resolved (when (:broker-scope conn)
+                       (try (connected/plan (:read spec) resource) (catch e nil)))]
+        (if (and (:broker-scope conn) (nil? resolved))
+          {:error :unbound-operation}
+          {:scope (cond-> [(:space host) (:mode host) (:user host) (:app host)
+                           (:provider spec) operation (:revision spec) account
+                           (:generation conn) (:connected? conn) resource]
+                    resolved (conj [(:broker-scope conn)
+                                    (get-in conn [:session :service])
+                                    (get-in conn [:session :location]) (:query resolved)]))
+           :wire (:request resolved) :spec spec :request request :mode (:mode host)
+           :initial (if (:connected? conn) :review :disconnected)})))))
 
 ;; Only the host can report a successful account link. The app can only run.
 ;; An administrator may decide a submitted request, never initiate it.
@@ -183,10 +187,9 @@
       (contains? #{:denied :revoked} (:status v)) {:status :blocked}
       :else {:status :needs-consent :action :open-settings})))
 
-(defn run-connected!
-  "Trusted host entry point. The app supplies only the request and expected
-   view. Keep sessions, approved projections and observation receipts private."
-  [ledger host request expected]
+(defn read-evidence!
+  "Host only. Retain a receipt for a final check across several reads."
+  [ledger host request expected mode]
   (let [p (prepare host request)
         account (get-in host [:accounts (:account request)])
         session (:session account)
@@ -195,7 +198,7 @@
         domain (get-in p [:spec :result])]
     (cond
       (:error p) p
-      (not (and (map? session) (= (:generation session) (:generation account))
+      (not (and (map? session) (identical? ledger (:conn session)) (= (:generation session) (:generation account))
                 (string? scope) (seq scope) (map? op)
                 (= (str (:revision op)) (get-in p [:spec :revision]))))
       {:error :unbound-operation}
@@ -206,16 +209,24 @@
             (let [approval (last (filter #(and (< (first %) (:revision admission))
                                                (not= :run (nth % 3))) (history (d/db ledger) p)))
                   project (:project op)
-                  checked (assoc op :partition [(:scope p) (first approval)]
+                  checked (assoc op :request (fn [_] (:wire p)) :partition [(:scope p) (first approval)]
                             :project (fn [resource body]
                                        (let [value (project resource body)]
                                          (when (and (accepts? domain value)
                                                     (= admission (current (d/db ledger) p)))
                                            value))))
                   result (connected/read! (assoc session :expected-scope scope)
-                                          checked (:resource request))]
+                                          checked (:resource request) mode)]
               (cond
                 (not= admission (current (d/db ledger) p)) {:error :access-changed}
                 (not (accepts? domain (:value result))) {:error :invalid-result}
-                :else {:ok (:value result) :revision (:revision admission)}))
+                :else {:ok (:value result) :revision (:revision admission)
+                       :plan p :session (assoc session :expected-scope scope)
+                       :receipt (:receipt result) :observation (:observation result)}))
             (catch e {:error :read-unavailable})))))))
+
+(defn run-connected!
+  "App-visible result of one authorized operation."
+  [ledger host request expected]
+  (select-keys (read-evidence! ledger host request expected :prefer-cache)
+               [:ok :revision :error :action]))

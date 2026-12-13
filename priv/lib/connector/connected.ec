@@ -27,7 +27,10 @@
 (defn persist! [c ctx query at complete? payload]
   (let [conn (:conn c)]
     (obs/put! conn ctx query
-              {:at at :expires-at (if complete? (+ at (:ttl c)) at)
+              ;; Include an event ID in the observation digest. Two identical
+              ;; results separated by a barrier can share a millisecond.
+              {:event (crypto/strong_rand_bytes 16)
+               :at at :expires-at (if complete? (+ at (:ttl c)) at)
                :complete? complete? :coverage {:location (:location c)}
                :payload payload})
     (when (ds/durable? (:store conn)) (ds/sync! (:store conn)))))
@@ -78,6 +81,10 @@
         before (d/db (:conn c))
         hit (when (not= mode :refresh) (query-at before receipt at))]
     (when (and (nil? hit) (not= mode :cache-only))
+      ;; A refresh supersedes old evidence even if the provider times out or
+      ;; returns partial coverage. Persist the barrier before network I/O.
+      (when (= mode :refresh)
+        (persist! c ctx query at false {:refreshing true}))
       (let [reply (api/call (:service c) (assoc req :expected-scope (second (:scope ctx))))]
         (when-not (api/ok? reply)
           (throw (ex-info "Provider read failed" {:status (:status reply) :reason (:error reply)})))
