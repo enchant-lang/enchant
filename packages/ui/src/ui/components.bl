@@ -1,4 +1,4 @@
-; ui/parts.bl — the second tier of the component vocabulary.
+; ui/components.bl — the second tier of the component vocabulary.
 ;
 ; ui.controls carries the atoms (button, field, card, badge, alert…). This file
 ; carries the compound, interaction-heavy parts that every real app screen
@@ -15,14 +15,13 @@
 ; attributes — the same shape the live client already reads. Everything renders
 ; identically in a static page and over a live socket.
 
-(ns ui.parts
+(ns ui.components
   (:require [ui.token :as t]
             [ui.box :as b]
             [ui.controls :as ui]
             [ui.look :as look]
-            [ui.kit :as kit]
             [ui.edit :as edit]
-            [ui.part :as part]))
+            [ui.core :as part]))
 
 (defn- opts-of [args] (if (and (seq args) (map? (first args))) (first args) {}))
 (defn- body-of [args] (if (and (seq args) (map? (first args))) (rest args) args))
@@ -672,12 +671,12 @@
       (when (get opts :action) (get opts :action)))))
 
 ;; Portable workspaces use the same declared kinds, facts and paints as the kit.
-(require 'ui.kit) ; declare the parent looks before extending them below
+(require 'ui.controls) ; declare the parent looks before extending them below
 
 (defn element [kind & args] (apply part/part kind args))
-(defn badge [& args] (apply kit/badge args))
-(defn divider [& args] (apply kit/divider args))
-(defn button [& args] (apply kit/button args))
+(defn badge [& args] (apply ui/styled-badge args))
+(defn divider [& args] (apply ui/styled-divider args))
+(defn button [& args] (apply ui/styled-button args))
 (defn editable [opts] (edit/editable opts))
 
 ;; ── kinds every family uses: a key, a sign, a surface over everything ──
@@ -800,7 +799,7 @@
 
 (defn meter [opts]
   (let [caption (get opts :caption "")
-        node (kit/bar {:value (max 0 (get opts :value 0)) :max (max 1 (get opts :max 100))
+        node (ui/bar {:value (max 0 (get opts :value 0)) :max (max 1 (get opts :max 100))
                        :tone (get opts :tone :accent) :shown caption :label (or (:label opts) caption)})]
     (assoc node 1 (merge (second node) (select-keys opts [:key])))))
 

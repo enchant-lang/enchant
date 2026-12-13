@@ -1,5 +1,5 @@
 ;; Browser-node compatible UI vocabulary. All handlers are data terms.
-(ns ui.parts.notebook)
+(ns ui.components.notebook)
 (defn action [term value label style]
   [:button {:data-ev-click term :value (str value) :class style :type "button"} label])
 

@@ -1,7 +1,7 @@
 ;; Compatibility entry points for portable applications.
 (ns ec.display.parts
-  (:require [ui.parts :as p]
-            [ui.part :as part]
+  (:require [ui.components :as p]
+            [ui.core :as part]
             [ui.patterns :as motif]))
 
 (defn bar [& args] (apply p/element :bar args))

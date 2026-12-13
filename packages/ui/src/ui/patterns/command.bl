@@ -24,12 +24,12 @@
 
 (ns ui.patterns.command
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]
-            [ui.parts :as p]
+            [ui.core :as part]
+            [ui.controls :as controls]
+            [ui.components :as p]
             [clojure.string :as str]))
 
-(require 'ui.parts)
+(require 'ui.components)
 
 (defn filter-commands
   "Subsequence/substring filter for command palette items."
@@ -162,7 +162,7 @@
                            controlled? (assoc :key :palette-input :id "palette-input" :autofocus true :value (:query opts)
                                               :on-input (:on-query opts))
                            (not controlled?) (assoc :data-filter "")))
-                       (if controlled? (kit/button {:key :palette-close :data-dismiss "" :on-click (:on-close opts)} "Close")
+                       (if controlled? (controls/styled-button {:key :palette-close :data-dismiss "" :on-click (:on-close opts)} "Close")
                          (part/part :kbd "esc")))
                      (part/part :palette-list {:id list-id :aria-label label}
                        (map (fn [g]
@@ -186,7 +186,7 @@
                        [:button {:type "button" :hidden true :data-reset "" :tabindex "-1" :on-click (get step :reset [:assign :cmd ""])} "Reset"]))))]
     (if controlled? dialog
       (part/part :inline
-        (kit/button {:weight :soft :data-opens id :aria-haspopup "dialog"}
+        (controls/styled-button {:weight :soft :data-opens id :aria-haspopup "dialog"}
           (p/glyph :search) [:span label]
           (when (:shortcut opts) (part/part :kbd (str "⌘" (String/upcase (:shortcut opts))))))
         dialog))))
@@ -221,7 +221,7 @@
             (part/part :hint (str "Chose: " (get locals :try/menu "—")))))}
   [opts]
   (part/part :menu (merge {:fold [[:layer] [:cursor] [:typeahead]]} (if (some? (:id opts)) {:id (:id opts)} {}))
-    (kit/button {:weight :plain :data-trigger "" :aria-haspopup "menu" :aria-label (get opts :label "Actions")}
+    (controls/styled-button {:weight :plain :data-trigger "" :aria-haspopup "menu" :aria-label (get opts :label "Actions")}
       (if (some? (:text opts)) [:span (:text opts)] (p/glyph :more)))
     (part/part :menu-list {:aria-label (get opts :label "Actions")}
       (menu-items (:items opts)))))
@@ -241,11 +241,11 @@
             (part/part :hint (get locals :try/confirmed ""))))}
   [opts]
   (part/part :inline
-    (kit/button {:weight :soft :tone :danger :data-opens (:id opts) :aria-haspopup "dialog"} (get opts :open-label "Delete"))
+    (controls/styled-button {:weight :soft :tone :danger :data-opens (:id opts) :aria-haspopup "dialog"} (get opts :open-label "Delete"))
     (part/part :dialog {:id (:id opts) :aria-label (:ask opts) :role "alertdialog" :style "max-width:calc(var(--u)*110)"}
       (part/part :stack {:style "padding:calc(var(--u)*5);gap:var(--g-related)"}
         (part/part :heading (:ask opts))
         (if (some? (:says opts)) (part/part :prose (:says opts)) nil)
         (part/part :spread {:style "justify-content:flex-end"}
-          (kit/button {:weight :plain :data-closes "" :autofocus true} "Cancel")
-          (kit/button {:tone :danger :weight :solid :data-closes "" :on-click (:term opts)} (get opts :press "Delete")))))))
+          (controls/styled-button {:weight :plain :data-closes "" :autofocus true} "Cancel")
+          (controls/styled-button {:tone :danger :weight :solid :data-closes "" :on-click (:term opts)} (get opts :press "Delete")))))))

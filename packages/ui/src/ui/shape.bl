@@ -39,8 +39,8 @@
             [datom.domain :as d]
             [ui.look :as look]
             [ui.edit :as edit]
-            [ui.part :as part]
-            [ui.kit :as kit]
+            [ui.core :as part]
+            [ui.controls :as controls]
             [ui.patterns :as motif]
             [ui.patterns.entry :as entry]
             [ui.patterns.entry.read :as read]
@@ -60,7 +60,7 @@
 
 ;; A required namespace loads when one of its vars is first used. The kinds
 ;; below derive from the kit's, so the kit must be loaded before them.
-(def ^:private kit-sheet kit/sheet)
+(def ^:private controls-sheet controls/sheet)
 (def ^:private motif-parts [entry/date browse/table time/timeline])
 
 (look/deflook :shape "A derived screen; its measured rules answer to its own width."
@@ -379,7 +379,7 @@
       :key (part/part :code (str v))
       :text (part/part :meta (label-of opts v))
       :figure (part/part :figure (if (nil? v) "—" (str v)))
-      :badge (kit/badge {} (label-of opts (if (some? (:lifecycle a)) (state-now dom a e) v)))
+      :badge (controls/styled-badge {} (label-of opts (if (some? (:lifecycle a)) (state-now dom a e) v)))
       :initials (if (nil? v) nil (part/part :initials {:title (label-of opts v) :aria-label (label-of opts v)} (initials (label-of opts v))))
       :when (let [sa (d/state-attr dom (:entity a))
                   holds (or (nil? (:while a)) (nil? sa) (contains? (set (:while a)) (state-now dom sa e)))]
@@ -396,11 +396,11 @@
                       (part/part :when (merge {:title (str (:label a))} (if late {:data-late ""} {}))
                         (if late (str "late by " (subs (relative v (get ctx :now 0)) 0 (- (count (relative v (get ctx :now 0))) 4)))
                             (relative v (get ctx :now 0)))))))
-      :picker (kit/picker {:id (str (name (:ident a)) "-" k) :label (str (:label a) " of " title) :value v
+      :picker (controls/picker {:id (str (name (:ident a)) "-" k) :label (str (:label a) " of " title) :value v
                            :options opts :weight (if (= :inspect (get ctx :job)) :soft :plain)
                            :placeholder (str "No " (String/downcase (:label a)))
                            :on-pick (fn [x] (term dom (:op w) k {(value-param dom (:op w)) x}))})
-      :choice (kit/choice {:label (str (:label a) " of " title) :value v :options opts
+      :choice (controls/choice {:label (str (:label a) " of " title) :value v :options opts
                            :on-pick (fn [x] (term dom (:op w) k {(value-param dom (:op w)) x}))})
       :date (let [day 86400000
                   v (or v (+ (* day (quot (get ctx :now 0) day)) (* 17 3600000)))
@@ -414,16 +414,16 @@
                                                                         (+ (* day (apply entry/days-from-civil d)) (mod v day))})))
                               :on-month (fn [ym] [:assign mk ym])}))
       :slider (part/part :cell
-                (kit/slider {:label (str (:label a) " of " title) :name (:field a) :value (or v 0)
+                (controls/slider {:label (str (:label a) " of " title) :name (:field a) :value (or v 0)
                              :min (nth (get a :range [0 100]) 0) :max (nth (get a :range [0 100]) 1)
                              :on-change (term dom (:op w) k {})})
                 (part/part :figure (str v)))
-      :stepper (kit/stepper {:label (str (:label a) " of " title) :value (or v 0)
+      :stepper (controls/stepper {:label (str (:label a) " of " title) :value (or v 0)
                              :min (nth (get a :range [0 0]) 0) :max (nth (get a :range [0 0]) 1)
                              :on-step (fn [s] (term dom (:op w) k {(value-param dom (:op w)) s}))})
       :tick (let [s (state-now dom a e)
                   mv (first (d/moves-from dom a s))]
-              (kit/check {:label (str (if (some? mv) (humanise (nth mv 1)) "") " " title)
+              (controls/check {:label (str (if (some? mv) (humanise (nth mv 1)) "") " " title)
                           :facts {:checked (= true v)}
                           :on-click (if (some? mv) (term dom (nth mv 0) k {}) nil)}))
       :prose (let [atoms (atoms-of dom db (:entity a))]
@@ -712,23 +712,23 @@
       (seq (get it :optional [])) (quick-composer dom db ent locals)
       (> (count ps) 2)
       (part/part :composer {:css "justify-content:flex-end"}
-        (kit/button {:tone :accent :weight :solid :on-click [:assign :job "compose"]}
+        (controls/styled-button {:tone :accent :weight :solid :on-click [:assign :job "compose"]}
           (get it :label (str (humanise op) " " (String/downcase (:one lbl))))))
       :else
       (part/part :composer {:style "border-top:var(--bw) solid var(--l-subtle)"}
         (map (fn [p]
                (let [a (d/attr dom (get (:params it) p))]
                  (if (some? (:choices a))
-                   (kit/picker {:id (str "new-" (name p)) :label (:label a) :value (get locals (dkey p) (nth (first (:choices a)) 0))
+                   (controls/picker {:id (str "new-" (name p)) :label (:label a) :value (get locals (dkey p) (nth (first (:choices a)) 0))
                                 :options (:choices a) :weight :plain
                                 :on-pick (fn [x] [:assign (dkey p) x])})
-                   (kit/field {:name (dkey p) :label (str "New " (String/downcase (:one lbl))) :quiet true
+                   (controls/styled-field {:name (dkey p) :label (str "New " (String/downcase (:one lbl))) :quiet true
                                :value (get locals (dkey p) "")
                                :placeholder (get it :placeholder (str "New " (String/downcase (:one lbl))))
                                :on-input [:assign (dkey p) [:from :value]]
                                :error (when (= :denied (:status outcome)) (:why outcome))}))))
              ps)
-        (kit/button {:tone :accent :weight :solid
+        (controls/styled-button {:tone :accent :weight :solid
                      :on-click (into [[:intent op (reduce (fn [m p]
                                                             (let [a (d/attr dom (get (:params it) p))]
                                                               (assoc m p [:live/local (dkey p) (if (some? (:choices a)) (nth (first (:choices a)) 0) "")])))
@@ -854,7 +854,7 @@
         lbl (d/label dom ent)]
     {:view (part/part :shape {:data-shape id}
              (if (some? sa)
-               (kit/tabs {:label (str "Which " (String/downcase (:many lbl))) :value view
+               (controls/tabs {:label (str "Which " (String/downcase (:many lbl))) :value view
                           :tabs (views-of dom sa es)
                           :on-pick (fn [v] [:assign view-key v])})
                nil)
@@ -920,7 +920,7 @@
                    (part/part :spread
                      (part/part :inline (map (fn [t] (show dom db t e k c)) marks))
                      (if (some? mv)
-                       (kit/button {:size :sm :weight :plain :on-click (term dom (nth mv 0) k {})
+                       (controls/styled-button {:size :sm :weight :plain :on-click (term dom (nth mv 0) k {})
                                     :aria-label (str (humanise (nth mv 1)) " " title)}
                          (str (humanise (nth mv 1)) " →"))
                        nil)))))]
@@ -965,7 +965,7 @@
              (part/part :section
                (if (:shape/bare locals) nil
                 (part/part :spread
-                 (kit/picker {:id (str "which-" (name ent)) :label (str "Which " (String/downcase (:one lbl)))
+                 (controls/picker {:id (str "which-" (name ent)) :label (str "Which " (String/downcase (:one lbl)))
                               :value k :weight :plain
                               :options (map (fn [x] [(get x ka) (str (get x (:ident na)))]) es)
                               :on-pick (fn [x] [:assign sel-key x])})
@@ -977,13 +977,13 @@
                  (let [s (state-now dom sa e) mvs (d/moves-from dom sa s) lc (d/lifecycle dom sa)]
                    (part/part :rail
                      (part/part :cluster {:aria-label "Where it is" :style "gap:var(--g-tight)"}
-                       (map (fn [x] (kit/badge (merge {:tone (if (= x s) :accent :neutral) :weight :soft}
+                       (map (fn [x] (controls/styled-badge (merge {:tone (if (= x s) :accent :neutral) :weight :soft}
                                                        (if (= x s) {:aria-current "step"} {}))
                                       (humanise x)))
                             (:states lc)))
                      (part/part :inline
                        (map-indexed (fn [i mv]
-                                      (kit/button {:tone (if (= i 0) :accent :neutral) :weight (if (= i 0) :solid :plain)
+                                      (controls/styled-button {:tone (if (= i 0) :accent :neutral) :weight (if (= i 0) :solid :plain)
                                                    :on-click (term dom (nth mv 0) k {})}
                                         (humanise (nth mv 1))))
                                     mvs))))
@@ -1054,12 +1054,12 @@
                  (cond
                    (nil? v) (part/part :meta "—")
                    (and (contains? #{:measure :quantity} m) (some? (:range a)))
-                   (kit/bar {:label (str (:label a) " of " (get e (:ident na))) :value v
+                   (controls/bar {:label (str (:label a) " of " (get e (:ident na))) :value v
                                   :min (nth (:range a) 0) :max (nth (:range a) 1)})
                    (contains? #{:amount :measure :quantity} m)
-                   (kit/bar {:label (str (:label a) " of " (get e (:ident na))) :value v :max (top a)})
-                   (some? (:lifecycle a)) (kit/badge {} (humanise (state-now dom a e)))
-                   (some? (:choices a)) (kit/badge {} (label-of (:choices a) v))
+                   (controls/bar {:label (str (:label a) " of " (get e (:ident na))) :value v :max (top a)})
+                   (some? (:lifecycle a)) (controls/styled-badge {} (humanise (state-now dom a e)))
+                   (some? (:choices a)) (controls/styled-badge {} (label-of (:choices a) v))
                    (some? (:ref a)) (part/part :meta (label-of (options-of dom db a) v))
                    (and (= :deadline m) (some? (:while a)) (some? (d/state-attr dom ent))
                         (not (contains? (set (:while a)) (state-now dom (d/state-attr dom ent) e))))
@@ -1081,7 +1081,7 @@
                  (map (fn [e]
                         (let [k (get e ka) on (some (fn [x] (= x k)) chosen)
                               then (if on (filter (fn [x] (not (= x k))) chosen) (conj chosen k))]
-                          (kit/button {:size :sm :weight (if on :soft :plain) :aria-pressed (if on "true" "false")
+                          (controls/styled-button {:size :sm :weight (if on :soft :plain) :aria-pressed (if on "true" "false")
                                        :on-click [:assign ck (join "," then)]}
                             (if on (str "✓ " (get e (:ident na))) (get e (:ident na))))))
                       es))
@@ -1154,15 +1154,15 @@
              :next (if (= :field (:as t)) [[:assign k [:from :value]] (go (inc i))] (go (inc i)))
              :from (if (= :field (:as t)) (str "f-" (name k)) nil)
              :body (case (:as t)
-                     :choice (kit/choice {:label (:label a) :value (if (nil? v) nil (if (keyword? (nth (first opts) 0)) (keyword v) v))
+                     :choice (controls/choice {:label (:label a) :value (if (nil? v) nil (if (keyword? (nth (first opts) 0)) (keyword v) v))
                                           :options opts :on-pick (fn [x] [:assign k (motif/text-of x)])})
-                     :picker (kit/picker {:id (str "new-" (name p)) :label (:label a) :value v :options opts
+                     :picker (controls/picker {:id (str "new-" (name p)) :label (:label a) :value v :options opts
                                           :on-pick (fn [x] [:assign k (motif/text-of x)])})
                      :prose (edit/editable {:id (str "new-" (name p)) :label (:label a) :as :prose :value (or v "")
                                             :atoms (atoms-of dom db ent)
                                             :max (if (some? (:length a)) (nth (:length a) 1) nil)
                                             :on-save [:assign k [:from :value]]})
-                     (kit/field {:name k :label (:label a) :quiet true :value (or v "") :enter next-id
+                     (controls/styled-field {:name k :label (:label a) :quiet true :value (or v "") :enter next-id
                                  :error (refusal t)
                                  :placeholder (if (some? (:length a)) (str (nth (:length a) 0) " to " (nth (:length a) 1) " characters") "")}))}))
         payload (reduce (fn [m t] (let [v (answer t)] (if (nil? v) m (assoc m (:param t) v)))) {} tr)

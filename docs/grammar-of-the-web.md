@@ -285,7 +285,7 @@ compensating for itself:
 
 ### What this asked of the parts
 
-The redesign found three gaps, now closed in `ui.parts`, and one idiom worth
+The redesign found three gaps, now closed in `ui.components`, and one idiom worth
 knowing in `ui.token`:
 
 - `tabs` rendered only `<button role=tab>` with an `:on-select` event — state

@@ -7,7 +7,7 @@
             [ui.look :as look]
             [ui.fact :as fact]
             [ec.display.theme :as theme]
-            [ui.parts :as parts]
+            [ui.components :as parts]
             [ui.patterns :as motif]
             [ui.systems :as systems]))
 
@@ -524,7 +524,7 @@
     [x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0))]))
 
 (defn- browse-row
-  "Project ui.kit's two-child :browse grid at its allocated width.
+  "Project ui.controls's two-child :browse grid at its allocated width.
    Keep narrow panels stacked even inside a wide window."
   [node width metrics]
   (if (and (= :browse (get-in node [:ir :loom :part]))

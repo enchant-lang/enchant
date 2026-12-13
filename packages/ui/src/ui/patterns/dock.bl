@@ -56,7 +56,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn floating-dock
-  "Build a `ui.part`-compatible magnetic floating dock Hiccup element.
+  "Build a `ui.core`-compatible magnetic floating dock Hiccup element.
    `opts`: `{:edge :bottom|:right|:top|:left :label \"Toolbar\" :class \"...\"}`"
   [opts & children]
   (let [edge (or (:edge opts) :bottom)

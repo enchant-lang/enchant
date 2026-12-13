@@ -19,8 +19,8 @@
 
 (ns ui.patterns.browse
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]
+            [ui.core :as part]
+            [ui.controls :as controls]
             [ui.patterns :as motif]))
 
 (def ^:private motif-kinds motif/keyed)
@@ -99,7 +99,7 @@
   "A move to the previous or next one: pressed by its keys, there but
    unpressable at either end."
   [what lbl term sign & ks]
-  (kit/button (apply motif/keyed
+  (controls/styled-button (apply motif/keyed
                      (merge {:weight :plain :size :sm :aria-label (str what " " (String/downcase lbl))}
                             (if (nil? term) {:aria-disabled "true" :facts {:disabled true}} {:on-click term}))
                      ks)
@@ -154,9 +154,9 @@
               (step "Previous" lbl (:prev opts) "↑" "k" "ArrowUp")
               (step "Next" lbl (:next opts) "↓" "j" "ArrowDown")
               (if (some? (:open opts))
-                (kit/button (motif/keyed {:weight :soft :size :sm :on-click (:open opts)} "o") "Open")
+                (controls/styled-button (motif/keyed {:weight :soft :size :sm :on-click (:open opts)} "o") "Open")
                 nil)
-              (kit/button (motif/keyed {:weight :plain :size :sm :aria-label "Close" :on-click (:close opts)} "Escape")
+              (controls/styled-button (motif/keyed {:weight :plain :size :sm :aria-label "Close" :on-click (:close opts)} "Escape")
                 "×")))
           sheet
           (motif/hints [["J" "K" "move"] ["O" "open"] ["Esc" "close"]])))))))
@@ -209,8 +209,8 @@
         (part/part :bulk {:aria-label "Chosen rows"}
           (part/part :label {:as :span} (str n " chosen"))
           (part/part :inline {:style "gap:var(--g-tight);flex-wrap:wrap"}
-            (map (fn [a] (kit/button {:size :sm :weight :soft :on-click (nth a 1)} (nth a 0))) (get opts :actions [])))
-          (kit/button {:size :sm :weight :plain :on-click (on-select "")} "Clear"))
+            (map (fn [a] (controls/styled-button {:size :sm :weight :soft :on-click (nth a 1)} (nth a 0))) (get opts :actions [])))
+          (controls/styled-button {:size :sm :weight :plain :on-click (on-select "")} "Clear"))
         nil)
       (part/part :table-scroll
         (part/part :table {:aria-label (get opts :label "")}
@@ -219,7 +219,7 @@
             (if (some? on-select)
               (part/part :th {:style "width:1%"}
                 ;; some chosen is neither all nor none: the box says "mixed"
-                (let [box (kit/check {:label (if (= n (count all)) "Choose none" "Choose all")
+                (let [box (controls/check {:label (if (= n (count all)) "Choose none" "Choose all")
                                       :facts {:checked (= n (count all))}
                                       :on-click (on-select (if (= n (count all)) "" (motif/join-keys all)))})]
                   (if (and (> n 0) (< n (count all)))
@@ -241,7 +241,7 @@
                   (let [k (:key r) on (some (fn [x] (= x k)) chosen)]
                     (part/part :tr {:key k :aria-selected (if on "true" "false")}
                       (if (some? on-select)
-                        (part/part :td (kit/check {:label (str "Choose " (get (:cells r) (:key (first cols))))
+                        (part/part :td (controls/check {:label (str "Choose " (get (:cells r) (:key (first cols))))
                                                    :facts {:checked (= true on)} :data-range k
                                                    :on-click (check-term on-select chosen k)}))
                         nil)
@@ -319,13 +319,13 @@
     (part/part :filter-bar {:id id :role "group" :aria-label (get opts :label "Narrow")}
       (map (fn [f]
              (let [lbl (:label f) chosen (some? (:value f))]
-               (kit/picker (merge {:id (str id "-" (:key f)) :label lbl :value (or (:value f) "")
+               (controls/picker (merge {:id (str id "-" (:key f)) :label lbl :value (or (:value f) "")
                                    :weight (if chosen :soft :plain)
                                    :options (into [["" (str "Any " (String/downcase lbl))]] (:options f))
                                    :on-pick (fn [v] ((:on-set opts) (:key f) v))}
                                   (if chosen {:prefix (str lbl ": ")} {})))))
            fs)
-      (if any-set (kit/button {:size :sm :weight :plain :on-click (:on-clear opts)} "Clear") nil)
+      (if any-set (controls/styled-button {:size :sm :weight :plain :on-click (:on-clear opts)} "Clear") nil)
       (if (some? (:of opts))
         (part/part :filter-count {:aria-live "polite"} (str (:shown opts) " of " (:of opts)))
         nil))))

@@ -27,8 +27,8 @@
 
 (ns ui.patterns.entry
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]
+            [ui.core :as part]
+            [ui.controls :as controls]
             [ui.patterns :as motif]
             [ui.patterns.entry.read :as read]
             [ui.edit :as edit]))
@@ -132,15 +132,15 @@
         next (if (= m 12) [(+ y 1) 1] [y (+ m 1)])
         ym-str (fn [p] (str (nth p 0) "-" (pad2 (nth p 1))))]
     (part/part :date (merge {:fold [[:layer] [:cursor :grid 7] [:marks]]} (if (some? (:id opts)) {:id (:id opts)} {}))
-      (kit/button {:weight :soft :data-trigger "" :aria-haspopup "dialog"
+      (controls/styled-button {:weight :soft :data-trigger "" :aria-haspopup "dialog"
                    :aria-label (str (get opts :label "Date") ": " (if (some? v) (shown-date v) "none"))}
         [:span (if (some? v) (shown-date v) (get opts :placeholder "Choose a day"))] (part/part :caret {:aria-hidden "true"} "▾"))
       (part/part :month {:role "dialog" :aria-label (str (get opts :label "Date") ", " (nth month-names (- m 1)) " " y)}
         (part/part :month-head
-          (kit/button {:size :sm :weight :plain :data-page "prev" :aria-label "Previous month"
+          (controls/styled-button {:size :sm :weight :plain :data-page "prev" :aria-label "Previous month"
                        :on-click (motif/call (:on-month opts) (ym-str prev))} (get motif/icons :prev))
           (part/part :label {:as :span :aria-live "polite"} (str (nth month-names (- m 1)) " " y))
-          (kit/button {:size :sm :weight :plain :data-page "next" :aria-label "Next month"
+          (controls/styled-button {:size :sm :weight :plain :data-page "next" :aria-label "Next month"
                        :on-click (motif/call (:on-month opts) (ym-str next))} (get motif/icons :next)))
         (part/part :days {:aria-label (str (nth month-names (- m 1)) " " y) :tabindex "0"}
           (map (fn [w] (part/part :weekday {:aria-hidden "true"} w)) ["Mo" "Tu" "We" "Th" "Fr" "Sa" "Su"])
@@ -177,7 +177,7 @@
                      (filter (fn [kt] (not (contains? gone (nth kt 0)))) all)))
               (if (empty? gone)
                 (part/part :hint "Each lead draws what the token holds: a face, a day, a level, the sign typed. Take one out with its ×.")
-                (kit/button {:weight :soft :size :sm :on-click [:assign :try/gone ""]} "Put them back")))))}
+                (controls/styled-button {:weight :soft :size :sm :on-click [:assign :try/gone ""]} "Put them back")))))}
   [opts]
   (read/token part/part opts))
 
@@ -264,7 +264,7 @@
 (def ^:private drawn-kinds [:token :token-lead :token-x :motif-hints :motif-hint :kbd])
 
 (defn page-kinds
-  "The facts the page needs to draw a token as ui.part does: tag and role per kind."
+  "The facts the page needs to draw a token as ui.core does: tag and role per kind."
   []
   (into {} (map (fn [k] (let [m (look/meta-of k)] [(name k) {:tag (name (or (:tag m) :div)) :role (:role m)}])) drawn-kinds)))
 
@@ -314,7 +314,7 @@
                  :autocomplete "off" :spellcheck "false"
                  :aria-describedby (str id "-says")
                  :on-input (if region nil (:on-input opts))}]
-        (kit/button {:id send-id :tone :accent :weight :solid :size :sm
+        (controls/styled-button {:id send-id :tone :accent :weight :solid :size :sm
                      :on-click (if region nil (:on-submit opts))}
           "Add"))
       ;; every child is always there, in its place: a patch then changes what
@@ -406,7 +406,7 @@
   {:kind :steps :family "Entry" :title "Guided steps"
    :sample [{:id "steps-sample" :title "Report an incident" :at 1
              :steps [{:key "title" :label "What is happening" :says "Card payments failing in EU" :ready true}
-                     {:key "severity" :label "How bad" :body (kit/choice {:label "Severity" :value :sev2
+                     {:key "severity" :label "How bad" :body (controls/choice {:label "Severity" :value :sev2
                                                                          :options [[:sev1 "Critical"] [:sev2 "Major"] [:sev3 "Minor"]]})
                       :ready true}
                      {:key "service" :label "Which service"}]}]
@@ -422,18 +422,18 @@
                 go (fn [i] [:assign :try/g-at (str i)])
                 sent (get locals :try/g-sent)]
             (if (some? sent)
-              (kit/empty-state {:title "Reported" :body sent :action ["Report another" [[:assign :try/g-sent nil] [:assign :try/g-at "0"]
+              (controls/empty-state {:title "Reported" :body sent :action ["Report another" [[:assign :try/g-sent nil] [:assign :try/g-at "0"]
                                                                                          [:assign :try/g-title nil] [:assign :try/g-sev nil] [:assign :try/g-who nil]]]})
               (steps {:id "steps-try" :title "Report an incident" :at at
                       :steps [{:key "title" :label "What is happening" :says title :ready (some? title)
-                               :body (kit/field {:name :g-title :label "What is happening" :quiet true :value (or title "")
+                               :body (controls/styled-field {:name :g-title :label "What is happening" :quiet true :value (or title "")
                                                  :placeholder "Card payments failing in EU" :enter "steps-try-next"})
                                :from "f-g-title" :next [[:assign :try/g-title [:from :value]] (go 1)] :to (go 0)}
                               {:key "sev" :label "How bad" :says (label sevs sev) :ready (some? sev)
-                               :body (kit/choice {:label "Severity" :value sev :options sevs :on-pick (fn [v] [:assign :try/g-sev v])})
+                               :body (controls/choice {:label "Severity" :value sev :options sevs :on-pick (fn [v] [:assign :try/g-sev v])})
                                :next (go 2) :to (go 1)}
                               {:key "who" :label "Who leads" :says (label people who) :ready true :optional true
-                               :body (kit/picker {:id "g-who" :label "Lead" :value who :options people
+                               :body (controls/picker {:id "g-who" :label "Lead" :value who :options people
                                                   :on-pick (fn [v] [:assign :try/g-who v])})
                                :next (go 3) :to (go 2)}]
                       :back (go (max 0 (dec at)))
@@ -490,11 +490,11 @@
       (if (some? (:error opts)) (part/part :error {:role "alert"} (:error opts)) nil)
       (part/part :guide-foot {:data-live-keep ""}
         (if (> at 0)
-          (kit/button {:weight :plain :on-click (:back opts) :aria-label "Back a step"} "Back")
-          (if (some? (:close opts)) (kit/button {:weight :plain :on-click (:close opts)} "Cancel") [:span]))
+          (controls/styled-button {:weight :plain :on-click (:back opts) :aria-label "Back a step"} "Back")
+          (if (some? (:close opts)) (controls/styled-button {:weight :plain :on-click (:close opts)} "Cancel") [:span]))
         (if review
-          (kit/button {:id next-id :tone :accent :weight :solid :data-once "" :on-click (:send opts)} (get opts :send-label "Send"))
-          (kit/button (merge {:id next-id :tone :accent :weight :solid}
+          (controls/styled-button {:id next-id :tone :accent :weight :solid :data-once "" :on-click (:send opts)} (get opts :send-label "Send"))
+          (controls/styled-button (merge {:id next-id :tone :accent :weight :solid}
                              ;; the answer travels with the press: the step names its field
                              (if (some? (:from here)) {:data-live-from (:from here)} {})
                              (if (:ready here) {:on-click (:next here)} {:facts {:disabled true} :aria-disabled "true"}))

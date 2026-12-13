@@ -11,7 +11,7 @@
 (ns portable-org-editor-test
   (:require [clojure.string       :as str]
             [ui.look            :as look]
-            [ui.parts           :as parts]
+            [ui.components           :as parts]
             [ec.surface.targets   :as targets]
             [ec.display.editor         :as ed]
             [ec.display.gpu-gui        :as gpu-gui]
@@ -843,7 +843,7 @@
       _ (ui.look/register! kind {:is :button :tag :button}
           {:ink :text-2 :surface :base :line :none
            [:on :focus :hover] {:ink :accent :surface :selected :line :strong :pad 6 :ring true}})
-      tree (ui.parts/element :inline {} (ui.parts/element kind {:key :live-control} "Inspect"))
+      tree (ui.components/element :inline {} (ui.components/element kind {:key :live-control} "Inspect"))
       ui {:hover :live-control :focus :live-control :inspect? true}
       rest-frame (ec.display.scene/project tree [0 0 400 140] :loom {:inspect? true})
       frame (ec.display.scene/project tree [0 0 400 140] :loom ui)
@@ -861,7 +861,7 @@
                 (some #(and (= :rrect (:op %)) (= (:bw (first ring)) (:border-w %)))
                       (:ops (ec.display.scene/gl-display-list frame))))))
 
-(let [tree (ui.parts/heading-text 1 (ui.parts/editable {:id "rename" :as :line :value "Heading" :on-save [:rename]}))
+(let [tree (ui.components/heading-text 1 (ui.components/editable {:id "rename" :as :line :value "Heading" :on-save [:rename]}))
       view (ec.display.region/project tree {})
       node (last (layout/layout-tree view 400 80 (assoc layout/gui-modern-metrics :interaction {:focus "rename"})))]
   (assert! "the in-place field inherits the heading's typography and renders its own Loom focus rule"
@@ -887,8 +887,8 @@
                 (= "* One\r\nLeft\nA\r\nB\r\nEnd" (ec.display.org/replace-words src 2 "A\r\nB")))))
 
 (let [words "First words, then a reallylongunbrokenword and the last words."
-      tree (ec.display.region/project (ui.parts/heading-text 1
-             (ui.parts/editable {:id "wrapped" :as :line :value words :on-save [:rename]})) {})
+      tree (ec.display.region/project (ui.components/heading-text 1
+             (ui.components/editable {:id "wrapped" :as :line :value words :on-save [:rename]})) {})
       flow-at (fn [width metrics] (last (layout/layout-tree tree width 200 metrics)))
       cell (flow-at 12 layout/tui-metrics) px (flow-at 120 layout/gui-modern-metrics)
       rows (fn [node] (get-in node [:field-layout :vrows]))
@@ -901,9 +901,9 @@
            (= (:doc-start row2) (ed/cell-offset cell {} 1 1 (first (:inner cell))
                                                (+ (second (:inner cell)) (:y row2))))))
 
-(let [view (ec.display.region/project (ui.parts/element :stack {}
-             (ui.parts/editable {:id "line" :as :line :value "A long title" :on-save [:rename]})
-             (ui.parts/editable {:id "body" :as :prose :value "Long prose" :on-save [:edit]})) {})
+(let [view (ec.display.region/project (ui.components/element :stack {}
+             (ui.components/editable {:id "line" :as :line :value "A long title" :on-save [:rename]})
+             (ui.components/editable {:id "body" :as :prose :value "Long prose" :on-save [:edit]})) {})
       hits (:hits (ec.display.scene/gl-frame view 120 180 :loom {}))
       field (fn [id] (first (filter #(= id (:key %)) hits)))]
   (assert! "the phone keyboard commits a wrapped heading and keeps multiline entry for prose"

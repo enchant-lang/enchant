@@ -1,5 +1,5 @@
 (ns portable-browse-test
-  (:require [ui.parts :as p] [ui.patterns :as motif] [ui.paint :as paint]
+  (:require [ui.components :as p] [ui.patterns :as motif] [ui.paint :as paint]
             [ui.systems :as systems] [ec.display.layout :as layout] [ec.display.portable :as ui]))
 
 (def strip (motif/action-strip [{:label "Personal" :action [:choose :personal]}]))

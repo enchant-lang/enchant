@@ -3,7 +3,7 @@
   (:require [clojure.string :as str]
             [ui.look :as look]
             [ui.paint :as paint]
-            [ui.parts :as parts]
+            [ui.components :as parts]
             [ui.systems :as systems]))
 
 (defn- rgb [hex]

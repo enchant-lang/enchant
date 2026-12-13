@@ -1,4 +1,4 @@
-; ui/part.bl — parts: a kind, its facts, its behavior, and one declaration.
+; ui/core.bl — parts: a kind, its facts, its behavior, and one declaration.
 ;
 ; ── The idea ──────────────────────────────────────────────────────────
 ;
@@ -26,7 +26,7 @@
 ; its parameters and facts, from which every state is ENUMERATED rather than
 ; remembered (`specimens`).
 
-(ns ui.part
+(ns ui.core
   (:require [ui.fact :as fact]
             [ui.fold :as fold]
             [ui.look :as look]))
@@ -60,7 +60,7 @@
   "(part kind {opts}? child …) → one hiccup element of that kind."
   [kind & args]
   (when-not (look/kind? kind)
-    (throw (str "ui.part: " (pr-str kind) " is not a declared kind (see ui.look/deflook)")))
+    (throw (str "ui.core: " (pr-str kind) " is not a declared kind (see ui.look/deflook)")))
   (let [a0 (first args)
         has-opts (map? a0)
         opts (if has-opts a0 {})
@@ -93,7 +93,7 @@
    witnesses; both are refused here, when the namespace loads."
   [decl]
   (when-not (look/kind? (:kind decl))
-    (throw (str "ui.part: " (:id decl) " is of kind " (pr-str (:kind decl)) ", which is not declared")))
+    (throw (str "ui.core: " (:id decl) " is of kind " (pr-str (:kind decl)) ", which is not declared")))
   (doseq [f (:facts decl)] (fact/check! f))
   (when (some? (:fold decl)) (fold/check-spec! (:fold decl)))
   (swap! registry (fn [r] (assoc r (:id decl) decl)))
@@ -151,9 +151,9 @@
    The recorded map is the part's `:ui` annotation: one key describes a
    component to the explorer, the gallery and an agent (`catalog`)."
   [name doc decl params & body]
-  (when-not (string? doc) (throw (str "ui.part: defpart " name " needs a sentence saying what it is for")))
+  (when-not (string? doc) (throw (str "ui.core: defpart " name " needs a sentence saying what it is for")))
   (when-not (and (map? decl) (keyword? (:kind decl)))
-    (throw (str "ui.part: defpart " name " needs a declaration map with a :kind")))
+    (throw (str "ui.core: defpart " name " needs a declaration map with a :kind")))
   (when (vector? (:facts decl)) (doseq [f (:facts decl)] (fact/check! f)))
   `(do
      (defn ~name ~doc ~params ~@body)

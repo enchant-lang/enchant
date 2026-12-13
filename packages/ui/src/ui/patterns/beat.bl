@@ -7,10 +7,10 @@
 
 (ns ui.patterns.beat
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]))
+            [ui.core :as part]
+            [ui.controls :as controls]))
 
-(def ^:private kit-sheet kit/sheet)
+(def ^:private controls-sheet controls/sheet)
 
 (look/deflook :beat-row "An ambient system/world beat centered in a stream." :tag :div
   {:flow :row :align :center :justify :center :gap :related :pad [1.5 2]

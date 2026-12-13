@@ -1,5 +1,5 @@
 (ns ui.patterns.workspace
-  (:require [ui.parts.notebook :as part] [ui.patterns.notebook :as motif]
+  (:require [ui.components.notebook :as part] [ui.patterns.notebook :as motif]
             [ec.code.flow :as flow] [ec.code.change :as delta] [ec.code.rehearsal :as r]))
 
 (defn number [v] (first (ec.str/parse-int v)))

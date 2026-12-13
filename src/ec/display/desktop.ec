@@ -314,7 +314,7 @@
       {:ok false :error "active surface does not support dynamic scale"})))
 
 (def ^:private core-ui-files
-  ["packages/ui/src/ui/parts.bl"
+  ["packages/ui/src/ui/components.bl"
    "packages/ui/src/ui/patterns.bl"
    "src/ec/display/theme.ec"
    "src/ec/display/org.ec"

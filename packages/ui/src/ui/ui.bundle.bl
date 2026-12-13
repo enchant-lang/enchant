@@ -1,13 +1,17 @@
-;; New UI design system: perceptual paint, looks, semantic parts, kit and patterns.
+;; New UI design system: perceptual paint, looks, components, controls and patterns.
 ;; Self-contained bundle so apps on any pinned Enchant SDK can adopt UI via env.bl.
 {:format "enchant.source-bundle/1"
  :sources {"ui.fact" "fact.bl"
            "ui.paint" "paint.bl"
            "ui.systems" "systems.bl"
            "ui.look" "look.bl"
-           "ui.part" "part.bl"
+           "ui.core" "core.bl"
            "ui.fold" "fold.bl"
-           "ui.kit" "kit.bl"
+           "ui.token" "token.bl"
+           "ui.box" "box.bl"
+           "ui.controls" "controls.bl"
+           "ui.components" "components.bl"
+           "ui.components.notebook" "components/notebook.ec"
            "ui.edit" "edit.bl"
            "ui.live" "live.bl"
            "ui.patterns" "patterns.bl"
