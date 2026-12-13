@@ -64,12 +64,12 @@ jobs:
           sudo apt-get "${sources[@]}" update -qq
           sudo apt-get "${sources[@]}" install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers python3-yaml
       - name: Build and test the native compiler and CLI
-        run: cargo test --locked --release --manifest-path enchant-native/Cargo.toml --bin enchant-native --test cli
+        run: cargo test --locked --release --manifest-path enchant-native/Cargo.toml --bin enchant-native --test cli --test language_regressions
       - name: Run the Enchant tests with the checkout's native compiler
         run: |
           ./bin/ec eval '(assert (:available (ec.compute.gpu/info)) "Vulkan driver unavailable")'
-          ./bin/ec migrate --to native-v1 --check --json
-          ./bin/ec migrate --to native-v1 --check --json examples test/ec test/bl
+          ./bin/ec migrate --check --json
+          ./bin/ec migrate --check --json examples test/ec test/bl
           ./bin/ec gate --json src/ec
           ./bin/ec verify --deep src/ec
           ./bin/ec test all --json
@@ -87,6 +87,7 @@ jobs:
           "$RUNNER_TEMP/check-native-calls" "$RUNNER_TEMP/enchant/share/enchant-native" test/ec examples
           scripts/qualify-enchant "$RUNNER_TEMP/enchant"
           bash test/scripts/smell_migration.sh "$RUNNER_TEMP/enchant"
+          python3 test/scripts/smell_launch.py "$RUNNER_TEMP/enchant/bin/ec"
           cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant/bin/ec"
           mkdir dist
           tar -C "$RUNNER_TEMP" -czf dist/enchant-linux-x86_64.tar.gz enchant
