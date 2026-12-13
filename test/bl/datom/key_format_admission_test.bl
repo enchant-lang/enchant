@@ -1,5 +1,6 @@
 (ns datom.key-format-admission-test
- (:require [datom :as d] [datom.conn :as conn] [datom.db :as db]
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom :as d] [datom.conn :as conn] [datom.db :as db]
            [datom.index :as index] [datom.key-format :as format] [datom.schema :as schema]
            [datom.codec :as codec]
            [datom.store :as s] [datom.store-ets :as se] [datom.store-map :as sm]
@@ -21,7 +22,7 @@
  (try (compute) nil (catch error (ex-data error))))
 
 (deftest unknown-encoders-refuse-without-realizing-values
- (let [calls (atom 0) payload (map (fn [value] (swap! calls inc) value) [1 2])]
+ (let [calls (atom 0) payload (lazy-seq (map (fn [value] (swap! calls inc) value) [1 2]))]
   (doseq [version [nil false 0 -1 3 1.0 :future]]
    (is (= :unsupported-key-encoder-version
           (:kind (refusal #(codec/encode-for-format version payload))))))
@@ -111,3 +112,7 @@
   (is (= {:count 1 :capped false} (s/count-range st "b" "b" 2)))
   (is (= {:count 0 :capped false} (s/count-range st "d" nil 1)))
   (is (s/entry-present? st "a"))))
+
+(let [r (run-ns-report 'datom.key-format-admission-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

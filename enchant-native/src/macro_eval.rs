@@ -5296,7 +5296,7 @@ impl EvalRuntime {
                     if b == 0 {
                         return Err("division by zero".into());
                     }
-                    return Ok(Some(Value::int(a / b)));
+                    return Ok(a.checked_div(b).map(Value::int));
                 }
                 Ok(None)
             }
@@ -5305,7 +5305,7 @@ impl EvalRuntime {
                     if b == 0 {
                         return Err("division by zero".into());
                     }
-                    return Ok(Some(Value::int(a % b)));
+                    return Ok(Some(Value::int(a.wrapping_rem(b))));
                 }
                 Ok(None)
             }
@@ -6012,7 +6012,7 @@ impl EvalRuntime {
             "ec.lang.types/port?" => Ok(Value::bool(args.first().and_then(|v| v.as_port()).is_some())),
             "ec.lang.numbers/float" => {
                 if args.is_empty() { return Err("ec.lang.numbers/float requires 1 arg".into()); }
-                let f = args[0].as_float().or_else(|| args[0].as_int().map(|i| i as f64)).unwrap_or(0.0);
+                let f = numeric_as_f64(&args[0]).ok_or("float requires a number")?;
                 Ok(Value::float(f))
             }
             "int?" | "integer?" | "ec.lang.types/integer?" => {
@@ -7800,6 +7800,14 @@ impl EvalRuntime {
                 if let Some(i) = args[0].as_int() {
                     Ok(Value::int(i))
                 } else if let Some(f) = args[0].as_float() {
+                    if !f.is_finite() {
+                        return Err("cannot truncate non-finite number".into());
+                    }
+                    if !(-9223372036854775808.0..9223372036854775808.0).contains(&f) {
+                        // Binary64 has no fractional part at this magnitude.
+                        let exact = Ratio::from_f64_exact(f).ok_or("invalid integer")?;
+                        return Ok(Value::bigint(exact.num));
+                    }
                     Ok(Value::int(f as i64))
                 } else if let Some(r) = args[0].as_ratio() {
                     let (q, _) = r.num.div_rem(&r.den)?;
@@ -9378,6 +9386,13 @@ impl EvalRuntime {
                 Ok(i128_to_val(if sh >= 0 { a.wrapping_shl(sh as u32) } else { a >> ((-sh) as u32) }))
             }
             "ec.lang.numbers/shift-right" => {
+                if let (Some(sh), None) = (args[1].as_int(), args[0].as_int()) {
+                    if sh >= 0 {
+                        if let Some(n) = args[0].as_bigint() {
+                            return Ok(Value::bigint(n.shr(sh as usize)));
+                        }
+                    }
+                }
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))

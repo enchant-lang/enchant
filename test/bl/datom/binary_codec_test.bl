@@ -1,5 +1,6 @@
 (ns datom.binary-codec-test
-  (:require [datom.value-codec :as codec]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom.value-codec :as codec]))
 (def values [nil true false 0 1 -1 127 128 255 256 9007199254740991
              9223372036854775807 -9223372036854775808 9223372036854775808
              0.0 -0.0 1.23456789 "" "a\u0000b" "Liberté الحرية 合同"
@@ -19,3 +20,7 @@
       (is (= baseline (codec/encode-slot d)))
       (is (= d (codec/decode-slot baseline)))))
 )
+
+(let [r (run-ns-report 'datom.binary-codec-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

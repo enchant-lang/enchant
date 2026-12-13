@@ -5495,35 +5495,25 @@ pub fn dispatch_ec_native(
             })
         }
         "ec.data.bytes/encode-unsigned" => {
-            let n = args[0].as_int().unwrap_or(0).max(0) as u64;
-            let little = args.get(1).and_then(|v| v.as_atom()).map(|a| atom_name(a) == "little").unwrap_or(false);
-            if n == 0 {
-                Value::bytes(&[0u8])
+            let mut buf = if let Some(n) = args[0].as_int().filter(|n| *n >= 0) {
+                let len = (64 - n.leading_zeros()).div_ceil(8).max(1) as usize;
+                n.to_le_bytes()[..len].to_vec()
             } else {
-                let mut buf = Vec::new();
-                let mut cur = n;
-                while cur > 0 {
-                    buf.push((cur & 0xFF) as u8);
-                    cur >>= 8;
-                }
-                if !little { buf.reverse(); }
-                Value::bytes(&buf)
+                let n = args[0].as_bigint().filter(|n| !n.neg)
+                    .ok_or("encode-unsigned requires a nonnegative integer")?;
+                magnitude_le(&n)
+            };
+            if !args.get(1).and_then(|v| v.as_atom()).is_some_and(|a| atom_name(a) == "little") {
+                buf.reverse();
             }
+            Value::bytes(&buf)
         }
         "ec.data.bytes/decode-unsigned" => {
-            let raw = value_bytes(&args[0]);
-            let little = args.get(1).and_then(|v| v.as_atom()).map(|a| atom_name(a) == "little").unwrap_or(false);
-            let mut acc: u64 = 0;
-            if little {
-                for &b in raw.iter().rev() {
-                    acc = (acc << 8) | (b as u64);
-                }
-            } else {
-                for &b in &raw {
-                    acc = (acc << 8) | (b as u64);
-                }
+            let mut raw = value_bytes(&args[0]);
+            if !args.get(1).and_then(|v| v.as_atom()).is_some_and(|a| atom_name(a) == "little") {
+                raw.reverse();
             }
-            Value::int(acc as i64)
+            integer_from_le(&raw, false)
         }
         "ec.data.bytes/hex-decode" => {
             let s = value_to_string_loose(&args[0]);
@@ -7844,6 +7834,29 @@ fn expand_path_native(p: &str, base: Option<&str>) -> String {
 }
 
 
+fn magnitude_le(n: &crate::numeric::BigInt) -> Vec<u8> {
+    let mut bytes: Vec<u8> = n.limbs.iter().flat_map(|word| word.to_le_bytes()).collect();
+    if bytes.is_empty() {
+        bytes.push(0);
+    }
+    while bytes.len() > 1 && bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    bytes
+}
+
+fn integer_from_le(bytes: &[u8], negative: bool) -> Value {
+    let mut limbs: Vec<u32> = bytes.chunks(4).map(|chunk| {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        u32::from_le_bytes(word)
+    }).collect();
+    while limbs.last() == Some(&0) {
+        limbs.pop();
+    }
+    Value::bigint(crate::numeric::BigInt { neg: negative && !limbs.is_empty(), limbs })
+}
+
 fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
     if v.is_nil() {
         out.push(119); // SMALL_ATOM_UTF8_EXT
@@ -7880,6 +7893,21 @@ fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
             out.push(sign);
             out.extend_from_slice(&bytes);
         }
+        return;
+    }
+    if let Some(n) = v.as_bigint() {
+        if let Some(small) = n.to_i64() {
+            return etf_encode_term(&Value::int(small), out);
+        }
+        let bytes = magnitude_le(&n);
+        if let Ok(len) = u8::try_from(bytes.len()) {
+            out.extend_from_slice(&[110, len]);
+        } else {
+            out.push(111);
+            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        }
+        out.push(u8::from(n.neg));
+        out.extend_from_slice(&bytes);
         return;
     }
     if let Some(f) = v.as_float() {
@@ -8098,25 +8126,13 @@ fn decode_term_inner(data: &[u8], pos: &mut usize, records: Option<&Value>,
                 *pos += 4;
                 n
             };
-            if *pos + 1 + nbytes > data.len() { return Err("etf: truncated big body".into()); }
+            if data.len() - *pos <= nbytes { return Err("etf: truncated big body".into()); }
             let sign = data[*pos];
+            if sign > 1 { return Err("etf: invalid integer sign".into()); }
             *pos += 1;
-            let mut mag: u128 = 0;
-            for i in 0..nbytes.min(16) {
-                mag |= (data[*pos + i] as u128) << (8 * i);
-            }
+            let bytes = &data[*pos..*pos + nbytes];
             *pos += nbytes;
-            if records.is_some() && (sign > 1 || nbytes > 8 || mag > i64::MAX as u128 + sign as u128) {
-                return Err("unsupported persisted integer".into());
-            }
-            let val = if sign == 0 {
-                mag.min(i64::MAX as u128) as i64
-            } else if mag >= (i64::MAX as u128) + 1 {
-                i64::MIN
-            } else {
-                -(mag as i64)
-            };
-            Ok(Value::int(val))
+            Ok(integer_from_le(bytes, sign == 1))
         }
         100 | 115 | 118 | 119 => {
             // ATOM_EXT / SMALL_ATOM_EXT / ATOM_UTF8_EXT / SMALL_ATOM_UTF8_EXT
