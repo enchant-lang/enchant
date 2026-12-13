@@ -1032,10 +1032,10 @@
 (defn- handle-dock-physics-mjs [conn]
   (let [cached @!compiled-dock-js
         js (or cached
-               (let [src (let [p1 (try (BeamLisp.Loader/source_path "ui.motif.dock") (catch _ nil))]
+               (let [src (let [p1 (try (BeamLisp.Loader/source_path "ui.patterns.dock") (catch _ nil))]
                            (if (and p1 (File/regular? p1))
                              (File/read! p1)
-                             (web/asset "lib/loom/motif/dock.bl")))
+                             (web/asset "../packages/ui/src/ui/patterns/dock.bl")))
                      res (try (ec.anf/compile-js src) (catch e {:ok false :error (str e)}))
                      out (if (:ok res)
                            (:js res)

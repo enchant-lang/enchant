@@ -14,7 +14,7 @@
 ;                sx-based components on the page sit on the same grounds.
 ;   the HOST     ui/fold.js, 5 KB gzipped, behavior the wire does not carry:
 ;                cursor, typeahead, an open layer, a drag in progress.
-;   the READER   ui.motif.entry.read compiled to JavaScript (bl.js), so
+;   the READER   ui.patterns.entry.read compiled to JavaScript (bl.js), so
 ;                quick add reads its line in the page: a Live region the
 ;                server never patches inside, sent once (see `reader!`).
 ;   the CLIENT   an optional app-owned ^:js namespace compiled with bl.js
@@ -62,10 +62,10 @@
 ;; so the page runs it: built once per source and compiler, under
 ;; ~/.cache/loom-page/<fingerprint>, in the background so no page waits for it.
 ;; Until it exists, quick add is served as before (the server reads each
-;; keystroke); once it does, ui.motif.entry/page-reads? is true and every
+;; keystroke); once it does, ui.patterns.entry/page-reads? is true and every
 ;; page renders quick add as a region. LOOM_PAGE_READER=0 turns it off.
 
-(def ^:private reader-ns "ui.motif.entry.read")
+(def ^:private reader-ns "ui.patterns.entry.read")
 (def page-prefix "/ui/page")
 (def client-prefix "/ui/client")
 (def ^:private bundle-key :loom.page/bundle)

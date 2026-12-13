@@ -1,4 +1,4 @@
-; ui/motif/entry/read.bl — what a quick-add line says, and how it is drawn:
+; ui/patterns/entry/read.bl — what a quick-add line says, and how it is drawn:
 ; pure, so the same functions run on the server and, compiled, in the page.
 ;
 ; Nothing here touches the store, the look registry or a process. The page
@@ -12,7 +12,7 @@
 ; page it is a resolver over the kinds table the region's model carries. One
 ; definition of the markup, two places it is made.
 
-(ns ui.motif.entry.read)
+(ns ui.patterns.entry.read)
 
 ;; ── days ────────────────────────────────────────────────────────────
 

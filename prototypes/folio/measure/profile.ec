@@ -1,5 +1,5 @@
 (ns profile (:require [lab :as lab] [ec.code.notebook :as f] [ec.display.web :as web] [ec.display.session :as live]
-                      [ec.display.diff :as diff] [ui.motif :as motif] [ec.display.oracle :as oracle]))
+                      [ec.display.diff :as diff] [ui.patterns :as motif] [ec.display.oracle :as oracle]))
 (defn now [] (ec.core.time/mono :microsecond))
 (def session (live/create-session (lab/spec)))
 (defn sample [before event]

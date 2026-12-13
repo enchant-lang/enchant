@@ -1,4 +1,4 @@
-(ns ui.motif.experiment
+(ns ui.patterns.experiment
   (:require [ui.look :as look] [ui.parts :as p]))
 
 ;; A source receipt feeds two executable paths. All positions are relative to

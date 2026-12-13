@@ -1,5 +1,5 @@
 ;; The same paint derivation and role names as UI surfaces on other hosts.
-(ns ui.motif.editor (:require [ui.systems :as systems] [ui.paint :as paint]
+(ns ui.patterns.editor (:require [ui.systems :as systems] [ui.paint :as paint]
                                [clojure.string :as str]))
 (def garden
   (-> systems/loom

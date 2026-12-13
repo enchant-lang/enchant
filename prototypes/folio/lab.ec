@@ -8,7 +8,7 @@
             [ec.code.editor :as ed]
             [ec.code.syntax :as sx]
             [ui.parts :as p]
-            [ui.motif :as motif]
+            [ui.patterns :as motif]
             [ec.code.notebook :as f]))
 
 (ec.sys/load-file (ec.sys/env "FOLIO_EDITOR"))

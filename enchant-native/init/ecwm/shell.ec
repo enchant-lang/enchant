@@ -4,7 +4,7 @@
 ;; viewers get the same controls as Loom scenes (`web-frame`).
 (ns ecwm.shell
   (:require [clojure.string :as str]
-            [ui.motif :as motif] [ui.look :as look] [ui.gl :as gl]
+            [ui.patterns :as motif] [ui.look :as look] [ui.gl :as gl]
             [ec.display.scene :as scene] [ec.display.web :as web]
             [ecwm.wm :as wm] [ecwm.shaders :as sh] [ecwm.loom :as loom]))
 

@@ -8,8 +8,11 @@ and rendering for a particular surface.
 | --- | --- |
 | Color, typography, spacing and contrast | `ui.tone`, `ui.paint`, `ui.token` |
 | Style rules and themes | `ui.look`, `ui.systems` |
-| Component state and reusable controls | `ui.fact`, `ui.part`, `ui.kit`, `ui.parts` |
-| Interaction patterns such as browsing or choosing a connection | `ui.motif`, `ui.motif.*` |
+| Buttons, fields, cards and badges | `ui.controls` |
+| Compound components such as dialogs, tabs and tables | `ui.parts` |
+| Define and register a component kind | `ui.part` |
+| Build with component facts and visual styles | `ui.fact`, `ui.kit` |
+| Interaction patterns such as browsing or choosing a connection | `ui.patterns`, `ui.patterns.*` |
 | Editing and Live integration | `ui.edit`, `ui.live` |
 
 See [Studio](../../examples/studio/app.ec) for editable fields and

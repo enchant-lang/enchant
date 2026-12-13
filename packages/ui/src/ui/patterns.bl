@@ -1,15 +1,15 @@
-; ui/motif.bl — what every motif shares: the nesting rules and declared keys.
+; ui/patterns.bl — what every motif shares: the nesting rules and declared keys.
 ;
 ; A MOTIF is a part made of parts with a contract none of its parts has
 ; alone: keys and focus across its parts, one result sent to the server, what
 ; it says aloud. Motifs live in one namespace per family, by what a person
 ; is doing:
 ;
-;   ui.motif.entry     saying things    quick add (edit in place, mentions, …)
-;   ui.motif.command   doing things     palette with arguments (menu, snooze, …)
-;   ui.motif.browse    seeing many/one  peek (table, filter bar, agenda, …)
-;   ui.motif.time      what changed     scrubber (timeline, diff, deadline ring, …)
-;   ui.motif.carry     moving things    universal carry & drop (receptors, tray, …)
+;   ui.patterns.entry     saying things    quick add (edit in place, mentions, …)
+;   ui.patterns.command   doing things     palette with arguments (menu, snooze, …)
+;   ui.patterns.browse    seeing many/one  peek (table, filter bar, agenda, …)
+;   ui.patterns.time      what changed     scrubber (timeline, diff, deadline ring, …)
+;   ui.patterns.carry     moving things    universal carry & drop (receptors, tray, …)
 ;
 ; Each takes plain data (options, chips, steps, moments) and gives back
 ; terms; none knows about a domain. ui.shape derives that data from a domain's
@@ -33,12 +33,12 @@
 ; modifier is held. A key is then visible as a hint (`hints`) and works
 ; without a script of the view's own.
 
-(ns ui.motif
+(ns ui.patterns
   (:require [ui.look :as look]
             [ui.part :as part]
             [ui.kit :as kit]
             [ui.parts :as p]
-            [ui.motif.command :as command]))
+            [ui.patterns.command :as command]))
 
 ;; the kinds below derive from the kit's, which must exist first
 (def ^:private kit-sheet kit/sheet)

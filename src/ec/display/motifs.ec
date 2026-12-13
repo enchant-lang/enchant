@@ -1,5 +1,5 @@
 (ns ec.display.motifs
-  (:require [ui.motif :as motif]
+  (:require [ui.patterns :as motif]
             [ec.display.keyboard :as keymap]))
 
 (defn keyed [attrs & keys] (apply motif/keyed attrs keys))

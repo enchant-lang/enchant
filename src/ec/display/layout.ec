@@ -8,7 +8,7 @@
             [ui.fact :as fact]
             [ec.display.theme :as theme]
             [ui.parts :as parts]
-            [ui.motif :as motif]
+            [ui.patterns :as motif]
             [ui.systems :as systems]))
 
 ;; ── Code surfaces ───────────────────────────────────────────────────────────

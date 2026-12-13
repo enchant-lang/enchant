@@ -1,5 +1,5 @@
-(ns ui.motif.connections
-  (:require [ui.look :as look] [ui.parts :as p] [ui.motif :as motif]
+(ns ui.patterns.connections
+  (:require [ui.look :as look] [ui.parts :as p] [ui.patterns :as motif]
             [ui.paint :as paint] [ui.systems :as systems]))
 
 ;; A narrow settings column with a single action per service. The list,

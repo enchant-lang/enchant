@@ -1,11 +1,11 @@
-; ui/motif/carry.bl — motifs for carrying anything to anywhere that makes sense.
+; ui/patterns/carry.bl — motifs for carrying anything to anywhere that makes sense.
 ;
 ; The 5th UI motif family alongside entry, command, browse, and time.
 ;
 ; A CARRIER declares what it is (kind, id, traits, metadata); a RECEPTOR
 ; declares what it accepts and what dropping onto it means (effect, target,
 ; verb, tone, optional spring-load URL). The pure algebra in
-; `ui.motif.carry.match` resolves any (carrier × receptor) pair identically
+; `ui.patterns.carry.match` resolves any (carrier × receptor) pair identically
 ; on BEAM and in the browser (via bl.js), while `ui/fold.js` drives:
 ;
 ;   - Page-wide receptor affordance lighting (respecting <dialog> scope)
@@ -16,12 +16,12 @@
 ;   - The Carry Tray (cross-route magnetic shelf)
 ;   - OS external file/URL/text drop onto compatible receptors
 
-(ns ui.motif.carry
+(ns ui.patterns.carry
   (:require [ui.look :as look]
             [ui.part :as part]
             [ui.kit :as kit]
-            [ui.motif :as motif]
-            [ui.motif.carry.match :as match]))
+            [ui.patterns :as motif]
+            [ui.patterns.carry.match :as match]))
 
 ;; Ensure base motif & kit looks are loaded first
 (def ^:private _motif-init motif/keyed)

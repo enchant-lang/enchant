@@ -4,9 +4,9 @@
             [ui.fold :as fold]
             [ui.look :as look]
             [ui.paint :as paint]
-            [ui.motif :as motif]
-            [ui.motif.carry :as carry]
-            [ui.motif.carry.match :as match]))
+            [ui.patterns :as motif]
+            [ui.patterns.carry :as carry]
+            [ui.patterns.carry.match :as match]))
 
 (deftest carry-fact-witnesses
   (testing "carry & drop facts are registered with valid selectors and roundtrip read"

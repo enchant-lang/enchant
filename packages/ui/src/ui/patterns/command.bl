@@ -1,4 +1,4 @@
-; ui/motif/command.bl — motifs for doing things.
+; ui/patterns/command.bl — motifs for doing things.
 ;
 ; This family holds the palette (flat, or with arguments), the menu and the
 ; confirmation; snooze and the undo trail join it.
@@ -22,7 +22,7 @@
 ;
 ; ui.shape derives the steps from an intent's parameters.
 
-(ns ui.motif.command
+(ns ui.patterns.command
   (:require [ui.look :as look]
             [ui.part :as part]
             [ui.kit :as kit]

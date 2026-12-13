@@ -315,7 +315,7 @@
 
 (def ^:private core-ui-files
   ["packages/ui/src/ui/parts.bl"
-   "packages/ui/src/ui/motif.bl"
+   "packages/ui/src/ui/patterns.bl"
    "src/ec/display/theme.ec"
    "src/ec/display/org.ec"
    "src/ec/display/layout.ec"

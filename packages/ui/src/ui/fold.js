@@ -808,7 +808,7 @@
     if (globalThis.MutationObserver) new MutationObserver(scan).observe(doc.documentElement, { childList: true, subtree: true });
   }
 
-  // ── motifs: what ui.motif.* declare and the wire does not carry ─────
+  // ── motifs: what ui.patterns.* declare and the wire does not carry ─────
   function bindMotifs(doc, say) {
     const editable = (t) => t && t.matches && t.matches("input:not([type=range]):not([type=checkbox]):not([type=hidden]),textarea,select,[contenteditable]");
     const shownEl = (el) => !el.closest("[hidden]") && !el.closest("[inert]") && el.getAttribute("aria-disabled") !== "true" && !el.disabled;
@@ -914,7 +914,7 @@
 
     // QUICK ADD, READ IN THE PAGE. When ui.live built the reader for this
     // page (/ui/page/…/boot.mjs sets globalThis.LoomRead: the namespace
-    // ui.motif.entry.read compiled), quick add is a Live region: the server
+    // ui.patterns.entry.read compiled), quick add is a Live region: the server
     // sends its model and never patches inside it. The line is read here as
     // it is typed and drawn with the reader's own markup, so the tokens follow
     // the caret with no round trip and no patch can move the field. The field
@@ -1351,7 +1351,7 @@
       if (r) r.click();
     }, true);
 
-    // GUIDED STEPS (ui.motif.entry/steps): a new step takes the focus to
+    // GUIDED STEPS (ui.patterns.entry/steps): a new step takes the focus to
     // its first control, and says where it is.
     const guides = new Map();
     const reguide = () => doc.querySelectorAll("[data-guide]").forEach((g) => {
@@ -1382,7 +1382,7 @@
       setTimeout(() => { if (b.isConnected) { b.removeAttribute("data-pressed"); b.removeAttribute("aria-busy"); } }, 4000);
     }, true);
 
-    // DEADLINES (ui.motif.time/deadline): the ring and its words follow the
+    // DEADLINES (ui.patterns.time/deadline): the ring and its words follow the
     // clock without the server; crossing a level is said aloud, once.
     const RING = 50.27;
     const spanWords = (ms) => {
@@ -1416,7 +1416,7 @@
       setInterval(tickDeadlines, 1000);
     }
 
-    // THE INBOX (ui.motif.time/inbox): E is Done, S is Later, on the row
+    // THE INBOX (ui.patterns.time/inbox): E is Done, S is Later, on the row
     // the focus is in; the focus then goes to the next row, so a run of news
     // is cleared with the same key.
     doc.addEventListener("keydown", (e) => {
@@ -1454,7 +1454,7 @@
   }
 
 
-  // ── universal cross-surface carry & drop (ui.motif.carry) ──────────
+  // ── universal cross-surface carry & drop (ui.patterns.carry) ──────────
   function bindUniversalCarry(doc) {
     if (doc.__loomUniversalCarry) return;
     doc.__loomUniversalCarry = true;

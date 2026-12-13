@@ -1,4 +1,4 @@
-; ui/motif/browse.bl — motifs for seeing many, and one of them.
+; ui/patterns/browse.bl — motifs for seeing many, and one of them.
 ;
 ; This family holds peek; the table, sortable, outline, filter bar, agenda,
 ; swimlanes and grid editing join it.
@@ -17,11 +17,11 @@
 ;   (peek {:id "tasks" :label "Task" :list view :sheet view-or-nil
 ;          :at 2 :of 3 :prev term :next term :close term :open term})
 
-(ns ui.motif.browse
+(ns ui.patterns.browse
   (:require [ui.look :as look]
             [ui.part :as part]
             [ui.kit :as kit]
-            [ui.motif :as motif]))
+            [ui.patterns :as motif]))
 
 (def ^:private motif-kinds motif/keyed)
 

@@ -1,4 +1,4 @@
-(ns ui.motif.notebook (:require [ui.parts.notebook :as part]))
+(ns ui.patterns.notebook (:require [ui.parts.notebook :as part]))
 (defn switcher [label term choices selected]
   (into [:div {:class "tabs" :role "group" :aria-label label}]
         (mapv (fn [[value title]] (part/choice term value title selected)) choices)))

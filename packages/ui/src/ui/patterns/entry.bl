@@ -1,4 +1,4 @@
-; ui/motif/entry.bl — motifs for saying things: what a person types or picks.
+; ui/patterns/entry.bl — motifs for saying things: what a person types or picks.
 ;
 ; One namespace per family of motifs (entry, command, browse, time), not one
 ; per motif. This family holds quick add, the date, the token and the token
@@ -25,12 +25,12 @@
 ; mean, and parses again on the server when the line is sent, so what is
 ; created is what the final text says, never a preview that lagged behind.
 
-(ns ui.motif.entry
+(ns ui.patterns.entry
   (:require [ui.look :as look]
             [ui.part :as part]
             [ui.kit :as kit]
-            [ui.motif :as motif]
-            [ui.motif.entry.read :as read]
+            [ui.patterns :as motif]
+            [ui.patterns.entry.read :as read]
             [ui.edit :as edit]))
 
 (def ^:private motif-kinds motif/keyed)
@@ -87,7 +87,7 @@
 (look/deflook :token-list :is :popup :role "listbox" {:flow :none [:in :tokens :open] {:flow :stack}})
 
 (defn lead
-  "A token's lead, drawn from what it holds (ui.motif.entry.read/lead)."
+  "A token's lead, drawn from what it holds (ui.patterns.entry.read/lead)."
   [l]
   (read/lead part/part l))
 
@@ -224,7 +224,7 @@
 
 (defn- lower [s] (String/downcase (str s)))
 
-;; The reader is pure and lives in ui.motif.entry.read, so the page can run
+;; The reader is pure and lives in ui.patterns.entry.read, so the page can run
 ;; it too (compiled); these are its names here.
 (def handle read/handle)
 (def day-of read/day-of)

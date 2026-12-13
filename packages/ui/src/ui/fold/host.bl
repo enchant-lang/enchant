@@ -1,6 +1,6 @@
 ;; ui/fold/host.bl — UI's ^:js BLJS page host.
 ;;
-;; Replaces hand-written JS mirrors of `ui.fold` and `ui.motif.carry.match`
+;; Replaces hand-written JS mirrors of `ui.fold` and `ui.patterns.carry.match`
 ;; by executing the exact same Beam Lisp namespaces directly in the browser via
 ;; BL->JS interop. Apps that already ship a ^:js BLJS `:client` bundle can
 ;; require `ui.fold.host` and call `(boot!)` to share one BLJS runtime with
@@ -8,7 +8,7 @@
 
 (ns ^:js ui.fold.host
   (:require [ui.fold :as fold]
-            [ui.motif.carry.match :as carry]))
+            [ui.patterns.carry.match :as carry]))
 
 ;; ── DOM & spec helpers ───────────────────────────────────────────────
 
@@ -83,11 +83,11 @@
       (let [r (aget nodes i)]
         (when (not= r keep) (set-open! r false))))))
 
-;; ── Universal Carry resolver (powered by ui.motif.carry.match) ─────
+;; ── Universal Carry resolver (powered by ui.patterns.carry.match) ─────
 
 (defn resolve-carry
   "Resolve JS carrier array + receptor object + modifiers using the canonical
-   pure `ui.motif.carry.match/resolve-batch` algebra."
+   pure `ui.patterns.carry.match/resolve-batch` algebra."
   [carriers-js receptor-js mods-js]
   (let [cs (js->bl carriers-js :keywordize-keys true)
         r (js->bl receptor-js :keywordize-keys true)
@@ -103,7 +103,7 @@
          :modifiers (bl->js mods)}))
 
 (defn install-carry-resolver!
-  "Publish `ui.motif.carry.match` onto `globalThis.__loomCarryResolve`."
+  "Publish `ui.patterns.carry.match` onto `globalThis.__loomCarryResolve`."
   []
   (set! (.-__loomCarryResolve js/globalThis)
         (fn [carriers receptor mods]

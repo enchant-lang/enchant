@@ -1,4 +1,4 @@
-; ui/motif/carry/match.bl — pure typed Carrier × Receptor algebra.
+; ui/patterns/carry/match.bl — pure typed Carrier × Receptor algebra.
 ;
 ; Host-neutral: nothing here touches a DOM, a look registry, a process or a
 ; clock, so the exact same resolver runs on BEAM (SSR, server checks, tests,
@@ -27,7 +27,7 @@
 ; Adding a new carrier, receptor, or cross-entity drop pair requires only a
 ; single declarative rule map — no custom drag-and-drop listeners.
 
-(ns ui.motif.carry.match)
+(ns ui.patterns.carry.match)
 
 (defn kw
   "Normalize a string or keyword to a keyword, or nil when blank."

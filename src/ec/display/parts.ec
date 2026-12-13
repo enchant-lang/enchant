@@ -2,7 +2,7 @@
 (ns ec.display.parts
   (:require [ui.parts :as p]
             [ui.part :as part]
-            [ui.motif :as motif]))
+            [ui.patterns :as motif]))
 
 (defn bar [& args] (apply p/element :bar args))
 (defn panel [& args] (apply p/element :workspace-pane args))

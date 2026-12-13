@@ -1,7 +1,7 @@
 ;; Wayland framebuffer targets for laid-out Loom parts. Modern uses FreeType
 ;; and clipped drawing primitives. Retro submits quads and bitmap text.
 (ns ^:native ec.display.gpu-gui
-  (:require [ui.motif :as motif]
+  (:require [ui.patterns :as motif]
             [ui.look :as look]
             [clojure.string       :as str]
             [ec.display.editor         :as ed]

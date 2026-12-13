@@ -1,4 +1,4 @@
-(ns ui.motif.review
+(ns ui.patterns.review
   (:require [ui.look :as look] [ui.parts :as p]))
 
 ;; A record, its numerical evidence and a selectable journal. The flow and

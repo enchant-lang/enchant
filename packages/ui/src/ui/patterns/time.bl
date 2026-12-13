@@ -1,4 +1,4 @@
-; ui/motif/time.bl — motifs for what changed, and when.
+; ui/patterns/time.bl — motifs for what changed, and when.
 ;
 ; This family holds the scrubber; the timeline, before and after, the
 ; deadline ring, the inbox and presence join it.
@@ -23,11 +23,11 @@
 ; Positions run 0 … n: 0 is before any change, n is now, k is just after
 ; the k-th change.
 
-(ns ui.motif.time
+(ns ui.patterns.time
   (:require [ui.look :as look]
             [ui.part :as part]
             [ui.kit :as kit]
-            [ui.motif :as motif]))
+            [ui.patterns :as motif]))
 
 (def ^:private motif-kinds motif/keyed)
 

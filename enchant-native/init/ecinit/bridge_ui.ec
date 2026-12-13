@@ -1,6 +1,6 @@
 ;; ecinit/bridge_ui.ec — OpenBridge-inspired EnchantOS Bridge Interface.
 ;;
-;; Written in ad-hoc pure Enchant `ui.motif` / `ui.parts` style:
+;; Written in ad-hoc pure Enchant `ui.patterns` / `ui.parts` style:
 ;;   - Declarative design tokens (OpenBridge NIGHT / DUSK / DAY palettes)
 ;;   - Composable pure-Enchant Hiccup/HTML parts (`ob-top-bar`, `ob-alert-strip`,
 ;;     `ob-gauge-card`, `ob-service-matrix`, `ob-datom-timeline`, `ob-run-deck`)
@@ -9,7 +9,7 @@
 (ns ecinit.bridge-ui
   (:require [clojure.string :as str] [ec.display.theme :as theme]))
 
-;; ── Ad-hoc ui.motif: OpenBridge Design Tokens ─────────────────────────
+;; ── Ad-hoc ui.patterns: OpenBridge Design Tokens ─────────────────────────
 
 (def ob-motif
   {:typography

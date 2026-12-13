@@ -231,11 +231,18 @@ fn destination(ns: &str) -> Option<String> {
             "ec.live-service" => "ec.runtime.service",
             "ec.ml" => "ec.compute.ml",
             "ec.ui.keymap" => "ec.display.keyboard",
+            "loom.motif" | "ui.motif" => "ui.patterns",
             "loom.ui" => "ui.controls",
             "onnx" => "ec.compute.onnx",
             "loom" => "ui",
             "ec.ui" => "ec.display",
             _ => {
+                if let Some(suffix) = ns
+                    .strip_prefix("loom.motif.")
+                    .or_else(|| ns.strip_prefix("ui.motif."))
+                {
+                    return Some(format!("ui.patterns.{suffix}"));
+                }
                 if let Some(suffix) = ns.strip_prefix("ec.ui.") {
                     return Some(format!("ec.display.{suffix}"));
                 }
@@ -841,6 +848,14 @@ mod tests {
             transform(p, "(if (not x) a b) ; test\n'(if (not x) a b)", false).unwrap(),
             "(if-not x a b) ; test\n'(if (not x) a b)"
         );
+    }
+
+    #[test]
+    fn patterns_migrate_in_one_pass() {
+        let input = "(ns example (:require [loom.motif :as m] [ui.motif.entry.read :as r])) (ui.motif/keyed x) (loom.motif.browse/peek x) (ui.motifs/other x) 'ui.motif";
+        let expected = "(ns example (:require [ui.patterns :as m] [ui.patterns.entry.read :as r])) (ui.patterns/keyed x) (ui.patterns.browse/peek x) (ui.motifs/other x) 'ui.motif";
+        assert_eq!(upgrade(input), expected);
+        assert_eq!(upgrade(expected), expected);
     }
 
     #[test]
