@@ -1,4 +1,4 @@
-(ns ecinit.compile (:require [ec.dev.nix.host :as host]))
+(ns ecinit.compile (:require [ec.dev.build.nix.host :as host]))
 (defn extract-enchant-blocks [src] (host/extract-enchant-blocks src))
 (defn load-host-spec [path] (host/load-host-spec path))
 (defn check-missing-deps [svcs] (host/check-missing-deps svcs))
