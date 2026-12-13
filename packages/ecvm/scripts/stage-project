@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+sdk=$(cd "$(dirname "$0")/.." && pwd)
+stage=$1
+path=$(realpath "$2")
+root=$path
+[[ -d $path ]] || root=$(dirname "$path")
+mkdir -p "$stage/project"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [[ -d $path ]]; then
+    for f in "$root"/ecvm.{ec,nix}; do
+        [[ -f $f ]] || continue
+        [[ -d $path ]] || { echo 'Select one configuration explicitly' >&2; exit 2; }
+        path=$f
+    done
+fi
+if [[ -d $path ]]; then jq -n --arg name "$(basename "$root")" '{name:$name}'
+else NIX_PATH= "${ECVM_NATIVE_BIN:-enchant-native}" --cold -p "$sdk/src" run "$sdk/scripts/config.ec" -- "$path"; fi >"$stage/config.json"
+if [[ -n ${ECVM_DEMO:-} && $root -ef $ECVM_DEMO ]]; then
+    printf '%s\0' ecvm.ec ecvm.nix public/cgi-bin/index.cgi app.json
+else git -C "$root" ls-files -z; fi |
+while IFS= read -r -d '' name; do
+    [[ /$name/ != */.ecvm/* && ${name##*/} != .env* && -f $root/$name && ! -L $root/$name ]] || continue
+    if [[ $name == */* ]]; then
+        dir=${name%/*}
+        if [[ $dir != "${previous:-}" ]]; then
+            [[ $(realpath "$root/$dir") == "$root/$dir" ]] || exit 2
+            previous=$dir
+        fi
+    fi
+    printf '%s\0' "$name"
+done >"$tmp/files"
+rsync -a --from0 --files-from="$tmp/files" "$root/" "$stage/project/"
