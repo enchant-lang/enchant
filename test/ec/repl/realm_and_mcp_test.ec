@@ -13,7 +13,11 @@
 
 ;; ── 1. Living Project Realm Host (`ec.dev.live.realm.host`) + Unix Socket RPC ────────
 
-(let [realm     (realm-host/boot-project-realm! ".")
+;; Keep realm startup and journal recovery independent of other test workers.
+(def project-root (str (ec.sys/tmp-dir) "/ec_realm_project_" (ec.sys/pid) "_" (ec.sys/unique-id)))
+(ec.io.fs/mkdir-p project-root)
+(ec.io.fs/write (str project-root "/env.ec") "{:paths []}")
+(let [realm     (realm-host/boot-project-realm! project-root)
       sock-path (str "/tmp/ec_realm_host_test_" (ec.sys/unique-id) ".sock")
       srv-pid   (ec.runtime.process/spawn (fn [] (realm-host/serve-unix! realm sock-path)))]
   ;; Wait briefly for socket bind
@@ -52,7 +56,7 @@
         text (get (first (get (get resp "result") "content")) "text")]
     (ec.data.codec.json/decode text)))
 
-(let [srv (mcp/new-server "." {:socket "/tmp/nonexistent-ec-realm.sock"})]
+(let [srv (mcp/new-server project-root {:socket "/tmp/nonexistent-ec-realm.sock"})]
   ;; 2a. initialize returns REPL-first instructions automatically!
   (let [init-r (call-mcp srv {"jsonrpc" "2.0"
                               "id"      1
@@ -117,4 +121,5 @@
   (assert-true! "markdown instructions non-empty"
                 (ec.str/contains? (instr/render-markdown-section) "Living Project Realm REPL")))
 
+(ec.io.fs/rm-rf project-root)
 (println "ALL SLICE 3 REALM HOST & PURE-ENCHANT MCP TESTS PASSED!")
