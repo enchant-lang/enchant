@@ -571,10 +571,19 @@
                (= :review (:status (access/view (d/db ledger)
                              (access/prepare (assoc-in h [:catalog "message.preference"]
                                                (workspace/message-label ["m1"] {"Label_A" "pm" "Label_B" "am"})) msg)))))
-        (reset! mail-labels ["Label_A" "Label_B"])
         (let [n @calendar-calls]
-          (check "an ambiguous message cannot trigger downstream traffic"
-                 (and (:error (relationship/tick! ledger h q b #{msg})) (= n @calendar-calls))))
+          (broker/disconnect! (broker/keys!) "mail-key")
+          (check "a disconnected input cannot select a downstream refresh"
+                 (and (:error (relationship/tick! ledger h q b #{(assoc right :resource "am")}))
+                      (= n @calendar-calls))))
+        (broker/connect! (broker/keys!) "mail-key" "test-mail-credential")
+        (let [h (assoc-in h [:accounts "inbox"] (bind :gmail mail-spec "m1"))]
+          (decision! ledger h msg "m1" :allow)
+          (reset! mail-labels ["Label_A" "Label_B"])
+          (let [n @calendar-calls]
+            (check "an ambiguous message cannot trigger downstream traffic"
+                   (and (:error (relationship/tick! ledger h q b #{msg})) (= n @calendar-calls)
+                        (= 2 @mail-calls)))))
         (check "unapproved metadata does not enter the observation ledger"
                (not (str/includes? (pr-str (d/q '[:find ?v :where [?e :observation/payload ?v]]
                                                 (d/db ledger))) "private-header"))))
@@ -608,6 +617,9 @@
         (check "reusing a label with another window requires review"
                (= :review (:status (access/view (d/db ledger) (access/prepare changed am))))))
       (let [first-tick (run nil #{}) warm (run first-tick #{})]
+        (check "warm tick validates three receipts without a new ledger transaction"
+               (and (= 3 (:continued warm)) (= (:basis first-tick) (:basis warm))
+                    (< (:at warm) (:valid-until warm))))
         (check "two distinct contacts share a single authorized calendar lookup"
                (and (= expected (:rows first-tick)) (= 2 (count (:delta first-tick)))
                     (= expected (:rows warm)) (= 0 (:visited warm))
@@ -616,7 +628,7 @@
         (let [changed (run warm #{am})]
           (check "one targeted refresh changes both edges without contact HTTP"
                  (and (= {"c1" ["am" :free] "c2" ["am" :free]} (:rows changed))
-                      (= 4 (count (:delta changed))) (= (+ 2 start) @calendar-calls)
+                      (= 2 (:continued changed)) (= 4 (count (:delta changed))) (= (+ 2 start) @calendar-calls)
                       (= (+ contacts 2) (count @calls))))
           (reset! calendar-state :error)
           (check "calendar partial error releases no rows"

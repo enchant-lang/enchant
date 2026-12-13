@@ -248,6 +248,32 @@
       (contains? #{:denied :revoked} (:status v)) {:status :blocked}
       :else {:status :needs-consent :action :open-settings})))
 
+(defn resume-evidence
+  "Host-only continuation. Reconstruct the exact current read and verify the
+   receipt at this basis. The caller must recheck the broker before release."
+  [ledger host p receipt]
+  (when (and receipt (:wire p) (= :read (get-in p [:spec :effect])))
+    (let [db (d/db ledger)
+          state (decision db p)
+          binding (get-in host [:accounts (get-in p [:request :account])])
+          session (:session binding)
+          scope (:broker-scope binding)
+          ctx {:connection (:service session) :grant-generation (:generation session)
+               :scope [(:location session) scope]}]
+      (when (and (= :allowed (:status state)) (string? scope) (seq scope)
+                 (= (:generation binding) (:generation session))
+                 (identical? ledger (:conn session))
+                 (= ctx (:context receipt)) (= (:ttl session) (:ttl receipt)))
+        (let [op (assoc (get-in p [:spec :read]) :request (fn [_] (:wire p))
+                        :partition [(:scope p) (:approval state)])
+              resolved (connected/plan op (get-in p [:request :resource]))]
+          (when (= (:query resolved) (:query receipt))
+            (let [row (connected/query-at db receipt (connected/now))]
+              (when (and row (accepts? (get-in p [:spec :result]) (:value row)))
+                {:ok (:value row) :revision (:revision state) :plan p :continued? true
+                 :session (assoc session :expected-scope scope)
+                 :receipt receipt :observation (:observation row)}))))))))
+
 (defn read-evidence!
   "Host only. Retain a receipt for a final check across several reads."
   [ledger host request expected mode]

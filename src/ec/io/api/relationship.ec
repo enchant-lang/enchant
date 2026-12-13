@@ -13,7 +13,8 @@
   [host left roots right]
   (let [spec (get-in host [:catalog (:operation left)])
         target (get-in host [:catalog (:operation right)])
-        targets (when (and spec target) (access/choices (:result spec)))]
+        targets (when (and (= :read (:effect spec)) (= :read (:effect target)))
+                  (access/choices (:result spec)))]
     (ensure! (and (vector? roots) (<= 1 (count roots) 64)
                   (every? #(= #{:operation :account} (set (keys %))) [left right])
                   (seq targets) (every? string? targets)
@@ -25,21 +26,22 @@
        :explain {:strategy :distinct-dependent-lookup :join :keyed-inner
                  :left-reads (count ids) :max-right-reads (min (count targets) (count ids))}})))
 
-(defn- fetch! [ledger host template id mode]
+(defn- fetch! [ledger host template id refresh prior]
   (let [req (assoc template :resource id)
         p (access/prepare host req)
-        v (access/view (d/db ledger) p)]
-    ;; A reusable relationship must never promote one-shot consent.
-    (ensure! (= :allowed (:status v)))
-    (let [e (access/read-evidence! ledger host req (:expected v) mode)]
-      (ensure! (:receipt e))
-      e)))
+        force? (contains? refresh req)]
+    (or (when-not force? (access/resume-evidence ledger host p prior))
+        (let [v (access/view (d/db ledger) p)]
+          ;; A reusable relationship must never promote one-shot consent.
+          (ensure! (= :allowed (:status v)))
+          (let [e (access/read-evidence! ledger host req (:expected v)
+                                         (if force? :refresh :prefer-cache))]
+            (ensure! (:receipt e))
+            e)))))
 
-(defn- stage! [ledger host template ids refresh]
+(defn- stage! [ledger host template ids refresh prior]
   (reduce (fn [m id]
-            (assoc m id (fetch! ledger host template id
-                                (if (contains? refresh (assoc template :resource id))
-                                  :refresh :prefer-cache))))
+            (assoc m id (fetch! ledger host template id refresh (get prior id))))
           {} ids))
 
 (defn- validate! [db at e]
@@ -86,9 +88,15 @@
   (try
     (let [{:keys [left roots right]} query
           _ (ensure! (= query (plan host left roots right)))
-          l (stage! ledger host left roots refresh)
+          l (stage! ledger host left roots refresh (get-in previous [:proof :left]))
+          ;; A dependent call can itself disclose a preference. Recheck the
+          ;; whole left stage before selecting a remote target, and again at release.
+          _ (doseq [e (vals l)]
+              (connected/context! (:session e) (get-in e [:plan :wire :path])))
+          input-db (d/db ledger) input-time (connected/now)
+          _ (doseq [e (vals l)] (validate! input-db input-time e))
           demanded (distinct (map :ok (vals l)))
-          r (stage! ledger host right demanded refresh)
+          r (stage! ledger host right demanded refresh (get-in previous [:proof :right]))
           evidence (concat (vals l) (vals r))
           _ (doseq [e evidence]
               (connected/context! (:session e) (get-in e [:plan :wire :path])))
@@ -106,11 +114,15 @@
           step (dbsp/join-step {:left-fk :target} before
                  (changes (:l-map before) (project l :target))
                  (changes (:r-by-k before) (project r :value)))
-          rows (reduce (fn [m [id [a b]]] (assoc m id [(:target a) (:value b)]))
-                       {} (get-in step [:state :joined]))
+          rows (reduce (fn [m [sign [a b]]]
+                         (if (neg? sign) (dissoc m (:id a))
+                           (assoc m (:id a) [(:target a) (:value b)])))
+                       (if (= partition (:partition previous)) (:rows previous) {})
+                       (:delta step))
           checked (connected/now)]
       (ensure! (and (<= at checked) (< checked expiry)
                     (= (d/basis-t db) (d/basis-t (d/db ledger)))))
       (assoc step :partition partition :rows rows :basis (d/basis-t db) :at at
+                  :valid-until expiry :continued (count (filter :continued? evidence))
                   :proof {:left (receipts l) :right (receipts r)}))
     (catch e {:error :relationship-unavailable})))
