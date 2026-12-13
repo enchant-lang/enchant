@@ -248,3 +248,31 @@ short-lived TLS identities. Run `nix build -j0 -L .#datom-peers` with
 a remote KVM builder. Keep authentication, stream authorization and
 frame size limits at the transport boundary, before decoding. The
 history digests alone cannot authenticate a sender.
+
+## Plan a graph of reviewed operations
+
+Run `scripts/datom-examples connections` from the checkout root. The
+[complete example](../../examples/datom-live/connections.ec) includes the
+catalog, host bindings, mock broker, review actions and assertions.
+Use `ec.io.api.operation/read-spec` for finite operations and
+`ec.io.api.operation/describe` to inspect account labels and domains.
+
+Call `relationship/graph` with up to 64 root strings and 16 stages.
+A stage uses the root as its resource unless `:from` names an earlier
+stage by zero-based index. Multiple stages can share one parent. Every
+possible parent result must be accepted by its consumer. The planner
+checks domains before fetching anything. Repeated requests share evidence.
+
+Pass `run-graph!` a distinct-read limit and optional per-provider dispatch
+limits. These apply to one tick. The host schedules a later tick when
+`:deferred` is present. Pass the previous result back to resume. A
+prior receipt remains subject to the current binding and approval.
+`inspect-graph` reports local candidates and provider calls. It grants
+no access. Use `trace-at` with the recorded basis to investigate a result.
+
+For event-driven updates subscribe with `relationship/listen!` from
+a dedicated process. Have trusted feed handlers call
+`access/invalidate-read!` for affected resources. `next-graph!` waits
+for ledger changes or the polling deadline. Stop with `d/unlisten!`.
+Broker-side revocations can occur independently of the ledger. Recheck
+before release and withdraw old results on failure.

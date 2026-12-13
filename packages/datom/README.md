@@ -1,5 +1,7 @@
 # Datom
 
+See [the live query tour](../../examples/datom-live/README.md) for maintained queries, browser projections and CPU or GPU execution.
+
 Choose one API per database directory.
 
 | Import | Entry point | Use |

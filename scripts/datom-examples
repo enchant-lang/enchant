@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+case "${1:-tour}" in
+  tour)
+    for demo in query cache connections restart paths workers; do
+      printf '\n%s\n' "── $demo ──"
+      ./bin/ec run "examples/datom-live/$demo.ec"
+    done
+    printf '\nOpen the interactive board with scripts/datom-examples dashboard\n'
+    ;;
+  query|cache|connections|restart|paths|workers|browser|dashboard)
+    exec ./bin/ec run "examples/datom-live/$1.ec" ;;
+  *) echo 'Choose tour, query, cache, connections, restart, paths, workers, browser or dashboard.' >&2; exit 2 ;;
+esac
