@@ -9,6 +9,19 @@ import tempfile
 import time
 
 workers = {}
+extended = os.environ.get("DATOM_ROLLING") == "extended"
+turns, writes, reads = (100, 10, 9) if extended else (6, 4, 1)
+times, gaps = [], []
+deadline_ms = 30000
+
+
+def completed(start):
+    now = time.monotonic()
+    latency = (now - start) * 1000
+    assert latency < deadline_ms, latency
+    if times:
+        gaps.append((now - times[-1][0]) * 1000)
+    times.append((now, latency))
 
 
 def wait_for(node, name):
@@ -54,30 +67,42 @@ with tempfile.TemporaryDirectory() as root:
     version = "root"
     try:
         for i, node in enumerate(nodes):
-            start(node, 1 + i * 4)
-        for turn in range(6):
+            start(node, 1 + i * writes)
+        for turn in range(turns):
             down, left, right = nodes
             missed = []
-            for offset in range(4):
-                n = 1 + turn * 4 + offset
+            for offset in range(writes):
+                n = 1 + turn * writes + offset
                 command = f"write/{n}/{version}"
+                begin = time.monotonic()
                 if offset == 0:
                     call(down, command, lose=True)
                 version = call(left, command)
                 assert re.fullmatch("[0-9a-f]{64}", version)
                 assert call(right, command) == version
-                assert call(right, f"read/0/{version}") == str(n)
+                completed(begin)
+                for j in range(reads):
+                    begin = time.monotonic()
+                    assert call(right if j % 2 == 0 else left, f"read/0/{version}") == str(n)
+                    completed(begin)
                 missed.append((command, version))
                 left, right = right, left
-            start(down, n + 9)
+            start(down, n + 2 * writes + 1)
             assert call(down, f"read/0/{version}") == "behind"
-            assert call(down, f"read/0/{missed[0][1]}") == str(n - 3)
+            assert call(down, f"read/0/{missed[0][1]}") == str(n - writes + 1)
             for command, expected in missed:
                 assert call(down, command) == expected
             assert call(down, f"read/0/{version}") == str(n)
             nodes = nodes[1:] + nodes[:1]
+            if (turn + 1) % 10 == 0:
+                print("Replacements", turn + 1, "completed", len(times), flush=True)
     finally:
         for process in workers.values():
             process.kill()
             process.wait(timeout=10)
-print("24 two-copy writes and reads, 6 lost replies, fenced stale reads and recovered peers passed")
+latencies = sorted(v for _, v in times)
+assert len(times) == turns * writes * (1 + reads)
+print(turns * writes, "two-copy writes,", turns * writes * reads, "reads,", turns,
+      "lost replies, fenced stale reads and recovered peers passed")
+print("p99_ms", latencies[int(.99 * (len(times) - 1))], "max_ms", max(latencies),
+      "max_gap_including_restart_ms", max(gaps))

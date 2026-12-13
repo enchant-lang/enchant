@@ -58,3 +58,22 @@ rotate the membership epoch on replacement. Each round handles at most
 can delay the next until its transport deadline. Keep history. This is
 exact ordered repair with per-source cursors. ConflictSync's compact
 set sketches remain an experiment for a different traffic distribution.
+
+* 3. Session handoff
+
+=ec run examples/datom-live/rolling.ec= loses an acknowledgement for a
+three-hour contribution. The outbox admits +request once and retracts it
+only after two distinct configured domains confirm identical bytes in
+one stable membership epoch. Persist that removal and the read floor
+together. Replay through a reconstructed client. The stale replacement
+loses to the surviving store, then serves exactly three hours. The build
+test also refused a forged hash, a same-domain pair, a stale-only route
+and a fresh request after drain. A retry of an existing intent stays legal.
+
+Use one dispatcher per durable session. Route callbacks must authenticate,
+enforce deadlines and expose a monotone authoritative epoch including
+identity changes. A host must preserve the outbox, overlap eligible stores
+and transfer the floor before rotating a full 4096-request session.
+The floor covers confirmed writes plus caller observations. Membership
+changes do not license deletion or permit ordered commands. An unavailable
+outbox pauses that session. Other clients can keep writing independently.

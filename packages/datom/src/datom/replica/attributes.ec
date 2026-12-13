@@ -85,6 +85,9 @@
     (check (<= (ec.data.bytes/size (ec.data.bytes/term-encode payload)) 131072) :oversize-edit)
     {:id (digest payload) :version (:version p) :nonce nonce :ops ops}))
 
+(defn validate! [p e]
+  (check (= e (envelope p (:nonce e) (:ops e))) :invalid-envelope) e)
+
 (defn prepare [db p nonce edits]
   (head db p)
   (check (vector? edits) :invalid-batch)

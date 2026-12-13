@@ -1,0 +1,119 @@
+(ns datom.replica.routing
+  "One durable outbox per client session. Membership and failure domains
+   come from the trusted host. Publications never authorize external commands."
+  (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]
+            [datom.replica.attributes :as a] [datom.replica.repair :as repair]))
+
+(def schema
+  (into repair/schema
+    [{:db/ident :route/session :db/valueType :db.type/string :db/unique :db.unique/identity}
+     {:db/ident :route/state :db/valueType :db.type/term}
+     {:db/ident :route/request :db/valueType :db.type/string :db/unique :db.unique/identity}
+     {:db/ident :route/edit :db/valueType :db.type/term}]))
+
+(defn- serial! [c f]
+  (a/check (store/durable? (:store c)) :durability-unavailable)
+  (conn/serialized! c
+    (fn []
+      (let [r (f (d/db c))]
+        (store/sync! (:store c)) r))))
+
+(defn- state [db session]
+  (get (d/entity db [:route/session session]) :route/state {:pending [] :floor [] :closed false}))
+(defn- save [session next]
+  {:db/id -1 :route/session session :route/state next})
+(defn- validate-members [m]
+  (a/check (and (vector? m) (<= 1 (count m) 64)
+                (= (count m) (count (set (map :id m))))
+                (every? #(and (a/label? (:id %)) (a/label? (:domain %))
+                              (fn? (:read %)) (fn? (:write %))) m)) :bad-membership)
+  m)
+
+(defn local [c p id domain]
+  {:id id :domain domain
+   :read (fn [floor] (a/snapshot! c p floor))
+   :write (fn [e] (:id (a/accept! c p e)))})
+
+(defn client [outbox p session members copies]
+  (a/check (and (a/label? session) (int? copies) (<= 1 copies 64)) :invalid-client)
+  {:outbox outbox :plan p :session (a/digest [(:version p) session copies])
+   :members members :copies copies})
+
+(defn stage!
+  "Persist before sending. Match the complete original envelope on retry."
+  [{:keys [session outbox plan]} e]
+  (a/validate! plan e)
+  (serial! outbox
+    (fn [db]
+      (let [s (state db session) id (a/digest [session (:nonce e)])
+            prior (:route/edit (d/entity db [:route/request id]))]
+        (if prior
+          (a/check (= e prior) :request-conflict)
+          (do
+            (a/check (not (:closed s)) :draining)
+            (a/check (< (+ (count (:floor s)) (count (:pending s))) 4096) :session-full)
+            (d/transact! outbox [(save session (update s :pending conj id))
+                                 {:db/id -2 :route/request id :route/edit e}])))
+        (:id e)))))
+
+(defn status [{:keys [outbox session]}]
+  (serial! outbox (fn [db] (state db session))))
+
+(defn drain! [{:keys [session outbox]}]
+  (serial! outbox
+    (fn [db]
+      (let [s (state db session)]
+        (when-not (:closed s) (d/transact! outbox [(save session (assoc s :closed true))]))
+        (count (:pending s))))))
+
+(defn- membership [members]
+  (let [{:keys [epoch nodes] :as m} (members)]
+    (a/check (and (int? epoch) (pos? epoch)) :bad-epoch)
+    (validate-members nodes)
+    m))
+
+(defn- unchanged? [current before]
+  (= (mapv #(select-keys % [:id :domain]) (:nodes current))
+     (mapv #(select-keys % [:id :domain]) (:nodes before))))
+
+(defn deliver!
+  "One durable intent per turn. Retry identical bytes on timeout, stale
+   membership or insufficient independent confirmations."
+  [{:keys [session outbox members copies]}]
+  (if-let [id (first (:pending (serial! outbox #(state % session))))]
+    (let [e (:route/edit (d/entity (d/db outbox) [:route/request id]))
+          before (membership members)
+          domains (reduce (fn [seen node]
+                            (try
+                              (if (= (:id e) ((:write node) e))
+                                (conj seen (:domain node)) seen)
+                              (catch _ seen))) #{} (:nodes before))
+          after (membership members)]
+      (if (and (= (:epoch before) (:epoch after)) (unchanged? after before) (>= (count domains) copies))
+        (serial! outbox
+          (fn [db]
+            (let [s (state db session)]
+              (a/check (= id (first (:pending s))) :concurrent-delivery)
+              (d/transact! outbox
+                [(save session (assoc s :pending (vec (rest (:pending s))) :floor (conj (:floor s) (:id e))))])
+              {:status :confirmed :id (:id e) :domains domains :epoch (:epoch before)})))
+        {:status :pending :id (:id e) :domains domains}))
+    {:status :idle}))
+
+(defn read!
+  "Serve a pinned private snapshot covering the client's confirmed writes
+   plus extra caller observations. Application authorization is still required."
+  [client extra]
+  (a/check (and (vector? extra) (every? string? extra)) :bad-floor)
+  (let [members (:members client) before (membership members)
+        floor (vec (distinct (into (:floor (status client)) extra)))
+        answer (some (fn [node]
+                       (try
+                         (let [db ((:read node) floor)]
+                           (when (and db (every? #(= (get-in client [:plan :version])
+                                                      (:version (a/event db %))) floor))
+                             {:node (:id node) :db db :floor floor}))
+                         (catch _ nil))) (:nodes before))
+        after (membership members)]
+    (a/check (and answer (= (:epoch before) (:epoch after)) (unchanged? after before)) :unavailable)
+    answer))
