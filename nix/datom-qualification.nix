@@ -6,6 +6,11 @@ let
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
       ../env.ec ../bin/ec ../test/scripts/durable ../scripts/datom-relay ../examples/datom-live
+      ../test/ec/compiler/pure_verify_admission_test.ec
+      ../test/ec/compiler/pure_verify_contracts_and_models_test.ec
+      ../test/ec/compiler/pure_verify_kernel_and_smt_test.ec
+      ../test/ec/compiler/pure_verify_validator_validation_test.ec
+      ../test/ec/compiler/pure_verify_workspace_and_datom_test.ec
       ../test/ec/api ../test/ec/data ../test/ec/datom ../test/ec/compat/harness_test.ec
       ../test/bl/datom ../test/bl/credential_test.bl ../test/bl/credential
       ../test/bl/connector ../test/bl/proc/owned_table_test.bl ../test/fixtures/datom

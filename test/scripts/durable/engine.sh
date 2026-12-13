@@ -4,7 +4,7 @@ set -euo pipefail
 shopt -s extglob
 ./bin/ec test \
   test/bl/connector/{keep,graph}_test.bl \
-  test/ec/api/*.ec \
+  test/ec/compiler/pure_verify*_test.ec test/ec/api/*.ec \
   test/ec/datom/!(targets_test).ec \
   test/bl/datom/{binary_codec,codec,value_codec,value_validator,key_format_admission,identity_v1_compatibility}_test.bl \
   test/bl/datom/{concurrency,projection,projection_identity,reconcile}_test.bl \
