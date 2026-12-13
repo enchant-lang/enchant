@@ -1,0 +1,110 @@
+name: Update Nix Install Manifest
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Immutable release tag to pin (defaults to the latest non-prerelease v* release)"
+        required: false
+        default: ""
+
+concurrency:
+  group: update-nix-install-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  update-nix-install:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.prerelease && !github.event.release.draft && startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Resolve release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -z "$tag" ]; then
+            tag=$(gh release list -R "${{ github.repository }}" --exclude-drafts --exclude-pre-releases --json tagName --jq '[.[] | select(.tagName | startswith("v"))][0].tagName')
+          fi
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "error: no non-prerelease v* tag found" >&2
+            exit 1
+          fi
+          if [ "$tag" = "latest" ]; then
+            echo "error: refusing to pin mutable 'latest' tag" >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download release checksums and revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$RELEASE_TAG" \
+            -R "${{ github.repository }}" \
+            --pattern SHA256SUMS \
+            --pattern revision \
+            --dir "$RUNNER_TEMP/release"
+
+      - name: Update nix/release.json and README.md
+        id: update
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update-nix-install.py \
+            --repository "${{ github.repository }}" \
+            --tag "$RELEASE_TAG" \
+            --revision-file "$RUNNER_TEMP/release/revision" \
+            --sha256sums "$RUNNER_TEMP/release/SHA256SUMS" \
+            --prefetch-source \
+            --github-output "$GITHUB_OUTPUT"
+          python3 scripts/update-nix-install.py --check
+
+      - name: Verify prebuilt Nix binary package
+        run: |
+          set -euo pipefail
+          nix build --no-link .#enchant-bin
+
+      - name: Commit and push updated Nix manifest
+        if: steps.update.outputs.changed == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add nix/release.json README.md
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "chore(nix): update Nix install manifest for ${RELEASE_TAG}"
+          if ! git push origin HEAD:main; then
+            git fetch origin main
+            git rebase origin/main
+            git push origin HEAD:main
+          fi

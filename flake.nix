@@ -6,67 +6,96 @@
   };
   outputs = { self, nixpkgs, nixpkgs-rust }:
     let
-      system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
-      rustPkgs = nixpkgs-rust.legacyPackages.${system};
-      enchant = pkgs.stdenv.mkDerivation {
-        pname = "enchant";
-        version = (builtins.fromTOML (builtins.readFile ./enchant-native/Cargo.toml)).package.version;
-        src = pkgs.lib.fileset.toSource {
-          root = ./.;
-          fileset = pkgs.lib.fileset.unions [
-            ./enchant-native/Cargo.toml ./enchant-native/Cargo.lock
-            ./enchant-native/build.rs ./enchant-native/src
-            ./native/datom_vector ./native/datom_datalog
-            ./src/ec ./src/enchant ./packages/ui/src ./packages/datom/src ./packages/auth/src ./packages/ecvm/src
-            ./priv/boot ./priv/std ./priv/lib ./priv/enchant ./priv/compat ./priv/assets
-            ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
-          ];
-        };
-        nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc pkgs.python3 ];
-        buildPhase = ''
-          export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
-          cargo build --frozen --release --manifest-path enchant-native/Cargo.toml --bin enchant-native
-        '';
-        installPhase = ''
-          bash scripts/package-enchant enchant-native/target/release/enchant-native "$out"
-        '';
-        doInstallCheck = true;
-        installCheckPhase = ''
-          bash scripts/qualify-enchant "$out"
-        '';
-      };
-    in {
-      packages.${system} = {
-        default = enchant;
-        inherit enchant;
-        artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
-        command-executor = import ./nix/command-executor.nix { inherit pkgs; };
-      };
-      checks.${system}.native = enchant;
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+      release = builtins.fromJSON (builtins.readFile ./nix/release.json);
+    in
+    {
+      packages = forAllSystems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          rustPkgs = nixpkgs-rust.legacyPackages.${system};
+          enchant = import ./nix/enchant.nix {
+            inherit pkgs rustPkgs;
+            root = ./.;
+          };
+        in
+        {
+          default = enchant;
+          inherit enchant;
+        }
+        // pkgs.lib.optionalAttrs (release.binaries ? ${system}) {
+          enchant-bin = import ./nix/enchant-bin.nix { inherit pkgs; };
+        }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
+          command-executor = import ./nix/command-executor.nix { inherit pkgs; };
+        }
+      );
 
-      devShells.${system} = {
-        connections = pkgs.mkShell {
-          packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
+      apps = forAllSystems (system:
+        let
+          ecApp = {
+            type = "app";
+            program = "${self.packages.${system}.enchant}/bin/ec";
+            meta.description = "Enchant native CLI (ec)";
+          };
+        in
+        {
+          default = ecApp;
+          ec = ecApp;
+        }
+      );
+
+      overlays.default = final: prev:
+        let
+          system = prev.stdenv.hostPlatform.system;
+          pkgsForSystem = self.packages.${system};
+        in
+        {
+          enchant = pkgsForSystem.enchant;
+        }
+        // prev.lib.optionalAttrs (pkgsForSystem ? enchant-bin) {
+          enchant-bin = pkgsForSystem.enchant-bin;
         };
-        default = pkgs.mkShell {
-          packages = [
-            rustPkgs.cargo
-            rustPkgs.rustc
-            rustPkgs.rustfmt
-            rustPkgs.clippy
-            pkgs.pkg-config
-            pkgs.python3
-          ];
-          shellHook = ''
-            if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-              if [ "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".githooks" ]; then
-                git config --local core.hooksPath .githooks
+
+      checks = forAllSystems (system: {
+        native = self.packages.${system}.enchant;
+      });
+
+      devShells = forAllSystems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          rustPkgs = nixpkgs-rust.legacyPackages.${system};
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              rustPkgs.cargo
+              rustPkgs.rustc
+              rustPkgs.rustfmt
+              rustPkgs.clippy
+              pkgs.pkg-config
+              pkgs.python3
+            ];
+            shellHook = ''
+              if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                if [ "$(git config --local --get core.hooksPath 2>/dev/null || true)" != ".githooks" ]; then
+                  git config --local core.hooksPath .githooks
+                fi
               fi
-            fi
-          '';
-        };
-
-      };
+            '';
+          };
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          connections = pkgs.mkShell {
+            packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
+          };
+        }
+      );
     };
 }

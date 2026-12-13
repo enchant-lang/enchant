@@ -75,6 +75,8 @@ jobs:
           ./bin/ec test all --json
       - name: Check native version accounting
         run: /usr/bin/python3 test/scripts/test_bump_version.py
+      - name: Check Nix install manifest and generator
+        run: /usr/bin/python3 test/scripts/test_update_nix_install.py
       - name: Recover a live service after process death
         run: python3 test/scripts/continuity_crash.py
       - name: Replay and publish from the native Continuity desk in Chromium
