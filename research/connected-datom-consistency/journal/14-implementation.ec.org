@@ -151,3 +151,25 @@ observed executions and kernel judgments distinguishable.
 A separate transition table matched the observed session trace from
 stage through retries, drain and confirmation. Truncating it gave
 incomplete coverage. Injecting an early confirmation was refuted.
+
+* Recovery experiments on build
+
+For 12 edits, fetching one per round took 12 pages, 10576 response bytes
+and 816 ms. A single batch took 5961 bytes and 419 ms. After rotating
+the authorized epoch, the previous endpoint was rejected. Replaying
+all twelve into the fast replica left the value unchanged. A late
+negative edit brought the value to zero in 889 bytes and 58 ms. Ran the
+timer loop until one observation. This measures the in-process transport
+and durable stores. TLS and WAN delay require separate measurements.
+
+For the mixed runtime test, set ROLLING_PREVIOUS to a checkout with the
+previous packaged libraries and ROLLING_PREVIOUS_BIN to its native binary.
+Run test/scripts/durable/rolling.py in the new checkout. Start all three
+workers on 0.61.6, replace one at a time with 0.61.10, then reverse
+the replacements. Same fault fixture and environment file for both.
+Each worker loses a reply after syncing. Check stale-read refusal,
+replay and catch-up before the next failure. The register path passed
+24 two-copy writes, 24 foreground reads and 242 additional reads on a
+survivor during recovery. Maximum additional read time was 60.30 ms.
+This tests compatible journal formats on one builder with isolated
+directories. Distinct disks, machines and partitions have different risks.

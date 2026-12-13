@@ -1,4 +1,5 @@
 """Acknowledge each logical edit on two stores while replacing the third."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,8 @@ import tempfile
 import time
 
 workers = {}
+previous = os.environ.get("ROLLING_PREVIOUS")
+probe = []
 extended = os.environ.get("DATOM_ROLLING") == "extended"
 turns, writes, reads = (100, 10, 9) if extended else (6, 4, 1)
 times, gaps = [], []
@@ -32,13 +35,16 @@ def wait_for(node, name):
         time.sleep(.01)
 
 
-def start(node, lose=""):
+def start(node, lose="", prior=False):
     node.mkdir(exist_ok=True)
     for name in ("sock", "ready", "synced"):
         (node / name).unlink(missing_ok=True)
     workers[node] = subprocess.Popen(
         ["./bin/ec", "run", "test/scripts/durable/rolling.ec"],
-        env=dict(os.environ, ROLLING=str(node), LOSE_REPLY=str(lose)))
+        cwd=previous if prior else None,
+        env=dict(os.environ, ROLLING=str(node), LOSE_REPLY=str(lose),
+                 ENCHANT_NATIVE_BIN=os.environ["ROLLING_PREVIOUS_BIN"] if prior
+                 else os.environ.get("ENCHANT_NATIVE_BIN", "")))
     wait_for(node, "ready")
 
 
@@ -62,12 +68,21 @@ def call(node, command, lose=False):
             return response.readline().strip()
 
 
-with tempfile.TemporaryDirectory() as root:
+def recover(node, lose, prior, missed, version, n):
+    start(node, lose, prior)
+    assert call(node, f"read/0/{version}") == "behind"
+    assert call(node, f"read/0/{missed[0][1]}") == str(n - writes + 1)
+    for command, expected in missed:
+        assert call(node, command) == expected
+    assert call(node, f"read/0/{version}") == str(n)
+
+
+with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as pool:
     nodes = [Path(root) / str(i) for i in range(3)]
     version = "root"
     try:
         for i, node in enumerate(nodes):
-            start(node, 1 + i * writes)
+            start(node, 1 + i * writes, bool(previous))
         for turn in range(turns):
             down, left, right = nodes
             missed = []
@@ -87,12 +102,16 @@ with tempfile.TemporaryDirectory() as root:
                     completed(begin)
                 missed.append((command, version))
                 left, right = right, left
-            start(down, n + 2 * writes + 1)
-            assert call(down, f"read/0/{version}") == "behind"
-            assert call(down, f"read/0/{missed[0][1]}") == str(n - writes + 1)
-            for command, expected in missed:
-                assert call(down, command) == expected
-            assert call(down, f"read/0/{version}") == str(n)
+            # Replace all three, then roll back to their previous package.
+            prior = bool(previous and turn >= turns // 2)
+            recovery = pool.submit(recover, down, n + 2 * writes + 1, prior, missed, version, n)
+            while not recovery.done():
+                begin = time.monotonic()
+                assert call(left, f"read/0/{version}") == str(n)
+                probe.append((time.monotonic() - begin) * 1000)
+                assert probe[-1] < deadline_ms
+                time.sleep(.01)
+            recovery.result()
             nodes = nodes[1:] + nodes[:1]
             if (turn + 1) % 10 == 0:
                 print("Replacements", turn + 1, "completed", len(times), flush=True)
@@ -106,3 +125,6 @@ print(turns * writes, "two-copy writes,", turns * writes * reads, "reads,", turn
       "lost replies, fenced stale reads and recovered peers passed")
 print("p99_ms", latencies[int(.99 * (len(times) - 1))], "max_ms", max(latencies),
       "max_gap_including_restart_ms", max(gaps))
+assert probe
+print("During recovery", len(probe), "verified reads, maximum ms", max(probe),
+      "upgrade and rollback", bool(previous))
