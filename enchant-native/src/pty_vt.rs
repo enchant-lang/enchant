@@ -174,7 +174,7 @@ extern "C" {
     fn bind(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn listen(sockfd: c_int, backlog: c_int) -> c_int;
     fn accept4(sockfd: c_int, addr: *mut c_void, addrlen: *mut u32, flags: c_int) -> c_int;
-    fn connect(sockfd: c_int, addr: *const SockAddrUn, addrlen: u32) -> c_int;
+    fn connect(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
     fn chmod(path: *const c_char, mode: c_uint) -> c_int;
     fn setsockopt(sockfd: c_int, level: c_int, optname: c_int, optval: *const c_void, optlen: u32) -> c_int;
@@ -1492,7 +1492,7 @@ fn connect_unix_addr(
     if fd < 0 {
         return Err(format!("unix socket failed: errno={}", errno()));
     }
-    if unsafe { connect(fd, &addr, len) } != 0 {
+    if unsafe { connect(fd, &addr as *const SockAddrUn as *const c_void, len) } != 0 {
         let e = errno();
         const EINPROGRESS: c_int = 115;
         if !(nonblocking && (e == EINPROGRESS || e == EAGAIN)) {
@@ -2019,7 +2019,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if fd < 0 {
                 return Err(format!("handoff socket failed: errno={}", errno()));
             }
-            if unsafe { connect(fd, &sa, sa_len) } != 0 {
+            if unsafe { connect(fd, &sa as *const SockAddrUn as *const c_void, sa_len) } != 0 {
                 let e = errno();
                 unsafe { close(fd); }
                 return Err(format!("handoff connect({}) failed: errno={}", sock_path, e));
@@ -2175,7 +2175,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     sin_addr: parse_ipv4(&host),
                     sin_zero: [0u8; 8],
                 };
-                if connect(fd, &sa as *const SockAddrIn as *const SockAddrUn, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
+                if connect(fd, &sa as *const SockAddrIn as *const c_void, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
                     let e = errno();
                     close(fd);
                     return Err(format!("tcp connect({}:{}) failed: errno={}", host, port, e));
