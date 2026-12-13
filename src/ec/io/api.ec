@@ -65,3 +65,10 @@
   "The services this program has been granted."
   []
   (send-rpc {:op :services} 5000))
+
+(defn read-scope
+  "Ask the broker for the current caller and connection partition for a
+   permitted operation. This opaque value carries no authority. Recheck on every hit."
+  ([service path] (read-scope service :get path))
+  ([service method path]
+   (send-rpc {:op :read-scope :service (name service) :method (name method) :path path} 5000)))

@@ -50,6 +50,7 @@ pub mod reactive;
 pub mod reader;
 pub mod runtime;
 pub mod store_ec;
+mod fd_ec;
 pub mod tls_ec;
 pub mod tools;
 pub mod value;

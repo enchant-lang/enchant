@@ -3521,7 +3521,7 @@ fn write_value_bytes<W: Write>(v: &Value, mut out: W) -> std::io::Result<()> {
     out.flush()
 }
 
-fn with_value_bytes<R>(v: &Value, f: impl FnOnce(&[u8]) -> R) -> R {
+pub(crate) fn with_value_bytes<R>(v: &Value, f: impl FnOnce(&[u8]) -> R) -> R {
     if v.is_short_str() {
         let (buf, len) = v.short_str_bytes();
         return f(&buf[..len]);
@@ -4032,7 +4032,7 @@ fn inspect_source_to_value(src_str: &str) -> Result<Value, String> {
     Ok(out)
 }
 
-fn resolve_realm_fs_path(
+pub(crate) fn resolve_realm_fs_path(
     rt: &crate::macro_eval::EvalRuntime,
     raw: &str,
     op: &str,

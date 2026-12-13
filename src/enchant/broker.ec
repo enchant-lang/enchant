@@ -90,8 +90,9 @@
    seed that signs grants."
   []
   (let [m (master-key!)
-        seed (ec.io.crypto/hmac-sha256 m "ec.io.api/grant-root/v1")]
-    {:store (ec.io.crypto/hmac-sha256 m "ec.io.api/credential-store/v1")
+        ;; Persisted key-derivation labels must survive namespace migrations.
+        seed (ec.io.crypto/hmac-sha256 m "ec.api/grant-root/v1")]
+    {:store (ec.io.crypto/hmac-sha256 m "ec.api/credential-store/v1")
      :seed seed
      :public (auth/public seed)}))
 
@@ -138,13 +139,16 @@
 (def ^:private CONN :connection)
 (def ^:private CLIENT :connection-client)
 
+(defn- new-connection-id []
+  (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 16) :lower))
+
 (defn connect!
   "Store a token/API key as connection `name`. Optional `style`
    {:header \"x-api-key\" :prefix \"\"} overrides the route's :auth."
   ([ks name secret] (connect! ks name secret nil))
   ([ks name secret style]
    (store/-put (credential-store ks) CONN name
-               (merge {:kind :token :access secret :token-type "Bearer" :connected-at (now-ms)}
+               (merge {:kind :token :access secret :token-type "Bearer" :connected-at (now-ms) :connection-id (new-connection-id)}
                       (select-keys style [:header :prefix :origin])))))
 
 (defn connect-oauth!
@@ -152,7 +156,7 @@
   [ks name grant client]
   (let [st (credential-store ks)]
     (store/-put st CLIENT name client)
-    (store/-put st CONN name (assoc grant :service CONN :account-id name))))
+    (store/-put st CONN name (assoc grant :service CONN :account-id name :connection-id (new-connection-id)))))
 
 (defn disconnect! [ks name]
   (let [st (credential-store ks)]
@@ -196,22 +200,24 @@
   (let [st (credential-store ks)
         g (try (store/-get st CONN name) (catch e nil))
         scheme (or (when (:header g) {:header (:header g) :prefix (:prefix g)}) (:auth route) :bearer)]
-    (cond
-      (nil? g) {:error :not-connected}
-      (and (:origin g) (not= (:origin g) (:upstream route))) {:error :origin-changed}
-      (or (= scheme :oauth2) (:refresh g))
-      (let [c (conn/open {:service CONN} {:service CONN :account-id name :store st
-                                          :client (try (store/-get st CLIENT name) (catch e nil))})
-            r (conn/access! c)]
-        (if (cred/good? r)
-          {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c}
-          {:error (or (:error r) :not-connected)}))
-      (not (string? (:access g))) {:error :not-connected}
-      (= scheme :bearer) {:headers {"authorization" (cred/bearer g)}}
-      (= scheme :basic) {:headers {"authorization" (str "Basic " (ec.io.crypto/b64-encode (:access g)))}}
-      (:header scheme) {:headers {(str/lower-case (:header scheme)) (str (or (:prefix scheme) "") (:access g))}}
-      (:query scheme) {:query {(:query scheme) (:access g)}}
-      :else {:error :unsupported-auth})))
+    (assoc
+      (cond
+        (nil? g) {:error :not-connected}
+        (and (:origin g) (not= (:origin g) (:upstream route))) {:error :origin-changed}
+        (or (= scheme :oauth2) (:refresh g))
+        (let [c (conn/open {:service CONN} {:service CONN :account-id name :store st
+                                            :client (try (store/-get st CLIENT name) (catch e nil))})
+              r (conn/access! c)]
+          (if (cred/good? r)
+            {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c}
+            {:error (or (:error r) :not-connected)}))
+        (not (string? (:access g))) {:error :not-connected}
+        (= scheme :bearer) {:headers {"authorization" (cred/bearer g)}}
+        (= scheme :basic) {:headers {"authorization" (str "Basic " (ec.io.crypto/b64-encode (:access g)))}}
+        (:header scheme) {:headers {(str/lower-case (:header scheme)) (str (or (:prefix scheme) "") (:access g))}}
+        (:query scheme) {:query {(:query scheme) (:access g)}}
+        :else {:error :unsupported-auth})
+      :connection-id (:connection-id g))))
 
 (defn credential-for
   "The first connection in the route's pool that can serve → material with
@@ -325,6 +331,14 @@
           (and (str/includes? (str ct) "json") (not= "" t)) (try (json/decode t) (catch e t))
           :else t)))
 
+(defn- cache-partition [ks ident service route why m]
+  ;; A vault placeholder must never be used as an account identity.
+  (when (and (:store ks) (not (:vault-resolver ks)))
+    (let [key (ec.io.crypto/hmac-sha256 (:store ks) "ec.api/read-scope/v1")
+          scope [(:uid ident) (:program ident) (:ids ident) service route why
+                 (:connection m) (:connection-id m) (:headers m) (:query m)]]
+      (ec.io.crypto/hex-encode (ec.io.crypto/hmac-sha256 key (pr-str scope)) :lower))))
+
 (defn call
   "Authorize and perform one EDN-protocol request (buffered reply)."
   [ks ident req]
@@ -347,7 +361,11 @@
           (do (events/emit! (assoc ev :verdict :deny :ids (:ids ident)))
               {:error :not-granted :program (:program ident) :ids (:ids ident)
                :message (hint ident route-name op)})
-          (let [m (credential-for ks route)]
+          (let [material (credential-for ks route)
+                m (if (and (not (:error material)) (:expected-scope req)
+                           (not= (:expected-scope req)
+                                 (cache-partition ks ident route-name route why material)))
+                    {:error :connection-changed} material)]
             (if (:error m)
               (do (events/emit! (assoc ev :verdict :allow :error (:error m)))
                   {:error (:error m)
@@ -381,6 +399,25 @@
                                      :ms (- (ec.lang.time/monotonic-time :millisecond) t0)))
                 out))))))))
 
+(defn- read-scope [ks ident req]
+  ;; Cache hits still require a currently permitted operation and an available
+  ;; credential. Never return credential material or a reusable grant.
+  (let [pol (current-policy) service (:service req) path (:path req)
+        route (get-in pol [:routes service])
+        op (:method req)]
+    (cond
+      (or (nil? route) (not (contains? #{"get" "post"} op)) (not (string? path))
+          (not (re-matches #"/[a-zA-Z0-9_/-]+" path)) (str/starts-with? path "//")
+          (not (policy/allowed? route op path))) {:error :path-not-allowed}
+      (or (:vault-resolver ks) (nil? (:store ks))) {:error :cache-identity-unavailable}
+      :else
+      (if-let [why (permit ks pol ident service op)]
+        (let [m (credential-for ks route)]
+          (if (:error m)
+            {:error (:error m)}
+            {:scope (cache-partition ks ident service route why m)}))
+        {:error :not-granted}))))
+
 (defn handle-edn [ks ident req]
   (let [req (if (string? (:body-b64 req))
               (-> req (dissoc :body-b64) (assoc :body (ec.io.crypto/b64-decode (:body-b64 req)) :encoding :bytes))
@@ -393,6 +430,7 @@
                :granted (vec (distinct (concat (policy/uid-routes (current-policy) (:uid ident))
                                                (keep (fn [g] (when (some #{(:program g)} (:ids ident)) (:service g)))
                                                      (grants)))))}
+    :read-scope (read-scope ks ident req)
     :call (call ks ident req)
     {:error :unknown-op})))
 

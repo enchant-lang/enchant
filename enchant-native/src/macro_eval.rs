@@ -9349,8 +9349,14 @@ impl EvalRuntime {
                     Err("ec.lang.functions/apply expects 2 or 3 args".into())
                 }
             }
+            "ec.runtime.process/with-lock" if args.len() == 2 => {
+                crate::fd_ec::with_lock(&args[0], || self.apply_value(&args[1], &[]))
+            }
             _ => {
                 if let Some(val) = crate::host_ec::dispatch_ec_native(name, args, self)? {
+                    return Ok(val);
+                }
+                if let Some(val) = crate::fd_ec::dispatch(self, name, args)? {
                     return Ok(val);
                 }
                 if let Some(val) = crate::store_ec::dispatch_ec_store(name, args)? {

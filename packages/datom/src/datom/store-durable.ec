@@ -1,0 +1,168 @@
+;; datom/store-durable.ec — the durable Datom store over `ec.data.durable`.
+;;
+;; Implements the pluggable `datom.store/Store` port and its read protocols over
+;; Enchant's own ordered key/value store (`ec.data.durable`: a CRC-32 WAL over a
+;; block-indexed snapshot), with sibling content-addressed filesystem blobs
+;; (`datom.blob-fs`). Values are `datom.value-codec` slots, decoded here, in
+;; Enchant, as each row is read.
+
+(ns datom.store-durable
+  (:require [ec.data.durable] [datom.store]
+            [datom.blob]
+            [datom.blob-fs]
+            [datom.value-codec]))
+
+(defrecord DurableDatomStore [handle path])
+
+(defn- encode-value [v]
+  (datom.value-codec/encode-slot v))
+
+(defn- decode-value [b]
+  (when (some? b)
+    (datom.value-codec/decode-slot b)))
+
+(defn open
+  "Open (or create) a durable Datom store at `path`. Takes the exclusive writer
+   lock on its WAL; another open handle on `path` raises
+   `{:reason :store-already-open}`."
+  [path]
+  (let [canon (ec.io.path/expand path)]
+    (if-let [h (ec.data.durable/try-open canon)]
+      (->DurableDatomStore h canon)
+      (throw (ex-info "Store is already open" {:reason :store-already-open :path canon})))))
+
+(defn open-fresh
+  "Open a fresh durable Datom store at a unique temporary path."
+  []
+  (open (datom.store/fresh-path ".ecdb")))
+
+(defn sync!
+  "Fsync the store's write-ahead log."
+  [store]
+  (ec.data.durable/sync! (:handle store))
+  store)
+
+(defn checkpoint!
+  "Compact the WAL into a new snapshot. Returns `{:entries n :bytes b}`."
+  [store]
+  (ec.data.durable/checkpoint! (:handle store)))
+
+(defn stats
+  "Storage metrics `{:keys :wal-records :wal-bytes :dir}`."
+  [store]
+  (ec.data.durable/stats (:handle store)))
+
+(defn close!
+  "Sync and close the store, releasing its writer lock. Idempotent."
+  [store]
+  (ec.data.durable/close (:handle store))
+  nil)
+
+(defn- inclusive [k] (when (some? k) [k true]))
+
+(defn- datoms-in
+  "Every decoded datom with key in [lo, hi] (inclusive)."
+  [store lo hi]
+  (let [out (volatile! (transient []))]
+    (ec.data.durable/visit (:handle store) (inclusive lo) (inclusive hi) false
+                         (fn [_ v] (vswap! out conj! (decode-value v)) true))
+    (persistent! @out)))
+
+(defn- page
+  "A page of decoded datoms under the store's cursor convention."
+  [store start after hi limit reverse? max-bytes]
+  (let [r (ec.data.durable/page (:handle store) start after hi limit reverse? max-bytes)]
+    (assoc r :datoms (mapv (fn [e] (decode-value (nth e 1))) (:entries r)))))
+
+(extend-type DurableDatomStore
+  datom.store/Store
+
+  (-get [store k]
+    (decode-value (ec.data.durable/get (:handle store) k nil)))
+
+  (-range [store lo hi]
+    (let [out (volatile! (transient []))]
+      (ec.data.durable/visit (:handle store) (inclusive lo) (inclusive hi) false
+                           (fn [k v] (vswap! out conj! [(if (ec.data.bytes/valid-utf8? k) (ec.data.bytes/to-string k) k) (decode-value v)]) true))
+      (persistent! @out)))
+
+  (-put [store k v]
+    (ec.data.durable/put! (:handle store) k (encode-value v) false)
+    store)
+
+  (-delete [store k]
+    (ec.data.durable/delete! (:handle store) k false)
+    store)
+
+  (-update [store k f]
+    ;; Optimistic: compare-and-set against the bytes read. A writer that loses
+    ;; the race re-reads and re-applies f to the value that won.
+    (loop []
+      (let [raw (ec.data.durable/get (:handle store) k nil)
+            next-v (f (decode-value raw))]
+        (if (ec.data.durable/cas! (:handle store) k raw (encode-value next-v))
+          [store next-v]
+          (do (ec.runtime.system/yield) (recur))))))
+
+  (-commit [store ops]
+    (ec.data.durable/commit!
+      (:handle store)
+      (mapv (fn [operation]
+              (let [op (datom.store/checked-op operation)]
+                (if (= (get op 0) :put)
+                  [:put (get op 1) (encode-value (get op 2))]
+                  [:delete (get op 1)])))
+            ops)
+      false)
+    store))
+
+(extend-protocol datom.store/Scan
+  DurableDatomStore
+  (-scan-datoms [store lo hi] (datoms-in store lo hi)))
+
+(extend-protocol datom.store/MultiScan
+  DurableDatomStore
+  (-scan-prefixes [store bounds]
+    (into [] (mapcat (fn [b] (datoms-in store (nth b 0) (nth b 1)))) bounds)))
+
+(extend-protocol datom.store/Count
+  DurableDatomStore
+  (-count-range [store lo hi limit]
+    (ec.data.durable/count-keys (:handle store) lo hi limit)))
+
+(extend-protocol datom.store/PageScan
+  DurableDatomStore
+  (-scan-datoms-page [store start after hi limit]
+    (let [r (page store start after hi limit false nil)]
+      {:datoms (:datoms r) :last (:last r) :end? (not (:more? r))})))
+
+(extend-protocol datom.store/OrderedPageScan
+  DurableDatomStore
+  (-ordered-page [store lo after hi limit direction max-bytes]
+    (let [r (page store lo after hi limit (= direction :desc) max-bytes)]
+      {:datoms (:datoms r)
+       :bytes (:bytes r)
+       :byte-limited? (:byte-limited? r)
+       :last (:last r)
+       :end? (not (:more? r))})))
+
+(extend-protocol datom.store/FileBacked
+  DurableDatomStore
+  (-path-suffix [_store] ".ecdb"))
+
+(extend-protocol datom.blob/DefaultBlobs
+  DurableDatomStore
+  (-default-blobs [store]
+    (datom.blob-fs/open (str (:path store) ".blobs"))))
+
+(extend-protocol datom.store/Durable
+  DurableDatomStore
+  (-sync [store] (sync! store)))
+
+(extend-protocol datom.store/Closeable
+  DurableDatomStore
+  (-close [store] (close! store)))
+
+(extend-protocol datom.store/Alive?
+  DurableDatomStore
+  (-alive? [store] (ec.data.durable/alive? (:handle store))))

@@ -6,6 +6,7 @@
   (:require [datom]
             [datom.store :as ds]
             [datom.store-ec :as store-ec]
+            [datom.store-durable :as durable]
             [datom.store-map :as store-map]
             [datom.store-ets :as store-ets]
             [datom.file :as dfile]
@@ -114,7 +115,9 @@
       (finally
         (cleanup! s)))))
 
-;; Run conformance across all 4 backends!
+(let [dir (fresh-dir "durable")]
+  (run-store-conformance! "durable" #(durable/open dir)
+    (fn [s] (durable/close! s) (ec.io.fs/rm-rf dir))))
 (run-store-conformance! "store-map" #(store-map/open) (fn [_] nil))
 (run-store-conformance! "store-ets" #(store-ets/open) (fn [_] nil))
 (let [d (fresh-dir "conf-ec")]
@@ -133,16 +136,19 @@
                             (ds/-close w)
                             (ec.io.fs/rm-rf d))))
 
+(doseq [[open-store sync-store! checkpoint-store!]
+        [[store-ec/open store-ec/sync! store-ec/checkpoint!]
+         [durable/open durable/sync! durable/checkpoint!]]]
 ;; ── 3. Durability, Checkpoint, Lock Lifecycle, and Reopen ───────────────────
 
 (let [dir (fresh-dir "durable")]
   (try
-    (let [s1 (store-ec/open dir)]
+    (let [s1 (open-store dir)]
       (assert (ds/durable? s1) "store-ec satisfies Durable")
       (assert (ds/-alive? s1) "store-ec alive after open")
 
       ;; Exclusive OS writer lock rejects second open with typed :store-already-open
-      (let [err (try (store-ec/open dir) nil (catch e e))]
+      (let [err (try (open-store dir) nil (catch e e))]
         (assert (some? err) "second open must fail while locked")
         (assert (= :store-already-open (:reason (ex-data err)))
                 (str "expected :store-already-open, got " (ex-data err))))
@@ -154,15 +160,15 @@
                                       {:db/ident :item/val
                                        :db/valueType :db.type/long}])]
         (datom/transact! c [{:db/id -1 :item/code "x" :item/val 42}])
-        (store-ec/sync! s1)
-        (let [cp (store-ec/checkpoint! s1)]
+        (sync-store! s1)
+        (let [cp (checkpoint-store! s1)]
           (assert (> (:entries cp) 0) "checkpoint wrote SSTable entries"))
         (datom/close! c))
 
       (assert (not (ds/-alive? s1)) "store-ec not alive after datom/close!"))
 
     ;; Reopen same directory cleanly after close!
-    (let [s2 (store-ec/open dir)
+    (let [s2 (open-store dir)
           c2 (datom/connect-with s2)]
       (try
         (assert (= #{[42]} (datom/q '[:find ?v :where [?e :item/code "x"] [?e :item/val ?v]]
@@ -194,7 +200,7 @@
               {:db/ident :msg/text      :db/valueType :db.type/string :db/fulltext true}
               {:db/ident :msg/file      :db/valueType :db.type/file}]]
   (try
-    (let [s (store-ec/open dir)
+    (let [s (open-store dir)
           c (datom/connect-with s schema)
           t1-events (atom [])
           t2-events (atom [])
@@ -299,10 +305,10 @@
     ;; Unwatch & close, then reopen and verify everything persisted (including fulltext & blob!)
     (datom/unwatch w1)
     (datom/unwatch w2)
-    (store-ec/checkpoint! s)
+    (checkpoint-store! s)
     (datom/close! c)
 
-    (let [s2 (store-ec/open dir)
+    (let [s2 (open-store dir)
           c2 (datom/connect-with s2)
           db2 (datom/db c2)
           stored2 (:msg/file (datom/entity db2 m11))]
@@ -323,4 +329,5 @@
       (ec.io.fs/rm-rf dir)
       (ec.io.fs/rm-rf (str dir ".blobs")))))
 
+)
 :ok

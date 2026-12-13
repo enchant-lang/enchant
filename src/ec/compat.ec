@@ -4004,8 +4004,8 @@
         scheme (when (and m (not= "" (nth m 1))) (ec.str/downcase (nth m 1)))
         auth (when (and m (not= "" (nth m 2))) (nth m 2))
         path (when (and m (not= "" (nth m 3))) (nth m 3))
-        query (when (and m (not= "" (nth m 4))) (nth m 4))
-        frag (when (and m (not= "" (nth m 5))) (nth m 5))
+        query (when (and m (not= "" (nth m 4 nil))) (nth m 4 nil))
+        frag (when (and m (not= "" (nth m 5 nil))) (nth m 5 nil))
         [userinfo hostport] (if (and auth (ec.str/contains? auth "@"))
                               (let [idx (ec.str/index-of auth "@")]
                                 [(ec.str/subs auth 0 idx) (ec.str/subs auth (inc idx))])
@@ -4014,7 +4014,7 @@
                       (nil? hostport) [nil nil]
                       (ec.str/starts-with? hostport "[")
                       (if-let [bm (ec.re/find #"^\[([^\]]+)\](?::(\d+))?$" hostport)]
-                        [(nth bm 1) (when (not= "" (nth bm 2)) (ec.str/parse-int (nth bm 2) 10))]
+                        [(nth bm 1) (when-let [p (nth bm 2 nil)] (parse-long p))]
                         [hostport nil])
                       (ec.str/contains? hostport ":")
                       (let [idx (ec.str/index-of hostport ":")
