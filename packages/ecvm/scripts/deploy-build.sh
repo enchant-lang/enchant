@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Deploy ecvmd (the ecvm control plane) to the Build host.
 #
-#   enchant-native/init/ecvm/deploy-build.sh            # deploy the working tree
-#   enchant-native/init/ecvm/deploy-build.sh rollback   # back to the previous release
+#   packages/ecvm/scripts/deploy-build.sh            # deploy the working tree
+#   packages/ecvm/scripts/deploy-build.sh rollback   # back to the previous release
 #
 # A release is a directory under ~/ecvm/releases on Build (binary + init tree);
 # ~/ecvm/current points at the live one. ecvmd runs as the beam-build user's
@@ -10,7 +10,8 @@
 # `work serve ecvm` (an SSH tunnel behind the station's identity check).
 set -euo pipefail
 HOST=${ECVM_BUILD_HOST:-beam-build-station}
-here="$(cd "$(dirname "$0")/../.." && pwd)"   # enchant-native/
+pkg="$(cd "$(dirname "$0")/.." && pwd)"
+here="$(cd "$pkg/../../enchant-native" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 
 if [ "${1:-}" = rollback ]; then
@@ -30,17 +31,8 @@ deps="$(ldd "$bin" | awk '{print $3}' | grep /nix/store | sed -E 's|(/nix/store/
 missing=$(printf '%s\n' "$guest" "$busybox" $deps | ssh "$HOST" 'while read p; do [ -e "$p" ] || echo "$p"; done')
 [ -z "$missing" ] || { echo "missing on $HOST (build them there first): $missing" >&2; exit 1; }
 
-# ecvm precompiled: pool members start in ~10 ms instead of compiling
-img="$(mktemp -d)/ecvm.ecimg"
-( cd "$here" && "$bin" image build init/ecvm.ec -I init -I ../priv/compat -I ../priv/lib -I ../priv/std \
-    --core=../priv/boot/core.bl --keep-repl -o "$img" >/dev/null )
-ssh "$HOST" "mkdir -p ~/ecvm/releases/$rel/bin ~/ecvm/releases/$rel/share/enchant-native ~/.local/share/ecvm ~/.config/systemd/user"
-rsync -a "$bin" "$HOST:ecvm/releases/$rel/bin/"
-rsync -a "$img" "$HOST:ecvm/releases/$rel/share/ecvm.ecimg"
-# the standard library, where the binary looks for it (../share/enchant-native/priv)
-prev=$(ssh "$HOST" 'readlink -f ~/ecvm/current 2>/dev/null || true')
-rsync -a --exclude 'native/' ${prev:+--link-dest="$prev/share/enchant-native/priv"} "$repo/priv/" "$HOST:ecvm/releases/$rel/share/enchant-native/priv/"
-rsync -a --exclude 'demos/*/frames' --exclude '.local' "$here/init/" "$HOST:ecvm/releases/$rel/init/"
+bash "$pkg/scripts/stage-build" "$rel"
+ssh "$HOST" "mkdir -p ~/.local/share/ecvm ~/.config/systemd/user"
 
 # The shared key: ecvmd (bound to Build's tailnet address) refuses callers
 # without it; Work's gate adds it. Mode 600 on both hosts, never on a command line.

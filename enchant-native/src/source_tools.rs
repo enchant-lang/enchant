@@ -100,6 +100,7 @@ pub fn discover(kind: &str, rest: &[String], as_json: bool) -> Result<()> {
                 "packages/datom/src",
                 "packages/ui/src",
                 "packages/auth/src",
+                "packages/ecvm/src",
             ] {
                 let dir = root.join(sub);
                 if dir.is_dir() {

@@ -3,5 +3,5 @@
 (let [targets (ec.sys/argv)]
   (doseq [target (if (seq targets) targets [".#enchant"])]
     (let [guest (get {"ecvm-kernel" "kernel" "ecvm-busybox" "busybox"} target)
-          opts (if guest {:file "enchant-native/init/ecvm/guest"} {})]
+          opts (if guest {:file "packages/ecvm/guest"} {})]
       (doseq [path (nix/build! (or guest target) opts)] (println path)))))

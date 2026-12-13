@@ -1,6 +1,6 @@
 ;; ecvm/gate.ec — Work's door to ecvmd on Build.
 ;;
-;;   work serve ecvm --http auto --access private -- enchant-native/init/ecvm/gate.sh
+;;   work serve ecvm --http auto --access private -- packages/ecvm/scripts/gate.sh
 ;;
 ;; The station's gateway has already checked who is calling (private access);
 ;; this adds the control plane's key and forwards to ecvmd on Build's tailnet
@@ -15,7 +15,7 @@
 (def upstream (env "ECVMD_URL" "http://100.66.112.86:8790"))
 (def key-file (env "ECVM_KEY_FILE" (str (env "HOME" "") "/.config/ecvm/key")))
 (def the-key (str/trim (ec.io.fs/read key-file)))
-(def film (str (ec.sys/cwd) "/ecvm/film/demos/fork-the-machine/film/demo.mp4"))
+(def film (env "ECVM_FILM" (str (ec.sys/cwd) "/../../../examples/ecvm/recordings/ecvm.mp4")))
 
 (defn forward [conn]
   (let [qs (:query-string conn)

@@ -1,6 +1,6 @@
 ;; ecvm.ec — Enchant-native hypervisor (KVM).
 ;;
-;;   enchant-native run init/ecvm.ec boot :kernel vmlinux :busybox busybox [:mem 256]
+;;   enchant-native run packages/ecvm/src/ecvm.ec boot :kernel vmlinux :busybox busybox [:mem 256]
 ;;
 ;; Rust provides only ec.kvm/* (ioctl, bounds-checked memory regions, file
 ;; I/O). Everything else is here: VM layout, x86 boot state, the vCPU exit

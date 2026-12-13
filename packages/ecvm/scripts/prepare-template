@@ -28,7 +28,7 @@ if [[ ! -e $base/ready ]]; then
       src=$name.ec
       if [[ "$name" == bridge ]]; then src=$runtime/bridge.ec; fi
       if [[ -f "$guest/$name.ec" ]]; then src=$guest/$name.ec; fi
-      "$ec" image build "$src" -I . -I "$guest" -I "$priv/compat" -I "$priv/lib" -I "$priv/std" --core="$priv/boot/core.bl" --keep-repl -o "$base/guest/$name.img"
+      "$ec" image build "$src" -I . -I "$guest" -I "$priv/../src" -I "$priv/../packages/ui/src" -I "$priv/compat" -I "$priv/lib" -I "$priv/std" --core="$priv/boot/core.bl" --keep-repl -o "$base/guest/$name.img"
     done
     tools=$(nix build --no-write-lock-file --out-link "$base/tools" --print-out-paths nixpkgs#diffutils | head -1)
     # The snapshot builder needs a live stdin until the guest's READY marker.

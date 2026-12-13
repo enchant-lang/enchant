@@ -96,7 +96,7 @@
         (json {:id jid}))
       ;; The rendered showcase film, when one exists.
       (and (= m "GET") (= p "/film.mp4"))
-      (let [f (str here "/ecvm/film/demos/fork-the-machine/film/demo.mp4")]
+      (let [f (env "ECVM_FILM" (str here "/ecvm/film/demos/fork-the-machine/film/demo.mp4"))]
         (if (ec.io.fs/exists? f)
           {:status 200 :headers {"content-type" "video/mp4" "cache-control" "max-age=3600"} :resp-body (cpio/file-bytes f)}
           {:status 404 :resp-body "no film rendered yet"}))

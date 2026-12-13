@@ -23,3 +23,9 @@ grep -F 's/fix-forms-source' sample.ec
 "$ec" ask doc ec.code.smell/fix-source --json | python3 -c 'import json,sys; assert "ec.code.smell/fix-source" in str(json.load(sys.stdin))'
 "$ec" gate --json sample.ec
 "$ec" dev boot-core "$prefix/share/enchant-native/priv/boot/core.bl"
+# The core compiler and the ECVM client must also resolve outside the checkout.
+echo '{:packages ["jq"] :in "literal"}' > config.ec
+"$ec" nix compile config.ec > config.nix
+grep -F 'packages = [ "jq" ];' config.nix
+grep -F '"in" = "literal";' config.nix
+"$ec" eval "(do (require '[ecvm.client :as vm]) (assert (= 10 (count (vm/random-id 5)))))"

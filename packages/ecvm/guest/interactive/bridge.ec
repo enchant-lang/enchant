@@ -25,14 +25,14 @@
       (cond
         (= data :eof) (drop-stream streams fd)
         (nil? data) streams
-        (nil? peer) (connect streams fd (into header (ec.bytes/to-list data)))
+        (nil? peer) (connect streams fd (into header (ec.data.bytes/to-list data)))
         (= :closed (ec.unix/write peer data)) (drop-stream streams fd)
         :else streams))
     streams))
 
 (defn main []
   (let [listener (ec.kvm/vsock-listen 5000)]
-    (ec.fs/write "/run/relay-ready" "")
+    (ec.io.fs/write "/run/relay-ready" "")
     (loop [streams {}]
       (let [ready (ec.os/poll (conj (vec (keys streams)) listener) 1000)
             next-streams (reduce pump streams ready)]

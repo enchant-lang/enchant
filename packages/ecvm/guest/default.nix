@@ -2,13 +2,13 @@
 # built in (no modules, no initrd module loading), and a static busybox for
 # the M0 boot probe.
 #
-#   nix-build enchant-native/init/ecvm/guest -A kernel   # -> $out/vmlinux
-#   nix-build enchant-native/init/ecvm/guest -A busybox
+#   nix-build packages/ecvm/guest -A kernel   # -> $out/vmlinux
+#   nix-build packages/ecvm/guest -A busybox
 #
 # nixpkgs follows the repository's flake.lock pin without evaluating the
 # whole checkout as a flake (that copies the tree into the store).
 let
-  lock = (builtins.fromJSON (builtins.readFile ../../../../flake.lock)).nodes.nixpkgs.locked;
+  lock = (builtins.fromJSON (builtins.readFile ../../../flake.lock)).nodes.nixpkgs.locked;
   nixpkgs = builtins.fetchTree { inherit (lock) type owner repo rev narHash; };
   pkgs = import nixpkgs { system = "x86_64-linux"; };
   inherit (pkgs) lib;

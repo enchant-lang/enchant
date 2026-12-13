@@ -31,7 +31,7 @@ pub fn builtin_paths(priv_dir: &Path, include_build: bool) -> impl DoubleEndedIt
     ["boot", "std", "lib", "build", "enchant", "compat"].into_iter()
         .filter(move |tier| include_build || *tier != "build")
         .map(|tier| priv_dir.join(tier))
-        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/ui/src"]
+        .chain(["src", "packages/datom/src", "packages/auth/src", "packages/ui/src", "packages/ecvm/src"]
             .into_iter().map(|path| priv_dir.parent().unwrap_or(priv_dir).join(path)))
 }
 
@@ -470,6 +470,7 @@ impl EvalRuntime {
                 PathBuf::from("packages/datom/src"),
                 PathBuf::from("packages/auth/src"),
                 PathBuf::from("packages/ui/src"),
+                PathBuf::from("packages/ecvm/src"),
                 PathBuf::from("."),
             ],
             ns_paths: HashMap::new(),

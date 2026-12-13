@@ -1,10 +1,10 @@
 # ECVM interactive guests
 
-The Build service owns one fleet for one-shot jobs, the showcase and interactive guests. Deploy with `ecvm/deploy-build.sh` from the init directory. Check for active guests, pending launches, builders and jobs before restarting the service. A restart stops its guests. The deployed release includes the SDK, template helper and guest files.
+The Build service owns one fleet for one-shot jobs, the showcase and interactive guests. Stage a private release with `examples/ecvm/run --stage`. To replace the daemon use `packages/ecvm/scripts/deploy-build.sh` from the repository root. Check for active guests, pending launches, builders and jobs before restarting the service. A restart stops its guests. The deployed release includes the SDK, template helper and guest files.
 
 ## Template and disks
 
-`ecvm/prepare-template GUEST_DIR ecinit ecwm note` prints a cache directory. The helper compiles the named guest images from the release or guest directory, builds a base disk with a native vsock bridge and diffutils and creates a snapshot. Supply a guest activation script called `activate` and any application-specific sources. The helper uses the kernel and BusyBox from the installed systemd unit.
+`$ECVM_RELEASE/init/ecvm/prepare-template GUEST_DIR ecinit ecwm note` prints a cache directory. The helper compiles the named guest images from the release or guest directory, builds a base disk with a native vsock bridge and diffutils and creates a snapshot. Supply a guest activation script called `activate` and any application-specific sources. The helper uses the kernel and BusyBox from the installed systemd unit.
 
 The lower-level `ecvm template` command accepts `:guest DIR`, `:init FILE`, `:profile true` and `:cid N` independently. With the profile enabled, the guest sees the store on vda, work on vdb and packages on vdc. Restore accepts independent `work=PATH` and `profile=PATH` overrides. Existing templates and jobs retain the original work slot and default init.
 
@@ -24,4 +24,4 @@ The SDK posts JSON to `/api/lease` with the service credential in both `x-ecvm-k
 
 Mutations enqueue work. Poll status with the last completed run number, starting at zero. The SDK encodes the console payload and output with base64. A lost response must never cause a user command to run twice. The shared fleet view exposes only counts for interactive guests. The journal records lifecycle events without the lease token, command or output.
 
-Run `../target/release/enchant-native test ecvm/lease_test.ec` from the init directory for the in-memory tests. Run `examples/ecvm/run --verify` from Workstation for the cross-repository test against Build.
+Run `./bin/ec test packages/ecvm/test/ecvm` for the in-memory tests. Run `examples/ecvm/run --verify` from Enchant for the integration test against Build.

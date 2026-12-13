@@ -13,7 +13,7 @@
             (str/split-lines (command "nix" ["registry" "list"])))
       (throw "Missing system nixpkgs registry pin")))
 
-(defn digest [x] (ec.crypto/hex-encode (ec.crypto/sha256 (pr-str x))))
+(defn digest [x] (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (pr-str x))))
 
 (defn build [release dest args]
   (str/trim (command "bash" (into [(str release "/init/ecvm/build-disk") dest] args))))
@@ -24,5 +24,5 @@
   (let [names (if (seq packages) (vec (distinct packages)) ["coreutils"])
         key (digest [release pin names])
         path (str (ec.sys/env "HOME") "/.cache/ecvm/disks/pkg-" key)]
-    {:path path :cached (or (ec.fs/exists? path)
+    {:path path :cached (or (ec.io.fs/exists? path)
                              (= "hit" (build release path (into ["profile" pin] names))))}))

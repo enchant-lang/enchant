@@ -17,7 +17,7 @@ cargo build --release --locked --manifest-path enchant-native/Cargo.toml --bin e
 
 Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
 The project manifest is `env.ec`. The default source roots include the
-platform in `src/ec` and Datom, Auth and UI in `packages/<name>/src`.
+platform in `src/ec` and Datom, Auth, UI and ECVM in `packages/<name>/src`.
 
 ## Build with Nix
 
@@ -30,7 +30,7 @@ After bootstrapping the CLI, run these from the repository root.
 ```
 
 The script accepts flake installables and maps the two ECVM guest names to
-attributes in `enchant-native/init/ecvm/guest`. ECVM host code runs on Enchant.
+attributes in `packages/ecvm/guest`. ECVM host code runs on Enchant.
 Each build prints store paths without creating a result symlink. From Enchant,
 call `(ec.dev.nix/build! ".#enchant" {:offline true})` to use cached inputs.
 Nix handles evaluation, building and storage. Building works independently of
