@@ -24,7 +24,11 @@
 (defn bytes [values] (ec.data.bytes/from-iolist (to-list values)))
 (defn starts? [value prefix]
  (and (ec.core.type/binary? value) (<= (ec.str/byte-size prefix) (ec.str/byte-size value))
-      (ec.core.compare/= prefix (ec.str/binary-part value 0 (ec.str/byte-size prefix)))))
+      (= (ec.data.bytes/to-list prefix)
+         (ec.data.bytes/to-list (ec.str/binary-part value 0 (ec.str/byte-size prefix))))))
+;; Native storage can return a byte slice for a key built from UTF-8 text.
+(defn- same-key? [key expected]
+ (and (= (ec.str/byte-size key) (ec.str/byte-size expected)) (starts? key expected)))
 (defn byte-at [value at] (slot/byte-at value at))
 
 (defn prefix [version index components]
@@ -110,8 +114,8 @@
  (when-not (and (ec.core.type/binary? key) (pos? (ec.str/byte-size key)))
   (refuse! :offline-unknown-namespace))
  (cond (get INDEXES (byte-at key 0)) {:kind :index :index (get INDEXES (byte-at key 0))}
-       (or (= key ENTITY-KEY) (= key TX-KEY)) {:kind :counter}
-       (= key FORMAT-KEY) {:kind :format}
+       (or (same-key? key ENTITY-KEY) (same-key? key TX-KEY)) {:kind :counter}
+       (same-key? key FORMAT-KEY) {:kind :format}
        (starts? key DERIVED-PREFIX) {:kind (derived-class key)}
        (or (starts? key (bytes [0 99 1])) (starts? key (bytes [0 99 2]))
            (starts? key (bytes [0 120]))) {:kind :cache}
