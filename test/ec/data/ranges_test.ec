@@ -84,3 +84,33 @@
                                  (:reason (ex-data e)))))))
       (assert (not (ec.io.fs/file? (str dir "/" file))))
       (finally (d/close h) (ec.io.fs/rm-rf dir)))))
+
+;; Long fences can diverge before, at or beyond the inline prefix.
+(let [dir (temp) h (d/open dir {:layout :ranges})
+      prefix "01234567890123456789"
+      keys (mapv (fn [i] (str (if (< i 260) prefix "98765432109876543210") (+ 1000 i))) (range 520))]
+  (try
+    (d/commit! h (mapv (fn [k] [:put k k]) keys))
+    (d/checkpoint! h)
+    (doseq [k keys] (assert (= k (d/get h k))))
+    (doseq [k ["" "01234" prefix (str prefix "0") "5" "98765432109876543210" "z"]]
+      (assert (nil? (d/get h k))))
+    (d/commit! h [[:put prefix "insert"] [:delete (nth keys 128)]])
+    (d/checkpoint! h)
+    (assert (= "insert" (d/get h prefix)))
+    (assert (nil? (d/get h (nth keys 128))))
+    (assert (= 520 (:entries (d/verify-ranges! h))))
+    (finally (d/close h) (ec.io.fs/rm-rf dir))))
+
+;; Corruption while a decoded page is warm must still be detected.
+(doseq [[file offset] [["ec.pages.1" 10] ["ec.snap" 72]]]
+  (let [dir (temp) h (d/open dir {:layout :ranges})]
+    (try
+      (d/put! h "a" "value")
+      (d/checkpoint! h)
+      (dotimes [_ 2] (assert (= "value" (d/get h "a"))))
+      (let [fd (ec.io.fd/open (str dir "/" file) :rw)]
+        (try (ec.io.fd/write-at fd offset "!") (finally (ec.io.fd/close fd))))
+      (doseq [probe [#(d/get h "a") #(d/verify-ranges! h) #(d/compact-ranges! h)]]
+        (assert (try (probe) false (catch e (= :range-corruption (:reason (ex-data e)))))))
+      (finally (d/close h) (ec.io.fs/rm-rf dir)))))

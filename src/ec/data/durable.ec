@@ -123,20 +123,21 @@
   (if (:generation snap) (ranges/rows snap blk) (legacy-block snap blk)))
 
 (defn- block-count-below
-  "How many blocks start with a key that `below?` accepts (a binary search
-   over the sparse index; each probe reads one key)."
-  [snap below?]
+  "Count blocks starting below k, including equality when requested."
+  [snap k inclusive?]
   (loop [lo 0 hi (:blocks snap)]
     (if (< lo hi)
-      (let [mid (quot (+ lo hi) 2)]
-        (if (below? (if (:generation snap) (ranges/first-key snap mid) (snap-key-at snap (offset-at snap mid))))
+      (let [mid (quot (+ lo hi) 2)
+            c (if (:generation snap) (ranges/compare-first snap mid k)
+                (cmp (snap-key-at snap (offset-at snap mid)) k))]
+        (if (if inclusive? (<= c 0) (neg? c))
           (recur (inc mid) hi)
           (recur lo mid)))
       lo)))
 
 (defn- snap-row [snap k]
   (when (and snap (pos? (:blocks snap)))
-    (let [n (block-count-below snap (fn [fk] (<= (cmp fk k) 0)))]
+    (let [n (block-count-below snap k true)]
       (when (pos? n)
         (if (:generation snap)
           (let [rows (ranges/rows snap (dec n)) i (lbound (mapv first rows) k)]
@@ -244,16 +245,10 @@
 (defn- scur-seek [snap bound fwd?]
   (when (and snap (pos? (:blocks snap)))
     (let [nblocks (:blocks snap)
-          blk (cond
-                fwd?
-                (if (nil? bound)
-                  0
-                  (let [k (nth bound 0) incl? (nth bound 1)]
-                    (max 0 (dec (block-count-below
-                                 snap (fn [fk] (let [c (cmp fk k)] (if incl? (neg? c) (<= c 0)))))))))
-                (nil? bound) (dec nblocks)
-                :else (max 0 (dec (block-count-below
-                                   snap (fn [fk] (<= (cmp fk (nth bound 0)) 0))))))
+          blk (if (nil? bound)
+                (if fwd? 0 (dec nblocks))
+                (max 0 (dec (block-count-below snap (nth bound 0)
+                                                (not (and fwd? (nth bound 1)))))))
           rows (read-block snap blk)
           i (if (nil? bound)
               (if fwd? 0 (dec (count rows)))
@@ -471,7 +466,7 @@
   (let [st (live! h) old (:snap st) dir (:dir h) root (path dir "ec.snap")
         generation (:generation old)
         rebuild? (or compact? (nil? generation))
-        locate (fn [snap k] (max 0 (dec (block-count-below snap (fn [key] (<= (cmp key k) 0))))))
+        locate (fn [snap k] (max 0 (dec (block-count-below snap k true))))
         result (ranges/stage! dir old (:delta st) TOMB locate
                  (fn [emit] (visit-state st nil nil false emit)) rebuild?)]
     ;; Publish only after both new files and their directory entries are

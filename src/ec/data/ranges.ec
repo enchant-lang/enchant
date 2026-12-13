@@ -45,7 +45,8 @@
           (try
             (check (<= end (ec.io.fd/size fd)))
             {:generation generation :fd fd :idx idx :count n :blocks blocks
-             :pack-end end :live live :len (+ end len 4)}
+             :pack-end end :live live :len (+ end len 4)
+             :decoded (atom (vec (repeat 32 nil)))}
             (catch e (ec.io.fd/close fd) (throw e)))))
       (catch e (ec.io.fd/close idx) (throw e)))))
 
@@ -57,14 +58,24 @@
                 (<= (+ 8 (u32 d 20)) len)))
     d))
 
-(defn first-key [snap i]
-  (let [d (descriptor snap i) n (u32 d 20)
+(defn- fence [snap d]
+  (let [n (u32 d 20)
         k (if (<= n 20) (part d 28 n) (read-n (:fd snap) (+ 8 (u64 d 0)) n))]
     (check (= (crc k) (u32 d 24))) k))
 
-(defn rows [snap i]
-  (let [d (descriptor snap i) len (u32 d 8) data (read-n (:fd snap) (u64 d 0) len)]
-    (check (= (crc data) (u32 d 16)))
+(defn first-key [snap i] (fence snap (descriptor snap i)))
+
+(defn compare-first [snap i key]
+  ;; The checksummed directory contains the first 20 bytes. Fetch a long
+  ;; fence from the pack only when its prefix cannot decide the order.
+  (let [d (descriptor snap i)]
+    (if (<= (u32 d 20) 20)
+      (ec.data.bytes/compare (fence snap d) key)
+      (let [c (ec.data.bytes/compare (part d 28 20) (part key 0 (min 20 (size key))))]
+        (if (zero? c) (ec.data.bytes/compare (fence snap d) key) c)))))
+
+(defn- decode-page [d data]
+  (let [len (size data)]
     (loop [at 0 out []]
       (if (= at len)
         (do (check (= (count out) (u32 d 12))) out)
@@ -73,6 +84,23 @@
           (let [kl (u32 data at) vl (u32 data (+ at 4)) start (+ at 8 kl)]
             (check (<= (+ start vl) len))
             (recur (+ start vl) (conj out [(part data (+ at 8) kl) start vl data]))))))))
+
+(defn rows [snap i]
+  ;; Cache parsing only. Read and check the actual bytes on every access,
+  ;; including scrubs. Pinned readers keep the cache of their own root.
+  (let [d (descriptor snap i) len (u32 d 8) data (read-n (:fd snap) (u64 d 0) len)
+        slots (:decoded snap) slot (mod i (count @slots))
+        cached (nth @slots slot)]
+    (check (= (crc data) (u32 d 16)))
+    (if (and cached (= i (first cached))
+             (zero? (ec.data.bytes/compare data (second cached))))
+      (let [page (nth cached 2)]
+        (check (= (count page) (u32 d 12)))
+        page)
+      (let [page (decode-page d data)]
+        (when (and (<= len page-size) (<= (count page) 128))
+          (swap! slots assoc slot [i data page]))
+        page))))
 
 (defn value [[_ start len data]] (part data start len))
 
@@ -138,10 +166,18 @@
               tail (merge-page! w old c next-key tomb)]
           (recur tail (inc i)))))))
 
+(defn- verify-directory! [snap]
+  ;; Recheck the pinned inode before copying descriptors into a new root.
+  ;; Otherwise damage since open would be covered by a fresh checksum.
+  (let [idx (:idx snap) len (offset (:blocks snap))]
+    (check (and (= (+ len 4) (ec.io.fd/size idx))
+                (= (checksum idx len) (u32 (read-n idx len 4) 0))))))
+
 (defn stage!
   "Sync the pack and a temporary directory. Publication is the owner's job.
    A rebuild streams through visit-all into a fresh generation."
   [dir snap delta tomb find-page visit-all rebuild?]
+  (when (:generation snap) (verify-directory! snap))
   (let [prior (or (:generation snap) 0)
         gen (if rebuild? (inc prior) prior)
         end (if rebuild? 0 (:pack-end snap))
@@ -173,12 +209,13 @@
 (defn verify!
   "Check every live page, ordering, fence and count on a pinned generation."
   [snap]
+  (verify-directory! snap)
   (loop [i 0 last-key nil n 0 live 0]
     (if (= i (:blocks snap))
       (do (check (and (= n (:count snap)) (= live (:live snap))))
           {:entries n :live-bytes live :pages i})
       (let [page (rows snap i)
-            _ (check (and (seq page) (zero? (ec.data.bytes/compare (first-key snap i) (ffirst page)))))
+            _ (check (and (seq page) (zero? (compare-first snap i (ffirst page)))))
             high (reduce (fn [prior row]
                            (let [k (first row)]
                              (check (or (nil? prior) (neg? (ec.data.bytes/compare prior k)))) k))
