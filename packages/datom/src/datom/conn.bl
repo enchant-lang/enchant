@@ -151,13 +151,22 @@
      (or (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
          (refuse-counter! :transaction :missing)))))))
 
-(defn- next-entity-id
-  [store]
-  (get (datom.store/-update store ENTITY-COUNTER-KEY
-                            (fn [cur]
-                             (checked-counter-value! :entity cur 0)
-                             (if (nil? cur) 1 (inc cur))))
-       1))
+(defn- reserve-entity-ids
+  "Advance the same durable high-water mark once per transaction. As with
+   single allocations, a failed transaction may leave a gap."
+  [store n]
+  (let [last-id (get (datom.store/-update store ENTITY-COUNTER-KEY
+                       (fn [cur]
+                         (checked-counter-value! :entity cur 0)
+                         (when (> (or cur 0) (- 9223372036854775807 n))
+                           (refuse-counter! :entity :exhausted))
+                         (+ (or cur 0) n)))
+                     1)
+        base (- last-id n)]
+    (mapv (fn [i] (+ base (inc i))) (range n))))
+
+(defn- next-entity-id [store]
+  (first (reserve-entity-ids store 1)))
 
 (defn- next-tx-id
   [store basis]
@@ -2423,7 +2432,7 @@
         ; must be validated like anything else). Resolution therefore
         ; runs first, on the unexpanded ops — which is correct, because
         ; neither form introduces a tempid.
-        resolved (datom.tx/resolve-tempids store schema ops (fn [] (next-entity-id store)))
+        resolved (datom.tx/resolve-tempids-batched store schema ops (fn [n] (reserve-entity-ids store n)))
         expanded0 (datom.tx/expand-store-ops store schema (get resolved 0))
         ; DERIVE tuple values (`:db.type/tuple` / `:db/tupleAttrs`) from the
         ; components this transaction touched, and append them BEFORE validation
