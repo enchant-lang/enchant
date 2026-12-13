@@ -11,7 +11,10 @@ Research monograph · 13 December 2026 · Enchant at `f393de101` · Design propo
 [Production qualification](journal/03-production-qualification.ec.org) records failure injection, credential renewal, device tests and the range layout.
 
 [Storage integrity and import profiling](journal/04-storage-integrity.ec.org) covers signed values, ownership, independent byte tests and checking a copy before upgrade.
+
 [Paged checkpoints and recovery](journal/05-paged-directory.ec.org) measures scattered changes, restore and directory scale.
+
+[Publisher recovery](journal/06-publisher-recovery.ec.org) follows a reviewed tick through ownership transfer, cluster replay, VM shutdown and a full guest disk.
 
 **Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The internal CRM lives in a separate mock pressure test. Its opportunity and contact records exercise the same dependency pattern as messages and Calendar slots.
 
