@@ -1,5 +1,6 @@
 (ns ec.datom.targets-test
-  (:require [datom.dbsp.join :as j] [ec.compute.gpu.mirror :as gpu] [live.app :as app]))
+  (:require [datom.dbsp.movable :as m] [datom.dbsp.totals :as t]
+            [datom.dbsp.join :as j] [ec.compute.gpu.mirror :as gpu] [live.app :as app]))
 
 (let [srv (app/serve
             {:home "/" :principal (fn [_] "test")
@@ -40,3 +41,18 @@
                               (:values (gpu/run-pass! mirror 0 2)))))))
     (println :gpu (:gpu? mirror) :verified 4)
     (finally (gpu/destroy-mirror! mirror))))
+
+;; Exercise device aggregation after repartition, including signed removals.
+(when (:available (ec.compute.gpu/info))
+  (let [s (m/start "device" 1)
+        before (m/advance-view {:join s :totals (t/start [1 2])}
+                 (m/batch s [[1 42 3] [2 10 1]] [[1 12 2] [2 10 1]]) :gpu)
+        c (m/freeze before)
+        next (m/batch (:join before) [[1 42 -1]] [[1 12 -1] [1 13 2]])
+        shadow (m/advance-view (m/thaw (:frame c) (:pin c) 2) next :gpu)
+        active (m/advance-view before next :cpu)
+        slot (atom active)]
+    (assert (= :gpu (:target (:totals before)) (:target (:totals shadow))))
+    (m/switch! slot active shadow)
+    (assert (= {1 6 2 1} (t/values (:totals @slot))))
+    (println "Vulkan checked before and after repartition")))

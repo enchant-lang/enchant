@@ -190,3 +190,12 @@ Tested an empty withdrawal against the actual mock calendar graph.
 Chromium applied a withdrawal, restarted, hid the rows and rejected the
 old availability frame. The browser check uses synthetic projection data
 and the same adapter, separately from the provider fixture.
+
+With the device test extended to the new join, both original and
+repartitioned aggregate dispatches reported Vulkan. The checked result
+matched CPU after simultaneous additions and removals. A separate tiny
+native smoke test on work killed one worker holding a single pending
+two-attribute intent and a private join shadow. The restarted worker
+reopened the drained outbox, confirmed the original write once and
+reconstructed its shadow. Another process compared results, switched
+and replayed the tail without a second publication.
