@@ -8,6 +8,7 @@ Choose one API per database directory.
 | `[datom.wal :as d]` | `d/open` | Existing standalone bitemporal logs backed by `ec.data.store` |
 
 For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
+See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.md) for incremental checkpoints.
 
 ## Upgrade an existing ec.datom application
 
