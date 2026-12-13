@@ -43,5 +43,5 @@
   (ram/close s))
 (let [path (str (ec.sys/env "TMPDIR" "/tmp") "/ec-pages-" (ec.sys/pid) "-" (ec.sys/unique-id))
       s (disk/open path)]
-  (try (check-pages s) (finally (disk/close! s) (ec.fs/rm-rf path))))
+  (try (check-pages s) (finally (disk/close! s) (ec.io.fs/rm-rf path))))
 :ok

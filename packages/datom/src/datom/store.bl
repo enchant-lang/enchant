@@ -423,7 +423,7 @@
      (let [descending? (= direction :desc)
            bound (if descending? hi lo)
            cursor (if (and (some? bound) (some? after)
-                             (if descending? (erlang/> after bound) (erlang/< after bound)))
+                             (if descending? (ec.core.compare/> after bound) (ec.core.compare/< after bound)))
                       nil after)]
        (-ordered-page store lo cursor hi limit direction max-bytes))
      {:refused :unbounded-substrate})))

@@ -523,6 +523,23 @@
         y1 (min (+ ay ah) (+ by bh))]
     [x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0))]))
 
+(defn- browse-row
+  "Project loom.kit's two-child :browse grid at its allocated width.
+   Keep narrow panels stacked even inside a wide window."
+  [node width metrics]
+  (if (and (= :browse (get-in node [:ir :loom :part]))
+           (= 2 (count (:children node))))
+    (let [scale (if (= :cell (:unit metrics))
+                  (/ 1.0 (max 1 (first (:cell-px metrics [8 16]))))
+                  (or (:scale metrics) 1))]
+      (if (< width (* scale 860)) node
+        (-> node
+            (assoc :dir :row)
+            (assoc-in [:children 0 :grow] 0)
+            (assoc-in [:children 0 :pref-w] (int (* scale 52 (:unit (:system metrics)))))
+            (assoc-in [:children 1 :grow] 1))))
+    node))
+
 (defn- wrap-row [node width]
   (if (and (= :row (:dir node)) (:wrap (:ir node)))
     (let [[_ right _ left] (:pad node)
@@ -567,7 +584,7 @@
 (defn- measure-wrapped-h
   "Given an allocated width `alloc-w`, recompute height for wrapped text containers."
   [node alloc-w metrics]
-  (let [node (wrap-row node alloc-w)
+  (let [node (wrap-row (browse-row node alloc-w metrics) alloc-w)
         kind (:kind node)
         [pt pr pb pl] (:pad node)
         bw (:bw node)
@@ -614,7 +631,7 @@
 
 (defn- arrange-node!
   [node x y w h clip metrics scroll-map root-rect out-atom]
-  (let [node (wrap-row node w)
+  (let [node (wrap-row (browse-row node w metrics) w)
         kind  (:kind node)
         tag   (:tag node)
         ir    (:ir node)

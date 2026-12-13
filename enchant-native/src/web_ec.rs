@@ -1788,6 +1788,7 @@ pub fn dispatch_ec_web(
                 body_bytes,
                 timeout_ms,
                 verify_peer,
+                spec.map_get(&Value::keyword("once")).is_truthy(),
             );
             Value::tuple(vec![Value::keyword("ok"), Value::reference(rid)])
         }
@@ -2044,6 +2045,7 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
     let mount_tenant = |name: &str, t_root: &Path, t_entry: &Path, gen: u64| -> Result<MountedTenant, String> {
         let t0 = Instant::now();
         let rid = procs().alloc_realm_id();
+        crate::host_ec::set_realm_program(rid, name, t_entry);
         let mut rt = EvalRuntime::new(false);
         rt.realm_id = rid;
         {

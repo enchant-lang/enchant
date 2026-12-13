@@ -44,6 +44,10 @@
         command-executor = import ./nix/command-executor.nix { inherit pkgs; };
       };
       checks.${system}.native = enchant;
+
+      devShells.${system}.connections = pkgs.mkShell {
+        packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
+      };
       devShells.${system}.default = pkgs.mkShell {
         packages = [
           rustPkgs.cargo

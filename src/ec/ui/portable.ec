@@ -201,6 +201,18 @@
          "<script data-patches-only src=\"/__ec/wasm_abi.js\"></script><script src=\"/__ec/loom-fold.js\"></script><script>" web-client-js "</script>"
          "</body></html>"))))
 
+(defn visible-click
+  "Resolve a click against server-owned terms. No reader or symbol creation
+   on client input. Only explicitly admitted action tags can be dispatched."
+  [node tags wire]
+  (when (vector? node)
+    (let [attrs (second node)
+          ev (when (map? attrs) (:on-click attrs))]
+      (if (and (vector? ev) (contains? tags (first ev))
+               (not= :repl/eval-code (first ev)) (= wire (pr-str ev)))
+        ev
+        (some #(visible-click % tags wire) (rest node))))))
+
 (defn- handle-web-event! [session msg]
   (let [kind (or (get msg "kind") (:kind msg))
         tstr (or (get msg "term") (:term msg))
@@ -254,7 +266,10 @@
 (defn start-web!
   "Mount `session` as a live Web server (`ec.http/serve!` + `ec.ws/upgrade` +
    instant `ec.pubsub` push on every REPL eval!). Non-blocking: returns server map
-   and registers `:web` in `(:surfaces session)` so it can run simultaneously
+   With :web-clicks #{:app/action ...}, disable HTTP eval and admit only
+   clicks declared by the current view. This is a transport filter. The
+   application still owns authorization and concurrent decision checks.
+   The server registers `:web` in `(:surfaces session)` so it can run simultaneously
    alongside GUI and TUI on one shared REPL port."
   [session opts]
   (when (empty? (live/active-surfaces session))
@@ -262,6 +277,8 @@
   (let [host  (or (:host opts) "127.0.0.1")
         port  (or (:port opts) 4040)
         topic (str "ec.ui.portable/" (name (:id session)) "/" (swap! web-topic-seq inc))
+        restricted? (contains? opts :web-clicks)
+        tags (if (set? (:web-clicks opts)) (:web-clicks opts) #{})
         views (atom {})
         fold-js (app/read-text-safe "packages/loom/src/loom/fold.js")
         abi (app/read-text-safe "src/ec/ui/wasm_abi.js")
@@ -306,7 +323,12 @@
                            (patch-client client (assoc ws-st :client client :frame basis) rev)))
                        (let [client (or (:client ws-st) session) before @(:rev client)]
                          (when (and (map? msg) (or (:client ws-st) (not (:new-view opts))))
-                           (handle-web-event! client msg))
+                           (if restricted?
+                             (when (and (= "click" (get msg "kind")) (string? (get msg "term"))
+                                        (= @(:rev client) (get-in ws-st [:frame :rev])))
+                               (when-let [ev (visible-click (live/render-hiccup client :web) tags (get msg "term"))]
+                                 (live/dispatch! client ev)))
+                             (handle-web-event! client msg)))
                          (if (= before @(:rev client)) [:ok ws-st]
                            (patch-client client ws-st @(:rev client)))))))
                  :handle-info
@@ -319,6 +341,9 @@
                  (fn [_ ws-st]
                    (ec.pubsub/unsubscribe (:topic ws-st) (:pid ws-st))
                    :ok)})
+
+              (and restricted? (= p "/repl"))
+              {:status 404 :resp-body "Not found"}
 
               (and (= m "POST") (= p "/repl"))
               (let [body (str (or (:body conn) ""))
@@ -486,7 +511,8 @@
               repl-srv (live/start-background-repl! {:port (:repl-port opts)
                                                      :socket (:repl-socket opts)} session)]
           (println (str "[ec.ui.portable] Web server live at " (:url w)
-                        " (POST " (:url w) "/repl for live eval"
+                        (if (contains? opts :web-clicks) " (clicks only"
+                          (str " (POST " (:url w) "/repl for live eval"))
                         (when (:repl-port opts) (str " | REPL tcp://127.0.0.1:" (:repl-port opts))) ")"))
           (assoc w :repl-server repl-srv))
 

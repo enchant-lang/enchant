@@ -455,6 +455,31 @@
     :aliases []}
 
    ;; ── SERVERS & AGENTS ───────────────────────────────────────────────────
+   {:name "api"
+    :group :servers
+    :summary "Manage API connections and program grants"
+    :description "Experimental broker for trusted local programs. Start the broker with serve and use settings to manage credentials. Use --station with both commands for a personal Station vault."
+    :usage "{cli} api <command> [OPTIONS]"
+    :supports-json false
+    :options []
+    :subcommands [{:name "settings" :args "[--station | --demo [--managed]]" :summary "Manage connections or try the offline demo" :legacy-alias nil}
+                  {:name "serve" :args "[--station | --policy FILE]" :summary "Start the broker" :legacy-alias nil}
+                  {:name "services" :args "[--station]" :summary "List routes and connection status" :legacy-alias nil}
+                  {:name "connect" :args "NAME [--header H] [--prefix P]" :summary "Read a token from standard input" :legacy-alias nil}
+                  {:name "register" :args "google FILE" :summary "Import a Google desktop client" :legacy-alias nil}
+                  {:name "login" :args "google [--env FILE]" :summary "Sign in to Google Calendar" :legacy-alias nil}
+                  {:name "disconnect" :args "NAME" :summary "Remove a local credential" :legacy-alias nil}
+                  {:name "grant" :args "ROUTE PROGRAM [--ops LIST]" :summary "Grant methods to a program (default GET)" :legacy-alias nil}
+                  {:name "grants" :args "" :summary "List program grants" :legacy-alias nil}
+                  {:name "revoke" :args "ID" :summary "Remove a grant" :legacy-alias nil}
+                  {:name "pending" :args "" :summary "List unresolved denials" :legacy-alias nil}
+                  {:name "log" :args "[N]" :summary "Show recent decisions" :legacy-alias nil}
+                  {:name "id" :args "PID" :summary "Show program identity" :legacy-alias nil}]
+    :examples ["{cli} api settings --demo"
+               "{cli} api serve"
+               "{cli} api grant github ./app.ec"]
+    :aliases []}
+
    {:name "socket-repl"
     :group :servers
     :summary "Start a plain-text TCP or Unix-socket shared REPL server"

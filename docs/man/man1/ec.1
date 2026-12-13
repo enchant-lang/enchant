@@ -840,6 +840,59 @@ Examples:
 .RE
 .SS CONNECT • editors, agents and shared sessions
 .TP
+.B ec api <command> [OPTIONS]
+Experimental broker for trusted local programs. Start the broker with serve and use settings to manage credentials. Use \-\-station with both commands for a personal Station vault.
+.RS
+.TP
+.B settings [\-\-station | \-\-demo [\-\-managed]]
+Manage connections or try the offline demo
+.TP
+.B serve [\-\-station | \-\-policy FILE]
+Start the broker
+.TP
+.B services [\-\-station]
+List routes and connection status
+.TP
+.B connect NAME [\-\-header H] [\-\-prefix P]
+Read a token from standard input
+.TP
+.B register google FILE
+Import a Google desktop client
+.TP
+.B login google [\-\-env FILE]
+Sign in to Google Calendar
+.TP
+.B disconnect NAME
+Remove a local credential
+.TP
+.B grant ROUTE PROGRAM [\-\-ops LIST]
+Grant methods to a program (default GET)
+.TP
+.B grants
+List program grants
+.TP
+.B revoke ID
+Remove a grant
+.TP
+.B pending
+List unresolved denials
+.TP
+.B log [N]
+Show recent decisions
+.TP
+.B id PID
+Show program identity
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec api settings \-\-demo
+  ec api serve
+  ec api grant github ./app.ec
+.fi
+.RE
+.TP
 .B ec socket\-repl [OPTIONS] [[HOST:]PORT | SOCKET_PATH]
 Exposes a shared Enchant REPL over TCP (default 127.0.0.1:1666) or a Unix domain socket (`\-\-socket`) for `nc`, `socat`, `inf\-clojure`, or custom clients.
 .RS
