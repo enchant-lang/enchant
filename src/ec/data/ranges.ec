@@ -1,9 +1,10 @@
 (ns ec.data.ranges
   "Immutable sorted pages in an append-only pack. A checksummed directory
    names a complete generation. The durable owner supplies WAL and lock."
-  (:require [ec.data.sorted :as tree]))
+  (:require [ec.data.sorted :as tree] [ec.data.range-directory :as directory]))
 
 (def magic "ECR1")
+(defn range-root? [m] (or (= m magic) (= m directory/magic)))
 (def ^:private header-size 44)
 (def ^:private stride 48)
 (def ^:private page-size 65536)
@@ -35,28 +36,33 @@
   (let [idx (ec.io.fd/open root :read)]
     (try
       (let [h (read-n idx 0 header-size)
+            format (ec.data.bytes/to-string (part h 0 4)) paged? (= format directory/magic)
             generation (u64 h 4) end (u64 h 12) blocks (u64 h 20)
             n (u64 h 28) live (u64 h 36) len (- (ec.io.fd/size idx) 4)]
-        (check (and (= magic (ec.data.bytes/to-string (part h 0 4)))
+        (check (and (range-root? format)
                     (<= 0 live end) (<= 0 blocks n) (pos? generation)
-                    (= len (offset blocks))
+                    (= len (if paged? (- directory/root-size 4) (offset blocks)))
                     (= (checksum idx len) (u32 (read-n idx len 4) 0))))
         (let [fd (ec.io.fd/open (path dir generation) :read)]
           (try
             (check (<= end (ec.io.fd/size fd)))
-            {:generation generation :fd fd :idx idx :count n :blocks blocks
-             :pack-end end :live live :len (+ end len 4)
-             :decoded (atom (vec (repeat 32 nil)))}
+            (let [snap {:generation generation :fd fd :idx idx :count n :blocks blocks
+                        :pack-end end :live live :len (+ end len 4)
+                        :decoded (atom (vec (repeat 32 nil)))}]
+              (if paged? (directory/attach snap (read-n idx 0 len)) snap))
             (catch e (ec.io.fd/close fd) (throw e)))))
       (catch e (ec.io.fd/close idx) (throw e)))))
 
-(defn- descriptor [snap i]
-  (check (< -1 i (:blocks snap)))
-  (let [d (read-n (:idx snap) (offset i) stride)
-        off (u64 d 0) len (u32 d 8)]
+(defn- checked-descriptor [snap d]
+  (let [off (u64 d 0) len (u32 d 8)]
     (check (and (<= 0 off) (<= 8 len max-row) (<= (+ off len) (:pack-end snap))
                 (<= (+ 8 (u32 d 20)) len)))
     d))
+
+(defn- descriptor [snap i]
+  (check (< -1 i (:blocks snap)))
+  (checked-descriptor snap
+    (if (:dir-root snap) (directory/descriptor snap i) (read-n (:idx snap) (offset i) stride))))
 
 (defn- fence [snap d]
   (let [n (u32 d 20)
@@ -65,14 +71,19 @@
 
 (defn first-key [snap i] (fence snap (descriptor snap i)))
 
-(defn compare-first [snap i key]
+(defn- compare-fence [snap d key]
   ;; The checksummed directory contains the first 20 bytes. Fetch a long
   ;; fence from the pack only when its prefix cannot decide the order.
-  (let [d (descriptor snap i)]
-    (if (<= (u32 d 20) 20)
-      (ec.data.bytes/compare (fence snap d) key)
-      (let [c (ec.data.bytes/compare (part d 28 20) (part key 0 (min 20 (size key))))]
-        (if (zero? c) (ec.data.bytes/compare (fence snap d) key) c)))))
+  (if (<= (u32 d 20) 20)
+    (ec.data.bytes/compare (fence snap d) key)
+    (let [c (ec.data.bytes/compare (part d 28 20) (part key 0 (min 20 (size key))))]
+      (if (zero? c) (ec.data.bytes/compare (fence snap d) key) c))))
+
+(defn compare-first [snap i key] (compare-fence snap (descriptor snap i) key))
+
+(defn count-below [snap key inclusive?]
+  (directory/count-below snap
+    (fn [d] (let [c (compare-fence snap (checked-descriptor snap d) key)] (if inclusive? (<= c 0) (neg? c))))))
 
 (defn- decode-page [d data]
   (let [len (size data)]
@@ -109,11 +120,12 @@
     (when (pos? bytes)
       (let [data (ec.data.bytes/concat buf)]
         (ec.io.fd/append (:pack @w) data)
-        (ec.io.fd/append (:idx @w)
-          (pack [:u64 end :u32 bytes :u32 count-rows :u32 (crc data) :u32 (size start) :u32 (crc start) :bytes (inline-key start)]))
         (vswap! w (fn [s] (-> s (assoc :buf [] :bytes 0 :start nil :count-rows 0)
                                (update :end + bytes) (update :live + bytes)
-                               (update :count + count-rows) (update :blocks inc))))))))
+                               (update :count + count-rows) (update :blocks inc))))
+        (let [d (pack [:u64 end :u32 bytes :u32 count-rows :u32 (crc data)
+                       :u32 (size start) :u32 (crc start) :bytes (inline-key start)])]
+          (if (:paged? @w) (directory/emit! w d) (ec.io.fd/append (:idx @w) d)))))))
 
 (defn- emit! [w k v]
   (let [n (+ 8 (size k) (size v))]
@@ -127,11 +139,18 @@
 (defn- copy! [w snap from to]
   (when (< from to)
     (flush-page! w)
-    (loop [at (offset from)]
-      (when (< at (offset to))
-        (let [n (min 1048576 (- (offset to) at))]
-          (ec.io.fd/append (:idx @w) (read-n (:idx snap) at n))
-          (recur (+ at n)))))
+    (cond
+      (:dir-root snap) (directory/copy! w snap from to)
+      (:paged? @w) (loop [i from]
+                     (when (< i to)
+                       (directory/emit! w (descriptor snap i))
+                       (recur (inc i))))
+      :else
+      (loop [at (offset from)]
+        (when (< at (offset to))
+          (let [n (min 1048576 (- (offset to) at))]
+            (ec.io.fd/append (:idx @w) (read-n (:idx snap) at n))
+            (recur (+ at n))))))
     (vswap! w update :blocks + (- to from))))
 
 (defn- merge-page! [w old delta stop tomb]
@@ -169,16 +188,18 @@
 (defn- verify-directory! [snap]
   ;; Recheck the pinned inode before copying descriptors into a new root.
   ;; Otherwise damage since open would be covered by a fresh checksum.
-  (let [idx (:idx snap) len (offset (:blocks snap))]
+  (let [idx (:idx snap) len (if (:dir-root snap) (- directory/root-size 4) (offset (:blocks snap)))]
     (check (and (= (+ len 4) (ec.io.fd/size idx))
                 (= (checksum idx len) (u32 (read-n idx len 4) 0))))))
 
 (defn stage!
   "Sync the pack and a temporary directory. Publication is the owner's job.
    A rebuild streams through visit-all into a fresh generation."
-  [dir snap delta tomb find-page visit-all rebuild?]
+  [dir snap delta tomb find-page visit-all rebuild? paged?]
   (when (:generation snap) (verify-directory! snap))
   (let [prior (or (:generation snap) 0)
+        paged? (or paged? (some? (:dir-root snap)))
+        format (if paged? directory/magic magic)
         gen (if rebuild? (inc prior) prior)
         end (if rebuild? 0 (:pack-end snap))
         fd (ec.io.fd/open (path dir gen) :rw)]
@@ -186,18 +207,19 @@
       (check (>= (ec.io.fd/size fd) end))
       (ec.io.fd/truncate fd end)
       (let [idx (ec.io.fd/open (str dir "/ec.snap.tmp") :replace)
-            w (volatile! {:idx idx :pack fd :blocks 0 :end end
+            w (volatile! {:idx idx :pack fd :paged? paged? :buffers {} :blocks 0 :end end
                           :count (if rebuild? 0 (:count snap)) :live (if rebuild? 0 (:live snap))
                           :buf [] :bytes 0 :count-rows 0})]
         (try
-          (ec.io.fd/append idx (pack [:bytes magic :u64 0 :u64 0 :u64 0 :u64 0 :u64 0]))
+          (ec.io.fd/append idx (pack [:bytes format :u64 0 :u64 0 :u64 0 :u64 0 :u64 0]))
           (if rebuild? (visit-all (fn [k v] (emit! w k v)))
             (rewrite! w snap delta tomb find-page))
           (flush-page! w)
+          (when paged? (ec.io.fd/append idx (directory/finish! w)))
           (ec.io.fd/sync-all fd)
-          (let [s @w len (offset (:blocks s))]
+          (let [s @w len (if paged? (- directory/root-size 4) (offset (:blocks s)))]
             (check (= len (ec.io.fd/size idx)))
-            (ec.io.fd/write-at idx 0 (pack [:bytes magic :u64 gen :u64 (:end s)
+            (ec.io.fd/write-at idx 0 (pack [:bytes format :u64 gen :u64 (:end s)
                                            :u64 (:blocks s) :u64 (:count s) :u64 (:live s)]))
             (ec.io.fd/append idx (pack [:u32 (checksum idx len)]))
             (ec.io.fd/sync-all idx)
@@ -210,6 +232,7 @@
   "Check every live page, ordering, fence and count on a pinned generation."
   [snap]
   (verify-directory! snap)
+  (when (:dir-root snap) (directory/verify! snap))
   (loop [i 0 last-key nil n 0 live 0]
     (if (= i (:blocks snap))
       (do (check (and (= n (:count snap)) (= live (:live snap))))

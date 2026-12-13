@@ -16,6 +16,9 @@
    and an immutable page pack. Old binaries reject this layout. Subsequent
    opens recognize it automatically. Payload verification happens on access
    or via verify-ranges!. Compact explicitly to reclaim dead pages.
+   :paged-ranges opts into ECR2 at checkpoint. It stores the directory
+   in immutable checked nodes and reuses unchanged subtrees. Opening ECR1
+   with this option upgrades its directory on the next checkpoint.
 
    Keys order by bytes. Strings and byte buffers compare by their bytes, so a
    caller may use either."
@@ -125,15 +128,17 @@
 (defn- block-count-below
   "Count blocks starting below k, including equality when requested."
   [snap k inclusive?]
-  (loop [lo 0 hi (:blocks snap)]
-    (if (< lo hi)
-      (let [mid (quot (+ lo hi) 2)
-            c (if (:generation snap) (ranges/compare-first snap mid k)
-                (cmp (snap-key-at snap (offset-at snap mid)) k))]
-        (if (if inclusive? (<= c 0) (neg? c))
-          (recur (inc mid) hi)
-          (recur lo mid)))
-      lo)))
+  (if (:dir-root snap)
+    (ranges/count-below snap k inclusive?)
+    (loop [lo 0 hi (:blocks snap)]
+      (if (< lo hi)
+        (let [mid (quot (+ lo hi) 2)
+              c (if (:generation snap) (ranges/compare-first snap mid k)
+                  (cmp (snap-key-at snap (offset-at snap mid)) k))]
+          (if (if inclusive? (<= c 0) (neg? c))
+            (recur (inc mid) hi)
+            (recur lo mid)))
+        lo))))
 
 (defn- snap-row [snap k]
   (when (and snap (pos? (:blocks snap)))
@@ -269,7 +274,7 @@
   [st lo hi rev? f]
   (when-not (empty-range? lo hi)
     (let [fwd? (not rev?)
-          snap (:snap st)
+          snap (cond-> (:snap st) (get-in st [:snap :dir-root]) (assoc :dir-window (volatile! nil)))
           tree (:delta st)
           start (if fwd? lo hi)
           inside? (if fwd? (fn [k] (below-hi? k hi)) (fn [k] (above-lo? k lo)))
@@ -468,7 +473,7 @@
         rebuild? (or compact? (nil? generation))
         locate (fn [snap k] (max 0 (dec (block-count-below snap k true))))
         result (ranges/stage! dir old (:delta st) TOMB locate
-                 (fn [emit] (visit-state st nil nil false emit)) rebuild?)]
+                 (fn [emit] (visit-state st nil nil false emit)) rebuild? (= :paged-ranges (:layout h)))]
     ;; Publish only after both new files and their directory entries are
     ;; durable. A crash before WAL truncation replays idempotent assignments.
     (sync-dir! dir)
@@ -487,7 +492,7 @@
     result))
 
 (defn- checkpoint-locked! [h]
-  (if (or (= :ranges (:layout h)) (:generation (:snap (live! h))))
+  (if (or (contains? #{:ranges :paged-ranges} (:layout h)) (:generation (:snap (live! h))))
     (range-checkpoint! h false)
     (legacy-checkpoint! h)))
 
@@ -496,7 +501,7 @@
   [h]
   (ec.runtime.process/with-lock (:lock h)
     (fn []
-      (when-not (or (= :ranges (:layout h)) (:generation (:snap (live! h))))
+      (when-not (or (contains? #{:ranges :paged-ranges} (:layout h)) (:generation (:snap (live! h))))
         (throw (ex-info "Open with :layout :ranges to convert a legacy snapshot" {})))
       (range-checkpoint! h true))))
 
@@ -550,7 +555,7 @@
                      (let [fd (ec.io.fd/open snap-path :read)
                            magic (try (ec.data.bytes/to-string (pread fd 0 4))
                                       (finally (ec.io.fd/close fd)))]
-                       (if (= magic ranges/magic) (ranges/load-root dir snap-path)
+                       (if (ranges/range-root? magic) (ranges/load-root dir snap-path)
                          (snap-open snap-path (path dir "ec.idx") true))))
               _ (when (and marked? (nil? (:generation snap))) (corrupt! :missing-range-root))
               _ (when (:generation snap) (mark-ranges! dir))
@@ -573,7 +578,7 @@
   ([dir] (open dir {}))
   ([dir opts]
    (let [budget (or (:wal-budget opts) MAX-FRAME)]
-     (when-not (contains? #{nil :ranges} (:layout opts)) (corrupt! :invalid-layout))
+     (when-not (contains? #{nil :ranges :paged-ranges} (:layout opts)) (corrupt! :invalid-layout))
      (when-not (and (int? budget) (pos? budget)) (corrupt! :invalid-budget))
      (if-let [h (try-open dir)]
        (assoc h :wal-budget budget :layout (:layout opts))
@@ -810,8 +815,9 @@
   (let [st (live! h)]
     (cond-> {:keys (live-count st) :wal-records (:wal-records st) :wal-bytes (:wal-bytes st) :dir (:dir h)}
       (get-in st [:snap :generation])
-      (assoc :layout :ranges :pages (get-in st [:snap :blocks])
-             :reclaimable-bytes (- (get-in st [:snap :pack-end]) (get-in st [:snap :live]))))))
+      (assoc :layout (if (get-in st [:snap :dir-root]) :paged-ranges :ranges) :pages (get-in st [:snap :blocks])
+             :reclaimable-bytes (- (get-in st [:snap :pack-end]) (get-in st [:snap :live])
+                                   (or (get-in st [:snap :dir-live]) 0))))))
 
 (defn verify-ranges!
   "Verify the current on-disk range snapshot without applying the WAL delta."
