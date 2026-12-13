@@ -1,0 +1,94 @@
+(ns datom.dbsp.totals
+  "Place signed [entity group amount] query changes on CPU workers or Vulkan.
+   Use only with trusted workers. Inputs are already authorized projections."
+  (:require [ec.compute.backend.spirv :as spirv]))
+
+(defn- require! [ok]
+  (when-not ok (throw (ex-info "Invalid totals input" {:reason :invalid-totals}))))
+
+(defn start [groups]
+  (require! (and (vector? groups) (<= 1 (count groups) 65536)
+                 (= (count groups) (count (distinct groups)))))
+  {:groups groups :totals (vec (repeat (count groups) 0)) :basis nil})
+
+(defn- digest [x]
+  (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (ec.data.bytes/term-encode x)) :lower))
+
+(defn split
+  "Prepare retryable work. Partition by entity, including both sides of moves."
+  [state view workers]
+  (require! (and (int? workers) (<= 1 workers 32) (int? (:basis view))
+                 (= (:basis state) (:previous view))
+                 (or (nil? (:basis state))
+                     (and (= (:query view) (:query state)) (< (:basis state) (:basis view))))))
+  (let [index (zipmap (:groups state) (range (count (:groups state))))
+        pack (fn [sign row]
+               (let [[id group amount] row]
+                 (require! (and (= 3 (count row)) (int? id) (contains? index group)
+                                (int? amount) (<= -2147483647 amount 2147483647)))
+                 [id (get index group) (* sign amount)]))
+        edits (vec (concat (map #(pack -1 %) (:removed view)) (map #(pack 1 %) (:added view))))
+        _ (require! (<= (count edits) 1048576))
+        parts (group-by #(mod (first %) workers) edits)
+        token (digest [(:query view) (:basis state) (:basis view) (:groups state) edits workers])]
+    {:basis (:basis view) :query (:query view) :token token :state state
+     :jobs (mapv (fn [i] {:token token :id i :edits (get parts i [])}) (range workers))}))
+
+(defn work [{:keys [token id edits]}]
+  {:token token :id id
+   :sums (reduce (fn [m [_ group n]] (assoc m group (+ (get m group 0) n))) {} edits)})
+
+(defn- add-sums [totals sums]
+  (reduce (fn [v [i n]] (assoc v i (+ (nth v i) n))) totals sums))
+
+(defn finish
+  "Accept each partition exactly once, in any arrival order. Reject gaps,
+   conflicting duplicates and results from a different request."
+  [plan replies]
+  (let [n (count (:jobs plan))
+        seen (reduce (fn [m {:keys [id sums token]}]
+                       (require! (and (= (:token plan) token) (int? id) (<= 0 id) (< id n)
+                                      (map? sums) (or (not (contains? m id)) (= sums (get m id)))))
+                       (assoc m id sums)) {} replies)]
+    (require! (= n (count seen)))
+    (assoc (:state plan) :query (:query plan) :basis (:basis plan)
+           :totals (reduce add-sums (get-in plan [:state :totals]) (vals seen)))))
+
+(defn- dispatch [totals edits]
+  (if (empty? edits) totals
+    (let [groups (quot (+ 63 (count edits)) 64)
+          padded (into edits (repeat (- (* groups 64) (count edits)) [0 0 0]))
+          shader (spirv/emit-atomic-group-sum-kernel 64)
+          ids (ec.compute.gpu/alloc-u32-ssbo (mapv second padded))]
+      (try
+        (let [values (ec.compute.gpu/alloc-i32-ssbo (mapv #(nth % 2) padded))]
+          (try
+            (let [buffer (ec.compute.gpu/alloc-i32-ssbo totals)]
+              (try
+                (ec.compute.gpu/dispatch! (:bytes shader) [ids values buffer] groups)
+                (ec.compute.gpu/read-i32-ssbo buffer 0 (count totals))
+                (finally (ec.compute.gpu/free-ssbo! buffer))))
+            (finally (ec.compute.gpu/free-ssbo! values))))
+        (finally (ec.compute.gpu/free-ssbo! ids))))))
+
+(defn execute
+  "Explicit :gpu requires Vulkan and safe i32 accumulation. :auto is
+   conservative for small edits. A dispatch failure leaves state unchanged."
+  [plan target]
+  (require! (contains? #{:cpu :gpu :auto} target))
+  (let [jobs (:jobs plan) totals (get-in plan [:state :totals])
+        edits (vec (mapcat :edits jobs))
+        magnitude (fn [n] (if (neg? n) (- n) n))
+        safe? (and (every? #(<= -2147483647 % 2147483647) totals)
+                   (<= (+ (reduce max 0 (map magnitude totals))
+                          (reduce + 0 (map #(magnitude (nth % 2)) edits))) 2147483647))
+        gpu? (and safe? (or (= target :gpu) (and (= target :auto) (>= (count edits) 4096)))
+                  (:available (ec.compute.gpu/info)))]
+    (require! (or (not= target :gpu) gpu?))
+    (if gpu?
+      (assoc (:state plan) :target :gpu :query (:query plan) :basis (:basis plan)
+             :totals (dispatch totals edits))
+      (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
+        (assoc (finish plan (mapv #(Task/await % 30000) tasks)) :target :cpu)))))
+
+(defn values [state] (zipmap (:groups state) (:totals state)))
