@@ -14,6 +14,7 @@ git rev-parse HEAD
   test/ec/api/*.ec \
   test/ec/datom/*.ec \
   test/bl/datom/{binary_codec,codec,value_codec,value_validator,key_format_admission,identity_v1_compatibility}_test.bl \
+  test/bl/datom/{projection,projection_identity,reconcile}_test.bl \
   test/bl/datom/{current_values,current_reverse,replica_apply,schema_noop,tuple_attrs,txfn,txfn_bounds,txops,txmeta}_test.bl \
   test/ec/data/*.ec \
   test/ec/runtime/{distributed_cluster,distributed_time_travel,self_healing_immune,auto_placement_and_federated_gpu,gpu_daemon_and_sharded_cluster}_test.ec \

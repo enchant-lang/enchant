@@ -3,7 +3,8 @@
 ; origins). Fixed cases for each rule, then a model with crashes (gate G2).
 
 (ns datom.reconcile-test
-  (:require [datom] [files] [datom.projection :as pj] [datom.reconcile :as rc]
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom] [files] [datom.projection :as pj] [datom.reconcile :as rc]
             [connector.keep :as keep] [connector.google.gdrive :as gdrive]
             [connector.google.fake-drive :as fd] [veritas.model :as vm]))
 
@@ -239,3 +240,7 @@
       (is (= 1 (:applied r))) (is (= 0 (:owed-left r)))
       (is (= 0 (:deferred r))) (is (= 1 (:applies @(:lib w)))))
     (is (= 0 (:applied (rc/drain! (:conn w) DOC (:scope w) opts))))))
+
+(let [r (run-ns-report 'datom.reconcile-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))
