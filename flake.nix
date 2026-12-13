@@ -19,7 +19,7 @@
             ./enchant-native/build.rs ./enchant-native/src
             ./native/datom_vector ./native/datom_datalog
             ./src/ec ./src/enchant ./packages/ui/src ./packages/datom/src ./packages/auth/src ./packages/ecvm/src
-            ./priv/boot ./priv/std ./priv/lib ./priv/enchant ./priv/compat ./priv/assets
+            ./priv/boot ./priv/build/source-graph.bl ./priv/std ./priv/lib ./priv/enchant ./priv/compat ./priv/assets
             ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
           ];
         };
@@ -40,6 +40,7 @@
       packages.${system} = {
         default = enchant;
         inherit enchant;
+        datom-qualification = import ./nix/datom-qualification.nix { inherit pkgs enchant; };
         artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
         command-executor = import ./nix/command-executor.nix { inherit pkgs; };
       };

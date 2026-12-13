@@ -15,6 +15,7 @@ mkdir -p "$share/priv" "$share/src"
 cp -R src/ec src/enchant "$share/src/"
 for name in datom auth ui ecvm; do mkdir -p "$share/packages/$name"; cp -R "packages/$name/src" "$share/packages/$name/"; done
 for tier in assets boot std lib enchant compat; do cp -R "priv/$tier" "$share/priv/"; done
+install -Dm644 priv/build/source-graph.bl "$share/priv/build/source-graph.bl"
 # The mobile SDK and NIF tracer require a running OTP node.
 rm -f "$share/priv/std/bl/android.bl.md" "$share/priv/std/vm/nif-trace.bl"
 install -Dm644 docs/man/man1/ec.1 "$dest/share/man/man1/ec.1"
