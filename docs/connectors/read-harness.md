@@ -154,6 +154,8 @@ a new intent just to recover a missing reply.
 
 ## Recover a private projection
 
+For a running source and follower, see [Pull a private Datom projection](projection-relay.md).
+
 Use separate durable Datom connections for the source log and the
 internal follower. Install `datom.replica.apply/schema` on both. Run
 `log/install!` on an existing connection before enrollment and upgrade

@@ -1,0 +1,66 @@
+"""Bounded protocol tests for the packaged relay. Run from the checkout root."""
+import runpy
+import socket
+import time
+from unittest import TestCase
+
+relay = runpy.run_path("scripts/datom-relay")
+check = TestCase()
+
+
+def incoming(body):
+    writer, reader = socket.socketpair()
+    with writer:
+        writer.sendall(body)
+    return reader
+
+
+def parse(body):
+    with incoming(body) as sock:
+        return relay["request"](sock, b"desk", time.monotonic() + 1)
+
+
+for body in (b"desk/0/1\n", b"desk/9223372036854775807/64\n"):
+    check.assertEqual(parse(body), body)
+for body in (b"other/1/1\n", b"desk/00/2\n", b"desk/-1/2\n", b"desk/0/0\n",
+             b"desk/0/65\n", b"desk/9223372036854775808/2\n", b"desk/0/1",
+             b"desk/0/1\r\n", b"x" * 161):
+    check.assertRaises(ValueError, parse, body)
+
+with incoming(b"a\n") as sock:
+    check.assertRaises(TimeoutError, relay["receive"], sock, 2, time.monotonic() - 1)
+with incoming(b"abc\n") as sock:
+    check.assertEqual(relay["receive"](sock, 4, time.monotonic() + 1), b"abc\n")
+with incoming(b"abcd\n") as sock:
+    check.assertRaises(ValueError, relay["receive"], sock, 4, time.monotonic() + 1)
+
+
+class Sender:
+    """Supply deterministic chunks without relying on stream packet boundaries."""
+    def __init__(self, chunks):
+        self.chunks = iter(chunks)
+        self.sent = []
+
+    def sendall(self, data):
+        self.sent.append(data)
+
+    def settimeout(self, seconds):
+        check.assertGreater(seconds, 0)
+
+    def recv(self, size):
+        data = next(self.chunks, b"")
+        check.assertLessEqual(len(data), size)
+        return data
+
+
+for chunks in ([b"YW", b"Jj"], [b"YWJj\nYWJj\n"], [b"not-base64!\n"],
+               [b"a" * 65536] * 16 + [b"\n"]):
+    output = Sender([])
+    check.assertRaises(ValueError, relay["exchange"], Sender(chunks), output, b"desk/0/1\n",
+                       time.monotonic() + 2)
+    check.assertEqual(output.sent, [])
+
+output = Sender([])
+relay["exchange"](Sender([b"YW", b"Jj", b"\n"]), output, b"desk/0/1\n", time.monotonic() + 2)
+check.assertEqual(output.sent, [b"YWJj\n"])
+print("Relay stream, position, size, timeout and incomplete response checks passed")

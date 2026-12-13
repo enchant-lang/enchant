@@ -81,21 +81,38 @@ in pkgs.testers.runNixOSTest {
         root = "/var/lib/relay"
         source.succeed("systemd-run --unit=writer $(which datom-fixture) live-source")
         source.wait_for_file(f"{root}/live.sock", timeout=timedelta(seconds=30))
-        for machine, role, host in ((source, "serve", "0.0.0.0"), (follower, "pull", "source")):
+        def bridge(machine: QemuMachine, role: str, host: str, path: str) -> None:
             machine.succeed(
-                f"cp {root}/peer.pem {root}/allowed.pem && "
-                f"systemd-run --unit=bridge $(which datom-relay) {role} --stream relay.1 "
-                f"--host {host} --port 4043 --socket {root}/live.sock --cert {root}/node.pem "
-                f"--key {root}/node.key --peer {root}/allowed.pem"
+                "systemd-run --unit=bridge -p RuntimeDirectory=datom-relay -p RuntimeDirectoryMode=0700 "
+                f"$(which datom-relay) {role} --stream relay.1 --host {host} --port 4043 "
+                f"--socket {path} --cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
             )
+
+        for machine in (source, follower):
+            machine.succeed(f"cp {root}/peer.pem {root}/allowed.pem")
+        local = "/run/datom-relay/pull.sock"
+        bridge(source, "serve", "0.0.0.0", f"{root}/live.sock")
         source.wait_for_open_port(4043)
-        follower.wait_for_file(f"{root}/live.sock", timeout=timedelta(seconds=30))
+        bridge(follower, "pull", "source", local)
+        follower.wait_for_file(local, timeout=timedelta(seconds=30))
         follower.succeed("datom-fixture live-first && grep -qx ok /var/lib/relay/verified-live-first")
         source.wait_for_file(f"{root}/verified-live-source", timeout=timedelta(seconds=30))
         for machine in (source, follower):
             machine.succeed(f"cp {root}/other.pem {root}/allowed.pem")
             follower.succeed(f"rm -f {root}/verified-live-deny && datom-fixture live-deny && grep -qx ok {root}/verified-live-deny")
             machine.succeed(f"cp {root}/peer.pem {root}/allowed.pem")
+        # Replace both leaf identities and pins on the running bridges.
+        for sender, receiver in ((source, follower), (follower, source)):
+            public = sender.succeed(f"base64 -w0 {root}/other.pem")
+            receiver.succeed(f"echo {public} | base64 -d > {root}/allowed.pem")
+            sender.succeed(f"cd {root} && cp other.pem node.pem && cp other.key node.key")
+        follower.succeed("sync && systemd-run --unit=interrupted $(which datom-fixture) live-crash")
+        follower.wait_for_file(f"{root}/verified-live-crash", timeout=timedelta(seconds=30))
+        follower.crash()
+        follower.start()
+        follower.wait_for_unit("multi-user.target")
+        bridge(follower, "pull", "source", local)
+        follower.wait_for_file(local, timeout=timedelta(seconds=30))
         follower.succeed("datom-fixture live-finish && grep -qx ok /var/lib/relay/verified-live-finish")
     with subtest("finish from verified frames after source loss"):
         source.crash()

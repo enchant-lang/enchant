@@ -4,7 +4,8 @@
 
 (def root (ec.sys/env "RELAY_DIR"))
 (def stream "relay.1")
-(def socket-path (str root "/live.sock"))
+(def socket-path (if (= "live-source" (ec.sys/env "PHASE"))
+                   (str root "/live.sock") "/run/datom-relay/pull.sock"))
 (defn checked! [phase]
   (ec.io.fs/write (str root "/verified-" phase) "ok"))
 
@@ -36,9 +37,20 @@
         (assert (= :relay-unavailable
                    (try (transfer/pull! c stream socket-path 7) nil (catch e (:kind (ex-data e))))))
         (assert (= basis (d/basis-t (d/db c)))))
+      "live-crash"
+      (let [append replica/commit!]
+        (with-redefs [replica/commit!
+                      (fn [conn id patch]
+                        (let [n (append conn id patch nil)]
+                          (when (= n 10)
+                            (checked! phase)
+                            (ec.runtime.process/sleep 60000))
+                          n))]
+          (transfer/pull! c stream socket-path 7))
+        (throw (ex-info "Expected guest crash before page acknowledgement" {})))
       "live-finish"
       (do
-        (doseq [[after n] [[7 14] [14 19] [19 19]]]
+        (doseq [[after n] [[10 17] [17 19] [19 19]]]
           (assert (= {:after after :through n :position n :high 19}
                      (transfer/pull! c stream socket-path 7))))
         (assert (= {"b" [{:id "b" :target "pm"} {:id "pm" :value :busy}]}

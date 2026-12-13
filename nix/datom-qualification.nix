@@ -5,7 +5,7 @@ let
   tests = pkgs.lib.fileset.toSource {
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
-      ../env.ec ../bin/ec ../test/scripts/durable
+      ../env.ec ../bin/ec ../test/scripts/durable ../scripts/datom-relay
       ../test/ec/api ../test/ec/data ../test/ec/datom ../test/ec/compat/harness_test.ec
       ../test/bl/datom ../test/bl/credential_test.bl ../test/bl/credential
       ../test/bl/connector ../test/bl/proc/owned_table_test.bl ../test/fixtures/datom
