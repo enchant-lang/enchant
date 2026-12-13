@@ -60,6 +60,7 @@
   (ec.io.fs/mkdir-p dir)
   (ec.io.fs/write f1 "(def version 1)")
   (let [tx0 (-> (ec.dev.source.transaction/begin-tx "upgrade-v2")
+                (assoc :root dir)
                 (ec.dev.source.transaction/stage-write f1 "(def version 2)")
                 (ec.dev.source.transaction/stage-write f2 "(def added true)"))
         chk (ec.dev.source.transaction/verify-tx tx0 (fn [e] (> (count (:content e)) 5)))]
