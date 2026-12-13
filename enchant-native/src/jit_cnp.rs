@@ -3600,6 +3600,12 @@ extern "C" fn ec_jit_eq_borrowed(a_bits: u64, b_bits: u64) -> u64 {
 }
 
 #[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_is_integer_borrowed(bits: u64) -> u64 {
+    let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
+    if v.is_integer() { VJIT_TRUE } else { VJIT_FALSE }
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_is_vec_borrowed(bits: u64) -> u64 {
     let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
     if matches!(v.as_heap().map(|h| &h.payload), Some(crate::value::HeapPayload::Vec(_))) {
@@ -4414,12 +4420,8 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 emit_store_rax(&mut b.code, dst);
             }
             Op::IsInt(dst, sr) => {
-                emit_load(&mut b.code, sr, 0);
-                b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]);     // shr rax, 48
-                b.code.extend_from_slice(&[0x3D]);                     // cmp eax, 0x7FF9
-                b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
-                b.code.extend_from_slice(&[0x0F, 0x94, 0xC0]);
-                emit_bool_al_to_rax(&mut b.code);
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_is_integer_borrowed as *const () as usize);
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Identical(dst, a, c) => {

@@ -1279,6 +1279,14 @@ impl Value {
     }
 
     #[inline]
+    pub fn is_integer(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_INT || matches!(
+            self.as_heap().map(|h| &h.payload),
+            Some(HeapPayload::Int64(_) | HeapPayload::BigInt(_))
+        )
+    }
+
+    #[inline]
     pub fn is_number(&self) -> bool {
         self.as_int().is_some()
             || self.as_float().is_some()

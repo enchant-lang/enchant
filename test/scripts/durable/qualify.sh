@@ -24,6 +24,7 @@ git rev-parse HEAD
   test/bl/proc/owned_table_test.bl \
   test/ec/compat/harness_test.ec \
   test/ec/runtime/{gpu_live_dom_and_mpk_daemon,mpk_gpu_zero_copy,table_take}_test.ec
+python3 test/scripts/durable/integer_oracle.py
 python3 research/connected-datom-consistency/replay.py
 python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/crash.py

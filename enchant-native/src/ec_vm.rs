@@ -2751,7 +2751,7 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::IsInt(dst, src) => {
-                let b = rt.vm_regs[bp + src as usize].as_int().is_some();
+                let b = rt.vm_regs[bp + src as usize].is_integer();
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
             }

@@ -6016,7 +6016,7 @@ impl EvalRuntime {
                 Ok(Value::float(f))
             }
             "int?" | "integer?" | "ec.lang.types/integer?" => {
-                Ok(Value::bool(args[0].as_int().is_some() || args[0].as_bigint().is_some()))
+                Ok(Value::bool(args[0].is_integer()))
             }
             "float?" | "double?" | "ec.lang.types/float?" => Ok(Value::bool(args[0].as_float().is_some())),
             "number?" | "ec.lang.types/number?" => Ok(Value::bool(args[0].is_number())),
