@@ -276,3 +276,41 @@ a dedicated process. Have trusted feed handlers call
 for ledger changes or the polling deadline. Stop with `d/unlisten!`.
 Broker-side revocations can occur independently of the ledger. Recheck
 before release and withdraw old results on failure.
+
+## Release only the selected roots
+
+Run `ec run examples/datom-live/authorized-work.ec` to follow a revocation
+between the first read and the final disclosure. The host already knows
+which task IDs the client can name. It wants to share their availability
+without sending contact names, calendar slots or broker receipts.
+
+```clojure
+(def tick
+  (ec.io.api.disclosure/subscribe ledger host query current-grant
+    (fn [path] (= :free (last path))) 10000))
+(tick 4 {"calendar" 1})
+```
+
+Use one owner process and one authenticated channel per subscription.
+The host supplies `current-grant`. Return a stable nonempty string bound to
+the principal, account set, authorization revision and coverage revision.
+Read it from the current authority each time. Return nil when coverage
+is partial, a page is missing, an upstream lease has expired or the
+policy replica cannot prove it is current. Never reuse a revision after
+revocation. A different revision needs a new subscription.
+
+Return only the resulting frame. Its rows are a replacement set, with
+additions and removals for incremental consumers. Send the empty frame
+on deferral or failure too. Route the frame to the same authorized client
+immediately. Recheck if delivery is queued. The final receipt check uses
+zero provider dispatches. No later transport step can make an old decision
+current again.
+
+For a cooperating offline UI, call `ec.io.api.disclosure/display` with the
+previous display state, last received frame and a trustworthy clock in
+the same millisecond domain. Reevaluate at expiry, including while offline.
+Keep the position after clearing the display. Clear the entire state when
+the authenticated channel changes and discard late frames from the old
+channel. An untrusted client may retain any data it has already received.
+Keep writes on `ec.io.api.effect` and reconcile uncertain outcomes before
+any new intent.
