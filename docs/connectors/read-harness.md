@@ -1,0 +1,75 @@
+# Read an API through Datom
+
+Start with a trusted host and one provider operation. Run the harness from the Enchant checkout with its release binary. It creates private test credentials and a loopback provider. No provider account is needed.
+
+```sh
+./bin/ec run test/ec/api/broker_test.ec
+./bin/ec test test/ec/api/*.ec
+```
+
+The [executable example](../../test/ec/api/broker_test.ec) includes Calendar, a paginated Drive feed and an app that can ask for one contact name. Search for `contact.name` to copy the complete consent flow.
+
+## Who owns what?
+
+| Task | Entry point |
+|---|---|
+| Link a device account, configure routes, grant or revoke a program | [Connections settings](connections.md) and [enchant.broker](../../src/enchant/broker.ec) |
+| Call a provider under the broker's program identity | [ec.io.api](../../src/ec/io/api.ec) |
+| Ask for a named operation under app consent | [ec.io.api.access](../../src/ec/io/api/access.ec) |
+| Project, cache, invalidate or replay a read | [connector.connected](../../priv/lib/connector/connected.ec) |
+| Inspect the saved observations in a private database | [connector.observation](../../priv/lib/connector/observation.bl) |
+| Follow a paginated Drive change stream | `connector.connected/drive-keep` and [connector.keep](../../priv/lib/connector/keep.bl) |
+
+## Try a trusted read
+
+Use a private Datom connection per trust boundary. Keep its session on the host and share that session between reads and invalidations. The host chooses the route, location, grant generation and maximum age in milliseconds. The broker supplies the credential and checks the current caller.
+
+```clojure
+(require '[connector.connected :as c] '[datom :as d])
+(def s (c/session conn :google "workspace-a" 1 60000))
+(def window {:calendar "primary"
+             :start "2026-01-01T00:00:00Z" :end "2026-01-02T00:00:00Z"})
+(def result (c/read! s c/calendar-busy window))
+(c/read! s c/calendar-busy window :cache-only)
+(c/invalidate! s c/calendar-busy window)
+(c/read! s c/calendar-busy window :refresh)
+(c/query-at (d/as-of (d/db conn) (:basis result)) (:receipt result) (:at result))
+```
+
+The default `:prefer-cache` returns a fresh projection or calls the provider. `:cache-only` checks permission and returns `:source :miss` when the projection is unavailable. `:refresh` calls the provider even on a hit. A successful read includes `:value`, `:source` (`:cache` or `:provider`), the observation ID, expiry, basis, evaluation time and a private receipt. Treat a miss as unknown. An empty vector can be a valid complete answer.
+
+Provider failures and refused reads throw. A failed refresh leaves prior evidence in place until expiry or invalidation. Use invalidation when a trusted notification makes that evidence obsolete. Historical queries are pure. Anyone with direct database access can see persisted data. Check current permission separately before releasing history.
+
+## Add a provider
+
+Define an operation in trusted code. Keep request construction deterministic. Validate identity, coverage and field types in the projection. Return only the allowed value. Throw or return nil for an incomplete response.
+
+```clojure
+(def contact-name
+  {:id :contact/name :revision 1
+   :request (fn [id]
+              (when-not (re-matches #"[A-Za-z0-9_-]+" id)
+                (throw (ex-info "Invalid contact" {})))
+              {:method :get :path (str "/contacts/" id)})
+   :project (fn [id body]
+              (let [row (get body "contact") n (get row "name")]
+                (when (and (= id (get row "id")) (= "l1" (get row "locationId"))
+                           (string? n)) n)))})
+```
+
+Use `:query` for GET parameters. Cached POST is restricted to Calendar free/busy. The observation key includes the operation ID and revision plus a digest of its partition, arguments and request. Bump the revision when projection meaning changes. Keep credentials, arbitrary headers and caller-supplied URLs out of adapters. Writes use the broker's separate raw call interface.
+
+## Connect app consent
+
+The host supplies the app identity, ledger, catalog and account directory. Keep those values private. The app request has exactly three string fields.
+
+```clojure
+{:operation "contact.name" :account "team" :resource "c1"}
+```
+
+1. Bind the trusted catalog entry's `:read` to the adapter. Give the entry a matching string revision, `:effect :read`, provider, and finite Veritas resource and result domains. The bounded picker supports up to 64 values per domain.
+2. Bind the selected account to its session and current `:broker-scope`, obtained via `(:scope (ec.io.api/read-scope service method path))`. Match account and session generations. Rebuild the binding and obtain fresh approval on account or grant changes.
+3. Use `access/prepare`, `access/view` and `access/apply!` from `ec.io.api.access` for review. Derive roles on the host. Pass the expected view revision into `access/run-connected!`. The host spends a one-use approval before dispatch, including failed attempts. The app receives the allowed value and revision or a bounded error.
+4. Use separate cases for missing consent, denial, replacement grants, interrupted reads, duplicate requests, stale views and partial results. Verify upstream call counts as well as returned values.
+
+Use a durable ledger with both schemas for persistent approvals. `access/open-ledger` is an in-memory fixture. Live cached reads require a broker that can establish a stable account partition. The Station vault path currently refuses that operation. Sessions serialize work locally. The final permission check cannot recall data already released. See [the broker guide](one-broker-for-every-api.md) for transport and [the interface proposal](connected-apps-spec.md) for the wider design.

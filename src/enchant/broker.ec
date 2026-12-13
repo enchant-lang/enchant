@@ -260,7 +260,7 @@
                              (map (fn [op] ["right" service op]) ops))))
         token (auth/encode-base64 (auth/issue (:seed ks) facts))
         g {:id (grant-id program service) :program program :service service
-           :ops ops :at (now-ms) :token token}]
+           :ops ops :at (now-ms) :token token :issuance (new-connection-id)}]
     (write-private! (str (grants-dir) "/" (:id g) ".edn") (pr-str g))
     g))
 
@@ -298,11 +298,14 @@
 
 (defn permit
   "Why `ident` may use `route` with `op`: {:by :policy} (the uid holds the
-   route in the policy), {:by :grant :grant id}, or nil."
+   route in the policy), {:by :grant :grant id :issuance generation}, or nil."
   [ks pol ident route op]
   (if (contains? (policy/uid-routes pol (:uid ident)) route)
     {:by :policy}
-    (when-let [g (authorize ks (:ids ident) route op)] {:by :grant :grant (:id g)})))
+    (when-let [g (authorize ks (:ids ident) route op)]
+      ;; The stable grant ID identifies the settings row across reissues.
+      ;; Scope cached observations to this particular authorization.
+      {:by :grant :grant (:id g) :issuance (or (:issuance g) (:at g))})))
 
 (defn hint [ident route op]
   (str "not granted: run  ec api grant " route " " (or (:program ident) "<program>")

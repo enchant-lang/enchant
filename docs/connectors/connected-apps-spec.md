@@ -2,7 +2,7 @@
 
 [Architecture](connected-apps.md) · [Qualification](connected-apps-plan.md) · [Executable subset](../../src/ec/io/api/access.ec)
 
-This document defines the target contract. Only the [fixture subset](../../examples/api-settings/README.md) is executable here. Names in the following examples describe the proposed public interface.
+This document defines the target contract. Run the [Settings fixture](../../examples/api-settings/README.md) or the [broker and Datom read harness](read-harness.md) to exercise the implemented subset. Names in the following examples describe the proposed public interface.
 
 ## 1. Application boundary
 

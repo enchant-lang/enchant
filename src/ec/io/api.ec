@@ -1,4 +1,4 @@
-;; ec/api.ec — call any connected API from any Enchant program.
+;; ec/io/api.ec — call any connected API from any Enchant program.
 ;;
 ;;   (require '[ec.io.api :as api])
 ;;   (api/get :github "/user")
@@ -29,7 +29,7 @@
 
 (defn call
   "One request to `service`. `req`: {:method :get :path \"/x\" :query {} :headers {}
-   :body v :encoding :json|:form|:bytes :account \"default\" :timeout-ms n}.
+   :body v :encoding :json|:form|:bytes :timeout-ms n}.
    → {:status :headers :body :outcome} | {:error kw :message str}."
   [service req]
   (send-rpc (assoc req :op :call :service (name service) :method (name (or (:method req) :get)))

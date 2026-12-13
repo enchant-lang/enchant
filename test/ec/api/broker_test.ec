@@ -6,7 +6,7 @@
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
             [datom.store-durable :as durable]
-            [ec.io.api :as api]
+            [ec.io.api :as api] [ec.io.api.access :as access] [veritas :as v]
             [ec.io.api.policy :as routes]
             [enchant.broker.station :as station]
             [enchant.broker :as broker]))
@@ -179,13 +179,22 @@
       db (durable/open dir)
       conn (d/connect-with db obs/schema)
       c (rel/open conn :fake "l1" 1 60000)
-      cold (rel/opportunity-contact! c "o1")]
+      cold (rel/opportunity-contact! c "o1")
+      calendar-args {:calendar "primary" :start "2026-01-01T00:00:00Z" :end "2026-01-02T00:00:00Z"}
+      cal (connected/read! c connected/calendar-busy calendar-args)]
   (check "cold relationship reads both endpoints" (= ["Amal" [false false]] [(:name cold) (:hits cold)]))
   (durable/checkpoint! db)
   (d/close! conn)
   (let [db2 (durable/open dir) conn2 (d/connect-with db2)
         c2 (rel/open conn2 :fake "l1" 1 60000)]
     (try
+      (check "versioned Calendar projection survives checkpoint and reopen"
+             (let [warm (connected/read! c2 connected/calendar-busy calendar-args :cache-only)]
+               (and (= :provider (:source cal)) (= :cache (:source warm))
+                    (= (:observation cal) (:observation warm)) (= (:value cal) (:value warm)))))
+      (check "a host receipt resolves purely at its recorded basis after restart"
+             (= (:value cal)
+                (:value (connected/query-at (d/as-of (d/db conn2) (:basis cal)) (:receipt cal) (:at cal)))))
       (check "reopen joins cached facts without HTTP"
              (and (= [true true] (:hits (rel/opportunity-contact! c2 "o1"))) (= 2 (count @calls))))
       (let [args [(:context cold) "o1" (:at cold)]]
@@ -209,6 +218,38 @@
         (check "calendar projects and reuses complete intervals"
                (and (= [["2026-01-01T09:00:00Z" "2026-01-01T10:00:00Z"]] (:busy (busy)))
                     (:hit? (busy)) (= 1 @calendar-calls))))
+      (let [args calendar-args
+            op connected/calendar-busy
+            run (fn [mode] (connected/read! c2 op args mode))
+            prior (run :cache-only)
+            old-db (d/db conn2)]
+        (check "cache-only shares Calendar adapter state" (= :cache (:source prior)))
+        (check "projection revision partitions observations"
+               (= :miss (:source (connected/read! c2 (assoc op :revision 2) args :cache-only))))
+        (check "resource partitions observations"
+               (= :miss (:source (connected/read! c2 op (assoc args :calendar "other") :cache-only))))
+        (check "cache-only has no upstream effects" (= 1 @calendar-calls))
+        (check "expired receipts cannot establish availability"
+               (nil? (connected/query-at old-db (:receipt prior) (:expires-at prior))))
+        (connected/invalidate! c2 op args)
+        (check "invalidation preserves the historical answer"
+               (and (= :miss (:source (run :cache-only)))
+                    (= (:value prior) (:value (connected/query-at old-db (:receipt prior) (:at prior))))))
+        (check "miss and explicit refresh each fetch once"
+               (and (= :provider (:source (run :prefer-cache)))
+                    (= :provider (:source (run :refresh))) (= 3 @calendar-calls)))
+        (check "an incomplete provider response cannot become a hit"
+               (let [missing (assoc args :calendar "other")]
+                 (and (try (connected/read! c2 op missing) false (catch e true))
+                      (= :miss (:source (connected/read! c2 op missing :cache-only))))))
+        (check "cache admits no arbitrary POST"
+               (try (connected/read! c2 (assoc op :request (fn [_] {:method :post :path "/v1/echo"})) args)
+                    false (catch e true)))
+        (check "connection change during projection prevents admission"
+               (let [changed (assoc op :revision 9
+                                 :project (fn [_ _] (broker/connect! (broker/keys!) "fake-key" SECRET) []))]
+                 (and (try (connected/read! c2 changed args) false (catch e true))
+                      (= :miss (:source (connected/read! c2 changed args :cache-only)))))))
       (broker/disconnect! (broker/keys!) "fake-key")
       (check "disconnect denies warm reads"
              (try (rel/opportunity-contact! c2 "o1") false (catch e true)))
@@ -335,6 +376,75 @@
          (= :not-granted (:error (api/post :nogrant "/v1/echo" {}))))
   (broker/revoke! (:id g))
   (check "revoking it closes the route again" (= :not-granted (:error (api/get :nogrant "/v1/echo")))))
+
+;; An app submits a named operation. The trusted host chooses the connection,
+;; endpoint and permitted fields. The fixture exercises both authorization layers.
+(let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
+      keys (broker/keys!)
+      grant (broker/grant! keys me "nogrant" ["get"])
+      scope (fn [] (:scope (api/read-scope :nogrant "/contacts/c1")))
+      original (scope)
+      ledger (d/connect-with (durable/open (str DIR "/approved")) (into access/schema obs/schema))
+      session (connected/session ledger :nogrant "l1" 1 60000)
+      request {:operation "contact.name" :account "team" :resource "c1"}
+      host {:space "studio" :mode :personal :user "Sam" :app "example"
+            :accounts {"team" {:provider "contacts" :connected? true :generation 1
+                               :broker-scope original :session session}}
+            :catalog {"contact.name"
+                      {:provider "contacts" :effect :read :revision "1"
+                       :resource (v/one-of "c1" "c2") :result (v/one-of "Amal" "Noor")
+                       :read {:id :contact/name :revision 1
+                              :request (fn [id] {:method :get :path (str "/contacts/" id)})
+                              :project (fn [id body]
+                                         (let [row (get body "contact")]
+                                           (when (and (= id (get row "id")) (= "l1" (get row "locationId")))
+                                             (get row "name"))))}}}}
+      plan (access/prepare host request)
+      ticket (fn [] (:expected (access/view (d/db ledger) plan)))
+      act (fn [action] (access/apply! ledger plan (ticket) :owner action))
+      run (fn [] (access/run-connected! ledger host request (ticket)))
+      before (count @calls)]
+  (try
+    (check "broker permission alone cannot spend app consent"
+           (and (= :forbidden (:error (run))) (= before (count @calls))))
+    (check "a caller cannot smuggle a URL into an approved operation"
+           (= :invalid-request (:error (access/run-connected! ledger host
+                                          (assoc request :path "/v1/echo") (ticket)))))
+    (act :once)
+    (let [once (ticket)]
+      (check "one use releases only the projected name"
+             (= {:ok "Amal" :revision 2} (run)))
+      (check "spent ticket rejects replay"
+             (and (= :stale-view (:error (access/run-connected! ledger host request once)))
+                  (= :forbidden (:error (run))) (= (inc before) (count @calls)))))
+    (act :review)
+    (act :allow)
+    (check "new approval starts cold and repeated authorized reads reuse the result"
+           (and (= "Amal" (:ok (run))) (= "Amal" (:ok (run))) (= (+ before 2) (count @calls))))
+    (act :revoke)
+    (act :review)
+    (act :allow)
+    (let [during (assoc-in host [:catalog "contact.name" :read :project]
+                           (fn [_ _] (act :revoke) "Amal"))
+          saved (fn [] (count (d/q '[:find ?e :where [?e :observation/key ?k]] (d/db ledger))))
+          n (saved)]
+      (check "revoking while projecting prevents publication and release"
+             (and (= :read-unavailable (:error (access/run-connected! ledger during request (ticket))))
+                  (= n (saved)) (= :forbidden (:error (run))))))
+    (act :review)
+    (act :allow)
+    (check "a new approval cannot consume the revoked projection"
+           (and (= "Amal" (:ok (run))) (= (+ before 4) (count @calls))))
+    (broker/revoke! (:id grant))
+    (check "revoking a broker grant blocks an already cached result"
+           (= :read-unavailable (:error (run))))
+    (broker/grant! keys me "nogrant" ["get"])
+    (check "reissuing the same grant cannot reuse the old binding"
+           (and (string? original) (string? (scope)) (not= original (scope))
+                (= :read-unavailable (:error (run))) (= (+ before 4) (count @calls))))
+    (act :revoke)
+    (check "application revocation also blocks execution" (= :forbidden (:error (run))))
+    (finally (broker/revoke! (:id grant)) (d/close! ledger))))
 
 ;; ── realm capabilities: no :net, no raw sockets ──────────────────────
 

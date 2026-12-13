@@ -1,5 +1,7 @@
 # Connected apps in Enchant
 
+[Build and test a cached API read with Datom](read-harness.md)
+
 **Working desktop and Station integration** · [Manage keys and Google sign-in](connections.md). The designs below cover the broader permission prototype.
 
 **Architecture proposal and Loom prototype** · [Settings source](../../examples/api-settings/settings.ec) · [Run the demo](../../examples/api-settings/README.md) · [Interface and invariants](connected-apps-spec.md) · [Workstation pilot](connected-apps-station.md) · [Rollout](connected-apps-plan.md)

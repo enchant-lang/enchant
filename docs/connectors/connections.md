@@ -1,5 +1,7 @@
 # Connections on Linux
 
+[Build and test a cached API read with Datom](read-harness.md)
+
 Open **Enchant Connections** with `ec api settings`. The desktop surface uses Loom parts, motifs and Loom paint. It needs Wayland, Zenity for masked entry and file selection, and xdg-open for Google. To use this checkout with a matching native build on NixOS, run from the repository root.
 
 ```sh

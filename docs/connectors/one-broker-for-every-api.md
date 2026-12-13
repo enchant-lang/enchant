@@ -1,5 +1,7 @@
 # One broker for every API
 
+[Build and test a cached API read with Datom](read-harness.md)
+
 **Experimental transport for trusted local programs.** For permission design,
 account selection and the Loom Settings demo, see [Connected apps](connected-apps.md).
 

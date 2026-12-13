@@ -1,8 +1,11 @@
-;; A bounded read-only prototype. All host values come from the fixture host.
+;; A bounded read-only host. Catalog and account bindings are trusted inputs.
 ;; No network, credential or identity assertions cross the application interface.
 (ns ^:native ec.io.api.access
   (:require [veritas :as v]
             [datom :as d]
+            [datom.conn :as conn]
+            [datom.store :as store]
+            [connector.connected :as connected]
             [connector.observation :as obs]))
 
 (defn choices
@@ -38,8 +41,10 @@
       (not (and (boolean? (:connected? conn)) (int? (:generation conn)) (pos? (:generation conn))))
       {:error :unverified-account}
       :else
-      {:scope [(:space host) (:mode host) (:user host) (:app host)
-               (:provider spec) operation (:revision spec) account (:generation conn) (:connected? conn) resource]
+      {:scope (cond-> [(:space host) (:mode host) (:user host) (:app host)
+                        (:provider spec) operation (:revision spec) account
+                        (:generation conn) (:connected? conn) resource]
+                (:broker-scope conn) (conj (:broker-scope conn)))
        :spec spec :request request :mode (:mode host)
        :initial (if (:connected? conn) :review :disconnected)})))
 
@@ -95,8 +100,8 @@
     {:status status :revision rev}
     {:status (:initial plan) :revision 0}))
 
-(defn apply!
-  "Single writer demo. The host supplies the role and re-resolves the plan.
+(defn- apply-in-turn!
+  "The host supplies the role and re-resolves the plan.
    A view carries its scope and revision so stale approvals fail closed."
   [ledger plan expected role action]
   (if (:error plan) plan
@@ -110,7 +115,14 @@
                                   :access/revision (:revision after)
                                   :access/status (:status after)
                                   :access/role role :access/action action}])
+            (when (store/durable? (:store ledger)) (store/sync! (:store ledger)))
             after)))))
+
+(defn apply!
+  "Check and spend the expected revision in one writer turn. Network work
+   runs after this turn has completed."
+  [ledger plan expected role action]
+  (conn/serialized! ledger (fn [] (apply-in-turn! ledger plan expected role action))))
 
 (defn view [db plan]
   (if (:error plan) plan
@@ -152,3 +164,40 @@
       (= :disconnected (:status v)) {:status :needs-account :action :sign-in}
       (contains? #{:denied :revoked} (:status v)) {:status :blocked}
       :else {:status :needs-consent :action :open-settings})))
+
+(defn run-connected!
+  "Trusted host entry point. The app supplies only the request and expected
+   view. Keep sessions, approved projections and observation receipts private."
+  [ledger host request expected]
+  (let [p (prepare host request)
+        account (get-in host [:accounts (:account request)])
+        session (:session account)
+        scope (:broker-scope account)
+        op (get-in p [:spec :read])
+        domain (get-in p [:spec :result])]
+    (cond
+      (:error p) p
+      (not (and (map? session) (= (:generation session) (:generation account))
+                (string? scope) (seq scope) (map? op)
+                (= (str (:revision op)) (get-in p [:spec :revision]))))
+      {:error :unbound-operation}
+      :else
+      (let [admission (apply! ledger p expected :app :run)]
+        (if (:error admission) admission
+          (try
+            (let [approval (last (filter #(and (< (first %) (:revision admission))
+                                               (not= :run (nth % 3))) (history (d/db ledger) p)))
+                  project (:project op)
+                  checked (assoc op :partition [(:scope p) (first approval)]
+                            :project (fn [resource body]
+                                       (let [value (project resource body)]
+                                         (when (and (accepts? domain value)
+                                                    (= admission (current (d/db ledger) p)))
+                                           value))))
+                  result (connected/read! (assoc session :expected-scope scope)
+                                          checked (:resource request))]
+              (cond
+                (not= admission (current (d/db ledger) p)) {:error :access-changed}
+                (not (accepts? domain (:value result))) {:error :invalid-result}
+                :else {:ok (:value result) :revision (:revision admission)}))
+            (catch e {:error :read-unavailable})))))))
