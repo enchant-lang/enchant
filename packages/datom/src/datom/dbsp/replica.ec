@@ -36,10 +36,10 @@
           (recur next (inc i)))))))
 
 (defn recover
-  "Return a replacement view from one immutable basis. Reject lagging stores.
+  "Return a replacement view from one synced immutable basis. Reject lagging stores.
    Restore at most 15 patches after the most recent snapshot."
   [conn stream floor]
-  (let [db (log/db-at-least conn stream floor)]
+  (let [db (log/committed-db! conn stream floor)]
     (restore db stream (log/position db stream))))
 
 (defn- valid-side? [m field]

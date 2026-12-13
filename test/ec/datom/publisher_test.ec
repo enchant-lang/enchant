@@ -1,5 +1,5 @@
 (ns ec.datom.publisher-test
-  (:require [datom :as d] [datom.replica.apply :as log]
+  (:require [datom :as d] [datom.store :as store] [datom.replica.apply :as log]
             [datom.dbsp.replica :as r] [datom.store-durable :as disk]))
 
 (defn refusal [f] (try (f) nil (catch e (:kind (ex-data e)))))
@@ -85,3 +85,25 @@
           (assert (= "17" (get-in (r/recover c stream 17) [:state :joined "a" 1 :value]))))
         (finally (d/close! c))))
     (finally (d/close! source) (ec.io.fs/rm-rf root))))
+
+;; Local visibility after a failed sync cannot authorize a recovery or export.
+(let [root (str (ec.sys/tmp-dir) "/unsynced-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      c (open-store (str root "/source"))
+      fail (fn [_] (throw (ex-info "sync unavailable" {:kind :sync-unavailable})))]
+  (try
+    (with-redefs [store/sync! fail]
+      (assert (= :sync-unavailable (refusal #(log/handoff! c stream 0 nil "a")))))
+    (let [basis (d/basis-t (d/db c)) a (log/handoff! c stream 0 nil "a")]
+      (assert (= basis (d/basis-t (d/db c))))
+      (with-redefs [store/sync! fail]
+        (assert (= :sync-unavailable (refusal #(r/publish! c stream 1 a (tick 1)))))
+        (assert (= 1 (log/position (d/db c) stream)))
+        (assert (= :sync-unavailable (refusal #(r/recover c stream 1))))
+        (assert (= :sync-unavailable (refusal #(r/committed-page! c stream 0 1))))
+        (assert (= :sync-unavailable (refusal #(r/publish! c stream 1 a (tick 1))))))
+      (let [written (d/basis-t (d/db c))]
+        (assert (= 1 (r/publish! c stream 1 a (tick 1))))
+        (assert (= 1 (:position (r/recover c stream 1))))
+        (assert (= [(batch 1)] (:patches (r/committed-page! c stream 0 1))))
+        (assert (= written (d/basis-t (d/db c))))))
+    (finally (d/close! c) (ec.io.fs/rm-rf root))))

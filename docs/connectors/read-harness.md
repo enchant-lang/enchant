@@ -200,6 +200,9 @@ one store. Two independent copies require an external quorum or a single
 fenced storage owner before either can accept writes.
 
 The last argument to `recover` is the minimum committed position required.
+Recovery and page export both require a successful storage sync. After a
+sync error, stop delivery and retry the original operation. The local
+position alone can include a write whose sync failed.
 Install its state as a replacement. For subsequent ordered patches use
 `datom.dbsp.join/advance`. A gap or conflicting position requires recovery.
 Treat every patch as private data. The follower stores historical projections

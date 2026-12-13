@@ -6,6 +6,9 @@
       b (advance a b1)
       c (advance b b2)]
   (and (= :position-mismatch (:error (advance a b2)))
+       (= (:left b2) (changes left (get-in c [:state :l-map])))
+       (= (:right b2) (changes (:right b1) (get-in c [:state :r-by-k])))
+       (= {} (changes left left))
        (= :wrong-lineage (:error (advance b (assoc b2 :lineage "B"))))
        (= [] (:delta (advance b b1)))
        (= 2 (count (:delta a))) (= 4 (count (:delta b)))
