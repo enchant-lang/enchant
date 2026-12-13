@@ -4,6 +4,8 @@
 
 Research monograph · 13 December 2026 · Enchant at `f393de101` · Design proposal and reproducible experiments
 
+**Follow-up** — [A Datom process can outlive its PID](processes.md) develops the internal CRM, the seven process forms and distributed execution. HighLevel-style requests below are connector fixtures. The intended CRM owns its own business decisions.
+
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?
 
 The useful commonality across these events is that **computation can finish before its answer is safe to use**. A memory barrier, a committed transaction, a completed stream prefix, a valid permission and a fresh provider response each establish different facts. The architecture should preserve these distinctions all the way to the caller.
