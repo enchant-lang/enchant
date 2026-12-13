@@ -24,6 +24,8 @@ Research monograph · 13 December 2026 · Enchant at `f393de101` · Design propo
 
 [Live query milestones](journal/10-live-queries.ec.org) follows both tracks from bulk import to incremental, distributed and browser execution.
 
+[Writable peers and process handoff](journal/11-multi-writer.ec.org) explains how concurrent edits, read floors and durable retries fit together.
+
 **Follow-up** — [A Datom process can outlive its PID](processes.md) explores a hypothetical CRM workload and distributed execution. The internal CRM lives in a separate mock pressure test. Its opportunity and contact records exercise the same dependency pattern as messages and Calendar slots.
 
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?

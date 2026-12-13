@@ -12,6 +12,36 @@ Choose one API per database directory.
 For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
 See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.md) for incremental checkpoints.
 
+## Writable peers
+
+Run `ec run examples/datom-live/handoff.ec` from the checkout root.
+[datom.replica.concurrent](src/datom/replica/concurrent.ec) supports
+independent edits to the same private string fact on separate durable
+Datom stores. Install its `schema` on each store. Keep the
+`:concurrent` attributes reserved for the protocol.
+
+1. Call `snapshot!` with the key and the session's last `:heads` vector.
+   A lagging peer returns an exception with `:kind :behind`. Route the
+   read to a caught-up peer or wait for replication.
+2. Prepare an `edit` from that snapshot, a stable request name and a
+   string value. Use nil for deletion. Retain that exact envelope for
+   retries. Rebuilding from a new snapshot changes which edits it replaces.
+3. Call `accept!` on a peer that has the parents. Success confirms local
+   sync. To promise two copies, require confirmation on two independent
+   stores before acknowledging the request. A missing reply is ambiguous.
+4. Run `pull!` periodically in both directions and after reconnect.
+   In one trusted host pass `(peer/fetcher! source key)` to the receiving
+   peer. Across hosts use [datom.replica.exchange](src/datom/replica/exchange.ec)
+   with a scoped authenticated bridge.
+5. Query `:concurrent/key` and `:concurrent/value` for uncontested values.
+   A missing value can mean deletion, conflict or absence. Use `snapshot!`
+   to distinguish them. Resolve a conflict by editing the complete snapshot.
+
+Use the [handoff journal](../../research/connected-datom-consistency/journal/11-multi-writer.ec.org)
+for limits, failure semantics and test evidence. Direct Datom transactions
+remain local. Keep grant changes and irreversible provider commands on
+their coordinated paths.
+
 ## Upgrade an existing ec.datom application
 
 Run `ec migrate --to native-v1` to preview the import change, then add
