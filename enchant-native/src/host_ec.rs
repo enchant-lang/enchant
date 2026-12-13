@@ -1899,13 +1899,20 @@ impl TableStore {
         }
     }
 
-    pub fn delete(&self, realm_id: u64, name: AtomId, key: &Value) -> bool {
-        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned();
-        if let Some(t) = tab {
-            t.write().unwrap().remove(&crate::value::OrdValue(key.clone())).is_some()
-        } else {
-            false
+    fn take(&self, realm_id: u64, name: AtomId, key: &Value, expected: Option<&Value>) -> Option<Value> {
+        let tab = self.tables.read().unwrap().get(&(realm_id, name)).cloned()?;
+        let mut rows = tab.write().unwrap();
+        let k = crate::value::OrdValue(key.clone());
+        if let Some(want) = expected {
+            if crate::value::OrdValue(rows.get(&k)?.clone()) != crate::value::OrdValue(want.clone()) {
+                return None;
+            }
         }
+        rows.remove(&k)
+    }
+
+    pub fn delete(&self, realm_id: u64, name: AtomId, key: &Value) -> bool {
+        self.take(realm_id, name, key, None).is_some()
     }
 
     pub fn first_key(&self, realm_id: u64, name: AtomId) -> Option<Value> {
@@ -6188,6 +6195,13 @@ pub fn dispatch_ec_native(
         "ec.table/put-new" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             Value::bool(tables().put_new(realm_id, name, args[1].clone(), args[2].clone()))
+        }
+        "ec.table/take" => {
+            if !(2..=3).contains(&args.len()) {
+                return Err("ec.table/take expects a table, key and optional expected row".into());
+            }
+            let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
+            tables().take(realm_id, name, &args[1], args.get(2)).unwrap_or_else(Value::nil)
         }
         "ec.table/delete" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));

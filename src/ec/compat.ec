@@ -892,6 +892,9 @@
       (map? v) (str "{" (join-with ", " (sort (mapv (fn [[k val]] (str (sub k) " " (sub val))) v))) "}")
       :else (pr-str v))))
 
+(ns filename)
+(defn basename [p] (ec.io.path/basename p))
+
 (ns Path)
 (defn join
   ([parts] (ec.io.path/join parts))
@@ -1220,6 +1223,10 @@
     (if (= v :__ets_miss__)
       '()
       (list (if (tuple? v) v (tuple k v))))))
+(defn take [tab k]
+  (if-let [v (ec.table/take tab k)]
+    (list (if (tuple? v) v (tuple k v)))
+    '()))
 (defn member [tab k]
   (not= :__ets_miss__ (ec.table/get tab k :__ets_miss__)))
 (defn delete
@@ -2676,17 +2683,40 @@
           (do (ec.table/put tab k-g (tuple k-g new-v)) 1)
           0))
       0)))
+(defn- matches-row? [pat row]
+  (cond
+    (= :_ pat) true
+    (tuple? pat)
+    (and (tuple? row)
+         (= (ec.lang.collections.tuple/size pat) (ec.lang.collections.tuple/size row))
+         (every? (fn [i] (matches-row? (elem pat i) (elem row i)))
+                 (range (ec.lang.collections.tuple/size pat))))
+    :else (= pat row)))
+
 (defn select_delete [tab spec]
+  ;; Support the repository's literal tuple patterns and expiry guard.
+  ;; Refuse other guards before deleting anything. A concurrent replacement
+  ;; between enumeration and removal must survive the sweep.
   (let [clause (ec.lang.collections.seq/first spec)
         pat (elem clause 0)
-        want-arity (when (tuple? pat) (ec.lang.collections.tuple/size pat))
-        rows (ec.table/entries tab)]
+        guards (elem clause 1)
+        guard (ec.lang.collections.seq/first guards)
+        expiry? (and (= pat (tuple :_ :"$1" :_)) (= 1 (count guards))
+                     (tuple? guard) (= 3 (ec.lang.collections.tuple/size guard))
+                     (= :"=<" (elem guard 0)) (= :"$1" (elem guard 1)) (int? (elem guard 2)))]
+    (when-not (and (= 1 (count spec))
+                   (or (= (list true) (elem clause 2)) (= (list :true) (elem clause 2)))
+                   (or (empty? guards) expiry?))
+      (throw (ex-info "Unsupported select_delete match specification" {})))
     (reduce (fn [cnt pair]
               (let [k (elem pair 0) v (elem pair 1)]
-                (if (or (nil? want-arity) (and (tuple? v) (= want-arity (ec.lang.collections.tuple/size v))))
-                  (do (ec.table/delete tab k) (inc cnt))
-                  cnt)))
-            0 rows)))
+                (if (and (if expiry?
+                           (and (tuple? v) (= 3 (ec.lang.collections.tuple/size v))
+                                (int? (elem v 1)) (<= (elem v 1) (elem guard 2)))
+                           (matches-row? pat v))
+                         (some? (ec.table/take tab k v)))
+                  (inc cnt) cnt)))
+            0 (ec.table/entries tab))))
 (defn match_delete [tab pat] (select_delete tab (list (tuple pat '() '(true)))))
 (defn select [tab _spec] (tab2list tab))
 

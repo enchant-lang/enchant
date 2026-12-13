@@ -1,5 +1,5 @@
 (ns connector.transport-test
-  (:require [connector.transport :as transport] [veritas.model :as vm]))
+  (:require [clojure.test :refer [deftest is run-ns-report]] [connector.transport :as transport] [veritas.model :as vm]))
 
 (defn await-completion! [predicate]
   (let [deadline (+ (ec.lang.time/monotonic-time :millisecond) 3000)]
@@ -11,8 +11,11 @@
           (Process/sleep 2)
           (recur))))))
 
-(deftest receive-after-requires-an-explicit-sequence
-  (is (= :first (receive (after 1 :first {:marker :last}))))
+(deftest receive-after-portable-sequence
+  ;; Native evaluates the entire timeout body. BEAM evaluates one form.
+  ;; The transport uses an explicit do so both cancel and return the outcome.
+  (is (= (if (= :undefined (ec.runtime.system/info :otp_release)) {:marker :last} :first)
+         (receive (after 1 :first {:marker :last}))))
   (let [observed (atom false)]
     (is (= {:marker :last}
            (receive (after 1 (do (reset! observed true) {:marker :last})))))
@@ -93,3 +96,7 @@
       (finally
         (try (await-completion! (fn [] (= @entered @completed)))
           (finally ((:stop server))))))))
+
+(let [report (run-ns-report 'connector.transport-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Regression" report))))
