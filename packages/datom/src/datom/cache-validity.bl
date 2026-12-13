@@ -107,7 +107,7 @@
               (let [lo (apply index/key-prefix index (or components '()))
                     hi (index/prefix-end lo)
                     res (store/count-range s lo hi COUNT-RANGE-LIMIT)]
-                (if (:capped? res)
+                (if (:capped res)
                   (count (apply db/datoms db index components))
                   (:count res)))
             (nil? mark)
@@ -115,7 +115,7 @@
               (let [lo (apply index/key-prefix index (or components '()))
                     hi (index/prefix-end lo)
                     res (store/count-range s lo hi 1)]
-                (if (and (= 0 (:count res)) (not (:capped? res)))
+                (if (and (= 0 (:count res)) (not (:capped res)))
                   0
                   (count (apply db/datoms db index components))))
             :else

@@ -2622,6 +2622,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         globals,
         var_meta: HashMap::new(),
         ns_vars,
+        ns_gens: HashMap::new(),
         ns_aliases,
         ns_refers,
         user_fns,

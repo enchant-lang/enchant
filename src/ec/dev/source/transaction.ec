@@ -62,9 +62,11 @@
 (defn- open-journal [root]
   (let [dir (journal-dir root)]
     (loop [remaining 200]
-      (let [r (try {:store (ec.data.store/open dir)} (catch e {:error (str e)}))]
+      ;; Another writer (a concurrent commit) holds the journal: wait for it.
+      (let [r (try {:store (ec.data.store/open dir)} (catch e {:error e}))]
         (if (:store r) (:store r)
-          (if (and (pos? remaining) (ec.str/contains? (:error r) "writer lock"))
+          (if (and (pos? remaining)
+                   (= :store-already-open (:reason (ex-data (:error r)))))
             (do (ec.runtime.process/sleep 5) (recur (dec remaining)))
             (throw (:error r))))))))
 

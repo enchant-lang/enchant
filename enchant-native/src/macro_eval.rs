@@ -49,6 +49,32 @@ fn offset_to_line(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset)
 }
 
+thread_local! {
+    /// The value behind the most recent throw that crossed a `Result` API as
+    /// a string, so `catch` can hand the original condition (with its
+    /// `ex-data`) back to Enchant code instead of a flattened message.
+    static THROWN: std::cell::RefCell<Option<(String, Value)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Flatten a thrown value into an `Err` message, remembering the value.
+pub fn throw_to_err(e: Value) -> String {
+    let msg = format!("uncaught exception: {}", e);
+    THROWN.with(|t| *t.borrow_mut() = Some((msg.clone(), e)));
+    msg
+}
+
+/// The thrown value an `Err` message was flattened from, when it is the
+/// one most recently remembered on this thread.
+pub fn recover_thrown(msg: &str) -> Option<Value> {
+    THROWN.with(|t| {
+        let mut slot = t.borrow_mut();
+        match slot.as_ref() {
+            Some((m, _)) if m == msg => slot.take().map(|(_, v)| v),
+            _ => None,
+        }
+    })
+}
+
 pub const EMBEDDED_CORE_BL: &[u8] = include_bytes!("../../priv/boot/core.bl");
 pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../src/ec/compat.ec");
 pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../src/ec/compat/pure.ec");
@@ -376,6 +402,9 @@ pub struct SharedWorld {
     pub globals: HashMap<AtomId, Value>,
     pub var_meta: HashMap<AtomId, Value>,
     pub ns_vars: HashMap<String, HashMap<AtomId, Value>>,
+    /// Definition generation per namespace: bumped by every def and undef in
+    /// it, so a consumer can tell whether code it depends on has changed.
+    pub ns_gens: HashMap<String, u64>,
     pub ns_aliases: HashMap<String, HashMap<String, String>>,
     pub ns_refers: HashMap<String, HashMap<AtomId, String>>,
     pub user_fns: Vec<Arc<UserFn>>,
@@ -446,6 +475,7 @@ impl EvalRuntime {
             globals: HashMap::with_capacity(512),
             var_meta: HashMap::with_capacity(64),
             ns_vars: HashMap::with_capacity(64),
+            ns_gens: HashMap::with_capacity(64),
             ns_aliases: HashMap::with_capacity(64),
             ns_refers: HashMap::with_capacity(64),
             user_fns: Vec::with_capacity(512),
@@ -862,7 +892,7 @@ impl EvalRuntime {
     pub fn deref_value(&mut self, v: &Value, timeout: Option<(i64, Value)>) -> Result<Value, String> {
         match self.deref_value_flow(v, timeout)? {
             EvalFlow::Val(x) => Ok(x),
-            EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+            EvalFlow::Throw(e) => Err(throw_to_err(e)),
             EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
             EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
             EvalFlow::RestartFrame { .. } => Err("restart-frame outside debug frame".into()),
@@ -1121,6 +1151,7 @@ impl EvalRuntime {
             .or_default()
             .insert(sym, val.clone())
             .is_some();
+        *w.ns_gens.entry(self.current_ns.clone()).or_insert(0) += 1;
         if was_redef {
             // Hot-reload invalidation: clear cached Tier-0/Tier-1.5 bytecode so
             // callers immediately pick up the newly redefined function!
@@ -1435,6 +1466,8 @@ impl EvalRuntime {
             ("ec.runtime.process", include_bytes!("../../src/ec/runtime/process.ec").as_slice()),
             ("ec.runtime.system", include_bytes!("../../src/ec/runtime/system.ec").as_slice()),
             ("ec.runtime.timer", include_bytes!("../../src/ec/runtime/timer.ec").as_slice()),
+            ("ec.data.sorted", include_bytes!("../../src/ec/data/sorted.ec").as_slice()),
+            ("ec.data.store", include_bytes!("../../src/ec/data/store.ec").as_slice()),
             ("datom.wal", include_bytes!("../../packages/datom/src/datom/wal.ec").as_slice()),
         ] {
             let mut ra = ReaderArena::new();
@@ -2540,7 +2573,7 @@ impl EvalRuntime {
         match self.eval_flow(form, env)? {
             EvalFlow::Val(v) => Ok(v),
             EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
-            EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+            EvalFlow::Throw(e) => Err(throw_to_err(e)),
             EvalFlow::TailCall(callee, args) => self.apply_value(&callee, &args),
             EvalFlow::RestartFrame { .. } => Err("unhandled restart-frame".into()),
             EvalFlow::Abort => Err("aborted".into()),
@@ -3089,9 +3122,11 @@ impl EvalRuntime {
                         }
                         Err(err_msg) => {
                             if let Some((evar, cbody)) = catch_clause {
-                                let mut m = Value::empty_map();
-                                m = m.map_assoc(Value::keyword("message"), Value::string(&err_msg));
-                                m = m.map_assoc(Value::keyword("data"), Value::empty_map());
+                                let m = recover_thrown(&err_msg).unwrap_or_else(|| {
+                                    Value::empty_map()
+                                        .map_assoc(Value::keyword("message"), Value::string(&err_msg))
+                                        .map_assoc(Value::keyword("data"), Value::empty_map())
+                                });
                                 let mut cenv = EnvFrame::child(env, 2);
                                 if atom_name(evar) != "_" {
                                     cenv.insert(evar, m);
@@ -4043,7 +4078,7 @@ impl EvalRuntime {
     pub fn call_user_fn(&mut self, uf: &UserFn, args: &[Value]) -> Result<Value, String> {
         match self.call_user_fn_flow(uf, args, None)? {
             EvalFlow::Val(v) => Ok(v),
-            EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+            EvalFlow::Throw(e) => Err(throw_to_err(e)),
             EvalFlow::Recur(_) => Err("escaped recur".into()),
             EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
             EvalFlow::RestartFrame { .. } => Err("unhandled restart-frame".into()),
@@ -4324,7 +4359,7 @@ impl EvalRuntime {
     pub fn apply_value(&mut self, callee: &Value, args: &[Value]) -> Result<Value, String> {
         match self.apply_value_flow(callee, args)? {
             EvalFlow::Val(v) => Ok(v),
-            EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+            EvalFlow::Throw(e) => Err(throw_to_err(e)),
             EvalFlow::Recur(_) => Err("escaped recur".into()),
             EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
             EvalFlow::RestartFrame { .. } => Err("unhandled restart-frame".into()),
@@ -6091,6 +6126,13 @@ impl EvalRuntime {
                     }
                 }
             }
+            "ec.runtime.process/with-lock" => {
+                if args.len() != 2 {
+                    return Err("ec.runtime.process/with-lock expects a lock and a function".into());
+                }
+                let f = args[1].clone();
+                crate::fd_ec::with_lock(&args[0], || self.apply_value(&f, &[]))
+            }
             "swap-vals!" => {
                 if args.len() < 2 {
                     return Err("swap-vals! expects at least 2 arguments".into());
@@ -7723,7 +7765,7 @@ impl EvalRuntime {
                                 self.current_ns_id = saved_id;
                                 return match res? {
                                     EvalFlow::Val(v) => Ok(v),
-                                    EvalFlow::Throw(e) => Err(format!("uncaught exception: {}", e)),
+                                    EvalFlow::Throw(e) => Err(throw_to_err(e)),
                                     EvalFlow::TailCall(c, a) => self.apply_value(&c, &a),
                                     EvalFlow::Recur(_) => Err("recur outside loop/fn".into()),
                                     EvalFlow::RestartFrame { .. } => Err("restart-frame outside debug frame".into()),
@@ -7925,6 +7967,7 @@ impl EvalRuntime {
                         globals: parent.globals.clone(),
                         var_meta: parent.var_meta.clone(),
                         ns_vars: parent.ns_vars.clone(),
+                        ns_gens: parent.ns_gens.clone(),
                         ns_aliases: parent.ns_aliases.clone(),
                         ns_refers: parent.ns_refers.clone(),
                         user_fns: parent.user_fns.clone(),
@@ -8267,6 +8310,20 @@ impl EvalRuntime {
                 Ok(Value::string(&prev))
             }
             "ec.env/namespaces" => Ok(self.namespace_names()),
+            "ec.env/ns-generations" => {
+                // {ns generation} for the named namespaces; 0 for one never
+                // defined into (its first definition then changes the answer).
+                let names = self.seq_to_vec_forced(args.first().unwrap_or(&Value::nil()))?;
+                let w = self.world.read().unwrap();
+                let mut m = Value::empty_map();
+                for ns in names {
+                    let name = crate::host_ec::value_to_string_loose(&ns);
+                    let g = w.ns_gens.get(&name).copied().unwrap_or(0);
+                    m = m.map_assoc(Value::string(&name), Value::int(g as i64));
+                }
+                Ok(m)
+            }
+            "ec.env/generation" => Ok(Value::int(self.world_ver.load(Ordering::Acquire) as i64)),
             "ec.env/ns-vars" => {
                 let ns = args.first().map(crate::host_ec::value_to_string_loose);
                 Ok(self.namespace_vars(ns.as_deref().unwrap_or(&self.current_ns)))
@@ -8422,6 +8479,7 @@ impl EvalRuntime {
                         m.remove(&sym);
                     }
                     w.repl_var_meta.remove(&(ns.clone(), sym));
+                    *w.ns_gens.entry(ns.clone()).or_insert(0) += 1;
                     w.globals.remove(&intern_atom(&format!("{}/{}", ns, atom_name(sym))));
                     if Self::is_root_ns(&ns) {
                         w.globals.remove(&sym);
@@ -9349,17 +9407,11 @@ impl EvalRuntime {
                     Err("ec.lang.functions/apply expects 2 or 3 args".into())
                 }
             }
-            "ec.runtime.process/with-lock" if args.len() == 2 => {
-                crate::fd_ec::with_lock(&args[0], || self.apply_value(&args[1], &[]))
-            }
             _ => {
                 if let Some(val) = crate::host_ec::dispatch_ec_native(name, args, self)? {
                     return Ok(val);
                 }
                 if let Some(val) = crate::fd_ec::dispatch(self, name, args)? {
-                    return Ok(val);
-                }
-                if let Some(val) = crate::store_ec::dispatch_ec_store(name, args)? {
                     return Ok(val);
                 }
                 if let Some(val) = crate::web_ec::dispatch_ec_web(self, name, args)? {

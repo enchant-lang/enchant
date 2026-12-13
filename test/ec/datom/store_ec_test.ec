@@ -100,6 +100,14 @@
               (str label ": inclusive sub-range count"))
       (assert (= {:count 2 :capped true} (ds/-count-range s nil nil 2))
               (str label ": capped count"))
+      ;; The Count contract: a range holding EXACTLY `limit` keys answers
+      ;; :capped true, without reading a key past the limit.
+      (assert (= {:count 4 :capped true} (ds/-count-range s nil nil 4))
+              (str label ": exactly-limit count is capped"))
+      (assert (= {:count 2 :capped true} (ds/-count-range s "b" "c" 2))
+              (str label ": exactly-limit sub-range count is capped"))
+      (assert (= {:count 1 :capped true} (ds/-count-range s "c" "c" 1))
+              (str label ": exact-key probe is capped"))
 
       ;; Atomic -update
       (let [[_ v1] (ds/-update s "counter" (fn [cur] (inc (or cur 0))))

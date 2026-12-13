@@ -4,7 +4,8 @@
    Keys are strings or byte buffers and order by their bytes
    (`ec.data.bytes/compare`). Insert, lookup and delete cost O(log n); a cursor
    seeks to a bound in O(log n) and steps in O(1) amortised, forward or back.
-   `ec.data.durable` keeps its write delta here.
+   `ec.data.store` and `ec.data.durable` keep write deltas here, and in-memory Datom stores use
+   it directly.
 
    A bound is nil (unbounded) or [key inclusive?].")
 

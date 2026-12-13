@@ -166,11 +166,11 @@ Verify =SO_PEERCRED= UID == =geteuid()= on every accepted AF_UNIX connection, ch
 :PROPERTIES:
 :AREA: security/caps
 :PHASE: H3
-:FILES: enchant-native/src/host_ec.rs, enchant-native/src/web_ec.rs, enchant-native/src/store_ec.rs
+:FILES: enchant-native/src/host_ec.rs, enchant-native/src/web_ec.rs, enchant-native/src/fd_ec.rs
 :OUTCOME: Each mounted tenant declares allowed filesystem roots (ro/rw), env var allowlist, bind/connect host rules, and subprocess policy; unauthorized host calls fail closed with :capability-denied.
 :END:
 
-Attach =TenantCaps= to =SharedWorld= and enforce it at the single native capability chokepoint (=dispatch_ec_native= + =dispatch_ec_store= + =dispatch_ec_web=).
+Attach =TenantCaps= to =SharedWorld= and enforce it at the single native capability chokepoint (=dispatch_ec_native= + =fd_ec::dispatch= + =dispatch_ec_web=). The durable store (=ec.data.store=) is Enchant over =ec.io.fd=, whose =open= already resolves paths through =resolve_realm_fs_path=.
 
 ** TODO RI-6 Per-tenant CPU fuel, request timeout, actor cap, and memory accounting
 :PROPERTIES:

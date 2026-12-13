@@ -123,17 +123,85 @@
    reconstructs the double."
   [bin]
   (let [ieee-be (reverse (to-list (ec.data.bytes/to-list bin)))]
-    (BeamLisp.Env/decode_data_term!
+    (ec.data.bytes/term-decode
       (ec.data.bytes/from-iolist (to-list (concat [131 70] ieee-be))))))
 
+;; ── the any-term lane's wire shape ─────────────────────────────────
+;;
+;; ETF carries maps, lists and scalars; it has no record and no sorted
+;; collection. So the codec tags them as plain data before encoding and
+;; restores them after decoding — here, in Enchant, not in the host codec:
+;;
+;;   record      {:__ec_record true :__ec_type T  field…}   (the shape stores
+;;               written since the native backend landed already hold)
+;;   sorted-map  {:__ec_sorted_map [[k v]…]}
+;;   sorted-set  {:__ec_sorted_set [x…]}
+;;
+;; A sorted collection built with a custom comparator comes back in natural
+;; order: a comparator is a function, and functions are not data.
+
+(declare ->wire)
+(defn- wire-map [m] (into {} (map (fn [e] [(->wire (key e)) (->wire (val e))])) m))
+
+(defn- ->wire [v]
+  (cond
+    (record? v) (assoc (wire-map v) :__ec_record true
+                       :__ec_type (:__ec_type (ec.val/raw-meta v)))
+    (sorted-map? v) {:__ec_sorted_map (mapv (fn [e] [(->wire (key e)) (->wire (val e))]) v)}
+    (sorted-set? v) {:__ec_sorted_set (mapv ->wire v)}
+    (map? v) (wire-map v)
+    (vector? v) (mapv ->wire v)
+    (set? v) (into #{} (map ->wire) v)
+    (seq? v) (apply list (map ->wire v))
+    :else v))
+
+(declare <-wire)
+(defn- <-wire [v]
+  (cond
+    (map? v)
+    (cond
+      (contains? v :__ec_sorted_map)
+      (into (sorted-map) (map (fn [e] [(<-wire (nth e 0)) (<-wire (nth e 1))])) (:__ec_sorted_map v))
+      (contains? v :__ec_sorted_set)
+      (into (sorted-set) (map <-wire) (:__ec_sorted_set v))
+      (true? (:__ec_record v))
+      (ec.val/with-raw-meta
+        (into {} (map (fn [e] [(key e) (<-wire (val e))])) (dissoc v :__ec_record :__ec_type))
+        (if (some? (:__ec_type v))
+          {:__ec_record true :__ec_type (:__ec_type v)}
+          {:__ec_record true}))
+      :else (into {} (map (fn [e] [(<-wire (key e)) (<-wire (val e))])) v))
+    (vector? v) (mapv <-wire v)
+    (set? v) (into #{} (map <-wire) v)
+    (seq? v) (apply list (map <-wire v))
+    :else v))
+
+(defn term->bytes
+  "ETF bytes for any value, records and sorted collections included."
+  [v]
+  (ec.data.bytes/term-encode (->wire v)))
+
+(defn bytes->term
+  "The value `term->bytes` encoded."
+  [b]
+  (<-wire (ec.data.bytes/term-decode b)))
+
 ;; ── the escape hatch ────────────────────────────────────────────────
+
+(defn- text->keyword
+  "The keyword a lane's keyword text names. Writers have spelled it both
+   with and without the leading `:` (`(str :a/b)` keeps it), so both read
+   back as the same keyword."
+  [b]
+  (let [s (if (ec.data.bytes/valid-utf8? b) (ec.data.bytes/to-string b) (str b))]
+    (keyword (if (ec.str/starts-with? s ":") (subs s 1) s))))
 
 (defn- esc
   "Tag byte + `term_to_binary(v)`: the any-term lane."
   [v]
   (ec.data.bytes/from-iolist
     (to-list (concat [LANE-ESC]
-                     (ec.data.bytes/to-list (ec.data.bytes/term-encode v))))))
+                     (ec.data.bytes/to-list (term->bytes v))))))
 
 (defn- fits-i64?
   [n]
@@ -194,24 +262,19 @@
   (ec.data.bytes/from-iolist (list (ec.data.bytes/from-iolist (list tag)) body)))
 (defn encode-binary [v]
   (cond
-    (nil? v) (tagged LANE-ESC (ec.data.bytes/term-encode v))
+    (nil? v) (tagged LANE-ESC (term->bytes v))
     (= v true) (ec.data.bytes/from-iolist (list LANE-BOOL 1))
     (= v false) (ec.data.bytes/from-iolist (list LANE-BOOL 0))
     (float? v) (tagged LANE-FLOAT (encode-float-le v))
     (int? v) (if (fits-i64? v) (tagged LANE-LONG (i64-native v))
-                (tagged LANE-ESC (ec.data.bytes/term-encode v)))
+                (tagged LANE-ESC (term->bytes v)))
     (string? v) (tagged LANE-STR v)
     (keyword? v) (tagged LANE-KEYWORD (str v))
-    :else (tagged LANE-ESC (ec.data.bytes/term-encode v))))
+    :else (tagged LANE-ESC (term->bytes v))))
 (defn encode [v]
   (encode-binary v))
 
 ;; ── public: decode a payload back to a value ────────────────────────
-
-(defn- lane-keyword [b]
-  ;; Older writers include the leading colon on some runtime paths.
-  (let [s (ec.data.bytes/to-string b)]
-    (keyword (if (ec.str/starts-with? s ":") (subs s 1) s))))
 
 (defn decode
   "Recover the value from a scheme-C payload. The lane tag in the first
@@ -220,7 +283,7 @@
    came from is homogeneous."
   [payload]
   (let [size (ec.str/byte-size payload)
-        lane (ec.lang.collections.seq/first (ec.data.bytes/to-list (ec.str/binary-part payload 0 1)))
+        lane (ec.data.bytes/u8 payload 0)
         rest-bin (if (> size 1)
                    (ec.str/binary-part payload 1 (- size 1))
                    (ec.data.bytes/from-iolist (to-list [])))]
@@ -228,9 +291,9 @@
       (= lane LANE-LONG) (decode-i64-le rest-bin)
       (= lane LANE-BOOL) (= (ec.lang.collections.seq/first (ec.data.bytes/to-list rest-bin)) 1)
       (= lane LANE-STR) rest-bin
-      (= lane LANE-KEYWORD) (lane-keyword rest-bin)
+      (= lane LANE-KEYWORD) (text->keyword rest-bin)
       (= lane LANE-FLOAT) (decode-float-le rest-bin)
-      (= lane LANE-ESC) (BeamLisp.Env/decode_data_term! rest-bin)
+      (= lane LANE-ESC) (bytes->term rest-bin)
       :else (throw (ex-info (str "unknown value-codec lane: " lane)
                             {:lane lane})))))
 
@@ -264,7 +327,7 @@
 (defn byte-at
   "The integer value of byte `i` of binary `b`."
   [b i]
-  (ec.lang.collections.seq/first (ec.data.bytes/to-list (ec.str/binary-part b i 1))))
+  (ec.data.bytes/u8 b i))
 
 (defn datom-shaped?
   "Whether `v` has the shape of a datom: `[e a v tx op]` with an integer
@@ -306,7 +369,7 @@
       (ec.data.bytes/from-iolist
         (list (ec.data.bytes/from-iolist (list LANE-DATOM)) (i64-native e) (i64-native tx)
               (ec.data.bytes/from-iolist (list (if (get d 4) 1 0) n)) a (encode (get d 2))))
-      (tagged LANE-ESC (ec.data.bytes/term-encode d)))))
+      (tagged LANE-ESC (term->bytes d)))))
 (defn encode-datom [d]
   (encode-datom-binary d))
 
@@ -317,7 +380,7 @@
         v-start (+ 19 a-len)
         v-size (- (ec.str/byte-size payload) v-start)]
     [(decode-i64-le (ec.str/binary-part payload 1 8))
-     (lane-keyword (ec.str/binary-part payload 19 a-len))
+     (text->keyword (ec.str/binary-part payload 19 a-len))
      (decode (ec.str/binary-part payload v-start v-size))
      (decode-i64-le (ec.str/binary-part payload 9 8))
      (= 1 (byte-at payload 17))]))
@@ -361,7 +424,7 @@
     nil
     (let [tag (byte-at b 0)]
       (cond
-        (= tag LEGACY-ETF) (BeamLisp.Env/decode_data_term! b)
+        (= tag LEGACY-ETF) (bytes->term b)
         (= tag LANE-DATOM) (decode-datom b)
         :else (decode b)))))
 

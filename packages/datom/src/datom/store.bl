@@ -342,7 +342,7 @@
 ;; The contract mirrors `Scan`'s inclusive bounds and the native chunked read
 ;; a serializing backend already exposes: one call returns AT MOST `limit`
 ;; datoms from `[start, hi]`, resuming strictly after `after` when `start` is
-;; nil — exactly one of the two lower bounds is used, as `fjall-resolve-chunk`
+;; nil — exactly one of the two lower bounds is used, as `ec.data.store/page`
 ;; specifies. `:last` is the key of the final datom read (pass it back as
 ;; `after` to continue) and is nil exactly when the page is empty; `:end?` is
 ;; true when the range held fewer than `limit` datoms, so the caller stops
