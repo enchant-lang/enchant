@@ -95,7 +95,10 @@
     {:status next-status :revision (inc (:revision state))}))
 
 (def schema
-  [{:db/ident :access/scope :db/valueType :db.type/term :db/index true}
+  [{:db/ident :access/head :db/valueType :db.type/term :db/unique :db.unique/identity}
+   {:db/ident :access/decision :db/valueType :db.type/ref}
+   {:db/ident :access/approval :db/valueType :db.type/long}
+   {:db/ident :access/scope :db/valueType :db.type/term :db/index true}
    {:db/ident :access/revision :db/valueType :db.type/long}
    {:db/ident :access/status :db/valueType :db.type/keyword}
    {:db/ident :access/action :db/valueType :db.type/keyword}
@@ -117,18 +120,35 @@
                        [?e :access/action ?action]]
               db (:scope plan)))))
 
+(defn- decision [db plan]
+  (let [scope (:scope plan)
+        head (when (contains? (:schema db) :access/head)
+               (d/lookup-ref db [:access/head scope]))
+        e (when head (:access/decision (d/entity db head)))
+        row (when e (d/entity db e))]
+    (if head
+      (do
+        (when-not (and (= scope (:access/scope row)) (:access/approval row))
+          (throw (ex-info "Incomplete access ledger" {})))
+        {:revision (:access/revision row) :status (:access/status row)
+         :approval (:access/approval row)})
+      (let [events (history db plan)]
+        (if-let [[rev status] (last events)]
+          {:revision rev :status status
+           :approval (first (last (remove #(= :run (nth % 3)) events)))}
+          {:status (:initial plan) :revision 0})))))
+
 (defn current [db plan]
-  (if-let [[rev status] (last (history db plan))]
-    {:status status :revision rev}
-    {:status (:initial plan) :revision 0}))
+  (dissoc (decision db plan) :approval))
 
 (defn- apply-in-turn!
   "The host supplies the role and re-resolves the plan.
    A view carries its scope and revision so stale approvals fail closed."
   [ledger plan expected role action]
   (if (:error plan) plan
-    (let [before (current (d/db ledger) plan)
-          after (step plan before role action)]
+    (let [before (decision (d/db ledger) plan)
+          after (step plan before role action)
+          approval (if (= action :run) (:approval before) (:revision after))]
       (cond
         (not= expected [(:scope plan) (:revision before)]) {:error :stale-view}
         (nil? after) {:error :forbidden}
@@ -136,15 +156,17 @@
         (do (d/transact! ledger [{:db/id -1 :access/scope (:scope plan)
                                   :access/revision (:revision after)
                                   :access/status (:status after)
-                                  :access/role role :access/action action}])
+                                  :access/role role :access/action action
+                                  :access/approval approval}
+                                 {:db/id -2 :access/head (:scope plan) :access/decision -1}])
             (when (store/durable? (:store ledger)) (store/sync! (:store ledger)))
-            after)))))
+            (assoc after :approval approval))))))
 
 (defn apply!
   "Check and spend the expected revision in one writer turn. Network work
    runs after this turn has completed."
   [ledger plan expected role action]
-  (conn/serialized! ledger (fn [] (apply-in-turn! ledger plan expected role action))))
+  (dissoc (conn/serialized! ledger (fn [] (apply-in-turn! ledger plan expected role action))) :approval))
 
 (defn view [db plan]
   (if (:error plan) plan
@@ -203,13 +225,13 @@
                 (= (str (:revision op)) (get-in p [:spec :revision]))))
       {:error :unbound-operation}
       :else
-      (let [admission (apply! ledger p expected :app :run)]
+      (let [spent (conn/serialized! ledger (fn [] (apply-in-turn! ledger p expected :app :run)))
+            admission (dissoc spent :approval)]
         (if (:error admission) admission
           (try
-            (let [approval (last (filter #(and (< (first %) (:revision admission))
-                                               (not= :run (nth % 3))) (history (d/db ledger) p)))
+            (let [approval (:approval spent)
                   project (:project op)
-                  checked (assoc op :request (fn [_] (:wire p)) :partition [(:scope p) (first approval)]
+                  checked (assoc op :request (fn [_] (:wire p)) :partition [(:scope p) approval]
                             :project (fn [resource body]
                                        (let [value (project resource body)]
                                          (when (and (accepts? domain value)
