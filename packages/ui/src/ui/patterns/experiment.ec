@@ -1,5 +1,5 @@
 (ns ui.patterns.experiment
-  (:require [ui.look :as look] [ui.parts :as p]))
+  (:require [ui.look :as look] [ui.components :as p]))
 
 ;; A source receipt feeds two executable paths. All positions are relative to
 ;; the two endpoints, so the fork stays attached as its labels wrap.

@@ -1,7 +1,7 @@
 (ns ^:native ec.api.settings
   (:require [ec.api.broker :as broker] [ec.api.calendar :as cal] [ec.api.station :as station]
             [ec.display.portable :as ui] [clojure.string :as str]
-            [ui.parts :as p] [ui.patterns.connections :as cx]))
+            [ui.components :as p] [ui.patterns.connections :as cx]))
 
 (defn device-rows [ks]
   (let [connected (set (broker/connected ks))

@@ -7,7 +7,7 @@
             [live.edit.model :as model]
             [ec.display.theme :as theme]
             [ui.look :as look]
-            [ui.parts :as parts]
+            [ui.components :as parts]
             [ui.systems :as systems]))
 
 ;; ── Lossless Line Splitting & Line Offset Indexing ──────────────────────────

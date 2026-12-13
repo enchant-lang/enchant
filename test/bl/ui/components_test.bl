@@ -1,4 +1,4 @@
-; test/bl/ui/parts_test.bl — the shared parts render what they say.
+; test/bl/ui/components_test.bl — the shared parts render what they say.
 ;
 ; The ns form comes FIRST: `bl test` finds a file's namespace with
 ; `Loader/declared_ns`, which reads the first form — so the legacy
@@ -7,8 +7,8 @@
 ; at all. Nothing here needed it: `bl test` preloads priv/std/test.bl, so
 ; `deftest`/`is` are available in every test file.
 
-(ns ui.parts-test
-  (:require [ui.parts :as parts] [ui.token :as t] [live.hiccup :as h]))
+(ns ui.components-test
+  (:require [ui.components :as parts] [ui.token :as t] [live.hiccup :as h]))
 
 (t/reset-sheet!)
 

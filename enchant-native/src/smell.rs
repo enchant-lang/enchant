@@ -232,7 +232,10 @@ fn destination(ns: &str) -> Option<String> {
             "ec.ml" => "ec.compute.ml",
             "ec.ui.keymap" => "ec.display.keyboard",
             "loom.motif" | "ui.motif" => "ui.patterns",
-            "loom.ui" => "ui.controls",
+            "loom.ui" | "loom.controls" | "loom.kit" | "ui.kit" => "ui.controls",
+            "loom.part" | "ui.part" => "ui.core",
+            "loom.parts" | "ui.parts" => "ui.components",
+            "loom.parts.notebook" | "ui.parts.notebook" => "ui.components.notebook",
             "onnx" => "ec.compute.onnx",
             "loom" => "ui",
             "ec.ui" => "ec.display",
@@ -392,6 +395,11 @@ fn native_operation(name: &str) -> Option<&'static str> {
 
 fn member<'a>(ns: &str, name: &'a str) -> &'a str {
     match (ns, name) {
+        ("ui.kit" | "loom.kit", "button") => "styled-button",
+        ("ui.kit" | "loom.kit", "field") => "styled-field",
+        ("ui.kit" | "loom.kit", "badge") => "styled-badge",
+        ("ui.kit" | "loom.kit", "divider") => "styled-divider",
+        ("ui.kit" | "loom.kit", "skeleton") => "styled-skeleton",
         ("deodorant", "deodorize") => "fix",
         ("deodorant", "deodorize-with") => "fix-with",
         ("deodorant", "deodorize-source") => "format-fixed-source",
@@ -526,6 +534,8 @@ impl Source {
                         ns,
                         "ec.live-dom"
                             | "ec.dbsp-graph"
+                            | "ui.kit"
+                            | "loom.kit"
                             | "deodorant"
                             | "ec.workbench"
                             | "ec.dev.workbench"
@@ -587,8 +597,16 @@ impl Source {
                     && !scope.local_host
                     && !scope.aliases.contains_key("erlang")))
             {
-                if let Some(ns) = self.text(xs[1]).strip_prefix(':').and_then(destination) {
-                    edits.insert(self.span(xs[1]), format!(":{ns}"));
+                if let Some(old) = self.text(xs[1]).strip_prefix(':') {
+                    if let Some(ns) = destination(old) {
+                        edits.insert(self.span(xs[1]), format!(":{ns}"));
+                        if let Some(name) = self.text(xs[2]).strip_prefix(':') {
+                            let new_name = member(old, name);
+                            if name != new_name {
+                                edits.insert(self.span(xs[2]), format!(":{new_name}"));
+                            }
+                        }
+                    }
                 }
             }
             if head == "ns" {
@@ -609,7 +627,12 @@ impl Source {
                             let old = self.sym(fields[0]);
                             if !matches!(
                                 old,
-                                "ec.ui.live-dom"
+                                "ui.controls"
+                                    | "loom.controls"
+                                    | "loom.ui"
+                                    | "ui.kit"
+                                    | "loom.kit"
+                                    | "ec.ui.live-dom"
                                     | "ec.live-dom"
                                     | "ec.ui.web.reactive"
                                     | "ec.display.web.reactive"
@@ -626,7 +649,9 @@ impl Source {
                                 if self.text(x).contains(';')
                                     || self.code.contains(&format!("::{alias}/"))
                                     || self.code.contains(&format!("#::{alias}"))
-                                    || self.code.contains('`')
+                                    || self.a.forms.iter().enumerate().any(|(i, _)| {
+                                        self.head(FormId(i as u32)) == "syntax-quote"
+                                    })
                                 {
                                     return Err(format!(
                                         "review merged alias {alias} before migration"
@@ -851,6 +876,20 @@ mod tests {
     }
 
     #[test]
+    fn consolidate_ui() {
+        let before = "(ns a (:require [ui.part :as p] [ui.parts.notebook :as n] [ui.kit :as k] [ui.controls :as c])) (k/button (c/button)) (ui.parts/table x) (loom.kit/badge x) (ec.runtime.invoke/apply :ui.kit :field xs)";
+        let after = "(ns a (:require [ui.core :as p] [ui.components.notebook :as n] [ui.controls :as k])) (k/styled-button (k/button)) (ui.components/table x) (ui.controls/styled-badge x) (ec.runtime.invoke/apply :ui.controls :styled-field xs)";
+        assert_eq!(upgrade(before), after);
+        assert_eq!(upgrade(after), after);
+        assert!(transform(
+            Path::new("x.ec"),
+            "(ns a (:require [ui.kit :refer [button]]))",
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
     fn patterns_migrate_in_one_pass() {
         let input = "(ns example (:require [loom.motif :as m] [ui.motif.entry.read :as r])) (ui.motif/keyed x) (loom.motif.browse/peek x) (ui.motifs/other x) 'ui.motif";
         let expected = "(ns example (:require [ui.patterns :as m] [ui.patterns.entry.read :as r])) (ui.patterns/keyed x) (ui.patterns.browse/peek x) (ui.motifs/other x) 'ui.motif";
@@ -860,13 +899,13 @@ mod tests {
 
     #[test]
     fn ui_and_display_names_are_distinct() {
-        let input = "(ns demo (:require [loom.ui :as ui] [ec.ui.gui :as gui] [loom.kit :refer [button]] [onnx :as ml])) (ui/button (gui/run (ec.ui.layout/size))) (loom.paint/color) (ec.ui/start!) (onnx/backend) 'loom.kit";
-        let expected = "(ns demo (:require [ui.controls :as ui] [ec.display.desktop :as gui] [ui.kit :refer [button]] [ec.compute.onnx :as ml])) (ui/button (gui/run (ec.display.layout/size))) (ui.paint/color) (ec.display/start!) (ec.compute.onnx/backend) 'loom.kit";
+        let input = "(ns demo (:require [loom.ui :as ui] [ec.ui.gui :as gui] [loom.kit :as kit] [onnx :as ml])) (ui/button (gui/run (ec.ui.layout/size))) (kit/button x) (loom.paint/color) (ec.ui/start!) (onnx/backend) 'loom.kit";
+        let expected = "(ns demo (:require [ui.controls :as ui] [ec.display.desktop :as gui] [ec.compute.onnx :as ml])) (ui/button (gui/run (ec.display.layout/size))) (ui/styled-button x) (ui.paint/color) (ec.display/start!) (ec.compute.onnx/backend) 'loom.kit";
         assert_eq!(upgrade(input), expected);
         assert_eq!(upgrade(expected), expected);
         assert_eq!(
             upgrade("(require '[ec.ui :as app]) (ec.runtime.invoke/apply :loom.parts :row xs)"),
-            "(require '[ec.display :as app]) (ec.runtime.invoke/apply :ui.parts :row xs)"
+            "(require '[ec.display :as app]) (ec.runtime.invoke/apply :ui.components :row xs)"
         );
     }
 }

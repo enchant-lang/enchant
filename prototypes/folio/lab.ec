@@ -7,7 +7,7 @@
             [ec.code.views :as views]
             [ec.code.editor :as ed]
             [ec.code.syntax :as sx]
-            [ui.parts :as p]
+            [ui.components :as p]
             [ui.patterns :as motif]
             [ec.code.notebook :as f]))
 

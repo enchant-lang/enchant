@@ -35,13 +35,13 @@
 
 (ns ui.patterns
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]
-            [ui.parts :as p]
+            [ui.core :as part]
+            [ui.controls :as controls]
+            [ui.components :as p]
             [ui.patterns.command :as command]))
 
 ;; the kinds below derive from the kit's, which must exist first
-(def ^:private kit-sheet kit/sheet)
+(def ^:private controls-sheet controls/sheet)
 
 ;; ── what every family's parts use ───────────────────────────────────
 

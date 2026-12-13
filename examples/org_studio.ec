@@ -1,6 +1,6 @@
 ;; examples/org_studio.ec — Minimal Portable Org-Mode Editor with Live Preview.
 ;;
-;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`ui.parts` /
+;; Written ONCE in pure Enchant Hiccup + Loom Parts & Motifs (`ui.components` /
 ;; `ui.patterns`), freely movable across:
 ;;   ./bin/ec run examples/org_studio.ec -- --target gui --repl-port 7888
 ;;   ./bin/ec run examples/org_studio.ec -- --target tui --repl-port 7888
@@ -23,7 +23,7 @@
             [live.edit.model :as model]
             [ec.display.session      :as live]
             [ui.patterns    :as motifs]
-            [ui.parts     :as p]
+            [ui.components     :as p]
             [ec.display.portable  :as portable]))
 
 ;; ── Sample Org-Mode Documents ───────────────────────────────────────────────

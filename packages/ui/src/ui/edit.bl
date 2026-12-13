@@ -53,8 +53,8 @@
 
 (ns ui.edit
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]))
+            [ui.core :as part]
+            [ui.controls :as controls]))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 1. RUNS
@@ -160,7 +160,7 @@
 
 ;; a namespace loads when one of its vars is first used: the kit's kinds
 ;; (:popup, :option) must be declared before these derive from them
-(def ^:private kit-kinds kit/sheet)
+(def ^:private control-kinds controls/sheet)
 
 (look/deflook :editable "A value, read and edited in the same place." :region true
   {:css "position:relative;display:block;min-width:0;max-width:100%"})
@@ -302,7 +302,7 @@
                 atoms [{:sigil "@" :label "Person" :lead :person :options people}
                        {:sigil "#" :label "Task" :options tasks}
                        {:sigil "^" :label "Day" :lead :day :options days}]]
-            (kit/facts {:cols 1}
+            (controls/facts {:cols 1}
               [["Title" (editable {:id "ed-try-title" :label "Title" :as :line :max 60
                                    :value (get locals :try/ed-title "Prove every paint at 4.5:1")
                                    :on-save [:assign :try/ed-title [:from :value]]})]

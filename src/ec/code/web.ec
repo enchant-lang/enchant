@@ -23,7 +23,7 @@
                :seed-datoms [[:add :book :catalog catalog]]
                :view screen :on-event handle
                :client-files ["src/ec/code/experiment.ec" "src/ec/code/change.ec" "src/ec/code/selection.ec"
-                              "src/ec/code/flow.ec" "src/ec/code/rehearsal.ec" "packages/ui/src/ui/parts/notebook.ec" "packages/ui/src/ui/patterns/notebook.ec" "packages/ui/src/ui/patterns/workspace.ec" "src/ec/code/desk.ec"]})]
+                              "src/ec/code/flow.ec" "src/ec/code/rehearsal.ec" "packages/ui/src/ui/components/notebook.ec" "packages/ui/src/ui/patterns/notebook.ec" "packages/ui/src/ui/patterns/workspace.ec" "src/ec/code/desk.ec"]})]
     (println (:url server))
     (loop [] (ec.runtime.process/sleep 500) (recur))))
 

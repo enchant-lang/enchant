@@ -1,6 +1,6 @@
 (ns studio.app
   (:require [clojure.string :as str] [ec.display.portable :as portable] [ec.display.session :as live] [ec.display.keyboard :as km]
-            [ui.parts :as p] [ui.patterns :as m] [studio.document :as d]
+            [ui.components :as p] [ui.patterns :as m] [studio.document :as d]
             [ec.code.history :as hist] [ec.code.notebook :as book] [ec.code.editor :as ed]
             [ec.code.view :as screen] [ec.code.syntax :as sx] [ec.code.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
             [dossier.attrs :as attrs]))

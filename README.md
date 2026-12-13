@@ -45,7 +45,7 @@ the optional `nix.native` codec for editing Nix source.
 | Work with bytes, stores or incremental views | `ec.data` |
 | Coordinate actors and clusters | `ec.concurrent` |
 | Combine components into interactions such as command palettes | `ui.patterns` |
-| Compose buttons, forms and shared components | `ui.controls`, `ui.kit`, `ui.form` |
+| Compose buttons, forms and shared components | `ui.controls`, `ui.components`, `ui.form` |
 | Run desktop, terminal or web interfaces | `ec.display` |
 | Analyze, edit and migrate source | `ec.code` |
 | Test, benchmark or debug | `ec.dev` |
@@ -76,7 +76,9 @@ Smell preserves local aliases when migrating component and display imports.
 
 | Previous import | Current import |
 | --- | --- |
-| `loom.kit`, `loom.parts`, `loom.ui` | `ui.kit`, `ui.parts`, `ui.controls` |
+| `loom.part`, `ui.part` | `ui.core` |
+| `loom.parts`, `ui.parts` | `ui.components` |
+| `loom.ui`, `loom.kit`, `ui.kit` | `ui.controls` |
 | `loom.motif.*`, `ui.motif.*` | `ui.patterns.*` |
 | `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ec.display`, `ec.display.session`, `ec.display.desktop` |
 | `onnx` | `ec.compute.onnx` |

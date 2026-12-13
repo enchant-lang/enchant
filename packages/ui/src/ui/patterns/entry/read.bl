@@ -8,7 +8,7 @@
 ; then, and what is created is what that reading says.
 ;
 ; Drawing takes a `part` function — (part kind opts? & children) → hiccup —
-; instead of calling ui.part: on the server it is ui.part/part, in the
+; instead of calling ui.core: on the server it is ui.core/part, in the
 ; page it is a resolver over the kinds table the region's model carries. One
 ; definition of the markup, two places it is made.
 
@@ -341,7 +341,7 @@
 
 (defn page-part
   "(part kind opts? & children) over a kinds table {\"token\" {\"tag\" \"span\" \"role\" …}}:
-   the markup ui.part/part makes, from the facts the server sent."
+   the markup ui.core/part makes, from the facts the server sent."
   [kinds]
   (fn [kind & args]
     (let [k (name kind)

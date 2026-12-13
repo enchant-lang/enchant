@@ -25,8 +25,8 @@
 
 (ns ui.patterns.time
   (:require [ui.look :as look]
-            [ui.part :as part]
-            [ui.kit :as kit]
+            [ui.core :as part]
+            [ui.controls :as controls]
             [ui.patterns :as motif]))
 
 (def ^:private motif-kinds motif/keyed)
@@ -127,15 +127,15 @@
                  (= k 0) "as it was seeded · read only"
                  :else (str (:by here) " · " (:when here) " · read only"))])
         (part/part :inline {:style "gap:var(--g-tight)"}
-          (kit/button (motif/keyed (merge {:weight :plain :size :sm :aria-label "One change back"}
+          (controls/styled-button (motif/keyed (merge {:weight :plain :size :sm :aria-label "One change back"}
                                           (if (and (some? to) (> k 0)) {:on-click (to (dec k))} {:facts {:disabled true} :aria-disabled "true"}))
                                    "[")
             "‹")
-          (kit/button (motif/keyed (merge {:weight :plain :size :sm :aria-label "One change on"}
+          (controls/styled-button (motif/keyed (merge {:weight :plain :size :sm :aria-label "One change on"}
                                           (if (and (some? to) past) {:on-click (to (inc k))} {:facts {:disabled true} :aria-disabled "true"}))
                                    "]")
             "›")
-          (kit/button (motif/keyed {:weight (if past :solid :soft) :tone (if past :accent :neutral) :size :sm
+          (controls/styled-button (motif/keyed {:weight (if past :solid :soft) :tone (if past :accent :neutral) :size :sm
                                     :on-click (:close opts)}
                                    "Escape")
             (if past "Back to now" "Close"))))
@@ -162,7 +162,7 @@
    :try (fn [locals]
           (part/part :group
             (part/part :inline {:style "gap:var(--g-related);flex-wrap:wrap"}
-              (kit/button {:weight :soft :on-click [:assign :try/toast (str (ec.runtime.system/unique-id (to-list [:positive])))]} "Finish a task")
+              (controls/styled-button {:weight :soft :on-click [:assign :try/toast (str (ec.runtime.system/unique-id (to-list [:positive])))]} "Finish a task")
               (part/part :hint (str (get locals :try/undone "") )))
             (if (some? (get locals :try/toast))
               (part/part :toast-stack {:aria-label "Messages"}
@@ -174,7 +174,7 @@
                      :style (str "--ttl:" (quot (get opts :ttl 6000) 1000) "s") :aria-live "polite"}
     (part/part :hint {:style "color:inherit"} (:says opts))
     (if (and (some? (:action opts)) (some? (nth (:action opts) 1)))
-      (kit/button {:size :sm :weight :plain :tone :accent :on-click (nth (:action opts) 1)} (nth (:action opts) 0))
+      (controls/styled-button {:size :sm :weight :plain :tone :accent :on-click (nth (:action opts) 1)} (nth (:action opts) 0))
       nil)))
 
 ;; ── history ─────────────────────────────────────────────────────────
@@ -246,7 +246,7 @@
                    [:span {:data-says ""} (:says e)]
                    (part/part :hint {:as :span} (if (:undone e) (str (:when e) " · undone") (:when e)))
                    (if (or (:undone e) (nil? (:undo e))) nil
-                     (kit/button {:size :sm :weight :plain :aria-label (str "Undo: " (:says e)) :on-click (:undo e)} "Undo"))))
+                     (controls/styled-button {:size :sm :weight :plain :aria-label (str "Undo: " (:says e)) :on-click (:undo e)} "Undo"))))
                es))))))
 
 ;; ── before and after ────────────────────────────────────────────────
@@ -346,16 +346,16 @@
     (part/part :inbox-what
       (part/part :inbox-line
         (part/part :inbox-title (if (some? (:open it)) {:on-click (:open it)} {}) (:title it))
-        (if (:mentions it) (kit/badge {:tone :accent} "@ you") nil))
+        (if (:mentions it) (controls/styled-badge {:tone :accent} "@ you") nil))
       (part/part :inbox-says
         (join " · " (:says it))
         (if (> (get it :more 0) 0) (str " · " (:more it) " more") ""))
       (part/part :hint {:as :span} (join " · " (filter some? [(:by it) (:when it)]))))
     (part/part :inline {:data-row-actions "" :style "gap:var(--g-tight)"}
-      (kit/button {:size :sm :weight :soft :data-inbox-done "" :aria-label (str "Done: " (:title it)) :on-click (:done it)
+      (controls/styled-button {:size :sm :weight :soft :data-inbox-done "" :aria-label (str "Done: " (:title it)) :on-click (:done it)
                    :title "E"} "Done")
       (if (some? (:later it))
-        (kit/button {:size :sm :weight :plain :data-inbox-later "" :aria-label (str "Later: " (:title it)) :on-click (:later it)
+        (controls/styled-button {:size :sm :weight :plain :data-inbox-later "" :aria-label (str "Later: " (:title it)) :on-click (:later it)
                      :title "S"} "Later")
         nil))))
 
@@ -387,10 +387,10 @@
       (part/part :inbox-head
         [:h3 {:data-head ""} lbl (if (empty? items) "" (part/part :count {:style "margin-left:var(--g-tight)"} (str (count items))))]
         (if (and (seq items) (some? (:all opts)))
-          (kit/button {:size :sm :weight :plain :on-click (:all opts)} "Mark all read")
+          (controls/styled-button {:size :sm :weight :plain :on-click (:all opts)} "Mark all read")
           nil))
       (if (empty? items)
-        (kit/empty-state {:title "You are up to date" :body (get opts :empty "What others change appears here until you have seen it.")
+        (controls/empty-state {:title "You are up to date" :body (get opts :empty "What others change appears here until you have seen it.")
                           :action (:empty-action opts)})
         (part/part :inbox-list (map inbox-row items))))))
 
@@ -441,7 +441,7 @@
           (let [now (ec.core.time/system-time :millisecond)
                 given (ec.data.convert/parse-integer (str (get locals :try/given "90")))]
             (part/part :group
-              (kit/choice {:label "Due in" :value (str given)
+              (controls/choice {:label "Due in" :value (str given)
                            :options [["90" "90 s"] ["30" "30 s"] ["8" "8 s"] ["-60" "a minute ago"]]
                            :on-pick (fn [v] [:assign :try/given v])})
               (deadline {:label "Respond by" :from (- now 30000) :due (+ now (* 1000 given)) :now now}))))}

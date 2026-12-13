@@ -1,5 +1,5 @@
 (ns ui.patterns.review
-  (:require [ui.look :as look] [ui.parts :as p]))
+  (:require [ui.look :as look] [ui.components :as p]))
 
 ;; A record, its numerical evidence and a selectable journal. The flow and
 ;; paints belong to UI so each surface gets the same hierarchy.
