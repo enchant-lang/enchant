@@ -2,6 +2,11 @@
   (:require [clojure.string :as str]
             [bl.json :as json]
             [ec.api :as api]
+            [connector.relationships :as rel] [connector.connected :as connected]
+            [connector.google.fake-drive :as fake] [connector.google.gdrive :as drive]
+            [connector.keep :as keep]
+            [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
+            [datom.store-durable :as durable]
             [ec.api.policy :as routes]
             [ec.api.station :as station]
             [ec.api.broker :as broker]))
@@ -65,10 +70,34 @@
 (def E-ACUTE "é")
 (def BIN (ec.data.bytes/from-iolist (vec (range 256))))
 
+(def remote (fake/make))
+(def calendar-calls (atom 0))
+(def calls (atom []))
+(def linked (atom "c1"))
+
 (defn- upstream-conn [fd]
   (let [{:keys [head body]} (up-read fd)
         path (second (str/split (first (str/split head #"\r\n")) #" "))]
     (cond
+      (or (str/starts-with? path "/drive/v3/") (= path "/calendar/v3/freeBusy"))
+      (let [resp (if (= path "/calendar/v3/freeBusy")
+                   (do (swap! calendar-calls inc)
+                       {:ok {"calendars" {"primary" {"busy" [{"start" "2026-01-01T09:00:00Z"
+                                                            "end" "2026-01-01T10:00:00Z"}]}}}})
+                   ((fake/get-fn remote) (str "https://www.googleapis.com" path)))
+            raw (json/encode (or (:ok resp) {}))]
+        (ec.unix/write fd (str "HTTP/1.1 " (or (get-in resp [:error :status]) 200)
+                               " Reply\r\ncontent-type: application/json\r\ncontent-length: "
+                               (ec.data.bytes/size raw) "\r\n\r\n" raw)))
+      (contains? #{"/opportunities/o1" "/contacts/c1" "/contacts/c2"} path)
+      (let [v (case path
+                "/opportunities/o1" {"opportunity" {"id" "o1" "locationId" "l1" "contactId" @linked}}
+                "/contacts/c1" {"contact" {"id" "c1" "locationId" "l1" "name" "Amal"}}
+                "/contacts/c2" {"contact" {"id" "c2" "locationId" "l1" "name" "Noor"}})
+            body (json/encode v)]
+        (swap! calls conj path)
+        (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+                               (ec.data.bytes/size body) "\r\n\r\n" body)))
       (or (= path "/fake-key/v1/echo") (str/starts-with? path "/v1/echo"))
       (let [j (json/encode {"selector" (header head "x-station-key-ref")
                             "key_ok" (= SECRET (header head "x-api-key"))
@@ -116,7 +145,7 @@
 (defn policy [extra-routes]
   {:listen {:unix SOCK :tcp TCP :audit (str DIR "/audit.jsonl")}
    :users {own-uid {:name "tester" :routes #{"fake" "strict" "fake2"}}}
-   :routes (merge {"fake" {:upstream (str "http://127.0.0.1:" UP) :paths ["/v1/"] :pool ["fake-key"]
+   :routes (merge {"fake" {:upstream (str "http://127.0.0.1:" UP) :paths ["/v1/" "/opportunities/" "/contacts/" "/drive/v3/" "/calendar/v3/freeBusy"] :pool ["fake-key"]
                            :dlp :redact :auth {:header "x-api-key"}
                            :headers {"anthropic-beta" "oauth-2025-04-20"}}
                    "strict" {:upstream (str "http://127.0.0.1:" UP) :operations {"POST" ["/v1/echo"]}
@@ -138,6 +167,71 @@
 (ec.runtime.process/spawn (fn [] (broker/serve! POLICY)))
 (loop [i 0] (when (and (< i 100) (not (ec.io.fs/exists? SOCK))) (ec.runtime.process/sleep 50) (recur (inc i))))
 (ec.runtime.process/sleep 200)
+
+(let [dir (str DIR "/relationships")
+      db (durable/open dir)
+      conn (d/connect-with db obs/schema)
+      c (rel/open conn :fake "l1" 1 60000)
+      cold (rel/opportunity-contact! c "o1")]
+  (check "cold relationship reads both endpoints" (= ["Amal" [false false]] [(:name cold) (:hits cold)]))
+  (durable/checkpoint! db)
+  (d/close! conn)
+  (let [db2 (durable/open dir) conn2 (d/connect-with db2)
+        c2 (rel/open conn2 :fake "l1" 1 60000)]
+    (try
+      (check "reopen joins cached facts without HTTP"
+             (and (= [true true] (:hits (rel/opportunity-contact! c2 "o1"))) (= 2 (count @calls))))
+      (let [args [(:context cold) "o1" (:at cold)]]
+        (check "pure computed relation from persisted observations"
+               (= [["o1" "c1"]] (relation/eval-relation (d/db conn2) :~connector/opportunity-contact args {})))
+        (check "expired edge absent" (nil? (rel/resolve-at (d/db conn2) (:context cold) "o1" (+ (:at cold) 60001))))
+        (check "new generation cannot read old edge"
+               (nil? (rel/resolve-at (d/db conn2) (assoc (:context cold) :grant-generation 2) "o1" (:at cold)))))
+      (rel/invalidate! c2 :contact "c1")
+      (check "incomplete observation invalidates edge"
+             (nil? (rel/resolve-at (d/db conn2) (:context cold) "o1" (connected/now))))
+      (check "contact edit refreshes only contact"
+             (= [true false] (:hits (rel/opportunity-contact! c2 "o1"))))
+      (reset! linked "c2")
+      (rel/invalidate! c2 :opportunity "o1")
+      (check "reassignment follows the new link"
+             (= "Noor" (:name (rel/opportunity-contact! c2 "o1"))))
+      (check "minimal requests" (= ["/opportunities/o1" "/contacts/c1" "/contacts/c1"
+                                     "/opportunities/o1" "/contacts/c2"] @calls))
+      (let [busy #(connected/calendar-busy! c2 "primary" "2026-01-01T00:00:00Z" "2026-01-02T00:00:00Z")]
+        (check "calendar projects and reuses complete intervals"
+               (and (= [["2026-01-01T09:00:00Z" "2026-01-01T10:00:00Z"]] (:busy (busy)))
+                    (:hit? (busy)) (= 1 @calendar-calls))))
+      (broker/disconnect! (broker/keys!) "fake-key")
+      (check "disconnect denies warm reads"
+             (try (rel/opportunity-contact! c2 "o1") false (catch e true)))
+      (broker/connect! (broker/keys!) "fake-key" SECRET)
+      (check "reconnecting the same token starts a new observation scope"
+             (= [false false] (:hits (rel/opportunity-contact! c2 "o1"))))
+      (check "ungranted route cannot acquire a cache partition"
+             (= :not-granted (:error (api/read-scope :nogrant "/contacts/c1"))))
+      (finally (d/close! conn2)))))
+
+(let [dir (str DIR "/drive")
+      feed (drive/feed "account")
+      get! (connected/google-get :fake)
+      sync! (fn [conn] (keep/step! {:conn conn :feed feed :get get!
+                                    :roots (fn [_] [[:gdrive "account" "folder"]])}))
+      store (durable/open dir)
+      conn (d/connect-with store (keep/full-schema))]
+  (fake/add! remote "folder" {:name "Folder" :parent "root" :folder? true})
+  (fake/add! remote "file" {:name "demo" :parent "folder" :content "body"})
+  (fake/add! remote "elsewhere" {:name "other" :parent "root" :content "other"})
+  (check "seed Drive via broker" (= :seeded (:ok (sync! conn))))
+  (durable/checkpoint! store)
+  (d/close! conn)
+  (let [c (d/connect-with (durable/open dir))]
+    (try
+      (fake/rename! remote "file" "updated")
+      (check "resume Drive cursor after reopen" (= :paged (:ok (sync! c))))
+      (check "projected tree excludes unrelated roots"
+             (= #{["updated"] ["Folder"]} (d/q '[:find ?n :where [?e :file/name ?n]] (d/db c))))
+      (finally (d/close! c)))))
 
 (defn http [method path & [opts]]
   (ec.http/request (merge {:method method :url (str "http://127.0.0.1:" TCP path) :timeout-ms 10000} opts)))
