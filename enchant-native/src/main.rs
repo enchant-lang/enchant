@@ -1378,8 +1378,15 @@ fn main() {
         return;
     }
 
+    // A shebang passes the script path as the command. Keep bare command and
+    // task names unambiguous, but allow extensionless paths such as ./hello.
+    let script = Path::new(cmd);
+    let implicit_script = !cmd.starts_with('-')
+        && (literate::is_source_file(script) || cmd.contains(std::path::is_separator))
+        && script.is_file();
+
     // Per-command `--help` / `-h` (respecting `--` passthrough!)
-    if cli::has_help_flag(raw_sub_args) {
+    if !implicit_script && cli::has_help_flag(raw_sub_args) {
         let j = global_json || cli::has_json_flag(raw_sub_args);
         let r = if j {
             cli::print_help_json(&cli_name, Some(cmd))
@@ -1411,7 +1418,7 @@ fn main() {
     }
 
     let sub_args = with_global_json(raw_sub_args, global_json);
-    let any_json = global_json || cli::has_json_flag(raw_sub_args);
+    let any_json = global_json || (!implicit_script && cli::has_json_flag(raw_sub_args));
     let mut is_usage_err = false;
     if matches!(cmd, "eval" | "repl" | "test" | "build" | "build-image" | "gate")
         || (cmd == "task" && raw_sub_args.first().is_some_and(|s| s != "list"))
@@ -1421,6 +1428,10 @@ fn main() {
     }
 
     let res = match cmd {
+        _ if implicit_script => {
+            source_tools::upgrade::preflight(Some(script), global_json);
+            cmd_run_source(script, &extra_paths, &extra_aliases, core_override.as_deref(), raw_sub_args.to_vec())
+        }
         "run" => {
             let mut script_paths = extra_paths.clone();
             let mut img_opt: Option<PathBuf> = None;
