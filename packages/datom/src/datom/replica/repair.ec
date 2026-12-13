@@ -1,0 +1,105 @@
+(ns datom.replica.repair
+  "Bounded pull rounds. A trusted membership resolver supplies authenticated
+   peers for one policy scope and epoch. Never accept caller-supplied endpoints."
+  (:require [datom :as d] [datom.replica.attributes :as a] [datom.conn :as conn]
+            [datom.store :as store] [ec.runtime.cluster :as wire]))
+
+(def schema
+  (into a/schema
+    [{:db/ident :sync/source :db/valueType :db.type/string :db/unique :db.unique/identity}
+     {:db/ident :sync/through :db/valueType :db.type/long}
+     {:db/ident :sync/chain :db/valueType :db.type/string}]))
+
+(defn- size [frame] (ec.data.bytes/size frame))
+(defn- endpoint [p name epoch]
+  (a/check (and (a/label? name) (int? epoch) (pos? epoch)) :invalid-member)
+  (a/digest [(:version p) name epoch]))
+(defn- cursor [db p key]
+  (let [row (d/entity db [:sync/source key])]
+    [(get row :sync/through 0) (get row :sync/chain (:version p))]))
+
+(defn serve
+  "Return a private request handler. The host checks identity and epoch
+   on each exchange. Snapshot and wire encoding happen outside network IO."
+  [c p name epoch]
+  (let [key (endpoint p name epoch)]
+    (fn [[peer i hash limit budget]]
+      (a/check (and (= key peer) (int? i) (<= 0 i 100000000)
+                    (int? limit) (<= 1 limit 64)
+                    (int? budget) (<= 512 budget 1048576)) :bad-request)
+      (let [db (a/snapshot! c p) high (:high (a/head db p))
+            at (fn [n] (if (zero? n) (:version p) (:sync/prefix (a/entry db p n))))]
+        (a/check (and (<= i high) (= hash (at i))) :diverged)
+        (loop [n i edits [] last-frame nil]
+          (let [frame (wire/encode-wire [key i hash high edits (at n)])]
+            (cond
+              (> (size frame) budget) (do (a/check (and last-frame (> n (inc i))) :budget-too-small) last-frame)
+              (or (= n high) (= limit (count edits))) frame
+              :else (recur (inc n) (conj edits (:sync/edit (a/entry db p (inc n)))) frame))))))))
+
+(defn round!
+  "Fetch at most one bounded page. A failure before advancing the cursor
+   leaves any applied prefix safely replayable. Resolver returns a stable
+   endpoint for this identity until its authorization changes."
+  [target p resolve name epoch limit budget]
+  (let [key (endpoint p name epoch)
+        start (cursor (a/snapshot! target p) p key)
+        [i hash] start
+        fetch (resolve name epoch)]
+    (a/check (and (fn? fetch) (int? limit) (<= 1 limit 64)
+                  (int? budget) (<= 512 budget 1048576)) :unavailable)
+    (let [frame (fetch [key i hash limit budget])]
+      (a/check (and (string? frame) (<= (size frame) budget)) :oversize)
+      (let [[remote after from high edits through] (wire/decode-wire frame)]
+        (a/check (and (= key remote) (= start [after from]) (vector? edits)
+                      (int? high) (<= i high 100000000)
+                      (<= (count edits) limit) (<= (+ i (count edits)) high)
+                      (or (= high i) (seq edits))
+                      (= through (reduce (fn [h e] (a/digest [h (:id e)])) hash edits))) :bad-page)
+        (let [next (+ i (count edits))
+              deltas (mapv (fn [e]
+                             (a/check (= fetch (resolve name epoch)) :revoked)
+                             (:delta (a/accept! target p e))) edits)]
+          (a/check (= fetch (resolve name epoch)) :revoked)
+          (when (seq edits)
+            (conn/serialized! target
+              (fn []
+                (a/check (= start (cursor (d/db target) p key)) :cursor-changed)
+                (d/transact! target [{:db/id -1 :sync/source key :sync/through next :sync/chain through}])
+                (store/sync! (:store target)))))
+          {:through next :pending (- high next) :bytes (size frame) :changes deltas})))))
+
+(defn service
+  "A supervised turn per active peer. Caller owns the timer. A failed
+   endpoint backs off independently. Recreating this closure resumes
+   from durable cursors. A stable peer offset staggers retries across peers."
+  [target p discover resolve limit budget]
+  (let [retry (atom {})]
+    (fn [now]
+      (let [members (vec (take 65 (discover)))]
+        (a/check (and (int? now) (<= 0 now) (<= (count members) 64)
+                      (= (count members) (count (distinct members)))) :invalid-membership)
+        (swap! retry select-keys members)
+        (mapv (fn [[name epoch]]
+                (let [peer [name epoch] prior (get @retry peer)]
+                  (if (< now (get prior :at 0)) {:peer peer :status :waiting}
+                    (try
+                      (let [r (round! target p resolve name epoch limit budget)]
+                        (swap! retry dissoc peer)
+                        (assoc r :peer peer :status :ok))
+                      (catch e
+                        (let [delay (min 30000 (* 2 (get prior :delay 25)))
+                              at (+ now delay (mod (reduce + 0 (map int name)) 17))]
+                          (swap! retry assoc peer {:delay delay :at at})
+                          {:peer peer :status :retry :at at :reason (:kind (ex-data e))})))))) members)))))
+
+(defn run!
+  "Run in a dedicated supervised process. One turn in flight. stop? and
+   observe are trusted local callbacks. The transport owns IO deadlines."
+  [tick interval-ms stop? observe]
+  (a/check (and (int? interval-ms) (<= 1 interval-ms 60000)) :bad-period)
+  (loop []
+    (when-not (stop?)
+      (observe (tick (ec.lang.time/monotonic-time :millisecond)))
+      (ec.runtime.process/sleep interval-ms)
+      (recur))))

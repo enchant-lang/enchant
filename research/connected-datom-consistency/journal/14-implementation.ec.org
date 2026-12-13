@@ -33,3 +33,28 @@ new policy versions in separate scopes and replay validated inputs on
 a copy. Changing a policy in place fails. Retain the old scope until
 verification and rollback windows close. No automatic schema conversion
 or replica-wide uniqueness is implied.
+
+* 2. Supervised repair
+
+Run =ec run examples/datom-live/repair.ec=. Three stores accepted
+independent counter contributions while partitioned. Recreated workers
+resumed from durable cursors. Totals went from [1 2 3] to [6 6 6] and
+a subsequent round transferred no edits. The example uses in-process
+authenticated endpoint substitutes and the real cluster wire codec.
+
+Pull bounded pages from a synced append log in dependency order. Prefix
+hashes detect divergent history at the saved cursor. Incoming changes
+commit before advancing the cursor. Failure can repeat a prefix. Exact
+receipts make a retry safe. A tested one-edit reply took 885 bytes and
+an idle reply 417 bytes in the small probe. A 512-byte limit exposed a
+bug where the source sent an empty page with work pending. It now fails
+explicitly when one edit cannot fit. Tests also cover stale epochs,
+mid-exchange revocation and corrupt prefixes.
+
+The timer and membership resolver belong to the host. A restart loses
+only backoff. Use stable endpoint handles, authenticated bounded IO and
+rotate the membership epoch on replacement. Each round handles at most
+64 peers, 64 edits and 1 MiB per peer. Work is sequential. A slow peer
+can delay the next until its transport deadline. Keep history. This is
+exact ordered repair with per-source cursors. ConflictSync's compact
+set sketches remain an experiment for a different traffic distribution.
