@@ -6,7 +6,7 @@
             [connector.keep :as keep]
             [connector.observation :as obs] [datom :as d] [datom.query.relation :as relation]
             [datom.store-durable :as durable] [datom.store-ec :as ec-store]
-            [ec.io.api.availability :as availability] [ec.io.api.relationship :as relationship]
+            [ec.io.api.workspace :as workspace] [ec.io.api.availability :as availability] [ec.io.api.relationship :as relationship]
             [ec.io.api :as api] [ec.io.api.access :as access] [veritas :as v]
             [ec.io.api.policy :as routes]
             [enchant.broker.station :as station]
@@ -74,6 +74,8 @@
 (def remote (fake/make))
 (def calendar-state (atom :busy))
 (def preferred (atom "am"))
+(def mail-calls (atom 0))
+(def mail-labels (atom ["Label_A"]))
 (def calendar-calls (atom 0))
 (def calls (atom []))
 (def linked (atom "c1"))
@@ -82,6 +84,11 @@
   (let [{:keys [head body]} (up-read fd)
         path (second (str/split (first (str/split head #"\r\n")) #" "))]
     (cond
+      (str/starts-with? path "/gmail/v1/users/me/messages/m1?")
+      (let [raw (json/encode {"id" "m1" "labelIds" @mail-labels "headers" ["private-header"]})]
+        (swap! mail-calls inc)
+        (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+                               (ec.data.bytes/size raw) "\r\n\r\n" raw)))
       (or (str/starts-with? path "/drive/v3/") (= path "/calendar/v3/freeBusy"))
       (let [resp (if (= path "/calendar/v3/freeBusy")
                    (do (swap! calendar-calls inc)
@@ -152,10 +159,12 @@
 
 (defn policy [extra-routes]
   {:listen {:unix SOCK :tcp TCP :audit (str DIR "/audit.jsonl")}
-   :users {own-uid {:name "tester" :routes #{"fake" "strict" "fake2"}}}
+   :users {own-uid {:name "tester" :routes #{"fake" "strict" "fake2" "gmail" "google-drive"}}}
    :routes (merge {"fake" {:upstream (str "http://127.0.0.1:" UP) :paths ["/v1/" "/opportunities/" "/contacts/" "/drive/v3/" "/calendar/v3/freeBusy"] :pool ["fake-key"]
                            :dlp :redact :auth {:header "x-api-key"}
                            :headers {"anthropic-beta" "oauth-2025-04-20"}}
+                   "gmail" {:upstream (str "http://127.0.0.1:" UP) :paths ["/gmail/v1/"] :pool ["mail-key"]}
+                   "google-drive" {:upstream (str "http://127.0.0.1:" UP) :paths ["/drive/v3/"] :pool ["drive-key"]}
                    "strict" {:upstream (str "http://127.0.0.1:" UP) :operations {"POST" ["/v1/echo"]}
                              :pool ["fake-key"] :dlp :block :auth {:header "x-api-key"}}
                    "nogrant" {:upstream (str "http://127.0.0.1:" UP) :pool ["fake-key"]}}
@@ -179,6 +188,8 @@
   (check "pre-cutover grant signer preserved"
          (= (:seed keys) (ec.io.crypto/hmac-sha256 master "ec.api/grant-root/v1"))))
 (broker/connect! (broker/keys!) "fake-key" SECRET)
+(broker/connect! (broker/keys!) "mail-key" "test-mail-credential")
+(broker/connect! (broker/keys!) "drive-key" "test-drive-credential")
 (ec.runtime.process/spawn (fn [] (broker/serve! POLICY)))
 (loop [i 0] (when (and (< i 100) (not (ec.io.fs/exists? SOCK))) (ec.runtime.process/sleep 50) (recur (inc i))))
 (ec.runtime.process/sleep 200)
@@ -466,6 +477,49 @@
 (defn decision! [ledger host template id action]
   (let [p (access/prepare host (assoc template :resource id))]
     (access/apply! ledger p (:expected (access/view (d/db ledger) p)) :owner action)))
+
+(defn workspace-test! []
+  (let [ledger (access/open-ledger)
+        msg {:operation "message.preference" :account "inbox" :resource "m1"}
+        file {:operation "file.kind" :account "drive" :resource "file"}
+        mail-spec (workspace/message-label ["m1"] {"Label_A" "am" "Label_B" "pm"})
+        file-spec (workspace/file-kind ["file"])
+        cal (availability/operation windows)
+        bind (fn [service spec resource]
+               (access/bind-account! (connected/session ledger service "desk" 1 60000) spec resource))
+        h {:space "studio" :user "Sam" :mode :personal :app "desk"
+           :catalog {"message.preference" mail-spec "file.kind" file-spec "calendar.availability" cal}
+           :accounts {"inbox" (bind :gmail mail-spec "m1")
+                      "drive" (bind :google-drive file-spec "file")
+                      "work" (bind :fake cal "am")}}
+        q (relationship/plan h (dissoc msg :resource) ["m1"] right)]
+    (try
+      (doseq [request [msg file (assoc right :resource "am")]]
+        (decision! ledger h request (:resource request) :allow))
+      (let [p (access/prepare h file)
+            ticket (:expected (access/view (d/db ledger) p))]
+        (check "Drive file kind uses a separate metadata route"
+               (= :file (:ok (access/run-connected! ledger h file ticket))))
+        (check "Drive grant cannot call mail"
+               (= :path-not-allowed (:error (api/read-scope :google-drive "/gmail/v1/users/me/messages/m1")))))
+      (let [a (relationship/tick! ledger h q nil #{})
+            b (relationship/tick! ledger h q a #{})]
+        (check "mail labels choose a reviewed Calendar window without fetching a body"
+               (and (= {"m1" ["am" :busy]} (:rows a) (:rows b)) (= 1 @mail-calls)))
+        (check "changing a mail label mapping requires review"
+               (= :review (:status (access/view (d/db ledger)
+                             (access/prepare (assoc-in h [:catalog "message.preference"]
+                                               (workspace/message-label ["m1"] {"Label_A" "pm" "Label_B" "am"})) msg)))))
+        (reset! mail-labels ["Label_A" "Label_B"])
+        (let [n @calendar-calls]
+          (check "an ambiguous message cannot trigger downstream traffic"
+                 (and (:error (relationship/tick! ledger h q b #{msg})) (= n @calendar-calls))))
+        (check "unapproved metadata does not enter the observation ledger"
+               (not (str/includes? (pr-str (d/q '[:find ?v :where [?e :observation/payload ?v]]
+                                                (d/db ledger))) "private-header"))))
+      (finally (d/close! ledger)))))
+
+(workspace-test!)
 
 (defn relationship-test! []
   (let [dir (str DIR "/relationships")

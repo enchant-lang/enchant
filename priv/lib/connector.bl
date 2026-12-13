@@ -105,7 +105,7 @@
   [c url]
   (authed! c (fn [bearer] (http/get-json url bearer))))
 
-(defn walk
+(defn walk-via
   "Every page of a cursor walk, folded into one sequence of items.
 
    `items-key` and `next-key` are the service's own NAMES for the array and the
@@ -117,28 +117,29 @@
    `:limit` caps the ITEMS, not the pages: a caller asking for 10 wants 10, and
    stopping at a page boundary would hand back whatever the page happened to
    hold."
-  [c url params items-key next-key opts]
-  (loop [token nil items [] pages 0]
-    (let [limit (get opts :limit)
-          want (if (nil? limit) nil (- limit (count items)))]
-      (if (and (some? want) (<= want 0))
-        {:ok items}
-        (let [u (with-query url
-                  (concat (to-list params)
-                          (if (nil? token) [] [[next-key nil]]
-                              [["pageToken" token]])))
-              r (get! c u)]
-          (if (not (cred/good? r))
-            {:error (get r :error) :got (count items)}
-            (let [page (cred/ok r)
-                  got (to-list (get page items-key))
-                  more (get page next-key)
-                  all (into items (if (nil? want) got (vec (take want got))))]
-              (if (or (nil? more) (= 0 (count got)))
-                {:ok all}
-                (if (> pages 500)
-                  {:error :too-many-pages :got (count all)}
-                  (recur more all (inc pages)))))))))))
+  [fetch url params items-key next-key opts]
+  (loop [token nil items [] seen #{}]
+    (let [limit (:limit opts) want (when limit (- limit (count items)))]
+      (cond
+        (and want (<= want 0)) {:ok items}
+        (>= (count seen) (get opts :max-pages 500)) {:error :too-many-pages :got (count items)}
+        :else
+        (let [u (with-query url (concat params (when token [["pageToken" token]])))
+              r (fetch u) page (:ok r)
+              got (get page items-key []) more (get page next-key)]
+          (cond
+            (:error r) {:error (:error r) :got (count items)}
+            (or (not (map? page)) (get page "incompleteSearch") (not (sequential? got)))
+            {:error :incomplete-page :got (count items)}
+            (and (some? more) (or (not (string? more)) (empty? more) (contains? seen more)))
+            {:error :invalid-continuation :got (count items)}
+            :else
+            (let [all (into items (if want (take want got) got))]
+              (if (nil? more) {:ok all}
+                (recur more all (conj seen more))))))))))
+
+(defn walk [c url params items-key next-key opts]
+  (walk-via (fn [u] (get! c u)) url params items-key next-key opts))
 
 ;; ── have! · the promise a relation can answer ────────────────────────
 

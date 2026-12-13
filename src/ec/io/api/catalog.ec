@@ -38,6 +38,10 @@
                   :doc "Hugging Face Hub (access token)"}
    "google"      {:upstream "https://www.googleapis.com" :auth :oauth2
                   :doc "Google APIs (OAuth: `ec api login google`)"}
+   "google-drive" {:upstream "https://www.googleapis.com" :auth :oauth2
+                   :paths ["/drive/v3/"] :doc "Drive metadata (ec api login google-drive)"}
+   "gmail" {:upstream "https://gmail.googleapis.com" :auth :oauth2
+            :paths ["/gmail/v1/users/me/messages"] :doc "Mail metadata (ec api login gmail)"}
    "microsoft"   {:upstream "https://graph.microsoft.com" :auth :oauth2
                   :doc "Microsoft Graph (OAuth client)"}})
 

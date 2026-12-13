@@ -1,5 +1,5 @@
 (ns ^:native enchant.broker.settings
-  (:require [enchant.broker :as broker] [ec.io.api.calendar :as cal] [enchant.broker.station :as station]
+  (:require [enchant.broker :as broker] [ec.io.api.google :as google] [ec.io.api.catalog :as catalog] [enchant.broker.station :as station]
             [ui.render.portable :as ui] [clojure.string :as str]
             [ui.components :as p] [enchant.connections :as cx]))
 
@@ -10,8 +10,8 @@
     (vec (for [id (distinct (concat ["github" "openai" "google"] (sort (keys routes))))
                :let [r (get routes id)]
                :when (and (= [id] (:pool r)) (str/starts-with? (:upstream r) "https://")
-                          (if (= id "google")
-                            (and (= :oauth2 (:auth r)) (= "https://www.googleapis.com" (:upstream r)))
+                          (if (contains? google/profiles id)
+                            (and (= :oauth2 (:auth r)) (= (get-in catalog/builtin [id :upstream]) (:upstream r)))
                             (or (= :bearer (:auth r)) (:header (:auth r)))))]
            {:id id :url (:upstream r)
             :status (if (contains? connected id) "saved" "absent")
@@ -30,24 +30,27 @@
 
 (defn snapshot [work? id message]
   (let [rows (if work? (station-rows (station/connections) (broker/grants)) (device-rows (broker/keys!)))]
-    {:work? work? :registered (and (not work?) (boolean (cal/registered (broker/keys!)))) :rows rows :id (if (some #(= id (:id %)) rows) id (:id (first rows)))
+    {:work? work? :registered (and (not work?) (boolean (google/registered (broker/keys!)))) :rows rows :id (if (some #(= id (:id %)) rows) id (:id (first rows)))
      :message (if (and work? (nil? rows)) "Workstation vault unavailable. Check the service and its Settings upgrade." message)}))
 
 (defn selected [s] (first (filter #(= (:id s) (:id %)) (:rows s))))
 (defn calendar? [s] (= (:id s) (if (:work? s) "google-calendar" "google")))
 
+(defn- profile [s]
+  (get google/profiles (if (:work? s) (when (calendar? s) "google") (:id s))))
+
 (defn- prompt [options]
   (let [[value code] (ec.sys/cmd "zenity" options {})]
     (when (and (= code 0) (seq (str/trim value))) (str/trim value))))
 
-(defn- sign-in! [ks]
-  (if (or (cal/registered ks)
+(defn- sign-in! [ks service]
+  (if (or (google/registered ks)
           (when-let [file (prompt ["--file-selection" "--title=Choose Google desktop client JSON"])]
-            (cal/register! ks file)))
-    (case (cal/login! ks)
-      :saved "Calendar availability connected."
+            (google/register! ks file)))
+    (case (google/login! ks service)
+      :saved (str (get-in google/profiles [service :title]) " connected.")
       :browser-unavailable "Could not open your browser."
-      "Sign-in incomplete. Allow calendar availability and try again.")
+      "Sign-in incomplete. Review the requested scope and try again.")
     "Google needs a desktop client registration."))
 
 (defn save-key! [s row key]
@@ -60,8 +63,8 @@
       "No changes made."))
 
 (defn- save! [s row]
-  (if (calendar? s)
-    (if (:work? s) (station/sign-in! row) (sign-in! (broker/keys!)))
+  (if (profile s)
+    (if (:work? s) (station/sign-in! row) (sign-in! (broker/keys!) (:id s)))
     (save-key! s row (prompt ["--password" (str "--title=API key for " (:url row))]))))
 
 (defn- remove! [s row]
@@ -100,34 +103,34 @@
   (let [saved (not= "absent" (:status row)) action (:confirm s) removing (= action :remove)]
     (p/element :panel
       (p/element :spread
-        (p/element :title (if (calendar? s) "Google Calendar"
+        (p/element :title (if (profile s) (:title (profile s))
                             (get {"github" "GitHub" "openai" "OpenAI" "google" "Google · API key"} (:id s) (:id s))))
         (p/badge {:tone (if saved :success :neutral)} (if saved (:status row) "Not connected")))
       (p/element :meta (:url row))
       (p/element :prose
         (cond removing "Remove this credential? You may also need to revoke it with the provider."
-              (calendar? s) "Share busy times only. Sign in with Google in your browser."
+              (profile s) (str (:purpose (profile s)) ". Sign in with Google in your browser.")
               (and (:work? s) (= "paused" (:status row))) "Replacing this key will resume access."
               (:work? s) "Only your personal key changes. Team keys stay as they are."
               :else "Enter a key in the private password dialog. Apps use the broker."))
       (if action
         (p/element :cluster
           (p/button {:tone (if removing :danger :accent) :weight :solid :on-click [:vault :apply action]}
-                    (cond removing "Confirm removal" (and (calendar? s) (not (:work? s)) (not (:registered s))) "Choose desktop client JSON"
-                          (calendar? s) "Continue to Google" saved "Replace key" :else "Enter key"))
+                    (cond removing "Confirm removal" (and (profile s) (not (:work? s)) (not (:registered s))) "Choose desktop client JSON"
+                          (profile s) "Continue to Google" saved "Replace key" :else "Enter key"))
           (p/button {:on-click [:vault :ask nil]} "Cancel"))
         (p/element :cluster
           (p/button {:tone :accent :weight :solid :on-click [:vault :ask :save]}
-                    (if saved "Reconnect" (if (calendar? s) "Sign in with Google" "Add key")))
+                    (if saved "Reconnect" (if (profile s) "Sign in with Google" "Add key")))
           (when saved (p/button {:on-click [:vault :ask :remove]} "Disconnect")))))))
 
 (defn provider-row [s r]
-  (let [id (:id r) google? (calendar? (assoc s :id id))
+  (let [id (:id r) google? (profile (assoc s :id id))
         saved (not= "absent" (:status r))]
-    (cx/row (if google? "calendar" id)
-      (if google? "Google Calendar" (get {"github" "GitHub" "openai" "OpenAI" "google" "Google Gemini"} id id))
+    (cx/row (if (calendar? (assoc s :id id)) "calendar" id)
+      (if google? (:title google?) (get {"github" "GitHub" "openai" "OpenAI" "google" "Google Gemini"} id id))
       (cond (= "paused" (:status r)) "Paused" saved "Saved in vault"
-            google? "Calendar availability" :else (:url r))
+            google? (:purpose google?) :else (:url r))
       (and saved (not= "paused" (:status r)))
       (cond saved "Manage" google? "Sign in" :else "Add key")
       [:vault :select id])))

@@ -1,47 +1,11 @@
 (ns ^:native ec.io.api.calendar
-  (:require [bl.json :as json] [credential.store :as store]
-            [credential.flow :as flow] [enchant.broker :as broker]))
+  "Calendar compatibility entry points for the shared Google desktop flow."
+  (:require [ec.io.api.google :as google]))
 
-(def scope "https://www.googleapis.com/auth/calendar.freebusy")
-
-(defn desktop-client [document]
-  (let [app (get document "installed")
-        id (get app "client_id") secret (get app "client_secret")]
-    (when (and (string? id) (re-matches #"[A-Za-z0-9-]+\.apps\.googleusercontent\.com" id)
-               (string? secret) (re-matches #"[A-Za-z0-9_-]+" secret))
-      {:client-id id :client-secret secret})))
-
-(defn register! [ks path]
-  (try
-    (when-let [client (desktop-client (json/decode (str (ec.io.fs/read path))))]
-      (store/-put (broker/credential-store ks) :registration "google" client)
-      true)
-    (catch e false)))
-
-(defn registered [ks]
-  (store/-get (broker/credential-store ks) :registration "google"))
-
-(defn configuration [client]
-  (assoc client :redirect "http://127.0.0.1:0/callback" :scopes [scope]
-                :state (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 24) :lower)))
-
-(defn complete! [ks client result]
-  (let [grant (:ok result)]
-    (when (and (seq (:access grant)) (seq (:refresh grant))
-               (= #{scope} (set (:scopes grant))))
-      (broker/connect-oauth! ks "google"
-        (assoc (select-keys grant [:access :refresh :token-type :expires-at :scopes])
-               :origin "https://www.googleapis.com") client)
-      true)))
-
-(defn login! [ks]
-  (try
-    (if-let [client (registered ks)]
-      (let [cfg (configuration client) begun (flow/begin! cfg)
-            opened (try (= 0 (second (ec.sys/cmd "xdg-open" [(:url begun)] {})))
-                        (catch e false))]
-        (if opened
-          (if (complete! ks client (flow/finish! cfg begun)) :saved :incomplete)
-          (do (gen_tcp/close (:lsock begun)) :browser-unavailable)))
-      :unregistered)
-    (catch e :incomplete)))
+(def scope (get-in google/profiles ["google" :scope]))
+(def desktop-client google/desktop-client)
+(def register! google/register!)
+(def registered google/registered)
+(defn configuration [client] (google/configuration "google" client))
+(defn complete! [ks client result] (google/complete! ks "google" client result))
+(defn login! [ks] (google/login! ks "google"))

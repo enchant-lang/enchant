@@ -1,5 +1,5 @@
 (ns ec.api.feed-test
-  (:require [connector.keep :as k] [connector.google.gdrive :as g]
+  (:require [connector :as conn] [connector.keep :as k] [connector.google.gdrive :as g]
             [connector.google.fake-drive :as fake] [datom :as d] [datom.store-durable :as disk]))
 
 (let [remote (fake/make {:page-size 1})
@@ -39,3 +39,18 @@
                                       (fn [_ token] {:ok {:items [] :next token}}))))))
           (finally (d/close! (:conn b))))))
     (finally (ec.io.fs/rm-rf path))))
+
+(let [feed (g/feed "test") partial (fn [_] {:ok {"files" [] "incompleteSearch" true}})]
+  (assert (= :incomplete-listing (:error ((:children feed) partial [:gdrive "test" "root"] nil))))
+  (assert (= :incomplete-changes (:error ((:changes feed) partial "cursor"))))
+  (assert (= :invalid-cursor (:error ((:start-token feed) partial)))))
+
+(let [fetch (fn [url]
+              (case url
+                "https://example.test/messages" {:ok {"messages" [] "nextPageToken" "one"}}
+                "https://example.test/messages?pageToken=one"
+                {:ok {"messages" [1 2 3]}}))
+      walk (fn [get] (conn/walk-via get "https://example.test/messages" [] "messages" "nextPageToken" {:limit 2}))]
+  (assert (= {:ok [1 2]} (walk fetch)))
+  (assert (= :invalid-continuation (:error (walk (fn [_] {:ok {"nextPageToken" "one"}})))))
+  (assert (= :incomplete-page (:error (walk (fn [_] {:ok {"incompleteSearch" true}}))))))

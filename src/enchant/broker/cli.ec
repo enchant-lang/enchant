@@ -5,7 +5,7 @@
             [ec.io.api.identity :as identity]
             [ec.io.api.catalog :as catalog]
             [credential.flow :as flow]
-            [ec.io.api.calendar :as calendar]
+            [ec.io.api.google :as google]
             [enchant.broker.station :as station]
             [credential.env :as env]))
 
@@ -15,6 +15,8 @@
   ec api settings [--station]          manage connections on this device or Workstation
   ec api register google FILE          import a Google desktop client JSON into the vault
   ec api login google                  connect Calendar availability in your browser
+  ec api login google-drive            connect Drive metadata
+  ec api login gmail                   connect mail metadata
   ec api settings --demo [--managed]   try the offline permission flow with fictional accounts
   ec api serve --station                use personal Station connections and program grants
   ec api serve [--policy FILE]          run the broker; FILE (system mode) is a service-gateway policy.edn
@@ -193,14 +195,15 @@ From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, an
                    (cmd-services (broker/keys!)))
       "connect" (cmd-connect (broker/keys!) args)
       "register" (if (and (= 2 (count args)) (= "google" (first args))
-                          (calendar/register! (broker/keys!) (second args)))
+                          (google/register! (broker/keys!) (second args)))
                    (println "Google desktop client saved")
                    (die "Choose a Google desktop client JSON file."))
       "login" (cond
-                (not= "google" (first args)) (die "Only Google desktop sign-in is available.")
-                (flag args "--env" nil) (cmd-login (broker/keys!) args)
-                :else (case (calendar/login! (broker/keys!))
-                        :saved (println "Google Calendar connected")
+                (not (contains? google/profiles (first args))) (die "Choose google, google-drive or gmail.")
+                (flag args "--env" nil) (if (= "google" (first args)) (cmd-login (broker/keys!) args)
+                                         (die "Use the shared desktop registration for this profile."))
+                :else (case (google/login! (broker/keys!) (first args))
+                        :saved (println (get-in google/profiles [(first args) :title]) "connected")
                         :unregistered (die "Set up Google first with ec api register google FILE")
                         (die "Sign-in did not finish. Try again.")))
       "disconnect" (let [[n] (positional args)]

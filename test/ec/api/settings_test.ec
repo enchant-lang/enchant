@@ -1,6 +1,6 @@
 (ns ec.api.settings-test
   (:require [enchant.broker.settings :as settings] [enchant.broker.station :as station]
-            [enchant.broker :as broker] [ec.io.api.calendar :as cal] [bl.json :as json]
+            [enchant.broker :as broker] [ec.io.api.calendar :as cal] [ec.io.api.google :as google] [bl.json :as json]
             [connector :as connector] [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
 
 (def root (str "/tmp/enchant-settings-" (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 12) :lower)))
@@ -63,6 +63,19 @@
         (assert (not (:raw saved)))
         (assert (not (:id-token saved))))
       (assert (= "Bearer access-fixture" (get-in (broker/credential-for ks (route "google")) [:headers "authorization"])))))
+  (doseq [service ["google-drive" "gmail"]]
+    (let [client (cal/registered ks) cfg (google/configuration service client)
+          grant {:access "metadata-fixture" :refresh "metadata-refresh" :scopes (:scopes cfg)}
+          screen (fn [] (settings/snapshot false service nil))]
+      (assert (= service (:id (settings/selected (screen)))))
+      (assert (not (google/complete! ks service client {:ok (assoc grant :scopes [cal/scope])})))
+      (assert (google/complete! ks service client {:ok grant}))
+      (assert (= "saved" (:status (settings/selected (screen)))))
+      (assert (= "Bearer metadata-fixture"
+                 (get-in (broker/credential-for ks (route service)) [:headers "authorization"])))
+      (assert (settings/detail (assoc (screen) :detail true) (settings/selected (screen))))
+      (assert (= "absent" (:status (settings/selected (act (screen) :remove)))))
+      (assert (store/-get (broker/credential-store ks) :connection "google"))))
   ;; Resolve the Calendar OAuth fixture with the same signed program grant
   ;; that Settings displays. No provider request is needed for this check.
   (let [program "fixture-calendar"
