@@ -69,4 +69,8 @@
         (assert (try (shards/transact-sharded! c :bad [[i 77]]) false (catch e true))))
       (assert (= :committed (:status (shards/transact-sharded! c :ok [[0 42]]))))
       (assert (= [42.0] (read-back))))
+      (let [replayed (shards/transact-sharded! c :ok [[0 77]])]
+        (assert (= :uncertain (:status replayed)))
+        (assert (empty? (:applied replayed)))
+        (assert (= [42.0] (read-back))))
     (finally (cluster/stop-node! v) (shards/stop-cluster! c))))

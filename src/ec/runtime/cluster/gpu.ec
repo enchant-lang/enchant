@@ -183,11 +183,13 @@
                       sum-bi (reduce (fn [a w] (+ a (nth w 1))) 0.0 locals)
                       avg-sc (safe-div sum-sc (double n-shards))
                       avg-bi (safe-div sum-bi (double n-shards))
-                      _      (cl/transact-2pc!
+                      decision (cl/transact-2pc!
                                nodes (keyword (str "fed-round-" r))
                                [[:add :model/global :round r]
                                 [:add :model/global :scale avg-sc]
                                 [:add :model/global :bias  avg-bi]])]
+                  (when-not (= :committed (:status decision))
+                    (throw (ex-info "Unconfirmed training round" (select-keys decision [:tx-id :status]))))
                   (recur (+ r 1) avg-sc avg-bi))))
             snaps (cdbg/snapshot-cluster nodes)
             dag   (cdbg/stitch-causal-dag rec)

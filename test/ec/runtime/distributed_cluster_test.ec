@@ -64,3 +64,18 @@
       (cl/stop-node! coord)
       (cl/stop-node! r1)
       (cl/stop-node! r2))))
+
+(let [node (cl/start-node! :worker)
+      call (fn [msg] (:ok (cl/rpc! (:port node) msg)))
+      edits [[:add :acct :balance 7]]]
+  (try
+    (assert (= [:vote-yes :worker :t] (call [:prepare :t edits])))
+    (assert (= :uncertain (:status (cl/transact-2pc! [node] :t [[:add :acct :balance 99]]))))
+    (assert (= 1 (:prepared (cl/snapshot! node))))
+    (let [ack (call [:commit :t])
+          current (cl/snapshot! node)]
+      (assert (= :committed (first ack)))
+      (assert (= ack (call [:commit :t]) (call [:abort :t])))
+      (assert (= :uncertain (:status (cl/transact-2pc! [node] :t edits))))
+      (assert (= current (cl/snapshot! node))))
+    (finally (cl/stop-node! node))))

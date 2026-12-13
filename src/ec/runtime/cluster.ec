@@ -58,36 +58,43 @@
          port     (second (ec.io.net/port lsock))
          stop?    (atom false)
          store    (actor/start-server
-                    {:node-id node-id :image (img/new-image) :prepared {}}
+                    {:node-id node-id :image (img/new-image) :prepared {} :commits {}}
                     {:call (fn [req st]
                              (let [tag (first req)]
                                (cond
                                  (= tag :prepare)
-                                 (let [tx-id  (nth req 1)
-                                       datoms (nth req 2)
-                                       world  (img/as-of (:image st) (:next-tx (:image st)))
-                                       valid? (if (fn? val-fn) (val-fn datoms world) true)]
-                                   (if valid?
-                                     [[:vote-yes node-id tx-id]
-                                      (assoc-in st [:prepared tx-id] datoms)]
-                                     [[:vote-no node-id tx-id :invariant-rejected]
-                                      st]))
+                                 (let [tx-id (nth req 1) datoms (nth req 2)]
+                                   (cond
+                                     (contains? (:commits st) tx-id)
+                                     [[:already-committed node-id tx-id] st]
+                                     ;; A second coordinator must never replace a prepared
+                                     ;; payload or validate against an uncommitted world.
+                                     (seq (:prepared st)) [[:busy node-id tx-id] st]
+                                     (and (vector? datoms)
+                                          (or (not (fn? val-fn))
+                                              (val-fn datoms (img/as-of (:image st) (:next-tx (:image st))))))
+                                     [[:vote-yes node-id tx-id] (assoc-in st [:prepared tx-id] datoms)]
+                                     :else [[:vote-no node-id tx-id :invariant-rejected] st]))
 
                                  (= tag :commit)
-                                 (let [tx-id  (nth req 1)
-                                       datoms (get-in st [:prepared tx-id])]
-                                   (if datoms
-                                     (let [res (img/transact (:image st) datoms)]
-                                       [[:committed node-id (:tx-id res) tx-id]
-                                        (-> st
-                                            (assoc :image (:image res))
-                                            (assoc :prepared (dissoc (:prepared st) tx-id)))])
-                                     [[:unknown-transaction node-id tx-id] st]))
+                                 (let [tx-id (nth req 1)
+                                       datoms (get-in st [:prepared tx-id])
+                                       committed (get-in st [:commits tx-id])]
+                                   (cond
+                                     committed [committed st]
+                                     datoms
+                                     (let [res (img/transact (:image st) datoms)
+                                           ack [:committed node-id (:tx-id res) tx-id]]
+                                       [ack (-> st (assoc :image (:image res) :prepared {})
+                                                   (assoc-in [:commits tx-id] ack))])
+                                     :else [[:unknown-transaction node-id tx-id] st]))
 
                                  (= tag :abort)
                                  (let [tx-id (nth req 1)]
-                                   [[:aborted node-id tx-id]
-                                    (assoc st :prepared (dissoc (:prepared st) tx-id))])
+                                   (if-let [ack (get-in st [:commits tx-id])]
+                                     [ack st]
+                                     [[:aborted node-id tx-id]
+                                      (assoc st :prepared (dissoc (:prepared st) tx-id))]))
 
                                  (= tag :snapshot)
                                  [{:node-id  node-id
@@ -149,7 +156,7 @@
   "Coordinate live nodes. Missing commit acknowledgements leave the outcome
    uncertain. A caller must reconcile before publishing derived results."
   [nodes tx-id datoms]
-  (when-not (and (seq nodes) (= (count nodes) (count (set (map :id nodes)))))
+  (when-not (and (some? tx-id) (vector? datoms) (seq nodes) (= (count nodes) (count (set (map :id nodes)))))
     (throw (ex-info "Expected distinct participants" {})))
   (let [votes   (mapv (fn [n]
                         (let [r (rpc! (:host n) (:port n) [:prepare tx-id datoms] 2000)]
@@ -174,11 +181,21 @@
                              commits)
                    :committed :uncertain)
          :tx-id tx-id :votes votes :results commits})
-      (let [aborts (mapv (fn [n]
+      ;; Abort only our own reservations. A busy participant may belong
+      ;; to a different submission with the same transaction identifier.
+      (let [prepared (filterv (fn [[n v]]
+                                (= [:vote-yes (:id n) tx-id] (get-in v [:rpc :ok])))
+                              (mapv vector nodes votes))
+            aborts (mapv (fn [[n _]]
                            {:node (:id n)
-                            :rpc  (rpc! (:host n) (:port n) [:abort tx-id] 2000)})
-                         nodes)]
-        {:status :aborted :tx-id tx-id :votes votes :results aborts}))))
+                            :rpc (rpc! (:host n) (:port n) [:abort tx-id] 2000)}) prepared)
+            definite? (and (every? (fn [v]
+                                     (let [r (get-in v [:rpc :ok])]
+                                       (or (= r [:vote-yes (:node v) tx-id])
+                                           (= r [:vote-no (:node v) tx-id :invariant-rejected]))))
+                                   votes)
+                           (every? (fn [v] (= [:aborted (:node v) tx-id] (get-in v [:rpc :ok]))) aborts))]
+        {:status (if definite? :aborted :uncertain) :tx-id tx-id :votes votes :results aborts}))))
 
 (defn snapshot!
   "Fetch the live bitemporal world snapshot from `node` over TCP."
