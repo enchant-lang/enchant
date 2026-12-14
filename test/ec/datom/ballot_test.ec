@@ -63,7 +63,21 @@
                           (send request)))
               original (b/directory group [(first peers) delayed])]
           (attempt #(b/decide! original key nil first-choice))
-          (doseq [p pairs] (assert (= expected (b/latest! (via p) key nil))))))
+          (assert (= next-choice (b/decide! winner key expected next-choice)))
+          ;; A stale minority may still hold a conflicting first vote.
+          ;; Once revision two is chosen, do not run prepare or accept
+          ;; for revision one, even when a read sees that minority.
+          (doseq [p pairs]
+            (let [ops (atom [])
+                  counted (mapv #(wrapped % (fn [send req]
+                                             (when (= 1 (:revision req))
+                                               (swap! ops conj (:op req)))
+                                             (send req))) (subset peers p))
+                  directory (b/directory group counted)]
+              (assert (= {:head next-choice :entries [expected next-choice]}
+                         (b/history! directory key 0 2)))
+              (assert (= [:inspect :inspect] @ops))))
+          (doseq [p pairs] (assert (= next-choice (b/latest! (via p) key nil))))))
       ;; A promise made by one coordinator cannot be reused by another.
       (let [call (:call (first peers))
             request {:group (:id group) :voter "a" :stream "one" :revision 1 :number 5 :op :prepare}

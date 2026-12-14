@@ -171,6 +171,27 @@
           (a/check (= previous decided) :directory-regressed))
         decided))))
 
+(defn history!
+  "Sample a chosen head and read a bounded range of decisions through
+   it. Requires the contiguous successor rule enforced by decide!."
+  [directory stream after limit]
+  (a/check (and (int? after) (<= 0 after) (int? limit) (<= 1 limit 64)) :invalid-request)
+  (let [head (latest! directory stream nil)
+        high (get head :revision 0)
+        _ (a/check (<= after high) :directory-regressed)
+        last-i (+ after (min limit (- high after)))
+        read-slot (fn [i]
+                    (if (= i high)
+                      head
+                      ;; The successor proves this slot was chosen. Every
+                      ;; read majority intersects its accepting majority.
+                      ;; A higher accepted ballot preserves the same value.
+                      (let [answers (round! directory {:op :inspect :stream stream :revision i})
+                            state (highest (map :state answers))]
+                        (a/check (pos? (:accepted state)) :directory-regressed)
+                        (:value state))))]
+    {:head head :entries (mapv #(read-slot (+ after 1 %)) (range (- last-i after)))}))
+
 (defn decide!
   "Propose the single successor of a previously chosen decision."
   [directory stream expected state]

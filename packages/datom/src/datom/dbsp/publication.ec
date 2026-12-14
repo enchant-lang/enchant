@@ -39,20 +39,16 @@
   "Replay at most limit chosen rows through a sampled head. Every
    applied row survives restart. Retry from the local cursor."
   [directory plan out token limit]
-  (a/check (and (int? limit) (<= 1 limit 64)) :invalid-request)
-  (let [head (ballot/latest! directory (:stream plan) nil)
+  (let [tip (sub/mirror-cursor! out token plan)
+        {:keys [head entries]} (ballot/history! directory (:stream plan) (:position tip) limit)
         target (cursor directory plan head)
-        tip (sub/mirror-cursor! out token plan)
-        n (:position tip) high (:position target)
-        end (min high (+ n limit))]
-    (a/check (<= n high) :directory-regressed)
-    (when (= n high) (a/check (= tip target) :diverged))
-    (loop [c tip]
-      (if (= end (:position c))
-        {:cursor c :pending (- high end)}
-        (let [i (inc (:position c))
-              state (if (= i high) head (at! directory plan i))]
-          (recur (sub/accept-page! out token plan (:page state))))))))
+        end (reduce (fn [prior state]
+                      (let [next (cursor directory plan state)]
+                        (a/check (= (:position next) (inc (:position prior))) :directory-regressed)
+                        (sub/accept-page! out token plan (:page state))))
+                    tip entries)]
+    (when (= (:position end) (:position target)) (a/check (= end target) :diverged))
+    {:cursor end :pending (- (:position target) (:position end))}))
 
 (defn publish!
   "Propose the next private count output. On :not-caught-up or
