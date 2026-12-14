@@ -1,0 +1,49 @@
+#+title: 134. Move a team without reading every job
+#+date: 2026-12-14
+
+* What the planner can prove
+The [[file:133-entity-seeds.ec.org][entity repair]] can start at one person and still revisit every job
+they own. In =051a29dbe= [[file:../../../packages/datom/src/query/rollup.ec][reference rollups]] handle a precise case.
+One job determines one long amount and one owner. An owner determines
+at most one string or keyword label. A boolean exclusion may hide
+a job. The query groups by label and retains distinct jobs using
+=:with=. Every participating field opts into =:live/track true=.
+The planner checks distinct roles, attribute types, cardinality
+and query shape. Other joins retain ordinary binding maintenance.
+
+Maintain a count and a sum per owner, even without a label. Subtract
+the old contribution and add the new contribution for each edited job.
+Then subtract each affected owner's original subtotal at its old
+label and add its new subtotal at its new label. This includes a
+simultaneous move and amount change. The count distinguishes an
+absent group from a total of zero. The reader publishes the difference
+of final group rows. The [[file:../../../tests/ec/datom/rollup_test.ec][test]] compares report processing, gap
+repair, fresh build and ordinary Datalog after each transition.
+
+* Try it
+#+begin_src sh
+ec run examples/datom-live/rollup.ec
+ec test tests/ec/datom/rollup_test.ec
+#+end_src
+
+A capped local trial over 1,024 jobs built eight pages in 888 ms.
+After reopening, restoring the checkpoint across a rename took
+20.8 ms with zero job lookups. Changing the team and finishing one
+job took 12.1 ms after commit and examined two job snapshots.
+These are individual observations. Job and owner counters count
+snapshot evaluations, excluding physical index and metadata traffic.
+
+The 3,075 byte checkpoint includes the schema and one owner. It
+retains private IDs. It grows with owners and groups. It must stay
+within the existing small-checkpoint budget. Lost link coverage
+triggers a paged rebuild. A store with one owner per job does not
+get the same state reduction. A single entity with a long history
+can still require many physical reads.
+
+* Compatibility
+The new checkpoint encodes tagged rollup state in the factored
+state slot. A reader from =510c243aa= already rebuilds a generic
+query when a checkpoint has factors. The new reader rebuilds
+when it encounters full binding groups for a newly factored query
+or an unrecognized factor format. Retain the source and its history.
+A checkpoint alone cannot replace that source.
