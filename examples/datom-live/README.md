@@ -36,6 +36,7 @@ ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/partitioned-query.ec
+ec run examples/datom-live/query-crash.ec
 ec run examples/datom-live/query-handoff.ec
 ec run examples/datom-live/remember.ec
 ec run examples/datom-live/subscription.ec
@@ -86,6 +87,7 @@ ec run examples/datom-live/evidence.ec
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
 | [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback, a lost reply and withdrawal of every route. Recover the same request on two domains and hand reads to the replacement. |
 | [Partitioned query](partitioned-query.ec) | Two offices edit assignments and a calendar offline. Restart a query, repair in different orders and move a live dashboard through conflict and resolution. |
+| [Kill and restart a query](query-crash.ec) | Python 3 supervises two Enchant processes on Unix. Kill West before commit and after sync. East keeps writing. Replay both output logs and compare the edit sets after reopening. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Remember a read](remember.ec) | Reopen a reader on a different replica. Reject a stale answer and carry proof of the prior read to a compact copy. Reopen with both old replicas offline. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. Carry a calendar update from another writer across the next move without showing the previous count. |
