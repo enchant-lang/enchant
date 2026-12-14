@@ -15,7 +15,10 @@
 (def feed (sub/plan query "counts" ["busy" "free"]))
 
 
-(def group (ballot/group "publication" ["old" "new" "witness"]))
+(def members ["old" "new" "witness"])
+(def group (if (= "1" (ec.sys/env "DATOM_WINDOWED"))
+             (ballot/window-group "publication" members 1)
+             (ballot/group "publication" members)))
 (defn witness! []
   (let [c (open "witness" ballot/schema)
         [status listener] (ec.io.net/listen-unix (str root "voter.sock") :line)]

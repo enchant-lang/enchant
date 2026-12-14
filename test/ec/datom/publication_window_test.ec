@@ -48,7 +48,9 @@
                     (edit! i)
                     (pub/publish! dir feed out blue src view [] nil))
                   (assert (= [4 4 2] (mapv - (mapv keys-at stores) baseline)))
-                  (doseq [v stores] (disk/checkpoint! (:store v)))
+                  (doseq [v stores]
+                    (disk/checkpoint! (:store v))
+                    (disk/compact-ranges! (:store v)))
                   first-row))))]
       (with-voters!
         (fn [stores peers]

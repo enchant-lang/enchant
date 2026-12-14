@@ -17,7 +17,10 @@
 (defn now [] (ec.lang.time/monotonic-time :microsecond))
 (defn timed [f] (let [start (now) value (f)] [(- (now) start) value]))
 
-(let [members ["a" "b" "c"] group (ballot/group "cost" members)
+(let [members ["a" "b" "c"]
+      group (if (= "1" (ec.sys/env "DATOM_WINDOWED"))
+              (ballot/window-group "cost" members 6)
+              (ballot/group "cost" members))
       voters (mapv #(open % ballot/schema) members)
       peers (mapv ballot/local voters members)
       primary (ballot/directory group peers)
@@ -32,6 +35,7 @@
           three (log/handoff! copy "counts" 0 nil "replacement")
           append! #(sub/advance! local one feed src view [] nil)
           publish! #(pub/publish! primary feed out two src view [] nil)]
+      (println "Voter history" (get group :window "full"))
       (println "Microseconds per output. Columns are local append and majority publication.")
       (doseq [i (range 6)]
         (let [status (if (even? i) "free" "busy")
