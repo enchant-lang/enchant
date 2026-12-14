@@ -252,6 +252,42 @@
   [stream groups]
   {:kind :movable-counts :stream stream :groups groups :id (plan-id stream groups)})
 
+(defn layout
+  "Name a fixed range partitioning for both inputs. A new width creates
+   different streams. Only touched ranges need to be provisioned."
+  [scope width]
+  (a/check (and (a/label? scope) (int? width) (<= 1 width 65536)) :invalid-plan)
+  {:scope scope :width width})
+
+(defn range-start
+  "Return the first group of the range containing this integer join key."
+  [{:keys [scope width] :as ranges} k]
+  (a/check (= ranges (layout scope width)) :invalid-plan)
+  (a/check (and (int? k) (<= 0 k 2147483647)) :invalid-group)
+  (- k (mod k width)))
+
+(defn partition-plan
+  "Build one movable count plan, independently recoverable by join key."
+  [{:keys [scope width] :as ranges} k]
+  (let [start (range-start ranges k)]
+    (plan (a/digest ["count-range.v1" scope width start])
+          (vec (range start (min 2147483648 (+ start width)))))))
+
+(defn split-inputs
+  "Group signed triples from both inputs by range start. Each entry is
+   an independent proposal. No atomic write spans multiple ranges."
+  [ranges left right]
+  (a/check (and (vector? left) (vector? right) (<= (count left) 4096)
+                (<= (count right) 4096)) :batch-limit)
+  (let [route (fn [parts side rows]
+                (reduce (fn [acc row]
+                          (a/check (m/valid-row? row) :bad-row)
+                          (let [start (range-start ranges (first row))
+                                part (get acc start {:left [] :right []})]
+                            (assoc acc start (update part side conj row))))
+                        parts rows))]
+    (route (route {} :left left) :right right)))
+
 (defn- inspect! [out token {:keys [stream groups id] :as spec} replacement?]
   (a/check (= spec (plan stream groups)) :invalid-plan)
   (let [db (log/committed-db! out stream 0)

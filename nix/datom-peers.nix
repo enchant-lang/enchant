@@ -116,7 +116,7 @@ in pkgs.testers.runNixOSTest {
   };
   nodes.witness = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 ];
     environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
     virtualisation.memorySize = pkgs.lib.mkForce 1792;
   };
@@ -764,14 +764,35 @@ in pkgs.testers.runNixOSTest {
         assert "East remains fenced" in source.succeed("datom-fixture window-retry")
     with subtest("lose a count publisher permanently after a quorum vote before cache sync"):
         start_witness("chosen", 4064)
+        witness.wait_for_file(f"{root}/chosen-next-id", timeout=edit_timeout)
+        second = witness.succeed(f"cat {root}/chosen-next-id").strip()
+        assert len(second) == 64 and second.isalnum()
+        assert second != witness.succeed(f"cat {root}/chosen-id").strip()
+        witness.succeed(
+            f"systemd-run --unit=chosen-next $(which datom-relay) serve --ballots "
+            f"--stream {second} --host 0.0.0.0 --port 4066 --socket {root}/chosen-next-voter.sock "
+            f"--cert {root}/node.pem --key {root}/node.key --peer {root}/chosen-4065.pem"
+        )
+        witness.wait_for_open_port(4066)
+        follower.succeed(
+            f"systemd-run --unit=chosen-next $(which datom-relay) pull --ballots "
+            f"--stream {second} --host witness --port 4066 --socket {root}/chosen-next-peer.sock "
+            f"--cert {root}/node.pem --key {root}/node.key --peer {root}/chosen-witness.pem"
+        )
+        follower.wait_for_file(f"{root}/chosen-next-peer.sock", timeout=edit_timeout)
+        follower.succeed("systemd-run --unit=chosen-west --property=RemainAfterExit=yes $(which datom-fixture) chosen-west")
+        follower.wait_for_file(f"{root}/chosen-ready", timeout=edit_timeout)
         source.succeed("systemd-run --unit=chosen-east $(which datom-fixture) chosen-east")
         source.wait_for_file(f"{root}/chosen-cut", timeout=timedelta(seconds=45))
         source.succeed("systemctl is-active --quiet chosen-east")
         source.crash()
-        recovered = follower.succeed(
-            f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && datom-fixture chosen-west"
-        )
+        follower.succeed(f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && touch {root}/chosen-down")
+        follower.wait_until_succeeds("test $(systemctl show chosen-west --property=SubState --value) = exited", timeout=edit_timeout)
+        recovered = follower.succeed("journalctl -u chosen-west -o cat")
         print(recovered)
+        assert "Desk seven advanced while the first partition was offline" in recovered
+        assert "Verified both partitions" in recovered
+        follower.succeed("test $(systemctl show chosen-west --property=Result --value) = success")
         assert "West restored checkpoint 1 from voters" in recovered
         assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
     with subtest("resume the retired count window without its former host"):

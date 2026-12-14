@@ -143,6 +143,37 @@
                       (= revision (second batch))) :wrong-subscription)
         {:stream stream :plan id :position revision :receipt (a/digest batch)}))))
 
+(defn read-partitions!
+  "Return one private cut over requested keys. directory-for takes a
+   partition plan. read! takes that directory and plan and must return
+   a trusted count-worker follow! result. It may release the cache
+   before returning. Retry on :route-changed or catch up on :not-caught-up.
+   Check disclosure separately before releasing any counts."
+  [ranges requested directory-for read!]
+  (a/check (and (vector? requested) (<= 1 (count requested) 65536)
+                (= (count requested) (count (set requested)))) :invalid-groups)
+  (let [parts (group-by #(counts/range-start ranges %) requested)
+        collect (fn [{:keys [pins totals checks]} [start ks]]
+                  (let [plan (counts/partition-plan ranges start)
+                        dir (directory-for plan)
+                        view (read! dir plan)
+                        pin (:pin view) values (:totals view)]
+                    (a/check (zero? (:pending view)) :not-caught-up)
+                    (a/check (and (= (:id plan) (:plan pin)) (= (:stream plan) (:stream pin))
+                                  (= (:groups plan) (:groups view))
+                                  (vector? values) (= (count values) (count (:groups plan)))) :wrong-subscription)
+                    ;; Keep only requested cells and small verification data.
+                    {:pins (assoc pins start pin)
+                     :totals (into totals (map (fn [k] [k (nth values (- k start))])) ks)
+                     :checks (conj checks [dir (select-keys plan [:stream :id]) pin])}))
+        result (reduce collect {:pins {} :totals {} :checks []} parts)]
+    ;; All observations precede all checks. A stream cannot return to
+    ;; an earlier receipt, so successful intervals overlap at this boundary.
+    (doseq [[dir plan pin] (:checks result)]
+      (let [latest (ballot/latest! dir (:stream plan) nil)]
+        (a/check (= pin (batch-pin dir plan latest)) :route-changed)))
+    (select-keys result [:totals :pins])))
+
 (defn- checked-base [directory plan state]
   (let [width (:ballot/window directory)
         required (* width (quot (dec (:revision state)) width))

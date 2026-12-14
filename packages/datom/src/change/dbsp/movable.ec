@@ -16,14 +16,19 @@
   (let [v (+ w (get m k 0))]
     (if (zero? v) (dissoc m k) (assoc m k v))))
 
+(defn valid-row?
+  "Check one signed [join-key value weight] triple before dispatch."
+  [row]
+  (and (vector? row) (= 3 (count row)) (every? int? row)
+       (<= 0 (first row) 2147483647) (<= -1000000 (second row) 1000000)
+       (<= -1000000 (nth row 2) 1000000)))
+
 (defn- index [rows]
   (a/check (and (vector? rows) (<= (count rows) 4096)) :batch-limit)
   (reduce (fn [m r]
+            (a/check (valid-row? r) :bad-row)
             (let [[k v w] r]
-            (a/check (and (vector? r) (= 3 (count r)) (every? int? r)
-                          (<= 0 k 2147483647) (<= -1000000 v 1000000)
-                          (<= -1000000 w 1000000)) :bad-row)
-            (assoc m k (add (get m k {}) v w)))) {} rows))
+              (assoc m k (add (get m k {}) v w)))) {} rows))
 
 (defn- integrate [m ds]
   (let [r (reduce (fn [out [v w]] (add out v w)) m ds)]
