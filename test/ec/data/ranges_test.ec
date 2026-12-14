@@ -1,4 +1,5 @@
-(ns ec.data.ranges-test (:require [ec.data.durable :as d] [ec.data.store :as legacy]))
+(ns ec.data.ranges-test (:require [ec.data.durable :as d] [ec.data.store :as legacy]
+                                 [ec.data.ranges :as ranges]))
 
 (defn temp [] (str (ec.sys/tmp-dir) "/range-test-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (defn name-of [i] (str "key-" (+ 100000 i)))
@@ -113,4 +114,32 @@
         (try (ec.io.fd/write-at fd offset "!") (finally (ec.io.fd/close fd))))
       (doseq [probe [#(d/get h "a") #(d/verify-ranges! h) #(d/compact-ranges! h)]]
         (assert (try (probe) false (catch e (= :range-corruption (:reason (ex-data e)))))))
+      (finally (d/close h) (ec.io.fs/rm-rf dir)))))
+
+;; Touch every page so the incremental merge and the row-at-a-time
+;; compactor must produce identical page boundaries and encoded bytes.
+(defn page-data [h]
+  (let [snap (:snap @(:state h))]
+    (mapv (fn [i] (nth (first (ranges/rows snap i)) 3)) (range (:blocks snap)))))
+
+(doseq [layout [:ranges :paged-ranges]]
+  (let [dir (temp) h (d/open dir {:layout layout})
+        huge (apply str (repeat 64 value))
+        initial (into (sorted-map) (map (fn [i] [(name-of i) (if (= i 256) huge "v")])) (range 385))
+        expected (-> initial (dissoc (name-of 63) (name-of 383))
+                     (assoc "" "first" "a" "" (name-of 130) (subs huge 0 65000)
+                            (str (name-of 256) "a") "after" (name-of 384) "last"))]
+    (try
+      (d/commit! h (mapv (fn [[k v]] [:put k v]) initial))
+      (d/checkpoint! h)
+      (d/commit! h [[:put "" "first"] [:put "a" ""] [:delete (name-of 63)]
+                    [:put (name-of 130) (subs huge 0 65000)]
+                    [:put (str (name-of 256) "a") "after"]
+                    [:delete (name-of 383)] [:put (name-of 384) "last"]])
+      (d/checkpoint! h)
+      (assert (= (mapv vec expected) (d/range h nil nil)))
+      (assert (= (count expected) (:entries (d/verify-ranges! h))))
+      (let [merged (page-data h)]
+        (d/compact-ranges! h)
+        (assert (= merged (page-data h))))
       (finally (d/close h) (ec.io.fs/rm-rf dir)))))

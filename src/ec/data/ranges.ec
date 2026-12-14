@@ -153,6 +153,32 @@
             (recur (+ at n))))))
     (vswap! w update :blocks + (- to from))))
 
+(defn- span-end [rows i stop slots until]
+  ;; Both key and end offset increase within a decoded page.
+  (loop [lo i hi (min (count rows) (+ i slots))]
+    (if (= lo hi) lo
+      (let [mid (quot (+ lo hi) 2)
+            [key offset len] (nth rows mid)]
+        (if (and (<= (+ offset len) until)
+                 (or (nil? stop) (neg? (ec.data.bytes/compare key stop))))
+          (recur (inc mid) hi)
+          (recur lo mid))))))
+
+(defn- emit-span! [w old i stop]
+  ;; Copy complete encoded rows from this one CRC-checked page. Keep
+  ;; the same split points as emit!, including oversized singleton rows.
+  (let [[k offset _ data :as row] (nth old i)
+        start (- offset 8 (size k))
+        j (span-end old i stop (- 128 (:count-rows @w)) (+ start (- page-size (:bytes @w))))]
+    (if (= i j)
+      (do (emit! w k (value row)) (inc i))
+      (let [[_ at len] (nth old (dec j))
+            n (- (+ at len) start)]
+        (vswap! w (fn [s] (-> s (update :buf conj (part data start n))
+                              (assoc :start (or (:start s) k))
+                              (update :bytes + n) (update :count-rows + (- j i)))))
+        j))))
+
 (defn- merge-page! [w old delta stop tomb]
   (loop [i 0 cur delta]
     (let [row (when (< i (count old)) (nth old i))
@@ -161,7 +187,7 @@
           comparison (when (and row in?) (ec.data.bytes/compare (first row) k))]
       (cond
         (and row (or (not in?) (neg? comparison)))
-        (do (emit! w (first row) (value row)) (recur (inc i) cur))
+        (recur (emit-span! w old i (when in? k)) cur)
         in?
         (let [v (tree/cursor-val cur)]
           (when (not= v tomb) (emit! w k v))
