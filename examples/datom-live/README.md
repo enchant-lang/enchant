@@ -36,6 +36,7 @@ ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/two-offices.ec
+ec run examples/datom-live/lost-reply.ec
 DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/sustained.ec
 DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
@@ -110,6 +111,7 @@ ec run examples/datom-live/evidence.ec
 | [Kill and restart a query](query-crash.ec) | Python 3 supervises two Enchant processes on Unix. Kill West before commit and after sync. East keeps writing. Replay both output logs and compare the edit sets after reopening. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Two offices](two-offices.ec) | Change task owners in East and calendars in West. Watch private counts diverge, repair while compacting and resume after restart. Set `DATOM_ROUNDS=8` for eight exchanges. |
+| [Lost and stale replies](lost-reply.ec) | Deliver two edits over loopback TLS. Drop a reply, restart the sender, stall a writer, substitute an old receipt and kill the receiver. Requires Python 3, OpenSSL and Unix sockets. |
 | [Resume a lagging query](two-offices.ec) | Set `DATOM_BACKLOG=5` to stop both workers partway through different pages. After reopening, each finishes the requested version before applying newer edits. Use `32` for 64 total edits. |
 | [Edit during repair](sustained.ec) | Both offices write and retry with adaptive pulls of three to eight records. Check local counts, reopen halfway behind, drain and compare durable IDs. Compare with `DATOM_REPAIR=fixed` (three) or `DATOM_REPAIR=wide` (eight). Use `DATOM_ROUNDS=64` on the builder for 256 edits. |
 | [Measure writer waits](writer-time.ec) | Run `sustained.ec` with `DATOM_TIMINGS=1`. See first attempts and retries separately. Dispatch includes waiting and scheduling. Nested measurements overlap the phase totals. |

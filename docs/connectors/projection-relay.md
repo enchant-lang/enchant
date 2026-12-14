@@ -113,3 +113,34 @@ patch stops progress. Keep provider bodies in their authorized store and
 publish small projected values. If an existing stream has an oversized
 entry, reconcile and rebuild a new stream with a smaller projection.
 Never skip the offending position.
+
+## Deliver an outbox edit to a trusted replica
+
+The optional `--edits` mode grants write access to a private replicated
+attribute scope. Use a dedicated listener, port and pair of writer
+identities. Keep it separate from provider credentials, read-only
+followers and public API clients. Both ends must trust the peer to
+supply Enchant terms. The endpoint digest selects the destination.
+It cannot authenticate a caller.
+
+1. Select an attribute plan, destination name and positive epoch from
+   trusted membership. Compute `(exchange/edit-endpoint plan "west" 1)`
+   with `datom.replica.exchange` aliased as `exchange`.
+2. Run `(exchange/serve-edit! west plan "west" 1 listener)` once per
+   connection in a supervised loop on West. Use the private Unix
+   listener pattern above. Stop the old listener when retiring an epoch.
+3. Configure both relay processes as above with `--edits`, the digest
+   as `--stream`, and separate sockets. The `serve` role runs on West.
+   The `pull` role exposes the client socket at the sender.
+4. Use `(exchange/edit-client plan "west" 1 client-path)` for the
+   destination's `:write` callback. Configure reads separately. Keep
+   the routing client's membership, copy count and outbox intact.
+   A timeout or disconnected caller can leave a committed edit at West.
+   Retry the pending envelope, including the original predecessor.
+
+The protocol is `datom-edits/1`. An encoded request can occupy up to
+256 KiB and a receipt up to 512 bytes. A receipt must match the
+destination, epoch, plan and full edit digest. Each success counts
+for one configured domain. Choose domains that reflect independent
+storage failures. The [lost reply example](../../examples/datom-live/lost-reply.ec)
+uses two stores on one machine for a controlled rehearsal.

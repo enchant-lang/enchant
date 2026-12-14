@@ -1,7 +1,7 @@
 (ns datom.replica.exchange
   "Exchange private concurrent facts through the host's per-key relay.
    Run serving and pulling in separate supervised loops."
-  (:require [datom.replica.concurrent :as peer] [ec.runtime.cluster :as wire]
+  (:require [datom.replica.concurrent :as peer] [datom.replica.attributes :as a] [ec.runtime.cluster :as wire]
             [clojure.string :as str]))
 
 (defn- check [ok]
@@ -94,3 +94,57 @@
          (check (= :ok (ec.io.net/send sock query)))
          (receive-line sock (nth args 4) timeout-ms)
          (finally (ec.io.net/close sock)))))))
+
+(defn edit-endpoint
+  "Dedicated write destination for one private policy, peer and epoch.
+   Use a separate --edits relay and a trusted writer identity."
+  [p name epoch]
+  (check (and (a/valid-plan? p) (a/label? name) (int? epoch) (pos? epoch)))
+  (a/digest ["datom-edits/1" (:version p) name epoch]))
+
+(defn- edit-frame [key e]
+  (let [frame (str key "/!" (wire/encode-wire [key (:id e) (:nonce e) (:ops e) (:after e)]))]
+    (check (<= (ec.data.bytes/size frame) 262144))
+    frame))
+
+(defn- parse-edit [p key frame]
+  (let [prefix (str key "/!")]
+    (check (and (<= (ec.data.bytes/size frame) 262144) (str/starts-with? frame prefix)))
+    (let [args (wire/decode-wire (subs frame (count prefix)))]
+      (check (and (vector? args) (= 5 (count args)) (= key (first args))))
+      (let [[_ id nonce ops after] args
+            e (a/envelope p nonce ops after)]
+        (check (and (= id (:id e)) (= frame (edit-frame key e))))
+        e))))
+
+(defn- receipt [key id] (wire/encode-wire ["accepted" key id]))
+
+(defn serve-edit!
+  "Serve one submission from a trusted replica behind a pinned --edits
+   relay. Grant this listener only to writers for p. Loss of the reply
+   leaves the outcome uncertain even when the edit was accepted."
+  [c p name epoch listener]
+  (let [key (edit-endpoint p name epoch)
+        sock (unwrap (ec.io.net/accept listener))]
+    (try
+      (let [e (parse-edit p key (line sock 262144))
+            result (a/retry! c p e)]
+        (check (= (:id result) (:id e)))
+        (check (= :ok (ec.io.net/send sock (receipt key (:id result)))))
+        :sent)
+      (catch e :refused)
+      (finally (ec.io.net/close sock)))))
+
+(defn edit-client
+  "A routing node's :write function. Resolve the private relay socket
+   from trusted membership. Each attempt needs a fresh matching reply."
+  [p name epoch path]
+  (let [key (edit-endpoint p name epoch)]
+    (fn [e]
+      (let [query (edit-frame key (a/validate! p e))
+            sock (unwrap (ec.io.net/connect-unix path :line))]
+        (try
+          (check (= :ok (ec.io.net/send sock query)))
+          (check (= (receipt key (:id e)) (line sock 512)))
+          (:id e)
+          (finally (ec.io.net/close sock)))))))
