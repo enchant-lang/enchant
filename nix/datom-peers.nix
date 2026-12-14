@@ -107,7 +107,7 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 ];
   };
   nodes.witness = { ... }: {
     imports = [ node ];
@@ -626,15 +626,41 @@ in pkgs.testers.runNixOSTest {
 
         for machine, side in ((source, "east"), (follower, "west")):
             machine.succeed(f"mkdir -m700 {edit_dir} && sync && datom-fixture edit-seed {side}")
-        # The driver transports synthetic pages and holds both expected pins.
+        # Provision just the agreed pins. All private input batches must
+        # come from the source over the pinned projection relay.
         counts_dir = f"{root}/counts"
         source.succeed(f"mkdir -m700 {counts_dir} && datom-fixture seed-counts")
         count_pins = source.succeed(f"base64 -w0 {counts_dir}/pins")
-        count_pages = source.succeed(f"base64 -w0 {counts_dir}/pages")
-        follower.succeed(
-            f"mkdir -m700 {counts_dir} && echo {count_pages} | base64 -d > {counts_dir}/pages && "
-            "systemd-run --unit=counts-cut $(which datom-fixture) copy-counts"
-        )
+        count_route = source.succeed(f"cat {counts_dir}/route").strip()
+        assert len(count_route) == 64 and set(count_route) <= set("0123456789abcdef")
+
+        def count_link(recovering: bool) -> None:
+            for machine in (source, follower):
+                machine.succeed(
+                    f"mkdir -p -m700 {counts_dir} && rm -f {counts_dir}/*.sock && "
+                    f"echo {count_pins} | base64 -d > {counts_dir}/pins"
+                )
+            count_options = (
+                f"--stream {count_route} --port 4060 --cert {root}/node.pem "
+                f"--key {root}/node.key --peer {root}/allowed.pem"
+            )
+            follower.succeed(
+                f"systemd-run --unit=count-input $(which datom-relay) pull {count_options} "
+                f"--host source --socket {counts_dir}/pull.sock"
+            )
+            follower.wait_for_file(f"{counts_dir}/pull.sock", timeout=edit_timeout)
+            if recovering:
+                assert "Retained batch 10" in follower.succeed("datom-fixture offline-counts")
+            source.succeed("systemd-run --unit=count-source $(which datom-fixture) serve-counts")
+            source.wait_for_file(f"{counts_dir}/source.sock", timeout=edit_timeout)
+            source.succeed(
+                f"systemd-run --unit=count-output $(which datom-relay) serve {count_options} "
+                f"--host 0.0.0.0 --socket {counts_dir}/source.sock"
+            )
+            source.wait_for_open_port(4060)
+
+        count_link(False)
+        follower.succeed("systemd-run --unit=counts-cut $(which datom-fixture) copy-counts")
         follower.wait_for_file(f"{counts_dir}/synced", timeout=edit_timeout)
         follower.succeed("systemd-run --unit=group-cut $(which datom-fixture) group-cut")
         follower.wait_for_file(f"{root}/group/receipts", timeout=edit_timeout)
@@ -661,12 +687,9 @@ in pkgs.testers.runNixOSTest {
         recovered_west = edit_logs(follower)
         recovered_east = edit_logs(source)
         assert west_logs == recovered_west and east_logs == recovered_east
-        with subtest("restore both count replicas after sync before acknowledgement"):
-            source.succeed(f"echo {count_pins} | base64 -d > {counts_dir}/pins && datom-fixture tail-counts")
-            count_tail = source.succeed(f"base64 -w0 {counts_dir}/tail")
-            recovered_counts = follower.succeed(
-                f"echo {count_tail} | base64 -d > {counts_dir}/tail && datom-fixture recover-counts"
-            )
+        with subtest("resume count replication over pinned TLS after both guests lose power"):
+            count_link(True)
+            recovered_counts = follower.succeed("datom-fixture recover-counts")
             print(recovered_counts)
             assert "caught up to 12 tasks and 12 matches" in recovered_counts
         with subtest("recover concurrent receipts in commit order and rebuild the availability join"):

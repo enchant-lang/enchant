@@ -27,11 +27,13 @@
 (defn- cursor [plan view]
   (assoc (select-keys (:join view) [:stream :position :receipt]) :plan plan))
 
+(defn- pin-at [db stream plan n]
+  {:stream stream :plan plan :position n
+   :receipt (if (zero? n) (:receipt (m/start stream 1))
+              (:receipt (second (row db stream plan n))))})
+
 (defn- verify-pin [db stream plan pin]
-  (let [n (:position pin)
-        hash (if (zero? n) (:receipt (m/start stream 1))
-               (:receipt (second (row db stream plan n))))]
-    (a/check (= pin {:stream stream :plan plan :position n :receipt hash}) :wrong-history)))
+  (a/check (= pin (pin-at db stream plan (:position pin))) :wrong-history))
 
 (defn- restore [db stream plan groups workers]
   (let [n (log/position db stream) base (- n (mod n interval))
@@ -49,43 +51,74 @@
       (if (> i n) view
         (recur (m/advance-counts view (first (row db stream plan i)) :cpu) (inc i))))))
 
+(defn- record [plan batch view]
+  (let [{:keys [stream position receipt]} (:join view)]
+    [{:stream stream :position position :id (str position) :command command
+      :input {:plan plan :batch batch}}
+     (cond-> {:receipt receipt}
+       (zero? (mod position interval)) (assoc :snapshot (m/freeze view)))]))
+
 (defn- persist! [conn token plan before batch target]
   (let [view (m/advance-counts before batch target)
-        {:keys [stream position receipt]} (:join view)
-        entry {:stream stream :position position :id (str position) :command command
-               :input {:plan plan :batch batch}}
-        result (cond-> {:receipt receipt}
-                 (zero? (mod position interval)) (assoc :snapshot (m/freeze view)))
+        [entry result] (record plan batch view)
         ;; Compute, verify and encode before entering the writer turn.
-        ;; A lost sync reply leaves the cache unchanged. log/apply! checks
-        ;; the local fence on both fresh applications and exact retries.
         answer (log/apply! conn entry
                  (fn [db _ _]
-                   (verify-pin db stream plan (cursor plan before))
+                   (verify-pin db (:stream token) plan (cursor plan before))
                    {:tx [] :result result}) token)]
-    (a/check (= receipt (get-in answer [:result :receipt])) :wrong-history)
+    (a/check (= (:receipt result) (get-in answer [:result :receipt])) :wrong-history)
     view))
+
+(defn- install-page! [conn token plan before page target]
+  (let [{:keys [after through batches]} page
+        stream (:stream token)]
+    (a/check (and (= after (cursor plan before)) (vector? batches)
+                  (<= 1 (count batches) interval)) :invalid-page)
+    (let [[view pairs]
+          (reduce (fn [[prev rows] b]
+                    (let [next (m/advance-counts prev b target)]
+                      (a/check (= (inc (get-in prev [:join :position]))
+                                  (get-in next [:join :position])) :invalid-page)
+                      [next (conj rows (record plan b next))]))
+                  [before []] batches)]
+      (a/check (= through (cursor plan view)) :wrong-history)
+      (try
+        (log/append-results! conn stream token (:position after)
+          (fn [db] (verify-pin db stream plan after) pairs))
+        (catch e
+          ;; A previous append may have synced without returning. Accept
+          ;; only its exact end under the same local fence, after sync.
+          (when-not (= :position-changed (:kind (ex-data e))) (throw e))
+          (let [db (log/committed-db! conn stream (:position after))]
+            (a/check (= token (:replica/fence (d/entity db [:replica/stream stream]))) :writer-fenced)
+            (a/check (= (:position through) (log/position db stream)) :position-changed)
+            (verify-pin db stream plan through))))
+      view)))
 
 (defn resume!
   "Resume one host-approved private projection on a local fenced log.
    Pass a trusted prefix pin, or nil at bootstrap. Call view and pin with
    no arguments. commit! takes a batch and target, returning a synced pin.
-   Only the last batch can be retried. Readers must still check authority."
+   Only the last batch can be retried. commit-page! atomically applies a
+   trusted page at the current pin. Readers must still check authority."
   [conn token groups workers floor]
   (let [stream (:stream token) plan (plan-id stream groups)
         db (log/committed-db! conn stream (if (nil? floor) 0 (:position floor)))
         _ (a/check (= token (:replica/fence (d/entity db [:replica/stream stream]))) :writer-fenced)
         _ (when-not (nil? floor) (verify-pin db stream plan floor))
         state (atom (restore db stream plan groups workers))
-        lock (ec.system.process/lock)]
+        lock (ec.system.process/lock)
+        apply-one (fn [save!]
+                    (fn [input target]
+                      (ec.system.process/with-lock lock
+                        (fn []
+                          (let [next (save! conn token plan @state input target)]
+                            (reset! state next)
+                            (cursor plan next))))))]
     {:view (fn [] @state)
      :pin (fn [] (cursor plan @state))
-     :commit! (fn [batch target]
-                (ec.system.process/with-lock lock
-                  (fn []
-                    (let [next (persist! conn token plan @state batch target)]
-                      (reset! state next)
-                      (cursor plan next)))))}))
+     :commit! (apply-one persist!)
+     :commit-page! (apply-one install-page!)}))
 
 (defn page!
   "Trusted peers only. Read at most eight private batches from one synced
@@ -97,3 +130,18 @@
         _ (verify-pin db stream plan after)
         end (min (log/position db stream) (+ offset limit))]
     (mapv (fn [n] (first (row db stream plan n))) (range (inc offset) (inc end)))))
+
+(defn export-page!
+  "Read private batches from an exact host-approved history. A later
+   source append cannot extend this export. The host authenticates peers."
+  [conn groups head offset limit]
+  (let [stream (:stream head) plan (plan-id stream groups) n (:position head)]
+    (a/check (and (int? limit) (<= 1 limit interval) (int? offset)
+                  (int? n) (<= 0 offset) (< offset n)) :invalid-page)
+    (let [db (log/committed-db! conn stream n)
+          _ (verify-pin db stream plan head)
+          size (min (- n offset) limit)
+          items (mapv #(row db stream plan (+ offset 1 %)) (range size))]
+      {:head head :after (pin-at db stream plan offset)
+       :through (assoc head :position (+ offset size) :receipt (:receipt (second (peek items))))
+       :batches (mapv first items)})))

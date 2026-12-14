@@ -1,7 +1,8 @@
 (ns datom.change.dbsp.transfer
   "Pull one verified projection page over a private Unix socket. A trusted
    host binds each socket to a single stream and authenticated TLS peer."
-  (:require [datom.change.dbsp.replica :as replica] [datom.change.dbsp.subscription :as sub] [datom.replica.apply :as log]
+  (:require [datom.change.dbsp.counts :as counts]
+            [datom.change.dbsp.replica :as replica] [datom.change.dbsp.subscription :as sub] [datom.replica.apply :as log]
             [datom.replica.attributes :as a] [ec.system.cluster :as cluster] [clojure.string :as str]))
 
 (def ^:private max-frame 1048576)
@@ -103,6 +104,41 @@
     (require! (and (= after (:after page)) (vector? (:rows page))
                    (<= (count (:rows page)) limit)) :invalid-frame)
     (sub/accept-page! mirror token plan page)))
+
+(defn count-page-stream
+  "Private projection relay ID. Obtain head from the trusted publisher.
+   Never route these input bags through the public browser count channel."
+  [{:keys [plan stream position receipt]}]
+  (require! (and (a/label? stream) (int? position) (pos? position)
+                 (every? #(and (string? %) (re-matches #"[a-f0-9]{64}" %)) [plan receipt]))
+            :invalid-request)
+  (a/digest ["datom.count-page.v1" plan stream position receipt]))
+
+(defn serve-count-page!
+  "Serve one request for an approved count history on a private listener."
+  [source groups head listener]
+  (serve-frame! listener (count-page-stream head)
+    (fn [after n]
+      (let [page (counts/export-page! source groups head after n)]
+        [page (count (:batches page))]))))
+
+(defn pull-count-page!
+  "Pull and atomically commit up to eight private batches. Repeat until
+   the returned pin equals the independently supplied head. Use a TLS
+   projection relay pinned to count-page-stream and the source peer."
+  [replica head socket-path limit target]
+  (let [id (count-page-stream head) after ((:pin replica))
+        offset (:position after) end (:position head)]
+    (require! (and (= (:plan head) (:plan after)) (= (:stream head) (:stream after))
+                   (int? limit) (<= 1 limit 8) (< offset end)) :invalid-request)
+    (let [page (fetch! socket-path id offset limit)
+          batches (:batches page) through (:through page)]
+      (require! (and (map? page) (= #{:head :after :through :batches} (set (keys page)))
+                     (= head (:head page)) (= after (:after page))
+                     (vector? batches) (<= 1 (count batches) limit)
+                     (<= (count batches) (- end offset))
+                     (or (< (count batches) (- end offset)) (= through head))) :invalid-frame)
+      ((:commit-page! replica) page target))))
 
 (defn ack-stream
   "Pin this separate return stream to the mirror certificate. Provision
