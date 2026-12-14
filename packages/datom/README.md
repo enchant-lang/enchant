@@ -40,7 +40,19 @@ the policy, name, and copy count stable when reopening that session.
   contributions the new edit can supersede. Refresh it when one update
   should replace an earlier value.
 
-For monotonic reads, keep the last successful answer's `:through` for
+For automatic monotonic reads call `(track-reads! client)` before the
+first read. This persists the setting in the outbox. Reopening the
+same session resumes it. Attach `:repair-source [name epoch]` to each
+directory node for moves across independent histories. This pair must
+identify its authenticated repair source. Bump the directory epoch when
+adding or changing the pair. Without a pair, require a common prefix.
+A changed observation commits and syncs before the read returns.
+A concurrent advance can cause `:unavailable`. Retry the read. A lost
+reply can leave the session ahead of the caller. Keep any writer that
+cannot enforce this guarantee off a tracked session. See the
+[restart example](../../examples/datom-live/remember.ec).
+
+For manual tracking, keep the last successful answer's `:through` for
 this policy scope. Pass it to `(read! client extra prior via)` or
 `(read-view! client extra project prior via)`. Use nil for `via` when
 histories have a common prefix. For independent orders, supply the old

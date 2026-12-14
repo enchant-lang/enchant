@@ -63,6 +63,20 @@
           (assert (= :unavailable (refused #(route/read! c []))))
           (assert (= 3 (get-in (route/status c) [:observation :through :high])))
           (assert (= :unavailable (refused read-view))))
+        ;; The final directory recheck already succeeded. Another
+        ;; reader wins the session update immediately before our turn.
+        (let [commit route/remember! won (atom false)]
+          (a/accept! y p (a/prepare (d/db y) p "four" [["task4" :owner :put "Ada"]]))
+          (with-redefs [route/remember!
+                        (fn [client before next]
+                          (when-not @won
+                            (reset! won true)
+                            (a/accept! y p (a/prepare (d/db y) p "five" [["task5" :owner :put "Ada"]]))
+                            (assert (= 5 (get-in (route/read! client []) [:through :high]))))
+                          (commit client before next))]
+            (assert (= :unavailable (refused #(route/read! c [])))))
+          (assert @won)
+          (assert (= 5 (get-in (route/status c) [:observation :through :high]))))
         (finally (d/close! out))))
     (finally
       (doseq [c [x y view]] (d/close! c))

@@ -29,6 +29,7 @@ ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/query-handoff.ec
+ec run examples/datom-live/remember.ec
 ec run examples/datom-live/subscription.ec
 ec run examples/datom-live/midpage.ec
 ec run examples/datom-live/mirror.ec
@@ -70,6 +71,7 @@ ec run examples/datom-live/evidence.ec
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
 | [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback and a lost reply. Recover the same request on two domains and hand reads to the replacement. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
+| [Remember a read](remember.ec) | Reopen a reader on a different replica. Refuse a stale answer, repair the missing hours and show the merged total. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. Carry a calendar update from another writer across the next move without showing the previous count. |
 | [Subscription](subscription.ec) | Switch a private calendar count between workers with different histories. Retry the handoff and see two tasks move together when the calendar changes. |
 | [Mid-page handoff](midpage.ec) | Move a query that stopped after two edits to a peer with three edits in reverse order. One repair commit proves all three positions. |
@@ -188,6 +190,8 @@ fixtures. See the [experiment journal](../../research/connected-datom-consistenc
 ```sh
 # Compare individual and batched index edits in memory and verify all keys.
 ec run examples/datom-live/tree-cost.ec
+# Compare flat and partitioned safety checks, then isolate transducer cost.
+ec run examples/datom-live/transducers.ec
 ec run examples/datom-live/throughput.ec
 # Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec

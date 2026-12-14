@@ -132,7 +132,7 @@
   (require! (and (map? dimension) (<= 1 (count dimension) 65536)
                  (contains? #{:gpu :cpu} target)))
   (let [keys-v (vec (keys dimension))
-        groups (into [] (distinct) (vals dimension))
+        groups (vec (distinct (vals dimension)))
         codes (zipmap groups (range (count groups)))
         mapping (mapv #(get codes (get dimension %)) keys-v)
         table (when (= target :gpu) (ec.compute.gpu/alloc-u32-ssbo mapping))
