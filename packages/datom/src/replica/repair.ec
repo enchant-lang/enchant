@@ -285,21 +285,20 @@
       (min ceiling (+ base pending)))
     limit))
 
-(defn round!
-  "Fetch at most one bounded page. Each new edit commits with its
-   cursor. Consecutive exact receipts may share a cursor commit.
-   Resolver returns a stable endpoint until authorization changes.
-   An integer limit is fixed. With [base ceiling], also request the
-   backlog seen at the last committed cursor, up to ceiling (max 64).
-   The byte budget still bounds the entire response."
-  [target p resolve name epoch limit budget]
+(defn- round-from! [target db p resolve name epoch limit budget cut]
   (let [key (endpoint p name epoch)
-        db (a/snapshot! target p)
         [start minimum] (position db p key)
         i (first start)
+        ;; Compute the cap and the request from one immutable cursor.
+        ;; If a background pull wins, receive! refuses the stale page.
+        n (:high cut)
+        _ (when cut (a/check (< i n) :unverified-cut))
+        width (if cut (min limit (- n i)) (page-limit limit (- minimum i)))
         fetch (resolve name epoch)
-        {:keys [high edits bytes prefixes]} (fetch-page p fetch key start minimum
-                                                        (page-limit limit (- minimum i)) budget)
+        {:keys [high edits bytes prefixes]} (fetch-page p fetch key start
+                                                        (if cut (max minimum n) minimum) width budget)
+        _ (when (and cut (= n (+ i (count edits))))
+            (a/check (= (:prefix cut) (peek prefixes)) :unverified-cut))
         ;; If the two prefixes agree at the local tip, ordinary
         ;; admission already handles the expected all-new tail.
         scan? (when (> (count edits) 1)
@@ -321,6 +320,16 @@
     (finish! target p key end high resolve name epoch fetch)
     {:through (first end) :pending (- high (first end)) :bytes bytes :changes deltas}))
 
+(defn round!
+  "Fetch at most one bounded page. Each new edit commits with its
+   cursor. Consecutive exact receipts may share a cursor commit.
+   Resolver returns a stable endpoint until authorization changes.
+   An integer limit is fixed. With [base ceiling], also request the
+   backlog seen at the last committed cursor, up to ceiling (max 64).
+   The byte budget still bounds the entire response."
+  [target p resolve name epoch limit budget]
+  (round-from! target (a/snapshot! target p) p resolve name epoch limit budget nil))
+
 (defn serve-restoring
   "A coverage endpoint that can pull one missing page per request.
    Resolve the origin on a separate authenticated channel. A pending
@@ -329,15 +338,11 @@
   [c p via receiver resolve page-size budget]
   (a/check (and (fn? resolve) (int? page-size) (<= 1 page-size 64)
                 (int? budget) (<= 512 budget 1048576)) :bad-request)
-  (let [[name epoch] via key (endpoint p name epoch)]
-    (coverage-handler c p via receiver
-      (fn [db cut]
-        (let [[[i _] _] (position db p key)
-              remaining (- (:high cut) i)]
-          (a/check (pos? remaining) :unverified-cut)
-          (let [row (round! c p resolve name epoch (min remaining page-size) budget)]
-            (a/check (>= (+ (:through row) (:pending row)) (:high cut)) :source-regressed)
-            (>= (:through row) (:high cut))))))))
+  (coverage-handler c p via receiver
+    (fn [db cut]
+      (let [[name epoch] via
+            row (round-from! c db p resolve name epoch page-size budget cut)]
+        (= (:through row) (:high cut))))))
 
 (defn progress
   "Maintain one signed progress row per discovered peer. Unknown lag is

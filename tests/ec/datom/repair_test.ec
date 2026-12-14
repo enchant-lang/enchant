@@ -217,6 +217,21 @@
       (add x "next")
       (let [target (open "spare") f (restore target)]
         (try
+          ;; Reject a false end hash before writing the last page.
+          (let [direct (r/serve-restoring target p origin spare (fn [_ _] serve) 2 16384)]
+            (assert (refused? :unverified-cut #(confirmed direct (assoc cut :prefix (:version p)))))
+            (assert (refused? :source-regressed #(confirmed direct (assoc cut :high 5))))
+            (assert (= 3 (:high (a/head (d/db target) p)))))
+          ;; Background repair wins after the snapshot, before resolving
+          ;; the network route. The capped request must still use [2 1].
+          (let [once (atom true)
+                resolve (fn [_ _]
+                          (when @once
+                            (reset! once false)
+                            (r/round! target p (fn [_ _] serve) "src" 1 1 16384))
+                          pages)
+                racing (r/serve-restoring target p origin spare resolve 2 16384)]
+            (assert (refused? :cursor-changed #(confirmed racing cut))))
           (assert (confirmed f cut))
           (assert (confirmed f cut))
           (assert (refused? :unverified-cut #(confirmed f (assoc cut :prefix (:version p)))))
