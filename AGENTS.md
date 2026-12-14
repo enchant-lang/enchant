@@ -104,3 +104,32 @@ the Clojure namespace convention. Build with
 Run `./bin/ec migrate --check` and `./bin/ec test all --json` before delivery.
 Use `.ec.org` for every research document. Keep the self-hosting roster in
 `packages/compiler/ROADMAP.ec.org`. Preserve unique evidence and fixtures.
+
+## Architecture and discovery
+
+Read [the conventions](docs/architecture/conventions.ec.org) before adding a
+package or public API. Find the owner with `./bin/ec ask modules --all --json`
+and inspect callers in the live realm. Extend an existing capability first.
+
+- Keep the execution kernel small. Write Enchant by default. Put native code
+  beside its owner and explain its constraint in a `Native rationale:` comment.
+- Put reusable code in packages, independent products in apps and demonstrations
+  in examples. Keep package dependencies explicit and acyclic. Use public
+  operations across boundaries. Reserve `internal` for the owning package.
+- Supply the full namespace in source. For example, `dev.workspace` belongs in
+  `packages/dev/src/workspace.ec`. Keep public entry points small and documented.
+- Ship breaking changes with a working Smell migration, a downstream example
+  and rollback coverage. Keep research and new guides in `.ec.org`. Update the
+  owning roadmap and remove superseded guidance while preserving evidence.
+
+## Keep CLI help, man pages and agent instructions in sync
+
+Change the schema in `packages/dev/src/cli.ec`, rebuild the CLI and run
+`./bin/ec man -o docs/man/man1/ec.1`. Check text help and `ec help --json`.
+Update the relevant guide, MCP instructions, this file and the Enchant skill
+together when a command, flag or workflow changes.
+
+Run `./bin/ec smell --git HEAD` at the repository root. Compare the whole
+branch with its merge base before submitting. Fix errors and read the reasons
+behind warnings and review items. Use `./bin/ec gate PATH...` to include
+source checks. Use `--json` for a structured report.

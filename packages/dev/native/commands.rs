@@ -1,9 +1,9 @@
 //! Practical Living Workspace (`ec gate`, `ec probe`, `ec watch`, `ec test`).
 //!
 //! Zero external crates. Gives Enchant application developers and AI agents a
-//! unified, sub-5 ms live development loop:
-//!   - `ec gate <file...> [--git HEAD] [--run] [--json]`
-//!       Runs check + lint + radar (if .ecidx present) + drift (+ optional run) in ONE call!
+//! unified development loop:
+//!   - `ec gate [file...] [--git HEAD] [--run] [--json]`
+//!       Check architecture, then verify selected files and optional drift.
 //!   - `ec probe <file> [--expr '(...)'] [--json]`
 //!       Boots `<file>` in ~1.5 ms, runs verification cells or `--expr`, and prints
 //!       exact return value, timing (us), VmHWM, FBIP reuse hits, and ANF purity summary.
@@ -163,7 +163,7 @@ pub fn cmd_probe(args: &[String], core_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `ec gate <paths...> [--git HEAD] [--run] [--json]`
+/// `ec gate [paths...] [--git HEAD] [--run] [--json]`
 pub fn cmd_gate(args: &[String], repo_root: &Path, core_path: &Path) -> Result<(), String> {
     let t0 = Instant::now();
     let mut targets: Vec<String> = Vec::new();
@@ -195,18 +195,59 @@ pub fn cmd_gate(args: &[String], repo_root: &Path, core_path: &Path) -> Result<(
                 targets.push(s.to_string());
                 i += 1;
             }
-            _ => i += 1,
+            flag => return Err(format!("usage: ec gate [--git REV] [--json] [--run] [--no-radar] [paths...] (invalid {flag})")),
         }
     }
+    let mut options = Vec::new();
+    if let Some(base) = &git_ref {
+        options.extend(["--git".to_owned(), base.clone()]);
+    }
+    if json_mode {
+        options.push("--json".into());
+    }
+    let report = crate::architecture::run(&options)?;
+    if !json_mode || targets.is_empty() || !report.ok {
+        println!("{}", report.text);
+    }
+    if !report.ok {
+        return Err("architecture checks failed".into());
+    }
     if targets.is_empty() {
-        return Err("usage: ec gate <file...> [--git HEAD] [--run] [--json]".into());
+        return Ok(());
     }
 
-    // 1. check
-    cmd_check(&targets)?;
-    // 2. lint + static guarantee verify (purity, borrow-eligibility, dynamic-atom & monotone-leak checks)
-    cmd_lint(&targets)?;
-    crate::analysis::verify::cmd_verify(&targets)?;
+    // Keep the legacy printers out of structured stdout. Each command emits
+    // its existing JSON schema and retains its normal nonzero exit semantics.
+    let mut stages = Vec::new();
+    let mut capture = |stage: &str, args: &[String]| -> Result<(), String> {
+        let output = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .arg(stage)
+            .arg("--json")
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() {
+            return Err(format!(
+                "ec {stage} failed: {text}{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        stages.push(format!(
+            "{{\"stage\":\"{stage}\",\"result\":{}}}",
+            text.trim()
+        ));
+        Ok(())
+    };
+    if json_mode {
+        for stage in ["check", "lint", "verify"] {
+            capture(stage, &targets)?;
+        }
+    } else {
+        cmd_check(&targets)?;
+        cmd_lint(&targets)?;
+        crate::analysis::verify::cmd_verify(&targets)?;
+    }
     // 3. radar (if .enchant-cache/code.ecidx exists and single file targets)
     let has_idx = repo_root.join(DEFAULT_ECIDX_PATH).is_file();
     let mut radar_ran = false;
@@ -214,7 +255,11 @@ pub fn cmd_gate(args: &[String], repo_root: &Path, core_path: &Path) -> Result<(
         for tgt in &targets {
             if Path::new(tgt).is_file() {
                 let rargs = vec!["--threshold".into(), "0.75".into(), tgt.clone()];
-                let _ = cmd_radar(&rargs, repo_root);
+                if json_mode {
+                    let _ = capture("radar", &rargs);
+                } else {
+                    let _ = cmd_radar(&rargs, repo_root);
+                }
                 radar_ran = true;
             }
         }
@@ -225,7 +270,11 @@ pub fn cmd_gate(args: &[String], repo_root: &Path, core_path: &Path) -> Result<(
         for tgt in &targets {
             if Path::new(tgt).is_file() {
                 let dargs = vec!["--git".into(), gref.clone(), tgt.clone()];
-                let _ = cmd_drift(&dargs, repo_root);
+                if json_mode {
+                    let _ = capture("drift", &dargs);
+                } else {
+                    let _ = cmd_drift(&dargs, repo_root);
+                }
                 drift_ran = true;
             }
         }
@@ -244,7 +293,9 @@ pub fn cmd_gate(args: &[String], repo_root: &Path, core_path: &Path) -> Result<(
     let mem = MemStats::read_self();
     if json_mode {
         println!(
-            "{{\"ok\":true,\"targets\":{},\"radar\":{},\"drift\":{},\"ran\":{},\"elapsed_ms\":{:.2},\"vm_hwm_mb\":{:.2}}}",
+            "{{\"ok\":true,\"smell\":{},\"stages\":[{}],\"targets\":{},\"radar\":{},\"drift\":{},\"ran\":{},\"elapsed_ms\":{:.2},\"vm_hwm_mb\":{:.2}}}",
+            report.text,
+            stages.join(","),
             targets.len(),
             radar_ran,
             drift_ran,

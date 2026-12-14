@@ -18,7 +18,8 @@
 ;   map-text         optics/rewrite   — transform every text node (i18n)
 
 (ns ui.internal.transform
-  (:require [rewrite]
+  (:require [ui.catalog.audit :as audit]
+            [rewrite]
             [specter.navs :as sp]))
 
 ;; ── element helpers ─────────────────────────────────────────────────
@@ -115,22 +116,7 @@
       tree)
     (into [] @acc)))
 
-(defn- input-element? [x]
-  (and (element? x) (contains? #{:input :textarea :select} (tag-of x))))
-
-(defn- has-label-link? [x]
-  ;; an input is labelled if it carries an id (a <label for=id> can target it)
-  ;; or an explicit aria-label / aria-labelledby. A hidden input is not a
-  ;; control anyone reads: no label can reach it and none should.
-  (let [a (attrs-of x)]
-    (or (= "hidden" (str (get a :type)))
-        (contains? a :id) (contains? a :aria-label) (contains? a :aria-labelledby))))
-
-(defn audit-missing-labels
-  "Every input/textarea/select in `tree` with no way for a label to reach it —
-   a real accessibility linter, expressed as a query over the view value."
-  [tree]
-  (find-nodes (fn [x] (and (input-element? x) (not (has-label-link? x)))) tree))
+(def audit-missing-labels audit/audit-missing-labels)
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; map-text — transform every text node (e.g. i18n)

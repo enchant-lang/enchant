@@ -110,7 +110,7 @@ fn compile_cli_rt(cache_path: &Path) -> Result<EvalRuntime, String> {
     Ok(rt)
 }
 
-fn val_to_string(v: &crate::value::Value) -> String {
+pub(crate) fn val_to_string(v: &crate::value::Value) -> String {
     let mut scratch = [0u8; 5];
     v.as_str(&mut scratch)
         .map(|s| s.to_string())

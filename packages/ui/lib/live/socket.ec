@@ -101,6 +101,13 @@
 ;; place wire strings become the internal vocabulary — the boundary is explicit.
 (defn- kw [x] (if (string? x) (keyword x) x))
 
+(defn event-data
+  "Convert the top-level keys of a socket payload into event keys."
+  [m]
+  (if (map? m)
+    (reduce (fn [acc kv] (assoc acc (keyword (str (first kv))) (second kv))) {} (seq m))
+    m))
+
 (defn- keywordize-keys [m]
   (if (map? m)
     (reduce (fn [acc kv] (assoc acc (kw (first kv)) (keywordize-keys (second kv)))) {} (seq m))

@@ -1,5 +1,16 @@
 (ns ^:native ui.catalog.audit)
 
+(defn audit-missing-labels
+  "Return visible form controls without an ID or an explicit accessible label."
+  [tree]
+  (filterv
+    (fn [node]
+      (and (vector? node) (contains? #{:input :textarea :select} (first node))
+           (let [attrs (if (map? (second node)) (second node) {})]
+             (not (or (= "hidden" (str (:type attrs))) (contains? attrs :id)
+                      (contains? attrs :aria-label) (contains? attrs :aria-labelledby))))))
+    (tree-seq sequential? seq tree)))
+
 ;; ============================================================================
 ;; ui.catalog.audit — Structural Hiccup AST, Perceptual `ui.style.color` OKLCH/WCAG,
 ;;                Behavioral Badge Motivation & Anti-Slop UI Verifier

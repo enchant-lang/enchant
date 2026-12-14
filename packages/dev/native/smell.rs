@@ -4,9 +4,9 @@ use crate::reader::{FormId, FormKind as K, Reader, ReaderArena};
 use std::{collections::BTreeMap, path::Path};
 
 pub struct Source {
-    code: String,
+    pub(crate) code: String,
     a: ReaderArena,
-    roots: Vec<FormId>,
+    pub(crate) roots: Vec<FormId>,
 }
 
 #[derive(Debug)]
@@ -44,25 +44,25 @@ impl Source {
             .map_err(|e| format!("{} at byte {}: {}", path.display(), e.offset, e.msg))?;
         Ok(Self { code, a, roots })
     }
-    fn kind(&self, id: FormId) -> K {
+    pub(crate) fn kind(&self, id: FormId) -> K {
         self.a.forms[id.0 as usize]
     }
-    fn span(&self, id: FormId) -> (usize, usize) {
+    pub(crate) fn span(&self, id: FormId) -> (usize, usize) {
         let s = self.a.spans[id.0 as usize];
         (s.start as usize, (s.start + s.len) as usize)
     }
-    fn text(&self, id: FormId) -> &str {
+    pub(crate) fn text(&self, id: FormId) -> &str {
         let (a, b) = self.span(id);
         &self.code[a..b]
     }
-    fn sym(&self, id: FormId) -> &str {
+    pub(crate) fn sym(&self, id: FormId) -> &str {
         match self.kind(id) {
             K::Symbol(r) => self.a.slice_str(self.code.as_bytes(), r),
             K::Meta { target, .. } => self.sym(target),
             _ => "",
         }
     }
-    fn kids(&self, id: FormId) -> &[FormId] {
+    pub(crate) fn kids(&self, id: FormId) -> &[FormId] {
         match self.kind(id) {
             K::List { start, len }
             | K::Vector { start, len }
@@ -71,7 +71,7 @@ impl Source {
             _ => &[],
         }
     }
-    fn head(&self, id: FormId) -> &str {
+    pub(crate) fn head(&self, id: FormId) -> &str {
         if !matches!(self.kind(id), K::List { .. }) {
             return "";
         }
@@ -160,7 +160,7 @@ fn package_rules() -> &'static [(&'static str, &'static str)] {
     })
 }
 
-fn destination(ns: &str) -> Option<String> {
+pub(crate) fn destination(ns: &str) -> Option<String> {
     let old = legacy_destination(ns);
     let resolved = old.as_deref().unwrap_or(ns);
     let mut target = resolved.to_owned();
@@ -640,7 +640,7 @@ fn native_operation(name: &str) -> Option<&'static str> {
     })
 }
 
-fn member<'a>(ns: &str, name: &'a str) -> &'a str {
+pub(crate) fn member<'a>(ns: &str, name: &'a str) -> &'a str {
     match (ns, name) {
         ("ui.render" | "ec.ui", "resolve-priv-asset") => "resolve-asset",
         ("web", "priv-dir") => "runtime-dir",
@@ -1281,7 +1281,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "package_graph.rs"]
-mod package_graph;

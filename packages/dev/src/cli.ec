@@ -297,13 +297,26 @@
                "{cli} verify --json src/"]
     :aliases []}
 
+   {:name "smell"
+    :group :check
+    :summary "Find broken package boundaries, API changes and duplicated code"
+    :description "Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root."
+    :usage "{cli} smell [--git REV] [--all] [--json]"
+    :supports-json true
+    :options [{:short nil :long "--git" :arg "REV" :description "Compare public APIs and new files with this commit (default HEAD)"}
+              {:short nil :long "--all" :arg nil :description "Include advisory findings in unchanged source files"}
+              {:short nil :long "--json" :arg nil :description "Return every finding with rule, severity, file, line and fix"}]
+    :subcommands []
+    :examples ["{cli} smell" "{cli} smell --git origin/main --json" "{cli} smell --all"]
+    :aliases []}
+
    {:name "gate"
     :group :check
-    :summary "Run check, lint and verify together before committing"
-    :description "Runs check, lint, verify, optional overlap radar (when `.ecidx` exists), optional semantic drift (`--git`), and optional execution (`--run`) in a single sub-5ms invocation."
-    :usage "{cli} gate [OPTIONS] <paths...>"
+    :summary "Check project architecture and verify selected source files"
+    :description "Runs Smell across the project. Supply paths to also check, lint and verify source, with optional radar, drift and execution."
+    :usage "{cli} gate [OPTIONS] [paths...]"
     :supports-json true
-    :options [{:short nil :long "--git"      :arg "REV" :description "Run semantic contract-drift check against git revision"}
+    :options [{:short nil :long "--git"      :arg "REV" :description "Compare architecture and semantic contracts with this revision"}
               {:short nil :long "--run"      :arg nil   :description "Execute target file(s) via `probe` after static gates pass"}
               {:short nil :long "--no-radar" :arg nil   :description "Skip corpus overlap radar check"}
               {:short nil :long "--json"     :arg nil   :description "Emit unified JSON gate report"}]

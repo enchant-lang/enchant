@@ -36,7 +36,7 @@
             [live.hiccup :as h]
             [live.socket :as sock]
             [live.lint :as lint]
-            [ui.internal.transform :as tf]
+            [ui.catalog.audit :as audit]
             [ui.components.controls :as ui]
             [ui.layout :as b]
             [ui.style.tokens :as t]
@@ -616,7 +616,7 @@
 
 ;; ── R3: static a11y audit — render each demo, audit its TREE for unlabelled
 ;; inputs, project the findings as warnings. This reuses the real runtime
-;; auditor (`transform/audit-missing-labels`) over the same value the browser
+;; auditor (`audit/audit-missing-labels`) over the same value the browser
 ;; would paint, so it catches exactly what a user of assistive tech would hit —
 ;; before anyone opens the page.
 
@@ -639,7 +639,7 @@
                 f (resolve-entry-fn ns nm)]
             (if (nil? f) nil
               (let [tree (try (f) (catch e nil))
-                    misses (if (nil? tree) [] (tf/audit-missing-labels tree))]
+                    misses (if (nil? tree) [] (audit/audit-missing-labels tree))]
                 (if (seq misses) {:name nm :ns ns :count (count misses)} nil)))))
         rows))))
 
@@ -942,11 +942,6 @@
 
 ;; ── the WebSocket boundary: one deflive socket per connection ────────
 
-(defn- keywordize [m]
-  (if (map? m)
-    (reduce (fn [acc kv] (assoc acc (keyword (str (first kv))) (second kv))) {} (seq m))
-    m))
-
 ;; :init receives the init-state we hand `upgrade` (a {:db :group} map), and
 ;; starts a live socket whose SINK is this WebSocket process. The socket's
 ;; initial locals carry the db + the ?group= seed from the connecting URL.
@@ -966,7 +961,7 @@
     (if (and (sequential? decoded) (= "event" (first decoded)))
       (let [term (nth decoded 1)
             data (if (> (count decoded) 2) (nth decoded 2) {})]
-        (call (:srv state) [:event (sock/normalize-event term) (keywordize data)])
+        (call (:srv state) [:event (sock/normalize-event term) (sock/event-data data)])
         [:ok state])
       [:ok state])))
 

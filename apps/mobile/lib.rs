@@ -1,3 +1,4 @@
+// Native rationale: Android requires a shared library exporting the JNI entry points.
 #![allow(dead_code)]
 //! `libenchant_android.so` — Enchant-Native shared library for Android (JNI) & embedders.
 //!

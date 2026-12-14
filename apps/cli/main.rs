@@ -111,6 +111,8 @@ mod native_store;
 mod digest;
 #[path = "../../packages/dev/native/smell.rs"]
 mod smell;
+#[path = "../../packages/dev/native/architecture.rs"]
+mod architecture;
 #[path = "../../packages/dev/native/source_tools.rs"]
 mod source_tools;
 #[path = "../../runtime/src/byte_buf.rs"]
@@ -1701,6 +1703,13 @@ fn main() {
             }
         }
         "verify" => analysis::verify::cmd_verify(&sub_args),
+        "smell" => {
+            let report = architecture::run(&sub_args)
+                .unwrap_or_else(|e| emit_cli_error(&e, any_json, 2));
+            println!("{}", report.text);
+            if !report.ok { std::process::exit(1); }
+            Ok(())
+        }
         "gate" => {
             let core_p = discover_core_bl(core_override.as_deref());
             dev_commands::cmd_gate(&sub_args, Path::new("."), &core_p)
@@ -1920,7 +1929,7 @@ fn main() {
         } else {
             1
         };
-        if matches!(cmd, "check" | "test") && any_json && code == 1 {
+        if e == "architecture checks failed" || (matches!(cmd, "check" | "test") && any_json && code == 1) {
             std::process::exit(1);
         }
         emit_cli_error(&e, any_json, code);

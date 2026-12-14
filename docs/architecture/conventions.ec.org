@@ -1,0 +1,153 @@
+#+title: Enchant architecture and contribution rules
+
+* Start with a caller
+Before adding a module, find the closest existing operation. Ask who calls
+it, what it owns and how a new user would discover it. Try the change in the
+project realm. Check senders, capture a regression example and promote the
+tested definition. Preserve live UI state on reload. Verify the packaged
+result separately so that accidental checkout dependencies are visible.
+
+#+begin_src sh
+./bin/ec ask modules --all --json
+./bin/ec ask modules ui --tree
+./bin/ec ask doc dev.migrate/fix-source
+./bin/ec smell
+#+end_src
+
+* Give each capability one owner
+| Location | What belongs here |
+|----------+-------------------|
+| runtime/ | Execution kernel, bootstrap and indispensable primitives |
+| packages/ | Capabilities that other programs can import |
+| apps/ | Products with their own identity, interaction model and launch experience |
+| examples/ | Small working demonstrations and starting points |
+| tools/ | Infrastructure for maintaining this repository |
+| research/ | Investigations, reproducible experiments and evidence |
+| tests/ | Cross-package contracts and integration checks |
+
+For instance, a developer can fork Enchant Edit in =apps/editor=. A notebook
+client can import =dev.notebook= without starting an editor. A form can use
+=ui.edit= without inheriting editor keyboard commands.
+
+Start a package when it has a distinct responsibility and a credible
+independent caller. Prefer an existing module if it already owns the data,
+operations and lifecycle. Search especially carefully before adding a reader,
+resolver, configuration loader, serializer, process launcher, storage adapter,
+UI state machine, provider contract, error format or index.
+
+* Prefer Enchant
+Write the behavior and policy in Enchant. Keep host calls narrow. Native
+implementations need an identifiable reason such as a measured bottleneck,
+hardware or system interface, interoperability or a bootstrap dependency.
+Put the implementation in the owning package's =native/= directory. Explain
+what could eventually move into Enchant. Reserve runtime growth for the
+execution kernel. A new native file should contain a specific comment such as
+=// Native rationale: the platform exposes display events through a C ABI.=
+
+* Name the public operation
+Use the vocabulary of the domain. A developer should be able to predict the
+most common operation from the namespace. Avoid catch-all names such as
+=utils=, =misc=, =common=, =helpers= and =manager=. Use lower-case hyphenated
+Clojure names, =?= for predicates and =!= for operations that change state.
+Qualify ambiguous symbols with local aliases. A file and a directory may
+share a name. An =index.ec= file represents a real =index= segment.
+
+Keep full declarations such as =(ns dev.workspace ...)= in
+=packages/dev/src/workspace.ec=. The package supplies the first path segment.
+Use =lib/= for providers with a distinct namespace family. Check whether a
+provider can be folded into its owner before extending that directory.
+See [[file:packages.ec.org][the package guide]] for local dependencies and distribution profiles.
+
+Expose a small documented entry point. Put implementation details under
+=internal=. Declare direct dependencies in the consuming manifest. Keep file
+and package graphs acyclic. Extract shared operations into an appropriate
+package when a library needs something currently implemented by an app.
+Give each loadable namespace one canonical provider.
+
+* Make changes discoverable and reversible
+For a public API, include a purpose, a working example and a test. Verify
+=ec ask modules= and =ec ask doc=. For CLI changes edit
+[[file:../../packages/dev/src/cli.ec][dev.cli]], rebuild and regenerate the manual. Check root and command help,
+JSON help, the MCP instructions, the Enchant skill and =AGENTS.md=. Keep
+examples aligned with the installed CLI.
+
+#+begin_src sh
+cargo build --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native
+./bin/ec man -o docs/man/man1/ec.1
+./bin/ec smell --help
+./bin/ec help --json
+#+end_src
+
+A breaking change ships with its migration. Put namespace moves in
+[[file:../../tools/smell/packages.ec][the shared migration table]] and operation changes in Smell's source
+rewriter. Rebuild the binary, test a real downstream project, check that a
+second migration changes nothing and exercise undo. Check launch-time
+migration with a dirty index and a failing commit hook. Users run
+=ec migrate= against the installed version without selecting a named migration.
+
+* Keep durable guidance by its owner
+Use =README.ec.org= for usage and =ROADMAP.ec.org= for unfinished work.
+Add =src/=, =native/= and =test/= as needed. Keep research in =.ec.org=.
+When an investigation finishes, fold the useful results into code, tests or
+the owning guide. Remove superseded descriptions and preserve unique evidence.
+Do not introduce new Markdown documentation.
+
+* Run the checks
+Run from the project root. Smell reads source as data. It uses the native
+reader and literate extractor and never runs the inspected applications.
+
+#+begin_src sh
+./bin/ec smell
+./bin/ec smell --git "$(git merge-base HEAD origin/main)"
+./bin/ec smell --all --json
+./bin/ec gate packages/ec/src
+#+end_src
+
+Smell checks =src/=, package =src/= and =lib/= trees, and application =src/=
+trees for =.ec= and =.ec.org= sources. It checks package manifests and new
+documents and native files across the tree. Git supplies the baseline
+(default =HEAD=). Untracked nonignored files count. Without history it
+treats files as new and cannot compare removed APIs. An invalid explicit
+revision is an error. In CI the comparison uses the pull request base or
+the prior push revision. An unchanged branch can still have existing issues.
+
+| Error rule | What fails |
+|------------+------------|
+| namespace-path | A primary declaration disagrees with its source path, or a package source lacks one |
+| duplicate-provider | More than one file provides the same primary namespace |
+| cycle | A static import cycle or a cycle across package imports and manifests |
+| undeclared-dependency | A package imports another local package without declaring it |
+| package-app | A package imports application code |
+| private-import | An import crosses an owner's internal namespace boundary |
+| api-break | A previously public source namespace, definition or accepted arity disappears without a matching migration |
+| cli-drift | The CLI schema, compiled command definitions and generated ec(1) manual disagree |
+| markdown | A new .md or .markdown file appears |
+| source | A source or manifest cannot be read by the source parser |
+
+| Advisory rule | What to review |
+|---------------+----------------|
+| similar | Function bodies with matching structure after normalizing parameters, at least 90 normalized bytes |
+| wide-api | A public namespace with more than 40 exported definitions |
+| deep-name | A namespace with more than five segments |
+| native | A new native implementation file without a rationale |
+| unused | A module without a static incoming import in the scanned roots |
+
+Warnings and review items do not fail CI. The terminal shows up to twelve
+findings, errors first. =--json= returns every selected finding with =rule=,
+=severity=, =file=, =line=, =title=, =evidence= and =fix=. Use =--all= to
+include unchanged modules in advisory checks. Exit 0 permits the change,
+exit 1 reports blocking findings and exit 2 indicates an invalid invocation
+or comparison. =ec gate= runs the architecture checks. Supplying paths also
+runs check, lint and verify plus the requested optional stages.
+
+Smell counts imports from tests, examples and scripts as evidence of use.
+These consumers do not supply production modules. The compiler's JavaScript
+twins belong to a separate target. Source bundle maps do not declare modules.
+In files with additional host bindings the first namespace owns the file.
+
+The static graph follows literal requires and uses. Dynamic imports, native
+entry points, callers outside the repository and behavior changes that
+preserve signatures still need review. The API comparison covers public
+definitions in project and package =src/= roots. A successful comparison
+cannot establish semantic compatibility. Confirm migration behavior with
+downstream tests. Never delete a module based on an unused hint alone.

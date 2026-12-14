@@ -1,11 +1,13 @@
+// Native rationale: the graph borrows form IDs and source spans from the native reader arena.
 //! Use the real source reader and literate extractor. Never execute inspected code.
 use super::{FormId, Source, K};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::path::Path;
 
-type Graph = BTreeMap<String, BTreeSet<String>>;
+pub(super) type Graph = BTreeMap<String, BTreeSet<String>>;
 
-fn scan(source: &Source, id: FormId, deps: &mut BTreeSet<String>) {
+pub(super) fn scan(source: &Source, id: FormId, deps: &mut BTreeSet<String>) {
     if matches!(source.head(id), "quote" | "syntax-quote" | "comment") {
         return;
     }
@@ -34,7 +36,17 @@ fn scan(source: &Source, id: FormId, deps: &mut BTreeSet<String>) {
                     spec = item;
                 }
                 let name = source.sym(spec);
-                if !name.is_empty() {
+                if name.is_empty() {
+                    continue;
+                }
+                let items = source.kids(arg);
+                if items.len() > 1 && matches!(source.kind(items[1]), K::Vector { .. }) {
+                    for &group in &items[1..] {
+                        if let Some(&child) = source.kids(group).first() {
+                            deps.insert(format!("{name}.{}", source.sym(child)));
+                        }
+                    }
+                } else {
                     deps.insert(name.to_owned());
                 }
             }
@@ -46,6 +58,7 @@ fn scan(source: &Source, id: FormId, deps: &mut BTreeSet<String>) {
     }
 }
 
+#[cfg(test)]
 fn visit(dir: &Path, root: &Path, providers: &mut Graph, imports: &mut Graph) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -73,6 +86,7 @@ fn visit(dir: &Path, root: &Path, providers: &mut Graph, imports: &mut Graph) {
     }
 }
 
+#[cfg(test)]
 fn check(graph: &Graph, node: &str, stack: &mut Vec<String>, done: &mut BTreeSet<String>) {
     if done.contains(node) {
         return;
@@ -109,7 +123,12 @@ fn package_imports_are_acyclic() {
         &mut imports,
     );
     for app in ["enchantos/ecinit", "enchantos/ecwm", "enchantos/systools"] {
-        visit(&root.join("apps").join(app).join("src"), root, &mut providers, &mut imports);
+        visit(
+            &root.join("apps").join(app).join("src"),
+            root,
+            &mut providers,
+            &mut imports,
+        );
     }
     let (mut files, mut packages) = (Graph::new(), Graph::new());
     for (file, deps) in &imports {

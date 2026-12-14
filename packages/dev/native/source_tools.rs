@@ -192,6 +192,7 @@ fn module_guide(name: &str) -> &'static str {
         "integrations" => "Connect services with managed credentials",
         "compute.model" => "Work with model services",
         "logic" => "Express relations, search for solutions and check proofs",
+        "dev.smell" => "Explain architecture checks and remedies",
         "dev.migrate" => "Upgrade source code and fix smells",
         "logic.proof" => "Use logical reasoning and solvers",
         "gen" => "Generate code and run interactive model sessions",

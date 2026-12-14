@@ -1,6 +1,7 @@
 {:name "dev"
  :paths ["src" "lib"]
  :deps {auth {:local/root "../auth"}
+        gateway {:local/root "../gateway"}
         integrations {:local/root "../integrations"}
         ec {:local/root "../ec"}
         compute {:local/root "../compute"}

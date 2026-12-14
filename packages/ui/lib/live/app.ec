@@ -450,11 +450,6 @@
 
 ;; ── the ws boundary: one app-socket per connection ──────────────────
 
-(defn- keywordize [m]
-  (if (map? m)
-    (reduce (fn [acc kv] (assoc acc (keyword (str (first kv))) (second kv))) {} (seq m))
-    m))
-
 ;; ── the session registry: sid → socket process ──────────────────────
 ;;
 ;; A reconnect must find the SAME socket process (its locals, its last-seen
@@ -748,8 +743,8 @@
         ;; the socket processes its mailbox in order.
         (let [ev (sock/normalize-event term)
               arrival (when (= :navigate (first ev)) (measure/navigation-arrival))]
-          (cast (:srv state) (if arrival [:event ev (keywordize data) arrival]
-                                      [:event ev (keywordize data)])))
+          (cast (:srv state) (if arrival [:event ev (sock/event-data data) arrival]
+                                      [:event ev (sock/event-data data)])))
         [:ok state])
 
       :else [:ok state])))

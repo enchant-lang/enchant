@@ -30,6 +30,10 @@
     :title "Measure repeated work"
     :text  "For lag or memory growth, compare enchant_memory snapshots for the same PID. Use ec lint --json on changed files and ec mem --probe FILE --samples 10 --iterations 100 --max-growth live-atoms=0 --json for trusted repeatable workloads. Add --collect to separate cycles from retained roots."}
 
+   {:id    "architecture"
+    :title "Check architecture and migration coverage"
+    :text  "Run ec smell --json from the project root. Fix errors and review advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync."}
+
    {:id    "speculative-forks-and-gate"
     :title "5. Use speculative realm forks for risky changes and finish with `ec gate`"
     :text  "Test risky migrations or competing implementations safely in an isolated child realm via `enchant_repl_fork`, then finish every task with `ec verify --deep` / `ec test` / `ec gate`."}])

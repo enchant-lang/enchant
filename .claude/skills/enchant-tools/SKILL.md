@@ -2,6 +2,10 @@
 name: enchant-tools
 description: Practical tools and workflows for deep code understanding, proof-gutter LSP/MCP navigation, AST-aware structural editing, live Lisp-Machine experimentation, stackless M:N fiber actors, multi-tenant MPK-isolated realms, fused reactive DBSP views, AVX2/SPIR-V ML, and automatic formal guarantees when building Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Covers `ec lsp` (with proof-gutter inlayHints), `ec mcp` (9 stdio JSON-RPC tools incl. `enchant_edit`), `ec ask`, `ec similar`, `ec probe`, `ec eval`, `ec watch`, `ec test`, `ec verify --deep --emit-repro`, `ec gate`, `ec radar`, `ec drift`, `ec daemon`, `ec.workbench`, `ec.edit`, `dev.verify.rules`, `smt`, `ec.actor`, `ec.replay`, `ec.dbsp-graph`, `ec.live-reactive`, `ec.realm-policy`, `ec.image-build`, `ec.ml`, `ec.auto-tier`, `ec.tune`, `ec.ws-hub`, `ec.live-dom`, `ec.sync`, `ec.cluster`, `ec.cluster-debug`, `ec.mesh`, `ec.living-workspace`, `ec.spirv`, `ec.gpu/*`, `ec.gpu-image`, `ec.immune`, `ec.agent-loop`, `ec.pgo`, `ec.sim`, `ec.choreography`, `ec.image`, and `ec.trace`.
 ---
+## Architecture review
+
+Run `./bin/ec smell --json` at the repository root. Use `--git REV` for all changes since a commit, or `--all` to inspect existing advisories. Check the reported file, line and suggested fix. Errors block CI. Review similarity, size and unused-code hints with live callers before changing a public API. Run `./bin/ec gate PATH...` for architecture and source verification. See `docs/architecture/conventions.ec.org`.
+
 
 # Enchant Practical Development Toolbelt — Deep Understanding, Live Experimentation & Automatic Guarantees
 

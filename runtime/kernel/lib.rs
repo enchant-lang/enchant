@@ -1,3 +1,4 @@
+// Native rationale: the bytecode kernel must boot without an Enchant evaluator or compiler.
 //! Dependency-free bytecode execution for trusted modules.
 //! The CLI links these same sources with compiler and host adapters.
 #[path = "../src/arithmetic.rs"]

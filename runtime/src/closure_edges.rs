@@ -1,3 +1,4 @@
+// Native rationale: closure tracing requires direct access to host-owned capture frames.
 //! Only the host evaluator knows the layout of captured Enchant closures.
 use crate::macro_eval::{EnvFrame, UserFn};
 use crate::value::ownership::Trial;

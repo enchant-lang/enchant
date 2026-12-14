@@ -435,7 +435,7 @@ Examples:
 .SS CHECK • diagnose, repair and test
 .TP
 .B ec test [SUBCOMMAND|PATHS...] [OPTIONS]
-Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents.
+Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workspace, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents.
 .RS
 .TP
 .B all
@@ -477,7 +477,7 @@ Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jol
 .B ml
 
 .TP
-.B workbench
+.B workspace
 
 .TP
 .B list
@@ -630,12 +630,35 @@ Examples:
 .fi
 .RE
 .TP
-.B ec gate [OPTIONS] <paths...>
-Runs check, lint, verify, optional overlap radar (when `.ecidx` exists), optional semantic drift (`\-\-git`), and optional execution (`\-\-run`) in a single sub\-5ms invocation.
+.B ec smell [\-\-git REV] [\-\-all] [\-\-json]
+Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root.
 .RS
 .TP
 .B \-\-git <REV>
-Run semantic contract\-drift check against git revision
+Compare public APIs and new files with this commit (default HEAD)
+.TP
+.B \-\-all
+Include advisory findings in unchanged source files
+.TP
+.B \-\-json
+Return every finding with rule, severity, file, line and fix
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec smell
+  ec smell \-\-git origin/main \-\-json
+  ec smell \-\-all
+.fi
+.RE
+.TP
+.B ec gate [OPTIONS] [paths...]
+Runs Smell across the project. Supply paths to also check, lint and verify source, with optional radar, drift and execution.
+.RS
+.TP
+.B \-\-git <REV>
+Compare architecture and semantic contracts with this revision
 .TP
 .B \-\-run
 Execute target file(s) via `probe` after static gates pass
@@ -722,7 +745,7 @@ Examples:
 Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
 .RS
 .TP
-.B reader [runtime/bootstrap/reader.ec]
+.B reader [packages/compiler/lib/reader.ec]
 Matched reader + ANF + Core Erlang benchmark (legacy alias: bench\-reader)
 .TP
 .B corpus [priv]
@@ -731,14 +754,14 @@ Compile full Enchant corpus front\-to\-Core (legacy alias: bench\-corpus)
 .B kernels <kernels.ec> <compiler.ec>
 Tier\-0 VM + Tier\-1 x86_64 JIT kernel benchmark (legacy alias: bench\-kernels)
 .TP
-.B memory [runtime/bootstrap/reader.ec]
+.B memory [packages/compiler/lib/reader.ec]
 Perceus FBIP, lazy ANF map view, and 100k actor benchmark (legacy alias: bench\-memory)
 .RE
 .RS
 .PP
 Examples:
 .nf
-  ec bench reader runtime/bootstrap/reader.ec
+  ec bench reader packages/compiler/lib/reader.ec
   ec bench corpus priv
 .fi
 .RE

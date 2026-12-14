@@ -1,3 +1,4 @@
+// Native rationale: the bootstrap interpreter dispatches bytecode before Enchant code can run.
 //! Register VM for trusted, compiler-produced bytecode.
 use crate::arithmetic::ArithOp;
 use crate::value::{HeapPayload, Value};

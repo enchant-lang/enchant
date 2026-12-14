@@ -1,3 +1,4 @@
+// Native rationale: these opcode tags are part of the kernel instruction representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArithOp {
     Add,

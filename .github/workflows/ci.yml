@@ -32,6 +32,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Inspect every new commit blob before native builds
+        id: revision
         env:
           PUBLIC_EVIDENCE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PUBLIC_EVIDENCE_EVENT: ${{ github.event_name }}
@@ -54,6 +55,9 @@ jobs:
           else
             python3 scripts/check-public-evidence.py --head HEAD
           fi
+          if [[ "$PUBLIC_EVIDENCE_BASE" =~ ^[0-9a-f]{40}$ && ! "$PUBLIC_EVIDENCE_BASE" =~ ^0+$ ]]; then
+            echo "base=$PUBLIC_EVIDENCE_BASE" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -74,6 +78,39 @@ jobs:
           fi
       - name: Build and test the native compiler and CLI
         run: cargo test --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native --test cli --test language_regressions
+      - name: Check package boundaries and public API migrations with Smell
+        id: smell
+        env:
+          BASE: ${{ steps.revision.outputs.base }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$BASE" ]]; then args+=(--git "$BASE"); fi
+          report="$RUNNER_TEMP/smell.json"
+          status=0
+          ./bin/ec smell "${args[@]}" --json > "$report" || status=$?
+          jq -er '
+            "### Enchant Smell · " + (if .ok then "Passed" else "Blocked" end),
+            "",
+            "| Sources | Errors | Warnings | Review |",
+            "| ---: | ---: | ---: | ---: |",
+            "| \(.files) | \(.counts.errors) | \(.counts.warnings) | \(.counts.reviews) |",
+            "",
+            (.findings | group_by(.rule)[] | "- `" + .[0].rule + "` · " + (length | tostring))
+          ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( status )); then
+            jq -r '.findings[] | select(.severity=="error") | "  × \(.file):\(.line)  [\(.rule)]\n    \(.evidence)\n    → \(.fix)"' "$report"
+            exit "$status"
+          fi
+      - name: Save all architecture findings
+        if: always() && steps.smell.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: enchant-smell
+          path: ${{ runner.temp }}/smell.json
+          retention-days: 14
+      - name: Exercise Smell rules and gate output in a downstream project
+        run: bash tests/scripts/smell_architecture.sh "$ENCHANT_NATIVE_BIN"
       - name: Run the Enchant tests with the checkout's native compiler
         run: |
           ./bin/ec eval '(assert (:available (compute.gpu/info)) "Vulkan driver unavailable")'
