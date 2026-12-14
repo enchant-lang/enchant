@@ -86,7 +86,7 @@ DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 DATOM_GATEWAY_UNCONFIRMED=1 ec run exa
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 # Revoke Calendar after West prepares counts. Expect one snapshot and three clears.
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=revoke ec run examples/datom-live/gateways.ec
-# Kill East after durable revocation. Reopen it while West holds a pending answer.
+# Kill East after durable revocation. West must clear twice before East restarts.
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=recover-grant ec run examples/datom-live/gateways.ec
 # Compare a one-second display deadline with the normal view while West waits.
 DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec

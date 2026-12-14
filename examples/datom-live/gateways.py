@@ -60,7 +60,7 @@ def run(root):
                 if kill_point == "fenced" or (fault == "1" and os.getenv("DATOM_GATEWAY_UNCONFIRMED") != "1"):
                     (root / "down").touch()
                 if fault == "recover-grant":
-                    wait_for(root / "held", witness, west, reader)
+                    wait_for(root / "withheld", witness, west, reader)
                     reopen(root)
                 if west.wait(timeout=90) != 0:
                     raise RuntimeError("Replacement failed")

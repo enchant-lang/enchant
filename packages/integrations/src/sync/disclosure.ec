@@ -35,13 +35,16 @@
         result)
       (catch _ {:tick tick}))))
 
-(defn- release [ledger host q authority expected {:keys [tick rows current? at until]}]
+(defn- release [ledger host q authority expected release? {:keys [tick rows current? at until]}]
   (try
     (require! (and until (= expected (authority)) (< (cc/now) until)))
     ;; Recheck every dependency without dispatching a provider call.
     ;; Waiting for transport never extends the original display deadline.
     (let [limits (zipmap (map :provider (vals (:catalog host))) (repeat (count (:catalog host)) 0))
           fresh (rel/run-graph! ledger host q tick (:reads tick) limits)
+          ;; A shared tick never shares clearance. Check the original
+          ;; ledger before the final local and ownership observations.
+          _ (when release? (require! (true? (release?))))
           local-ok (or (nil? current?) (current?))
           policy (authority)
           basis (d/basis-t (d/db ledger))
@@ -53,8 +56,11 @@
       {:rows rows :until (min until (:valid-until fresh))})
     (catch _ {:rows #{} :until 0})))
 
-(defn- channel [ledger host query resolve project cap emit initial]
-  (let [expected (resolve)
+(defn- channel [ledger host query resolver project cap emit initial]
+  (let [resolve (if (map? resolver) (:resolve resolver) resolver)
+        release? (when (map? resolver) (:release? resolver))
+        _ (when (map? resolver) (require! (and (fn? resolve) (fn? release?))))
+        expected (resolve)
         authority (pin-authority resolve expected)
         q (rel/graph host (:roots query) (:stages query))
         ticket (when initial (ec.system.process/make-ref))
@@ -87,7 +93,7 @@
                  (reset! pending (when (seq left) [left result readers]))
                  ;; Sharing a computation never shares a delivery decision
                  ;; or a delta base. Transport happens outside this lock.
-                 (emit (release ledger host q authority expected result)
+                 (emit (release ledger host q authority expected release? result)
                        (when-not readers applied))))))))}
       initial (assoc :ticket ticket))))
 

@@ -162,6 +162,41 @@
   (a/check (:owner (current! dir stream policy scope)) :unassigned)
   (access/pin-reads! ledger [(:ballot/group dir) stream] [(:version policy) scope] host requests))
 
+(defn- grant-endpoint [dir stream policy scope]
+  (a/check (and (a/label? (:ballot/group dir)) (a/label? stream)
+                (a/valid-plan? policy) (a/label? scope)) :invalid-binding)
+  (a/digest ["grant.v1" (:ballot/group dir) stream (:version policy) scope]))
+
+(defn grant-source
+  "Serve the original durable binding on a dedicated trusted route.
+   The one-record page carries a fresh challenge and no provider data."
+  [dir stream policy scope ledger]
+  (let [endpoint (grant-endpoint dir stream policy scope)
+        key [(:ballot/group dir) stream] context [(:version policy) scope]]
+    (fn [request]
+      (let [challenge (nth request 2)]
+        (a/check (and (= [endpoint 0 challenge 1 512] request)
+                      (string? challenge) (re-matches #"[a-f0-9]{64}" challenge)) :invalid-binding)
+        (if (access/reads-current? (d/db ledger) key context)
+          (str (a/digest [endpoint challenge]) "\n")
+          "denied\n")))))
+
+(defn require-grants
+  "Wrap a gateway resolver for strict disclosure. Pin the trusted source
+   to the original ledger. Each delivery needs its own timely response.
+   Use a private local handler or authenticated, timeout-bounded transport."
+  [dir stream policy scope resolve ask timeout-ms]
+  (let [endpoint (grant-endpoint dir stream policy scope)]
+    (a/check (and (fn? resolve) (fn? ask) (int? timeout-ms) (<= 1 timeout-ms 15000))
+             :invalid-binding)
+    {:resolve resolve
+     :release? (fn []
+                 (let [start (ec.core.time/monotonic-time :millisecond)
+                       challenge (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 32) :lower)
+                       reply (ask [endpoint 0 challenge 1 512])]
+                   (and (= reply (str (a/digest [endpoint challenge]) "\n"))
+                        (< (- (ec.core.time/monotonic-time :millisecond) start) timeout-ms))))}))
+
 (defn watch-grants!
   "Run in a dedicated supervised process, including on former owners.
    Subscribe before checking the ledger. If any approval changes, retry
