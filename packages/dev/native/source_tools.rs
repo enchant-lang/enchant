@@ -613,6 +613,13 @@ pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
             ));
         }
         let mut selected = files(&paths)?;
+        if cmd == "smell" && paths.is_empty() {
+            for (file, (before, after)) in crate::architecture::dependency_edits()? {
+                let path = PathBuf::from(file);
+                selected.retain(|p| p != &path);
+                changes.push(Change { path, before, after });
+            }
+        }
         if project {
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             if let Some(manifest) = tasks::discover_manifest(&cwd) {
@@ -694,6 +701,8 @@ pub fn change(cmd: &str, args: &[String]) -> Result<bool> {
         );
         if let Some(id) = receipt {
             println!("Undo with ec {cmd} --undo {id}")
+        } else if cmd == "smell" && !check && !changes.is_empty() {
+            println!("Run the same preview with --apply to write these edits.")
         }
     }
     Ok(check && !changes.is_empty())

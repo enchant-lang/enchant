@@ -164,7 +164,7 @@
 
 ;; ── the ladder ───────────────────────────────────────────────────────────
 
-(defn- kw-status
+(defn kw-status
   "The oracle's wire status as the language's keyword. ONE vocabulary: `decide`
    answers `:sat`/`:unsat`/`:unknown` because every consumer wants to ask the
    QUESTION (`oracle/proven?`), not to compare an encoding — the string form at

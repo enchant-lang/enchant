@@ -27,6 +27,7 @@ struct Audit {
     rows: Set<(String, String, usize, String)>,
     files: usize,
     modules: Vec<Value>,
+    missing: Graph,
 }
 impl Audit {
     fn add(&mut self, rule: &str, path: &str, line: usize, detail: impl Into<String>) {
@@ -459,6 +460,21 @@ fn bodies(s: &Source, path: &str, groups: &mut Bodies) {
 fn public(ns: &str) -> bool {
     !ns.split('.').any(|n| matches!(n, "internal" | "compat"))
 }
+// Qualified references count as usage even when the runtime preloads a provider.
+// A reference alone is not an import edge in the initialization graph.
+fn uses(src: &Source, id: FormId, refs: &mut Set<String>) {
+    if matches!(src.head(id), "quote" | "syntax-quote" | "comment") {
+        return;
+    }
+    if let Some((ns, _)) = src.sym(id).split_once('/') {
+        if !ns.is_empty() {
+            refs.insert(ns.to_owned());
+        }
+    }
+    for &kid in src.kids(id) {
+        uses(src, kid, refs);
+    }
+}
 fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
     let mut a = Audit::default();
     let mut modules = Map::new();
@@ -532,6 +548,12 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
             }
         };
         let m = module(&s, owner);
+        let mut qualified = Set::new();
+        for &id in &s.roots {
+            uses(&s, id, &mut qualified);
+        }
+        qualified.remove(&m.ns);
+        referenced.extend(qualified);
         let pkg = owner.strip_prefix("packages/");
         let mut expected = rel.replace('/', ".");
         if let Some(n) = pkg.filter(|_| root == "src") {
@@ -601,6 +623,10 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
                     a.add("package-app", path, m.line, edge.clone())
                 } else if let Some(dep) = other.strip_prefix("packages/") {
                     if !declared.get(&m.owner).is_some_and(|d| d.contains(dep)) {
+                        a.missing
+                            .entry(m.owner.clone())
+                            .or_default()
+                            .insert(dep.to_string());
                         a.add(
                             "undeclared-dependency",
                             path,
@@ -624,6 +650,7 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
                 if let Ok(s) = Source::parse(Path::new(path), &raw) {
                     for &form in &s.roots {
                         scan(&s, form, &mut referenced);
+                        uses(&s, form, &mut referenced);
                     }
                 }
             }
@@ -753,6 +780,74 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
         )
     }
     Ok(a)
+}
+
+// Return only unambiguous, additive manifest edits. Use the graph already
+// checked by Smell and the same edit journal as fix and migrate.
+pub(super) fn dependency_edits() -> Result<Map<String, (String, String)>, String> {
+    let tree = Tree::read(None)?;
+    let audit = inspect(&tree, false)?;
+    let mut edits = Map::new();
+    if audit.rows.iter().any(|(rule, _, _, _)| {
+        matches!(
+            rule.as_str(),
+            "cycle"
+                | "duplicate-provider"
+                | "source"
+                | "namespace-path"
+                | "package-app"
+                | "private-import"
+        )
+    }) {
+        return Ok(edits);
+    }
+    for (owner, deps) in audit.missing {
+        let path = format!("{owner}/env.ec");
+        if !tree.files.contains(&path)
+            || !deps.iter().all(|dep| {
+                !dep.is_empty()
+                    && dep.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                    && tree.files.contains(&format!("packages/{dep}/env.ec"))
+            })
+        {
+            continue;
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let s = Source::parse(Path::new(&path), &raw)?;
+        let [root] = s.roots[..] else { continue };
+        if !matches!(s.kind(root), K::Map { .. }) {
+            continue;
+        }
+        let fields = s.kids(root);
+        let mut entries = fields.chunks_exact(2).filter(|p| s.text(p[0]) == ":deps");
+        let field = entries.next();
+        if entries.next().is_some() {
+            continue;
+        }
+        let container = field.map(|p| p[1]).unwrap_or(root);
+        if !matches!(s.kind(container), K::Map { .. }) {
+            continue;
+        }
+        let mut code = deps
+            .iter()
+            .map(|n| format!(r#"{n} {{:local/root "../{n}"}}"#))
+            .collect::<Vec<_>>()
+            .join("\n        ");
+        if field.is_none() {
+            code = format!(":deps {{{code}}}");
+        }
+        if !s.kids(container).is_empty() {
+            code.insert_str(0, if field.is_some() { "\n        " } else { "\n " });
+        }
+        let mut after = raw.clone();
+        after.insert_str(s.span(container).1 - 1, &code);
+        let check = Source::parse(Path::new(&path), &after)?;
+        if !deps.is_subset(&dependencies(&check)) {
+            return Err(format!("Cannot verify {path}"));
+        }
+        edits.insert(path, (raw, after));
+    }
+    Ok(edits)
 }
 
 pub fn run(args: &[String]) -> Result<Report, String> {

@@ -43,3 +43,15 @@
 (defn map-selection [selection mapping delete?]
   (when selection (assoc selection :anchor (map-point (:anchor selection) mapping delete?)
                                   :head (map-point (:head selection) mapping delete?))))
+
+(defn proposal? [p]
+  (and (map? p) (= #{:id :basis :digest :op} (set (keys p))) (identifier? (:id p))
+       (int? (:basis p)) (<= 0 (:basis p)) (string? (:digest p)) (map? (:op p))))
+
+(defn text-change [points before after id]
+  (let [a (points before) b (points after) an (count a) bn (count b)
+        start (loop [i 0] (if (and (< i an) (< i bn) (= (nth a i) (nth b i))) (recur (inc i)) i))
+        suffix (loop [n 0]
+                 (if (and (< n (- an start)) (< n (- bn start))
+                          (= (nth a (- an n 1)) (nth b (- bn n 1)))) (recur (inc n)) n))]
+    {:kind "replace" :block id :from start :to (- an suffix) :inserted (- bn start suffix)}))

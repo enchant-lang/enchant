@@ -55,7 +55,7 @@
  (when (seq args) (operands! op args (sort-of (first args)))))
 (defn- arithmetic? [sort] (contains? #{[:int] [:real]} sort))
 
-(defn- gcd [a b]
+(defn gcd [a b]
  (loop [x (if (< a 0) (- a) a) y (if (< b 0) (- b) b)]
   (if (zero? y) x (recur y (ec.core.numbers/rem x y)))))
 (defn rational [numerator denominator]

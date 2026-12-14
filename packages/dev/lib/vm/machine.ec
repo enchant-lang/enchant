@@ -38,17 +38,11 @@
 ;   • an empty machine says one sentence and the command that fixes it
 
 (ns vm.machine
-  (:require [web] [bl.json] [vm.inventory :as inv] [vm.ports :as ports] [vm.paths :as paths]))
+  (:require [web] [live.hiccup :as hiccup] [bl.json] [vm.inventory :as inv] [vm.ports :as ports] [vm.paths :as paths]))
 
 ;; ── escaping ────────────────────────────────────────────────────────────────
 
-(defn- esc [v]
-  (if (nil? v)
-    ""
-    (-> (str v)
-        (String/replace "&" "&amp;") (String/replace "<" "&lt;")
-        (String/replace ">" "&gt;") (String/replace "\"" "&quot;")
-        (String/replace "'" "&#39;"))))
+(defn- esc [v] (if (nil? v) "" (hiccup/escape v)))
 
 ;; ── the Host guard ──────────────────────────────────────────────────────────
 

@@ -46,7 +46,7 @@
   (:require [wry]
             [web]
             [ui.style.tokens :as t]
-            [live.hiccup :as h]
+            [live.hiccup :as h] [ui.internal.events :as events]
             [live.diff :as diff]
             [live.app :as live-app]
             [proc.reg]
@@ -197,23 +197,10 @@
 ;; reducer can `(case (first ev) :inc … )` naturally. `[["inc"]]`-shaped
 ;; nesting from the input/change wrapper is handled too.
 
-(defn- keywordize-head
-  "A decoded JSON event `[\"inc\" …]` → `[:inc …]`; a nested `[[\"assign\" k] v]`
-   keywordizes the inner head as well. Non-list events pass through."
-  [ev]
-  (cond
-    (and (or (list? ev) (vector? ev)) (seq ev))
-      ;; build a VECTOR, not `(cons kw (map …))`: consing a keyword onto a lazy
-      ;; seq makes an improper list that `nth`/`second`/`vec` cannot index.
-      (let [head (first ev)
-            head' (if (string? head) (keyword head) (keywordize-head head))
-            tail (mapv keywordize-head (rest ev))]
-        (into [head'] tail))
-    :else ev))
 
 (defn- parse-event [body]
   (try
-    (keywordize-head (interop/json-> body))
+    (events/keywordize-head (interop/json-> body))
     (catch _ [:raw body])))
 
 ;; ── the driver process ────────────────────────────────────────────────

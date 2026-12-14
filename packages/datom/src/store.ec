@@ -53,7 +53,7 @@
  (when-not (write-admitted? store)
   (throw (ex-info "Store has no durable write admission" {:kind :store-write-admission-required})))
  store)
-(defn- native-mutation-admit! [store]
+(defn native-mutation-admit! [store]
  ;; Empty native Root summary avoids loading Conn for standalone/no-policy
  ;; Store use. Only actual Env owns this denial-only protected fast path.
  (if (and (ec.core.functions/exported? :Elixir.BeamLisp.Env :native_command_critical_active? 0)

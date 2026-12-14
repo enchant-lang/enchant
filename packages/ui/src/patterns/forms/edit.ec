@@ -225,16 +225,13 @@
    [:rect {:x "1.5" :y "2.5" :width "9" :height "8" :rx "1.6" :fill "none" :stroke "currentColor" :stroke-width "1.2"}]
    [:path {:d "M1.5 5h9M4 1.2v2.4M8 1.2v2.4" :stroke "currentColor" :stroke-width "1.2" :stroke-linecap "round"}]])
 
-(defn- initials [s]
-  (let [ws (filter (fn [w] (not (= "" w))) (String/split (str s) " "))]
-    (String/upcase (apply str (map (fn [w] (subs w 0 1)) (take 2 ws))))))
 
 (defn- lead-of
   "The mark before an atom's name: a face for a person, a calendar for a
    day, the sign itself for anything else."
   [spec label]
   (case (get spec :lead :thing)
-    :person (part/part :atom-lead {:data-lead "person" :data-atom-face ""} (initials label))
+    :person (part/part :atom-lead {:data-lead "person" :data-atom-face ""} (controls/initials-of label))
     :day (part/part :atom-lead {:data-lead "day"} day-mark)
     (part/part :atom-lead {:data-lead "thing"} (:sigil spec))))
 

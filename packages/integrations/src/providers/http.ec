@@ -12,20 +12,12 @@
 ; resumption point is decided by the error's SHAPE (:retry vs :reauth), not by
 ; whether an exception happened to escape.
 
-(ns integrations.providers.http)
+(ns integrations.providers.http (:require [ec.io.http :as http]))
 
 (defn ensure-apps []
   (Application/ensure_all_started :ssl)
   (Application/ensure_all_started :inets))
 
-(defn- headers-map
-  "httpc's [{charlist, charlist}] → {\"lowercased-name\" \"value\"}. Errors carry
-   this so a caller can read `retry-after` (429) and `location` (410) without
-   this layer knowing what either means."
-  [headers]
-  (into {} (map (fn [p] [(String/downcase (ec.data.bytes/from-iolist (elem p 0)))
-                         (ec.data.bytes/from-iolist (elem p 1))])
-                (to-list headers))))
 
 (defn- auth-headers
   "A nil token means NO Authorization header — for a pre-authenticated URL,
@@ -55,7 +47,7 @@
             body (elem resp 2)]
         (if (and (>= status 200) (< status 300))
           {:ok (ec.core.functions/apply :json :decode (list body))}
-          {:error {:status status :body body :headers (headers-map (elem resp 1))}}))
+          {:error {:status status :body body :headers (http/headers-map (elem resp 1))}}))
       {:error {:status 0 :body (elem r 1)}})))
 
 (defn post-form
@@ -106,7 +98,7 @@
                            (if (nil? h) nil (ec.data.bytes/from-iolist (elem h 1)))))
             declared (let [cl (hdr "content-length")] (if (nil? cl) nil (String/to_integer cl)))]
         (cond
-          (not (and (>= status 200) (< status 300))) {:error {:status status :body body :headers (headers-map headers)}}
+          (not (and (>= status 200) (< status 300))) {:error {:status status :body body :headers (http/headers-map headers)}}
           (and (some? declared) (> declared max-bytes)) {:error {:status status :reason :too-large :size declared}}
           (> (ec.str/byte-size body) max-bytes) {:error {:status status :reason :too-large :size (ec.str/byte-size body)}}
           :else {:ok body :content-type (hdr "content-type")}))
@@ -132,7 +124,7 @@
     (if (= :ok (elem r 0))
       (let [resp (elem r 1)
             status (elem (elem resp 0) 1)
-            h (headers-map (elem resp 1))]
+            h (http/headers-map (elem resp 1))]
         (if (and (>= status 300) (< status 400) (some? (get h "location")))
           {:ok (get h "location")}
           {:error {:status status :body (elem resp 2) :headers h}}))

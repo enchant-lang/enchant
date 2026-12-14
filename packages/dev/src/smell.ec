@@ -6,18 +6,18 @@
   {"namespace-path" ["error" "Namespace and file disagree" "Move the file or correct its full ns declaration."]
    "duplicate-provider" ["error" "Two files provide one namespace" "Keep one provider on the load path."]
    "cycle" ["error" "Circular dependency" "Extract the shared operation or reverse one dependency."]
-   "undeclared-dependency" ["error" "Missing package dependency" "Declare the provider in :deps in the consumer's env.ec."]
+   "undeclared-dependency" ["error" "Missing package dependency" "Preview ec smell --fix or declare the dependency in env.ec."]
    "package-app" ["error" "A package imports an application" "Move the reusable operation into a package."]
    "private-import" ["error" "Import crosses an internal boundary" "Use the owner's public API or expose a narrow operation."]
    "api-break" ["error" "Public API changed without a migration" "Restore the contract or add a working Smell migration and a downstream test."]
    "cli-drift" ["error" "CLI documentation is out of sync" "Rebuild ec and run ./bin/ec man -o docs/man/man1/ec.1."]
    "markdown" ["error" "New Markdown document" "Write the document as .ec.org and use Enchant source cells."]
    "source" ["error" "Cannot inspect source" "Correct the reader error so the package can be checked."]
-   "similar" ["warning" "Similar implementations" "Check whether one operation can serve both callers."]
-   "wide-api" ["warning" "Large public namespace" "Group related operations and keep a small public entry point."]
+   "similar" ["warning" "Similar implementations" "Compare captured variables and required namespaces before sharing the implementation."]
+   "wide-api" ["warning" "Large public namespace" "Review callers with ec ask modules and group related operations behind a smaller entry point."]
    "deep-name" ["warning" "Deeply nested namespace" "Check whether each name segment helps callers find this operation."]
    "native" ["review" "New native code needs a rationale" "Explain the host constraint in a Native rationale comment or implement it in Enchant."]
-   "unused" ["review" "No incoming static imports" "Check external callers and dynamic loading before retiring this module."]})
+   "unused" ["review" "No incoming static imports" "Search external callers, native bindings and dynamic loads before removal."]})
 
 (defn- finding [[code file line evidence]]
   (let [[level title fix] (get rules code)]

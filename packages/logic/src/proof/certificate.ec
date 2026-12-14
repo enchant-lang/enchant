@@ -11,7 +11,6 @@
  (when-not ok (throw (ex-info (str "proof.certificate: " message) {}))))
 (defn- digest [data]
  (identity/hash [:formal/certificate data]))
-(defn- gcd [a b] (loop [a (abs a) b (abs b)] (if (= b 0) a (recur b (ec.core.numbers/rem a b)))))
 (defn- floor-div [a b]
  (let [q (ec.core.numbers/quot a b)] (if (< (ec.core.numbers/rem a b) 0) (dec q) q)))
 (defn- coefficients [a b scale]
@@ -44,7 +43,7 @@
      {:coeff {} :constant (if (= :div op) quotient (- x (* y quotient)))})
     (throw (ex-info "proof.certificate: operation outside the linear Int fragment" {:operation op}))))))
 (defn- tighten [row]
- (let [g (reduce (fn [g [_ n]] (gcd g n)) 0 (:coeff row))]
+ (let [g (reduce (fn [g [_ n]] (t/gcd g n)) 0 (:coeff row))]
   (if (<= g 1) row
    {:coeff (into {} (map (fn [[x n]] [x (ec.core.numbers/quot n g)]) (:coeff row)))
     :bound (floor-div (:bound row) g)})))

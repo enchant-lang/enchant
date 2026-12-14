@@ -300,14 +300,18 @@
    {:name "smell"
     :group :check
     :summary "Find broken package boundaries, API changes and duplicated code"
-    :description "Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root."
-    :usage "{cli} smell [--git REV] [--all] [--json]"
+    :description "Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root. Use --fix to preview conditional simplifications and missing local dependencies. Explicit paths limit repairs to source simplifications. Review hints always require judgment."
+    :usage "{cli} smell [--git REV] [--all] [--json] | {cli} smell --fix [--check | --apply] [paths...]"
     :supports-json true
-    :options [{:short nil :long "--git" :arg "REV" :description "Compare public APIs and new files with this commit (default HEAD)"}
+    :options [{:short nil :long "--fix" :arg nil :description "Preview safe rewrites with an undoable edit plan"}
+              {:short nil :long "--apply" :arg nil :description "Apply the --fix plan and print an undo receipt"}
+              {:short nil :long "--check" :arg nil :description "Exit 1 when --fix would change files"}
+              {:short nil :long "--undo" :arg "RECEIPT" :description "Restore a batch if its files still match"}
+              {:short nil :long "--git" :arg "REV" :description "Compare public APIs and new files with this commit (default HEAD)"}
               {:short nil :long "--all" :arg nil :description "Include advisory findings in unchanged source files"}
               {:short nil :long "--json" :arg nil :description "Return every finding with rule, severity, file, line and fix"}]
     :subcommands []
-    :examples ["{cli} smell" "{cli} smell --git origin/main --json" "{cli} smell --all"]
+    :examples ["{cli} smell" "{cli} smell --git origin/main --json" "{cli} smell --all" "{cli} smell --fix" "{cli} smell --fix --apply"]
     :aliases []}
 
    {:name "gate"

@@ -35,10 +35,8 @@
 ;; string is read once, here); a model is bl VALUES; a core is NAMES; the cost
 ;; is on the record because the ledger needs it and so does the ceiling.
 
-(defn- status-kw [s]
-  (cond (= s "unsat") :unsat (= s "sat") :sat (= s "unknown") :unknown :else :error))
 
-(defn- model-value
+(defn model-value
   "A define-fun VALUE node → bl value: scalar, (- n) → -n, (/ a b) → a÷b."
   [vnode]
   (let [f (typed/node-form vnode) tg (typed/node-tag f)]
@@ -95,7 +93,7 @@
    engine's own outward contract is still text, and a cutover that changed two things
    at once would be unreadable. New callers read the values."
   [raw tier us]
-  {:status (status-kw (:status raw))
+  {:status (decide/kw-status (:status raw))
    :model  (parse-model (:model raw))
    :core   (parse-core (:core raw))
    :raw-model (:model raw)

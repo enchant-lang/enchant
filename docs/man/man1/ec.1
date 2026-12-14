@@ -630,9 +630,21 @@ Examples:
 .fi
 .RE
 .TP
-.B ec smell [\-\-git REV] [\-\-all] [\-\-json]
-Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root.
+.B ec smell [\-\-git REV] [\-\-all] [\-\-json] | ec smell \-\-fix [\-\-check | \-\-apply] [paths...]
+Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root. Use \-\-fix to preview conditional simplifications and missing local dependencies. Explicit paths limit repairs to source simplifications. Review hints always require judgment.
 .RS
+.TP
+.B \-\-fix
+Preview safe rewrites with an undoable edit plan
+.TP
+.B \-\-apply
+Apply the \-\-fix plan and print an undo receipt
+.TP
+.B \-\-check
+Exit 1 when \-\-fix would change files
+.TP
+.B \-\-undo <RECEIPT>
+Restore a batch if its files still match
 .TP
 .B \-\-git <REV>
 Compare public APIs and new files with this commit (default HEAD)
@@ -650,6 +662,8 @@ Examples:
   ec smell
   ec smell \-\-git origin/main \-\-json
   ec smell \-\-all
+  ec smell \-\-fix
+  ec smell \-\-fix \-\-apply
 .fi
 .RE
 .TP

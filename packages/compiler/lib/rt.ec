@@ -4856,11 +4856,7 @@
    eliminated by the set structure. The final order is the output of the
    comparator."
   [coll]
-  (let [xs (k-to-list coll)]
-    (loop [s (BeamLisp.Sorted/set_new ()) ys xs]
-      (cond
-        (ec.core.compare/equivalent? ys ()) s
-        :else (recur (sorted-add s (ec.core.collections.seq/first ys)) (ec.core.collections.seq/rest ys))))))
+  (sorted-sorted-set coll))
 
 ;; ── map construction ───────────────────────────────────────────────────────
 

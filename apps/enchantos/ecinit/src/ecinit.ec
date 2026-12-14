@@ -11,15 +11,14 @@
 ;; serialization hacks), maintains a queryable Datom-style event journal, and
 ;; isolates every service in its own cgroup v2 with atomic `cgroup.kill`.
 (ns ecinit
-  (:require [ecinit.protocol :as protocol]
+  (:require [ecinit.metrics :as metrics]
+            [ecinit.protocol :as protocol]
             [clojure.string :as str]
             [ecinit.nix :as nix]
             [ecinit.bridge-ui :as ui]))
 
 
-(defn to-int [s]
-  (let [v (try (read-string (str/trim (str s))) (catch e nil))]
-    (when (number? v) v)))
+(def to-int metrics/to-int)
 
 (defn config-path [] (or (ec.sys/env "ECINIT_CONFIG") "/etc/ecinit/system.nix"))
 (def run-dir protocol/run-dir)

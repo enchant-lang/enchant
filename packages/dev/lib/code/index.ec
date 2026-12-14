@@ -122,24 +122,12 @@
     []
     (to-list roots)))
 
-(defn- source-text
-  "A source's bytes: the file at `path`, or — for a namespace with no file of
-   its own (the engine's `codebase`/`typed`) — the text the loader would compile
-   for that name, found on the load path.
-
-   The FILE branch goes through the loader for the same reason the name branch
-   does: a literate `.bl.md` source is its code cells, not its prose, and
-   `read_source` is the one rule that says so. Reading the bytes here instead
-   would analyze a document as if it were code whenever the extension is not
-   `.bl` — a wrong index, cached under a hash that looks perfectly valid."
-  [ns-str path]
-  (if (nil? path) (BeamLisp.Loader/source_content ns-str) (BeamLisp.Loader/read_source path)))
 
 (defn- sha-of
   "A source's content hash. Content and nothing else: a file moved or renamed
    with its text intact is the same analysis, and the same memo key."
   [pair]
-  (sha256-hex (source-text (get pair 0) (get pair 1))))
+  (sha256-hex (code.semantic/source-of (get pair 0) (get pair 1))))
 
 (defn key-of
   "The identity of a corpus: every source's namespace and content hash, IN
@@ -269,7 +257,7 @@
     (if identity (flight/with-key [:code.index/facts identity] run) (run))))
 
 (defn facts-for [sigs root ns-str path]
-  (facts-from-source sigs root ns-str (source-text ns-str path)))
+  (facts-from-source sigs root ns-str (code.semantic/source-of ns-str path)))
 
 ; ── the conn ─────────────────────────────────────────────────────────────
 
@@ -597,7 +585,7 @@
    `:sources` by, so a caller holding paths can build `[ns sha]` pairs to compare
    with `covers?`."
   [pair]
-  (sha256-hex (source-text (get pair 0) (get pair 1))))
+  (sha256-hex (code.semantic/source-of (get pair 0) (get pair 1))))
 
 (defn- files-of
   "The FILES a set of paths names — directories expanded through the loader, made

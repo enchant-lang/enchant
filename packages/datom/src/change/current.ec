@@ -179,7 +179,7 @@
       (derived/put-ops (reverse-ident a) (assoc header :through tx))
       (derived/put-ops (reverse-ident a)
        (assoc header :through tx :epoch (inc (:epoch header 0)) :phase :clear-values :after nil))))) attrs))))
-(defn- current-view? [db]
+(defn current-view? [db]
  (and (= :current (:filter-mode db)) (nil? (:since-t db))
       (nil? (:valid-at db)) (nil? (:valid-between db))))
 (defn reverse-values

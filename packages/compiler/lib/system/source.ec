@@ -2,26 +2,6 @@
 ; Both arity diagnostics and codebase indexing read these exact same facts.
 (ns system.source (:require [typed] [compiler] [compiler.datalog.shape]))
 
-(defn- vocab
-  "`{:loops :reads :callee-name}` from `compiler.datalog.shape`, loaded if this Env has
-   not initialised it."
-  []
-  (let [hit (ec.system.process/pdict-get :datalog-shape-vocab)]
-    ; `erlang/get` answers :undefined for an unset key, NOT nil — so `some?`
-    ; here would treat "no memo yet" as a hit and hand back :undefined, which
-    ; `get` then reads as a vocabulary of nil: the lint stops firing and
-    ; reports nothing, quietly. (The same trap `oracle.bl:289` documents.)
-    (if (and (some? hit) (not= :undefined hit))
-      hit
-      (let [v (do (try (BeamLisp.Loader/ensure_loaded "compiler.datalog.shape")
-                       (catch _ nil))
-                  {:loops compiler.datalog.shape/LOOP-HEADS
-                   :reads compiler.datalog.shape/STORE-READ-NAMES
-                   :auth compiler.datalog.shape/EXPENSIVE-AUTH-NAMES
-                   :wildcards compiler.datalog.shape/WILDCARD-READ-NAMES
-                   :callee-name compiler.datalog.shape/callee-name})]
-        (ec.system.process/pdict-put :datalog-shape-vocab v)
-        v))))
 
 (def special-heads
   #{"ns" "def" "fn" "if" "do" "quote" "syntax-quote" "let" "loop" "recur"
@@ -114,7 +94,7 @@
                                       "Elixir.Enum/reduce" (- (count (rest items)) 1)
                                       "lists/map" 0 "lists/foldl" 0 "lists/foldr" 0}
                                      hname)
-                  loop? (or (contains? (get (vocab) :loops) hname) (some? foreign-index))
+                  loop? (or (contains? (get (compiler.datalog.shape/vocabulary) :loops) hname) (some? foreign-index))
                   callback-arity (cond
                                    (contains? #{"reduce" "reductions" "Enum/reduce" "Elixir.Enum/reduce"
                                                 "lists/foldl" "lists/foldr"} hname) 2

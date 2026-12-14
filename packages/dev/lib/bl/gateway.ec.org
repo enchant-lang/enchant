@@ -151,15 +151,6 @@ The gateway itself is =vm.gateway=: it reads =Host:=, looks the name up in the p
     (<= tries 0) false
     :else (do (Process/sleep 500) (wait-up (- tries 1)))))
 
-(defn- log-file
-  "Where a detached gateway's output goes. A background process whose failures
-   are reported as `did not come up` must leave the why somewhere readable."
-  []
-  (let [state (or (System/get_env "XDG_STATE_HOME")
-                  (str (System/get_env "HOME") "/.local/state"))
-        dir (str state "/beam-lisp")]
-    (File/mkdir_p dir)
-    (str dir "/gateway.log")))
 
 (defn- detach
   "Start `bl vm start gateway --foreground` as an orphan of this process. `setsid` gives it its own
@@ -172,7 +163,7 @@ The gateway itself is =vm.gateway=: it reads =Host:=, looks the name up in the p
       (do (u/io-err "bl vm: no `bl` on PATH — run `bl vm start gateway --foreground` from a checkout, or set BL_BIN")
           nil)
       (System/cmd "sh"
-                  (u/to-list ["-c" (str "setsid " bin " vm start gateway --foreground < /dev/null > " (log-file)
+                  (u/to-list ["-c" (str "setsid " bin " vm start gateway --foreground < /dev/null > " (vm.gateway/log-path)
                                        " 2>&1 &")])))))
 
 (defn start
@@ -196,7 +187,7 @@ The gateway itself is =vm.gateway=: it reads =Host:=, looks the name up in the p
       (println "bl vm: gateway starting… (a cold start takes a few seconds)")
       (if (wait-up 120)
         (do (println (str "bl vm: gateway up on " (port-of))) 0)
-        (do (u/io-err (str "bl vm: gateway did not come up — " (log-file) " says why")) 1)))))
+        (do (u/io-err (str "bl vm: gateway did not come up — " (vm.gateway/log-path) " says why")) 1)))))
 #+end_src
 
 =stop= asks systemd when systemd owns it, and signals the process otherwise. Either way the endpoint file is gone when it returns, so =bl vm= agrees with reality immediately after.

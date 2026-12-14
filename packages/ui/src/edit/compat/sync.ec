@@ -1,5 +1,5 @@
 ; A portable optimistic replica and revision-checked authority, over one reducer.
-(ns ui.edit.compat.sync (:require [ui.edit.model :as m] [ui.edit.internal.registry :as r]))
+(ns ui.edit.compat.sync (:require [ui.edit.internal.mapping :as mapping] [ui.edit.model :as m] [ui.edit.internal.registry :as r]))
 (def journal-limit 256)
 (defn- tail [xs n] (if (> (count xs) n) (subvec xs (- (count xs) n)) xs))
 (defn digest [registry]
@@ -42,9 +42,7 @@
     (when-not (and (int? basis) (<= 0 basis (:revision state))
                    (= (- (:revision state) basis) (count entries)))
       (r/fail "revision-history-unavailable")) entries))
-(defn proposal? [p]
-  (and (map? p) (= #{:id :basis :digest :op} (set (keys p))) (m/identifier? (:id p))
-       (int? (:basis p)) (<= 0 (:basis p)) (string? (:digest p)) (map? (:op p))))
+(def proposal? mapping/proposal?)
 (defn decide [registry state proposal]
   (try
     (when-not (proposal? proposal) (r/fail "invalid-proposal"))
@@ -83,13 +81,7 @@
     {:id (:id (first (:pending state))) :basis (:revision state) :digest (:digest state)
      :op (:op (first (:pending state)))}))
 
-(defn- text-change [before after id]
-  (let [a (m/points before) b (m/points after) an (count a) bn (count b)
-        start (loop [i 0] (if (and (< i an) (< i bn) (= (nth a i) (nth b i))) (recur (inc i)) i))
-        suffix (loop [n 0]
-                 (if (and (< n (- an start)) (< n (- bn start))
-                          (= (nth a (- an n 1)) (nth b (- bn n 1)))) (recur (inc n)) n))]
-    {:kind "replace" :block id :from start :to (- an suffix) :inserted (- bn start suffix)}))
+(defn- text-change [before after id] (mapping/text-change m/points before after id))
 (defn difference
   "A correction between two replicas, expressed in the same source coordinates."
   [before after]

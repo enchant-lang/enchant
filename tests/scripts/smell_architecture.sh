@@ -95,3 +95,36 @@ echo '(ns ui.edit.protocol) (defn digest [reg extra] extra)' >src/ui/edit/protoc
 if "$ec" smell >missing; then exit 1; fi
 grep -q api-break missing
 echo 'Smell validated a namespace migration, its signature and structured gate stages.'
+
+# Safe, additive dependency edits share a rollback receipt with source fixes.
+cd "$dir"
+rm packages/a/src/bad.ec
+cat > packages/a/src/api.ec <<'EC'
+(ns a.api (:require [b.core :as b]))
+(defn total [x y] (if (not x) y x))
+(defsmell example :safe (if (not ?p) ?a ?b) => (if-not ?p ?a ?b))
+EC
+cp packages/a/src/api.ec before
+cp packages/a/env.ec manifest
+"$ec" smell --fix --json >preview.json
+cmp before packages/a/src/api.ec
+cmp manifest packages/a/env.ec
+"$ec" smell --fix --apply --json >applied.json
+receipt=$(python3 - <<'PY'
+import json
+preview, result = [json.load(open(f+'.json')) for f in ['preview','applied']]
+assert preview['files']==result['files'] and result['changed']==2
+print(result['receipt'])
+PY
+)
+grep -q 'if-not x' packages/a/src/api.ec
+grep -q 'if (not ?p)' packages/a/src/api.ec
+grep -q 'b {:local/root "../b"}' packages/a/env.ec
+"$ec" smell --fix --check
+"$ec" smell --undo "$receipt" >/dev/null
+cmp before packages/a/src/api.ec
+cmp manifest packages/a/env.ec
+echo '(ns b.core (:require [a.api]))' > packages/b/src/core.ec
+"$ec" smell --fix --apply >/dev/null
+cmp manifest packages/a/env.ec
+echo 'Smell preview, pattern preservation, idempotence, undo and cycle protection passed.'

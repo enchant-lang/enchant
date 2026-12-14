@@ -8,14 +8,13 @@
 ;;   - Live Processes panel from /proc (m sort by RAM, p sort by PID)
 ;;   - Supports `--once` for single-frame snapshot rendering.
 (ns systools.top
-  (:require [ecinit.client :as client]
+  (:require [ecinit.metrics :as metrics]
+            [ecinit.client :as client]
             [clojure.string :as str]
             [ui.render.engine.surface.targets :as tui]))
 
 
-(defn to-int [s]
-  (let [v (try (read-string (str/trim (str s))) (catch e nil))]
-    (when (number? v) v)))
+(def to-int metrics/to-int)
 
 ;; 24-bit ANSI palette (Tokyo Night / Enchanted Violet)
 (def ESC "\u001b[")
@@ -52,13 +51,7 @@
   (let [s (str s) l (count s)]
     (if (< l n) (str (apply str (repeat (- n l) " ")) s) s)))
 
-(defn fmt-bytes [b]
-  (cond
-    (nil? b) "-"
-    (>= b 1073741824) (str (quot b 1048576) "M")
-    (>= b 1048576) (str (quot b 1048576) "M")
-    (>= b 1024) (str (quot b 1024) "K")
-    :else (str b "B")))
+(def fmt-bytes metrics/fmt-bytes)
 
 (defn pct-color [p]
   (cond

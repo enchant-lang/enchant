@@ -1,24 +1,18 @@
 ;; ecinit/ecps.ec — Cgroup-aware process tree viewer in pure Enchant + Loom TUI.
 ;; Replaces systemd-cgls + pstree with live cgroup v2 RAM/PIDs accounting.
 (ns systools.ps
-  (:require [clojure.string :as str]
+  (:require [ecinit.metrics :as metrics]
+            [clojure.string :as str]
             [ui.render.engine.surface.targets :as tui]))
 
-(defn to-int [s]
-  (let [v (try (read-string (str/trim (str s))) (catch e nil))]
-    (when (number? v) v)))
+(def to-int metrics/to-int)
 
 (defn cg-root [] (or (ec.sys/env "ECINIT_CGROUP") "/sys/fs/cgroup/ecinit"))
 
 (defn read-trim [p]
   (try (str/trim (ec.io.files/read p)) (catch e nil)))
 
-(defn fmt-bytes [b]
-  (cond
-    (nil? b) "-"
-    (>= b 1048576) (str (quot b 1048576) "M")
-    (>= b 1024) (str (quot b 1024) "K")
-    :else (str b "B")))
+(def fmt-bytes metrics/fmt-bytes)
 
 (defn proc-cmd [pid]
   (let [raw (try (ec.io.files/read (str "/proc/" pid "/cmdline")) (catch e ""))]

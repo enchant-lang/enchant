@@ -1,14 +1,13 @@
 ; Live's Datom writer is the authority: validate and publish in one transaction.
 (ns ui.edit.authority
-  (:require [ui.edit.protocol :as sync] [ui.edit.document :as document] [ui.edit.internal.registry :as r]
+  (:require [ui.edit.internal.persistence :as persistence] [ui.edit.protocol :as sync] [ui.edit.document :as document] [ui.edit.internal.registry :as r]
             [datom] [datom.db :as db] [datom.store :as substrate] [bl.json :as json]))
 (def schema [{:db/ident :editable/id :db/valueType :db.type/string :db/unique :db.unique/identity}
              {:db/ident :editable/state :db/valueType :db.type/string}
              {:db/ident :editable/published :db/valueType :db.type/string}
              {:db/ident :editable/chunk-key :db/valueType :db.type/string :db/unique :db.unique/identity}
              {:db/ident :editable/chunk-value :db/valueType :db.type/string}])
-(defn entity [database id]
-  (first (first (datom/q '[:find ?e :in $ ?id :where [?e :editable/id ?id]] database id))))
+(def entity persistence/entity)
 (defn- raw-state [database id attribute]
   (when-let [e (entity database id)] (db/attr-value database e attribute)))
 (defn- chunk-entity [database key]
@@ -115,10 +114,7 @@
         (catch error (when-not (= :noop (get-in (ex-data error) [:intent/outcome :status])) (throw error))))
       (publish! conn id)
       nil)))
-(defn refusal [outcome]
-  (when (= :denied (:status outcome))
-    (try (json/decode (:why outcome) {:keys :keyword})
-         (catch _ {:reason "edit-denied"}))))
+(def refusal persistence/refusal)
 
 (defn upgrade!
   "Checkpoint a declared installed-contract change without rewriting its data.

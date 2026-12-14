@@ -1703,6 +1703,14 @@ fn main() {
             }
         }
         "verify" => analysis::verify::cmd_verify(&sub_args),
+        "smell" if sub_args.iter().any(|s| matches!(s.as_str(), "--fix" | "--undo")) => {
+            let args: Vec<_> = sub_args.iter().filter(|s| *s != "--fix").cloned().collect();
+            match source_tools::change("smell", &args) {
+                Ok(true) => std::process::exit(1),
+                Ok(false) => Ok(()),
+                Err(e) => { is_usage_err = true; Err(e) }
+            }
+        }
         "smell" => {
             let report = architecture::run(&sub_args)
                 .unwrap_or_else(|e| emit_cli_error(&e, any_json, 2));

@@ -37,3 +37,15 @@
   [callee]
   (let [parts (split callee "/")]
     (if (> (count parts) 1) (nth parts (- (count parts) 1)) callee)))
+
+(defn vocabulary
+  "Shared call classification for code indexing and source migration."
+  []
+  (let [hit (ec.system.process/pdict-get :datalog-shape-vocab)]
+    (if (and (some? hit) (not= :undefined hit))
+      hit
+      (let [value {:loops LOOP-HEADS :reads STORE-READ-NAMES
+                   :auth EXPENSIVE-AUTH-NAMES :wildcards WILDCARD-READ-NAMES
+                   :callee-name callee-name}]
+        (ec.system.process/pdict-put :datalog-shape-vocab value)
+        value))))

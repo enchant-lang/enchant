@@ -420,7 +420,7 @@
          asked (if (ec.core.types/integer? asked) asked DEFAULT-WORKERS)]
      (max 1 (min asked n MAX-WORKERS)))))
 
-(defn- source-of
+(defn source-of
   "A pair's source text: the file at `path`, or — for a namespace that ships
    with the language and has no file of its own (`codebase`, `typed`) — the text
    the loader would compile for that name.

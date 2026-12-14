@@ -10,7 +10,8 @@
 ;;   ecctl reload | switch <toplevel> | poweroff | reboot
 ;;   ecctl vm <ls|run|fork|kill|keep|templates|build-template|journal>   (ecvm control plane)
 (ns ecinit.ctl
-  (:require [ecinit.client :as client] [ecinit.protocol :as protocol]
+  (:require [ecinit.metrics :as metrics]
+            [ecinit.client :as client] [ecinit.protocol :as protocol]
             [clojure.string :as str]
             [ui.render.engine.surface.targets :as tui]
             [ecinit.nix :as nix]
@@ -18,9 +19,7 @@
             [ecinit.vm :as vm]))
 
 
-(defn to-int [s]
-  (let [v (try (read-string (str/trim (str s))) (catch e nil))]
-    (when (number? v) v)))
+(def to-int metrics/to-int)
 
 (def run-dir protocol/run-dir)
 (def ctl-sock protocol/socket)
@@ -44,13 +43,7 @@
   (let [s (str s)]
     (if (< (count s) n) (str s (apply str (repeat (- n (count s)) " "))) s)))
 
-(defn fmt-bytes [b]
-  (cond
-    (nil? b) "-"
-    (>= b 1073741824) (str (quot b 1048576) "M")
-    (>= b 1048576) (str (quot b 1048576) "M")
-    (>= b 1024) (str (quot b 1024) "K")
-    :else (str b "B")))
+(def fmt-bytes metrics/fmt-bytes)
 
 (defn status-tone [st]
   (case st

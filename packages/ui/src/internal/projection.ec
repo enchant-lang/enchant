@@ -132,9 +132,7 @@
 
 (defn- gap-px [k] (:px (first (filter (fn [g] (= k (:name g))) (space/scale)))))
 
-(defn humanise [k]
-  (let [s (String/replace (name k) "-" " ")]
-    (if (= "" s) s (str (String/upcase (subs s 0 1)) (subs s 1 (count s))))))
+(def humanise d/humanise)
 
 (defn options-of
   "What a value may be, as [[v label] …]: an attribute's choices, every
@@ -170,9 +168,7 @@
 (defn- label-of [opts v]
   (or (some (fn [o] (if (= (nth o 0) v) (nth o 1) nil)) opts) (if (nil? v) "—" (str v))))
 
-(defn initials [s]
-  (let [ws (filter (fn [w] (not (= "" w))) (String/split (str s) " "))]
-    (String/upcase (apply str (map (fn [w] (subs w 0 1)) (take 2 ws))))))
+(def initials controls/initials-of)
 
 (defn- now [] (ec.core.time/system-time :millisecond))
 

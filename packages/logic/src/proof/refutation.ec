@@ -6,8 +6,6 @@
 (def profile :bl/normalized-refutation-v1)
 (defn- require! [ok reason]
  (when-not ok (throw (ex-info (str "proof.refutation: " reason) {}))))
-(defn- gcd [a b]
- (loop [a (abs a) b (abs b)] (if (= b 0) a (recur b (ec.core.numbers/rem a b)))))
 (declare binary-form)
 (defn- joined [tag identity forms]
  (let [forms (vec forms) n (count forms)]
@@ -49,7 +47,7 @@
                           ;; BL prepare has already tightened these coefficients.
                           ;; A false atom's exact integer complement therefore
                           ;; needs no additional gcd division in the Lean kernel.
-                          (require! (= 1 (reduce gcd 0 (vals (:coeff atom)))) "primitive normalized coefficients required")
+                          (require! (= 1 (reduce t/gcd 0 (vals (:coeff atom)))) "primitive normalized coefficients required")
                           [:linear (mapv #(get (:coeff atom) % 0) variables) (:bound atom)])
                         (throw (ex-info "proof.refutation: unknown normalized atom" {})))) (:atoms prepared))
          booleans (vec (keep (fn [[index atom]] (when (= :boolean (:kind atom)) [index (:name atom)]))

@@ -32,7 +32,7 @@
 
    {:id    "architecture"
     :title "Check architecture and migration coverage"
-    :text  "Run ec smell --json from the project root. Fix errors and review advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync."}
+    :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync."}
 
    {:id    "speculative-forks-and-gate"
     :title "5. Use speculative realm forks for risky changes and finish with `ec gate`"

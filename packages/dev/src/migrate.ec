@@ -294,23 +294,6 @@
 ; where a bare `shape/LOOP-HEADS` raises `undefined var` and the lint silently
 ; becomes a lint that finds nothing. `ensure_loaded` is idempotent, so in the
 ; CLI's Env this costs one dictionary hit.
-(defn- vocab
-  "`{:loops :reads}` from `compiler.datalog.shape`, loaded if this Env has not
-   initialised it."
-  []
-  (let [hit (ec.system.process/pdict-get :datalog-shape-vocab)]
-    ; Accept both native nil and the legacy :undefined marker for an empty cache.
-    (if (and (some? hit) (not= :undefined hit))
-      hit
-      (let [v (do (try (BeamLisp.Loader/ensure_loaded "compiler.datalog.shape")
-                       (catch _ nil))
-                  {:loops compiler.datalog.shape/LOOP-HEADS
-                   :reads compiler.datalog.shape/STORE-READ-NAMES
-                   :auth compiler.datalog.shape/EXPENSIVE-AUTH-NAMES
-                   :wildcards compiler.datalog.shape/WILDCARD-READ-NAMES
-                   :callee-name compiler.datalog.shape/callee-name})]
-        (ec.system.process/pdict-put :datalog-shape-vocab v)
-        v))))
 
 (defn- head-name
   "The NAME part of a call head symbol, or nil when the head is not a symbol."
@@ -326,7 +309,7 @@
    they are still one per element, so they count."
   [form]
   (let [n (head-name form)]
-    (and (some? n) (contains? (get (vocab) :reads) n))))
+    (and (some? n) (contains? (get (shape/vocabulary) :reads) n))))
 
 (defn- contains-store-read?
   "Whether a store read appears ANYWHERE under `form` — a nested `let`,
@@ -341,7 +324,7 @@
 
 (defn- loop-head?
   [form]
-  (let [n (head-name form)] (and (some? n) (contains? (get (vocab) :loops) n))))
+  (let [n (head-name form)] (and (some? n) (contains? (get (shape/vocabulary) :loops) n))))
 
 (defn- per-element-fn
   "The per-element function of a loop form: the FIRST argument for the
@@ -350,7 +333,7 @@
   [form]
   (let [n (head-name form)
         args (into [] (rest form))
-        loops (get (vocab) :loops)]
+        loops (get (shape/vocabulary) :loops)]
     (cond
       (nil? n) nil
       (contains? #{"for" "doseq"} n) (into [] (rest args))       ; [bindings body…] → body
@@ -450,7 +433,7 @@
   :advisory true
   :note "A store read passed as the mapping function is one request per element. Use `pull-many` (one request for the whole list) or bind the ids into one query."
   :when (fn [b]
-          (let [h (get b '?head) f (get b '?f) v (vocab)]
+          (let [h (get b '?head) f (get b '?f) v (shape/vocabulary)]
             (and (symbol? h) (contains? (get v :loops) (name h))
                  (symbol? f) (contains? (get v :reads) (name f))))))
 

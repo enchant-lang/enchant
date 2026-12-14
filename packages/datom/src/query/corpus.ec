@@ -75,7 +75,7 @@
 
 (ns datom.query.corpus
   (:require [datom.db] [datom.index] [datom.index.vector] [datom.schema.basis]
-            [datom.store] [datom.index.derived] [datom.change.cache-validity] [env]))
+            [datom.store] [datom.index.derived] [datom.change.cache-validity] [datom.change.current :as current] [env]))
 
 ;; ── the table ────────────────────────────────────────────────────────
 
@@ -261,13 +261,6 @@
   [db]
   [(:filter-mode db) (:since-t db) (:valid-at db) (:valid-between db)])
 
-(defn- complete-column-view?
-  "Attribute marks certify a complete transaction-time column. Restricted
-   history/since/valid-time views assemble authoritatively instead of reusing
-   or publishing a projection whose additional dependencies are unknown."
-  [db]
-  (and (= :current (:filter-mode db)) (nil? (:since-t db))
-       (nil? (:valid-at db)) (nil? (:valid-between db))))
 
 (defn- store-key
   "The store this column is cached AGAINST — the bottom of the wrapper chain,
@@ -330,7 +323,7 @@
    judged, so a rehydrated column cannot be served from the wrong basis."
   [db attr pointer]
   (let [basis (get pointer :basis-t)]
-    (and (complete-column-view? db)
+    (and (current/current-view? db)
          (int? basis) (>= (datom.db/basis-t db) basis)
          (= (discriminator db) (get (get pointer :meta) :view))
          (not (attr-changed? db attr basis)))))
@@ -358,7 +351,7 @@
    artifact would be restored as authoritative over a column that may since
    have grown."
   [db attr pc]
-  (when (and (complete-column-view? db) (> (get pc :n) 0))
+  (when (and (current/current-view? db) (> (get pc :n) 0))
     (datom.index.derived/save! db (artifact-ident attr :packed)
       {:ids (ec.data.bytes/term-encode (get pc :ids))
        :corpus (get pc :corpus)}
@@ -386,7 +379,7 @@
    caller must not have to know that before saving."
   [db attr r]
   (let [blob (datom.index.vector/resident-dump r)]
-    (when (and (complete-column-view? db) (some? blob))
+    (when (and (current/current-view? db) (some? blob))
       (datom.index.derived/save! db (artifact-ident attr :resident)
         {:index blob
          :ids (ec.data.bytes/term-encode (get r :ids))}
@@ -411,7 +404,7 @@
                               (if (= kind :resident) :"$7" nil) :"$8" :"$9")))]
      (when row
       (let [built (second (r-disc row))]
-       (when (and (complete-column-view? db) (= (discriminator db) (first (r-disc row)))
+       (when (and (current/current-view? db) (= (discriminator db) (first (r-disc row)))
                   (>= (datom.db/basis-t db) built) (not (attr-changed? db attr built)))
         (ets/update_element TABLE k (t2 2 (now-tick)))
         row)))))
@@ -443,7 +436,7 @@
       (let [rows (assemble db attr)
             n (count rows)
             dim (corpus-dim rows)
-            _ (when (complete-column-view? db)
+            _ (when (current/current-view? db)
                 (datom.schema.basis/note! (datom.db/store-of db) attr (datom.db/basis-t db)))]
         (attach! row (->row (r-key row) (now-tick) 0 (r-disc row)
                             rows (r-packed row) (r-resident row) n dim))))))
@@ -460,7 +453,7 @@
    basis and costs nothing here. A change to this column rebuilds, and a reader
    behind the built basis never sees rows from its future."
   [db attr]
-  (if (complete-column-view? db)
+  (if (current/current-view? db)
     (r-rows (with-rows db attr))
     (assemble db attr)))
 
@@ -472,7 +465,7 @@
    (bytes an earlier process already concatenated), and the assembly. A durable
    hit is stamped into the slot, so every later caller pays an ETS lookup."
   [db attr]
-  (if-not (complete-column-view? db)
+  (if-not (current/current-view? db)
     (datom.index.vector/pack-corpus (assemble db attr))
     (let [row (slot db attr :packed)]
       (if (and (some? row) (some? (r-packed row)))
@@ -499,7 +492,7 @@
    quantised) and the cheapest to load: the durable tier makes a restart pay a
    READ instead of the arithmetic."
   [db attr]
-  (if-not (complete-column-view? db)
+  (if-not (current/current-view? db)
     (datom.index.vector/resident-from-packed (packed db attr))
     (let [row (slot db attr :resident)]
       (if (and (some? row) (some? (r-resident row)))

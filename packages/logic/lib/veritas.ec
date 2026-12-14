@@ -413,24 +413,6 @@
 ; needed from mock.bl, so the dependency is severed and mock/fuzz/fault stand
 ; alone (zero consumers, superseded by this file).
 
-(defn- model-value
-  "The bl value of a define-fun's VALUE node: a bare scalar, (- n) → -n, or
-   (/ a b) → a÷b (z3 renders a Real as an exact rational)."
-  [vnode]
-  (let [f (typed/node-form vnode)
-        tg (typed/node-tag f)]
-    (cond
-      (= tg :scalar) f
-      (= tg :list)
-        (let [its (typed/node-items f)
-              op (if (empty? its) nil (typed/node-name (typed/node-form (first its))))]
-          (cond
-            (and (= op "-") (= 2 (count its)))
-              (- 0 (model-value (second its)))
-            (and (= op "/") (= 3 (count its)))
-              (/ (model-value (second its)) (model-value (nth its 2)))
-            :else f))
-      :else f)))
 
 (defn parse-model
   "A z3 model TEXT → {field-name-string → bl value}. The model is `(…defs…)`;
@@ -446,7 +428,7 @@
                   (if (and (>= (count its) 5)
                            (= "define-fun" (typed/node-name (typed/node-form (first its)))))
                     [(typed/node-name (typed/node-form (second its)))
-                     (model-value (nth its 4))]
+                     (oracle/model-value (nth its 4))]
                     nil)))
               defs)))))
 

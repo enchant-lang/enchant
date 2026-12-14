@@ -164,18 +164,13 @@
 
 ;; Reduce an authorized_keys line to `<type> <base64>`, dropping any comment,
 ;; so enrollment and the presented-key encoding compare equal.
-(defn- normalize-line [line]
-  (let [parts (String/split (String/trim line) " ")]
-    (if (>= (count parts) 2)
-      (str (nth parts 0) " " (nth parts 1))
-      (String/trim line))))
 
 ;; Encode a decoded public key to its canonical authorized_keys line.
 ;; :ssh_file.encode wants an erlang list of {Key, Attrs} tuples and returns a
 ;; binary; a bl vector is NOT an erlang list, so build the list + tuple by hand.
 (defn- encode-key-line [key]
   (let [entry (ec.core.collections.tuple/from-list (list key (list)))]
-    (normalize-line (ec.core.functions/apply :ssh_file :encode (list (list entry) :auth_keys)))))
+    (store/normalize-line (ec.core.functions/apply :ssh_file :encode (list (list entry) :auth_keys)))))
 
 (defn- opts-get [opts k]
   (ec.core.functions/apply :proplists :get_value (list k opts)))

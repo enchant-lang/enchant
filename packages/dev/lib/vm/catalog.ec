@@ -43,7 +43,7 @@
 ; it (PLAN-024; the argument FUP-011 made for the scenario workbench).
 
 (ns vm.catalog
-  (:require [bl.env :as env] [tooling.catalog :as catalog] [web]))
+  (:require [bl.env :as env] [tooling.catalog :as catalog] [web] [live.hiccup :as hiccup]))
 
 (def PREFIX
   "Where the dashboard mounts this catalog. One address, so a link in a pane,
@@ -175,13 +175,7 @@
 ;; "wait" and "no" — the two states a mount has that the standalone server,
 ;; which indexes before it listens, never shows.
 
-(defn- esc [v]
-  (if (nil? v)
-    ""
-    (-> (str v)
-        (String/replace "&" "&amp;") (String/replace "<" "&lt;")
-        (String/replace ">" "&gt;") (String/replace "\"" "&quot;")
-        (String/replace "'" "&#39;"))))
+(defn- esc [v] (if (nil? v) "" (hiccup/escape v)))
 
 (defn- page [title body]
   (str "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"

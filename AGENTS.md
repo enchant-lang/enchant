@@ -129,6 +129,7 @@ Change the schema in `packages/dev/src/cli.ec`, rebuild the CLI and run
 Update the relevant guide, MCP instructions, this file and the Enchant skill
 together when a command, flag or workflow changes.
 
+Preview edits with `./bin/ec smell --fix`. Use `--apply` to record an undoable batch.
 Run `./bin/ec smell --git HEAD` at the repository root. Compare the whole
 branch with its merge base before submitting. Fix errors and read the reasons
 behind warnings and review items. Use `./bin/ec gate PATH...` to include

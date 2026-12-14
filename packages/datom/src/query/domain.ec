@@ -89,7 +89,7 @@
   {:string :db.type/string :long :db.type/long :boolean :db.type/boolean
    :keyword :db.type/keyword :instant :db.type/instant :ref :db.type/ref})
 
-(defn- humanise [k]
+(defn humanise [k]
   (let [s (String/replace (name k) "-" " ")]
     (if (= "" s) s (str (String/upcase (subs s 0 1)) (subs s 1 (count s))))))
 

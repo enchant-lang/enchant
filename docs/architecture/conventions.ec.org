@@ -92,6 +92,20 @@ When an investigation finishes, fold the useful results into code, tests or
 the owning guide. Remove superseded descriptions and preserve unique evidence.
 Do not introduce new Markdown documentation.
 
+* Preview, apply and reverse a repair
+Use =ec smell --fix= to preview a batch. Add =--apply= to write it and
+record an undo receipt. Keep that receipt until tests pass. Run
+=ec smell --fix --check= to check that the operation is idempotent.
+Use =ec smell --undo RECEIPT= to restore unchanged outputs from a batch.
+
+The rewriter simplifies negated conditionals and preserves quoted data and
+rule patterns. A project-wide repair can add missing local package dependencies
+when the graph is unambiguous and acyclic. Both sibling manifests must exist.
+A path argument limits the repair to source simplifications. Use =ec migrate=
+for namespace changes. Review similar bodies against their imports, storage
+contracts and target environments. Exports and files are never deleted by
+the automatic repair.
+
 * Run the checks
 Run from the project root. Smell reads source as data. It uses the native
 reader and literate extractor and never runs the inspected applications.
@@ -140,7 +154,8 @@ exit 1 reports blocking findings and exit 2 indicates an invalid invocation
 or comparison. =ec gate= runs the architecture checks. Supplying paths also
 runs check, lint and verify plus the requested optional stages.
 
-Smell counts imports from tests, examples and scripts as evidence of use.
+Smell counts imports and qualified symbol references from tests, examples
+and scripts as evidence of use.
 These consumers do not supply production modules. The compiler's JavaScript
 twins belong to a separate target. Source bundle maps do not declare modules.
 In files with additional host bindings the first namespace owns the file.

@@ -949,7 +949,7 @@
 (look/deflook :who-words {:flow :stack :gap 0 :css "min-width:0"})
 (look/deflook :who-name :tag :span {:type :label :ink :text :css "overflow:hidden;text-overflow:ellipsis;white-space:nowrap"})
 
-(defn- initials-of [s]
+(defn initials-of [s]
   (let [ws (filter (fn [w] (not (= "" w))) (String/split (str s) " "))]
     (String/upcase (apply str (map (fn [w] (subs w 0 1)) (take 2 ws))))))
 

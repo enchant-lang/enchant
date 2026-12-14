@@ -1,6 +1,7 @@
 ; Versioned typed documents. Positions are Unicode codepoints; trusted transitions
 ; validate changed content, while external snapshots validate the whole document.
-(ns ui.edit.document (:require [ui.edit.internal.mapping :as mapping] [clojure.re] [ui.edit.internal.capabilities :as r]))
+(ns ui.edit.document (:require [ui.edit.internal.blocks :as shared]
+            [ui.edit.internal.mapping :as mapping] [clojure.re] [ui.edit.internal.capabilities :as r]))
 
 (defn points [s] (vec (unicode/characters_to_list s)))
 (defn ascii? [s] (some? (re-matches #"[\x00-\x7F]*" s)))
@@ -73,7 +74,7 @@
 (defn- require-block [doc id]
   (or (find-block doc id) (r/fail "missing-block")))
 (defn- bounds! [b from to]
-  (when-not (and (int? from) (int? to) (<= 0 from to (length (:text b)))) (r/fail "invalid-range")))
+  (shared/bounds! length b from to))
 
 (defn map-point [point changes] (mapping/map-point point changes true))
 (defn map-selection [selection changes] (mapping/map-selection selection changes true))
@@ -97,12 +98,7 @@
      :structural structural
      :inverse {:op "blocks/restore" :ids (mapv :id next) :expected next :blocks old}}))
 (defn- mapped-marks [marks mapping]
-  (filterv (fn [m] (< (:from m) (:to m)))
-    (mapv (fn [m]
-            (let [base {:block (:block (first mapping))}
-                  start (map-point (assoc base :offset (:from m) :affinity "left") mapping)
-                  end (map-point (assoc base :offset (:to m) :affinity "right") mapping)]
-              (assoc m :from (:offset start) :to (:offset end)))) marks)))
+  (shared/mapped-marks map-point marks mapping))
 (defn- merge-marks [marks]
   (reduce (fn [out mark]
     (loop [m mark rows out]
@@ -143,27 +139,24 @@
                     (let [a (max from (:from mark)) z (min to (:to mark))]
                       (when (< a z) (assoc mark :from (- a from) :to (- z from))))) (:marks b)))}))))
 
-(defn- calls [b] (into (:wraps b) (mapv :call (:marks b))))
-(defn call-ids [doc] (set (mapcat (fn [b] (map :id (calls b))) (:blocks doc))))
-(defn- new-call! [doc id]
-  (when-not (and (identifier? id) (not (contains? (call-ids doc) id))) (r/fail "duplicate-application")))
+(def call-ids shared/call-ids)
 (defn- apply-inline [registry doc op]
   (let [b (require-block doc (:block op)) i (block-index doc (:block op))]
     (bounds! b (:from op) (:to op))
     (when (= (:from op) (:to op)) (r/fail "empty-selection"))
-    (new-call! doc (:id op))
+    (shared/new-call! doc (:id op))
     (let [call (r/application registry (:id op) (:function op) (get op :args {}) "inline")]
       (assoc (result doc i (inc i) [(update b :marks conj {:from (:from op) :to (:to op) :call call})] [])
         :inverse {:op "call/remove" :id (:id op)}))))
 (defn- apply-block [registry doc op]
   (let [b (require-block doc (:block op)) i (block-index doc (:block op))]
-    (new-call! doc (:id op))
+    (shared/new-call! doc (:id op))
     (assoc (result doc i (inc i)
       [(update b :wraps conj (r/application registry (:id op) (:function op) (get op :args {}) "block"))] [])
       :inverse {:op "call/remove" :id (:id op)})))
 
 (defn- change-call [registry doc op]
-  (let [id (:id op) touched (keep-indexed (fn [i b] (when (some #(= id (:id %)) (calls b)) i)) (:blocks doc))]
+  (let [id (:id op) touched (keep-indexed (fn [i b] (when (some #(= id (:id %)) (shared/calls b)) i)) (:blocks doc))]
     (when (empty? touched) (r/fail "missing-application"))
     (let [from (first touched) to (inc (last touched))
           change (fn [call]
@@ -180,7 +173,7 @@
                      (subvec (:blocks doc) from to))]
       (assoc (result doc from to next [])
         :inverse (if (= "call/args" (:op op))
-                   {:op "call/args" :id id :args (:args (first (filter #(= id (:id %)) (calls (nth (:blocks doc) from)))))
+                   {:op "call/args" :id id :args (:args (first (filter #(= id (:id %)) (shared/calls (nth (:blocks doc) from)))))
                     :expected (:args op)}
                    {:op "calls/restore" :entries
                     (vec (mapcat (fn [b]
@@ -242,57 +235,16 @@
         (assoc edit :inverse {:op "block/split" :block (:id left) :at at :new (:id right)
                              :rightMeta (select-keys right [:type :attrs :wraps])}) edit))))
 (defn- restore-blocks [doc op]
-  (let [ids (:ids op) i (block-index doc (first ids)) n (count ids)]
-    (when-not (and (vector? ids) (pos? n) (int? i) (<= (+ i n) (count (:blocks doc)))
-                   (= ids (mapv :id (subvec (:blocks doc) i (+ i n))))
-                   (= (:expected op) (subvec (:blocks doc) i (+ i n)))
-                   (vector? (:blocks op)) (seq (:blocks op))) (r/fail "undo-conflict"))
-    (let [before (:expected op) after (:blocks op)
-          mapping (cond
-                    (and (= 1 n) (= 2 (count after)))
-                    [{:kind "split" :block (:id (first before)) :new (:id (second after)) :at (length (:text (first after)))}]
-                    (and (= 2 n) (= 1 (count after)))
-                    [{:kind "join" :left (:id (first before)) :right (:id (second before)) :at (length (:text (first before)))}]
-                    (not= (mapv :id before) (mapv :id after))
-                    [{:kind "range" :blocks (mapv :id before) :first (:id (first before)) :last (:id (last before))
-                      :from 0 :to (length (:text (last before)))
-                      :end {:block (:id (last after)) :offset (length (:text (last after)))}}]
-                    :else (vec (keep (fn [old]
-                                      (when-let [next (first (filter #(= (:id old) (:id %)) after))]
-                                        (when (not= (:text old) (:text next))
-                                          {:kind "replace" :block (:id old) :from 0 :to (length (:text old))
-                                           :inserted (length (:text next))}))) before)))]
-      (result doc i (+ i n) after mapping))))
+  (shared/restore-blocks block-index length result doc op))
 
 (defn ordered-range [doc anchor head]
-  (let [a (block-index doc (:block anchor)) b (block-index doc (:block head))]
-    (when-not (and (int? a) (int? b)) (r/fail "missing-block"))
-    (if (or (< a b) (and (= a b) (<= (:offset anchor) (:offset head)))) [anchor head] [head anchor])))
+  (shared/ordered-range block-index doc anchor head))
 (defn- clipped [block from to]
-  (bounds! block from to)
-  (assoc block :text (slice (:text block) from to)
-               :marks (filterv #(< (:from %) (:to %))
-                        (mapv #(assoc % :from (max 0 (- (:from %) from))
-                                       :to (- (min to (:to %)) from)) (:marks block)))))
+  (shared/clipped length slice block from to))
 (defn fragment [doc anchor head]
-  (let [[a b] (ordered-range doc anchor head) ai (block-index doc (:block a)) bi (block-index doc (:block b))]
-    (mapv (fn [i] (let [block (nth (:blocks doc) i)]
-                    (clipped block (if (= ai i) (:offset a) 0)
-                                   (if (= bi i) (:offset b) (length (:text block)))))) (range ai (inc bi)))))
-(defn- shifted [marks by]
-  (mapv #(assoc % :from (+ by (:from %)) :to (+ by (:to %))) marks))
+  (shared/fragment block-index length slice doc anchor head))
 (defn- replacement-fragment [doc op]
-  (let [seed (:seed op)]
-    (when-not (identifier? seed) (r/fail "invalid-paste-id"))
-    (let [fragments (if (contains? op :fragment) (:fragment op)
-                      (mapv #(block "fragment" %) (split (replace-str (replace-str (:text op) "\r\n" "\n") "\r" "\n") "\n")))]
-      (when-not (and (vector? fragments) (<= 1 (count fragments) 128) (every? block? fragments)) (r/fail "invalid-fragment"))
-      (let [ids (vec (distinct (mapcat (fn [b] (map :id (calls b))) fragments)))
-            rename (into {} (map-indexed (fn [i id] [id (str seed "/a/" i)]) ids))
-            rename-call (fn [c] (assoc c :id (get rename (:id c))))]
-        (when (some (call-ids doc) (vals rename)) (r/fail "duplicate-application"))
-        (mapv (fn [b] (assoc b :wraps (mapv rename-call (:wraps b))
-                               :marks (mapv #(assoc % :call (rename-call (:call %))) (:marks b)))) fragments)))))
+  (shared/replacement-fragment block block? doc op))
 (defn- replace-range [doc op]
   (let [[a b] (ordered-range doc (:from op) (:to op))
         ai (block-index doc (:block a)) bi (block-index doc (:block b))
@@ -310,8 +262,8 @@
                            before (if (zero? i) (:text prefix) "")
                            after (if (= i (dec n)) (:text suffix) "")
                            before-size (length before)
-                           marks (into (if (zero? i) (:marks prefix) []) (shifted (:marks piece) before-size))
-                           marks (if (= i (dec n)) (into marks (shifted (:marks suffix) (+ before-size (length (:text piece))))) marks)]
+                           marks (into (if (zero? i) (:marks prefix) []) (shared/shifted (:marks piece) before-size))
+                           marks (if (= i (dec n)) (into marks (shared/shifted (:marks suffix) (+ before-size (length (:text piece))))) marks)]
                        (when (and (pos? i) (find-block doc id)) (r/fail "duplicate-block"))
                        (assoc piece :id id :text (str before (:text piece) after) :marks marks
                          :parent (get renamed (:parent piece) (:parent first-block))
@@ -454,5 +406,4 @@
   (validate doc) (apply-trusted registry doc op))
 
 (defn attempt [registry doc op]
-  (try (assoc (apply-op registry doc op) :ok true)
-       (catch error {:ok false :reason (get (ex-data error) :edit/error "edit-failed")})))
+  (shared/attempt apply-op registry doc op))

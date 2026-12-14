@@ -218,13 +218,6 @@
              (throw (ex-info "Unsupported Source read mode" {:kind :source-store-read-mode})))
   mode))
 
-(defn- native-mutation-admit! [store]
- ;; Empty native Root summary avoids loading Conn for standalone/no-policy
- ;; Store use. Only actual Env owns this denial-only protected fast path.
- (if (and (ec.core.functions/exported? :Elixir.BeamLisp.Env :native_command_critical_active? 0)
-          (BeamLisp.Env/native_command_critical_active?))
-  ((BeamLisp.Env/sdk_callable! "datom.conn" "native-mutation-admit!" 1) store)
-  :legacy))
 
 (defn- native-update-callback [action]
  (if (ec.core.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
@@ -491,13 +484,13 @@
               (recur (cons (to-list (get res "pairs")) chunks) nil last)))))))
 
   (-put [store k v]
-    (native-mutation-admit! store)
+    (datom.store/native-mutation-admit! store)
     (let [encoded (encode-value v) answer (native-mutation store :fjall-put [k encoded])]
      (when (= :legacy answer) (native-result! (BeamLisp.Native.Datom.StoreFjall/fjall_put (:handle store) k encoded))))
     store)
 
   (-delete [store k]
-    (native-mutation-admit! store)
+    (datom.store/native-mutation-admit! store)
     (when (= :legacy (native-mutation store :fjall-delete [k]))
      (native-result! (BeamLisp.Native.Datom.StoreFjall/fjall_delete (:handle store) k)))
     store)
@@ -510,9 +503,9 @@
     ; attempt ceiling: every failed iteration failed BECAUSE another writer won,
     ; so the system always makes progress; yield after a few spins to avoid a
     ; livelock under heavy contention.
-    (native-mutation-admit! store)
+    (datom.store/native-mutation-admit! store)
     (loop [attempt 0]
-      (let [_ (native-mutation-admit! store)
+      (let [_ (datom.store/native-mutation-admit! store)
             raw (native-result! (BeamLisp.Native.Datom.StoreFjall/fjall_get (:handle store) k))
             next (native-update-callback #(f (decode-value raw)))
             encoded (encode-value next)
@@ -527,7 +520,7 @@
     ; THE method this backend exists for: the whole batch lands together or not
     ; at all, applied IN ORDER — [[:delete k] [:put k v]] is a retract-then-
     ; reassert, so grouping puts ahead of deletes would lose the value.
-    (native-mutation-admit! store)
+    (datom.store/native-mutation-admit! store)
     (let [encoded (mapv (fn [operation]
                          (let [op (datom.store/checked-op operation)]
                           (if (= (get op 0) :put)
@@ -617,7 +610,7 @@
 (extend-protocol datom.store/Checkpoint
  FjallStore
  (-capture-checkpoint [store]
-  (when (not= :legacy (native-mutation-admit! store))
+  (when (not= :legacy (datom.store/native-mutation-admit! store))
    (BeamLisp.Env/assert_native_framework_execution!))
   (->FjallCheckpointCursor (checkpoint-result (BeamLisp.Native.Datom.StoreFjall/fjall_checkpoint_capture (:handle store))))))
 (extend-protocol datom.store/CheckpointCursor
@@ -681,7 +674,7 @@
   writer admission boundary. Values are already encoded bytes, never re-encoded.
   Progress and rows can be committed together; call sync! for durable progress."
  [store operations]
- (native-mutation-admit! store)
+ (datom.store/native-mutation-admit! store)
  (let [ops (mapv (fn [operation]
                   (let [op (datom.store/checked-op operation)]
                    (when-not (and (ec.core.types/binary? (get op 1))
