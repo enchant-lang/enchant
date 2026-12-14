@@ -21,6 +21,7 @@ Run each file independently. The replication examples use temporary
 durable stores. The provider example uses local replies and simulated grants.
 
 ```sh
+ec run examples/datom-live/atomic-write.ec
 ec run examples/datom-live/attributes.ec
 ec run examples/datom-live/repair.ec
 ec run examples/datom-live/parallel-repair.ec
@@ -64,6 +65,7 @@ ec run examples/datom-live/evidence.ec
 
 | Example | Try changing one assumption |
 |---|---|
+| [Atomic writes](atomic-write.ec) | Reject an invalid side operation, commit one valid batch and verify the counter and both indexes after reopen. |
 | [Attributes](attributes.ec) | Deliver an edit twice. Its contribution should still count once. Use a different globally unique nonce for independent contributions. |
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
 | [Parallel repair](parallel-repair.ec) | Compare one and two workers on four timesheets. Watch how the commit order changes while the total stays at 15 hours. |

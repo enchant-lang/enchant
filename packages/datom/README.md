@@ -19,6 +19,19 @@ Choose one API per database directory.
 For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
 See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.md) for incremental checkpoints.
 
+The [atomic write example](../../examples/datom-live/atomic-write.ec) demonstrates
+the lower-level index writer. Side operations require binary keys outside
+the four index ranges and the format and allocator keys. Raw Store mutation
+remains privileged. For application data use `datom/transact!`.
+
+Adapters implementing this branch's optional `IndexedCounterBatch`
+must implement `(-commit-indexed store build counter)`. After checking
+the expected counter, call `(build encode-slot)` once, then commit the
+returned operations with the increment under the exact stored-byte guard.
+Upgrade the protocol, index writer and adapter together inside one process.
+Independent processes can still read the same persisted format across
+a rolling handoff.
+
 ## Carry a session across replicas
 
 Run [the session example](../../examples/datom-live/session-chain.ec)
