@@ -81,7 +81,9 @@
    returned position and current token to log/handoff! so a newer
    publication invalidates the preparation."
   [out token sub source view floor via]
-  (:position (sample! out token sub source view floor via)))
+  (let [n (:position (sample! out token sub source view floor via))]
+    (check-space (d/db out) sub (inc n))
+    n))
 
 (defn- append! [out token sub n previous through counts changes]
   (let [parent (get previous :prefix (:id sub))
