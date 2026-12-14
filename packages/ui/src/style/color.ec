@@ -215,14 +215,25 @@
           []
           (seq (:type sys))))
 
+(defn- role-colors
+  "Allow a system to name additional colors or replace derived roles in a
+   mode. Both native and web consume the same resolved sRGB values."
+  [sys mode ground group]
+  (let [base (into {} (map (fn [[k l]] [k (hex (neutral sys l))])) (get ground group))
+        overrides (get-in sys [:modes mode group])]
+    (reduce (fn [m [k v]]
+              (assoc m k
+                (cond (and (vector? v) (= 3 (count v)) (every? number? v)) (hex v)
+                      (and (string? v) (re-matches #"#[0-9a-fA-F]{6}" v)) v
+                      :else (throw (str "Expected an OKLCH triple or #rrggbb for " group " " k)))))
+            base (seq overrides))))
+
 (defn vars
   "Every role of a system in a mode, as [custom-property value] pairs."
   [sys mode]
   (let [g (ground sys mode)
         accent (paint sys mode :accent :plain)
         depth (get (:depth sys) mode)
-        named (fn [prefix m] (map (fn [kv] [(str prefix (name (first kv))) (hex (neutral sys (second kv)))])
-                                  (sort-by (fn [kv] (name (first kv))) (seq m))))
         raw (fn [prefix m] (map (fn [kv] [(str prefix (name (first kv))) (second kv)])
                                 (sort-by (fn [kv] (name (first kv))) (seq m))))]
     (vec (concat
@@ -233,9 +244,9 @@
             ["--m-ease" (get-in sys [:motion :ease])]
             ["--scrim" (if (= mode :light) "rgb(40 44 60 / .32)" "rgb(0 0 0 / .6)")]
             ["--i-accent" (hex (:fg accent))] ["--l-accent" (hex (:ln accent))]]
-           (named "--s-" (:surfaces g))
-           (named "--i-" (:inks g))
-           (named "--l-" (:lines g))
+           (raw "--s-" (role-colors sys mode g :surfaces))
+           (raw "--i-" (role-colors sys mode g :inks))
+           (raw "--l-" (role-colors sys mode g :lines))
            (map (fn [k] [(str "--g-" (name k)) (str "calc(var(--u)*" (get (:gaps sys) k) ")")]) gap-order)
            (raw "--r-" (:radius sys))
            (raw "--f-" (:faces sys))
@@ -264,16 +275,27 @@
                    "-ln);--bg-h:" k "-bg-h);--bg-p:" k "-bg-p)}")))
           paint-slots)))
 
+(defn mode-css
+  "Resolve system mode in the viewer's browser. Explicit subtree modes follow
+   the media rule so their colors and the browser's own controls stay in sync."
+  [sys root preference]
+  (let [light (block (vars sys :light))
+        dark (block (vars sys :dark))
+        scoped (fn [mode] (let [sel (str "[data-mode=" mode "]")]
+                            (if (= root ":scope") (str ":scope" sel "," sel) sel)))]
+    (str root "{" (if (= preference :dark) dark light) "}\n"
+         (when-not (contains? #{:dark :light} preference)
+           (str "@media (prefers-color-scheme:dark){" root "{" dark "}}\n"))
+         (scoped "dark") "{" dark "}\n"
+         (scoped "light") "{" light "}\n")))
+
 (defn css
-  "A system's roles as a stylesheet: the default mode on :root, either mode on
-   any subtree that names it with data-mode, and the page ground."
-  [sys]
-  (let [default-mode (get sys :mode :dark)]
-    (str ":root{" (block (vars sys default-mode)) "}\n"
-         "[data-mode=dark]{" (block (vars sys :dark)) "}\n"
-         "[data-mode=light]{" (block (vars sys :light)) "}\n"
-         ":where(body,[data-mode]){background:var(--s-base);color:var(--i-text);font:var(--t-body)}\n"
-         paint-rules)))
+  "Page roles, paint and ground for a system, following the viewer by default."
+  ([sys] (css sys :system))
+  ([sys preference]
+   (str (mode-css sys ":root" preference)
+        ":where(body,[data-mode]){background:var(--s-base);color:var(--i-text);font:var(--t-body)}\n"
+        paint-rules)))
 
 ;; ── the same system, as ui.style.tokens's colour names ───────────────────
 
@@ -285,12 +307,9 @@
   [sys mode]
   (let [g      (ground sys mode)
         depth  (get (:depth sys) mode)
-        surf-h (reduce (fn [acc kv] (assoc acc (first kv) (hex (neutral sys (second kv)))))
-                       {} (seq (:surfaces g)))
-        ink-h  (reduce (fn [acc kv] (assoc acc (first kv) (hex (neutral sys (second kv)))))
-                       {} (seq (:inks g)))
-        line-h (reduce (fn [acc kv] (assoc acc (first kv) (hex (neutral sys (second kv)))))
-                       {} (seq (:lines g)))
+        surf-h (role-colors sys mode g :surfaces)
+        ink-h  (role-colors sys mode g :inks)
+        line-h (role-colors sys mode g :lines)
         step-fn (fn
                   ([acc] acc)
                   ([acc [t w p]]

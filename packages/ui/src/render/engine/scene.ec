@@ -87,6 +87,10 @@
       (when (or (pos? fill) (and (pos? bw) (pos? border)))
         [(cond-> {:rect rect :clip clip :fill fill :border border :bw bw :radius radius}
            mat (assoc :material (cond-> mat (:blur ui) (assoc :blur (:blur ui)))))])
+      (for [[bounds role] (layout/side-lines node (theme/scale-px 1 scale))
+            :let [color (if (= role :paint) (:border colors) (get-in theme [:lines role]))]
+            :when color]
+        {:rect bounds :clip clip :fill (theme/rgb->argb color) :border 0 :bw 0 :radius 0})
       (map shadow (filter :inset? layers))
       (when (:focus-ring? ir) (ring-quads node radius (:ring theme) scale))))))
 
@@ -96,7 +100,7 @@
    (let [sc         (max 1.0 (double (or dpi-scale 1.0)))
          isc        (max 1 (int (+ 0.5 sc)))
          clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
-         fonts      (theme/font-specs (:id th))
+         fonts      (theme/font-specs (:system th))
          focus-k    (:focus ui-state)
          hover-k    (:hover ui-state)
          items      (atom [])
@@ -218,7 +222,7 @@
                             action (assoc :action action :on-tap action)
                             input? (assoc :input? true :multiline? (= :textarea (layout/field-kind nd)) :value (:value nd) :on-change (:on-input attrs)
                                           :on-submit (:on-keydown.enter attrs)))))) nodes)]
-     (cond-> (assoc (compile-scene nodes (theme/get-theme theme-id) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))
+     (cond-> (assoc (compile-scene nodes (theme/get-theme theme-id (:color-mode ui)) ui 1.0) :hits (vec hits) :bounds (:rect (first nodes)))
        (:inspect? ui) (assoc :nodes nodes)))))
 
 (defn- gl-quads [item]

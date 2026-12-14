@@ -11,6 +11,7 @@
             [ui.render.input :as km]
             [ui.render.engine.layout :as layout]
             [ui.render.session   :as live]
+            [ui.render.appearance :as appearance]
             [ui.style.theme  :as theme]))
 
 (def ^:private ESC "\u001b")
@@ -140,6 +141,12 @@
         ;; Border
         (when (and (pos? (:bw nd)) (or ring-ink (:border c)))
           (draw-border! grid-t cols rows rect clip (or ring-ink (:border c)) (:bg c) (> (:radius c) 2)))
+        (doseq [[[x y w h] role] (layout/side-lines nd 1)]
+          (when-let [fg (if (= role :paint) (:border c) (get-in th [:lines role]))]
+            (if (= 1 h)
+              (draw-text-line! grid-t cols rows x y (apply str (repeat w "─")) clip fg nil false false)
+              (doseq [row (range y (+ y h))]
+                (draw-text-line! grid-t cols rows x row "│" clip fg nil false false)))))
         ;; Content by node kind
         (cond
           (= kind :hr)
@@ -277,9 +284,10 @@
 (defn- render-cells [session cols rows]
   (let [ui @(:ui session)
         theme-id @(:theme session)
-        nodes (layout/layout-tree (live/render-hiccup session :tui) cols rows
-                                  (assoc layout/tui-metrics :theme theme-id :interaction ui) (:scrolls ui))]
-    {:nodes nodes :grid (paint-nodes nodes cols rows (theme/get-theme theme-id) ui)}))
+        nodes (layout/layout-in (live/render-hiccup session :tui) [0 0 cols rows]
+                                (assoc layout/tui-metrics :theme theme-id :interaction ui)
+                                (:scrolls ui) (get-in ui [:page-offset :tui] 0))]
+    {:nodes nodes :grid (paint-nodes nodes cols rows (theme/get-theme theme-id (appearance/native-mode session)) ui)}))
 
 (defn render-headless
   "Render the interactive cell frame as plain text and ANSI without touching stdout."
@@ -461,6 +469,32 @@
       (:text ec)
       (str (or (:value fnd) "")))))
 
+(defn scroll-page!
+  "Scroll the outer document, or reveal a focused control. GUI pixels and
+   terminal rows belong to different viewports even in one shared session."
+  [session nodes target action]
+  (when-let [root (first nodes)]
+    (let [[_ y _ h] (:rect root) [_ top _ viewport] (:parent-clip root)
+          bottom (+ top viewport) line (:line-h root)
+          offset (- top y) page (max 1 (- viewport line))
+          delta (case action
+                  :wheel-up (- (* 3 line)) :wheel-down (* 3 line)
+                  :pgup (- page) :pgdn page :home (- offset) :end h
+                  (let [[_ start _ size] (:rect action)]
+                    (cond (< start top) (- start top)
+                          (> (+ start size) bottom) (min (- start top) (- (+ start size) bottom))
+                          :else 0)))
+          next (max 0 (min (- h viewport) (+ offset delta)))]
+      (when (not= offset next)
+        (swap! (:ui session) assoc-in [:page-offset target] next)))))
+
+(defn- move-focus! [session nodes target key step]
+  (let [next (layout/next-focus nodes key step)]
+    (live/focus! session next)
+    (when-let [node (and next (find-node-by-key nodes next))]
+      (scroll-page! session nodes target node))
+    :ok))
+
 (defn handle-input-event!
   "Process one parsed key or mouse event against `session` and `nodes`.
    Returns `:quit` when user requests exit (Ctrl-C / Ctrl-Q), else `:ok`."
@@ -502,10 +536,11 @@
                 :else nil)))
 
           (or (= act :wheel-up) (= act :wheel-down))
-          (when-let [sn (layout/hit-scroll nodes mx my)]
+          (if-let [sn (layout/hit-scroll nodes mx my)]
             (let [k (:key sn)
                   d (if (= act :wheel-up) -3 3)]
-              (swap! ui-atom update-in [:scrolls k] (fn [v] (max 0 (+ (or v 0) d))))))
+              (swap! ui-atom update-in [:scrolls k] (fn [v] (max 0 (+ (or v 0) d)))))
+            (scroll-page! session nodes :tui act))
 
           :else nil)
         :ok)
@@ -518,6 +553,7 @@
             fnd    (when fk (find-node-by-key nodes fk))
             gui?   (or (= (:source ev) :gui)
                        (and (nil? (:source ev)) (= (:target @ui-atom) :gui)))
+            target (if gui? :gui :tui)
             ml?    (= :textarea (layout/field-kind fnd))
             in-ed? (contains? #{:textarea :input} (:kind fnd))
             ctxs   (cond
@@ -586,10 +622,10 @@
           (do (live/dispatch! session [:palette/close]) :ok)
 
           (= action :focus/next)
-          (do (live/focus! session (layout/next-focus nodes fk 1)) :ok)
+          (move-focus! session nodes target fk 1)
 
           (= action :focus/prev)
-          (do (live/focus! session (layout/next-focus nodes fk -1)) :ok)
+          (move-focus! session nodes target fk -1)
 
           ;; Coalesced Per-Editor Undo / Redo (falls back to global history when stack empty!)
           (and ml? (or (= action :editor/undo) (= action :editor/redo)))
@@ -613,7 +649,10 @@
 
           ;; Tab cycles focus outside multiline editors
           (and (= k :tab) (not ml?))
-          (do (live/focus! session (layout/next-focus nodes fk 1)) :ok)
+          (move-focus! session nodes target fk 1)
+
+          (and (not in-ed?) (contains? #{:pgup :pgdn :home :end} k))
+          (do (scroll-page! session nodes target k) :ok)
 
           ;; Focused text input / textarea (powered by GPUI-inspired `ui.input.text`!)
           in-ed?
@@ -686,6 +725,7 @@
      :poll-fds (fn [] [0])
      :repaint! repaint!
      :step! (fn [poll-ev]
+              (appearance/poll! session)
               (let [sw? (or (:sigwinch poll-ev) (ec.tty/sigwinch?))
                     _   (when sw?
                           (let [sz (ec.tty/size)]

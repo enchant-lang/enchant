@@ -134,13 +134,21 @@
     :dialog {:layout :stack :floating? true}
     :scroll {:layout :stack :scroll? true}
     :textarea {:scroll? true}
+    :pre {:type :mono}
+    :code {:type :mono :inline true}
     :button {:layout :row :inline true :clickable? true}
     :hr {:hr? true}
     (cond
       (contains? #{:row :header :footer :li} tag) {:layout :row}
       (contains? #{:stack :div :box :section :main :ul} tag) {:layout :stack}
-      (contains? #{:span :text :code :badge} tag) {:inline true}
+      (contains? #{:span :text :badge} tag) {:inline true}
       :else {})))
+
+(defn- logical-width [metrics w]
+  (let [scale (or (:scale metrics) 1)]
+    (cond (= :cell (:unit metrics)) (* w (first (:cell-px metrics [8 16])))
+          (zero? scale) w
+          :else (/ w scale))))
 
 (defn part-facts
   ([attrs] (part-facts attrs nil nil))
@@ -159,29 +167,39 @@
           key (or (:key attrs) (:id attrs) (:node-path metrics))
           facts (part-facts attrs key (:interaction metrics))
           cache (:part-looks metrics)
-          lookup [kind facts]
+          context {:container-width (or (:container-width metrics)
+                                        (when-let [w (:offered-width metrics)] (logical-width metrics w)))
+                   :variant (:data-variant attrs)
+                   :ancestors (:ancestors metrics)}
+          lookup [kind facts context]
           inspection (or (get @cache lookup)
-                         (let [match (assoc (look/inspect kind facts (:skin sys) (:viewport-width metrics))
+                         (let [match (assoc (look/inspect kind facts (:skin sys) (:viewport-width metrics) context)
                                             :part kind :facts facts :theme (:id sys))]
                            (swap! cache assoc lookup match)
                            match))
           style (:aspects inspection)
           flow (:flow style)
           pad (:pad style)]
-      (cond-> (assoc (select-keys style [:material :scrim :align :justify :grow :ink :radius :surface :depth :cursor :type :fade :white-space :overflow-wrap])
+      (cond-> (assoc (select-keys style [:cols :container :material :scrim :align :justify :grow :ink :radius :surface :depth :cursor :type :fade :white-space :overflow-wrap
+                                          :line-t :line-r :line-b :line-l])
                      :loom inspection :focus-ring? (boolean (:ring style)))
         (vector? (:paint style)) (assoc :paint (:paint style))
-        flow (assoc :layout (if (contains? #{:inline :row :wrap} flow) :row :stack))
-        (= flow :inline) (assoc :inline true)
+        flow (assoc :layout (cond (= flow :grid) :grid
+                                   (contains? #{:inline :row :wrap} flow) :row
+                                   :else :stack))
+        flow (assoc :inline (= flow :inline))
+        (= :fill (:w style)) (assoc :inline false)
         (= flow :wrap) (assoc :wrap true)
+        (= flow :none) (assoc :hidden? true)
         (= (:cursor style) :pointer) (assoc :clickable? true)
         (:line style) (assoc :border (:line style))
-        (:gap style) (assoc :gap (length (:gap style)))
+        (:gap style) (assoc :gap (if (vector? (:gap style)) (mapv length (:gap style)) (length (:gap style))))
         pad (assoc :pad (if (vector? pad) (mapv length pad) (length pad)))
         (= (:type style) :data) (assoc :type :mono)
         (vector? (:tone style)) (assoc :paint (:tone style))
         (number? (:w style)) (assoc :width (extent (:w style) 8))
         (number? (:h style)) (assoc :height (extent (:h style) 16))
+        (number? (:min-h style)) (assoc :min-height (extent (:min-h style) 16))
         (number? (:min-w style)) (assoc :min-width (extent (:min-w style) 8))
         (number? (:max-w style)) (assoc :max-w (extent (:max-w style) 8))))))
 
@@ -195,6 +213,9 @@
          look-ir (surface/parse-look (:look attrs))
          overrides (cond-> {}
                    (:flow attrs)       (assoc :layout (if (= (:flow attrs) :wrap) :row (:flow attrs)))
+                   (= :none (:flow attrs)) (assoc :hidden? true)
+                   (= :wrap (:flow attrs)) (assoc :wrap true)
+                   (:cols attrs)       (assoc :cols (:cols attrs))
                    (:dir attrs)        (assoc :layout (if (= (:dir attrs) :row) :row :stack))
                    (:paint attrs)      (assoc :paint (:paint attrs))
                    (:data-paint attrs) (assoc :paint (parse-data-paint (:data-paint attrs)))
@@ -234,7 +255,10 @@
 
 (defn resolve-gap
   ([metrics v] (resolve-gap metrics v :row))
-  ([metrics v flow] (spacing metrics :space v (if (= flow :row) 0 1))))
+  ([metrics v flow]
+   (let [row? (= flow :row)
+         size (if (vector? v) (if row? (last v) (first v)) v)]
+     (spacing metrics :space size (if row? 0 1)))))
 
 (defn resolve-pad-1 [metrics v] (spacing metrics :pad v 0))
 
@@ -316,16 +340,11 @@
   (let [src (str (or s ""))]
     (if (or (empty? src) (<= (measure-str-w src metrics ir) max-w))
       [src]
-      (let [words (str/split src " ")
-            n     (count words)]
-        (loop [i 0 cur "" out []]
-          (if (>= i n)
-            (if (empty? cur) (if (empty? out) [""] out) (conj out cur))
-            (let [w    (nth words i)
-                  cand (if (empty? cur) w (str cur " " w))]
-              (if (or (empty? cur) (<= (measure-str-w cand metrics ir) max-w))
-                (recur (inc i) cand out)
-                (recur (inc i) w (conj out cur))))))))))
+      (let [[font px lh] (font-spec-for metrics ir)
+            doc (editor/build-doc-layout src {:text-w (max 1 max-w)
+                                              :text-style {:font font :px px :lh lh}
+                                              :measure-text (:measure-text metrics)})]
+        (mapv :text (:vrows doc))))))
 
 (defn split-lines [text] (editor/split-lines text))
 
@@ -388,6 +407,29 @@
           node)))
     node))
 
+(declare norm-node)
+
+(defn- norm-kids [kids metrics path depth]
+  ;; Preserve source indices and split out overlays once, before measurement.
+  (loop [i 0 flow [] floats []]
+    (if (>= i (count kids)) [flow floats]
+      (let [child (norm-node (nth kids i) metrics (conj path i) depth)
+            ir (:ir child)]
+        (cond
+          (:hidden? ir) (recur (inc i) flow floats)
+          (:floating? ir) (recur (inc i) flow (conj floats child))
+          :else (recur (inc i) (conj flow child) floats))))))
+
+(defn- box-padding [metrics ir bw]
+  (let [pad (resolve-pad metrics (:pad ir))]
+    (if (or (pos? bw) (not (or (:line-t ir) (:line-r ir) (:line-b ir) (:line-l ir)))) pad
+      (mapv (fn [n side]
+              (if (and (get ir side) (not= :none (get ir side))) (+ n (:border-size metrics)) n))
+            pad [:line-t :line-r :line-b :line-l]))))
+
+(defn- width-limit [metrics ir room]
+  (if (number? (:max-w ir)) (min room (theme/scale-px (:max-w ir) (or (:scale metrics) 1))) room))
+
 (defn- norm-node [node metrics path surf-depth]
   (cond
     (or (string? node) (number? node))
@@ -410,7 +452,7 @@
                      surf-depth)
           raw-kids (children-of node)
           bw       (if (has-border? tag ir metrics) (:border-size metrics) 0)
-          pad      (resolve-pad metrics (:pad ir))
+          pad      (box-padding metrics ir bw)
           [pt pr pb pl] pad
           gap      (resolve-gap metrics (:gap ir) (:layout ir))
           grow-v   (let [g (:grow ir)]
@@ -482,33 +524,43 @@
         :else
         (let [text-style (cond-> (select-keys ir [:type :ink :fade])
                            (and (:paint ir) (nil? (:ink ir))) (assoc :ink (:paint ir)))
-              child-metrics (assoc metrics :text-style text-style)
-              kids (loop [i 0 acc []]
-                     (if (>= i (count raw-kids))
-                       acc
-                       (recur (inc i)
-                              (conj acc (norm-node (nth raw-kids i) child-metrics (conj path i) next-d)))))
-              ;; Floating overlays (e.g. :dialog) do not contribute to parent flow size
-              flow-kids (vec (remove (fn [k] (:floating? (:ir k))) kids))
+              ;; Most stacks fill the offered width. Resolve their queries on
+              ;; the first pass, then reflow only if allocation differed.
+              offer (width-limit metrics ir (:offered-width metrics))
+              content (max 0 (- (if (number? (:width ir))
+                                   (theme/scale-px (:width ir) (or (:scale metrics) 1)) offer)
+                                pl pr (* 2 bw)))
+              query (when (:container ir) (logical-width metrics content))
+              child-metrics (cond-> (assoc metrics :text-style text-style :offered-width content)
+                              query (assoc :container-width query)
+                              (:loom ir) (update :ancestors (fnil conj []) [(get-in ir [:loom :part]) (get-in ir [:loom :facts])]))
+              [kids floats] (norm-kids raw-kids child-metrics path next-d)
               dir  (or (:layout ir) :stack)
-              n-k  (count flow-kids)
+              n-k  (count kids)
               gaps (if (> n-k 1) (* gap (dec n-k)) 0)
               inner-w (if (= dir :row)
-                        (+ gaps (reduce (fn [s k] (+ s (:pref-w k))) 0 flow-kids))
-                        (reduce (fn [m k] (max m (:pref-w k))) 0 flow-kids))
+                        (+ gaps (reduce (fn [s k] (+ s (:pref-w k))) 0 kids))
+                        (reduce (fn [m k] (max m (:pref-w k))) 0 kids))
               inner-h (if (= dir :row)
-                        (reduce (fn [m k] (max m (:pref-h k))) 0 flow-kids)
-                        (+ gaps (reduce (fn [s k] (+ s (:pref-h k))) 0 flow-kids)))
+                        (reduce (fn [m k] (max m (:pref-h k))) 0 kids)
+                        (+ gaps (reduce (fn [s k] (+ s (:pref-h k))) 0 kids)))
               exp-w (:width ir)
               exp-h (:height ir)
               sc    (double (or (:scale metrics) 1.0))
               px?   (not= (:unit metrics) :cell)
               pw    (if (number? exp-w) (if px? (theme/scale-px exp-w sc) (int exp-w)) (+ pl pr (* 2 bw) inner-w))
               ph    (if (number? exp-h) (if px? (theme/scale-px exp-h sc) (int exp-h)) (+ pt pb (* 2 bw) inner-h))]
-          {:kind :container :path path :key (or (:key attrs) (:id attrs))
-           :tag tag :attrs attrs :ir ir :dir dir
-           :pad pad :bw bw :gap gap :children kids
-           :pref-w (max pw (theme/scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v})))
+          (cond-> {:kind :container :path path :key (or (:key attrs) (:id attrs))
+                   :tag tag :attrs attrs :ir ir :dir dir
+                   :pad pad :bw bw :gap gap :children kids :floats floats
+                   :pref-w (max pw (theme/scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v}
+            ;; Resolve descendants once their nearest query container has an
+            ;; allocated content width. Share this result across both passes.
+            (:container ir)
+            (assoc :children-at
+                   (memoize (fn [width]
+                              (if (= width query) [kids floats]
+                                (norm-kids raw-kids (assoc child-metrics :container-width width) path next-d)))))))))
 
     :else
     {:kind :text :path path :tag :text :attrs {} :ir {} :text "" :children []
@@ -523,24 +575,69 @@
         y1 (min (+ ay ah) (+ by bh))]
     [x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0))]))
 
-(defn- browse-row
-  "Project ui.components.controls's two-child :browse grid at its allocated width.
-   Keep narrow panels stacked even inside a wide window."
-  [node width metrics]
-  (if (and (= :browse (get-in node [:ir :loom :part]))
-           (= 2 (count (:children node))))
-    (let [scale (if (= :cell (:unit metrics))
-                  (/ 1.0 (max 1 (first (:cell-px metrics [8 16]))))
-                  (or (:scale metrics) 1))]
-      (if (< width (* scale 860)) node
-        (-> node
-            (assoc :dir :row)
-            (assoc-in [:children 0 :grow] 0)
-            (assoc-in [:children 0 :pref-w] (int (* scale 52 (:unit (:system metrics)))))
-            (assoc-in [:children 1 :grow] 1))))
-    node))
+(defn- share [space weight total]
+  (if (not= total 0) (quot (* space weight) total) 0))
 
-(defn- wrap-row [node width]
+(defn- grid-track [metrics index track]
+  (let [fixed? (number? track)
+        logical (* (:unit (:system metrics)) (if fixed? track (get track :min 0)))
+        pitch (first (:cell-px metrics [8 16]))
+        minimum (if (= :cell (:unit metrics))
+                  (if (pos? pitch) (int (ec.math/ceil (/ logical pitch))) 0)
+                  (theme/scale-px logical (or (:scale metrics) 1)))]
+    {:index index :minimum (max 1 minimum) :fr (if fixed? 0 (:fr track))}))
+
+;; Reserve tracks whose minimum exceeds their proportional share first.
+;; Recompute against the remaining width so rounding never loses the last cell.
+(defn- track-widths [room tracks]
+  (loop [left room open tracks out (vec (repeat (count tracks) 0))]
+    (if (empty? open) out
+      (let [total (reduce (fn [sum t] (+ sum (:fr t))) 0 open)
+            portion (fn [t] (if (zero? total) 0 (int (/ (* left (:fr t)) total))))
+            t (or (some #(when (> (:minimum %) (portion %)) %) open) (first open))
+            w (max (:minimum t) (portion t))]
+        (recur (- left w) (remove #(= (:index t) (:index %)) open)
+               (assoc out (:index t) w))))))
+
+(defn- grid-widths [cols room gap child-count metrics]
+  (cond
+    (vector? cols)
+    (let [n (count cols)
+          available (- room (* gap (dec n)))
+          tracks (mapv #(grid-track metrics % (nth cols %)) (range n))]
+      (when (and (pos? n) (>= available (reduce (fn [sum t] (+ sum (:minimum t))) 0 tracks)))
+        (track-widths available tracks)))
+
+    :else
+    (let [n (cond
+              (integer? cols) cols
+              (and (map? cols) (number? (:auto-fit cols)))
+              (let [minimum (:minimum (grid-track metrics 0 (:auto-fit cols)))]
+                (min child-count (max 1 (share (+ room gap) 1 (+ minimum gap)))))
+              :else 0)
+          available (- room (* gap (dec n)))]
+      (when (<= 1 n available)
+        ;; Split on cumulative boundaries so every last pixel is accounted for.
+        (mapv #(- (share available (inc %) n) (share available % n)) (range n))))))
+
+(defn- grid-rows [node width metrics]
+  (if (not= :grid (:dir node)) node
+    (let [ir (:ir node)
+          [_ right _ left] (:pad node)
+          room (- width left right (* 2 (:bw node)))
+          dx (resolve-gap metrics (:gap ir) :row)
+          kids (:children node)
+          widths (grid-widths (:cols ir) room dx (count kids) metrics)]
+      (if-not (seq widths) node
+        (let [row (fn [children]
+                    {:kind :container :layout-only? true :tag :row :attrs {} :dir :row
+                     :ir {:align (or (:align ir) :stretch)}
+                     :pad [0 0 0 0] :bw 0 :gap dx :grow 0
+                     :children (mapv (fn [k w] (assoc k :pref-w w :grow 0)) children widths)})
+              rows (into [] (comp (partition-all (count widths)) (map row)) kids)]
+          (assoc node :dir :stack :children rows))))))
+
+(defn- wrap-row [node width metrics]
   (if (and (= :row (:dir node)) (:wrap (:ir node)))
     (let [[_ right _ left] (:pad node)
           room (max 1 (- width left right (* 2 (:bw node))))
@@ -549,17 +646,31 @@
                   (if (empty? kids)
                     (conj lines line)
                     (let [child (first kids)
-                          needed (+ (:pref-w child) (if (empty? line) 0 gap))]
+                          basis (if (pos? (:grow child))
+                                  (theme/scale-px (get-in child [:ir :min-width] 0) (or (:scale metrics) 1))
+                                  (:pref-w child))
+                          needed (+ basis (if (empty? line) 0 gap))]
                       (if (and (seq line) (> (+ used needed) room))
                         (recur kids [] 0 (conj lines line))
                         (recur (rest kids) (conj line child) (+ used needed) lines)))))]
       (if (= 1 (count lines)) node
-        (assoc node :dir :stack :children
+        (assoc node :dir :stack :gap (resolve-gap metrics (get-in node [:ir :gap]) :stack) :children
                (mapv (fn [children]
-                       (assoc node :ir (dissoc (:ir node) :wrap) :key nil :tag :row :attrs {}
+                       (assoc (dissoc node :children-at :path :floats) :ir (dissoc (:ir node) :wrap)
+                              :layout-only? true :key nil :tag :row :attrs {}
                               :children children :grow 0 :bw 0 :pad [0 0 0 0]))
                      lines))))
     node))
+
+(defn- at-width [node width metrics]
+  (let [node (if-let [children-at (:children-at node)]
+               (let [[_ right _ left] (:pad node)
+                     room (max 0 (- width left right (* 2 (:bw node))))
+                     logical (logical-width metrics room)
+                     [kids floats] (children-at logical)]
+                 (assoc node :children kids :floats floats))
+               node)]
+    (wrap-row (grid-rows node width metrics) width metrics)))
 
 (defn field-kind
   "The input contract of a measured field. A single-line value can occupy several visual rows."
@@ -578,13 +689,23 @@
             (swap! cache assoc key flow)
             flow)))))
 
-(defn- share [space weight total]
-  (if (not= total 0) (quot (* space weight) total) 0))
+(defn- stack-width [child room metrics]
+  (let [ir (:ir child)
+        limit (width-limit metrics ir room)
+        percentage (get-in child [:attrs :data-width-percent])]
+    (min limit
+      (cond
+        (number? percentage) (quot (* room (max 0 (min 100 percentage))) 100)
+        (and (not (:layout-only? child))
+             (or (number? (:width ir)) (and (:inline ir) (not (pos? (:grow child)))))) (:pref-w child)
+        :else room))))
 
-(defn- measure-wrapped-h
+(declare measure-wrapped-h)
+
+(defn- content-height
   "Given an allocated width `alloc-w`, recompute height for wrapped text containers."
   [node alloc-w metrics]
-  (let [node (wrap-row (browse-row node alloc-w metrics) alloc-w)
+  (let [node (at-width node alloc-w metrics)
         kind (:kind node)
         [pt pr pb pl] (:pad node)
         bw (:bw node)
@@ -602,7 +723,7 @@
         (+ pt pb (* 2 bw) (* (max 1 (count lines)) lh)))
 
       (= kind :container)
-      (let [kids (vec (remove (fn [k] (:floating? (:ir k))) (:children node)))
+      (let [kids (:children node)
             n-k  (count kids)
             gap  (:gap node)]
         (if (= (:dir node) :row)
@@ -622,16 +743,39 @@
                 hsum (reduce (fn [acc k]
                                (+ acc (if (pos? (:grow k))
                                         (:pref-h k)
-                                        (measure-wrapped-h k inner-w metrics))))
+                                        (measure-wrapped-h k (stack-width k inner-w metrics) metrics))))
                              0
                              kids)]
             (+ pt pb (* 2 bw) gaps hsum))))
 
       :else (:pref-h node))))
 
+(defn- measure-wrapped-h [node width metrics]
+  ;; A container is measured by each ancestor and again during arrangement.
+  ;; Cache only within this layout pass. Synthetic rows have no stable path.
+  (let [cache (:measured-heights metrics)
+        key (when-let [path (:path node)] [path width])]
+    (or (when key (get @cache key))
+        (let [h (content-height node width metrics)
+              result (if-let [minimum (get-in node [:ir :min-height])]
+                       (max h (theme/scale-px minimum (or (:scale metrics) 1))) h)]
+          (when key (swap! cache assoc key result))
+          result))))
+
+(defn side-lines
+  "Individual border rectangles and roles for both pixel and cell painters."
+  [node size]
+  (let [[x y w h] (:rect node) ir (:ir node)]
+    (when (or (:line-t ir) (:line-b ir) (:line-l ir) (:line-r ir))
+      (keep (fn [[side rect]]
+              (let [line (get ir side)]
+                (when (and line (not= :none line)) [rect line])))
+            [[:line-t [x y w size]] [:line-b [x (- (+ y h) size) w size]]
+             [:line-l [x y size h]] [:line-r [(- (+ x w) size) y size h]]]))))
+
 (defn- arrange-node!
   [node x y w h clip metrics scroll-map root-rect out-atom]
-  (let [node (wrap-row (browse-row node w metrics) w)
+  (let [node (at-width node w metrics)
         kind  (:kind node)
         tag   (:tag node)
         ir    (:ir node)
@@ -655,7 +799,7 @@
                 (or (= kind :text) (= kind :leaf))
                 (if (= tag :button)
                   [(str (or (:text node) ""))]
-                  (wrap-text (:text node) (max cw iw) metrics ir))
+                  (wrap-text (:text node) (max 1 iw) metrics ir))
                 (= kind :textarea)
                 (split-lines (:value node))
                 :else nil)
@@ -684,14 +828,14 @@
                                           (= kind :textarea)
                                           (= kind :input)
                                           (= tag :button)))}]
-    (swap! out-atom conj (if (= kind :code) (assoc entry :rows (:rows node) :gutter (:gutter node)) entry))
+    (when-not (:layout-only? node)
+      (swap! out-atom conj (if (= kind :code) (assoc entry :rows (:rows node) :gutter (:gutter node)) entry)))
     (when (and (= kind :code) (:key node))
       (swap! code-viewports assoc (:key node)
              {:rows (max 1 (quot ih (max 1 lh))) :cols (max 1 (- (quot iw (max 1 cw)) (:gutter node)))}))
     (when (= kind :container)
-      (let [all-kids  (:children node)
-            kids      (vec (remove (fn [k] (:floating? (:ir k))) all-kids))
-            floats    (vec (filter (fn [k] (:floating? (:ir k))) all-kids))
+      (let [kids      (:children node)
+            floats    (:floats node)
             n-k       (count kids)
             dir       (:dir node)
             gap       (:gap node)
@@ -739,7 +883,7 @@
                   fixed-hs   (mapv (fn [k]
                                      (if (pos? (:grow k))
                                        0
-                                       (measure-wrapped-h k (max 1 iw) metrics)))
+                                       (measure-wrapped-h k (max 1 (stack-width k iw metrics)) metrics)))
                                    kids)
                   fixed-sum  (reduce + 0 fixed-hs)
                   avail-grow (max 0 (- ih total-gaps fixed-sum))
@@ -754,11 +898,7 @@
                 (when (< i n-k)
                   (let [k  (nth kids i)
                         kh (nth heights i)
-                        kw (cond
-                             (number? (:data-width-percent (:attrs k)))
-                             (quot (* iw (max 0 (min 100 (:data-width-percent (:attrs k))))) 100)
-                             (and (:inline (:ir k)) (not (pos? (:grow k)))) (min iw (:pref-w k))
-                             :else iw)
+                        kw (stack-width k iw metrics)
                         kx (case align
                              :center (+ ix (quot (max 0 (- iw kw)) 2))
                              :end    (+ ix (max 0 (- iw kw)))
@@ -780,12 +920,8 @@
               (arrange-node! fl fx fy mw mh root-rect metrics scroll-map root-rect out-atom))))))))
 
 (defn- with-loom-looks [metrics vw]
-  (let [scale (or (:scale metrics) 1)
-        width (cond (= :cell (:unit metrics)) (* (first (:cell-px metrics [8 16])) vw)
-                    (not= scale 0) (/ vw scale)
-                    :else vw)]
-    (assoc metrics :field-layouts (atom {}) :part-looks (atom {})
-           :system (systems/by-id (:theme metrics)) :viewport-width width)))
+  (assoc metrics :field-layouts (atom {}) :part-looks (atom {}) :measured-heights (atom {})
+         :system (systems/by-id (:theme metrics)) :offered-width vw :viewport-width (logical-width metrics vw)))
 
 (defn layout-popover
   "Place a content-sized tree at a pointer, flipping at the viewport edges."
@@ -797,7 +933,8 @@
         anchor (fn [at size limit] (max 0 (min (- limit size) (if (> (+ at size) limit) (- at size) at))))
         viewport [0 0 vw vh]
         out (atom [])]
-    (arrange-node! node (anchor x w vw) (anchor y h vh) w h viewport metrics {} viewport out)
+    (when-not (get-in node [:ir :hidden?])
+      (arrange-node! node (anchor x w vw) (anchor y h vh) w h viewport metrics {} viewport out))
     @out))
 
 (defn layout-in
@@ -811,7 +948,8 @@
          height (max viewport-h (or natural 0))
          top (- y (min (- height viewport-h) (max 0 (or document-scroll 0))))
          clip [x y w viewport-h]]
-     (arrange-node! norm x top w height clip metrics (or scroll-map {}) clip out)
+     (when-not (get-in norm [:ir :hidden?])
+       (arrange-node! norm x top w height clip metrics (or scroll-map {}) clip out))
      @out)))
 
 (defn layout-tree

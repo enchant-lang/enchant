@@ -26,6 +26,7 @@
             [ui.render.engine.layout         :as layout]
             [ui.internal.repl :as repl-client]
             [ui.render.session           :as live]
+            [ui.render.appearance        :as appearance]
             [ui.style :as look]
             [ui.render.engine.scene :as scene]
             [ui.style.systems :as systems]
@@ -57,13 +58,17 @@
                        (layout/gui-metrics-for (gpu-gui/active-style sess) scale theme))
              w (if-let [a (:w-atom sf)] @a (if tui? 110 1080))
              h (if-let [a (:h-atom sf)] @a (if tui? 32 720))]
-         (layout/layout-tree (live/render-hiccup sess target) w h (assoc metrics :interaction @(:ui sess)) (:scrolls @(:ui sess))))))))
+         (let [ui @(:ui sess)]
+           (layout/layout-in (live/render-hiccup sess target) [0 0 w h] (assoc metrics :interaction ui)
+                             (:scrolls ui) (get-in ui [:page-offset target] 0))))))))
 
 (defn gl-frame
   "Project the live view to a phone/Wayland GL display list and hit regions in logical pixels."
   [width height]
   (let [s (active-session!)]
-    (scene/gl-frame (live/render-hiccup s :gui) width height @(:theme s) @(:ui s))))
+    (scene/gl-frame (live/render-hiccup s :gui) width height @(:theme s)
+                    (assoc @(:ui s) :color-mode (appearance/native-mode s)
+                           :document-scroll (get-in @(:ui s) [:page-offset :gui] 0)))))
 
 (defn repaint!
   "Force an immediate synchronous repaint of ALL attached surfaces (GUI + TUI + Web)."

@@ -205,10 +205,12 @@
 (def all "Every system UI ships, the default first." [loom ledger reactor pebble])
 
 (defn by-id
-  "The system named `id` (a keyword or its name), or UI's."
+  "Resolve a built-in name, or use an application-owned system map as is.
+   Derive a system from e.g. (assoc loom :id :studio :unit 5)."
   [id]
-  (let [k (if (string? id) (keyword id) id)]
-    (or (first (filter (fn [s] (= k (:id s))) all)) loom)))
+  (if (map? id) id
+    (let [k (if (string? id) (keyword id) id)]
+      (or (first (filter (fn [s] (= k (:id s))) all)) loom))))
 
 (defn options
   "The systems as [id name] pairs, for a choice."
@@ -219,19 +221,19 @@
 
 (defn appearance
   "The system and mode a viewer sees: their choice on this page (locals), else
-   the one the page was opened with (?theme=…&mode=…), else UI in its own
-   mode. {:theme id :mode \"dark\"|\"light\" :system sys}."
+   the one the page was opened with (?theme=…&mode=…), else the browser's
+   preference. {:theme id :mode \"system\"|\"dark\"|\"light\" :system sys}."
   [locals query]
   (let [sys (by-id (or (get locals :theme) (get query :theme) "loom"))
         ;; the link's mode was chosen for the link's system, and holds only for it
         linked (if (= (name (:id sys)) (get query :theme)) (get query :mode) nil)
-        mode (or (get locals :mode) linked (name (get sys :mode :dark)))]
-    {:theme (name (:id sys)) :mode (if (= mode "light") "light" "dark") :system sys}))
+        mode (or (get locals :mode) linked)]
+    {:theme (name (:id sys)) :mode (if (contains? #{"light" "dark"} mode) mode "system") :system sys}))
 
 (defn choose
-  "The terms that choose a system: it opens in its own mode."
+  "Choose a design system without changing the viewer's color preference."
   [id]
-  [[:assign :theme id] [:assign :mode (name (get (by-id id) :mode :dark))]])
+  [[:assign :theme id]])
 
 (defn carry
   "A path in this app that keeps the viewer's appearance across the page load."
@@ -244,4 +246,4 @@
    below the element that names the scope, so the wrapper, not the part, names
    it, and the part inside is drawn by every rule of its system."
   [ap & body]
-  [:div {:data-theme (:theme ap) :style "display:contents"} body])
+  [:div {:data-theme (:theme ap) :data-mode (:mode ap) :style "display:contents"} body])

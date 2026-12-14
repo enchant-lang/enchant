@@ -18,6 +18,7 @@
 ; A key that is a vector is a CONDITION, in the language of the page's truth:
 ;
 ;   [:on fact …]     these facts hold on the part        (ui.behavior.state)
+;   [:variant :name] the part carries data-variant="name"
 ;   [:in kind fact…] an ancestor is of this kind (and these facts hold on it)
 ;   [:at n]          the part's container is at least n px wide
 ;   [:screen n]      the screen itself is at least n px wide: only for what is
@@ -127,6 +128,25 @@
       (throw (str "ui.style: " (pr-str k) " cannot be " (pr-str v) " — one of " (pr-str (vec (sort (map name (keys table)))))))
       css)))
 
+(defn- track-css [track]
+  (cond
+    (and (number? track) (pos? track)) (u track)
+    (and (map? track) (number? (:fr track)) (pos? (:fr track))
+         (number? (get track :min 0)) (>= (get track :min 0) 0))
+    (str "minmax(" (if (pos? (get track :min 0)) (u (:min track)) "0") "," (:fr track) "fr)")
+    :else (throw (str "ui.style: invalid grid track " (pr-str track)))))
+
+(defn columns-css
+  "Compile a track list, equal column count, fitting columns or a CSS template."
+  [cols]
+  (cond
+    (and (integer? cols) (pos? cols)) (str "repeat(" cols ",minmax(0,1fr))")
+    (and (map? cols) (number? (:auto-fit cols)) (pos? (:auto-fit cols)))
+    (str "repeat(auto-fit,minmax(min(100%," (u (:auto-fit cols)) "),1fr))")
+    (and (vector? cols) (seq cols)) (join " " (map track-css cols))
+    (string? cols) cols
+    :else (throw (str "ui.style: invalid grid columns " (pr-str cols)))))
+
 (def aspects
   "aspect → (value → CSS declarations). The closed set a look may use; `:css`
    is the escape hatch and is emitted last, so it wins within its rule."
@@ -139,7 +159,7 @@
    :line-t    (fn [v] (line "top" v))
    :line-l    (fn [v] (line "left" v))
    :line-r    (fn [v] (line "right" v))
-   :radius    (fn [v] (str "border-radius:var(--r-" (name v) ")"))
+   :radius    (fn [v] (str "border-radius:" (if (number? v) (str v "px") (str "var(--r-" (name v) ")"))))
    :scrim     (fn [v] (when v "box-shadow:0 0 0 100vmax var(--scrim)"))
    :depth     (fn [v] (str "box-shadow:var(--d-" v ")"))
    :type      (fn [v] (str "font:var(--t-" (name v) ");letter-spacing:var(--tr-" (name v) ");text-transform:var(--tc-" (name v) ")"))
@@ -149,7 +169,7 @@
    :flow      (fn [v] (one-of! :flow v flow-css))
    :align     (fn [v] (str "align-items:" (one-of! :align v align-css)))
    :justify   (fn [v] (str "justify-content:" (one-of! :justify v justify-css)))
-   :cols      (fn [v] (str "grid-template-columns:" (if (number? v) (str "repeat(" v ",minmax(0,1fr))") v)))
+   :cols      (fn [v] (str "grid-template-columns:" (columns-css v)))
    :w         (fn [v] (str "width:" (extent v)))
    :h         (fn [v] (str "height:" (extent v)))
    :min-h     (fn [v] (str "min-height:" (extent v)))
@@ -178,18 +198,24 @@
 
 ;; ── conditions ──────────────────────────────────────────────────────
 
-(def ^:private heads #{:on :in :at :screen :sub :touch})
+(def ^:private heads #{:on :variant :in :at :screen :sub :touch})
 
 (defn parse
   "A condition key as {:on [fact …] :in [{:kind k :on [fact …]} …] :at px|nil :screen px|nil :sub \"…\"}."
   [k]
   (when-not (and (vector? k) (contains? heads (first k)))
-    (throw (str "ui.style: a condition starts with :on, :in, :at, :screen, :touch or :sub, not " (pr-str k))))
+    (throw (str "ui.style: unknown condition " (pr-str k))))
   (loop [ts k i 0 mode nil acc {:on [] :in [] :at nil :screen nil :sub ""}]
     (if (>= i (count ts))
       acc
       (let [t (nth ts i)]
-        (cond (contains? heads t) (recur ts (inc i) t (if (= t :touch) (assoc acc :touch true) acc))
+        (cond (= t :variant)
+              (let [variant (get ts (inc i))]
+                (if (and (or (string? variant) (keyword? variant))
+                         (re-matches #"[a-zA-Z0-9_-]+" (name variant)))
+                  (recur ts (+ i 2) nil (assoc acc :variant (name variant)))
+                  (throw (str "ui.style: invalid variant in " (pr-str k)))))
+              (contains? heads t) (recur ts (inc i) t (if (= t :touch) (assoc acc :touch true) acc))
               (= mode :on) (recur ts (inc i) mode (assoc acc :on (conj (:on acc) (fact/check! t))))
               ;; after :in, a kind opens an ancestor; a fact holds on the last one
               (= mode :in) (if (and (fact/known? t) (seq (:in acc)))
@@ -213,6 +239,7 @@
   (when-not (map? look) (throw (str "ui.style: the look of " (pr-str kind) " must be a map")))
   (let [check-style (fn [where style]
                       (doseq [kv (seq style)]
+                        (when (= :cols (first kv)) (columns-css (second kv)))
                         (when-not (contains? aspects (first kv))
                           (throw (str "ui.style: " (pr-str kind) " " where " names " (pr-str (first kv))
                                       ", which is not an aspect")))))]
@@ -272,7 +299,8 @@
       (str ":is(" (join "," (map (fn [x] (str "[data-part=" (name x) "]")) ks)) ")"))))
 
 (defn- weight [c]
-  (+ (count (:on c)) (count (:in c)) (if (nil? (:at c)) 0 1) (if (nil? (:screen c)) 0 1) (if (:touch c) 1 0)))
+  (+ (count (:on c)) (count (:in c)) (if (:variant c) 1 0)
+     (if (nil? (:at c)) 0 1) (if (nil? (:screen c)) 0 1) (if (:touch c) 1 0)))
 
 (defn- rank
   "Aspects are emitted in a fixed order, so a rule never depends on map order:
@@ -289,7 +317,9 @@
                  (sort-by (fn [kv] (str (rank (first kv)) (name (first kv)))) (seq style)))))
 
 (defn- rule [kinds kind c style]
-  (let [base (str ":where(" (sel-of kinds kind) (apply str (map fact/selector (:on c))) ")" (:sub c))
+  (let [base (str ":where(" (sel-of kinds kind)
+                  (when-let [variant (:variant c)] (str "[data-variant=\"" variant "\"]"))
+                  (apply str (map fact/selector (:on c))) ")" (:sub c))
         scoped (if (empty? (:in c))
                  base
                  (str ":where("
@@ -407,9 +437,8 @@
 (defn sheet
   "The whole stylesheet of a system: reset, roles, paints, looks."
   ([sys] (sheet sys {}))
-  ([sys skin] (str reset "\n" (paint/css sys) "\n" (css skin))))
-
-(defn- decls [pairs] (join ";" (map (fn [p] (str (nth p 0) ":" (nth p 1))) pairs)))
+  ([sys skin] (sheet sys skin :system))
+  ([sys skin preference] (str reset "\n" (paint/css sys preference) "\n" (css skin))))
 
 (defn system-css
   "One system's whole sheet, scoped to the subtree that names it with
@@ -419,13 +448,9 @@
    their order (a state still outranks a rest look). Skin entries for kinds
    not declared on this page are left out."
   [sys]
-  (let [id (name (get sys :id :loom))
-        mode (get sys :mode :dark)]
+  (let [id (name (get sys :id :loom))]
     (str "@scope ([data-theme=" id "]) to ([data-theme]){\n"
-         ":scope{" (decls (paint/vars sys mode)) "}\n"
-         ;; a selector in @scope matches below the root unless it says :scope
-         ":scope[data-mode=dark],[data-mode=dark]{" (decls (paint/vars sys :dark)) "}\n"
-         ":scope[data-mode=light],[data-mode=light]{" (decls (paint/vars sys :light)) "}\n"
+         (paint/mode-css sys ":scope" :system)
          ":where(:scope,[data-mode]){background:var(--s-base);color:var(--i-text);font:var(--t-body)}\n"
          paint/paint-rules "\n"
          ;; a skin may style kinds this page never declared (ui.internal.projection's, on a
@@ -440,10 +465,20 @@
   [systems]
   (let [d (first systems)]
     (str reset "\n"
-         ":root{" (decls (paint/vars d (get d :mode :dark))) "}\n"
+         (paint/mode-css d ":root" :system)
          (join "\n" (map system-css systems)))))
 
-(defn- rule-steps [kinds looks kind facts viewport-width]
+(defn- ancestors-match? [kinds required ancestors]
+  ;; Descendant selectors match in order, and can skip intermediate parts.
+  (loop [rs required as ancestors]
+    (cond (empty? rs) true
+          (empty? as) false
+          :else (let [[k facts] (first as) r (first rs)]
+                  (recur (if (and (isa kinds k (:kind r)) (every? #(contains? facts %) (:on r)))
+                           (rest rs) rs)
+                         (rest as))))))
+
+(defn- rule-steps [kinds looks kind facts viewport-width {:keys [container-width ancestors variant]}]
   (let [steps (apply concat
                (map (fn [k]
                       (let [look (get looks k {})
@@ -452,7 +487,10 @@
                             held (filter (fn [kv]
                                            (and (vector? (first kv))
                                                 (let [c (parse (first kv))]
-                                                  (and (empty? (:in c)) (nil? (:at c)) (or (nil? (:screen c)) (and viewport-width (>= viewport-width (:screen c)))) (= "" (:sub c))
+                                                  (and (ancestors-match? kinds (:in c) ancestors)
+                                                       (or (nil? (:variant c)) (= (:variant c) variant))
+                                                       (or (nil? (:at c)) (and container-width (>= container-width (:at c))))
+                                                       (or (nil? (:screen c)) (and viewport-width (>= viewport-width (:screen c)))) (= "" (:sub c))
                                                        (not (:touch c))
                                                        (every? (fn [s] (contains? facts s)) (:on c))))))
                                          (seq look))]
@@ -470,24 +508,27 @@
   ([kind facts] (explain kind facts {}))
   ([kind facts skin]
    (let [r (reg)]
-     (rule-steps (:kinds r) (merge-looks (:looks r) skin) kind facts nil))))
+     (rule-steps (:kinds r) (merge-looks (:looks r) skin) kind facts nil nil))))
 
 (defn revision "Changes when a kind is declared or redefined." []
   (persistent_term/get generation 0))
 
 (defn inspect
-  "The ordered rules and resulting aspects from one snapshot of the registry."
+  "The ordered rules and resulting aspects from one snapshot of the registry.
+   Context can supply :container-width, :variant and :ancestors (outermost
+   first, as [kind facts] pairs)."
   ([kind facts skin] (inspect kind facts skin nil))
-  ([kind facts skin viewport-width]
-  (let [r (reg)
-        looks (merge-looks (:looks r) skin)
-        rules (rule-steps (:kinds r) looks kind facts viewport-width)]
-    {:rules rules
-     :aspects (reduce (fn [style step]
-                        (let [decl (get looks (:kind step))
-                              rule (if (empty? (:when step)) decl (get decl (:when step)))]
-                          (merge style (select-keys rule (:sets step)))))
-                      {} rules)})))
+  ([kind facts skin viewport-width] (inspect kind facts skin viewport-width nil))
+  ([kind facts skin viewport-width context]
+   (let [r (reg)
+         looks (merge-looks (:looks r) skin)
+         rules (rule-steps (:kinds r) looks kind facts viewport-width context)]
+     {:rules rules
+      :aspects (reduce (fn [style step]
+                         (let [decl (get looks (:kind step))
+                               rule (if (empty? (:when step)) decl (get decl (:when step)))]
+                           (merge style (select-keys rule (:sets step)))))
+                       {} rules)})))
 
 (defn resolved [kind facts skin]
   (:aspects (inspect kind facts skin)))
