@@ -24,9 +24,10 @@
    :munmap 11 :brk 12 :rt_sigaction 13 :rt_sigprocmask 14 :rt_sigreturn 15
    :ioctl 16 :pread64 17 :pwrite64 18 :readv 19 :writev 20 :access 21
    :sched_yield 24 :mremap 25 :madvise 28 :nanosleep 35 :getpid 39
-   :clone 56 :exit 60 :uname 63 :fcntl 72 :ftruncate 77 :getcwd 79 :mkdir 83
-   :readlink 89 :sigaltstack 131 :prctl 157 :arch_prctl 158 :gettid 186
-   :futex 202 :sched_getaffinity 204 :getdents64 217 :set_tid_address 218
+   :clone 56 :exit 60 :uname 63 :fcntl 72 :fsync 74 :fdatasync 75
+   :ftruncate 77 :getcwd 79 :mkdir 83
+   :readlink 89 :sigaltstack 131 :sched_getparam 143 :prctl 157 :arch_prctl 158 :gettid 186
+   :futex 202 :sched_setaffinity 203 :sched_getaffinity 204 :getdents64 217 :set_tid_address 218
    :restart_syscall 219 :clock_gettime 228 :clock_nanosleep 230
    :exit_group 231 :epoll_wait 232 :epoll_ctl 233 :tgkill 234 :openat 257
    :newfstatat 262 :ppoll 271 :set_robust_list 273 :epoll_pwait 281

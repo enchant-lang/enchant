@@ -13,15 +13,18 @@
 
 use crate::host_ec::value_to_string_loose;
 use crate::value::Value;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_long, c_ulong, c_void};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::raw::c_uint;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 extern "C" {
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn fsync(fd: c_int) -> c_int;
     fn ioctl(fd: c_int, req: c_ulong, ...) -> c_int;
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
@@ -32,6 +35,14 @@ extern "C" {
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
     fn lseek(fd: c_int, off: i64, whence: c_int) -> i64;
     fn syscall(num: c_long, ...) -> c_long;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn getpid() -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn getppid() -> c_int;
+    fn setpgid(pid: c_int, pgid: c_int) -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn _exit(status: c_int) -> !;
     #[cfg(target_os = "linux")]
     fn __errno_location() -> *mut c_int;
     #[cfg(target_os = "android")]
@@ -143,20 +154,324 @@ unsafe fn accept_nb_cloexec(lfd: c_int, addr: *mut c_void, len: *mut u32) -> c_i
     }
 }
 const POLLIN: i16 = 1;
+const SIGKILL: c_int = 9;
+const WNOHANG: c_int = 1;
+const ECHILD: i64 = 10;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const EAGAIN_ERRNO: i64 = 11;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const EAGAIN_ERRNO: i64 = 35;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const PR_SET_PDEATHSIG: c_int = 1;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SYS_PIDFD_OPEN: c_long = 434;
 
-// ── vCPU kick ──────────────────────────────────────────────────────────
+// ── vCPU kick (SMP-capable, up to 64 vCPUs) ────────────────────────────
 //
-// A vCPU blocked in KVM_RUN must return when host input arrives. The
-// handler sets kvm_run.immediate_exit, so a kick that lands just before
-// KVM_RUN is entered is not lost: KVM sees the flag and exits at once.
-static KICK_FLAG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static MAIN_THREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// A vCPU blocked in KVM_RUN must return when host input arrives or when
+// another vCPU requests a snapshot/stop. Each vCPU thread registers its
+// kvm_run.immediate_exit address in its slot; the signal handler sets that
+// thread's immediate_exit so a kick landing just before KVM_RUN is not lost.
+const MAX_VCPUS: usize = 64;
+static KICK_FLAGS: [AtomicUsize; MAX_VCPUS] = [const { AtomicUsize::new(0) }; MAX_VCPUS];
+static VCPU_THREADS: [AtomicU64; MAX_VCPUS] = [const { AtomicU64::new(0) }; MAX_VCPUS];
 
 extern "C" fn on_kick(_sig: c_int) {
-    let p = KICK_FLAG.load(std::sync::atomic::Ordering::SeqCst);
+    let me = unsafe { pthread_self() } as u64;
+    for i in 0..MAX_VCPUS {
+        if VCPU_THREADS[i].load(Ordering::Relaxed) == me {
+            let p = KICK_FLAGS[i].load(Ordering::SeqCst);
+            if p != 0 {
+                unsafe { std::ptr::write_volatile(p as *mut u8, 1) };
+            }
+            return;
+        }
+    }
+    // Fallback for slot 0 if thread id not matched.
+    let p = KICK_FLAGS[0].load(Ordering::SeqCst);
     if p != 0 {
         unsafe { std::ptr::write_volatile(p as *mut u8, 1) };
     }
+}
+
+fn kick_slot(slot: usize) {
+    if slot >= MAX_VCPUS {
+        return;
+    }
+    let p = KICK_FLAGS[slot].load(Ordering::SeqCst);
+    if p != 0 {
+        unsafe { std::ptr::write_volatile(p as *mut u8, 1) };
+    }
+    let t = VCPU_THREADS[slot].load(Ordering::SeqCst);
+    if t != 0 {
+        unsafe { pthread_kill(t as c_ulong, SIGUSR1) };
+    }
+}
+
+// ── Explicit mutex handles for SMP device emulation ────────────────────
+// Native rationale: SMP vCPU threads share mutable virtio/UART device state
+// and perform non-idempotent I/O (disk writes, TAP frames, IRQ pulses) that
+// cannot be retried inside a lock-free atom swap.
+struct NativeLock {
+    held: Mutex<bool>,
+    cv: Condvar,
+}
+
+static LOCKS: Mutex<Vec<Arc<NativeLock>>> = Mutex::new(Vec::new());
+
+// ── Structural zombie-free child process supervisor ────────────────────
+// Native rationale: Linux only guarantees zero zombie processes when every
+// spawned child is waited on immediately upon exit AND receives SIGKILL on
+// parent death. Spawning from one immortal supervisor thread ties
+// PR_SET_PDEATHSIG strictly to process lifetime (never to transient worker
+// threads) and watches every child's pidfd so waitpid(pid) runs the instant
+// it exits — even if the Enchant caller forgets, clears, or throws.
+const REAP_CACHE_CAP: usize = 4096;
+
+enum ReaperCmd {
+    Spawn {
+        argv: Vec<String>,
+        reply: std::sync::mpsc::SyncSender<Result<(c_int, c_int, c_int), String>>,
+    },
+    KillTree {
+        pid: c_int,
+        sig: c_int,
+        reply: std::sync::mpsc::SyncSender<bool>,
+    },
+}
+
+struct ReaperClient {
+    tx: Mutex<std::sync::mpsc::Sender<ReaperCmd>>,
+    wake_fd: c_int,
+}
+
+static REAPER: OnceLock<ReaperClient> = OnceLock::new();
+static ACTIVE_PIDS: Mutex<Option<HashSet<c_int>>> = Mutex::new(None);
+static REAPED_STATUS: Mutex<Option<VecDeque<(c_int, c_int)>>> = Mutex::new(None);
+
+fn record_reaped(pid: c_int, status: c_int) {
+    {
+        let mut active = ACTIVE_PIDS.lock().unwrap();
+        if let Some(set) = active.as_mut() {
+            set.remove(&pid);
+        }
+    }
+    let mut cache = REAPED_STATUS.lock().unwrap();
+    let q = cache.get_or_insert_with(VecDeque::new);
+    if q.len() >= REAP_CACHE_CAP {
+        q.pop_front();
+    }
+    q.push_back((pid, status));
+}
+
+fn take_reaped(pid: c_int) -> Option<c_int> {
+    let mut cache = REAPED_STATUS.lock().unwrap();
+    let q = cache.as_mut()?;
+    let pos = q.iter().position(|(p, _)| *p == pid)?;
+    q.remove(pos).map(|(_, st)| st)
+}
+
+fn is_active_spawned(pid: c_int) -> bool {
+    let active = ACTIVE_PIDS.lock().unwrap();
+    active.as_ref().map(|s| s.contains(&pid)).unwrap_or(false)
+}
+
+fn active_spawned_count() -> usize {
+    let active = ACTIVE_PIDS.lock().unwrap();
+    active.as_ref().map(|s| s.len()).unwrap_or(0)
+}
+
+fn reaper_client() -> &'static ReaperClient {
+    REAPER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<ReaperCmd>();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let (wake_r, wake_w, is_efd) = {
+            let efd = unsafe { eventfd(0, 0o4000 | 0o2000000) };
+            if efd >= 0 {
+                (efd, efd, true)
+            } else {
+                let mut p = [0 as c_int; 2];
+                unsafe { make_pipe_cloexec(&mut p) };
+                unsafe {
+                    let fl0 = fcntl(p[0], F_GETFL);
+                    fcntl(p[0], F_SETFL, fl0 | O_NONBLOCK);
+                    let fl1 = fcntl(p[1], F_GETFL);
+                    fcntl(p[1], F_SETFL, fl1 | O_NONBLOCK);
+                }
+                (p[0], p[1], false)
+            }
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let (wake_r, wake_w, is_efd) = {
+            let mut p = [0 as c_int; 2];
+            unsafe { make_pipe_cloexec(&mut p) };
+            unsafe {
+                let fl0 = fcntl(p[0], F_GETFL);
+                fcntl(p[0], F_SETFL, fl0 | O_NONBLOCK);
+                let fl1 = fcntl(p[1], F_GETFL);
+                fcntl(p[1], F_SETFL, fl1 | O_NONBLOCK);
+            }
+            (p[0], p[1], false)
+        };
+
+        std::thread::Builder::new()
+            .name("ecvm-reaper".into())
+            .spawn(move || {
+                use std::os::unix::io::IntoRawFd;
+                use std::os::unix::process::CommandExt;
+                use std::process::{Command, Stdio};
+
+                let mut watched: Vec<(c_int, c_int)> = Vec::new();
+                loop {
+                    let mut pfds: Vec<PollFd> = Vec::with_capacity(1 + watched.len());
+                    pfds.push(PollFd { fd: wake_r, events: POLLIN, revents: 0 });
+                    let mut has_fallback = false;
+                    for &(_, pfd) in &watched {
+                        if pfd >= 0 {
+                            pfds.push(PollFd { fd: pfd, events: POLLIN, revents: 0 });
+                        } else {
+                            has_fallback = true;
+                        }
+                    }
+                    let timeout = if has_fallback { 50 } else { -1 };
+                    let _ = unsafe { poll(pfds.as_mut_ptr(), pfds.len() as c_ulong, timeout) };
+
+                    // Drain wakeup fd.
+                    if pfds[0].revents & POLLIN != 0 {
+                        let mut buf = [0u8; 64];
+                        if is_efd {
+                            let _ = unsafe { read(wake_r, buf.as_mut_ptr() as *mut c_void, 8) };
+                        } else {
+                            while unsafe { read(wake_r, buf.as_mut_ptr() as *mut c_void, buf.len()) } > 0 {}
+                        }
+                    }
+
+                    // Reap any child whose pidfd signaled (or via WNOHANG fallback).
+                    let mut pfd_slot = 1usize;
+                    let mut still_alive: Vec<(c_int, c_int)> = Vec::with_capacity(watched.len());
+                    for (pid, pfd) in watched.drain(..) {
+                        let signaled = if pfd >= 0 {
+                            let rev = pfds[pfd_slot].revents;
+                            pfd_slot += 1;
+                            rev != 0
+                        } else {
+                            true
+                        };
+                        if signaled {
+                            let mut st: c_int = 0;
+                            let r = unsafe { waitpid(pid, &mut st, WNOHANG) };
+                            if r == pid {
+                                if pfd >= 0 {
+                                    unsafe { close(pfd) };
+                                }
+                                record_reaped(pid, st);
+                                continue;
+                            } else if r < 0 && errno() == ECHILD {
+                                // ECHILD: already reaped externally (e.g. reap-orphans).
+                                if pfd >= 0 {
+                                    unsafe { close(pfd) };
+                                }
+                                let mut active = ACTIVE_PIDS.lock().unwrap();
+                                if let Some(set) = active.as_mut() {
+                                    set.remove(&pid);
+                                }
+                                continue;
+                            }
+                        }
+                        still_alive.push((pid, pfd));
+                    }
+                    watched = still_alive;
+
+                    // Process queued spawn / kill requests.
+                    while let Ok(cmd) = rx.try_recv() {
+                        match cmd {
+                            ReaperCmd::Spawn { argv, reply } => {
+                                #[cfg(any(target_os = "linux", target_os = "android"))]
+                                let parent_pid = unsafe { getpid() };
+                                let mut command = Command::new(&argv[0]);
+                                command
+                                    .args(&argv[1..])
+                                    .stdin(Stdio::piped())
+                                    .stdout(Stdio::piped());
+                                unsafe {
+                                    command.pre_exec(move || {
+                                        let _ = setpgid(0, 0);
+                                        #[cfg(any(target_os = "linux", target_os = "android"))]
+                                        {
+                                            let _ = prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0);
+                                            if getppid() != parent_pid {
+                                                _exit(137);
+                                            }
+                                        }
+                                        Ok(())
+                                    });
+                                }
+                                match command.spawn() {
+                                    Ok(mut child) => {
+                                        let pid = child.id() as c_int;
+                                        let sin = child.stdin.take().unwrap().into_raw_fd();
+                                        let sout = child.stdout.take().unwrap().into_raw_fd();
+                                        unsafe {
+                                            let fl = fcntl(sout, F_GETFL);
+                                            fcntl(sout, F_SETFL, fl | O_NONBLOCK);
+                                        }
+                                        std::mem::forget(child);
+                                        #[cfg(any(target_os = "linux", target_os = "android"))]
+                                        let pfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_long, 0 as c_long) } as c_int;
+                                        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                                        let pfd: c_int = -1;
+                                        if pfd >= 0 {
+                                            unsafe { let _ = fcntl(pfd, F_SETFD, FD_CLOEXEC); }
+                                        }
+                                        {
+                                            let mut active = ACTIVE_PIDS.lock().unwrap();
+                                            active.get_or_insert_with(HashSet::new).insert(pid);
+                                        }
+                                        watched.push((pid, pfd));
+                                        let _ = reply.send(Ok((pid, sin, sout)));
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(format!("ec.kvm/spawn {}: {}", argv[0], e)));
+                                    }
+                                }
+                            }
+                            ReaperCmd::KillTree { pid, sig, reply } => {
+                                let found = watched.iter().find(|(p, _)| *p == pid).copied();
+                                let ok = if let Some((p, pfd)) = found {
+                                    // Kill the whole process group first, then the leader via race-free pidfd.
+                                    let r1 = unsafe { kill(-p, sig) };
+                                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                                    let r2 = if pfd >= 0 {
+                                        unsafe { syscall(SYS_PIDFD_SEND_SIGNAL, pfd as c_long, sig as c_long, 0 as c_long, 0 as c_long) as c_int }
+                                    } else {
+                                        unsafe { kill(p, sig) }
+                                    };
+                                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                                    let r2 = {
+                                        let _ = pfd;
+                                        unsafe { kill(p, sig) }
+                                    };
+                                    r1 == 0 || r2 == 0
+                                } else {
+                                    false
+                                };
+                                let _ = reply.send(ok);
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("ecvm-reaper thread");
+
+        ReaperClient { tx: Mutex::new(tx), wake_fd: wake_w }
+    })
+}
+
+fn reaper_wake(client: &ReaperClient) {
+    let one: u64 = 1;
+    let _ = unsafe { write(client.wake_fd, &one as *const u64 as *const c_void, 8) };
 }
 
 const O_RDONLY: c_int = 0;
@@ -271,20 +586,53 @@ fn path_arg(args: &[Value], i: usize, name: &str) -> Result<CString, String> {
 
 pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let v = match name {
-        // (ec.kvm/open path) / (ec.kvm/open path :create) -> fd or -errno
+        // (ec.kvm/open path) / (ec.kvm/open path :create) / (ec.kvm/open path :readonly) -> fd or -errno
         "ec.kvm/open" => {
             let p = path_arg(args, 0, name)?;
-            let create = args.get(1).map(|v| value_to_string_loose(v).trim_start_matches(':') == "create").unwrap_or(false);
-            let flags = if create { O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC } else { O_RDWR | O_CLOEXEC };
-            let mut fd = unsafe { open(p.as_ptr(), flags, 0o600 as c_int) };
-            if fd < 0 && !create {
-                fd = unsafe { open(p.as_ptr(), O_RDONLY | O_CLOEXEC) };
-            }
+            let mode = args.get(1).map(|v| value_to_string_loose(v).trim_start_matches(':').to_string());
+            let fd = match mode.as_deref() {
+                Some("create") => unsafe { open(p.as_ptr(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600 as c_int) },
+                Some("readonly") => unsafe { open(p.as_ptr(), O_RDONLY | O_CLOEXEC, 0o600 as c_int) },
+                _ => {
+                    let mut fd = unsafe { open(p.as_ptr(), O_RDWR | O_CLOEXEC, 0o600 as c_int) };
+                    if fd < 0 {
+                        fd = unsafe { open(p.as_ptr(), O_RDONLY | O_CLOEXEC) };
+                    }
+                    fd
+                }
+            };
             Value::int(if fd < 0 { -errno() } else { fd as i64 })
         }
         "ec.kvm/close" => {
             let fd = int_arg(args, 0, name)?;
             Value::int(unsafe { close(fd as c_int) } as i64)
+        }
+        "ec.kvm/fsync" => {
+            let fd = int_arg(args, 0, name)? as c_int;
+            let r = unsafe { fsync(fd) };
+            Value::int(if r < 0 { -errno() } else { 0 })
+        }
+        "ec.kvm/set-nonblock!" => {
+            let fd = int_arg(args, 0, name)? as c_int;
+            let fl = unsafe { fcntl(fd, F_GETFL) };
+            if fl < 0 {
+                Value::int(-errno())
+            } else {
+                let r = unsafe { fcntl(fd, F_SETFL, fl | O_NONBLOCK) };
+                Value::int(if r < 0 { -errno() } else { 0 })
+            }
+        }
+        // (ec.kvm/write-nb fd bytes) -> bytes written, 0 on EAGAIN, or -errno.
+        "ec.kvm/write-nb" => {
+            let fd = int_arg(args, 0, name)? as c_int;
+            let b = bytes_arg(args, 1, name)?;
+            let r = unsafe { write(fd, b.as_ptr() as *const c_void, b.len()) };
+            if r < 0 {
+                let e = errno();
+                if e == EAGAIN_ERRNO { Value::int(0) } else { Value::int(-e) }
+            } else {
+                Value::int(r as i64)
+            }
         }
         // (ec.kvm/ioctl fd req int) -> ret | -errno
         // (ec.kvm/ioctl fd req bytes) -> [ret bytes-after-call]
@@ -506,12 +854,16 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let n = unsafe { lseek(fd, 0, 2) };
             Value::int(if n < 0 { -errno() } else { n })
         }
-        // (ec.kvm/kick-setup run-region) — arm immediate_exit kicks for this thread.
+        // (ec.kvm/kick-setup run-region [vcpu-idx]) — arm immediate_exit kicks for this vCPU thread.
         "ec.kvm/kick-setup" => {
             let id = int_arg(args, 0, name)?;
+            let slot = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as usize;
+            if slot >= MAX_VCPUS {
+                return Err(format!("ec.kvm/kick-setup: vcpu index {} >= {}", slot, MAX_VCPUS));
+            }
             let p = with_span(id, 1, 1, |p| p as usize)?;
-            KICK_FLAG.store(p, std::sync::atomic::Ordering::SeqCst);
-            MAIN_THREAD.store(unsafe { pthread_self() } as u64, std::sync::atomic::Ordering::SeqCst);
+            KICK_FLAGS[slot].store(p, Ordering::SeqCst);
+            VCPU_THREADS[slot].store(unsafe { pthread_self() } as u64, Ordering::SeqCst);
             // No SA_RESTART: KVM_RUN returns EINTR.
             let act = SigAction { handler: on_kick as *const () as usize, mask: [0; 16], flags: 0, restorer: 0 };
             unsafe {
@@ -519,29 +871,117 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
             Value::bool(true)
         }
-        // (ec.kvm/kick-on-readable fd) -> rearm-fd. A watcher thread kicks the
-        // vCPU thread when `fd` is readable, then waits for (ec.kvm/kick-rearm r)
+        "ec.kvm/kick-clear!" => {
+            let slot = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
+            if slot < MAX_VCPUS {
+                VCPU_THREADS[slot].store(0, Ordering::SeqCst);
+                KICK_FLAGS[slot].store(0, Ordering::SeqCst);
+            }
+            Value::bool(true)
+        }
+        "ec.kvm/kick!" => {
+            let slot = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
+            kick_slot(slot);
+            Value::bool(true)
+        }
+        "ec.kvm/kick-all!" => {
+            for slot in 0..MAX_VCPUS {
+                if VCPU_THREADS[slot].load(Ordering::SeqCst) != 0 {
+                    kick_slot(slot);
+                }
+            }
+            Value::bool(true)
+        }
+        // (ec.kvm/mutex-new) -> lock id
+        "ec.kvm/mutex-new" => {
+            let mut locks = LOCKS.lock().unwrap();
+            let id = locks.len() as i64;
+            locks.push(Arc::new(NativeLock { held: Mutex::new(false), cv: Condvar::new() }));
+            Value::int(id)
+        }
+        "ec.kvm/mutex-lock!" => {
+            let id = int_arg(args, 0, name)? as usize;
+            let lock = {
+                let locks = LOCKS.lock().unwrap();
+                locks.get(id).cloned().ok_or_else(|| format!("ec.kvm/mutex-lock!: no mutex {}", id))?
+            };
+            let mut guard = lock.held.lock().unwrap();
+            while *guard {
+                guard = lock.cv.wait(guard).unwrap();
+            }
+            *guard = true;
+            Value::bool(true)
+        }
+        "ec.kvm/mutex-unlock!" => {
+            let id = int_arg(args, 0, name)? as usize;
+            let lock = {
+                let locks = LOCKS.lock().unwrap();
+                locks.get(id).cloned().ok_or_else(|| format!("ec.kvm/mutex-unlock!: no mutex {}", id))?
+            };
+            let mut guard = lock.held.lock().unwrap();
+            *guard = false;
+            lock.cv.notify_one();
+            Value::bool(true)
+        }
+        // (ec.kvm/kick-on-readable fd-or-fds) -> rearm-fd. A watcher thread kicks
+        // vCPU 0 when any watched fd is readable, then waits for (ec.kvm/kick-rearm r)
         // so unread input does not cause a kick storm.
         "ec.kvm/kick-on-readable" => {
-            let fd = int_arg(args, 0, name)? as c_int;
+            let mut fds: Vec<c_int> = Vec::new();
+            match args.first() {
+                Some(v) if v.as_int().is_some() => fds.push(v.as_int().unwrap() as c_int),
+                Some(v) => {
+                    if let Some(h) = v.as_heap() {
+                        if let crate::value::HeapPayload::Vec(xs) = &h.payload {
+                            for x in xs {
+                                if let Some(fd) = x.as_int() {
+                                    fds.push(fd as c_int);
+                                }
+                            }
+                        }
+                    }
+                }
+                None => return Err("ec.kvm/kick-on-readable expects an fd or vector of fds".into()),
+            }
+            if fds.is_empty() {
+                return Err("ec.kvm/kick-on-readable expects at least one fd".into());
+            }
             let mut p = [0 as c_int; 2];
             if unsafe { make_pipe_cloexec(&mut p) } != 0 {
                 return Err(format!("ec.kvm/kick-on-readable: pipe failed (errno {})", errno()));
             }
             let (rearm_r, rearm_w) = (p[0], p[1]);
-            std::thread::spawn(move || loop {
-                let mut pf = PollFd { fd, events: POLLIN, revents: 0 };
-                if unsafe { poll(&mut pf, 1, -1) } < 0 {
-                    continue;
-                }
-                let t = MAIN_THREAD.load(std::sync::atomic::Ordering::SeqCst);
-                unsafe { pthread_kill(t as c_ulong, SIGUSR1) };
-                if pf.revents & !POLLIN != 0 {
-                    return; // hangup/error: stop watching
-                }
-                let mut b = [0u8; 1];
-                if unsafe { read(rearm_r, b.as_mut_ptr() as *mut c_void, 1) } <= 0 {
-                    return;
+            std::thread::spawn(move || {
+                let mut active_fds = fds;
+                loop {
+                    if active_fds.is_empty() {
+                        unsafe { close(rearm_r) };
+                        return;
+                    }
+                    let mut pfds: Vec<PollFd> = active_fds
+                        .iter()
+                        .map(|&fd| PollFd { fd, events: POLLIN, revents: 0 })
+                        .collect();
+                    if unsafe { poll(pfds.as_mut_ptr(), pfds.len() as c_ulong, -1) } < 0 {
+                        continue;
+                    }
+                    kick_slot(0);
+                    // Remove fds that hung up/errored after delivering one final kick.
+                    active_fds.retain(|&fd| {
+                        pfds.iter()
+                            .find(|pf| pf.fd == fd)
+                            .map(|pf| (pf.revents & !POLLIN) == 0)
+                            .unwrap_or(false)
+                    });
+                    if active_fds.is_empty() {
+                        unsafe { close(rearm_r) };
+                        return;
+                    }
+                    let mut b = [0u8; 1];
+                    if unsafe { read(rearm_r, b.as_mut_ptr() as *mut c_void, 1) } <= 0 {
+                        unsafe { close(rearm_r) };
+                        return;
+                    }
                 }
             });
             Value::int(rearm_w as i64)
@@ -615,10 +1055,10 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Value::int(total)
         }
         // (ec.kvm/spawn ["prog" "arg" ...]) -> [pid stdin-fd stdout-fd]
-        // stderr is inherited. stdout is non-blocking for ec.kvm/read-nb.
+        // Spawned via the immortal ecvm-reaper thread with setpgid(0,0),
+        // PR_SET_PDEATHSIG(SIGKILL) and pidfd auto-reaping so zombie processes
+        // and orphaned children are structurally impossible.
         "ec.kvm/spawn" => {
-            use std::os::unix::io::IntoRawFd;
-            use std::process::{Command, Stdio};
             let argv: Vec<String> = match args.first().and_then(|v| v.as_heap()) {
                 Some(h) => match &h.payload {
                     crate::value::HeapPayload::Vec(xs) => xs.iter().map(value_to_string_loose).collect(),
@@ -629,29 +1069,100 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if argv.is_empty() {
                 return Err("ec.kvm/spawn expects a non-empty argv vector".into());
             }
-            let mut child = Command::new(&argv[0])
-                .args(&argv[1..])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("ec.kvm/spawn {}: {}", argv[0], e))?;
-            let pid = child.id() as i64;
-            let sin = child.stdin.take().unwrap().into_raw_fd();
-            let sout = child.stdout.take().unwrap().into_raw_fd();
-            unsafe {
-                let fl = fcntl(sout, F_GETFL);
-                fcntl(sout, F_SETFL, fl | O_NONBLOCK);
-            }
-            std::mem::forget(child);
-            Value::vec(vec![Value::int(pid), Value::int(sin as i64), Value::int(sout as i64)])
+            let client = reaper_client();
+            let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+            client
+                .tx
+                .lock()
+                .unwrap()
+                .send(ReaperCmd::Spawn { argv, reply: rtx })
+                .map_err(|_| "ec.kvm/spawn: reaper thread stopped".to_string())?;
+            reaper_wake(client);
+            let (pid, sin, sout) = rrx
+                .recv()
+                .map_err(|_| "ec.kvm/spawn: reaper dropped reply".to_string())??;
+            Value::vec(vec![Value::int(pid as i64), Value::int(sin as i64), Value::int(sout as i64)])
         }
         // (ec.kvm/reap pid) -> exit status, or nil while it still runs.
+        // Children spawned by ec.kvm/spawn are already reaped in the kernel by
+        // ecvm-reaper the instant they exit; this returns their cached status.
         "ec.kvm/reap" => {
             let pid = int_arg(args, 0, name)? as c_int;
-            let mut st: c_int = 0;
-            let r = unsafe { waitpid(pid, &mut st, 1) };
-            if r == pid { Value::int(st as i64) } else { Value::nil() }
+            if let Some(st) = take_reaped(pid) {
+                Value::int(st as i64)
+            } else if is_active_spawned(pid) {
+                Value::nil()
+            } else {
+                let mut st: c_int = 0;
+                let r = unsafe { waitpid(pid, &mut st, WNOHANG) };
+                if r == pid { Value::int(st as i64) } else { Value::nil() }
+            }
         }
+        // (ec.kvm/kill-tree pid [sig]) -> bool. Signals the child's process
+        // group (-pid) and the child itself via its race-free pidfd.
+        "ec.kvm/kill-tree" => {
+            let pid = int_arg(args, 0, name)? as c_int;
+            let sig = args.get(1).and_then(|v| v.as_int()).unwrap_or(SIGKILL as i64) as c_int;
+            if is_active_spawned(pid) {
+                let client = reaper_client();
+                let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+                let sent = client
+                    .tx
+                    .lock()
+                    .unwrap()
+                    .send(ReaperCmd::KillTree { pid, sig, reply: rtx })
+                    .is_ok();
+                if sent {
+                    reaper_wake(client);
+                    Value::bool(rrx.recv().unwrap_or(false))
+                } else {
+                    Value::bool(false)
+                }
+            } else {
+                // Already reaped or unknown: never signal an already-reaped pid (PID reuse risk).
+                Value::bool(false)
+            }
+        }
+        // (ec.kvm/reap-orphans) -> [[pid status] ...]: non-blocking sweep of
+        // any adopted subreaper orphans.
+        "ec.kvm/reap-orphans" => {
+            let mut out = Vec::new();
+            loop {
+                let mut st: c_int = 0;
+                let r = unsafe { waitpid(-1, &mut st, WNOHANG) };
+                if r <= 0 {
+                    break;
+                }
+                if is_active_spawned(r) {
+                    record_reaped(r, st);
+                }
+                out.push(Value::vec(vec![Value::int(r as i64), Value::int(st as i64)]));
+            }
+            Value::vec(out)
+        }
+        // (ec.kvm/die-with-parent! [expected-ppid]) -> bool. Arms
+        // PR_SET_PDEATHSIG(SIGKILL) so this process cannot outlive its parent.
+        "ec.kvm/die-with-parent!" => {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let expected = args.first().and_then(|v| v.as_int()).map(|x| x as c_int);
+                let r = unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0) };
+                if r == 0 {
+                    if let Some(ppid) = expected {
+                        if unsafe { getppid() } != ppid {
+                            unsafe { _exit(137) };
+                        }
+                    }
+                }
+                Value::bool(r == 0)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                Value::bool(false)
+            }
+        }
+        // (ec.kvm/spawned-count) -> live children currently tracked by ecvm-reaper.
+        "ec.kvm/spawned-count" => Value::int(active_spawned_count() as i64),
         // (ec.kvm/seccomp! bpf-bytes) — install a classic-BPF seccomp filter
         // (built in Enchant) on every thread of this process (TSYNC), after
         // setting no_new_privs. Irreversible.
