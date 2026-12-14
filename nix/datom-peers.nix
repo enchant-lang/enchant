@@ -54,7 +54,7 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 ];
   };
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
   testScript = ''
@@ -131,6 +131,8 @@ in pkgs.testers.runNixOSTest {
         source.wait_for_file(f"{root}/feed-id", timeout=timedelta(seconds=45))
         stream = source.succeed(f"cat {root}/feed-id").strip()
         ack_id = source.succeed(f"cat {root}/ack-id").strip()
+        snapshot_id = source.succeed(f"cat {root}/snapshot-id").strip()
+        assert len(snapshot_id) == 64 and snapshot_id.isalnum() and snapshot_id not in (stream, ack_id)
         assert len(ack_id) == 64 and ack_id.isalnum() and ack_id != stream
         assert len(stream) == 64 and stream.isalnum()
         for machine, role, host, sock, channel, port in (
@@ -138,9 +140,11 @@ in pkgs.testers.runNixOSTest {
             (follower, "pull", "source", "feed-in.sock", stream, 4046),
             (follower, "serve", "0.0.0.0", "ack.sock", ack_id, 4047),
             (source, "pull", "follower", "ack-in.sock", ack_id, 4047),
+            (source, "serve", "0.0.0.0", "snap.sock", snapshot_id, 4048),
+            (follower, "pull", "source", "snap-in.sock", snapshot_id, 4048),
         ):
             machine.succeed(
-                f"systemd-run --unit=counts-{role} $(which datom-relay) {role} "
+                f"systemd-run --unit=counts-{role}-{port} $(which datom-relay) {role} "
                 f"--stream {channel} --host {host} --port {port} --socket {root}/{sock} "
                 f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
             )
@@ -158,6 +162,10 @@ in pkgs.testers.runNixOSTest {
         follower.succeed(f"printf %s {saved} > {root}/saved-prefix && sync {root}/saved-prefix")
         assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
         follower.succeed(f"sync {root}/mirror-prefix")
+    with subtest("seed a bounded window from a pinned snapshot and fetch the remaining outputs"):
+        source.wait_for_open_port(4048)
+        follower.wait_for_file(f"{root}/snap-in.sock", timeout=timedelta(seconds=30))
+        follower.succeed("datom-fixture mirror-rotate")
     with subtest("independent edits, two-way merge and process takeover"):
         for machine, remote_name in ((source, "follower"), (follower, "source")):
             for role, host, path in (("serve", "0.0.0.0", "out"), ("pull", remote_name, "in")):

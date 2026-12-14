@@ -63,8 +63,8 @@
         tail)
       (finally (ec.io.net/close listener)))))
 
-(defn recover! [cursor]
-  (let [mirror (open "mirror" sub/schema)]
+(defn recover! [name cursor]
+  (let [mirror (open name sub/schema)]
     (try
       (let [call (sub/next-change! mirror feed cursor)
             meeting (sub/next-change! mirror feed (:cursor call))]
@@ -124,7 +124,7 @@
               cursors)
             (finally (ec.io.net/close listener) (d/close! mirror) (d/close! out)))]
       (println "Publisher closed. Reopening only the mirror.")
-      (assert (= ack (recover! saved))))
+      (assert (= ack (recover! "mirror" saved))))
     (finally (ec.io.fs/rm-rf root))))
 
 (case role
@@ -134,11 +134,16 @@
     (publish! out)
     (let [[status listener] (ec.io.net/listen-unix (path "feed.sock") :line)]
       (assert (= :ok status))
+      (ec.io.fs/write (path "snapshot-id") (transfer/snapshot-stream feed))
       (ec.io.fs/write (path "ack-id") (transfer/ack-stream feed "mirror" 1))
       (ec.io.fs/write (path "feed-id") (:id feed))
       (let [[saved tip] (serve! out listener (path "ack-in.sock"))]
         (ec.io.fs/write (path "saved-prefix") (:prefix saved))
-        (ec.io.fs/write (path "feed-tip") (:prefix tip)))
+        (let [[status snapshots] (ec.io.net/listen-unix (path "snap.sock") :line)]
+          (assert (= :ok status))
+          (ec.io.fs/write (path "feed-tip") (:prefix tip))
+          (try (assert (= :sent (transfer/serve-snapshot! out feed snapshots)))
+               (finally (ec.io.net/close snapshots)))))
       (loop [] (transfer/serve-subscription! out feed listener) (recur))))
   "mirror-copy"
   (let [mirror (open "mirror" sub/schema)]
@@ -146,6 +151,24 @@
       (let [ack (copy! mirror (path "feed-in.sock"))]
         (ec.io.fs/write (path "mirror-prefix") (:prefix ack)))
       (finally (d/close! mirror))))
+  "mirror-rotate"
+  (let [mirror (open "mirror" sub/schema) fresh (open "fresh" sub/schema)
+        token (log/handoff! fresh "dashboard" 0 nil "new-mirror")
+        base (:cursor (sub/next-change! mirror feed nil))]
+    (try
+      (assert (= (:prefix base) (ec.io.fs/read (path "saved-prefix"))))
+      (assert (= base (transfer/pull-snapshot! fresh token feed base (path "snap-in.sock") 2)))
+      (let [tip (transfer/pull-subscription! fresh token feed (path "feed-in.sock") 2)]
+        (assert (= (:prefix tip) (ec.io.fs/read (path "mirror-prefix")))))
+      (finally (d/close! fresh) (d/close! mirror))))
   "mirror-recover"
-  (let [saved {:position 1 :prefix (ec.io.fs/read (path "saved-prefix"))}]
-    (assert (= (ec.io.fs/read (path "mirror-prefix")) (:prefix (recover! saved))))))
+  (let [saved {:position 1 :prefix (ec.io.fs/read (path "saved-prefix"))}
+        tip (ec.io.fs/read (path "mirror-prefix"))]
+    (assert (= tip (:prefix (recover! "mirror" saved)) (:prefix (recover! "fresh" saved))))
+    (let [fresh (open "fresh" sub/schema)]
+      (try
+        (assert (= :resnapshot-required
+                   (try (sub/next-change! fresh feed nil) (catch e (:kind (ex-data e))))))
+        (assert (= {"busy" 0 "free" 1}
+                   (:counts (sub/replacement feed saved (sub/snapshot! fresh feed 1)))))
+        (finally (d/close! fresh))))))
