@@ -62,3 +62,60 @@ errors. On both the merged checkout and an archive of upstream at
 =tests/bl/proc/reconcile_test.bl= could not resolve =is= and
 =tests/bl/queue_test.bl= had no declaration for =empties-q=. These
 are outside the installed gate. Keep those failures visible.
+
+* Remote recovery and timings
+
+The bounded =datom-live= run above preceded the addition of the revocation
+case. Both Chromium variants ran separately on work. On the later checkout
+at =89a61b838=, =datom-runtime= passed 11 of 11 in 3.66 seconds. The three
+guests in =datom-peers= passed 22 subtests in 375.95 seconds, including
+a power cut on both writers after durable acceptance and before receipt.
+
+The reader measured 2,935 ms between answers over pinned TLS during the
+gateway power cut. The short view expired before the next answer.
+West measured 2,062 ms from its first missed round to detection, 163 ms
+to promotion and 77 ms to delivery. The intervals start at different
+events. A shorter timeout may increase false suspicions. Measure that
+tradeoff under load before changing it.
+
+Each sustained run below issued 256 edits in 64 rounds. Columns show
+write and retry latency in milliseconds and then the time to drain and
+confirm after writes stopped. Timing probes were disabled for these runs.
+
+| Page limit | Retry | p50 | p95 | p99 | Peak missing | Drain ms |
+|------------+-------+-----+-----+-----+--------------+----------|
+|          3 | receipt | 62 | 152 | 255 | 34 | 7430 |
+|          8 | receipt | 60 | 167 | 311 |  4 |  452 |
+|        3–8 | receipt | 62 | 195 | 317 |  6 |  456 |
+|        3–8 | queued  | 81 | 228 | 446 |  7 |  683 |
+
+On a guest disk the median of three 32-edit runs was 1,581 ms for the
+original publication path, 1,145 ms for individual seals and 1,253 ms for
+groups of up to eight. Fewer seals did not guarantee better latency. These
+measurements compare native variants only. They also do not isolate the
+impact of transducers. See [[file:77-leaf-counts.ec.org][the separate reconstruction experiment]].
+
+#+begin_src sh
+./bin/ec migrate --check --json
+./bin/ec migrate --check --json examples tests/ec tests/bl
+./bin/ec smell --git origin/main --json
+./bin/ec gate --json packages/ec/src
+./bin/ec verify --deep packages/ec/src
+./bin/ec test all --json
+nix build -j0 -L --no-link .#datom-live
+nix build -j0 -L --no-link .#datom-runtime
+nix build -j0 -L --no-link .#datom-peers
+#+end_src
+
+* Checking the release tree
+
+A plain directory snapshot ran all 191 files successfully but failed the
+architecture gate. Without Git, Smell treated 256 Markdown files already
+on upstream and 40 ignored local benchmark documents as new. Repeated
+on the remote builder using the Git flake source and a fresh Git baseline
+for the tracked tree. Both migration checks, the source gate, deep
+verification of 49 files and all 191 test files passed in that environment.
+The test command took 47.30 seconds with 182.61 MB peak memory.
+Vulkan used llvmpipe. A physical device still needs a separate check.
+The actual branch comparison against upstream ran in the original Git
+worktree. The two extra legacy failures above are outside the 191 files.
