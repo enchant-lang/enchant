@@ -12,7 +12,9 @@
      {:db/ident :sync/chain :db/valueType :db.type/string}]))
 
 (defn- size [frame] (ec.data.bytes/size frame))
-(defn- endpoint [p name epoch]
+(defn endpoint
+  "The --stream digest for an attributes relay pinned to this source."
+  [p name epoch]
   (a/check (and (a/label? name) (int? epoch) (pos? epoch)) :invalid-member)
   (a/digest [(:version p) name epoch]))
 (defn- cursor [db p key]

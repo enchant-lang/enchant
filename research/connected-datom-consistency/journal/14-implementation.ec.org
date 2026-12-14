@@ -327,3 +327,33 @@ Unchanged samples emitted zero changes. Waiting replaced a prior zero
 lag with unknown progress. Removal retracted the peer. An empty discovery
 set supplies no evidence of catch-up. These rows describe sampled peer
 logs only. They cannot establish global quiescence or authenticate a peer.
+
+* Attribute repair across process boundaries, 2026-12-14
+
+Use one =scripts/datom-relay --attributes= pair per authorized source.
+Set =--stream= at both ends to =(repair/endpoint policy name epoch)=.
+This binds the policy digest, name and incarnation. It is public routing
+data. Each relay separately requires the pinned peer certificate and
+negotiates =datom-attributes/1=. A source serves =exchange/serve-page!=
+with its =repair/serve= handler and a Unix listener inside a private
+directory. At the receiver, register one stable =exchange/page-client=
+closure per authorized socket in the resolver. Remove it on revocation.
+Both peers need a pull direction to exchange independent work.
+
+The relay checks a fixed request grammar, limit, budget and stream at
+both ends. The source checks the cursor prefix before returning a page.
+Only the receiver interprets the encoded reply after transport framing.
+These are trusted replica peers. A pinned peer can still lie. Keep API
+callers outside this boundary and apply disclosure before replication
+into a less privileged scope.
+
+Run =python3 test/scripts/durable/attribute_peer.py= with openssl in PATH.
+On work, A wrote 1 and 2, B wrote 4. A wrong pin stopped repair and B
+remained at 4. With the correct pin B reached 5, then died by SIGKILL
+inside the page before saving the cursor. Replaying brought B to 7.
+A pulled back in two pages, then an empty page. Both stores reopened
+at 7. The capped run took 3.22 seconds. Expected refusal logs include
+the two TCP readiness probes and the deliberate certificate mismatch.
+This exercises process loss and loopback TLS on one kernel and disk.
+Independent host loss, sustained live writes through rotations and
+recovery during a real network partition still require qualification.

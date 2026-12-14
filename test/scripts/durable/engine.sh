@@ -22,6 +22,7 @@ python3 research/connected-datom-consistency/replay.py
 python3 test/scripts/durable/consent.py
 python3 test/scripts/durable/relay.py
 python3 test/scripts/durable/relay_limits.py
+python3 test/scripts/durable/attribute_peer.py
 python3 test/scripts/durable/partition.py
 python3 test/scripts/durable/rolling.py
 ./bin/ec run examples/datom-live/tour.ec

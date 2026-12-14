@@ -18,7 +18,7 @@ let
     ];
   };
 in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
-  nativeBuildInputs = [ pkgs.python3 pkgs.strace ];
+  nativeBuildInputs = [ pkgs.python3 pkgs.strace pkgs.openssl ];
   passthru.runtime = enchant;
 } ''
   set -eo pipefail

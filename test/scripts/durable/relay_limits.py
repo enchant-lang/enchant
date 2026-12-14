@@ -75,3 +75,20 @@ for body in (b"desk/heads\n", b"desk/" + b"0" * 64 + b"\n"):
     check.assertRaises(ValueError, parse, body)
 for body in (b"desk/0/1\n", b"other/heads\n", b"desk/heads\r\n", b"desk/" + b"a" * 63 + b"\n"):
     check.assertRaises(ValueError, fact, body)
+
+
+def page(body):
+    with incoming(body) as sock:
+        return relay["request"](sock, b"a" * 64, time.monotonic() + 1, relay["ATTRIBUTES"])
+
+
+prefix = b"a" * 64 + b"/"
+chain = b"b" * 64
+valid = prefix + b"0/" + chain + b"/1/512\n"
+check.assertEqual(page(valid), valid)
+check.assertRaises(ValueError, fact, valid)
+check.assertRaises(ValueError, parse, valid)
+for bad in (b"c" + valid[1:], valid.replace(b"/0/", b"/00/"), valid.replace(chain, chain[:-1]),
+            valid.replace(b"/0/", b"/100000001/"), valid.replace(b"/1/", b"/65/"),
+            valid.replace(b"512", b"511"), valid.replace(b"512", b"1048577"), valid + b"x"):
+    check.assertRaises(ValueError, page, bad)

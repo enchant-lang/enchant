@@ -13,6 +13,8 @@ import time
 
 PROTOCOL = "datom-projection/1"
 CONCURRENT = "datom-concurrent/1"
+ATTRIBUTES = "datom-attributes/1"
+PAGE = re.compile(rb"([a-f0-9]{64})/(0|[1-9][0-9]{0,8})/[a-f0-9]{64}/([1-9][0-9]?)/([1-9][0-9]{2,6})\n")
 FRAME = 1024 * 1024
 STREAM = re.compile(rb"[A-Za-z0-9_.-]{1,128}")
 FACT = re.compile(rb"([A-Za-z0-9_.-]{1,128})/(heads|[a-f0-9]{64})\n")
@@ -58,6 +60,13 @@ def receive(sock, cap, deadline):
 
 
 def request(sock, stream, deadline, protocol=PROTOCOL):
+    if protocol == ATTRIBUTES:
+        data = receive(sock, 160, deadline)
+        match = PAGE.fullmatch(data)
+        if (not match or match[1] != stream or int(match[2]) > 100000000
+                or int(match[3]) > 64 or not 512 <= int(match[4]) <= FRAME):
+            raise ValueError("attribute request refused")
+        return data
     if protocol == CONCURRENT:
         data = receive(sock, 194, deadline)
         match = FACT.fullmatch(data)
@@ -131,9 +140,13 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     for name in ("socket", "cert", "key", "peer"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--concurrent", action="store_true", help="exchange concurrent facts for this key only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--attributes", action="store_true", help="repair one scoped source and epoch")
+    mode.add_argument("--concurrent", action="store_true", help="exchange concurrent facts for this key only")
     args = parser.parse_args()
-    args.protocol = CONCURRENT if args.concurrent else PROTOCOL
+    if args.attributes and not re.fullmatch(rb"[a-f0-9]{64}", args.stream):
+        parser.error("expected a repair endpoint digest")
+    args.protocol = ATTRIBUTES if args.attributes else CONCURRENT if args.concurrent else PROTOCOL
     if not STREAM.fullmatch(args.stream) or not 1 <= args.port <= 65535:
         parser.error("invalid stream or port")
     parent = args.socket.parent.stat()

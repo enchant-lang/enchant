@@ -55,3 +55,37 @@
    requested by hash. Another round can resume after any lost connection."
   [target key path]
   (peer/pull! target key {:heads (ask path key "heads") :fetch #(ask path key %)}))
+
+(defn- page-request [[key offset chain limit budget]]
+  (check (and (re-matches #"[a-f0-9]{64}" key)
+              (re-matches #"[a-f0-9]{64}" chain)
+              (int? offset) (<= 0 offset 100000000)
+              (int? limit) (<= 1 limit 64)
+              (int? budget) (<= 512 budget 1048576)))
+  (str key "/" offset "/" chain "/" limit "/" budget "\n"))
+
+(defn serve-page!
+  "Serve one repair/serve handler behind a private --attributes relay."
+  [handler listener]
+  (let [sock (unwrap (ec.io.net/accept listener))]
+    (try
+      (let [query (line sock 160)
+            [key offset chain limit budget] (str/split (str/trim query) #"/")
+            args [key (parse-long offset) chain (parse-long limit) (parse-long budget)]]
+        (check (= query (page-request args)))
+        (check (= :ok (ec.io.net/send sock (handler args))))
+        :sent)
+      (catch e {:error :exchange-failed})
+      (finally (ec.io.net/close sock)))))
+
+(defn page-client
+  "Create once per trusted membership entry. Return the same function
+   from the resolver until revocation. The relay pins the source endpoint."
+  [path]
+  (fn [args]
+    (let [query (page-request args)
+          sock (unwrap (ec.io.net/connect-unix path :line))]
+      (try
+        (check (= :ok (ec.io.net/send sock query)))
+        (line sock (nth args 4))
+        (finally (ec.io.net/close sock))))))
