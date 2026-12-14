@@ -435,3 +435,165 @@ three stores. Measured 162 recovery probes, slowest 29.54 ms rounded
 up. Foreground p99 was 134.90 ms and maximum completion gap 562.19 ms.
 These are register protocol measurements. They do not exercise every
 schema through downgrade or guarantee uninterrupted availability.
+
+* One durable append for known-new data
+
+At 604b832eb the writer groups by entity and attribute once. Current
+values, text indexes and coverage use the same transaction data. An
+attribute with disabled text indexing still invalidates old evidence.
+The transaction timestamp stays in the indexes and out of the data
+marks. The regression checks a held snapshot, a replacement, invalidated
+tuple coverage and reopen. Remote checks passed 84/84 and 11/11 files.
+
+A syscall trace of six small loads found two syncs per load, roughly
+3.8 ms each on this run. Reserving an ID has to precede work that might
+expose it. A validated fresh load has no such callback. At 314dcb4df the
+direct durable store can conditionally append the ID, indexes, marks and
+projections in one synced WAL frame. The writer proposes a number locally.
+Inside the append lock the previous counter bytes must match. A missing
+key and an encoded nil are distinct. Publish the in-memory attribute marks
+after success. A failed pre-commit validation can now leave the proposed
+ID available. Wrappers without this capability and ordinary transactions
+keep the original allocation protocol.
+
+A successful sync covers the unchanged WAL prefix on this handle. An
+unsynced append clears that evidence. Open starts unconfirmed. A failed
+sync still fences the handle until recovery. Repeated sync calls before
+a new unsynced write did not hide the injected error in any layout.
+The trace showed one WAL frame per load and later explicit sync calls
+taking 40–429 microseconds. This is local durability. A peer receipt
+requires another independent store and an acknowledgement protocol.
+
+The counter race test inserts a competing reservation between observing
+the counter and acquiring the append lock. Only the competitor appears
+in the log. No rejected facts or cache marks leak. The next write
+preserves the gap through reopen. At 0cd239775 a separate writer dies
+by SIGKILL just after returning a successful fresh load, before any
+external sync or close. The next process checks both entities, AEVT,
+current projections, the persisted marks and counter, then writes at
+the next ID. Process death leaves the kernel page cache intact, so
+this test alone cannot establish power loss durability.
+
+** Timed probes
+
+Write medians in ms from successive three-trial worktree runs with
+the 0ss1ia5j runtime and a 245 MiB limit. The last row predates the
+final counter step validation. These samples inform optimization and
+do not isolate the causal effect of each change on a shared host.
+
+| Code | Fresh 16 | Fresh 96 | Checked 16 | Checked 96 |
+|------+----------+----------+------------+------------|
+| 2f22e7e33 | 135.091 | 53.644 | 166.464 | 101.446 |
+| 604b832eb | 110.804 | 49.711 | 166.743 | 105.354 |
+| Conditional append prototype | 81.865 | 47.851 | 142.629 | 96.945 |
+
+Matched rerun at 314dcb4df with the 8phvbdj8 runtime and SDK above,
+each capped at 768 MiB, sequential, Fjall first. Both explicitly sync
+every batch. Times in ms are the median of three per stage. Peak process
+RSS was 51,756 KiB native and 542,484 KiB for the SDK.
+
+| Stack | Mode | Width | Write | Reopen | 16 reads |
+|-------+------+-------+-------+--------+----------|
+| Native | Fresh | 16 | 99.62 | 39.16 | 4.92 |
+| Fjall | Fresh | 16 | 125.79 | 387.15 | 199.29 |
+| Native | Fresh | 96 | 50.05 | 30.15 | 6.53 |
+| Fjall | Fresh | 96 | 49.76 | 225.59 | 227.86 |
+| Native | Checked | 16 | 204.77 | 45.14 | 5.30 |
+| Fjall | Checked | 16 | 609.10 | 437.84 | 77.43 |
+| Native | Checked | 96 | 109.37 | 30.88 | 6.23 |
+| Fjall | Checked | 96 | 411.75 | 334.91 | 106.47 |
+
+The wide fresh write is a tie within the observed noise. Native samples
+were 47–55 ms and Fjall samples 41–60 ms rounded outwards. A previous
+Fjall median was 37.88 ms. Do not infer a universal speed advantage.
+
+At 314dcb4df the remote runs passed 85/85 files in 66.84 s and 11/11 in
+9.31 s. The 77 crash points, 32 injected failures and three sync faults
+passed. The 1 GiB fixture loaded in 15.166 s, updated and checkpointed in
+48 ms with 8,869 checkpoint bytes and verified 32,768 rows in 7.678 s.
+Six conflicting intervals reconciled, including 161 verified recovery
+reads with maximum 2.35 ms rounded up. Two KVM guests on one host
+survived separate power losses and repaired in both directions in 66.53 s.
+Outputs were 70r9v7iimlwn1csv7qwd4idrvc22ajw4-datom-live,
+jj7qmg098yxkmm0mqw5vshybh56qyysz-datom-runtime and
+0axqh0ydrdr8y8ilgdzrg6rkwvp81xph-vm-test-run-datom-peers.
+
+** Encoding current values
+
+An instrumented 96-row transaction produced 578 datom slots and 294
+other operations. The latter took about 10 ms to encode. Caching
+adjacent slots with a transient loop or a volatile made the overall
+encoder slower. At 06bb99970 small plain maps with keyword keys and
+integer or scalar-vector fields can use the existing ETF representation
+directly. The test compares bytes against recursive conversion and
+checks nested record and sorted collection types. The plain probe is
+bounded to eight fields and eight elements per vector. The other
+operations took 3.2–6.5 ms in a repeat probe. This isolated timing
+excludes disk and should not be added to the end-to-end results.
+
+** Reverse-order comparison after 06bb99970
+
+Repeated the same workload, this time native first. Both processes had
+the 768 MiB limit and 75% of one CPU, serially. Runtime ic41b002vd30ax1xvcvqmkqpn6k9w0k1
+with worktree libraries versus Fjall SDK 4kvn4qam. Peak RSS was 51,372
+and 542,704 KiB respectively. These include very different runtime costs.
+
+All times below are microseconds. Each stage shows its own median.
+Sum is the median of each trial's write plus reopen plus 16 reads.
+That sum excludes initial setup, close, verification queries and cleanup.
+
+| Mode | Width | Stack | Raw writes | Write | Reopen | Read 16 | Sum |
+|------+-------+-------+------------+-------+--------+---------+-----|
+| Fresh | 16 | Native | 83034, 76140, 101838 | 83034 | 40814 | 3389 | 129483 |
+| Fresh | 16 | Fjall | 106120, 109775, 100566 | 106120 | 153979 | 198280 | 461945 |
+| Fresh | 96 | Native | 42796, 49847, 47115 | 47115 | 27728 | 3239 | 80245 |
+| Fresh | 96 | Fjall | 41016, 41646, 37255 | 41016 | 232113 | 47415 | 314259 |
+| Checked | 16 | Native | 169967, 156633, 184795 | 169967 | 31777 | 3256 | 205112 |
+| Checked | 16 | Fjall | 1179304, 519401, 483221 | 519401 | 277856 | 140656 | 968434 |
+| Checked | 96 | Native | 105678, 95960, 93128 | 95960 | 32542 | 5155 | 131693 |
+| Checked | 96 | Fjall | 332614, 314905, 359078 | 332614 | 193878 | 31134 | 567791 |
+
+All four sums favor Enchant. Checked write medians improved by factors
+of 3.06 and 3.47 relative to the SDK. Fresh writes in six batches took
+22% less time. In one batch they took 15% more, with Fjall ahead in
+every sample. A 6.099 ms gap remains on that workload. Three trials do
+not establish a tail bound. A new comparison should rotate the order
+and preserve both the individual stages and the durability contract.
+
+** Recovery through a rollback
+
+At cd6970544 the rolling fixture owns the fresh writer crash test.
+It kills the writer immediately after success, reopens with the
+previous libraries and binary, verifies both facts and appends a third.
+The current runtime then reads all three and writes a fourth at the
+expected ID. Both the same-version case and the 0.61.10 to 0.61.6
+to 0.61.10 transition passed. This specifically exercises the new
+counter frame and the old reservation protocol on the same directory.
+
+In the same invocations the independent register replicas accepted
+24 two-copy writes, served 24 foreground reads, recovered six lost
+replies and merged six overlapping conflicts apiece. With the previous
+runtime present, 155 reads during recovery passed, maximum 27.83 ms
+rounded up. Foreground p99 was 106.27 ms and the largest gap between
+completions including restart was 554.04 ms. Same-version results
+were 158 reads, 27.23 ms maximum, 99.37 ms p99 and 555.61 ms gap.
+The workload verified progress and session floors. A finite run cannot
+guarantee uninterrupted service under arbitrary partitions or load.
+
+** Final remote checks for the runtime changes
+
+At 06bb99970, before moving the kill check into the rolling fixture,
+remote checks passed 85/85 files in 66.68 s and 11/11 in 9.74 s. The
+crash gate verified the fresh acknowledgement plus 77 crash points,
+32 injected failures and three sync faults. Two guests recovered from
+separate power losses and repaired in both directions in 65.20 s.
+The full VM test took 140.74 s. Both guests used one physical host.
+
+The 1 GiB storage fixture loaded 32,768 rows in 15.367 s, updated and
+checkpointed in 14 ms with 8,869 checkpoint bytes written and verified
+all rows in 7.670 s. This measures raw storage separately from the
+small indexed entity transactions. No terabyte trial was run.
+
+Outputs were i6167iysll4qklgrvsh9ma9x665b97cr-datom-live,
+2qaa2djvw72j8y3irr6ix9ilsnjrrgqw-datom-runtime and
+almra5ihds32bl468v9kb375ba3h3z5s-vm-test-run-datom-peers.

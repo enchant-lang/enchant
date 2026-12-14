@@ -88,3 +88,24 @@ directories with their original backends. To rehearse the standalone upgrade,
 run `bash test/scripts/datom_wal_upgrade.sh OLD_PREFIX NEW_PREFIX` from the
 checkout. It writes a fresh database with the old package, checks historical
 reads with both packages, and appends a transaction with the new one.
+
+## Durable ingestion
+
+Use `d/transact!` for ordinary writes and provider updates. For a
+prevalidated import with known-new integer IDs, `d/load-facts!` skips
+schema validation and existing-value lookups. Reusing an ID can leave
+multiple current values on a cardinality-one attribute. Keep retries of
+uncertain writes out of this path until you have reconciled the outcome.
+
+On the direct native durable store, an unguarded fresh load commits the
+transaction counter, facts, indexes and projection marks in one synced
+WAL frame. A competing reservation rejects the proposed transaction with
+`:counter-changed`. After a sync error, reopen the store and check what
+survived. Wrapped stores and guarded transactions can reserve IDs separately.
+Use `store/sync!` at a durability boundary for portable code.
+
+A local sync says nothing about another machine. Each replica owns its
+own directory. For a two-copy acknowledgement, wait for both durable
+receipts before reporting success. See the
+[measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
+for the tested failure cases and benchmark scope.
