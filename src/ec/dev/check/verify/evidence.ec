@@ -9,6 +9,9 @@
 (defn- require! [ok]
   (when-not ok (throw (ex-info "Incomplete verification input" {}))))
 
+(defn- declarations [ws]
+  (assoc ws :multiplicity (frequencies (map :qname (mapcat :defs (vals (:files ws)))))))
+
 (defn- dependencies [ws root]
   (let [node (get (:graph ws) root)]
     (conj (set (:reaches node)) root)))
@@ -22,14 +25,18 @@
 
 (defn- exact? [node term]
   ;; Admit only this single-arity, unguarded source form.
-  (and (:transitive-closed? node) (empty? (:transitive-effects node))
+  ;; Sequence equality alone also accepts literal vectors in place of calls.
+  (let [form (get-in node [:defn :form]) body (get-in node [:defn :body])]
+    (and (list? form) (vector? (nth form 2 nil)) (list? body)
+         (list? (second body)) (list? (nth body 2 nil))
+         (:transitive-closed? node) (empty? (:transitive-effects node))
        (= (get-in node [:defn :form])
           (list 'defn (get-in node [:defn :sym]) '[n]
-                (list 'if (list '>= 'n (:guard term)) (list '+ 'n (:delta term)) 'n)))))
+                (list 'if (list '>= 'n (:guard term)) (list '+ 'n (:delta term)) 'n))))))
 
 (defn- check [ws spec]
   (let [root (:root spec) term (:term spec) node (get (:graph ws) root)
-        eligible (and node (every? #(let [v (get spec %)] (and (string? v) (seq v))) required)
+        eligible (and node (= 1 (get-in ws [:multiplicity root])) (every? #(let [v (get spec %)] (and (string? v) (seq v))) required)
                       (= #{:guard :delta :bindings} (set (keys term))) (exact? node term))
         result (if eligible (admission/check-counter term) {:modality :unknown :reason :binding})]
     {:spec spec :basis (basis ws root) :result result}))
@@ -52,13 +59,13 @@
 
 (defn start [files specs]
   (require! (and (map? specs) (seq specs) (every? #(string? (:root %)) (vals specs))))
-  (reduce update-one {:workspace (w/new-workspace files) :specs specs :checks {}
+  (reduce update-one {:workspace (declarations (w/new-workspace files)) :specs specs :checks {}
                       :index {} :outstanding #{} :delta [] :rechecked (set (keys specs))}
           (keys specs)))
 
 (defn- signature [ws qn]
   (let [node (get-in ws [:graph qn])]
-    [(:hash node) (:file node) (get-in ws [:files (:file node) :hash])
+    [(get-in ws [:multiplicity qn]) (:hash node) (:file node) (get-in ws [:files (:file node) :hash])
      (:calls node) (:unknown-calls node)]))
 
 (defn advance
@@ -67,7 +74,8 @@
   [l files specs]
   (require! (and (map? specs) (every? #(contains? (:specs l) %) (keys specs))
                  (every? #(string? (:root %)) (vals specs))))
-  (let [old (:workspace l) ws (w/apply-delta old files)
+  (let [old (:workspace l) parsed (w/apply-delta old files)
+        ws (if (zero? (:reindexed parsed)) parsed (declarations parsed))
         changed (if (zero? (:reindexed ws)) []
                   (filter #(not= (signature old %) (signature ws %)) (keys (:index l))))
         touched (set (concat (mapcat #(get-in l [:index %]) changed)

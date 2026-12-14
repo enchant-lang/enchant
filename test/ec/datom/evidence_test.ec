@@ -31,3 +31,11 @@
       (assert (= (:checks fresh) (:checks next)))
       (assert (= (:index fresh) (:index next)))
       (recur next sources (rest edits)))))
+
+;; A literal vector compares equal to a list in Enchant. Only the latter calls +.
+(doseq [bad [{"a" "(ns desk) (defn reserve [n] (if (>= n 2) [+ n -2] n))"}
+             {"a" "(ns desk) (defn reserve [n] (if [>= n 2] (+ n -2) n))"}
+             {"duplicate" (get files "a")}]]
+  (let [changed (e/advance base bad {})]
+    (assert (= #{:law} (:outstanding changed)))
+    (assert (not (e/audit changed (merge files bad) specs)))))
