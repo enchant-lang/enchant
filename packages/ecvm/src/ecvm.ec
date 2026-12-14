@@ -480,10 +480,13 @@
                    vm)
       vm)))
 
-(defn net-idxs [vm]
+(defn- net-idxs [vm]
   (vec (keep-indexed (fn [i d] (when (= :net (:name d)) i)) (:devs vm))))
 
-(defn pump-net [vm]
+(defn- network-fds [vm]
+  (mapv (fn [i] (get-in vm [:devs i :fd])) (net-idxs vm)))
+
+(defn- pump-net [vm]
   (reduce (fn [vm i] (net/pump-rx! vm i)) vm (net-idxs vm)))
 
 (defn pump-stdin [vm]
@@ -495,7 +498,7 @@
                                        (str/split-lines (ec.data.bytes/to-string (ec.data.bytes/part b 1 (dec (count b))))))
       :else (dev/console-send vm (console-idx vm) b))))
 
-(defn pump-io [vm]
+(defn- pump-io [vm]
   (let [vm (if (:watch-stdin vm) (pump-stdin vm) vm)
         vm (pump-net vm)]
     (when-let [rearm (:rearm vm)] (ec.kvm/kick-rearm rearm))
@@ -505,8 +508,7 @@
   (when (= (:die-with-parent opts) "true")
     (ec.kvm/die-with-parent!))
   (ec.kvm/kick-setup (:run vm) 0)
-  (let [net-fds (mapv (fn [i] (get-in vm [:devs i :fd])) (net-idxs vm))
-        watch-fds (into [0] net-fds)
+  (let [watch-fds (into [0] (network-fds vm))
         rearm (ec.kvm/kick-on-readable watch-fds)
         _ (when (= (:jail opts) "true")
             (jail/lock-down!)
@@ -610,7 +612,7 @@
                      vm)]
             (serve-loop vm opts)))))))
 
-(def DISK-ROLES
+(def ^:private DISK-ROLES
   [:disk0 :disk1 :disk2 :disk3 :disk4 :disk5 :disk6 :disk7
    :disk8 :disk9 :disk10 :disk11 :disk12 :disk13 :disk14 :disk15])
 
@@ -752,7 +754,7 @@
                      :echo (not= (:echo opts) "false")
                      :marker "ECVM-READY"
                      :devs devs})
-        net-fds (mapv (fn [i] (get-in vm [:devs i :fd])) (net-idxs vm))
+        net-fds (network-fds vm)
         vm (if (seq net-fds)
              (do (ec.kvm/kick-setup (:run vm) 0)
                  (assoc vm :rearm (ec.kvm/kick-on-readable net-fds) :on-kick pump-io))

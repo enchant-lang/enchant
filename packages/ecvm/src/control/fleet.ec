@@ -211,13 +211,13 @@
 
 ;; ── Jobs: a folder on this host, a command, a fresh VM (work run --vm) ──
 
-(defn close-vm-fds! [id vm]
+(defn- close-vm-fds! [id vm]
   (when (and vm (not (:fds-closed vm)))
     (update-vm! id assoc :fds-closed true)
     (when (:in vm) (ec.kvm/close (:in vm)))
     (when (:out vm) (ec.kvm/close (:out vm)))))
 
-(defn kill-vm-proc! [vm]
+(defn- kill-vm-proc! [vm]
   (when-let [pid (:pid vm)]
     (when-not (ec.kvm/kill-tree pid 9)
       (when-not (:reaped vm)

@@ -89,7 +89,7 @@
 ;; RAM above 3.25 GiB is mapped starting at 4 GiB (slot 1).
 (def MMIO-GAP-START 0xd0000000)
 (def MMIO-GAP-END   0x100000000)
-(def MMIO-GAP-SIZE  (- MMIO-GAP-END MMIO-GAP-START))
+(def ^:private MMIO-GAP-SIZE  (- MMIO-GAP-END MMIO-GAP-START))
 
 (defn gpa->off [gpa]
   (if (>= gpa MMIO-GAP-END)
