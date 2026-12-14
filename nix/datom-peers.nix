@@ -128,11 +128,11 @@ in pkgs.testers.runNixOSTest {
   };
   nodes.witness = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 4067 4068 4069 4070 ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 4067 4068 4069 4070 4074 ];
     environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
     virtualisation.memorySize = pkgs.lib.mkForce 1792;
   };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 4059 4072 ]; };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 4059 4072 4073 ]; };
   testScript = ''
     from datetime import timedelta
     # Stagger boot IO. All three guests run together for the quorum cases.
@@ -844,9 +844,18 @@ in pkgs.testers.runNixOSTest {
         assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
     with subtest("recover shared records with a competing local edit"):
         source_absent = f"test ! -e {root}/shared/east && test ! -e {root}/shared/from"
-        answer = follower.succeed(f"{source_absent} && datom-fixture shared-recover")
+        witness.succeed("systemd-run --unit=shared-spare -p RemainAfterExit=yes $(which datom-fixture) shared-spare")
+        connect_records(witness, follower, "witness", "replacement", 4074)
+        follower.succeed(f"{source_absent} && systemd-run --unit=shared-recover -p RemainAfterExit=yes $(which datom-fixture) shared-recover")
+        connect_records(follower, witness, "follower", "refill", 4073)
+        follower.succeed(f"touch {root}/shared-go")
+        for restore_guest, unit in ((follower, "shared-recover"), (witness, "shared-spare")):
+            restore_guest.wait_until_succeeds(f"test $(systemctl show {unit} -p SubState --value) = exited", timeout=edit_timeout)
+            restore_guest.succeed(f"test $(systemctl show {unit} -p Result --value) = success")
+        answer = follower.succeed("journalctl -u shared-recover -o cat")
         print(answer)
         assert "West recovered the disputed job and resolved it once" in answer
+        assert "Spare recomputed all counts" in witness.succeed("datom-fixture shared-check")
     with subtest("resume a count product after losing a source and both query caches"):
         answer = follower.succeed(f"test ! -e {root}/shard-east && datom-fixture shard-recover")
         print(answer)

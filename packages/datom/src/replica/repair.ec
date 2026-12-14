@@ -103,18 +103,26 @@
 (defn- proof-frame [key through]
   (wire/encode-wire [:coverage.v1 key (:high through) (:prefix through)]))
 
-(defn serve-coverage
-  "Serve with exchange/serve-page! on a separate authenticated endpoint.
-   Reply only after syncing a replica that covers the requested cut."
-  [c p via receiver]
+(defn- coverage-handler [c p via receiver restore]
   (let [key (coverage-endpoint p via receiver)]
     (fn [[peer n hash limit budget]]
       (a/check (and (= key peer) (= 1 limit) (= 512 budget)
                     (int? n) (<= 0 n 100000000)
                     (string? hash) (re-matches #"[a-f0-9]{64}" hash)) :bad-request)
-      (let [db (a/snapshot! c p) cut {:high n :prefix hash}]
-        (check-coverage! db p cut (a/head db p) via)
-        (proof-frame key cut)))))
+      (let [db (a/snapshot! c p) cut {:high n :prefix hash}
+            verify (fn [snapshot] (check-coverage! snapshot p cut (a/head snapshot p) via))
+            covered (try (verify db)
+                         (catch e
+                           (if (and restore (contains? #{:behind :unverified-cut} (:kind (ex-data e))))
+                             (when (restore db cut) (verify (a/snapshot! c p)))
+                             (throw e))))]
+        (if covered (proof-frame key cut) (wire/encode-wire [:pending.v1 key]))))))
+
+(defn serve-coverage
+  "Serve with exchange/serve-page! on a separate authenticated endpoint.
+   Reply only after syncing a replica that covers the requested cut."
+  [c p via receiver]
+  (coverage-handler c p via receiver nil))
 
 (defn confirmed?
   "Use a fresh authenticated call to a trusted, non-rollback replica.
@@ -312,6 +320,24 @@
               (recur k next (if fresh? (conj acc delta) (into acc (repeat (- k j) [])))))))]
     (finish! target p key end high resolve name epoch fetch)
     {:through (first end) :pending (- high (first end)) :bytes bytes :changes deltas}))
+
+(defn serve-restoring
+  "A coverage endpoint that can pull one missing page per request.
+   Resolve the origin on a separate authenticated channel. A pending
+   reply makes confirmed? false. Retry with backoff or use service for
+   background repair. The source must serve pages while awaiting proof."
+  [c p via receiver resolve page-size budget]
+  (a/check (and (fn? resolve) (int? page-size) (<= 1 page-size 64)
+                (int? budget) (<= 512 budget 1048576)) :bad-request)
+  (let [[name epoch] via key (endpoint p name epoch)]
+    (coverage-handler c p via receiver
+      (fn [db cut]
+        (let [[[i _] _] (position db p key)
+              remaining (- (:high cut) i)]
+          (a/check (pos? remaining) :unverified-cut)
+          (let [row (round! c p resolve name epoch (min remaining page-size) budget)]
+            (a/check (>= (+ (:through row) (:pending row)) (:high cut)) :source-regressed)
+            (>= (:through row) (:high cut))))))))
 
 (defn progress
   "Maintain one signed progress row per discovered peer. Unknown lag is

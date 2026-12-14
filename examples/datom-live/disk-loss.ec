@@ -62,7 +62,8 @@
         out (open "west-out" route/schema)
         socket (str root ".sock")
         [status listener] (ec.io.net/listen-unix socket :line)
-        confirm (repair/serve-coverage spare p ["west" 1] ["spare" 1])
+        pages (repair/serve west p "west" 1)
+        confirm (repair/serve-restoring spare p ["west" 1] ["spare" 1] (fn [_ _] pages) 2 32768)
         listen #(Task/async (fn [] (exchange/serve-page! confirm listener)))
         peer (route/remote-copy "spare" "spare" 1 (exchange/page-client socket))
         client (copies out 2 [(member west "west") peer])
@@ -72,11 +73,12 @@
       (assert (= :ok status))
       (assert (= 3 (get-in prior [:through :high])))
       (assert (= {"call" "Ada" "visit" "Ada" "mail" "Ada"} (:links (desk/sample west))))
-      ;; A receiver with no coverage closes the socket without a receipt.
+      ;; Each promotion attempt lets the spare pull at most two edits.
       (let [job (listen)]
         (assert (missing? promote))
-        (assert (= :exchange-failed (:error (Task/await job 15000)))))
-      (desk/pull! spare west "west")
+        (assert (= :sent (Task/await job 15000)))
+        (assert (= 2 (:high (a/head (a/snapshot! spare p) p))))
+        (println "The spare has two edits. Promotion still requires all four."))
       (let [job (listen) next (promote)]
         (assert (= :sent (Task/await job 15000)))
         (assert (= 4 (get-in next [:through :high])))

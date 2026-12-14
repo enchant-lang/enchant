@@ -12,6 +12,7 @@
 (def stream (:stream desk/feed))
 (def origin ["east" 1])
 (def receiver ["west" 1])
+(def replacement ["spare" 1])
 (defn listen [tag id]
   (let [[ok listener] (ec.io.net/listen-unix (str root "/" tag "-voter.sock") :line)]
     (assert (= :ok ok))
@@ -65,10 +66,36 @@
                       answer))]
       (pub/publish-covered! dir desk/feed out token east view [] nil origin receiver
                             (exchange/page-client (str root "/proof-peer.sock")))))
+  "spare"
+  (let [db (desk/open "spare" repair/schema)
+        pages (exchange/page-client (str root "/refill-peer.sock"))
+        restore (repair/serve-restoring db desk/policy receiver replacement (fn [_ _] pages) 2 32768)
+        socket (listen "replacement" (repair/coverage-endpoint desk/policy receiver replacement))]
+    (try
+      (doseq [expected [2 3 4]]
+        (assert (= :sent (exchange/serve-page! restore socket)))
+        (assert (= expected (:high (a/head (a/snapshot! db desk/policy) desk/policy)))))
+      (finally (d/close! db))))
+  "check"
+  (let [db (desk/open "spare" repair/schema) view (desk/open "restored" g/schema)]
+    (try
+      (assert (= {"North" 4 "South" 4 "Remote" 0} (desk/refresh! db view [] 1)))
+      (println "Spare recomputed all counts after reopening.")
+      (finally (d/close! view) (d/close! db))))
   "recover"
   (let [west (desk/open "west" repair/schema) view (desk/open "y" g/schema)
         out (desk/open "to" sub/schema) token (log/handoff! out stream 0 nil "west")
-        db (voter "west") dir (directory db "west")]
+        db (voter "west") dir (directory db "west")
+        pages (repair/serve west desk/policy "west" 1)
+        socket (listen "refill" (repair/endpoint desk/policy "west" 1))
+        fetch (exchange/page-client (str root "/replacement-peer.sock"))
+        publish (fn [floor via]
+                  (pub/publish-covered! dir desk/feed out token west view floor via receiver replacement fetch))]
+    (loop [i 0]
+      (when-not (ec.io.files/exists? (str root "/shared-go"))
+        (assert (< i 1800))
+        (ec.system.process/sleep 25)
+        (recur (inc i))))
     (try
       (pub/follow! dir desk/feed out token 4)
       (let [old (pub/materialize! dir desk/feed out token nil 4 :cpu)]
@@ -77,12 +104,21 @@
         (assert (= {"North" 6 "South" 1 "Remote" 0} (desk/refresh! west view [] 1)))
         (assert (= :diverged (try (sub/ready! out token desk/feed west view [] nil)
                                   (catch e (:kind (ex-data e))))))
-        ;; Only West still holds facts. Continue with quorum durability for results.
-        (pub/publish! dir desk/feed out token west view [] origin)
-        (let [decision (desk/decision! west)]
+        (let [serving (Task/async (fn []
+                                    (dotimes [_ 3] (assert (= :sent (exchange/serve-page! pages socket))))
+                                    :done))
+              started (ec.core.time/monotonic-time :millisecond)
+              _ (assert (= :unconfirmed (try (publish [] origin) (catch e (:kind (ex-data e))))))
+              _ (assert (= 1 (:revision (ballot/latest! dir stream nil))))
+              ;; Keep writing while the backup is still a page behind.
+              decision (desk/decision! west)]
+          (publish [] origin)
+          (println "Restored coverage of the disputed revision in milliseconds"
+                   (- (ec.core.time/monotonic-time :millisecond) started))
           (assert (:duplicate (a/accept! west desk/policy (a/event (d/db west) decision))))
           (assert (= {"North" 4 "South" 4 "Remote" 0} (desk/refresh! west view [decision] 1)))
-          (pub/publish! dir desk/feed out token west view [decision] nil)
+          (publish [decision] nil)
+          (assert (= :done (Task/await serving 15000)))
           (let [result (pub/materialize! dir desk/feed out token old 4 :cpu)]
             (assert (= 3 (get-in result [:cursor :position])))
             (assert (= {"North" 4 "South" 4 "Remote" 0} (:counts result)))

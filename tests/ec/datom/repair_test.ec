@@ -196,3 +196,37 @@
       (d/close! x)
       (doseq [name ["adaptive-src" "adaptive"] ext ["" ".blobs"]]
         (ec.io.files/rm-rf (str root name ext))))))
+
+;; Restore only the requested source prefix, even when the source advances.
+(let [x (open "origin") origin ["src" 1] spare ["dst" 2]
+      serve (r/serve x p "src" 1) requests (atom [])
+      pages (fn [req] (swap! requests conj [(second req) (nth req 3)]) (serve req))
+      restore (fn [y] (r/serve-restoring y p origin spare (fn [_ _] pages) 2 16384))
+      confirmed (fn [f cut] (r/confirmed? p origin spare cut f))
+      add (fn [c id] (a/accept! c p (a/prepare (d/db c) p id [["job" :hours :add 1]])))]
+  (try
+    (doseq [i (range 3)] (add x (str i)))
+    (let [cut (a/head (a/snapshot! x p) p) y (open "spare")]
+      (try
+        (add y "local")
+        (assert (refused? :bad-request #(r/confirmed? p origin ["dst" 1] cut (restore y))))
+        (assert (empty? @requests))
+        (assert (false? (confirmed (restore y) cut)))
+        (assert (= 3 (:high (a/head (d/db y) p))))
+        (finally (d/close! y)))
+      (add x "next")
+      (let [target (open "spare") f (restore target)]
+        (try
+          (assert (confirmed f cut))
+          (assert (confirmed f cut))
+          (assert (refused? :unverified-cut #(confirmed f (assoc cut :prefix (:version p)))))
+          (assert (= [[0 2] [2 1]] @requests))
+          (assert (= 4 (:value (a/inspect (d/db target) p "job" :hours))))
+          (assert (confirmed f (a/head (a/snapshot! x p) p)))
+          (assert (= [[0 2] [2 1] [3 1]] @requests))
+          (assert (= 5 (:value (a/inspect (d/db target) p "job" :hours))))
+          (finally (d/close! target)))))
+    (finally
+      (d/close! x)
+      (doseq [name ["origin" "spare"] ext ["" ".blobs"]]
+        (ec.io.files/rm-rf (str root name ext))))))
