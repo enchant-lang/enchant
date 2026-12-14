@@ -283,3 +283,23 @@ counted and a late sibling reopened the resolved conflict. The old cut
 remained readable. Injecting a doubled counter into the copy failed the
 fresh check. This audit helper is limited to 4096 edits on dedicated
 stores. It retains a remapping table and is unsuitable for bulk migration.
+
+* Closing the notification gap
+
+An edit could commit just before the process died. Its exact replay
+deliberately produced no delta. A consumer relying on notifications
+alone could miss that batch forever. Store the signed batch in the same
+transaction as the original edit, scope prefix and cell state.
+=datom.replica.attributes/changes!= reads a bounded local prefix.
+Save its through cursor atomically with the resulting view. Do not
+transfer a cursor across independent delivery orders. A replica with
+an incompatible prefix refuses it. Rebuild at a fresh snapshot when
+old entries lack the new change attribute. Install the additive schema
+on a copy before rolling forward. Retain the original for rollback.
+
+A native crash smoke test now recovers a two-field change from the first
+store after the original acknowledgement disappears. Two pages of two
+and three batches integrated to exactly the fresh audit projection.
+Removing all negative weights failed that comparison as intended.
+The byte budget counts encoded batches and excludes framing. Storing
+changes increases write volume and retention, especially for wide sets.

@@ -47,6 +47,13 @@
           (let [db (:db (r/read! c []))]
             (assert (= 2 (:value (a/inspect db policy "booking" :hours))))
             (assert (= "team" (:value (a/inspect db policy "booking" :owner)))))
+          ;; The first worker died after commit, before it could notify a view.
+          ;; The retry returned no changes. A fresh reader still sees the batch.
+          (let [page (a/changes! x policy nil 2 4096)]
+            (assert (= 1 (count (:batches page))))
+            (assert (= #{[1 ["booking" :hours] 2] [1 ["booking" :owner] "team"]}
+                       (set (get-in page [:batches 0 :delta]))))
+            (assert (empty? (:batches (a/changes! x policy (:through page) 2 4096)))))
           (save "destination" (m/freeze shadow))))
       (finally (doseq [db [x y out]] (d/close! db))))))
 

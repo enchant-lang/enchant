@@ -18,6 +18,12 @@
     (println "One reply lost. Draining with pending requests" (r/drain! c))
     (reset! pool {:epoch 2 :nodes [old live]})
     (assert (= :confirmed (:status (r/deliver! (connect)))))
+    ;; The original write landed before its reply was lost. A reader can
+    ;; still catch up once without depending on a transient notification.
+    (let [page (a/changes! x p nil 4 4096)]
+      (println "Recovered change" (get-in page [:batches 0 :delta]))
+      (assert (= [[1 ["task" :hours] 3]] (get-in page [:batches 0 :delta])))
+      (assert (empty? (:batches (a/changes! x p (:through page) 4 4096)))))
     (reset! pool {:epoch 3 :nodes [spare live]})
     (let [result (r/read! c [])]
       (println "While spare catches up, reading from" (:node result))

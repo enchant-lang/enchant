@@ -31,6 +31,18 @@
         (assert (zero? (:rewritten (audit/replay-copy! db old dst next))))
         (assert (= :conflict (:status (a/inspect (d/db dst) next "task" :owner))))
         (assert (= "A" (:value (a/inspect first-cut old "task" :owner))))
+        (let [first-page (a/changes! src old nil 2 4096)
+              tail (a/changes! src old (:through first-page) 5 4096)
+              apply-one (fn [rows [weight key value]]
+                          ((if (pos? weight) conj disj) rows (conj key value)))
+              deltas (mapcat :delta (into (:batches first-page) (:batches tail)))
+              expected (:rows (audit/compare-cut db old))]
+          (assert (= [2 3] (mapv #(count (:batches %)) [first-page tail])))
+          (assert (= expected (reduce apply-one #{} deltas)))
+          (assert (not= expected (reduce apply-one #{} (filter #(pos? (first %)) deltas))))
+          (assert (try (a/changes! src old nil 1 1) false (catch _ true)))
+          (assert (try (a/changes! dst next (:through first-page) 2 4096) false
+                       (catch e (= :diverged (:kind (ex-data e)))))))
         ;; Corrupt only the private copy. The independent oracle must detect a
         ;; duplicate contribution even if the edit log still looks correct.
         (let [eid (ffirst (d/q '[:find ?e :where [?e :sync/attr :hours]] (d/db dst)))]

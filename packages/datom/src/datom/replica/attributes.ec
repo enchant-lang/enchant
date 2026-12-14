@@ -10,6 +10,7 @@
    {:db/ident :sync/state :db/valueType :db.type/term}
    {:db/ident :sync/value :db/valueType :db.type/term}
    {:db/ident :sync/id :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :sync/change :db/valueType :db.type/term}
    {:db/ident :sync/edit :db/valueType :db.type/term}
    {:db/ident :sync/slot :db/valueType :db.type/string :db/unique :db.unique/identity}
    {:db/ident :sync/prefix :db/valueType :db.type/string}
@@ -122,6 +123,40 @@
                  (some? value) (assoc :sync/value value))]
       {:cell cell :old old :value value :eid (:db/id r) :key [s a]})))
 
+(defn- difference [cells]
+  (vec (mapcat (fn [{:keys [key old value]}]
+                 (when-not (= old value)
+                   (cond-> []
+                     (some? old) (conj [-1 key old])
+                     (some? value) (conj [1 key value])))) cells)))
+
+(defn changes!
+  "Read the durable local change log on one synced basis. Pass nil at
+   genesis or the head saved with a materialization. Save :through with
+   the resulting view, never ahead of it. The byte limit covers batches."
+  [c p after limit budget]
+  (let [db (snapshot! c p) top (head db p)
+        cursor (or after {:high 0 :prefix (:version p)})
+        start (:high cursor)]
+    (check (and (or (nil? after) (map? after)) (string? (:prefix cursor))
+                (int? limit) (<= 1 limit 64) (int? budget) (<= 1 budget 1048576)
+                (int? start) (<= 0 start (:high top))) :invalid-page)
+    (check (= (:prefix cursor) (if (zero? start) (:version p)
+                                 (:sync/prefix (entry db p start)))) :diverged)
+    (loop [through cursor batches [] bytes 0]
+      (let [i (inc (:high through))
+            done {:after cursor :through through :head top :batches batches :bytes bytes}]
+        (if (or (> i (:high top)) (= limit (count batches))) done
+          (let [row (entry db p i)
+                delta (:sync/change row)
+                prefix (digest [(:prefix through) (:sync/id row)])]
+            (check (and (vector? delta) (= prefix (:sync/prefix row))) :resnapshot-required)
+            (let [batch {:position i :id (:sync/id row) :delta delta}
+                  size (+ bytes (ec.data.bytes/size (ec.data.bytes/term-encode batch)))]
+              (if (> size budget)
+                (do (check (seq batches) :budget-too-small) done)
+                (recur {:high i :prefix prefix} (conj batches batch) size)))))))))
+
 (defn accept!
   "One private transaction per envelope. Exact retries return an empty delta.
    The stream limit ensures the signed accumulator stays inside the integer domain."
@@ -136,20 +171,17 @@
               (let [_ (check (< high 100000000) :history-limit)
                     i (inc high) h (digest [prefix id])
                     cells (mapv #(calculate db p id %) ops)
+                    delta (difference cells)
                     rows (mapv (fn [j] (assoc (:cell (nth cells j)) :db/id (- -10 j))) (range (count cells)))
                     drops (for [{:keys [old value eid]} cells :when (and (some? old) (nil? value))]
                             [:db/retract eid :sync/value old])
                     tx (into (conj rows
                                    {:db/id -1 :sync/scope (:scope p) :sync/version (:version p)
                                     :sync/high i :sync/prefix h}
-                                   {:db/id -2 :sync/id id :sync/edit e
+                                   {:db/id -2 :sync/id id :sync/edit e :sync/change delta
                                     :sync/slot (str (:scope p) "/" i) :sync/prefix h}) drops)
                     report (d/transact! c tx)]
                 {:id id :position i :report report
-                 :delta (vec (mapcat (fn [{:keys [key old value]}]
-                                       (when-not (= old value)
-                                         (cond-> []
-                                           (some? old) (conj [-1 key old])
-                                           (some? value) (conj [1 key value])))) cells))}))]
+                 :delta delta}))]
         (store/sync! (:store c))
         result))))
