@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = seal-* ]]; then
+      export DATOM_SEAL_PHASE="''${PHASE#seal-}" DATOM_SEAL_DIR="$RELAY_DIR/sealed"
+      exec ./bin/ec run examples/datom-live/sealed-wal.ec
+    fi
     if [[ "$PHASE" = edit-* ]]; then
       export DATOM_QUERY_PHASE="''${PHASE#edit-}" DATOM_QUERY_DIR="$RELAY_DIR/edit" DATOM_EDIT_GUEST="$2"
       exec ./bin/ec run examples/datom-live/lost-reply.ec
@@ -56,6 +60,7 @@ let
     chmod +x bin/ec
     mkdir -p examples/datom-live
     cp ${../examples/datom-live/lost-reply.ec} examples/datom-live/lost-reply.ec
+    cp ${../examples/datom-live/sealed-wal.ec} examples/datom-live/sealed-wal.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     cp ${../examples/datom-live/office.ec} examples/datom-live/office.ec
     cp ${../examples/datom-live/office-peer.ec} examples/datom-live/office-peer.ec
@@ -557,6 +562,9 @@ in pkgs.testers.runNixOSTest {
         for machine, side in ((source, "east"), (follower, "west")):
             machine.succeed(f"mkdir -m700 {edit_dir} && sync && datom-fixture edit-seed {side}")
         edit_link(source, follower, "hold")
+        follower.succeed("systemd-run --unit=seal-cut $(which datom-fixture) seal-power-cut")
+        follower.wait_for_file(f"{root}/sealed/ready", timeout=edit_timeout)
+        follower.succeed("systemctl is-active --quiet seal-cut")
         source.succeed("systemd-run --unit=edit-cut $(which datom-fixture) edit-cut east")
         follower.wait_for_file(f"{edit_dir}/withheld", timeout=edit_timeout)
         west_logs = edit_logs(follower)
@@ -571,6 +579,9 @@ in pkgs.testers.runNixOSTest {
         recovered_west = edit_logs(follower)
         recovered_east = edit_logs(source)
         assert west_logs == recovered_west and east_logs == recovered_east
+        with subtest("drop the unpublished overwrite and resume from the sealed prefix"):
+            print(follower.succeed("datom-fixture seal-recover"))
+            print(follower.succeed("TMPDIR=/var/lib/relay DATOM_TIMINGS=1 datom-fixture seal-measure"))
         for sender, receiver, side in ((source, follower, "east"), (follower, source, "west")):
             edit_link(sender, receiver, "serve")
             sender.succeed(f"datom-fixture edit-send {side}")

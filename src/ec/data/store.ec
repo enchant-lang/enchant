@@ -387,6 +387,8 @@
    lock on its WAL; another open handle on the same directory raises
    `{:reason :store-already-open}`."
   [dir]
+  (when (ec.io.fs/file? (path dir "ec.sealed"))
+    (throw (ex-info "Sealed WAL requires ec.data.durable" {:reason :sealed-wal})))
   (when (ec.io.fs/file? (path dir "ec.ranges"))
     (throw (ex-info "Range store requires ec.data.durable" {:reason :range-store})))
   (when (legacy-fjall? dir)
@@ -401,6 +403,12 @@
       (throw (ex-info (str "Store is already open: " dir)
                       {:reason :store-already-open :path dir :locked-path wal-path})))
     (try
+      ;; Recheck under the lock, including interrupted format activation.
+      ;; The legacy reader otherwise mistakes an ECW2 header for a torn tail.
+      (when (or (ec.io.fs/file? (path dir "ec.sealed"))
+                (and (>= (ec.io.fd/size wal) 4)
+                     (= "ECW2" (ec.data.bytes/to-string (pread wal 0 4)))))
+        (throw (ex-info "Sealed WAL requires ec.data.durable" {:reason :sealed-wal})))
       (let [snap-path (path dir "ec.snap")
             snap (when (ec.io.fs/file? snap-path) (snap-open snap-path (path dir "ec.idx")))
             r (replay (pread wal 0 (ec.io.fd/size wal)))

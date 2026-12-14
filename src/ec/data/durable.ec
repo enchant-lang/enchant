@@ -397,11 +397,44 @@
 
 (def ^:private MAX-FRAME 67108864)
 
-(defn- replay [wal]
-  ;; Only a physically incomplete tail can be discarded. A complete bad
-  ;; record may precede acknowledged writes, so refuse to open on corruption.
-  (let [len (ec.io.fd/size wal)]
-    (loop [pos 0 n 0 t EMPTY-TREE]
+;; ECW2 reserves the first page for the published end of the WAL.
+;; Keep payload writes off the header page. Frame offsets in stats and
+;; budgets remain relative to the first payload byte.
+(def ^:private SEAL-PAGE 4096)
+(defn- seal-bytes [end]
+  (let [body (pack [:bytes "ECW2" :u64 end])]
+    (cat-bytes [body (pack [:u32 (ec.data.bytes/crc32 body 0)])])))
+
+(defn- sealed-end [wal len]
+  (when (< len SEAL-PAGE) (corrupt! :short-sealed-wal))
+  (let [header (checked-read wal 0 16)
+        end (u64 header 4)]
+    (when-not (and (<= SEAL-PAGE end len) (same? header (seal-bytes end)))
+      (corrupt! :invalid-wal-seal))
+    end))
+
+(defn- publish-end! [wal end]
+  (ec.io.fd/write-at wal 0 (seal-bytes end))
+  (ec.io.fd/sync wal))
+
+(defn- sync-log! [st]
+  (let [wal (:wal st)]
+    (ec.io.fd/sync wal)
+    (when (:sealed? st)
+      (publish-end! wal (+ SEAL-PAGE (:wal-bytes st))))))
+
+(defn- drain-log! [st]
+  ;; Only after the new snapshot and its directory entry are durable.
+  ;; Retire the old prefix before shrinking the file it describes.
+  (let [wal (:wal st)]
+    (when (:sealed? st) (publish-end! wal SEAL-PAGE))
+    (ec.io.fd/truncate wal (if (:sealed? st) SEAL-PAGE 0))
+    (ec.io.fd/sync wal)))
+
+(defn- replay [wal start len]
+  ;; Report the last complete frame. For a sealed WAL the caller requires
+  ;; exact coverage of the published prefix, even on a short final record.
+  (loop [pos start n 0 t EMPTY-TREE]
       (if (> (+ pos 9) len)
         [t n pos]
         (let [head (checked-read wal pos 9)
@@ -422,7 +455,7 @@
                          (tree-put t (part payload 4 kl) (part payload (+ 4 kl) (- plen 4 kl))))
                        (= op OP-DEL) (tree-put t payload TOMB)
                        (= op OP-BATCH) (apply-batch t payload)
-                       :else (corrupt! :invalid-operation))))))))))
+                       :else (corrupt! :invalid-operation)))))))))
 
 ;; ── handles ─────────────────────────────────────────────────────────────────
 
@@ -489,8 +522,7 @@
       (let [snap (snap-open snap-path (path dir "ec.idx") false)]
         (sync-dir! dir)
         (try
-          (ec.io.fd/truncate (:wal st) 0)
-          (ec.io.fd/sync (:wal st))
+          (drain-log! st)
           (catch e (swap! (:state h) assoc :failed? true) (throw e)))
         (swap! (:state h) assoc :snap snap :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))
       {:entries (:i a) :bytes total})))
@@ -528,14 +560,13 @@
       ;; A racing append keeps the entire WAL. Reapplying the
       ;; prefix is idempotent (absolute puts and deletes, including CAS).
       ;; Sync it before publishing so a torn prefix cannot mask the tail.
-      (when (and changed? (not (:wal-synced? st))) (ec.io.fd/sync (:wal st)))
+      (when (and (or changed? (:sealed? st)) (not (:wal-synced? st))) (sync-log! st))
       (ok! (ec.io.fs/rename (path dir "ec.snap.tmp") root) "publish range directory")
       (sync-dir! dir)
       (let [snap (ranges/load-root dir root)]
         (mark-ranges! dir)
         (when-not changed?
-          (ec.io.fd/truncate (:wal st) 0)
-          (ec.io.fd/sync (:wal st)))
+          (drain-log! st))
         (reset! (:state h)
                 (cond-> (assoc (dissoc st :staged-tail) :snap snap :wal-synced? true
                                :delta (if changed? (:staged-tail st) EMPTY-TREE))
@@ -594,7 +625,7 @@
                      (:staged-tail st) (update :staged-tail apply-fn))]
     (try
       (ec.io.fd/append (:wal st) fr)
-      (when sync? (ec.io.fd/sync (:wal st)))
+      (when sync? (sync-log! next-state))
       (reset! (:state h) next-state)
       :ok
       (catch e
@@ -630,9 +661,42 @@
 (defn- write! [h op payload sync? apply-fn]
   (guarded-write! h op payload sync? apply-fn nil))
 
-(defn try-open
-  "Return nil on writer contention. All other failures raise."
-  [dir]
+(defn- recover-log! [dir wal range?]
+  (let [len (ec.io.fd/size wal)
+        marker (path dir "ec.sealed")
+        marked? (ec.io.fs/file? marker)
+        header? (and (>= len 4) (same? (checked-read wal 0 4) (pack [:bytes "ECW2"])))
+        sealed? (or marked? header?)]
+    (when (and sealed? (not range?)) (corrupt! :missing-range-root))
+    (let [physical len
+          start (if sealed? SEAL-PAGE 0)
+          end (if sealed? (sealed-end wal physical) physical)
+          [tree n valid] (replay wal start end)]
+      (when (and sealed? (not= valid end)) (corrupt! :incomplete-sealed-frame))
+      (when (and sealed? (not marked?))
+        (let [fd (ec.io.fd/open marker :rw)]
+          (try (ec.io.fd/sync fd) (finally (ec.io.fd/close fd))))
+        (sync-dir! dir))
+      ;; Never modify the file until the entire protected prefix passed.
+      (when (> physical valid)
+        (ec.io.fd/truncate wal valid)
+        (when sealed? (ec.io.fd/sync wal)))
+      {:delta tree :wal-records n :wal-bytes (- valid start) :sealed? sealed?})))
+
+(defn- activate-seal! [h layout]
+  ;; Even older ec.data.store runtimes refuse the range marker. Without
+  ;; it they could truncate the unfamiliar header as an incomplete tail.
+  (let [st (live! h) wal (:wal st)]
+    (when (or (pos? (:wal-bytes st))
+              (and (:snap st) (not (:generation (:snap st)))))
+      (corrupt! :checkpoint-before-sealing))
+    (when-not (:snap st) (maintain! (assoc h :layout layout) false))
+    (ec.io.fd/truncate wal SEAL-PAGE)
+    (publish-end! wal SEAL-PAGE)
+    (let [log (recover-log! (:dir h) wal true)]
+      (swap! (:state h) merge log {:wal-synced? false}))))
+
+(defn- open-locked [dir requested-layout]
   (when (legacy-fjall? dir)
     (throw (ex-info (str "refusing to open legacy BEAM fjall store in place at `" dir
                          "` (no ec.wal); migrate a snapshot first")
@@ -641,7 +705,7 @@
   (sync-dir! (ec.io.path/dirname (ec.io.path/expand dir)))
   (let [wal-path (path dir "ec.wal")
         marked? (ec.io.fs/file? (path dir "ec.ranges"))
-        _ (when (and marked? (not (ec.io.fs/file? wal-path))) (corrupt! :missing-wal))
+        _ (when (and (or marked? (ec.io.fs/file? (path dir "ec.sealed"))) (not (ec.io.fs/file? wal-path))) (corrupt! :missing-wal))
         wal (ec.io.fd/open wal-path :rw)]
     (if-not (ec.io.fd/try-lock wal)
       (do (ec.io.fd/close wal) nil)
@@ -656,29 +720,36 @@
                          (snap-open snap-path (path dir "ec.idx") true))))
               _ (when (and marked? (nil? (:generation snap))) (corrupt! :missing-range-root))
               _ (when (:generation snap) (mark-ranges! dir))
-              r (replay wal)
-              valid (nth r 2)]
-          (when (> (ec.io.fd/size wal) valid)
-            (ec.io.fd/truncate wal valid))
-          {:ec.data.durable/dir dir
-           :dir dir
-           :maintenance (ec.runtime.process/lock)
-           :lock (ec.runtime.process/lock)
-           :state (atom {:open? true :wal wal :snap snap :delta (nth r 0)
-                         :wal-records (nth r 1) :wal-bytes valid})})
+              log (recover-log! dir wal (:generation snap))
+              h {:ec.data.durable/dir dir
+                 :dir dir
+                 :maintenance (ec.runtime.process/lock)
+                 :lock (ec.runtime.process/lock)
+                 :state (atom (assoc log :open? true :wal wal :snap snap))}]
+          (when (and requested-layout (not (:sealed? log)))
+            (activate-seal! h requested-layout))
+          h)
         (catch e
           (ec.io.fd/close wal)
           (throw e))))))
 
+(defn try-open
+  "Return nil on writer contention. All other failures raise."
+  [dir] (open-locked dir false))
+
 (defn open
   "Single writer. Checkpoint before the WAL would exceed :wal-budget
-   (64 MiB by default). A single atomic frame may exceed that target."
+   (64 MiB by default). A single atomic frame may exceed that target.
+   :wal-mode :sealed requires a fresh store or a drained range WAL. It discards
+   unpublished frames on restart, including valid unsynced writes. Sync or
+   close before relying on a write. Never downgrade to a legacy reader."
   ([dir] (open dir {}))
   ([dir opts]
    (let [budget (or (:wal-budget opts) MAX-FRAME)]
      (when-not (contains? #{nil :ranges :paged-ranges} (:layout opts)) (corrupt! :invalid-layout))
      (when-not (and (int? budget) (pos? budget)) (corrupt! :invalid-budget))
-     (if-let [h (try-open dir)]
+     (when-not (contains? #{nil :sealed} (:wal-mode opts)) (corrupt! :invalid-wal-mode))
+     (if-let [h (open-locked dir (when (= :sealed (:wal-mode opts)) (or (:layout opts) :paged-ranges)))]
        (assoc h :wal-budget budget :layout (:layout opts))
        (throw (ex-info "Store is already open" {:reason :store-already-open :path dir}))))))
 
@@ -698,7 +769,7 @@
             (let [st @(:state h)]
               (when (:open? st)
                 (try
-                  (ec.io.fd/sync (:wal st))
+                  (when-not (:failed? st) (sync-log! st))
                   (finally
                     (ec.io.fd/close (:wal st))
                     ;; Readers own snapshot handles until their last reference drops.
@@ -726,6 +797,7 @@
       (= dv TOMB) nil
       (some? dv) dv
       (not (:generation snap)) (snap-get snap k)
+      (zero? (:blocks snap)) nil
       :else
       (let [prior @page
             rows (if (and (seq prior) (<= (cmp (ffirst prior) k) 0)
@@ -937,7 +1009,7 @@
       (let [st (live! h)]
         (when-not (:wal-synced? st)
           (try
-            (ec.io.fd/sync (:wal st))
+            (sync-log! st)
             (swap! (:state h) assoc :wal-synced? true)
             (catch e
               (swap! (:state h) assoc :failed? true)
@@ -955,6 +1027,7 @@
   [h]
   (let [st (live! h)]
     (cond-> {:keys (live-count st) :wal-records (:wal-records st) :wal-bytes (:wal-bytes st) :dir (:dir h)}
+      (:sealed? st) (assoc :wal-mode :sealed)
       (get-in st [:snap :generation])
       (assoc :layout (if (get-in st [:snap :dir-root]) :paged-ranges :ranges) :pages (get-in st [:snap :blocks])
              :reclaimable-bytes (- (get-in st [:snap :pack-end]) (get-in st [:snap :live])

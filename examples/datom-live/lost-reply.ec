@@ -7,7 +7,8 @@
 (def phase (ec.sys/env "DATOM_QUERY_PHASE"))
 (def policy (a/causal-plan "desk" {:hours :counter}))
 (defn path [name] (str (ec.sys/env "DATOM_QUERY_DIR") "/" name))
-(defn open [name] (d/connect-with (disk/open (path name) {:layout :paged-ranges}) r/schema))
+(defn open [name]
+  (d/connect-with (disk/open (path name) {:layout :paged-ranges :wal-mode :sealed}) r/schema))
 (defn check-hours [c n hours]
   (let [db (a/snapshot! c policy)]
     (assert (= n (:high (a/head db policy))))

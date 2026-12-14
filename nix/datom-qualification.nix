@@ -31,6 +31,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   echo "$ENCHANT_NATIVE_BIN" > "$out/runtime"
   ./bin/ec --version
   ./bin/ec run examples/datom-live/lost-reply.ec | tee "$out/report"
+  ./bin/ec run examples/datom-live/sealed-wal.ec | tee -a "$out/report"
   SPARSE=${if sparse then "1" else "0"} MIB=1024 bash test/scripts/durable/engine.sh | tee -a "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"

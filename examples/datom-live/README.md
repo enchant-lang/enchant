@@ -37,6 +37,7 @@ ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/lost-reply.ec
+ec run examples/datom-live/sealed-wal.ec
 DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/sustained.ec
 DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
@@ -112,6 +113,7 @@ ec run examples/datom-live/evidence.ec
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Two offices](two-offices.ec) | Change task owners in East and calendars in West. Watch private counts diverge, repair while compacting and resume after restart. Set `DATOM_ROUNDS=8` for eight exchanges. |
 | [Lost and stale replies](lost-reply.ec) | Deliver two edits over loopback TLS. Drop a reply, restart the sender, stall a writer, substitute an old receipt and kill the receiver. Requires Python 3, OpenSSL and Unix sockets. |
+| [Sealed WAL](sealed-wal.ec) | Confirm three hours, lose a later unpublished group, reopen and retry. Set `DATOM_TIMINGS=1` to compare syncing each write with syncing every eight writes. |
 | [Resume a lagging query](two-offices.ec) | Set `DATOM_BACKLOG=5` to stop both workers partway through different pages. After reopening, each finishes the requested version before applying newer edits. Use `32` for 64 total edits. |
 | [Edit during repair](sustained.ec) | Both offices write and retry with adaptive pulls of three to eight records. Check local counts, reopen halfway behind, drain and compare durable IDs. Compare with `DATOM_REPAIR=fixed` (three) or `DATOM_REPAIR=wide` (eight). Use `DATOM_ROUNDS=64` on the builder for 256 edits. |
 | [Measure writer waits](writer-time.ec) | Run `sustained.ec` with `DATOM_TIMINGS=1`. See first attempts and retries separately. Dispatch includes waiting and scheduling. Nested measurements overlap the phase totals. |
@@ -218,6 +220,15 @@ Run the suite on a KVM builder with
 `nix build -j0 -L --no-link --print-out-paths .#datom-peers`.
 
 ## Use the APIs
+
+For a fresh durable database, pass `{:layout :paged-ranges :wal-mode :sealed}`
+to `datom.store-durable/open` to publish an explicit recovery boundary.
+Call `datom.store/sync!` before reporting durability. A successful close
+also publishes pending writes. Recovery drops everything beyond that
+boundary, even a complete unpublished record. Both offices and their
+outboxes in `lost-reply.ec` use this mode. It adds a second sync per
+published group. See [the format and upgrade notes](../../research/connected-datom-consistency/journal/92-sealed-wal.ec.org)
+before enabling it on an existing store.
 
 - [Replicated attributes](../../packages/datom/src/datom/replica/attributes.ec)
   accept a new edit with `accept!`. If a response is lost, keep the

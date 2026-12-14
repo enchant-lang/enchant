@@ -82,8 +82,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [sharing page reads within a transaction](journal/87-point-reads.ec.org),
 [measuring writer waits and encoding index values once](journal/88-writer-time.ec.org),
 [confirming durable retries while a writer is busy](journal/89-retry-receipts.ec.org),
-[delivering a durable outbox over TLS](journal/90-lost-reply.ec.org) and
-[losing both guests before confirmation](journal/91-two-outboxes.ec.org).
+[delivering a durable outbox over TLS](journal/90-lost-reply.ec.org),
+[losing both guests before confirmation](journal/91-two-outboxes.ec.org) and
+[recovering a published WAL prefix](journal/92-sealed-wal.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
