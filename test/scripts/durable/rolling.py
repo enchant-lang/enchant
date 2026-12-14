@@ -52,7 +52,7 @@ def old_checkout(root):
     for name in ("packages", "priv", "src"):
         shutil.copytree(libraries / name, path / name)
     for name in ("bin/ec", "env.ec", "test/scripts/durable/rolling.ec",
-                 "test/scripts/durable/fresh_crash.ec"):
+                 "test/scripts/durable/fresh_crash.ec", "test/scripts/durable/id_transition.ec"):
         (path / name).parent.mkdir(exist_ok=True, parents=True)
         shutil.copy2(name, path / name)
     return path
@@ -180,6 +180,16 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
     if previous and not previous_bin:
         raise ValueError("ROLLING_PREVIOUS requires ROLLING_PREVIOUS_BIN")
     fresh_recovery(old)
+    if old:
+        # Only the current allocator may perform the jump. Once it is
+        # durable the prior runtime must preserve the high-water mark.
+        for phase in ("new", "previous", "resume"):
+            env = dict(os.environ, PHASE=phase, STORE_DIR=str(Path(root) / "ids"))
+            if phase == "previous":
+                env["ENCHANT_NATIVE_BIN"] = previous_bin
+            subprocess.run(["./bin/ec", "run", "test/scripts/durable/id_transition.ec"],
+                           cwd=old if phase == "previous" else None, env=env,
+                           check=True, timeout=30)
     nodes = [Path(root) / str(i) for i in range(3)]
     version = "root"
     try:
