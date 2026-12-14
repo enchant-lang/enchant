@@ -322,3 +322,38 @@ and deletions. Use a read-only stream. The worker requires consecutive
 positions, so replay a gap in order or initialize a fresh stream after a
 new authorization check. Run `ec run examples/datom-live/browser.ec` to
 check a withdrawal across a Chromium worker restart.
+
+## Send approved counts to a browser
+
+Run `DATOM_COUNTS=1 ec run examples/datom-live/authorized-work.ec`.
+Add `DATOM_BROWSER_TEST=1` for the IndexedDB restart test in Chromium.
+The demo uses mock observations and passes only synthetic frames to Node.
+Use a private authenticated transport for real data.
+
+```clojure
+(def counts
+  (ec.io.api.disclosure/count-channel ledger host query current-grant
+    (fn [path] (name (last path))) materialize {"free" 1 "busy" 2} 10000))
+(counts 4 {"calendar" 1} nil)
+```
+
+Use the same authorization contract and single owner as for selected
+roots. The grant must explicitly cover the aggregate, labels, task
+population and the fact that changes over time are visible. Allocate
+a different worker stream for each authorization lifetime. Never accept
+the classifier, aliases or materializer from a client.
+
+The host's `materialize` receives the complete private root-to-path map.
+Use it to update the matching subscription and return the result of
+`datom.dbsp.publication/materialize!`. The host recomputes one label per
+authorized root and requires matching totals. It checks the dependency
+graph, grants and expiry again after computation. A failed check produces
+a clear frame. Send it even when the browser missed earlier frames.
+
+The final argument to `counts` is the last applied public position.
+Pass nil on startup or after a gap. Use only this channel's position.
+Each snapshot replaces all slots. A delta requires a consecutive
+position and a live base. The read-only worker stores the position
+and numeric slots together. On an unavailable response clear the UI
+and request a snapshot. Reevaluate at the returned deadline, including
+offline. Clearing cannot retract information already disclosed.

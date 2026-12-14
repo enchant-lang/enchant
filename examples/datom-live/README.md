@@ -38,6 +38,7 @@ ec run examples/datom-live/window.ec
 ec run examples/datom-live/generation.ec
 ec run examples/datom-live/separate-hosts.ec
 ec run examples/datom-live/publication.ec
+DATOM_CRASH=1 DATOM_WINDOWED=1 ec run examples/datom-live/publication.ec
 ec run examples/datom-live/publication-cost.ec
 DATOM_WINDOWED=1 ec run examples/datom-live/publication-cost.ec
 ec run examples/datom-live/publication-window.ec
@@ -53,6 +54,8 @@ ec run examples/datom-live/session-chain.ec
 ec run examples/datom-live/session-history.ec
 ec run examples/datom-live/move-query.ec
 ec run examples/datom-live/authorized-work.ec
+DATOM_COUNTS=1 ec run examples/datom-live/authorized-work.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
 ec run examples/datom-live/evidence.ec
 ```
 
@@ -72,7 +75,7 @@ ec run examples/datom-live/evidence.ec
 | [Bounded history](window.ec) | Fill the output log while source edits continue. Replace a disconnected reader’s totals and continue from its new cursor. |
 | [Recover a switch](generation.ec) | Lose the retirement reply, then recover with a different pair of directory voters. One voter alone refuses the read. |
 | [Move to another host](separate-hosts.ec) | Close the source, reserve a matching copy, read its confirmed prefix, retire the source and publish the next change on the destination alone. |
-| [Recover without a handoff](publication.ec) | Stop after the first output vote, remove the old host and recover through another majority. |
+| [Recover without a handoff](publication.ec) | Stop after a majority accepts the first output. With `DATOM_CRASH=1`, Python 3 kills both the publisher and witness, restarts the witness and launches a replacement with empty storage. Add `DATOM_WINDOWED=1` for bounded history. |
 | [Publication cost](publication-cost.ec) | Compare local append and majority publication, then rebuild six identical outputs from a different voter pair. |
 | [Bound voter storage](publication-window.ec) | Watch a two-row window wrap, compact the voter, replace stale dashboard totals and check CPU or Vulkan replay against the next chosen output. |
 | [Switch cost](switch-cost.ec) | Measure preparation, completion and retry across six switches. Set `DATOM_QUORUM=1` to compare two votes on three local stores with a single directory. |
@@ -81,7 +84,7 @@ ec run examples/datom-live/evidence.ec
 | [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |
 | [Session history](session-history.ec) | Confirm seven increments, reopen both stores, confirm the eighth, and retry the first. Compare the serialized session record before and after. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |
-| [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. |
+| [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. Set `DATOM_COUNTS=1` to release only approved aggregate slots, then `DATOM_BROWSER_TEST=1` as well for Chromium. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |
 
 These examples use opt-in APIs. A successful local write, a replicated
@@ -136,7 +139,7 @@ which versions it replaces. Concurrent versions remain in the private
 store until a decision covers them. The query sees no disputed value.
 
 The example simulates exchange between two stores in one process.
-The [two-VM test](../../nix/datom-peers.nix) exercises actual process
+The [three-VM test](../../nix/datom-peers.nix) exercises actual process
 replacement and the authenticated network protocol. See the
 [handoff journal](../../research/connected-datom-consistency/journal/11-multi-writer.ec.org)
 for deployment limits.
@@ -169,7 +172,9 @@ for deployment limits.
   new stream ID per authorization lifetime. Only the host can authorize
   edits. Same-origin code can read IndexedDB. Expiry suppresses reads.
   Revocation takes effect on delivery and leaves a tombstone. Restrict
-  offline use to data whose policy permits this delay.
+  offline use to data whose policy permits this delay. The separate
+  [count channel](../../docs/connectors/read-harness.md#send-approved-counts-to-a-browser)
+  applies signed changes to up to 64 numeric slots. It rejects edits.
 
 For release checks run `scripts/qualify-datom --live` with a remote KVM
 builder, a local GPU, Chromium and Node. This mode skips the terabyte

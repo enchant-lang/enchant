@@ -76,7 +76,10 @@
   (doseq [suffix ["vote" "events" "view" "out"] ext ["" ".blobs"]]
     (ec.io.fs/rm-rf (str root name "-" suffix ext))))
 
-(case phase
+(case (or phase (when (= "1" (ec.sys/env "DATOM_CRASH")) "crash"))
+  "crash" (let [[out code] (ec.sys/cmd "python3" ["examples/datom-live/publication_crash.py"])]
+    (println out)
+    (when-not (zero? code) (throw (ex-info "Process recovery failed" {:exit code}))))
   "witness" (witness!)
   "old" (run! "old")
   "new" (run! "new")
