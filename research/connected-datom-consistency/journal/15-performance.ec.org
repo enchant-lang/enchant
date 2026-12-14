@@ -98,3 +98,31 @@ Building the largest plan separately cost 99 ms. These are 32 groups
 with one worker and a shared desktop device. Auto now prefers CPU
 through 16384 edits. Larger GPU selection remains a heuristic. Measure
 resident batches separately before inferring a crossover for other hosts.
+
+* Serving repair pages
+
+The original server read each new row twice, once for the edit and once
+for the prefix. For a page of 64 it encoded the empty page followed by
+every successively longer prefix. Reuse each entry and probe lengths
+1, 2, 4, 8, 16, 32, 64. Bisect after an overshoot. A nonempty tail must
+fit at least one edit. The response still carries the digest at the
+selected boundary. All digests have equal width and appending an edit
+increases the wire size.
+
+=ec test test/ec/datom/repair_pages_test.ec= compares the resulting
+bytes to directly encoded variable-size pages for all 64 boundaries.
+One byte less must select the previous prefix or refuse the first
+edit. The read trace must contain no duplicate positions. The test
+also covers a short tail, an empty tail and a non-power-of-two limit.
+The durable repair tests and both TLS replacement cases passed again.
+
+Isolated probe on work, 45% of a core with a 10 ms period, preformed
+counter edits, synthetic in-memory entries, start 0, limit 64, budget
+1048576, same 30017-byte frame. Median of seven after a warm call per
+group, alternating order within one process. The old handler at
+396f39caf took 17516 and 18196 microseconds in the outer groups, the
+new one 357 and 474 in the inner groups. Quota stalls affect wall time
+asymmetrically. The portable improvement is seven encodings instead of
+65 and 64 entries read instead of 128 on this input. The probe excludes
+disk, TLS, receiving and checkpoint sync. Do not apply this ratio to
+end-to-end replication.

@@ -36,6 +36,29 @@
                                 :sync/through i :sync/chain chain}])
           (store/sync! (:store target)))))))
 
+(defn- page [db p key i hash high limit budget]
+  ;; Fetch each row once. Probe prefixes 1, 2, 4, ... then bisect the
+  ;; first overshoot. The wire length grows monotonically with edits
+  ;; because every prefix digest is the same size.
+  (let [end (min limit (- high i))
+        encode (fn [rows n]
+                 (wire/encode-wire
+                   [key i hash high (mapv :sync/edit (subvec rows 0 n))
+                    (if (zero? n) hash (:sync/prefix (nth rows (dec n))))]))]
+    (loop [rows [] lo 0 hi (inc end) n (min 1 end) best nil]
+      (let [loaded (loop [acc rows]
+                     (if (>= (count acc) n) acc
+                       (recur (conj acc (a/entry db p (+ i 1 (count acc)))))))
+            frame (encode loaded n)
+            fits (<= (size frame) budget)
+            left (if fits n lo)
+            right (if fits hi n)
+            winner (if fits frame best)]
+        (cond
+          (<= (- right left) 1) (do (a/check winner :budget-too-small) winner)
+          (> right end) (recur loaded left right (min end (* 2 n)) winner)
+          :else (recur loaded left right (quot (+ left right) 2) winner))))))
+
 (defn serve
   "Return a private request handler. The host checks identity and epoch
    on each exchange. Snapshot and wire encoding happen outside network IO."
@@ -46,14 +69,9 @@
                     (int? limit) (<= 1 limit 64)
                     (int? budget) (<= 512 budget 1048576)) :bad-request)
       (let [db (a/snapshot! c p) high (:high (a/head db p))
-            at (fn [n] (if (zero? n) (:version p) (:sync/prefix (a/entry db p n))))]
-        (a/check (and (<= i high) (= hash (at i))) :diverged)
-        (loop [n i edits [] last-frame nil]
-          (let [frame (wire/encode-wire [key i hash high edits (at n)])]
-            (cond
-              (> (size frame) budget) (do (a/check (and last-frame (> n (inc i))) :budget-too-small) last-frame)
-              (or (= n high) (= limit (count edits))) frame
-              :else (recur (inc n) (conj edits (:sync/edit (a/entry db p (inc n)))) frame))))))))
+            prefix (if (zero? i) (:version p) (when (<= i high) (:sync/prefix (a/entry db p i))))]
+        (a/check (and (<= i high) (= hash prefix)) :diverged)
+        (page db p key i hash high limit budget)))))
 
 (defn round!
   "Fetch at most one bounded page. A failure before advancing the cursor
