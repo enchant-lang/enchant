@@ -134,29 +134,85 @@
      :caught-up (and (pos? (count rows))
                      (every? #(and (= :ok (:status %)) (= 0 (:pending %))) (vals rows)))}))
 
+(defn- parallel-turn [members width visit]
+  ;; No batch barrier. A free worker can take the next peer while an
+  ;; earlier fetch is still waiting. Publish results before worker exit.
+  (let [owner (ec.runtime.process/self) cursor (atom -1) rows (atom {})
+        worker (fn []
+                 (loop []
+                   (let [i (swap! cursor inc)]
+                     (when (and (< i (count members)) (ec.runtime.process/alive? owner))
+                       (let [row (visit (nth members i))]
+                         (when (ec.runtime.process/alive? (ec.runtime.process/self))
+                           (swap! rows assoc i (dissoc row :changes))
+                           (recur)))))))
+        refs (mapv (fn [_] (ec.runtime.process/monitor (ec.runtime.process/spawn worker)))
+                   (range (min width (count members))))]
+    ;; An exited worker always produces DOWN, even if it died before
+    ;; monitor installation. Missing results cannot imply zero lag.
+    (doseq [ref refs]
+      (receive [:DOWN r :process _ _] :when (= r ref) nil))
+    (mapv (fn [i] (get @rows i {:peer (nth members i) :status :retry :reason :worker-lost}))
+          (range (count members)))))
+
+(defn- directory [discover]
+  (let [members (vec (take 65 (discover)))]
+    (a/check (and (<= (count members) 64)
+                  (every? (fn [peer]
+                            (and (vector? peer) (= 2 (count peer))
+                                 (a/label? (first peer))
+                                 (int? (second peer)) (pos? (second peer)))) members)
+                  (= (count members) (count (distinct members)))) :invalid-membership)
+    members))
+
+(defn- backoff [now retry row]
+  (let [peer (:peer row) prior (get retry peer)
+        delay (min 30000 (* 2 (get prior :delay 25)))
+        at (+ now delay (mod (reduce + 0 (map int (first peer))) 17))]
+    {:delay delay :at at}))
+
+(defn- scheduler [target p discover resolve limit budget width]
+  (let [retry (atom {}) active (atom 0)]
+    (fn [now]
+      (let [ticket (swap! active inc)]
+        (try
+          (a/check (= 1 ticket) :repair-in-progress)
+          (a/check (and (int? now) (<= 0 now)) :invalid-membership)
+          (let [members (directory discover)
+                prior (select-keys @retry members)
+                visit (fn [peer]
+                        (if (< now (get-in prior [peer :at] 0)) {:peer peer :status :waiting}
+                          (try
+                            (let [r (round! target p resolve (first peer) (second peer) limit budget)]
+                              (assoc r :peer peer :status :ok))
+                            (catch e {:peer peer :status :retry :reason (:kind (ex-data e))}))))
+                rows (if width (parallel-turn members width visit) (mapv visit members))
+                next (reduce (fn [m row]
+                               (case (:status row)
+                                 :ok (dissoc m (:peer row))
+                                 :retry (assoc m (:peer row) (backoff now prior row))
+                                 m)) prior rows)]
+            (reset! retry next)
+            (mapv (fn [row] (if (= :retry (:status row))
+                              (assoc row :at (get-in next [(:peer row) :at])) row)) rows))
+          (finally (swap! active dec)))))))
+
 (defn service
   "A supervised turn per active peer. Caller owns the timer. A failed
    endpoint backs off independently. Recreating this closure resumes
    from durable cursors. A stable peer offset staggers retries across peers."
   [target p discover resolve limit budget]
-  (let [retry (atom {})]
-    (fn [now]
-      (let [members (vec (take 65 (discover)))]
-        (a/check (and (int? now) (<= 0 now) (<= (count members) 64)
-                      (= (count members) (count (distinct members)))) :invalid-membership)
-        (swap! retry select-keys members)
-        (mapv (fn [[name epoch]]
-                (let [peer [name epoch] prior (get @retry peer)]
-                  (if (< now (get prior :at 0)) {:peer peer :status :waiting}
-                    (try
-                      (let [r (round! target p resolve name epoch limit budget)]
-                        (swap! retry dissoc peer)
-                        (assoc r :peer peer :status :ok))
-                      (catch e
-                        (let [delay (min 30000 (* 2 (get prior :delay 25)))
-                              at (+ now delay (mod (reduce + 0 (map int name)) 17))]
-                          (swap! retry assoc peer {:delay delay :at at})
-                          {:peer peer :status :retry :at at :reason (:kind (ex-data e))})))))) members)))))
+  (scheduler target p discover resolve limit budget nil))
+
+(defn parallel-service
+  "Visit peers with up to eight concurrent rounds. Each turn joins all
+   workers and returns progress in discovery order. The transport must
+   bound IO time and the resolver must support concurrent calls. Consume
+   ordered deltas via attributes/changes! on the target. Parallel replies
+   omit :changes because admission order can differ from peer order."
+  [target p discover resolve limit budget width]
+  (a/check (and (int? width) (<= 1 width 8)) :invalid-concurrency)
+  (scheduler target p discover resolve limit budget width))
 
 (defn run!
   "Run in a dedicated supervised process. One turn in flight. stop? and
