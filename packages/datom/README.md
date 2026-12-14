@@ -77,6 +77,32 @@ Requests already sent may still land. Exact retries are safe.
 These checks apply per session, and require a trustworthy directory
 and a shared durable outbox for all handles of that session.
 
+## Repair several peers concurrently
+
+Run `ec run examples/datom-live/parallel-repair.ec` for a comparison
+using four independent writers, local stores and simulated network waits.
+
+```clojure
+;; r is datom.replica.repair and a is datom.replica.attributes
+(def tick (r/parallel-service target policy discover resolve-peer 16 65536 2))
+(def sample (r/progress nil (tick (ec.lang.time/monotonic-time :millisecond))))
+(def changes (a/changes! target policy nil 16 65536))
+```
+
+Here each worker fetches up to 16 edits and 65,536 encoded bytes per
+page. Choose 1 to 8 workers. The directory returns at most 64 distinct
+`[name epoch]` vectors. The resolver must be safe for concurrent calls,
+return the same handler while authorized and enforce transport deadlines.
+Do not share a mutable request socket across workers.
+
+A tick waits for all workers. Healthy peers can commit during another
+peer's wait. Overlapping ticks on one service raise `:repair-in-progress`.
+A lost worker leaves unresolved peers in retry with unknown lag.
+Progress follows directory order. Parallel results omit `:changes`
+because commits can interleave. Consume the destination log with
+`changes!` and save its `:through` cursor together with the view.
+The serial `service` retains per-peer deltas.
+
 ## Interrupted attribute repair
 
 Run `ec run examples/datom-live/resume.ec` to see a partial page survive

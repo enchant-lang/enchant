@@ -1,7 +1,7 @@
 (ns example.tour)
 ;; Give each example a fresh process, just as if run individually.
 (doseq [demo ["query" "cache" "connections" "restart" "handoff" "paths" "workers"
-             "attributes" "repair" "resume" "rolling" "grouped" "query-handoff" "move-query" "authorized-work" "evidence"]]
+             "attributes" "repair" "parallel-repair" "resume" "rolling" "grouped" "query-handoff" "move-query" "authorized-work" "evidence"]]
   (println (str "\n── " demo " ──"))
   (let [[out code] (ec.sys/cmd "./bin/ec" ["run" (str "examples/datom-live/" demo ".ec")])]
     (println out)
