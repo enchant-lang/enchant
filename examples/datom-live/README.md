@@ -137,6 +137,8 @@ fixtures. See the [experiment journal](../../research/connected-datom-consistenc
 
 ```sh
 ec run examples/datom-live/throughput.ec
+# Warm up with eight rows and print three-trial medians in microseconds.
+DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
 ```
 

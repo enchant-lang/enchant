@@ -293,3 +293,26 @@ The same build ran the grouped and query handoff tour, recovered at
 With the earlier 1 GiB settings the load took 15.502 seconds, the
 single update and checkpoint took 53 ms with 8869 checkpoint bytes,
 sampled reads took 77 ms and all 32768 rows verified in 7.809 seconds.
+
+* Separate recovery phases at 74ee851be
+
+Move the final foreground write of each turn until after the restarted
+process has proved it is behind. Confirm that write on the other two,
+check the stale node still fences the new version and replay every
+missed command. Report individual categories so slow operations are
+visible even with many cheap reads.
+
+Under a 60% CPU cap and 320 MiB ceiling on work, six replacements
+passed with 24 two-copy writes, 24 reads, six lost replies and 264
+additional probes. Median milliseconds were 4.63 for reads, 101.90
+for writes losing a reply, 50.46 with one process down and 50.79 with
+the third process back but stale. The slowest probe took 20.06 ms
+rounded up. Six samples per exceptional phase support a functional
+smoke check. Actual writes overlapping simultaneous replay are still
+a separate question.
+
+For reproducibility, =DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec=
+now runs the warm trial above. The default remains one round. Checked
+all twelve printed median fields against independent Python calculations
+from the raw lines. This verification used 40% CPU and 180 MiB, so
+its times should be kept separate from the 75% comparison.

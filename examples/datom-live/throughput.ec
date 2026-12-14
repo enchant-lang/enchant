@@ -34,8 +34,23 @@
               (assert (= (row i) (select-keys actual [:db/id :job/name :job/team :job/score]))))
             (assert (= n (count (d/q '[:find ?e :where [?e :job/score ?v]] db))))
             (println mode :rows n :batch width :write-us ingest :reopen-us (- reopened start)
-                     :read16-us (- after before)))
+                     :read16-us (- after before))
+            [ingest (- reopened start) (- after before)])
           (finally (d/close! reader))))
       (finally (clean path) (clean (str path ".blobs"))))))
 ;; Sync every transaction. Only use load-facts! with validated fresh IDs.
-(doseq [mode [:fresh :checked] width [16 96]] (run mode 96 width))
+(defn median-of-three [rows]
+  (mapv (fn [column] (nth (sort (mapv #(nth % column) rows)) 1)) [0 1 2]))
+(def cases [[:fresh 16] [:fresh 96] [:checked 16] [:checked 96]])
+(defn trial []
+  (mapv (fn [[mode width]] (run mode 96 width)) cases))
+(if (= "3" (ec.sys/env "DATOM_TRIALS"))
+  (do
+    (run :fresh 8 8)
+    (let [results [(trial) (trial) (trial)]]
+      (doseq [i (range (count cases))]
+        (let [[mode width] (nth cases i)
+              [write reopen reads] (median-of-three (mapv #(nth % i) results))]
+          (println :median mode :rows 96 :batch width :write-us write
+                   :reopen-us reopen :read16-us reads)))))
+  (trial))
