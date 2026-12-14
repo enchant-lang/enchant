@@ -266,6 +266,7 @@ ec run examples/datom-live/tree-cost.ec
 ec run examples/datom-live/transducers.ec
 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/mixed.ec
+ec run examples/datom-live/tracking-cost.ec
 ec run examples/datom-live/maintenance.ec
 ec run examples/datom-live/online-maintenance.ec
 ec run examples/datom-live/budget.ec
@@ -300,5 +301,13 @@ in microseconds or open =measurements= in the printed result directory
 for raw trial and reopen times. Nix reuses an identical completed result
 on repeated launches. This compares whole application stacks. The older
 SDK supplies its own runtime, Datom implementation and Fjall adapter.
+
+The [[file:tracking-cost.ec][tracking example]] also runs by itself without an SDK. Move 64 jobs,
+close and reopen the store, check the answer with Datalog, then resume
+from five different positions. The timer excludes opening the store
+and the reference query. At 32 missed edits the reader can use all 32
+slots. At 33 the oldest link has been replaced, so it scans. WAL bytes
+measure log growth during the edits, excluding setup and compaction.
+Use =DATOM_TRIALS=6= for three pairs in each order.
 
 Throughput writes 96 entities by default in one or six durable commits, reopens the store and checks every field in a query outside the timers. The fresh path assumes validated new facts. Use the checked path for ordinary edits. Placement times the same signed changes on CPU and, where available, Vulkan. It prints microseconds and checks every answer against a separate calculation. See [[../../research/connected-datom-consistency/journal/116-native-071.ec.org][the Enchant 0.71 comparison with Fjall]], [[../../research/connected-datom-consistency/journal/57-durable-mixed.ec.org][mixed synced updates and reads]], [[../../research/connected-datom-consistency/journal/36-dense-batches.ec.org][dense batch measurements]], [[../../research/connected-datom-consistency/journal/35-indexed-writes.ec.org][indexed writes at two sizes]], the [[../../research/connected-datom-consistency/journal/34-wal-replay.ec.org][384-row comparison]] and the [[../../research/connected-datom-consistency/journal/15-performance.ec.org][measurement journal]] for the workload, resource limits and comparison with the legacy SDK.

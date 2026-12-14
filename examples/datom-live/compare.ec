@@ -26,6 +26,20 @@
   (let [middle (fn [xs] (nth (vec (sort (subvec xs start (+ start 3)))) 1))]
     (/ (* 1.0 (middle sdk)) (middle native))))
 
+(defn report-tracking [raw]
+  (println "Native tracking medians for 64 edits. Resume gaps are [1 8 32 33 64].")
+  (doseq [mode ["false" "true"]]
+    (let [prefix (str ":tracking " mode " ")
+          rows (into [] (comp (filter #(str/starts-with? % prefix))
+                              (map #(mapv parse-long (re-seq #"[0-9]+" %))))
+                     (str/split raw #"\n"))]
+      (when-not (and (= 6 (count rows)) (every? #(= 9 (count %)) rows))
+        (throw (ex-info "Incomplete tracking benchmark" {:tracking mode :rows rows})))
+      (let [values (mapv (fn [i] (median-six (mapv #(nth % i) rows))) (range 9))
+            [write bytes keys frames] values]
+        (println :tracking mode :write-us write :wal-bytes bytes :new-keys keys
+                 :frames frames :resume-us (subvec values 4))))))
+
 (defn report [raw]
   (let [[header & blocks] (str/split raw #"Measuring ")
         samples (reduce collect-block {} blocks)]
@@ -37,7 +51,8 @@
                    "checked batch 16" "checked batch 96"]]
       (let [native (get samples ["native" label]) sdk (get samples ["legacy" label])]
         (println label :native (median-six native) :sdk-fjall (median-six sdk)
-                 :by-order [(order-ratio native sdk 0) (order-ratio native sdk 3)])))))
+                 :by-order [(order-ratio native sdk 0) (order-ratio native sdk 3)])))
+    (report-tracking raw)))
 
 ;; Nix supplies the VM. Legacy source is generated from the same two
 ;; examples in nix/datom-comparison.nix. No provider accounts are used.
