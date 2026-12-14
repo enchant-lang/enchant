@@ -249,28 +249,35 @@
   "Read the durable local change log on one synced basis. Pass nil at
    genesis or the head saved with a materialization. Save :through with
    the resulting view, never ahead of it. The byte limit covers batches.
-   Requests before oldest-cursor fail with :resnapshot-required."
-  [c p after limit budget]
-  (let [db (snapshot! c p) top (head db p)
-        cursor (or after {:high 0 :prefix (:version p)})
-        start (:high cursor)]
-    (check (and (or (nil? after) (map? after)) (string? (:prefix cursor))
-                (int? limit) (<= 1 limit 64) (int? budget) (<= 1 budget 1048576)
-                (int? start) (<= 0 start (:high top))) :invalid-page)
-    (check (= (:prefix cursor) (prefix-at db p start)) :diverged)
-    (loop [through cursor batches [] bytes 0]
-      (let [i (inc (:high through))
-            done {:after cursor :through through :head top :batches batches :bytes bytes}]
-        (if (or (> i (:high top)) (= limit (count batches))) done
-          (let [row (entry db p i)
-                delta (:sync/change row)
-                prefix (digest [(:prefix through) (:sync/id row)])]
-            (check (and (vector? delta) (= prefix (:sync/prefix row))) :resnapshot-required)
-            (let [batch {:position i :id (:sync/id row) :delta delta}
-                  size (+ bytes (ec.data.bytes/size (ec.data.bytes/term-encode batch)))]
-              (if (> size budget)
-                (do (check (seq batches) :budget-too-small) done)
-                (recur {:high i :prefix prefix} (conj batches batch) size)))))))))
+   Requests before oldest-cursor fail with :resnapshot-required.
+   Optional until pins :head to an inclusive local cut {high, prefix}.
+   Validate it on every page, even when newer edits are available."
+  ([c p after limit budget] (changes! c p after limit budget nil))
+  ([c p after limit budget until]
+   (let [db (snapshot! c p)
+         top (if (nil? until) (head db p)
+               (do (check-cut! db p until [])
+                   (select-keys until [:high :prefix])))
+         cursor (or after {:high 0 :prefix (:version p)})
+         start (:high cursor)]
+     (check (and (or (nil? after) (map? after)) (string? (:prefix cursor))
+                 (int? limit) (<= 1 limit 64) (int? budget) (<= 1 budget 1048576)
+                 (int? start) (<= 0 start)) :invalid-page)
+     (check (<= start (:high top)) (if (nil? until) :invalid-page :past-cut))
+     (check (= (:prefix cursor) (prefix-at db p start)) :diverged)
+     (loop [through cursor batches [] bytes 0]
+       (let [i (inc (:high through))
+             done {:after cursor :through through :head top :batches batches :bytes bytes}]
+         (if (or (> i (:high top)) (= limit (count batches))) done
+           (let [row (entry db p i)
+                 delta (:sync/change row)
+                 prefix (digest [(:prefix through) (:sync/id row)])]
+             (check (and (vector? delta) (= prefix (:sync/prefix row))) :resnapshot-required)
+             (let [batch {:position i :id (:sync/id row) :delta delta}
+                   size (+ bytes (ec.data.bytes/size (ec.data.bytes/term-encode batch)))]
+               (if (> size budget)
+                 (do (check (seq batches) :budget-too-small) done)
+                 (recur {:high i :prefix prefix} (conj batches batch) size))))))))))
 
 (defn acceptance
   "Plan one edit on the current writer basis. The caller must commit :tx

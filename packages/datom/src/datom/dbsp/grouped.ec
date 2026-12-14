@@ -73,25 +73,28 @@
 (defn advance!
   "Consume a bounded local page. Commit counts, cursor and signed output
    together. Use a separate destination for every independently ordered
-   source. Pass the current handoff token for an enrolled stream."
-  [source destination q limit budget token]
-  (check-plan q)
-  (let [stream (:stream q) db (log/committed-db! destination stream 0)
-        _ (a/check (= token (:replica/fence (current/lookup-fields db [:replica/stream stream] [:replica/fence]))) :writer-fenced)
-        n (log/position db stream) after (cursor db q n)
-        page (a/changes! source (:policy q) after limit budget)
-        through (:through page) more (- (get-in page [:head :high]) (:high through))]
-    (if (empty? (:batches page))
-      {:position n :through after :pending more :visited 0}
-      (let [edits (patches q (:batches page))
-            entry {:stream stream :position (inc n) :id (str (inc n)) :command "grouped.v1"
-                   :input {:query (:id q) :after after :through through :edits edits}}
-            receipt (log/apply! destination entry
-                      (fn [prior _ input]
-                        (a/check (= after (cursor prior q n)) :diverged)
-                        (maintain prior q (:edits input))) token)]
-        {:position (:position receipt) :through through :pending more
-         :visited (get-in receipt [:result :visited])}))))
+   source. Pass the current handoff token for an enrolled stream.
+   Optional until is a local source cut from attributes/head. With it,
+   :pending counts only edits remaining through that exact prefix."
+  ([source destination q limit budget token] (advance! source destination q limit budget token nil))
+  ([source destination q limit budget token until]
+   (check-plan q)
+   (let [stream (:stream q) db (log/committed-db! destination stream 0)
+         _ (a/check (= token (:replica/fence (current/lookup-fields db [:replica/stream stream] [:replica/fence]))) :writer-fenced)
+         n (log/position db stream) after (cursor db q n)
+         page (a/changes! source (:policy q) after limit budget until)
+         through (:through page) more (- (get-in page [:head :high]) (:high through))]
+     (if (empty? (:batches page))
+       {:position n :through after :pending more :visited 0}
+       (let [edits (patches q (:batches page))
+             entry {:stream stream :position (inc n) :id (str (inc n)) :command "grouped.v1"
+                    :input {:query (:id q) :after after :through through :edits edits}}
+             receipt (log/apply! destination entry
+                       (fn [prior _ input]
+                         (a/check (= after (cursor prior q n)) :diverged)
+                         (maintain prior q (:edits input))) token)]
+         {:position (:position receipt) :through through :pending more
+          :visited (get-in receipt [:result :visited])})))))
 
 (defn read!
   "Read selected counts from one synced destination basis. The floor is

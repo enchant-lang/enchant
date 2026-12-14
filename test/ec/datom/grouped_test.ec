@@ -171,3 +171,49 @@
   (let [fork (assoc-in answer [:through :prefix] (a/digest ["B"]))]
     (assert (= (:high cut) (get-in fork [:through :high])))
     (assert (not (g/at-cut? q groups cut fork)))))
+
+;; The producer can advance while a replacement worker is partway to a
+;; requested local cut. Even a large final page must stop at the cut.
+(let [c (open "moving" a/schema) v (open "pinned" g/schema)
+      add (fn [nonce edits] (a/accept! c p (prepare c nonce edits)))
+      tip (fn [] (a/head (a/snapshot! c p) p))
+      genesis (tip)]
+  (try
+    (add "task" [["task" :owner :put "Ada"]])
+    (add "start" [["Ada" :status :put "free"]])
+    (let [cut (tip) advance (fn [goal limit] (g/advance! c v q limit 32768 nil goal))]
+      (assert (refused :diverged #(advance (assoc cut :prefix (a/digest ["fork"])) 1)))
+      (assert (refused :behind #(advance (assoc cut :high 3) 1)))
+      (assert (zero? (:position (advance genesis 1))))
+      (assert (= 1 (:pending (advance cut 1))))
+      (add "meeting" [["Ada" :status :put "busy"]])
+      (assert (refused :past-cut #(advance genesis 1)))
+      (assert (refused :diverged #(advance (assoc cut :prefix (:prefix (tip))) 64)))
+      (assert (= 1 (:position (g/read! v q groups 0))))
+      (let [last-page (advance cut 64)]
+        (assert (= cut (:through last-page)))
+        (assert (zero? (:pending last-page)))
+        (assert (= 2 (:position (advance cut 64))))
+        (assert (= (oracle 1 "free") (read-counts v 2) (replay v))))
+      ;; Every start and requested end in this live three-edit history.
+      ;; Verify both the returned interval and its prefix digest.
+      (let [db (a/snapshot! c p)
+            at (fn [i] {:high i :prefix (a/prefix-at db p i)})
+            cases (vec (for [lo (range 4) hi (range 4) size [1 2 64]] [lo hi size]))
+            law (fn [[lo hi size]]
+                  (let [page #(a/changes! c p (at lo) size 32768 (at hi))]
+                    (if (> lo hi) (refused :past-cut page)
+                      (let [rows (page) stop (min hi (+ lo size))]
+                        (and (= (at hi) (:head rows))
+                             (= (at stop) (:through rows))
+                             (= (vec (range (inc lo) (inc stop)))
+                                (mapv :position (:batches rows))))))))
+            proof (model/forall (model/gen-elements cases) law {})]
+        (assert (= :proven-bounded (:modality proof)) (str proof))
+        (assert (= 48 (:tried proof))))
+      (assert (= (tip) (:through (update! c v nil 64))))
+      (assert (= (oracle 1 "busy") (read-counts v 3) (replay v))))
+    (finally
+      (d/close! v) (d/close! c)
+      (doseq [name ["moving" "pinned"] suffix ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root name suffix))))))

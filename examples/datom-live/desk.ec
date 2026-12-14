@@ -41,7 +41,7 @@
 
 (def labels ["free" "busy"])
 (defn local! [facts view cut]
-  (g/advance! facts view query 8 32768 nil)
+  (g/advance! facts view query 8 32768 nil cut)
   (let [result (g/candidate! view query labels)]
     (a/check (g/at-cut? query labels cut result) :behind)
     result))
