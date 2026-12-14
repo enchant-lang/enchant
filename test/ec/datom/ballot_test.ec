@@ -78,6 +78,34 @@
                          (b/history! directory key 0 2)))
               (assert (= [:inspect :inspect] @ops))))
           (doseq [p pairs] (assert (= next-choice (b/latest! (via p) key nil))))))
+      ;; Fresh decisions need no preflight inspection. A builder that
+      ;; declines to propose does not leave a promise on the next slot.
+      (let [ops (atom [])
+            observed (mapv #(wrapped % (fn [send req]
+                                         (swap! ops conj (:op req))
+                                         (send req))) peers)
+            dir (b/directory group observed)]
+        (assert (= [nil first-choice]
+                   (b/advance! dir "quick" (fn [prior] (assert (nil? prior)) first-choice))))
+        (assert (= [:head :head :prepare :prepare :accept :accept] @ops))
+        (reset! ops [])
+        (assert (= [first-choice nil] (b/advance! dir "quick" (fn [_] nil))))
+        (assert (= [:head :head] @ops))
+        (assert (= :route-changed (attempt #(b/advance! dir "gap" (fn [_] next-choice)))))
+        (assert (= nil (b/latest! dir "gap" nil))))
+      ;; Lose both first-round promises. Recovery must move above them.
+      (let [calls (atom [])
+            lost (mapv #(wrapped % (fn [send req]
+                                     (let [result (send req)]
+                                       (swap! calls conj [(:op req) (:number req)])
+                                       (when-not (and (= :prepare (:op req)) (= 1 (:number req)))
+                                         result)))) (subset peers [0 1]))
+            dir (b/directory group lost)]
+        (assert (= first-choice (b/decide! dir "prepare-lost" nil first-choice)))
+        (assert (= [[:head nil] [:head nil] [:prepare 1] [:prepare 1]
+                    [:inspect nil] [:inspect nil] [:prepare 2] [:prepare 2]
+                    [:accept 2] [:accept 2]] @calls))
+        (assert (= first-choice (b/latest! (via [1 2]) "prepare-lost" nil))))
       ;; A promise made by one coordinator cannot be reused by another.
       (let [call (:call (first peers))
             request {:group (:id group) :voter "a" :stream "one" :revision 1 :number 5 :op :prepare}

@@ -68,14 +68,15 @@
    :route-changed follow the chosen history and recompute. After any
    unknown outcome use follow! before publishing again."
   [directory plan out token source view floor via]
-  (let [stream (:stream plan)
-        prior (ballot/latest! directory stream nil)
-        tip (cursor directory plan prior)
-        page (sub/proposal! out token plan tip source view floor via)]
-    (if (nil? page)
-      tip
-      (let [state {:publication :counts.v1 :group (:ballot/group directory)
-                   :revision (inc (:position tip)) :page page}]
-        (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode state)) 8192) :output-too-large)
-        (ballot/decide! directory stream prior state)
-        (sub/accept-page! out token plan page)))))
+  (let [build (fn [prior]
+                (let [tip (cursor directory plan prior)]
+                  (when-let [page (sub/proposal! out token plan tip source view floor via)]
+                    (let [state {:publication :counts.v1 :group (:ballot/group directory)
+                                 :revision (inc (:position tip)) :page page}]
+                      (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode state)) 8192)
+                               :output-too-large)
+                      state))))
+        [prior decision] (ballot/advance! directory (:stream plan) build)]
+    (if decision
+      (sub/accept-page! out token plan (:page decision))
+      (cursor directory plan prior))))

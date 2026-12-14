@@ -221,7 +221,7 @@
 
 (defn history!
   "Sample a chosen head and read a bounded range of decisions through
-   it. Requires the contiguous successor rule enforced by decide!."
+   it. Requires the contiguous successor rule enforced by advance! and decide!."
   [directory stream after limit]
   (a/check (and (int? after) (<= 0 after) (int? limit) (<= 1 limit 64)) :invalid-request)
   (let [head (latest! directory stream nil)
@@ -242,14 +242,36 @@
                         (:value state))))]
     {:head head :entries (mapv #(read-slot (+ after 1 %)) (range (- last-i after)))}))
 
+(defn- propose! [directory stream prior state]
+  (let [i (:revision state)]
+    (a/check (and (= (:group state) (:ballot/group directory))
+                  (positive? i) (= i (inc (get prior :revision 0)))) :route-changed)
+    ;; A strict promise at the lowest ballot proves the voter has never
+    ;; accepted this revision. A prior promise or a lost prepare reply
+    ;; goes through normal recovery. Never retry an ambiguous accept here.
+    (let [prepare {:op :prepare :stream stream :revision i :number 1}
+          fresh (try (round! directory prepare)
+                     (catch e (when-not (= :no-quorum (:kind (ex-data e))) (throw e))))]
+      (if fresh
+        (do
+          (a/check (every? #(zero? (get-in % [:state :accepted])) fresh) :invalid-ballot)
+          (round! directory (assoc prepare :op :accept :value state)))
+        (a/check (= state (resolve-slot! directory stream i state)) :route-changed))
+      state)))
+
+(defn advance!
+  "Build one proposal against a chosen head. Return [prior decision],
+   with a nil decision for a no-op. The builder may lose a race."
+  [directory stream build]
+  (let [prior (latest! directory stream nil)
+        state (build prior)]
+    [prior (when (some? state) (propose! directory stream prior state))]))
+
 (defn decide!
   "Propose the single successor of a previously chosen decision."
   [directory stream expected state]
-  (a/check (and (= (:group state) (:ballot/group directory))
-                (= (:revision state) (inc (get expected :revision 0)))
-                (= expected (latest! directory stream nil))) :route-changed)
-  (a/check (= state (resolve-slot! directory stream (:revision state) state)) :route-changed)
-  state)
+  (a/check (= expected (latest! directory stream nil)) :route-changed)
+  (propose! directory stream expected state))
 
 (defn endpoint [group name stream]
   (check-group group)
