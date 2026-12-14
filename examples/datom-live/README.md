@@ -39,6 +39,7 @@ ec run examples/datom-live/two-offices.ec
 DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/sustained.ec
 DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
+DATOM_TIMINGS=1 DATOM_QUEUED_RETRY=1 ec run examples/datom-live/sustained.ec
 ec run examples/datom-live/point-reads.ec
 ec run examples/datom-live/partitioned-query.ec
 ec run examples/datom-live/query-crash.ec
@@ -208,6 +209,16 @@ for deployment limits.
 
 ## Use the APIs
 
+- [Replicated attributes](../../packages/datom/src/datom/replica/attributes.ec)
+  accept a new edit with `accept!`. If a response is lost, keep the
+  original envelope and pass it to `retry!`. Preparing a replacement
+  can change the parents it observes. A confirmed duplicate produces
+  an empty delta. When evidence is missing, the writer can accept the
+  edit for the first time. The local routing adapter handles this for
+  pending outbox entries. A receipt covers one store. The client still
+  needs independent confirmations for its requested copy count.
+  Compare the two timing commands above and look for `:retry` and
+  `:queued`. The queued control always asks the writer.
 - [datom.live](../../packages/datom/src/datom/live.ec) maintains a relation
   from literal stored attributes, comparisons, joins, bound negative
   patterns, set projection and scalar aggregates. Use `:with` to distinguish

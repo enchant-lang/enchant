@@ -920,6 +920,13 @@
     (scan h {:lo (nth b 0) :hi (nth b 1) :reverse? rev? :limit limit
              :max-bytes max-bytes :strict-bytes? true})))
 
+(defn synced?
+  "True only when the currently published state has completed sync.
+   Capture a read basis before asking. The next append can invalidate
+   this evidence for newer reads. A reopened WAL needs a fresh sync."
+  [h]
+  (true? (:wal-synced? (live! h))))
+
 (defn sync!
   "Ensure the current WAL prefix is synced. Under the same append lock,
    reuse a completed sync only until the next write. Reopened files always

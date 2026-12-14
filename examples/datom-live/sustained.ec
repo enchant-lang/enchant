@@ -67,7 +67,9 @@
           (recur (inc i)))))))
 
 (defn phase! [from to]
-  (let [east (o/open-site root "east") west (o/open-site root "west")]
+  (let [queued? (= "1" (ec.sys/env "DATOM_QUEUED_RETRY"))
+        east (assoc (o/open-site root "east") :queued-retry queued?)
+        west (assoc (o/open-site root "west") :queued-retry queued?)]
     (try
       (when (> from 1)
         (doseq [site [east west]] (assert (pos? (check! site (authored half) false)))))
@@ -101,7 +103,8 @@
         (when (vector? limit)
           (assert (< (apply min (rest window)) (first window)))
           (assert (< (peek window) added)))))
-    (println :limit limit :rounds rounds :edits (count times) :write-and-retry-ms-p50-p95-p99-max (percentiles times)
+    (println :limit limit :retry-mode (if (= "1" (ec.sys/env "DATOM_QUEUED_RETRY")) :queued :receipt)
+             :rounds rounds :edits (count times) :write-and-retry-ms-p50-p95-p99-max (percentiles times)
              :peak-missing (transduce (map :lag) max 0 rows)
              :missing-before-drain (:lag (peek rows)) :live-pulls (transduce (map :pages) + 0 rows)
              :total-ms elapsed :edits-per-second (quot (* 1000 (count times)) (max 1 elapsed))))

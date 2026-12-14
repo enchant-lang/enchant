@@ -39,6 +39,11 @@
   (-sync [store] "Persist all accepted writes to stable storage or raise."))
 
 (defn durable? [store] (satisfies? Durable (capability-target store)))
+(defprotocol SyncedPrefix
+  "Optional positive evidence for an already captured view. Every
+   published write through the observed store state must be durable."
+  (-synced? [store]))
+
 (defprotocol WriteAdmission
  "Observe a substrate's current write admission. This never grants it;
   durable stores enforce their actual native owner on every mutation."

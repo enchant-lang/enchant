@@ -24,7 +24,7 @@
         edit (a/prepare (d/db c) policy nonce edits)
         receipt (a/accept! c policy edit)]
     (assert (not (:duplicate receipt)))
-    (assert (:duplicate (a/accept! c policy edit)))
+    (assert (:duplicate ((if (:queued-retry site) a/accept! a/retry!) c policy edit)))
     (:id edit)))
 
 (defn local! [site turn edits]

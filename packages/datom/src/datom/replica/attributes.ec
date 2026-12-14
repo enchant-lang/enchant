@@ -93,6 +93,14 @@
 (defn- cell-id [p subject attr] (digest [(:version p) subject attr]))
 (defn- row [db p s a] (current/lookup-fields db [:sync/cell (cell-id p s a)] [:sync/state :sync/value]))
 
+(defn- checked-edit [row p high id]
+  (let [row (expand row) slot (:sync/slot row) offset (inc (count (:scope p)))
+        n (when (and (string? slot) (< offset (count slot))) (parse-long (subs slot offset)))]
+    (check (and (= id (:sync/id row) (get-in row [:sync/edit :id]))
+                (= (:version p) (get-in row [:sync/edit :version]))
+                (int? n) (<= 1 n high) (= slot (str (:scope p) "/" n))) :behind)
+    (:sync/edit row)))
+
 (defn- check-floor! [db p high floor]
   ;; Only hydrate a small batch at once. A dropped lookup must not shift
   ;; the remaining evidence or turn a missing edit into a successful read.
@@ -101,11 +109,7 @@
     (let [rows (db/entities db (mapv (fn [id] [:sync/id id]) ids))]
       (check (= (count rows) (count ids)) :behind)
       (doseq [[id row] (map vector ids rows)]
-        (let [row (expand row) slot (:sync/slot row) offset (inc (count (:scope p)))
-              n (when (and (string? slot) (< offset (count slot))) (parse-long (subs slot offset)))]
-          (check (and (= id (:sync/id row) (get-in row [:sync/edit :id]))
-                      (= (:version p) (get-in row [:sync/edit :version]))
-                      (int? n) (<= 1 n high) (= slot (str (:scope p) "/" n))) :behind))))))
+        (checked-edit row p high id)))))
 
 (defn snapshot!
   "The floor is a collection of edit hashes. Pin the immutable result for a complete read."
@@ -319,3 +323,20 @@
             reply (if (seq tx) (assoc result :report (d/transact! c tx)) result)]
         (store/sync! (:store c))
         reply))))
+
+(defn confirmed-retry
+  "Return a duplicate receipt only for the complete validated edit on
+   an already durable view. Nil means no proof, including after reopen."
+  [c p e]
+  (when-let [db (conn/confirmed-view c)]
+    (validate! p e)
+    (let [high (:high (head db p)) id (:id e)]
+      (when-let [row (d/entity db [:sync/id id])]
+        (check (= e (checked-edit row p high id)) :id-conflict)
+        {:id id :duplicate true :delta []}))))
+
+(defn retry!
+  "Resubmit the original envelope after an uncertain response. If no
+   durable receipt is available, use normal serialized admission."
+  [c p e]
+  (or (confirmed-retry c p e) (accept! c p e)))

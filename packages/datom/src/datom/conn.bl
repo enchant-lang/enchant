@@ -1284,6 +1284,40 @@
   (if-let [snapshot (:snapshot conn)] @snapshot
     (datom.db/db-value (:store conn) @(:schema conn) @(:basis conn) (:blobs conn))))
 
+(defn confirmed-view
+  "A published, already durable local view for checking immutable
+   receipts. Return nil when the ordinary writer must decide instead.
+   Never use the result to authorize a mutation."
+  [conn]
+  (let [store (:store conn)]
+    (when (and (satisfies? datom.store/SyncedPrefix store)
+               (datom.store/durable? store)
+               (not (Process/get :bl_admission))
+               (not (Process/get :datom.conn/writing-store))
+               (not (Process/get :datom.conn/guard-publication))
+               (not (Process/get :datom.conn/migration-connect))
+               (not (Process/get :datom.conn/native-schema-journal-write))
+               (not (declaration/managed?))
+               (not (BeamLisp.Env/assert_execution_context!)))
+      (writable-context!)
+      (native-canonical-connection! conn)
+      (let [cell (agent-get (registry) #(get % (store-key store)) 30000)]
+        (when (and (lifetime-borrow-cell? conn cell)
+                   (not (:migration-role cell)) (not (:migration-phase cell))
+                   (not (:guard-reservation cell)) (not (native-closed-tx? store))
+                   (empty? (guards-for conn)))
+          (datom.store/require-write-admission! store)
+          (check-schema-publication! conn)
+          ;; Pin BEFORE inspecting sync evidence. A concurrent append may
+          ;; have advanced the counter, so compare it to the pinned basis.
+          (let [view (db conn)]
+            (when (and (datom.store/-synced? store) (= :open @(:lifetime conn)))
+              (datom.index/check-key-format! store)
+              (checked-tx-counter! (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
+                                   (datom.db/basis-t view))
+              (check-entity-space! (read-counter! store ENTITY-COUNTER-KEY :entity 0))
+              view)))))))
+
 ;; ── files ───────────────────────────────────────────────────────────────────
 ;;
 ;; The efficient write path is TWO-PHASE: bytes leave through `put-file!` in

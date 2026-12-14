@@ -44,7 +44,9 @@
   (let [path (:path (store/identity-of (:store c)))]
     (cond-> {:id id :domain domain
              :read (fn [floor] (a/snapshot! c p floor))
-             :write (fn [e] (:id (a/accept! c p e)))}
+             ;; A pending outbox entry can already be durable here when
+             ;; a previous reply was lost or another domain was offline.
+             :write (fn [e] (:id (a/retry! c p e)))}
       (string? path) (assoc :local-store-key (a/digest path)))))
 
 (defn client [outbox p session members copies]

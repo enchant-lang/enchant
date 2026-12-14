@@ -34,22 +34,29 @@
       (Process/put :office/attempt sample)
       (try
         (let [start (us) receipt (accept c p e) total (- (us) start)
-              {:keys [dispatch plan transact storage sync stage resolve realize projections indexes]} @sample
+              {:keys [dispatch plan transact storage sync stage resolve realize projections indexes lookup]} @sample
               retry? (:duplicate receipt)
-              _ (assert (and dispatch plan sync (if retry? (nil? transact) (and transact storage resolve realize projections indexes))))
-              row {:dispatch dispatch :plan plan :transaction (- (or transact 0) (or storage 0))
-                   :storage (- (or storage 0) (or stage 0)) :stage (or stage 0) :sync sync
-                   :other (- total dispatch plan (or transact 0) sync)}]
+              _ (assert (if dispatch
+                          (and plan sync (if retry? (nil? transact) (and transact storage resolve realize projections indexes)))
+                          (and retry? lookup (nil? transact) (nil? sync))))
+              row {:dispatch (or dispatch 0) :lookup (or lookup 0) :plan (or plan 0)
+                   :transaction (- (or transact 0) (or storage 0))
+                   :storage (- (or storage 0) (or stage 0)) :stage (or stage 0) :sync (or sync 0)
+                   :other (- total (or dispatch 0) (or lookup 0) (or plan 0) (or transact 0) (or sync 0))}]
           (assert (and (every? #(<= 0 %) (vals row)) (= total (reduce + 0 (vals row)))))
           (swap! samples update (if retry? :retry :first) conj
-                 (assoc row :total total :resolve (or resolve 0) :realize (or realize 0)
+                 (assoc row :total total :queued (some? dispatch) :resolve (or resolve 0) :realize (or realize 0)
                             :projections (or projections 0) :indexes (or indexes 0)))
           receipt)
         (finally (ec.runtime.process/clear-local :office/attempt))))))
 
 (defn run! [work]
   (let [samples (atom {:first [] :retry []})
-        result (with-redefs [a/accept! (observe samples a/accept!)
+        accept a/accept! measured (observe samples accept)
+        result (with-redefs [a/accept! (fn [c p e]
+                                         ((if (Process/get :office/attempt) accept measured) c p e))
+                             a/retry! (observe samples a/retry!)
+                             a/confirmed-retry (timed :lookup a/confirmed-retry)
                              conn/agent-get-and-update (dispatch conn/agent-get-and-update)
                              a/acceptance (timed :plan a/acceptance)
                              d/transact! (timed :transact d/transact!)
@@ -68,9 +75,9 @@
     (let [rows (get samples kind)
           total (transduce (map :total) + 0 rows)]
       (assert (= expected (count rows)))
-      (println kind :samples expected :total-us total
+      (println kind :samples expected :total-us total :queued (count (filterv :queued rows))
                :with-checkpoint (count (filterv #(pos? (:stage %)) rows)))
-      (doseq [k [:dispatch :plan :transaction :storage :stage :sync :other :total
+      (doseq [k [:dispatch :lookup :plan :transaction :storage :stage :sync :other :total
                  :resolve :realize :projections :indexes]]
         (let [times (mapv k rows) sum (reduce + 0 times)]
           (when (pos? sum)

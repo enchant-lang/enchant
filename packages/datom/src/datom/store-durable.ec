@@ -198,6 +198,10 @@
   (-default-blobs [store]
     (datom.blob-fs/open (str (:path store) ".blobs"))))
 
+(extend-protocol datom.store/SyncedPrefix
+  DurableDatomStore
+  (-synced? [store] (ec.data.durable/synced? (:handle store))))
+
 (extend-protocol datom.store/Durable
   DurableDatomStore
   (-sync [store] (sync! store)))

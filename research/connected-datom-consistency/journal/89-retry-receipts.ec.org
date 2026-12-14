@@ -1,0 +1,127 @@
+#+title: Confirm an exact retry while the writer is busy
+#+date: 2026-12-14
+
+* Question
+
+In [[file:88-writer-time.ec.org][journal 88]], dispatch consumed about 81% of accumulated retry time.
+An outbox may have sent a request that reached the destination but
+lost its reply. If the destination can already prove it durably holds
+that exact edit, why wait for another turn in its writer?
+
+#+begin_src sh
+DATOM_TIMINGS=1 DATOM_QUEUED_RETRY=1 ec run examples/datom-live/sustained.ec
+DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-live
+#+end_src
+
+The first command always asks the writer. The second asks for an
+existing receipt first. The native example uses direct local peer
+handlers. Each attempt still competes with repair, maintenance and
+other tasks for CPU and I/O. A receipt avoids the writer mailbox,
+but can still wait for the registry or storage.
+
+* Decision rule
+
+1. Use accept! for a first submission. Preserve the complete envelope.
+   After an uncertain reply, retry! can either confirm or admit it.
+   The local routing adapter treats each pending outbox delivery as
+   uncertain. This adds a probe on its first delivery as well.
+2. For an ordinary connection, check the registered store, connection
+   lifetime, live writer, context and policy. Managed resources, migration
+   and guarded operations, missing adapter support and other ineligible
+   cases use ordinary admission or raise the applicable refusal.
+3. Pin the published immutable database. Then sample the durable store's
+   existing sync flag. It is set only after durable publication and
+   invalidated by an unsynced append. Reopening requires fresh evidence.
+   Checking a counter against the captured basis allows a concurrent
+   writer to advance without weakening the regression check.
+4. Validate the envelope, policy version, stored ID, stream slot within
+   that basis and exact expanded edit. A match produces an empty delta
+   and duplicate receipt. Missing evidence goes through the original
+   serialized accept! with its sync barrier. A conflicting or malformed
+   edit is an error. No cache or durable record was added.
+
+This uses append-only replicated history and the store's promise that
+a positive sync observation covers all published writes through that
+state. Let B be the pinned basis and D the durable prefix at the later
+positive observation. Publication precedes capture, so B is covered
+by D. If a new append races between them, either it has also synced or
+the store declines the optimization. A later unsynced append cannot
+undo durability of B. The receipt concerns one local store. Routing
+still checks membership, epoch and independent domains and has to
+obtain the configured number of copies. No provider effect follows
+from the receipt alone.
+
+* Counterexamples and tests
+
+The focused test blocks the writer before publishing a second edit.
+The local route and retry! both return the old durable receipt before
+the worker is released. Hold it again after publication but before
+sync. Both direct checks now return nil, even for the older edit.
+After sync both are eligible. Close, reopen, inject a failing sync
+and require the retry to raise. Resume without the fault and confirm
+the two original contributions still sum to three. The test also
+checks envelope tampering, an altered handle, a released connection,
+read-only observation and guarded fallback.
+
+For two ordered pairs of events there are six merges. In a separate
+local test use a real paged store for each schedule and intervene
+at the store's sync observation. Let P and S be publication and sync
+of a second edit. Let B and D be snapshot capture and reading the
+durability indication. Ask only about that second edit.
+
+| Order   | Receipt | Reason |
+|---------+---------+--------|
+| P S B D | yes     | Both conditions hold |
+| P B S D | yes     | Sync has completed by D |
+| P B D S | no      | The visible edit is still pending |
+| B P S D | no      | The pinned basis predates publication |
+| B P D S | no      | Both conditions fail |
+| B D P S | no      | The earlier sync cannot cover this new edit |
+
+The existing model/forall checker reports :proven-bounded on these six
+observations. It refutes both trusting visibility alone and selecting
+the latest view after checking the sync flag. This verifies a finite
+interleaving model, with no claim of unbounded machine verification.
+
+Three local files passed in 4.98 s. The six-order extension was added
+after launching the builder and the extended file passed locally in
+2.67 s with 54.6 MB peak. The production sources are the same. Lint
+reported the three known loop-read warnings in conn.bl.
+
+* Remote results
+
+The builder returned 8ih9saym79q6n1qig9jg06y8v7w18ywc-datom-live.
+127 tests passed in 66.86 s at 181.6 MB peak, plus 180 delivery
+orders, 1260 restart cases, both TLS modes, injected I/O failures and
+32768 verified rows in the 1 GiB fixture.
+
+All timings below are ms. Each adaptive run made 256 edits and
+retried each immediately. Both offices recovered the same complete
+set of edit IDs and query counts. The uninstrumented comparison
+includes preparation and both submissions per sample.
+
+| Retry path | Overall | p50 | p95 | p99 | Max | Peak missing |
+|------------+---------+-----+-----+-----+-----+--------------|
+| Queued     |   31114 |  92 | 213 | 376 | 505 |            6 |
+| Receipt    |   32175 |  61 | 169 | 348 | 432 |            6 |
+
+Separate traced runs give timings per submission. Sums include
+overlapping work at both offices. Every first submission still queued.
+
+| Attempt       | Queued |       Sum |    p50 |     p95 |     p99 |     Max |
+|---------------+--------+-----------+--------+---------+---------+---------|
+| First control |    256 | 16943.324 | 48.936 | 144.471 | 293.021 | 412.879 |
+| First new     |    256 | 19877.990 | 51.170 | 204.784 | 400.877 | 810.713 |
+| Retry control |    256 |  7061.042 |  7.686 |  93.274 | 183.001 | 323.009 |
+| Retry new     |      0 |  1506.546 |  5.280 |   9.928 |  13.576 |  16.733 |
+
+Retry p95 fell by 89% and aggregate retry time by 79%. This removed
+the wait from the retrying caller. Repair still has to finish and each
+round still waits for it. In these traced runs 48 and 61 first writes
+respectively incurred staging. One explicit sync took 560.742 ms in
+the second run. Total wall times were 31201 and 31213 ms with probes.
+The uninstrumented workload was 3.4% slower overall. One trial per
+configuration, different interleavings and storage stalls preclude a
+throughput claim. Test slower or lost replies and first-delivery
+overhead at the routing layer before extrapolating to network traffic.
