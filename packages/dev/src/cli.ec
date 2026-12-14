@@ -460,18 +460,18 @@
    {:name "install"
     :group :images
     :summary "Compile and install a standalone native binary locally"
-    :description "Compiles an Enchant source file or project directory into a tree-shaken standalone native executable (Call-#1 Pre-JIT, zero external dependencies) and atomically installs it into ~/.local/bin/<name> (or --dir / --prefix / -o). Run without arguments inside the Enchant repository (or with --self) to compile and install standalone `ec` and its manual page locally."
+    :description "Compiles an Enchant source file or project directory into a tree-shaken standalone native executable (Call-#1 Pre-JIT, zero external dependencies) and atomically installs it into $XDG_BIN_HOME/<name> (default ~/.local/bin/<name>, or --dir / --prefix / -o). Run without arguments inside the Enchant repository (or with --self) to compile and install standalone `ec`, its runtime libraries in $XDG_DATA_HOME/enchant-native, and its manual page in $XDG_DATA_HOME/man/man1/ec.1."
     :usage "{cli} install [OPTIONS] [entry.ec|dir]"
     :supports-json true
     :options [{:short "-n" :long "--name"      :arg "NAME"  :description "Installed binary name (default: file stem, or `ec` with --self)"}
               {:short nil  :long "--root"      :arg "NS/FN" :description "Entry function symbol (auto-detected `<ns>/main` or `<ns>/-main`)"}
               {:short nil  :long "--dir"       :arg "DIR"   :description "Install bin directory (default: $ENCHANT_INSTALL_DIR, $XDG_BIN_HOME, or ~/.local/bin)"}
-              {:short nil  :long "--prefix"    :arg "DIR"   :description "Install prefix (<DIR>/bin and <DIR>/share/man/man1/ec.1)"}
+              {:short nil  :long "--prefix"    :arg "DIR"   :description "Install prefix (<DIR>/bin, <DIR>/share/enchant-native, and <DIR>/share/man/man1/ec.1)"}
               {:short "-o" :long "--out"       :arg "FILE"  :description "Install directly to exact output path FILE"}
               {:short "-I" :long "--path"      :arg "DIR"   :description "Add a module load path (repeatable)"}
               {:short nil  :long "--prewarm"   :arg "NS/FN" :description "Invoke a function before snapshotting"}
               {:short nil  :long "--no-shake"  :arg nil     :description "Retain full REPL and macros in the standalone binary"}
-              {:short nil  :long "--self"      :arg nil     :description "Compile and install standalone `ec` itself (+ man page)"}
+              {:short nil  :long "--self"      :arg nil     :description "Compile and install standalone `ec` itself (+ runtime libraries & man page)"}
               {:short nil  :long "--no-build"  :arg nil     :description "(--self) Install current binary without running cargo build"}
               {:short nil  :long "--no-man"    :arg nil     :description "(--self) Skip installing the ec(1) manual page"}
               {:short nil  :long "--json"      :arg nil     :description "Emit structured JSON installation summary"}]

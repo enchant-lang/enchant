@@ -836,6 +836,22 @@ pub(crate) fn discover_core_bl(explicit: Option<&Path>) -> PathBuf {
             return pb;
         }
     }
+    let xdg_data = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        });
+    if let Some(share_dir) = xdg_data {
+        let xdg_core = share_dir.join("enchant-native/runtime/bootstrap/core.ec");
+        if xdg_core.is_file() {
+            return xdg_core;
+        }
+    }
     PathBuf::from("runtime/bootstrap/core.ec")
 }
 

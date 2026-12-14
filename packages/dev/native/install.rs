@@ -7,8 +7,10 @@
 //!      into `~/.local/bin/<name>` (or `--dir` / `--prefix` / `-o`).
 //!   2. **Self-install mode** (`ec install` inside the Enchant repo, or `ec install --self`):
 //!      Builds `enchant-native` in release mode (`cargo build --release --bin enchant-native`)
-//!      and installs standalone `ec` atomically into `~/.local/bin/ec` along with the `ec(1)`
-//!      manual page into `~/.local/share/man/man1/ec.1`.
+//!      and installs standalone `ec` atomically into `$XDG_BIN_HOME/ec` (`~/.local/bin/ec`),
+//!      the runtime and standard libraries into `$XDG_DATA_HOME/enchant-native`
+//!      (`~/.local/share/enchant-native`), and the `ec(1)` manual page into
+//!      `$XDG_DATA_HOME/man/man1/ec.1` (`~/.local/share/man/man1/ec.1`).
 
 use crate::{cli, ecimg, literate, macro_eval, reader, value};
 use std::env;
@@ -225,21 +227,217 @@ fn resolve_bin_dir(bin_dir: Option<&Path>, prefix: Option<&Path>) -> Result<Path
     Err("install: cannot determine install directory (set HOME, ENCHANT_INSTALL_DIR, or pass --dir)".into())
 }
 
-fn resolve_man_path(bin_dir: &Path, prefix: Option<&Path>) -> Option<PathBuf> {
+/// Resolve XDG data root (`share` directory) for runtime libraries and man pages.
+///
+/// Precedence:
+///   - `--prefix <P>` -> `<P>/share`
+///   - `--dir <D>` -> `<P>/share` only if `<D>` ends in `bin` (avoids writing to `$HOME` for flat `--dir`)
+///   - default -> `$XDG_DATA_HOME` > (`<ENCHANT_INSTALL_DIR>/../share` if `ENCHANT_INSTALL_DIR` ends in `bin`) > `$HOME/.local/share`
+fn resolve_data_home(
+    bin_dir: &Path,
+    explicit_bin_dir: Option<&Path>,
+    prefix: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(p) = prefix {
-        return Some(p.join("share").join("man").join("man1").join("ec.1"));
+        return Some(p.join("share"));
     }
-    if bin_dir.file_name().and_then(|s| s.to_str()) == Some("bin") {
+    if let Some(d) = explicit_bin_dir {
+        if d.file_name().and_then(|s| s.to_str()) == Some("bin") {
+            if let Some(parent) = d.parent() {
+                if !parent.as_os_str().is_empty() {
+                    return Some(parent.join("share"));
+                }
+            }
+        }
+        return None;
+    }
+    if let Ok(v) = env::var("XDG_DATA_HOME") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return Some(PathBuf::from(t));
+        }
+    }
+    if env::var("ENCHANT_INSTALL_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+        && bin_dir.file_name().and_then(|s| s.to_str()) == Some("bin")
+    {
         if let Some(parent) = bin_dir.parent() {
             if !parent.as_os_str().is_empty() {
-                return Some(parent.join("share").join("man").join("man1").join("ec.1"));
+                return Some(parent.join("share"));
             }
         }
     }
     env::var("HOME")
         .ok()
         .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".local").join("share").join("man").join("man1").join("ec.1"))
+        .map(|h| PathBuf::from(h).join(".local").join("share"))
+}
+
+fn resolve_man_path(
+    bin_dir: &Path,
+    explicit_bin_dir: Option<&Path>,
+    prefix: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_data_home(bin_dir, explicit_bin_dir, prefix)
+        .map(|share| share.join("man").join("man1").join("ec.1"))
+}
+
+fn copy_path_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = fs::metadata(src)
+        .map_err(|e| format!("install: stat {}: {}", src.display(), e))?;
+    if meta.is_dir() {
+        fs::create_dir_all(dst)
+            .map_err(|e| format!("install: mkdir {}: {}", dst.display(), e))?;
+        let entries = fs::read_dir(src)
+            .map_err(|e| format!("install: readdir {}: {}", src.display(), e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("install: entry {}: {}", src.display(), e))?;
+            let name = entry.file_name();
+            copy_path_recursive(&entry.path(), &dst.join(name))?;
+        }
+        Ok(())
+    } else {
+        if let Some(parent) = dst.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("install: mkdir {}: {}", parent.display(), e))?;
+            }
+        }
+        fs::copy(src, dst)
+            .map_err(|e| format!("install: copy {} -> {}: {}", src.display(), dst.display(), e))?;
+        Ok(())
+    }
+}
+
+/// Stage and atomically swap `<share_root>/enchant-native` with the standard
+/// Enchant runtime bootstrap, distribution packages, and UI/editor assets.
+fn install_share_tree(
+    repo_root: &Path,
+    ec_bin: &Path,
+    share_root: &Path,
+) -> Result<PathBuf, String> {
+    let core_src = repo_root.join("runtime").join("bootstrap").join("core.ec");
+    let dist_script = repo_root.join("scripts").join("distribution.ec");
+    if !core_src.is_file() || !dist_script.is_file() {
+        return Err(format!(
+            "install: missing runtime bootstrap or distribution script in {}",
+            repo_root.display()
+        ));
+    }
+
+    fs::create_dir_all(share_root)
+        .map_err(|e| format!("install: create {}: {}", share_root.display(), e))?;
+    let pid = std::process::id();
+    let stage = share_root.join(format!(".enchant-native.ec-install.{}.tmp", pid));
+    let target = share_root.join("enchant-native");
+    let backup = share_root.join(format!(".enchant-native.ec-old.{}.tmp", pid));
+
+    let _ = fs::remove_dir_all(&stage);
+    let _ = fs::remove_dir_all(&backup);
+
+    let stage_res = (|| -> Result<(), String> {
+        fs::create_dir_all(stage.join("runtime"))
+            .map_err(|e| format!("install: create {}: {}", stage.display(), e))?;
+
+        let out = Command::new(ec_bin)
+            .current_dir(repo_root)
+            .env("ENCHANT_CORE", &core_src)
+            .args(["run", "scripts/distribution.ec", "--", "standard", "--sources"])
+            .output()
+            .map_err(|e| format!("install: failed to run distribution.ec: {}", e))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!(
+                "install: distribution.ec failed (exit {}): {}",
+                out.status.code().unwrap_or(1),
+                stderr.trim()
+            ));
+        }
+        let listing = String::from_utf8(out.stdout)
+            .map_err(|e| format!("install: invalid UTF-8 from distribution.ec: {}", e))?;
+
+        let mut copied_manifests = std::collections::HashSet::<String>::new();
+        for raw_line in listing.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((pkg_name, rel_path)) = line.split_once(' ') else {
+                continue;
+            };
+            let rel_path = rel_path.trim();
+            if pkg_name.is_empty()
+                || !pkg_name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(format!("install: invalid package name '{}'", pkg_name));
+            }
+            let rel = Path::new(rel_path);
+            if rel.is_absolute()
+                || rel
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(format!("install: unsafe distribution path '{}'", rel_path));
+            }
+
+            let pkg_src_dir = repo_root.join("packages").join(pkg_name);
+            let pkg_dst_dir = stage.join("packages").join(pkg_name);
+            if copied_manifests.insert(pkg_name.to_string()) {
+                let manifest_src = pkg_src_dir.join("env.ec");
+                if manifest_src.is_file() {
+                    copy_path_recursive(&manifest_src, &pkg_dst_dir.join("env.ec"))?;
+                }
+            }
+            copy_path_recursive(&pkg_src_dir.join(rel), &pkg_dst_dir.join(rel))?;
+        }
+
+        copy_path_recursive(
+            &repo_root.join("runtime").join("bootstrap"),
+            &stage.join("runtime").join("bootstrap"),
+        )?;
+
+        let editor_src = repo_root.join("apps").join("editor");
+        let editor_dst = stage.join("apps").join("editor");
+        for item in ["src", "assets", "examples", "env.ec"] {
+            let p = editor_src.join(item);
+            if p.exists() {
+                copy_path_recursive(&p, &editor_dst.join(item))?;
+            }
+        }
+        let ui_assets = repo_root.join("packages").join("ui").join("assets");
+        if ui_assets.exists() {
+            copy_path_recursive(&ui_assets, &stage.join("packages").join("ui").join("assets"))?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = stage_res {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+
+    let had_existing = target.exists();
+    if had_existing {
+        if let Err(e) = fs::rename(&target, &backup) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!("install: replace {}: {}", target.display(), e));
+        }
+    }
+    if let Err(e) = fs::rename(&stage, &target) {
+        if had_existing {
+            let _ = fs::rename(&backup, &target);
+        }
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("install: activate {}: {}", target.display(), e));
+    }
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup);
+    }
+
+    Ok(target)
 }
 
 fn dir_is_in_path(dir: &Path) -> bool {
@@ -258,6 +456,29 @@ fn dir_is_in_path(dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// Atomically install a symlink `dest -> target` via a sibling temp symlink + `rename`.
+#[cfg(unix)]
+fn write_atomic_symlink(target: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("create {}: {}", parent.display(), e))?;
+    let fname = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ec-install");
+    let tmp = parent.join(format!(".{}.ec-link.{}.tmp", fname, std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp)
+        .map_err(|e| format!("symlink {} -> {}: {}", tmp.display(), target.display(), e))?;
+    if let Err(e) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("install symlink {}: {}", dest.display(), e));
+    }
+    Ok(())
 }
 
 /// Atomically write a file into `dest` via a sibling temporary file + `rename`
@@ -432,19 +653,67 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
     validate_bin_name(name)?;
 
     let cwd = env::current_dir().map_err(|e| format!("current_dir: {}", e))?;
-    let source_bin = if cfg.no_build {
+    let manifest = find_enchant_native_manifest(&cwd).or_else(|| {
+        env::var_os("ENCHANT_CORE")
+            .map(PathBuf::from)
+            .and_then(|p| p.ancestors().nth(3).map(Path::to_path_buf))
+            .and_then(|root| find_enchant_native_manifest(&root))
+    });
+    let repo_root = manifest
+        .as_ref()
+        .and_then(|m| m.parent())
+        .and_then(|runtime_dir| runtime_dir.parent())
+        .map(Path::to_path_buf);
+
+    let skip_build = cfg.no_build
+        || env::var("ENCHANT_SKIP_SELF_BUILD")
+            .ok()
+            .as_deref()
+            == Some("1");
+    let source_bin = if skip_build {
         env::current_exe().map_err(|e| format!("current_exe: {}", e))?
-    } else if let Some(manifest) = find_enchant_native_manifest(&cwd) {
+    } else if let Some(ref manifest) = manifest {
         let mut cmd = Command::new("cargo");
         cmd.args(["build", "--release", "--bin", "enchant-native", "--manifest-path"])
-            .arg(&manifest);
+            .arg(manifest);
         if cfg.json {
             // Keep stdout pure JSON while letting build progress stream to stderr.
             cmd.stdout(Stdio::from(std::io::stderr()));
         }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("install: failed to run cargo: {}", e))?;
+        let status = match cmd.status() {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(ref root) = repo_root {
+                    if root.join("flake.nix").is_file() {
+                        let mut nix_cmd = Command::new("nix");
+                        nix_cmd
+                            .arg("develop")
+                            .arg(root)
+                            .args([
+                                "--command",
+                                "cargo",
+                                "build",
+                                "--release",
+                                "--bin",
+                                "enchant-native",
+                                "--manifest-path",
+                            ])
+                            .arg(manifest);
+                        if cfg.json {
+                            nix_cmd.stdout(Stdio::from(std::io::stderr()));
+                        }
+                        nix_cmd
+                            .status()
+                            .map_err(|ne| format!("install: failed to run cargo or nix develop: {} / {}", e, ne))?
+                    } else {
+                        return Err(format!("install: failed to run cargo: {}", e));
+                    }
+                } else {
+                    return Err(format!("install: failed to run cargo: {}", e));
+                }
+            }
+            Err(e) => return Err(format!("install: failed to run cargo: {}", e)),
+        };
         if !status.success() {
             return Err(format!(
                 "install: cargo build failed (exit code {})",
@@ -483,11 +752,35 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
         (d.join(name), d)
     };
 
+    // Preserve the `enchant-native` executable name used for broker realm identification
+    // (matching `scripts/package-enchant`), exposing `ec` as an atomic symlink to it.
+    #[cfg(unix)]
+    if name == "ec" && cfg.out_path.is_none() {
+        let runtime_bin = dest_dir.join("enchant-native");
+        write_atomic(&runtime_bin, &exe_bytes, true)?;
+        write_atomic_symlink(Path::new("enchant-native"), &dest_bin)?;
+    } else {
+        write_atomic(&dest_bin, &exe_bytes, true)?;
+    }
+    #[cfg(not(unix))]
     write_atomic(&dest_bin, &exe_bytes, true)?;
 
+    let share_root = if name == "ec" && cfg.out_path.is_none() {
+        resolve_data_home(&dest_dir, cfg.bin_dir.as_deref(), cfg.prefix.as_deref())
+    } else {
+        None
+    };
+
+    let installed_share: Option<PathBuf> = match (&share_root, &repo_root) {
+        (Some(share), Some(root)) => Some(install_share_tree(root, &dest_bin, share)?),
+        _ => None,
+    };
+
     let installed_man: Option<PathBuf> = if !cfg.no_man && name == "ec" && cfg.out_path.is_none() {
-        if let Some(man_path) = resolve_man_path(&dest_dir, cfg.prefix.as_deref()) {
-            let page = if !cfg.no_build {
+        if let Some(man_path) =
+            resolve_man_path(&dest_dir, cfg.bin_dir.as_deref(), cfg.prefix.as_deref())
+        {
+            let page = if !skip_build {
                 Command::new(&dest_bin)
                     .args(["man", "--roff"])
                     .output()
@@ -512,41 +805,42 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
     let in_path = dir_is_in_path(&dest_dir);
 
     if cfg.json {
+        let share_json = match &installed_share {
+            Some(p) => format!("\"{}\"", cli::json_escape(&p.display().to_string())),
+            None => "null".to_string(),
+        };
         let man_json = match &installed_man {
             Some(p) => format!("\"{}\"", cli::json_escape(&p.display().to_string())),
             None => "null".to_string(),
         };
         println!(
-            "{{\"ok\":true,\"mode\":\"self\",\"name\":\"{}\",\"version\":\"{}\",\"bin\":\"{}\",\"man\":{},\"total_bytes\":{},\"in_path\":{},\"build_ms\":{:.2}}}",
+            "{{\"ok\":true,\"mode\":\"self\",\"name\":\"{}\",\"version\":\"{}\",\"bin\":\"{}\",\"share\":{},\"man\":{},\"total_bytes\":{},\"in_path\":{},\"build_ms\":{:.2}}}",
             cli::json_escape(name),
             cli::json_escape(cli::VERSION),
             cli::json_escape(&dest_bin.display().to_string()),
+            share_json,
             man_json,
             exe_bytes.len(),
             in_path,
             build_ms
         );
     } else {
-        if let Some(ref man_p) = installed_man {
-            println!(
-                "installed standalone {} {} -> {} ({:.2} MB) | man -> {} | {:.2}s",
-                name,
-                cli::VERSION,
-                dest_bin.display(),
-                exe_bytes.len() as f64 / (1024.0 * 1024.0),
-                man_p.display(),
-                build_ms / 1000.0
-            );
-        } else {
-            println!(
-                "installed standalone {} {} -> {} ({:.2} MB) | {:.2}s",
-                name,
-                cli::VERSION,
-                dest_bin.display(),
-                exe_bytes.len() as f64 / (1024.0 * 1024.0),
-                build_ms / 1000.0
-            );
+        let mut extras = String::new();
+        if let Some(ref share_p) = installed_share {
+            extras.push_str(&format!(" | share -> {}", share_p.display()));
         }
+        if let Some(ref man_p) = installed_man {
+            extras.push_str(&format!(" | man -> {}", man_p.display()));
+        }
+        println!(
+            "installed standalone {} {} -> {} ({:.2} MB){} | {:.2}s",
+            name,
+            cli::VERSION,
+            dest_bin.display(),
+            exe_bytes.len() as f64 / (1024.0 * 1024.0),
+            extras,
+            build_ms / 1000.0
+        );
         if !in_path {
             eprintln!(
                 "note: {} is not on PATH; add `export PATH=\"{}:$PATH\"` to your shell profile",
@@ -861,5 +1155,29 @@ mod tests {
         assert!(validate_bin_name("..").is_err());
         assert!(validate_bin_name("../evil").is_err());
         assert!(validate_bin_name("a/b").is_err());
+    }
+
+    #[test]
+    fn resolve_data_home_respects_prefix_and_explicit_dir() {
+        assert_eq!(
+            resolve_data_home(Path::new("/opt/ec/bin"), None, Some(Path::new("/opt/ec"))),
+            Some(PathBuf::from("/opt/ec/share"))
+        );
+        assert_eq!(
+            resolve_data_home(
+                Path::new("/tmp/stage/bin"),
+                Some(Path::new("/tmp/stage/bin")),
+                None
+            ),
+            Some(PathBuf::from("/tmp/stage/share"))
+        );
+        assert_eq!(
+            resolve_data_home(
+                Path::new("/tmp/flat-dir"),
+                Some(Path::new("/tmp/flat-dir")),
+                None
+            ),
+            None
+        );
     }
 }
