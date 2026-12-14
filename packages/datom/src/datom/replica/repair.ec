@@ -27,20 +27,27 @@
     (a/check (= start current) :cursor-changed)
     (a/check (<= minimum high) :source-regressed)))
 
-(defn- receive! [target p key high start e]
-  ;; A mid-page interruption must never leave an unpinned edit. If
-  ;; another peer already delivered it, only this source cursor moves.
+(defn- known-end [db edits start]
+  ;; Receipts in this synced snapshot are immutable. Compare full
+  ;; envelopes, since different replicas can use different slot orders.
+  (loop [j start]
+    (if (>= j (count edits)) j
+      (let [e (nth edits j)]
+        (if (= e (a/event db (:id e))) (recur (inc j)) j)))))
+
+(defn- receive! [target p key high start end edit]
+  ;; A nil edit moves only the source cursor over a run of exact
+  ;; receipts. New work still commits one edit with its cursor.
   (conn/serialized! target
     (fn []
       (let [db (d/db target)
             _ (check-position! db p key start high)
-            {:keys [tx result]} (a/acceptance db p e)
-            i (inc (first start)) chain (a/digest [(second start) (:id e)])
+            {:keys [tx result]} (if edit (a/acceptance db p edit) {:tx []})
             cursor {:db/id -3 :sync/source key :sync/observed-high high
-                    :sync/through i :sync/chain chain}]
+                    :sync/through (first end) :sync/chain (second end)}]
         (d/transact! target (conj tx cursor))
         (store/sync! (:store target))
-        [[i chain] (:delta result)]))))
+        (:delta result)))))
 
 (defn- page [db p key i hash high limit budget]
   ;; Fetch each row once. Probe prefixes 1, 2, 4, ... then bisect the
@@ -80,9 +87,9 @@
         (page db p key i hash high limit budget)))))
 
 (defn round!
-  "Fetch at most one bounded page. Each accepted edit commits its
-   source cursor in the same transaction. Resolver returns a stable
-   endpoint for this identity until its authorization changes."
+  "Fetch at most one bounded page. Each new edit commits with its
+   cursor. Consecutive exact receipts may share a cursor commit.
+   Resolver returns a stable endpoint until authorization changes."
   [target p resolve name epoch limit budget]
   (let [key (endpoint p name epoch)
         db (a/snapshot! target p)
@@ -100,15 +107,27 @@
         (a/check (and (= key remote) (= start [after from]) (vector? edits)
                       (int? high) (<= i high 100000000)
                       (<= (count edits) limit) (<= (+ i (count edits)) high)
-                      (or (= high i) (seq edits))
-                      (= through (reduce (fn [h e] (a/digest [h (:id e)])) hash edits))) :bad-page)
-        (doseq [e edits] (a/validate! p e))
-        (let [[end deltas]
-              (reduce (fn [[cursor acc] e]
-                        (a/check (= fetch (resolve name epoch)) :revoked)
-                        (let [[next delta] (receive! target p key high cursor e)]
-                          [next (conj acc delta)]))
-                      [start []] edits)]
+                      (or (= high i) (seq edits))) :bad-page)
+        (let [prefixes (reduce (fn [xs e] (conj xs (a/digest [(peek xs) (:id e)]))) [hash] edits)
+              _ (a/check (= through (peek prefixes)) :bad-page)
+              _ (doseq [e edits] (a/validate! p e))
+              ;; If the two prefixes agree at the local tip, ordinary
+              ;; admission already handles the expected all-new tail.
+              scan? (when (> (count edits) 1)
+                      (let [tip (a/head db p)]
+                        (and (pos? (:high tip))
+                             (not= start [(:high tip) (:prefix tip)]))))
+              [end deltas]
+              (loop [j 0 cursor start acc []]
+                (if (= j (count edits)) [cursor acc]
+                  (let [known (if scan? (known-end db edits j) j)
+                        fresh? (= j known)
+                        k (if fresh? (inc j) known)
+                        next [(+ i k) (nth prefixes k)]
+                        _ (doseq [_ (range j k)]
+                            (a/check (= fetch (resolve name epoch)) :revoked))
+                        delta (receive! target p key high cursor next (when fresh? (nth edits j)))]
+                    (recur k next (if fresh? (conj acc delta) (into acc (repeat (- k j) [])))))))]
           (a/check (= fetch (resolve name epoch)) :revoked)
           ;; Even an empty response can race another worker.
           (conn/serialized! target
