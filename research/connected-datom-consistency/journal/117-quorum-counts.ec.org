@@ -1,0 +1,92 @@
+#+title: 117. Keep a small join writable after permanent publisher loss
+
+* What changes hands
+[[file:115-reserved-counts.ec.org][Generation handoff]] protects the last confirmed count while a retirement
+is uncertain. It can require the missing source's disk for the next
+write. A timeout cannot tell us which local writes were acknowledged.
+
+For a new stream, make the durable fact a majority decision about the
+next input batch. The cache can disappear after any instruction.
+Every accepted transition links to the previous receipt. A second
+worker may independently propose the next transition. Overlapping
+majorities decide the same slot, and the losing worker must reconcile
+against the chosen input before it can advance. Source replicas can
+still collect independent offline edits. This ordered projection
+requires a reachable majority.
+
+The [[file:../../../packages/datom/src/change/dbsp/publication.ec][publication module]] uses the existing three-member ballot protocol.
+The batch number is the ballot revision. The count plan pins the group
+order and the stream. The [[file:../../../packages/datom/src/change/dbsp/counts.ec][local cache]] validates the DBSP transition
+and checks capacity and fence before proposing. The vote runs outside
+the store's writer turn. The cache rechecks the prefix and fence when
+it installs the result. If a vote or local sync reply is lost, follow
+the chosen history before resubmission. Catch-up installs at most eight
+batches atomically. A synced local cache ahead of the worker is reopened
+and verified against the chosen prefix.
+
+#+begin_src sh
+ec run examples/datom-live/quorum-counts.ec
+ec test tests/ec/datom/quorum_counts_test.ec
+nix build -j0 -L .#datom-peers
+#+end_src
+
+* Scope
+The [[file:../../../docs/connectors/projection-relay.ec.org#vote-on-private-count-inputs][operating contract]] is deliberately opt-in. A dedicated stream starts
+at zero. Each voter must be trusted with private inputs. The existing
+8,192 byte limit includes the proposal envelope. Voters keep history.
+Rebuilding a new empty cache from zero scales with its history. Existing
+generation streams cannot acquire this guarantee by switching modes
+during an outage. The coordinator must check grants before releasing
+any result. This does not change browser outage timing.
+
+* Failure experiments
+The [[file:../../../examples/datom-live/quorum-counts.ec][example]] chooses two batches on East and the witness. Only the first
+reaches East's cache. The local demo deletes the two disposable East
+stores. In the focused [[file:../../../nix/datom-peers.nix][KVM fixture]] the driver cuts East's power at
+that boundary. West starts with an empty cache on a separate guest.
+West and the witness recover two tasks and two slots, hence four matches.
+Removing a slot leaves two matches. Repeating that edit keeps the same
+head. East stays off throughout recovery. The first run at =95051d5bb=
+took 94.70 s including 7.99 s for the new subtest.
+Result =ska8iy59cpc2yykdcmpahd9zc8xqs1xd-vm-test-run-datom-peers=.
+
+At =690e3fb08= the [[file:../../../tests/ec/datom/quorum_counts_test.ec][executable check]] exhausts the nine original and
+replacement voter pairings with =dev.verify.model/forall=. It drops a
+persisted acceptance reply, attempts a conflicting write, recovers,
+retracts, checks capacity before a third vote, and rejoins the old
+pair. The initial check was refuted on pairs [0 1]. The test had kept
+dropping every accept reply even during repair. A different majority
+leaves one original voter behind. The final check asserts =:no-quorum=
+during that repair and agreement when both replies arrive. All nine
+cases passed in the focused test file (7.88 s). The bound covers those
+pairings under that schedule. Other checks force a race between proposal
+construction and prepare, and a lost local cache reply after commit.
+
+* Cost of one chosen transition
+In the first implementation the worker restored the latest checkpoint
+to check capacity, computed the proposed batch and computed it again
+after acceptance. On 16 sequential batches that made 88 calls to
+=movable/advance-counts=. At =e12674464= staging the validated result
+and checking capacity directly reduced it to 16. Each batch appended
+one left row and one right row at key one. Both probes returned 256.
+An instrumented local run on three file-backed voters in tmpfs under
+a half-CPU cap took 4.740 s before and 4.462 s after. Those single
+timings are noisy. The regression checks the invocation count. No new
+transducer was needed. The join still uses its existing transducer to
+combine worker results.
+
+* Final checks
+The focused three-guest repeat at =e12674464= used the initial peer
+certificates and the checkpoint, retirement and lost-publisher sections
+of the VM suite. It passed in 109.88 s. The 9.08 s power-cut subtest
+includes relay startup, provisioning and guest commands. It is not a
+failover latency measurement. The rest of the VM suite was outside
+this run. Result =7yhnfjkn74k5p4aa770sl4xnf3wq9asy-vm-test-run-datom-peers=.
+
+The same code passed 200/200 checkout files in 56.69 s and 5/5 ECVM
+files. The installed package loaded all 40 added namespaces and passed
+the new demo and 14/14 API files in 12.33 s for the API suite.
+The migration checks, manual comparison, package gate and deep check
+of =packages/ec/src= passed. Lint had no findings in four files.
+The nine-case extension was tested separately after this run.
+Result =s8g3ihayzry2h5i76k5ai6frw0wf670x-datom-main-qualification=.
