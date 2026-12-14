@@ -19,7 +19,7 @@ fn script_paths_forward_cli_flags_verbatim() {
         std::fs::write(&path, "#!/usr/bin/env ec\n(prn (ec.sys/argv))\n").unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_enchant-native"))
             .current_dir(&dir)
-            .env("ENCHANT_CORE_BL", concat!(env!("CARGO_MANIFEST_DIR"), "/../priv/boot/core.bl"))
+            .env("ENCHANT_CORE", concat!(env!("CARGO_MANIFEST_DIR"), "/bootstrap/core.ec"))
             .args([name, "--help", "--json", "--path", "a b", "--"])
             .output()
             .unwrap();
