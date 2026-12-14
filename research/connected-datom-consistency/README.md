@@ -13,8 +13,9 @@ the verifier decides which claims it can check.
 
 Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [parallel repair](journal/19-parallel-repair.ec.org), [shared histories](journal/20-shared-prefix.ec.org),
-[worker handoff](journal/21-query-subscriptions.ec.org) and
-[output mirrors](journal/22-output-mirrors.ec.org).
+[worker handoff](journal/21-query-subscriptions.ec.org),
+[output mirrors](journal/22-output-mirrors.ec.org) and
+[confirmed delivery](journal/23-mirror-confirmation.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

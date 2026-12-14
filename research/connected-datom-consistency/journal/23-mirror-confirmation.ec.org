@@ -1,0 +1,209 @@
+#+title: Which publisher can confirm the next change?
+#+date: 2026-12-14
+
+* The boundary
+
+[[file:22-output-mirrors.ec.org][The mirror]] removed the dependency on a single publisher disk.
+A remaining question was how the publisher got its evidence. A
+subscriber can reproduce a valid cursor without owning a second disk.
+
+In c2509b5d8 the publisher polls the designated mirror via a separate
+return stream. The mirror checks its importer token against the same
+synced database value it uses to read the tip. Only the return stream
+ID and cursor travel back. The stream ID binds the feed, importer name
+and epoch. The relay pins both TLS peers and the expected stream.
+A digest separates channels. TLS authenticates peers. The host still
+chooses the correct listener, identities and independent failure domains.
+
+In bcb22820e the VM controller starts the two directions. It no longer
+passes a receipt to the publisher. The publisher obtains the first
+consumer cursor via the return path. After the first pull it can serve
+output one and must withhold two and three. Once the mirror catches up
+the publisher verifies the remaining results. Only then does the test
+controller save and independently check the consumer's cursor and tip.
+
+A timed out, refused or mismatched poll cannot advance the consumer.
+A successful empty read means the consumer is at the confirmed tip.
+An empty *change* with a newer cursor still has to be applied. None
+of these operations releases the underlying private data to a user.
+
+* One durable intersection during takeover
+
+Run =ec run examples/datom-live/takeover.ec=. The host has made one
+membership decision. Every delivery by East must be backed by the same
+West mirror. West is the only designated successor. A new publisher
+must retain West's confirmed history. Both source writers remain live.
+
+1. East has a visit. West has a call. Each has seen one edit, yet
+   West cannot take over the first output until it repairs the visit.
+2. Check coverage, rotate the importer at the observed output position
+   and repeat the rotation as if the reply was lost.
+3. East computes a second output when the calendar changes. Its old
+   importer is now fenced and its earlier acknowledgement covers only
+   output one.
+4. West can confirm its own second output on a fresh third disk.
+   East cannot use that receipt because the second digests differ.
+5. Repair the calendar edit from East. West incorporates the edit into
+   output three and both appointments are busy. A consumer starting
+   at one can follow exactly one chain of confirmed answers.
+
+To see why this works for this transition, assign the import and rotation
+their serialized commit order on West. If import commits first, the
+promotion must include it or retry its readiness check. If rotation
+commits first, the old token cannot import. A receipt sampled before
+rotation can arrive late, but its entire prefix is retained. A poll
+sampled afterwards fails the old token check. This constrains confirmed
+delivery only. Both old and new workers may compute private samples.
+
+The argument fails if East may switch to another confirmation peer
+unilaterally, if West is restored from an old disk under the same
+identity, or if a local read can leak an unconfirmed result. A general
+membership change still requires an authority with durable fencing.
+There is no automatic election on timeout. A partition can stall
+confirmation while source writers continue.
+
+* Executable evidence
+
+[[file:../../../test/ec/datom/subscription_handoff_test.ec][The bounded model]] uses =ec.dev.check.verify.model/forall= over
+all 12 interleavings of four actions with preparation before rotation.
+It uses real paged stores and delays delivery of the reply until after
+the replacement has published. Each action's expected outcome follows
+from the order alone. It checks stale preparation, fencing, the exact
+acknowledged height, and the equality of every released row with the
+replacement history. The REPL returned =:proven-bounded= and 12 tried.
+It does not enumerate interleavings within a store transaction.
+
+[[file:../../../test/ec/datom/subscription_mirror_test.ec][The socket tests]] additionally exercise the wrong importer, epoch,
+subscription and digest. A stale importer cannot sample after promotion.
+A returned cursor must match the publisher history, even when the
+reply's stream ID matches.
+
+* Paying for one round trip
+
+An exploratory realm run read the same change 16 times in alternating
+pairs. Median elapsed time on work was 10.876 ms with an existing trusted
+receipt and 21.675 ms polling a local Unix socket. The live poll requires
+the mirror to sync and answer and the publisher to verify the receipt.
+
+At a717aeceb =transfer/confirmed-changes!= polls once and reads up to
+64 changes on one synced publisher snapshot. It checks the cursor,
+each parent link, and the upper bound. The single-result API uses
+the same path with a limit of one. Each row retains its own cursor.
+
+#+begin_src sh
+DATOM_MIRROR_BENCH=1 ec run examples/datom-live/mirror.ec
+#+end_src
+
+With Enchant 0.61.10 and the worktree sources, the command used half a
+CPU with a 10 ms period, nice 15 and a 220 MiB ceiling. The local socket
+server ran in the same process. After one warmup of each strategy the
+example alternated the order of 16 pairs. Every pair read outputs two
+and three after output one. Both strategies had to equal direct replay.
+Wall time including startup and recovery was 1.98 s, peak 51860 KiB.
+
+| Two changes, microseconds | Min | Median | Max |
+|---------------------------+-----+--------+-----|
+| Two separate polls        | 19681 | 27538 | 29965 |
+| One batch                 | 9130 | 11408.5 | 18402 |
+
+The batch won all 16 pairs. The ratio of medians was 2.41. Throttling,
+host contention and scheduling affect these numbers. This isolates
+local replay in the example. It does not measure WAN latency, sustained
+ingestion or performance relative to Fjall.
+
+#+begin_example
+[29965 18272]
+[28464 11441]
+[29460 12703]
+[27698 11311]
+[22532 16624]
+[19681 11376]
+[20880 10198]
+[29025 9130]
+[28216 11543]
+[28299 10808]
+[20939 18402]
+[22201 11005]
+[27378 11248]
+[28624 9928]
+[20433 12464]
+[20737 16292]
+#+end_example
+
+* Device placement
+
+At caf821db8 run the following with synthetic data on a trusted host.
+
+#+begin_src sh
+ec run examples/datom-live/confirmed-device.ec
+DATOM_GROUPED_GPU=1 ec run examples/datom-live/confirmed-device.ec
+#+end_src
+
+The host obtains a three-output batch from the publisher through a
+local mirror cursor. It applies the first change on CPU and the other
+two on the selected device. Each transition checks the cursor position.
+A final read of the grouped view must agree with the device result.
+Only numeric slot IDs and amounts enter the Vulkan dispatch.
+
+All three runs reached free 0 and busy 2. The explicit GPU runs used
+VK_DRIVER_FILES with intel_icd.x86_64.json and nvidia_icd.json under
+/run/opengl-driver/share/vulkan/icd.d. A forced GPU run requires
+safe i32 accumulation and a working device. Larger counts can exceed
+this kernel's range. The example uses small signed inputs.
+
+| Target after first change | Whole command seconds | Peak KiB |
+|---------------------------+-----------------------+----------|
+| CPU                       |                  1.26 |    52012 |
+| Intel Vulkan              |                  1.16 |    62652 |
+| NVIDIA Vulkan             |                  1.99 |   154908 |
+
+These single trials include startup and store setup. They establish
+correct placement for the fixture and cannot rank the devices.
+The separate =ec run test/ec/datom/targets_test.ec= check passed Chromium
+WASM join, fan-out, grouping and retractions plus four Vulkan mirror
+steps and repartition on Intel (4.87 s, peak 263104 KiB, half CPU,
+640 MiB process tree cap). The browser did not receive private history.
+
+* Remote validation on build
+
+Both runs selected the non-sparse 1 GiB fixture and two guests on one
+builder. The jobs were serial. No physical-host failover was tested.
+
+At bcb22820e the single-row poll passed 97 test files, the examples
+tour and both VM crashes. The two-way TLS subtest took 4.40 s and the
+VM script took 154.38 s. The mirror resumed with the publisher offline
+and after its own power cut. The outputs were
+=hw6vdxq5pa6mkxzjkx87n55b0bzib4ni-datom-live= and
+=1jlpzgiccdn91kcsadb943bhahacvr8g-vm-test-run-datom-peers=.
+
+At a717aeceb the batch API, bounded race model and takeover example
+passed all 98 test files (61.45 s, reported peak 181.9 MB), the tour,
+180 edit orders and 1260 restart cases. The extra device example at
+caf821db8 was checked separately on work after the remote build started.
+The ordinary rolling scenario checked 24 two-copy writes, 24 reads,
+six lost replies and 155 verified reads during recovery. Foreground
+p99 was 55.00 ms. The longest gap between completions including restart
+was 383.94 ms. This is a short same-version test. See
+[[file:15-performance.ec.org][the earlier extended run]] for a different revision and load.
+
+Recovery passed 77 crash points and 32 injected I/O errors. Failed
+sync fenced and reopened the legacy, range and paged range layouts.
+The 1 GiB fixture loaded 32768 rows in 15.681 s, updated in 45 ms with
+8869 checkpoint bytes and verified every row in 8.486 s. Output was
+=1m167kwvwrmsn1ayiirb55i8br5bpnq9-datom-live=.
+
+The two-guest script passed in 148.00 s. The private subscription TLS
+subtest took 4.36 s including setup and the final batch read. Replaying
+on the mirror took 0.37 s with the source offline and 0.49 s after the
+mirror reboot, excluding boot. The independent power loss and repair
+phase took 68.56 s. Output was
+=nk9pdvz7npphrprprp2ckwfp9ddbnfky-vm-test-run-datom-peers=.
+
+* Remaining tests
+
+Exercise the retained mirror and an independently provisioned successor
+across physical hosts. Change the membership while a reply is in flight.
+Refuse restoration of an older disk under a current identity. Measure
+the time to regain confirmed delivery while applying new source edits.
+The next scale problem is retaining enough history for disconnected
+readers without unbounded growth or a silent cursor reset.
