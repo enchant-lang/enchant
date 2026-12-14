@@ -221,7 +221,12 @@ for deployment limits.
   partitions. The coordinator requires a complete set of matching replies.
   The token identifies work. Protect remote transport separately. GPU
   dispatch uses signed 32-bit amounts and a conservative overflow check.
-  Rebuild the dimension when its mapping changes.
+  Rebuild the dimension when its mapping changes. With `:auto`, the
+  reducer samples up to 256 edits to estimate how many distinct groups
+  are touched. Wide, distributed updates can use Vulkan. A failed
+  automatic dispatch retries on CPU. Use `:gpu` with `totals/execute`
+  to require Vulkan. The movable join verifies device work by full CPU
+  replay, so its automatic path runs the CPU reference once.
 - The [browser worker](../../packages/datom/src/browser/projection-worker.js)
   stores a host-approved projection of up to 4,096 integer IDs with string
   values. Send one final value per changed ID, or null for removal. Use a
@@ -256,6 +261,8 @@ DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 # Use only for benchmarking prevalidated new facts.
 DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
+# Compare many groups with the same number of updates to a few hot groups.
+DATOM_PLACEMENT=wide ec run examples/datom-live/placement.ec
 # Require Vulkan to apply the second grouped count change.
 DATOM_GROUPED_GPU=1 ec run examples/datom-live/grouped.ec
 ```

@@ -1,4 +1,4 @@
-(ns datom.totals-test (:require [datom.dbsp.totals :as totals]))
+(ns datom.totals-test (:require [datom.dbsp.totals :as totals] [ec.dev.check.verify.model :as model]))
 (defn refused [f]
   (try (f) false (catch e (= :invalid-totals (:reason (ex-data e))))))
 (let [initial (totals/start [:one])
@@ -34,3 +34,53 @@
 (totals/with-lookup {0 "a" 1 "b" 2 "a"} :cpu
   (fn [step]
     (assert (= {"a" 7 "b" 5} (step nil [[1 0 3] [2 1 5] [3 2 4]])))))
+
+;; The conservative device bound must stop on overflow within the job.
+(assert (not (safe? [1] [[[0 0 2147483647] nil]])))
+(assert (not (safe? [2147483648] [[]])))
+(assert (safe? [-2147483647] [[[0 0 0]]]))
+
+;; The spread sample spans partitions and short-circuits. The unsampled
+;; suffix still goes through full validation before either backend runs.
+(let [rows (mapv (fn [i] [i i (- (mod i 5) 2)]) (range 4096))
+      tick {:basis 1 :added rows}
+      plan (totals/split (totals/start (vec (range 4096))) tick 1)
+      jobs (:jobs plan) repeated [{:edits (vec (repeat 4096 [1 0 1]))}]]
+  (assert (totals/prefer-device? jobs 4096 4096))
+  (assert (totals/prefer-device? [{:edits (subvec rows 0 64)} {:edits (subvec rows 64)}] 4096 8192))
+  (assert (not (totals/prefer-device? repeated 4096 4096)))
+  (let [periodic (mapv (fn [i] [i (mod i 128) 1]) (range 6144))]
+    (assert (not (totals/prefer-device? [{:edits periodic}] 6144 6144))))
+  (assert (not (totals/prefer-device? jobs 32768 32)))
+  (assert (not (totals/prefer-device? jobs 4096 65536)))
+  (assert (refused #(totals/execute (assoc-in plan [:jobs 0 :edits 4095] [1 4096 1]) :auto)))
+  (assert (= (mapv last rows) (:totals (totals/execute plan :cpu))))
+  (assert (= (mapv last rows) (:totals (totals/execute plan :auto))))
+  (let [calls (atom 0)]
+    (with-redefs [ec.compute.gpu/info (fn [] {:available true})
+                  totals/dispatch (fn [& _]
+                                    (swap! calls inc)
+                                    (throw (ex-info "lost device" {:reason :lost})))]
+      (let [retried (totals/execute plan :auto)]
+        (assert (= :cpu (:target retried)))
+        (assert (= (mapv last rows) (:totals retried)))
+        (assert (= 1 @calls)))
+      (assert (try (totals/execute plan :gpu) false
+                   (catch e (= :lost (:reason (ex-data e))))))
+      (assert (= 2 @calls)))))
+
+;; Check each partition order against the conservative sum-of-magnitudes
+;; bound close to both ends of the device integer range.
+(let [limit 2147483647
+      cases (vec (for [base [-2147483647 -2147483646 0 2147483646 2147483647]
+                       a [-1 0 1] b [-1 0 1]] [base a b]))
+      abs-value (fn [n] (if (neg? n) (- n) n))
+      law (fn [[base a b]]
+            (let [left [[0 0 a]] right [[1 0 b]]]
+              (= (<= (+ (abs-value base) (abs-value a) (abs-value b)) limit)
+                 (safe? [base] [left right])
+                 (safe? [base] [right left])
+                 (safe? [base] [(into left right)]))))
+      proof (model/forall (model/gen-elements cases) law {})]
+  (assert (= :proven-bounded (:modality proof)))
+  (assert (= 45 (:tried proof))))

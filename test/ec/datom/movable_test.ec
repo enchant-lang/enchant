@@ -85,3 +85,10 @@
     (m/switch! slot active shadow))
   (let [result (m/advance-view @slot (m/batch (:join @slot) [[1 4 1]] []) :cpu)]
     (assert (= [9 0] (get-in result [:totals :totals])))))
+
+;; Automatic placement never pays for both a speculative dispatch and
+;; the full reference replay required for movable results.
+(let [run t/execute calls (atom [])]
+  (with-redefs [t/execute (fn [p target] (swap! calls conj target) (run p target))]
+    (assert (= [6 0] (:totals (m/aggregate (t/start [1 2]) one :auto))))
+    (assert (= [:cpu] @calls))))

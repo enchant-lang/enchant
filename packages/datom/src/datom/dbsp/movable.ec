@@ -104,7 +104,9 @@
                   (= (:position s) (inc (or (:basis totals) 0)))
                   (= (:prior s) (:receipt totals))) :aggregate-gap)
     (let [p (t/split totals view (:workers s))]
-      (let [out (try (t/execute p target)
+      ;; This path verifies every device result by full CPU replay. Automatic
+      ;; placement can run that reference once without a redundant dispatch.
+      (let [out (try (t/execute p (if (= target :auto) :cpu target))
                      (catch _ (assoc (t/execute p :cpu) :fallback true)))
             checked (if (= :gpu (:target out))
                       (let [cpu (t/execute p :cpu)]

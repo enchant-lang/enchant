@@ -1,0 +1,130 @@
+#+title: Place signed group sums by output width and observed spread
+#+date: 2026-12-14
+
+* Measurements
+
+#+begin_src sh
+DATOM_PLACEMENT=wide ec run examples/datom-live/placement.ec
+DATOM_MOVE_GPU=1 ec run examples/datom-live/browser-move.ec
+#+end_src
+
+Two local Vulkan runs used VK_DRIVER_FILES to expose one device at a
+time. The Intel Mesa driver reported UHD Graphics 630 (CML GT2). The
+NVIDIA driver reported GeForce GTX 1660 Ti. These are the integrated
+and discrete adapters on the same host. Earlier device results are in
+[[file:14-implementation.ec.org][the implementation journal]] and [[file:61-browser-round-trip.ec.org][the browser round trip]].
+
+For each shape, reuse one immutable plan. Alternate explicit execution
+order across three pairs. Compare every answer with a separate sequential
+fold. Report median execution times in microseconds. The Vulkan column
+includes validation, packing, allocation, upload, dispatch, readback and
+release. The CPU column includes validation and reply merging. Plan
+construction is common to both choices. The independent oracle and
+result comparison are outside the timed calls. The last column is a
+single additional automatic run. No kernel-only speedup is inferred.
+
+| Driver | Edits | Groups | Active | Plan | CPU | Vulkan | Selected | Auto |
+|--------+-------+--------+--------+------+-----+--------+----------+------|
+| Intel | 16385 | 32 | 32 | 159203 | 73437 | 129403 | CPU | 77147 |
+| Intel | 32768 | 32 | 32 | 261469 | 152636 | 260718 | CPU | 160810 |
+| Intel | 4096 | 8192 | 4096 | 106273 | 77861 | 51457 | GPU | 50718 |
+| Intel | 8192 | 8192 | 8192 | 151880 | 110758 | 80458 | GPU | 81875 |
+| Intel | 8192 | 8192 | 32 | 140780 | 39786 | 81492 | CPU | 40337 |
+| Intel | 6144 | 6144 | 6144 | 108767 | 86635 | 61837 | GPU | 68041 |
+| Intel | 6144 | 6144 | 64 | 115082 | 48570 | 71499 | CPU | 48228 |
+| Intel | 6144 | 6144 | 128 | 109100 | 42665 | 76130 | CPU | 40332 |
+| NVIDIA | 16385 | 32 | 32 | 137200 | 78908 | 137810 | CPU | 78883 |
+| NVIDIA | 32768 | 32 | 32 | 320115 | 168854 | 289760 | CPU | 168191 |
+| NVIDIA | 4096 | 8192 | 4096 | 102306 | 82843 | 60330 | GPU | 69161 |
+| NVIDIA | 8192 | 8192 | 8192 | 160845 | 133539 | 95826 | GPU | 91690 |
+| NVIDIA | 8192 | 8192 | 32 | 172124 | 48888 | 102809 | CPU | 48675 |
+| NVIDIA | 6144 | 6144 | 6144 | 108858 | 91835 | 70632 | GPU | 71637 |
+| NVIDIA | 6144 | 6144 | 64 | 109957 | 41481 | 72613 | CPU | 44227 |
+| NVIDIA | 6144 | 6144 | 128 | 107696 | 38711 | 76325 | CPU | 40776 |
+
+Native 0.61.10 labypvyg, local tmpfs, 50% of a CPU, 10 ms period,
+nice 15 and no swap. Each placement process had a 360 MiB memory
+cap. The samples were taken sequentially on a shared machine. The
+chosen device had the lower explicit median in all sixteen cases.
+The workload shapes informed the heuristic, so this is an in-sample
+check. The single automatic timing includes normal host variability.
+These measurements cover one worker and a warm device. Full CPU
+availability, a cold driver, multiple workers, reordered edits and
+other machines can change the ranking.
+
+* Implementation and tradeoffs
+
+The old rule dispatched above 16384 edits. The new rule considers
+Vulkan from 4096 edits when the result has between one and two slots
+per edit. A transducer samples up to 256 edits at regular intervals across
+partitions, requiring at least 192 distinct slots. It avoids building a full set
+to estimate spread. Sampling only affects placement. Every input
+still passes full validation. Periodic patterns can alias the sampling stride. The thresholds are heuristics, not proven optima.
+
+A signed atomic sum is allowed only when the greatest initial absolute
+value plus the sum of absolute changes fits the positive i32 bound.
+The new nested reductions stop even inside a job on overflow. A
+failed automatic device probe or dispatch can retry the immutable
+plan on CPU. Explicit GPU execution reports failure. Movable joins
+verify an explicit device result by recomputing on CPU. Their automatic
+path runs the reference once to avoid paying for both.
+
+For dense CPU replies, rebuild the totals vector in one pass once a
+partition has more than 256 touched slots and at least a quarter of the
+output width. Sparse updates retain indexed writes. At 8192 distinct
+slots the original CPU medians were 279028 and 292403 µs in earlier
+Intel and NVIDIA runs. After the vector change alone they were 103675
+and 111032 µs. Vulkan before the overflow reduction change took 130109
+and 139289 µs in those same intermediate runs.
+
+A rejected experiment transduced the full edit stream into two transient
+columns during validation. At 32768 edits and 32 groups the entire
+dispatch rose to 4.46 and 4.56 seconds, versus 270 and 277 ms in the
+baseline. Keep the vectorized column extraction. The time difference
+cannot be attributed to transducers alone. The earlier experiments
+used the 4p2a89ks build of native 0.61.10 and the same resource caps.
+
+* A failed prediction and the correction
+
+An earlier version sampled the first 128 edits. It selected the faster
+explicit median on five original shapes on both devices. A follow-up
+used 6144 edits over 6144 groups with 6144, 64 or 128 active slots.
+In the last case the sample saw 128 distinct slots, but the entire
+sequence just repeated these same 128. Intel took 39181 µs on CPU
+and 69389 µs on Vulkan. NVIDIA took 39725 and 68148 µs respectively.
+Both predictions were wrong. Sampling across the batch fixed the two
+misclassifications and all three shapes are now in the example and
+the final table. No plan cache or benchmark runs in the query path.
+
+* Correctness, fallback and movement
+
+Model/forall exhausted 45 combinations of signed changes and starting
+values near both bounds and zero. Each compares the arithmetic bound
+against both job orders and a single combined job. Additional cases
+reject an invalid slot beyond the sample and stop on overflow before
+reading the next row. A simulated device failure triggers one CPU
+retry for automatic placement. Explicit device execution propagates
+the failure. Another test observes one reference call for a movable
+automatic query.
+
+The final totals, movable and target tests passed on each physical
+device. With the Vulkan driver path disabled, totals, movable,
+publication-window and browser-move tests all passed. The standalone
+Vulkan to Chromium WASM to Vulkan example took 3.57 s with Intel
+and 4.41 s with NVIDIA under a 630 MiB cap. These times include browser
+startup. Both runs verified the returned checkpoint, rejected stale
+installation and resumed after repartitioning. The browser performed
+the middle step in WASM on synthetic numeric data. Both GPU steps ran
+in native Enchant on the same host. This does not measure WebGPU or
+network transfer to another physical machine.
+
+* Remote regression gate
+
+The headless gate returned bjzydzjsp9r2l761wvl1gbf6x04ag4bs-datom-live.
+It passed 125 tests in 66.86 s with 181.5 MB peak, 1260 restart cases,
+both partition-write modes, I/O faults and 32768 rows in the 1 GiB
+fixture. Both offices recovered all 64 edits over 22 pages each.
+This build started with the initial prefix sampler. The final strided
+sampler, its regression case and the extra benchmark shapes were tested
+locally as described above. Lint reported no findings in the five
+changed Enchant files.

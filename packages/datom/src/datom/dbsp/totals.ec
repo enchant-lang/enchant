@@ -43,7 +43,10 @@
    :sums (reduce (fn [m [_ group n]] (assoc m group (+ (get m group 0) n))) {} edits)})
 
 (defn- add-sums [totals sums]
-  (reduce (fn [v [i n]] (assoc v i (+ (nth v i) n))) totals sums))
+  ;; Dense replies otherwise copy the totals vector for each touched group.
+  (if (and (> (count sums) 256) (>= (* 4 (count sums)) (count totals)))
+    (mapv (fn [i n] (+ n (get sums i 0))) (range (count totals)) totals)
+    (reduce (fn [v [i n]] (assoc v i (+ (nth v i) n))) totals sums)))
 
 (defn finish
   "Accept each partition exactly once, in any arrival order. Reject gaps,
@@ -81,18 +84,46 @@
         (finally (ec.compute.gpu/free-ssbo! ids))))))
 
 (defn- safe-sum? [totals jobs]
-  ;; Stop between partitions once the worst interleaving can overflow.
-  ;; No device buffer or flattened edit vector is needed to decide.
-  (let [magnitude (fn [n] (if (neg? n) (- n) n))
-        cost (fn [job] (reduce + 0 (map #(magnitude (nth % 2)) (:edits job))))
-        spend (fn [room n] (if (> n room) (reduced -1) (- room n)))]
-    (and (every? #(and (int? %) (<= -2147483647 % 2147483647)) totals)
-         (<= 0 (transduce (map cost) (completing spend)
-                          (- 2147483647 (reduce max 0 (map magnitude totals))) jobs)))))
+  ;; Bound every possible order of signed atomic additions. Stop even
+  ;; within a job when its edits exhaust the remaining headroom.
+  (let [spend (fn [room row]
+                (let [n (nth row 2) left (- room (if (neg? n) (- n) n))]
+                  (if (neg? left) (reduced -1) left)))
+        job-cost (fn [room job]
+                   (let [left (reduce spend room (:edits job))]
+                     (if (neg? left) (reduced -1) left)))
+        bound (fn [peak n]
+                (if (and (int? n) (<= -2147483647 n 2147483647))
+                  (max peak (if (neg? n) (- n) n)) (reduced nil)))
+        peak (reduce bound 0 totals)]
+    (and (some? peak) (<= 0 (reduce job-cost (- 2147483647 peak) jobs)))))
+
+(defn- prefer-device? [jobs n width]
+  ;; A wide result with many distinct updates can amortize device setup.
+  ;; Bound the sample. It controls placement only, never input validation.
+  (and (<= 4096 n width (* 2 n))
+       (let [stride (quot (+ n 255) 256)
+             sample (fn [{:keys [edits]}]
+                      (map #(second (nth edits %)) (range 0 (count edits) stride)))]
+         (>= (count (into #{} (comp (mapcat sample) (take 256)) jobs)) 192))))
+
+(defn- on-cpu [plan jobs]
+  (let [replies (if (= 1 (count jobs))
+                  [(work (first jobs))]
+                  (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
+                    (mapv #(Task/await % 30000) tasks)))]
+    (assoc (finish plan replies) :target :cpu)))
+
+(defn- on-device [plan totals jobs]
+  (let [edits (if (= 1 (count jobs)) (:edits (first jobs))
+                (reduce into [] (mapv :edits jobs)))]
+    (assoc (:state plan) :origin (:origin plan) :target :gpu :query (:query plan) :basis (:basis plan)
+           :totals (dispatch totals edits nil))))
 
 (defn execute
-  "Explicit :gpu requires Vulkan and safe i32 accumulation. :auto is
-   CPU through 16384 edits on the measured path. A dispatch failure leaves state unchanged."
+  "Explicit :gpu requires Vulkan and safe i32 accumulation. :auto considers
+   group width and sampled spread. Automatic dispatch
+   retries the same immutable plan on CPU after a device failure."
   [plan target]
   (require! (contains? #{:cpu :gpu :auto} target))
   (let [jobs (:jobs plan) totals (get-in plan [:state :totals])
@@ -106,20 +137,19 @@
                  (and (int? slot) (<= 0 slot) (< slot (count totals))
                       (int? amount) (<= -2147483647 amount 2147483647)))
         _ (require! (and (<= n 1048576) (every? #(every? valid? (:edits %)) jobs)))
-        gpu? (and (or (= target :gpu) (and (= target :auto) (> n 16384)))
-                  (safe-sum? totals jobs)
-                  (:available (ec.compute.gpu/info)))]
-    (require! (or (not= target :gpu) gpu?))
-    (if gpu?
-      (let [edits (if (= 1 (count jobs)) (:edits (first jobs))
-                    (reduce into [] (mapv :edits jobs)))]
-        (assoc (:state plan) :origin (:origin plan) :target :gpu :query (:query plan) :basis (:basis plan)
-               :totals (dispatch totals edits nil)))
-      (let [replies (if (= 1 (count jobs))
-                      [(work (first jobs))]
-                      (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
-                        (mapv #(Task/await % 30000) tasks)))]
-        (assoc (finish plan replies) :target :cpu)))))
+        candidate? (and (or (= target :gpu)
+                            (and (= target :auto) (prefer-device? jobs n (count totals))))
+                        (safe-sum? totals jobs))]
+    (cond
+      (= :gpu target)
+      (do (require! (and candidate? (:available (ec.compute.gpu/info))))
+          (on-device plan totals jobs))
+      candidate?
+      (or (try
+            (when (:available (ec.compute.gpu/info)) (on-device plan totals jobs))
+            (catch _ nil))
+          (on-cpu plan jobs))
+      :else (on-cpu plan jobs))))
 
 (defn values [state] (zipmap (:groups state) (:totals state)))
 
