@@ -174,8 +174,8 @@ narrowed: it takes a projection instead of a hand-written query.
 
 ### 3.6 · Where it lives
 
-`priv/lib/datom/change/projection.bl` (declaration, schema, query generation — pure,
-no processes) and `priv/std/proc/reconcile.bl` (the clause). The query
+`packages/datom/src/change/projection.ec` (declaration, schema, query generation — pure,
+no processes) and `packages/dev/lib/proc/reconcile.ec` (the clause). The query
 generator is data→data, so it is testable without a VM process, which is how
 the prototype tests it.
 
@@ -189,7 +189,7 @@ empty mirror; it has no lifecycle to keep, so it needs no new primitive.
 
 ## 4 · Gates before this is built
 
-- G1 · `test/bl/datom/projection_test.bl`: the prototype's scenarios over the
+- G1 · `tests/bl/datom/projection_test.bl`: the prototype's scenarios over the
   generator, plus `:adopt :manual` and `:vanish :orphan`.
 - G2 · kill the executor between `:apply` and the record write; rerun converges
   with no duplicate target and one record.

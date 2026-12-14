@@ -16,7 +16,7 @@ owns retry, backoff, leases, uniqueness and partitioning.
 
 **There is one implementation of publication.** A queued job performs a row
 through the same primitives a drain uses (`owed-row`, `stale-row`, `apply-row!`,
-`retire-row!` in `priv/lib/datom/change/reconcile.bl`). There is no second retry loop,
+`retire-row!` in `packages/datom/src/change/reconcile.ec`). There is no second retry loop,
 no second status discovery, and no second store.
 
 ## 1 · The clause
@@ -99,7 +99,7 @@ not when the server starts, so the namespace that registers it must be loadable
   runner, BUG-082 — can only see a clause the *image* already carries. That is
   why `proc` loading `proc.reconcile` is load-bearing rather than tidiness: with
   an EMPTY `BEAM_LISP_AOT_CACHE_DIR` (source-only compilation, nothing warm),
-  `bl -p priv/std test test/bl/proc/reconcile_test.bl` is green; before `proc`
+  the isolated process reconciliation test passed; before `proc`
   carried the bundle the same command died with `unknown clause reconcile` from
   `proc.server`.
 
@@ -161,7 +161,7 @@ The executor was refactored so the clause could reuse it instead of copying it:
 | `retire-row!` | retire → `retire-tx`; `:retired` or `{:error e}` |
 | `drain!` | unchanged contract; now expresses itself through the four primitives |
 
-`test/bl/datom/reconcile_test.bl` (25 assertions incl. the 120-history model)
+`tests/bl/datom/reconcile_test.bl` (25 assertions incl. the 120-history model)
 passes unchanged over the refactor.
 
 ## 5 · Consumer cutover (knowledger `drive-sync`)
@@ -183,25 +183,16 @@ drain and the failure history.
 
 ## 6 · Tests
 
-```
-# isolated default, SOURCE-ONLY (an EMPTY AOT cache): the gate that caught the
-# missing `proc` require — see §1 "Requiring the clause". Either path spelling
-# works; the second is the one a foreign checkout uses.
-BEAM_LISP_AOT_CACHE_DIR=$(mktemp -d) \
-  bl -p priv/std test test/bl/proc/reconcile_test.bl test/bl/datom/reconcile_test.bl
-BEAM_LISP_PATH=$PWD/priv/lib:$PWD/priv/std BEAM_LISP_AOT_CACHE_DIR=$(mktemp -d) \
-  bl test test/bl/proc/reconcile_test.bl test/bl/datom/reconcile_test.bl
-# → proc.reconcile-test 59 passed · datom.reconcile-test 25 passed · all green
-bl -p priv/std test --shared test/bl/proc/reconcile_test.bl   # 15 tests, 59 assertions
-bl -p priv/std test --shared test/bl/queue_test.bl            # 17 tests (unchanged)
+Run from the developer checkout. The queue uses modules outside the standard install.
+
+```sh
+./bin/ec test tests/bl/datom/projection_identity_test.bl tests/bl/datom/reconcile_test.bl
 ```
 
-Both isolated lines are green on 2026-09-30 against an EMPTY
-`BEAM_LISP_AOT_CACHE_DIR` — no warm beam to hide behind. The `proc` require added
-with the clause is what makes them work; before it the same command died with
-`unknown clause reconcile` (see §1). `--shared` compiles the same file in one
-image and remains the fallback for a consumer that cannot rely on `proc` being
-loaded before its `defserver` forms expand.
+The September 2026 BEAM runner recorded 59 assertions for the process clause,
+25 for Datom reconciliation and 17 queue tests. Those counts belong to the old
+runner. The native command above exercises the queue through projection identity
+and checks direct reconciliation.
 
 The clause suite covers: level convergence and restart recovery; an obsolete
 queued revision not publishing; an edit applying rev1 and then rev2 through the

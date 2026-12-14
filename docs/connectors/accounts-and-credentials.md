@@ -243,7 +243,7 @@ non-interactive, and together they prove the whole path except the human click:
 | check | how | result |
 |---|---|---|
 | `client_id` + redirect are a valid pair | GET the auth URL with `prompt=none` | **302 back to OUR URI** with `interaction_required` — a mismatch would have said `redirect_uri_mismatch` |
-| PKCE S256 is implemented correctly | RFC 7636 Appendix B vector | reproduced exactly (`test/bl/credential/oauth2_test.bl`) |
+| PKCE S256 is implemented correctly | RFC 7636 Appendix B vector | reproduced exactly (`tests/bl/credential/oauth2_test.bl`) |
 | **the secret authenticates** | POST the token endpoint with a bogus code | `invalid_grant: "Malformed auth code."` — a bad secret answers `invalid_client` instead |
 | nothing else holds the port | listen check | `:8000` free |
 
@@ -450,12 +450,12 @@ Small on purpose, and clean on purpose — the parts not built are stances, not
 omissions:
 
 ```
-priv/lib/credential/oauth2.bl   flow-code-pkce: the loopback flow, as a state
+packages/auth/lib/credential/oauth2.ec   flow-code-pkce: the loopback flow, as a state
                                 machine (start → redirect → exchange), with the
                                 verifier and the state stored together
-priv/lib/credential/store.bl    the Store protocol + store-file (0600)
+packages/auth/lib/credential/store.ec    the Store protocol + store-file (0600)
                                 + store-sealed (AES-256-GCM, key from config)
-priv/lib/credential.bl          the credential value, refresh at a 5-minute skew,
+packages/auth/lib/credential.ec          the credential value, refresh at a 5-minute skew,
                                 ONE refresh in flight per credential, authorize!
                                 idempotent (§6 law 2)
 
