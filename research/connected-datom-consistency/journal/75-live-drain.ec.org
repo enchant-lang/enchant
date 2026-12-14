@@ -1,0 +1,43 @@
+#+title: Draining a live owner under false suspicion
+#+date: 2026-12-14
+
+* What the browser can observe
+
+Journal 73 used a new listener for each result. The reader repeatedly
+found neither socket open, correctly clearing the view on those polls.
+Keep West's listener open while its private cache warms and let the
+next request wait in the socket queue. East stops admitting requests
+before returning its last result on a planned drain. The first West
+read still needs a chosen decision and a fresh grant check.
+
+Chromium now reads the worker's existing state immediately before
+each replacement in the non-crash cases. It must return the preceding
+counts. The reader must see exactly three snapshots and the final
+withdrawal in four polls. On a crash the outstanding read is broken.
+A fifth poll is required because the interrupted response clears the
+display. Holding a connection never extends the public expiry time.
+
+* Live failure experiment
+
+Run =DATOM_BROWSER_TEST=1 ec run examples/datom-live/gateways.ec=.
+Add =DATOM_GATEWAY_FAIL=stall= to stall repair after a successful
+post-warm poll. East leaves its repair listener open and does not
+reply. Two 200 ms receive timeouts with a 50 ms interval trigger a
+vote. Both offices can still reach the witness. East must read the
+West decision at revision two and withhold its queued result before
+the supervisor stops it. Set DATOM_GATEWAY_FAIL to 1 for SIGKILL
+during the pending read.
+
+| Mode | Reader gap ms | Detection ms | Vote ms | First result after vote ms | Interim clears |
+|------+---------------+--------------+---------+----------------------------+----------------|
+| Planned | 471 | n/a | n/a | n/a | 0 |
+| Stalled repair | 991 | 466 | 41 | 382 | 0 |
+| SIGKILL | 661 | 57 | 48 | 375 | 1 |
+
+Reader gaps include waiting for browser acknowledgements. The three
+West measurements start with the first failed poll. They exclude time
+between East's last response and that poll. These are single local
+observations with one synthetic reader, half a CPU and 760 MiB.
+This does not test many concurrent readers, WAN traffic, or a stall
+lasting longer than the grant. No outage claim follows from four
+successful polls.

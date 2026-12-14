@@ -1,0 +1,128 @@
+#+title: Local entity allocation and portable edit identity
+#+date: 2026-12-14
+
+* Reproduction
+
+A transaction has an ordinary entity, so a transaction timestamp can
+appear in a business record if two allocators return the same number.
+The initial transaction ID of 1,000,000 made collisions rare in small
+fixtures. Both allocators otherwise counted up indefinitely.
+
+In an isolated empty native store, advance the entity counter to 999,999.
+Insert one customer using tempid -1. Before 6cabf5fe3, the transaction
+and customer both received ID 1,000,000. Reading the customer returned
+both its document and the transaction timestamp. No concurrency, schema
+change or disk fault was required. This was a real read from a seeded
+boundary fixture. It did not require writing a million records.
+
+* Reservation rule
+
+Keep existing small automatic entity IDs. Transactions occupy the
+half-open interval [1,000,000, 2^52). Move a whole automatic entity
+reservation to the upper interval starting at 2^52 if it would otherwise
+touch the transaction interval. One contiguous reservation still serves
+all fresh identities and references in a batch. A few unused IDs may
+remain immediately below the boundary. Check overflow before addition.
+The transaction counter may reach the last number below the upper
+interval but cannot advance into it.
+
+This is a local allocation convention. External identifiers belong in
+unique attributes. Never treat local entity IDs as portable application
+identities or convert arbitrary 64-bit values to browser numbers. Use
+compact slots for compute kernels and keep the mapping on the host.
+
+Probe EAVT before using a generated range. On the native store a
+keys-only count stops at one match. Existing retractions still count
+as history. A store lacking the bounded count interface uses its ordinary
+range read. Check the pending operations separately for explicit entity
+IDs inside a reservation. An annotation of the transaction itself uses
+=:db/current-tx=. A rejected separately reserved range may leave a gap.
+The fast conditional load does not publish a refused proposal.
+
+* Upgrade and recovery
+
+A legacy counter in the middle interval is ambiguous. Reject writes
+with =:invalid-store-counter= and =:overlapping-id-space=. Avoid
+guessing which data an earlier transaction meant to own. Preserve the
+store and inspect history offline. An existing EAVT owner yields
+=:occupied-id=. Input colliding with its own allocation yields
+=:reserved-entity-id=. This change does not reconstruct already merged
+records, identify external dangling references or validate all explicit
+IDs in a fresh import. Fresh imports retain the known-new warrant.
+
+Upgrade all writers before approaching the boundary. An old allocator
+can still cross it if it resumes before the first upper reservation.
+Once the jump is persisted, an older increment-only allocator starts
+from the stored high-water mark. Rollback testing on ordinary histories
+does not establish the safety of running old writers at the boundary.
+
+* Evidence
+
+- =tests/ec/datom/id_space_test.ec= drives a two-ID reservation across
+  the boundary. Speculation leaves the original counter intact. The
+  actual transaction chooses the same IDs, preserves a reference and
+  unique lookups and reopens with the next ID. It tests exhaustion,
+  overlapping legacy counters, occupied ranges and same-turn conflicts.
+- =tests/ec/datom/replica_ids_test.ec= seeds a source and its private
+  query store just before the jump. A second peer uses ordinary low IDs.
+  One-edit pages transfer a calendar join. Each peer edits the same
+  assignment offline. Both workers withdraw the disputed row, then add
+  one busy assignment after review. Full replay agrees on visible facts.
+  Both stores reopen, exchange duplicates and have no new query work.
+- =ec run examples/datom-live/query-handoff.ec= uses a local note to
+  offset allocations. The same edit occupied IDs 17 and 18 here. A
+  single edit hash traveled with the session. The answer came first
+  from west and then from east once their query workers caught up.
+
+* Bounded allocation check
+
+The Veritas model checker ran all 60 combinations of fifteen initial
+counters and four batch widths against the durable reservation callback.
+The inputs include both sides of the lower and upper boundaries, the
+legacy overlap and signed 64-bit exhaustion. Check every returned ID is
+strictly above the previous counter, unique in its batch and outside
+the transaction interval. Refused arithmetic leaves the counter unchanged.
+The result was =:proven-bounded=. This check covers the enumerated
+reservation cases and does not prove arbitrary concurrent histories.
+
+The current seven-file local gate, including this bounded check and the
+two-replica query regression, passed in 4.44 s on runtime 9kqximix.
+The 0.61.10 to 0.61.6 rollback fixture and upgrade passed on the same
+implementation with small entity IDs. It reconciled six overlapping
+conflicts, verified 153 reads during recovery and recorded a 618.15 ms
+maximum completion gap. Foreground p99 was 105.11 ms.
+
+* Rolling and remote checks
+
+The persistent mixed-version fixture in =tests/scripts/durable/rolling.py=
+now runs =id_transition.ec= three times on one disposable directory.
+The current writer made the jump. The previous 0.61.6 package used
+its own libraries to read that row and write another. The current
+writer read both and appended a third. The observed pairs were
+
+| Writer | Entity | Transaction |
+|--------+--------+-------------|
+| 0.61.10 | 4503599627370496 | 1000000 |
+| 0.61.6 | 4503599627370497 | 1000001 |
+| 0.61.10 | 4503599627370498 | 1000002 |
+
+This test starts the old writer only after the reservation has moved.
+It does not authorize an old writer to perform the initial transition.
+The combined run also verified 24 two-copy writes, 24 foreground reads,
+six lost replies, six merged conflicts and 156 reads during recovery.
+The maximum observed gap between completions was 562.82 ms.
+
+At 6cabf5fe3, the remote gate passed 87/87 files in 67.21 s and 11/11
+runtime files in 9.54 s. It covered 77 crash points, 32 injected IO
+failures and three explicit sync faults. The two guests on one physical
+host survived separate power losses and repaired both ways in 62.41 s.
+The whole VM test ran for 138.70 s. The 1 GiB raw storage fixture loaded
+in 16.575 s, updated and checkpointed in 50 ms with 8,869 checkpoint
+bytes and verified every row in 7.734 s. No terabyte test was run.
+
+The remote run predates the additional local tests and example above.
+Outputs were 9b50pi2nbpppibw56kbxx3d3k0f55lyb-datom-live,
+c8cky9xyl3wxpjazwhanfljrid6474gh-datom-runtime and
+vsq9m3lc57hlj5i4y4f96ckshmf1x84z-vm-test-run-datom-peers.
+See [[file:15-performance.ec.org][the nine-trial comparisons]] for the measured cost of the complete
+application including the new admission checks.

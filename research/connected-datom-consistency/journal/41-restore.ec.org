@@ -1,0 +1,60 @@
+#+title: Restore the state needed by the next edit
+#+date: 2026-12-14
+
+* A correct answer can conceal a broken replica
+
+On 0a1687d40 I added one hour, changed the stored counter state to
+77 and replaced the first signed change with an empty vector. The
+audit reported the expected one hour. The next addition withdrew one
+hour and added 78. A consumer starting from zero would also have
+missed the first change. This used deliberate local mutations in an
+isolated disposable copy. It does not show that ordinary writes cause
+such damage.
+
+The audit now follows the stored slot order and validates each edit,
+its ID, parent references, rolling digest and exact signed changes.
+For each set or register the reference keeps values by contribution
+ID. A withdrawal must refer to a compatible earlier contribution even
+if another concurrent edit already retired it. Counters require unique
+events and a running total. The audit compares the reconstructed state
+with both the stored entity and the current fields used by a writer.
+The independent set-based final query comparison remains in place.
+
+The test changes the counter, set tags, register tags, signed changes,
+intermediate prefix, edit ID and final prefix independently. Each bad
+source is refused before a destination edit. Three more cases inject
+orphan keys into the ID, slot and cell indexes. Seven focused files
+passed in 15.24 s with 55940 KiB peak RSS. Lint reported zero findings.
+
+* Restoring an older copy and losing a worker between pages
+
+#+begin_src sh
+ec run examples/datom-live/restore.ec
+#+end_src
+
+West saves one logical edit and retains its expected cut outside the
+backup. West adds three hours, removes Ada and checkpoints and compacts
+after each transaction. East restores the saved edit, adds five hours
+and independently renews Ada's membership. The first two-slot page
+leaves two edits outstanding. Close East, reopen and resume. West then
+learns East's edit. East sees its own contribution again in West's
+order. The cursor moves with an empty change before a subsequent pull
+returns no events. Both replicas agree on nine hours and Ada. East
+compacts, closes and opens again with five unique edits.
+
+The final run on tmpfs took 10.18 s and peaked at 51516 KiB under
+half a CPU and a 220 MiB ceiling. The connections use separate stores
+inside one process. A clean close tests cursor persistence. Crash and
+network failures need separate exercises.
+
+* Limits
+
+The audit runs on one isolated private scope with at most 4096 edits.
+The host must authenticate the saved cut. An internally consistent
+older backup cannot prove its own freshness. Same-policy replay retains
+edit IDs. Replica enrollment and peer receipts must be handled separately.
+Repacking storage retains the full logical history. No logical garbage
+collection or sustained space bound follows from this exercise.
+
+The latest remote KVM probe reported 530740 KiB available memory and
+53776 KiB free swap. The three 1 GiB guest run remains pending.

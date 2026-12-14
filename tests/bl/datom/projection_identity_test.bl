@@ -1,5 +1,6 @@
 (ns datom.projection-identity-test
- (:require [datom :as d] [datom.change.projection :as pj] [datom.change.reconcile :as rc]
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom :as d] [datom.change.projection :as pj] [datom.change.reconcile :as rc]
            [proc.reconcile :as pr] [proc.queue :as q] [proc.queue-runtime :as qr]))
 (def SCHEMA
  [{:db/ident :scope/id :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -66,3 +67,40 @@
     (loop [n 0] (when (and (empty? @calls) (< n 1000)) (Process/sleep 5) (recur (inc n))))
     (is (= [[:pms "hotel" "booking:001"]] @calls))
     (finally (qr/stop! srv) (pr/unwatch-all! srv) (d/close! conn) (d/close! qc))))))
+
+(deftest late-worker-cannot-publish-and-unstarted-work-stays-owed
+ (let [{:keys [conn scope]} (world)
+       opts {:scope-key "hotel" :concurrency 2 :timeout-ms 100
+             :retire (fn [_ _] nil)}
+       calls (atom [])
+       key-for (fn [i] [:pms "hotel" (str "booking:00" i)])]
+   (try
+     (d/transact! conn (mapv (fn [i] {:db/id (- 0 i) :item/id (key-for i)
+                                      :item/scope scope :item/rev "r1" :item/live true}) [2 3]))
+     (doseq [bad [{:concurrency 0} {:timeout-ms -1}]]
+       (is (= :invalid-projection-limits
+              (try (rc/drain! conn P scope (merge opts bad)) nil
+                   (catch e (:kind (ex-data e)))))))
+     (let [result (rc/drain! conn P scope
+                    (assoc opts :apply
+                      (fn [row _]
+                        (swap! calls conj (:src-key row))
+                        (when (= (key-for 1) (:src-key row)) (ec.system.process/sleep 500))
+                        {:target "old"})))]
+       (is (= 2 (count @calls)))
+       (is (= 1 (:applied result)))
+       (is (= 1 (:failed result)))
+       (is (= 1 (:deferred result)))
+       (is (= 2 (:owed-left result)))
+       (is (= :pending (:proj/state (pj/record P (d/db conn) "hotel" (key-for 1)))))
+       (is (= "old" (:proj/target (pj/record P (d/db conn) "hotel" (key-for 2))))))
+     (let [result (rc/drain! conn P scope (assoc opts :timeout-ms 3000 :apply (fn [_ _] {:target "fresh"})))]
+       (is (= 2 (:applied result)))
+       (is (zero? (:owed-left result))))
+     (ec.system.process/sleep 550)
+     (is (= "fresh" (:proj/target (pj/record P (d/db conn) "hotel" (key-for 1)))))
+     (finally (d/close! conn)))))
+
+(let [r (run-ns-report 'datom.projection-identity-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

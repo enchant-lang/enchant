@@ -1,0 +1,84 @@
+#+title: Retain every edit and replace historical cell versions
+#+date: 2026-12-14
+
+* Which history can be left behind?
+
+A delayed counter increment needs the original receipt to distinguish
+a duplicate. An observed remove needs evidence of the original add.
+An incremental view needs the signed changes after its saved cursor.
+None of these needs a separate local transaction for each version of
+the counter. A historical Datom reader using an old basis does need
+those transactions. Keep its original store.
+
+The live probe made four additions and counted seven historical
+:sync/state datoms. Four assertions and three withdrawals reduce to
+one assertion on a fresh replica. The replicated stream still contains
+all four additions, their original positions, prefixes and changes.
+
+* How to make a private replacement
+
+Use a synced immutable source, a separately authenticated expected
+head and an unpublished empty destination with matching schema. The
+new audit/compact-copy! reads IDs for slots and cells together. It
+hydrates batches of 16 entities, selects the replicated fields and
+constructs a single transaction with local temporary IDs. A transducer
+feeds selected rows straight into the row and byte budget check.
+This avoids building a second projected collection. No speed gain
+has been established for the transducer itself.
+
+The limit is 4096 rows including the head and 1 MiB summed over
+term-encoded rows. These are admission limits. Audit reads, indexes
+and the WAL require additional memory and disk. The independent
+[[file:41-restore.ec.org][audit]] runs before committing and on the synced result. Only the
+basis check and transaction need the destination writer turn.
+An intervening destination write invalidates the copy. The same cut
+can be verified again after a lost reply. Another order or an existing
+repair cursor requires a different destination.
+
+Keep writes on the current deployment during copying. Enroll the
+replacement under a fresh identity only after catching up through
+repair and checking session coverage. Old cross-order receipt proofs
+must be reacquired. No routing, membership or automatic retirement
+decision follows from this function. Never delete the only rollback
+copy or promise the old transaction history on the replacement.
+
+* Measurements
+
+#+begin_src sh
+ec run examples/datom-live/compact-copy.ec
+DATOM_ROTATIONS=1 ec run examples/datom-live/compact-copy.ec
+#+end_src
+
+Each round reopens the last replacement, adds 16 hours as separate
+transactions and copies to a fresh store. Both sides rebuild their
+paged range snapshots before measuring pack plus directory bytes.
+Copy time includes both audits and sync. Physical compaction and
+comparison of the complete signed feeds are outside that timer.
+
+| Edits | Historical state datoms before | After | Original bytes | Replacement bytes | Copy µs |
+|-------+--------------------------------+-------+----------------+-------------------+---------|
+| 16 | 31 | 1 | 145740 | 111164 | 237977 |
+| 32 | 33 | 1 | 234224 | 197404 | 393351 |
+| 48 | 33 | 1 | 320416 | 283596 | 570279 |
+| 64 | 33 | 1 | 406656 | 369788 | 761200 |
+
+Half a CPU on work, tmpfs, 220 MiB cap, native 0.61.10 with checkout
+libraries. One four-round run took 7.09 s at 56324 KiB peak RSS.
+An offline edit prepared after the very first contribution survived
+all four replacements. Delivering it twice changed 64 to 67 once.
+The first replacement saved 23.7 percent. The remaining size grows
+with retained edits. This experiment does not bound the logical log.
+
+* Regression coverage
+
+The focused test advances a grouped join from a pre-copy cursor,
+retries a lost sync reply after reopening, admits an offline causal
+insert concurrent with a remove and checks exact duplicate delivery.
+Negative controls cover a different cut, a destination writer winning
+during audit and six large values exceeding the input budget. The
+oversized copy leaves the destination basis unchanged.
+
+Ten focused test files passed in 22.15 s at 74724 KiB peak RSS.
+Lint reported zero findings in the four changed Enchant files.
+The builder reported 559716 KiB available memory and 120 KiB free
+swap. Three 1 GiB guests remain deferred.

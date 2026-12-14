@@ -39,6 +39,11 @@
   (-sync [store] "Persist all accepted writes to stable storage or raise."))
 
 (defn durable? [store] (satisfies? Durable (capability-target store)))
+(defprotocol SyncedPrefix
+  "Optional positive evidence for an already captured view. Every
+   published write through the observed store state must be durable."
+  (-synced? [store]))
+
 (defprotocol WriteAdmission
  "Observe a substrate's current write admission. This never grants it;
   durable stores enforce their actual native owner on every mutation."
@@ -148,6 +153,44 @@
      bare file, say) must say so loudly rather than silently degrading —
      a torn index is a corrupt database, not a slow one."))
 
+(defprotocol PointBatch
+  "Optional bounded point reads on one store snapshot. Return one value
+   per key in request order, including nil for each absent key. A nil
+   result declines the entire batch so callers can use scalar reads."
+  (-get-many [store ks]))
+
+(defprotocol CounterBatch
+  "Optional direct store capability. Compare a counter, advance it and
+   sync the entire batch atomically. Never bypass a wrapper to get here."
+  (-commit-with-counter [store ops key expected next-value]))
+
+(defn counter-batch? [store] (satisfies? CounterBatch store))
+
+(defn commit-with-counter! [store ops [key expected next-value]]
+  (native-mutation-admit! store)
+  (require-write-admission! store)
+  (-commit-with-counter store ops key expected next-value))
+
+(defprotocol IndexedBatch
+  "Optional ordinary commit, with the same durability as -commit.
+   Pass the adapter's slot encoder to build once and commit its result."
+  (-commit-indexes [store build]))
+
+(defn commit-indexes! [store build]
+  (native-mutation-admit! store)
+  (require-write-admission! store)
+  (-commit-indexes store build))
+
+(defprotocol IndexedCounterBatch
+  "The adapter passes its slot encoder to build exactly once. The result
+   includes covering indexes and checked side operations in commit order."
+  (-commit-indexed [store build counter]))
+
+(defn commit-indexed! [store build counter]
+  (native-mutation-admit! store)
+  (require-write-admission! store)
+  (-commit-indexed store build counter))
+
 (defn checked-op
  "Validate one ordered batch operation without publishing anything. Reject
   unknown kinds and missing/extra fields; never interpret unknown input as a
@@ -193,8 +236,8 @@
    fast path; only a serializing substrate (a serializing backend like fjall) benefits from an
    override."
   [store lo hi]
-  ; kernel fold, not `mapv`: core map/vec consult `core/reduced?` per element.
-  (BeamLisp.Ns.Rt/k-reduce (fn [acc entry] (conj acc (get entry 1))) [] (-range store lo hi)))
+  ;; Native mapv allocates one output vector for the whole range.
+  (mapv (fn [entry] (get entry 1)) (-range store lo hi)))
 
 (defn scan-datoms
   "Read a datom range as datoms, using the substrate's fast path when it

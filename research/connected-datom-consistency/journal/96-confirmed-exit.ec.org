@@ -1,0 +1,46 @@
+#+title: Following a gateway after a confirmed process exit
+#+date: 2026-12-14
+
+* What the reader knows
+
+In [[file:94-prepared-handoff.ec.org][the earlier drill]], every interrupted request cleared the
+view. The existing count-reader already permits same-poll fallback
+after a confirmed outage. Keep that contract. In the local Unix
+example, the supervisor reaps East with SIGKILL after it has accepted
+a read. Only then does it publish the exit in the private directory
+for this run. No process name or PID lookup and no marker reuse.
+
+The reader treats a closed socket during this request as offline
+only with this independent confirmation within 100 ms. Unknown
+failures still clear. A decoded clear, denial or malformed frame
+never takes this path. The supervisor gives West no authority.
+West still needs repair coverage, failed probes, majority ownership
+and fresh release checks. The previous deadline continues to apply
+while waiting. There is no grace period for expired grants.
+
+* Positive and negative controls
+
+#+begin_src sh
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 DATOM_GATEWAY_UNCONFIRMED=1 ec run examples/datom-live/gateways.ec
+ec test tests/ec/datom/disclosure_test.ec
+#+end_src
+
+The disclosure test passed, including the two-endpoint decision
+table. Both SIGKILL variants are now in datom-live without Chromium.
+The browser checks below ran separately on work, one at a time
+with half a CPU, 760 MiB maximum and swap disabled.
+
+| Exit evidence | Reader gap ms | Polls | Interim clears | Peak MiB |
+|---------------+---------------+-------+----------------+----------|
+| Confirmed     |           260 |     4 |              0 |    449.3 |
+| Withheld      |           265 |     5 |              1 |    478.5 |
+
+Immediately before West's first replacement the IndexedDB worker
+returned the original position, counts and deadline in the confirmed
+case and unavailable in the control. Both rejected delayed East
+output and preserved withdrawal through a worker restart. Reopened
+East refused the stale grant. This measures continuity for one client
+within the grant lifetime. It establishes no speed advantage and no
+failure detector for a remote host. A remote reader still needs an
+independent trusted signal or must clear an ambiguous reply.

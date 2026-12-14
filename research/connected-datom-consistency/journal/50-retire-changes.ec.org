@@ -1,0 +1,85 @@
+#+title: Retire the materialized changes, keep the edits that explain them
+#+date: 2026-12-14
+
+* Which acknowledgement matters?
+
+A replica receiving edit 10 establishes nothing about a view that has
+applied only nine changes. A durable consumer cursor at slot 9 means
+the consumer already incorporated the first nine changes. The oldest
+such cursor is the last slot whose change payload can be retired without
+forcing any of those consumers to replay. Positions from a different
+order of the same edits require their own prefix checks.
+
+The optional last argument of =audit/rebuild-page!= is a nonempty vector
+of durable consumer cuts. The caller supplies a trusted complete inventory
+and keeps it fixed during the private rebuild. Include a genesis cursor
+for any protected view that has yet to consume a change. A transducer
+checks each ordinal and prefix against the source and takes their minimum
+without an intermediate vector. It continues checking after a zero so
+a fork in a later entry still fails. No isolated speedup was measured.
+
+Use [[file:49-paged-rebuild.ec.org][the same paged rebuild]] with a fresh replacement. Before each page
+check the existing window against the requested boundary. Through the
+minimum, store a 32-byte SHA-256 digest of the version tag, slot prefix
+and recomputed signed changes. Later slots retain the vector as usual.
+A private audit recomputes either form and rejects a digest after full
+changes have begun. A full compact copy preserves the window. A paged
+rebuild without a cursor list verifies the receipts and restores all
+vectors. Neither mode mutates the original.
+
+* Readers before and after the boundary
+
+=attributes/oldest-cursor= uses binary search on a validated local
+snapshot. It reports the earliest possible resume position. It cannot
+advance a view. The view must actually have the corresponding state.
+A request starting earlier fails with =:resnapshot-required= before
+publishing any change. Repair still transfers original immutable edits.
+An empty replica receiving them in source order reconstructs the signed
+changes, so a late view can start there. Existing independent replicas
+can keep their own order and check their own cursors.
+
+Each slot lookup bypasses the basis-wide entity cache so that a pinned
+source can serve many pages without caching the full stream. Snapshot
+and prefix checks hydrate edit evidence in batches of 16, validating ID,
+policy, scope and local ordinal. A missing item in the second batch must
+reject the entire request. Duplicate IDs remain safe.
+
+* Experiment
+
+Run =ec run examples/datom-live/retention.ec=. Two grouped queries
+acknowledge slots four and three. The replacement keeps full changes
+four and five. Both saved queries reach three busy tasks and zero free
+ones. A new view is refused, then reaches the same result by repair.
+Term-encoded change fields fell from 1036 to 612 bytes, about 41 percent.
+This measures those five fields only. Each digest took 38 encoded bytes.
+The database also contains edits, indexes, transaction history and WAL.
+
+The tests cover reopening after checkpoint, declining a changed retention
+policy, swapping two digests, recovering the full log, and a delayed
+counter contribution, set removal and concurrent register edit arriving
+twice. The audit agrees before and after delayed delivery. A model of the
+cursor search checked all 2145 windows for lengths zero through 64 and
+six pivots at the 100 million slot ceiling with at most 27 probes. These
+last checks use synthetic lookups and say nothing about physical scale.
+
+Twenty-four focused files passed in 64.65 s of reported test time,
+87604 KiB peak RSS. The example took 1.35 s. Offline restore and the
+paged SIGKILL drill passed in 3.04 s. Lint reported zero findings in
+five files. Local work used native 4p2a89ks, tmpfs, a 50% CPU quota,
+220 MiB memory and no swap for each job.
+
+* What still grows
+
+A trusted host must decide which consumers require uninterrupted replay.
+The store checks the named prefixes. It cannot discover silent consumers
+or prove their owners persisted the state. Omitted consumers may need
+replay. A digest alone conveys no authority. Keep the source until the
+replacement, reader evidence and rollback are qualified.
+
+Edits, duplicate detection records, causal parents and per-slot receipts
+still grow. Retaining these preserves offline behavior. No constant-space
+or automatic garbage collection claim follows. Older software expecting
+full vectors can refuse a retired prefix. Keep the option off through
+mixed deployments unless every reader supports recovery. The remote KVM
+probe succeeded but found only 236820 KiB available and 12 KiB free swap.
+The three-guest qualification was deferred.

@@ -1,0 +1,72 @@
+#+title: Continuous authorized reads through a query worker replacement
+#+date: 2026-12-14
+
+* Keep the public sequence with the grant
+
+In [[file:64-dispatch-recovery.ec.org][the restart exercise]] the grant ledger and the query worker died
+together. In this experiment a trusted gateway keeps the ledger, task
+sample and public channel. Private workers independently materialize
+the same projected facts. Only the gateway can emit a dashboard frame.
+
+#+begin_src sh
+DATOM_DISPATCH_ROLLING=1 ec run examples/datom-live/dispatch.ec
+#+end_src
+
+Python 3 supervises Enchant processes on Unix. The synthetic workload
+exchanges bounded repair pages and immutable answers as files in one
+private temporary directory. Readiness markers follow completed writes.
+The supervisor only watches markers and process status. The fixture
+assumes trusted processes on the same machine.
+
+* A worker output position cannot identify the inputs
+
+[[file:../../../packages/datom/src/change/dbsp/grouped.ec][candidate!]] tags a committed grouped answer with the query identity.
+Use [[file:../../../tests/ec/datom/grouped_test.ec][at-cut?]] against a known source head to check query, exact prefix,
+input height, requested groups and nonnegative integer counts. Matching
+metadata establishes coverage on a trusted worker. The disclosure path
+independently recomputes totals and checks grants, dependencies, local
+links and expiry. A correct-looking answer never grants access.
+
+On a miss the gateway advances its own local view by one bounded page.
+It must reach the same cut. If the backlog exceeds the page, the
+channel withholds the result. For this exercise every new input is
+covered, including while the new process starts. The local materializer
+consumes four input batches in four updates. The replacement consumes
+the same four batches in two updates.
+
+* Failure schedule
+
+1. Serve a locally verified answer while the first worker starts.
+2. Use that worker's answer, then kill the worker with SIGKILL.
+3. Swap the two owners. Counts stay equal. Verify local fallback for
+   both the dead worker's old answer and a replacement one cut behind.
+4. Add a third assignment and invalidate Ada's morning calendar.
+   One provider read moves two tasks from free to busy.
+5. Load the replacement's caught-up answer, verify three busy tasks
+   and one continuous public sequence, then revoke access before
+   delivering another queued result. Require a clear frame.
+
+The bounded model enumerates 48 combinations of query, height, prefix
+and group map. A broken height-only check admits the explicit fork
+witness. Worker output position may differ at the same input cut.
+
+* Measurements and limits
+
+| Run | Authorized frames | Largest gap (ms) | Provider calls | Wall time (s) |
+|-----+-------------------+------------------+----------------+---------------|
+| With calendar update, first | 22 | 438 | 5 | 5.67 |
+| With calendar update, repeat | 26 | 430 | 5 | 6.67 |
+
+Every requested snapshot was correct and consecutive until explicit
+revocation. Each wait loop sleeps 20 ms after a response. Gaps include
+setup between requests after the first timer starts. The 30 s guard
+detects stalls. These are local observations under a half-CPU quota,
+300 MiB limit and no swap on tmpfs. They do not bound service latency.
+The original offline and restart examples passed in 2.25 and 5.71 s.
+
+The gateway remains a failure domain. Its own restart still interrupts
+reads. A host outage, a stalled live worker, a backlog beyond the
+fallback page and a real provider outage need separate qualification.
+
+Eight focused regression files passed in 20.70 s. Lint passed on all
+three changed Enchant files. Python parsed the supervisor.

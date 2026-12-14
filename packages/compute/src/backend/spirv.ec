@@ -472,9 +472,11 @@
 (defn emit-atomic-group-sum-kernel
   "Emit an executable SPIR-V 1.3 `OpAtomicIAdd` GPU DBSP incremental group-sum
    shader (Binding 0 = delta_groups u32[], Binding 1 = delta_amounts i32[],
-   Binding 2 = persistent VRAM group_totals i32[])."
+   Binding 2 = persistent VRAM group_totals i32[]). With lookup enabled, binding 3
+   maps dense join keys to output groups before the atomic add."
   ([] (emit-atomic-group-sum-kernel 64))
-  ([local-x]
+  ([local-x] (emit-atomic-group-sum-kernel local-x false))
+  ([local-x lookup?]
    (let [op1 (fn [opcode args]
                (into [(+ (* (+ 1 (count args)) 65536) opcode)] args))
          id-void 1 id-fn-t 2 id-u32 3 id-i32 4 id-v3u 5
@@ -486,7 +488,8 @@
          id-main 22 id-entry 23
          id-p-gidx 24 id-gidx 25 id-p-grp 26 id-grp 27 id-p-amt 28 id-amt 29
          id-p-tot 30 id-old 31
-         bound 32
+         id-lookup 32 id-p-slot 33 id-slot 34
+         bound (if lookup? 35 32)
          header [SPIRV_MAGIC SPIRV_VERSION_1_3 0x00454300 bound 0]
          words
          (vec
@@ -501,6 +504,7 @@
              (op1 71 [id-grp-var 34 0]) (op1 71 [id-grp-var 33 0])
              (op1 71 [id-amt-var 34 0]) (op1 71 [id-amt-var 33 1])
              (op1 71 [id-tot-var 34 0]) (op1 71 [id-tot-var 33 2])
+             (if lookup? (concat (op1 71 [id-lookup 34 0]) (op1 71 [id-lookup 33 3])) [])
              (op1 19 [id-void]) (op1 33 [id-fn-t id-void])
              (op1 21 [id-u32 32 0]) (op1 21 [id-i32 32 1])
              (op1 23 [id-v3u id-u32 3])
@@ -514,12 +518,16 @@
              (op1 59 [id-psb-u32-st id-grp-var 12])
              (op1 59 [id-psb-i32-st id-amt-var 12])
              (op1 59 [id-psb-i32-st id-tot-var 12])
+             (if lookup? (op1 59 [id-psb-u32-st id-lookup 12]) [])
              (op1 54 [id-void id-main 0 id-fn-t])
              (op1 248 [id-entry])
              (op1 65 [id-pin-u32 id-p-gidx id-gid-var id-c0]) (op1 61 [id-u32 id-gidx id-p-gidx])
              (op1 65 [id-psb-u32 id-p-grp  id-grp-var id-c0 id-gidx]) (op1 61 [id-u32 id-grp id-p-grp])
              (op1 65 [id-psb-i32 id-p-amt  id-amt-var id-c0 id-gidx]) (op1 61 [id-i32 id-amt id-p-amt])
-             (op1 65 [id-psb-i32 id-p-tot  id-tot-var id-c0 id-grp])
+             (if lookup?
+               (concat (op1 65 [id-psb-u32 id-p-slot id-lookup id-c0 id-grp])
+                       (op1 61 [id-u32 id-slot id-p-slot])) [])
+             (op1 65 [id-psb-i32 id-p-tot id-tot-var id-c0 (if lookup? id-slot id-grp)])
              (op1 234 [id-i32 id-old id-p-tot id-c1 id-c0 id-amt])
              (op1 253 []) (op1 56 [])))
          bytes (words->le-bytes words)]

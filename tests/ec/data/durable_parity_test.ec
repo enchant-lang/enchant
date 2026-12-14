@@ -1,5 +1,5 @@
 (ns ec.data.durable-parity-test
-  (:require [ec.data.durable :as d] [ec.data.store :as old]))
+  (:require [ec.data.durable :as d] [ec.data.store :as old] [ec.data.store.format :as wal]))
 
 (defn- tmp [] (str (ec.sys/tmp-dir) "/parity-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 
@@ -92,6 +92,44 @@
     (assert (= "23" (d/get r "latest")))
     (assert (= 25 (:keys (d/stats r))))
     (d/close r))
+  (ec.io.files/rm-rf dir))
+
+;; WAL chunk boundaries must be invisible. Compare every encoded byte to a
+;; flat, independent reference including zero-length values and deletions.
+(doseq [n [0 1 127 128 129 255 256 257 513]]
+  (let [ops (mapv (fn [i]
+                    (let [k (case (mod i 4)
+                              0 (ec.data.bytes/pack [:u8 255 :i64 i])
+                              1 (str "鍵-" i)
+                              (str "key-" i))]
+                      (if (zero? (mod i 3)) [:delete k nil]
+                        [:put k (case (mod i 4)
+                                  0 (ec.data.bytes/pack [:i64 (- i)])
+                                  1 (str "é" i)
+                                  2 ""
+                                  (str "value-" i))]))) (range n))
+        ref (ec.data.bytes/concat
+              (into [(ec.data.bytes/pack [:u32 n])]
+                (mapv (fn [[tag k v]]
+                        (ec.data.bytes/pack [:u8 (if (= :put tag) 1 2)
+                                             :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size (or v ""))
+                                             :bytes k :bytes (or v "")])) ops)))]
+    (assert (zero? (ec.data.bytes/compare ref (d/edit-payload (mapv d/op-form ops)))))
+    (assert (zero? (ec.data.bytes/compare ref (wal/batch-payload ops))))))
+
+;; The same key crosses the 4096-edit insertion window. A reader of the
+;; old format must see the final values in the original operation order.
+(let [dir (tmp) h (d/open dir)
+      ops (into (vec (repeat 4094 [:put "a" "old"]))
+                [(tuple :put "b" "old") [:put "c" "old"]
+                 (tuple :del "a") [:delete "b"] [:put "c" ""] [:put "a" ":ec.data.durable/tombstone"]])
+      expected [["a" ":ec.data.durable/tombstone"] ["c" ""]]]
+  (assert (= (count ops) (d/commit! h ops true)))
+  (assert (= expected (d/range h nil nil)))
+  (d/close h)
+  (let [reader (old/open dir)]
+    (assert (= expected (mapv vec (old/range reader nil nil))))
+    (old/close reader))
   (ec.io.files/rm-rf dir))
 
 ;; The cursor outside the interval is intentionally engine-specific.

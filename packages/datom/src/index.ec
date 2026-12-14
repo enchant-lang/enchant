@@ -137,12 +137,13 @@
    Trailing position matters: `op` must not disturb the sort within a
    transaction, only separate two otherwise-identical keys."
   [index d]
-  (cond
-    (= index :eavt) [(-e d) (-a d) (-v d) (-tx d) (-op d)]
-    (= index :aevt) [(-a d) (-e d) (-v d) (-tx d) (-op d)]
-    (= index :avet) [(-a d) (-v d) (-e d) (-tx d) (-op d)]
-    (= index :vaet) [(-v d) (-a d) (-e d) (-tx d) (-op d)]
-    :else (throw (ex-info (str "unknown index: " index) {:index index}))))
+  (let [[e a v tx op] d]
+    (case index
+      :eavt [e a v tx op]
+      :aevt [a e v tx op]
+      :avet [a v e tx op]
+      :vaet [v a e tx op]
+      (throw (ex-info (str "unknown index: " index) {:index index})))))
 
 (defn- index-tag
   [index]
@@ -153,33 +154,17 @@
     (= index :vaet) IDX-VAET
     :else (throw (ex-info (str "unknown index: " index) {:index index}))))
 
+(def ^:private index-prefixes
+  {:eavt (idx-byte IDX-EAVT) :aevt (idx-byte IDX-AEVT)
+   :avet (idx-byte IDX-AVET) :vaet (idx-byte IDX-VAET)})
+
+(defn- encoded-key [index fields]
+  (ec.data.bytes/from-iolist [(get index-prefixes index) (index-components index fields)]))
+
 (defn key-for
   "The full store key for `d` in `index`."
   [index d]
-  ; `iolist_to_binary` over a plain list, not `cons` onto a vector.
-  ;
-  ; `cons` of a byte onto a VECTOR produces a lazy seq, so every key
-  ; built one — and a key is built 2-4 times per datom, for every datom
-  ; in every transaction. Measured at 800 datoms: 522ms in key
-  ; construction against 25ms for the value encoding it wraps, and
-  ; superlinear at ~3.3x per doubling.
-  ;
-  ; The BEAM flattens an iolist natively, so the intermediate list never
-  ; needs to be a beam-lisp collection at all.
-  ;; `iolist_to_binary` over a plain list, not `cons` onto a vector: cons-onto-
-  ;; vector makes a lazy seq, and a key is built 2-4x per datom per transaction
-  ;; — 522ms for 800 datoms' keys, superlinear. The BEAM flattens an iolist
-  ;; natively.
-  ;;
-  ;; NB: a native per-key path was TRIED and REVERTED — crossing the BEAM↔Rust
-  ;; boundary once PER KEY (44k crossings for the compiler's 11k datoms) plus a
-  ;; classify tuple per component cost MORE than it saved (15.7s vs 6.4s). The
-  ;; native keycodec is byte-identical and stays (keycodec.rs + its tests) for
-  ;; the BATCHED fan-out path, which crosses once per TRANSACTION. See FUP.
-  (ec.data.bytes/from-iolist
-    (to-list [(idx-byte (index-tag index))
-              (ec.data.bytes/from-iolist
-                (to-list (mapv datom.codec/encode-value (index-components index d))))])))
+  (encoded-key index (mapv datom.codec/encode-value d)))
 
 (defn key-prefix
   "A partial key: the index tag followed by `components`.
@@ -211,6 +196,16 @@
   ; without them.
   [:eavt :aevt])
 
+(defn sole-owner
+  "Refuse ambiguous legacy identities. Keep the value out of diagnostics."
+  [a owners]
+  (reduce (fn [prior e]
+            (when (and (some? prior) (not= prior e))
+              (throw (ex-info "Multiple owners of a unique value"
+                              {:kind :ambiguous-identity :attr a})))
+            e)
+          nil owners))
+
 (defn indexes-for
   "Which indexes maintain `attr`.
 
@@ -238,7 +233,8 @@
    datoms commit as ONE atomic batch. A datom present in EAVT but missing
    from AEVT is a corrupt database, not a slow one."
   [schema d]
-  (mapv (fn [index] [:put (key-for index d) d]) (indexes-for schema (-a d))))
+  (let [fields (mapv datom.codec/encode-value d)]
+    (mapv (fn [index] [:put (encoded-key index fields) d]) (indexes-for schema (-a d)))))
 
 (defn delete-ops
   "Store operations that PHYSICALLY REMOVE `d` from every index maintaining its
@@ -247,7 +243,39 @@
    deleting the keys makes the datom unrecoverable, from EAVT/AEVT and from AVET/
    VAET alike. Used only by `datom.conn/excise!`; ordinary writes never delete."
   [schema d]
-  (mapv (fn [index] [:delete (key-for index d)]) (indexes-for schema (-a d))))
+  (let [fields (mapv datom.codec/encode-value d)]
+    (mapv (fn [index] [:delete (encoded-key index fields)]) (indexes-for schema (-a d)))))
+
+(defn index-ops
+  "Build all covering keys in order. Encode each value once for all its indexes."
+  [schema datoms encode]
+  ;; EAVT and AEVT are always first. Emit both directly and only walk
+  ;; the remaining indexes for indexed attributes and references.
+  ;; Prepend to a list so a shared accumulator never copies every prior
+  ;; operation. Reverse once to preserve the published index order.
+  ;; The attribute bytes repeat across entities. A batch normally has one
+  ;; transaction and adjacent facts often share an entity. Keep only those
+  ;; two previous encodings so memory does not grow with distinct IDs.
+  (let [yes (datom.codec/encode-value true) no (datom.codec/encode-value false)
+        eavt (get index-prefixes :eavt) aevt (get index-prefixes :aevt)
+        [backwards]
+        (reduce (fn [[out by-attr last-e eb last-t tb] d]
+                  (let [[e a value t op] d cached (get by-attr a)
+                        spec (or cached [(indexes-for schema a) (datom.codec/encode-value a)])
+                        e-bytes (if (and eb (identical? e last-e)) eb (datom.codec/encode-value e))
+                        t-bytes (if (and tb (identical? t last-t)) tb (datom.codec/encode-value t))
+                        ab (second spec) vb (datom.codec/encode-value value)
+                        ob (cond (= true op) yes (= false op) no :else (datom.codec/encode-value op))
+                        slot (encode d)
+                        out (conj out [:put (ec.data.bytes/from-iolist [eavt e-bytes ab vb t-bytes ob]) slot]
+                                      [:put (ec.data.bytes/from-iolist [aevt ab e-bytes vb t-bytes ob]) slot])]
+                    [(if (= 2 (count (first spec))) out
+                       (reduce (fn [ops index]
+                                 (conj ops [:put (encoded-key index [e-bytes ab vb t-bytes ob]) slot]))
+                               out (drop 2 (first spec))))
+                     (if cached by-attr (assoc by-attr a spec)) e e-bytes t t-bytes]))
+                ['() {} nil nil nil nil] datoms)]
+    (vec (reverse backwards))))
 
 (defn write-datoms
   "Commit `datoms` to `store`, writing every index they belong in,
@@ -261,45 +289,38 @@
    leaves a window in which the data is durable and the mark is not, and the
    mark is the thing a cache trusts."
   ([store schema datoms] (write-datoms store schema datoms []))
-  ([store schema datoms extra-ops]
-  (let [admission (format/check! store) datoms (vec datoms) extra-ops (format/checked-extra-ops extra-ops)]
-  ; A `reduce` with `conj`, not `into` over a `mapcat`.
-  ;
-  ; `mapcat` builds a lazy seq per datom and `into` copies the
-  ; accumulator each time it consumes one, so the batch cost grew
-  ; superlinearly: 67ms, 176ms, 510ms for 200, 400 and 800 datoms, while
-  ; the `key-for` work it wraps stayed LINEAR at 15ms, 34ms, 65ms. Nearly
-  ; all of it was accumulation rather than encoding.
-  ;
-  ; `indexes-for` is hoisted per ATTRIBUTE rather than per datom: a
-  ; transaction usually touches a handful of attributes across hundreds
-  ; of datoms, so the schema lookup was repeated once per datom for no
-  ; new information.
-  (let [ops (get (reduce
-                       (fn [acc d]
-                         (let [a (-a d)
-                               cached (get (get acc 1) a)
-                               indexes (if (some? cached) cached (indexes-for schema a))]
-                           [(reduce (fn [ops index] (conj ops [:put (key-for index d) d]))
-                                    (get acc 0)
-                                    indexes)
-                            (if (some? cached) (get acc 1) (assoc (get acc 1) a indexes))]))
-                       [[] {}]
-                       datoms)
-                     0)]
-    (let [ops (if (= :empty admission) (conj ops [:put format/KEY format/CURRENT]) ops)
-          ops (if (empty? extra-ops) ops (into ops extra-ops))
-          measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
-                         (seq (Process/get :datom_rank_maintenance)))
-          started (when measured? (ec.core.time/monotonic-time :microsecond))
-          result (datom.store/-commit store ops)]
-      ;; Commit-inclusive telemetry stays process-local here; publication runs
-      ;; after returning from the source writer. Guard overlays never count.
-      (when measured?
-        (Process/put :datom_rank_commit_us
-          (+ (Process/get :datom_rank_commit_us 0)
-             (- (ec.core.time/monotonic-time :microsecond) started))))
-      result)))))
+  ([store schema datoms extra-ops] (write-datoms store schema datoms extra-ops nil))
+  ([store schema datoms extra-ops counter]
+   (let [admission (format/check! store)
+         datoms (vec datoms)
+         _ (when counter (format/check-side-key! (first counter) true))
+         ;; Only the adapter chooses the value representation. The
+         ;; transaction owns key admission, format metadata and ordering.
+         build (fn [encode]
+                 (let [extra (format/checked-extra-ops extra-ops encode)
+                       slot (or encode identity)
+                       indexes (index-ops schema datoms slot)]
+                   (into (if (= :empty admission)
+                           (conj indexes [:put format/KEY (slot format/CURRENT)])
+                           indexes)
+                         extra)))
+         indexed? (if counter (satisfies? datom.store/IndexedCounterBatch store)
+                             (satisfies? datom.store/IndexedBatch store))
+         ops (when-not indexed? (build nil))
+         measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
+                        (seq (Process/get :datom_rank_maintenance)))
+         started (when measured? (ec.core.time/monotonic-time :microsecond))
+         result (cond
+                  (and indexed? counter) (datom.store/commit-indexed! store build counter)
+                  indexed? (datom.store/commit-indexes! store build)
+                  counter (datom.store/commit-with-counter! store ops counter)
+                  :else (datom.store/-commit store ops))]
+     ;; Include all work performed inside the selected store commit.
+     (when measured?
+       (Process/put :datom_rank_commit_us
+         (+ (Process/get :datom_rank_commit_us 0)
+            (- (ec.core.time/monotonic-time :microsecond) started))))
+     result)))
 
 ;; ── reading ──────────────────────────────────────────────────────────
 

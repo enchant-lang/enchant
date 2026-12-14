@@ -1,0 +1,87 @@
+#+title: Who can still read while a peer is being replaced?
+#+date: 2026-12-14
+
+* What the original measurement left open
+
+[[file:13-six-milestones.ec.org][Milestone three]] asks for 100 replacements during 10,000 operations.
+The foreground loop in the [[file:15-performance.ec.org][earlier rehearsal]] pauses to introduce a
+conflict, compare all three stores and resolve it. Its response gap includes
+time when the driver issued no requests. A probe restricted to restart
+also misses the interval in which readers can see two values.
+
+* Measure service separately
+
+An independent reader starts measuring at the first two-copy confirmation.
+It polls a known survivor 20 ms after each response. The driver drains an
+in-flight sample before changing its target and killing the outgoing peer.
+The reader keeps going during replay, conflicting writes and reconciliation.
+Each read requires the latest confirmed edit known when the request began.
+It must return that numbered value or a newer issued one. The only allowed
+second value is the concurrent edit from the same round. A successful
+read can expose uncertainty without making up a winner.
+
+Include the start and end of the observation interval in the maximum gap.
+Fail on any exception, invalid answer, or gap or request reaching 30 s.
+Keep the original foreground gap and report phase-specific latency too.
+After the last merge, kill and reopen each store. Supply every expected
+edit hash in sorted groups of up to 32 to =peer/snapshot!=. This checks
+the stored edit against its content hash and key on the same basis as
+the final resolved value. Checking only the last value could miss lost
+history needed by a returning client.
+
+* Reproduce
+
+Run =ec run examples/datom-live/rolling.ec= for the small directory and
+request recovery example. The process fault test is separate. Set
+=DATOM_ROLLING= to =extended= and run =python3 tests/scripts/durable/rolling.py=
+from the checkout root with =ENCHANT_NATIVE_BIN= and =ROLLING_PREVIOUS_BIN=
+pointing to the two installed native executables. The previous package
+supplies its own libraries. Omitting the previous binary skips rollback.
+Use a disposable temporary directory. The test kills its own child processes.
+
+* Result on work
+
+Checkout 058db225d with this test change. Both native builds were
+0.61.10. The previous Nix store prefix was c2q31yrjivl049x8vya7licfjmx4za60
+and the current one was laq6a226h2w86cxb3017lvjl5n00lk0c with checkout
+libraries. Three processes used local Unix sockets and tmpfs. The group
+had 370 MiB, swap disabled, nice 18 and a 30 minute limit. After round
+60 I raised the quota from 40% to 70% of one CPU to fit that limit.
+Elapsed time was 1508.68 s. The group peak sampled at reader shutdown
+was 236.3 MiB. The per-process high water mark was 63100 KiB.
+
+All 100 lost replies were retried with the same identity. Every round
+observed overlapping write intervals, rejected stale reads, preserved
+both values and explicitly resolved them. All 1,000 two-copy writes
+and 9,000 foreground reads passed. The 100 additional concurrent edits
+and 100 merges brought the total to 1,200 distinct hashes verified on
+each reopened store. No eligible request failed. The separate recovery
+probe completed 24,016 reads with a maximum of 179.07 ms.
+
+| Request | Count | Median ms | p99 ms | Max ms |
+|---------+-------+-----------+--------+--------|
+| Foreground read | 9000 | 0.86 | 1061.81 | 2738.02 |
+| Lost reply write | 100 | 72.73 | 199.91 | 209.77 |
+| Peer offline write | 800 | 39.95 | 148.54 | 198.84 |
+| Catch-up write | 100 | 60.93 | 280.58 | 330.69 |
+| Independent reader | 33655 | unrecorded | 720.52 | 2527.83 |
+
+The reader observed 1,808 conflicts. Its longest response gap was
+2,547.94 ms. The foreground gap including orchestration was 8,769.14 ms.
+Combined foreground p99 was 1,030.37 ms. The predeclared deadline passed.
+A user waiting over two seconds would still notice the delay.
+
+* What to investigate next
+
+At the higher quota, rounds 71–80 took about 180 s, 81–90 about 215 s
+and 91–100 about 250 s, sampled every five seconds. Each group had
+the same foreground count. History grew and the independent probe counts
+were free to vary. Measure queue wait, snapshot work and reopen time
+separately on a fixed quota before choosing an optimization. Each fixture
+serves one socket at a time. These observations cannot isolate the cause.
+
+The driver knows which process survives. This exercises the concurrent
+register with one hot key. Automatic route discovery, replicated attribute
+queries, slow persistent disks, power loss and independent hosts need
+their own evidence. The two builds share a version number. Repeat with
+exact shipping artifacts and independent failure domains before rollout.

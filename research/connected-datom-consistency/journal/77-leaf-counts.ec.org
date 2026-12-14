@@ -1,0 +1,107 @@
+#+title: Reducing lookup work in the mixed durable workload
+#+date: 2026-12-14
+
+* What changed
+
+The full entity reader probes for a long history before seeking past
+whole attribute groups. Keep the threshold of 16 physical keys. When
+an inclusive capped count has no snapshot keys left within bounds,
+finish the remaining delta directly in the current B-tree leaf.
+The count skips tombstones and only advances the cursor at a leaf
+boundary. It returns before advancing when the last accepted key
+reaches the requested cap. The normal merge handles all overlaps.
+This optimization also applies after a checkpoint if the requested
+range extends past its final in-range key.
+
+Small keyword maps with integer and simple vector fields already
+round-trip through the wire representation. Recognize the existing
+bounded plain-fields? shape on decode after the record and sorted
+collection cases. Keep all bytes and the recursive fallback unchanged.
+
+* Rejected alternatives
+
+Reducing the history threshold from 16 to four helped the mixed loop.
+An interactive probe of fresh four-field entities rose from 3761 to
+14030 µs per entity under instrumentation. Wider entities also lost.
+A generalized callback per delta key took 1350 µs at the median for
+an entity pair in the mixed loop, worse than the 1031 µs baseline.
+Neither change remains.
+
+A REPL probe decoded three small metadata maps 400 times in two
+orders. Recursive conversion took 49825 and 51152 µs. Checking the
+plain shape first took 38524 and 51953 µs. Rebuilding each map via a
+mapping transducer took 124820 and 134738 µs. Avoiding reconstruction
+is preferable here. The effect of that check alone remains uncertain.
+
+* Local before and after
+
+#+begin_src sh
+DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
+#+end_src
+
+The temporary-memory comparison used /dev/shm to reduce disk effects.
+Each cell is a median of three per-trial statistics. Both versions
+sync each commit. This measures the algorithm on the same runtime,
+without claiming media durability for tmpfs.
+
+| Version | Field pair µs | Entity pair µs | Field loop µs | Entity loop µs |
+|---------+---------------+----------------+---------------+----------------|
+| 8d9be3901 | 188 | 1031 | 781075 | 991713 |
+| Leaf count and decode | 172 | 920 | 742842 | 929913 |
+
+The two runs occurred at different times on a shared machine. The
+numbers are directional. Eight focused data and Datom test files
+passed in 22.49 s, peak 108 MB. Cases include exact caps without
+advancing, tombstones spanning leaves, a partial checkpoint merge,
+repeated counts after checkpoint, codec compatibility, projected reads
+while the writer advances, and immutable snapshot checks.
+
+* Durable comparison against the SDK
+
+Reused the exact fixture from [[file:57-durable-mixed.ec.org][journal 57]], SHA-256
+0636738ec0134df63d38c0cd4dd90863de1953ba02be73ad28a2ad42692e7507.
+Each timed mode used 128 synced commits, two reads per fresh view,
+pinned old values and a complete 32-row query after reopening.
+The SDK adapter substituted the Fjall open call, clock, cleanup and
+environment constants. A four-commit warmup preceded the timed runs.
+The order was field/entity, entity/field, field/entity.
+
+Native 4p2a89ks ran first, then SDK 4kvn4qam on the same Btrfs NVMe
+/tmp volume. Each had 50% of a CPU, a 10 ms period, nice 18, idle I/O
+priority, IOWeight 10 and no swap. Memory caps were 220 and 740 MiB.
+The SDK used one scheduler and one each for dirty CPU and I/O. Process
+times were 11.56 s and 57.32 s, peak RSS 49936 and 541656 KiB.
+These are different application runtimes. Neither the loop ratios
+nor the whole process times isolate a storage backend alone.
+
+Median loop times favored native by 2.47x for fields and 2.89x for
+entities. Median read pairs still favored Fjall by 36 and 10 µs.
+The engine advantage here comes primarily from synced writes. The
+slowest native entity write was 68904 µs versus the SDK's 58066 µs.
+Three short trials cannot establish sustained throughput or tail bounds.
+
+All measurements below are microseconds. Within a trial p99 uses
+index floor(0.99 × 127). The first table takes a median per column,
+including the median of the three maxima.
+
+| Stack and mode | Loop | Write | Write p99 | Write max | Pair | Pair p99 | Pair max | Open |
+|----------------+------+-------+-----------+-----------+------+----------+----------+------|
+| native field | 1527000 | 10684 | 26895 | 36963 | 190 | 376 | 551 | 89806 |
+| native entity | 1623002 | 10900 | 16571 | 34563 | 987 | 1592 | 1748 | 96741 |
+| sdk field | 3777568 | 29732 | 44565 | 48186 | 154 | 326 | 5142 | 369659 |
+| sdk entity | 4691626 | 34311 | 49896 | 54581 | 977 | 11374 | 103812 | 237831 |
+
+| Stack and mode | Trial | Loop | Write | Write p99 | Write max | Pair | Pair p99 | Pair max | Open |
+|----------------+-------+------+-------+-----------+-----------+------+----------+----------+------|
+| native field | 1 | 1610431 | 10684 | 32791 | 37168 | 227 | 473 | 551 | 100891 |
+| native field | 2 | 1527000 | 10680 | 26895 | 36963 | 190 | 376 | 1648 | 88003 |
+| native field | 3 | 1468618 | 10875 | 16141 | 18933 | 187 | 265 | 373 | 89806 |
+| native entity | 1 | 1604861 | 10900 | 14281 | 16620 | 1143 | 1818 | 2081 | 119743 |
+| native entity | 2 | 1623002 | 10821 | 16571 | 68904 | 948 | 1501 | 1578 | 96741 |
+| native entity | 3 | 1637194 | 10961 | 16751 | 34563 | 987 | 1592 | 1748 | 88418 |
+| sdk field | 1 | 6609054 | 49729 | 103960 | 120845 | 275 | 8657 | 13893 | 611486 |
+| sdk field | 2 | 3777568 | 29732 | 44565 | 48186 | 154 | 312 | 2708 | 250591 |
+| sdk field | 3 | 3657990 | 29567 | 44468 | 44818 | 148 | 326 | 5142 | 369659 |
+| sdk entity | 1 | 5134146 | 38189 | 53731 | 58066 | 1092 | 11374 | 103812 | 256672 |
+| sdk entity | 2 | 4691626 | 34311 | 49359 | 54581 | 977 | 12620 | 105049 | 209645 |
+| sdk entity | 3 | 4185281 | 29634 | 49896 | 50920 | 913 | 10800 | 97708 | 237831 |

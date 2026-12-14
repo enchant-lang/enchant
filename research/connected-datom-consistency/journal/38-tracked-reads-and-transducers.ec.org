@@ -1,0 +1,120 @@
+#+title: Remember a read across a crash and stream signed changes by partition
+#+date: 2026-12-14
+
+* Keep the last input cut with the session
+
+At 39dbc2d43, route/track-reads! opts a session into the coverage rule
+from [[file:37-monotonic-reads.ec.org][journal 37]]. Call it before the first read. A second call preserves
+the saved observation. A new client with the same outbox, policy,
+session name and copy requirement resumes tracking automatically.
+The manual overloads remain available and their explicit dependency
+is checked in addition to a saved observation.
+
+The directory may identify each node's authenticated repair source
+with :repair-source [name epoch]. Pin this pair alongside identity
+and failure domain. Changing it requires a higher directory epoch.
+If absent, the next read needs a matching prefix. The source epoch
+and the directory epoch have different lifetimes.
+
+The reader samples membership, confirmed edits and the observed cut
+in the outbox. Callbacks run outside the outbox writer. A candidate
+must cover both the confirmed edits and the old observation. A query
+must meet the requirement at its own processed position. Check all
+three session fields again after sampling. For a changed observation
+repeat that comparison in the serialized update and sync before
+replying. Preserve concurrent queue changes. An unchanged observation
+needs no new transaction. Only the position, prefix and optional source
+identity go into the observation. The returned answer remains private.
+
+A crash after advancing but before replying can leave a stronger floor.
+Clients retry an unavailable read. A stale reader cannot overwrite
+a winner. The durable order covers non-overlapping calls. An application
+with multiple in-flight requests must still order their presentation.
+Use a reader that understands tracking for the lifetime of this
+session. Earlier releases cannot enforce the stored observation.
+The outbox remains a local durability dependency. Losing its disk
+requires restoration of the session before these guarantees resume.
+The current record has bounded observation size. Its history grows
+as distinct observations are committed.
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/remember.ec
+ec run examples/datom-live/transducers.ec
+ec run examples/datom-live/workers.ec
+#+end_src
+
+The first example reopens the outbox on a new connection. A separate
+tmpfs trial killed the process with SIGKILL after the first read returned
+and before close. A fresh process using the same files rejected the
+one-hour result, repaired the missing three hours and returned four.
+Elapsed 1.33 s, peak 50476 KiB. This tests a process crash, with the
+kernel still running. The regression also races the callback and the
+last update turn independently, verifies no extra transaction on an
+unchanged cut and refuses a source change under an unchanged epoch.
+
+* Transducers and DBSP
+
+At 66f0a0607, dispatch counts partitions with a mapping transducer,
+then validates each slot in its original job. CPU execution can now
+skip building a second vector containing every edit. A GPU candidate
+computes the remaining signed 32-bit budget. With M equal to the
+largest absolute prior total, begin at 2147483647 minus M. For each
+partition subtract the sum of absolute weights. The triangle inequality
+bounds every intermediate sum in any order. A later cancellation cannot
+rescue a failed bound. The reducing function returns reduced on the
+first partition over budget. All addresses have already been validated,
+including those in later jobs. Only an admitted device dispatch needs
+the flat edit vector. The bound remains deliberately conservative.
+
+Repair constructs progress rows with a mapping transducer and emits
+signed withdrawals and additions with mapcat into the result vector.
+Visit previous peers first, then newly seen peers. The movable join
+uses the same uniqueness property of two maps. Reject either input
+index above 32 distinct keys before constructing their union, filter
+right-only keys into the left key vector, then enforce the combined
+limit. This check runs after indexing. It does not bound input parsing.
+
+* Measurements
+
+On work with 50% of one core, no swap for the job, tmpfs and the
+0.61.10 executable with checkout libraries. Five pairs per case,
+alternating order and checking equality. All times are microseconds.
+These are local stage measurements under shared load. Do not read them
+as end-to-end ingest, GPU dispatch or Fjall comparisons.
+
+| Example stage | Original | Candidate | Original median | Candidate median |
+|---------------+----------+-----------+-----------------+------------------|
+| Valid bound | 9988 9592 9247 17845 9641 | 4030 9598 9033 11979 10197 | 9641 | 9598 |
+| Overflow in first partition | 4147 4211 15248 8931 9913 | 637 5669 612 583 547 | 8931 | 612 |
+| Same union algorithm, 24 keys per side | 53 44 45 50 45 | 159 79 71 71 70 | 45 | 71 |
+
+The example checks 4096 edits in eight jobs. The valid case is close
+to even. Early rejection benefited from skipping seven partitions.
+For a small union, filtering into the vector with a transducer added
+26 µs relative to a filtered sequence. The combined algorithm with
+32 identical keys per side measured 114 µs versus 234 µs for the old
+distinct over concatenated keys. Avoiding redundant work explains
+the overall gain. Likewise 64 unchanged peers fell from 1485 to 721 µs.
+Holding peer enumeration fixed, changing just the mapping operations
+measured 474 versus 628 µs. The transducer alone was slower there.
+
+A per-edit transducer on the valid bound took 27104 µs versus 11930
+for the original median. Moving the reduction to partition boundaries
+avoided that penalty. Stateful distinct on 4096 unique dimension values
+took 63325 µs versus 41276 in a single high-cardinality probe. At
+ed6af205d lookup uses distinct on the dimension values directly.
+Keep the existing read-floor and attribute collection paths. Probes
+with transducers regressed on large distinct floors and on mapv/set.
+
+* Checks
+
+Thirteen routing, publication and session files passed. Seven focused
+DBSP, repair and tracking files passed after the partition changes.
+After the last refinement three affected files passed again. These
+sets overlap. Lint found no issues across ten files. The workers
+example reported agreement between CPU and Vulkan on both updates
+and the indexed join, with totals red 12 and blue 0 after the move.
+This does not establish a speed advantage on a physical GPU.
+Full multi-VM, release and matched ingestion qualification remain open.

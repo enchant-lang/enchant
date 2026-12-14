@@ -1,0 +1,139 @@
+#+title: 119. Recover a join range while other ranges keep serving
+
+* A placement rule
+For a weighted equijoin, the count at key k depends only on the left
+and right bags at k. Place both bags on the same range. With width w,
+the range starts at k minus (k mod w). A query can select the needed
+ranges from its bound keys without enumerating gaps in the domain.
+
+[[file:../../../packages/datom/src/change/dbsp/counts.ec][counts/layout]] fixes the scope and width. Each range gets its own
+plan, majority history, private checkpoint and local cache. A new width
+uses new identities. Workers can change CPU shard count or execution
+target independently. This is an explicit placement rule for integer
+equijoins. The general query optimizer does not infer it automatically.
+
+* Combining reads
+The [[file:../../../packages/datom/src/change/dbsp/publication.ec][coordinator]] requests each selected range once, then checks every
+corresponding quorum head again. In an append-only history without
+rollback, an unchanged pin identifies a stable interval from the first
+observation to its later check. All those intervals contain the instant
+between the last observation and the first check. This argument requires
+trusted worker answers, fixed membership and immutable stream identity.
+The coordinator fails on an unavailable majority, stale observation or
+lagging cache. Repeated concurrent writes may require repeated attempts.
+
+The [[file:../../../tests/ec/datom/count_partitions_test.ec][test]] reads one range at 1, advances it to 4, then advances the
+second to 4 before reading it. The impossible combination [1 4] is
+rejected. A subsequent attempt returns [4 4]. A bounded check with
+=dev.verify.model/forall= verified the two weighted transitions at
+all ten widths from one to ten. This covers those inputs and widths.
+It is not a proof over arbitrary schedules.
+
+Ranges commit independently. At a real instant between the two parts
+of a transfer a reader can observe partial progress. An application
+requiring atomic multi-range edits needs a higher-level commit rule.
+The [[file:../../../docs/connectors/projection-relay.ec.org#partition-private-counts][operator guide]] explains the read contract and retry behavior.
+
+* Independent failure
+#+begin_src sh
+ec run examples/datom-live/quorum-counts.ec
+ec run examples/datom-live/partitioned-desk.ec
+ec test tests/ec/datom/count_partitions_test.ec
+#+end_src
+
+The focused three-guest fixture at =f0bc29d9e= used the boot, seed,
+retirement and lost-publisher sections from [[file:../../../nix/datom-peers.nix][datom-peers]]. The witness
+served the two stream identities on separate pinned TLS routes. West
+committed to desk seven before East stopped and again while East was
+powered off, before opening the failed range's replacement. West
+restored that range from 11,653 bytes at position one, replayed the
+next batch and moved a slot. The final read returned 2, 96 and 2 for
+desks 1, 2 and 7 at positions 3 and 2. Total fixture time was 108.09 s.
+The partition test took 17.37 s including provisioning and control.
+Result =ywmwn99shbckq9k2c2v1bdaf9lyayh7v-vm-test-run-datom-peers=.
+
+* From a complete provider response to signed changes
+At =862f77fb6= the [[file:../../../examples/datom-live/partitioned-desk.ec][dispatch example]] goes through the existing
+mock accounts, provider graph and disclosure channel. A person owns
+two keys, one for each availability status. Each task contributes a
+left row to both possible keys. Only the actual status contributes a
+right row. Four mock requests cover People and Calendar for Ada and
+Lin. Repeated reads added no batches. Adding Ada's task advanced
+only her range. A move changed both. A delayed reply cleared after
+reassignment and another cleared after Calendar permission was revoked.
+
+The [[file:../../../packages/datom/src/change/dbsp/movable.ec][replacement operation]] diffs absolute multiplicities against
+the worker's sealed bags. An unchanged input still checks its pin.
+Only a complete authorized snapshot is eligible. Missing data from a
+failed or partial request must never be interpreted as deletion.
+The channel independently compares the computed totals with the
+complete sampled workload before rechecking authority at delivery.
+
+Transducers send only selected cells into the read result and flatten
+task expansions and signed changes into their final vectors. This
+avoids intermediate flattened collections. No isolated speedup was
+measured.
+
+* Sparse range experiment
+The following live probe used width 32 and six keys spanning the
+integer domain. Five ranges were opened, each local cache closed
+before the next read. West used another voter pair. All six totals
+were six. The capped REPL peaked at 56,156 KiB for the whole probe.
+This checks sparse routing. It cannot establish capacity for large
+input bags, a hot key or a terabyte working set. Each touched range
+still needs room for its own join and checkpoint. Voter storage also
+scales with the number of provisioned ranges.
+
+#+begin_src enchant
+(require '[datom :as d] '[datom.store :as store] '[datom.store.durable :as disk]
+         '[datom.replica.apply :as log] '[datom.replica.ballot :as b]
+         '[datom.change.dbsp.counts :as c] '[datom.change.dbsp.publication :as pub])
+(def root (store/fresh-path ".sparse"))
+(defn open [n schema] (d/connect-with (disk/open (str root "/" n) {:layout :paged-ranges}) schema))
+(let [names ["a" "b" "c"] group (b/count-group "desk" names 2)
+      ranges (c/layout "jobs" 32)
+      voters (mapv #(open % b/schema) names)
+      [a w z] (mapv b/local voters names)
+      east (b/directory group [a w]) west (b/directory group [w z])
+      keys [0 1 33 800000 90000001 2147483647]
+      calls (atom 0)
+      fetch (fn [dir plan]
+              (let [out (open (str "read-" (:stream plan)) c/schema)]
+                (try
+                  (swap! calls inc)
+                  (let [token (log/handoff! out (:stream plan) 0 nil "reader")]
+                    (pub/seed-counts! dir plan out token 4)
+                    ((:follow! (pub/count-worker dir plan out token 2 :cpu))))
+                  (finally (d/close! out)))))]
+  (try
+    (doseq [i (range 3)] (b/enroll! (nth voters i) group (nth names i)))
+    (doseq [[k rows] (group-by #(c/range-start ranges %) keys)]
+      (let [plan (c/partition-plan ranges k) out (open (str "write-" k) c/schema)]
+        (try
+          (let [token (log/handoff! out (:stream plan) 0 nil "worker")
+                worker (pub/count-worker east plan out token 1 :cpu)]
+            ((:replace! worker) (:pin ((:follow! worker)))
+              (mapv #(vector % 1 2) rows) (mapv #(vector % 2 3) rows)))
+          (finally (d/close! out)))))
+    (let [cut (pub/read-partitions! ranges keys (constantly west) fetch)]
+      (assert (= 5 @calls (count (:pins cut))))
+      (assert (= (:totals cut) (zipmap keys (repeat 6 6))))
+      (println @calls (:totals cut)))
+    (finally
+      (doseq [db voters] (d/close! db))
+      (ec.io.files/rm-rf root))))
+#+end_src
+
+* Qualification on the reorganized tree
+At =862f77fb6= the remote build passed all 202 checkout suites in
+51.62 s (reported VM high water 183.14 MB), all five ECVM suites in
+0.89 s and 14 installed API suites in 11.32 s. The installed runtime
+loaded 40 namespaces. Both examples returned the expected results.
+The browser checkpoint and software Vulkan examples passed. These
+measurements cover software execution only.
+
+The gate and deep verification for =packages/ec/src= passed (50 files,
+561 definitions, eight base warnings). Both migration checks reported
+zero changes. No files under =priv/lib= differ from upstream at
+=752775c73=. The focused VM run above preceded the snapshot adapter.
+Result =jazqzp972856m06im9cqpzb7jwqysqk6-datom-main-qualification=.

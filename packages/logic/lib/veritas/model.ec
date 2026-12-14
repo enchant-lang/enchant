@@ -35,7 +35,7 @@
 ;
 ; `:args` is `(fn [state rng] [args rng'])` — arguments drawn FROM THE CURRENT
 ; STATE (move an item that exists; pick a folder that is mounted). `pick`,
-; `fresh`, `one-of`, `int-in` build such functions. The rng is `:rand`'s
+; `fresh`, `one-of`, `int-in` build such functions. The rng uses Enchant simulation's
 ; explicit state threaded through, so a seed determines every history exactly:
 ; `replay` needs nothing but the model and the history, and `check` with the
 ; same seed returns the same verdict.
@@ -61,16 +61,20 @@
 ; verdict names it rather than letting the count imply it was exercised.
 
 (ns veritas.model
-  (:require [veritas :as v] [core] [web] [bl.json]))
+  (:require [ec.system.concurrent.simulation :as sim] [veritas :as v] [core] [web] [bl.json]))
 
 ;; ── rng: explicit, seeded, threaded ─────────────────────────────────────────
 
-(defn rng [seed] (rand/seed_s :exsss (+ 1 seed)))
+(defn rng [seed] (inc (mod seed 2147483646)))
 
 (defn- uniform
   "An int in [0, n) and the next rng."
   [n g]
-  (let [r (rand/uniform_s n g)] [(- (ec.core.collections.tuple/element-at-1 1 r) 1) (ec.core.collections.tuple/element-at-1 2 r)]))
+  (when-not (and (int? n) (<= 1 n 2147483647))
+    (throw (ex-info "Invalid model sampling range" {:size n})))
+  (let [limit (- 2147483647 (mod 2147483647 n))]
+    (loop [x (sim/rng-next g)]
+      (if (< x limit) [(mod x n) x] (recur (sim/rng-next x))))))
 
 ;; ── argument generators ─────────────────────────────────────────────────────
 ;; An arg generator is `(fn [state rng] → [value rng'])`, or a map

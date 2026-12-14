@@ -1,0 +1,112 @@
+#+title: Share one fact encoding across its covering indexes
+#+date: 2026-12-14
+
+* What repeats?
+
+Each Datom fact has an entity-first key and an attribute-first key.
+Indexed attributes also have a value-first lookup within the attribute.
+A reference additionally has a reverse lookup. The stored payload is
+identical in all of them. Previously each key crossed the Store boundary
+with a fresh request to encode the same five fields.
+
+At 6b33289da the optional IndexedCounterBatch protocol lets the direct
+durable adapter supply its value encoder to index-ops. Each datum becomes
+one slot used under every ordered key. The ordinary Store path passes
+identity and retains its logical values. Capability checks apply to the
+actual store. No wrapper is unwrapped to get this capability. Admission
+checks, the exact previous counter bytes, a single WAL transaction and
+sync before reply remain in place. The index keys still use Datom's
+ordered codec. Value slots and index keys have distinct formats.
+
+Projection maintenance builds each field's current record eagerly and
+handles a single assertion against an empty prior directly. Multiple
+edits, removals and existing values still use apply-pending. Transaction
+maps now accumulate assertions in reverse order across all forms and
+reverse once. A vector still expands only for cardinality many.
+
+* Probes and discarded variants
+
+A cache of the previous encoded slot in the store has to inspect adjacent
+operations, infer identity and maintain loop state. List traversal,
+an indexed loop and a volatile all regressed in early samples. A loop
+checking pairs became cheaper after warmup but remained expensive for
+the first calls. A trial replacing raw byte normalization with a single
+argument concat did not consistently improve the write. Discarded all
+four. The retained path uses the known index membership of a fact.
+
+In a same-process tmpfs comparison alternating which index implementation
+ran first, six single fresh batches per case, the index changes alone
+reduced median write time from 69608 to 59133 µs for 96 entities and
+247323 to 216612.5 µs for 384. A separate map expansion probe compared
+the exact ordered operations for 1536 entities, seven iterations. Old
+times ranged from 142516 to 150878 µs and the prototype from 31449 to
+38728 µs. The final code keeps explicit map sequence traversal.
+
+* Correctness
+
+The regression compares every operation with individual index/put-ops
+and checks actual WAL input, including the format descriptor, side
+records, deletes, counter, exact guard and sync. Seven assertions and
+retractions require 23 index entries and seven slot encodings. An
+initial test assumed unmarked references lacked an AVET entry. The
+schema indexes references automatically. After fixing the expectation,
+all 17 focused files passed in 21.27 s. The tests include reopens,
+conflicting counters, refusal of reserved metadata, projection and
+reverse indexes, mixed transaction forms, publisher replay and fencing.
+
+* Durable measurements
+
+#+begin_src sh
+DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+#+end_src
+
+Use the [[file:34-wal-replay.ec.org][previous workload and limits]], including a fresh Btrfs directory,
+half a CPU, exact relation verification after reopen, and one process at
+a time. Microseconds, three trials, separate stage medians. The SDK
+column below comes from the preceding experiment on the same machine.
+This is a comparison of complete application stacks across different
+time intervals on a shared workstation.
+
+| Path | Width | Raw native writes | Write | Reopen | Read 16 | SDK write |
+|------+-------+-------------------+-------+--------+---------+-----------|
+| Fresh | 64 | 219791 209992 222447 | 219791 | 89499 | 8780 | 284636 |
+| Fresh | 384 | 161699 153805 153265 | 153805 | 53900 | 8681 | 145145 |
+| Checked | 64 | 615861 629920 616049 | 616049 | 97242 | 8322 | 3472986 |
+| Checked | 384 | 553028 557144 556395 | 556395 | 51271 | 7541 | 3008577 |
+
+Elapsed 9.78 s, peak 58576 KiB. Native checked writes led in both cases
+and fresh writes led for six batches. The single fresh batch still took
+8660 µs longer than the SDK median. The median at 51b568160 was
+264009 µs, with a range of 207522 to 287071 µs.
+
+* Larger fresh loads
+
+The new DATOM_FRESH_ONLY option restricts both stacks to fresh loads
+and keeps the full reopen, sample and join assertions. Run the SDK
+first and native second. Both use the same eight-entity warmup and
+three trials each on 1536 entities. As above, the SDK uses the
+equivalent string literals for the environment variables.
+
+| Runtime | Width | Raw writes | Write | Reopen | Read 16 |
+|---------+-------+------------+-------+--------+---------|
+| SDK | 256 | 776909 1461701 716321 | 776909 | 412844 | 204056 |
+| Native | 256 | 989568 1012222 961858 | 989568 | 391057 | 8948 |
+| SDK | 1536 | 838948 818405 976956 | 838948 | 381047 | 113121 |
+| Native | 1536 | 862607 772589 949745 | 862607 | 409943 | 9426 |
+
+The SDK finished in 35.09 s with 544200 KiB peak. Native finished
+in 15.35 s with 74008 KiB peak. The native application completed
+verification sooner, but the SDK led write medians by 212659 and
+23659 µs. The ranges overlap. Reporting total runtime as write
+throughput would conceal that difference.
+
+A local instrumented run on tmpfs attributed about 201–206 ms of
+790–821 ms of six-batch write time to applying edits to the sorted
+delta tree. The first batch on an empty tree took about 18 ms in
+that stage. A probe sorted incoming keys and split them at child
+separators instead of searching each key down the tree. It preserved
+tree shape across six synthetic batches but gave mixed results on
+the full workload. We kept the existing tree code. A future test
+should separate new key ranges, random interleaved values and repeated
+updates before selecting a routing algorithm.

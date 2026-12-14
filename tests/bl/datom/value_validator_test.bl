@@ -1,4 +1,5 @@
-(ns datom.value-validator-test (:require [datom.schema :as schema]))
+(ns datom.value-validator-test (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom.schema :as schema]))
 
 (deftest bulk-validator-shares-all-transaction-value-type-semantics
  (doseq [t schema/VALUE-TYPES]
@@ -12,3 +13,7 @@
  (is (= {:error :unknown-attribute :attr :missing}
         ((schema/value-validator {} :missing) :anything)))
  (is (nil? ((schema/value-validator {:known {:db/ident :known}} :known) nil))))
+
+(let [r (run-ns-report 'datom.value-validator-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

@@ -1,0 +1,98 @@
+#+title: Finish an incremental query at a requested version while writes continue
+#+date: 2026-12-14
+
+* Why use an explicit end?
+
+Suppose a query has processed two edits. A dashboard asks for the
+answer at edit five. By the time the worker resumes, its local source
+has eight edits. A page of two followed by a page of two reaches six.
+The dashboard must reject the result and a forward-only view cannot
+rewind. Asking the worker to catch up to the latest edit has no fixed
+amount of work when new edits keep arriving.
+
+Capture a local source position and its ordered prefix digest. Use
+that pair as the inclusive end of each page. Each call remains bounded
+by both count and encoded bytes. Save the target separately if the
+request must survive the caller's death. The worker already commits
+its cursor, grouped counts and signed output together.
+
+#+begin_src enchant
+(let [target (a/head (a/snapshot! source policy) policy)]
+  (loop []
+    (let [page (g/advance! source view query 2 65536 token target)]
+      (if (pos? (:pending page)) (recur)
+        (g/candidate! view query groups)))))
+#+end_src
+
+The caller should schedule individual pages when it needs fairness.
+Recheck the candidate with g/at-cut? before using it. A competing
+worker can advance the view between the last commit and a read.
+Authorization and disclosure checks remain separate.
+
+* Semantics
+
+attributes/changes! and grouped/advance! now accept an optional final
+argument. Existing arities follow the latest synced local head. With
+a target, :head on the change page denotes the requested end and
+:pending on the grouped result is the remaining distance to that end.
+Zero pending makes no statement about newer data or remote replicas.
+
+Validate the end on the same immutable synced source basis as the
+start and the edits. A missing future position yields :behind, a
+different digest yields :diverged, and a cursor beyond the target
+yields :past-cut. Repeating an achieved target emits no new output.
+Holding the target value does not prevent history retention. The
+existing :resnapshot-required path still applies to retired changes.
+A prefix belongs to a specific local ordering. Exchange edit IDs to
+compare independent replicas.
+
+The dashboard example now passes its private target to the worker and
+retains the subsequent exact-cut check. A local probe committed two
+calendar versions before projection. The first yielded one free job,
+the second one busy job, and requesting the first again failed with
+:past-cut. Dispatch and reader examples still withheld stale answers
+and withdrew access after revocation.
+
+* Experiments
+
+#+begin_src sh
+DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
+DATOM_BACKLOG=32 ec run examples/datom-live/two-offices.ec
+#+end_src
+
+Each office commits its own edits and retries every submission. Query
+pages carry two edits, repair pages three. Close both offices with one
+page of each committed. Reopen their stores, finish the earlier query
+version, finish repair while one side compacts, and project to the
+merged version. Check every query page against an independent function
+of the task and calendar versions. Reopen again and compare all unique
+IDs by paging each history eight edits at a time. A mapping transducer
+adds the IDs to a set without allocating a vector for each page.
+
+The five-edit local run required four repair pages per office. The
+first stage took 1549 ms and resumption with compaction took 1317 ms
+on tmpfs with half a CPU. These include duplicate handling and the
+reference checks. The transport is in-process. Reopening the databases
+simulates worker replacement. The test does not kill a host.
+
+The grouped and retention tests passed locally. The grouped test
+also checks a forked end, a future end, a moving head, repeated
+completion and subsequent live catch-up against signed output replay.
+The model checker exhaustively covered 48 start, end and page-size
+combinations in a three-edit log. The test includes every backwards
+interval. It checks the returned positions, through digest and target.
+This bounded result does not cover all schedules or all log sizes.
+
+* Remote result
+
+The remote nix build -j0 .#datom-live passed with result
+fp76vnkh6129g7irmvjs5hvhhy27r2f2-datom-live. The 125 tests passed
+in 66.64 s, peak 181.4 MB. The remaining gate included 1260 restart
+cases, both partition-write modes, fault injection and a 1 GiB fixture
+that verified 32768 rows. Both offices reached their requested local
+position 32, then agreed on all 64 unique edits. Each processed 22
+repair pages. Initial work took 2695 ms and resumption with compaction
+took 4964 ms. Those intervals exclude the final reopen and identity
+comparison. The 48-case enumeration and one-line dashboard integration
+were added after the remote build started and checked locally. The
+remote run included the final library implementation and backlog demo.

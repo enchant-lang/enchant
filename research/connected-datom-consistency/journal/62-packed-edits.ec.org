@@ -1,0 +1,52 @@
+#+title: How much space can we recover while keeping offline edits replayable?
+#+date: 2026-12-14
+
+* Contract
+
+[[file:50-retire-changes.ec.org][Retiring changes]] still leaves the edits needed by disconnected peers.
+The public edit contains a digest and named fields. A private replacement
+can store the version, nonce, operation tuples and predecessor under a
+local :edit.v1 tag. Convert operations and observed IDs back to vectors
+before hashing. Preserve the indexed ID, the prefix chain, repair budget
+and query cursors. The cost is decoding and hashing on reads.
+
+Use (audit/rebuild-page! source plan cut destination limit consumers :packed)
+for each page of a nonempty private rebuild. Supply nil for consumers to
+retain every change. Keep the destination private until the rebuild and
+audit finish. New edits inherit the layout. Its scope version makes older
+replica writers reject the store. Direct readers of :sync/edit would see
+a tuple, so use a/entry or a/event. To roll back, rebuild into an empty
+store with the default :plain layout before switching readers back.
+
+* Matched checkpoints
+
+#+begin_src sh
+ec run examples/datom-live/retention.ec
+#+end_src
+
+Two private copies have the same five edits, pages of two and three,
+and two consumers with the earlier one at slot three. The paged range
+compactor reported 66,740 bytes plain and 62,665 packed, a 6.1% saving.
+Encoded edit terms fell from 1,890 to 755 bytes (60.1%). Separately,
+retiring the first three changes reduced encoded changes from 1,036
+to 612 bytes. Both saved views and a new reader replaying from zero
+finished with three busy tasks. The example took 1.83 s and peaked
+at 52,760 KiB under half a CPU on tmpfs. Transduce sums encoded sizes
+without building a collection of sizes. No isolated speed claim.
+
+These are checkpoint byte counts on a small fixture. They exclude
+the cost of keeping the source and destination during replacement.
+History still grows with unique edits. Keep packing optional pending
+measurements of decode cost, recovery time and growth on longer runs.
+
+* Regression checks
+
+[[file:../../../tests/ec/datom/retention_test.ec][The retention test]] reopens between pages, refuses a layout change,
+compares repair responses, copies the packed store, reconstructs plain
+history, accepts a concurrent offline edit exactly once and detects
+a substituted packed edit.
+
+Fourteen focused test files passed in 35.94 s wall time with a peak
+of 176,776 KiB. Lint flagged repeated entity reads in the example.
+Batching them preserved the byte counts. All five changed Enchant
+files passed lint after that change.

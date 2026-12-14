@@ -218,7 +218,7 @@
  "Clear only exact returned raw ETS handles whose native table is already gone.
   No boolean/path/owner-death claim proves closure; borrowed live tables refuse."
  [store]
- (let [table (when (ec.core.types/map? store) (maps/get :table store nil))]
+ (let [table (when (ec.core.types/map? store) (get store :table))]
   (when-not (and table (= :undefined (ets/info table))) (fail :store-opening-still-live))
   (let [guardians (decide! (fn [cells]
     (let [rows (get cells :datom.conn/store-openings {})

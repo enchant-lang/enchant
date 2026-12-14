@@ -1,0 +1,586 @@
+* Pull a private Datom projection
+:PROPERTIES:
+:CUSTOM_ID: pull-a-private-datom-projection
+:END:
+Use one source writer and one dedicated follower per stream. The source host reviews provider access and [[file:read-harness.ec.org#recover-a-private-projection][publishes a relationship tick]]. The follower can replay the resulting edits. It has no authority to call a provider, release rows to an app, spend a grant or take over the stream.
+
+** Prepare the hosts
+:PROPERTIES:
+:CUSTOM_ID: prepare-the-hosts
+:END:
+Build the relay with =nix build -j0 -L .#datom-relay= on a configured remote builder. Install its =bin/datom-relay= on both hosts along with the same Enchant release. Run the relay and Enchant as a dedicated account on each host. Use a fresh, private runtime directory owned by that account, such as a systemd =RuntimeDirectory= with mode =0700=.
+
+Give each host its own TLS certificate, key and a single PEM certificate for the authorized peer. The source certificate must match the name the follower uses to connect. Keep the key readable only by its owner. The relay expects an unattended key file. Deliver the peer certificate over a trusted channel. Keep the listening address on a private network and restrict access to the follower. A relay handles one request at a time.
+
+On a dedicated probe relay, use =--exchange-ms 1000= to give each accepted exchange a one-second I/O budget. The default is ten seconds. All resolved addresses, the TLS handshake and frame transfer share the same deadline. A quick refusal leaves time to try another address. A stalled first address can consume the whole budget. Keep the caller's timeout long enough for queueing and scheduling. Synchronous name resolution can itself overrun the deadline. In that case the relay skips the connection. Measure recovery from the first missed probe through quorum approval and first delivery.
+
+** Replicate a private movable join
+:PROPERTIES:
+:CUSTOM_ID: replicate-a-private-movable-join
+:END:
+Use this only when the other host may see every approved input batch, including unmatched rows and historical removals. Browser clients should use the public snapshot below. An authenticated follower can request any part of the approved history. Each host protects its own local store and writer token.
+
+The trusted publisher chooses a nonempty prefix, called =head= below. Give the follower that pin independently of the page exchange. It binds the stream, ordered groups, position and input history. Configure both sides with the default projection relay protocol and the same =--stream= value from =count-page-stream=. Use a dedicated socket on each host. Reserve =--counts= for the separate browser protocol.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.transfer :as transfer])
+(def head ((:pin source-replica)))
+(def route (transfer/count-page-stream head))
+;; Source host, once per request on this route
+(transfer/serve-count-page! source-db groups head listener)
+;; Follower host, after checking the publisher and the expected head
+(loop [pin ((:pin copy))]
+  (if (= pin head) pin
+    (recur (transfer/pull-count-page! copy head socket-path 8 :auto))))
+#+end_src
+
+Each call applies one through eight batches in a single synced transaction. The source can shrink a page to fit the frame limit. A missing response leaves the follower at the previous pin. If local sync reports an uncertain outcome, retry the same page or reopen with =counts/resume!= and the last confirmed pin. After restart request only the remaining suffix. Recheck ownership and grants before using a private result for disclosure.
+
+Publishing a later prefix requires approving a new route. Stop serving the old route when its authorization ends. Source appends cannot extend a running export. The follower trusts the authenticated publisher to supply intermediate batches. It checks the final pin against the independent head before accepting the last page.
+
+Run =ec run examples/datom-live/recover-counts.ec= for the private Unix socket example. The three-guest =nix build -j0 -L .#datom-peers= test runs the transfer over pinned TLS and reboots both endpoints.
+
+** Replace a count window
+:PROPERTIES:
+:CUSTOM_ID: replace-a-count-window
+:END:
+When a pull returns =:resnapshot-required= the old cursor predates the retained base. A consumer that needs each historical event must obtain the missing log elsewhere. A state consumer can use the following replacement procedure.
+
+1. Choose a confirmed position at or before the approved head. The source host calls =(counts/checkpoint! source-db groups confirmed)= on its private store. The image contains both input bags, totals and the final input batch so a lost acknowledgement can be retried. Only authorize a peer entitled to this private state.
+2. Authenticate =(:expected image)= over a trusted control channel. This descriptor includes the stream, ordered group plan, history receipt, byte count and payload digest. The history receipt alone does not authenticate a materialized state. Keep this exact image available until the transfer ends.
+3. Use another pair of default projection relays with a separate socket and =--stream= set to =(transfer/count-checkpoint-stream expected)=. Serve one piece per call to =(transfer/serve-count-checkpoint! image listener)=. Each piece carries at most 512 KiB of the ASCII payload before the outer framing. Both hosts need memory for a whole checkpoint. Protect this route separately from page replication.
+4. Open a fresh store with =counts/schema= and enroll a local writer token. Call =(transfer/pull-count-checkpoint! fresh token groups expected socket-path limit)=. The receiver checks the entire digest before decoding the checkpoint. The base receipt, cursor and limit commit together. After interruption retry the same image. The limit counts subsequent batches, so leave room for the tail and new writes.
+5. Resume at the returned pin. Pull the missing batches over the approved page route. For a publisher replacement, use =generation/prepare!= and =generation/recover!= with a shared directory, or =offer!=, =reserve!= and =retire!= for separate hosts. The directory must select the replacement before it can publish. If another write wins on the old store, keep that store active and prepare again with its new tip.
+
+After reservation, the destination can read the exact private prefix even when the old publisher is offline.
+
+#+begin_src enchant
+(def decision (generation/status! directory plan))
+(generation/reserved-counts! directory plan decision destination)
+#+end_src
+
+The result contains =:pin=, =:groups= and =:totals= in group order. A route change during the read invalidates the result. Recover the decision before retrying. This read neither authorizes public delivery nor grants the right to append. Check disclosure independently. If the source lost power between retiring its writer and recording the vote, reopen the original disk and retry =retire!= against the pending reservation. Never provision a replacement voter under the lost identity.
+
+The limit bounds receipts in each count store. It does not bound live join support, the generation directory, external archives or total disk space. The [[../../examples/datom-live/count-window.ec][rotation example]] removes only its disposable retired stores, after all local readers finish.
+
+** Vote on private count inputs
+:PROPERTIES:
+:CUSTOM_ID: vote-on-private-count-inputs
+:END:
+Run =ec run examples/datom-live/quorum-counts.ec=. Use this mode when
+workers must resume a small ordered join after permanent publisher loss.
+Provision a dedicated =datom.replica.ballot/count-group= and stream from
+position zero. Each of the three voters must be allowed to retain the
+private input rows. Use separate durable disks and pin each remote
+voter with the ballot relay. Each worker needs its own local count log
+and fence. Keep the voter group and plan fixed across restarts.
+
+For example, provision the same group on all three hosts and enroll
+each voter once. Here the replay window is 32 batches.
+
+#+begin_src enchant
+(def group (datom.replica.ballot/count-group "shifts" ["east" "west" "witness"] 32))
+#+end_src
+
+Connect two or three enrolled peers using =ballot/directory=. On a
+fresh local =counts/schema= cache, use the enrolled local writer token
+to restore a base. This example allows 128 subsequent local batches.
+
+#+begin_src enchant
+(def plan (datom.change.dbsp.counts/plan "visits" [1]))
+(def base (datom.change.dbsp.publication/seed-counts! directory plan cache token 128))
+(def worker (datom.change.dbsp.publication/count-worker directory plan cache token 2 :cpu))
+(def ready (loop []
+             (let [result ((:follow! worker))]
+               (if (zero? (:pending result)) result (recur)))))
+(when (zero? (get-in ready [:pin :position]))
+  ((:publish! worker) ["visits" 1 (get-in ready [:pin :receipt]) [[1 101 1]] [[1 7 1]]]))
+#+end_src
+
+Each proposal includes the previous receipt. Two voters must accept
+the same batch before the cache advances. Use the returned pin, groups
+and totals together. Check disclosure separately. Concurrent proposals
+can lose. After a conflict or uncertain outcome, follow the chosen
+history in pages of up to eight batches and reconcile the original
+edit before resubmitting. An exact retry at the current head is safe.
+Never silently renumber an uncertain edit. The application needs its
+own event identity for deduplication beyond the current head.
+
+This mode requires a reachable majority for progress. Offline work can
+continue in the source replicas. The ballot value including metadata
+must fit 8,192 encoded bytes including any checkpoint descriptor.
+The original =ballot/group= retains the entire input history. Select
+the group type when provisioning a new stream. Never mix direct
+cache writes, generation decisions or subscription pages into this
+stream. An existing pending generation still needs its own recovery.
+
+With a window of 32, publishing batch 33 first freezes the chosen
+state at 32. The worker sends 8 KiB pieces over the private ballot
+route. Two voters must sync each piece. The vote for 33 selects the
+checkpoint by digest. Subsequent votes repeat the descriptor until
+65 selects the checkpoint at 64. Two alternating sets of piece keys
+keep the previous checkpoint readable throughout staging. A failed
+transfer can retry against the same chosen prefix.
+
+After restart, open the existing cache and call =count-worker= and
+=:follow!= directly. A reader behind the replay window receives
+=:resnapshot-required=. Use a new cache and seed it from the current
+majority, then follow. Repeat if the window advanced during recovery.
+Leave local capacity beyond the replay window for new work. Rotate
+before that capacity fills. Keep required event archives independently.
+
+The window bounds reachable ballot slots per stream. Checkpoint keys
+grow to the largest image in each of two sets. Input bags, memory for
+a full checkpoint, old storage pages, WAL and external archives still
+need budgets. Compact the voter stores as in the storage guide.
+
+** Partition private counts
+:PROPERTIES:
+:CUSTOM_ID: partition-private-counts
+:END:
+Run =ec run examples/datom-live/quorum-counts.ec= to lose one worker
+while the other range advances. A range owns both sides of the join
+for every key it covers. Only provision ranges you actually need.
+Each range gets a distinct stream, local cache and writer fence. Bind
+each remote ballot relay to that stream's endpoint. Voter groups and
+worker counts can differ across ranges.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.counts :as c]
+         '[datom.change.dbsp.publication :as pub])
+(def ranges (c/layout "dispatch" 3))
+(def desk-seven (c/partition-plan ranges 7))
+;; These signed changes address the ranges starting at zero and six.
+(c/split-inputs ranges [[1 101 1] [7 301 1]] [[7 9 1]])
+#+end_src
+
+The width fixes the stream identities. Changing it requires migrating
+to new streams. Pick a width that bounds the working set of a single
+range, including its join inputs and snapshot. A single very hot key
+still lives on one worker. The current integer join limits still apply.
+
+Pass the two vectors of signed triples for a range to its next batch.
+For a complete authorized snapshot, the worker also offers
+=((:replace! worker) pin left right)=. Here each triple carries an
+absolute positive multiplicity. Absent rows retract. If a previously
+populated range is now empty in a complete sample, pass two empty
+vectors explicitly. =split-inputs= returns only touched ranges. Never use this
+method on a partial page, a failed call or a missing authorization.
+Get a current pin with =:follow!= before reconciliation. Recheck the
+source after a conflict. Repeating unchanged input at a current pin
+does not advance the log.
+
+To read a private snapshot, supply a directory resolver and a trusted
+function returning a caught-up result for a plan. The read function
+can open a single cache, call =:follow!=, and release the cache before
+the next range. For workers kept open by stream, the call looks like
+
+#+begin_src enchant
+(pub/read-partitions! ranges [1 2 7] directory-for
+  (fn [_ plan] ((:follow! (worker-for (:stream plan))))))
+#+end_src
+
+The result contains =:totals= for exactly the requested keys and
+=:pins= by range start. After collecting all replies the coordinator
+checks every chosen head again. A changed head raises =:route-changed=.
+Catch up on =:not-caught-up=. A missing majority fails the read.
+Use a bounded retry budget under contention. A caller needing one
+range can still read it if another range is offline.
+
+For automatic placement, pass a snapshot of eligible site names to
+=worker-router=. Rebuild it when membership changes. The following
+route gives each site up to two pages of catch-up per call.
+
+#+begin_src enchant
+(def route (pub/worker-router ["east" "west"] resolve! 2))
+(pub/read-partitions! ranges [1 2 7] directory-for route)
+(pub/replace-partitions! ranges [1 2 7] directory-for route
+  {0 {:left [[1 11 1]] :right [[1 9 2]]}
+   6 {:left [] :right []}})
+#+end_src
+
+Here the width is three. The replacement clears range six, including
+unrequested keys six and eight. Always supply complete bags for every
+affected range. Missing ranges and missing sides fail before dispatch.
+The coordinator checks the pins returned by the replacements themselves.
+On conflict or an unknown outcome, obtain a fresh authorized sample
+before retrying. A stale sample could otherwise undo a newer decision.
+
+The trusted =resolve!= function takes a site name, directory and plan.
+Return a worker using that site's private cache for the stream, or nil
+if the site is unavailable. Serialize creation per cache. Seed fresh
+caches from the directory and rotate before reaching the local limit.
+Keep the same voter group through a site change. Rendezvous hashing ranks
+sites by stream, so adding a site can only move ranges to that site.
+Changing compute placement grants no exclusive write permission.
+Sites can propose concurrently against the same chosen history.
+
+The route tries another candidate only on nil or after the catch-up
+budget runs out. A lack of ready sites raises =:no-ready-worker=.
+Errors including lost quorum propagate. Set transport deadlines in the
+resolver and worker. The page limit alone gives no elapsed time bound.
+Keep the pool small. Ranking hashes each candidate once per range.
+
+Each range commits independently. A move across ranges can be partly
+visible between commits. For the [[../../examples/datom-live/partitioned-desk.ec][mock dispatch example]], the disclosure
+channel checks combined totals against the complete provider graph and
+sampled assignments. Delivery rechecks local state, grants and expiry.
+Never send private pins, checkpoint bytes or worker replies to a browser.
+
+** Publish one complete result across ranges
+:PROPERTIES:
+:CUSTOM_ID: publish-private-cut
+:END:
+Use this path when readers must see both sides of a move together.
+Give the output three independent durable voters with =ballot/schema=,
+enrolled once with =ballot/cut-group=. Use separate stores from the
+input voters. Keep their membership fixed and authenticate each relay
+for the output plan's =:stream=. All voters and hosts must be trusted
+for the private totals.
+
+#+begin_src enchant
+(require '[datom.replica.ballot :as ballot])
+(def board (ballot/cut-group "desk-output" ["east" "west" "witness"]))
+;; Here peers are endpoints for the already enrolled output voters.
+(def results (ballot/directory board peers))
+(def dashboard (pub/cut-plan ranges [1 2 7]))
+(let [before (pub/published-cut! results dashboard)
+      parts (complete-authorized-sample!)]
+  (pub/publish-cut! results dashboard before directory-for route parts))
+#+end_src
+
+Use a unique layout scope per input authority, tenant and query
+definition. The sorted selection of 1 to 512 distinct keys determines
+one output stream within that layout. A different selection reads a
+separate stream. For subsets of one atomic dashboard, read the same
+plan and select keys locally. The scope and selection must remain
+stable to bound the number of retained streams.
+
+=published-cut!= needs only an output majority. It returns nil before
+the first publication and otherwise a revision, group, stream, basis
+digest and totals. Read it before sampling the inputs. If the writer
+stops between ranges the reader can still obtain the prior result.
+After successful staging, the publisher proposes one complete vector
+against the previous revision. A changed basis advances the revision
+even if totals are equal. An unchanged basis adds no decision.
+No partial vector can be published. Underlying range reads can still
+see intermediate work.
+
+On contention or lost replies, reread the output and resample the
+authoritative sources. A lost reply may conceal a successful vote.
+The revision orders publications only. It cannot prove upstream
+freshness or grant access. Preserve the disclosure checks even when
+serving a previous result would otherwise be convenient. With no
+output majority fail closed. The [[../../examples/datom-live/partitioned-desk.ec][dispatcher]] demonstrates the
+full path locally, with a separate read halfway through a transfer.
+
+** Count shared desks on overlapping replicas
+:PROPERTIES:
+:CUSTOM_ID: shared-desks
+:END:
+Run =ec run examples/datom-live/shared-desk.ec= when the same job or
+slot can be present on several writable replicas. If every job and slot
+belongs to exactly one source, [[#sharded-products][disjoint shards]] can exchange smaller
+summaries instead. Two cardinalities alone cannot determine overlap.
+
+#+begin_src enchant
+(require '[datom.replica.attributes :as a]
+         '[datom.change.dbsp.grouped :as g]
+         '[datom.change.dbsp.subscription :as sub])
+(def policy (a/causal-plan "dispatch" {:job :register :slot :register}))
+(def query (g/product-plan policy "matching" :job :slot))
+(def desks ["North" "South" "Remote"])
+(def feed (sub/plan query "availability" desks))
+#+end_src
+
+Give the same logical record the same stable subject ID everywhere.
+Use =:job= on jobs and =:slot= on slots. Each register holds its
+current desk as a string. A move replaces that value in one edit.
+Set it to nil to remove the assignment. For coordinated moves, place
+both register writes in one edit. Reuse the original edit envelope
+on retry. Concurrent independent assignments can conflict even if
+they name the same desk. Use =a/inspect= to distinguish a conflict
+from a deletion. After seeing both versions, resolve them with a
+new edit. The count excludes a conflicted register until resolution.
+
+Each source uses =datom.replica.repair/schema= and each local query
+uses its own durable =g/schema= destination. Use =g/advance!= in
+bounded pages and =g/read-after!= with the required edit IDs. An
+unseen edit fails the read. With no required IDs an isolated office
+can return its local answer. After repair, replicas that incorporated
+the same edits agree even when their local positions differ. Never
+sum their counts. Never treat another office's position as a local
+read floor.
+
+The [[file:../../examples/datom-live/shared-desk.ec][example]] changes the publishing office using two overlapping voter
+majorities. First follow the chosen subscription into the replacement
+cache. Then prove the new source covers the previous publisher's edit
+prefix using its repair receipt. A successful vote selects a private
+count vector. It conveys no permission to serve that result to an app.
+Apply the usual grant, freshness and local assignment checks.
+
+When a chosen result must survive loss of its input host, require
+independent copies on every writer. For a fixed pair use
+=datom.change.dbsp.publication/publish-covered!=.
+After the normal =publish!= arguments, pass the current origin and
+backup as =[name epoch]= pairs and a private =exchange/page-client=
+for the backup's =repair/serve-coverage= endpoint. The earlier =via=
+argument names the previous source when histories differ.
+
+The backup must have synced the exact prefix in the proposed row.
+If confirmation fails, repair the backup and retry from the chosen
+head. If the result of a vote is unknown, use =follow!= first. A
+concurrent edit needs fresh confirmation in a later publication.
+Keep backups durable and authenticated, and change epochs after a
+rollback. This check trusts the answering replica.
+
+When several backups are eligible, use =publish-placed!= with a
+[[file:read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][routing client]] for the same policy. The client uses a separate durable
+outbox for membership epochs. In the shared desk example West starts
+with East, then tries the spare. The spare copies a page. On retry
+West asks the spare first. It stops when two independent domains
+including West cover the proposed input. The host must verify domain
+placement.
+
+#+begin_src enchant
+(pub/publish-placed! directory feed out token west view floor
+                     ["east" 1] ["west" 1] client)
+#+end_src
+
+Here East is the previous source and West owns the local input log.
+When the previous result already uses West's order, pass nil for East.
+An unavailable member, a partial copy or a second copy in the same
+domain cannot satisfy the threshold. With =:insufficient-copies=,
+let repair advance and retry with backoff. On =:membership-changed=,
+recover the current trusted directory and chosen history first.
+The check records the membership epoch locally. A majority vote still
+orders each result. The ballot does not enforce the writer's copy policy.
+
+Reuse the routing client across publications. For one source and
+membership it remembers which backups confirmed the last request
+and which reported a partial repair. It tries those groups in that
+order, then the remaining eligible members. Every copy needs a fresh
+proof. A failed preferred backup cannot prevent a later member from
+answering. The next membership epoch or a new client starts with
+the directory order. Run background repair independently if extra
+copies should stay warm after the required number have answered.
+
+With one data copy left, continue local edits and reads. Hold new
+publications until the backup covers their inputs. In the
+[[file:../../examples/datom-live/shared-peer.ec][VM exercise]] West checks a shared edit on East's pinned channel
+before the outage. After two missed polls and a missed confirmation
+it follows the chosen history. The spare runs =repair/serve-restoring= on the
+[[file:read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][coverage channel]]. West keeps its page server running in a separate
+task. After a partial copy West accepts a local resolution, finishes
+publishing the earlier conflict, then publishes the resolution once
+the spare has it too. If West fails before the resolution reaches
+another durable host, that local edit can still be lost.
+
+This plan keeps two counts per desk. It retains the source edit history
+and the query log needed for replay. Counts must fit signed 64-bit
+integers. Choose =:auto= to use ordered CPU replay for wide updates.
+Explicit GPU execution refuses unsafe integer ranges.
+
+*** Observe a private result without voting
+:PROPERTIES:
+:CUSTOM_ID: passive-count-reader
+:END:
+Use a state reader for a trusted dashboard process that needs a
+complete count vector and can skip intermediate changes. Create
+one reader for a group and subscription. Keep it across polls.
+
+#+begin_src enchant
+(def poll! (pub/state-reader directory feed))
+(def sample (poll! directory))
+[(get-in sample [:cursor :position]) (:counts sample)]
+#+end_src
+
+Each call asks for voter heads. Two different members must report
+the same revision, accepted ballot number and value. When the first
+pair disagrees the reader tries a third route if available. Offer
+all three routes when possible. A returning host can cause the same
+value to be accepted again under a different ballot number.
+
+On =:no-quorum= or =:unconfirmed= there is no sample. Retry later.
+The reader never completes a proposal and never returns a cached
+answer on failure. A coordinator can use =follow!= to recover the
+chosen history. Treat =:directory-regressed= as an error. The reader
+remembers its cursor for its own lifetime only. Use a durable
+subscription for restart continuity or for every intermediate change.
+
+A matching pair confirms a decision. It gives no bound on input age
+or publication lag. The time since a reader first saw a revision
+does not tell you when an API was last refreshed. Use the existing
+gateway checks before disclosure. The reader requires trusted access
+to private voter channels and must stay off public clients.
+
+** Count jobs and slots across independent offices
+:PROPERTIES:
+:CUSTOM_ID: sharded-products
+:END:
+Run =ec run examples/datom-live/shard-count.ec=. The [[file:../../packages/datom/src/change/dbsp/product.ec][product module]]
+uses the fixed-key live count plan on each source. Use it when jobs
+and slots each belong to exactly one shard. A job in one office may
+match a slot in any office. Two copies of one job at different origins
+would contribute twice. Resolve shared ownership before this projection.
+
+#+begin_src enchant
+(require '[datom :as d] '[datom.change.dbsp.product :as product] '[datom.query.live :as live])
+(def query '[:find (count ?job) :with ?slot
+             :where [?job :job/desk 7] [?slot :slot/desk 7]])
+(def p (product/plan "dispatch" [["east" 1] ["west" 1]] query))
+#+end_src
+
+Install =product/schema= along with the indexed long attributes on
+each durable source. At provisioning, assert one =:product/origin=
+fact with that store's =[name epoch]= value. Reserve the marker for
+the trusted host. Treat it as immutable. A recovered mirror serving
+the same history uses that same identity. Never run divergent writable
+copies of one origin or reuse its epoch for a restored older backup.
+Changing scope, membership, epoch or query creates a different stream.
+Populate the replacement stream fully before routing readers to it.
+
+#+begin_src enchant
+;; On a source. saved can be nil on the first run.
+(def v (product/resume (d/db conn) p saved))
+(def local (product/sample! conn p v))
+;; For the next trusted transaction report on this connection.
+(def newer (product/sample! conn p (live/advance v report)))
+;; Offline peers can also use (product/combine p local other).
+(product/publish! directory p newer)
+(product/rows p (product/read! directory p))
+#+end_src
+
+The directory is a =ballot/cut-group= with three independent durable
+voters. A majority stores one vector containing a transaction position
+and two counts per origin. The stream supports 1 to 128 origins. Source
+positions are comparable only within one origin. A higher position can
+decrease either count. Same-position disagreement raises =:diverged=.
+When retrying a lost reply or a competing vote, send the same authenticated
+summary. A fresh summary from a later basis of that origin also suffices.
+After a source crash, its synced database can rebuild an unpublished
+summary. Offline updates reach other readers only after delivery.
+
+For a busy fixed desk, try =ec run examples/datom-live/count-product.ec=.
+Declare =:live/track true= on each indexed long that should support quick
+local catch-up. Small commits add one private record per tracked attribute
+with a previous transaction pointer and touched entity IDs. Treat these
+IDs as source data. They stay out of the published counts. Excision clears
+the affected slots. Discard old views after physical history removal.
+
+Each attribute has 32 slots selected by transaction number modulo 32.
+Catch-up follows at most 32 entity changes per side. It probes both
+signs at the requested desk in AVET. An overwritten slot, a missing
+link, a marker newer than the snapshot or a gap beyond the budget
+falls back to a paged scan of that side. A sparse change can collide
+even when intervening writes touched only other attributes. The local
+optimization leaves the cross-origin consistency rules unchanged.
+
+Local commits and summary merges work without voter access. Reading
+or advancing the chosen vector requires two voters. =product/read!= can
+return partial progress for recovery. =product/rows= refuses missing
+origins. A complete vector identifies one prefix per source. It cannot
+prove global recency or atomicity of a transfer between origins.
+Use the preceding complete-result publication protocol for coordinated
+transfers. Each origin must retain its database to resume new writes.
+The summary cannot restore the underlying facts.
+
+Only accept summaries from hosts authorized for their source identities
+and scope, including all entries of forwarded summaries. The query
+digest and origin marker do not authenticate the sender. Keep counts,
+positions and source membership private. Check grants, freshness and
+policy before disclosure.
+
+** Read a public count snapshot
+:PROPERTIES:
+:CUSTOM_ID: read-a-public-count-snapshot
+:END:
+For the [[../../examples/datom-live/gateways.ec][gateway example]], use =--counts= on both relays and pin each gateway separately. The ALPN identifier is =datom-counts/1=. Set =--stream= to the 64 lowercase hex digits produced by the example's =count-id= for that office. Each connection carries precisely one request, the digest followed by =/snapshot= and a newline. The reply is a single base64 Enchant frame of at most 16 KiB including its newline. The gateway checks the same request before evaluating the release callback. The reader validates the public slots and expiration. A clear is always authoritative.
+
+Reserve a fresh endpoint and pin for each reviewed client, grant lifetime and handoff. The digest identifies a route and conveys no authorization. The fixture has one client and one transition per run. Only use the [[file:read-harness.ec.org#follow-a-specific-handoff-without-process-information][successor path]] with a trusted replacement bound in advance. Keep ballots and private provider data outside the browser.
+
+The commands below use =appointments.1=, port 4043 and a runtime directory named =/run/datom-relay=. Substitute your addresses and credential paths.
+
+** Serve the live source
+:PROPERTIES:
+:CUSTOM_ID: serve-the-live-source
+:END:
+Use the writer's existing connection. Create the Unix listener once in a supervised process outside any writer turn. Reserve the socket path for this instance. The native listener removes an existing path when binding. The host should log or count any returned error without logging the private payload.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.transfer :as transfer])
+
+(defn serve-projection! [source on-error]
+  (let [[status listener] (ec.io.net/listen-unix "/run/datom-relay/source.sock" :line)]
+    (when-not (= :ok status) (throw (ex-info "Listener unavailable" {})))
+    (try
+      (loop []
+        (let [result (transfer/serve-once! source "appointments.1" listener)]
+          (when (:error result) (on-error (:error result))))
+        (recur))
+      (finally (ec.io.net/close listener)))))
+#+end_src
+
+Start the source relay once the private socket exists.
+
+#+begin_src sh
+datom-relay serve --host 10.0.0.1 --port 4043 --stream appointments.1 \
+  --socket /run/datom-relay/source.sock \
+  --cert /etc/datom/source.pem --key /etc/datom/source.key \
+  --peer /etc/datom/follower.pem
+#+end_src
+
+** Pull from the follower
+:PROPERTIES:
+:CUSTOM_ID: pull-from-the-follower
+:END:
+Start the follower relay. It owns a local socket and connects to the source on demand. Keep staging data and keys outside any web root.
+
+#+begin_src sh
+datom-relay pull --host source.internal --port 4043 --stream appointments.1 \
+  --socket /run/datom-relay/pull.sock \
+  --cert /etc/datom/follower.pem --key /etc/datom/follower.key \
+  --peer /etc/datom/source.pem
+#+end_src
+
+Call =pull!= from the follower's supervised worker. A pull starts at the synced local position. Each accepted change gets its own durable receipt. The returned =:high= records the source position sampled for this page. Hold the first floor fixed so continuous source activity cannot keep a single catch-up attempt open indefinitely.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.replica :as replica]
+         '[datom.change.dbsp.transfer :as transfer])
+
+(defn catch-up! [follower]
+  (let [stream "appointments.1"
+        pull (fn [] (transfer/pull! follower stream "/run/datom-relay/pull.sock" 8))
+        first-page (pull)
+        floor (:high first-page)]
+    (loop [page first-page remaining 15]
+      (cond
+        (>= (:position page) floor) (replica/recover follower stream floor)
+        (or (zero? remaining) (<= (:position page) (:after page)))
+        (throw (ex-info "Follower needs another catch-up attempt" {:floor floor}))
+        :else (recur (pull) (dec remaining))))))
+#+end_src
+
+For a stronger application floor, obtain the required position from the trusted host and pass it to =recover=. Stop on a history conflict, an unverified stream or an unexpected reduction in source position. On transport interruption, use bounded retries with backoff and start from the follower's durable position. Verify the expected owner has stopped before clearing a stale socket after an unclean exit.
+
+** Limits and rotation
+:PROPERTIES:
+:CUSTOM_ID: limits-and-rotation
+:END:
+The protocol uses TLS 1.3, the application protocol =datom-projection/1=, mutual certificate verification and exact leaf pins. Each exchange reloads the configured files. To rotate, drain requests, replace matching certificates, keys and peer pins, and verify a pull before resuming. In-flight exchanges can still use the previous identity. Stop both relays first if an immediate cutoff is required.
+
+The local socket belongs to the trust boundary. Only the relay should send network data to it. The relay permits one stream, a canonical offset and a limit of 1 to 64 changes. Frames are bounded to 1 MiB including base64 and the newline. Pages can shrink to fit. An oversized single patch stops progress. Keep provider bodies in their authorized store and publish small projected values. If an existing stream has an oversized entry, reconcile and rebuild a new stream with a smaller projection. Never skip the offending position.
+
+** Deliver an outbox edit to a trusted replica
+:PROPERTIES:
+:CUSTOM_ID: deliver-an-outbox-edit-to-a-trusted-replica
+:END:
+The optional =--edits= mode grants write access to a private replicated attribute scope. Use a dedicated listener, port and pair of writer identities. Keep it separate from provider credentials, read-only followers and public API clients. Both ends must trust the peer to supply Enchant terms. The endpoint digest selects the destination. It cannot authenticate a caller.
+
+1. Select an attribute plan, destination name and positive epoch from trusted membership. Compute =(exchange/edit-endpoint plan "west" 1)= with =datom.replica.exchange= aliased as =exchange=.
+2. Run =(exchange/serve-edit! west plan "west" 1 listener)= once per connection in a supervised loop on West. Use the private Unix listener pattern above. Stop the old listener when retiring an epoch.
+3. Configure both relay processes as above with =--edits=, the digest as =--stream=, and separate sockets. The =serve= role runs on West. The =pull= role exposes the client socket at the sender.
+4. Use =(exchange/edit-client plan "west" 1 client-path)= for the destination's =:write= callback. Configure reads separately. Keep the routing client's membership, copy count and outbox intact. A timeout or disconnected caller can leave a committed edit at West. Retry the pending envelope, including the original predecessor.
+
+The protocol is =datom-edits/1=. An encoded request can occupy up to 256 KiB and a receipt up to 512 bytes. A receipt must match the destination, epoch, plan and full edit digest. Each success counts for one configured domain. Choose domains that reflect independent storage failures. The [[../../examples/datom-live/lost-reply.ec][lost reply example]] uses two stores on one machine for a controlled rehearsal.

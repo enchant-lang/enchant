@@ -1,0 +1,122 @@
+#+title: Guard the key that reaches the disk
+#+date: 2026-12-14
+
+* One physical key, two Enchant values
+
+The index format descriptor occupies the two bytes 0 and 107. In
+the live native realm format/KEY was a string. Taking a byte slice of
+its whole length returned a raw buffer. Term equality was false and
+ec.data.bytes/compare returned zero. The durable store intentionally
+normalizes both to the same key.
+
+Before 69654a5aa, a transaction side operation using that slice
+passed admission and removed an existing descriptor. Another probe
+appended a deletion of the first EAVT key and an overwrite of the
+transaction counter to the side operations. The commit succeeded,
+the covering entry was absent and the counter read 42. All probes
+used new disposable stores.
+
+The index writer now checks the physical byte range. Side operations
+must have binary keys. Tags 1 through 4 belong to covering indexes.
+Two-byte metadata keys NUL-k, NUL-e and NUL-t belong to the descriptor,
+entity allocator and transaction allocator respectively. The guarded
+transaction step may still advance NUL-t. Other side metadata, including
+the current projection and text indexes, uses separate keys. This is
+an invariant of the transaction writer. Raw Store mutation remains a
+privileged interface. Existing damaged files still require inspection.
+
+#+begin_src sh
+ec run examples/datom-live/atomic-write.ec
+#+end_src
+
+The example rejects a byte alias, verifies no partial write, commits
+a valid batch, retries with a stale guard and checks every key on reopen.
+
+* One validation and encoding pass
+
+At 909376c82 the optional IndexedCounterBatch adapter takes a builder
+and counter. The adapter checks the proposed increment and current
+counter, then supplies its slot encoder to the builder. The index
+writer owns admission, logical key construction and ordering. The
+builder normalizes, checks and encodes each side operation in one
+mapv pass. Only the index writer can add initial format metadata.
+The exact previous counter bytes are still checked inside the WAL
+lock. A stale candidate can be rejected before any encoding starts.
+The normal Store path retains logical values. The durable adapter
+no longer imports datom.index.
+
+This changes the in-process method introduced in journal 35. The sole
+in-tree implementation and caller were updated together. Upgrade
+external implementations of this optional protocol before use. The
+frame and stored values are unchanged.
+
+* How much did fusion save?
+
+Six alternating trials, 1152 current-projection side writes in memory,
+checked against the complete encoded vector. Each key was a derived
+pair record with a distinct entity and attribute :job/score. Each
+value held an epoch, basis and one integer modulo 103. The first row
+replicates the former term-only descriptor check on valid input.
+Microseconds on work, half a core.
+
+| Method | Trials | Median |
+|--------+--------+--------|
+| Previous guard and separate encoder | 33046 30175 29569 36947 30952 30408 | 30680 |
+| Physical guard and separate encoder | 41216 40856 38876 39160 38484 37548 | 39018 |
+| Physical guard plus encoding in mapv | 31979 36238 31215 32420 32755 32518 | 32469 |
+| Same function as a mapping transducer into a vector | 59004 59842 60298 66028 69949 66085 | 63163 |
+
+Fusion recovered about 6.55 ms of the extra guard cost. The mapping
+transducer was slower on this one-to-one conversion. Journal 38
+describes where early termination across partitions pays off.
+Separate probes combining WAL headers and payload into a per-row pack
+or caching headers by their two lengths did not justify a change.
+
+* Durable workload
+
+#+begin_src sh
+DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+#+end_src
+
+The same Btrfs NVMe scratch, 50% CPU quota and idle I/O scheduling
+as [[file:36-dense-batches.ec.org][journal 36]], with the native memory ceiling lowered to 220 MiB.
+Peak RSS was 58284 and 75320 KiB. Native 0.61.10 with checkout
+libraries. The SDK column reuses the earlier Fjall trials. Each row
+includes sync per transaction. All reopened relations were verified.
+Microseconds, three trials on a shared workstation at different times.
+
+| Mode | Rows | Batch | Writes | Median | Reopen | SDK write median |
+|------+------+-------+--------+--------+--------+------------------|
+| Fresh | 384 | 64 | 246817 201754 225150 | 225150 | 82246 | 284636 |
+| Fresh | 384 | 384 | 170858 147382 174971 | 170858 | 55859 | 145145 |
+| Checked | 384 | 64 | 601928 609784 641932 | 609784 | 82339 | 3472986 |
+| Checked | 384 | 384 | 558359 552567 550744 | 552567 | 56092 | 3008577 |
+| Fresh | 1536 | 256 | 794674 719481 782038 | 782038 | 306749 | 776909 |
+| Fresh | 1536 | 1536 | 737442 722905 781224 | 737442 | 328438 | 838948 |
+
+Fjall led two fresh-write medians. The large six-batch gap was 5129 µs
+and falls inside the trial variation. No universal speed conclusion.
+
+* Failure evidence and remaining gates
+
+Eleven focused files passed in 8.91 s at 56764 KiB peak. They include
+counter recovery, format admission, reopened slots, fresh admission,
+tracked reads and publication. The older counter recovery file lacked
+the clojure.test import and report invocation. It now runs all four
+cases and is included in the headless test selection.
+
+The rolling fixture ran on tmpfs against the earlier c2q31yrj package
+with the previous adapter contract. It recovered acknowledged fresh
+writes after SIGKILL, preserved allocation over rollback and reconciled
+six conflicting branches. It completed 24 two-copy writes, 24 reads,
+six lost replies and 271 recovery reads. The longest recovery read took
+20.47 ms. The largest gap between measured operations including orchestration
+was 1271.79 ms. This exercise uses separate processes with one native
+engine version. It cannot establish continuous availability across hosts.
+
+Two remote KVM sandbox probes showed writable /dev/kvm and 754880
+then 655960 KiB available memory, with 24384 then 37012 KiB free swap.
+The three guest definitions each request 1024 MiB. Deferred another VM
+run under this pressure. The probe does not establish the cause of
+earlier disconnects. Full release qualification remains open.

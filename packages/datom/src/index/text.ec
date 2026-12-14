@@ -160,10 +160,13 @@
   "Postings and completeness evidence share the source commit. Existing
    columns require bounded backfill. Evidence follows per-attribute write marks,
    so disabling indexing or writes from an older runtime invalidate readiness."
-  [st s datoms]
-  (let [facts (posting-facts s datoms)
-        attrs (distinct (map (fn [d] (nth d 1)) datoms))
-        through (reduce max 0 (map (fn [d] (nth d 3)) datoms))]
+  ([st s datoms]
+   (commit-ops st s datoms (distinct (map (fn [d] (nth d 1)) datoms))
+               (reduce max 0 (map (fn [d] (nth d 3)) datoms))))
+  ([st s datoms attrs through]
+   ;; Even with no postings, invalidate old evidence for disabled attributes.
+   (let [indexed (filterv (fn [a] (= true (:db/fulltext (schema/attr-def s a)))) attrs)
+         facts (when (seq indexed) (posting-facts s datoms))]
     (reduce (fn [ops a]
               (let [evidence (derived/get-record st (ready-ident a))
                     enabled (= true (:db/fulltext (schema/attr-def s a)))]
@@ -179,9 +182,10 @@
                           p (store/ordered-page st lo nil (index/prefix-end lo) 1 :asc)]
                       (if (and (:end? p) (empty? (:datoms p)) (not (:refused p)))
                         (conj ops [:put (derived/record-key (ready-ident a)) {:version VERSION :through through}]) ops)))))
-            (into (into (fact-ops facts true) (frequency-ops st facts))
-                  (mapv (fn [a] [:put (derived/record-key (indexed-ident a)) VERSION])
-                        (filter (fn [a] (= true (:db/fulltext (schema/attr-def s a)))) attrs))) attrs)))
+            (if (empty? indexed) []
+              (into (into (fact-ops facts true) (frequency-ops st facts))
+                    (mapv (fn [a] [:put (derived/record-key (indexed-ident a)) VERSION]) indexed)))
+            attrs))))
 
 (defn excision-ops
   "Remove private postings when source history is physically excised."

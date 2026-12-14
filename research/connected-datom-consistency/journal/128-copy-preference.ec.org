@@ -1,0 +1,89 @@
+#+title: 128. Retry a repairing backup without reusing its proof
+#+date: 2026-12-14
+
+* What changed
+[[file:127-standby-placement.ec.org][127]] detected failure and restored a spare, but each retry waited on
+East first. Even the next successful publication paid for that timeout.
+
+In =efff34917= a [[file:../../../packages/datom/src/replica/routing.ec][routing client]] remembers one ordering hint for the
+last checked source incarnation and membership pin. At most 64 member
+IDs can occur in one directory. Confirmed members come first, then
+those doing repair, then the other eligible members in directory
+order. Only the IDs and ranks are retained alongside the scope.
+The choice is local to one client. Changing the source or directory
+makes the old hint inapplicable. Concurrent checks can replace the hint
+without sharing proof or changing the set of eligible domains.
+
+The [[file:../../../packages/datom/src/replica/repair.ec][repair endpoint]] already had two different replies. An exact proof
+binds the requested position and prefix. A pending response only
+identifies the repairing endpoint. Even a replayed pending response
+can at most change the next order. A missing, malformed or stale
+proof cannot count. The boolean =confirmed?= wrapper keeps the same
+contract for callers outside the router. The wire format is unchanged.
+
+Each placement check starts with only the source domain. The scan
+still checks membership before contacting a candidate and again after
+collecting replies. It stops as soon as the threshold is met. The
+same reduction builds the next preference, so no second pass over
+responses or transducer pipeline was necessary. Outstanding peers
+need separate background repair if all replicas should stay warm.
+
+* Count requests rather than infer them from latency
+Run =ec run examples/datom-live/shared-desk.ec=. Count only the
+coverage calls from the West publisher, excluding detection probes,
+reverse data pages and ballots. For the control, compare the installed
+routing and repair modules byte for byte with =372ccb0ca=. Run the
+same instrumented example against that installation with only the
+expected sequence changed.
+
+| Attempt | Previous client | Reused client in 128 |
+|---------+-----------------+----------------------|
+| Disputed input, first two edits copied | East, spare | East, spare |
+| Same input, third edit copied | East, spare | spare |
+| Resolution, fourth edit copied | East, spare | spare |
+
+Both returned North 4, South 4, Remote 0. Four requests instead of
+six means one third fewer placement calls. The spare answered three
+times in both runs. This is a request count comparison. The local
+East stub returns immediately and cannot model a network timeout.
+
+* Check what a preference cannot do
+The [[file:../../../tests/ec/datom/copy_preference_test.ec][bounded test]] first drives a real partial repair, changes the input,
+loses both peers, rotates the directory epoch with the same members
+and recovers the other peer. It then checks all 32 combinations of
+four prior and four current availability sets and two required copy
+counts. Success must agree with the number of live independent domains.
+A check must never call the same peer twice. Failure must exhaust both
+eligible peers. The focused run also included the gateway copy tests
+and shared desk tests. Three files passed in 18.82 seconds at 63.3 MiB.
+
+* Three guests
+The [[file:../../../examples/datom-live/shared-peer.ec][power-cut exercise]] also asserted the exact order East, spare,
+spare, spare. It reopened the replacement store and recomputed the
+result. The previous and current runs used the same guest deadlines.
+
+| Guest interval | 127 ms | 128 ms |
+|----------------+--------+--------|
+| First missed probe to suspicion | 2361 | 2328 |
+| First placement attempt to disputed result | 1289 | 1106 |
+| First missed probe to resolved result | 4628 | 4152 |
+
+These are nested measurements from one run of each build. They
+cannot establish a latency distribution or a repeatable speedup.
+The count of two avoided attempts is deterministic for this schedule.
+An external reader's observed outage is still unmeasured.
+
+- Remote checkout and installed qualification at =efff34917= passed
+  migration, deep verification, 207/207 checkout files in 61.52 s,
+  5/5 ECVM files, 41 installed namespaces and 14/14 installed API
+  tests in 12.47 s. Output =3axv6sk9wnsg5snamx1ax4ngzxbqmsxl-datom-main-qualification=.
+- Focused count and recovery VM output
+  =vnw06cvhcmkpvlwc0vsgxjdq8ijany0y-vm-test-run-datom-peers=.
+
+* Operational limits
+The router can stop before it reaches a recovered member. Background
+repair remains responsible for preparing extra copies. This preference
+does not change where a client writes, allocate hosts or replace the
+API grant checks. The next measurement should follow a reader across
+loss and recovery, including the age and availability of its last
+confirmed result.

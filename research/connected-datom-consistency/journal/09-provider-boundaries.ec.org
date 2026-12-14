@@ -1,0 +1,115 @@
+#+title: When is a provider response complete?
+#+date: 2026-12-13
+
+* Experiment
+
+A provider declares five bytes and sends the four bytes of =true=.
+A JSON parser can accept this input. If a connector publishes it, every
+subsequent cache hit and incremental join can repeat an answer the
+provider never finished sending. This failure belongs below projection
+validation. See [[https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3][RFC 9112 on body length]] and [[https://www.rfc-editor.org/rfc/rfc9112.html#section-8][incomplete messages]].
+
+I traced an application call through =gateway.client=, the broker,
+=ec.io.http=, the native =httpc= compatibility layer and the
+socket reader. The broker computed a limit and the compatibility layer
+dropped it. The caller could reject an oversized result after the reader
+had already allocated the body or sent it into the actor mailbox.
+Early EOF could also end a streamed response successfully.
+
+* Changes
+
+Commits =513d97998= and =38cf438ae= carry the declared byte budget to
+the native reader. The buffered broker defaults to 8 MiB and caps calls
+at 16 MiB. Negative and fractional limits are rejected. Fixed-length,
+chunked and close-delimited bodies share the same reader. Error bodies
+use the same budget as successes. A long-lived raw stream still delivers
+incrementally. Its buffered error path is capped at 16 MiB.
+
+A fixed length must be satisfied. Chunked responses require delimiters,
+a zero chunk and the complete trailer section. Conflicting framing fails.
+Bounded calls coalesce the body before mailbox delivery. An operation
+with a lost or incomplete response has an uncertain outcome. Never
+infer from this failure that repeating an external write is safe.
+
+Connected reads and Drive pages accept a full HTTP 200 without a range.
+The native client preserves 206 even when the provider omits the range
+header. Drive page requests through =drive-keep= now use the same lane,
+authority pin and local 429 deadline as ordinary reads. A refused refresh
+can still supersede an earlier observation. Invalidation precedes I/O.
+
+The budget counts transfer-decoded bytes. Parsed JSON, projections,
+retained history and concurrent readers consume additional memory.
+Only the provider adapter knows whether all requested items were present.
+A valid HTTP response cannot prove that coverage. The cooldown table
+cannot enforce a project-wide budget across processes.
+
+* Regression checks
+
+The [[file:../../../tests/ec/api/broker_test.ec][loopback provider]] sends valid JSON inside short success and error
+responses, conflicting headers, incomplete chunks and truncated trailers.
+Separate fixtures exercise the three-byte rejection and four-byte success
+boundary across fixed, chunked, close-delimited and 429 replies.
+The connected test reopens each failed query in cache-only mode and
+requires a miss. A complete reply still produces a usable value.
+The [[file:../../../tests/ec/api/quota_test.ec][virtual clock]] verifies a page request during cooldown spends no
+provider call.
+
+* Running qualification
+
+From the worktree root with build configured as the remote KVM builder,
+run the following command.
+
+#+begin_src sh
+scripts/qualify-datom
+#+end_src
+
+Commit =bfc90a81c= ties the local browser and device probes to the
+binary recorded by the remote headless check. An unchanged derivation
+may be reused. The script checks for real device execution and unchanged
+device output after a veto. The private mock CRM stays outside the
+release and has a separate pressure run.
+
+* Evidence from build on 13 December
+
+The release containing =38cf438ae= was
+=/nix/store/pniwc9kjy4lln72x5m5m700fj8y6hbnh-enchant-0.61.6/bin/enchant-native=.
+The 20 semantic and compiler checks passed. The 61 headless files took
+77.03 seconds with a reported peak of 181.7 MB. Eleven separate runtime
+and reactive checks took 8.65 seconds. The independent integer oracle,
+directory checks, offline restore with WAL and blobs, 1,260 replay
+restarts, 16 process kills and 77 interruptions at filesystem calls passed.
+
+The private CRM fixture at =14c681d= alternated 64 contacts between
+four shared slots and 64 separate slots. The comparison of individual
+edits against replicated pages took 68.287 seconds including repeated
+recovery, replay, verification and checkpointing. The 64-position frame
+occupied 626,049 bytes. In 24 races, handoff won 16 and publication won
+eight. The recovered join agreed in both cases. These numbers measure
+the whole test harness. Query throughput needs a separate measurement.
+
+The two-guest test rejected incorrect identities, rotated keys, restarted
+a follower mid-page and completed a staged prefix after source loss.
+Both layouts recovered after full-disk vacuum and compaction. The
+publisher test killed four writeback guests and reopened the same disks.
+
+All 32 injected I/O errors were reported and recovered. The populated
+1 GiB run verified 32,768 rows in 7.647 seconds on reopen. A single update
+wrote 8,869 checkpoint bytes. The sparse 1 TiB fixture contained 16,777,216
+real page descriptors and reopened after four scattered updates. This
+measures addressability and directory costs. A populated terabyte with
+indexes, realistic churn, retained readers and backup needs a larger
+volume than the 511 GB available on build.
+
+The split command reused the six matching remote results. On work only
+the small target probes ran. Two reactive browser files passed, Chromium
+WASM verified the join and its edits, and a physical GPU verified four
+states. A veto left the GPU value at zero with no applied edits.
+
+* Release decision
+
+Keep the range layouts opt-in. Run the real vault lifecycle on isolated
+provider accounts before enabling live access. Production approval also
+requires the populated volume test, two independent host failure domains
+and power interruption on the intended storage stack. See the release
+gates in [[file:03-production-qualification.ec.org][journal 03]] and the reconciliation steps for earlier native
+stores in [[file:04-storage-integrity.ec.org][journal 04]]. The replica has no automatic promotion authority.

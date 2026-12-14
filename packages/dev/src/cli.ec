@@ -518,7 +518,7 @@
                   {:name "services" :args "[--station]" :summary "List routes and connection status" :legacy-alias nil}
                   {:name "connect" :args "NAME [--header H] [--prefix P]" :summary "Read a token from standard input" :legacy-alias nil}
                   {:name "register" :args "google FILE" :summary "Import a Google desktop client" :legacy-alias nil}
-                  {:name "login" :args "google [--env FILE]" :summary "Sign in to Google Calendar" :legacy-alias nil}
+                  {:name "login" :args "google [--env FILE]|google-drive|gmail" :summary "Sign in to Calendar, Drive metadata or Gmail metadata" :legacy-alias nil}
                   {:name "disconnect" :args "NAME" :summary "Remove a local credential" :legacy-alias nil}
                   {:name "grant" :args "ROUTE PROGRAM [--ops LIST]" :summary "Grant methods to a program (default GET)" :legacy-alias nil}
                   {:name "grants" :args "" :summary "List program grants" :legacy-alias nil}

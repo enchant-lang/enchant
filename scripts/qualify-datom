@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Run from the checkout root with a remote KVM builder and local device access.
+set -euo pipefail
+case "${1:-}" in
+  --live) suite=datom-live ;;
+  "") suite=datom-qualification ;;
+  *) echo "Usage: $0 [--live]" >&2; exit 2 ;;
+esac
+git rev-parse HEAD
+results=$(nix build -j0 -L --no-link --print-out-paths \
+  .#datom-relay ".#$suite" .#datom-runtime \
+  .#datom-peers .#datom-publisher-power .#datom-full-disk)
+echo "$results"
+report=$(grep -E "^/nix/store/[^/]+-$suite$" <<<"$results")
+read -r ENCHANT_NATIVE_BIN < "$report/runtime"
+export ENCHANT_NATIVE_BIN
+./bin/ec test tests/ec/reactive/{live_app_wasm_cutover,unified_live_cutover}_test.ec
+./bin/ec run examples/datom-live/browser.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ./bin/ec run examples/datom-live/authorized-work.ec
+DATOM_BROWSER_TEST=1 ./bin/ec run examples/datom-live/dashboard.ec
+workers=$(./bin/ec run examples/datom-live/workers.ec)
+echo "$workers"
+grep -Fq "Vulkan agrees" <<<"$workers"
+grep -Fq "Vulkan indexed join" <<<"$workers"
+targets=$(./bin/ec run tests/ec/datom/targets_test.ec)
+echo "$targets"
+grep -Fq ':gpu true :verified 4' <<<"$targets"
+veto=$(./bin/ec run research/connected-datom-consistency/veto.ec)
+echo "$veto"
+grep -Fq ':device true' <<<"$veto"
+grep -Fq ':abort-preserved? true' <<<"$veto"

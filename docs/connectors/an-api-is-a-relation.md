@@ -10,10 +10,10 @@ each landing exactly on a seam this needs:
 
 | seam | what it is | why it is the right shape here |
 |---|---|---|
-| **`veritas`** (`priv/lib/veritas.bl`) | one verb over typed generators; a contract run backwards *is* a deterministic server; the fault space is `∃¬`; a property is behaviour | a provider's schema **is** a generator; its errors **are** a fault space; its pagination **is** a property |
-| **datom relations** (`priv/lib/compiler/datalog/relation.bl`) | `(provider db mode bound args) → tuples`; the adornment picks generate / probe / reverse; `[?a :~x ?b]` joins stored facts | a remote API is exactly this — and the **adornment is the call optimizer** |
-| **`proc`** (`priv/std/proc/*`) | pull-based `flow`, a declared `pipeline`, a durable `queue` with retry/backoff/jitter/uniqueness/lease/partition, `reg`, `super`, `table`, `fence` | the transport wants to be a **living, metered, backpressured, observable subsystem**, not a function call |
-| **`auth` + `datom`** (`priv/lib/auth.bl`) | a credential is a capability; offline TTL vs online revocation is a *stance*; a decision is reproducible `as-of` a basis | a credential's whole life becomes a **temporal fact**, and RLS governs who may read it |
+| **`veritas`** (`packages/logic/lib/veritas.ec`) | one verb over typed generators; a contract run backwards *is* a deterministic server; the fault space is `∃¬`; a property is behaviour | a provider's schema **is** a generator; its errors **are** a fault space; its pagination **is** a property |
+| **datom relations** (`packages/compiler/src/datalog/relation.ec`) | `(provider db mode bound args) → tuples`; the adornment picks generate / probe / reverse; `[?a :~x ?b]` joins stored facts | a remote API is exactly this — and the **adornment is the call optimizer** |
+| **`proc`** (`packages/*/lib/proc/`) | pull-based `flow`, a declared `pipeline`, a durable `queue` with retry/backoff/jitter/uniqueness/lease/partition, `reg`, `super`, `table`, `fence` | the transport wants to be a **living, metered, backpressured, observable subsystem**, not a function call |
+| **`auth` + `datom`** (`packages/auth/src/auth.ec`) | a credential is a capability; offline TTL vs online revocation is a *stance*; a decision is reproducible `as-of` a basis | a credential's whole life becomes a **temporal fact**, and RLS governs who may read it |
 
 Read `one-verb-over-generators.md`, `auth-the-application-authorizes-itself.md`,
 and `auth-downstream-a-breeze.md` first. This document extends their thesis to the
@@ -913,9 +913,13 @@ makes it.
 
 ## 7 · The module map
 
+See the [current provider and sync packages](../../packages/integrations/README.ec.org)
+and [gateway](../../packages/gateway/README.ec.org). The tree below records
+the original design proposal, including modules that were never implemented.
+
 ```
-priv/lib/connector.bl                  ; facade — one require
-priv/lib/connector/
+packages/integrations/src/integrations.ec                  ; facade — one require
+packages/integrations/src/
   schema.bl      ; T1 — the UNIVERSAL pack (§1)
   spec.bl        ; the spec vocabulary: service · resources · methods · page · errors · quota · relations
   call.bl        ; a call as a value; the disposition classifier (retry/hold/resync/fail)
@@ -933,17 +937,17 @@ priv/lib/connector/
 
 ;; ── T2 · the DOMAINS. NOT under connector: a locally-imported message and a
 ;;        Gmail-synced message must be THE SAME ENTITIES (§1). ────────────────
-priv/lib/msg.bl                   ; :msg/*, the :~msg/* relations, threads
-priv/lib/sched.bl                 ; :sched/*; interval algebra, free/busy, RRULE glue
-priv/lib/person.bl                ; :person/*; identities shared by every domain
-priv/lib/datom/store/file.bl            ; :file/* — the module already owns the DFile half
+packages/integrations/src/domains/mail.ec                   ; :msg/*, the :~msg/* relations, threads
+proposed scheduling domain                 ; :sched/*; interval algebra, free/busy, RRULE glue
+proposed person domain                ; :person/*; identities shared by every domain
+packages/datom/src/store/file.ec            ; :file/* — the module already owns the DFile half
 
 ;; ── T3 · the SERVICES. Specs and a few quirks. ─────────────────────────────
-priv/lib/connector/google/
+packages/integrations/src/providers/google/
   discovery.bl   ; Google quirks: the three cursor algebras, the error envelope, quota tables
   gmail.bl ; gcalendar.bl ; gdrive.bl ; people.bl   ; thin: a spec VALUE + a T3 pack
-priv/lib/credential.bl                 ; scheme-agnostic credential value + lifecycle
-priv/lib/credential/
+packages/auth/lib/credential.ec                 ; scheme-agnostic credential value + lifecycle
+packages/auth/lib/credential/
   oauth2.bl      ; code+PKCE · device · jwt-bearer · client-credentials · DWD
   sigv4.bl       ; aws_signature as a scheme — the second FAANG family, nearly free
   apikey.bl

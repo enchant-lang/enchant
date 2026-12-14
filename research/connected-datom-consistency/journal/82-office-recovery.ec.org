@@ -1,0 +1,72 @@
+#+title: Recover an unfinished two-office join across a power cut
+#+date: 2026-12-14
+
+* Reproduce
+
+#+begin_src sh
+DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+Use a remote KVM builder for the second command. The example and
+VM worker import the same office.ec checks. The small local run calls
+the peer handler directly and reopens the databases cleanly. The VM
+test uses two guests in the existing three-guest suite. The third
+guest participates in the subsequent voting cases. Each office owns
+two durable databases, one for replicated facts and one for its private
+incremental query. Only the page service connects to the authenticated
+relay. The controller coordinates through a separate local socket.
+
+* Three different positions
+
+Each office writes five edits and retries every one. A two-edit query
+page commits its output. The controller retains the requested prefix
+digest for local position five. Each office then pulls three edits
+over TLS. At this point the fact log has eight entries, the query has
+applied two, and the receiver has consumed three entries from its peer.
+Treating any of these numbers as interchangeable risks skipping work.
+The source histories even have different digests at position five.
+
+Cut power to West with both pages committed. The controller syncs the
+deployment before the first edit. It issues no extra host sync between
+the edits and power loss. East must report a failed exchange with its
+fact head unchanged. After restart, check the identity of the West
+endpoint. A fresh worker checks the stored fact head and query cursor.
+It finishes the exact requested version before advancing to the
+merged result. The first resumed repair must move beyond source
+position three with a page of at most three. Starting again at zero
+would fail that check.
+
+Compaction runs alongside each resume. Check the grouped counts after
+every query page against the two local input versions. A final pull
+must report the peer at ten, no pending work and no additional changes.
+Stop the workers, reopen each site's databases, verify the final answer
+and compare digests of all ten sorted, unique edit IDs. The digest
+comparison deliberately ignores admission order.
+
+* Local evidence
+
+The ordinary two-office example and five-edit backlog passed after
+extracting the shared checks. In a separate local smoke test, two
+native processes used Unix sockets with one process killed after the
+first exchange. The surviving worker reported offline. Both processes
+finished position five and then ten. A fresh process per store read
+the same edit-set digest. The smoke test took 5.63 s under a shared
+half-CPU cap. This local smoke used no TLS or VM.
+
+* Remote VM qualification
+
+Result kd8xrdzhwwmn89sb0bl020kynkyr9x7f-vm-test-run-datom-peers.
+All 17 subtests completed in 288.18 s. The new two-office scenario
+took 32.97 s including the reboot. The controller timed the unavailable
+exchange at 3.14 s with a three-second receive deadline. After the guest
+and relays were ready, the sequential resume commands took 0.63 s for
+East and 0.76 s for West. Reopened ID sets matched. These are controller
+measurements from one run, with no bound on future recovery times.
+
+The separate majority gateway scenario recorded 3131 ms for detection,
+165 ms for the vote and 349 ms to deliver the first snapshot, measured
+from the first failed probe. The old guest refused stale calendar
+approval after reboot. Independent guest disks and process lifetimes
+still share the physical builder. This does not qualify independent
+server failures, WAN latency or loss of the entire storage device.

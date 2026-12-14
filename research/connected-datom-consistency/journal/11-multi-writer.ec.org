@@ -1,0 +1,168 @@
+#+title: What must survive replacing a process?
+#+date: 2026-12-13
+
+* A writable peer
+
+From the checkout root with the matching runtime, run
+
+#+begin_src sh
+export PATH="$PWD/bin:$PATH"
+ec run examples/datom-live/handoff.ec
+ec run examples/datom-live/tour.ec
+#+end_src
+
+Start with the same open task on two machines. One person completes it
+while another sends it for review. Each saw the open task. Neither saw
+the other's edit. A machine clock cannot tell us which decision should
+win. The safe answer for this field is to keep both and withdraw the
+uncontested value. A later decision can explicitly supersede both.
+
+This is an opt-in multi-value register per private string key. Each peer
+writes to its own durable Datom connection. There is no global sequencer
+for the register. Each connection still serializes its local commits.
+Never open one store directory concurrently from different processes.
+
+* What travels between peers
+
+An edit records the key, a sorted vector of observed edit IDs, the
+client's stable nonce and a new string or nil for deletion. Its ID is
+the hash of that versioned tuple. Keep the complete envelope until the
+delivery policy is satisfied. The nonce alone cannot identify a retry.
+Reusing a nonce with a different payload makes a different edit.
+
+Each accepted edit is an immutable node. Reject it if any parent is
+unknown or belongs to another key. The current heads are exactly the
+accepted nodes that have no accepted child. A new node removes its
+parents from the head set and adds itself. A duplicate does nothing.
+Because a child requires its parents, every allowed delivery order
+computes the same heads for the same set of nodes. No wall time enters
+this argument. The state grows by union of known nodes. See the discussion of multi-value registers in
+[[https://dsf.berkeley.edu/cs286/papers/crdt-tr2011.pdf][Shapiro, Preguiça, Baquero and Zawirski]]. This implementation keeps
+content-addressed ancestry to reconstruct the versions an edit saw.
+
+A single transaction records the node, new heads and queryable
+=:concurrent/value=. Conflict or delete retracts the value. A replay
+syncs again before acknowledgement. Retaining old edits prevents a late
+packet from resurrecting a removed value. This is logical deletion.
+Erasure, key rotation and safe garbage collection need a separate
+retention policy. Never garbage collect parents independently.
+
+* Convergence and serving
+
+The receiving host asks for heads and fetches missing ancestors by ID,
+parents first. Committed prefixes survive a failed round. No network wait
+runs inside the local writer. Schedule pulls in both directions on a
+timer, after reconnect and when signalled. Serving and pulling require
+independent loops. Convergence assumes eventual delivery, compatible
+codecs and retained history. It does not promise a time bound.
+
+Use one authenticated peer and one qualified key per bridge. The relay's
+explicit =--concurrent= mode has a separate negotiated protocol. The
+default ordered projection mode is unchanged. Pin both endpoints. Keep
+the Unix socket directory private. A hash checks content and ancestry.
+It cannot prove a writer was allowed to edit that key. Only enroll
+mutually trusted hosts authorized for all retained versions of the key.
+
+Carry the last observed heads per key as the session's minimum. A peer
+may serve the session when it has those nodes or has advanced beyond
+them. A peer that has never seen them must return =:behind=. A complete
+session floor can include every version seen on independent tabs.
+Combine those IDs with sorted set union. Treat IDs as scoped to their
+key. Ordinary Datalog reads have no implicit floor. Only expose a view
+after the application checks the required versions and current grants.
+During catch-up a peer may have only a prefix. Wait for the complete
+frontier before releasing an answer that depends on it.
+
+* Replacing a process
+
+1. Keep accepting writes on healthy stores. Start a replacement on a
+   separate store or reopen its own store after the old owner exits.
+2. Exchange histories while the old process serves. Prove the incoming
+   session floor on the replacement. Retry elsewhere if it is behind.
+3. If acknowledging a write must survive losing one store, obtain two
+   independent synced confirmations for that exact edit. A lost response
+   leaves the outcome unknown. Retry the unchanged envelope. A local
+   acknowledgement alone cannot survive permanent loss of that disk.
+4. Stop routing new requests to the retiring process. Drain in-flight
+   work, confirm its final edits elsewhere and only then discard its
+   store. During an unplanned outage, keep the other synced copies and
+   replay outstanding client envelopes.
+5. Continue to check authorization. Grant revocation, credential rotation,
+   uniqueness, capacity and irreversible provider calls need their own
+   coordination. Keep the [[file:06-publisher-recovery.ec.org][ordered publisher]] for those boundaries that
+   require one fenced history. A fence on one disk cannot elect a leader
+   across independent disks.
+
+* Scope and next work
+
+There is no atomic cross-key snapshot across machines. Concurrent keys
+can have different frontiers. Use a single register for an indivisible
+decision that fits its domain, or use a coordinated transaction.
+String payloads are limited to 65,536 bytes. The relay caps each frame
+at 1 MiB. Extremely wide conflicts can exceed that cap. Long partitions
+can require many requests and memory proportional to missing ancestry.
+Keep the first deployment to small shared facts with bounded histories.
+The protocol does not automatically replicate arbitrary transactions,
+credentials, external commands or entire query results.
+
+Next, measure continuous traffic under membership change and introduce
+a supervised peer service for discovery, joint read floors, delivery
+budgets, backpressure and acknowledged drains. Batch missing nodes,
+checkpoint causal history under an explicit retention agreement and
+qualify independent failure domains. Keep application choices about
+conflicts explicit. A successful finite rehearsal cannot establish a
+universal zero-downtime guarantee.
+
+* Experiments on build
+
+The [[file:../../../tests/ec/datom/concurrent_test.ec][delivery tests]] exercised the six permutations of three concurrent edits
+from a shared base, duplicate packets, an incomplete resolution, a final
+deletion and replay after deletion. A decision based on two branches
+preserved a third branch. A forged payload, another key and a missing
+parent failed. Checkpoint and reopen preserved the deletion. The test
+also fetched three generations from one advertised head.
+
+The standalone tour passed through =ec run=. A private Unix socket
+rehearsal killed three runtimes. Both independent stores retained an
+update racing a deletion. The replacement recovered the decision and
+kept writing with the other process gone.
+
+The [[file:../../../tests/scripts/durable/rolling.py][rolling test]] exercised three stores in separate processes on one
+builder. The driver kept the parent, nonce and value of each request.
+It killed a process after sync and before reply, obtained two matching
+durable receipts from the survivors, continued with three more edits,
+then reopened the lost process. The new process rejected the latest
+read, proved it had kept the write whose reply was lost, replayed the
+missing requests and passed the read. The test rotated the failed node
+six times and completed 24 logical writes and 24 corresponding reads.
+The test driver supplies retry and routing. This checks progress through
+controlled losses with a single logical client. It does not measure
+latency or uptime of a production load balancer.
+
+The [[file:../../../nix/datom-peers.nix][two-guest test]] used two writable stores and a separate certificate
+for each machine. One process accepted an update and the other accepted
+a deletion without observing the first. They exchanged their histories
+in both directions through the scoped TLS bridges. After killing the
+first process, its replacement recovered both versions and resolved
+them. After killing the second process, its replacement pulled the
+decision twice. The first VM was then powered off. The remaining
+machine still had the decision, replayed an old edit without regression
+and accepted a new write. The existing peer rejection, interrupted
+ordered replication and trust rotation checks also passed. The guests
+share a physical builder.
+
+The first broad run lost the remote Nix connection. A retry on build
+completed the two-guest check. The integrated headless suite passed
+64 of 64 files in 75.89 seconds, with reported peak memory of 181.5 MB.
+The engine gate now invokes the same Enchant tour as the example guide.
+No terabyte qualification was requested or attempted.
+
+The retry finished with successful outputs =nbhp4wip7dk31bbz4sad01dfwml7zsvv=
+for datom-peers and =92a3w1yhsrfv41664q2p1a66i1n2kcgy= for datom-live.
+The latter also covered 77 interrupted storage operations, 32 injected
+errors, 16 publisher kills, 1,260 restart cases and a 1 GiB fixture
+with 32,768 verified rows. Reproduce on the remote builder with
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-peers .#datom-live
+#+end_src

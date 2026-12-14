@@ -15,7 +15,8 @@
 ;   - a tx-fn composes (may return another :db/fn) and may return maps
 
 (ns datom.txfn.test
-  (:require [datom] [datom.conn] [datom.db] [datom.tx] [datom.schema]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom] [datom.conn] [datom.db] [datom.tx] [datom.schema]))
 
 (defn- bank-conn []
   (datom/connect
@@ -138,3 +139,7 @@
     ; each read 100; asserts were 110 then 120; cardinality-one keeps the
     ; net (last) value. This documents the shared-snapshot semantics.
     (is (= 120 (datom.db/attr-value (datom/db c) acc :account/balance)))))
+
+(let [r (run-ns-report 'datom.txfn.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

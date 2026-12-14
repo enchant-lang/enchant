@@ -1,4 +1,5 @@
-(ns datom.txfn-bounds-test (:require [datom] [datom.tx :as tx] [datom.db :as db] [datom.conn :as conn]))
+(ns datom.txfn-bounds-test (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom] [datom.tx :as tx] [datom.db :as db] [datom.conn :as conn]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- recur-by-name [_] [[:db/fn :bounds/recursive]])
 (defn- overloaded
@@ -32,3 +33,7 @@
           (kind #(datom/transact! c [[:db/add 1 :tests/value 8] [:db/fn (fn [_] "invalid")]]))))
    (is (= 7 (db/attr-value (datom/db c) 1 :tests/value)))
    (finally (conn/release! c)))))
+
+(let [r (run-ns-report 'datom.txfn-bounds-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

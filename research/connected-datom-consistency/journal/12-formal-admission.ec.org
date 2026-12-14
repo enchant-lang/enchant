@@ -1,0 +1,155 @@
+#+title: Which evidence can we trust for a Datom release?
+#+date: 2026-12-13
+
+* Decision for review
+
+Keep the existing formal term evaluator as an independent check. Pilot
+the native generators and history tools from [[https://github.com/enchant-lang/enchant/pull/73][PR 73]] behind tests.
+Defer merging the PR or granting proof authority. The head I inspected
+was bb15159751de983fdbfe3d66a8448ecbe4c0a5ac against 39f9217d0.
+The single feature commit changes eleven files. Its base also has
+unrelated changes since the common ancestor with 8f31e37bb.
+
+Experiments used the Datom checkout's native 0.61.6 REPL with the PR
+verification namespace directory extracted separately. The PR declares
+0.61.10. Repeat on the exact reviewed release before attribution or
+admission. No external accounts, large tests or production writes.
+The experiments below are REPL transcripts to reproduce independently.
+They are not part of the ordinary example tour.
+
+* A two-edit handoff using today's formal terms
+
+For one key require evidence that both edits are present and that the
+current reader is allowed. Evaluate every combination. Change the rule
+to accept either edit and check whether it still implies the requirement.
+
+#+begin_src enchant
+(require '[logic.proof.term :as t] '[logic.proof.evaluate :as ev])
+(def a (t/variable "seen-a" t/Bool))
+(def b (t/variable "seen-b" t/Bool))
+(def grant (t/variable "allowed" t/Bool))
+(def ready (t/all [a b grant]))
+(def unsafe (t/all [(t/any [a b]) grant]))
+(def rows (for [x [false true] y [false true] g [false true]] {"seen-a" x "seen-b" y "allowed" g}))
+(mapv #(ev/value ready %) rows)
+(filterv #(false? (ev/value (t/implies unsafe ready) %)) rows)
+#+end_src
+
+Only the all-true assignment passed the intended rule. The weaker rule
+admitted two bad states, each with permission and one missing edit.
+This is exhaustive for three Booleans only. The link between a bit
+and an actual persisted edit remains a separate obligation.
+
+I also tried the portable question path below on this checkout. Graph
+preparation failed with "logic.proof.data-graph: value is not portable public
+data" before any answer was checked. Diagnose against the project's
+qualified SDK in milestone 1. Until then keep portable replay unavailable
+on this runtime. Direct term evaluation above succeeded.
+
+#+begin_src enchant
+(require '[logic.proof.term :as t] '[logic.proof.query :as q] '[logic.proof.question-graph :as qg] '[logic.proof.logic :as logic])
+(def x (t/variable "applied" t/Int))
+(def floor (t/variable "floor" t/Int))
+(defn point [n] (let [s (qg/prepare (q/prove (t/ge x floor) {:assumptions [(t/ge x (t/int 0)) (t/ge floor (t/int 0))]})) r (logic/prepare-request s)] (logic/recheck-request r (logic/answer-request r {"applied" n "floor" 2}))))
+(keys (point 1))
+#+end_src
+
+* Isolated PR experiments
+
+From the worktree root use a fresh directory. No branch change is needed.
+
+#+begin_src sh
+root=$PWD
+sample=$(mktemp -d)
+git archive bb15159751de983fdbfe3d66a8448ecbe4c0a5ac src/ec/dev/check/verify | tar -xC "$sample"
+cd "$sample"
+"$root/bin/ec" repl -p "$PWD/src" -p "$root/packages/datom/src" -p "$root/src" -p "$root/priv/std" -p "$root/priv/lib"
+#+end_src
+
+** Evidence for selective use
+
+Two entities support one projected value. Withdraw each witness and add
+a different value in every possible order. Compare the indexed view,
+integration of signed changes and a fresh Datom query at every step.
+
+#+begin_src enchant
+(require '[dev.verify.model :as m] '[datom :as d] '[datom.query.live :as live])
+(def orders (m/gen-elements [[1 2 3] [1 3 2] [2 1 3] [2 3 1] [3 1 2] [3 2 1]]))
+(def q '[:find ?v :where [?e :tag ?v]])
+(defn law [order broken]
+  (let [c (d/connect [{:db/ident :tag :db/valueType :db.type/long}])]
+    (try
+      (d/transact! c [[:db/add 21 :tag 7] [:db/add 22 :tag 7]])
+      (loop [steps order v (live/materialize (d/db c) q)]
+        (if (empty? steps) true
+          (let [op (get {1 [:db/retract 21 :tag 7] 2 [:db/retract 22 :tag 7] 3 [:db/add 23 :tag 8]} (first steps))
+                w (live/advance v (d/transact! c [op]))
+                integrated (into (if broken (:rows v) (reduce disj (:rows v) (:removed w))) (:added w))]
+            (if (= (:rows w) integrated (d/q q (d/db c)))
+              (recur (rest steps) w) false))))
+      (finally (d/close! c)))))
+(law [1 2 3] false)
+(m/forall orders #(law % false) {})
+(m/forall orders #(law % true) {})
+#+end_src
+
+All six orders passed, reported as =:proven-bounded= with domain size
+six. Deliberately ignoring withdrawals was refuted with [1 2 3].
+This ran the actual in-memory Datom query path. It shows the value of
+the native finite checker without claiming completeness for Datalog.
+
+** Admission blockers and controls
+
+#+begin_src enchant
+(require '[dev.verify.model :as m] '[dev.verify.datom-pack :as pack])
+(def stable {:state-vars ['pos] :init-formula '(= pos 0) :inv-formula '(>= pos 0) :transitions [{:name :tick :guard '(>= pos 0) :step '(= pos_next (+ pos 1))}]})
+(defn result [spec] (select-keys (m/prove-model-invariants spec) [:modality :reason :stage :transition]))
+(result stable)
+(result (assoc stable :safety-formula false))
+(result (assoc stable :safety-formula '(= 0 1)))
+(result (assoc stable :transitions [{:name :rollback :guard '(>= pos 0) :step '(= pos_next (- pos 1))}]))
+(result (assoc stable :state-vars ['other] :transitions [{:name :rollback :guard '(>= pos 0) :step '(= pos_next (- pos 1))}]))
+(m/check-linearizable 0 (fn [s op] [s s]) [])
+(m/forall (m/gen-int 0 500) (fn [_] false) {:trials 0})
+(pack/apply-tx {:schema {:owner {:type :ref}} :datoms #{[1 :owner 2] [2 :name "J"]}} [[:db/retractEntity 2]])
+#+end_src
+
+| Input | Observed | Required treatment |
+|-------+----------+--------------------|
+| Increment nonnegative position | proven | Positive control |
+| Explicit false safety | proven | Reject or refute |
+| Safety (= 0 1) | refuted at safety | Negative control |
+| Decrement position at zero | refuted at consecution | Negative control |
+| Same decrement with only other declared as state | proven | Reject incomplete state declarations |
+| Empty completed history | proven-bounded for zero operations | No coverage for a release |
+| Forced sampling domain over 256, zero trials | witnessed with tried 0 | No coverage for a release |
+| Remove target of incoming reference in miniature DB | incoming reference retained | Check semantics against real Datom before reuse |
+
+The model wrapper at [[https://github.com/enchant-lang/enchant/blob/bb15159751de983fdbfe3d66a8448ecbe4c0a5ac/packages/dev/src/verify/model.ec#L343-L431][prove-model-invariants]] defaults safety via logical OR.
+Literal false becomes the invariant. Check field presence instead.
+Substitution only renames listed variables. Require declared state,
+parameters and transition inputs, distinct fresh primed names and an
+explicit next state or frame condition for every mutable variable. Reject
+unsupported expressions. Check reachability of the initial assumptions
+and coverage of every intended transition. These are model binding
+failures. They do not establish a bug in the arithmetic kernel.
+
+Require an independently reconstructed original obligation for every
+certificate. Bind it to its definitions, schema, semantics, assumptions,
+runtime version and checker. Recheck mutations with the original obligation
+held fixed. Retain =:unknown=, resource refusal and unsupported separately.
+Count real transitions, effective mutations and distinct secret pairs.
+Use only synthetic secrets and redact witnesses before export.
+
+** Efficiency review
+
+The native generator avoids the seeded BEAM dependency reported in
+[[file:../../../docs/veritas-for-agents.md][the existing Veritas notes]]. This is a portability gain. No runtime
+speedup was measured. The PR's [[https://github.com/enchant-lang/enchant/blob/bb15159751de983fdbfe3d66a8448ecbe4c0a5ac/packages/dev/src/verify/workspace.ec#L191-L214][apply-delta]] reparses changed files then
+calls rebuild-graph on the complete index when anything changes. Keep
+the existing incremental findings and compare affected-closure updates
+with a full rebuild, including deleted edges, changed imports and cycles.
+Count parsed files, graph work, checks rerun, cache bytes and wall time.
+The miniature Datom pack operates over a set of triples. Use it to
+generate inputs. Always exercise the real schema, query and transaction
+paths before treating a counterexample or pass as evidence about Datom.

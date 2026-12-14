@@ -185,12 +185,12 @@
       (if (= true (File/exists? p))
         ((fn next-chunk [offset]
            (lazy-seq
-             (let [fd (File/open! p (to-list [:read :binary :raw]))
-                   r (try (ec.core.functions/apply :file :pread (list fd offset CHUNK-BYTES))
-                          (finally (File/close fd)))]
-               (cond (= r :eof) nil
-                     (= :ok (elem r 0)) (cons (elem r 1) (next-chunk (+ offset (ec.str/byte-size (elem r 1)))))
-                     :else (throw (ex-info "Blob stream read failed" {})))))) 0)
+             (let [fd (ec.io.fd/open p :read)
+                   chunk (try (ec.io.fd/pread fd offset CHUNK-BYTES)
+                              (finally (ec.io.fd/close fd)))
+                   n (ec.str/byte-size chunk)]
+               (when (pos? n)
+                 (cons chunk (next-chunk (+ offset n))))))) 0)
         nil)))))
 
 ;; A `:tmp` directory is deleted on close; a named one is durable and kept.

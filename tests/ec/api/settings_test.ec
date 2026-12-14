@@ -1,7 +1,7 @@
 (ns ec.api.settings-test
   (:require [dev.connections :as settings] [gateway.station :as station]
-            [gateway :as broker] [gateway.enrollment.google-calendar :as cal] [bl.json :as json]
-            [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
+            [gateway :as broker] [gateway.enrollment.google-calendar :as cal] [gateway.enrollment.google :as google] [bl.json :as json]
+            [integrations :as conn] [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
 
 (def root (str "/tmp/enchant-settings-" (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 12) :lower)))
 (ec.sys/set-env! "ENCHANT_API_HOME" root)
@@ -63,6 +63,72 @@
         (assert (not (:raw saved)))
         (assert (not (:id-token saved))))
       (assert (= "Bearer access-fixture" (get-in (broker/credential-for ks (route "google")) [:headers "authorization"])))))
+  (doseq [service ["google-drive" "gmail"]]
+    (let [client (cal/registered ks) cfg (google/configuration service client)
+          grant {:access "metadata-fixture" :refresh "metadata-refresh" :scopes (:scopes cfg)}
+          screen (fn [] (settings/snapshot false service nil))]
+      (assert (= service (:id (settings/selected (screen)))))
+      (assert (not (google/complete! ks service client {:ok (assoc grant :scopes [cal/scope])})))
+      (assert (google/complete! ks service client {:ok grant}))
+      (assert (= "saved" (:status (settings/selected (screen)))))
+      (assert (= "Bearer metadata-fixture"
+                 (get-in (broker/credential-for ks (route service)) [:headers "authorization"])))
+      (assert (settings/detail (assoc (screen) :detail true) (settings/selected (screen))))
+      (assert (= "absent" (:status (settings/selected (act (screen) :remove)))))
+      (assert (store/-get (broker/credential-store ks) :connection "google"))))
+  ;; Resolve the Calendar OAuth fixture with the same signed program grant
+  ;; that Settings displays. No provider request is needed for this check.
+  (let [program "fixture-calendar"
+        caller {:program program :ids [program] :uid 1000}
+        ask (fn [] (broker/handle-edn ks caller
+                     {:op :read-scope :service "google" :method "post" :path "/calendar/v3/freeBusy"}))
+        google (fn [] (settings/snapshot false "google" nil))]
+    (assert (= :not-granted (:error (ask))))
+    (let [g (broker/grant! ks program "google" ["post"])
+          first-scope (:scope (ask))
+          screen (google)]
+      (assert (and (string? first-scope) (seq first-scope)))
+      (assert (= [(:id g)] (mapv :id (:grants (settings/selected screen)))))
+      (assert (not (str/includes? (pr-str screen) "access-fixture")))
+      (let [st (broker/credential-store ks)
+            g (store/-get st :connection "google")
+            c {:store st :service :connection :account-id "google" :client (cal/registered ks)
+               :expected-id (:connection-id g)}
+            calls (atom 0) outcomes (atom [])
+            token (fn [scope] {:status 200 :body (json/encode {"access_token" "rotated"
+                                                               "scope" scope "expires_in" 3600})})
+            refresh (fn [_ _] (swap! calls inc) (ec.system.process/sleep 30) (token cal/scope))
+            expire (fn [] (store/-put st :connection "google"
+                              (assoc (store/-get st :connection "google") :expires-at 1)))]
+        (expire)
+        (doseq [_ (range 4)]
+          (ec.system.process/spawn
+            (fn [] (let [reply (conn/access! c refresh)]
+                     (swap! outcomes conj (get-in reply [:ok :access]))))))
+        (loop [n 0]
+          (when (and (< (count @outcomes) 4) (< n 500))
+            (ec.system.process/sleep 10) (recur (inc n))))
+        (assert (= 1 @calls))
+        (assert (= ["rotated" "rotated" "rotated" "rotated"] @outcomes))
+        (assert (= first-scope (:scope (ask))))
+        (expire)
+        (assert (:ok (conn/access! c (fn [_ _] (token "different-scope")))))
+        (assert (not= first-scope (:scope (ask))))
+        (expire)
+        (assert (= :stale-grant
+                   (:error (conn/access! c (fn [_ _]
+                              (broker/disconnect! ks "google") (token cal/scope))))))
+        (assert (nil? (store/-get st :connection "google")))
+        (broker/connect-oauth! ks "google" g (:client c))
+        (assert (= :stale-grant (:error (conn/access! c refresh)))))
+      (settings/event screen [:vault :revoke (:id g)])
+      (assert (= :not-granted (:error (ask))))
+      (broker/grant! ks program "google" ["post"])
+      (let [second-scope (:scope (ask))]
+        (assert (and (string? second-scope) (not= first-scope second-scope))))
+      (assert (= "absent" (:status (settings/selected (act (google) :remove)))))
+      (assert (= :not-granted (:error (ask))))
+      (assert (nil? (store/-get (broker/credential-store ks) :connection "google")))))
   (let [payload {"ok" [{"provider" "é"}]} f (station/frame payload)
         pieces (atom [(ec.data.bytes/part f 0 2) (ec.data.bytes/part f 2 (- (ec.data.bytes/size f) 2))])]
     (assert (= payload (station/receive! #(let [v (first @pieces)] (swap! pieces rest) v))))

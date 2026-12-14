@@ -53,3 +53,24 @@
                     " | 2PC + O(|Delta|) dirty-indirect + HLC DAG (" (count (:dag res)) " events)!")))
     (finally
       (gd/stop-sharded-gpu-cluster! cluster))))
+
+(require '[compute.cluster.gpu :as shards] '[ec.system.cluster :as cluster]
+         '[compute.gpu.mirror :as mirror])
+(let [c (shards/start-cluster! [:primary] 64 1.0 0.0)
+      v (cluster/start-node! :veto {:validate-fn (fn [_ _] false)})
+      read-back (fn [] (:values (mirror/run-pass! (get (:mirrors c) :primary) 0 1)))]
+  (try
+    (let [before (read-back)
+          r (shards/transact-sharded! (update c :nodes conj v) :trial [[0 77]])]
+      (assert (= :aborted (:status r)))
+      (assert (empty? (:applied r)))
+      (assert (= before (read-back)))
+      (doseq [i [-1 64]]
+        (assert (try (shards/transact-sharded! c :bad [[i 77]]) false (catch e true))))
+      (assert (= :committed (:status (shards/transact-sharded! c :ok [[0 42]]))))
+      (assert (= [42.0] (read-back))))
+      (let [replayed (shards/transact-sharded! c :ok [[0 77]])]
+        (assert (= :uncertain (:status replayed)))
+        (assert (empty? (:applied replayed)))
+        (assert (= [42.0] (read-back))))
+    (finally (cluster/stop-node! v) (shards/stop-cluster! c))))

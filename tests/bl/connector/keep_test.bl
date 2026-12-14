@@ -2,7 +2,7 @@
 ; for each law, then a veritas.model over every generated order of edits.
 
 (ns connector.keep-test
-  (:require [datom] [integrations.domains.files] [integrations.sync.keep :as keep]
+  (:require [clojure.test :refer [deftest is run-ns-report]] [clojure.set] [datom] [integrations.domains.files] [integrations.sync.keep :as keep]
             [integrations.providers.google.drive :as gdrive]
             [integrations.providers.google.fake-drive :as fd]
             [veritas.model :as vm]))
@@ -293,3 +293,7 @@
       (println "  shrunk:" (pr-str (:shrunk r)) "broke:" (:broke r) (:kind r) (:error r)))
     (println (str "  model: " (:why r)))
     (is (= :witnessed (:modality r)))))
+
+(let [report (run-ns-report 'connector.keep-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))

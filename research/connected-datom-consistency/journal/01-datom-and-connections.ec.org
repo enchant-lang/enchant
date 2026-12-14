@@ -1,0 +1,273 @@
+#+title: Datom and Enchant Connections
+#+subtitle: One data model from a browser to a terabyte
+#+date: 2026-12-13
+#+property: header-args:enchant :results output
+#+options: toc:2
+
+* What we want to make easy
+
+A developer should be able to start with ten facts on a laptop, grow a real
+dataset beyond RAM, and keep the same questions meaningful. A query can
+start as an ordinary read. If it becomes expensive, we should be able to
+maintain it incrementally, move part of it to a GPU or run it near a remote
+partition. Results must state which inputs they describe and which promises
+survive the move.
+
+Take a small question. Can I meet a customer tomorrow? Enchant Connections
+manages the account. The broker determines which program may use it. A
+reviewed operation determines which information an app may receive. Datom
+records what the provider actually reported. A local rule combines that
+evidence with working hours. A missing calendar leaves availability unknown.
+Booking the time requires its own authority.
+
+The same division of work serves a private browser, a team server and an
+edge worker. We will introduce each additional mechanism when an example
+needs it. The synthetic CRM lives in a separate ignored repository. It puts
+pressure on the public interfaces. It supplies no required CRM schema,
+process hierarchy or business vocabulary to Datom.
+
+* One owner for both tracks
+
+Track A owns the provider and application behaviour. Track B owns the cost
+and correctness of the database underneath it. I will run both against the
+same fixtures. Every new adapter should give the store a realistic workload.
+Every storage change should preserve the answers, access decisions and number
+of remote calls seen by that adapter.
+
+The first shared example is deliberately small. Grant a program permission,
+approve a contact name, read it twice, checkpoint, close, reopen and read it
+again. The authorized caller should see the same name with one provider call.
+Change location and the approval cannot follow. Revoke, reopen and try again.
+A prior snapshot still explains what happened. Permission to disclose that
+snapshot must be checked today.
+
+* Track A · Start from the installed infrastructure
+
+** Follow a request through the code
+
+| Responsibility | Existing implementation | What to preserve |
+|----------------+-------------------------+------------------|
+| Management UI | [[file:../../../packages/dev/src/connections/components.ec][dev.connections.components]] and [[file:../../../packages/dev/src/connections/view.ec][dev.connections.view]] | Use the same device and Station account rows, review, revoke and disconnect actions as =ec api settings=. |
+| Program identity | [[file:../../../packages/gateway/src/identity.ec][gateway.identity]], [[file:../../../packages/auth/src/boundary/unix.ec][auth.boundary.unix]] and [[file:../../../packages/gateway/src/gateway.ec][gateway]] | Resolve the caller at the trusted boundary. A request body cannot select its principal. |
+| Authorization | [[file:../../../packages/auth/src/auth.ec][auth]], [[file:../../../packages/gateway/src/policy.ec][gateway.policy]] and broker grants | Preserve signed program grants and explicit route policy. Review host sessions and [[file:../../../packages/auth/src/policy/rls.ec][auth.policy.rls]] before exposing shared data. |
+| Credential custody | [[file:../../../packages/auth/lib/credential.ec][credential]], [[file:../../../packages/auth/lib/credential/store.ec][credential.store]], [[file:../../../packages/auth/lib/credential/flow.ec][credential.flow]], [[file:../../../packages/gateway/src/station.ec][gateway.station]] | Keep application registration, user grant and program authorization distinct. Only trusted code opens the sealed store or selects a vault slot. |
+| Provider access | [[file:../../../packages/integrations/src/integrations.ec][integrations]], [[file:../../../packages/gateway/src/enrollment/google_calendar.ec][gateway.enrollment.google-calendar]], [[file:../../../packages/gateway/src/catalog.ec][gateway.catalog]] and [[file:../../../packages/gateway/src/client.ec][gateway.client]] | Use the broker transport and current route. The credential owner handles renewal. |
+| App consent | [[file:../../../packages/integrations/src/preview.ec][integrations.preview]] and [[file:../../../packages/logic/lib/veritas.ec][Veritas]] | A trusted catalog defines the resource and result domains. The current bounded picker admits up to 64 enumerated values. |
+| Projected reads | [[file:../../../packages/integrations/src/sync/connected.ec][integrations.sync.connected]] and [[file:../../../packages/integrations/src/sync/observation.ec][integrations.sync.observation]] | Validate completeness, save only allowed fields, attach expiry and preserve the basis for pure replay. |
+| Change feeds | [[file:../../../packages/integrations/src/sync/keep.ec][integrations.sync.keep]], [[file:../../../packages/auth/src/access/acl.ec][auth.access.acl]] and [[file:../../../packages/integrations/src/providers/google/drive.ec][integrations.providers.google.drive]] | Treat a cursor as a continuation. Track coverage and permission changes before concluding absence. |
+
+The existing broker obtains OAuth material through =integrations/access!=.
+[[file:../../../packages/auth/lib/credential/session.ec][credential.session]] also contains versioned coordination. Before adopting
+it for concurrent renewal, test its locking and stale-version behaviour on
+the native target. Keep one owner of refresh and one store of credentials.
+A transport pool can reconnect without changing the business identity.
+Saving a credential alone establishes neither provider acceptance nor app
+consent.
+
+** The order of implementation
+
+1. *Account to operation.* Start at the [[file:../../../docs/connectors/read-harness.ec.org][read harness]]. The trusted host opens
+   the ledger on a supplied store and calls =access/bind-account!= with its
+   session, reviewed specification and resource. It derives the broker
+   partition from the operation's actual path. A caller supplies only an
+   operation name, account label and resource. Use =prepare=, =view= and
+   =apply!= for review and =run-connected!= for execution. A replacement
+   grant, account change or location change needs fresh approval. Keep the
+   settings UI, trusted host and client request data separate.
+2. *Calendar as the first real adapter.* Use the existing Google desktop
+   registration and free/busy scope. Exercise an empty interval set, a
+   per-calendar error, expiry, refresh, disconnect and reconnection. Bind
+   the exact disclosed calendar and window to consent. Project a bounded
+   answer such as available, busy or unknown for the app. The current
+   interval reader and the bounded app catalog need this explicit adapter.
+   The live desktop flow still needs a consenting test account.
+3. *Refresh and scheduling.* Coalesce identical authorized misses. Bound
+   unrelated calls by tenant, provider and bytes. Capture the invalidation
+   generation before I/O and compare it at admission. Keep the current
+   session lock until tests show a late fetch cannot undo invalidation.
+   Reuse =proc.queue= and =proc.reconcile= where the target supplies their
+   required capabilities. Test retries against the provider's rate limits.
+4. *Drive and mail.* Exercise [[file:../../../packages/integrations/src/providers/google/fake_drive.ec][fake Drive]] first. Interrupt a feed after its
+   last cursor write and before a newly visible subtree finishes. Resume
+   owed work or keep coverage incomplete. Add an independently scoped
+   Drive account. Calendar authorization cannot read files. Then reuse
+   [[file:../../../packages/integrations/src/providers/google/gmail.ec][the Gmail adapter]] for a second change pattern. Cross-check pagination
+   with [[file:../../../packages/integrations/src/providers/microsoft/fake_graph.ec][fake Graph]] before generalizing.
+5. *External effects.* Keep writes outside the read cache. Persist intent,
+   use provider idempotency where available and reconcile uncertain results.
+   A lost reply after a successful send must never trigger a blind duplicate.
+
+The desktop fixture and the operation ledger exercise different boundaries.
+A Settings click does not automatically grant a named app operation.
+Station currently refuses cached reads when it cannot certify a stable
+account partition. Qualify a vault-issued lifetime identity across deletion,
+renewal and replacement before enabling that path. Keep a private Datom store
+per trust boundary. A historical receipt carries no authority.
+
+* Track B · Start with the reads and writes Track A actually makes
+
+** First measure a fact
+
+Track encoded fact size, index entries per fact, bytes read and written,
+system calls, allocations, peak resident memory, queue time and execution
+time. Separate ingestion, sync, checkpoint, reopen, first cold lookup and
+warm reads. Report machine, revision, durability settings and the distribution
+of repeated measurements. The public Datom transaction and a raw key/value
+batch measure different things.
+
+The first workload exposed a durable counter update per new entity. Commit
+=968433016= reserves exactly the distinct fresh IDs in one update. For a
+128-entity import the two historical runs dropped from 138 to 11 and from
+140 to 13 data-sync calls. Keep the [[file:../../../tests/ec/datom/batched_ids_test.ec][allocation law]] as a regression. The
+current checkout has two Enchant store implementations. Identify them by
+namespace when comparing results.
+
+The next question comes straight from Track A. How much does an authorized
+read cost after the same resource has been refreshed thousands of times?
+=integrations.sync.observation/latest= selects matching IDs, materializes entities
+and sorts them. =access/current= reads and sorts the scoped decision history.
+Measure each cost separately. Evaluate a transactionally maintained latest
+reference against the full historical query. Require the same answer for an
+older basis, retractions, equal timestamps, incomplete results and replay
+after reopening. Bound memory and measure the extra write cost.
+
+** A runnable experiment
+
+Run this file from the repository root with the checkout's release binary.
+The probe writes synthetic evidence to temporary stores and cleans up after
+itself. It checks historical isolation and checkpoint recovery. It measures
+only the warm observation lookup. Each median uses seven samples per size.
+
+#+begin_src enchant
+(ns journal.datom-and-connections
+  (:require [integrations.preview :as access] [integrations.sync.observation :as obs]
+            [datom :as d] [datom.store.ec :as disk] [datom.store.durable :as durable]))
+
+(defn probe [label open! checkpoint!]
+  (let [path (str (ec.sys/tmp-dir) "/datom-history-" (ec.sys/pid) "-" (ec.sys/unique-id))
+        ctx {:connection :fixture :scope ["local" "synthetic"] :grant-generation 1}
+        key [:availability "primary"]
+        put (fn [db t] (obs/put! db ctx key {:at t :expires-at (+ 10000 t)
+                                            :complete? true :payload t}))
+        ticks (fn [] (ec.core.time/monotonic-time :microsecond))
+        measure (fn [db n]
+                  (let [read-one (fn [] (:observation/payload (obs/latest db ctx key 999)))
+                        _ (assert (= n (read-one)))
+                        samples (sort (mapv (fn [_] (let [start (ticks)]
+                                                       (assert (= n (read-one)))
+                                                       (- (ticks) start))) (range 7)))]
+                    (println label :versions n :median-us (nth samples 3))))]
+    (try
+      (let [store (open! path) c (access/open-ledger store)]
+        (try
+          (put c 1)
+          (let [prior (d/db c)]
+            (measure prior 1)
+            (doseq [i (range 2 17)] (put c i))
+            (measure (d/db c) 16)
+            (assert (= 1 (:observation/payload (obs/latest prior ctx key 999))))
+            (checkpoint! store))
+          (finally (d/close! c))))
+      (let [c (access/open-ledger (open! path))]
+        (try
+          (assert (= 16 (:observation/payload (obs/latest (d/db c) ctx key 999))))
+          (finally (d/close! c))))
+      (finally
+        (ec.io.files/rm-rf path)
+        (ec.io.files/rm-rf (str path ".blobs"))))))
+(probe :store-ec disk/open disk/checkpoint!)
+(probe :store-durable durable/open durable/checkpoint!)
+#+end_src
+
+One checkout CLI run on Enchant 0.61.6 measured the following medians in
+microseconds. The REPL run showed the same direction with different absolute
+times. These small samples expose a question about scaling. They cannot
+predict production latency.
+
+| Datom adapter | One version | Sixteen versions |
+|---------------+-------------+------------------|
+| datom.store.ec | 1178 | 1639 |
+| datom.store.durable | 697 | 1650 |
+
+** How the database grows
+
+| Stage | Work to do | Evidence required to move on |
+|-------+------------+------------------------------|
+| History and bulk writes | Compare indexed lookup, batch allocation, encoding and transaction cost | The shared read tests agree across stores. Publish latency against versions per key, including unrelated tenants. |
+| One million entities | Import skewed contacts, opportunities, mail, calendars and links in bounded batches | Record entities and facts separately. Check full traversal, randomized lookups, concurrent readers and restart. |
+| Beyond memory | Impose a memory budget below the working set. Increase populated data from 1 GB through 10 and 100 GB. | Readers stay stable during compaction. Measure tail latency, peak heap, retained generations and time to first usable read. |
+| One terabyte | Use populated data and sustained mutation, including updates to hot keys. Rehearse interrupted compaction and restore. | Recover every acknowledged write under the stated fault model. Verify the restored data independently. Report maximum disk use and recovery time. |
+
+Provisional million-entity targets are 100,000 inserted facts per second,
+warm indexed reads below 50 µs at p50 and 200 µs at p99, reopen below two
+seconds and traversal below 512 MiB working memory. Specify hardware, page
+cache, batching and sync settings before comparing a result to a target.
+A sparse offset beyond 1 TiB only exercises addressing.
+
+A full verification pass at open and a whole-snapshot rewrite per checkpoint
+make recovery and routine maintenance proportional to total data. Prototype
+immutable segments, a small durable manifest, a bounded redo suffix and
+checksums verified before serving touched blocks. Measure background
+scrubbing separately. Test disk exhaustion, corrupt blocks, an old reader
+pinning segments and an interrupted manifest replacement. Preserve a full
+verification and migration path. Segment counts and offsets must support
+the expected index entries at scale.
+
+* Keep the wider vision visible
+
+- *Queries.* Keep the Datalog answer as an oracle. Add statistics, indexed
+  joins, predicate pushdown, streaming pages and parallel plans where traces
+  justify them. A point lookup should touch the index and relevant rows.
+- *Incremental computation.* Derive changes for both sides of a relationship.
+  DBSP maintains weighted differences. Deduplicate delivery identities
+  before applying them. Compare the resulting view with full recomputation
+  after every prefix, including expiry without a new provider write.
+- *Distribution.* Begin with one local writer and resumable reads. Give each
+  replica a lineage and applied position. Distinguish commands requiring
+  agreement from independent mergeable edits. Add consensus for a real
+  failover requirement and prove stale writers cannot commit. Delay a
+  consumer, partition a host and recover from a snapshot plus suffix.
+- *Hardware.* Compare CPU indexes, packed columns, GPU-resident arrangements
+  and browser execution over the same authorized projection. Include transfer,
+  validation and memory costs. Keep enough support information for the next
+  retraction. A cancelled or aborted computation must leave no published
+  device change. The [[file:../veto.ec][veto probe]] records a known risk to resolve before
+  accepting device results. Test an NPU only on a suitable measured workload.
+- *Verification.* Start with one falsifiable law and a reference answer.
+  Use explicit Veritas histories, then generated schedules where supported.
+  Keep a failing negative control. A successful replay is evidence for the
+  chosen history. It says nothing by itself about disk power loss or a
+  distributed quorum.
+
+* Joint acceptance and next experiments
+
+Run from the worktree root. The first command exercises the broker through
+a real local socket and a synthetic upstream. The second includes Settings,
+access, storage and Datom contracts. The last runs the executable cell above.
+
+#+begin_src sh
+./bin/ec run tests/ec/api/broker_test.ec
+./bin/ec test tests/ec/api/*.ec tests/ec/datom/*.ec tests/ec/data/durable*.ec
+./bin/ec run research/connected-datom-consistency/journal/01-datom-and-connections.ec.org
+#+end_src
+
+On 13 December the [[file:../../../tests/ec/api/broker_test.ec][broker harness]] passed 94 checks. Both stores preserved
+approved cache hits, revocation and spent decisions through orderly close,
+checkpoint and reopen. A second location required separate consent. The
+[[file:../../../tests/ec/api/settings_test.ec][Settings fixture]] used a mock OAuth exchange and the broker's signed grant
+path to check Calendar scope, revoke, reissue and disconnect. The focused
+suite passed 12 files. These are local checks. A live upstream, a real
+Station vault and crash recovery of in-flight consent each need independent
+qualification.
+
+The next Track A experiment is a named Calendar availability operation
+through the same bounded app request used by the contact fixture. Change the
+window and verify that the old approval cannot silently widen. Track B will
+run that fixture against increasingly long histories and interrupt a process
+after spending a one-use approval but before receiving a reply. Accept the
+change only if recovery keeps that approval spent and every returned answer
+still agrees with the reference at the recorded basis.
+
+For algorithm details see [[file:../README.ec.org][the consistency study]]. For current process APIs see
+[[file:../../../docs/the-process-pattern-language.md][the namespace map]]. Neither a new process language nor a production CRM is a
+prerequisite for these experiments.

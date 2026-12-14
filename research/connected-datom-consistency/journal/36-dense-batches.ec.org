@@ -1,0 +1,127 @@
+#+title: Where dense batches save work in Datom
+#+date: 2026-12-14
+
+* What changes when the input is dense?
+
+Every child of a sorted internal node owns a half-open key range.
+Previously we searched those ranges for every incoming edit. At
+baaedebcd a batch with 256 or more edits on a non-leaf tree keeps the
+last value per byte key and sorts the keys once. Each separator splits
+that sorted input at its lower bound. The right child owns equality.
+Empty slices reuse the child with its old fence, even when a deletion
+emptied a leaf. Below three distinct edits per child we return to the
+old search. Both thresholds are heuristics. Re-sorting inside each
+node and copying selected maps at leaves cost more in probes.
+
+At 24b01b15b one normalized vector serves both WAL encoding and tree
+insertion. A put contains a byte buffer, a delete contains a private
+keyword. The encoder retains every operation in order. The tree sees
+at most 4096 edits per insertion window. Total staging memory still
+depends on transaction size. Only the local index coalesces repeated
+keys. Concurrent edits from different replicas still go through the
+replication policy. No change to sync, guard checks or recovery format.
+
+* Paired routing experiment
+
+Start with 6144 even keys encoded high byte first in two bytes.
+Each case supplies 2304 edits indexed by i from zero with value
+10000+i. Alternate the order of the old replace-run and new put-batch
+on the same immutable tree. Assert equal complete trees outside the
+timer. These are microseconds on work under a half-core quota.
+
+| Input key | Previous routing | New routing |
+|-----------+------------------+-------------|
+| 13000+i | 36518 29486 29755 29988 | 21994 21491 19711 46128 |
+| 1+((3674i) mod 12288) | 65802 67138 60661 61844 | 51518 52791 51186 57566 |
+| (3674i) mod 12288 | 52948 52286 57247 56565 | 47626 48973 42699 42369 |
+| i mod 64 | 21742 21337 20368 20925 | 5618 1248 6574 1240 |
+
+The runnable tree-cost example uses the same input distributions with
+four-byte keys. It compares individual public puts with a batch and
+checks the ordered contents. It excludes disk and replication.
+
+* Durable comparisons
+
+#+begin_src sh
+ec run examples/datom-live/tree-cost.ec
+DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+#+end_src
+
+Same Btrfs NVMe scratch, idle I/O priority, half-core quota, 740 MiB
+ceiling and native 0.61.10 executable with checkout libraries as in
+[[file:35-indexed-writes.ec.org][the indexed writes experiment]]. Earlier Fjall SDK trials are reused.
+These compare whole stacks at different times on a busy host. Each
+write timer includes durable commits. Reopen and read are separate.
+The full join check runs outside those timers. Times in microseconds.
+
+| Mode | Rows | Width | SDK median | Tree change only | Both changes, raw writes | Median | Reopen | Read 16 |
+|------+------+-------+------------+------------------+--------------------------+--------+--------+---------|
+| Fresh | 384 | 64 | 284636 | 225879 | 231447 207773 259678 | 231447 | 100079 | 7992 |
+| Fresh | 384 | 384 | 145145 | 153005 | 165601 160821 194913 | 165601 | 58286 | 9884 |
+| Checked | 384 | 64 | 3472986 | 644440 | 611573 643690 691091 | 643690 | 129165 | 11178 |
+| Checked | 384 | 384 | 3008577 | 565195 | 543833 596444 794970 | 596444 | 79935 | 3713 |
+| Fresh | 1536 | 256 | 776909 | 768064 | 741987 807167 783337 | 783337 | 300974 | 3581 |
+| Fresh | 1536 | 1536 | 838948 | 809010 | 777558 735014 777947 | 777558 | 320441 | 8319 |
+
+Peak native RSS was 58208 and 74864 KiB respectively. Relative to
+journal 35 the larger native medians fell from 989568 and 862607 µs.
+The second change removes a conversion pass but regressed four of
+six medians relative to the tree change alone. Keep it for the shared
+representation. Its independent speed benefit is unresolved. The
+larger SDK and native write ranges overlap in both cases. The small
+fresh single batch still favors Fjall. Alternate matched runs on an
+idle builder before claiming a speed advantage beyond checked writes.
+
+* Failure checks
+
+Seven storage and four Datom test files passed in 29.24 s at 57516 KiB
+peak. They exercise byte parity, an old reader across a 4096-edit
+boundary, empty leaves, invalid operations, counter guards and follower
+publication. A separate tmpfs process kill on each side of follower
+sync recovered position eight both times. Changing the quorum then
+produced all ten expected totals and signed changes. The pre-sync cut
+could also legitimately recover zero. The kernel stayed up in both
+runs. Power-loss durability and inter-host failures require separate
+evidence.
+
+* Remote qualification and mixed-library handoff
+
+On build, datom-live output 3bangbc8m3r8rmmi5wqi96dsyq5mpnbv passed
+with the libraries at 24b01b15b. This development derivation reused
+the 4p2a89ks Enchant 0.61.10 executable after checking the packaged
+source differences against an allowlist of library files. Installation
+and install checks ran again. A fresh release build remains outstanding.
+
+- 106/106 test files in 63.85 s, peak 181.1 MB. Independent replay
+  covered 180 orders and 1260 restart cases. TLS, partition, identity
+  replacement, consent and relay checks passed.
+- The same-version rolling fixture reconciled six overlapping conflicts.
+  It completed 24 two-copy writes and 24 reads with six lost replies.
+  Recovery added 184 verified reads with a 1.825 ms maximum.
+- All 77 injected process kills recovered. All 32 injected I/O failures
+  during compaction and vacuum were reported and recovered. Failed
+  sync fenced the handle on all three layouts.
+- The 1024 MiB paged fixture loaded 32768 rows in 17408 ms with
+  unsynced batches followed by checkpoint. A single synced update
+  then needed 8869 bytes of checkpoint writes in 52 ms. This timer
+  excludes the put. A full verification after reopen took 8733 ms.
+
+The KVM run booted source and follower in sequence, exchanged public
+certificates and lost its Nix connection during datom-fixture source.
+SSH to the builder then timed out. There is no evidence identifying
+the cause. No VM scenario is counted as passing for this revision.
+Check builder health before another three-guest run.
+
+On work, run the existing rolling.py with ROLLING_PREVIOUS_BIN from
+4p2a89ks and ENCHANT_NATIVE_BIN from laq6a226 using the new checkout.
+This tests changes to libraries with the same native engine. Under
+half a core, a 370 MiB limit and tmpfs it completed in 13.62 s.
+The old reader recovered the acknowledged fresh transaction after
+SIGKILL. New, previous and resumed allocation generated consecutive
+IDs from 4503599627370496 and transactions from 1000000. All six
+overlapping conflicts reconciled. All 24 two-copy writes, 24 reads,
+six lost replies and stale-read fences passed. There were 219 verified
+recovery reads, maximum 38.67 ms. The longest gap between recorded
+operations including restart was 750.82 ms. The fixture includes
+orchestration time. It cannot establish continuous availability.

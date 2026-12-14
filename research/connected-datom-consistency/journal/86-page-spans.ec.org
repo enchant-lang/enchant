@@ -1,0 +1,114 @@
+#+title: Copy unchanged rows together during a range checkpoint
+#+date: 2026-12-14
+
+* Cost observed
+
+[[file:85-repair-budget.ec.org][The last repair comparison]] used a 64 KiB WAL budget on each
+database. Hitting this budget can force a checkpoint while a caller
+is waiting for a write. The existing range engine already skips
+untouched pages. A change to a single key in a page, however, caused
+the writer to build new row headers and update its buffer once per
+surviving row. Even a three-key change could repeat that work hundreds
+of times. The following probe isolates checkpoint time after the commit.
+
+#+begin_src enchant
+(require '[ec.data.durable :as d])
+(defn now [] (ec.core.time/monotonic-time :microsecond))
+(defn probe [layout]
+  (let [dir (str (ec.sys/tmp-dir) "/sparse-" (ec.sys/pid) "-" (ec.sys/unique-id))
+        h (d/open dir {:layout layout}) k (fn [n] (str "k" (+ 1000 n)))
+        v (apply str (repeat 250 "v"))]
+    (try
+      (d/commit! h (mapv (fn [i] [:put (k i) v]) (range 384)))
+      (d/checkpoint! h)
+      (let [times (mapv (fn [i]
+                          (d/commit! h [[:put (k 63) (str i)] [:put (k 256) (str i)] [:put (k 383) (str i)]])
+                          (let [start (now) result (d/checkpoint! h)] [(- (now) start) (:written result)])) (range 9))
+            fd (:fd (:snap @(:state h)))]
+        [(mapv first times) (mapv second times) (ec.data.bytes/crc32 (ec.io.fd/pread fd 0 (ec.io.fd/size fd)) 0) (:entries (d/verify-ranges! h))])
+      (finally (d/close h) (ec.io.files/rm-rf dir)))))
+(probe :paged-ranges)
+(probe :ranges)
+#+end_src
+
+Native REPL with checkout sources, tmpfs, 220 MiB, 50% CPU quota
+and no swap. Nine checkpoints per layout per version. The pack CRC
+covers the initial checkpoint and all nine incremental checkpoints.
+
+| Directory | Median before µs | Median after µs | Bytes per checkpoint | Pack CRC32 |
+|-----------+------------------+-----------------+----------------------+------------|
+| Paged     |            31860 |            9972 |                66809 | 3486574843 |
+| Flat      |            31070 |            9449 |                66773 | 2678152467 |
+
+Byte counts and CRCs matched before and after. The quota period is
+10 ms so elapsed times cluster around multiples of that period.
+These are small runs. No disk throughput claim follows from them.
+
+* Why the same pages result
+
+An old row can be copied only before the next mutation key. Equal
+keys must still go through the replacement or deletion path. Within
+one sorted, checksum-checked input page, both key and encoded end
+offset increase. Binary search finds the first excluded row under
+three constraints, namely the next mutation, available bytes, and
+available row slots. The entire preceding span including its original
+length headers is already in output format. Append it once.
+
+If the first surviving row cannot fit, send just that row through
+the original emitter. It flushes the previous page and allows an
+oversized single row. Either path consumes at least one row, and
+neither crosses an input page boundary. Each split therefore occurs
+at the same row as the existing greedy emitter. Compaction still
+uses that emitter for every row, giving a separate reference path.
+There is no change to the log, synchronization, publication order,
+page size or layout. This optimization skips work inside a page.
+Applying a transducer to individual rows would still visit them.
+
+* Regression
+
+The new test changes every old page so that directory reuse cannot
+alter the split points. It inserts keys before the first row, deletes
+interior keys, changes a value near the byte limit and retains a value
+larger than a page. Check sorted key/value results against a reference
+map, verify the directory and compare each resulting encoded page
+byte for byte with a full compaction. Exercise both directory layouts.
+
+#+begin_src sh
+ec run examples/datom-live/maintenance.ec
+ec run examples/datom-live/sustained.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-live
+#+end_src
+
+* Remote application tests
+
+Compare journal 85 at e91c80d4f with the same builder target after
+the change (av4ssjl4mm29lnk2bh4q2k31vgv92s9s-datom-live).
+The 512-commit exercise wrote 991667 WAL bytes, 4421957 bytes in
+24 incremental checkpoints and 2665215 bytes in eight compactions
+in each run. Median incremental pause fell from 80535 to 20640.5 µs.
+Total incremental time fell from 1851032 to 542171 µs. The unchanged
+compactor took 1010121 and 955323 µs respectively, illustrating some
+between-run variation.
+
+In the 256-edit concurrent repair workload, each cell below shows
+before and after in milliseconds. A write includes the duplicate
+submission. The total includes the same verification as journal 85.
+
+| Pull limit | Total       | p50   | p95     | p99     | Worst   |
+|------------+-------------+-------+---------+---------+---------|
+|          3 | 42792→34590 | 85→78 | 298→205 | 369→293 | 500→470 |
+|          8 | 40592→30813 | 75→73 | 324→208 | 523→249 | 635→521 |
+|      [3 8] | 38625→31757 | 80→87 | 322→219 | 435→332 | 609→447 |
+
+The adaptive run again cleared the older backlog with both authors
+active. Missing edits peaked at seven and fell to three before drain.
+The last three exchanges and confirmation took 542 ms. Adaptive
+median write time increased by 7 ms. All three p95s fell by at least
+30%. Each cell represents a single run per version under variable
+scheduling. No inference about a replicated Fjall workload follows
+from this comparison.
+
+The builder passed 125 tests in 67.89 s with 181.5 MB peak, 180
+orders, 1260 restart cases, TLS partition and replacement in both
+modes, I/O fault recovery and all 32768 rows in the 1 GiB fixture.
+Lint passed on the source and test.

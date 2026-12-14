@@ -1,0 +1,94 @@
+#+title: 121. Atomic visibility for a bounded result across writable ranges
+
+* Why a stable read alone was insufficient
+A task moves from one desk to another. Each desk is a range of a private
+weighted join. Between its two commits, the system can genuinely hold
+zero copies or two copies of that task. A perfectly coherent range read
+can therefore produce an incorrect dashboard for that transfer.
+
+The [[file:../../../tests/ec/datom/published_cut_test.ec][failure test]] stops after the first range and checks this discrepancy
+directly. The sum across the two staging ranges is in {0, 2}. The sum
+for the published result remains one. The previous result remains readable
+through the output quorum even after the source and worker stores close.
+
+* One decision per result
+[[file:../../../packages/datom/src/change/dbsp/publication.ec][cut-plan]] sorts the requested keys and includes the immutable layout in the
+stream identity. A private [[file:../../../packages/datom/src/replica/ballot.ec][cut-group]] uses the existing three-voter protocol,
+with its own enrollment type and a retention window of one. Successful
+publication writes the complete vector and a digest of the ordered range
+pins in one proposal. The digest avoids copying every staging receipt into
+the result. It identifies the sampled range histories. It cannot establish
+that an API supplied true or current data.
+
+1. Obtain the last complete result before sampling the sources.
+2. Reconcile only complete authorized bags. Validate every returned pin
+   against a common point using the overlap check from [[file:119-partitioned-counts.ec.org][119]].
+3. Check the expected output again inside the ballot proposal builder.
+   If the prior result changed, reject the publication. If the range
+   basis stayed identical, skip the proposal.
+4. Publish one complete decision. Readers consult the chosen output
+   directly. Only a majority can confirm it. After an unknown result,
+   consult that majority before acquiring a fresh source sample.
+
+The result is atomic for readers of the same output stream. There is no
+cross-range lock and no rollback of staging. Independent proposals can
+proceed during a failure. Two competing publishers must use the same
+output quorum to serialize releases of this one result. A successful
+publication identifies a complete sample. It does not imply the sample
+is still current when a reader receives it. The application still checks
+the local assignment basis, grants and expiry before delivery.
+
+* Limits and costs
+In the live realm I encoded the proposed ballot fields with maximum
+signed 64-bit positive counts. At 256 keys this used 3,148 bytes and
+at 512 keys it used 5,964 bytes. I selected 512 as a conservative limit
+inside the existing 8,192-byte decision envelope. The publisher checks
+the actual encoded size. This is for bounded projections over potentially
+large inputs. A large unbounded output needs a different representation.
+The voter window bounds retained revisions per stream. Unbounded distinct
+selections would still grow the number of streams.
+
+The extra quorum adds reads and a decision when the basis changes.
+The existing transducers build task inputs and the set of affected
+ranges. One result vector must be materialized for the ballot. I have
+no speedup measurement attributable to transducers in this change.
+
+* Experiments
+#+begin_src sh
+ec run examples/datom-live/partitioned-desk.ec
+ec test tests/ec/datom/published_cut_test.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/partitioned-desk.ec][mock dispatcher]] reads revision two from the separate output voters
+halfway through a move. Only after both ranges agree does revision
+three appear. Both stale deliveries clear. The fixture uses four mock
+People and Calendar calls and local durable voters in one process.
+
+The first fault injector that discarded all accept replies from one
+voter intercepted recovery of the prior revision. Different voter pairs
+can have different accepted ballot numbers even for the same value.
+The corrected injector waits for revision two, records the actual
+persisted revision from the reply, then drops that reply. The caller
+receives =:no-quorum=. A different majority recovers revision two.
+A stale writer is refused. A competing publisher wins revision three
+while the original publisher is paused before its final vote.
+
+The bounded =dev.verify.model/forall= check in =dc13fc1f0= reads the
+actual durable results through each of the three voter pairs after
+interruption, lost reply and competition. These nine reads run in
+sequence and may finish recovery. They test these schedules without
+claiming an exhaustive proof. Closing all stores and reopening only
+output voters A and C recovers revision three.
+
+* Qualification
+Remote build =3e970091f= passed 203 checkout suites in 52.25 s
+(reported VM high water 182.51 MB), five ECVM suites in 0.95 s and
+14 installed API suites in 14.06 s. The installed runtime loaded
+40 namespaces and passed the dispatcher, software Vulkan and browser
+fixtures. The gate and deep verification for =packages/ec/src= passed.
+Result =wahvvpk1qmd3ib2nwkqik2247sf5q4jz-datom-main-qualification=.
+
+The follow-up commit =dc13fc1f0= changed only the fault test. The
+five focused suites passed in 17.41 s with 63.4 MB reported peak
+under the workstation cap. The four changed Enchant files passed lint.
+No new cross-VM or physical GPU qualification was performed here.

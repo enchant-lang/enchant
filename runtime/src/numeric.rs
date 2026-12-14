@@ -154,12 +154,20 @@ impl BigInt {
                 f64::INFINITY
             };
         }
-        // Take top 64 bits and scale by 2^(bits - shift) with round-to-nearest-even.
-        let mut acc = 0.0f64;
-        let base = 4294967296.0f64; // 2^32
-        for &limb in self.limbs.iter().rev() {
-            acc = acc * base + (limb as f64);
+        // Round once. Rounding each limb addition can erase a low bit
+        // that distinguishes a halfway case from its successor.
+        let shift = bits.saturating_sub(53);
+        let mut top = self.abs().shr(shift).to_i64().unwrap() as u64;
+        if shift != 0 {
+            let word = (shift - 1) / 32;
+            let half = 1u32 << ((shift - 1) % 32);
+            let limb = self.limbs[word];
+            let sticky = limb & (half - 1) != 0 || self.limbs[..word].iter().any(|&x| x != 0);
+            if limb & half != 0 && (sticky || top & 1 != 0) {
+                top += 1;
+            }
         }
+        let acc = top as f64 * f64::from_bits(((shift + 1023) as u64) << 52);
         if self.neg { -acc } else { acc }
     }
 
@@ -1202,6 +1210,21 @@ impl fmt::Debug for Decimal {
 #[cfg(test)]
 mod numeric_tower_tests {
     use super::*;
+
+    #[test]
+    fn bigint_float_prefix_rounds_once_even_at_limb_boundaries() {
+        for exponent in [53, 63, 64, 95, 96, 127, 128, 191, 255, 511, 1023] {
+            let base = BigInt::one().shl(exponent);
+            let half = BigInt::one().shl(exponent - 53);
+            for n in [base.sub(&BigInt::one()), base.clone(), base.add(&half),
+                      base.add(&half).add_u32(1), base.add(&half).sub(&BigInt::one()),
+                      base.add(&half).add(&half).add(&half)] {
+                let expected = n.to_string().parse::<f64>().unwrap();
+                assert_eq!(n.to_f64(), expected);
+                assert_eq!(n.negate().to_f64(), -expected);
+            }
+        }
+    }
 
     #[test]
     fn bigint_div_rem_matches_i128_and_huge_values() {

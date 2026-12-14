@@ -1,0 +1,93 @@
+#+title: 133. Recovering a grouped join from two entity IDs
+#+date: 2026-12-14
+
+* The smallest input to a repair
+A person moves from South to West and a second person's job finishes.
+The reader misses both events. To repair open hours by team, which
+rows of the old and new joins might differ?
+
+At =848a09a40= [[file:../../../packages/datom/src/query/live.ec][live/catch-up]] can start with the first person's ID
+and the second job's ID. The developer adds =:live/track true= to the
+stored team and completion attributes. The first is a string and the
+second a boolean. Neither needs a value index for the hints.
+[[file:../../../packages/datom/src/change/recent.ec][The bounded records]] contain IDs and positions only. Use private source
+storage, keep both snapshots, and discard old views after excision.
+
+#+begin_src sh
+ec run examples/datom-live/query.ec
+ec run examples/datom-live/join-cost.ec
+DATOM_REVERSE=1 ec run examples/datom-live/join-cost.ec
+#+end_src
+
+* Why this works
+Each lost or gained witness of a supported stored-triple query must
+have at least one changed positive or excluded fact. A variable in
+the entity position of that pattern is bound to a touched ID. In a
+self-join, include every role for that attribute. For an exclusion,
+the compiler already requires every variable to occur in a positive
+pattern. The old snapshot recovers witnesses that no longer exist.
+The new snapshot recovers additions. Their set union per snapshot
+prevents double counting witnesses reached by two seeds. Group updates
+remove old bindings and add new ones before recomputing the aggregate.
+
+A committed unchanged marker skips an attribute. With complete coverage
+the transducer collects distinct IDs from the links. Untracked changes,
+literal entity clauses, missing links, unknown markers and a future
+marker use the ordinary history reader for the affected attribute.
+Both inputs feed the same transition used for transaction reports.
+An initial write without a predecessor cannot establish coverage.
+=:entity-seeds= counts distinct variable/ID bindings. The window limits
+the initial IDs per attribute. Join fan-out and retained group size
+can still be large. Queries over computed or externally fetched facts
+remain outside this stored-triple guarantee.
+
+* Small local measurements
+In [[file:../../../examples/datom-live/join-cost.ec][join-cost]] 128 people have one five-hour job each. An indexed owner
+reference links jobs to people. The expected groups after the edits
+are South 630 and West 5. Each mode first checks ordinary Datalog.
+Five warm reads reuse the same immutable old and new snapshots.
+This measures catch-up alone, excluding writes and initial planning.
+The shared host used a half-core quota and a 220 MiB process cap.
+At =c2da4744f= the example printed these microseconds.
+
+| Order | Untracked | Tracked | Median ratio |
+|-------+-----------+---------+--------------|
+| Ordinary first | 21578 21785 30047 20239 26355 | 13301 13396 17647 20055 13131 | 1.63 |
+| Tracked first | 27619 20946 21968 27898 23196 | 19785 18933 20022 17284 13413 | 1.23 |
+
+The earlier live REPL experiment on the same query also favored
+tracking in both orders. Its ordinary/tracked medians were 81063/41373
+and 132081/86476 µs. Absolute times varied with host load and execution
+mode. These results do not estimate large-join throughput. The
+[[file:132-recovery-cost.ec.org][separate VM study]] measured the write tradeoff for counts.
+
+* Regression scope
+[[file:../../../tests/ec/datom/live_test.ec][The durable fixture]] checks the answers using the ordinary engine.
+It changes one many-valued field twice, exercises both self-join roles,
+changes only an exclusion, combines tracked and untracked edits, uses
+a literal entity, then reopens and restores a saved query. Deep
+verification of recent changes, query maintenance and the small team
+example reported 38 definitions, 12 heap bounds and zero concolic
+witnesses. The argument above is specific to the accepted query grammar.
+
+* Qualification
+The build at =848a09a40= passed 207/207 checkout test files in
+54.18 s (reported VM high water 182.75 MB), five ECVM files,
+41 installed namespace imports, 14 installed API files, seven browser
+unit tests, the Chromium withdrawal runs, both migration checks and
+the EC package gate and deep verification. The installed example
+removed South 5 and added West 10 with two entity seeds. The separate
+join timing example was added afterwards and run locally both ways.
+
+A repeat of the tracking trial in the remote build sandbox, outside
+the KVM guest, produced these six-trial medians in microseconds.
+
+| Mode | 64 writes | Resume 1 | 8 | 32 | 33 | 64 |
+|------+-----------+----------+---+----+----+----|
+| Ordinary | 346936 | 23642 | 23464 | 23409 | 23488 | 23118.5 |
+| Tracked | 360036.5 | 992.5 | 2289.5 | 6952.5 | 23830 | 23383.5 |
+
+The extra 13,120 log bytes and 32 keys were identical to the VM.
+The large-gap penalty was smaller here. The different disk environment
+precludes attributing that difference to delayed key encoding alone.
+Result =i6843aljwcwb2rmwwh397li08dyk1bx5-datom-main-qualification=.

@@ -1,0 +1,54 @@
+#+title: When the former owner learns of a revocation
+#+date: 2026-12-14
+
+* One withdrawal, two audiences
+
+Calendar permission and the authority to publish a query are independent.
+A local revocation remains private to the host. A trusted host can also
+close the dedicated stream through the voter directory. This is a small
+shared decision. It contains no provider response or account credentials.
+
+The existing five-argument =integrations.sync.ownership/withdraw!= checks
+an observed assignment. It still rejects a stale owner. The new four-argument
+form is for a permanent decision spanning owners. It recovers the current
+assignment, rejects an unassigned stream, and returns an existing closure
+unchanged. A concurrent input advance or ownership change can still win.
+An exception requires a retry before the host acknowledges closure. Use
+a fresh stream for a new grant.
+
+* Two intersecting majorities
+
+#+begin_src sh
+ec run examples/datom-live/readers.ec
+DATOM_READERS_BENCH=1 ec run examples/datom-live/readers.ec
+ec test tests/ec/api/gateway_test.ec
+#+end_src
+
+In [[file:../../../examples/datom-live/readers.ec][readers.ec]] East loses ownership to West. Three readers receive West's
+latest counts while the fourth holds a pending ticket. East records a mock
+Calendar revocation in a durable ledger. It cannot close the stream with
+one vote. East reopens the ledger and closes with the original majority.
+West's different majority recovers the decision. West still has local
+approval but withholds the queued answer and clears the other readers.
+The normal run used three DBSP computations and eight mock calls.
+
+In a separate test the deciding function completes before the caller
+sees an error. Retrying through the other majority returns the same closed
+revision. Wrong scope, missing assignment, lack of quorum, stale expected
+assignment and attempted reopening are all covered.
+
+For four warm snapshots the separate runs took 500,357, 471,683 and
+467,835 µs. Sharing the private join took 230,257, 229,239 and 242,824 µs.
+Each delivery still rechecked its own authority and dependencies. The
+median ratio was 2.05 on a capped local CPU. This compares computation
+sharing, without isolating transducer performance.
+
+* Boundary
+
+The example supplies the mapping from a reviewed query to its dedicated
+stream. It models a host observing a revocation. It cannot learn an
+unreported provider change. While East has no quorum, West may continue
+to serve according to its own evidence. No protocol recalls data that
+was already observed. The restart here closes and reopens the ledger in
+one process. The majority and process failure examples cover different
+failure boundaries.

@@ -1,12 +1,12 @@
-; proc.bl — the process pattern language, behind ONE require.
+; proc.ec — the process pattern language, behind ONE require.
 ;
 ; ══ WHAT THIS IS ════════════════════════════════════════════════════════════
 ;
 ; Every bundle in the tree is about a running process: a server and its
 ; clauses, a heartbeat, a bus, a registry, a supervision tree, a fence, a
-; deadline queue. They grew one at a time, each landing loose at the root of
-; `runtime/library`. They live under `runtime/library/proc/` now, one file per bundle, and this
-; file is the tier's one door.
+; deadline queue. The developer checkout brings together proc namespaces
+; from the compiler, datom, ec and dev packages. A standard installation
+; includes only selected modules. Use the checkout for the full queue.
 ;
 ; A consumer writes ONE require:
 ;
@@ -46,9 +46,8 @@
 ;
 ; ══ WHERE A BUNDLE LIVES ════════════════════════════════════════════════════
 ;
-; A bundle is `runtime/library/proc/<name>.bl` and declares `(ns proc.<name>)`. The path
-; and the namespace are the same fact, so a bundle has exactly one home and one
-; spelling — nothing sits loose at the root of `runtime/library`:
+; Each owner supplies a lib root. The path under that root follows the
+; namespace, so (ns proc.queue) resolves to proc/queue.ec.
 ;
 ;     packages/dev/lib/proc.ec         (ns proc)         ← you are here: the door
 ;     packages/compiler/lib/proc/server.ec  (ns proc.server)  the expander, and the clause
@@ -67,7 +66,7 @@
 ;                                                reports it
 ;
 ; The FILE follows the namespace, and that is the whole rule: a bundle added
-; tomorrow is `proc/<name>.bl` with `(ns proc.<name>)`, plus a `:require` of it
+; tomorrow is `proc/<name>.ec` with `(ns proc.<name>)`, plus a `:require` of it
 ; below. Reaching into one bundle directly is expected — `(:require [proc.tick])`
 ; loads one bundle, not the tier.
 ;

@@ -1,0 +1,67 @@
+#+title: Following a live gateway power cut in Chromium over pinned TLS
+#+date: 2026-12-14
+
+* Question
+
+[[file:97-successor.ec.org][The immediate successor test]] used one local browser and a separate
+guest power cut. Could the same reader actually use a replacement
+on a different guest through the interrupted call?
+
+* One experiment
+
+#+begin_src sh
+python3 tests/scripts/durable/relay_limits.py
+DATOM_GATEWAY_FAIL=move DATOM_BROWSER_TEST=1 ec run examples/datom-live/gateways.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+East and West run on separate guests. The third guest runs the
+witness, an independent reader process and headless Chromium. Its
+reader connects through two pinned TLS relays. Chromium receives
+only count frames via the existing local test bridge. It never
+receives provider receipts or private task rows. This is a trusted
+test host sharing the witness guest, not an isolation boundary.
+
+The [[file:../../../scripts/datom-relay][relay]] negotiates datom-counts/1 and accepts one snapshot request
+for one configured digest, with at most 16 KiB of response. The
+gateway checks the request again before invoking the disclosure
+callback. The local test uses the same request. Wrong stream, wrong
+operation, truncated frame and cross-protocol cases passed.
+A relay failure can close the connection. Only an explicitly
+prebound successor can serve a replacement. A clear delivered
+to the reader remains final for that poll. The short two-second
+East exchange deadline lets the reader queue at West while West
+is still detecting source failure. No browser expiry is extended.
+
+The driver waits for a pending second read at East and a successful
+post-warm repair probe, then powers off the source guest. It sends
+no crash notification to the reader. West votes with the witness
+and checks its history and grants before responding. Chromium reads
+the preceding IndexedDB state before applying the new result,
+checks its counts, position and deadline, rejects delayed East
+output, follows another write and reopens after withdrawal.
+
+* Measurements
+
+| Interval                                               | ms |
+|--------------------------------------------------------+------|
+| Local reader with Unix sockets and Chromium             | 250 |
+| Guest reader between East and West responses over TLS   | 3479 |
+| West from first missed probe to consecutive failures    | 2064 |
+| West from detection to promotion                        | 755 |
+| West from promotion to first delivery                   | 78 |
+
+Single observations. The reader used four polls with no interim
+clear. Its gap includes the first browser acknowledgement, polling
+interval and VM driver delay before power loss. It ends at receipt
+by the reader before the replacement browser transaction. The
+West intervals use West's clock and begin at a different event.
+The browser service peaked at 515.8 MiB inside the witness guest.
+All guests shared one physical builder. Longer partitions, independent
+machines and expiry during takeover remain separate cases.
+
+All 22 VM subtests passed. The separate receipt-loss exercise again
+recovered identical histories and zero pending edits on both writers.
+Build result =/nix/store/rfl0346xh07sqh13mz06f00pdxsc2bki-vm-test-run-datom-peers=.
+Native lint passed for the gateway example. The full live suite was
+not rerun in this experiment.

@@ -1,0 +1,113 @@
+#+title: Reuse checkpointed pages when the log fills during ongoing writes
+#+date: 2026-12-14
+
+* Observation
+
+In [[file:79-online-maintenance.ec.org][journal 79]] a writer could finish during compaction. Any overlapping
+append kept the whole WAL and the whole in-memory delta. The next
+budget drain rewrote every page touched by that delta, even if the
+just-published snapshot already included nearly all the changes.
+
+#+begin_src sh
+ec run examples/datom-live/budget.ec
+#+end_src
+
+Seed 512 one-KiB values. Stage a checkpoint. Before publication update
+one key. With 533554 bytes in a 540000-byte log, submit a synced 32 KiB
+value. Its append first has to drain the log. Verify one remaining
+record, reopen and check all 513 values. The clocks measure the
+triggering write, including the drain. The timing starts after the
+first checkpoint returns, so it excludes waiting for an active publisher.
+
+| Version | Initial checkpoint bytes | Drain bytes | Synced write µs, three runs |
+|---------+--------------------------+-------------+-----------------------------|
+| cdfac3d79 | 533508 | 532491 | 57776, 55273, 55107 |
+| Tail only | 533508 | 64041 | 29112, 32271, 28242 |
+| Repeat with byte assertion | 533508 | 64041 | 26927, 27881, 29293 |
+
+Local /tmp, half a CPU, idle I/O, nice 18, 220 MiB, no swap. The first
+comparison reduced engine-reported drain bytes by 88% and median
+latency by 47%. These are small sequential runs. The example checks
+a fourfold reduction against the initial checkpoint for this workload.
+An edit on every page would remove that advantage.
+
+* What is safe to discard
+
+The WAL doubles as the file carrying the exclusive writer lock.
+Replacing it to trim the prefix would complicate ownership at reopen.
+Leave the WAL and recovery protocol unchanged. Split only the volatile
+index. While staging, each successful append applies the same assignments
+to the visible delta and a second initially empty persistent tree.
+The append lock keeps the two updates in one state transition.
+When publication succeeds, switch the root and replace the visible
+delta with that second tree. If staging fails, discard the second tree
+and retain the original delta with all overlapping edits. Publication
+I/O failures still require reopening.
+
+For a snapshot S, captured updates P and later updates T, the reader
+must see apply(S, P ++ T) before and after the switch. After publication
+it sees apply(apply(S, P), T). Reopen may replay P again as described
+in journal 79. Repeating absolute assignments has the same final result.
+No eager reconstruction of the post-checkpoint tree is attempted at
+reopen, so the first drain after a restart can still rewrite old pages.
+
+There is extra tree work and memory for edits during staging. The
+regular append path does a presence check. No new disk format or
+background process is involved. The hard budget still imposes
+backpressure and a waiting writer can still pay for publication.
+
+* Bounded checks
+
+The existing model/forall checker enumerated 18 cases over two
+successive cuts, with delete, same-value and different-value edits,
+and either an aborted or successful first stage. The abort is injected
+after a synced edit. The test checks visible rows, removal of staging
+state, absence of the unchanged key from the new delta, retained WAL
+records, reopen and a final quiet drain. This bounds the edit domain
+and staging schedules. It is not an unbounded proof.
+
+* Two offices and one incremental join
+
+#+begin_src sh
+ec run examples/datom-live/two-offices.ec
+DATOM_ROUNDS=8 ec run examples/datom-live/two-offices.ec
+#+end_src
+
+East edits a job's owner. West edits the calendars. Each has its own
+writable Datom store and durable grouped DBSP projection. During each
+partition both accept and retry their local edit and advance their
+private view. Repair runs in both directions alongside East compaction.
+A separate reference function checks each local answer at its own cut
+and then both answers at the merged cut. The two offices close and
+reopen halfway through and again at the end. Each local change log
+must contain exactly 16 unique admissions in the eight-round run.
+
+In round three, both offices separately saw one free job. After
+repair both saw one busy job. Matching counts alone cannot establish
+that replicas have learned the same inputs. The default two-round
+example passed on tmpfs. The eight-round /tmp run took 6.55 s and
+56308 KiB peak under the same local resource limits. Paired writes,
+duplicate receipts and projections took 228–306 ms per round. Paired
+repair, projection and compaction together took 285–511 ms. The repair
+handlers communicate in one process. Timings include scheduling and
+do not estimate WAN costs or prove overlap in every round.
+
+A second local run added a direct comparison of recovered edit IDs.
+Both offices had all 16 distinct IDs, in potentially different orders,
+and no unread batches. A mapping transducer builds each comparison set
+without an intermediate vector. The repeat took 8.56 s at 56740 KiB,
+including a first round of 935 ms for the paired edits and 845 ms
+for repair and compaction. No speed advantage is inferred from that
+transducer or from either individual run.
+
+* Remote gate
+
+The remote nix build -j0 .#datom-live passed. Result
+banj02vzr4ivb76585ni9fsc35q1ysca-datom-live. All 125 tests passed
+in 66.77 s at 181.7 MB peak. The gate also covered 1260 restart
+cases, the six overlap kill points, I/O fault recovery, every row
+of the 32768-row 1 GiB fixture and the 512-commit maintenance loop.
+Five of five online transactions completed before compaction returned.
+The three budget-triggered writes took 13733, 14624 and 13359 µs,
+each rewriting 64041 bytes and verifying all 513 keys after reopen.
+The two-office exercise was separately verified locally.

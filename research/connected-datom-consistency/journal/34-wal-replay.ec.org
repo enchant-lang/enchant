@@ -1,0 +1,102 @@
+#+title: When a single large transaction costs twice as much to reopen
+#+date: 2026-12-14
+
+* Matched workload
+
+#+begin_src sh
+DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+#+end_src
+
+We quadrupled the input of the [[file:15-performance.ec.org][previous comparison]]. Keep one or six
+transactions, sync every batch and time sixteen entity reads after
+reopening. Outside the timers verify the complete set of entity IDs,
+scores, teams and names via a three-clause join in both implementations.
+The warmup still writes eight entities. The default remains 96. The
+example also accepts 1536, which was not used for this comparison.
+
+Use a new directory in /tmp on Btrfs over NVMe, one process at a time,
+half a CPU, 10 ms quota period, Nice 18, idle IO priority, IOWeight 10,
+740 MiB cap, no swap for the unit and 180 s ceiling. The shared host had
+substantial IO pressure. Both native runs used executable 4p2a89ks with
+the worktree libraries. The packaged SDK was 4kvn4qam with one ordinary
+scheduler, one async thread and one of each dirty scheduler. In an
+isolated temporary directory use its store-fjall namespace, one-argument
+open, erlang/monotonic_time and File/rm_rf!, substituting the two
+environment settings as string literals. All input generation, sync,
+timing, sample and query checks are otherwise identical.
+
+* Results
+
+Microseconds. Three writes per case followed by medians of each stage.
+Run order was native at 83641d2ff with the extended example, SDK, then
+native after changing only the replay accumulator.
+
+| Stack | Path | Width | Raw writes | Write | Reopen | Read 16 |
+|-------+------+-------+------------+-------+--------+---------|
+| Before | fresh | 64 | 256945, 262038, 249909 | 256945 | 161506 | 8664 |
+| Before | fresh | 384 | 207843, 239006, 222579 | 222579 | 319480 | 3711 |
+| Before | checked | 64 | 680880, 600820, 610802 | 610802 | 153148 | 3771 |
+| Before | checked | 384 | 579567, 588172, 590898 | 588172 | 320746 | 3315 |
+| Fjall | fresh | 64 | 284636, 336859, 273429 | 284636 | 365747 | 208457 |
+| Fjall | fresh | 384 | 143530, 145145, 155954 | 145145 | 461889 | 177367 |
+| Fjall | checked | 64 | 5515892, 3472986, 3274876 | 3472986 | 415280 | 259383 |
+| Fjall | checked | 384 | 3614962, 3008577, 2784734 | 3008577 | 395123 | 126861 |
+| After | fresh | 64 | 259335, 265378, 253690 | 259335 | 117370 | 9043 |
+| After | fresh | 384 | 207522, 264009, 287071 | 264009 | 62117 | 3431 |
+| After | checked | 64 | 577905, 649824, 697089 | 649824 | 87048 | 9164 |
+| After | checked | 384 | 593083, 619416, 689475 | 619416 | 57320 | 3539 |
+
+| Stack | Process elapsed s | Peak KiB |
+|-------+-------------------+----------|
+| Before | 11.28 | 58688 |
+| Fjall | 54.90 | 539628 |
+| After | 9.69 | 58692 |
+
+After the change checked writes took 4.86–5.34 times as long on the
+SDK. The SDK still won fresh single-batch writes by a wide margin.
+The six-batch fresh median favored native with overlapping ranges.
+The change targets reopen. Single-batch fresh reopen fell from 319480
+to 62117 µs and checked from 320746 to 57320 µs. Writes showed
+considerable variation across the two native runs. These timings cover
+the whole application stack. They cannot isolate engine throughput
+or predict larger workloads.
+
+* Why the recovery cost changed
+
+Timing the Enchant functions inside one 384-row fresh run showed
+apply-batch consuming most of reopen. With a quarter CPU, the transient
+vector accumulated 593601 and 690076 µs in two replay samples.
+Calling the byte primitives directly still took 607697 and 621340 µs.
+Keeping the existing byte wrappers and prepending to a list instead
+took 109408 and 91116 µs. These probes used tmpfs and include
+instrumentation. The experiment points to accumulation cost. It does
+not establish which compiler or runtime operation copies data.
+
+Reverse the list once for each window before bulk insertion. Order
+matters whenever a key occurs twice, including an intervening delete.
+Leave the original frame format, bounds, checksums, sync and truncation
+rules unchanged. The regression compares all live keys and values with
+recovered scans for lengths 4095, 4096, 4097, 8192 and 8193. All seven
+storage test files passed in 20.22 s. Lint found no issues in the three
+changed files.
+
+* Additional checks at 51b568160
+
+The optional 1536-entity workload also completed in one native smoke
+run using tmpfs, 50% of one CPU and 220 MiB. All four complete relation
+checks passed. Fresh writes took 1120118 and 1400456 µs with widths
+256 and 1536. Checked writes took 2659568 and 4711075 µs. Peak RSS was
+77908 KiB. This single sample has no matched SDK run.
+
+The build host briefly returned during the comparison. The development
+package with the previous WAL decoder and the updated majority replay
+passed its install check with the cached native executable. The Nix
+daemon disconnected again while all three guests were booting around
+eight guest seconds. No failure scenario ran. We have no host logs to
+attribute a cause. The sequential headless job had not started.
+
+The VM driver now boots the first two peers one at a time and starts
+the witness only when quorum tests begin. This reduces overlapping
+startup work. Memory, deadlines, identities and fault scenarios remain
+unchanged. Nix parsing and compilation of the embedded Python driver
+passed. Runtime validation of that change awaits a reachable builder.

@@ -1,5 +1,6 @@
 (ns datom.counter-recovery-test
- (:require [datom :as d] [datom.conn :as conn] [datom.index :as index]
+ (:require [clojure.test :refer [deftest is run-ns-report]]
+           [datom :as d] [datom.conn :as conn] [datom.index :as index]
            [datom.schema :as schema] [datom.store :as s] [datom.codec.key :as format]
            [datom.store.ets :as se] [datom.store.map :as sm] [datom.store.fjall :as fj]))
 
@@ -69,3 +70,7 @@
       (is (= basis (d/basis-t (d/db c))))
       (is (= before (vec (s/-range st nil nil))))))
     (finally (d/close! c) (s/close st))))))
+
+(let [r (run-ns-report 'datom.counter-recovery-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Counter recovery regression" r))))

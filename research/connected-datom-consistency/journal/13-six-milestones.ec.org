@@ -1,0 +1,238 @@
+#+title: Six milestones for continuously available Datom
+#+date: 2026-12-13
+
+* Scope for approval
+
+Baseline 8f31e37bb. [[file:11-multi-writer.ec.org][The previous rehearsal]] showed that writable
+per-key registers can survive specific failures. The retry driver chose
+where requests went. Arbitrary writes, replication schedules, membership
+and application routing still need explicit implementation.
+
+Proposal only. One approval covers the sequence below. Each milestone
+leaves a runnable example under examples/datom-live, a replayable test,
+an experiment journal with measured costs, upgrade and rollback checks,
+and a named failure that the test must detect. Run with ec run from the
+checkout root. Proposed example names below do not exist yet. Keep the
+private CRM synthetic and ignored. Intensive work stays on build. No
+terabyte runs, real accounts, deployment or release are in scope.
+
+* Shared law and boundaries
+
+A fact is durable on a named set of stores. A query is evaluated over
+an identified set of accepted edits. A response is released only if its
+basis covers the session and its authority is still valid. A process
+may disappear without changing these definitions.
+
+For an input snapshot S and accepted change d, require
+
+#+begin_example
+Q(S + d) = Q(S) + incremental_Q(S, d)
+#+end_example
+
+Use integer weights with negative withdrawals. Consolidate equal changes.
+Set projection emits transitions only across zero support. Check overflow
+and handle both sides changing in one transaction. A duplicate network
+delivery is the same edit before it enters this algebra. Two independent
+contributions can have the same projected value. Keep causal identity
+and query multiplicity separate.
+
+DBSP consumes a sequence of committed local batches. Different replicas
+can have different intermediate schedules. Compare final materializations
+at identical causal cuts. Compare intermediate changes to a fresh query
+at each local cut. Do not claim identical intermediate output for
+concurrent schedules. A frontier is evidence of processed work in a
+specific scope. It cannot establish the absence of an unseen external
+edit. A withdrawal cannot undo an email already sent.
+
+Use [[file:12-formal-admission.ec.org][the verifier admission findings]] from the first milestone onward.
+Require a reference transition, executable law, witness replay and a
+deliberately broken implementation for each new boundary. Use checked
+induction only where the encoding and assumptions are qualified. An
+unproved required property blocks promotion of that feature. Keep the
+safe fallback available. No solver on the ordinary transaction path.
+
+* 1. Replicated attributes and formal semantics
+
+Build on datom.replica.concurrent. Add opt-in schema policies for
+multi-value registers, observed-remove sets and additive counters with
+unique contribution IDs. Define replica-independent entity identity and
+map local references explicitly. Preserve ordinary local transactions.
+Reject unsupported mixed-policy writes atomically. Protect uniqueness,
+limited capacity and external commands with coordinated admission.
+A general consensus implementation is outside this milestone.
+
+Represent accepted operations, observed parents, live contributions
+and conflicts as relations. Derive visible facts and changes with
+Datom queries. Maintain touched keys incrementally. Use independent
+executable operation-context rules as the reference. Check idempotence,
+merge order, delete against update, independent same-value contributions,
+late branches and convergence at the same set of edits. Test zero,
+negative and overflow boundaries. Reject inconsistent schema versions.
+Check migration on a copy and replay from the retained edit log.
+
+First deliverable includes verifier compatibility and admission tests.
+Propose selective reuse of PR 73 generators and shrinking code after
+review, without importing unrelated commits. Resolve the two induction
+binding cases before admitting proofs. Persist minimized histories and
+check them against the production path.
+
+Exit when every prefix in the declared finite corpus agrees with fresh
+queries and all replicas converge after delivery. A dropped withdrawal,
+duplicate counter contribution and stale schema must each fail a test.
+Example =attributes.ec= edits a shared opportunity offline in two places.
+
+* 2. Supervised discovery and reconciliation
+
+Use the current [[file:../../../docs/the-process-pattern-language.md][process namespace map]]. Check native support before
+assuming a host bridge. Start with ec.system.process and
+ec.system.concurrent.actor, proc.super and proc.flow where available.
+Use configured authenticated membership, retry with jitter, demand,
+bounded queues and periodic repair. Keep network waits out of local
+writer turns. Bind peer capabilities to scoped keys and membership
+epochs. A discovered peer has no implicit permission.
+
+Maintain missing parents, pending pages and peer lag as incremental
+relations. Prototype batched hash exchange beside the current per-node
+fetch. Fall back to an exact walk on disagreement. Prove or check that
+only verified parent-complete nodes advance the frontier. Show progress
+under fair delivery, retained ancestry and sufficient storage separately
+from safety under indefinite loss. Keep retention conservative until a
+retired member cannot reintroduce forgotten history.
+
+Exit with three peers, partition, reorder, duplicate, reconnect, crash,
+certificate rotation, wrong key and stalled consumer. Enforce explicit
+byte and concurrency budgets. Compare traffic, time to converge and
+peak memory across small differences, skew and a cold join. Example
+=repair.ec= heals an interrupted exchange without manual replay.
+
+* 3. Continuous service and process replacement
+
+Move the test driver's retry and routing policy into a reusable host
+component. Persist client intent and its exact retry envelope. Distinguish
+local acceptance from replicated confirmation on distinct eligible stores.
+Use overlapping membership during changes, stable request identities,
+session floors across keys and a durable drain watermark. For coordinated
+operations require an external fenced authority or refuse promotion.
+Two receipts provide durability for a mergeable edit. They cannot
+establish a unique leader or serialize concurrent charges.
+
+Maintain eligible replicas, missing acknowledgements and undrained work
+as DBSP views. Recheck the selected basis and authority before serving.
+Check the invariant that a successful read covers all required edits.
+Use linearizability checks only for the advertised ordered subset.
+Model pending requests with unknown outcomes after a crash. Exercise old
+and new binaries, rollback, slow disks, lag, process death and failed
+membership changes.
+
+Exit under continuous mixed traffic with three stores and one failed
+process. Proposed gate is 100 replacements and 10,000 operations, zero
+lost replicated acknowledgements, stale successes or repeated logical
+effects. Require zero failed eligible requests within a predeclared
+client deadline when sufficient healthy replicas and routes exist.
+Report tail latency, maximum response gap, retries and explicit refusals
+outside the fault budget. Independent physical hosts remain a separate
+qualification. Example =rolling.ec= shows service continuing while a
+replacement catches up.
+
+* 4. Movable incremental queries
+
+Build on datom.query.live, dbsp.join, dbsp.reach and dbsp.totals. Lower the
+supported query subset to explicit weighted operators with indexed
+state. Include the simultaneous join cross term, support counts,
+negation, grouping and the qualified recursive operator. Keep a fresh
+query fallback. Track progress per input and partition. Publish only a
+complete output cut. Save the operator version, input frontier, indexed
+state and output receipt together. Shadow a destination, replay the
+tail, compare and switch delivery with duplicate suppression.
+
+Start with CPU workers. Add native Vulkan for qualified integer kernels,
+including transfer costs and a checked CPU fallback. Compare authorized
+browser WASM projections with the same reference. Keep GPU buffers
+reconstructible. Check each operator against full evaluation, then
+check compositions and restored snapshots. A high-fanout update can
+legitimately touch many rows.
+
+Exit after skewed joins, simultaneous input edits, cycles, alternate
+paths, repartition, device loss and interrupted migration. Require exact
+agreement at every published cut and no duplicate published changes.
+Measure output size, rows touched, transferred bytes, memory and tail
+latency against fresh queries and stationary workers. Example
+=move-query.ec= moves a live aggregate while its inputs change.
+
+* 5. Connections, disclosure and external effects
+
+Extend integrations.operation, access and relationship with the current
+credential broker and connector. Model sanitized observations,
+freshness, coverage, provenance, invalidations and policy versions as
+separate inputs. Use DBSP to withdraw affected relationships and
+update authorized browser projections. Enforce an independent fresh
+grant check at disclosure. A lagging policy replica must fail closed.
+Offline expiry bounds display by a cooperating client. Already delivered
+bytes cannot be remotely recalled from a disconnected device.
+
+Use provider-specific idempotency or explicit reconciliation for unknown
+command outcomes. Never turn a replayed view change into an automatic
+second command. Keep credentials outside replicated facts and examples.
+Compare two runs with different private data and the same public inputs.
+Test observable rows, diagnostics and cache partitions. No timing
+non-interference claim without a separate measurement model.
+
+Exit with mocked tasks, contacts and calendars, shared dependencies,
+pagination gaps, stale reads, grant changes during release, duplicate
+events, rate limits, ambiguous command completion and offline resync.
+Retain the four cold, zero warm and one shared refresh call regression.
+Require no unauthorized disclosure in the tested traces. Example
+=authorized-work.ec= withdraws a computed answer while a worker moves.
+
+* 6. Verification and release qualification
+
+Bind evidence to the original term, code closure, schema, query plan,
+policy, target, assumptions and verifier revision. Use the existing
+logic.proof.logic request and evidence path where supported. Independently
+replay witnesses. Audit PR 73 kernel inputs, proof mutations, effect
+boundaries and native model histories against independent controls.
+Fail closed for incomplete bindings, unsupported operations, exhausted
+budgets and empty mandatory coverage.
+
+Maintain dependencies, invalidated checks and outstanding release
+obligations as signed relations. Check the incremental ledger against
+a clean rebuild after function removal, alias swaps, schema changes,
+cycles and policy revocation. Compare recorded runtime transitions to
+the allowed abstract steps. Report gaps and unobserved transitions.
+Measure full versus incremental check time, memory and actual graph
+work. A cache hit never upgrades evidence.
+
+Exit with one reproducible matrix of checked certificates, bounded
+domains, sampled tests, VM failures, device results and unqualified
+assumptions. Every seeded error must be detected by its designated
+gate. Repeat the rolling exercise and roll back a mixed-version deployment
+in isolation. Example =evidence.ec= breaks a law, minimizes its witness,
+fixes it and shows which evidence became stale.
+
+* Research decisions
+
+- [[https://mihaibudiu.github.io/work/budiu-vldb25.pdf][DBSP, extended VLDB Journal paper, 2025]]. Use differentiation and
+  integration for the specification in all six steps. Benchmark physical
+  operators separately from the algebra.
+- [[https://arxiv.org/abs/2605.31569][A Datalog Framework for Conflict-Free Replicated Data Types, 2026
+  preprint]]. Use operation contexts for the executable reference in M1.
+  Test the implementation through a different path from that reference.
+- [[https://arxiv.org/abs/2505.01144][ConflictSync, 2025 preprint]]. Compare digest-driven reconciliation in
+  M2. Our retained event DAG differs from its state-based decomposition.
+  Require exact ancestry checks and a measured advantage before adoption.
+- [[https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.DISC.2026.32][Wait-Free Replicated Data Types and Fair Reconciliation, DISC 2026]].
+  Track starvation and stability independently of final agreement in
+  M2 and M3. We have no wait-freedom proof.
+- [[https://link.springer.com/article/10.1007/s00778-026-00971-x][State Migration in Styx, 2026]]. Compare live migration to stop and
+  restore under skew in M3 and M4. Its transactional assumptions do not
+  automatically hold for external APIs.
+- [[https://arshovon.com/publications/ASPLOS_2025.pdf][Optimizing Datalog for the GPU, ASPLOS 2025]]. Benchmark indexed dense
+  relations against existing CPU and Vulkan kernels in M4. Include
+  transfer, rebuilding and fallback before choosing a crossover point.
+- [[https://www.usenix.org/conference/atc19/presentation/pang][Zanzibar, USENIX ATC 2019]]. Use causal authorization requirements
+  across content and policy versions in M5. Scope them to the actual
+  authority available from each provider.
+- [[https://arxiv.org/abs/2404.16075][Validating Traces of Distributed Programs Against TLA+ Specifications]].
+  Use recorded state changes to compare implementation runs to the
+  abstract transition relation in M3 and M6. This is a validation
+  technique. It does not require a second public specification language.

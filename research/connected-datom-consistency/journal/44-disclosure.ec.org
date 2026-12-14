@@ -1,0 +1,64 @@
+#+title: A stale grant must not reopen a retired channel
+#+date: 2026-12-14
+
+* Host behavior
+
+A live probe at 396026854 served a task under revision one. The next
+call saw revision two and cleared the answer. A resolver returning
+revision one again released the task from the original subscription.
+That last response violates the single-grant lifetime of a channel.
+
+Both selected roots and approved counts now remember a different
+non-nil token at any of three checks. The old handle stays empty and
+stops issuing graph reads. A missing decision still clears the frame
+and allows retry under the original grant once complete coverage
+returns. This assumes a trusted resolver, a unique grant revision and
+a serialized owner. The memory is local to the handle. A new process
+must acquire fresh authority and a fresh authenticated stream. A stale
+authority which never reports a change cannot be detected this way.
+
+Twelve bounded cases cover both channels, all three authority checks
+and both a gap and a different grant. The test retries with the old
+token and counts graph calls. Existing paired-secret tests also ran.
+An extra check at browser serialization withholds already expired
+selections even from the transport. A queued delivery still needs
+fresh authorization.
+
+* A gap during withdrawal
+
+The previous selection frame used the editable browser stream. That
+stream rejects skipped positions because edits depend on the previous
+state. Dropping position two also prevented position three from
+withdrawing a calendar answer. A selection already names every slot
+and can replace the entire result.
+
+The host now emits op selection and kind snapshot. The read-only
+worker accepts replacements across gaps, rejects edits, keeps the
+position on withdrawal or expiry, and refuses to apply an old frame
+after restart. A higher live replacement can recover from a temporary
+clear. Revoke permanently when the grant ends. Upgrade the worker
+first and allocate a new stream. Do not mix editable, selection and
+count messages on one stream.
+
+#+begin_src sh
+ec run examples/datom-live/browser.ec
+ec run examples/datom-live/authorized-work.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
+#+end_src
+
+Chromium showed the two available slots, missed the next frame,
+received an empty third frame and restarted. Earlier positions could
+not restore the result. Subsequent full snapshots replaced all slots,
+including those omitted. Revocation rejected even a later position.
+The existing editable draft survived restart and conflict handling.
+The aggregate example checked replay, gap recovery, expiry and
+withdrawal. Mock provider calls remained four cold, zero warm and
+one after invalidation. No private provider traffic was used.
+
+Eleven API, connector and disclosure files passed in 58.92 s. The
+disclosure file passed again after the serialization check. Final
+runs on half a CPU took 3.40 s for browser, 0.88 s for authorized-work
+and 3.87 s with counts and Chromium. Peak RSS for the Chromium commands
+was 267188 and 267428 KiB. The worker tests used local IndexedDB and a
+temporary profile. Previously delivered data remains accessible to
+its recipient. The remote VM capacity check still failed to connect.

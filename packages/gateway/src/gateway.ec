@@ -37,6 +37,7 @@
             [credential :as cred]
             [credential.store :as store]
             [credential.connection :as grant]
+            [credential.session :as session]
             [ec.io.http :as transport]
             [bl.json :as json]
             [gateway.protocol :as wire]
@@ -142,26 +143,36 @@
 (defn- new-connection-id []
   (ec.io.crypto/hex-encode (crypto/strong_rand_bytes 16) :lower))
 
+(defn- update-connection! [ks name f]
+  (let [st (credential-store ks)]
+    (session/coordinate! {:store st :service CONN :account-id name} :update (fn [] (f st)))))
+
 (defn connect!
   "Store a token/API key as connection `name`. Optional `style`
    {:header \"x-api-key\" :prefix \"\"} overrides the route's :auth."
   ([ks name secret] (connect! ks name secret nil))
   ([ks name secret style]
-   (store/-put (credential-store ks) CONN name
-               (merge {:kind :token :access secret :token-type "Bearer" :connected-at (now-ms) :connection-id (new-connection-id)}
-                      (select-keys style [:header :prefix :origin])))))
+   (update-connection! ks name
+     (fn [st]
+       (store/-put st CONN name
+         (merge {:kind :token :access secret :token-type "Bearer"
+                 :connected-at (now-ms) :connection-id (new-connection-id)}
+                (select-keys style [:header :prefix :origin])))
+       (store/-delete st CLIENT name)))))
 
 (defn connect-oauth!
-  "Store an OAuth grant and its client as connection `name`."
+  "Replace a grant and its client as one account lifetime."
   [ks name grant client]
-  (let [st (credential-store ks)]
-    (store/-put st CLIENT name client)
-    (store/-put st CONN name (assoc grant :service CONN :account-id name :connection-id (new-connection-id)))))
+  (update-connection! ks name
+    (fn [st]
+      ;; Interruption between the two writes leaves the account disconnected.
+      (store/-delete st CONN name)
+      (store/-put st CLIENT name client)
+      (store/-put st CONN name (assoc grant :service CONN :account-id name :connection-id (new-connection-id))))))
 
 (defn disconnect! [ks name]
-  (let [st (credential-store ks)]
-    (store/-delete st CONN name)
-    (store/-delete st CLIENT name)))
+  (update-connection! ks name
+    (fn [st] (store/-delete st CONN name) (store/-delete st CLIENT name))))
 
 (defn connected
   "Connection names held — never their contents."
@@ -207,9 +218,10 @@
         (or (= scheme :oauth2) (:refresh g))
         (let [c {:service CONN :account-id name :store st
                  :client (try (store/-get st CLIENT name) (catch e nil))}
-              r (grant/access! c)]
+              r (grant/access! (assoc c :expected-id (:connection-id g)))]
           (if (cred/good? r)
-            {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c}
+            {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c
+             :oauth-scopes (vec (sort (:scopes (cred/ok r))))}
             {:error (or (:error r) :not-connected)}))
         (not (string? (:access g))) {:error :not-connected}
         (= scheme :bearer) {:headers {"authorization" (cred/bearer g)}}
@@ -260,7 +272,7 @@
                              (map (fn [op] ["right" service op]) ops))))
         token (auth/encode-base64 (auth/issue (:seed ks) facts))
         g {:id (grant-id program service) :program program :service service
-           :ops ops :at (now-ms) :token token}]
+           :ops ops :at (now-ms) :token token :issuance (new-connection-id)}]
     (write-private! (str (grants-dir) "/" (:id g) ".edn") (pr-str g))
     g))
 
@@ -298,11 +310,14 @@
 
 (defn permit
   "Why `ident` may use `route` with `op`: {:by :policy} (the uid holds the
-   route in the policy), {:by :grant :grant id}, or nil."
+   route in the policy), {:by :grant :grant id :issuance generation}, or nil."
   [ks pol ident route op]
   (if (contains? (policy/uid-routes pol (:uid ident)) route)
     {:by :policy}
-    (when-let [g (authorize ks (:ids ident) route op)] {:by :grant :grant (:id g)})))
+    (when-let [g (authorize ks (:ids ident) route op)]
+      ;; The stable grant ID identifies the settings row across reissues.
+      ;; Scope cached observations to this particular authorization.
+      {:by :grant :grant (:id g) :issuance (or (:issuance g) (:at g))})))
 
 (defn hint [ident route op]
   (str "not granted: run  ec api grant " route " " (or (:program ident) "<program>")
@@ -336,7 +351,9 @@
   (when (and (:store ks) (not (:vault-resolver ks)))
     (let [key (ec.io.crypto/hmac-sha256 (:store ks) "ec.api/read-scope/v1")
           scope [(:uid ident) (:program ident) (:ids ident) service route why
-                 (:connection m) (:connection-id m) (:headers m) (:query m)]]
+                 (:connection m) (:connection-id m)
+                 (if (and (:connection-id m) (seq (:oauth-scopes m)))
+                   [:oauth (:oauth-scopes m)] [(:headers m) (:query m)])]]
       (ec.io.crypto/hex-encode (ec.io.crypto/hmac-sha256 key (pr-str scope)) :lower))))
 
 (defn call
@@ -353,6 +370,8 @@
       (nil? route) {:error :unknown-service :message (str "no route named " route-name)}
       (not (contains? #{"get" "head" "post" "put" "patch" "delete"} op)) {:error :bad-method}
       (not (and (re-matches #"/[^\s#]*" path) (not (str/starts-with? path "//")))) {:error :bad-path}
+      (and (contains? req :max-bytes)
+           (not (and (int? (:max-bytes req)) (<= 0 (:max-bytes req))))) {:error :bad-limit}
       (not (policy/allowed? route op path))
       (do (events/emit! (assoc ev :verdict :deny :reason :path)) {:error :path-not-allowed})
       :else

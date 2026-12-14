@@ -95,12 +95,12 @@ impossible. So the domains are their own modules, at the level `datom`'s domains
 already occupy:
 
 ```
-priv/lib/connector/schema.bl        T1 — the universal pack
-priv/lib/msg.bl                     T2 — :msg/*, the :~msg/* relations
-priv/lib/sched.bl                   T2 — :sched/*; interval algebra, free/busy
-priv/lib/person.bl                  T2 — identities, shared by every domain
-priv/lib/datom/store/file.bl              T2 — :file/*, joining its own DFile
-priv/lib/connector/google/gmail.bl  T3 — the spec, and its few :gmail/* quirks
+packages/integrations/src/domains/schema.ec        T1 — the universal pack
+packages/integrations/src/domains/mail.ec                     T2 — :msg/*, the :~msg/* relations
+proposed scheduling domain                   T2 — :sched/*; interval algebra, free/busy
+proposed person domain                  T2 — identities, shared by every domain
+packages/datom/src/store/file.ec              T2 — :file/*, joining its own DFile
+packages/integrations/src/providers/google/gmail.ec  T3 — the spec, and its few :gmail/* quirks
 ```
 
 `connector` depends on the domains it can serve; a local importer depends on `msg`
@@ -176,12 +176,12 @@ must be **the same entities**, or the join between them is impossible. So the
 domains are their own modules, at the level datom's own domains already occupy:
 
 ```
-priv/lib/connector/schema.bl        T1 — the universal pack
-priv/lib/msg.bl                     T2 — :msg/*, the :~msg/* relations
-priv/lib/sched.bl                   T2 — :sched/*; interval algebra, free/busy
-priv/lib/datom/store/file.bl              T2 — :file/*, joining its own DFile (already there)
-priv/lib/person.bl                  T2 — identities, shared by all of the above
-priv/lib/connector/google/gmail.bl  T3 — the spec, and its few :gmail/* quirks
+packages/integrations/src/domains/schema.ec        T1 — the universal pack
+packages/integrations/src/domains/mail.ec                     T2 — :msg/*, the :~msg/* relations
+proposed scheduling domain                   T2 — :sched/*; interval algebra, free/busy
+packages/datom/src/store/file.ec              T2 — :file/*, joining its own DFile (already there)
+proposed person domain                  T2 — identities, shared by all of the above
+packages/integrations/src/providers/google/gmail.ec  T3 — the spec, and its few :gmail/* quirks
 ```
 
 `connector` depends on the domains it can serve; a local importer depends on `msg`

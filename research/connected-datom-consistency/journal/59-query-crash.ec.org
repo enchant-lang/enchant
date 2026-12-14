@@ -1,0 +1,59 @@
+#+title: A query worker dies twice during replica repair
+#+date: 2026-12-14
+
+* What did a missing reply mean?
+
+[[file:58-partitioned-query.ec.org][The partition example]] closed the materialization cleanly. This drill
+terminates the whole receiving runtime, including its local fact store,
+using SIGKILL on either side of a grouped query commit. In both cases
+the caller receives no reply. The next worker must learn what happened
+from durable state.
+
+#+begin_src sh
+ec run examples/datom-live/query-crash.ec
+#+end_src
+
+[[file:../../../examples/datom-live/query-crash.ec][Enchant]] owns the replicas, signed computation, repair transport, audit
+and replay. A [[file:../../../examples/datom-live/query_crash.py][Python 3 supervisor]] starts separate processes and confirms
+each victim exited with SIGKILL before signaling the surviving office.
+It compares two final digests per office. Each worker opens only its own
+stores. Private Unix sockets carry the repair pages. The supervisor
+does not transport edits or maintain query offsets.
+
+* Failure trace
+
+Both replicas start with the same task assigned to Ada. Lin is busy.
+East writes busy for Ada and West writes away. Query output 1 at West
+therefore adds one away task. The histories now differ at local slot 2.
+
+| Boundary | West fact tip | West query input | Output position | Consequence |
+|----------+---------------+------------------+-----------------+-------------|
+| Kill before applying the query entry | 3 | 2 | 1 | Preserve away until the query consumes the conflict |
+| East adds task two for Lin | 3 | 2 | 1 | East serves two busy tasks without West |
+| Kill after stable sync before reply | 4 | 3 | 2 | The lost result retracts one away task exactly once |
+| East adds task three for Ada | 4 | 3 | 2 | East serves three busy tasks without West |
+| West resumes, pulls and catches up | 5 | 5 | 3 | Only Lin has an unambiguous calendar |
+| West resolves Ada to free | 6 | 6 | 4 | Two free tasks and one busy task |
+
+The second victim consumes just the conflict even though two inputs
+are pending. The replacement reads the same lost result twice at its
+previous cursor and requires no further output until new work commits.
+West then serves its history back to East. Each peer checks a full
+fact audit against the expected assignments, verifies the query cut
+against its local source and folds all four signed outputs independently.
+Another advance must visit zero keys. After both peers exit, two fresh
+runtimes repeat these checks. Their sorted edit-ID digests match and
+their ordered prefix digests differ.
+
+* Evidence and limits
+
+The extended exercise passed twice, 6.39 s and 5.52 s wall time. The
+last run reported 51624 KiB peak RSS for the timed command. The entire
+process group shared a 300 MiB memory ceiling, half a CPU and no swap.
+The per-process RSS figure cannot measure simultaneous memory use.
+Lint passed for the Enchant example and Python parsed the supervisor.
+
+Tests used tmpfs on one host. The pauses bracket the call to log/apply!.
+They do not inject a torn write, emulate a power loss or isolate machines.
+East's two acknowledged writes establish progress at the selected
+boundaries. They do not establish a bound on service interruption.

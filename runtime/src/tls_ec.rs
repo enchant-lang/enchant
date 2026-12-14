@@ -53,6 +53,7 @@ struct OpenSslApi {
     ssl_set1_host: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     ssl_connect: unsafe extern "C" fn(*mut c_void) -> c_int,
     ssl_write: unsafe extern "C" fn(*mut c_void, *const c_void, c_int) -> c_int,
+    ssl_get_error: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     ssl_read: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int,
     ssl_shutdown: unsafe extern "C" fn(*mut c_void) -> c_int,
     ssl_get_verify_result: unsafe extern "C" fn(*const c_void) -> c_long,
@@ -180,6 +181,7 @@ fn load_openssl() -> Result<&'static OpenSslApi, String> {
             ssl_set1_host: load_sym!(handle, "SSL_set1_host"),
             ssl_connect: load_sym!(handle, "SSL_connect"),
             ssl_write: load_sym!(handle, "SSL_write"),
+            ssl_get_error: load_sym!(handle, "SSL_get_error"),
             ssl_read: load_sym!(handle, "SSL_read"),
             ssl_shutdown: load_sym!(handle, "SSL_shutdown"),
             ssl_get_verify_result: load_sym!(handle, "SSL_get_verify_result"),
@@ -803,9 +805,92 @@ impl ClientConn {
                 if n > 0 {
                     Ok(n as usize)
                 } else {
-                    Ok(0)
+                    // SSL_ERROR_ZERO_RETURN indicates an authenticated close.
+                    match unsafe { (tls.api.ssl_get_error)(tls.ssl, n) } {
+                        6 => Ok(0),
+                        _ => Err("TLS response interrupted".into()),
+                    }
                 }
             }
+        }
+    }
+}
+
+struct StreamReader<'a>(&'a mut ClientConn, &'a std::sync::atomic::AtomicBool);
+
+impl Read for StreamReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.1.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.0.read_bytes(buf).map_err(std::io::Error::other)
+    }
+}
+
+// Both streamed successes and buffered errors must obey the same framing.
+// A short read never completes a fixed-length or chunked response.
+fn read_response_body(
+    mut input: impl std::io::BufRead,
+    length: Option<usize>,
+    chunked: bool,
+    mut budget: usize,
+    mut emit: impl FnMut(&[u8]),
+) -> Result<(), &'static str> {
+    use std::io::BufRead;
+    let mut line = Vec::new();
+    loop {
+        let mut left = if chunked {
+            let mut metadata = 65536usize;
+            line.clear();
+            (&mut input).take(metadata as u64).read_until(b'\n', &mut line)
+                .map_err(|_| "chunk read failed")?;
+            metadata -= line.len();
+            let size = line.strip_suffix(b"\r\n").ok_or("missing chunk size")?
+                .split(|b| *b == b';').next().unwrap_or_default();
+            if size.is_empty() || !size.iter().all(u8::is_ascii_hexdigit) {
+                return Err("invalid chunk size");
+            }
+            let n = usize::from_str_radix(std::str::from_utf8(size).unwrap(), 16)
+                .map_err(|_| "invalid chunk size")?;
+            if n == 0 {
+                loop {
+                    line.clear();
+                    (&mut input).take(metadata as u64).read_until(b'\n', &mut line)
+                        .map_err(|_| "trailer read failed")?;
+                    metadata -= line.len();
+                    if line == b"\r\n" {
+                        return Ok(());
+                    }
+                    if !line.ends_with(b"\r\n") || !line.contains(&b':') {
+                        return Err("incomplete trailers");
+                    }
+                }
+            }
+            Some(n)
+        } else {
+            length
+        };
+        if left.is_some_and(|n| n > budget) {
+            return Err("body_too_big");
+        }
+        while left != Some(0) {
+            let bytes = input.fill_buf().map_err(|_| "body read failed")?;
+            if bytes.is_empty() {
+                return if left.is_none() { Ok(()) } else { Err("incomplete body") };
+            }
+            let n = bytes.len().min(left.unwrap_or(usize::MAX));
+            budget = budget.checked_sub(n).ok_or("body_too_big")?;
+            emit(&bytes[..n]);
+            input.consume(n);
+            left = left.map(|remaining| remaining - n);
+        }
+        if !chunked {
+            return Ok(());
+        }
+        let mut end = [0; 2];
+        input.read_exact(&mut end).map_err(|_| "missing chunk delimiter")?;
+        if end != *b"\r\n" {
+            return Err("invalid chunk delimiter");
         }
     }
 }
@@ -835,6 +920,7 @@ pub fn http_request_stream(
     timeout_ms: u64,
     verify_peer: bool,
     once: bool,
+    max_body: Option<usize>,
 ) -> u64 {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -936,6 +1022,11 @@ pub fn http_request_stream(
                 stream_registry().active.lock().unwrap().remove(&rid);
                 return;
             }
+            if buf.len() > 65536 + tmp.len() {
+                send_err("response headers too large");
+                stream_registry().active.lock().unwrap().remove(&rid);
+                return;
+            }
             if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break pos;
             }
@@ -969,165 +1060,96 @@ pub fn http_request_stream(
         };
         let reason = sp.next().unwrap_or("OK").to_string();
 
+        let no_body = method.eq_ignore_ascii_case("HEAD") || matches!(status, 204 | 205 | 304);
         let mut resp_headers = Vec::new();
         let mut chunked = false;
-        let mut content_length: Option<usize> = None;
+        let mut content_length = None;
+        let fail = |reason: &str| {
+            send_err(reason);
+            stream_registry().active.lock().unwrap().remove(&rid);
+        };
         for line in lines {
-            if let Some((k, v)) = line.split_once(':') {
-                let kl = k.trim().to_ascii_lowercase();
-                let vt = v.trim().to_string();
-                if kl == "transfer-encoding" && vt.to_ascii_lowercase().contains("chunked") {
+            let Some((k, v)) = line.split_once(':') else {
+                return fail("invalid header");
+            };
+            let key = k.trim().to_ascii_lowercase();
+            let value = v.trim();
+            match key.as_str() {
+                "transfer-encoding" if !chunked && value.eq_ignore_ascii_case("chunked") => {
                     chunked = true;
                 }
-                if kl == "content-length" {
-                    content_length = vt.parse::<usize>().ok();
+                "content-length" if content_length.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                    let Ok(n) = value.parse::<usize>() else {
+                        return fail("invalid length");
+                    };
+                    content_length = Some(n);
                 }
-                resp_headers.push((kl, vt));
+                "content-length" | "transfer-encoding" => return fail("invalid framing"),
+                _ => {}
             }
+            resp_headers.push((key, value.to_string()));
+        }
+        if chunked && content_length.is_some() {
+            return fail("ambiguous framing");
         }
 
-        let rem = buf[hdr_end + 4..].to_vec();
-        let hdrs_val = headers_to_httpc_list(&resp_headers);
-
-        // OTP :httpc streams 200/206 responses via :stream_start/:stream/:stream_end,
-        // and delivers non-2xx responses whole as [rid [[ver code reason] hs body]].
-        if status == 200 || status == 206 {
-            // `{:stream {:self :once}}` callers receive a handler as the 4th
-            // element and pass it to `httpc/stream_next`; the request id
-            // serves as that handler (delivery is push, the call is a no-op).
-            let mut start = vec![Value::reference(rid), Value::keyword("stream_start"), hdrs_val];
+        // OTP stream messages carry no status. A 206 without Content-Range
+        // would be reconstructed as 200, so deliver it with explicit status.
+        let streaming = status == 200 || (status == 206
+            && resp_headers.iter().any(|(key, _)| key == "content-range"));
+        let headers = headers_to_httpc_list(&resp_headers);
+        let send_start = || {
+            let mut start = vec![Value::reference(rid), Value::keyword("stream_start"), headers.clone()];
             if once {
                 start.push(Value::reference(rid));
             }
             send_msg(Value::tuple(start));
-
-            if chunked {
-                // Incremental chunked transfer-encoding decoder
-                let mut cbuf = rem;
-                'chunk_loop: loop {
-                    if cancel.load(Ordering::Acquire) { break; }
-                    // Find chunk-size line
-                    let line_end = loop {
-                        if let Some(p) = cbuf.windows(2).position(|w| w == b"\r\n") {
-                            break Some(p);
-                        }
-                        match conn.read_bytes(&mut tmp) {
-                            Ok(0) | Err(_) => break None,
-                            Ok(n) => cbuf.extend_from_slice(&tmp[..n]),
-                        }
-                    };
-                    let Some(le) = line_end else { break; };
-                    let size_line = String::from_utf8_lossy(&cbuf[..le]).into_owned();
-                    cbuf.drain(..le + 2);
-                    let size_hex = size_line.split(';').next().unwrap_or("").trim();
-                    let Ok(mut need) = usize::from_str_radix(size_hex, 16) else { break; };
-                    if need == 0 {
-                        break 'chunk_loop;
+        };
+        if streaming && max_body.is_none() {
+            send_start();
+        }
+        let send_chunk = |bytes: &[u8]| {
+            send_msg(Value::tuple(vec![
+                Value::reference(rid), Value::keyword("stream"), bytes_to_value(bytes),
+            ]));
+        };
+        let mut full = Vec::new();
+        if !no_body {
+            let reader = (&buf[hdr_end + 4..]).chain(StreamReader(&mut conn, &cancel));
+            let result = read_response_body(
+                std::io::BufReader::new(reader), content_length, chunked,
+                // A raw stream may be long-lived. Its non-streaming errors
+                // still need a bound before entering the actor mailbox.
+                max_body.unwrap_or(if streaming { usize::MAX } else { 16 * 1024 * 1024 }),
+                |bytes| {
+                    // Bounded connector calls consume a complete response. Coalesce
+                    // tiny chunks so they cannot amplify into millions of messages.
+                    if streaming && max_body.is_none() {
+                        send_chunk(bytes);
+                    } else {
+                        full.extend_from_slice(bytes);
                     }
-                    // Stream chunk data immediately as it arrives
-                    while need > 0 {
-                        if cancel.load(Ordering::Acquire) { break 'chunk_loop; }
-                        if !cbuf.is_empty() {
-                            let take = need.min(cbuf.len());
-                            let piece: Vec<u8> = cbuf.drain(..take).collect();
-                            send_msg(Value::tuple(vec![
-                                Value::reference(rid),
-                                Value::keyword("stream"),
-                                bytes_to_value(&piece),
-                            ]));
-                            need -= take;
-                        } else {
-                            match conn.read_bytes(&mut tmp) {
-                                Ok(0) | Err(_) => break 'chunk_loop,
-                                Ok(n) => cbuf.extend_from_slice(&tmp[..n]),
-                            }
-                        }
-                    }
-                    // Consume trailing \r\n after chunk payload
-                    while cbuf.len() < 2 {
-                        match conn.read_bytes(&mut tmp) {
-                            Ok(0) | Err(_) => break 'chunk_loop,
-                            Ok(n) => cbuf.extend_from_slice(&tmp[..n]),
-                        }
-                    }
-                    if cbuf.starts_with(b"\r\n") {
-                        cbuf.drain(..2);
-                    }
-                }
-            } else {
-                let mut sent = 0usize;
-                if !rem.is_empty() {
-                    let take = content_length.map(|cl| cl.min(rem.len())).unwrap_or(rem.len());
-                    if take > 0 {
-                        send_msg(Value::tuple(vec![
-                            Value::reference(rid),
-                            Value::keyword("stream"),
-                            bytes_to_value(&rem[..take]),
-                        ]));
-                        sent += take;
-                    }
-                }
-                while content_length.map(|cl| sent < cl).unwrap_or(true) {
-                    if cancel.load(Ordering::Acquire) { break; }
-                    match conn.read_bytes(&mut tmp) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let take = content_length.map(|cl| (cl - sent).min(n)).unwrap_or(n);
-                            if take > 0 {
-                                send_msg(Value::tuple(vec![
-                                    Value::reference(rid),
-                                    Value::keyword("stream"),
-                                    bytes_to_value(&tmp[..take]),
-                                ]));
-                                sent += take;
-                            }
-                        }
-                        Err(e) => {
-                            send_err(&e);
-                            stream_registry().active.lock().unwrap().remove(&rid);
-                            return;
-                        }
-                    }
-                }
+                },
+            );
+            if let Err(reason) = result {
+                return fail(reason);
             }
-
-            if !cancel.load(Ordering::Acquire) {
-                send_msg(Value::tuple(vec![
-                    Value::reference(rid),
-                    Value::keyword("stream_end"),
-                    Value::empty_list(),
-                ]));
+        }
+        if streaming {
+            if max_body.is_some() {
+                send_start();
             }
+            if !full.is_empty() {
+                send_chunk(&full);
+            }
+            send_msg(Value::tuple(vec![
+                Value::reference(rid), Value::keyword("stream_end"), Value::empty_list(),
+            ]));
         } else {
-            // Buffer full non-2xx body
-            let mut full = rem;
-            if let Some(cl) = content_length {
-                while full.len() < cl && !cancel.load(Ordering::Acquire) {
-                    match conn.read_bytes(&mut tmp) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => full.extend_from_slice(&tmp[..n]),
-                    }
-                }
-                full.truncate(cl);
-            } else {
-                while !cancel.load(Ordering::Acquire) {
-                    match conn.read_bytes(&mut tmp) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => full.extend_from_slice(&tmp[..n]),
-                    }
-                }
-                if chunked {
-                    if let Ok(dec) = decode_chunked(&full) {
-                        full = dec;
-                    }
-                }
-            }
             let status_tuple = Value::tuple(vec![
-                Value::string(&ver),
-                Value::int(status as i64),
-                Value::string(&reason),
+                Value::string(&ver), Value::int(status as i64), Value::string(&reason),
             ]);
-            let resp_tuple = Value::tuple(vec![status_tuple, hdrs_val, bytes_to_value(&full)]);
+            let resp_tuple = Value::tuple(vec![status_tuple, headers, bytes_to_value(&full)]);
             send_msg(Value::tuple(vec![Value::reference(rid), resp_tuple]));
         }
 

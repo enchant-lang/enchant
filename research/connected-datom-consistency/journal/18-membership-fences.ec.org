@@ -1,0 +1,115 @@
+#+title: When may a session count two copies?
+#+date: 2026-12-14
+
+* A counterexample to checking before and after
+
+A session needs acknowledgements for the same edit under one membership.
+The directory supplies a positive epoch and the eligible identity/domain
+pairs. Sorting the pairs lets a host change preferred read order without
+changing membership. A replacement that reuses a name needs a new epoch.
+
+In the live REPL, three nodes a, b, c each claimed their own domain.
+The session required two. The directory advanced for a single sample.
+
+| Point                  | Epoch | Original action                 |
+|------------------------+-------+---------------------------------|
+| Start                  |     1 | Pin 1                           |
+| Before a               |     1 | Count a                         |
+| Before b               |     2 | Skip b, forget the observation  |
+| Before c               |     1 | Count c                         |
+| Finish                 |     1 | Confirm, still pinned to 1      |
+
+The observed result was =[:confirmed ["a" "c"] 1]=. The mirror case
+lets a retired endpoint receive a read floor. A mismatch is a change
+in knowledge even when the operation cannot make progress.
+
+At ec714886d the same probe returned
+=[:membership-regression ["a"] 2]=. The router stores the sampled
+configuration itself before it can contact another endpoint. It never
+re-queries the directory to reconstruct a skipped sample. The edit
+remains in the outbox. Peer exceptions are local to that peer.
+Directory and storage failures escape the peer catch.
+
+* Invariants and checks
+
+- A changed valid pin must strictly increase the durable epoch.
+  Reordering identical members is allowed. A lower epoch or another
+  set of members at the same epoch fails.
+- A dispatch compares the sampled pin with the operation's initial
+  pin. When the outbox basis has moved, check the session again.
+  This catches another handle advancing the session while the first
+  handle still sees an old directory. On an unchanged basis the
+  comparison needs no extra field lookup.
+- On a detected change, stop visiting the old nodes. At completion
+  recheck the directory and discard the old domains, including in a
+  pending result. Confirm only in the serialized transaction that
+  checks the pin, queue head and floor. A rejected attempt may already
+  have sent a write. Replay keeps the same edit identity.
+- Retry under the current pin. A read also rechecks its floor before
+  returning. A source or DBSP read that failed this test must never be
+  published by the application.
+
+The executable bounded model in
+[[file:../../../tests/ec/datom/membership_fence_test.ec][membership_fence_test.ec]] exercises three pre-dispatch positions
+for each of delivery, private read and projected read. Each of the nine
+cases closes and reopens the outbox, observes the durable epoch and
+checks the exact sequence of callback invocations. Separate tests
+interleave two client handles and advance the directory just after
+all acknowledgements. Before the latter fix a pending result still
+advertised all three obsolete domains.
+
+* Two names for one store
+
+A second REPL probe gave the same local connection two IDs and two
+different domain labels. It reported =[:confirmed 1]= for status and
+source log length. At c90fef194 the result was =[:duplicate-store 0]=.
+For the path-backed stores, routing/local resolves the underlying store
+and hashes its path for comparison within the directory. This key is
+absent from wire and persisted membership identities. A duplicate is
+invalid before a read or write is dispatched.
+
+The host must still authenticate endpoints, maintain an authoritative
+directory and map correlated failures to the same domain. The path
+check cannot detect shared storage behind distinct paths, noncanonical
+aliases, pathless adapters or a remote peer lying about durability.
+An already dispatched message may race revocation. Hard fencing of
+external effects requires a check at the receiving authority. A
+session pin is neither a consensus protocol nor a global revocation
+barrier.
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/rolling.ec
+ec test tests/ec/datom/membership_fence_test.ec tests/ec/datom/routing_test.ec tests/ec/datom/session_chain_test.ec
+#+end_src
+
+On work the focused final run passed three files in 9.60 s reported
+by the runner, 17.56 s wall time and 57880 KiB peak under a half-core
+quota and 220 MiB cap. Rolling, query-handoff, session-chain and
+session-history ran serially. The last example confirmed eight edits
+across restart with a 389-byte current session record.
+
+* Remote evidence and interruption
+
+At ec714886d the remote live check passed 92/92 files in 68.02 s
+(181.8 MB peak). The single-version rolling fixture completed 24
+two-copy writes, 24 reads, six lost replies and 152 verified reads
+during recovery. Foreground p99 was 57.00 ms and the maximum gap
+including restart was 422.91 ms. The crash log showed 77 distinct
+recoveries. The two guests agreed on their verified cuts before the
+second power cut. The remote Nix daemon disconnected during the
+restart. Neither the remaining live checks nor the VM gate completed.
+
+The final-source remote run also failed to connect to the builder,
+including on retry. The small partition fixture passed locally at
+c90fef194 in 3.37 s, 51596 KiB reported peak, under a half-core,
+240 MiB group cap. It covers crash and retry across native processes,
+duplicate and conflicting results, and repartition. The two full
+remote checks still need a clean run at the final revision. Run them
+serially on a configured builder.
+
+#+begin_src sh
+nix build -j0 -L --no-link .#datom-live
+nix build -j0 -L --no-link .#datom-peers
+#+end_src

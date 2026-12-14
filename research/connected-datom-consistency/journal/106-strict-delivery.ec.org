@@ -1,0 +1,76 @@
+* Keep the writes moving when a grant ledger goes offline
+14 December 2026 · Enchant 0.68 · =13f42e204= and =47b85c070=
+
+[[file:105-automatic-withdrawal.ec.org][The prior experiment]] held a ticket until East had restarted. That left
+a window during which West still had its own approval and a majority vote.
+This time the controller cannot restart East until West has actually
+answered twice and advanced the protected history to edit four.
+
+** Two different questions
+The directory establishes which owner covers the inputs. An independent
+approval on that host says nothing about whether the original consent
+still stands. For strict streams each delivery asks the original ledger
+to check the revisions bound before the first release. Missing or late
+answers clear the view. Permanent retirement still follows the majority
+path. An office can accept work and protect its history throughout.
+
+[[file:../../../packages/integrations/src/sync/ownership.ec][The original ledger]] answers a fresh challenge over a dedicated private route.
+The endpoint binds directory, stream, policy version and scope. The
+challenge prevents reuse of a previous reply. It provides no peer
+authentication. Only a trusted host can configure the route. Use the
+[[file:../../../docs/connectors/read-harness.ec.org#check-original-grants][strict resolver]] on every office, including the original one.
+The plain ownership resolver retains its previous availability semantics.
+
+[[file:../../../packages/integrations/src/sync/disclosure.ec][Delivery]] consumes the ticket, checks cached provider dependencies, asks
+the original ledger, then checks the local projection, owner, basis and
+deadline. No provider call occurs during release. The result reflects
+a ledger observation. A later change can overlap a reply in transit.
+Clients that cannot poll still rely on expiry. An external revocation
+must first reach the authoritative ledger. This experiment uses local
+Unix sockets and mock providers. It does not establish a WAN latency bound.
+
+** Experiments
+#+begin_src sh
+ec run examples/datom-live/readers.ec
+DATOM_READERS_BENCH=1 ec run examples/datom-live/readers.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=recover-grant ec run examples/datom-live/gateways.ec
+ec test tests/ec/api/strict_delivery_test.ec
+#+end_src
+
+After killing East, West cleared in 228 ms without Chromium. With Chromium
+the reader gap was 269 ms and 252 ms on repeat. The latter run measured
+56 ms to detect, 28 ms to vote and 58 ms from vote to first response.
+These phases start after the reader gap begins. This measures time to a
+clear. The original stream never resumes after revocation. Chromium
+remained empty across a worker restart.
+
+A second experiment interrupted only delivery two of four. One view cleared.
+The other three received counts from the same computation. The affected
+view resumed at the next update. The full scenario used four DBSP
+computations, 14 original-ledger checks and eight mock calls.
+
+| Four deliveries, half a CPU | Separate µs | Shared µs |
+|-----------------------------+-------------+-----------|
+| Separate first              |      587036 |    390805 |
+| Shared first                |      716429 |    323774 |
+| Separate first              |      592656 |    300348 |
+
+The median fell by 45 percent. Both paths perform four independent grant
+checks. These are three paired warm trials with in-process ledger access.
+Sharing the projection accounts for the change in work. No new transducer
+is involved in the timing comparison.
+
+[[file:../../../tests/ec/api/strict_delivery_test.ec][The bounded model]] exercised all 12 combinations of a fresh, lost, replayed
+or denied reply with an unchanged, replaced or missing owner observed
+inside the request. Only a fresh reply with unchanged ownership disclosed
+rows. Separate checks cover late answers, malformed configuration, wrong
+stream, reused tickets, restored contact and revoke followed by reapproval.
+
+** Qualification
+The remote build of =13f42e204= passed 193/193 test files in 48.56 s,
+both migration checks, the package gate and deep verification of
+=packages/ec/src=. Its installed package passed 13/13 API files in 11.32 s
+and completed the process kill with a 248 ms reader gap. The additional
+12-case model and four-reader interruption at =47b85c070= passed separately
+against those installed packages. Lint reported no findings on five files.
+The branch retains 14 similarity and export warnings and zero smell errors.

@@ -1,0 +1,94 @@
+* Ask the authorized successor while the old connection is silent
+14 December 2026 · Enchant 0.69 · =7dcbc55d0=
+
+** Follow the module layout on main
+=917eb45b1= merged =origin/main= through =5c25c171e=. Fetching again
+before this change showed no missing commits. All 39 added package
+namespaces map to distinct =packages/<package>/src= paths, including the
+underscore spelling of hyphenated file names. Authentication still uses
+=packages/auth/lib/credential=. The gateway owns enrollment and transport,
+integrations owns the provider graph and disclosure, and Datom owns the
+replicated data and incremental computations. The periodic supervisor lives
+in =ec.system.concurrent.actor=. Main still supplies =proc.lifetime= and
+=proc.reconcile= under the ec and dev packages respectively.
+
+** Two different waits
+A vote changes who can answer. It cannot wake a reader blocked on an old
+TCP connection. In [[file:107-majority-approval.ec.org][the earlier run]] the reader took 2192 ms between
+responses with a two-second relay timeout. We kept that timeout, the
+failure confirmation window and the majority requirement unchanged.
+
+[[file:../../../packages/integrations/src/sync/disclosure.ec][successor-reader]] is opt-in. Use it only for an exact transition authorized by
+the trusted host via =successor-resolver=. A slow provider cannot appoint
+a new owner. After 500 ms of silence the example asks West to begin its
+own checks while the old connection is still open. West can serve only
+after it wins and verifies the protected cut and grants. The shared
+deadline includes the initial wait. A process alias addresses one poll.
+Discard late responses and allow at most one outstanding call per endpoint.
+The caller must still bound transport time and enforce view expiry.
+
+The first reply other than =:offline= decides the poll, even a denial.
+Once West decides a poll, East cannot replace it on this stream. An
+unavailable West can therefore leave the view empty. Ordinary endpoints
+keep the sequential =count-reader= policy. Both readers use the same
+snapshot validator, including its transduced count bound. This change
+targets waiting time. No transducer speedup was measured.
+
+** Checks
+#+begin_src sh
+ec test tests/ec/datom/disclosure_test.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=approved ec run examples/datom-live/gateways.ec
+nix build -j0 -L --no-link .#datom-peers
+#+end_src
+
+=gen-elements= enumerates at most 64 entries. The first 72-case attempt
+sampled and failed the proof assertion. Separating the two readers gave
+two exhaustive 36-case checks of prompt replies. These cover the pairwise
+input table. Scheduling is exercised separately. A delayed East answer
+cannot change the next poll, and three polls with two blocked peers
+started just two calls. In the REPL an overlapping East clear or invalid
+reply beat a later West snapshot. A West clear followed by an outage
+produced two clears with call order East, West, West.
+
+A local Chromium run capped at half a CPU measured 261 ms between answers
+on the closed-socket path. The browser retained withdrawal across worker
+restart. Both migration checks and lint on the three edited Enchant files
+passed. The branch comparison reported nine warnings and zero errors.
+
+** Installed package and three guests
+The remote run used the tracked checkout, then a separate directory
+with the installed share tree, launcher, examples and API tests. A
+temporary import file required all 39 added package namespaces in that
+directory. They loaded. The checkout passed 195/195 test files in
+54.49 seconds and the installed copy passed 14/14 API files in 14.84 s.
+Both grant handoffs, supervised repair and the four-reader example ran
+from the installation. The package gate and deep verification covered
+=packages/ec/src=. Result =r3sp0jbmn5905k3bhiihzqnv59ih8q9c-datom-main-qualification=.
+
+| Measurement in milliseconds | Earlier 0.68 | This 0.69 run |
+|-----------------------------+--------------+---------------|
+| West detects loss           |         1314 |          1312 |
+| West wins the vote          |          155 |           195 |
+| West delivers after vote    |           90 |            77 |
+| Reader gap over pinned TLS  |         2192 |          2182 |
+
+East's connection closed before West's answer. The 10 ms difference is
+too small to infer a speedup. The VM driver spent 1.08 s waiting for the
+queued request marker before cutting power. Part of the old connection's
+timeout can therefore elapse before the crash. The clocks above begin
+at different events. Chromium expired the short view, preserved the
+longer one through the handoff and retained withdrawal after restart.
+
+To isolate socket scheduling I pinned a live REPL to one CPU. I connected
+a local Unix socket to a listener that never wrote back. With a 1000 ms
+receive timeout, an 80 ms delay and a 2500 ms poll budget, West was called
+at 80 ms and the validated snapshot returned at 80 ms. This measures
+overlap with a ready successor. It says nothing about promotion latency.
+
+All 22 VM subtests passed in 389.20 s. Result
+=ixkwgm856y3m0w35g6n7dsrp267krjgc-vm-test-run-datom-peers=.
+The guest disk test timed 64 writes, three trials per configuration.
+Median elapsed times in microseconds were 263820 individually and
+41489 in groups of eight for unsealed writes. Sealed writes took
+382965 and 57238 respectively. These compare two native publication
+strategies. See [[file:108-shared-read-benchmark.ec.org][the separate matched runs]] for the Fjall comparison.

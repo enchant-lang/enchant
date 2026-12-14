@@ -14,7 +14,8 @@
 ; The filter lives in db/datoms, so q, pull and entity all honour it.
 
 (ns datom.valid-time.test
-  (:require [datom.conn] [datom.db] [datom.time] [datom.query.pull] [datom.query.engine]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.conn] [datom.db] [datom.time] [datom.query.pull] [datom.query.engine]))
 
 (defn- priced []
   (let [c (datom.conn/connect
@@ -69,3 +70,7 @@
                                    (datom.time/valid-between (datom.conn/db c) 1200 1700))]
     (is (= #{[100] [120]} both)
         "valid-between [1200,1700] overlaps both windows, so both prices are true somewhere in it")))
+
+(let [r (run-ns-report 'datom.valid-time.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

@@ -1,5 +1,6 @@
 (ns datom.replica-apply-test
- (:require [datom :as d] [datom.replica.apply :as replica] [datom.store.fjall :as fjall]))
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom :as d] [datom.replica.apply :as replica] [datom.store.fjall :as fjall]))
 
 (defn refuse [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn entry [position id value]
@@ -32,3 +33,7 @@
     (d/close! connection)
     (File/rm_rf! path)
     (File/rm_rf! (str path ".blobs"))))))
+
+(let [r (run-ns-report 'datom.replica-apply-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

@@ -1,0 +1,97 @@
+#+title: Replacing the gateway's list of edit IDs with one protected history
+#+date: 2026-12-14
+
+* What a handoff must preserve
+
+[[file:66-gateway-ownership.ec.org][The first gateway]] carried up to 32 required edit IDs across owners.
+Each read checked them individually. It could not represent everything
+a long-lived owner had observed. [[file:../../../packages/integrations/src/sync/ownership.ec][assign-through!]] now records the
+owner's repair epoch and its durable head (position and chained digest).
+The directory already stores the policy, owner and reviewed scope.
+
+At a move from East to West, check the old cut against the new synced
+head using [[file:46-carry-coverage.ec.org][the repair coverage rule]]. Equal prefixes suffice. With different
+orders, require evidence that West accepted that exact East cut under
+the correct source epoch. Record West's head in the successor. Because
+West covers East, later moves can check West alone. The chain works
+inductively while the trusted replicas retain their histories and the
+coordinator pins each repair identity correctly.
+
+The original assign! remains available. A move to the new mode checks
+every legacy ID against the destination first. A move back through
+assign! fails with :cut-required. Old code rejects the changed decision
+kind. Upgrade the coordinators before switching a stream.
+
+* A new input need not disconnect the client
+
+The authority resolver checks the current majority decision and the
+owner's own ordered prefix. If the source advanced, protect the newer
+head by majority before returning. A competing transfer or withdrawal
+can consume the same revision. A failed decision cannot release a
+token. An unchanged head needs a quorum read and no new proposal.
+
+The token binds the revision that assigned this owner, its repair epoch
+and the reviewed scope. Moving away and back changes the token. Ordinary
+progress leaves it alone. Re-read the current decision before moving or
+withdrawing because the last successful read can advance its revision.
+
+* Measurement
+
+A live Enchant probe term-encoded decision maps with the same group,
+stream, scope, owner and policy. The old maps held 1 or 32 SHA-256
+IDs. The new maps held one digest and an integer position.
+
+| Mode | IDs or represented position | Encoded bytes |
+|------+-----------------------------+---------------|
+| Explicit IDs | 1 | 366 |
+| Explicit IDs | 32 | 2505 |
+| Protected prefix | 1 | 358 |
+| Protected prefix | 35 | 358 |
+| Protected prefix | 100000000 | 361 |
+
+The last row encodes a synthetic position at the existing admission
+ceiling. No history of that size was built. These are encoded payload
+sizes, excluding replication, voter metadata, indexes and storage.
+The voter retains decisions over time. This bounds the evidence in
+each proposal, not total disk usage. No throughput claim follows.
+
+* Reproduction and failure cases
+
+#+begin_src sh
+ec test tests/ec/api/gateway_test.ec
+ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
+#+end_src
+
+[[file:../../../tests/ec/api/gateway_test.ec][The durable exercise]] advances from one to 35 edits under one token,
+repairs into a different order, then returns to East after the union
+reaches 36 edits. An older epoch delivered all 35 edits. The current
+epoch had delivered 32. A height-only test would admit the incomplete
+receipt. The bounded model checks six positions, three epochs and two
+orders against the known repair schedule with the final ballot write
+stubbed. The surrounding durable tests cast real votes and inject a
+winning withdrawal between reading the owner and proposing progress.
+
+Nine focused files passed in 28.55 seconds with a reported 64,592 KiB
+peak. Three files passed lint. The local handoff gap was 540 ms with
+planned transfer and 590 ms with a killed process. Total times were
+8.14 s and 6.85 s. Four edits required three active decisions and one
+withdrawal in the mock. The publisher kept the same channel through
+the final assignment change.
+
+* Availability boundary
+
+Protecting a cut cannot restore absent data. A resolver can even
+protect a commit newer than the answer being computed. If the owner
+then disappears before repair, another replica must prove coverage
+before it can serve. Replicate the writes before promising survival of
+a permanent disk loss. The separate browser limit of 64 tasks remains.
+
+* Three-guest power loss
+
+The remote datom-peers run completed all 16 subtests in 244.34 s.
+West protected the fourth edit without changing the channel while
+East was off. The power-cut case took 14.33 s and rejection after
+reboot took 17.50 s including guest boot. The VM case uses four edits.
+The larger history and wrong epoch checks ran in local durable tests.
+Nix output 7q6g8nkj5lbmcksvwa78s3nihjsagcc6-vm-test-run-datom-peers.

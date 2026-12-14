@@ -1,0 +1,216 @@
+#+title: Native Enchant and the Fjall SDK on one guest disk
+#+date: 2026-12-14
+
+* Result
+
+At =b24accb47= the native stack finished every timed workload faster
+than the packaged Fjall stack in the same guest. For each primary metric
+the slowest native trial was faster than the fastest corresponding SDK
+trial. Both orders favored native. These are six observations per stack
+per workload on one guest, with shared host conditions.
+
+| Primary metric | Native µs | SDK µs | SDK / native | First order | Reverse order |
+|----------------+-----------+--------+--------------+-------------+---------------|
+| 128 commits, field pair | 1829655 | 2302329 | 1.26 | 1.19 | 1.34 |
+| 128 commits, entity pair | 1999167 | 2672047 | 1.34 | 1.19 | 1.47 |
+| Fresh, six batches of 16 | 80065 | 155403.5 | 1.94 | 1.68 | 2.40 |
+| Fresh, one batch of 96 | 29184 | 85638.5 | 2.93 | 2.28 | 3.84 |
+| Checked, six batches of 16 | 163352.5 | 1079752 | 6.61 | 5.09 | 6.56 |
+| Checked, one batch of 96 | 114128.5 | 505374.5 | 4.43 | 4.30 | 4.41 |
+
+The first two columns of times are pooled medians. The last two columns
+are ratios of separate three-trial medians. First order ran native first
+for mixed and SDK first for ingestion. Reverse order swapped both.
+The underlying time series below retain the variability between orders.
+
+* Reproduce
+
+#+begin_src sh
+DATOM_FJALL_SDK=/nix/store/4kvn4qam1lh1a6jc8l5jnzqsxg068i69-beam-lisp-sdk-image-0.1.0 \
+  ec run examples/datom-live/compare.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/compare.ec][example]] invokes the [[file:../../../nix/datom-comparison.nix][remote Nix fixture]] with local builds disabled.
+It requires a trusted legacy SDK and an x86_64 Linux KVM builder. Both
+stacks used the same disposable one-vCPU guest with 2 GiB RAM, the same
+temporary directory on =/dev/vda= ext4 and separate clean store paths.
+The SDK has one ordinary scheduler. The fixture generates its source from
+the same Enchant files, substituting the old namespaces, open signature,
+clock, cleanup and environment values. No transaction, read, sync,
+snapshot or verification logic is replaced. Every batch calls
+=store/sync!=. Native uses the paged range layout. The SDK uses its
+Fjall durable protocol implementation.
+
+The [[file:../../../examples/datom-live/mixed.ec][mixed example]] starts with 32 entities. Each transaction writes two
+scores, syncs and reads both at a new basis. The timed loop includes
+checking both scores. The original pinned values and full relation
+after reopen are checked outside the loop. The [[file:../../../examples/datom-live/throughput.ec][ingestion example]] times
+writes and syncs for 96 three-attribute entities, separately reopens
+and reads 16 samples, then verifies all fields of all rows. Fresh
+ingestion assumes prevalidated data. Use checked writes for ordinary edits.
+
+A =keep= transducer accumulates timed samples without building intermediate
+rows for headers, warmups and the per-pass summary lines. The example
+requires exactly six observations per reported stack and case. The
+transducer runs after timing. It explains none of the speed difference.
+A separate Python calculation over the raw guest file reproduced all
+twelve medians.
+
+* Latency inside the mixed workloads
+
+Median of the six trial statistics, in microseconds. The p99 is a trial
+order statistic from 128 samples. These tails are descriptive.
+
+| Metric | Native field | SDK field | Native entity | SDK entity |
+|--------+--------------+-----------+---------------+------------|
+| Write and sync p50 | 13423.5 | 16884.5 | 13472.5 | 16917.5 |
+| Write and sync p99 | 15876.5 | 20071 | 16654.5 | 21227 |
+| Read pair p50 | 315.5 | 830.5 | 1465 | 1968 |
+| Read pair p99 | 464 | 1602 | 2218.5 | 3066.5 |
+| Reopen | 63403 | 403633 | 62986 | 158798.5 |
+
+The [[file:57-durable-mixed.ec.org][earlier local measurements]] favored SDK reads. The guest favors
+native reads. Both hardware placement and software revisions changed,
+so neither result establishes a universal read advantage. A physical
+disk power cut, identical-runtime engine comparison and large working
+sets remain separate experiments. This run measures complete stacks.
+
+* Build and verification
+
+Upstream =403aa6704= brought ARM64 fixes and version 0.68.0. The merge
+at =2f2d75e69= passed both migration scans, the source gate, deep
+verification of 49 files and all 191 default tests in 48.68 seconds at
+182.38 MB peak. Vulkan used llvmpipe. The comparison example gained
+order reversal and reporting after that suite, then ran on the resulting
+0.68.0 binary. The man page matched generation. Five changed example,
+test and library files passed lint. The branch Smell comparison had zero
+errors and 14 warnings. Earlier three-VM timing in [[file:102-confirmation.ec.org][journal 102]] used
+0.67.0 and passed 22 subtests in 372.95 seconds. No physical GPU or
+terabyte run was attempted.
+
+Nix output =lqz6syy9xy0zxdy3yrwlx9xb3k72w3bc-vm-test-run-datom-comparison=.
+A repeated launch can reuse this result. Preserve the guest report below
+so the samples remain inspectable after garbage collection.
+
+* Raw guest report
+
+#+begin_example
+/dev/vda ext4
+Native /nix/store/32pi61m97hxiqr64xdd4cskwsm0pddpx-enchant-0.68.0 and SDK /nix/store/4kvn4qam1lh1a6jc8l5jnzqsxg068i69-beam-lisp-sdk-image-0.1.0
+Measuring native/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 85149 :write-us [21564 21564 27141] :read-pair-us [1180 1180 1536] :reopen-us 16696
+:entity :commits 4 :elapsed-us 63394 :write-us [14051 14051 14237] :read-pair-us [2708 2708 3554] :reopen-us 20455
+:field :commits 128 :elapsed-us 1876609 :write-us [14018 16487 19012] :read-pair-us [347 454 494] :reopen-us 97723
+:entity :commits 128 :elapsed-us 2132214 :write-us [14430 17886 18583] :read-pair-us [1578 2351 2604] :reopen-us 68583
+:entity :commits 128 :elapsed-us 2184235 :write-us [14061 22446 96226] :read-pair-us [1544 2086 3512] :reopen-us 64490
+:field :commits 128 :elapsed-us 1951990 :write-us [14070 18341 22565] :read-pair-us [334 619 862] :reopen-us 66446
+:field :commits 128 :elapsed-us 1948717 :write-us [14251 16715 16839] :read-pair-us [350 479 688] :reopen-us 65720
+:entity :commits 128 :elapsed-us 2174738 :write-us [14619 19808 26707] :read-pair-us [1550 3004 4362] :reopen-us 63461
+Measuring legacy/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 72468 :write-us [16642 16642 18865] :read-pair-us [1414 1414 1655] :reopen-us 349986
+:entity :commits 4 :elapsed-us 68978 :write-us [16426 16426 17292] :read-pair-us [1036 1036 1876] :reopen-us 161289
+:field :commits 128 :elapsed-us 3829537 :write-us [25236 43184 203418] :read-pair-us [1480 3315 11234] :reopen-us 360619
+:entity :commits 128 :elapsed-us 2586200 :write-us [16984 20327 51112] :read-pair-us [1956 3248 130209] :reopen-us 152014
+:entity :commits 128 :elapsed-us 2554237 :write-us [16902 20373 58836] :read-pair-us [2026 2975 85208] :reopen-us 160283
+:field :commits 128 :elapsed-us 2312952 :write-us [16984 20433 21014] :read-pair-us [830 1626 1696] :reopen-us 446647
+:field :commits 128 :elapsed-us 2291706 :write-us [16785 19582 19869] :read-pair-us [829 1578 1663] :reopen-us 464015
+:entity :commits 128 :elapsed-us 2803545 :write-us [16771 35556 95762] :read-pair-us [1969 2946 201358] :reopen-us 154397
+nil
+Measuring legacy/throughput
+:fresh :rows 8 :batch 8 :write-us 32122 :reopen-us 240599 :read16-us 2803
+:fresh :rows 96 :batch 16 :write-us 135644 :reopen-us 210625 :read16-us 140091
+:fresh :rows 96 :batch 96 :write-us 66807 :reopen-us 261125 :read16-us 227018
+:checked :rows 96 :batch 16 :write-us 1349670 :reopen-us 561546 :read16-us 253140
+:checked :rows 96 :batch 96 :write-us 468486 :reopen-us 343470 :read16-us 72180
+:fresh :rows 96 :batch 16 :write-us 137273 :reopen-us 429269 :read16-us 33171
+:fresh :rows 96 :batch 96 :write-us 68128 :reopen-us 259775 :read16-us 58995
+:checked :rows 96 :batch 16 :write-us 802653 :reopen-us 264985 :read16-us 50040
+:checked :rows 96 :batch 96 :write-us 495323 :reopen-us 333267 :read16-us 37593
+:fresh :rows 96 :batch 16 :write-us 141843 :reopen-us 421157 :read16-us 65800
+:fresh :rows 96 :batch 96 :write-us 69871 :reopen-us 259120 :read16-us 22369
+:checked :rows 96 :batch 16 :write-us 823279 :reopen-us 241071 :read16-us 76120
+:checked :rows 96 :batch 96 :write-us 476730 :reopen-us 358493 :read16-us 255341
+:median :fresh :rows 96 :batch 16 :write-us 137273 :reopen-us 421157 :read16-us 65800
+:median :fresh :rows 96 :batch 96 :write-us 68128 :reopen-us 259775 :read16-us 58995
+:median :checked :rows 96 :batch 16 :write-us 823279 :reopen-us 264985 :read16-us 76120
+:median :checked :rows 96 :batch 96 :write-us 476730 :reopen-us 343470 :read16-us 72180
+nil
+Measuring native/throughput
+:fresh :rows 8 :batch 8 :write-us 17355 :reopen-us 18736 :read16-us 7885
+:fresh :rows 96 :batch 16 :write-us 96180 :reopen-us 37354 :read16-us 6594
+:fresh :rows 96 :batch 96 :write-us 31766 :reopen-us 12840 :read16-us 6445
+:checked :rows 96 :batch 16 :write-us 167388 :reopen-us 23288 :read16-us 6321
+:checked :rows 96 :batch 96 :write-us 111365 :reopen-us 12900 :read16-us 6768
+:fresh :rows 96 :batch 16 :write-us 81515 :reopen-us 21742 :read16-us 6160
+:fresh :rows 96 :batch 96 :write-us 27178 :reopen-us 12383 :read16-us 6188
+:checked :rows 96 :batch 16 :write-us 160804 :reopen-us 21193 :read16-us 5902
+:checked :rows 96 :batch 96 :write-us 110398 :reopen-us 15648 :read16-us 10858
+:fresh :rows 96 :batch 16 :write-us 76920 :reopen-us 21570 :read16-us 6281
+:fresh :rows 96 :batch 96 :write-us 29907 :reopen-us 12613 :read16-us 6558
+:checked :rows 96 :batch 16 :write-us 161796 :reopen-us 22288 :read16-us 6236
+:checked :rows 96 :batch 96 :write-us 110742 :reopen-us 12772 :read16-us 6350
+:median :fresh :rows 96 :batch 16 :write-us 81515 :reopen-us 21742 :read16-us 6281
+:median :fresh :rows 96 :batch 96 :write-us 29907 :reopen-us 12613 :read16-us 6445
+:median :checked :rows 96 :batch 16 :write-us 161796 :reopen-us 22288 :read16-us 6236
+:median :checked :rows 96 :batch 96 :write-us 110742 :reopen-us 12900 :read16-us 6768
+Measuring legacy/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 68569 :write-us [15718 15718 17212] :read-pair-us [1397 1397 1538] :reopen-us 361151
+:entity :commits 4 :elapsed-us 73502 :write-us [16994 16994 19189] :read-pair-us [938 938 1988] :reopen-us 153235
+:field :commits 128 :elapsed-us 3450970 :write-us [24521 35732 124526] :read-pair-us [1385 3370 3841] :reopen-us 478513
+:entity :commits 128 :elapsed-us 2706594 :write-us [16975 19711 56422] :read-pair-us [2029 3293 229069] :reopen-us 157314
+:entity :commits 128 :elapsed-us 2637500 :write-us [16553 24416 68304] :read-pair-us [1920 3073 169312] :reopen-us 162348
+:field :commits 128 :elapsed-us 2274012 :write-us [16694 19709 21755] :read-pair-us [831 1489 1924] :reopen-us 259297
+:field :commits 128 :elapsed-us 2249267 :write-us [16397 19387 19628] :read-pair-us [830 1566 2194] :reopen-us 243436
+:entity :commits 128 :elapsed-us 2719108 :write-us [16933 22081 93166] :read-pair-us [1967 3060 149308] :reopen-us 160331
+nil
+Measuring native/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 81500 :write-us [19270 19270 28728] :read-pair-us [934 934 1280] :reopen-us 15141
+:entity :commits 4 :elapsed-us 63237 :write-us [14470 14470 14544] :read-pair-us [2765 2765 3625] :reopen-us 19518
+:field :commits 128 :elapsed-us 1698540 :write-us [12730 15127 15892] :read-pair-us [281 404 495] :reopen-us 61086
+:entity :commits 128 :elapsed-us 1866120 :write-us [12884 15423 16883] :read-pair-us [1371 2361 2566] :reopen-us 61089
+:entity :commits 128 :elapsed-us 1842389 :write-us [12801 14281 15537] :read-pair-us [1349 1815 2257] :reopen-us 61442
+:field :commits 128 :elapsed-us 1700780 :write-us [12829 14820 16343] :read-pair-us [281 474 508] :reopen-us 59320
+:field :commits 128 :elapsed-us 1782701 :write-us [12819 15266 92353] :read-pair-us [297 402 459] :reopen-us 58615
+:entity :commits 128 :elapsed-us 1837693 :write-us [12806 14644 15494] :read-pair-us [1386 1737 1983] :reopen-us 62511
+Measuring native/throughput
+:fresh :rows 8 :batch 8 :write-us 15927 :reopen-us 18461 :read16-us 7629
+:fresh :rows 96 :batch 16 :write-us 93319 :reopen-us 36318 :read16-us 6341
+:fresh :rows 96 :batch 96 :write-us 31444 :reopen-us 15147 :read16-us 6632
+:checked :rows 96 :batch 16 :write-us 164909 :reopen-us 24450 :read16-us 6626
+:checked :rows 96 :batch 96 :write-us 116892 :reopen-us 12936 :read16-us 6643
+:fresh :rows 96 :batch 16 :write-us 78615 :reopen-us 21549 :read16-us 6010
+:fresh :rows 96 :batch 96 :write-us 28461 :reopen-us 12845 :read16-us 6123
+:checked :rows 96 :batch 16 :write-us 167329 :reopen-us 23843 :read16-us 7390
+:checked :rows 96 :batch 96 :write-us 118396 :reopen-us 12692 :read16-us 6385
+:fresh :rows 96 :batch 16 :write-us 78065 :reopen-us 21089 :read16-us 5987
+:fresh :rows 96 :batch 96 :write-us 27385 :reopen-us 12491 :read16-us 6197
+:checked :rows 96 :batch 16 :write-us 160315 :reopen-us 21932 :read16-us 6295
+:checked :rows 96 :batch 96 :write-us 120754 :reopen-us 12758 :read16-us 6326
+:median :fresh :rows 96 :batch 16 :write-us 78615 :reopen-us 21549 :read16-us 6010
+:median :fresh :rows 96 :batch 96 :write-us 28461 :reopen-us 12845 :read16-us 6197
+:median :checked :rows 96 :batch 16 :write-us 164909 :reopen-us 23843 :read16-us 6626
+:median :checked :rows 96 :batch 96 :write-us 118396 :reopen-us 12758 :read16-us 6385
+Measuring legacy/throughput
+:fresh :rows 8 :batch 8 :write-us 60491 :reopen-us 263611 :read16-us 3349
+:fresh :rows 96 :batch 16 :write-us 168964 :reopen-us 460112 :read16-us 237883
+:fresh :rows 96 :batch 96 :write-us 101406 :reopen-us 264442 :read16-us 244952
+:checked :rows 96 :batch 16 :write-us 1663340 :reopen-us 549109 :read16-us 144115
+:checked :rows 96 :batch 96 :write-us 515426 :reopen-us 338892 :read16-us 72999
+:fresh :rows 96 :batch 16 :write-us 188705 :reopen-us 425198 :read16-us 144276
+:fresh :rows 96 :batch 96 :write-us 109162 :reopen-us 273643 :read16-us 54364
+:checked :rows 96 :batch 16 :write-us 1078419 :reopen-us 285993 :read16-us 167221
+:checked :rows 96 :batch 96 :write-us 522539 :reopen-us 375578 :read16-us 26705
+:fresh :rows 96 :batch 16 :write-us 190436 :reopen-us 420207 :read16-us 172957
+:fresh :rows 96 :batch 96 :write-us 113147 :reopen-us 268149 :read16-us 31309
+:checked :rows 96 :batch 16 :write-us 1081085 :reopen-us 292095 :read16-us 167646
+:checked :rows 96 :batch 96 :write-us 540749 :reopen-us 336953 :read16-us 26290
+:median :fresh :rows 96 :batch 16 :write-us 188705 :reopen-us 425198 :read16-us 172957
+:median :fresh :rows 96 :batch 96 :write-us 109162 :reopen-us 268149 :read16-us 54364
+:median :checked :rows 96 :batch 16 :write-us 1081085 :reopen-us 292095 :read16-us 167221
+:median :checked :rows 96 :batch 96 :write-us 522539 :reopen-us 338892 :read16-us 26705
+nil
+#+end_example
