@@ -133,7 +133,9 @@ in pkgs.testers.runNixOSTest {
         saved = source.succeed(f"cat {root}/saved-prefix").strip()
         tip_hash = source.succeed(f"cat {root}/feed-tip").strip()
         assert all(len(s) == 64 and s.isalnum() for s in (stream, saved, tip_hash))
-        follower.succeed(f"printf %s {saved} > {root}/saved-prefix")
+        # Persist just the consumer cursor and the controller's reference
+        # receipt. Leave all syncing of the Datom log to the store.
+        follower.succeed(f"printf %s {saved} > {root}/saved-prefix && sync {root}/saved-prefix")
         for machine, role, host, sock in (
             (source, "serve", "0.0.0.0", "feed.sock"),
             (follower, "pull", "source", "feed-in.sock"),
@@ -147,6 +149,7 @@ in pkgs.testers.runNixOSTest {
         follower.wait_for_file(f"{root}/feed-in.sock", timeout=timedelta(seconds=30))
         follower.succeed("datom-fixture mirror-copy")
         assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
+        follower.succeed(f"sync {root}/mirror-prefix")
     with subtest("independent edits, two-way merge and process takeover"):
         for machine, remote_name in ((source, "follower"), (follower, "source")):
             for role, host, path in (("serve", "0.0.0.0", "out"), ("pull", remote_name, "in")):
@@ -173,6 +176,8 @@ in pkgs.testers.runNixOSTest {
         follower.succeed("datom-fixture multi-takeover && grep -qx ok /var/lib/relay/multi-takeover")
     with subtest("finish from verified frames after source loss"):
         source.crash()
+        assert follower.succeed(f"cat {root}/saved-prefix").strip() == saved
+        assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
         follower.succeed("datom-fixture mirror-recover")
         follower.succeed("datom-fixture multi-alone && grep -qx ok /var/lib/relay/multi-alone")
         follower.succeed("datom-fixture finish && grep -qx ok /var/lib/relay/verified-finish")
@@ -233,6 +238,8 @@ in pkgs.testers.runNixOSTest {
         assert cmd(source, "4") == "5"
         follower.start()
         follower.wait_for_unit("multi-user.target")
+        assert follower.succeed(f"cat {root}/saved-prefix").strip() == saved
+        assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
         follower.succeed("datom-fixture mirror-recover")
         assert attributes(follower, "B") == b
         assert cmd(follower, "read") == "2"
