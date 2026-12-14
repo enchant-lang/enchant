@@ -25,7 +25,8 @@
 ; USER is never boxed in.
 
 (ns ui.components.controls
-  (:require [ui.style.tokens :as t]
+  (:require [ui.patterns.input.read :as input-reader]
+            [ui.style.tokens :as t]
             [ui.layout :as b]
             [ui.style :as look]
             [ui.catalog :as part]
@@ -948,9 +949,7 @@
 (look/deflook :who-words {:flow :stack :gap 0 :css "min-width:0"})
 (look/deflook :who-name :tag :span {:type :label :ink :text :css "overflow:hidden;text-overflow:ellipsis;white-space:nowrap"})
 
-(defn initials-of [s]
-  (let [ws (filter (fn [w] (not (= "" w))) (String/split (str s) " "))]
-    (String/upcase (apply str (map (fn [w] (subs w 0 1)) (take 2 ws))))))
+(defn initials-of [s] (input-reader/two-letters s))
 
 (part/defpart styled-divider
   "Where one run of things ends and the next begins; with words, it says what the next run is."

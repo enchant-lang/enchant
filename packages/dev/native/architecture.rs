@@ -460,11 +460,76 @@ fn bodies(s: &Source, path: &str, groups: &mut Bodies) {
 fn public(ns: &str) -> bool {
     !ns.split('.').any(|n| matches!(n, "internal" | "compat"))
 }
+// A bundle exposes a provider only when both the declared name and the
+// relative file match. Keep exposure separate from initialization edges.
+fn bundle_sources(s: &Source, path: &str, refs: &mut Set<(String, String)>) {
+    let entries = s.kids(s.roots[0]);
+    if !entries
+        .chunks_exact(2)
+        .any(|e| s.text(e[0]) == ":format" && s.text(e[1]) == r#""enchant.source-bundle/1""#)
+    {
+        return;
+    }
+    for e in entries.chunks_exact(2) {
+        if s.text(e[0]) == ":sources" && matches!(s.kind(e[1]), K::Map { .. }) {
+            for pair in s.kids(e[1]).chunks_exact(2) {
+                if let (Some(name), Some(file)) = (literal(s, pair[0]), literal(s, pair[1])) {
+                    let target = Path::new(path).with_file_name(file);
+                    refs.insert((name.into(), target.to_string_lossy().into_owned()));
+                }
+            }
+        }
+    }
+}
+
+fn literal(s: &Source, id: FormId) -> Option<&str> {
+    if matches!(s.kind(id), K::Str(_)) {
+        s.text(id).strip_prefix('"')?.strip_suffix('"')
+    } else {
+        None
+    }
+}
+
+// Recognize the runtime's literal embedded module table. Never open a path
+// supplied by the inspected source or treat arbitrary Rust strings as calls.
+fn embedded_sources(path: &str, raw: &str, refs: &mut Set<(String, String)>) {
+    for line in raw.lines() {
+        let Some(row) = line.trim().strip_prefix("(\"") else {
+            continue;
+        };
+        let Some((name, rest)) = row.split_once("\", include_bytes!(\"") else {
+            continue;
+        };
+        let Some((file, _)) = rest.split_once("\")") else {
+            continue;
+        };
+        let mut target = Path::new(path).to_path_buf();
+        target.pop();
+        for part in file.split('/') {
+            match part {
+                ".." => {
+                    target.pop();
+                }
+                "." => {}
+                _ => target.push(part),
+            }
+        }
+        refs.insert((name.into(), target.to_string_lossy().into_owned()));
+    }
+}
+
 // Qualified references count as usage even when the runtime preloads a provider.
 // A reference alone is not an import edge in the initialization graph.
 fn uses(src: &Source, id: FormId, refs: &mut Set<String>) {
     if matches!(src.head(id), "quote" | "syntax-quote" | "comment") {
         return;
+    }
+    if src.head(id) == "ec.sys/ensure-loaded" {
+        if let [_, arg] = src.kids(id) {
+            if let Some(name) = literal(src, *arg) {
+                refs.insert(name.into());
+            }
+        }
     }
     if let Some((ns, _)) = src.sym(id).split_once('/') {
         if !ns.is_empty() {
@@ -485,8 +550,16 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
     let mut owners = Graph::new();
     // The entry point is embedded directly in this command.
     let mut referenced = Set::from(["dev.smell".to_string()]);
+    let mut exposed = Set::new();
     let changed = |p: &str| all || tree.changed.contains(p);
     for p in &tree.files {
+        if p == "runtime/src/macro_eval.rs" {
+            embedded_sources(
+                p,
+                &fs::read_to_string(p).map_err(|e| e.to_string())?,
+                &mut exposed,
+            );
+        }
         let lower = p.to_ascii_lowercase();
         if tree.added.contains(p) {
             if lower.ends_with(".md") || lower.ends_with(".markdown") {
@@ -567,6 +640,9 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
             let bundle = p.ends_with(".bundle.ec")
                 && s.roots.len() == 1
                 && matches!(s.kind(s.roots[0]), K::Map { .. });
+            if bundle {
+                bundle_sources(&s, p, &mut exposed);
+            }
             if pkg.is_some() && root == "src" && !s.roots.is_empty() && !bundle {
                 a.add(
                     "namespace-path",
@@ -668,7 +744,9 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
             Value::string(&m.ns),
             Value::int(m.exports.len() as i64),
             Value::bool(public(&m.ns)),
-            Value::bool(referenced.contains(&m.ns)),
+            Value::bool(
+                referenced.contains(&m.ns) || exposed.contains(&(m.ns.clone(), path.clone())),
+            ),
             Value::bool(m.owner.starts_with("apps/")),
         ]));
     }

@@ -1,7 +1,7 @@
 //! Which engine files a checkout VM reloads in place (U15).
 //!
-//! `nix/dev-reload.json` names the library trees (`runtime/support`, `runtime/library`) whose
-//! `.bl` sources a warm checkout VM compiles over its SDK instead of preparing a
+//! `nix/dev-reload.json` names the package library trees whose
+//! `.ec` and legacy sources a warm checkout VM compiles over its SDK instead of preparing a
 //! new SDK. A file there is still an engine input: it is in the engine
 //! fingerprint, so `scripts/prepare-checkout-sdk` builds it in. What changes is
 //! which token it moves on a request:
@@ -81,20 +81,20 @@ mod tests {
     #[test]
     fn the_checked_in_policy_reloads_library_sources_only() {
         let policy = Policy::read(&repository()).expect("nix/dev-reload.json");
-        assert!(policy.reloadable("runtime/support/split/protocol.bl"));
+        assert!(policy.reloadable("packages/dev/lib/split/protocol.bl"));
         assert!(policy.reloadable("packages/dev/lib/test.ec"));
         assert!(policy.reloadable("packages/compiler/lib/reload/runtime.ec"));
-        assert!(policy.reloadable("runtime/support/code/notes.bl.md"));
+        assert!(policy.reloadable("packages/dev/lib/code/notes.bl.md"));
         for held in ["packages/ec/lib/multi.ec", "packages/compiler/lib/vm/native.ec", "packages/dev/lib/vm/session.ec",
-                     "packages/dev/lib/bl/daemon.ec", "packages/compiler/lib/bl/env.ec.org", "priv/host/env.bl",
-                     "runtime/bootstrap/core.ec", "packages/compiler/lib/js/runtime.mjs", "runtime/support", "nix/dev-reload.json"] {
+                     "packages/dev/lib/bl/daemon.ec", "packages/compiler/lib/bl/env.ec.org", "packages/dev/src/cli.ec",
+                     "runtime/bootstrap/core.ec", "packages/compiler/lib/js/runtime.mjs", "packages/dev/lib", "nix/dev-reload.json"] {
             assert!(!policy.reloadable(held), "{held} must stay an engine (runtime) input");
         }
-        assert!(policy.reload_directory("runtime/support/split"));
-        assert!(!policy.reload_directory("runtime/support"));
+        assert!(policy.reload_directory("packages/dev/lib/split"));
+        assert!(!policy.reload_directory("packages/dev/lib"));
     }
 
-    /// Every `runtime/library` or `runtime/support` file the compiler is built from
+    /// Every package library file the compiler is built from
     /// (`nix/producer-sources.nix`, the `compiler` set) is held back.
     #[test]
     fn compiler_inputs_are_never_reloadable() {
@@ -104,7 +104,7 @@ mod tests {
         let mut seen = 0;
         for word in compiler.split_whitespace() {
             let name = word.trim_matches('"');
-            if name.starts_with("runtime/library") || name.starts_with("runtime/support") {
+            if name.starts_with("packages/") && name.contains("/lib/") {
                 seen += 1;
                 assert!(!policy.reloadable(name), "{name} feeds the compiler key");
                 let listed = std::fs::read_to_string(repository().join("nix/dev-reload.json")).unwrap();
@@ -121,15 +121,15 @@ mod tests {
     fn the_base_fingerprint_agrees_with_sdk_inputs() {
         let root = std::env::temp_dir().join(format!("dev-reload-base-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for dir in ["runtime/support/split", "runtime/library/vm", "nix"] {
+        for dir in ["packages/dev/lib/split", "packages/dev/lib/vm", "packages/ec/lib", "nix"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        std::fs::write(root.join("nix/engine-inputs.json"), r#"{"version":1,"roots":["priv","nix"],
-            "excluded":["priv/generated"],"reserved":[".git"],"targetRoots":["priv"],
+        std::fs::write(root.join("nix/engine-inputs.json"), r#"{"version":1,"roots":["packages","nix"],
+            "excluded":["packages/generated"],"reserved":[".git"],"targetRoots":["packages"],
             "limits":{"entries":100,"fileBytes":65536,"totalBytes":131072,"depth":10}}"#).unwrap();
         std::fs::copy(repository().join("nix/dev-reload.json"), root.join("nix/dev-reload.json")).unwrap();
-        for (name, text) in [("runtime/support/split/protocol.bl", "w"), ("runtime/support/split/c.mjs", "c"),
-                             ("packages/ec/lib/multi.ec", "m"), ("packages/dev/lib/vm/session.ec", "s"), ("runtime/library/t.bl", "t")] {
+        for (name, text) in [("packages/dev/lib/split/protocol.bl", "w"), ("packages/dev/lib/split/c.mjs", "c"),
+                             ("packages/ec/lib/multi.ec", "m"), ("packages/dev/lib/vm/session.ec", "s"), ("packages/dev/lib/t.ec.org", "t")] {
             std::fs::write(root.join(name), text).unwrap();
         }
         let snapshot = crate::engine_inputs::Snapshot::capture(&root).unwrap();
@@ -151,7 +151,7 @@ mod tests {
         std::fs::create_dir_all(root.join("nix")).unwrap();
         std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["../x"],"extensions":[".bl"],"compiler":[],"restart":[]}"#).unwrap();
         assert!(Policy::read(&root).is_none());
-        std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":2,"roots":["runtime/support"],"extensions":[".bl"],"compiler":[],"restart":[]}"#).unwrap();
+        std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":2,"roots":["packages/dev/lib"],"extensions":[".bl"],"compiler":[],"restart":[]}"#).unwrap();
         assert!(Policy::read(&root).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }

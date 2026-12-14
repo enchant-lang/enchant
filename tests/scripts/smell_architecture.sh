@@ -20,6 +20,39 @@ git -c user.name=Test -c user.email=test@example.invalid commit -qm base
 "$ec" smell --json > clean.json
 "$ec" gate --json > gate.json
 cmp clean.json gate.json
+# Only concrete provider evidence counts. Strings, comments and mismatched
+# bundle paths must leave the review visible.
+mkdir -p runtime/src packages/a/src/compat
+for n in packed loaded embedded stray; do echo "(ns a.$n)" >"packages/a/src/$n.ec"; done
+echo '(ns a.compat.old)' > packages/a/src/compat/old.ec
+cat > packages/a/src/test.bundle.ec <<'EC'
+{:format "enchant.source-bundle/1" :sources {"a.packed" "packed.ec" "a.stray" "else.ec"}}
+EC
+cat > runtime/src/macro_eval.rs <<'RS'
+// Native rationale: embedded module table
+("a.embedded", include_bytes!("../../packages/a/src/embedded.ec").as_slice()),
+// ("a.stray", include_bytes!("../../packages/a/src/stray.ec").as_slice()),
+RS
+cat >apps/demo/src/demo/main.ec <<'EC'
+(ns demo.main)
+(defn start [] (ec.sys/ensure-loaded "a.loaded"))
+(comment (ec.sys/ensure-loaded "a.stray"))
+(def label "a.stray")
+EC
+"$ec" smell --all --json > consumer.json
+python3 - <<'PY'
+import json
+rows = json.load(open('consumer.json'))['findings']
+unused = {r['file'] for r in rows if r['rule'] == 'unused'}
+assert 'packages/a/src/stray.ec' in unused, rows
+for n in ('packed', 'loaded', 'embedded'):
+    assert f'packages/a/src/{n}.ec' not in unused, rows
+assert any(r['file'].endswith('/compat/old.ec') and r['rule']=='compatibility' for r in rows)
+PY
+
+git restore apps
+rm -r runtime packages/a/src/compat
+rm packages/a/src/{packed,loaded,embedded,stray,test.bundle}.ec
 echo '// Native rationale: platform interface' > allowed.rs
 echo 'fn new_native() {}' > platform.rs
 mkdir -p packages/a/src/long/name/with/many packages/b/src/internal
