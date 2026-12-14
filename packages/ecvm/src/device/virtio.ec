@@ -34,15 +34,15 @@
   (when-not (and (number? (:num q)) (pos? (:num q)))
     (throw (ex-info "virtio: queue size must be at least 1" {:num (:num q)}))))
 
-(defn avail-idx [mem q] (ec.kvm/mem-u16 mem (+ (:avail q) 2)))
+(defn avail-idx [mem q] (ec.kvm/mem-u16 mem (+ (k/gpa->off (:avail q)) 2)))
 
 (defn avail-head [mem q i]
   (check-num q)
-  (ec.kvm/mem-u16 mem (+ (:avail q) 4 (* 2 (mod i (:num q))))))
+  (ec.kvm/mem-u16 mem (+ (k/gpa->off (:avail q)) 4 (* 2 (mod i (:num q))))))
 
 (defn read-desc [mem q i]
   (when (>= i (:num q)) (throw (ex-info "virtio: descriptor index out of range" {:i i})))
-  (let [[addr len flags next] (ec.data.bytes/unpack (ec.kvm/mem-read mem (+ (:desc q) (* 16 i)) 16) 0 [:u64 :u32 :u16 :u16])]
+  (let [[addr len flags next] (ec.data.bytes/unpack (ec.kvm/mem-read mem (+ (k/gpa->off (:desc q)) (* 16 i)) 16) 0 [:u64 :u32 :u16 :u16])]
     {:addr addr :len len :flags flags :next next}))
 
 ;; The descriptor chain starting at `head`, bounded by the queue size so a
@@ -58,9 +58,10 @@
 
 (defn push-used! [mem q head len]
   (check-num q)
-  (let [uidx (ec.kvm/mem-u16 mem (+ (:used q) 2))]
-    (ec.kvm/mem-write! mem (+ (:used q) 4 (* 8 (mod uidx (:num q)))) (ec.data.bytes/pack [:u32 head :u32 len]))
-    (ec.kvm/mem-put-u16! mem (+ (:used q) 2) (bit-and (inc uidx) 0xffff))))
+  (let [used (k/gpa->off (:used q))
+        uidx (ec.kvm/mem-u16 mem (+ used 2))]
+    (ec.kvm/mem-write! mem (+ used 4 (* 8 (mod uidx (:num q)))) (ec.data.bytes/pack [:u32 head :u32 len]))
+    (ec.kvm/mem-put-u16! mem (+ used 2) (bit-and (inc uidx) 0xffff))))
 
 ;; Pop every available chain on queue `qi` of device `idx`, call
 ;; (handle vm chain) -> [vm used-len], publish used entries. Returns

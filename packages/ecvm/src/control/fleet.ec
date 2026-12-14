@@ -184,7 +184,7 @@
 
 (defn disk-args [m]
   (apply str (map (fn [role] (when-let [p (get m role)] (str " " (name role) "=" p)))
-                  [:work :profile])))
+                  [:work :profile :data :tap :mac])))
 
 (defn launch! [snap cmd extra]
   (if-let [id (take-standby!)]
@@ -211,6 +211,18 @@
 
 ;; ── Jobs: a folder on this host, a command, a fresh VM (work run --vm) ──
 
+(defn- close-vm-fds! [id vm]
+  (when (and vm (not (:fds-closed vm)))
+    (update-vm! id assoc :fds-closed true)
+    (when (:in vm) (ec.kvm/close (:in vm)))
+    (when (:out vm) (ec.kvm/close (:out vm)))))
+
+(defn- kill-vm-proc! [vm]
+  (when-let [pid (:pid vm)]
+    (when-not (ec.kvm/kill-tree pid 9)
+      (when-not (:reaped vm)
+        (ec.os/kill pid 9)))))
+
 (defn job! [jid f & args]
   (swap! fleet (fn [st] (apply update-in st [:jobs jid] f args))))
 
@@ -235,7 +247,7 @@
                                                     :ms (/ (- (now-us) (:t0 (get-in @fleet [:jobs jid]))) 1000.0))
                                               (fact! jid :job/done code)
                                               ;; one-shot: the VM goes away with its result
-                                              (ec.os/kill (:pid vm) 9)
+                                              (kill-vm-proc! vm)
                                               (update-vm! id assoc :state :killed)))))
                           (job! jid assoc :state :failed :error "no standby VM"))))]
       ;; a folder becomes a work disk first; a bare command starts at once
@@ -307,7 +319,7 @@
 
 (defn cmd-kill [{:keys [id]}]
   (when-let [vm (get-in @fleet [:vms id])]
-    (ec.os/kill (:pid vm) 9)
+    (kill-vm-proc! vm)
     (fact! id :vm/killed true)
     (update-vm! id assoc :state :killed)))
 
@@ -328,7 +340,8 @@
 (defn cmd-clear [_]
   (doseq [[id vm] (:vms @fleet)]
     (when (and (not (:lease vm)) (#{:running :stopped :killed :restoring} (:state vm)))
-      (when (= :running (:state vm)) (ec.os/kill (:pid vm) 9))
+      (when (#{:running :restoring} (:state vm)) (kill-vm-proc! vm))
+      (close-vm-fds! id vm)
       (swap! fleet update :vms dissoc id))))
 
 ;; A lease is a private, renewable handle to an interactive guest. Only the
@@ -435,8 +448,9 @@
       (when-let [st (ec.kvm/reap (:pid vm))]
         (update-vm! id assoc :reaped true :wait-status st
                     :state (if (#{:killed} (:state vm)) :killed (if (= :running (:state vm)) :crashed (:state vm))))
-        (ec.kvm/close (:in vm))
-        (ec.kvm/close (:out vm))))))
+        (close-vm-fds! id vm))))
+  ;; Sweep any adopted grandchildren reparented via PR_SET_CHILD_SUBREAPER.
+  (ec.kvm/reap-orphans))
 
 (defn vm-view [vm]
   (let [tl (:timeline vm)
@@ -506,6 +520,8 @@
 
 (defn start! [opts]
   (reset! config opts)
+  ;; Become a subreaper so orphaned grandchildren are reparented here and reaped.
+  (ec.os/subreaper!)
   (doseq [d ["forks" "kept" "jobs" "templates"]] (ec.io.files/mkdir-p (str (:state-dir opts) "/" d)))
   (load-templates!)
   (swap! fleet assoc :template (or (template-snap (:template-name opts)) (:template opts))

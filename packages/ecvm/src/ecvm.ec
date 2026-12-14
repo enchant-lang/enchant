@@ -13,6 +13,8 @@
             [ecvm.device.serial :as uart]
             [ecvm.device.virtio :as virtio]
             [ecvm.device.peripherals :as dev]
+            [ecvm.device.qcow2 :as qcow2]
+            [ecvm.device.net :as net]
             [ecvm.hypervisor.snapshot :as snap]
             [ecvm.guest.erofs :as erofs]
             [ecvm.hypervisor.jail :as jail]
@@ -51,16 +53,27 @@
     {:kvm kvm :vm vmfd :mem-size size :marks [[:start t0]]}))
 
 (defn attach-memory! [vm mem]
-  (k/call-struct! (:vm vm) k/SET-USER-MEMORY-REGION
-                  (ec.data.bytes/pack [:u32 0 :u32 0 :u64 0 :u64 (:mem-size vm) :u64 (ec.kvm/mem-addr mem)])
-                  "SET_USER_MEMORY_REGION")
-  (assoc vm :mem mem))
+  (let [base (ec.kvm/mem-addr mem)
+        slots (k/mem-slots (:mem-size vm))]
+    (dotimes [i (count slots)]
+      (let [[gpa sz moff] (nth slots i)]
+        (k/call-struct! (:vm vm) k/SET-USER-MEMORY-REGION
+                        (ec.data.bytes/pack [:u32 i :u32 0 :u64 gpa :u64 sz :u64 (+ base moff)])
+                        "SET_USER_MEMORY_REGION")))
+    (assoc vm :mem mem)))
+
+(defn create-vcpus! [vm ncpus]
+  (let [n (max 1 (min 64 (or ncpus 1)))
+        mmap-sz (ec.kvm/ioctl (:kvm vm) k/GET-VCPU-MMAP-SIZE 0)
+        vcpus (mapv (fn [idx]
+                      (let [fd (k/call! (:vm vm) k/CREATE-VCPU idx "KVM_CREATE_VCPU")
+                            run (ec.kvm/mem-mmap fd mmap-sz)]
+                        {:idx idx :fd fd :run run}))
+                    (range n))]
+    (assoc vm :vcpus vcpus :vcpu (:fd (first vcpus)) :run (:run (first vcpus)))))
 
 (defn create-vcpu! [vm]
-  (let [vcpu (k/call! (:vm vm) k/CREATE-VCPU 0 "KVM_CREATE_VCPU")
-        size (ec.kvm/ioctl (:kvm vm) k/GET-VCPU-MMAP-SIZE 0)
-        run (ec.kvm/mem-mmap vcpu size)]
-    (assoc vm :vcpu vcpu :run run)))
+  (create-vcpus! vm 1))
 
 (defn irq! [vm line level]
   (k/call-struct! (:vm vm) k/IRQ-LINE (ec.data.bytes/pack [:u32 line :u32 level]) "KVM_IRQ_LINE"))
@@ -89,8 +102,8 @@
           vm))
       vm)))
 
-(defn handle-io [vm]
-  (let [run (:run vm)
+(defn handle-io [vm & [run-reg]]
+  (let [run (or run-reg (:run vm))
         dir (ec.kvm/mem-u8 run 32)
         size (ec.kvm/mem-u8 run 33)
         port (ec.kvm/mem-u16 run 34)
@@ -124,8 +137,8 @@
 
       :else vm)))
 
-(defn handle-mmio [vm]
-  (let [run (:run vm)
+(defn handle-mmio [vm & [run-reg]]
+  (let [run (or run-reg (:run vm))
         addr (ec.kvm/mem-u64 run 32)
         len (ec.kvm/mem-u32 run 48)
         write? (= 1 (ec.kvm/mem-u8 run 52))
@@ -141,39 +154,160 @@
 (defn exit-name [r]
   (get {2 :io 5 :hlt 6 :mmio 8 :shutdown 9 :fail-entry 17 :internal-error 24 :system-event} r r))
 
-(defn run-loop [vm]
+(defn- handle-exit [vm run reason]
+  (let [vm (update vm :exits inc)
+        vm (if (:trace vm)
+             (update-in vm [:hist (if (= reason k/EXIT-IO)
+                                    [:io (ec.kvm/mem-u16 run 34) (ec.kvm/mem-u8 run 32)]
+                                    (if (= reason k/EXIT-MMIO) [:mmio (ec.kvm/mem-u64 run 32)] reason))]
+                        (fnil inc 0))
+             vm)]
+    (cond
+      ;; A guest that breaks its own devices (a refused descriptor, a
+      ;; zero-size queue) stops its VM with the reason, not a crash.
+      (= reason k/EXIT-IO) (try (handle-io vm run) (catch e (assoc vm :stop {:guest-fault (str (ex-message e))})))
+      (= reason k/EXIT-MMIO) (try (handle-mmio vm run) (catch e (assoc vm :stop {:guest-fault (str (ex-message e))})))
+      ;; reboot=t: the guest triple-faults on purpose to reboot.
+      (= reason k/EXIT-SHUTDOWN) (assoc vm :stop :shutdown)
+      (= reason k/EXIT-HLT) (assoc vm :stop :hlt)
+      (= reason k/EXIT-SYSTEM-EVENT) (assoc vm :stop :system-event)
+      (= reason k/EXIT-INTR) vm
+      :else (assoc vm :stop {:exit (exit-name reason)
+                             :hw-reason (ec.kvm/mem-u64 run 32)}))))
+
+(defn- run-loop-single [vm]
   (loop [vm (assoc vm :exits (:exits vm 0))]
     (cond
       (:stop vm) vm
       (:want-snapshot vm) (recur (take-snapshot vm))
       :else
-      (let [r (ec.kvm/ioctl (:vcpu vm) k/RUN 0)]
+      (let [run (:run vm)
+            r (ec.kvm/ioctl (:vcpu vm) k/RUN 0)]
         (if (< r 0)
           (if (or (= r (- k/EINTR)) (= r (- k/EAGAIN)))
             (recur (if (:on-kick vm)
-                     (do (ec.kvm/mem-put-u8! (:run vm) 1 0) ((:on-kick vm) vm))
-                     vm))
+                     (do (ec.kvm/mem-put-u8! run 1 0) ((:on-kick vm) vm))
+                     (do (ec.kvm/mem-put-u8! run 1 0) vm)))
             (assoc vm :stop {:error (- r)}))
-          (let [reason (ec.kvm/mem-u32 (:run vm) 8)
-                vm (update vm :exits inc)
-                vm (if (:trace vm)
-                     (update-in vm [:hist (if (= reason k/EXIT-IO)
-                                            [:io (ec.kvm/mem-u16 (:run vm) 34) (ec.kvm/mem-u8 (:run vm) 32)]
-                                            (if (= reason k/EXIT-MMIO) [:mmio (ec.kvm/mem-u64 (:run vm) 32)] reason))]
-                                (fnil inc 0))
-                     vm)]
-            (cond
-              ;; A guest that breaks its own devices (a refused descriptor, a
-              ;; zero-size queue) stops its VM with the reason, not a crash.
-              (= reason k/EXIT-IO) (recur (try (handle-io vm) (catch e (assoc vm :stop {:guest-fault (str (ex-message e))}))))
-              (= reason k/EXIT-MMIO) (recur (try (handle-mmio vm) (catch e (assoc vm :stop {:guest-fault (str (ex-message e))}))))
-              ;; reboot=t: the guest triple-faults on purpose to reboot.
-              (= reason k/EXIT-SHUTDOWN) (assoc vm :stop :shutdown)
-              (= reason k/EXIT-HLT) (assoc vm :stop :hlt)
-              (= reason k/EXIT-SYSTEM-EVENT) (assoc vm :stop :system-event)
-              (= reason k/EXIT-INTR) (recur vm)
-              :else (assoc vm :stop {:exit (exit-name reason)
-                                     :hw-reason (ec.kvm/mem-u64 (:run vm) 32)}))))))))
+          (recur (handle-exit vm run (ec.kvm/mem-u32 run 8))))))))
+
+(defn- with-mutex! [mu f]
+  (ec.kvm/mutex-lock! mu)
+  (try (f)
+       (finally (ec.kvm/mutex-unlock! mu))))
+
+(defn- ap-loop! [mu state ctrl {:keys [idx fd run]}]
+  (ec.kvm/kick-setup run idx)
+  (try
+    (loop []
+      (cond
+        (:stop @ctrl) nil
+        (:pausing @ctrl)
+        (do
+          (swap! ctrl update :paused inc)
+          (loop []
+            (when (and (:pausing @ctrl) (not (:stop @ctrl)))
+              (ec.os/poll [] 1)
+              (recur)))
+          (swap! ctrl update :paused dec)
+          (recur))
+        :else
+        (let [r (ec.kvm/ioctl fd k/RUN 0)]
+          (if (< r 0)
+            (do
+              (ec.kvm/mem-put-u8! run 1 0)
+              (if (or (= r (- k/EINTR)) (= r (- k/EAGAIN)))
+                (recur)
+                (do
+                  (with-mutex! mu (fn [] (swap! state assoc :stop {:vcpu idx :error (- r)})))
+                  (swap! ctrl assoc :stop true)
+                  (ec.kvm/kick-all!))))
+            (let [reason (ec.kvm/mem-u32 run 8)]
+              (cond
+                (= reason k/EXIT-INTR) (recur)
+                ;; On SMP reboot/shutdown, Linux halts APs (cli; hlt) before BSP
+                ;; completes shutdown: park the AP until BSP stops the VM.
+                (= reason k/EXIT-HLT)
+                (do
+                  (loop []
+                    (when (not (:stop @ctrl))
+                      (ec.os/poll [] 2)
+                      (recur))))
+                :else
+                (let [vm (with-mutex! mu (fn [] (swap! state handle-exit run reason)))]
+                  (if (:stop vm)
+                    (do (swap! ctrl assoc :stop true)
+                        (ec.kvm/kick-all!))
+                    (recur)))))))))
+    (finally
+      (ec.kvm/kick-clear! idx)
+      (swap! ctrl update :done inc))))
+
+(defn- run-loop-smp [vm]
+  (let [vcpus (:vcpus vm)
+        aps (vec (rest vcpus))
+        n-aps (count aps)
+        bsp (first vcpus)
+        mu (ec.kvm/mutex-new)
+        state (atom (assoc vm :exits (:exits vm 0)))
+        ctrl (atom {:pausing false :paused 0 :done 0 :stop false})]
+    (ec.kvm/kick-setup (:run bsp) 0)
+    (doseq [ap aps]
+      (ec.system.process/spawn (fn [] (ap-loop! mu state ctrl ap))))
+    (try
+      (loop []
+        (let [cur @state]
+          (cond
+            (:stop cur)
+            (do (swap! ctrl assoc :stop true)
+                (ec.kvm/kick-all!))
+
+            (:want-snapshot cur)
+            (do
+              (swap! ctrl assoc :pausing true)
+              (ec.kvm/kick-all!)
+              (loop []
+                (when (and (< (:paused @ctrl) n-aps) (not (:stop @ctrl)))
+                  (ec.os/poll [] 1)
+                  (recur)))
+              (with-mutex! mu (fn [] (swap! state take-snapshot)))
+              (swap! ctrl assoc :pausing false)
+              (recur))
+
+            :else
+            (let [run (:run bsp)
+                  r (ec.kvm/ioctl (:fd bsp) k/RUN 0)]
+              (if (< r 0)
+                (do
+                  (ec.kvm/mem-put-u8! run 1 0)
+                  (if (or (= r (- k/EINTR)) (= r (- k/EAGAIN)))
+                    (do
+                      (let [st @state]
+                        (when (and (not (:stop st)) (:on-kick st))
+                          (with-mutex! mu (fn [] (swap! state (:on-kick st))))))
+                      (recur))
+                    (do
+                      (with-mutex! mu (fn [] (swap! state assoc :stop {:vcpu 0 :error (- r)})))
+                      (swap! ctrl assoc :stop true)
+                      (ec.kvm/kick-all!))))
+                (let [reason (ec.kvm/mem-u32 run 8)]
+                  (when-not (= reason k/EXIT-INTR)
+                    (with-mutex! mu (fn [] (swap! state handle-exit run reason))))
+                  (recur)))))))
+      (finally
+        (swap! ctrl assoc :stop true :pausing false)
+        (ec.kvm/kick-all!)
+        (loop [waited 0]
+          (when (and (< (:done @ctrl) n-aps) (< waited 5000))
+            (ec.os/poll [] 1)
+            (recur (inc waited))))
+        (ec.kvm/kick-clear! 0)))
+    @state))
+
+(defn run-loop [vm]
+  (if (> (count (:vcpus vm)) 1)
+    (run-loop-smp vm)
+    (run-loop-single vm)))
 
 ;; ── Assembling a bootable VM ────────────────────────────────────────────
 
@@ -190,25 +324,30 @@
                    (k/call-struct! vmfd k/IRQ-LINE (ec.data.bytes/pack [:u32 line :u32 1]) "IRQ_LINE")
                    (k/call-struct! vmfd k/IRQ-LINE (ec.data.bytes/pack [:u32 line :u32 0]) "IRQ_LINE")))))
 
-(defn boot-vm [{:keys [kernel initrd cmdline mem-mib echo marker devs]}]
+(defn boot-vm [{:keys [kernel initrd cmdline mem-mib vcpus echo marker devs]}]
   (let [devs (vec devs)
+        ncpus (max 1 (min 64 (or vcpus 1)))
         cmdline (str cmdline (virtio/cmdline-for (count devs)))
-        vm (wire-devices (create-vm {:mem-mib mem-mib}) devs)
+        vm (wire-devices (create-vm {:mem-mib (or mem-mib 256)}) devs)
         mem (ec.kvm/mem-new (:mem-size vm))
         vm (-> vm (attach-memory! mem) (mark :memory))
         entry (boot/load-elf! mem kernel)
         vm (mark vm :kernel)
         rd (when initrd (boot/load-initrd! mem (:mem-size vm) initrd))
         _ (boot/write-zero-page! mem (:mem-size vm) cmdline rd)
+        _ (boot/write-mptable! mem ncpus)
         _ (boot/write-page-tables! mem)
         _ (boot/write-gdt! mem)
-        vm (create-vcpu! vm)
-        _ (boot/setup-cpuid! (:kvm vm) (:vcpu vm) 0)
-        _ (boot/setup-msrs! (:vcpu vm))
-        _ (boot/setup-sregs! (:vcpu vm))
-        _ (boot/setup-regs! (:vcpu vm) entry)
-        _ (boot/setup-fpu! (:vcpu vm))
-        _ (boot/setup-lapic! (:vcpu vm))]
+        vm (create-vcpus! vm ncpus)
+        bsp (:fd (first (:vcpus vm)))
+        _ (boot/setup-cpuid! (:kvm vm) bsp 0 ncpus)
+        _ (boot/setup-msrs! bsp)
+        _ (boot/setup-sregs! bsp)
+        _ (boot/setup-regs! bsp entry)
+        _ (boot/setup-fpu! bsp)
+        _ (boot/setup-lapic! bsp)
+        _ (doseq [{:keys [idx fd]} (rest (:vcpus vm))]
+            (boot/setup-ap! (:kvm vm) fd idx ncpus))]
     (-> vm
         (assoc :uart (uart/new-uart) :console [] :echo echo :marker marker)
         (mark :vcpu))))
@@ -341,9 +480,17 @@
                    vm)
       vm)))
 
+(defn- net-idxs [vm]
+  (vec (keep-indexed (fn [i d] (when (= :net (:name d)) i)) (:devs vm))))
+
+(defn- network-fds [vm]
+  (mapv (fn [i] (get-in vm [:devs i :fd])) (net-idxs vm)))
+
+(defn- pump-net [vm]
+  (reduce (fn [vm i] (net/pump-rx! vm i)) vm (net-idxs vm)))
+
 (defn pump-stdin [vm]
   (let [b (ec.kvm/read-nb 0 65536)]
-    (ec.kvm/kick-rearm (:rearm vm))
     (cond
       (= b :eof) (if (:exit-after-results vm) vm (assoc vm :stop :stdin-closed))
       (zero? (count b)) vm
@@ -351,13 +498,22 @@
                                        (str/split-lines (ec.data.bytes/to-string (ec.data.bytes/part b 1 (dec (count b))))))
       :else (dev/console-send vm (console-idx vm) b))))
 
+(defn- pump-io [vm]
+  (let [vm (if (:watch-stdin vm) (pump-stdin vm) vm)
+        vm (pump-net vm)]
+    (when-let [rearm (:rearm vm)] (ec.kvm/kick-rearm rearm))
+    vm))
+
 (defn serve-loop [vm opts]
-  (ec.kvm/kick-setup (:run vm))
-  (let [rearm (ec.kvm/kick-on-readable 0)
+  (when (= (:die-with-parent opts) "true")
+    (ec.kvm/die-with-parent!))
+  (ec.kvm/kick-setup (:run vm) 0)
+  (let [watch-fds (into [0] (network-fds vm))
+        rearm (ec.kvm/kick-on-readable watch-fds)
         _ (when (= (:jail opts) "true")
             (jail/lock-down!)
             (emit! {:ev :jailed :syscalls (count jail/ALLOWED)}))
-        vm (assoc vm :rearm rearm :on-kick pump-stdin
+        vm (assoc vm :rearm rearm :watch-stdin true :on-kick pump-io
                   :trace (= (:trace opts) "true")
                   :snapshot-on-ready (:snapshot opts)
                   :warm (:warm opts)
@@ -377,9 +533,12 @@
 (defn rebuild-device [ds over]
   (let [d (case (:name ds)
             :console (dev/console on-console-output)
-            :blk (if (get over (:role ds))
-                   (assoc (dev/blk (get over (:role ds)) (:role ds)) :swapped true)
-                   (dev/blk (:path ds) (or (:role ds) :store)))
+            :blk (let [role (or (:role ds) :store)
+                       opts {:writable (boolean (:writable ds))}]
+                   (if (get over role)
+                     (assoc (dev/blk (get over role) role opts) :swapped true)
+                     (dev/blk (:path ds) role opts)))
+            :net (net/device (or (:tap over) (:ifname ds)) {:mac (or (:mac over) (:mac ds))})
             :vsock (assoc (vsock/device (or (:cid over) (:cid ds)))
                           :vring-bases (:vring-bases ds)
                           :was-running (:running ds)))]
@@ -399,12 +558,14 @@
 (defn restore-vm [dir & [over]]
   (let [state (snap/load-state dir)
         size (:mem-size state)
+        ncpus (max 1 (or (:vcpus state) 1))
         vm (mark (create-vm {:mem-mib (quot size MiB)}) :kvm)
         mem (snap/map-memory dir state)
         vm (mark vm :map)
         vm (-> vm (attach-memory! mem) (mark :memory))
-        vm (create-vcpu! vm)
-        _ (boot/setup-cpuid! (:kvm vm) (:vcpu vm) 0)
+        vm (create-vcpus! vm ncpus)
+        _ (doseq [{:keys [idx fd]} (:vcpus vm)]
+            (boot/setup-cpuid! (:kvm vm) fd idx ncpus))
         vm (snap/restore-cpu! vm dir state)
         vm (mark vm :cpu)
         vm (wire-devices vm (mapv (fn [ds] (rebuild-device ds over)) (:devices state)))
@@ -419,6 +580,8 @@
 ;; Warm pool member: compile everything, then block until the controller
 ;; says "\x1drestore DIR". Handoff cost is just the restore itself.
 (defn cmd-standby [opts]
+  ;; Structurally guarantee standby VMM dies immediately if controller exits.
+  (ec.kvm/die-with-parent!)
   (emit! {:ev :standby :pid (ec.sys/pid)})
   (let [line (loop [acc ""]
                (let [b (ec.kvm/read 0 4096)]
@@ -432,7 +595,14 @@
             rest-input (subs line (inc i))
             [cmd dir & kvs] (str/split (str/trim (str/replace first-line (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 29])) "")) #" ")
             over (into {} (keep (fn [kv] (let [[k v] (str/split kv #"=" 2)]
-                                           (case k "cid" [:cid (read-string v)] "work" [:work v] "profile" [:profile v] nil)))
+                                           (case k
+                                             "cid" [:cid (read-string v)]
+                                             "work" [:work v]
+                                             "profile" [:profile v]
+                                             "data" [:data v]
+                                             "tap" [:tap v]
+                                             "mac" [:mac v]
+                                             nil)))
                                 kvs))]
         (when (= cmd "restore")
           (let [vm (restore-vm dir over)
@@ -442,17 +612,42 @@
                      vm)]
             (serve-loop vm opts)))))))
 
+(def ^:private DISK-ROLES
+  [:disk0 :disk1 :disk2 :disk3 :disk4 :disk5 :disk6 :disk7
+   :disk8 :disk9 :disk10 :disk11 :disk12 :disk13 :disk14 :disk15])
+
+(defn- parse-disk-spec [spec idx]
+  (let [role (if (and (>= idx 0) (< idx (count DISK-ROLES)))
+               (nth DISK-ROLES idx)
+               (throw (ex-info "ecvm: too many :disks entries (max 16)" {:idx idx})))
+        [path mode] (if (str/ends-with? spec ":rw")
+                      [(subs spec 0 (- (count spec) 3)) :rw]
+                      (if (str/ends-with? spec ":ro")
+                        [(subs spec 0 (- (count spec) 3)) :ro]
+                        [spec :ro]))]
+    (dev/blk path role {:writable (= mode :rw)})))
+
+(defn- extra-devices [opts]
+  (let [extra-disks (when-let [ds (:disks opts)]
+                      (map-indexed (fn [i s] (parse-disk-spec s i))
+                                   (remove str/blank? (str/split ds #","))))]
+    (cond-> []
+      (:disk opts) (conj (dev/blk (:disk opts) :store))
+      ;; Restore can supply independent work and package disks.
+      (:work-slot opts) (conj (dev/blk (:work-slot opts) :work))
+      (:profile-slot opts) (conj (dev/blk (:profile-slot opts) :profile))
+      (:rw-disk opts) (conj (dev/blk (:rw-disk opts) :data {:writable true}))
+      (seq extra-disks) (into extra-disks)
+      (:tap opts) (conj (net/device (:tap opts) {:mac (:mac opts)}))
+      (= "true" (:vsock opts)) (conj (vsock/device (if (:cid opts) (read-string (:cid opts)) 3))))))
+
 (defn cmd-serve [opts]
-  (let [devs (cond-> [(dev/console on-console-output)]
-               (:disk opts) (conj (dev/blk (:disk opts) :store))
-               ;; Restore can supply independent work and package disks.
-               (:work-slot opts) (conj (dev/blk (:work-slot opts) :work))
-               (:profile-slot opts) (conj (dev/blk (:profile-slot opts) :profile))
-               (= "true" (:vsock opts)) (conj (vsock/device (if (:cid opts) (read-string (:cid opts)) 3))))
+  (let [devs (into [(dev/console on-console-output)] (extra-devices opts))
         vm (boot-vm {:kernel (:kernel opts)
                      :initrd (agent-initrd (:busybox opts) (:init opts))
                      :cmdline (str BASE-CMDLINE " quiet rdinit=/init")
                      :mem-mib (if (:mem opts) (read-string (:mem opts)) 256)
+                     :vcpus (if (:vcpus opts) (read-string (:vcpus opts)) 1)
                      :echo (= (:echo opts) "true")
                      :devs devs})
         vm (assoc vm :cmdline "agent")]
@@ -543,13 +738,27 @@
                       :vsock "true" :cid (or (:cid opts) "3")
                       :snapshot (str out "/snap") :exit-after-snapshot "true"))))
 
+(defn cmd-overlay [opts]
+  (let [r (qcow2/create-overlay! (:out opts) (:base opts))]
+    (println r)))
+
 (defn cmd-boot [opts]
-  (let [vm (boot-vm {:kernel (:kernel opts)
-                     :initrd (probe-initrd (:busybox opts))
+  (when (= (:die-with-parent opts) "true")
+    (ec.kvm/die-with-parent!))
+  (let [devs (extra-devices opts)
+        vm (boot-vm {:kernel (:kernel opts)
+                     :initrd (if (:init opts) (agent-initrd (:busybox opts) (:init opts)) (probe-initrd (:busybox opts)))
                      :cmdline (str BASE-CMDLINE " " (or (:cmdline opts) "quiet") " rdinit=/init")
                      :mem-mib (if (:mem opts) (read-string (:mem opts)) 256)
+                     :vcpus (if (:vcpus opts) (read-string (:vcpus opts)) 1)
                      :echo (not= (:echo opts) "false")
-                     :marker "ECVM-READY"})
+                     :marker "ECVM-READY"
+                     :devs devs})
+        net-fds (network-fds vm)
+        vm (if (seq net-fds)
+             (do (ec.kvm/kick-setup (:run vm) 0)
+                 (assoc vm :rearm (ec.kvm/kick-on-readable net-fds) :on-kick pump-io))
+             vm)
         vm (assoc vm :trace (= (:trace opts) "true"))
         vm (run-loop vm)
         vm (mark vm :stopped)]
@@ -567,7 +776,8 @@
       "image" (cmd-image opts)
       "image-dir" (cmd-image-dir opts)
       "template" (cmd-template opts)
-      (println "usage: ecvm boot :kernel PATH :busybox PATH [:mem MiB] [:cmdline STR]"))))
+      "overlay" (cmd-overlay opts)
+      (println "usage: ecvm boot :kernel PATH :busybox PATH [:mem MiB] [:vcpus N] [:rw-disk PATH] [:tap IF] [:cmdline STR]"))))
 
 ;; Run as a script with arguments; an image calls (apply ecvm/-main *command-line-args*).
 (when (and (seq *command-line-args*) (not= "lib" (first *command-line-args*)))
