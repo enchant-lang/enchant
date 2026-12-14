@@ -1,0 +1,95 @@
+#+title: Mixed reads and synced writes after the entity seek change
+#+date: 2026-12-14
+
+* Result
+
+Across three trials of 128 commits per mode, the median native loop
+took 2.030 s for projected fields and 2.371 s for full entities. The
+SDK with Fjall took 5.734 s and 4.649 s. Ratios of median elapsed
+times were 2.83 and 1.96. Every timed native loop was faster than
+every SDK loop of the same mode in this run.
+
+The write and sync path accounts for most of the win. Fjall delivered
+the lower median read-pair latency in both modes. At the entity level
+the gap was 249 µs per pair. In [[file:52-mixed.ec.org][the earlier disk runs]] native entity
+read pairs took 4812 µs at the median. They took 1116 µs here after
+[[file:56-entity-seeks.ec.org][seeking over history]]. That is a 4.31-fold difference across runs on
+a shared host. Load varied, so treat the earlier comparison as
+directional. The regression test directly checks which rows were read.
+
+| Stack | Mode | Loop ms | Write µs | Write p99 µs | Pair µs | Pair p99 µs | Reopen ms |
+|-------+------+---------+----------+--------------+---------+-------------+-----------|
+| Native | field | 2029.621 | 11973 | 27162 | 250 | 414 | 87.833 |
+| SDK Fjall | field | 5734.389 | 30509 | 179223 | 162 | 8678 | 459.481 |
+| Native | entity | 2370.847 | 14250 | 63081 | 1116 | 1755 | 95.966 |
+| SDK Fjall | entity | 4648.543 | 34154 | 70510 | 867 | 10750 | 246.995 |
+
+Each cell is the median of three trial statistics. The p99 estimator is
+the zero-based item floor(0.99 × 127) within each sorted trial. It is
+sensitive to a handful of stalls. The slowest native synced write took
+480365 µs during an entity trial, over three times the worst SDK entity
+write. The slowest SDK synced write took 956101 µs during a field trial.
+These trials establish no upper latency bound.
+
+* Reproduce
+
+#+begin_src sh
+DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
+#+end_src
+
+Source [[file:../../../examples/datom-live/mixed.ec][mixed.ec]] at 8c410d359, SHA-256
+=0636738ec0134df63d38c0cd4dd90863de1953ba02be73ad28a2ad42692e7507=.
+Both runs called the checked writer, synced each transaction, then
+read a shared total and one of 31 rotating scores on a fresh snapshot.
+Each run asserted both scores, retained a pre-loop snapshot for two
+old-value checks, closed the writer, reopened and compared the complete
+32-row query to a separately constructed expected relation.
+All assertions passed. Both storage adapters implement the durable
+sync protocol. No power-cut test was performed here.
+
+The SDK adapter changed only the store namespace and open arity,
+clock, cleanup and two environment expressions, checked by diffing
+the generated SDK input. The [[file:52-mixed.ec.org][same setup]] used Enchant 4p2a89ks with
+checkout libraries first and SDK 4kvn4qam second. This compares two
+application stacks, including their runtimes and libraries. Each
+process ran a four-commit warmup per mode then field/entity,
+entity/field and field/entity. Separate temporary stores on the same
+Btrfs NVMe volume, one job at a time, 50% CPU, 10 ms period, Nice 18,
+idle I/O priority and IOWeight 10. Memory caps were 220 and 740 MiB
+with swap disabled for both jobs. The SDK used one normal scheduler
+and one each for dirty CPU and I/O.
+
+Whole process elapsed times were 184.17 s native and 60.55 s SDK.
+Peak RSS was 49932 and 541156 KiB respectively. Native spent over
+100 s waiting for disk reads before printing the first line. No attempt
+was made to equalize the operating system page cache. The timed loops
+exclude startup, initial load, close and reopening. Reopen timing
+measures opening the connection before the verification query.
+Do not use the loop results to predict cold CLI latency, workloads
+dominated by reads, concurrent throughput or a large working set.
+
+* Raw trials
+
+All times in µs. Warmups omitted. Write includes sync, pair includes
+snapshot acquisition, and loop includes assertions.
+
+| Stack | Mode | Trial | Loop | Write | W p99 | W max | Pair | P p99 | P max | Reopen |
+|-------+------+-------+------+-------+-------+-------+------+-------+-------+--------|
+| native | field | 1 | 1640664 | 10907 | 23331 | 41213 | 238 | 414 | 437 | 87833 |
+| native | field | 2 | 2029621 | 13713 | 27162 | 73325 | 261 | 404 | 405 | 89444 |
+| native | field | 3 | 2161849 | 11973 | 58164 | 65547 | 250 | 415 | 456 | 85005 |
+| native | entity | 1 | 2370847 | 11488 | 72275 | 87932 | 1116 | 1744 | 1840 | 99340 |
+| native | entity | 2 | 2208289 | 14250 | 29007 | 56055 | 1174 | 1816 | 1928 | 95966 |
+| native | entity | 3 | 3165084 | 15433 | 63081 | 480365 | 1066 | 1755 | 2497 | 86880 |
+| sdk | field | 1 | 7305007 | 47478 | 179223 | 312644 | 224 | 8678 | 19871 | 459481 |
+| sdk | field | 2 | 3837998 | 30114 | 48508 | 61271 | 149 | 276 | 1785 | 569858 |
+| sdk | field | 3 | 5734389 | 30509 | 271252 | 956101 | 162 | 10144 | 13502 | 241272 |
+| sdk | entity | 1 | 4873408 | 35027 | 87614 | 102263 | 826 | 5461 | 100087 | 246995 |
+| sdk | entity | 2 | 4648543 | 34154 | 70510 | 155412 | 867 | 10750 | 14749 | 244372 |
+| sdk | entity | 3 | 4287425 | 29851 | 59117 | 65399 | 897 | 10807 | 89172 | 247715 |
+
+* Qualification status
+
+The remote KVM resource probe could not establish the builder connection.
+No multi-guest work ran on the shared workstation. The independent host
+qualification remains open.
