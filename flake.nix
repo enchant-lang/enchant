@@ -52,7 +52,7 @@
         // pkgs.lib.optionalAttrs (release.binaries ? ${system}) {
           enchant-bin = import ./nix/enchant-bin.nix { inherit pkgs; };
         }
-        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
           command-executor = import ./nix/command-executor.nix { inherit pkgs; };
         }

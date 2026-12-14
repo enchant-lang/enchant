@@ -832,38 +832,36 @@ fn names_its_build(dest: &std::path::Path) -> bool {
         })
 }
 
-/// What a payload can do is read from its own `vm` sources, the way
-/// `names_its_build` reads an older one: the launcher outlives the payloads it runs.
-const VM_SOURCE_DIR: &str = "runtime/library/vm";
 /// The rule a payload carries when its VM can serve many projects. An older payload
 /// binds per-tree sockets only, so a project that asks to share must be given its own
 /// VM there: the shared socket name would be one nobody binds.
 const SHARED_VM_MARKER: &str = "(defn shared?";
-/// The file a payload carries when its warm VM leaves by itself after idling. A VM
-/// started from a payload without it would live until someone stopped it.
-const IDLE_EXIT_FILE: &str = "idle.bl";
-
-/// The text of `runtime/library/vm/<file>` in the payload at `dest`, if it has one.
-fn payload_vm_source(dest: &std::path::Path, file: &str) -> Option<String> {
+/// Probe the package layout first and retain support for older VM payloads.
+fn payload_vm_source(dest: &std::path::Path, source: &str, legacy: &str) -> Option<String> {
+    let read = |root: std::path::PathBuf| {
+        std::fs::read_to_string(root.join(source))
+            .or_else(|_| std::fs::read_to_string(root.join("runtime/library/vm").join(legacy)))
+            .ok()
+    };
     if SDK_SELECTION.get().is_some() {
-        return std::fs::read_to_string(dest.join("image").join(VM_SOURCE_DIR).join(file)).ok();
+        return read(dest.join("image"));
     }
     std::fs::read_dir(dest.join("lib"))
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("beam_lisp-"))
-        .find_map(|e| std::fs::read_to_string(e.path().join(VM_SOURCE_DIR).join(file)).ok())
+        .find_map(|e| read(e.path()))
 }
 
 /// Whether the payload at `dest` can host a shared VM.
 fn supports_shared_vm(dest: &std::path::Path) -> bool {
-    payload_vm_source(dest, "paths.bl").is_some_and(|t| t.contains(SHARED_VM_MARKER))
+    payload_vm_source(dest, "packages/compiler/lib/vm/paths.ec", "paths.bl").is_some_and(|t| t.contains(SHARED_VM_MARKER))
 }
 
 /// Current command VMs can skip service startup and remain until explicitly stopped.
 fn supports_command_vm(dest: &std::path::Path) -> bool {
-    payload_vm_source(dest, "session.bl")
+    payload_vm_source(dest, "packages/dev/lib/vm/session.ec", "session.bl")
         .is_some_and(|text| text.contains("(get opts :commands-only)"))
 }
 
@@ -885,7 +883,7 @@ fn command_vm_for(bin: &std::path::Path) -> bool {
 /// Whether the payload at `dest` can be started in the background without leaving a
 /// VM that never ends.
 fn supports_background_start(dest: &std::path::Path) -> bool {
-    payload_vm_source(dest, IDLE_EXIT_FILE).is_some()
+    payload_vm_source(dest, "packages/dev/lib/vm/idle.ec", "idle.bl").is_some()
 }
 
 fn exec_or_fail(mut cmd: Command, bin: &std::path::Path) -> ! {
@@ -1063,6 +1061,7 @@ mod gc_tests {
         let dir = d.join("lib/beam_lisp-0.1.0/runtime/library/vm");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("paths.bl"), paths_bl).unwrap();
+        std::fs::create_dir_all(d.join("lib/beam_lisp-0.1.0/packages/dev/lib/vm")).unwrap();
         d
     }
 
@@ -1075,6 +1074,22 @@ mod gc_tests {
         assert!(!supports_background_start(&without), "no idle.bl: it would never end");
         let _ = std::fs::remove_dir_all(&with);
         let _ = std::fs::remove_dir_all(&without);
+    }
+
+    #[test]
+    fn probes_package_sources_and_legacy_vm_payloads() {
+        let dest = payload_with_paths("layout", "");
+        let root = dest.join("lib/beam_lisp-0.1.0");
+        let old = root.join("runtime/library/vm");
+        std::fs::write(old.join("session.bl"), "(get opts :commands-only)").unwrap();
+        std::fs::write(old.join("idle.bl"), "(ns vm.idle)").unwrap();
+        assert!(supports_command_vm(&dest));
+        assert!(supports_background_start(&dest));
+        let compiler = root.join("packages/compiler/lib/vm");
+        std::fs::create_dir_all(&compiler).unwrap();
+        std::fs::write(compiler.join("paths.ec"), "(defn shared? [root build] true)").unwrap();
+        assert!(supports_shared_vm(&dest));
+        std::fs::remove_dir_all(dest).unwrap();
     }
 
     #[test]

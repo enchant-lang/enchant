@@ -101,6 +101,12 @@ SSH and builds the guest on Build. It runs independently of Workstation.
 
 ## Build with Nix
 
+The default development shell and Enchant package support x86-64 Linux,
+ARM64 Linux and Apple Silicon. Both Linux hosts also expose the connections
+shell, command executor and artifact platform. Native artifact recipes still
+target x86-64 Linux. Check the output matrix from any host with
+`nix eval --impure --file tests/nix/flake-outputs.nix`.
+
 After bootstrapping the CLI, run these from the repository root.
 
 ```sh

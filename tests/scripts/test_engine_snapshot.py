@@ -31,10 +31,10 @@ class NativeEngineSnapshot(unittest.TestCase):
         self.root = Path(self.temporary.name)
         (self.root / 'nix').mkdir()
         (self.root / 'priv').mkdir()
-        (self.root / 'native').mkdir()
-        self.policy = dict(version=1, roots=['priv', 'nix', 'native'],
+        (self.root / 'runtime/extensions').mkdir(parents=True)
+        self.policy = dict(version=1, roots=['priv', 'nix', 'runtime/extensions'],
                            excluded=['priv/generated'], reserved=['.git', '__pycache__'],
-                           targetRoots=['native'],
+                           targetRoots=['runtime/extensions'],
                            limits=dict(entries=200, fileBytes=65536, totalBytes=262144, depth=10))
         self.write_policy()
         (self.root / 'priv/value.bl').write_bytes(b'(ns value)\n')
