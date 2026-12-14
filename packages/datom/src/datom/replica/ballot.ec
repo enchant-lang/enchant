@@ -1,0 +1,211 @@
+(ns datom.replica.ballot
+  "One Paxos decision per directory revision. Fixed three-member group,
+   crash faults, trusted coordinators and authenticated synchronous calls.
+   Enroll each voter once on independent, non-rollback storage."
+  (:require [datom :as d] [datom.store :as store] [datom.conn :as conn]
+            [ec.runtime.cluster :as wire] [clojure.string :as str]
+            [datom.current :as current] [datom.replica.attributes :as a]))
+
+(def schema
+  [{:db/ident :ballot/key :db/valueType :db.type/string :db/unique :db.unique/identity}
+   {:db/ident :ballot/state :db/valueType :db.type/term}])
+
+(defn group [name members]
+  (a/check (and (a/label? name) (vector? members) (= 3 (count members))
+                (every? a/label? members) (= 3 (count (distinct members)))) :invalid-membership)
+  (let [ids (vec (sort members))]
+    {:name name :members ids :id (a/digest ["directory.v1" name ids])}))
+
+(defn- check-group [g]
+  (a/check (= g (group (:name g) (:members g))) :invalid-membership))
+
+(defn- get-state [db key]
+  (:ballot/state (current/lookup-fields db [:ballot/key key] [:ballot/state])))
+
+(defn- save [id key value]
+  {:db/id id :ballot/key key :ballot/state value})
+
+(defn- synced! [c f]
+  (a/check (store/durable? (:store c)) :durability-unavailable)
+  (conn/serialized! c
+    (fn []
+      (let [answer (f (d/db c))]
+        (store/sync! (:store c))
+        answer))))
+
+(defn enroll!
+  "Provisioning only. Never re-enroll lost or rolled-back voter storage."
+  [c group name]
+  (check-group group)
+  (a/check (contains? (set (:members group)) name) :invalid-member)
+  (let [pin [(:id group) name]]
+    (synced! c
+      (fn [db]
+        (if-let [old (get-state db "identity")]
+          (a/check (= old pin) :wrong-voter)
+          (d/transact! c [(save -1 "identity" pin)]))
+        pin))))
+
+(defn- positive? [n] (and (int? n) (<= 1 n 9223372036854775807)))
+
+(defn respond!
+  "Trusted peer handler. The authenticated host must authorize this
+   coordinator for the directory before invoking the handler."
+  [c {:keys [group voter op stream revision number value] :as request}]
+  (a/check (and (a/label? stream) (a/label? voter) (a/label? group)
+                (contains? #{:head :inspect :prepare :accept} op)
+                (if (= op :head) (nil? revision) (positive? revision))
+                (or (contains? #{:head :inspect} op) (positive? number))
+                (or (not= op :accept)
+                    (and (map? value) (= revision (:revision value)) (= group (:group value))
+                         (<= (ec.data.bytes/size (ec.data.bytes/term-encode value)) 8192))))
+           :invalid-ballot)
+  (synced! c
+    (fn [db]
+      (a/check (= [group voter] (get-state db "identity")) :wrong-voter)
+      (let [tip (str stream "/0") high (or (get-state db tip) 0)
+            i (if (= op :head) high revision)
+            key (str stream "/" i)
+            old (or (when (pos? i) (get-state db key)) {:promise 0 :accepted 0})
+            next (case op
+                   :prepare (when (> number (:promise old)) (assoc old :promise number))
+                   :accept (when (and (= number (:promise old))
+                                      (or (< (:accepted old) number) (= value (:value old))))
+                             (assoc old :accepted number :value value))
+                   old)]
+        (when (and next (not= old next))
+          (d/transact! c (cond-> [(save -1 key next)]
+                           (and (= op :accept) (> i high)) (conj (save -2 tip i)))))
+        {:request (a/digest request) :revision i :state next}))))
+
+(defn local [c name]
+  (let [path (:path (store/identity-of (:store c)))]
+    (a/check (string? path) :unknown-store)
+    {:name name :key (a/digest path) :call (fn [message] (respond! c message))}))
+
+(defn directory
+  "Supply the full fixed membership even when only some endpoints are
+   reachable. Missing peers never reduce the required two replies."
+  [group peers]
+  (check-group group)
+  (let [names (mapv :name peers) keys (keep :key peers)]
+    (a/check (and (vector? peers)
+                  (every? #(contains? (set (:members group)) %) names)
+                  (every? #(fn? (:call %)) peers)
+                  (= (count names) (count (distinct names)))
+                  (= (count keys) (count (distinct keys)))) :invalid-membership)
+    {:ballot/group (:id group) :peers peers}))
+
+(defn- round! [directory message]
+  (let [ask (fn [peer]
+              (let [request (assoc message :group (:ballot/group directory) :voter (:name peer))
+                    reply (try ((:call peer) request) (catch e nil))]
+                (when reply
+                  (a/check (= (:request reply) (a/digest request)) :wrong-reply)
+                  (when (:state reply) [(:name peer) reply]))))
+        peers (:peers directory)]
+    ;; Count identities, and do not wait on a third endpoint after quorum.
+    (loop [remaining peers answers {}]
+      (if (= 2 (count answers))
+        (vals answers)
+        (do
+          (a/check (seq remaining) :no-quorum)
+          (let [pair (ask (first remaining))]
+            (recur (rest remaining) (if pair (conj answers pair) answers))))))))
+
+(defn- highest [states]
+  (reduce (fn [best state] (if (> (:accepted state) (:accepted best)) state best))
+          {:accepted 0} states))
+
+(defn- resolve-slot! [directory stream i proposed]
+  (let [request {:op :inspect :stream stream :revision i}
+        states (mapv :state (round! directory request))
+        best (highest states)
+        copies (count (filter #(and (= (:accepted best) (:accepted %))
+                                    (= (:value best) (:value %))) states))]
+    (cond
+      (and (pos? (:accepted best)) (>= copies 2)) (:value best)
+      (and (nil? proposed) (zero? (:accepted best))) nil
+      :else
+      (let [number (inc (reduce max 0 (map :promise states)))
+            _ (a/check (positive? number) :ballot-exhausted)
+            prepare (assoc request :op :prepare :number number)
+            promises (mapv :state (round! directory prepare))
+            ;; Strictly increasing promises make two successful prepare
+            ;; majorities at the same number impossible. Always adopt
+            ;; the highest accepted value from this prepare quorum.
+            chosen (or (:value (highest promises)) proposed (:value best))]
+        (round! directory (assoc prepare :op :accept :value chosen))
+        chosen))))
+
+(defn latest!
+  "Read the highest observed revision. Complete a partial vote before
+   exposing it. A failed proposal can still be chosen during recovery."
+  [directory stream previous]
+  (let [heads (round! directory {:op :head :stream stream})
+        high (reduce max 0 (map :revision heads))]
+    (when (some? previous)
+      (let [i (:revision previous)]
+        (a/check (and (positive? i) (<= i high)
+                      (= previous (resolve-slot! directory stream i nil))) :directory-regressed)))
+    (when (pos? high)
+      (let [seen (:value (:state (first (filter #(= high (:revision %)) heads))))]
+        (a/check seen :invalid-ballot)
+        (resolve-slot! directory stream high seen)))))
+
+(defn decide!
+  "Propose the single successor of a previously chosen decision."
+  [directory stream expected state]
+  (a/check (and (= (:group state) (:ballot/group directory))
+                (= (:revision state) (inc (get expected :revision 0)))
+                (= expected (latest! directory stream nil))) :route-changed)
+  (a/check (= state (resolve-slot! directory stream (:revision state) state)) :route-changed)
+  state)
+
+(defn endpoint [group name stream]
+  (check-group group)
+  (a/check (and (contains? (set (:members group)) name) (a/label? stream)) :invalid-member)
+  (a/digest ["ballot.v1" (:id group) name stream]))
+
+(defn- unwrap [result]
+  (a/check (and (tuple? result) (= :ok (elem result 0))) :relay-unavailable)
+  (elem result 1))
+
+(defn- line [socket]
+  (let [raw (unwrap (ec.io.net/recv socket 0 15000))
+        s (if (string? raw) raw (ec.str/from-unicode raw))]
+    (a/check (and (<= 2 (ec.data.bytes/size s) 16384) (str/ends-with? s "\n")) :invalid-frame)
+    s))
+
+(defn- send! [socket frame]
+  (a/check (<= (ec.data.bytes/size frame) 16384) :invalid-frame)
+  (a/check (= :ok (ec.io.net/send socket frame)) :relay-unavailable))
+
+(defn serve!
+  "Serve one authorized coordinator request behind a private pinned relay."
+  [c group name stream listener]
+  (let [prefix (str (endpoint group name stream) "/")
+        socket (unwrap (ec.io.net/accept listener))]
+    (try
+      (let [frame (line socket)]
+        (a/check (str/starts-with? frame prefix) :wrong-channel)
+        (let [request (wire/decode-wire (subs frame (count prefix)))]
+          (a/check (and (= (:id group) (:group request)) (= name (:voter request))
+                        (= stream (:stream request))) :wrong-channel)
+          (send! socket (wire/encode-wire (respond! c request)))
+          :sent))
+      (catch e :refused)
+      (finally (ec.io.net/close socket)))))
+
+(defn remote
+  "A fresh socket per call. The host pins both TLS identities and the
+   endpoint. A relay may not replay, cache or multiplex vote replies."
+  [group name stream path]
+  (let [prefix (str (endpoint group name stream) "/")]
+    {:name name
+     :call (fn [request]
+             (let [socket (unwrap (ec.io.net/connect-unix path :line))]
+               (try
+                 (send! socket (str prefix (wire/encode-wire request)))
+                 (wire/decode-wire (line socket))
+                 (finally (ec.io.net/close socket)))))}))

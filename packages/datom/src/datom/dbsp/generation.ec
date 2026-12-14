@@ -2,7 +2,7 @@
   "Trusted host routing for private count feeds. One durable directory
    owns the switch. Source replicas continue to accept independent edits."
   (:require [datom :as d] [datom.store :as store] [datom.dbsp.subscription :as sub]
-            [datom.replica.attributes :as a] [datom.replica.apply :as log]))
+            [datom.replica.ballot :as ballot] [datom.replica.attributes :as a] [datom.replica.apply :as log]))
 
 (def schema log/schema)
 
@@ -15,7 +15,9 @@
   (let [key (location out)]
     (a/check (a/label? name) :invalid-member)
     (a/check (and (map? token) (int? (:epoch token)) (< (:epoch token) 9223372036854775807)) :invalid-fence)
-    (a/check (not= key (location directory)) :duplicate-store)
+    (a/check (if (:ballot/group directory)
+               (not (some #(= key (:key %)) (:peers directory)))
+               (not= key (location directory))) :duplicate-store)
     {:name name :key key :token token}))
 
 (defn- resolve! [stores member]
@@ -41,21 +43,29 @@
    issuing another route. Never use a pending candidate as a writer."
   ([directory plan] (status! directory plan nil))
   ([directory plan previous]
-   (let [db (log/committed-db! directory (:stream plan) 0)]
-     (when (some? previous)
-       (let [i (:revision previous)]
-         (a/check (and (int? i) (<= 1 i (log/position db (:stream plan)))
-                       (= previous (state-at db plan i))) :directory-regressed)))
-     (read-state db plan))))
+   (if (:ballot/group directory)
+     (let [state (ballot/latest! directory (:stream plan) previous)]
+       (when state (a/check (= (:subscription state) (:id plan)) :wrong-subscription))
+       state)
+     (let [db (log/committed-db! directory (:stream plan) 0)]
+       (when (some? previous)
+         (let [i (:revision previous)]
+           (a/check (and (int? i) (<= 1 i (log/position db (:stream plan)))
+                         (= previous (state-at db plan i))) :directory-regressed)))
+       (read-state db plan)))))
 
 (defn- decide! [directory plan expected fields]
   (let [i (inc (get expected :revision 0))
-        state (assoc fields :revision i :subscription (:id plan))]
-    (log/apply! directory
-      {:stream (:stream plan) :id (str i) :position i :command "generation.v1" :input state}
-      (fn [db _ _]
-        (a/check (= expected (read-state db plan)) :route-changed)
-        {:tx [] :result {}}))
+        group (:ballot/group directory)
+        state (cond-> (assoc fields :revision i :subscription (:id plan))
+                group (assoc :group group))]
+    (if group
+      (ballot/decide! directory (:stream plan) expected state)
+      (log/apply! directory
+        {:stream (:stream plan) :id (str i) :position i :command "generation.v1" :input state}
+        (fn [db _ _]
+          (a/check (= expected (read-state db plan)) :route-changed)
+          {:tx [] :result {}})))
     (a/check (= state (status! directory plan)) :route-changed)
     state))
 
