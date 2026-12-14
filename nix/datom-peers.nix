@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = hosts-* ]]; then
+      export DATOM_HOST_PHASE="''${PHASE#hosts-}"
+      exec ./bin/ec run separate-hosts.ec
+    fi
     if [[ "$PHASE" = generation-* ]]; then
       export DATOM_GENERATION_DEMO="$PHASE"
       exec ./bin/ec run generation.ec
@@ -34,6 +38,7 @@ let
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
     cp ${../examples/datom-live/mirror.ec} mirror.ec
+    cp ${../examples/datom-live/separate-hosts.ec} separate-hosts.ec
     cp ${../examples/datom-live/generation.ec} generation.ec
     cp ${../test/scripts/durable/relay.ec} relay.ec
     cp ${../test/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
@@ -61,7 +66,7 @@ in pkgs.testers.runNixOSTest {
     imports = [ node ];
     networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 ];
   };
-  nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 ]; };
+  nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 ]; };
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
   testScript = ''
     from datetime import timedelta
@@ -320,7 +325,36 @@ in pkgs.testers.runNixOSTest {
         expected = caught_up("verified")
         tip = cmd(source, "tip")
         assert len(tip) == 64
+        with subtest("reserve a confirmed prefix on a separate output host"):
+            witness.succeed("systemd-run --unit=hosts-witness $(which datom-fixture) hosts-witness")
+            witness.wait_for_file(f"{root}/hosts-id", timeout=timedelta(seconds=45))
+            endpoint = witness.succeed(f"cat {root}/hosts-id").strip()
+            assert len(endpoint) == 64 and endpoint.isalnum()
+            cert = witness.succeed(f"base64 -w0 {root}/node.pem")
+            for publisher, port in ((source, 4050), (follower, 4051)):
+                public = publisher.succeed(f"base64 -w0 {root}/node.pem")
+                witness.succeed(f"echo {public} | base64 -d > {root}/hosts-{port}.pem")
+                witness.succeed(
+                    f"systemd-run --unit=hosts-{port} $(which datom-relay) serve --ballots "
+                    f"--stream {endpoint} --host 0.0.0.0 --port {port} --socket {root}/hosts-voter.sock "
+                    f"--cert {root}/node.pem --key {root}/node.key --peer {root}/hosts-{port}.pem"
+                )
+                witness.wait_for_open_port(port)
+                publisher.succeed(f"echo {cert} | base64 -d > {root}/hosts-witness.pem")
+                publisher.succeed(
+                    f"systemd-run --unit=hosts-peer $(which datom-relay) pull --ballots "
+                    f"--stream {endpoint} --host witness --port {port} --socket {root}/hosts-peer.sock "
+                    f"--cert {root}/node.pem --key {root}/node.key --peer {root}/hosts-witness.pem"
+                )
+                publisher.wait_for_file(f"{root}/hosts-peer.sock", timeout=timedelta(seconds=30))
+            source.succeed("datom-fixture hosts-offer")
+            page = source.succeed(f"base64 -w0 {root}/hosts-page")
+            follower.succeed(f"echo {page} | base64 -d > {root}/hosts-page")
+            follower.succeed("datom-fixture hosts-reserve")
+            source.succeed("datom-fixture hosts-retire")
         source.crash()
+        with subtest("recover the next output with the previous host powered off"):
+            follower.succeed(f"test ! -e {root}/hosts-old-out && datom-fixture hosts-finish")
         assert cmd(follower, "read") == "63"
         with subtest("recover the selected publisher after losing the east voter"):
             follower.succeed("datom-fixture generation-check")
