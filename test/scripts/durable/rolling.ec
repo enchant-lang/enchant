@@ -13,7 +13,12 @@
                  (assert (= :present (:status v)))
                  (first (:values v)))
                (catch e (if (= :behind (:kind (ex-data e))) "behind" (throw e))))
-      "write" (let [base {:key k :heads (if (= "root" version) [] [version])}
+      "conflict" (let [heads (vec (str/split version #","))
+                       v (peer/snapshot! c k heads)]
+                   (assert (= :conflict (:status v)))
+                   (assert (= heads (:heads v)))
+                   (str/join "," (sort (:values v))))
+      "write" (let [base {:key k :heads (if (= "root" version) [] (vec (str/split version #",")))}
                     id (peer/accept! c k (peer/edit base n n))]
                 (when (= n (ec.sys/env "LOSE_REPLY"))
                   (ec.io.fs/write (str root "/synced") "ok")

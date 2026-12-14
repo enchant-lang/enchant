@@ -3,16 +3,20 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 from statistics import median
 import subprocess
 import tempfile
+from threading import Barrier
 import time
 
 workers = {}
 previous = os.environ.get("ROLLING_PREVIOUS")
+previous_bin = os.environ.get("ROLLING_PREVIOUS_BIN")
 probe = []
+overlap = []
 extended = os.environ.get("DATOM_ROLLING") == "extended"
 turns, writes, reads = (100, 10, 9) if extended else (6, 4, 1)
 times, gaps = [], []
@@ -28,6 +32,7 @@ def completed(start, kind):
         gaps.append((now - times[-1][0]) * 1000)
     times.append((now, latency))
     by_kind[kind].append(latency)
+    return now
 
 
 def wait_for(node, name):
@@ -38,15 +43,29 @@ def wait_for(node, name):
         time.sleep(.01)
 
 
+def old_checkout(root):
+    # Pin the libraries to the binary while using the same wire fixture on both.
+    libraries = (Path(previous) if previous else
+                 Path(previous_bin).resolve().parents[1] / "share/enchant-native")
+    path = Path(root) / "prior"
+    path.mkdir()
+    for name in ("packages", "priv", "src"):
+        shutil.copytree(libraries / name, path / name)
+    for name in ("bin/ec", "env.ec", "test/scripts/durable/rolling.ec"):
+        (path / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(name, path / name)
+    return path
+
+
 def start(node, lose="", prior=False):
     node.mkdir(exist_ok=True)
     for name in ("sock", "ready", "synced"):
         (node / name).unlink(missing_ok=True)
     workers[node] = subprocess.Popen(
         ["./bin/ec", "run", "test/scripts/durable/rolling.ec"],
-        cwd=previous if prior else None,
+        cwd=old if prior else None,
         env=dict(os.environ, ROLLING=str(node), LOSE_REPLY=str(lose),
-                 ENCHANT_NATIVE_BIN=os.environ["ROLLING_PREVIOUS_BIN"] if prior
+                 ENCHANT_NATIVE_BIN=previous_bin if prior
                  else os.environ.get("ENCHANT_NATIVE_BIN", "")))
     wait_for(node, "ready")
 
@@ -77,12 +96,46 @@ def restart(node, lose, prior, first, version, first_n):
     assert call(node, f"read/0/{first}") == str(first_n)
 
 
-def catch_up(node, missed, version, n):
-    # The last edit was acknowledged while this process was alive and stale.
-    assert call(node, f"read/0/{version}") == "behind"
-    for command, expected in missed:
+def replay_and_fork(node, missed, first_n, rendezvous):
+    # Replay the lost reply and one unseen edit. This is the actual prefix
+    # observed by this writer, which still lacks at least one other edit.
+    for command, expected in missed[:2]:
         assert call(node, command) == expected
-    assert call(node, f"read/0/{version}") == str(n)
+    parent = missed[1][1]
+    assert call(node, f"read/0/{parent}") == str(first_n + 1)
+    assert call(node, f"read/0/{missed[-1][1]}") == "behind"
+    fork = f"write/local-{first_n}/{parent}"
+    rendezvous.wait()
+    start = time.monotonic()
+    branch = call(node, fork)
+    assert re.fullmatch("[0-9a-f]{64}", branch)
+    for command, expected in missed[2:]:
+        assert call(node, command) == expected
+    return fork, branch, start, time.monotonic()
+
+
+def reconcile(nodes, last, fork, branch, n, first_n):
+    down, left, right = nodes
+    command, latest = last
+    assert call(down, f"read/0/{latest}") == "behind"
+    assert call(down, command) == latest
+    for node in (left, right):
+        assert call(node, f"read/0/{branch}") == "behind"
+        assert call(node, fork) == branch
+    # Opposite arrival orders must agree on both hashes and both values.
+    heads = ",".join(sorted([latest, branch]))
+    expected = ",".join(sorted([str(n), f"local-{first_n}"]))
+    for node in nodes:
+        assert call(node, f"conflict/0/{heads}") == expected
+    # Explicitly choose the numbered edit and include both observed parents.
+    resolved = f"write/{n}/{heads}"
+    merged = call(left, resolved)
+    assert re.fullmatch("[0-9a-f]{64}", merged)
+    for node in nodes:
+        assert call(node, resolved) == merged
+        assert call(node, fork) == branch
+        assert call(node, f"read/0/{merged}") == str(n)
+    return merged
 
 
 def serve_until(recovery, left, version, n):
@@ -92,15 +145,18 @@ def serve_until(recovery, left, version, n):
         probe.append((time.monotonic() - begin) * 1000)
         assert probe[-1] < deadline_ms
         time.sleep(.01)
-    recovery.result()
+    return recovery.result()
 
 
 with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as pool:
+    old = old_checkout(root) if previous_bin else None
+    if previous and not previous_bin:
+        raise ValueError("ROLLING_PREVIOUS requires ROLLING_PREVIOUS_BIN")
     nodes = [Path(root) / str(i) for i in range(3)]
     version = "root"
     try:
         for i, node in enumerate(nodes):
-            start(node, 1 + i * writes, bool(previous))
+            start(node, 1 + i * writes, bool(old))
         for turn in range(turns):
             down, left, right = nodes
             missed = []
@@ -109,10 +165,13 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
                 n = first_n + offset
                 if offset == writes - 1:
                     # Bring the stale peer online before the final two-copy write.
-                    prior = bool(previous and turn >= turns // 2)
+                    prior = bool(old and turn >= turns // 2)
                     recovery = pool.submit(restart, down, first_n + len(nodes) * writes,
                                            prior, missed[0][1], version, first_n)
                     serve_until(recovery, left, version, n - 1)
+                    rendezvous = Barrier(2, timeout=20)
+                    recovery = pool.submit(replay_and_fork, down, tuple(missed), first_n, rendezvous)
+                    rendezvous.wait()
                 command = f"write/{n}/{version}"
                 begin = time.monotonic()
                 if offset == 0:
@@ -122,18 +181,28 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
                 assert call(right, command) == version
                 kind = ("lost_reply_write" if offset == 0 else
                         "catchup_write" if offset == writes - 1 else "offline_write")
-                completed(begin, kind)
+                written = completed(begin, kind)
+                if offset == writes - 1:
+                    write_start, write_end = begin, written
                 for j in range(reads):
                     begin = time.monotonic()
                     assert call(right if j % 2 == 0 else left, f"read/0/{version}") == str(n)
                     completed(begin, 'read')
                 missed.append((command, version))
                 left, right = right, left
-            recovery = pool.submit(catch_up, down, missed, version, n)
-            serve_until(recovery, left, version, n)
+            fork, branch, start_time, end_time = serve_until(recovery, left, version, n)
+            overlap.append(max(0, min(end_time, write_end) - max(start_time, write_start)))
+            version = reconcile(nodes, missed[-1], fork, branch, n, first_n)
             nodes = nodes[1:] + nodes[:1]
             if (turn + 1) % 10 == 0:
                 print("Replacements", turn + 1, "completed", len(times), flush=True)
+        # No later turn exercises the last merge. Reopen every store after
+        # SIGKILL and prove the final resolution still covers both branches.
+        for node in nodes:
+            stop(node)
+            start(node, prior=bool(old))
+            for floor in (version, branch, missed[-1][1]):
+                assert call(node, f"read/0/{floor}") == str(n)
     finally:
         for process in workers.values():
             process.kill()
@@ -145,8 +214,11 @@ print(turns * writes, "two-copy writes,", turns * writes * reads, "reads,", turn
 print("p99_ms", latencies[int(.99 * (len(times) - 1))], "max_ms", max(latencies),
       "max_gap_including_restart_ms", max(gaps))
 assert probe
+assert len(overlap) == turns and max(overlap) > 0
+print("Conflicts reconciled", len(overlap), "overlapping request intervals",
+      sum(t > 0 for t in overlap), "median overlap ms", median(overlap) * 1000)
 print("During recovery", len(probe), "verified reads, maximum ms", max(probe),
-      "upgrade and rollback", bool(previous))
+      "upgrade and rollback", bool(old))
 
 assert len(by_kind["catchup_write"]) == turns
 for kind, samples in by_kind.items():

@@ -336,3 +336,32 @@ lost reply, an offline third store and a stale third store were 73.49,
 1.55 ms rounded up. The 77 crash points and 32 injected errors passed.
 The 1 GiB test loaded in 16.792 s, updated and checkpointed in 28 ms
 and verified all 32768 rows in 7.580 s.
+
+* A writer can return with work of its own
+
+The new rolling fixture starts the lost peer, replays the acknowledged
+first command and one new edit, and checks its local prefix. At a barrier
+the returning peer writes against this partial history and continues
+replay. Concurrently the two survivors acknowledge the last foreground
+write. Check that neither side claims to know the other's edit. Deliver
+in opposite orders and compare both heads and both values on all stores.
+Only an explicit choice naming both parents resolves the conflict. Retry
+the losing edit and verify it cannot resurrect the branch. Finally kill
+and reopen all stores, requiring reads above both parent and merge floors.
+
+For the mixed test set ROLLING_PREVIOUS_BIN to the absolute binary path
+in an older Enchant package. The fixture copies that package's libraries
+to a temporary project using the current env and wire fixture. The older
+runtime rejected symlinked project paths. ROLLING_PREVIOUS can override
+the library root for an unpackaged binary. The old package was
+816k5v619rv9w2vm2yzmdx6rgqjrlzsr (0.61.6) and current was
+wh6yyn4kda7rjzzsp6g4lkiiqcc7ncy1 (0.61.10).
+
+Under a 60% CPU limit and 320 MiB on work, three forward replacements
+and three rollbacks passed. Each turn saw overlapping client request
+intervals (median 80.58 ms), six reconciliations, 24 two-copy writes,
+24 reads and 221 additional reads on survivors. Slowest probe 47.78 ms.
+An earlier run before adding the final reopen measured 507.70 ms. Neither
+is a latency guarantee. Overlapping requests do not imply simultaneous
+disk commits. The replay and reconciliation are outside the foreground
+timer and the maximum foreground gap including that work was 1196.42 ms.
