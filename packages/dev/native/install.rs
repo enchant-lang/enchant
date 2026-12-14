@@ -199,88 +199,18 @@ fn validate_bin_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve destination bin directory (`--dir` > `--prefix`/bin > `$ENCHANT_INSTALL_DIR` > `$XDG_BIN_HOME` > `$HOME/.local/bin`).
-fn resolve_bin_dir(bin_dir: Option<&Path>, prefix: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(d) = bin_dir {
-        return Ok(d.to_path_buf());
-    }
-    if let Some(p) = prefix {
-        return Ok(p.join("bin"));
-    }
-    if let Ok(v) = env::var("ENCHANT_INSTALL_DIR") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return Ok(PathBuf::from(t));
-        }
-    }
-    if let Ok(v) = env::var("XDG_BIN_HOME") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return Ok(PathBuf::from(t));
-        }
-    }
-    if let Ok(home) = env::var("HOME") {
-        if !home.is_empty() {
-            return Ok(PathBuf::from(home).join(".local").join("bin"));
-        }
-    }
-    Err("install: cannot determine install directory (set HOME, ENCHANT_INSTALL_DIR, or pass --dir)".into())
+// Use the same Enchant plan for standalone apps and the CLI itself.
+fn destinations(cfg: &InstallArgs) -> Result<value::Value, String> {
+    let path = |p: &Option<PathBuf>| match p {
+        Some(p) => value::Value::string(&p.to_string_lossy()),
+        None => value::Value::nil(),
+    };
+    cli::call_cli_fn("dev.install/destinations", &[path(&cfg.bin_dir), path(&cfg.prefix)])
 }
 
-/// Resolve XDG data root (`share` directory) for runtime libraries and man pages.
-///
-/// Precedence:
-///   - `--prefix <P>` -> `<P>/share`
-///   - `--dir <D>` -> `<P>/share` only if `<D>` ends in `bin` (avoids writing to `$HOME` for flat `--dir`)
-///   - default -> `$XDG_DATA_HOME` > (`<ENCHANT_INSTALL_DIR>/../share` if `ENCHANT_INSTALL_DIR` ends in `bin`) > `$HOME/.local/share`
-fn resolve_data_home(
-    bin_dir: &Path,
-    explicit_bin_dir: Option<&Path>,
-    prefix: Option<&Path>,
-) -> Option<PathBuf> {
-    if let Some(p) = prefix {
-        return Some(p.join("share"));
-    }
-    if let Some(d) = explicit_bin_dir {
-        if d.file_name().and_then(|s| s.to_str()) == Some("bin") {
-            if let Some(parent) = d.parent() {
-                if !parent.as_os_str().is_empty() {
-                    return Some(parent.join("share"));
-                }
-            }
-        }
-        return None;
-    }
-    if let Ok(v) = env::var("XDG_DATA_HOME") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return Some(PathBuf::from(t));
-        }
-    }
-    if env::var("ENCHANT_INSTALL_DIR")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty())
-        && bin_dir.file_name().and_then(|s| s.to_str()) == Some("bin")
-    {
-        if let Some(parent) = bin_dir.parent() {
-            if !parent.as_os_str().is_empty() {
-                return Some(parent.join("share"));
-            }
-        }
-    }
-    env::var("HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".local").join("share"))
-}
-
-fn resolve_man_path(
-    bin_dir: &Path,
-    explicit_bin_dir: Option<&Path>,
-    prefix: Option<&Path>,
-) -> Option<PathBuf> {
-    resolve_data_home(bin_dir, explicit_bin_dir, prefix)
-        .map(|share| share.join("man").join("man1").join("ec.1"))
+fn destination(plan: &value::Value, key: &str) -> Option<PathBuf> {
+    let v = plan.map_get(&value::Value::keyword(key));
+    (!v.is_nil()).then(|| PathBuf::from(cli::val_to_string(&v)))
 }
 
 fn copy_path_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -343,7 +273,7 @@ fn install_share_tree(
         let out = Command::new(ec_bin)
             .current_dir(repo_root)
             .env("ENCHANT_CORE", &core_src)
-            .args(["run", "scripts/distribution.ec", "--", "standard", "--sources"])
+            .args(["run", "scripts/distribution.ec", "--", "standard", "--layout"])
             .output()
             .map_err(|e| format!("install: failed to run distribution.ec: {}", e))?;
         if !out.status.success() {
@@ -357,59 +287,17 @@ fn install_share_tree(
         let listing = String::from_utf8(out.stdout)
             .map_err(|e| format!("install: invalid UTF-8 from distribution.ec: {}", e))?;
 
-        let mut copied_manifests = std::collections::HashSet::<String>::new();
-        for raw_line in listing.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some((pkg_name, rel_path)) = line.split_once(' ') else {
-                continue;
-            };
-            let rel_path = rel_path.trim();
-            if pkg_name.is_empty()
-                || !pkg_name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            {
-                return Err(format!("install: invalid package name '{}'", pkg_name));
-            }
-            let rel = Path::new(rel_path);
-            if rel.is_absolute()
-                || rel
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return Err(format!("install: unsafe distribution path '{}'", rel_path));
-            }
-
-            let pkg_src_dir = repo_root.join("packages").join(pkg_name);
-            let pkg_dst_dir = stage.join("packages").join(pkg_name);
-            if copied_manifests.insert(pkg_name.to_string()) {
-                let manifest_src = pkg_src_dir.join("env.ec");
-                if manifest_src.is_file() {
-                    copy_path_recursive(&manifest_src, &pkg_dst_dir.join("env.ec"))?;
-                }
-            }
-            copy_path_recursive(&pkg_src_dir.join(rel), &pkg_dst_dir.join(rel))?;
+        if listing.trim().is_empty() {
+            return Err("install: empty distribution".into());
         }
-
-        copy_path_recursive(
-            &repo_root.join("runtime").join("bootstrap"),
-            &stage.join("runtime").join("bootstrap"),
-        )?;
-
-        let editor_src = repo_root.join("apps").join("editor");
-        let editor_dst = stage.join("apps").join("editor");
-        for item in ["src", "assets", "examples", "env.ec"] {
-            let p = editor_src.join(item);
-            if p.exists() {
-                copy_path_recursive(&p, &editor_dst.join(item))?;
+        for path in listing.lines() {
+            let rel = Path::new(path);
+            if !matches!(path.split('/').next(), Some("packages" | "apps" | "runtime"))
+                || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(format!("install: invalid distribution path {path}"));
             }
-        }
-        let ui_assets = repo_root.join("packages").join("ui").join("assets");
-        if ui_assets.exists() {
-            copy_path_recursive(&ui_assets, &stage.join("packages").join("ui").join("assets"))?;
+            copy_path_recursive(&repo_root.join(rel), &stage.join(rel))?;
         }
         Ok(())
     })();
@@ -740,6 +628,7 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
         fs::read(&source_bin).map_err(|e| format!("read {}: {}", source_bin.display(), e))?;
     strip_existing_standalone_trailer(&mut exe_bytes);
 
+    let plan = if cfg.out_path.is_none() { destinations(cfg)? } else { value::Value::nil() };
     let (dest_bin, dest_dir) = if let Some(ref out) = cfg.out_path {
         let d = out
             .parent()
@@ -748,7 +637,7 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
             .to_path_buf();
         (out.clone(), d)
     } else {
-        let d = resolve_bin_dir(cfg.bin_dir.as_deref(), cfg.prefix.as_deref())?;
+        let d = destination(&plan, "bin").ok_or("install: missing bin directory")?;
         (d.join(name), d)
     };
 
@@ -766,7 +655,7 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
     write_atomic(&dest_bin, &exe_bytes, true)?;
 
     let share_root = if name == "ec" && cfg.out_path.is_none() {
-        resolve_data_home(&dest_dir, cfg.bin_dir.as_deref(), cfg.prefix.as_deref())
+        destination(&plan, "share")
     } else {
         None
     };
@@ -778,7 +667,7 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
 
     let installed_man: Option<PathBuf> = if !cfg.no_man && name == "ec" && cfg.out_path.is_none() {
         if let Some(man_path) =
-            resolve_man_path(&dest_dir, cfg.bin_dir.as_deref(), cfg.prefix.as_deref())
+            destination(&plan, "man")
         {
             let page = if !skip_build {
                 Command::new(&dest_bin)
@@ -1012,6 +901,7 @@ fn install_app(cfg: &InstallArgs, target_str: &str) -> Result<(), String> {
     exe_bytes.extend_from_slice(&(img_bytes.len() as u64).to_le_bytes());
     exe_bytes.extend_from_slice(crate::STANDALONE_MAGIC);
 
+    let plan = if cfg.out_path.is_none() { destinations(cfg)? } else { value::Value::nil() };
     let (dest_bin, dest_dir) = if let Some(ref out) = cfg.out_path {
         let d = out
             .parent()
@@ -1020,7 +910,7 @@ fn install_app(cfg: &InstallArgs, target_str: &str) -> Result<(), String> {
             .to_path_buf();
         (out.clone(), d)
     } else {
-        let d = resolve_bin_dir(cfg.bin_dir.as_deref(), cfg.prefix.as_deref())?;
+        let d = destination(&plan, "bin").ok_or("install: missing bin directory")?;
         (d.join(&bin_name), d)
     };
 
@@ -1157,27 +1047,4 @@ mod tests {
         assert!(validate_bin_name("a/b").is_err());
     }
 
-    #[test]
-    fn resolve_data_home_respects_prefix_and_explicit_dir() {
-        assert_eq!(
-            resolve_data_home(Path::new("/opt/ec/bin"), None, Some(Path::new("/opt/ec"))),
-            Some(PathBuf::from("/opt/ec/share"))
-        );
-        assert_eq!(
-            resolve_data_home(
-                Path::new("/tmp/stage/bin"),
-                Some(Path::new("/tmp/stage/bin")),
-                None
-            ),
-            Some(PathBuf::from("/tmp/stage/share"))
-        );
-        assert_eq!(
-            resolve_data_home(
-                Path::new("/tmp/flat-dir"),
-                Some(Path::new("/tmp/flat-dir")),
-                None
-            ),
-            None
-        );
-    }
 }

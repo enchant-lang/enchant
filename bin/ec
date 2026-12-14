@@ -15,13 +15,13 @@ build_native() {
     exit 1
   fi
   if command -v cargo >/dev/null 2>&1; then
-    cargo build --release --bin enchant-native --manifest-path "$manifest" 1>&2
+    cargo build --release --locked --bin enchant-native --manifest-path "$manifest" 1>&2
   elif command -v nix >/dev/null 2>&1 && [ -f "$ROOT/flake.nix" ]; then
-    nix develop "$ROOT" --command cargo build --release --bin enchant-native --manifest-path "$manifest" 1>&2
+    nix develop "$ROOT" --command cargo build --release --locked --bin enchant-native --manifest-path "$manifest" 1>&2
   else
     echo "ec: native binary not built yet at $LOCAL_BIN" >&2
     echo "ec: install cargo (or enter nix develop) and build once with:" >&2
-    echo "ec:   cargo build --release --bin enchant-native --manifest-path $manifest" >&2
+    echo "ec:   cargo build --release --locked --bin enchant-native --manifest-path $manifest" >&2
     exit 1
   fi
   if [ ! -x "$LOCAL_BIN" ]; then
@@ -30,55 +30,12 @@ build_native() {
   fi
 }
 
-is_self_install() {
-  local subcmd="" has_self=0 has_target=0 no_build=0 show_help=0 real_pwd=""
-  while [ $# -gt 0 ]; do
-    if [ -z "$subcmd" ]; then
-      case "$1" in
-        --json|--cold|--no-color|--quiet|-q|--verbose|-v) shift ;;
-        --core|-I|-p|--path|-A|--alias|--aliases) shift; [ $# -gt 0 ] && shift ;;
-        --core=*|-I=*|-p=*|--path=*|-A=*|--alias=*|--aliases=*) shift ;;
-        -*) return 1 ;;
-        *) subcmd="$1"; shift ;;
-      esac
-    else
-      case "$1" in
-        --self) has_self=1; shift ;;
-        --no-build) no_build=1; shift ;;
-        -h|--help) show_help=1; shift ;;
-        -o|--out|--dir|--bin-dir|--prefix|-n|--name|--root|--prewarm|--core|-I|-p|--path)
-          shift; [ $# -gt 0 ] && shift ;;
-        --out=*|--dir=*|--bin-dir=*|--prefix=*|--name=*|--root=*|--prewarm=*|--core=*|--path=*)
-          shift ;;
-        -*) shift ;;
-        *) has_target=1; shift ;;
-      esac
-    fi
-  done
-  [ "$subcmd" = "install" ] || return 1
-  [ "$no_build" -eq 0 ] && [ "$show_help" -eq 0 ] || return 1
-  if [ "$has_self" -eq 1 ]; then
-    return 0
-  fi
-  if [ "$has_target" -eq 0 ]; then
-    real_pwd="$(pwd -P)"
-    case "$real_pwd" in
-      "$ROOT"|"$ROOT"/*) return 0 ;;
-    esac
-  fi
-  return 1
-}
-
 if [ -n "${ENCHANT_NATIVE_BIN:-}" ]; then
   BIN="$ENCHANT_NATIVE_BIN"
   if [ ! -x "$BIN" ]; then
     echo "ec: ENCHANT_NATIVE_BIN is not executable: $BIN" >&2
     exit 1
   fi
-elif is_self_install "$@"; then
-  build_native
-  export ENCHANT_SKIP_SELF_BUILD=1
-  BIN="$LOCAL_BIN"
 else
   XDG_BIN_DIR="${ENCHANT_INSTALL_DIR:-${XDG_BIN_HOME:-${HOME:+$HOME/.local/bin}}}"
   INSTALLED_BIN=""
@@ -102,6 +59,7 @@ else
   else
     echo "ec: native binary not built yet; building enchant-native..." >&2
     build_native
+    export ENCHANT_SKIP_SELF_BUILD=1
     BIN="$LOCAL_BIN"
   fi
 fi

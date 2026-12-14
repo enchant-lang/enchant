@@ -14,6 +14,7 @@ pub const VERSION: &str = env!("EC_BUILD_VERSION");
 const EMBEDDED_CLOJURE_STRING: &str = include_str!("../../ec/lib/clojure/string.ec");
 const EMBEDDED_SURFACE_BL: &str = include_str!("../../ui/src/render/engine/surface.ec");
 const EMBEDDED_TARGETS_BL: &str = include_str!("../../ui/src/render/engine/surface/targets.ec");
+const INSTALL: &[u8] = include_bytes!("../src/install.ec");
 const EMBEDDED_CLI_EC: &str = include_str!("../src/cli.ec");
 
 /// Shared JSON string escaper used across CLI, tools, ecidx, verify, and development commands.
@@ -45,6 +46,7 @@ fn cli_cache_key() -> u64 {
         EMBEDDED_CLOJURE_STRING.as_bytes(),
         EMBEDDED_SURFACE_BL.as_bytes(),
         EMBEDDED_TARGETS_BL.as_bytes(),
+        INSTALL,
         EMBEDDED_CLI_EC.as_bytes(),
     ] {
         for &b in chunk {
@@ -87,11 +89,13 @@ fn compile_cli_rt(cache_path: &Path) -> Result<EvalRuntime, String> {
     rt.eval_source(EMBEDDED_CLOJURE_STRING.as_bytes())?;
     rt.eval_source(EMBEDDED_SURFACE_BL.as_bytes())?;
     rt.eval_source(EMBEDDED_TARGETS_BL.as_bytes())?;
+    rt.eval_source(INSTALL)?;
     rt.eval_source(EMBEDDED_CLI_EC.as_bytes())?;
     // Best-effort persist precompiled snapshot for sub-2ms subsequent invocations
     let opts = crate::ecimg::ImageOptions {
         shake: true,
         roots: vec![
+            "dev.install/destinations".into(),
             "dev.cli/render-root-help".into(),
             "dev.cli/print-root-help!".into(),
             "dev.cli/render-command-help".into(),
@@ -117,7 +121,7 @@ pub(crate) fn val_to_string(v: &crate::value::Value) -> String {
         .unwrap_or_else(|| format!("{}", v))
 }
 
-fn call_cli_fn(sym: &str, args: &[crate::value::Value]) -> Result<crate::value::Value, String> {
+pub(crate) fn call_cli_fn(sym: &str, args: &[crate::value::Value]) -> Result<crate::value::Value, String> {
     let mut rt = boot_cli_rt()?;
     let f = rt
         .resolve_symbol(crate::value::intern_atom(sym))
