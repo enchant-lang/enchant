@@ -10,15 +10,16 @@ const database = new Promise((resolve, reject) => {
 
 const validValue = v => typeof v === 'string' && v.length <= 1024;
 const validId = n => Number.isSafeInteger(n) && n >= 0;
-// Count projections have their own public sequence. A full replacement
+// Read-only selections and counts have their own public sequence. A full replacement
 // can cross a gap. Never apply a difference to a missing or expired base.
-function counts(state, {kind, position, until, edits}) {
-  if (state && !state.counts) throw Error('wrong-channel');
+function projection(state, {op, kind, position, until, edits}) {
+  if (state && !state[op]) throw Error('wrong-channel');
+  if (op === 'selection' && kind !== 'snapshot') throw Error('invalid-frame');
   if (!validId(position) || position === 0 || !validId(until) ||
       !['snapshot', 'delta', 'clear'].includes(kind) ||
       !Array.isArray(edits) || edits.length > 64) throw Error('invalid-frame');
   const last = JSON.stringify([kind, position, until, edits]);
-  const hidden = {counts: true, position, until: 0};
+  const hidden = {[op]: true, position, until: 0};
   const now = Date.now();
   if (position < (state?.position ?? 0)) throw Error('position-mismatch');
   if (position === state?.position) {
@@ -27,6 +28,19 @@ function counts(state, {kind, position, until, edits}) {
     return state;
   }
   if (kind === 'clear' || now >= until) return hidden;
+  if (op === 'selection') {
+    // Each frame replaces the whole selection. Omitted slots disappear.
+    const rows = new Map(), seen = new Set();
+    for (const edit of edits) {
+      if (!Array.isArray(edit) || edit.length !== 2) throw Error('invalid-row');
+      const [slot, value] = edit;
+      if (!validId(slot) || slot > 2147483647 || seen.has(slot) ||
+          (value !== null && value !== 'ready')) throw Error('invalid-row');
+      seen.add(slot);
+      if (value !== null) rows.set(slot, value);
+    }
+    return {selection: true, position, until, rows, last};
+  }
   const delta = kind === 'delta';
   if (delta && (!state || now >= state.until || position !== state.position + 1))
     return hidden;
@@ -45,15 +59,16 @@ function counts(state, {kind, position, until, edits}) {
   }
   if (!rows.size || total > 64 || (delta && state.rows.size !== rows.size))
     throw Error('invalid-frame');
-  return {counts: true, position, until, rows, last};
+  return {[op]: true, position, until, rows, last};
 }
 
 function apply(state, msg) {
   if (state?.revoked || msg.op === 'revoke') return {revoked: true};
-  if (msg.op === 'counts') return counts(state, msg);
-  if (state?.counts) {
+  if (msg.op === 'counts' || msg.op === 'selection') return projection(state, msg);
+  if (state?.counts || state?.selection) {
     if (msg.op !== 'read') throw Error('read-only');
-    if (Date.now() >= state.until) return {counts: true, position: state.position, until: 0};
+    if (Date.now() >= state.until)
+      return {[state.counts ? 'counts' : 'selection']: true, position: state.position, until: 0};
     return state;
   }
   if (msg.op === 'frame') {
@@ -109,7 +124,7 @@ self.onmessage = async ({data: msg}) => {
     current.onsuccess = () => {
       try {
         state = apply(current.result, msg);
-        if (msg.op !== 'read' || (state.counts && !state.until)) store.put(state, stream);
+        if (msg.op !== 'read' || ((state.counts || state.selection) && !state.until)) store.put(state, stream);
       } catch (e) {
         error = e.message;
         tx.abort();
@@ -118,7 +133,7 @@ self.onmessage = async ({data: msg}) => {
     tx.onabort = () => reply({error: error || 'storage'});
     tx.oncomplete = () => {
       if (state.revoked || Date.now() >= state.until) return reply({error: 'unavailable'});
-      if (state.counts)
+      if (state.counts || state.selection)
         return reply({position: state.position, until: state.until, rows: [...state.rows]});
       const rows = Array.from(state.rows, ([id, value]) => [id, state.drafts.get(id) ?? value]);
       reply({position: state.position, rows, pending: [...state.drafts], conflicts: [...state.conflicts]});

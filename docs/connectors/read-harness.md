@@ -297,7 +297,12 @@ the principal, account set, authorization revision and coverage revision.
 Read it from the current authority each time. Return nil when coverage
 is partial, a page is missing, an upstream lease has expired or the
 policy replica cannot prove it is current. Never reuse a revision after
-revocation. A different revision needs a new subscription.
+revocation. A different revision needs a new subscription. Once the host
+observes a different non-nil token, the existing subscription stays empty
+even if a stale resolver later returns the original token. A nil result
+clears the current answer and permits a retry under the same grant.
+This protection lives in the host handle. Always acquire fresh authority
+before creating a new handle after restart.
 
 Return only the resulting frame. Its rows are a replacement set, with
 additions and removals for incremental consumers. Send the empty frame
@@ -318,10 +323,18 @@ any new intent.
 For the dedicated IndexedDB worker, convert each frame with
 `ec.io.api.disclosure/browser-frame` and a fixed map such as
 `{"one" 101 "two" 102}`. This emits a complete list of slot replacements
-and deletions. Use a read-only stream. The worker requires consecutive
-positions, so replay a gap in order or initialize a fresh stream after a
-new authorization check. Run `ec run examples/datom-live/browser.ec` to
-check a withdrawal across a Chromium worker restart.
+and deletions. Pass the returned `op: "selection"` and `kind: "snapshot"`
+unchanged, adding the authenticated stream ID and request ID. Every
+selection replaces all slots. It can skip positions, including when a
+withdrawal arrives before an earlier frame. The worker refuses local edits
+and older positions. An empty answer alone permits later updates. Send
+`op: "revoke"` on permanent retirement and use a fresh stream ID after a
+grant change.
+
+Upgrade the worker before switching the host. Start a fresh stream for
+the new operation. Existing editable `frame` streams still require
+consecutive updates. Run `ec run examples/datom-live/browser.ec` to check
+a missed frame followed by withdrawal and a Chromium worker restart.
 
 ## Send approved counts to a browser
 

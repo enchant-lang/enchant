@@ -6,6 +6,17 @@
 (defn- require! [x]
   (when-not x (throw (ex-info "Unavailable" {}))))
 
+(defn- pin-authority [resolve expected]
+  ;; A missing decision can recover. A different grant ends this channel
+  ;; even if a lagging resolver later presents the old token again.
+  (let [retired (atom false)]
+    (fn []
+      (when-not @retired
+        (let [current (resolve)]
+          (when (and (some? current) (not= expected current))
+            (reset! retired true))
+          current)))))
+
 (defn- release [ledger host q tick authority expected project cap]
   (try
     (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))
@@ -29,6 +40,7 @@
    Use a new channel after a policy revision. Invoke from one owner process."
   [ledger host query authority select? cap]
   (let [expected (authority)
+        authority (pin-authority authority expected)
         q (rel/graph host (:roots query) (:stages query))
         state (atom {:rows #{} :position 0})]
     (require! (and (string? expected) (seq expected) (= q query)
@@ -56,7 +68,7 @@
 
 (defn browser-frame
   "Replace all authorized slots on one read-only projection channel.
-   Bind aliases once per channel. The worker requires consecutive frames."
+   Bind aliases once per channel. A complete snapshot can cross a gap."
   [frame aliases]
   (let [{:keys [position until rows]} frame]
     (require! (and (map? aliases) (<= 1 (count aliases) 64)
@@ -65,9 +77,12 @@
                    (every? #(and (int? %) (<= 0 % 2147483647)) (vals aliases))
                    (int? position) (pos? position) (int? until) (<= 0 until)
                    (set? rows) (every? #(contains? aliases %) rows)))
-    {:position position :until until
-     :edits (mapv (fn [root] [(get aliases root) (when (contains? rows root) "ready")])
-                  (sort (keys aliases)))}))
+    ;; A queued result may already have expired. Do not put its old
+    ;; selections on the wire even if the recipient also checks expiry.
+    (let [live? (< (cc/now) until)]
+      {:op "selection" :kind "snapshot" :position position :until (if live? until 0)
+       :edits (mapv (fn [root] [(get aliases root) (when (and live? (contains? rows root)) "ready")])
+                    (sort (keys aliases)))})))
 
 (defn count-channel
   "Host-owned channel for a reviewed aggregate. Classify each graph path
@@ -76,6 +91,7 @@
    Pass the last applied public position, or nil for a fresh snapshot."
   [ledger host query authority classify materialize aliases cap]
   (let [expected (authority)
+        authority (pin-authority authority expected)
         q (rel/graph host (:roots query) (:stages query))
         _ (require! (and (string? expected) (seq expected) (= q query)
                          (int? cap) (<= 1 cap 60000)))

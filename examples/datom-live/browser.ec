@@ -15,7 +15,7 @@
         aliases {"one" 101 "two" 102}
         available (public/browser-frame {:position 1 :until (+ (ec.lang.time/system-time :millisecond) 60000)
                                          :rows #{"one" "two"}} aliases)
-        hidden (public/browser-frame {:position 2 :until 0 :rows #{}} aliases)
+        hidden (public/browser-frame {:position 3 :until 0 :rows #{}} aliases)
         [out code] (ec.sys/cmd "node" ["examples/datom-live/browser.cjs" (:url srv)
                                        (json/encode [(vec (:rows v)) (vec (:added w)) available hidden])])]
     (println out)

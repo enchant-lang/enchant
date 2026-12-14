@@ -34,8 +34,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [guarding physical index keys](journal/39-physical-keys.ec.org),
 [ordered scalar keys and a fresh Fjall comparison](journal/40-scalar-keys.ec.org),
 [restoring an independent replica](journal/41-restore.ec.org),
-[compacting replica state](journal/42-compact-copy.ec.org) and
-[withdrawing every route](journal/43-empty-directory.ec.org).
+[compacting replica state](journal/42-compact-copy.ec.org),
+[withdrawing every route](journal/43-empty-directory.ec.org) and
+[retiring disclosure channels](journal/44-disclosure.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

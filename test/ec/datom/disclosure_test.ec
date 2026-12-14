@@ -50,3 +50,42 @@
               {:op "counts" :kind "delta" :position 2 :until 17 :edits [[42 0]]}
               {:op "counts" :kind "clear" :position 3 :until 0 :edits []}]
              (count-frames failure "private"))))
+
+;; A stale authority response cannot revive a subscription after it has
+;; observed a different grant. Test each check on the release path.
+(defn check-revision [[channel phase revision]]
+  (let [sample (atom nil) graphs (atom 0)
+        resolve (fn [] (if (and @sample (= phase (swap! sample inc))) revision "one"))
+        tick {:proof {} :rows {"visible" ["free"]} :reads 1
+              :graph query :basis 2 :at 10 :valid-until 20}]
+    (with-redefs [rel/graph (fn [& _] query)
+                  rel/run-graph! (fn [& _] (swap! graphs inc) tick)
+                  d/db identity d/basis-t (fn [_] 2) cc/now (fn [] 12)]
+      (let [send (if (= channel :roots)
+                   (let [f (public/subscribe {} {} query resolve (fn [_] true) 5)]
+                     (fn [] (seq (:rows (f 1 {})))))
+                   (let [f (public/count-channel {} {} query resolve last
+                             (fn [_] {:counts {"free" 1}}) {"free" 1} 5)]
+                     (fn [] (seq (:edits (f 1 {} nil))))))
+            initial (send)
+            _ (reset! sample 0)
+            withdrawn (send)
+            count-before @graphs
+            _ (reset! sample nil)
+            retry (send)]
+        (and (some? initial) (nil? withdrawn)
+             (if revision (and (nil? retry) (= count-before @graphs))
+               (some? retry)))))))
+
+(let [cases (vec (for [channel [:roots :counts] phase [1 2 3] revision [nil "two"]]
+                   [channel phase revision]))
+      proof (model/forall (model/gen-elements cases) check-revision {})]
+  (assert (= :proven-bounded (:modality proof)))
+  (assert (= 12 (:tried proof))))
+
+;; Delayed serialization must withhold the rows even from the transport.
+(with-redefs [cc/now (fn [] 20)]
+  (let [frame (fn [until] (public/browser-frame {:position 3 :until until :rows #{"task"}} {"task" 7}))]
+    (assert (= [[7 "ready"]] (:edits (frame 21))))
+    (assert (= {:op "selection" :kind "snapshot" :position 3 :until 0 :edits [[7 nil]]}
+               (frame 20) (frame 19)))))
