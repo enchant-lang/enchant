@@ -1,7 +1,7 @@
 (ns datom.shared-desk-test
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log] [datom.replica.repair :as repair]
-            [datom.replica.ballot :as b] [datom.change.dbsp.grouped :as g]
+            [datom.replica.ballot :as b] [datom.replica.routing :as route] [datom.change.dbsp.grouped :as g]
             [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.publication :as pub]
             [datom.change.dbsp.totals :as totals] [dev.verify.model :as model]))
 
@@ -97,7 +97,30 @@
       (assert (= :unconfirmed (refused #(publish (fn [_] @stale)))))
       (assert (= 1 (:revision (b/latest! dir "counts" nil))))
       (copy)
-      (publish confirm)
+      (let [routes (open "placement" route/schema)
+            home (assoc (route/local east p "east" "one") :repair-source origin)
+            config (atom {:epoch 1 :nodes [home (route/remote-copy "west" "one" 1 confirm)]})
+            client (route/client routes p "desk" #(deref config) 2)
+            attempt #(pub/publish-placed! dir feed out token east view [] nil origin client)]
+        (try
+          ;; The same failure domain cannot supply both copies.
+          (assert (= :insufficient-copies (refused attempt)))
+          (let [moving (fn [request]
+                         (let [reply (confirm request)]
+                           (reset! config {:epoch 3 :nodes [home]})
+                           reply))]
+            (reset! config {:epoch 2 :nodes [home (route/remote-copy "west" "two" 1 moving)]})
+            (assert (= :membership-changed (refused attempt))))
+          (assert (= 1 (:revision (b/latest! dir "counts" nil))))
+          ;; The source has advanced beyond the view. Confirm the view's
+          ;; exact prefix and stop after the first independent copy.
+          (edit! east "three" [["third" :job :put "a"]])
+          (let [extra (atom 0)]
+            (reset! config {:epoch 4 :nodes [home (route/remote-copy "west" "two" 1 confirm)
+                                              (route/remote-copy "other" "three" 1 (fn [_] (swap! extra inc)))]})
+            (attempt)
+            (assert (zero? @extra)))
+          (finally (d/close! routes))))
       (assert (= [2 0] (get-in (b/latest! dir "counts" nil) [:page :rows 0 2])))
       (finally (doseq [db (into voters [east west view out])] (d/close! db)))))
   ;; Sixty-four cells per edit. Split equally they support 1024 pairs.

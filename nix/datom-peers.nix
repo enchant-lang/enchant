@@ -124,7 +124,7 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 4061 4071 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 4061 4071 4075 ];
   };
   nodes.witness = { ... }: {
     imports = [ node ];
@@ -803,6 +803,13 @@ in pkgs.testers.runNixOSTest {
         source.succeed("systemd-run --unit=shared-east $(which datom-fixture) shared-east")
         source.wait_for_file(f"{root}/shared-cut", timeout=edit_timeout)
         follower.wait_until_succeeds("test $(systemctl show shared-copy -p SubState --value) = exited", timeout=edit_timeout)
+        connect_records(source, follower, "source", "primary", 4075)
+        source_absent = f"test ! -e {root}/shared/east && test ! -e {root}/shared/from"
+        witness.succeed("systemd-run --unit=shared-spare -p RemainAfterExit=yes $(which datom-fixture) shared-spare")
+        connect_records(witness, follower, "witness", "replacement", 4074)
+        follower.succeed(f"{source_absent} && systemd-run --unit=shared-recover -p RemainAfterExit=yes $(which datom-fixture) shared-recover")
+        connect_records(follower, witness, "follower", "refill", 4073)
+        follower.wait_for_file(f"{root}/shared-armed", timeout=edit_timeout)
     with subtest("choose independent count factors before losing the east publisher"):
         start_witness("shard", 4067)
         follower.succeed("datom-fixture shard-west")
@@ -831,6 +838,7 @@ in pkgs.testers.runNixOSTest {
         source.succeed("systemd-run --unit=chosen-east $(which datom-fixture) chosen-east")
         source.wait_for_file(f"{root}/chosen-cut", timeout=timedelta(seconds=45))
         source.succeed("systemctl is-active --quiet chosen-east")
+        follower.succeed(f"test ! -e {root}/shared-detected && systemctl is-active --quiet shared-recover")
         source.succeed("systemctl is-active --quiet shard-east && systemctl is-active --quiet shared-east")
         source.crash()
         follower.succeed(f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && touch {root}/chosen-down")
@@ -843,17 +851,12 @@ in pkgs.testers.runNixOSTest {
         assert "West restored checkpoint 1 from voters" in recovered
         assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
     with subtest("recover shared records with a competing local edit"):
-        source_absent = f"test ! -e {root}/shared/east && test ! -e {root}/shared/from"
-        witness.succeed("systemd-run --unit=shared-spare -p RemainAfterExit=yes $(which datom-fixture) shared-spare")
-        connect_records(witness, follower, "witness", "replacement", 4074)
-        follower.succeed(f"{source_absent} && systemd-run --unit=shared-recover -p RemainAfterExit=yes $(which datom-fixture) shared-recover")
-        connect_records(follower, witness, "follower", "refill", 4073)
-        follower.succeed(f"touch {root}/shared-go")
         for restore_guest, unit in ((follower, "shared-recover"), (witness, "shared-spare")):
             restore_guest.wait_until_succeeds(f"test $(systemctl show {unit} -p SubState --value) = exited", timeout=edit_timeout)
             restore_guest.succeed(f"test $(systemctl show {unit} -p Result --value) = success")
         answer = follower.succeed("journalctl -u shared-recover -o cat")
         print(answer)
+        assert "West detected missed probes" in answer
         assert "West recovered the disputed job and resolved it once" in answer
         assert "Spare recomputed all counts" in witness.succeed("datom-fixture shared-check")
     with subtest("resume a count product after losing a source and both query caches"):

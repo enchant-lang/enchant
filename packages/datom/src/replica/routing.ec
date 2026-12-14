@@ -196,18 +196,34 @@
              (repair/check-coverage! other plan through (a/head other plan) via))))
     (catch _ false)))
 
-(defn confirm-through!
-  "Check the exact head of a synced local source against independently
-   placed durable snapshots. Use trusted synced local routes or dedicated
-   remote-copy members. Each replica may have a different edit order. The returned
-   evidence describes this check, not future availability."
-  [{:keys [plan copies] :as client} owner epoch db]
+(defn failure-detector
+  "Call the returned function serially. True means threshold consecutive
+   misses including a final bounded confirmation. Errors propagate and
+   reset the count. Suspicion only triggers a recovery attempt. It grants
+   neither ownership nor permission to publish."
+  [probe threshold confirm]
+  (a/check (and (fn? probe) (fn? confirm) (int? threshold) (<= 1 threshold 1000000))
+           :invalid-standby)
+  (let [misses (atom 0)]
+    (fn []
+      (let [attempt (inc @misses)
+            _ (reset! misses 0)
+            final? (= attempt threshold)
+            status (if final? (confirm) (probe))]
+        (a/check (contains? #{:alive :unreachable} status) :invalid-probe)
+        (when (and (= :unreachable status) (not final?)) (reset! misses attempt))
+        (and final? (= :unreachable status))))))
+
+(defn confirm-cut!
+  "Check an exact input prefix of a synced local source against the
+   current trusted placement. The source can have advanced past it."
+  [{:keys [plan copies] :as client} owner epoch db through]
+  (a/check-cut! db plan through [])
   (a/check (and (int? copies) (<= 2 copies 64)) :invalid-client)
   (let [before (observe! client)
         home (some #(when (= owner (:id %)) %) (:nodes before))
         key (store-key db)
-        via [owner epoch]
-        through (a/head db plan)]
+        via [owner epoch]]
     (a/check (and key (= key (:local-store-key home)) (= via (:repair-source home))) :wrong-source)
     (let [sources (keep :repair-source (:nodes before))]
       (a/check (= (count sources) (count (distinct (map first sources)))) :duplicate-source))
@@ -225,6 +241,14 @@
       (a/check (= (:pin before) (:pin after)) :membership-changed)
       (a/check (>= (count found) copies) :insufficient-copies)
       {:copies copies :epoch (:epoch before) :directory (a/digest (:pin before))})))
+
+(defn confirm-through!
+  "Check the exact head of a synced local source against independently
+   placed durable snapshots. Use trusted synced local routes or dedicated
+   remote-copy members. Each replica may have a different edit order. The returned
+   evidence describes this check, not future availability."
+  [client owner epoch db]
+  (confirm-cut! client owner epoch db (a/head db (:plan client))))
 
 (defn deliver!
   "One durable intent per turn. Retry identical bytes on timeout, stale

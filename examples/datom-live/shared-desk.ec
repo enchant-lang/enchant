@@ -3,6 +3,7 @@
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
             [datom.replica.apply :as log] [datom.replica.ballot :as ballot]
+            [datom.replica.routing :as route]
             [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
             [datom.change.dbsp.publication :as pub]))
 
@@ -32,8 +33,19 @@
 (defn right! [db] (edit! db "right" [["j1" :job :put "Remote"] ["j4" :job :put "North"]]))
 (defn decision! [db] (edit! db "decision" [["j1" :job :put "South"] ["s2" :slot :put "South"]]))
 
+;; Try East first, then the spare. A local write counts as one domain.
+(defn placement [west routes east-fetch spare-fetch]
+  (let [home (assoc (route/local west policy "west" "west") :repair-source ["west" 1])
+        east (route/remote-copy "east" "east" 1 east-fetch)
+        spare (route/remote-copy "spare" "spare" 1 spare-fetch)]
+    (route/client routes policy "availability" (fn [] {:epoch 1 :nodes [home east spare]}) 2)))
+
 (when-not phase
  (let [east (open "east" repair/schema) west (open "west" repair/schema)
+      spare (open "spare" repair/schema) routes (open "routes" route/schema)
+      pages (repair/serve west policy "west" 1)
+      backup (repair/serve-restoring spare policy ["west" 1] ["spare" 1] (fn [_ _] pages) 2 32768)
+      client (placement west routes (fn [_] nil) backup)
       x (open "x" g/schema) y (open "y" g/schema)
       from (open "from" sub/schema) to (open "to" sub/schema)
       blue (log/handoff! from "availability" 0 nil "east")
@@ -70,11 +82,15 @@
         (println "Both edits reached both replicas. The disputed job contributes nowhere." merged))
       ;; West has a different edit order. Prove coverage before taking over.
       (pub/follow! next feed to green 4)
-      (pub/publish! next feed to green west y floor ["east" 1])
+      (let [attempt #(pub/publish-placed! next feed to green west y floor ["east" 1] ["west" 1] client)]
+        (assert (= :insufficient-copies (try (attempt) (catch e (:kind (ex-data e))))))
+        (assert (= 1 (:revision (ballot/latest! next (:stream feed) nil))))
+        (attempt)
+        (println "East stopped answering. West published after the spare caught up."))
       ;; After review, assign j1 and a slot together in one change.
       (let [decision (decision! west)
             settled (refresh! west y [decision] 1)]
-        (pub/publish! next feed to green west y [decision] nil)
+        (pub/publish-placed! next feed to green west y [decision] nil ["west" 1] client)
         (pull! east west "west")
         (assert (:duplicate (a/accept! east policy (a/event (d/db west) decision))))
         (pub/follow! old feed from blue 4)
@@ -83,5 +99,5 @@
                    {"North" 4 "South" 4 "Remote" 0}))
         (println "One resolution, two delivery attempts. Both offices and the chosen result agree." settled)))
     (finally
-      (doseq [db (into voters [east west x y from to])] (d/close! db))
+      (doseq [db (into voters [east west spare routes x y from to])] (d/close! db))
       (ec.io.files/rm-rf root)))))

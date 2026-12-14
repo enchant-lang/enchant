@@ -113,23 +113,16 @@
   ([dir stream policy scope observed owner target epoch client probe threshold confirm]
    (check-state dir stream policy scope observed)
    (a/check (and (:through observed) (:owner observed) (not= owner (:owner observed))
-                 (a/label? owner) (int? epoch) (pos? epoch) (fn? probe) (fn? confirm)
-                 (int? threshold) (<= 1 threshold 1000000)) :invalid-standby)
-   (let [misses (atom 0)
+                 (a/label? owner) (int? epoch) (pos? epoch)) :invalid-standby)
+   (let [suspect? (route/failure-detector probe threshold confirm)
          identity-keys [:owner :epoch :tenure]]
      (fn []
-       (let [prior @misses
-             _ (reset! misses 0)
-             status (if (= (inc prior) threshold) (confirm) (probe))]
-         (a/check (contains? #{:alive :unreachable} status) :invalid-probe)
-         (when (= :unreachable status)
-           (if (< (inc prior) threshold)
-             (do (reset! misses (inc prior)) nil)
-             (let [current (current! dir stream policy scope)]
-               (a/check (and (= (select-keys observed identity-keys)
-                                (select-keys current identity-keys))
-                             (<= (:revision observed) (:revision current))) :route-changed)
-               (assign-through! dir stream policy scope current owner target epoch client)))))))))
+       (when (suspect?)
+         (let [current (current! dir stream policy scope)]
+           (a/check (and (= (select-keys observed identity-keys)
+                            (select-keys current identity-keys))
+                         (<= (:revision observed) (:revision current))) :route-changed)
+           (assign-through! dir stream policy scope current owner target epoch client)))))))
 
 (defn- protect! [dir stream policy scope state source client]
   ;; A competing transfer or withdrawal races for the same majority slot.

@@ -5,7 +5,7 @@
   (:require [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.totals :as totals]
             [datom.change.dbsp.movable :as m] [datom.change.dbsp.counts :as counts]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
-            [datom.replica.repair :as repair]))
+            [datom.replica.repair :as repair] [datom.replica.routing :as route]))
 
 (defn- cursor [directory plan state]
   (if (nil? state)
@@ -141,6 +141,20 @@
     (fn [[high hash]]
       (repair/confirmed? (get-in plan [:query :policy]) origin receiver
                          {:high high :prefix hash} fetch))))
+
+(defn publish-placed!
+  "Like publish-covered!, with backup selection by a trusted routing
+   client requiring two or more independent domains. Origin identifies
+   this source. The placement check covers exactly the sampled view.
+   On :insufficient-copies keep the prior decision and allow repair
+   before retrying. All writers must enforce the same copy policy."
+  [directory plan out token source view floor via origin client]
+  (let [p (get-in plan [:query :policy])]
+    (a/check (and (= p (:plan client)) (vector? origin) (= 2 (count origin))) :wrong-source)
+    (publish-when! directory plan out token source view floor via
+      (fn [[high hash]]
+        (route/confirm-cut! client (first origin) (second origin) (a/snapshot! source p)
+                            {:high high :prefix hash})))))
 
 ;; Unlike subscription pages, these decisions contain private join inputs.
 ;; The ballot revision is the batch position, including across cache changes.

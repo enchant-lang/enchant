@@ -3,6 +3,7 @@
   (:require [examples.datom-live.shared-desk :as desk]
             [datom :as d] [datom.replica.attributes :as a]
             [datom.replica.repair :as repair] [datom.replica.exchange :as exchange]
+            [datom.replica.routing :as route]
             [datom.replica.apply :as log] [datom.replica.ballot :as ballot]
             [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
             [datom.change.dbsp.publication :as pub]))
@@ -25,6 +26,33 @@
 (defn directory [db name]
   (ballot/directory group [(ballot/local db name)
                            (ballot/remote group "witness" stream (str root "/shared-peer.sock"))]))
+
+(defn now [] (ec.core.time/monotonic-time :millisecond))
+
+;; Probe the shared first edit over the same pinned channel used for
+;; backup selection. A valid reply resets suspicion, a bad proof aborts.
+(defn wait-for-loss! [west primary]
+  (let [cut {:high 1 :prefix (a/prefix-at (d/db west) desk/policy 1)}
+        first-miss (atom nil)
+        probe (fn [fetch]
+                (let [start (now)]
+                  (try
+                    (a/check (repair/confirmed? desk/policy receiver origin cut fetch) :invalid-proof)
+                    (reset! first-miss nil)
+                    :alive
+                    (catch e
+                      (when-not (= :exchange-failed (:kind (ex-data e))) (throw e))
+                      (when-not @first-miss (reset! first-miss start))
+                      :unreachable))))
+        full (exchange/page-client (str root "/primary-peer.sock") 1500)
+        suspect? (route/failure-detector #(probe primary) 3 #(probe full))]
+    (assert (= :alive (probe full)))
+    (ec.io.files/write (str root "/shared-armed") "ready")
+    (loop []
+      (ec.system.process/sleep 100)
+      (if (suspect?)
+        (do (ec.io.files/write (str root "/shared-detected") "ready") @first-miss)
+        (recur)))))
 
 (case desk/phase
   "witness"
@@ -62,8 +90,11 @@
                     (let [answer (advance directory topic build)]
                       (assert (= 1 (:revision (second answer))))
                       (ec.io.files/write (str root "/shared-cut") "ready")
-                      (ec.system.process/sleep 300000)
-                      answer))]
+                      ;; The publisher remains suspended before the cache
+                      ;; append. Its input store still answers until power loss.
+                      (let [handler (repair/serve-coverage east desk/policy receiver origin)
+                            live (listen "primary" (repair/coverage-endpoint desk/policy receiver origin))]
+                        (loop [] (exchange/serve-page! handler live) (recur)))))]
       (pub/publish-covered! dir desk/feed out token east view [] nil origin receiver
                             (exchange/page-client (str root "/proof-peer.sock")))))
   "spare"
@@ -88,14 +119,14 @@
         db (voter "west") dir (directory db "west")
         pages (repair/serve west desk/policy "west" 1)
         socket (listen "refill" (repair/endpoint desk/policy "west" 1))
-        fetch (exchange/page-client (str root "/replacement-peer.sock"))
+        primary (exchange/page-client (str root "/primary-peer.sock") 300)
+        spare (exchange/page-client (str root "/replacement-peer.sock"))
+        routes (desk/open "routes" route/schema)
+        client (desk/placement west routes primary spare)
         publish (fn [floor via]
-                  (pub/publish-covered! dir desk/feed out token west view floor via receiver replacement fetch))]
-    (loop [i 0]
-      (when-not (ec.io.files/exists? (str root "/shared-go"))
-        (assert (< i 1800))
-        (ec.system.process/sleep 25)
-        (recur (inc i))))
+                  (pub/publish-placed! dir desk/feed out token west view floor via receiver client))
+        missed-at (wait-for-loss! west primary)]
+    (println "West detected missed probes in milliseconds" (- (now) missed-at))
     (try
       (pub/follow! dir desk/feed out token 4)
       (let [old (pub/materialize! dir desk/feed out token nil 4 :cpu)]
@@ -108,7 +139,7 @@
                                     (dotimes [_ 3] (assert (= :sent (exchange/serve-page! pages socket))))
                                     :done))
               started (ec.core.time/monotonic-time :millisecond)
-              _ (assert (= :unconfirmed (try (publish [] origin) (catch e (:kind (ex-data e))))))
+              _ (assert (= :insufficient-copies (try (publish [] origin) (catch e (:kind (ex-data e))))))
               _ (assert (= 1 (:revision (ballot/latest! dir stream nil))))
               ;; Keep writing while the backup is still a page behind.
               decision (desk/decision! west)]
@@ -122,5 +153,6 @@
           (let [result (pub/materialize! dir desk/feed out token old 4 :cpu)]
             (assert (= 3 (get-in result [:cursor :position])))
             (assert (= {"North" 4 "South" 4 "Remote" 0} (:counts result)))
+            (println "First missed probe to resolved result in milliseconds" (- (now) missed-at))
             (println "West recovered the disputed job and resolved it once."))))
-      (finally (doseq [c [west view out db]] (d/close! c))))))
+      (finally (doseq [c [west view out db routes]] (d/close! c))))))
