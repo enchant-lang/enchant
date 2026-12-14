@@ -33,12 +33,39 @@
                                          (nth cs i) (get groups i))))
                 [] (range (count cs)))))))
 
+;; A read of the separators costs one search per child. When a batch
+;; has many keys per child, split the sorted incoming keys instead of
+;; searching for each edit. Fall back to routing individual keys when
+;; the remaining edits are sparse. Equality goes to the right child.
+(defn- replace-sorted [lo node values ks]
+  (let [seps (:ks node) children (:cs node)]
+    (if (or (:leaf? node) (< (count ks) (* 3 (count children))))
+      (replace-run lo node (mapv (fn [k] [k (get values k)]) ks))
+      (loop [i 0 start 0 out []]
+        (if (= i (count children))
+          (parent-run out)
+          (let [end (if (= i (count seps)) (count ks) (tree/lower-index ks (nth seps i)))
+                fence (if (zero? i) lo (nth seps (dec i)))
+                child (nth children i)]
+            (if (= start end)
+              (recur (inc i) end (conj out [fence child]))
+              (recur (inc i) end
+                     (into out (replace-sorted fence child values (subvec ks start end)))))))))))
+
+(defn- replacements [tree edits]
+  (if (or (:leaf? tree) (< (count edits) 256))
+    (replace-run nil tree edits)
+    ;; Retain the final edit for each key before sorting. The WAL still
+    ;; records all edits in their original order.
+    (let [values (into {} edits)]
+      (replace-sorted nil tree values (vec (sort (keys values)))))))
+
 (defn put-batch
   "For normalized durable byte buffers only. Apply ordered [key value] edits. Latest value wins for byte-equal keys.
    Rebuild affected leaves once and retain the other subtrees."
   [tree edits]
   (if (< (count edits) 64)
     (reduce (fn [t [k v]] (tree/put t k v)) tree edits)
-    (loop [nodes (replace-run nil tree edits)]
+    (loop [nodes (replacements tree edits)]
       (if (= 1 (count nodes)) (second (first nodes))
         (recur (parent-run nodes))))))

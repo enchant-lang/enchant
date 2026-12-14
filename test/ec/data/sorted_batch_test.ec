@@ -17,6 +17,26 @@
       (assert (= (walk left true) (walk right true)))
       (assert (= (walk one false) (walk many false)))
       (recur left right (rest todo)))))
+;; Keys equal to a separator belong to its right child, even when
+;; deletion has since emptied that child. Test duplicate updates from
+;; lists (WAL replay) and vectors (live writes) across the cutoff.
+(let [key-of (fn [i] (ec.data.bytes/pack [:u8 (quot i 256) :u8 (mod i 256)]))
+      initial (b/put-batch s/empty-tree (mapv (fn [i] [(key-of i) i]) (range 512)))
+      base (reduce (fn [t i] (s/del t (key-of i))) initial (range 128 192))
+      changes (mapv (fn [i] [(key-of (mod (* 53 i) 601)) (- i)]) (range 640))]
+  (assert (nil? (s/lookup base (key-of 128))))
+  (doseq [n [255 256 640]]
+    (let [edits (conj (subvec changes 0 (- n 3)) [(key-of 128) :first]
+                      [(key-of 192) false] [(key-of 128) :last])
+          reference (reduce (fn [t [k v]] (s/put t k v)) base edits)
+          actual (b/put-batch base edits)]
+      (assert (= actual (b/put-batch base (reverse (reverse edits)))))
+      (assert (= :last (s/lookup actual (key-of 128))))
+      (assert (= false (s/lookup actual (key-of 192))))
+      (assert (= (walk reference false) (walk actual false)))
+      (assert (= (walk reference true) (walk actual true)))
+      (assert (nil? (s/lookup base (key-of 128)))))))
+
 (def dir (str (ec.sys/tmp-dir) "/sorted-test-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (try
   (let [h (d/open dir)
