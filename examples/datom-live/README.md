@@ -24,6 +24,7 @@ durable stores. The provider example uses local replies and simulated grants.
 ec run examples/datom-live/attributes.ec
 ec run examples/datom-live/repair.ec
 ec run examples/datom-live/parallel-repair.ec
+ec run examples/datom-live/shared-prefix.ec
 ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
@@ -40,6 +41,7 @@ ec run examples/datom-live/evidence.ec
 | [Attributes](attributes.ec) | Deliver an edit twice. Its contribution should still count once. Use a different globally unique nonce for independent contributions. |
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
 | [Parallel repair](parallel-repair.ec) | Compare one and two workers on four timesheets. Watch how the commit order changes while the total stays at 15 hours. |
+| [Shared prefix](shared-prefix.ec) | Rotate the source epoch. Compare a full replay with checking one boundary, then apply only the new edit. |
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
 | [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback and a lost reply. Recover the same request on two domains and hand reads to the replacement. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |

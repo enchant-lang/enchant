@@ -103,6 +103,29 @@ because commits can interleave. Consume the destination log with
 `changes!` and save its `:through` cursor together with the view.
 The serial `service` retains per-peer deltas.
 
+## Reconnect a replacement with a verified copy
+
+Run `ec run examples/datom-live/shared-prefix.ec` to compare replay
+and prefix verification. A new source epoch starts with its own cursor.
+
+- Use `repair/round!` for independently ordered logs. Consecutive edits
+  already present in the receiver's synced snapshot can advance the
+  source cursor together. Each exact duplicate still returns an empty
+  delta. A fresh edit commits separately with its own cursor.
+- Use `(repair/align! target policy resolve-peer name epoch n budget)`
+  when the first `n` edits are expected to match in the same order.
+  Choose a positive local position beyond the saved source cursor.
+  Budget for one encoded boundary edit. The authenticated source checks
+  the preceding prefix. The receiver checks the returned edit, the
+  resulting prefix and any prior cursor before advancing. No local
+  change is emitted. Continue with `round!` while `:pending` is positive.
+
+Alignment assumes intact append-only histories and a trusted handler.
+It cannot verify a damaged copy or authenticate an endpoint. If the
+proposed prefix differs, ordinary repair can still transfer edits from
+the last pinned position. If that position itself diverges, investigate
+the source before changing its epoch.
+
 ## Interrupted attribute repair
 
 Run `ec run examples/datom-live/resume.ec` to see a partial page survive
