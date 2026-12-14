@@ -1,0 +1,58 @@
+#+title: Datom performance under a desktop resource budget
+#+date: 2026-12-14
+
+* Matched workload
+
+Run =ec run examples/datom-live/throughput.ec=. Each sample creates an
+isolated store, writes 96 new entities with three attributes, synchronizes
+every transaction, closes, reopens, checks sixteen deterministic entity
+reads and verifies the full count by query. Compare batches of 16 and 96.
+Use the checked path for normal transactions and the known-new path only
+for prevalidated fresh facts. Report the time from the first write until
+the last sync, then reopen and sixteen reads independently. Create inputs
+outside the timers. The total process memory includes startup.
+
+The warm trial uses an eight-entity warmup and three repetitions. For
+the pre-cutover SDK use its packaged Fjall namespace, one-argument open,
+erlang/monotonic_time and File/rm_rf!. The workload body stays identical.
+The SDK image is 4kvn4qam1lh1a6jc8l5jnzqsxg068i69, with one normal
+scheduler, one async thread and one dirty scheduler of each kind.
+Native runs use the 0.61.10 runtime j8i65nx3fii3780frk1jvcp804i4fq9b
+and worktree sources. The two runtime stacks differ. These are
+application-level comparisons. They cannot isolate engine costs.
+
+On work, run one timed process at once with CPUQuota 75% of one core,
+10 ms period, MemoryMax 768 MiB, MemorySwapMax 64 MiB, IOWeight 10,
+Nice 15 and a 180-second timeout. Both use separate paths in /tmp on
+the same NVMe filesystem. Quota stalls and other work affect wall time.
+Keep the raw elapsed measurements. No extrapolated saturation rates.
+
+* B-tree experiment
+
+Baseline 5684716bb. Profiling a 256-entity fresh transaction attributed
+108 of 343 ms to the durable write including B-tree mutation. An initial
+implementation that sorted hexadecimal strings regressed, so discarded
+it. The retained variant uses normalized byte buffers, partitions edits
+by child and sorts the unique keys per touched leaf. Grouping by key
+keeps the last value for repeated keys. Original separators remain the
+lower bound of each replacement run. Only siblings introduced by a split
+need a new fence. A 4096-operation window bounds temporary construction.
+Keep original operation order in the WAL. Replay uses the same tree logic.
+
+A 1024-key synthetic pass took 2.2 ms in an empty tree against 19 ms
+for point insertion, then 5.3 ms against 17.9 ms for mixed new and old
+keys. These are single microbenchmarks. The 16-row end-to-end case
+regressed from a median 150 ms to 178 ms in the first trial, so the
+writer retains direct inserts below 256 physical operations.
+
+The storage group passed 7/7 with reported peak 34.9 MiB. The new test
+compared both scan directions through two levels of interior nodes
+and replayed 4102 ordered operations with a mixed text/byte duplicate key.
+Use canonical byte buffers inside this helper. Public store normalization
+ensures equivalent text and buffers merge before tree construction.
+
+Fjall's three-run median write times for 96 entities were 82.82 and
+47.28 ms for fresh batches of 16 and 96, 450.83 and 352.50 ms for
+checked transactions. The whole reference process peaked at 542716 KiB.
+The shared machine was noisy, especially on reads. These samples inform
+optimization priorities rather than capacity estimates.

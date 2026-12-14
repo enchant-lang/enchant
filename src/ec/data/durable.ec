@@ -22,7 +22,7 @@
 
    Keys order by bytes. Strings and byte buffers compare by their bytes, so a
    caller may use either."
-  (:require [ec.data.sorted] [ec.data.ranges :as ranges]))
+  (:require [ec.data.sorted] [ec.data.sorted.batch :as batch] [ec.data.ranges :as ranges]))
 
 ;; ── formats ─────────────────────────────────────────────────────────────────
 
@@ -342,21 +342,34 @@
           (recur (inc i) [] (conj chunks (cat-bytes next)))
           (recur (inc i) next chunks))))))
 
+(def ^:private batch-window 4096)
+
+(defn- apply-ops [tree ops]
+  (if (< (count ops) 256)
+    (reduce (fn [t [tag k v]] (tree-put t k (if (= :put tag) v TOMB))) tree ops)
+    (loop [t tree i 0]
+      (if (= i (count ops)) t
+        (let [end (min (+ i batch-window) (count ops))
+              edits (mapv (fn [[tag k v]] [k (if (= tag :put) v TOMB)]) (subvec ops i end))]
+          (recur (batch/put-batch t edits) end))))))
+
 (defn- apply-batch [tree payload]
   (let [len (size payload) n (u32 payload 0)]
-    (loop [i 0 p 4 t tree]
+    (loop [i 0 p 4 t tree edits (transient [])]
       (if (= i n)
-        (if (= p len) t (corrupt! :batch-trailer))
+        (if (= p len) (batch/put-batch t (persistent! edits)) (corrupt! :batch-trailer))
         (let [ks (+ p 9)
               _ (when (> ks len) (corrupt! :batch-header))
               kind (u8 payload p) kl (u32 payload (+ p 1)) vl (u32 payload (+ p 5))
               end (+ ks kl vl)]
           (when (> end len) (corrupt! :batch-length))
-          (recur (inc i) end
-                 (tree-put t (part payload ks kl)
-                           (cond (= kind OP-PUT) (part payload (+ ks kl) vl)
-                                 (and (= kind OP-DEL) (zero? vl)) TOMB
-                                 :else (corrupt! :batch-op)))))))))
+          (let [v (cond (= kind OP-PUT) (part payload (+ ks kl) vl)
+                        (and (= kind OP-DEL) (zero? vl)) TOMB
+                        :else (corrupt! :batch-op))
+                pending (conj! edits [(part payload ks kl) v])]
+            (if (zero? (mod (inc i) batch-window))
+              (recur (inc i) end (batch/put-batch t (persistent! pending)) (transient []))
+              (recur (inc i) end t pending))))))))
 
 (def ^:private MAX-FRAME 67108864)
 
@@ -672,9 +685,7 @@
              nil
              (do
                (write-locked! h OP-BATCH (batch-payload ops) sync?
-                       (fn [t] (reduce (fn [t op]
-                                         (tree-put t (nth op 1) (if (= :put (nth op 0)) (nth op 2) TOMB)))
-                                       t ops)))
+                       (fn [t] (apply-ops t ops)))
                (count ops)))))))))
 
 (defn visit
