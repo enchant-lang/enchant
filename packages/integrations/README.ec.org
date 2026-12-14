@@ -34,6 +34,7 @@ Start with =ec run examples/datom-live/connections.ec= and the
 | Verify that the chosen host covers the protected inputs | =integrations.sync.ownership= |
 | Retire a stream automatically after a grant changes | [[file:../../docs/connectors/read-harness.ec.org#retire-a-dedicated-stream-after-a-handoff][bind-grants! and watch-grants!]] in =integrations.sync.ownership= |
 | Withhold counts if the original ledger is unreachable | [[file:../../docs/connectors/read-harness.ec.org#check-original-grants][grant-source and require-grants]] in =integrations.sync.ownership= |
+| Serve through the approving host's loss with explicit delegation | [[file:../../docs/connectors/read-harness.ec.org#majority-approval][approved-directory, approve-stream!, revoke! and resume-revocations!]] in =integrations.sync.ownership= |
 | Track a command whose reply may have been lost | =integrations.sync.effect= |
 
 The broker and the application each check their own permissions.

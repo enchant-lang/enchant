@@ -455,6 +455,70 @@ Run =DATOM_GATEWAY_FAIL=recover-grant ec run examples/datom-live/gateways.ec=.
 West takes ownership, clears twice and protects a fourth edit before East
 restarts. Add =DATOM_BROWSER_TEST=1= to exercise Chromium and worker replay.
 
+** Keep serving through loss of the approving host
+:PROPERTIES:
+:CUSTOM_ID: majority-approval
+:END:
+Choose the authority before publishing the first answer. Both modes
+still require a local provider grant, a current projection and a majority
+for ownership. They differ when the original ledger goes offline.
+
+| Stream policy | Original ledger unreachable | Revocation takes effect for successors |
+|---------------+-----------------------------+-----------------------------------------|
+| =require-grants= | Clear on the next delivery | A new check observes the original ledger or fails closed |
+| =approved-directory= | A majority may keep serving | The directory chooses permanent withdrawal |
+
+Use the second policy only when the owner explicitly delegates disclosure
+to the majority. Do not switch policies after a timeout. Configure every
+serving host before assigning a fresh, dedicated stream. Keep the policy
+version, principal and complete list of possible reads fixed for its life.
+Upgrade coordinators and ledger writers together before enabling this mode.
+Older writers cannot enforce the new withdrawal rule.
+
+#+begin_src enchant
+(require '[integrations.sync.ownership :as gate])
+(def approved (gate/approved-directory directory))
+;; Assign with this directory. The resolver still refuses to serve.
+(gate/assign-through! approved stream policy scope nil office tasks 1)
+;; On the trusted owner host with durable approval heads
+(gate/approve-stream! approved stream policy scope ledger host requests)
+;; Give this callback to the existing disclosure channel.
+(def resolve (gate/resolver approved stream policy scope office tasks))
+#+end_src
+
+The ledger records dependencies first. The vote adds an opaque random
+approval ID to the current assignment. Neither provider credentials nor
+read scopes leave the ledger. A transfer carries the same ID. A successor
+still needs its own local approval and coverage of the protected inputs.
+The ledger supports up to 64 reviewed reads per stream and 64 simultaneous
+registrations per approval. A failed enrollment can leave a registration.
+Retry from the original ledger. Use the same stream and requests.
+
+#+begin_src enchant
+;; A trusted host supplies the routing table and authenticates the owner.
+;; Resolve [group stream] and [version scope] for each registered stream.
+(def route (fn [key context] (get routes [key context])))
+(gate/revoke! ledger plan expected route)
+;; On startup and on a supervised retry cadence
+(gate/resume-revocations! ledger route)
+#+end_src
+
+An ordinary local revoke returns =:withdrawal-required= for a shared grant.
+Use the owner path above. It syncs =:revoking= before contacting voters.
+Local application reads and new enrollments then stop. A disconnected
+majority can still serve until it learns of withdrawal. Show pending status
+until =:revoked=. The recovery pass scans the pending index and retries
+each request once. Keep retrying failures. No user resubmission is needed.
+The owner recovery path frees registrations on every dependency after closure. Reapproval
+requires a new stream. The original ledger still needs durable recovery
+to complete its local record. A trusted operator can independently close
+a known stream via =withdraw!= while that ledger is offline.
+
+Run =DATOM_GATEWAY_FAIL=approved ec run examples/datom-live/gateways.ec=.
+West serves two updates after East dies. East loses quorum while revoking,
+dies a second time and resumes withdrawal from its durable intent. A ticket
+already prepared on West clears. Add =DATOM_BROWSER_TEST=1= for Chromium.
+
 ** Promote a standby after lost contact
 :PROPERTIES:
 :CUSTOM_ID: promote-a-standby-after-lost-contact
