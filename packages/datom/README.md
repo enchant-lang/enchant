@@ -54,6 +54,14 @@ the first worker. Use `ballot/count-group` to cap replay, then
 `publication/count-worker` to catch up and propose edits.
 All voters retain private data. See [quorum recovery and storage limits](../../docs/connectors/projection-relay.ec.org#vote-on-private-count-inputs).
 
+Use `counts/layout` and `counts/partition-plan` to give each range of
+join keys its own stream and recovery boundary. A trusted coordinator
+can read selected keys together with `publication/read-partitions!`.
+Run [partitioned dispatch](../../examples/datom-live/partitioned-desk.ec)
+with `ec run examples/datom-live/partitioned-desk.ec` to see the
+[range and disclosure contracts](../../docs/connectors/projection-relay.ec.org#partition-private-counts)
+on mock People and Calendar data.
+
 For automatic catch-up run [supervised repair](../../examples/datom-live/supervised.ec)
 with `ec run examples/datom-live/supervised.ec`. A lost worker starts again
 from the committed cursor while the other office keeps serving. See

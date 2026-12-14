@@ -134,6 +134,65 @@ grow to the largest image in each of two sets. Input bags, memory for
 a full checkpoint, old storage pages, WAL and external archives still
 need budgets. Compact the voter stores as in the storage guide.
 
+** Partition private counts
+:PROPERTIES:
+:CUSTOM_ID: partition-private-counts
+:END:
+Run =ec run examples/datom-live/quorum-counts.ec= to lose one worker
+while the other range advances. A range owns both sides of the join
+for every key it covers. Only provision ranges you actually need.
+Each range gets a distinct stream, local cache and writer fence. Bind
+each remote ballot relay to that stream's endpoint. Voter groups and
+worker counts can differ across ranges.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.counts :as c]
+         '[datom.change.dbsp.publication :as pub])
+(def ranges (c/layout "dispatch" 3))
+(def desk-seven (c/partition-plan ranges 7))
+;; These signed changes address the ranges starting at zero and six.
+(c/split-inputs ranges [[1 101 1] [7 301 1]] [[7 9 1]])
+#+end_src
+
+The width fixes the stream identities. Changing it requires migrating
+to new streams. Pick a width that bounds the working set of a single
+range, including its join inputs and snapshot. A single very hot key
+still lives on one worker. The current integer join limits still apply.
+
+Pass the two vectors of signed triples for a range to its next batch.
+For a complete authorized snapshot, the worker also offers
+=((:replace! worker) pin left right)=. Here each triple carries an
+absolute positive multiplicity. Absent rows retract. If a previously
+populated range is now empty in a complete sample, pass two empty
+vectors explicitly. =split-inputs= returns only touched ranges. Never use this
+method on a partial page, a failed call or a missing authorization.
+Get a current pin with =:follow!= before reconciliation. Recheck the
+source after a conflict. Repeating unchanged input at a current pin
+does not advance the log.
+
+To read a private snapshot, supply a directory resolver and a trusted
+function returning a caught-up result for a plan. The read function
+can open a single cache, call =:follow!=, and release the cache before
+the next range. For workers kept open by stream, the call looks like
+
+#+begin_src enchant
+(pub/read-partitions! ranges [1 2 7] directory-for
+  (fn [_ plan] ((:follow! (worker-for (:stream plan))))))
+#+end_src
+
+The result contains =:totals= for exactly the requested keys and
+=:pins= by range start. After collecting all replies the coordinator
+checks every chosen head again. A changed head raises =:route-changed=.
+Catch up on =:not-caught-up=. A missing majority fails the read.
+Use a bounded retry budget under contention. A caller needing one
+range can still read it if another range is offline.
+
+Each range commits independently. A move across ranges can be partly
+visible between commits. For the [[../../examples/datom-live/partitioned-desk.ec][mock dispatch example]], the disclosure
+channel checks combined totals against the complete provider graph and
+sampled assignments. Delivery rechecks local state, grants and expiry.
+Never send private pins, checkpoint bytes or worker replies to a browser.
+
 ** Read a public count snapshot
 :PROPERTIES:
 :CUSTOM_ID: read-a-public-count-snapshot
