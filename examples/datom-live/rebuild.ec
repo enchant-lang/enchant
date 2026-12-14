@@ -7,10 +7,13 @@
 (defn open [suffix]
   (d/connect-with (disk/open (str root suffix) {:layout :paged-ranges}) a/schema))
 (def note (when (= "1" (ec.sys/env "DATOM_LARGE_PAGES"))
-            (reduce (fn [s _] (str s s)) "shift" (range 14))))
+            (reduce (fn [s _] (str s s)) "shifts " (range 14))))
 (defn add! [c i]
-  (a/accept! c p (a/prepare (d/db c) p (str i) (cond-> [["task" :hours :add 1]]
-                                        (and note (< i 4)) (conj [(str i) :note :put note])))))
+  ;; The last atomic edit replaces all five large notes together.
+  (let [ops (cond-> [["task" :hours :add 1]]
+              (and note (< i 5)) (conj [(str i) :note :put note])
+              (and note (= i 10)) (into (map (fn [k] [(str k) :note :put "done"])) (range 5)))]
+    (a/accept! c p (a/prepare (d/db c) p (str i) ops))))
 (defn page! [source cut]
   ;; No cursor file. A replacement process discovers its progress on open.
   (let [dst (open "-new")]
@@ -40,6 +43,10 @@
               (assert (= (a/head later p) (:through changes)))
               (assert (= changes (a/changes! src p cursor 16 1048576)))
               (assert (= 11 (:value (a/inspect db p "task" :hours))))
+              (when note
+                (doseq [k (range 5)]
+                  (assert (= "done" (:value (a/inspect db p (str k) :note)))))
+                (println "Replaced five 112 KiB notes in one edit."))
               (println "Resumed after edit 3 and recovered" (count (:batches changes)) "changes.")
               (println "State history rows before and after"
                        (d/count-datoms (d/history later) :aevt :sync/state)

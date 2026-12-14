@@ -232,14 +232,19 @@
 ;; A private replacement may be built across many restarts. A page folds
 ;; only its touched cells, retaining the signed changes of every slot.
 (defn- load-cell [db p [s k] loaded-bytes]
-  (let [r (current/lookup-fields db [:sync/cell (a/digest [(:version p) s k])]
-                                 [:sync/state :sync/value])
+  ;; The intact private copy already encodes each visible value in its
+  ;; tags. Only a register can become invisible and need a retraction.
+  (let [r (current/lookup-fields db [:sync/cell (a/digest [(:version p) s k])] [:sync/state])
         st (:sync/state r)
+        policy (get (:policies p) k)
         total (if r (+ loaded-bytes (ec.data.bytes/size (ec.data.bytes/term-encode r))) loaded-bytes)]
     (a/check (<= total 1048576) :copy-limit)
-    [r total (if (and st (= :set (get (:policies p) k)))
-         (reduce (fn [m [v ids]] (reduce (fn [m id] (assoc m id v)) m ids)) {} st)
-         st)]))
+    [(when (= :register policy)
+       (when-let [v (visible policy st)] {:db/id (:db/id r) :sync/value v}))
+     total
+     (if (and st (= :set policy))
+       (reduce (fn [m [v ids]] (reduce (fn [m id] (assoc m id v)) m ids)) {} st)
+       st)]))
 
 (defn- page-tx [p through out cells original]
   (let [tip {:sync/scope (:scope p) :sync/version (:version p)
