@@ -56,8 +56,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [resuming a browser checkpoint on Vulkan](journal/61-browser-round-trip.ec.org),
 [packing retained edit envelopes](journal/62-packed-edits.ec.org),
 [joining offline assignments to provider availability](journal/63-offline-dispatch.ec.org),
-[recovering dispatch across revocation](journal/64-dispatch-recovery.ec.org) and
-[serving dispatch reads during worker replacement](journal/65-rolling-dispatch.ec.org).
+[recovering dispatch across revocation](journal/64-dispatch-recovery.ec.org),
+[serving dispatch reads during worker replacement](journal/65-rolling-dispatch.ec.org) and
+[coordinating gateway ownership](journal/66-gateway-ownership.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

@@ -1,0 +1,72 @@
+#+title: Who can release counts after the gateway disappears?
+#+date: 2026-12-14
+
+* A shared fence around independent grant ledgers
+
+[[file:65-rolling-dispatch.ec.org][Worker replacement]] kept the disclosure gateway alive. Here East and
+West have separate task replicas, query stores, provider ledgers and
+voters. A third voter witnesses ownership changes. Each office consults
+its own voter and the witness through [[file:../../../packages/datom/src/datom/replica/ballot.ec][the existing ballot protocol]].
+
+[[file:../../../src/ec/io/api/gateway.ec][ec.io.api.gateway]] adds a condition to the local grant checks. A trusted
+coordinator dedicates a stream to one principal, reviewed policy and
+task scope. A decision records the owner, policy identity, scope,
+revision and up to 32 required edit IDs. It carries prior requirements
+forward. Changing owners requires the proposed owner's durable source
+to contain each edit. The owner resolver samples a majority and checks
+that source on each invocation. The channel token includes the decision
+revision, so returning to East cannot restore an earlier ticket.
+
+Callers must supply every required dependency. The floor covers those
+edits, including across different commit orders. It is not an automatic
+frontier for all concurrent writes. The authority relies on trusted
+coordinators and enrolled non-rollback voter stores. The local sample
+must use the same source. Only an authorized controller may request
+a move or withdrawal. The fixture uses synthetic owner approvals.
+
+Close the shared gate before acknowledging a global withdrawal. If
+the reply disappears, recover the majority decision. This stream is
+then closed permanently. Local provider revocation is separate. A
+provider change seen at only one office is not a global withdrawal.
+
+* Reproduction
+
+#+begin_src sh
+ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
+#+end_src
+
+Use Python 3 on Unix. West assigns mail offline. Its first attempt to
+take over fails because the two East assignments are absent. It imports
+the repair page into its independently ordered history and warms the
+approved People and Calendar reads. East serves until its last response
+and queues another result. The planned run switches ownership, delivers
+the West snapshot, then requires East to clear the old ticket. The
+second run kills East before the majority decision.
+
+West then edits another task, withdraws the stream with an answer
+pending and revokes its local calendar approval. After West exits,
+a fresh East process finds a locally allowed calendar and recovers
+the closed decision from the other voter pair. Opening the old channel
+fails without a provider call.
+
+* Results
+
+| Run | Last East to first West snapshot | Wall time |
+|-----+----------------------------------+-----------|
+| Planned | 621 ms | 7.77 s |
+| Kill before promotion | 863 ms | 8.26 s |
+
+These are same-host elapsed gaps between successful snapshots under
+half a CPU, no swap and a 380 MiB group cap. The supervisor waits for a
+warm replacement. It does not issue requests during the switch or
+measure failure detection. Clients must move to the new authenticated
+stream and reject delayed frames from the old one. The checks cannot
+recall bytes sent before withdrawal. No quorum means no release.
+
+Seven focused API and Datom files passed in 22.60 s. The bounded model
+enumerates 24 combinations of owner, quorum, local coverage and scope.
+Durable tests rotate all three voter pairs, including a return to East,
+a missing edit at equal height and attempts to reuse a closed stream.
+The offline, two-crash and rolling dispatch examples passed after moving
+their common fixture to [[file:../../../examples/datom-live/desk.ec][desk.ec]]. Five Enchant files passed lint.
