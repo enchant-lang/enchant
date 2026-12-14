@@ -9,7 +9,8 @@
 ;;     TUI, and Web WebSockets) to repaint on the spot.
 ;;   - Supports pure time-travel undo/redo snapshots over `:state`.
 (ns ^:native ui.render.session
-  (:require [clojure.string :as str] [ui.render.engine.region :as region]))
+  (:require [clojure.string :as str] [ui.render.engine.region :as region]
+            [ui.render.appearance :as appearance]))
 
 (defonce SESSIONS (atom {}))
 (defonce ACTIVE (atom nil))
@@ -22,7 +23,7 @@
       :init (fn [] ...)
       :view (fn [state] hiccup)
       :on-event (fn [state ev] state)
-      :theme :loom}"
+      :theme :loom :color-mode :system}"
   [app-spec]
   (let [id         (or (:id app-spec) :default)
         st-atom    (or (:state-atom app-spec)
@@ -52,6 +53,8 @@
                     :atomic-events (:atomic-events app-spec)
                     :on-event ev-atom
                     :theme theme-atom
+                    :color-mode (or (:color-mode app-spec) :system)
+                    :appearance (atom nil)
                     :ui ui-atom
                     :rev rev-atom
                     :history hist-atom
@@ -204,9 +207,13 @@
          h  @(:history session)
          ui @(:ui session)
          vfn @(:view session)
+         target (or target-override (:target ui))
          enriched (assoc st
                          :theme @(:theme session)
-                         :ui/target (or target-override (:target ui))
+                         :ui/target target
+                         :ui/color-mode (if (contains? #{:gui :tui} target)
+                                          (appearance/native-mode session)
+                                          (appearance/preference session))
                          :history/cursor (:cursor h)
                          :history/count (count (:stack h)))]
      (let [tree (vfn enriched)]

@@ -49,10 +49,13 @@
   (let [mode (:mode sys)
         vars (into {} (paint/vars sys mode))
         color (fn [prefix k] (rgb (get vars (str prefix (name k)))))
-        roles (fn [prefix ks] (into {} (map (fn [k] [k (color prefix k)]) ks)))
-        surfaces (roles "--s-" (keys (:surfaces (paint/ground sys mode))))
-        inks (roles "--i-" [:text :text-2 :text-3 :accent])
-        lines (roles "--l-" [:subtle :normal :strong :accent])
+        roles (fn [prefix]
+                (into {} (keep (fn [[k v]]
+                                 (when (str/starts-with? k prefix)
+                                   [(keyword (subs k (count prefix))) (rgb v)]))) vars))
+        surfaces (roles "--s-")
+        inks (roles "--i-")
+        lines (roles "--l-")
         paints (into {} (for [t paint/tones]
                           [t (into {} (for [w paint/weights]
                                         (let [k (str "--p-" (name t) "-" (name w) "-")]
@@ -60,11 +63,11 @@
                                               :hover (color k :bg-h) :pressed (color k :bg-p)}])))]))
         radii (into {} (for [[k px] (:radius sys)]
                          [k (parse-long (str/replace px "px" ""))]))]
-    {:id (:id sys) :mode mode :name (:name sys)
-     :surfaces (assoc surfaces :card (:surface surfaces) :subtle (:inset surfaces))
-     :inks (merge inks {:muted (:text-3 inks)}
-                  (into {} (for [t paint/tones] [t (get-in paints [t :plain :fg])])))
-     :lines (assoc lines :focus (:accent lines))
+    {:id (:id sys) :system sys :mode mode :name (:name sys)
+     :surfaces (merge {:card (:surface surfaces) :subtle (:inset surfaces)} surfaces)
+     :inks (merge {:muted (:text-3 inks)}
+                  (into {} (map (fn [t] [t (get-in paints [t :plain :fg])])) paint/tones) inks)
+     :lines (merge {:focus (:accent lines)} lines)
      :radius (assoc radii :editorial (:surface radii) :round (:pill radii))
      :paints paints
      :bold-types (set (for [[role [weight]] (:type sys) :when (bold-weight? weight)] role))
@@ -75,13 +78,16 @@
 
 ;; A palette is independent of a frame. Reloading this namespace clears it.
 (def palettes (atom {}))
-(defn get-theme [id]
-  (let [sys (systems/by-id id) k [sys parts/editor-roles]]
-    (or (get @palettes k)
-        (let [base (native-theme sys)
-              editor (into {} (for [[mark path] parts/editor-roles] [mark (get-in base path)]))
-              theme (assoc base :editor editor)]
-          (swap! palettes assoc k theme) theme))))
+(defn get-theme
+  ([id] (get-theme id nil))
+  ([id mode]
+   (let [sys (cond-> (systems/by-id id) (contains? #{:dark :light} mode) (assoc :mode mode))
+         k [sys parts/editor-roles]]
+     (or (get @palettes k)
+         (let [base (native-theme sys)
+               editor (into {} (map (fn [[mark path]] [mark (get-in base path)])) parts/editor-roles)
+               theme (assoc base :editor editor)]
+           (swap! palettes assoc k theme) theme)))))
 
 ;; ── Code: syntax roles and selection fills, from the Loom tokens ──────────
 
@@ -219,11 +225,13 @@
      :bold? (contains? (:bold-types theme) ty) :dim? (boolean (:fade ir)) :type ty}))
 
 (def sheet-cache (atom nil))
-(defn theme->web-css [theme-id]
-  (let [sys (systems/by-id theme-id)
-        key [sys (look/revision)]
-        cached @sheet-cache]
-    (if (= key (:key cached)) (:css cached)
-      (let [css (look/sheet sys (:skin sys))]
-        (reset! sheet-cache {:key key :css css})
-        css))))
+(defn theme->web-css
+  ([theme-id] (theme->web-css theme-id :system))
+  ([theme-id preference]
+   (let [sys (systems/by-id theme-id)
+         key [sys preference (look/revision)]
+         cached @sheet-cache]
+     (if (= key (:key cached)) (:css cached)
+       (let [css (look/sheet sys (:skin sys) preference)]
+         (reset! sheet-cache {:key key :css css})
+         css)))))

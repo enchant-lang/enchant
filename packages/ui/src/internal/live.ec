@@ -305,7 +305,7 @@
                    (if (= k (:key @cache)) (:tag @cache)
                      (let [tag (sheet-tag systems)] (reset! cache {:key k :tag tag}) tag))))
          sys (first systems)
-         mode (name (get sys :mode :dark))
+         mode (case (:color-mode opts) :light "light" :dark "dark" "system")
          theme (name (get sys :id :loom))
          head-extra (:head opts)
          client-ns (get-in opts [:client :ns])
