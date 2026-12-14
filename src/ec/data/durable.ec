@@ -813,9 +813,16 @@
              :max-bytes max-bytes :strict-bytes? true})))
 
 (defn sync!
-  "Fsync the WAL."
+  "Fsync the WAL. After an IO error the last commit is uncertain.
+   Close and recover before serving reads or accepting more writes."
   [h]
-  (ec.runtime.process/with-lock (:lock h) (fn [] (ec.io.fd/sync (:wal (live! h)))))
+  (ec.runtime.process/with-lock (:lock h)
+    (fn []
+      (let [st (live! h)]
+        (try (ec.io.fd/sync (:wal st))
+             (catch e
+               (swap! (:state h) assoc :failed? true)
+               (throw e))))))
   :ok)
 
 (defn checkpoint!

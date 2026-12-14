@@ -7,6 +7,22 @@
     "seed" (do (d/commit! h [[:put "kept" "stable"] [:put "gone" "before"]])
                (when-not (= "yes" (ec.sys/env "WAL_ONLY")) (d/checkpoint! h))
                (d/commit! h [[:delete "gone"] [:put "added" "after"]]))
+    "sync-error"
+    (do
+      (d/put! h "committed" "yes" true)
+      (d/commit! h [[:put "a" "first"] [:put "b" "second"]] false)
+      ;; The second fdatasync reports EIO. A successful later sync on the
+      ;; same descriptor would not prove the failed write made it to disk.
+      (assert (try (d/sync! h) false (catch e true)))
+      (doseq [attempt [#(d/sync! h) #(d/get h "a") #(d/put! h "later" "no" true)
+                       #(d/checkpoint! h)]]
+        (assert (try (attempt) false (catch e (= :reopen-required (:reason (ex-data e))))))))
+    "sync-reopen"
+    (do
+      (assert (= "yes" (d/get h "committed")))
+      (assert (contains? #{[nil nil] ["first" "second"]} [(d/get h "a") (d/get h "b")]))
+      (assert (nil? (d/get h "later")))
+      (d/put! h "recovered" "yes" true))
     "vacuum" (d/compact-ranges! h)
     "compact" (d/checkpoint! h)
     "verify" (do

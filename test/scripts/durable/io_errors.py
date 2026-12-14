@@ -6,6 +6,17 @@ from pathlib import Path
 from itertools import product
 
 command = ["./bin/ec", "run", "test/scripts/durable/fixture.ec"]
+for layout in ("legacy", "ranges", "paged-ranges"):
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, STORE_DIR=tmp, LAYOUT=layout)
+        trace = Path(tmp) / "sync-trace"
+        subprocess.run(["strace", "-qq", "-o", str(trace), "-e", "trace=fdatasync",
+                        "-e", "inject=fdatasync:error=EIO:when=2", *command],
+                       env=dict(env, PHASE="sync-error"), check=True, timeout=30)
+        assert "INJECTED" in trace.read_text()
+        subprocess.run(command, env=dict(env, PHASE="sync-reopen"), check=True, timeout=30)
+        print(layout, "failed sync fenced and reopened")
+
 cases = [("pwrite64", "ENOSPC", 1), ("rename", "ENOSPC", 1),
          *(("fsync", "EIO", i) for i in range(3, 7)),
          ("ftruncate", "EIO", 2), ("fdatasync", "EIO", 1)]

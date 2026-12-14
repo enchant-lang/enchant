@@ -6,6 +6,17 @@ Choose `:ranges` (ECR1) for a flat directory with 48 bytes per data page.
 Choose `:paged-ranges` (ECR2) to checkpoint small changes in a large store.
 Each point read traverses a tree. Each checkpoint reuses unchanged branches.
 
+## If WAL sync fails
+
+Treat the commit as uncertain. Route reads and writes to another enrolled
+replica that covers the caller's confirmed edits. The failed handle rejects
+further syncs, reads, writes and checkpoints with `:reopen-required`.
+Close it to release the writer lock. Investigate the storage failure and
+verify recovery before returning the replica to service. Reconcile against
+healthy peers and retry replicated edits with their original IDs. A new
+ID could count the same contribution twice. Never infer a successful
+external API action from local recovery.
+
 ## Try ECR2 on a copy
 
 1. Stop writers and close all handles. Copy the database directory and
