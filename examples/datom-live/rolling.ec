@@ -9,14 +9,26 @@
       old (r/local x p "old" "west") live (r/local y p "live" "east")
       spare (r/local z p "spare" "north")
       lost (assoc old :write (fn [e] ((:write old) e) nil))
-      pool (atom {:epoch 1 :nodes [lost live]})
+      pool (atom {:epoch 1 :nodes [old (assoc live :domain "west")]})
       connect (fn [] (r/client out p "desk-1" (fn [] @pool) 2))
       c (connect) e (a/prepare (d/db x) p "r1" [["task" :hours :add 3]])]
   (try
     (r/stage! c e)
     (assert (= :pending (:status (r/deliver! c))))
+    (println "Two copies on one failure domain. Still pending.")
+    ;; The directory briefly advances as we are about to contact the
+    ;; second writer. A stale reply on the next lookup must fail closed.
+    (let [calls (atom 0)
+          flicker (fn [] {:epoch (if (= 3 (swap! calls inc)) 3 2) :nodes [old live]})
+          result (try (r/deliver! (assoc c :members flicker))
+                      (catch err (:kind (ex-data err))))]
+      (assert (= :membership-regression result))
+      (assert (= 3 (first (:membership (r/status (connect))))))
+      (println "Directory rolled back. Remembering epoch 3 and keeping the request."))
+    (reset! pool {:epoch 3 :nodes [lost live]})
+    (assert (= :pending (:status (r/deliver! c))))
     (println "One reply lost. Draining with pending requests" (r/drain! c))
-    (reset! pool {:epoch 2 :nodes [old live]})
+    (reset! pool {:epoch 3 :nodes [old live]})
     (assert (= :confirmed (:status (r/deliver! (connect)))))
     ;; The original write landed before its reply was lost. A reader can
     ;; still catch up once without depending on a transient notification.
@@ -24,7 +36,7 @@
       (println "Recovered change" (get-in page [:batches 0 :delta]))
       (assert (= [[1 ["task" :hours] 3]] (get-in page [:batches 0 :delta])))
       (assert (empty? (:batches (a/changes! x p (:through page) 4 4096)))))
-    (reset! pool {:epoch 3 :nodes [spare live]})
+    (reset! pool {:epoch 4 :nodes [spare live]})
     (let [result (r/read! c [])]
       (println "While spare catches up, reading from" (:node result))
       (assert (= "live" (:node result))))

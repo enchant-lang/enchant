@@ -111,21 +111,33 @@
 (defn- identity-of [m]
   [(:epoch m) (mapv (fn [node] [(:id node) (:domain node)]) (sort-by :id (:nodes m)))])
 
-(defn- observe!
+(defn- pin!
   "Pin the highest authenticated configuration even on a failed request.
    A callback change that replaces an identity must also advance its epoch."
-  [{:keys [outbox session members]}]
-  (let [m (membership members) pin (identity-of m)]
+  [{:keys [outbox session]} m pin]
+  (let [epoch (:epoch m)]
     (serial! outbox
       (fn [db]
         (let [s (state db session) old (:membership s)]
           (when (not= old pin)
-            (a/check (or (nil? old) (> (:epoch m) (first old))) :membership-regression)
+            (a/check (or (nil? old) (> epoch (first old))) :membership-regression)
             (d/transact! outbox [(save session (assoc s :membership pin))]))
-          (assoc m :pin pin :floor (:floor s)))))))
+          (assoc m :pin pin :floor (:floor s) :outbox-basis (d/basis-t (d/db outbox))))))))
 
-(defn- current? [client m]
-  (= (:pin m) (identity-of (membership (:members client)))))
+(defn- observe! [client]
+  (let [m (membership (:members client))]
+    (pin! client m (identity-of m))))
+
+(defn- current? [{:keys [outbox session members] :as client} before]
+  ;; Never resample a change before recording it. A transient newer
+  ;; directory can disappear on the very next call. Keep directory and
+  ;; storage errors outside the catch for a failed remote callback.
+  (let [m (membership members) pin (identity-of m)]
+    (if (= pin (:pin before))
+      (let [db (d/db outbox)]
+        (or (= (:outbox-basis before) (d/basis-t db))
+            (= pin (:membership (state db session)))))
+      (do (pin! client m pin) false))))
 
 (defn deliver!
   "One durable intent per turn. Retry identical bytes on timeout, stale
@@ -144,12 +156,15 @@
             _ (when causal?
                 (a/check (= (:floor before) (if-let [parent (:after e)] [parent] [])) :invalid-chain))
             domains (reduce (fn [seen node]
-                              (try
-                                (if (and (current? client before) (= (:id e) ((:write node) e)))
-                                  (conj seen (:domain node)) seen)
-                                (catch _ seen))) #{} (:nodes before))
-            after (observe! client)]
-        (if (and (= (:pin before) (:pin after)) (>= (count domains) copies))
+                              (if (current? client before)
+                                (try
+                                  (if (= (:id e) ((:write node) e))
+                                    (conj seen (:domain node)) seen)
+                                  (catch _ seen))
+                                (reduced #{}))) #{} (:nodes before))
+            after (observe! client)
+            valid-domains (if (= (:pin before) (:pin after)) domains #{})]
+        (if (>= (count valid-domains) copies)
           (serial! outbox
             (fn [db]
               (let [s (state db session)]
@@ -159,8 +174,8 @@
                 (d/transact! outbox
                   [(save session (assoc s :pending (vec (rest (:pending s)))
                                           :floor (if causal? [(:id e)] (conj (:floor s) (:id e)))))])
-                {:status :confirmed :id (:id e) :domains domains :epoch (:epoch before)})))
-          {:status :pending :id (:id e) :domains domains}))
+                {:status :confirmed :id (:id e) :domains valid-domains :epoch (:epoch before)})))
+          {:status :pending :id (:id e) :domains valid-domains}))
       {:status :idle})))
 
 (defn- select! [client extra project]
@@ -168,8 +183,8 @@
   (let [before (observe! client)
         floor (vec (distinct (into (:floor before) extra)))
         answer (some (fn [node]
-                       (try
-                         (when (current? client before)
+                       (if (current? client before)
+                         (try
                            (when-let [db ((:read node) floor)]
                              (if project
                                (let [view (project (:id node))]
@@ -179,10 +194,11 @@
                                  (a/head db (:plan client))
                                  (when (every? #(= (get-in client [:plan :version])
                                                    (:version (a/event db %))) floor)
-                                   {:node (:id node) :db db :floor floor})))))
-                         (catch _ nil))) (:nodes before))
+                                   {:node (:id node) :db db :floor floor}))))
+                           (catch _ nil))
+                         :changed)) (:nodes before))
         after (observe! client)]
-    (a/check (and answer (= (:pin before) (:pin after))
+    (a/check (and (map? answer) (= (:pin before) (:pin after))
                   (= (:floor before) (:floor after))) :unavailable)
     answer))
 
