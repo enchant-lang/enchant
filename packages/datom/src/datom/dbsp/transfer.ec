@@ -62,8 +62,13 @@
   [source plan listener]
   (serve-frame! listener (:id plan)
     (fn [after n]
-      (let [page (sub/page! source plan after n)]
-        [page (count (:rows page))]))))
+      (try
+        (let [page (sub/page! source plan after n)]
+          [page (count (:rows page))])
+        (catch e
+          (if (= :resnapshot-required (:kind (ex-data e)))
+            [{:subscription (:id plan) :after after :error :resnapshot-required} 0]
+            (throw e)))))))
 
 (defn- fetch! [socket-path stream after limit]
   (let [q (request stream after limit)
@@ -93,6 +98,8 @@
   (let [stream (:stream plan)
         after (log/position (log/committed-db! mirror stream 0) stream)
         page (fetch! socket-path (:id plan) after limit)]
+    (require! (not= page {:subscription (:id plan) :after after :error :resnapshot-required})
+              :resnapshot-required)
     (require! (and (= after (:after page)) (vector? (:rows page))
                    (<= (count (:rows page)) limit)) :invalid-frame)
     (sub/accept-page! mirror token plan page)))
@@ -114,19 +121,53 @@
         (require! (and (zero? after) (= 1 limit)) :invalid-request)
         [{:stream stream :cursor (sub/mirror-cursor! mirror token plan)} 1]))))
 
+(defn- poll! [plan owner epoch socket-path]
+  (let [stream (ack-stream plan owner epoch)
+        reply (fetch! socket-path stream 0 1)]
+    (require! (and (map? reply) (= #{:stream :cursor} (set (keys reply)))
+                   (= stream (:stream reply))) :invalid-frame)
+    (:cursor reply)))
+
 (defn confirmed-changes!
   "Poll a pinned mirror once for 1 to 64 private changes covered
    by its reply. The host chooses the endpoint, owner and epoch. Do
    not expose those arguments to callers or fall back on local reads."
   [out plan after owner epoch socket-path limit]
   (require! (and (int? limit) (<= 1 limit 64)) :invalid-request)
-  (let [stream (ack-stream plan owner epoch)
-        reply (fetch! socket-path stream 0 1)]
-    (require! (and (map? reply) (= #{:stream :cursor} (set (keys reply)))
-                   (= stream (:stream reply))) :invalid-frame)
-    (sub/confirmed-changes! out plan after (:cursor reply) limit)))
+  (sub/confirmed-changes! out plan after (poll! plan owner epoch socket-path) limit))
+
+(defn confirmed-replacement!
+  "Explicit state reset through a pinned mirror. Check the old cursor
+   when retained. Below the retained base, rely on trusted continuity
+   across stores. Never use this for event delivery."
+  [out plan after owner epoch socket-path]
+  (let [ack (poll! plan owner epoch socket-path)]
+    (require! (map? ack) :unconfirmed)
+    (try
+      (sub/confirmed-change! out plan after ack)
+      (catch e
+        (when-not (= :resnapshot-required (:kind (ex-data e))) (throw e))))
+    (sub/replacement plan ack (sub/snapshot! out plan (:position ack)))))
 
 (defn confirmed-change!
   "Poll a pinned mirror for one private change, or nil at the confirmed tip."
   [out plan after owner epoch socket-path]
   (first (confirmed-changes! out plan after owner epoch socket-path 1)))
+
+(defn snapshot-stream [plan]
+  (a/digest ["counts.snapshot.v1" (:id plan)]))
+
+(defn serve-snapshot!
+  "Serve one private snapshot over a separate authenticated stream."
+  [out plan listener]
+  (serve-frame! listener (snapshot-stream plan)
+    (fn [position limit]
+      (require! (= 1 limit) :invalid-request)
+      [(sub/snapshot! out plan position) 1])))
+
+(defn pull-snapshot!
+  "Initialize an enrolled replacement. The host must independently
+   verify the expected cursor before requesting this snapshot."
+  [out token plan expected socket-path limit]
+  (let [snapshot (fetch! socket-path (snapshot-stream plan) (:position expected) 1)]
+    (sub/seed! out token plan expected snapshot limit)))

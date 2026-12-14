@@ -1,11 +1,12 @@
 (ns datom.dbsp.subscription
   "Private selected counts over replaceable grouped workers. The host
    retains the output log and authorizes disclosure separately."
-  (:require [datom :as d] [datom.current :as current] [datom.dbsp.grouped :as g]
+  (:require [datom :as d] [datom.conn :as conn] [datom.store :as store] [datom.current :as current] [datom.dbsp.grouped :as g]
             [datom.replica.apply :as log] [datom.replica.attributes :as a]
             [datom.replica.repair :as repair]))
 
-(def schema log/schema)
+(def schema
+  (conj log/schema {:db/ident :subscription/window :db/valueType :db.type/term}))
 
 (defn plan [q stream groups]
   (a/check (and (a/label? stream) (vector? groups) (<= 1 (count groups) 256)
@@ -19,14 +20,26 @@
 (defn- check-plan [sub]
   (a/check (= sub (plan (:query sub) (:stream sub) (:groups sub))) :invalid-subscription))
 
+(defn- window [db sub]
+  (let [pin (current/lookup-fields db [:replica/stream (:stream sub)] [:subscription/window])
+        w (:subscription/window pin)]
+    (when w (a/check (= (:id sub) (:subscription w)) :wrong-subscription))
+    w))
+
 (defn- record-at [db sub i]
-  (when (pos? i)
-    (let [op (str (:stream sub) "/" i)
-          row (d/entity db [:replica/operation op])
-          entry (:replica/entry row)]
+  (if-let [row (when (pos? i) (d/entity db [:replica/operation (str (:stream sub) "/" i)]))]
+    (let [entry (:replica/entry row)]
       (a/check (and (= "counts.v1" (:command entry)) (= i (:position entry))
                     (= (:id sub) (get-in entry [:input :subscription]))) :wrong-subscription)
-      {:input (:input entry) :changes (get-in row [:replica/result :result :changes])})))
+      {:input (:input entry) :changes (get-in row [:replica/result :result :changes])})
+    (let [w (window db sub) base (get w :base 0)]
+      (a/check (>= i base) :resnapshot-required)
+      (a/check (= i base) :wrong-subscription)
+      (when (pos? base) {:input (:input w)}))))
+
+(defn- check-space [db sub end]
+  (when-let [w (window db sub)]
+    (a/check (<= (- end (:base w)) (:limit w)) :window-full)))
 
 (defn- difference [groups before after]
   (reduce (fn [m k]
@@ -78,6 +91,7 @@
     (:position
       (log/apply! out entry
         (fn [prior _ _]
+          (check-space prior sub (inc n))
           (a/check (= previous (:input (record-at prior sub n))) :diverged)
           {:tx [] :result {:changes changes}}) token))))
 
@@ -143,6 +157,7 @@
       (a/check (and (map? token) (= token (:replica/fence fence))) :writer-fenced)
       (a/check (= parent (get start :prefix (:id sub))) :diverged)
       (a/check (<= (log/position db stream) end) :source-regressed)
+      (check-space db sub end)
       (let [inputs (reduce (fn [xs row] (conj xs (check-row sub (peek xs) row))) [start] rows)]
         (doseq [j (range (count rows))]
           (let [previous (nth inputs j) next (nth inputs (inc j))
@@ -162,7 +177,7 @@
       prefix)))
 
 (defn- changes-at [db sub after end limit]
-  (let [start (if (nil? after) (:id sub) (check-cursor db sub after))
+  (let [start (check-cursor db sub (if (nil? after) {:position 0 :prefix (:id sub)} after))
         offset (get after :position 0)]
     (a/check (<= offset end) :mirror-behind)
     (loop [i offset parent start rows []]
@@ -210,3 +225,55 @@
         n (log/position db stream)]
     (a/check (and (map? token) (= token (:replica/fence pin))) :writer-fenced)
     {:position n :prefix (get (:input (record-at db sub n)) :prefix (:id sub))}))
+
+(defn snapshot!
+  "Private count snapshot at a synced local position. Authenticate
+   the expected cursor independently before restoring or disclosing."
+  [out sub position]
+  (check-plan sub)
+  (a/check (and (int? position) (pos? position)) :invalid-position)
+  (let [db (log/committed-db! out (:stream sub) position)
+        {:keys [counts through prefix parent]} (:input (record-at db sub position))]
+    {:subscription (:id sub) :position position :parent parent
+     :row [(:high through) (:prefix through) (mapv counts (:groups sub)) prefix]}))
+
+(defn- verified-input [sub expected snapshot]
+  (let [{:keys [subscription position parent row]} snapshot]
+    (a/check (and (map? snapshot) (= #{:subscription :position :parent :row} (set (keys snapshot)))
+                  (= (:id sub) subscription) (int? position) (<= 1 position 9223372036854775807)
+                  (string? parent) (re-matches #"[0-9a-f]{64}" parent)
+                  (or (> position 1) (= parent (:id sub)))) :invalid-snapshot)
+    (let [input (check-row sub {:prefix parent} row)]
+      (a/check (= expected {:position position :prefix (:prefix input)}) :diverged)
+      input)))
+
+(defn replacement [sub expected snapshot]
+  "Replace all selected totals and the cursor together. This is only
+   for state consumers, never a substitute for observing every event."
+  [sub expected snapshot]
+  (check-plan sub)
+  {:cursor expected :counts (:counts (verified-input sub expected snapshot))})
+
+(defn seed!
+  "Initialize a fresh enrolled store with a limit on appended outputs.
+   Pass nil for both expected and snapshot to start at zero. Otherwise
+   use an independently authenticated cursor. Exact retries are safe."
+  [out token sub expected snapshot limit]
+  (check-plan sub)
+  (a/check (and (int? limit) (<= 1 limit 100000000)) :invalid-limit)
+  (a/check (store/durable? (:store out)) :durability-unavailable)
+  (let [stream (:stream sub)
+        input (when-not (and (nil? expected) (nil? snapshot)) (verified-input sub expected snapshot))
+        n (get expected :position 0)
+        w {:subscription (:id sub) :base n :input input :limit limit}]
+    (conn/serialized! out
+      (fn []
+        (let [db (d/db out)
+              pin (current/lookup-fields db [:replica/stream stream] [:replica/fence :subscription/window])]
+          (a/check (and (map? token) (= token (:replica/fence pin))) :writer-fenced)
+          (when-not (= w (:subscription/window pin))
+            (a/check (and (nil? (:subscription/window pin)) (zero? (log/position db stream))) :not-empty)
+            (d/transact! out [{:db/id -900000001 :replica/stream stream
+                               :replica/position n :subscription/window w}]))
+          (store/sync! (:store out))
+          {:position n :prefix (get input :prefix (:id sub))})))))
