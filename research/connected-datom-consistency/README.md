@@ -77,8 +77,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [recovering a query across a VM power cut](journal/82-office-recovery.ec.org),
 [measuring CPU and Vulkan placement](journal/83-placement.ec.org),
 [editing during repair](journal/84-sustained.ec.org),
-[sizing pulls from a durable peer cursor](journal/85-repair-budget.ec.org) and
-[copying unchanged rows together at checkpoint](journal/86-page-spans.ec.org).
+[sizing pulls from a durable peer cursor](journal/85-repair-budget.ec.org),
+[copying unchanged rows together at checkpoint](journal/86-page-spans.ec.org) and
+[sharing page reads within a transaction](journal/87-point-reads.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

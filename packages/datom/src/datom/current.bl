@@ -29,8 +29,8 @@
     (mapv (fn [d] (get d 2))
       (sort-by (fn [d] (get d 3)) (filterv (fn [d] (get d 4)) (vals latest))))))
 
-(defn- read-pair [store e a m]
-  (let [p (when m (derived/get-record store [:datom.current/pair e a]))]
+(defn- read-pair [store e a m read]
+  (let [p (when m (read store [:datom.current/pair e a]))]
     (if (and p (= (:epoch m) (:epoch p)))
       (:values p)
       (from-history (index/scan store :eavt e a)))))
@@ -39,22 +39,25 @@
   "Current values for a writer, with lazy adoption of pre-projection stores.
    Never used by historical/snapshot readers. An empty projection is a hit."
   [store e a]
-  (read-pair store e a (cr/marker store a)))
+  (read-pair store e a (cr/marker store a) derived/get-record))
 
 (defn transaction-reader
   "Single writer turn only. Read each pair at its pre-commit basis once.
    Pending edits are applied by callers and never enter these caches."
-  [store]
-  (let [marks (derived/get-record store [:datom.attr-basis])
-        markers (volatile! {}) pairs (volatile! {})]
-    (fn [e a]
-      (let [k [e a]]
-        (or (get @pairs k)
-            (let [m (if (contains? @markers a) (get @markers a)
-                      (get (vswap! markers assoc a (cr/marker store a marks)) a))
-                  vs (read-pair store e a m)]
-              (vswap! pairs assoc k vs)
-              vs))))))
+  ([store] (transaction-reader store nil))
+  ([store ops]
+   (let [read (cr/record-reader store (when (<= 2 (count ops) 31)
+                                        (mapv (fn [op] [(nth op 1) (nth op 2)]) ops)))
+         marks (read store [:datom.attr-basis])
+         markers (volatile! {}) pairs (volatile! {})]
+     (fn [e a]
+       (let [k [e a]]
+         (or (get @pairs k)
+             (let [m (if (contains? @markers a) (get @markers a)
+                       (get (vswap! markers assoc a (cr/marker store a marks read)) a))
+                   vs (read-pair store e a m read)]
+               (vswap! pairs assoc k vs)
+               vs)))))))
 
 (defn- pair-reader [store fresh?]
   (if fresh? (fn [_ _] []) (fn [e a] (values store e a))))
@@ -128,11 +131,14 @@
             (not= :current (:filter-mode db)))
     (throw (ex-info "Expected a unique lookup ref on a current view" {:kind :invalid-lookup})))
   (when-let [e (db/resolve-eid db ref)]
-    (let [tracked? (marks/tracking?)]
+    (let [tracked? (marks/tracking?)
+          read (when-not tracked?
+                 (cr/record-reader (:store db) (when (and (vector? attrs) (<= 2 (count attrs) 31))
+                                                (mapv (fn [a] [e a]) attrs))))]
       (reduce (fn [m a]
                 (when (schema/many? (db/schema-of db) a)
                   (throw (ex-info "Expected a single-valued attribute" {:kind :many-valued})))
-                (let [p (when-not tracked? (projected-values db e a))
+                (let [p (when-not tracked? (cr/projected-values db e a read))
                       v (if p (first (:values p)) (db/attr-value db e a))]
                   (if (nil? v) m (assoc m a v))))
               {:db/id e} attrs))))

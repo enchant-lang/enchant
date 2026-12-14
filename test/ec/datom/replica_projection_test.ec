@@ -27,6 +27,10 @@
           ;; view still reads the old status even when the projection moved.
           (with-redefs [db/attr-value (fn [& _] (throw (ex-info "history scan" {})))]
             (assert (= now (read-fields db))))
+          (with-redefs [store/-get-many (fn [_ _] nil)]
+            (assert (= now (read-fields db))))
+          (with-redefs [store/-get-many (fn [_ _] [])]
+            (assert (= :incomplete-batch (failed #(read-fields db)))))
           (assert (= initial (read-fields (:db-after first-write))))
           (assert (= initial (read-fields (d/as-of db (:tx first-write)))))
           (assert (= :invalid-lookup (failed #(read-fields (d/history db)))))

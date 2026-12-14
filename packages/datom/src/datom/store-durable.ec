@@ -100,6 +100,12 @@
       (throw (ex-info "Counter changed before commit" {:kind :counter-changed})))
     store))
 
+(extend-protocol datom.store/PointBatch
+  DurableDatomStore
+  (-get-many [store ks]
+    (when-let [slots (ec.data.durable/get-many (:handle store) ks)]
+      (mapv decode-value slots))))
+
 (extend-protocol datom.store/CounterBatch
   DurableDatomStore
   (-commit-with-counter [store ops key expected next-value]

@@ -20,9 +20,9 @@
       history (fn [e a] (current/from-history (index/scan s :eavt e a)))
       counter (atom {}) read-pair current/read-pair]
   (try
-    (with-redefs [current/read-pair (fn [store e a marker]
+    (with-redefs [current/read-pair (fn [store e a marker read]
                                      (swap! counter update [e a] (fn [n] (inc (or n 0))))
-                                     (read-pair store e a marker))]
+                                     (read-pair store e a marker read))]
       (d/transact! c [[:db/add 9001 :example/x 1] [:db/add 9001 :example/x 2]
                       [:db/add 9001 :example/y 1] [:db/add 9001 :example/y 2]]))
     (assert (= 1 (get @counter [9001 :example/x]) (get @counter [9001 :example/y])))

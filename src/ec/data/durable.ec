@@ -720,6 +720,40 @@
   ([h k] (lookup h k nil))
   ([h k default] (lookup h k default)))
 
+(defn- batch-point [st page k]
+  (let [dv (tree-get (:delta st) k) snap (:snap st)]
+    (cond
+      (= dv TOMB) nil
+      (some? dv) dv
+      (not (:generation snap)) (snap-get snap k)
+      :else
+      (let [prior @page
+            rows (if (and (seq prior) (<= (cmp (ffirst prior) k) 0)
+                          (<= (cmp k (first (peek prior))) 0))
+                   prior
+                   (let [view (lookup-view snap)
+                         n (block-count-below view k true)]
+                     (when (pos? n)
+                       (vreset! page (ranges/rows view (dec n))))))
+            i (row-index rows k false)]
+        (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i)))))
+          (ranges/value (nth rows i)))))))
+
+(defn get-many
+  "Read up to 64 keys from one captured state in order. Missing keys
+   produce nil slots. Decline the entire batch with nil above 1 MiB
+   of value bytes. Only reuse a verified page within this call."
+  [h ks]
+  (when-not (and (vector? ks) (<= (count ks) 64))
+    (throw (ex-info "Expected at most 64 point keys" {:reason :invalid-batch})))
+  (let [st (live! h) page (volatile! nil)]
+    (loop [i 0 left 1048576 out []]
+      (if (= i (count ks)) out
+        (let [v (batch-point st page (nth ks i))
+              remaining (if (nil? v) left (- left (size v)))]
+          (when (<= 0 remaining)
+            (recur (inc i) remaining (conj out (when-not (nil? v) (out-bytes v))))))))))
+
 (defn put!
   "Write `v` at `k`; with `sync?`, fsync the WAL before returning."
   ([h k v] (put! h k v false))

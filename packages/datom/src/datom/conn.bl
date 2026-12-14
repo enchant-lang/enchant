@@ -2537,8 +2537,9 @@
                             ; before any datom exists: what gets realized
                             ; and indexed is the descriptor alone.
                             (stage-files! blobs schema expanded))
-            before (datom.current/transaction-reader store)
-            datoms (datom.tx/realize-with-reader before schema tx (conj with-self instant))]
+            ops-with-time (conj with-self instant)
+            before (datom.current/transaction-reader store ops-with-time)
+            datoms (datom.tx/realize-with-reader before schema tx ops-with-time)]
         (datom.tx/check-identity-owners! store schema datoms)
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)

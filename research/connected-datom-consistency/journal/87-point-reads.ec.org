@@ -1,0 +1,113 @@
+#+title: Read current field records from one captured storage state
+#+date: 2026-12-14
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/point-reads.ec
+ec run examples/datom-live/sustained.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-live
+#+end_src
+
+The small example uses the same calendar updates as [[file:85-repair-budget.ec.org][the sustained
+test]]. Each run starts with six edits and an explicit checkpoint.
+Count calls to ranges/rows during the seventh preparation, durable
+acceptance and exact retry. Disable the optional batch on the first
+run. The two trials must agree on the edit ID. A pinned view still
+shows Ada free after the live status changes to busy. On native
+4p2a89ks with checkout libraries the example counted 157 page accesses
+for scalar reads and 89 for batches. These are calls to read and
+check a data page. The OS may have served all bytes from memory.
+
+* Where the work went
+
+On f5c960248 a small native REPL probe committed 24 edits, each
+setting two calendar values to the decimal turn number. The paged
+store had a 65536-byte WAL budget. Measure a single writer on tmpfs,
+50% CPU, 10 ms quota periods and 220 MiB memory. At zero-based rank
+12 of 24 sorted observations per phase, preparation took 16776 µs,
+acceptance planning 14040 µs, the transaction 148795 µs, the following
+explicit sync 70 µs and the retry 18966 µs. The transaction may
+already perform storage synchronization. These figures do not
+estimate the price of physical disk persistence.
+
+In a separate trace, seed five edits then checkpoint. Instrument
+the next edit, including duplicate delivery. Calls to derived/get-record
+fell from 128 to 44 with eight durable batches. This counts calls,
+not logical fields. The transaction reader by itself reduced range
+page accesses from 157 to 126. Applying the same method to selected
+fields brought that down to 89. The example above provides a separate
+end-to-end check via the public accept! path.
+
+* Correctness boundary
+
+For one batch capture the store's immutable delta and snapshot once.
+For each requested key, a delta assignment wins and a tombstone
+means absent. Otherwise reuse the last checksum-verified page only
+within the closed interval from its first to last key. The directory
+already guarantees adjacent pages have disjoint ordered keys. A gap
+inside a page therefore means absent. Outside the interval, perform a
+fresh directory descent. An older page cannot hide a later assignment
+in the captured delta because the delta check happens first. Drop
+the page reference at return. No page crosses the API boundary.
+
+The optional PointBatch protocol preserves order, duplicates and nil
+slots. The native reader accepts at most 64 keys. Above 1 MiB of
+returned value bytes it declines the entire batch and the caller
+uses ordinary lookups. That limit bounds accepted payload, not peak
+memory for reading and decoding one large value. Incomplete vectors
+are errors. No partial result can shift the remaining identities.
+
+For 2 to 31 requested pairs, collect the attribute basis, at most
+31 attribute markers and at most 31 projected values. Transducers
+append the two kinds of record keys without separate mapped vectors.
+The useful speedup to test comes from shared page reads. No timing
+gain has been isolated for the transducers themselves.
+
+The writer reuses the records only during realization of one transaction
+under its existing serialization. Current view reads still check
+epoch and basis, use history on insufficient evidence and bypass the
+batch when tracking dependencies. Larger requests and adapters without
+this capability retain their scalar path. No snapshot or wire format
+changed.
+
+* Focused checks
+
+The storage test changes a second page and deletes a first-page key
+during an active batch. The batch must return the originals and the
+next batch must see both mutations. Check legacy and both range
+layouts against scalar reads, including absent and binary values,
+duplicates, exact limits, overflow and tombstones. Projection tests
+also cover decline, malformed lengths, stale views, tracking and
+missing projected records. The three local test files passed in
+2.23 s at 50.1 MB peak. Lint identified the same three existing
+loop-read warnings in conn.bl as the previous commit and no new ones.
+
+* Builder comparison
+
+The first client exited with signal 15 after the TLS cases. Running
+the same derivation again returned zxj13dmvwm0cl1isqhfymwy52y0rcpzz-datom-live.
+The completed run passed 126 tests in 67.41 s at 181.6 MB peak, 180
+orders, 1260 restarts, both TLS partition modes, I/O faults and 32768
+rows in the 1 GiB fixture. The new example ran separately on the
+capped local host.
+
+Before and after the change, comparing [[file:86-page-spans.ec.org][journal 86]] with the same
+builder workload. All values are ms. Write samples include the retry.
+
+| Pull limit | Total       | p50   | p95     | p99     | Worst   |
+|------------+-------------+-------+---------+---------+---------|
+|          3 | 34590→33738 | 78→77 | 205→200 | 293→346 | 470→416 |
+|          8 | 30813→29975 | 73→75 | 208→192 | 249→255 | 521→438 |
+|      [3 8] | 31757→31141 | 87→78 | 219→224 | 332→373 | 447→432 |
+
+Adaptive missed at most seven edits, passed the older backlog while
+both authors wrote and drained in two rounds including confirmation
+time of 536 ms. In the separate 512-commit maintenance test median
+write time rose from 8340 to 8627 µs and p99 fell from 10088 to
+9760 µs. The overall replicated times decreased by 1.9 to 2.7%
+but all three replicated p99s rose. One sequential trial per policy
+does not establish a throughput or tail improvement. The reproducible
+benefit is 68 fewer page accesses on the checkpointed edit. Separate
+writer queueing from time spent inside each transaction before doing
+more storage tuning. No Fjall or remote network comparison here.
