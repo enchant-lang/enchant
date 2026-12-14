@@ -30,6 +30,7 @@ ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/query-handoff.ec
 ec run examples/datom-live/subscription.ec
+ec run examples/datom-live/midpage.ec
 ec run examples/datom-live/mirror.ec
 # Optional 16 paired reads of the same two changes over local sockets
 DATOM_MIRROR_BENCH=1 ec run examples/datom-live/mirror.ec
@@ -71,6 +72,7 @@ ec run examples/datom-live/evidence.ec
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. See which replica can answer, then change the membership while reading. |
 | [Subscription](subscription.ec) | Switch a private calendar count between workers with different histories. Retry the handoff and see two tasks move together when the calendar changes. |
+| [Mid-page handoff](midpage.ec) | Move a query that stopped after two edits to a peer with three edits in reverse order. One repair commit proves all three positions. |
 | [Mirror](mirror.ec) | Poll a second disk for its synced cursor. Watch the publisher withhold two changes, then resume from the mirror after shutdown. |
 | [Takeover](takeover.ec) | Keep both publishers running. Reject the old publisher’s conflicting sample and recover its late appointment edit. |
 | [Bounded history](window.ec) | Fill the output log while source edits continue. Replace a disconnected reader’s totals and continue from its new cursor. |

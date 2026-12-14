@@ -73,9 +73,11 @@ consumer's cursor on a durable output stream that survives both workers.
    pass nil for `via`. For an independent order, repair from the old
    source and pass its `[name epoch]`. The receiver must have recorded
    the exact previous input cut and its grouped view must include it.
-   When planning a move, end a repair page at that cut. A single
-   transaction covering a run of duplicates can skip intermediate
-   receipts. Call `subscription/ready!` with the active token and the
+   Repair records intermediate receipts for duplicate edits in the
+   same transaction as the final cursor. See the [mid-page handoff](../../examples/datom-live/midpage.ec).
+   Older receivers may have skipped intermediate receipts. When
+   repairing with one, end the page at the intended cut.
+   Call `subscription/ready!` with the active token and the
    proposed worker before moving ownership. It takes the same arguments
    as `advance!` and returns the expected output position for `handoff!`.
    If another publication wins, repeat the check. Without the required
