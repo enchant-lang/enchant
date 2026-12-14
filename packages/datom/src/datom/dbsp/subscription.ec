@@ -141,6 +141,21 @@
                       (or (< (:high old) high) (= (:counts previous) counts))) :diverged))
       {:subscription (:id sub) :parent parent :prefix prefix :through through :counts counts})))
 
+(defn proposal!
+  "Compute one importable output against an agreed cursor. No append
+   occurs here. The worker may lose a competing proposal."
+  [out token sub cursor source view floor via]
+  (let [{:keys [position previous counts through]} (sample! out token sub source view floor via)
+        parent (get previous :prefix (:id sub))]
+    (a/check (= cursor {:position position :prefix parent}) :not-caught-up)
+    (when-not (= (:through previous) through)
+      (check-space (d/db out) sub (inc position))
+      (let [totals (mapv counts (:groups sub))
+            high (:high through) hash (:prefix through)
+            row [high hash totals (a/digest [parent high hash totals])]]
+        (check-row sub previous row)
+        {:subscription (:id sub) :after position :parent parent :rows [row]}))))
+
 (defn accept-page!
   "Import only from an authenticated publisher. Validate the complete
    page first. Each committed prefix survives interruption. The caller

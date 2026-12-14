@@ -138,6 +138,13 @@
         (round! directory (assoc prepare :op :accept :value chosen))
         chosen))))
 
+(defn chosen!
+  "Recover a single decision by revision. May finish a partial proposal.
+   An empty result is not proof that a concurrent proposal failed."
+  [directory stream i]
+  (a/check (and (positive? i) (a/label? stream)) :invalid-ballot)
+  (resolve-slot! directory stream i nil))
+
 (defn latest!
   "Read the highest observed revision. Complete a partial vote before
    exposing it. A failed proposal can still be chosen during recovery."
