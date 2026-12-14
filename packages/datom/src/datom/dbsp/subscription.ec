@@ -156,6 +156,32 @@
         (check-row sub previous row)
         {:subscription (:id sub) :after position :parent parent :rows [row]}))))
 
+(defn accept-chosen!
+  "Install consecutive authenticated one-row decisions together in a
+   fenced output cache. Resample the local cursor after any failure."
+  [out token sub after pages]
+  (check-plan sub)
+  (a/check (and (vector? pages) (<= 1 (count pages) 8)) :invalid-page)
+  (let [stream (:stream sub)
+        last-entry
+        (log/append-results! out stream token after
+          (fn [db]
+            (check-space db sub (+ after (count pages)))
+            (loop [previous (:input (record-at db sub after)) pairs []]
+              (if (= (count pairs) (count pages))
+                pairs
+                (let [page (nth pages (count pairs)) rows (:rows page)
+                      i (+ after 1 (count pairs))]
+                  (a/check (and (map? page) (= #{:subscription :after :parent :rows} (set (keys page)))
+                                (= (:id sub) (:subscription page)) (= (dec i) (:after page))
+                                (vector? rows) (= 1 (count rows))) :invalid-page)
+                  (a/check (= (:parent page) (get previous :prefix (:id sub))) :diverged)
+                  (let [input (check-row sub previous (first rows))
+                        changes (difference (:groups sub) (:counts previous) (:counts input))
+                        entry {:stream stream :position i :id (str i) :command "counts.v1" :input input}]
+                    (recur input (conj pairs [entry {:changes changes}]))))))))]
+    {:position (:position last-entry) :prefix (get-in last-entry [:input :prefix])}))
+
 (defn accept-page!
   "Import only from an authenticated publisher. Validate the complete
    page first. Each committed prefix survives interruption. The caller

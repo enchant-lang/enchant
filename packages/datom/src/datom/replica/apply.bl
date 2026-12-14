@@ -98,6 +98,42 @@
      (store/sync! substrate)
      db)))))
 
+(defn- receipt-row [tempid entry result]
+ {:db/id tempid :replica/operation (str (:stream entry) "/" (:id entry))
+  :replica/entry entry :replica/result {:position (:position entry) :result result}})
+
+(defn append-results!
+ "Install up to eight precomputed log results in one durable transaction.
+  Only for receipt-only streams with numeric IDs equal to position.
+  Call build on the fenced basis to obtain consecutive [entry result]
+  pairs. On an uncertain reply resample committed-db! before retrying."
+ [connection stream token after build]
+ (when-not (valid-fence? stream token) (refuse :writer-fenced))
+ (let [substrate (durable-store connection)]
+  (conn/serialized! connection
+   (fn []
+    (let [db (d/db connection)
+          pin (lookup db :replica/stream stream)]
+     (when-not (= token (:replica/fence pin)) (refuse :writer-fenced))
+     (when-not (= after (:replica/position pin)) (refuse :position-changed))
+     (let [pairs (conn/observing #(build db))]
+      (when-not (and (vector? pairs) (<= 1 (count pairs) 8)) (refuse :invalid-plan))
+      (let [rows (mapv (fn [j]
+                         (let [[entry result] (nth pairs j)
+                               i (+ after 1 j)]
+                          (validate! entry)
+                          (when-not (and (= stream (:stream entry)) (= i (:position entry))
+                                         (= (str i) (:id entry)) (map? result))
+                           (refuse :invalid-entry))
+                          (let [row (receipt-row (- -900000002 j) entry result)]
+                           (when (lookup db :replica/operation (:replica/operation row))
+                            (refuse :operation-conflict))
+                           row))) (range (count pairs)))
+            cursor {:db/id -900000001 :replica/stream stream :replica/position (+ after (count rows))}]
+       (d/transact! connection (conj rows cursor))
+       (store/sync! substrate)
+       (:replica/entry (peek rows)))))))))
+
 (defn apply!
  "Commit a host-approved entry in position order. plan is trusted application
   code that receives the prior DB, command name and data and returns a map with
@@ -128,10 +164,9 @@
              (when-not (= logical-position (inc (position db stream))) (refuse :out-of-order))
              (let [{:keys [tx result]} (conn/observing #(plan db command input))]
               (when-not (and (vector? tx) (map? result)) (refuse :invalid-plan))
-              (let [receipt {:position logical-position :result result}]
+              (let [row (receipt-row -900000002 entry result)]
                (d/transact! connection
-                (conj tx {:db/id -900000001 :replica/stream stream :replica/position logical-position}
-                         {:db/id -900000002 :replica/operation operation :replica/entry entry :replica/result receipt}))
-               receipt))))]
+                (conj tx {:db/id -900000001 :replica/stream stream :replica/position logical-position} row))
+               (:replica/result row)))))]
       (store/sync! substrate)
       receipt))))))

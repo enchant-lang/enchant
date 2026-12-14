@@ -1,0 +1,78 @@
+#+title: Rebuild a count cache in atomic groups
+#+date: 2026-12-14
+
+* What may share a transaction?
+
+After [[file:32-batched-history.ec.org][batching voter reads]], applying six decisions still needed six
+local commits. A normal application command can depend on the database
+produced by the previous command. A chosen count row only depends on
+the last verified count row and the stream configuration. Compute its
+signed difference from that predecessor in memory. Keep the previous
+receipt format so readers still see every intermediate answer.
+
+=publication/follow!= first reads the chosen history outside the writer
+turn. For each group of up to eight decisions it checks the directory,
+subscription and positions. =subscription/accept-chosen!= validates the
+whole group against the fenced local basis including the parent chain,
+totals, cut order and remaining window. =replica.apply/append-results!=
+checks the current owner and starting position, consecutive numeric IDs
+and absence of conflicting operations. It transacts the individual
+receipts and final position together and syncs before returning. This
+path is reserved for trusted results without application transactions.
+Ordinary commands and incremental imports from a publisher keep their
+existing APIs.
+
+Only a group is atomic. A read of 64 decisions can still stop after a
+committed prefix. After an unknown outcome call =follow!= again so
+it samples the synced cursor and requests the remaining decisions.
+Concurrent advancement invalidates the starting position. A window
+with room for two rejects a group of eight before writing anything.
+Request two if those slots should be used before rotating the cache.
+
+* Matched local comparison
+
+#+begin_src sh
+ec run examples/datom-live/publication-cost.ec
+DATOM_WINDOWED=1 ec run examples/datom-live/publication-cost.ec
+ec test test/ec/datom/publication_batch_test.ec
+#+end_src
+
+On work, serial commands at half a CPU and 220 MiB with tmpfs. Three
+runs at 520d5759f followed by three with grouped installation. Each pair
+ran full history first. The timed region selects a different majority,
+recovers its head, reads six decisions and installs them. The example
+compares all output rows with a local reference and now asserts one
+transaction on the replacement. Times are microseconds.
+
+| History | Per-row samples | Grouped samples | Median before | Median after |
+|---------+-----------------+-----------------+---------------+--------------|
+| Full | 232755 238398 238411 | 138846 131458 129950 | 238398 | 131458 |
+| Six retained | 220524 164709 167088 | 76668 82729 79215 | 167088 | 79215 |
+
+Elapsed medians fell by 45% and 53% for this small workload. All
+voters were local. No remote latency was injected. The comparison
+does not isolate media flush cost or compare with Fjall.
+
+* Failure checks
+
+Seven files passed in 21.71 s including replica apply, publication,
+publication batch, publication window, publisher, subscription mirror
+and subscription window. Lint found no issues in the five changed
+code files. The batch regression rejects a stale owner, invalid last
+row, parent mismatch, gap, excessive batch and insufficient capacity.
+Dropping the first sync reply after a ten-row request leaves exactly
+one new transaction. Reopening at eight and switching the voter pair
+recovers nine and ten. A retry adds no transaction. All signed changes
+agree, including those within the first transaction.
+
+A separate temporary process probe used the same ten decisions and a
+marker just before or just after syncing the first group. The first
+attempt used ROOT, which the checkout launcher sets itself. We cleaned
+up the synthetic stores, switched to BATCH_TEST_ROOT and checked the
+temporary path before running. SIGKILL at either marker recovered eight
+rows. Before sync either zero or eight was admissible. Both new
+processes recovered all ten through a different voter pair and checked
+the complete prefix and deltas. The existing publisher and witness
+kill example also passed in both storage modes. These are process
+crashes on tmpfs. Power loss and VM qualification remain separate.
+The build host still timed out over SSH.

@@ -94,17 +94,20 @@
         (assoc expected :target (:target result))))))
 
 (defn follow!
-  "Replay at most limit chosen rows through a sampled head. Every
-   applied row survives restart. Retry from the local cursor."
+  "Replay at most limit chosen rows through a sampled head. Each
+   group of up to eight outputs commits atomically. Retry from the local cursor."
   [directory plan out token limit]
   (let [tip (sub/mirror-cursor! out token plan)
         {:keys [head entries]} (ballot/history! directory (:stream plan) (:position tip) limit)
         target (cursor directory plan head)
-        end (reduce (fn [prior state]
-                      (let [next (cursor directory plan state)]
-                        (a/check (= (:position next) (inc (:position prior))) :directory-regressed)
-                        (sub/accept-page! out token plan (:page state))))
-                    tip entries)]
+        end (reduce (fn [prior batch]
+                      (let [pages (mapv (fn [state offset]
+                                          (let [next (cursor directory plan state)]
+                                            (a/check (= (:position next) (+ (:position prior) 1 offset))
+                                                     :directory-regressed)
+                                            (:page state))) batch (range (count batch)))]
+                        (sub/accept-chosen! out token plan (:position prior) pages)))
+                    tip (partition-all 8 entries))]
     (when (= (:position end) (:position target)) (a/check (= end target) :diverged))
     {:cursor end :pending (- (:position target) (:position end))}))
 

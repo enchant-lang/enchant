@@ -77,7 +77,7 @@ ec run examples/datom-live/evidence.ec
 | [Recover a switch](generation.ec) | Lose the retirement reply, then recover with a different pair of directory voters. One voter alone refuses the read. |
 | [Move to another host](separate-hosts.ec) | Close the source, reserve a matching copy, read its confirmed prefix, retire the source and publish the next change on the destination alone. |
 | [Recover without a handoff](publication.ec) | Stop after a majority accepts the first output. With `DATOM_CRASH=1`, Python 3 kills both the publisher and witness, restarts the witness and launches a replacement with empty storage. Add `DATOM_WINDOWED=1` for bounded history. |
-| [Publication cost](publication-cost.ec) | Compare local append and majority publication, then rebuild six identical outputs from a different voter pair. Add `DATOM_DELAY=1` to compare batched reads with a simulated older voter at 10 ms per call. |
+| [Publication cost](publication-cost.ec) | Compare local append and majority publication, then rebuild six identical outputs in one transaction from a different voter pair. Add `DATOM_DELAY=1` to compare batched reads with a simulated older voter at 10 ms per call. |
 | [Bound voter storage](publication-window.ec) | Watch a two-row window wrap, compact the voter, replace stale dashboard totals and check CPU or Vulkan replay against the next chosen output. |
 | [Switch cost](switch-cost.ec) | Measure preparation, completion and retry across six switches. Set `DATOM_QUORUM=1` to compare two votes on three local stores with a single directory. |
 | [Recovery cost](window-replay.ec) | Compare 16 synced outputs with a snapshot and two remaining changes, including encoded bytes, WAL and checkpoint size. |

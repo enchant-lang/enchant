@@ -71,11 +71,13 @@
             (assert (= n (inc i) (:position cursor)))
             (println [a b]))))
       (when (= "1" (ec.sys/env "DATOM_DELAY")) (replay-cost! group peers))
-      (let [[elapsed result] (timed #(pub/follow! replacement feed copy three 6))]
+      (let [basis (d/basis-t (d/db copy))
+            [elapsed result] (timed #(pub/follow! replacement feed copy three 6))]
+        (assert (= (inc basis) (d/basis-t (d/db copy))))
         (assert (= 0 (:pending result)))
         (assert (= 6 (get-in result [:cursor :position])))
         (assert (= (sub/page! local feed 0 6) (sub/page! out feed 0 6) (sub/page! copy feed 0 6)))
-        (println "Six outputs rebuilt through a different majority in" elapsed "microseconds.")))
+        (println "Six outputs rebuilt in one transaction through a different majority in" elapsed "microseconds.")))
     (finally
       (doseq [c (into voters [src view local out copy])] (d/close! c))
       (doseq [n (into members ["src" "view" "local" "cache" "copy"]) ext ["" ".blobs"]]
