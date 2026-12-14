@@ -2,6 +2,23 @@
 
 See [the live query tour](../../examples/datom-live/README.ec.org) for maintained queries, browser projections and CPU or GPU execution.
 
+For a busy join key, try `ec run examples/datom-live/count-product.ec`.
+The [live planner](src/query/live.ec) recognizes the following shape
+when both attributes are indexed longs and the store supports ordered pages.
+
+```clojure
+[:find (count ?job) :with ?slot
+ :where [?job :job/desk 7] [?slot :slot/desk 7]]
+```
+
+`:with` keeps each combination distinct. The `:count-product` plan
+stores two counts and reads at most 128 physical facts per page.
+Pass each trusted transaction report to `advance` for an incremental
+update. After a gap, `catch-up` checks committed attribute markers
+and pages changed or uncertain sides. This path requires retained
+history and computes counts only. Returning individual pairs needs a
+different plan. Use `verify!` only on small reference fixtures.
+
 For private replicated data, start with [the runnable examples](../../examples/datom-live/README.ec.org#follow-a-write-all-the-way-to-an-answer).
 Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
 for bounded catch-up and `datom.replica.routing` for a durable session

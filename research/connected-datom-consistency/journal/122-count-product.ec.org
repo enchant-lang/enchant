@@ -1,0 +1,167 @@
+#+title: 122. Count one busy join key with two integers
+
+* What the query needs
+A desk with L jobs and R slots has L × R possible assignments if every
+job can use every slot. Datalog needs =:with ?slot= to preserve every
+job-slot combination when the result counts jobs. Removing that clause
+can change the answer. Sharing the entity variable or adding a predicate
+can also make the two sides dependent.
+
+The [[file:../../../packages/datom/src/query/live.ec][live planner]] recognizes a single count over exactly two independent
+entity variables, each fixed to the same integer value through an
+indexed long attribute. One variable is counted and the other is in
+=:with=. Both patterns may reference the same attribute. The plan
+requires a current snapshot of stored attributes and a substrate with
+ordered paging. Other supported forms keep the existing binding plan.
+
+#+begin_src sh
+ec run examples/datom-live/count-product.ec
+ec test tests/ec/datom/count_product_test.ec tests/ec/datom/live_test.ec
+#+end_src
+
+* How to recover
+The AVET prefix fixes attribute and value. Its remaining order keeps
+versions of each entity adjacent. Scan at most 128 physical datoms
+per request with a 128 KiB byte budget. Retain the latest fact visible
+at the snapshot basis for the unfinished entity across page boundaries.
+A same-transaction retraction wins. Finalize the previous entity when
+the next entity begins and flush once at the end. A refused page or
+non-advancing continuation raises an error. The two counters and result
+are the only query-specific numeric state needed after scanning.
+
+Datom [[file:../../../packages/datom/src/tx.ec][transaction realization]] produces net changes. With an original
+trusted report from the same connection, add signed changes to each
+factor. The updated result (L + dL)(R + dR) includes the simultaneous
+term dL dR. Do not emit a row for the empty relation. Check the
+signed 64-bit product before multiplication. Keep the previous and
+new rows to compute additions and removals. A report gap requires
+catch-up. A committed [[file:../../../packages/datom/src/schema/basis.ec][attribute marker]] at or below the prior
+snapshot basis certifies reuse. An unknown or later marker requires
+a fresh paged count for that side. Changes to another value of the
+same attribute can therefore trigger extra work.
+
+The [[file:../../../tests/ec/datom/count_product_test.ec][test]] uses =dev.verify.model/forall= on three queries at each of
+five transaction boundaries. It compares incremental rows, snapshot
+reconstruction, missed reports and ordinary Datalog. It also checks
+ineligible forms, a retraction crossing a page boundary, an older
+snapshot, restart, stale reports and reader reuse. The finite cases
+give differential evidence. They do not prove every possible schema
+or transaction sequence.
+
+* Measurements
+Six trials per plan on one CPU under a 50 percent cap used the same
+durable test connection, query and report, alternating run order. This
+was a small in-memory-filesystem fixture. Planning and ingestion were
+outside the timer. The unrestricted binding plan had to build 576
+combinations and ended with 529 after removing one job and one slot.
+I selected that plan by disabling ordered-page eligibility during
+explanation only. Both plans then ran on the same substrate.
+
+| Median measurement at 35b4ebc1f | Indexed bindings | Count product |
+|---------------------------------+------------------+---------------|
+| Materialize, microseconds       |         299609.5 |       13662.5 |
+| Advance, microseconds           |         294169.5 |           304 |
+| Encoded result state, bytes     |            62637 |           173 |
+
+The encoded state includes rows and groups or factors. It excludes
+schema, connection, plan and index storage. One factor update took
+4,929 microseconds. This is a query-shape comparison. The measurement
+cannot predict production latency or compare storage engines.
+
+#+begin_src enchant
+(require '[datom :as d] '[datom.store.durable :as disk] '[datom.query.live :as l] '[datom.index :as idx] '[datom.store :as store])
+(def p (store/fresh-path ".factor"))
+(do (def c (d/connect-with (disk/open p {:layout :paged-ranges}) (into l/schema (mapv (fn [a] {:db/ident a :db/valueType :db.type/long :db/index true}) [:a :b])))) nil)
+(def q '[:find (count ?l) :with ?r :where [?l :a 7] [?r :b 7]])
+
+(defn now [] (ec.core.time/monotonic-time :microsecond))
+(:tx (d/load-facts! c (into [] (mapcat (fn [n] [[:db/add (+ n 100) :a 7] [:db/add (+ n 200) :b 7]])) (range 24))))
+(do (def r (d/transact! c [[:db/retract 100 :a 7] [:db/retract 200 :b 7]])) nil)
+(defn sample [plan]
+  (with-redefs [l/explain (fn [_ _] plan)]
+    (let [start (now)
+          v (l/materialize (:db-before r) q)
+          middle (now)
+          next (l/advance v r)
+          end (now)]
+      (assert (= #{[576]} (:rows v)))
+      (assert (= #{[529]} (:rows next)))
+      [(:strategy plan) (- middle start) (- end middle)
+       (ec.data.bytes/size (ec.data.bytes/term-encode (select-keys next [:rows :groups :factors])))])))
+(let [full (with-redefs [store/ordered-page-capable? (constantly false)] (l/explain (:db-before r) q))
+      product (l/explain (:db-before r) q)]
+  (mapv sample [full product product full full product product full full product product full]))
+(d/close! c)
+(ec.io.files/rm-rf p)
+(ec.io.files/rm-rf (str p ".blobs"))
+#+end_src
+
+* Transducer measurement
+The report path uses a filter transducer to avoid allocating a second
+collection of relevant facts. I also tested a transducer on the page
+loop. In six alternating trials of 16 folds per trial over 128 physical
+facts, the median was 20,849 microseconds with the filter transducer
+and 15,101.5 microseconds with a single reducer. Both versions used
+direct field access. The final page loop uses the single reducer.
+The difference includes accumulator handling and transducer dispatch.
+I did not isolate the effect of the report transducer.
+
+#+begin_src enchant
+(defn trial [xf?]
+  (let [facts (mapv #(vector (quot % 2) :job/desk 7 % (even? %)) (range 128))
+        step (fn [[total last-fact] fact]
+               (cond
+                 (not= (get last-fact 0) (get fact 0))
+                 [(if (get last-fact 4) (inc total) total) fact]
+                 (or (> (get fact 3) (get last-fact 3))
+                     (and (= (get fact 3) (get last-fact 3)) (not (get fact 4))))
+                 [total fact]
+                 :else [total last-fact]))
+
+        fast (fn [acc fact]
+               (let [[total prior] acc]
+               (cond (> (get fact 3) 96) acc
+                     (not= (get prior 0) (get fact 0)) [(if (get prior 4) (inc total) total) fact]
+                     (or (> (get fact 3) (get prior 3)) (and (= (get fact 3) (get prior 3)) (not (get fact 4)))) [total fact]
+                     :else acc)))
+        pred #(<=  (get % 3) 96)
+        accept (filter pred)
+        begin (ec.core.time/monotonic-time :microsecond)]
+    (dotimes [_ 16]
+      (let [v (if xf? (transduce accept (completing step) [0 nil] facts)
+                     (reduce fast [0 nil] facts))]
+        (assert (= [0 [48 :job/desk 7 96 true]] v))))
+    (- (ec.core.time/monotonic-time :microsecond) begin)))
+(mapv trial [false true true false false true true false false true true false])
+#+end_src
+
+* Scope
+This makes a fixed-key count independent of the number of pairs in
+memory. The store, transaction report and schema still consume memory.
+A missed update can require reading the entire history of a hot value.
+Calling =live/verify!= uses ordinary Datalog and may expand every pair.
+This change does not lift the separate movable worker's 256-value bag
+limit, change its replication protocol, or support enumeration of an
+unbounded result. The checkpoint belongs to the original source.
+
+* Installed runtime
+The remote builder qualified =35b4ebc1f=. The checkout passed 204
+suites in 53.79 s with 182.94 MB reported VM high water. Five ECVM
+suites passed in 0.51 s and 14 installed API suites in 11.84 s.
+All 40 namespace imports passed. Both migration checks, the gate and
+deep verification for =packages/ec/src= passed. Local lint reported
+one existing =datalog/n+1-read= in the ordinary history fallback,
+from =e5e641fea3=. The count product bypasses that path.
+Result =rrpb823glq7nx0a0p152ckh3a5szzvxa-datom-main-qualification=.
+
+The [[file:../../../examples/datom-live/count-product.ec][installed example]] loaded 1,024 jobs and 1,024 slots, yielding
+1,048,576 combinations. The checkpoint including schema used 2,225
+bytes. These single-run measurements exclude source transactions.
+Pages count AVET requests, excluding marker and checkpoint reads.
+
+| Operation           | Matching or scanned facts | Pages | Microseconds |
+|---------------------+---------------------------+-------+--------------|
+| Build               |                      2048 |    16 |        77945 |
+| Remove both         |                         2 |     0 |          531 |
+| Reopen saved query  |                         0 |     0 |         4852 |
+| Missed job edit     |                      1026 |     9 |        42528 |
