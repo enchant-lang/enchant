@@ -220,8 +220,7 @@ Authorize only trusted coordinators. Never cache replies, clone or
 roll back a voter, reuse a lost identity, or switch directory modes
 on a running stream. Membership changes require a separate migration.
 
-The host supplies a map
-from trusted names to open output connections. Keep the directory and
+For a switch on one host, supply a map from trusted names to open output connections. Keep the directory and
 the named stores at their original paths. Distinct paths do not establish
 independent failure domains.
 
@@ -232,7 +231,7 @@ independent failure domains.
    `(route/recover! directory plan stores saved-decision)`. Omit the
    final argument if no previous decision is available. A missing or
    mismatched saved revision yields `:directory-regressed`. A pending
-   switch requires access to both stores. A completed switch needs
+   `prepare!` requires access to both stores. A completed switch needs
    only the active store.
 3. To switch, copy the confirmed history to an enrolled candidate and
    keep spare output capacity. Call
@@ -254,9 +253,43 @@ requires recovery. Never assume the previous owner is safe on timeout.
 The directory records one initial entry and two entries per resolved
 proposal. Protect it from rollback and gate its use with the host's
 membership authority. Voting protects the routing decision.
-The coordinator still needs access to both output stores during a
-switch. Replicate output separately. Directory history currently grows
-with the number of switches.
+Replicate output separately. Directory history currently grows with
+the number of switches.
+
+### Move an output between hosts
+
+Run `ec run examples/datom-live/separate-hosts.ec`. Each stage opens
+one host's output, worker state and voter. A third voter participates
+in both majorities. Give the two outputs distinct, stable absolute
+paths even on separate machines. Authenticate both hosts and bind each
+name to exactly one durable store. Upgrade both coordinators before
+using these stages. Keep the source prefix available until resolution.
+
+1. On the source call `(route/offer! directory plan decision out destination)`.
+   It records the precise cursor. Replicate the page through that cursor
+   to a fresh candidate over an authenticated private channel. Pause
+   publication for a predictable cut or allow late writes to win.
+2. At the destination fetch the offer with `route/status!`. Call
+   `(route/reserve! directory plan offer name out importer source view floor via)`.
+   Persist the importer token before this step. Retry with that token if
+   the local fence changed and the directory still shows the open offer.
+   Only a matching prefix and a ready worker can complete the reservation.
+3. On the source fetch the reservation and call
+   `(route/retire! directory plan reservation out)`. If a later write
+   won, the source stays active. Otherwise the old fence changes before
+   the directory names the new publisher. Retry a lost reply by reading
+   the directory and repeating retirement only for the same reservation.
+4. The selected host calls `route/recover!` with its local store. Only
+   publish with the returned active token. Discard a losing candidate.
+
+`recover!` returns a `:handoff-pending` error during these stages. Use
+`status!` to resume the relevant step. Before reservation the source can
+call `(route/withdraw! directory plan offer)` and discard the candidate.
+After reservation, losing the source before a final decision blocks new
+publication. Never promote on timeout. The destination can still call
+`(route/reserved-changes! directory plan reservation out after limit)`
+to read the private prefix witnessed by both hosts. Recheck disclosure
+before releasing any data. A reservation token never authorizes writes.
 
 ### What a confirmation covers
 

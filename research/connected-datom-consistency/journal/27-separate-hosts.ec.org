@@ -1,0 +1,98 @@
+#+title: Moving a publisher without sharing the output disks
+#+date: 2026-12-14
+
+* Why the earlier switch needed two mounts
+
+[[file:26-directory-votes.ec.org][The voting directory]] can recover a chosen revision from another
+majority. Its original coordinator still needed both output connections
+to compare the histories and change both fences. A destination cannot
+open a source disk after that host disappears.
+
+Use the directory to carry durable evidence across the boundary.
+The agreement rule is unchanged. The subscription is a stream of
+signed count changes. Its position alone does not identify its history,
+so a handoff carries the prefix hash as well. DBSP processing can
+advance privately during the switch. Only the selected host can
+publish the next change.
+
+* Protocol and safety argument
+
+| Revision | Site | Durable evidence |
+|----------+------+------------------|
+| 1 | Source | Active name, path digest and writer fence |
+| 2 | Source | Destination name and synced source cursor |
+| 3 | Destination | Matching cursor, ready worker and reserved fence |
+| 4 | Source | Either the source advanced or its old writer was fenced |
+
+The destination stages an independent output through the exact offered
+cursor. It checks the local source, grouped view, spare capacity and
+output position. It uses handoff! to reserve that position, which also
+fences the importer. A lost reply can be retried with the original
+importer token. Deterministic owners include the plan, directory group,
+revision and store key. Retry succeeds only at the same fence. A
+staged token cannot be used to publish. The trusted host must only give
+publication access to the active worker after recover! succeeds.
+
+A withdrawal competes with reservation for one directory revision.
+If withdrawal wins, abandon the staged copy. After reservation the
+only way to finish is to ask the source to retire. Its serialized fence
+comparison fails on a later append, in which case the source wins.
+A timeout or an unrelated exception cannot establish that outcome.
+The retirement reply can be lost after sync. Retrying the same
+comparison then recognizes the completed fence change.
+
+During reservation, both independent stores witnessed the same prefix.
+A destination can serve a bounded private read through that cut even
+when the source is unreachable. Pin the directory before and after the
+read. If the decision changes, reject the result. These checks do not
+grant permission to disclose data to an API client.
+
+* Reproduction
+
+#+begin_src sh
+ec run examples/datom-live/separate-hosts.ec
+ec test test/ec/datom/separate_hosts_test.ec test/ec/datom/generation_test.ec test/ec/datom/ballot_test.ec
+#+end_src
+
+The default example alternates hosts and opens one output per stage.
+The destination's Calendar edit turns the first output, free +1, into
+the next change, free −1 and busy +1. Local run time was 2.10 seconds
+and peak RSS 51,976 KiB with a half-core limit and files on tmpfs.
+
+A separate loopback run used four successive Enchant invocations, a
+witness process and two pairs of mutually pinned TLS relays. The tree
+shared half a CPU and 332 MiB with no swap. I moved the source's
+temporary directory out of reach during reservation, did the same to
+the destination during retirement, and removed the test source files
+before activation. Only the private page crossed via the controller.
+Each host replayed the same first mock edit independently. The new
+host plus witness recovered revision four and published output two.
+Elapsed time including temporary credentials was 5.11 seconds.
+This checks process isolation with volatile files on one machine.
+
+The final three focused files passed in 14.80 seconds, peak 60.5 MB
+reported by the runner. The bounded quantifier covered three schedules.
+All lost the reservation reply. One withdrew, one completed after a
+lost retirement reply, and one admitted a late source write. In the
+two completion schedules the test also finished the decision inside
+the read callback. The stale read returned :route-changed. This set
+of schedules leaves arbitrary interleavings unproven.
+
+* Remaining evidence
+
+The three-guest fixture now puts the two stores on separate guests.
+It transports the synthetic page through the controller, pins both
+coordinators to the witness via distinct relay ports, and cuts power
+to the source after retirement before activating the destination.
+Nix parsing and Python compilation passed. SSH to build still timed
+out. The guest test and the full datom-live gate await execution.
+
+A permanently lost source between local retirement and the final
+decision still blocks publication. The pending prefix remains
+readable if the destination has a majority. To remove that dependency
+safely, require durable agreement on what constitutes a published
+output before any observer can act on it. Measure that cost against
+the current path. Do not infer a safe takeover from silence.
+Keep original paths stable and distinct, including across hosts.
+All participating coordinators and voters must be trusted. No
+physical-host survival or latency bound follows from this run.

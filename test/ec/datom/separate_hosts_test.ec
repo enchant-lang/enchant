@@ -60,7 +60,15 @@
             (assert (= :writer-fenced (attempt #(sub/mirror-cursor! fresh importer feed))))
             (if (= mode :race) (publish!) (lose-fence-reply! finish!))
             (assert (= [{"free" 1}] (mapv :changes (read!))))
-            (let [decision (finish!)
+            ;; Resolve the route between reading rows and returning them.
+            (let [read-rows sub/confirmed-changes!]
+              (with-redefs [sub/confirmed-changes!
+                            (fn [out plan after ack limit]
+                              (let [rows (read-rows out plan after ack limit)]
+                                (finish!)
+                                rows))]
+                (assert (= :route-changed (attempt read!)))))
+            (let [decision (route/status! dir feed reserved)
                   active (:active decision)
                   winner (if (= mode :race) "a" "b")]
               (assert (= winner (:name active)))

@@ -17,8 +17,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [output mirrors](journal/22-output-mirrors.ec.org),
 [confirmed delivery](journal/23-mirror-confirmation.ec.org),
 [bounded history](journal/24-bounded-history.ec.org),
-[durable publisher switches](journal/25-generation-switch.ec.org) and
-[recovering decisions by majority](journal/26-directory-votes.ec.org).
+[durable publisher switches](journal/25-generation-switch.ec.org),
+[recovering decisions by majority](journal/26-directory-votes.ec.org) and
+[separate publication hosts](journal/27-separate-hosts.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
