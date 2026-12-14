@@ -365,14 +365,17 @@
         (assert (= (:tenure decision) (:tenure protected)))
         (assert (= (inc (:revision decision)) (:revision protected)))
         (assert (= 4 (get-in protected [:through :high])))
-        (if (or recover-grant? approved?)
-          (do (assert (= "west" (:owner protected)))
-              (if approved?
-                (do (assert (= (:approval old) (:approval decision) (:approval protected)))
-                    (assert (string? (:approval protected)))
-                    (println "East is down. West served both answers under the original majority approval."))
-                (println "East is down. West protected four edits and withheld both answers."))
-              (wait-for-withdrawal! dir protected))
+        (assert (= "west" (:owner protected)))
+        (when approved?
+          (assert (= (:approval old) (:approval decision) (:approval protected)))
+          (assert (string? (:approval protected)))
+          (println "East is down. West served both answers under the original majority approval."))
+        (when recover-grant?
+          (println "East is down. West protected four edits and withheld both answers."))
+        ;; In the VM rehearsal West closes while East is still powered off.
+        ;; The process rehearsal restarts East to race a pending delivery.
+        (if (or recover-grant? (and approved? (not vm?)))
+          (wait-for-withdrawal! dir protected)
           (do (println "Protected all four edits without rotating the client channel.")
               (gate/withdraw! dir "dispatch" policy scope protected)))
         (assert (= "clear" (:kind (publish! #(send! pending nil)))))

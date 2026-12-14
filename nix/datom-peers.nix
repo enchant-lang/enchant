@@ -25,7 +25,7 @@ let
     fi
     if [[ "$PHASE" = gw-* ]]; then
       export DATOM_QUERY_PHASE="''${PHASE#gw-}" DATOM_QUERY_DIR="$RELAY_DIR"
-      export DATOM_GATEWAY_VM=1 DATOM_GATEWAY_FAIL=move DATOM_BROWSER_TEST=1
+      export DATOM_GATEWAY_VM=1 DATOM_GATEWAY_FAIL=approved DATOM_BROWSER_TEST=1
       exec ./bin/ec run examples/datom-live/gateways.ec
     fi
     if [[ "$PHASE" = pub-* ]]; then
@@ -543,7 +543,7 @@ in pkgs.testers.runNixOSTest {
             witness.wait_for_file(f"{root}/gw-browser.sock", timeout=timedelta(seconds=30))
             witness.succeed(
                 "systemd-run --unit=gw-browser --working-directory=/var/lib/project "
-                "--setenv=DATOM_GATEWAY_FAIL=move --setenv=DATOM_GATEWAY_EXPIRY=1 --setenv=HOME=/tmp "
+                "--setenv=DATOM_GATEWAY_FAIL=approved --setenv=DATOM_GATEWAY_EXPIRY=1 --setenv=HOME=/tmp "
                 "--setenv=CHROME_BIN=$(which chromium) "
                 f"$(which node) examples/datom-live/counts.cjs --live {root}/gw-browser.sock"
             )
@@ -555,6 +555,7 @@ in pkgs.testers.runNixOSTest {
             source.crash()
             # West must detect the lost repair source and win its own vote.
             follower.wait_for_file(f"{root}/gw-west-done", timeout=timedelta(seconds=60))
+            follower.succeed("journalctl -u gw-west | grep 'under the original majority approval'")
             phases = follower.succeed(f"cat {root}/gw-recovery-ms").split()
             detection, promotion, delivery = map(int, phases)
             print(f"West recovery ms: detection={detection} promotion={promotion} delivery={delivery}")
@@ -580,7 +581,7 @@ in pkgs.testers.runNixOSTest {
                 f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-witness.pem"
             )
             source.wait_for_file(f"{root}/gw-peer.sock", timeout=timedelta(seconds=30))
-            source.succeed("datom-fixture gw-reopen")
+            assert "confirmed majority withdrawal" in source.succeed("datom-fixture gw-reopen")
     with subtest("cut both writable guests after durable acceptance before receipt"):
         edit_dir = f"{root}/edit"
         edit_timeout = timedelta(seconds=45)
