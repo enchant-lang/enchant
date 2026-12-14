@@ -23,12 +23,7 @@
                   (desk/project! facts view paths local))]
     (desk/approve! ledger host)
     (when (= "east" name)
-      ;; Bind both possible Calendar branches, including any the join
-      ;; will need only after an assignment changes.
-      (let [reads (vec (for [stage desk/stages
-                             id (access/choices (:resource (get desk/catalog (:operation stage))))]
-                         (assoc (dissoc stage :from) :resource id)))]
-        (gate/bind-grants! dir "feed" p "dispatch" ledger host reads)))
+      (gate/bind-grants! dir "feed" p "dispatch" ledger host (desk/reads)))
     (public/queued-workload ledger host graph resolve last project
                             {"free" 1 "busy" 2} 60000 #(desk/sample tasks))))
 

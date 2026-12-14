@@ -16,7 +16,8 @@
 (def policy desk/assignments)
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
 (def control? (= "1" (ec.sys/env "DATOM_GATEWAY_CONTROL")))
-(def revoke? (= "revoke" fault))
+(def recover-grant? (= "recover-grant" fault))
+(def revoke? (or recover-grant? (= "revoke" fault)))
 (def slow? (= "slow" fault))
 (def moved? (or slow? revoke? (= "move" fault)))
 (def crash? (or moved? (= "1" fault)))
@@ -100,7 +101,7 @@
                   (if (not= :ok status) :offline
                     (try
                       (assert (= :ok (ec.io.net/send socket (request name))))
-                      (let [[ok raw] (ec.io.net/recv socket 0 (if vm? 12000 5000))]
+                      (let [[ok raw] (ec.io.net/recv socket 0 (if (or vm? recover-grant?) 12000 5000))]
                         (if (not= :ok ok)
                           (do (assert (and crash? (= name "east") (= 1 (count @received))))
                               (reset! interrupted true)
@@ -195,7 +196,7 @@
     (signal! "queued")
     (loop [] (exchange/serve-page! reply listener) (recur))))
 
-(defn east! [dir tasks start publish!]
+(defn east! [dir tasks ledger host start publish!]
   (desk/assign! tasks "call" "call" "Ada")
   (desk/assign! tasks "visit" "visit" "Lin")
   (let [send-page (repair/serve tasks policy "east" 1)
@@ -203,6 +204,8 @@
         [status listener] (ec.io.net/listen-unix (path (if vm? "source.sock" "repair.sock")) :line)]
     (assert (= :ok status))
     (gate/assign-through! dir "dispatch" policy scope nil office tasks 1)
+    (when recover-grant?
+      (gate/bind-grants! dir "dispatch" policy scope ledger host (desk/reads)))
     (ec.io.files/write (path "source-id") key)
     (let [box (start) queue #((:stage! box) 4 {}) send! (:deliver! box)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 1]])]
@@ -217,6 +220,11 @@
                 last-at (serve! publish! (if pair #(first pair) queue) send! [[2 1] [1 1]])
                 pending (if pair (second pair) (queue))]
             (ec.io.files/write (path "last") (str last-at))
+            ;; East will die after syncing the local decision and before
+            ;; it can reach the witness. West has an independent ledger.
+            (when recover-grant?
+              (a/check (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke)))
+                       :revocation-not-recorded))
             (cond
               ;; Monitor repair while the reader awaits a pending ticket.
               crash? (publish! #(watch-source! send-page listener))
@@ -239,6 +247,17 @@
           (do (read!) (ec.system.process/sleep 20) (recur (inc n))))))))
 
 (defn clock-ms [] (ec.core.time/monotonic-time :millisecond))
+
+(defn wait-for-withdrawal! [dir decision]
+  ;; Hold one ticket to exercise the race. Only a directory decision
+  ;; can end this wait. The controller merely starts the old process.
+  (signal! "held")
+  (loop [deadline (+ (clock-ms) 10000)]
+    (let [state (gate/current! dir "dispatch" policy scope)]
+      (if (= state decision)
+        (do (a/check (< (clock-ms) deadline) :recovery-timeout)
+            (ec.system.process/sleep 50) (recur deadline))
+        (assert (= (assoc decision :owner nil :revision (inc (:revision decision))) state))))))
 
 (defn west! [dir tasks ledger host start prepare! publish! old]
   (let [_ (desk/assign! tasks "mail" "mail" "Ada")
@@ -300,8 +319,11 @@
           ;; Revoke after activation while the prepared result is still queued.
           _ (when revoke?
               (assert (and (:ticket box) (= 4 @desk/calls)))
-              (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke))))
-              (assert (= decision (gate/current! dir "dispatch" policy scope))))
+              (if recover-grant?
+                (do (wait-for-withdrawal! dir decision)
+                    (assert (= :allowed (:status (access/current (d/db ledger) (access/prepare host desk/calendar))))))
+                (do (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke))))
+                    (assert (= decision (gate/current! dir "dispatch" policy scope))))))
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
           first-response (serve! publish! (if control? queue #(:ticket box)) send! (if revoke? :clear [[2 1] [1 2]]))
           delivery (- (clock-ms) voted-at)]
@@ -332,11 +354,16 @@
       (let [pending (queue)
             protected (gate/current! dir "dispatch" policy scope)]
         (assert (= 3 (get-in decision [:through :high])))
-        (assert (= 4 (get-in protected [:through :high])))
+        (assert (= 4 (:high (a/head (a/snapshot! tasks policy) policy))))
         (assert (= (:tenure decision) (:tenure protected)))
         (assert (= (inc (:revision decision)) (:revision protected)))
-        (println "Protected all four edits without rotating the client channel.")
-        (gate/withdraw! dir "dispatch" policy scope protected)
+        (if recover-grant?
+          (do (assert (nil? (:owner protected)))
+              (assert (= (:through decision) (:through protected)))
+              (println "The fourth edit is local. The closed stream stayed at three."))
+          (do (assert (= 4 (get-in protected [:through :high])))
+              (println "Protected all four edits without rotating the client channel.")
+              (gate/withdraw! dir "dispatch" policy scope protected)))
         (assert (= "clear" (:kind (publish! #(send! pending nil)))))
         (when-not revoke?
           (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke)))))))))
@@ -358,18 +385,22 @@
             start #(channel false)]
         (if (= phase "reopen")
           (do
-            ;; East never received the provider revocation. Its ledger alone
-            ;; would still admit this calendar.
-            (assert (= :allowed (:status (access/current (d/db ledger) (access/prepare host desk/calendar)))))
-            (assert (= 4 (:revision (gate/current! dir "dispatch" policy scope))))
+            (let [status (:status (access/current (d/db ledger) (access/prepare host desk/calendar)))]
+              (if recover-grant?
+                (do (assert (= :revoked status))
+                    (let [closed (gate/watch-grants! dir "dispatch" policy scope ledger 100)]
+                      (assert (= 3 (:revision closed)))
+                      (println "Reopened East recovered Calendar revocation and closed the stream.")))
+                (do (assert (= :allowed status))
+                    (assert (= 4 (:revision (gate/current! dir "dispatch" policy scope)))))))
             (assert (nil? (resolve)))
             (assert (= :refused (try (start) :opened (catch e :refused))))
             (assert (zero? @desk/calls))
-            (println "Reopened East refused its stale local grant."))
+            (when-not recover-grant? (println "Reopened East refused its stale local grant.")))
           (do
             (desk/approve! ledger host)
             (with-reader! (fn [publish!]
-              (if (= office "east") (east! dir tasks start publish!)
+              (if (= office "east") (east! dir tasks ledger host start publish!)
                   (west! dir tasks ledger host start #(channel true) publish! old)))))))
       (finally (doseq [c [voter tasks ledger facts view]] (d/close! c))))))
 

@@ -47,7 +47,7 @@ async function exercise({send, evaluate}) {
     socket.setTimeout(30000, () => socket.destroy(Error('reader timeout')));
     const input = require('node:readline').createInterface({input:socket});
     const expected = [[[2,1],[1,1]], [[2,1],[1,2]], [[2,0],[1,3]]];
-    const revoked = process.env.DATOM_GATEWAY_FAIL === 'revoke';
+    const revoked = ['revoke', 'recover-grant'].includes(process.env.DATOM_GATEWAY_FAIL);
     const unconfirmed = process.env.DATOM_GATEWAY_FAIL === '1' &&
                         process.env.DATOM_GATEWAY_UNCONFIRMED === '1';
     let position = 0, snapshots = 0, cleared = false, first, previous, short;

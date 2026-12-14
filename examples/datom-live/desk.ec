@@ -96,6 +96,10 @@
 (defn dashboard [ledger east facts view]
   (channel ledger east (partial project! facts view)))
 
+;; Cover every possible branch, even if today's join reaches only one.
+(defn reads []
+  (vec (for [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
+         (assoc (dissoc stage :from) :resource id))))
+
 (defn approve! [ledger host]
-  (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
-    (decide! ledger host (assoc (dissoc stage :from) :resource id) :allow)))
+  (doseq [request (reads)] (decide! ledger host request :allow)))
