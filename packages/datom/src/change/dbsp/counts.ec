@@ -1,11 +1,25 @@
 (ns datom.change.dbsp.counts
   "Recoverable private count projections. One ordered batch stream per
    plan. Each replica keeps its own fenced receipt log and checkpoints."
-  (:require [datom :as d] [datom.replica.apply :as log] [datom.replica.attributes :as a]
+  (:require [datom :as d] [datom.change.current :as cur] [datom.conn :as conn]
+            [datom.store :as store] [ec.system.cluster :as wire] [datom.replica.apply :as log] [datom.replica.attributes :as a]
             [datom.change.dbsp.movable :as m] [datom.change.dbsp.totals :as t]))
 
 (def ^:private interval 8)
 (def ^:private command "movable-counts.v1")
+
+(def schema
+  (conj log/schema {:db/ident :counts/window :db/valueType :db.type/term}))
+
+(defn- window [db stream plan]
+  (let [w (:counts/window (cur/lookup-fields db [:replica/stream stream] [:counts/window]))]
+    (when w (a/check (= plan (:plan w)) :wrong-history))
+    w))
+
+(defn- check-window! [db stream plan start end]
+  (when-let [w (window db stream plan)]
+    (a/check (<= (:base w) start) :resnapshot-required)
+    (a/check (<= (- end (:base w)) (:limit w)) :window-full)))
 
 ;; Only immutable inputs and the group order identify the computation.
 ;; Worker count, device and the local log fence may differ on each replica.
@@ -35,8 +49,8 @@
 (defn- verify-pin [db stream plan pin]
   (a/check (= pin (pin-at db stream plan (:position pin))) :wrong-history))
 
-(defn- restore [db stream plan groups workers]
-  (let [n (log/position db stream) base (- n (mod n interval))
+(defn- restore [db stream plan groups workers n]
+  (let [base (max (get (window db stream plan) :base 0) (- n (mod n interval)))
         start (if (zero? base)
                 {:join (m/start stream workers) :totals (t/start groups)}
                 (let [[_ result] (row db stream plan base)
@@ -51,10 +65,14 @@
       (if (> i n) view
         (recur (m/advance-counts view (first (row db stream plan i)) :cpu) (inc i))))))
 
+(defn- entry [plan batch]
+  (let [[stream position] batch]
+    {:stream stream :position position :id (str position) :command command
+     :input {:plan plan :batch batch}}))
+
 (defn- record [plan batch view]
-  (let [{:keys [stream position receipt]} (:join view)]
-    [{:stream stream :position position :id (str position) :command command
-      :input {:plan plan :batch batch}}
+  (let [{:keys [position receipt]} (:join view)]
+    [(entry plan batch)
      (cond-> {:receipt receipt}
        (zero? (mod position interval)) (assoc :snapshot (m/freeze view)))]))
 
@@ -64,6 +82,7 @@
         ;; Compute, verify and encode before entering the writer turn.
         answer (log/apply! conn entry
                  (fn [db _ _]
+                   (check-window! db (:stream token) plan (get-in before [:join :position]) (:position entry))
                    (verify-pin db (:stream token) plan (cursor plan before))
                    {:tx [] :result result}) token)]
     (a/check (= (:receipt result) (get-in answer [:result :receipt])) :wrong-history)
@@ -84,7 +103,10 @@
       (a/check (= through (cursor plan view)) :wrong-history)
       (try
         (log/append-results! conn stream token (:position after)
-          (fn [db] (verify-pin db stream plan after) pairs))
+          (fn [db]
+            (check-window! db stream plan (:position after) (:position through))
+            (verify-pin db stream plan after)
+            pairs))
         (catch e
           ;; A previous append may have synced without returning. Accept
           ;; only its exact end under the same local fence, after sync.
@@ -105,8 +127,10 @@
   (let [stream (:stream token) plan (plan-id stream groups)
         db (log/committed-db! conn stream (if (nil? floor) 0 (:position floor)))
         _ (a/check (= token (:replica/fence (d/entity db [:replica/stream stream]))) :writer-fenced)
-        _ (when-not (nil? floor) (verify-pin db stream plan floor))
-        state (atom (restore db stream plan groups workers))
+        _ (when-not (nil? floor)
+            (check-window! db stream plan (:position floor) (:position floor))
+            (verify-pin db stream plan floor))
+        state (atom (restore db stream plan groups workers (log/position db stream)))
         lock (ec.system.process/lock)
         apply-one (fn [save!]
                     (fn [input target]
@@ -127,6 +151,7 @@
   (a/check (and (int? limit) (<= 1 limit interval)) :invalid-page)
   (let [plan (plan-id stream groups) offset (:position after)
         db (log/committed-db! conn stream offset)
+        _ (check-window! db stream plan offset offset)
         _ (verify-pin db stream plan after)
         end (min (log/position db stream) (+ offset limit))]
     (mapv (fn [n] (first (row db stream plan n))) (range (inc offset) (inc end)))))
@@ -139,9 +164,68 @@
     (a/check (and (int? limit) (<= 1 limit interval) (int? offset)
                   (int? n) (<= 0 offset) (< offset n)) :invalid-page)
     (let [db (log/committed-db! conn stream n)
+          _ (check-window! db stream plan offset n)
           _ (verify-pin db stream plan head)
           size (min (- n offset) limit)
           items (mapv #(row db stream plan (+ offset 1 %)) (range size))]
       {:head head :after (pin-at db stream plan offset)
        :through (assoc head :position (+ offset size) :receipt (:receipt (second (peek items))))
        :batches (mapv first items)})))
+
+(defn checkpoint!
+  "Freeze an exact synced prefix for a replacement store. Authenticate
+   :expected independently of the private payload. Includes both bags
+   and the final batch so a lost reply at the boundary can be retried."
+  [conn groups head]
+  (let [stream (:stream head) plan (plan-id stream groups) n (:position head)
+        _ (a/check (and (int? n) (pos? n)) :invalid-position)
+        db (log/committed-db! conn stream n)
+        _ (check-window! db stream plan n n)
+        _ (verify-pin db stream plan head)
+        view (restore db stream plan groups 1 n)
+        [batch _] (row db stream plan n)
+        payload (wire/encode-wire [(:frame (m/freeze view)) batch])]
+    {:expected {:head head :bytes (ec.data.bytes/size payload) :digest (a/digest payload)}
+     :payload payload}))
+
+(defn- seed-row [plan groups expected payload]
+  (let [{:keys [head bytes digest]} expected
+        n (:position head)]
+    (a/check (and (string? payload) (int? n) (pos? n)
+                  (= bytes (ec.data.bytes/size payload)) (= digest (a/digest payload))) :bad-checkpoint)
+    (let [[frame batch] (wire/decode-wire payload)
+          pin (a/digest frame)
+          view (m/thaw frame pin 1)
+          result {:receipt (:receipt head) :snapshot {:frame frame :pin pin}}]
+      (a/check (and (= head (cursor plan view)) (= groups (get-in view [:totals :groups]))
+                    (= (:stream head) (first batch)) (= n (second batch))
+                    (= (:receipt head) (a/digest batch))) :wrong-history)
+      {:db/id -900000002 :replica/operation (str (:stream head) "/" n)
+       :replica/entry (entry plan batch)
+       :replica/result {:position n :result result}})))
+
+(defn seed!
+  "Initialize a fresh fenced counts/schema store. Supply nil for both
+   expected and payload to begin at zero. Limit counts appended batches
+   after the base. Rotate to a new store before filling this one."
+  [out token groups expected payload limit]
+  (a/check (and (int? limit) (<= 1 limit 100000000)) :invalid-limit)
+  (a/check (and (store/durable? (:store out)) (get (d/schema out) :counts/window)) :invalid-store)
+  (let [stream (:stream token) plan (plan-id stream groups)
+        row (when-not (and (nil? expected) (nil? payload))
+              (a/check (= stream (get-in expected [:head :stream])) :wrong-history)
+              (seed-row plan groups expected payload))
+        n (if row (get-in expected [:head :position]) 0)
+        w {:plan plan :base n :limit limit :digest (:digest expected)}]
+    (conn/serialized! out
+      (fn []
+        (let [db (d/db out)
+              old (cur/lookup-fields db [:replica/stream stream] [:replica/fence :counts/window])]
+          (a/check (= token (:replica/fence old)) :writer-fenced)
+          (when-not (= w (:counts/window old))
+            (a/check (and (nil? (:counts/window old)) (zero? (log/position db stream))) :not-empty)
+            (d/transact! out
+              (cond-> [{:db/id -900000001 :replica/stream stream :replica/position n :counts/window w}]
+                row (conj row))))
+          (store/sync! (:store out))
+          (if row (:head expected) (pin-at db stream plan 0)))))))

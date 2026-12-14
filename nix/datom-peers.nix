@@ -107,7 +107,7 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 4061 ];
   };
   nodes.witness = { ... }: {
     imports = [ node ];
@@ -692,6 +692,30 @@ in pkgs.testers.runNixOSTest {
             recovered_counts = follower.succeed("datom-fixture recover-counts")
             print(recovered_counts)
             assert "caught up to 12 tasks and 12 matches" in recovered_counts
+        with subtest("seed a fresh count window over a separate pinned checkpoint route"):
+            # The driver transfers the approved descriptor, never the private payload.
+            expected_counts = source.succeed(f"base64 -w0 {counts_dir}/expected")
+            checkpoint_route = source.succeed(f"cat {counts_dir}/checkpoint-route").strip()
+            assert len(checkpoint_route) == 64 and set(checkpoint_route) <= set("0123456789abcdef")
+            assert checkpoint_route != count_route
+            checkpoint_options = (
+                f"--stream {checkpoint_route} --port 4061 --cert {root}/node.pem "
+                f"--key {root}/node.key --peer {root}/allowed.pem"
+            )
+            source.succeed(
+                f"systemd-run --unit=checkpoint-out $(which datom-relay) serve {checkpoint_options} "
+                f"--host 0.0.0.0 --socket {counts_dir}/checkpoint.sock"
+            )
+            source.wait_for_open_port(4061)
+            follower.succeed(
+                f"echo {expected_counts} | base64 -d > {counts_dir}/expected && "
+                f"systemd-run --unit=checkpoint-in $(which datom-relay) pull {checkpoint_options} "
+                f"--host source --socket {counts_dir}/restore.sock"
+            )
+            follower.wait_for_file(f"{counts_dir}/restore.sock", timeout=edit_timeout)
+            replaced = follower.succeed("datom-fixture replace-counts")
+            print(replaced)
+            assert "restored checkpoint 9 and applied batches 10 through 12" in replaced
         with subtest("recover concurrent receipts in commit order and rebuild the availability join"):
             print(follower.succeed(f"datom-fixture group-recover {receipt_ids}"))
         with subtest("drop the unpublished overwrite and resume from the sealed prefix"):

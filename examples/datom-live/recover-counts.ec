@@ -26,10 +26,21 @@
                            (wire/encode-wire {:confirmed (nth pins 8) :head head})))
       (finally (d/close! db)))))
 
-(defn serve! [root head]
+(defn serve! [root {:keys [confirmed head]}]
   (let [db (open-store root "east")
         token (log/handoff! db "appointments" 0 nil "east")
         source (counts/resume! db token [1] 2 head)
+        image (counts/checkpoint! db [1] confirmed)
+        [ok snapshots] (ec.io.net/listen-unix (str root "/checkpoint.sock") :line)
+        _ (assert (= :ok ok))
+        _ (ec.io.files/write (str root "/expected") (wire/encode-wire (:expected image)))
+        _ (ec.io.files/write (str root "/checkpoint-route")
+            (transfer/count-checkpoint-stream (:expected image)))
+        _ (ec.system.process/spawn
+            (fn []
+              (loop []
+                (assert (= :sent (transfer/serve-count-checkpoint! image snapshots)))
+                (recur))))
         [status listener] (ec.io.net/listen-unix (str root "/source.sock") :line)]
     (assert (= head ((:pin source))))
     (assert (= :ok status))
@@ -37,7 +48,7 @@
       (loop []
         (assert (= :sent (transfer/serve-count-page! db [1] head listener)))
         (recur))
-      (finally (ec.io.net/close listener) (d/close! db)))))
+      (finally (ec.io.net/close listener) (ec.io.net/close snapshots) (d/close! db)))))
 
 (defn pull! [root copy head n]
   (transfer/pull-count-page! copy head (str root "/pull.sock") n :auto))
@@ -87,11 +98,29 @@
         (println "Pulled only 11 and 12, removed one slot, caught up to 12 tasks and 12 matches."))
       (finally (d/close! db)))))
 
+;; The trusted host provisions the checkpoint descriptor separately.
+;; A fresh store retains only the base receipt and three later batches.
+(defn replace! [root {:keys [confirmed head]}]
+  (let [db (d/connect-with (disk/open (str root "/fresh") {:layout :paged-ranges}) counts/schema)
+        token (log/handoff! db "appointments" 0 nil "fresh")
+        expected (wire/decode-wire (ec.io.files/read (str root "/expected")))]
+    (try
+      (assert (= confirmed (:head expected)))
+      (assert (= confirmed (transfer/pull-count-checkpoint! db token [1] expected
+                             (str root "/restore.sock") 3)))
+      (let [copy (counts/resume! db token [1] 2 confirmed)]
+        (assert (= head (pull! root copy head 8)))
+        (assert (= [12] (get-in ((:view copy)) [:totals :totals])))
+        (assert (nil? (d/entity (d/db db) [:replica/operation "appointments/8"])))
+        (println "Fresh store restored checkpoint 9 and applied batches 10 through 12."))
+      (finally (d/close! db)))))
+
 (def dir (ec.sys/env "DATOM_QUERY_DIR"))
 (defn pins [] (wire/decode-wire (ec.io.files/read (str dir "/pins"))))
 (case (ec.sys/env "DATOM_QUERY_PHASE")
   "seed-counts" (prepare! dir)
-  "serve-counts" (serve! dir (:head (pins)))
+  "serve-counts" (serve! dir (pins))
+  "replace-counts" (replace! dir (pins))
   "copy-counts" (worker! dir (pins))
   "offline-counts" (offline! dir (pins))
   "recover-counts" (recover! dir (pins))

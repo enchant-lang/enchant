@@ -119,8 +119,13 @@
   [source groups head listener]
   (serve-frame! listener (count-page-stream head)
     (fn [after n]
-      (let [page (counts/export-page! source groups head after n)]
-        [page (count (:batches page))]))))
+      (try
+        (let [page (counts/export-page! source groups head after n)]
+          [page (count (:batches page))])
+        (catch e
+          (if (= :resnapshot-required (:kind (ex-data e)))
+            [{:head head :offset after :error :resnapshot-required} 0]
+            (throw e)))))))
 
 (defn pull-count-page!
   "Pull and atomically commit up to eight private batches. Repeat until
@@ -133,12 +138,51 @@
                    (int? limit) (<= 1 limit 8) (< offset end)) :invalid-request)
     (let [page (fetch! socket-path id offset limit)
           batches (:batches page) through (:through page)]
+      (require! (not= page {:head head :offset offset :error :resnapshot-required})
+                :resnapshot-required)
       (require! (and (map? page) (= #{:head :after :through :batches} (set (keys page)))
                      (= head (:head page)) (= after (:after page))
                      (vector? batches) (<= 1 (count batches) limit)
                      (<= (count batches) (- end offset))
                      (or (< (count batches) (- end offset)) (= through head))) :invalid-frame)
       ((:commit-page! replica) page target))))
+
+;; Checkpoint payloads are ASCII wire frames. Restrict each response to
+;; half a MiB before the outer projection encoding and metadata.
+(def ^:private chunk-size 524288)
+
+(defn count-checkpoint-stream
+  "Separate private route for one immutable checkpoint. Provision the
+   expected descriptor independently, including its size and digest."
+  [{:keys [head bytes digest]}]
+  (require! (and (int? bytes) (pos? bytes) (string? digest)
+                 (re-matches #"[a-f0-9]{64}" digest)) :invalid-request)
+  (a/digest ["datom.count-checkpoint.v1" (count-page-stream head) bytes digest]))
+
+(defn serve-count-checkpoint!
+  "Serve one piece of a frozen private checkpoint to an authorized peer."
+  [{:keys [expected payload]} listener]
+  (let [size (:bytes expected)]
+    (serve-frame! listener (count-checkpoint-stream expected)
+      (fn [offset n]
+        (require! (and (= 1 n) (< offset size) (zero? (mod offset chunk-size))) :invalid-request)
+        (let [length (min chunk-size (- size offset))]
+          [{:offset offset :data (subs payload offset (+ offset length))} 1])))))
+
+(defn pull-count-checkpoint!
+  "Install a private checkpoint into a fresh counts/schema store.
+   Verify the complete payload against the trusted descriptor before
+   decoding it. The receiver needs memory for the full checkpoint."
+  [out token groups expected socket-path limit]
+  (let [id (count-checkpoint-stream expected) size (:bytes expected)]
+    (loop [offset 0 parts []]
+      (if (= offset size)
+        (counts/seed! out token groups expected (str/join "" parts) limit)
+        (let [piece (fetch! socket-path id offset 1)
+              data (:data piece) length (min chunk-size (- size offset))]
+          (require! (and (= offset (:offset piece)) (string? data)
+                         (= length (ec.data.bytes/size data))) :invalid-frame)
+          (recur (+ offset length) (conj parts data)))))))
 
 (defn ack-stream
   "Pin this separate return stream to the mirror certificate. Provision
