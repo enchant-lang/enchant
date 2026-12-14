@@ -11,6 +11,27 @@ fn ec(args: &[&str]) -> Output {
 }
 
 #[test]
+fn script_paths_forward_cli_flags_verbatim() {
+    let dir = std::env::temp_dir().join(format!("ec-script-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for name in ["hello.ec", "./hello"] {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/usr/bin/env ec\n(prn (ec.sys/argv))\n").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_enchant-native"))
+            .current_dir(&dir)
+            .env("ENCHANT_CORE", concat!(env!("CARGO_MANIFEST_DIR"), "/bootstrap/core.ec"))
+            .args([name, "--help", "--json", "--path", "a b", "--"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(),
+                   r#"["--help" "--json" "--path" "a b" "--"]"#);
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn enchant_cli_typo_suggestions_and_json_work() {
     let typo = ec(&["chekc"]);
     assert!(!typo.status.success());

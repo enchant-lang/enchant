@@ -1062,7 +1062,11 @@ fn has_nested_if(arena: &AnfArena, id: NodeId) -> bool {
 ///   - `pipeline_sum`: `init + sum(y where y = (3*b + 7) & 255, y < 128)`
 /// Processes 16 bytes/iteration in YMM registers with exact scalar tail loop!
 pub fn try_jit_compile_avx2(arena: &AnfArena, summary: &FnSummary) -> Option<JitFunction> {
-    if !summary.unbox_eligible || !std::arch::is_x86_feature_detected!("avx2") {
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let has_avx2 = false;
+    if !summary.unbox_eligible || !has_avx2 {
         return None;
     }
     let kind = detect_simd_reduction(arena, summary)?;

@@ -12,6 +12,7 @@ pub mod flight_recorder;
 pub mod io_probe;
 pub mod modal_arena;
 pub mod mpk;
+pub mod poller;
 pub mod timing_wheel;
 pub mod worker_pool;
 pub mod fiber_sched;
