@@ -28,7 +28,9 @@
            (int? (second source)) (pos? (second source)))))
 
 (defn- validate-members [m]
-  (a/check (and (vector? m) (<= 1 (count m) 64)
+  ;; An authenticated empty directory withdraws all routes. Pin its epoch
+  ;; even when there is nobody to contact. A missing list is still invalid.
+  (a/check (and (vector? m) (<= (count m) 64)
                 (= (count m) (count (set (map :id m))))
                 (every? #(and (a/label? (:id %)) (a/label? (:domain %))
                               (valid-source? (:repair-source %)) (fn? (:read %)) (fn? (:write %))) m)) :bad-membership)

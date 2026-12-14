@@ -76,7 +76,7 @@ ec run examples/datom-live/evidence.ec
 | [Restore a replica](restore.ec) | Restore an older logical copy under a new name. Edit both sides, interrupt repair and reopen after compaction. |
 | [Compact a replica](compact-copy.ec) | Copy the latest cell states and every ordered edit into a fresh store. Reopen and deliver a delayed contribution twice. |
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
-| [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback and a lost reply. Recover the same request on two domains and hand reads to the replacement. |
+| [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback, a lost reply and withdrawal of every route. Recover the same request on two domains and hand reads to the replacement. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Remember a read](remember.ec) | Reopen a reader on a different replica. Refuse a stale answer, repair the missing hours and show the merged total. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. Carry a calendar update from another writer across the next move without showing the previous count. |

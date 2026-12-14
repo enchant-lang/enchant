@@ -53,6 +53,14 @@ the policy, name, and copy count stable when reopening that session.
   contributions the new edit can supersede. Refresh it when one update
   should replace an earlier value.
 
+An authenticated directory can withdraw every route with a higher
+epoch and `:nodes []`. Reads return `:unavailable` and queued writes
+remain pending. Reopen routing with a strictly newer epoch. Keep
+directory lookup failures separate from explicit withdrawal. Upgrade
+all routers before relying on this behavior. Older clients can honor
+an existing empty pin but cannot record one themselves. See the
+[rolling example](../../examples/datom-live/rolling.ec).
+
 For automatic monotonic reads call `(track-reads! client)` before the
 first read. This persists the setting in the outbox. Reopening the
 same session resumes it. Attach `:repair-source [name epoch]` to each
