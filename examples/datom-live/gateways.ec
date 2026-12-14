@@ -16,7 +16,8 @@
 (def policy desk/assignments)
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
 (def control? (= "1" (ec.sys/env "DATOM_GATEWAY_CONTROL")))
-(def crash? (= "1" fault))
+(def moved? (= "move" fault))
+(def crash? (or moved? (= "1" fault)))
 (def stalled? (= "stall" fault))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
 (defn path [n] (str (ec.sys/env "DATOM_QUERY_DIR") (if vm? "/gw-" "/") n))
@@ -93,13 +94,24 @@
                         (if (not= :ok ok)
                           (do (assert (and crash? (= name "east") (= 1 (count @received))))
                               (reset! interrupted true)
-                              (when (and (= :error ok) (= :closed raw) (confirmed-exit?))
-                                :offline))
+                              (when (and (= :error ok) (= :closed raw))
+                                (cond moved? :successor
+                                      (confirmed-exit?) :offline
+                                      :else nil)))
                           (let [frame (wire/decode-wire (if (string? raw) raw (ec.str/from-unicode raw)))]
                             (swap! received conj [name (:kind frame)])
-                            frame)))
+                            (when (map? frame) frame))))
                       (finally (ec.io.net/close socket))))))
-        poll (public/count-reader #{1 2} [(partial fetch "east") (partial fetch "west")])
+        ;; Only this dedicated West endpoint is fenced to succeed East.
+        ;; An explicit clear or malformed response never triggers a retry.
+        switched (atom false)
+        follow (fn []
+                 (let [reply (if @switched :successor (fetch "east"))]
+                   (if (= :successor reply)
+                     (do (reset! switched true) (fetch "west"))
+                     reply)))
+        poll (public/count-reader #{1 2} (if moved? [follow]
+                                           [(partial fetch "east") (partial fetch "west")]))
         expected [[[2 1] [1 1]] [[2 1] [1 2]] [[2 0] [1 3]] []]]
     (loop [i 0 seen 0 last-at nil]
       (let [frame (poll) n (count @received) at (now)]
@@ -122,7 +134,7 @@
                        @received))
             (when browser (ec.io.net/close browser))
             (assert (= crash? @interrupted))
-            (assert (= (if (and crash? (= "1" (ec.sys/env "DATOM_GATEWAY_UNCONFIRMED"))) 5 4)
+            (assert (= (if (and (= "1" fault) (= "1" (ec.sys/env "DATOM_GATEWAY_UNCONFIRMED"))) 5 4)
                        (inc i)))
             (when @interrupted (println "Recovered from an interrupted East request."))
             (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
@@ -209,9 +221,8 @@
 
 (defn clock-ms [] (ec.lang.time/monotonic-time :millisecond))
 
-(defn west! [dir tasks ledger host start prepare! publish!]
-  (let [old (gate/current! dir "dispatch" policy scope)
-        _ (desk/assign! tasks "mail" "mail" "Ada")
+(defn west! [dir tasks ledger host start prepare! publish! old]
+  (let [_ (desk/assign! tasks "mail" "mail" "Ada")
         fetch (exchange/page-client (path "repair.sock") (if vm? 1500 15000))
         missed-at (atom nil)
         detected-at (atom nil)
@@ -296,7 +307,10 @@
       (when-not (= phase "reopen") (ballot/enroll! voter group office))
       (let [witness (ballot/remote group "witness" "dispatch" (path (if vm? "peer.sock" "vote.sock")))
             dir (ballot/directory group [(ballot/local voter office) witness])
-            resolve (gate/resolver dir "dispatch" policy scope office tasks)
+            old (when (= office "west") (gate/current! dir "dispatch" policy scope))
+            resolve (if (= office "west")
+                      (gate/successor-resolver dir "dispatch" policy scope office tasks nil old)
+                      (gate/resolver dir "dispatch" policy scope office tasks))
             host (desk/bind-host ledger)
             channel (partial desk/workload ledger host tasks (partial desk/project! facts view) resolve)
             start #(channel false)]
@@ -314,7 +328,7 @@
             (desk/approve! ledger host)
             (with-reader! (fn [publish!]
               (if (= office "east") (east! dir tasks start publish!)
-                  (west! dir tasks ledger host start #(channel true) publish!)))))))
+                  (west! dir tasks ledger host start #(channel true) publish! old)))))))
       (finally (doseq [c [voter tasks ledger facts view]] (d/close! c))))))
 
 (cond

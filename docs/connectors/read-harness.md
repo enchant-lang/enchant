@@ -444,6 +444,34 @@ Set `DATOM_GATEWAY_UNCONFIRMED=1` alongside `DATOM_GATEWAY_FAIL=1`
 to withhold confirmation. The reader clears before polling again.
 Never infer process exit from a network timeout alone.
 
+### Follow a specific handoff without process information
+
+Run `DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec`.
+In this mode the supervisor sends no exit signal to the reader.
+The trusted standby observes East's assignment before the move.
+
+```clojure
+(def before (gate/current! dir "dispatch" policy scope))
+(def authorize-west
+  (gate/successor-resolver dir "dispatch" policy scope "west" tasks nil before))
+```
+
+Bind this resolver to West's disclosure channel. Use a dedicated
+authenticated endpoint for that transition and grant lifetime. The
+reader knows this binding in advance. A closed East socket can then
+trigger one fresh read from West within the poll. West must win the
+very next assignment after `before`. Every release checks the current
+owner and tenure, history coverage and normal provider authority.
+West can advance its protected inputs within that tenure. A competing
+advance by East before transfer requires a new observation and binding.
+Never accept the preceding decision from an untrusted reader.
+
+Keep the transition internal to one read callback. Return a clear for
+an invalid response or failed replacement. Honor explicit clears from
+East immediately. Keep enforcing expiry while waiting for West.
+The example uses private Unix sockets. A remote client needs an
+authenticated transport with the same endpoint and grant binding.
+
 Omit `DATOM_GATEWAY_FAIL` for a planned drain. Set it to `stall` to hold
 the repair connection open without replying while both offices can
 still contact the witness. West can queue a connection while warming

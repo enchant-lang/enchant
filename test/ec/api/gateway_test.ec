@@ -85,6 +85,27 @@
 
 (defn state-size [s] (ec.data.bytes/size (ec.data.bytes/term-encode s)))
 
+;; An input advance changes revision but keeps tenure. Returning to
+;; the same owner after another vote must not reopen the old endpoint.
+(defn check-successor [dir prior target]
+  (let [expected (inc (:revision prior))
+        resolve (gate/successor-resolver dir "cuts" p "review" "west" target nil prior)
+        cases (vec (for [owner ["east" "west" nil] quorum [true false]
+                         offset [-1 0 1] advances [0 1]]
+                     [owner quorum offset advances]))
+        law (fn [[owner quorum offset advances]]
+              (let [tenure (+ expected offset)
+                    state (assoc prior :owner owner :tenure tenure :revision (+ tenure advances))]
+                (with-redefs [b/latest! (fn [& _] (a/check quorum :no-quorum) state)
+                              a/snapshot! (fn [& _] {})
+                              a/check-cut! (fn [& _] true)
+                              a/head (fn [& _] (:through state))]
+                  (= (and quorum (= owner "west") (zero? offset))
+                     (string? (try (resolve) (catch e nil)))))))
+        proof (model/forall (model/gen-elements cases) law {})]
+    (assert (= :proven-bounded (:modality proof)))
+    (assert (= 36 (:tried proof)))))
+
 ;; Receiver already has all 35 edits from epoch 6. Its current receipt
 ;; from epoch 7 stops at 32. Probe admission without casting real votes.
 (defn check-coverage [dir state source receiver]
@@ -124,7 +145,14 @@
         (assert (and (string? token) (= start (latest))))
         (doseq [i (range 34)] (edit! x (str "batch" i) (str "task" i)))
         (assert (= token (read-east) (read-east)))
-        (let [s (latest) move #(gate/assign-through! dir "cuts" p "review" s "west" y 2)]
+        (let [s (latest) move #(gate/assign-through! dir "cuts" p "review" s "west" y 2)
+              successor #(gate/successor-resolver dir "cuts" p "review" "west" y nil %)
+              next-west (successor s)]
+          (assert (nil? (next-west)))
+          (check-successor dir s y)
+          (assert (= :wrong-gateway (refused #(successor nil))))
+          (assert (= :wrong-gateway (refused #(successor (assoc s :scope "other")))))
+          (assert (= :invalid-predecessor (refused #(successor initial))))
           (assert (= 35 (get-in s [:through :high])))
           (assert (= 3 (:revision s)))
           (assert (= (state-size start) (state-size s)))
@@ -143,6 +171,9 @@
           (assert (= :unverified-cut (refused move)))
           (pull! y x "east" 7)
           (let [moved ((arm dir))]
+            (assert (= (next-west) (read-west)))
+            (assert (nil? ((successor start))))
+            (assert (= :invalid-predecessor (refused #(successor moved))))
             (assert (= 36 (get-in moved [:through :high])))
             (assert (nil? (read-east)))
             (assert (string? (read-west)))
@@ -151,6 +182,8 @@
             (assert (= :diverged (refused (gate/resolver dir "cuts" p "review" "west" x))))
             (pull! x y "west" 2)
             (let [back (gate/assign-through! dir "cuts" p "review" moved "east" x 7)]
+              (assert (nil? (next-west)))
+              (assert (= (read-east) ((gate/successor-resolver dir "cuts" p "review" "east" x nil moved))))
               (assert (not= token (read-east)))
               ;; Same name and epoch, different tenure. Delayed failure
               ;; evidence from the previous owner cannot evict it.

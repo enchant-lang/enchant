@@ -41,14 +41,15 @@ def run(root):
             wait_for(root / "active", witness, east)
             with gateway(root, "west") as west, gateway(root, "reader") as reader, browser(root, reader):
                 # Either stop after confirmed fencing, or kill before promotion.
-                kill_point = "queued" if os.getenv("DATOM_GATEWAY_FAIL") == "1" else "fenced"
+                fault = os.getenv("DATOM_GATEWAY_FAIL")
+                kill_point = "queued" if fault in ("1", "move") else "fenced"
                 wait_for(root / kill_point, witness, east, west, reader)
                 east.kill()
                 if east.wait(timeout=10) != -signal.SIGKILL:
                     raise RuntimeError("Expected SIGKILL")
                 # The reader can distinguish a reaped process from a broken
                 # socket. Only this disposable run can see the marker.
-                if kill_point == "fenced" or os.getenv("DATOM_GATEWAY_UNCONFIRMED") != "1":
+                if kill_point == "fenced" or (fault == "1" and os.getenv("DATOM_GATEWAY_UNCONFIRMED") != "1"):
                     (root / "down").touch()
                 if west.wait(timeout=90) != 0:
                     raise RuntimeError("Replacement failed")

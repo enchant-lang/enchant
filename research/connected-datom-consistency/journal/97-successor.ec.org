@@ -1,0 +1,61 @@
+#+title: Following a quorum decision when the old process is unreachable
+#+date: 2026-12-14
+
+* Separate routing from authority
+
+[[file:96-confirmed-exit.ec.org][A local supervisor]] can confirm process death. Across hosts,
+a reader with a broken connection may be talking to a disconnected
+owner that is still running. In a stream with a trusted, prebound
+replacement, the relevant question is whether the replacement has
+authority to serve *this* transition.
+
+Use [[file:../../../src/ec/io/api/gateway.ec][successor-resolver]] at the replacement gateway. Take an actual
+current! observation in that trusted process and bind a dedicated
+endpoint to one transition and grant. Require the configured owner
+and tenure equal to one plus the observed revision. An advance of
+the previous owner's cut invalidates that expectation. An advance
+by the replacement preserves its tenure. No additional ballot round
+is needed because the existing authority read checks both fields.
+
+Keep provider approval, protected history, placement, final release
+checks and original deadlines. Retire the endpoint on a mismatch.
+A reader has no access to ballots and cannot supply decisions.
+This assumes an authenticated endpoint dedicated to the expected
+transition. There is no transferable proof for arbitrary clients.
+
+* Checks
+
+#+begin_src sh
+ec test test/ec/api/gateway_test.ec test/ec/api/standby_test.ec test/ec/datom/disclosure_test.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+The three tests passed in 15.09 s. The new bounded model covers 36
+combinations of owner (including withdrawal), quorum, tenure and input
+advance with history checks stubbed. The durable voter test separately
+checks real repair, old observations, wrong scope and return to East.
+Native lint reported zero findings across the three Enchant files.
+
+The Chromium run on work used half a core at most and peaked at
+445.8 MiB with no swap. After SIGKILL the reader used the dedicated
+West endpoint without checking any supervisor marker. The gap was
+319 ms. Chromium verified the old position, deadline and counts at
+replacement, rejected delayed East output, and preserved withdrawal
+across a worker restart. Three snapshots and one withdrawal took
+four polls. One synthetic reader used private Unix sockets.
+
+* Three guests on build
+
+All 21 subtests passed in
+=/nix/store/q133rhy64cpzw8bjs0xpc1vzags827i9-vm-test-run-datom-peers=.
+After guest power loss, West spent 2062 ms on detection, 227 ms on
+promotion and 73 ms producing the first authorized snapshot (2362 ms
+from the first missed probe). Rebooted East refused its stale approval.
+After the separate simultaneous receipt loss both writers recovered
+the same history with two edits, ten hours and zero pending changes.
+
+The VM fixture uses the successor resolver with a remote witness.
+It does not carry client traffic across the guest network. The two
+experiments leave end-to-end remote browser delivery and separate
+physical failure domains unverified. The full live suite was not rerun.

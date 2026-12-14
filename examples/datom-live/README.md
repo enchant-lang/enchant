@@ -85,6 +85,8 @@ DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 # Withhold the supervisor's exit confirmation. Expect one interim clear.
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 DATOM_GATEWAY_UNCONFIRMED=1 ec run examples/datom-live/gateways.ec
+# Use West's dedicated successor endpoint without a supervisor signal.
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
 ec run examples/datom-live/disk-loss.ec
 ec run examples/datom-live/readers.ec

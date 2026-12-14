@@ -143,6 +143,22 @@
   (a/check (:owner prior) :withdrawn)
   (commit! dir stream policy scope prior nil prior))
 
+(defn- authority [dir stream policy scope owner source client tenure]
+  (a/check (a/label? owner) :invalid-assignment)
+  (fn []
+    (let [state (current! dir stream policy scope)]
+      (when (and (= owner (:owner state))
+                 (or (nil? tenure) (= tenure (:tenure state))))
+        (if (= :gateway.v3 (:kind state))
+          (a/check (and (= policy (:plan client)) (int? (:copies client))
+                        (<= (get-in state [:placement :copies]) (:copies client) 64)) :copies-required)
+          (a/check (nil? client) :copies-required))
+        (if (= :gateway.v1 (:kind state))
+          (do
+            (a/snapshot! source policy (:floor state))
+            (a/digest [(:group state) stream (:version policy) scope owner (:revision state) (:floor state)]))
+          (protect! dir stream policy scope state source client))))))
+
 (defn resolver
   "Pass this callback to disclosure on the trusted gateway. Pin the
    source used by the local sample and the host's principal/policy scope.
@@ -152,16 +168,15 @@
   ([dir stream policy scope owner source]
    (resolver dir stream policy scope owner source nil))
   ([dir stream policy scope owner source client]
-   (a/check (a/label? owner) :invalid-assignment)
-   (fn []
-     (let [state (current! dir stream policy scope)]
-       (when (= owner (:owner state))
-         (if (= :gateway.v3 (:kind state))
-           (a/check (and (= policy (:plan client)) (int? (:copies client))
-                         (<= (get-in state [:placement :copies]) (:copies client) 64)) :copies-required)
-           (a/check (nil? client) :copies-required))
-         (if (= :gateway.v1 (:kind state))
-           (do
-             (a/snapshot! source policy (:floor state))
-             (a/digest [(:group state) stream (:version policy) scope owner (:revision state) (:floor state)]))
-           (protect! dir stream policy scope state source client)))))))
+   (authority dir stream policy scope owner source client nil)))
+
+(defn successor-resolver
+  "Like resolver for a dedicated replacement endpoint. Supply the trusted
+   preceding current! decision. Admit only the next ownership tenure after
+   that exact revision. Later input advances within the tenure remain valid.
+   An intervening decision requires a fresh observation and endpoint."
+  [dir stream policy scope owner source client preceding]
+  (check-state dir stream policy scope preceding)
+  (a/check (and (:tenure preceding) (:owner preceding)
+                (not= owner (:owner preceding))) :invalid-predecessor)
+  (authority dir stream policy scope owner source client (inc (:revision preceding))))
