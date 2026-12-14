@@ -1,8 +1,10 @@
 name: Update Nix Install Manifest
 
 on:
-  release:
-    types: [published]
+  # The release job publishes with GITHUB_TOKEN, which suppresses release events.
+  workflow_run:
+    workflows: [release]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -16,12 +18,13 @@ concurrency:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-nix-install:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (!github.event.release.prerelease && !github.event.release.draft && startsWith(github.event.release.tag_name, 'v'))
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -39,7 +42,7 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
+          EVENT_TAG: ${{ github.event.workflow_run.head_branch }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
@@ -47,14 +50,8 @@ jobs:
           if [ -z "$tag" ]; then
             tag=$(gh release list -R "${{ github.repository }}" --exclude-drafts --exclude-pre-releases --json tagName --jq '[.[] | select(.tagName | startswith("v"))][0].tagName')
           fi
-          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
-            echo "error: no non-prerelease v* tag found" >&2
-            exit 1
-          fi
-          if [ "$tag" = "latest" ]; then
-            echo "error: refusing to pin mutable 'latest' tag" >&2
-            exit 1
-          fi
+          [[ "$tag" =~ ^v[0-9][A-Za-z0-9._-]*$ ]]
+          gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' | grep -x false
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - name: Download release checksums and revision
@@ -70,41 +67,30 @@ jobs:
             --pattern revision \
             --dir "$RUNNER_TEMP/release"
 
-      - name: Update nix/release.json and README.md
-        id: update
+      - name: Generate and qualify the pinned package
         env:
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          python3 scripts/update-nix-install.py \
-            --repository "${{ github.repository }}" \
-            --tag "$RELEASE_TAG" \
-            --revision-file "$RUNNER_TEMP/release/revision" \
-            --sha256sums "$RUNNER_TEMP/release/SHA256SUMS" \
-            --prefetch-source \
-            --github-output "$GITHUB_OUTPUT"
-          python3 scripts/update-nix-install.py --check
-
-      - name: Verify prebuilt Nix binary package
-        run: |
-          set -euo pipefail
+          cargo build --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native
+          ./bin/ec run scripts/update-nix-install.ec -- "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$RUNNER_TEMP/release"
+          ./bin/ec run scripts/update-nix-install.ec -- --check
+          ./bin/ec smell --git HEAD
           nix build --no-link .#enchant-bin
 
-      - name: Commit and push updated Nix manifest
-        if: steps.update.outputs.changed == 'true'
+      - name: Propose the manifest update for review
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add nix/release.json README.md
-          if git diff --cached --quiet; then
-            exit 0
-          fi
-          git commit -m "chore(nix): update Nix install manifest for ${RELEASE_TAG}"
-          if ! git push origin HEAD:main; then
-            git fetch origin main
-            git rebase origin/main
-            git push origin HEAD:main
-          fi
+          if git diff --cached --quiet; then exit 0; fi
+          branch="nix-install/$RELEASE_TAG"
+          if [ -n "$(gh pr list --head "$branch" --json number --jq '.[].number')" ]; then exit 0; fi
+          git commit -m "chore(nix): update Nix install manifest for $RELEASE_TAG"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --head "$branch" --base main --title "chore(nix): pin $RELEASE_TAG" \
+            --body "Generated with Enchant and qualified with nix build .#enchant-bin."

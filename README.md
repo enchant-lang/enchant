@@ -7,7 +7,8 @@ for an Org document with Enchant cells. The reader also accepts legacy
 ## Install with Nix
 
 <!-- nix-install:start -->
-Install Enchant with Nix flakes (builds offline from source; prebuilt `#enchant-bin` and SHA-pinned tarball commands are populated automatically by CI after the next tagged native release).
+The source package is available now. Tagged releases with qualified binaries enable `#enchant-bin`.
+<!-- nix-install:end -->
 
 ```sh
 nix profile install github:enchant-lang/enchant
@@ -29,7 +30,6 @@ Without flakes (from a local checkout):
 ```sh
 nix-env -if default.nix -A enchant
 ```
-<!-- nix-install:end -->
 
 ## Start here
 
