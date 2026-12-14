@@ -174,20 +174,35 @@
          {:active (:active offer) :floor (:floor offer)
           :pending (assoc (:pending offer) :reserved reserved)})))))
 
+(defn- read-reservation! [directory plan decision out read!]
+  (pinned! directory plan decision)
+  (let [{:keys [reserved cut]} (:pending decision)]
+    (a/check reserved :unconfirmed)
+    (a/check (= (:key reserved) (location out)) :wrong-store)
+    (let [answer (read! (:token reserved) cut)]
+      (pinned! directory plan decision)
+      answer)))
+
+(defn reserved-counts!
+  "Read the exact private totals confirmed by both hosts while the
+   destination waits for retirement. The result carries its pin and
+   group order. The caller must check disclosure separately."
+  [directory plan decision out]
+  (a/check (= :movable-counts (:kind plan)) :invalid-plan)
+  (read-reservation! directory plan decision out
+    (fn [token cut]
+      (counts/confirmed-totals! out token plan cut))))
+
 (defn reserved-changes!
   "Private reads on the destination while retirement is pending. The
    source offer and destination reservation both witness this prefix.
    Only use with independent trusted stores. Recheck disclosure separately."
   [directory plan decision out after limit]
-  (pinned! directory plan decision)
-  (let [{:keys [reserved cut]} (:pending decision)]
-    (a/check (not= :movable-counts (:kind plan)) :invalid-plan)
-    (a/check reserved :unconfirmed)
-    (a/check (= (:key reserved) (location out)) :wrong-store)
-    (a/check (= cut (current-pin! out (:token reserved) plan)) :diverged)
-    (let [rows (sub/confirmed-changes! out plan after cut limit)]
-      (pinned! directory plan decision)
-      rows)))
+  (a/check (not= :movable-counts (:kind plan)) :invalid-plan)
+  (read-reservation! directory plan decision out
+    (fn [token cut]
+      (a/check (= cut (current-pin! out token plan)) :diverged)
+      (sub/confirmed-changes! out plan after cut limit))))
 
 (defn retire!
   "Source host. Retire at the reserved cut or keep the source if a

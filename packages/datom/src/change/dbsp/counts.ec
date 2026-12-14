@@ -245,14 +245,24 @@
     (let [pin (pin-at db stream id pos)]
       (when replacement?
         (a/check (= pin (cursor id (restore db stream id groups 1 pos))) :wrong-history))
-      pin)))
+      [db pin])))
 
 (defn current-pin!
   "Check the local writer fence and read its exact synced prefix."
   [out token spec]
-  (inspect! out token spec false))
+  (second (inspect! out token spec false)))
+
+(defn confirmed-totals!
+  "Read only private totals at a trusted exact head. Fence, position
+   and restored join all refer to one synced snapshot."
+  [out token {:keys [stream groups id] :as spec} pin]
+  (let [[db current] (inspect! out token spec false)]
+    (a/check (= pin current) :diverged)
+    (let [view (restore db stream id groups 1 (:position pin))]
+      (a/check (= pin (cursor id view)) :wrong-history)
+      {:pin pin :groups groups :totals (get-in view [:totals :totals])})))
 
 (defn ready!
   "Check that a replacement can rebuild and has space for another batch."
   [out token spec]
-  (:position (inspect! out token spec true)))
+  (:position (second (inspect! out token spec true))))

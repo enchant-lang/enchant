@@ -743,7 +743,9 @@ in pkgs.testers.runNixOSTest {
         source.wait_for_file(f"{root}/window-retired", timeout=edit_timeout)
         source.succeed("systemctl is-active --quiet retiring")
         source.crash()
-        assert "refused promotion" in follower.succeed("datom-fixture window-pending")
+        pending = follower.succeed("datom-fixture window-pending")
+        print(pending)
+        assert "refused promotion" in pending and "Served 12 confirmed matches" in pending
         source.start()
         source.wait_for_unit("multi-user.target")
         endpoint = witness.succeed(f"cat {root}/window-id").strip()

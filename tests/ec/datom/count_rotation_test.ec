@@ -35,9 +35,24 @@
                         (assert (= start (route/status! dir plan))))
               :writer (do (prepare) (add! source))
               :remote (let [offer (route/offer! dir plan start a "b")
-                            reservation (route/reserve! dir plan offer "b" b importer)]
+                            read! #(route/reserved-counts! dir plan %1 %2)
+                            _ (assert (= :unconfirmed (try! #(read! offer b))))
+                            reservation (route/reserve! dir plan offer "b" b importer)
+                            confirmed c/confirmed-totals!]
                         (assert (= :writer-fenced (try! #(add! copy))))
-                        (route/retire! dir plan reservation a))
+                        (assert (= :wrong-store (try! #(read! reservation a))))
+                        (assert (= :writer-fenced (try! #(confirmed b importer plan cut))))
+                        (assert (= :diverged (try! #(confirmed b (get-in reservation [:pending :reserved :token])
+                                                              plan (assoc cut :position 0)))))
+                        (assert (= {:pin cut :groups [1] :totals [1]} (read! reservation b)))
+                        ;; If retirement races the read, the old decision may not escape.
+                        (with-redefs [c/confirmed-totals!
+                                      (fn [out token spec pin]
+                                        (let [reply (confirmed out token spec pin)]
+                                          (route/retire! dir plan reservation a)
+                                          reply))]
+                          (assert (= :route-changed (try! #(read! reservation b)))))
+                        (assert (= :route-changed (try! #(read! reservation b)))))
               :lost (let [intent (prepare) handoff log/handoff!]
                       (with-redefs [log/handoff!
                                     (fn [out stream n previous name]

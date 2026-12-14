@@ -123,13 +123,13 @@
 (defn link [name]
   (str (or (ec.sys/env "DATOM_WINDOW_DIR") dir) "/window-" name))
 
-(defn voter [name]
+(defn voter [name provision?]
   (let [db (d/connect-with (disk/open (link name) {:layout :paged-ranges}) ballot/schema)]
-    (ballot/enroll! db voters name)
+    (when provision? (ballot/enroll! db voters name))
     db))
 
 (defn witness! []
-  (let [db (voter "witness")
+  (let [db (voter "witness" true)
         [ok listener] (ec.io.net/listen-unix (link "voter.sock") :line)]
     (assert (= :ok ok))
     (ec.io.files/write (link "id") (ballot/endpoint voters "witness" "appointments"))
@@ -139,7 +139,7 @@
 
 (defn rotate! [phase]
   (let [name (if (contains? #{"reserve" "pending" "finish"} phase) "fresh" "east")
-        vote (voter name)
+        vote (voter name (contains? #{"offer" "reserve"} phase))
         directory (ballot/directory voters [(ballot/local vote name)
                     (ballot/remote voters "witness" "appointments" (link "peer.sock"))])
         out (d/connect-with (disk/open (str dir "/" name) {:layout :paged-ranges}) counts/schema)
@@ -171,6 +171,9 @@
         "pending"
         (do
           (assert (= head (get-in state [:pending :cut])))
+          (assert (= {:pin head :groups [1] :totals [12]}
+                     (route/reserved-counts! directory plan state out)))
+          (println "Served 12 confirmed matches while East was offline.")
           (assert (= :handoff-pending (try (route/recover! directory plan {name out})
                                            (catch e (:kind (ex-data e))))))
           (println "Destination refused promotion without a retirement decision."))

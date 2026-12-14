@@ -52,6 +52,15 @@ When a pull returns =:resnapshot-required= the old cursor predates the retained 
 4. Open a fresh store with =counts/schema= and enroll a local writer token. Call =(transfer/pull-count-checkpoint! fresh token groups expected socket-path limit)=. The receiver checks the entire digest before decoding the checkpoint. The base receipt, cursor and limit commit together. After interruption retry the same image. The limit counts subsequent batches, so leave room for the tail and new writes.
 5. Resume at the returned pin. Pull the missing batches over the approved page route. For a publisher replacement, use =generation/prepare!= and =generation/recover!= with a shared directory, or =offer!=, =reserve!= and =retire!= for separate hosts. The directory must select the replacement before it can publish. If another write wins on the old store, keep that store active and prepare again with its new tip.
 
+After reservation, the destination can read the exact private prefix even when the old publisher is offline.
+
+#+begin_src enchant
+(def decision (generation/status! directory plan))
+(generation/reserved-counts! directory plan decision destination)
+#+end_src
+
+The result contains =:pin=, =:groups= and =:totals= in group order. A route change during the read invalidates the result. Recover the decision before retrying. This read neither authorizes public delivery nor grants the right to append. Check disclosure independently. If the source lost power between retiring its writer and recording the vote, reopen the original disk and retry =retire!= against the pending reservation. Never provision a replacement voter under the lost identity.
+
 The limit bounds receipts in each count store. It does not bound live join support, the generation directory, external archives or total disk space. The [[../../examples/datom-live/count-window.ec][rotation example]] removes only its disposable retired stores, after all local readers finish.
 
 ** Read a public count snapshot
