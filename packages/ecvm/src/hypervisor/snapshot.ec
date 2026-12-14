@@ -64,34 +64,53 @@
   (cond-> {:name (:name d) :t (:t d)}
     (:path d) (assoc :path (:path d))
     (:role d) (assoc :role (:role d))
+    (:writable d) (assoc :writable true)
+    (:ifname d) (assoc :ifname (:ifname d))
+    (:mac-str d) (assoc :mac (:mac-str d))
     (:cid d) (assoc :cid (:cid d))
     (:vring-bases d) (assoc :vring-bases (:vring-bases d))
     (:running d) (assoc :running true)))
 
+(defn- vcpu-blob-path [dir idx nm]
+  (if (zero? idx)
+    (str dir "/" (name nm) ".bin")
+    (str dir "/vcpu" idx "-" (name nm) ".bin")))
+
+(defn- vm-vcpu-fds [vm]
+  (if-let [vs (:vcpus vm)]
+    (mapv :fd vs)
+    [(:vcpu vm)]))
+
 (defn save! [vm dir extra]
   (let [t0 (ec.kvm/mono-ns)
         _ (ec.io.files/mkdir-p dir)
-        vcpu (:vcpu vm)
+        vcpu-fds (vm-vcpu-fds vm)
+        ncpus (count vcpu-fds)
         [mem-bytes extents] (ec.kvm/mem-save (:mem vm) (str dir "/mem.bin"))
-        _ (doseq [[nm getter _ size] VCPU-BLOBS]
-            (write-file! (str dir "/" (name nm) ".bin") (k/get-struct vcpu getter size (str "GET " nm))))
+        _ (dotimes [i ncpus]
+            (let [vfd (nth vcpu-fds i)]
+              (doseq [[nm getter _ size] VCPU-BLOBS]
+                (write-file! (vcpu-blob-path dir i nm) (k/get-struct vfd getter size (str "GET " nm))))))
         _ (doseq [chip [0 1 2]]
             (write-file! (str dir "/irqchip" chip ".bin") (get-irqchip (:vm vm) chip)))
         _ (write-file! (str dir "/pit2.bin") (k/get-struct (:vm vm) k/GET-PIT2 k/SZ-PIT2 "GET_PIT2"))
         _ (write-file! (str dir "/clock.bin") (k/get-struct (:vm vm) k/GET-CLOCK k/SZ-CLOCK "GET_CLOCK"))
+        all-msrs (mapv (fn [vfd] (read-msrs (:kvm vm) vfd)) vcpu-fds)
         state {:version 1
+               :vcpus ncpus
                :mem-size (:mem-size vm)
                ;; set when mem.bin is a delta over this base file
                :base (ec.kvm/mem-source (:mem vm))
                :extents extents
-               :msrs (read-msrs (:kvm vm) vcpu)
+               :msrs (first all-msrs)
+               :vcpu-msrs all-msrs
                :uart (:uart vm)
                :devices (mapv device-state (:devs vm))
                :parent (:snapshot-of vm)
                :taken-ns (ec.kvm/now-ns)
                :extra extra}]
     (write-file! (str dir "/state.edn") (ec.data.bytes/pack [:bytes (pr-str state)]))
-    {:dir dir :mem-bytes mem-bytes :ms (/ (- (ec.kvm/mono-ns) t0) 1e6)}))
+    {:dir dir :vcpus ncpus :mem-bytes mem-bytes :ms (/ (- (ec.kvm/mono-ns) t0) 1e6)}))
 
 ;; ── Restore ─────────────────────────────────────────────────────────────
 
@@ -105,19 +124,24 @@
 (defn load-state [dir]
   (read-string (ec.data.bytes/to-string (cpio/file-bytes (str dir "/state.edn")))))
 
-(defn blob [dir nm] (cpio/file-bytes (str dir "/" (name nm) ".bin")))
+(defn blob [dir nm & [idx]]
+  (cpio/file-bytes (vcpu-blob-path dir (or idx 0) nm)))
 
-;; vm must already have its VM fd, irqchip, PIT and vCPU (with CPUID set).
+(defn- restore-one-vcpu! [vcpu dir idx pairs]
+  (doseq [nm RESTORE-ORDER]
+    (let [[_ _ setter _] (first (filter (fn [b] (= (first b) nm)) VCPU-BLOBS))]
+      (k/call-struct! vcpu setter (blob dir nm idx) (str "SET " nm))))
+  (let [[r _] (ec.kvm/ioctl vcpu k/SET-MSRS (msrs-struct pairs))]
+    (when-not (= r (count pairs))
+      (throw (ex-info "SET_MSRS stopped early" {:vcpu idx :set r :of (count pairs) :at (nth pairs (max 0 r) nil)}))))
+  (k/call-struct! vcpu k/SET-VCPU-EVENTS (blob dir :events idx) "SET events"))
+
+;; vm must already have its VM fd, irqchip, PIT and vCPU(s) (with CPUID set).
 (defn restore-cpu! [vm dir state]
-  (let [vcpu (:vcpu vm)]
-    (doseq [nm RESTORE-ORDER]
-      (let [[_ _ setter _] (first (filter (fn [b] (= (first b) nm)) VCPU-BLOBS))]
-        (k/call-struct! vcpu setter (blob dir nm) (str "SET " nm))))
-    (let [pairs (:msrs state)
-          [r _] (ec.kvm/ioctl vcpu k/SET-MSRS (msrs-struct pairs))]
-      (when-not (= r (count pairs))
-        (throw (ex-info "SET_MSRS stopped early" {:set r :of (count pairs) :at (nth pairs (max 0 r) nil)}))))
-    (k/call-struct! vcpu k/SET-VCPU-EVENTS (blob dir :events) "SET events")
+  (let [vcpu-fds (vm-vcpu-fds vm)
+        all-msrs (or (:vcpu-msrs state) [(:msrs state)])]
+    (dotimes [i (count vcpu-fds)]
+      (restore-one-vcpu! (nth vcpu-fds i) dir i (nth all-msrs i (:msrs state))))
     (doseq [chip [0 1 2]]
       (k/call-struct! (:vm vm) k/SET-IRQCHIP (blob dir (str "irqchip" chip)) "SET_IRQCHIP"))
     (k/call-struct! (:vm vm) k/SET-PIT2 (blob dir :pit2) "SET_PIT2")

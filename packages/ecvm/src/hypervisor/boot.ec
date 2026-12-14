@@ -149,32 +149,133 @@
 
 (def CPUID-ENTRY 40)
 (def CPUID-MAX 128)
+(def LAPIC-ADDR 0xfee00000)
+(def IOAPIC-ADDR 0xfec00000)
+(def MPTABLE-ADDR 0xf0000)
 
-;; Pass through what KVM supports, pinning the APIC id to the vCPU index
-;; and setting the hypervisor bit.
-(defn setup-cpuid! [kvm vcpu idx]
-  (let [b (k/call-struct! kvm k/GET-SUPPORTED-CPUID
+(defn- ceil-log2 [n]
+  (loop [p 1 bits 0]
+    (if (>= p n) bits (recur (* p 2) (inc bits)))))
+
+;; Pass through what KVM supports, setting per-vCPU APIC/x2APIC topology
+;; fields (Intel leaves 1/0xb/0x1f and AMD leaves 0x80000008/0x8000001e)
+;; and the hypervisor bit.
+(defn setup-cpuid! [kvm vcpu idx & [num-vcpus]]
+  (let [ncpus (max 1 (or num-vcpus 1))
+        core-bits (ceil-log2 ncpus)
+        b (k/call-struct! kvm k/GET-SUPPORTED-CPUID
                           (ec.data.bytes/pack [:u32 CPUID-MAX :u32 0 :zero (* CPUID-MAX CPUID-ENTRY)])
                           "GET_SUPPORTED_CPUID")
         n (ec.data.bytes/u32 b 0)
         entries (map (fn [i]
                        (let [off (+ 8 (* i CPUID-ENTRY))
                              [f index flags eax ebx ecx edx] (ec.data.bytes/unpack b off [:u32 :u32 :u32 :u32 :u32 :u32 :u32])
-                             [ebx ecx] (if (= f 1)
-                                         [(bit-or (bit-and ebx 0x00ffffff) (bit-shift-left idx 24))
-                                          (bit-or ecx (bit-shift-left 1 31))]
-                                         [ebx ecx])]
+                             [eax ebx ecx edx]
+                             (cond
+                               (= f 1)
+                               [eax
+                                (bit-or (bit-and ebx 0x0000ffff)
+                                        (bit-shift-left (bit-and ncpus 0xff) 16)
+                                        (bit-shift-left (bit-and idx 0xff) 24))
+                                (bit-or ecx (bit-shift-left 1 31))
+                                (if (> ncpus 1) (bit-or edx (bit-shift-left 1 28)) edx)]
+
+                               (or (= f 0xb) (= f 0x1f))
+                               (case index
+                                 0 [0 1 (bit-or (bit-and ecx 0xffff0000) 0x100) idx]
+                                 1 [core-bits ncpus (bit-or (bit-and ecx 0xffff0000) 0x201) idx]
+                                 [0 0 (bit-and index 0xff) idx])
+
+                               (= f 0x80000008)
+                               [eax ebx (bit-or (bit-and ecx 0xffffff00) (dec ncpus)) edx]
+
+                               (= f 0x8000001e)
+                               [idx ebx ecx edx]
+
+                               :else [eax ebx ecx edx])]
                          (ec.data.bytes/pack [:u32 f :u32 index :u32 flags :u32 eax :u32 ebx :u32 ecx :u32 edx :zero 12])))
                      (range n))]
     (k/call-struct! vcpu k/SET-CPUID2
                     (ec.data.bytes/from-iolist (cons (ec.data.bytes/pack [:u32 n :u32 0]) entries))
                     "SET_CPUID2")))
 
+;; Initialize a secondary vCPU (AP). KVM's in-kernel LAPIC starts APs in
+;; KVM_MP_STATE_UNINITIALIZED and wakes them on BSP INIT-SIPI-SIPI.
+(defn setup-ap! [kvm vcpu idx num-vcpus]
+  (setup-cpuid! kvm vcpu idx num-vcpus)
+  (setup-msrs! vcpu)
+  (setup-fpu! vcpu)
+  (setup-lapic! vcpu))
+
+;; ── Intel MP Specification 1.4 table (SMP topology without ACPI) ────────
+
+(defn- mp-checksum [bytes]
+  (let [sum (reduce + 0 (ec.data.bytes/to-list bytes))]
+    (bit-and (- 256 (mod sum 256)) 0xff)))
+
+(defn- mp-cpu-entry [cpu-id]
+  (ec.data.bytes/pack [:u8 0                         ; type: processor
+                       :u8 (bit-and cpu-id 0xff)     ; local APIC ID
+                       :u8 0x14                      ; integrated APIC version
+                       :u8 (if (zero? cpu-id) 3 1)   ; EN | (BP if 0)
+                       :u32 0x600                    ; CPU signature
+                       :u32 0x201                    ; FPU | APIC feature flags
+                       :u32 0 :u32 0]))
+
+(defn- mp-bus-entry [bus-id]
+  (ec.data.bytes/pack [:u8 1 :u8 bus-id :bytes "ISA   "]))
+
+(defn- mp-ioapic-entry [ioapic-id]
+  (ec.data.bytes/pack [:u8 2 :u8 ioapic-id :u8 0x11 :u8 1 :u32 IOAPIC-ADDR]))
+
+(defn- mp-intsrc-entry [irq ioapic-id]
+  (ec.data.bytes/pack [:u8 3 :u8 0 :u16 0 :u8 0 :u8 irq :u8 ioapic-id :u8 irq]))
+
+(defn- mp-lintsrc-entry [irq-type lint]
+  (ec.data.bytes/pack [:u8 4 :u8 irq-type :u16 0 :u8 0 :u8 0 :u8 0xff :u8 lint]))
+
+;; Write MP Floating Pointer + MP Configuration Table at 0xf0000 (BIOS ROM
+;; area, scanned unconditionally by Linux x86 mpparse.c). Supports up to 254 vCPUs.
+(defn write-mptable! [mem num-vcpus]
+  (let [ncpus (max 1 (min 254 (or num-vcpus 1)))
+        ioapic-id ncpus
+        entries (concat
+                 (map mp-cpu-entry (range ncpus))
+                 [(mp-bus-entry 0)
+                  (mp-ioapic-entry ioapic-id)]
+                 (map (fn [irq] (mp-intsrc-entry irq ioapic-id)) (range 24))
+                 [(mp-lintsrc-entry 3 0)   ; LINT0 = ExtINT
+                  (mp-lintsrc-entry 1 1)]) ; LINT1 = NMI
+        entries-bytes (ec.data.bytes/from-iolist entries)
+        mpc-len (+ 44 (ec.data.bytes/size entries-bytes))
+        mpc-off (+ MPTABLE-ADDR 16)
+        ;; MP Configuration Table Header (44 bytes, checksum at offset 7)
+        mpc-pre (ec.data.bytes/from-iolist
+                 [(ec.data.bytes/pack [:bytes "PCMP" :u16 mpc-len :u8 4 :u8 0
+                                       :bytes "ECVM    " :bytes "0.1         "
+                                       :u32 0 :u16 0 :u16 (count entries)
+                                       :u32 LAPIC-ADDR :u32 0])
+                  entries-bytes])
+        mpc-csum (mp-checksum mpc-pre)
+        mpc (k/splice mpc-pre 7 (ec.data.bytes/pack [:u8 mpc-csum]))
+        ;; MP Floating Pointer Structure (16 bytes, checksum at offset 10)
+        mpf-pre (ec.data.bytes/pack [:bytes "_MP_" :u32 mpc-off :u8 1 :u8 4 :u8 0 :zero 5])
+        mpf-csum (mp-checksum mpf-pre)
+        mpf (k/splice mpf-pre 10 (ec.data.bytes/pack [:u8 mpf-csum]))]
+    (ec.kvm/mem-write! mem MPTABLE-ADDR mpf)
+    (ec.kvm/mem-write! mem mpc-off mpc)
+    {:addr MPTABLE-ADDR :vcpus ncpus :entries (count entries)}))
+
 ;; ── Zero page ───────────────────────────────────────────────────────────
 
 (defn write-zero-page! [mem mem-size cmdline initrd]
   (let [cmd (ec.data.bytes/pack [:bytes cmdline :u8 0])
-        e820 [[0 EBDA-START 1] [HIMEM (- mem-size HIMEM) 1]]]
+        e820 (if (<= mem-size k/MMIO-GAP-START)
+               [[0 EBDA-START 1]
+                [HIMEM (- mem-size HIMEM) 1]]
+               [[0 EBDA-START 1]
+                [HIMEM (- k/MMIO-GAP-START HIMEM) 1]
+                [k/MMIO-GAP-END (- mem-size k/MMIO-GAP-START) 1]])]
     (when (> (ec.data.bytes/size cmd) CMDLINE-MAX) (throw (ex-info "kernel command line too long" {})))
     (ec.kvm/mem-write! mem CMDLINE cmd)
     (ec.kvm/mem-zero! mem ZERO-PAGE 4096)
@@ -193,9 +294,10 @@
       (let [[addr size type] (nth e820 i)]
         (ec.kvm/mem-write! mem (+ ZERO-PAGE 0x2d0 (* i 20)) (ec.data.bytes/pack [:u64 addr :u64 size :u32 type]))))))
 
-;; Place an initramfs at the top of RAM, page aligned.
+;; Place an initramfs at the top of low RAM (below 1 GiB identity map & MMIO gap), page aligned.
 (defn load-initrd! [mem mem-size bytes]
   (let [size (ec.data.bytes/size bytes)
-        addr (bit-and (- mem-size size) (bit-not 0xfff))]
+        top (min mem-size 0x40000000)
+        addr (bit-and (- top size) (bit-not 0xfff))]
     (ec.kvm/mem-write! mem addr bytes)
     {:addr addr :size size}))

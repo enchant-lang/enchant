@@ -55,8 +55,13 @@
         mmio (+ v/MMIO-BASE (* idx v/MMIO-SIZE))
         gsi (+ v/IRQ-BASE idx)
         bases (or (:vring-bases dev) [0 0])]
-    (call vhost SET-FEATURES (ec.data.bytes/pack [:u64 (bit-and (get-in dev [:t :gfeat]) (:host-features dev))]) "VHOST_SET_FEATURES")
-    (call vhost SET-MEM-TABLE (ec.data.bytes/pack [:u32 1 :u32 0 :u64 0 :u64 (:mem-size vm) :u64 base :u64 0]) "VHOST_SET_MEM_TABLE")
+    (let [slots (k/mem-slots (:mem-size vm))]
+      (call vhost SET-FEATURES (ec.data.bytes/pack [:u64 (bit-and (get-in dev [:t :gfeat]) (:host-features dev))]) "VHOST_SET_FEATURES")
+      (call vhost SET-MEM-TABLE
+            (ec.data.bytes/pack
+             (into [:u32 (count slots) :u32 0]
+                   (mapcat (fn [[gpa sz moff]] [:u64 gpa :u64 sz :u64 (+ base moff) :u64 0]) slots)))
+            "VHOST_SET_MEM_TABLE"))
     (let [fds (vec (for [q [0 1]]
                      (let [qs (get-in dev [:t :queues q])
                            kick (ec.kvm/eventfd)
@@ -64,9 +69,9 @@
                        (call vhost SET-VRING-NUM (ec.data.bytes/pack [:u32 q :u32 (:num qs)]) "VHOST_SET_VRING_NUM")
                        (call vhost SET-VRING-BASE (ec.data.bytes/pack [:u32 q :u32 (nth bases q)]) "VHOST_SET_VRING_BASE")
                        (call vhost SET-VRING-ADDR (ec.data.bytes/pack [:u32 q :u32 0
-                                                                  :u64 (+ base (:desc qs))
-                                                                  :u64 (+ base (:used qs))
-                                                                  :u64 (+ base (:avail qs))
+                                                                  :u64 (+ base (k/gpa->off (:desc qs)))
+                                                                  :u64 (+ base (k/gpa->off (:used qs)))
+                                                                  :u64 (+ base (k/gpa->off (:avail qs)))
                                                                   :u64 0]) "VHOST_SET_VRING_ADDR")
                        (call vhost SET-VRING-KICK (ec.data.bytes/pack [:u32 q :i32 kick]) "VHOST_SET_VRING_KICK")
                        (call vhost SET-VRING-CALL (ec.data.bytes/pack [:u32 q :i32 callfd]) "VHOST_SET_VRING_CALL")
@@ -94,7 +99,7 @@
   (let [[vm n] (v/drain vm idx 2
                         (fn [vm descs]
                           (let [d (first descs)]
-                            (ec.kvm/mem-write! (:mem vm) (:addr d) (ec.data.bytes/pack [:u32 EVENT-TRANSPORT-RESET]))
+                            (ec.kvm/mem-write! (:mem vm) (k/gpa->off (:addr d)) (ec.data.bytes/pack [:u32 EVENT-TRANSPORT-RESET]))
                             [vm 4])))]
     (if (pos? n) (v/interrupt! vm idx (:irq! vm)) vm)))
 

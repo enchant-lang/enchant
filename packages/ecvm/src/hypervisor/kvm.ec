@@ -85,6 +85,24 @@
 (def EINTR 4)
 (def EAGAIN 11)
 
+;; Guest physical memory gap reserved for virtio-mmio, IOAPIC and LAPIC.
+;; RAM above 3.25 GiB is mapped starting at 4 GiB (slot 1).
+(def MMIO-GAP-START 0xd0000000)
+(def MMIO-GAP-END   0x100000000)
+(def ^:private MMIO-GAP-SIZE  (- MMIO-GAP-END MMIO-GAP-START))
+
+(defn gpa->off [gpa]
+  (if (>= gpa MMIO-GAP-END)
+    (- gpa MMIO-GAP-SIZE)
+    gpa))
+
+;; Return [[guest-phys-addr size mem-offset] ...] for a RAM buffer of `mem-size`.
+(defn mem-slots [mem-size]
+  (if (<= mem-size MMIO-GAP-START)
+    [[0 mem-size 0]]
+    [[0 MMIO-GAP-START 0]
+     [MMIO-GAP-END (- mem-size MMIO-GAP-START) MMIO-GAP-START]]))
+
 (defn check! [what r]
   (when (and (number? r) (< r 0))
     (throw (ex-info (str what " failed: errno " (- r)) {:what what :errno (- r)})))
