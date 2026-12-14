@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = chosen-* ]]; then
+      export DATOM_CHOSEN_PHASE="''${PHASE#chosen-}"
+      exec ./bin/ec run examples/datom-live/quorum-counts.ec
+    fi
     if [[ "$PHASE" = *-counts || "$PHASE" = window-* ]]; then
       export DATOM_QUERY_PHASE="$PHASE" DATOM_QUERY_DIR="$RELAY_DIR/counts" DATOM_WINDOW_DIR="$RELAY_DIR"
       exec ./bin/ec run examples/datom-live/recover-counts.ec
@@ -70,6 +74,7 @@ let
     cp ${../examples/datom-live/sealed-wal.ec} examples/datom-live/sealed-wal.ec
     cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
     cp ${../examples/datom-live/recover-counts.ec} examples/datom-live/recover-counts.ec
+    cp ${../examples/datom-live/quorum-counts.ec} examples/datom-live/quorum-counts.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     mkdir -p tests/browser packages/datom/src/browser
     cp ${../tests/browser/chromium.cjs} tests/browser/chromium.cjs
@@ -111,7 +116,7 @@ in pkgs.testers.runNixOSTest {
   };
   nodes.witness = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 ];
     environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
     virtualisation.memorySize = pkgs.lib.mkForce 1792;
   };
@@ -757,7 +762,18 @@ in pkgs.testers.runNixOSTest {
         )
         source.wait_for_file(f"{root}/window-peer.sock", timeout=edit_timeout)
         assert "East remains fenced" in source.succeed("datom-fixture window-retry")
+    with subtest("lose a count publisher permanently after a quorum vote before cache sync"):
+        start_witness("chosen", 4064)
+        source.succeed("systemd-run --unit=chosen-east $(which datom-fixture) chosen-east")
+        source.wait_for_file(f"{root}/chosen-cut", timeout=timedelta(seconds=45))
+        source.succeed("systemctl is-active --quiet chosen-east")
         source.crash()
+        recovered = follower.succeed(
+            f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && datom-fixture chosen-west"
+        )
+        print(recovered)
+        assert "West recovered four matches and published two without East" in recovered
+    with subtest("resume the retired count window without its former host"):
         result = follower.succeed(f"test ! -e {counts_dir}/east && datom-fixture window-finish")
         print(result)
         assert "published batch 13 once" in result
