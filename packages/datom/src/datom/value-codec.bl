@@ -232,19 +232,21 @@
 
 ;; Single bytes in an iolist are unsigned integers. Keep the final
 ;; conversion so valid UTF-8 retains its existing string representation.
-(defn- tagged [tag body]
-  (ec.data.bytes/from-iolist (list tag body)))
-(defn encode-binary [v]
+;; A datom and its value share that conversion. Keep the nested lane
+;; as iolist parts until the complete slot is ready.
+(defn- value-parts [v]
   (cond
-    (nil? v) (tagged LANE-ESC (term->bytes v))
-    (= v true) (ec.data.bytes/from-iolist (list LANE-BOOL 1))
-    (= v false) (ec.data.bytes/from-iolist (list LANE-BOOL 0))
-    (float? v) (tagged LANE-FLOAT (encode-float-le v))
-    (int? v) (if (fits-i64? v) (tagged LANE-LONG (ec.data.bytes/pack [:i64 v]))
-                (tagged LANE-ESC (term->bytes v)))
-    (string? v) (tagged LANE-STR v)
-    (keyword? v) (tagged LANE-KEYWORD (str v))
-    :else (tagged LANE-ESC (term->bytes v))))
+    (int? v) (if (fits-i64? v) [LANE-LONG (ec.data.bytes/pack [:i64 v])]
+                [LANE-ESC (term->bytes v)])
+    (string? v) [LANE-STR v]
+    (nil? v) [LANE-ESC (term->bytes v)]
+    (= v true) [LANE-BOOL 1]
+    (= v false) [LANE-BOOL 0]
+    (float? v) [LANE-FLOAT (encode-float-le v)]
+    (keyword? v) [LANE-KEYWORD (str v)]
+    :else [LANE-ESC (term->bytes v)]))
+(defn encode-binary [v]
+  (ec.data.bytes/from-iolist (value-parts v)))
 (defn encode [v]
   (encode-binary v))
 
@@ -341,12 +343,12 @@
       (esc d))))
 
 (defn encode-datom-binary [d]
-  (let [e (get d 0) a (str (get d 1)) tx (get d 3) n (ec.str/byte-size a)]
+  (let [[e attr value tx op] d a (str attr) n (ec.str/byte-size a)]
     (if (and (fits-i64? e) (fits-i64? tx) (<= n 255))
       (ec.data.bytes/from-iolist
-        (list (ec.data.bytes/pack [:u8 LANE-DATOM :i64 e :i64 tx :u8 (if (get d 4) 1 0) :u8 n])
-              a (encode (get d 2))))
-      (tagged LANE-ESC (term->bytes d)))))
+        [(ec.data.bytes/pack [:u8 LANE-DATOM :i64 e :i64 tx :u8 (if op 1 0) :u8 n])
+         a (value-parts value)])
+      (ec.data.bytes/from-iolist [LANE-ESC (term->bytes d)]))))
 (defn encode-datom [d]
   (encode-datom-binary d))
 

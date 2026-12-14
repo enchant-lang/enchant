@@ -420,7 +420,7 @@
       (throw (ex-info "ec.data.durable: closed store handle" {:reason :closed :dir (:dir h)})))
     st))
 
-(defn- raw-bytes [x] (part x 0 (size x)))
+(defn- raw-bytes [x] (ec.data.bytes/part x 0 (ec.data.bytes/size x)))
 
 (defn- legacy-checkpoint! [h]
   (let [st (live! h)

@@ -365,3 +365,35 @@ An earlier run before adding the final reopen measured 507.70 ms. Neither
 is a latency guarantee. Overlapping requests do not imply simultaneous
 disk commits. The replay and reconciliation are outside the foreground
 timer and the maximum foreground gap including that work was 1196.42 ms.
+
+* Assemble a complete slot once
+
+The old datom encoder flattened an embedded scalar or ETF value and
+immediately traversed it again beside the header. Return the tag and
+body as iolist parts. Flatten only at the boundary for either a whole
+datom or a standalone value. Preserve the final representation for
+valid UTF-8. Five paired REPL runs on 1200 records (two integers for
+each string) checked equal bytes and reduced median assembly time
+from 35.17 ms to 19.44 ms. In a separate 2400-value normalization
+probe, calling the existing part and size primitives directly took
+about 3 ms versus 8.5 ms through wrappers. Keep the exact operations
+on raw keys and values. A concat variant required extra copies.
+
+Ran the same three-trial workload at 75% CPU, reducing the native
+memory ceiling to 192 MiB, runtime wh6yyn4kda7rjzzsp6g4lkiiqcc7ncy1.
+The baseline shared machine saw a 600 ms outlier for the fresh batch
+16 case. Treat the differences as observations. The Fjall values come
+from the preceding SDK run, at a different time with more RAM.
+
+| 96 entities | Batch | Before | Slot only | Slot and raw bytes | Earlier Fjall |
+|-------------+-------+--------+-----------+--------------------+---------------|
+| Fresh       |    16 | 137.34 |    131.71 |             170.84 |         85.94 |
+| Fresh       |    96 |  58.15 |     46.53 |              45.86 |         37.88 |
+| Checked     |    16 | 208.42 |    177.32 |             153.44 |        467.69 |
+| Checked     |    96 | 155.25 |    101.91 |              94.10 |        306.33 |
+
+Twelve focused files passed after the slot change. Eleven files then
+passed together with raw normalization, including all seven data
+suites, binary compatibility, integer storage, grouped queries and
+the twelve interrupted histories. Peak memory was 55.1 MB for that
+gate. The six-commit fresh path still needs work.
