@@ -194,6 +194,19 @@
         (a/check (and (= group (:ballot/group dir)) (= version (:version policy))) :wrong-gateway)
         (nil? (:owner (withdraw! dir stream policy scope)))))))
 
+(defn resume-revocations!
+  "One recovery pass on startup or retry. Continue past a temporarily
+   unreachable stream and report each unfinished request to the host."
+  [ledger route]
+  (mapv (fn [expected]
+          (try (revoke! ledger {:scope (first expected)} expected route)
+               (catch e
+                 (let [kind (:kind (ex-data e))]
+                   (if (contains? #{:no-quorum :route-changed} kind)
+                     {:error kind}
+                     (throw e))))))
+        (access/pending-revocations (d/db ledger))))
+
 (defn- grant-endpoint [dir stream policy scope]
   (a/check (and (a/label? (:ballot/group dir)) (a/label? stream)
                 (a/valid-plan? policy) (a/label? scope)) :invalid-binding)

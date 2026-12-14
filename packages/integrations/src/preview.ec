@@ -107,6 +107,7 @@
       :pending {:cancel :review}
       :once {:revoke :revoked}
       :allowed {:revoke :revoked}
+      :revoking {:revoke :revoked}
       :denied {:review :review}
       :revoked {:review :review}
       :spent {:review :review}
@@ -130,6 +131,7 @@
    {:db/ident :access/stream :db/valueType :db.type/term :db/unique :db.unique/identity}
    {:db/ident :access/grants :db/valueType :db.type/term}
    {:db/ident :access/shares :db/valueType :db.type/term}
+   {:db/ident :access/retiring :db/valueType :db.type/boolean :db/index true}
    {:db/ident :access/head :db/valueType :db.type/term :db/unique :db.unique/identity}
    {:db/ident :access/decision :db/valueType :db.type/ref}
    {:db/ident :access/approval :db/valueType :db.type/long}
@@ -159,13 +161,15 @@
   (let [scope (:scope plan)
         head (when (contains? (:schema db) :access/head)
                (d/lookup-ref db [:access/head scope]))
-        e (when head (:access/decision (d/entity db head)))
+        record (when head (d/entity db head))
+        e (:access/decision record)
         row (when e (d/entity db e))]
     (if head
       (do
         (when-not (and (= scope (:access/scope row)) (:access/approval row))
           (throw (ex-info "Incomplete access ledger" {})))
-        {:revision (:access/revision row) :status (:access/status row)
+        {:revision (:access/revision row)
+         :status (if (:access/retiring record) :revoking (:access/status row))
          :approval (:access/approval row)})
       (let [events (history db plan)]
         (if-let [[rev status] (last events)]
@@ -285,7 +289,8 @@
         (let [tx [{:db/id -1 :access/scope (:scope plan)
                    :access/revision (:revision after) :access/status (:status after)
                    :access/role role :access/action action :access/approval approval}
-                  {:db/id -2 :access/head (:scope plan) :access/decision -1}]]
+                  (cond-> {:db/id -2 :access/head (:scope plan) :access/decision -1}
+                    (= :revoking (:status before)) (assoc :access/retiring false))]]
           (d/transact! ledger (cond-> tx
                                 key (conj {:db/id -3 :effect/key key :effect/decision -1
                                            :effect/status :uncertain})))
@@ -298,24 +303,46 @@
   [ledger plan expected role action]
   (dissoc (conn/serialized! ledger (fn [] (apply-in-turn! ledger plan expected role action))) :approval))
 
+(defn- begin-revocation! [ledger plan expected]
+  (conn/serialized! ledger
+    (fn []
+      (let [db (d/db ledger) before (decision db plan) scope (:scope plan)
+            links (shares db scope)]
+        (cond
+          (not= expected [scope (:revision before)]) {:error :stale-view}
+          (nil? (step plan before :owner :revoke)) {:error :forbidden}
+          (empty? links) (dissoc (apply-in-turn! ledger plan expected :owner :revoke) :approval)
+          :else
+          (do
+            ;; Close local admission and freeze the dependency set before
+            ;; the first network request. Keep this intent across a crash.
+            (when-not (= :revoking (:status before))
+              (d/transact! ledger [{:db/id (d/lookup-ref db [:access/head scope])
+                                    :access/retiring true}]))
+            (store/sync! (:store ledger))
+            {:links links}))))))
+
 (defn revoke-through!
-  "Trusted owner path. Confirm each closure outside the writer turn.
-   A concurrent enrollment or revision change requires a fresh retry."
+  "Trusted owner path. Persist intent, then confirm each closure outside
+   the writer turn. An unavailable majority leaves a resumable intent."
   [ledger plan expected close!]
-  (if (:error plan) plan
-    (let [db (d/db ledger) before (decision db plan)]
-      (cond
-        (not= expected [(:scope plan) (:revision before)]) {:error :stale-view}
-        (nil? (step plan before :owner :revoke)) {:error :forbidden}
-        :else
-        (let [links (shares db (:scope plan))
-              retire (fn [[key context]]
-                       (when (true? (close! key context))
-                         (forget-share! ledger key)
-                         true))]
-          (if (every? retire links)
-            (apply! ledger plan expected :owner :revoke)
-            {:error :withdrawal-required}))))))
+  (let [start (if (:error plan) plan (begin-revocation! ledger plan expected))
+        retire (fn [[key context]]
+                 (when (true? (close! key context))
+                   (forget-share! ledger key)
+                   true))]
+    (cond
+      (nil? (:links start)) start
+      (every? retire (:links start)) (apply! ledger plan expected :owner :revoke)
+      :else {:error :withdrawal-required})))
+
+(defn pending-revocations
+  "Trusted host only. Enumerate unfinished owner requests by index."
+  [db]
+  (mapv (fn [row]
+          (let [scope (:access/head (d/entity db (first row)))]
+            [scope (:revision (decision db {:scope scope}))]))
+        (d/datoms db :avet :access/retiring true)))
 
 (defn view [db plan]
   (if (:error plan) plan
@@ -358,7 +385,7 @@
       (:can-run? v) {:status :ready}
       (= :pending (:status v)) {:status :pending}
       (= :disconnected (:status v)) {:status :needs-account :action :sign-in}
-      (contains? #{:denied :revoked} (:status v)) {:status :blocked}
+      (contains? #{:denied :revoking :revoked} (:status v)) {:status :blocked}
       :else {:status :needs-consent :action :open-settings})))
 
 (defn resume-evidence

@@ -11,7 +11,8 @@
 ;; sees decisions and history digests. Provider grants stay local.
 (def group (ballot/gateway-group "desk" ["east" "west" "witness"]))
 (def phase (ec.sys/env "DATOM_QUERY_PHASE"))
-(def office (if (= phase "reopen") "east" phase))
+(def restarting? (contains? #{"reopen" "isolated"} phase))
+(def office (if restarting? "east" phase))
 (def scope "tester.dispatch.v1")
 (def policy desk/assignments)
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
@@ -102,7 +103,7 @@
                   (if (not= :ok status) :offline
                     (try
                       (assert (= :ok (ec.io.net/send socket (request name))))
-                      (let [[ok raw] (ec.io.net/recv socket 0 (if (or vm? recover-grant?) 12000 5000))]
+                      (let [[ok raw] (ec.io.net/recv socket 0 (if (or vm? recover-grant? approved?) 12000 5000))]
                         (if (not= :ok ok)
                           (do (assert (and crash? (= name "east") (= 1 (count @received))))
                               (reset! interrupted true)
@@ -382,12 +383,37 @@
         (when-not revoke?
           (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke)))))))))
 
+(defn recover-approval! [dir ledger host plan status]
+  (let [route (fn [_ _] [dir policy])
+        expected (:expected (access/view (d/db ledger) plan))]
+    (cond
+      (= phase "isolated")
+      (let [alone (assoc dir :peers [(first (:peers dir))])]
+        (assert (= :allowed status))
+        (assert (= :withdrawal-required (:error (desk/decide! ledger host desk/calendar :revoke))))
+        (assert (= :no-quorum
+                   (try (gate/revoke! ledger plan expected (fn [_ _] [alone policy]))
+                        (catch e (:kind (ex-data e))))))
+        (assert (= :revoking (:status (access/current (d/db ledger) plan))))
+        (signal! "intent")
+        (loop [] (ec.system.process/sleep 100) (recur)))
+      vm?
+      (do (assert (= :allowed status))
+          (assert (= :revoked (:status (gate/revoke! ledger plan expected route)))))
+      :else
+      (do (assert (= :revoking status))
+          (assert (= [:revoked] (mapv :status (gate/resume-revocations! ledger route))))
+          (println "East recovered the pending revocation after a second process kill.")))
+    (assert (empty? (access/pending-revocations (d/db ledger))))
+    (assert (= 5 (:revision (gate/current! dir "dispatch" policy scope))))
+    (println "East confirmed majority withdrawal before acknowledging revocation.")))
+
 (defn gateway! []
   (let [voter (open "vote" ballot/schema) tasks (open "tasks" repair/schema)
         ledger (access/open-ledger (storage "ledger"))
         facts (open "private" a/schema) view (open "view" g/schema)]
     (try
-      (when-not (= phase "reopen") (ballot/enroll! voter group office))
+      (when-not restarting? (ballot/enroll! voter group office))
       (let [witness (ballot/remote group "witness" "dispatch" (path (if vm? "peer.sock" "vote.sock")))
             dir (cond-> (ballot/directory group [(ballot/local voter office) witness])
                   approved? gate/approved-directory)
@@ -402,19 +428,12 @@
                         resolve)
             channel (partial desk/workload ledger host tasks (partial desk/project! facts view) authority)
             start #(channel false)]
-        (if (= phase "reopen")
+        (if restarting?
           (do
             (let [plan (access/prepare host desk/calendar)
                   status (:status (access/current (d/db ledger) plan))]
               (cond
-                approved?
-                (do (assert (= :allowed status))
-                    (assert (= :withdrawal-required (:error (desk/decide! ledger host desk/calendar :revoke))))
-                    (let [expected (:expected (access/view (d/db ledger) plan))
-                          revoked (gate/revoke! ledger plan expected (fn [_ _] [dir policy]))]
-                      (assert (= :revoked (:status revoked)))
-                      (assert (= 5 (:revision (gate/current! dir "dispatch" policy scope))))
-                      (println "East confirmed majority withdrawal before acknowledging revocation.")))
+                approved? (recover-approval! dir ledger host plan status)
                 recover-grant?
                 (do (assert (= :revoked status))
                     (let [closed (gate/watch-grants! dir "dispatch" policy scope ledger 100)]

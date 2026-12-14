@@ -42,8 +42,17 @@
           (assert (= :no-quorum (refused (resolve alone "feed"))))
           (assert (= :allowed (:status (access/apply! l plan (expected l) :app :run))))
           (assert (= {:error :withdrawal-required} (desk/decide! l host desk/calendar :revoke)))
-          (assert (= :no-quorum (refused #(revoke l alone))))
-          (assert (= :allowed (:status (access/current (d/db l) plan))))
+          (assign "other")
+          (enroll left "other" l)
+          (assign "late")
+          (assert (= :no-quorum
+                     (refused #(gate/revoke! l plan (expected l)
+                                 (fn [_ _]
+                                   (assert (= :not-approved (refused (fn [] (enroll left "late" l)))))
+                                   [alone p])))))
+          (assert (= :revoking (:status (access/current (d/db l) plan))))
+          (assert (= :forbidden (:error (access/apply! l plan (expected l) :app :run))))
+          (assert (= [(expected l)] (access/pending-revocations (d/db l))))
           (d/close! l)
           ;; Each two-voter subset can authorize with the originating
           ;; ledger closed. The next edit advances the protected cut.
@@ -54,13 +63,8 @@
           (assert (= (:approval s) (:approval (gate/current! left "feed" p "scope")))))
         (let [c (ledger)]
           (try
-            ;; Enroll another stream during revocation, outside the writer
-            ;; turn. A stale dependency list cannot clear a new binding.
-            (assign "other")
-            (assert (= {:error :withdrawal-required}
-                       (gate/revoke! c plan (expected c)
-                         (fn [_ _] (enroll left "other" c) [right p]))))
-            (assert (nil? ((resolve left "feed"))))
+            (assert (= [{:error :no-quorum}] (gate/resume-revocations! c (fn [_ _] [alone p]))))
+            (assert (nil? ((resolve left "late"))))
             (assert (string? ((resolve left "other"))))
             ;; West accepts the closing vote but its reply disappears.
             ;; The local API must still refuse a successful revocation.
@@ -73,9 +77,10 @@
                                  (do (swap! dropped inc) nil) reply))))]
               (assert (= :no-quorum (refused #(revoke c broken))))
               (assert (= 1 @dropped))
-              (assert (= :allowed (:status (access/current (d/db c) plan))))
-              (assert (nil? ((resolve left "other")))))
-            (assert (= :revoked (:status (revoke c right))))
+              (assert (= :revoking (:status (access/current (d/db c) plan))))
+              (assert (= 1 (count (filter nil? [((resolve left "other")) ((resolve left "feed"))])))))
+            (assert (= [:revoked] (mapv :status (gate/resume-revocations! c (fn [_ _] [right p])))))
+            (assert (empty? (gate/resume-revocations! c (fn [_ _] [right p]))))
             (doseq [pair [[0 1] [1 2] [0 2]] stream ["feed" "other"]]
               (assert (nil? ((resolve (dir pair) stream)))))
             (let [again (desk/bind-host c)]

@@ -62,6 +62,12 @@ def run(root):
                     (root / "down").touch()
                 if reopen_during_handoff:
                     wait_for(root / "answered", witness, west, reader)
+                    if fault == "approved":
+                        with gateway(root, "isolated") as isolated:
+                            wait_for(root / "intent", witness, west, reader, isolated)
+                            isolated.kill()
+                            if isolated.wait(timeout=10) != -signal.SIGKILL:
+                                raise RuntimeError("Expected SIGKILL after durable intent")
                     reopen(root)
                 if west.wait(timeout=90) != 0:
                     raise RuntimeError("Replacement failed")
