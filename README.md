@@ -4,9 +4,38 @@ Enchant runs on a native Rust runtime. Use `.ec` for source or `.ec.org`
 for an Org document with Enchant cells. The reader also accepts legacy
 `.bl` source. The native CLI has no VM fallback.
 
+## Install with Nix
+
+<!-- nix-install:start -->
+The source package is available now. Tagged releases with qualified binaries enable `#enchant-bin`.
+<!-- nix-install:end -->
+
+```sh
+nix profile install github:enchant-lang/enchant
+nix run github:enchant-lang/enchant -- --help
+```
+
+Add Enchant as a flake input (NixOS, Home Manager, or project `devShell`):
+
+```nix
+{
+  inputs.enchant.url = "github:enchant-lang/enchant";
+  # Optional overlay: nixpkgs.overlays = [ inputs.enchant.overlays.default ];
+  # Package: inputs.enchant.packages.${system}.enchant
+}
+```
+
+Without flakes (from a local checkout):
+
+```sh
+nix-env -if default.nix -A enchant
+```
+
 ## Start here
 
-Build the CLI once from this checkout. Run these commands from the repository root.
+Run these commands from the repository root for an explicit local build.
+The launcher can also reuse an installed `ec` or bootstrap one with Cargo or Nix.
+Set `ENCHANT_NATIVE_BIN` to pin a particular executable.
 
 ```sh
 cargo build --release --locked --manifest-path runtime/Cargo.toml --bin enchant-native
@@ -17,6 +46,21 @@ cargo build --release --locked --manifest-path runtime/Cargo.toml --bin enchant-
 
 Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
 The project manifest is `env.ec`. The standard library lives in `packages/ec`. Read the [package guide](docs/architecture/packages.ec.org) for namespace lookup, dependencies and migration.
+
+## Install locally
+
+Run `./bin/ec install --self` in the checkout. By default, the executable goes
+in `~/.local/bin`, the runtime in `~/.local/share/enchant-native`, and the
+manual in `~/.local/share/man/man1`. Override those roots with `XDG_BIN_HOME`
+and `XDG_DATA_HOME`, or use `--prefix DIR` for a self-contained installation.
+
+In the checkout REPL, inspect the destination directories before installing.
+
+```clojure
+(require '[dev.install :as install])
+(install/plan {:prefix "/tmp/enchant-demo"})
+(install/install! {:ec "./bin/ec" :target :self :prefix "/tmp/enchant-demo"})
+```
 
 ## Executable scripts
 
@@ -56,6 +100,12 @@ requires a running Nix daemon or the optional native codec.
 SSH and builds the guest on Build. It runs independently of Workstation.
 
 ## Build with Nix
+
+The default development shell and Enchant package support x86-64 Linux,
+ARM64 Linux and Apple Silicon. Both Linux hosts also expose the connections
+shell, command executor and artifact platform. Native artifact recipes still
+target x86-64 Linux. Check the output matrix from any host with
+`nix eval --impure --file tests/nix/flake-outputs.nix`.
 
 After bootstrapping the CLI, run these from the repository root.
 

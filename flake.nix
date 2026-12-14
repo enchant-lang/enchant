@@ -6,84 +6,94 @@
   };
   outputs = { self, nixpkgs, nixpkgs-rust }:
     let
-      systems = [
+      supportedSystems = [
         "x86_64-linux"
         "aarch64-linux"
         "aarch64-darwin"
       ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system:
+      forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+      release = builtins.fromJSON (builtins.readFile ./nix/release.json);
+    in
+    {
+      packages = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           rustPkgs = nixpkgs-rust.legacyPackages.${system};
-        in f { inherit system pkgs rustPkgs; });
-      mkKernel = { pkgs, rustPkgs }:
-        pkgs.stdenv.mkDerivation {
-          pname = "enchant-kernel";
-          version = (builtins.fromTOML (builtins.readFile ./runtime/kernel/Cargo.toml)).package.version;
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./runtime/kernel/Cargo.toml ./runtime/kernel/Cargo.lock ./runtime/kernel/lib.rs
-              ./runtime/src/arithmetic.rs ./runtime/src/numeric.rs ./runtime/src/value.rs
-              ./runtime/src/value/ownership.rs ./runtime/src/vm.rs
-            ];
+          kernel = pkgs.stdenv.mkDerivation {
+            pname = "enchant-kernel";
+            version = (builtins.fromTOML (builtins.readFile ./runtime/kernel/Cargo.toml)).package.version;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./runtime/kernel/Cargo.toml ./runtime/kernel/Cargo.lock ./runtime/kernel/lib.rs
+                ./runtime/src/arithmetic.rs ./runtime/src/numeric.rs ./runtime/src/value.rs
+                ./runtime/src/value/ownership.rs ./runtime/src/vm.rs
+              ];
+            };
+            nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc ];
+            buildPhase = ''
+              export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
+              cd runtime/kernel
+              cargo build --frozen --release
+            '';
+            doCheck = true;
+            checkPhase = "cargo test --frozen --release";
+            installPhase = "install -Dm644 target/release/libenchant_kernel.rlib $out/lib/libenchant_kernel.rlib";
           };
-          nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc ];
-          buildPhase = ''
-            export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
-            cd runtime/kernel
-            cargo build --frozen --release
-          '';
-          doCheck = true;
-          checkPhase = "cargo test --frozen --release";
-          installPhase = "install -Dm644 target/release/libenchant_kernel.rlib $out/lib/libenchant_kernel.rlib";
-        };
-      mkEnchant = { pkgs, rustPkgs }:
-        pkgs.stdenv.mkDerivation {
-          pname = "enchant";
-          version = (builtins.fromTOML (builtins.readFile ./runtime/Cargo.toml)).package.version;
-          src = pkgs.lib.fileset.toSource {
+          enchant = import ./nix/enchant.nix {
+            inherit pkgs rustPkgs;
             root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./runtime/Cargo.toml ./runtime/Cargo.lock
-              ./runtime/build.rs ./runtime/src
-              ./packages ./tools/smell/packages.ec ./tools/mcp/src/ec.ec
-              ./runtime/bootstrap ./apps/editor ./apps/cli ./apps/mobile
-              ./env.ec ./tests/ec/runtime/package_boundaries_test.ec ./scripts/distribution.ec ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
-            ];
           };
-          nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc pkgs.python3 ];
-          buildPhase = ''
-            export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
-            cargo build --frozen --release --manifest-path runtime/Cargo.toml --bin enchant-native
-          '';
-          installPhase = ''
-            bash scripts/package-enchant runtime/target/release/enchant-native "$out"
-          '';
-          doInstallCheck = true;
-          installCheckPhase = ''
-            bash scripts/qualify-enchant "$out"
-          '';
-        };
-    in {
-      packages = forAllSystems ({ pkgs, rustPkgs, ... }:
-        let
-          kernel = mkKernel { inherit pkgs rustPkgs; };
-          enchant = mkEnchant { inherit pkgs rustPkgs; };
-        in {
+        in
+        {
           default = enchant;
           inherit enchant kernel;
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        }
+        // pkgs.lib.optionalAttrs (release.binaries ? ${system}) {
+          enchant-bin = import ./nix/enchant-bin.nix { inherit pkgs; };
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
           command-executor = import ./nix/command-executor.nix { inherit pkgs; };
-        });
+        }
+      );
 
-      checks = forAllSystems ({ system, ... }: {
-        native = self.packages.${system}.enchant;
+      apps = forAllSystems (system:
+        let
+          ecApp = {
+            type = "app";
+            program = "${self.packages.${system}.enchant}/bin/ec";
+            meta.description = "Enchant native CLI (ec)";
+          };
+        in
+        {
+          default = ecApp;
+          ec = ecApp;
+        }
+      );
+
+      overlays.default = final: prev:
+        let
+          system = prev.stdenv.hostPlatform.system;
+          pkgsForSystem = self.packages.${system};
+        in
+        {
+          enchant = pkgsForSystem.enchant;
+        }
+        // prev.lib.optionalAttrs (pkgsForSystem ? enchant-bin) {
+          enchant-bin = pkgsForSystem.enchant-bin;
+        };
+
+      checks = forAllSystems (system: {
         kernel = self.packages.${system}.kernel;
+        native = self.packages.${system}.enchant;
       });
 
-      devShells = forAllSystems ({ pkgs, rustPkgs, ... }:
+      devShells = forAllSystems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          rustPkgs = nixpkgs-rust.legacyPackages.${system};
+        in
         {
           default = pkgs.mkShell {
             packages = [
@@ -102,10 +112,12 @@
               fi
             '';
           };
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           connections = pkgs.mkShell {
             packages = [ pkgs.zenity pkgs.fontconfig pkgs.xdg-utils ];
           };
-        });
+        }
+      );
     };
 }

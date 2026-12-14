@@ -118,6 +118,7 @@ jobs:
           ./bin/ec migrate --check --json examples tests/ec tests/bl
           ./bin/ec gate --json packages/ec/src
           ./bin/ec verify --deep packages/ec/src
+          ./bin/ec run scripts/update-nix-install.ec -- --check
           ./bin/ec test all --json
       - name: Check native version accounting
         run: /usr/bin/python3 tests/scripts/test_bump_version.py
@@ -129,6 +130,9 @@ jobs:
         run: |
           set -euo pipefail
           scripts/package-enchant "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant"
+          ./bin/ec install --self --no-build --prefix "$RUNNER_TEMP/installed" --json
+          diff -qr "$RUNNER_TEMP/enchant/share/enchant-native" "$RUNNER_TEMP/installed/share/enchant-native"
+          scripts/qualify-enchant "$RUNNER_TEMP/installed"
           rustc --edition 2021 scripts/check-native-calls.rs -o "$RUNNER_TEMP/check-native-calls"
           "$RUNNER_TEMP/check-native-calls" "$RUNNER_TEMP/enchant/share/enchant-native" tests/ec examples
           scripts/qualify-enchant "$RUNNER_TEMP/enchant"

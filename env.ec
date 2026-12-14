@@ -55,4 +55,4 @@
    :shell "git config --local core.hooksPath .githooks"}
   :install
   {:doc "Build latest Enchant (enchant-native) and install standalone ec locally"
-   :shell "cargo build --release --bin enchant-native --manifest-path runtime/Cargo.toml && ./bin/ec install --self --no-build"}}}
+   :shell "./bin/ec install --self"}}}

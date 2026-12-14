@@ -27,7 +27,7 @@ def modules(file):
     return {r['name']:r for r in data['results']}
 assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'example'}
 assert set(modules('ec')) == {'ec.'+n for n in 'core data io system'.split()}
-assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections mcp migrate notebook realm repair repl smell source test verify workspace'.split()}
+assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections install mcp migrate notebook realm repair repl smell source test verify workspace'.split()}
 assert {'gateway.client', 'gateway.catalog', 'gateway.policy'} <= set(modules('gateway'))
 ui = modules('ui')
 assert ui['ui.render.web']['visibility'] == 'advanced'

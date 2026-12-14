@@ -1,4 +1,4 @@
-.TH "EC" "1" "" "Enchant 0.64.0" "Enchant User Manual"
+.TH "EC" "1" "" "Enchant 0.66.0" "Enchant User Manual"
 .SH NAME
 ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .SH SYNOPSIS
@@ -828,7 +828,7 @@ Examples:
 .RE
 .TP
 .B ec install [OPTIONS] [entry.ec|dir]
-Compiles an Enchant source file or project directory into a tree\-shaken standalone native executable (Call\-#1 Pre\-JIT, zero external dependencies) and atomically installs it into ~/.local/bin/<name> (or \-\-dir / \-\-prefix / \-o). Run without arguments inside the Enchant repository (or with \-\-self) to compile and install standalone `ec` and its manual page locally.
+Compiles an Enchant source file or project directory into a tree\-shaken standalone native executable (Call\-#1 Pre\-JIT, zero external dependencies) and atomically installs it into $XDG_BIN_HOME/<name> (default ~/.local/bin/<name>, or \-\-dir / \-\-prefix / \-o). Run without arguments inside the Enchant repository (or with \-\-self) to compile and install standalone `ec`, its runtime libraries in $XDG_DATA_HOME/enchant\-native, and its manual page in $XDG_DATA_HOME/man/man1/ec.1.
 .RS
 .TP
 .B \-n, \-\-name <NAME>
@@ -841,7 +841,7 @@ Entry function symbol (auto\-detected `<ns>/main` or `<ns>/\-main`)
 Install bin directory (default: $ENCHANT_INSTALL_DIR, $XDG_BIN_HOME, or ~/.local/bin)
 .TP
 .B \-\-prefix <DIR>
-Install prefix (<DIR>/bin and <DIR>/share/man/man1/ec.1)
+Install prefix (<DIR>/bin, <DIR>/share/enchant\-native, and <DIR>/share/man/man1/ec.1)
 .TP
 .B \-o, \-\-out <FILE>
 Install directly to exact output path FILE
@@ -856,7 +856,7 @@ Invoke a function before snapshotting
 Retain full REPL and macros in the standalone binary
 .TP
 .B \-\-self
-Compile and install standalone `ec` itself (+ man page)
+Compile and install standalone `ec` itself (+ runtime libraries & man page)
 .TP
 .B \-\-no\-build
 (\-\-self) Install current binary without running cargo build

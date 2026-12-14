@@ -176,6 +176,15 @@ class BumpVersionTest(unittest.TestCase):
         self.assertEqual(next_v, (0, 52, 0))
         self.assertEqual((prs, direct), (0, 0))
 
+    def test_skips_nix_install_bot_commit(self) -> None:
+        commits = [("e5", "chore(nix): update Nix install manifest for v2026.14")]
+        next_v, changed, prs, direct = bump_version.compute_next_version(
+            (0, 52, 0), commits, lambda _sha, _subj: []
+        )
+        self.assertFalse(changed)
+        self.assertEqual(next_v, (0, 52, 0))
+        self.assertEqual((prs, direct), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

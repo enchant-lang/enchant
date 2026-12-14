@@ -34,3 +34,16 @@
                    (not (re-find #"\.\." path)))
               (str "Invalid source path " path)))
     paths))
+
+(defn layout
+  "Relative paths copied into share/enchant-native for a distribution."
+  [profile profiles load-package]
+  (let [ids (packages profile profiles load-package)
+        entries (mapcat (fn [id]
+                          (map #(str "packages/" id "/" %)
+                               (cons "env.ec" (sources profile (load-package id)))))
+                        ids)]
+    (vec (concat ["runtime/bootstrap"] entries
+                 (when (not= profile :minimal)
+                   ["apps/editor/src" "apps/editor/assets" "apps/editor/examples"
+                    "apps/editor/env.ec" "packages/ui/assets"])))))
