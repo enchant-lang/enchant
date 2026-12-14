@@ -70,38 +70,122 @@
   [out token sub source view floor via]
   (:position (sample! out token sub source view floor via)))
 
+(defn- append! [out token sub n previous through counts changes]
+  (let [parent (get previous :prefix (:id sub))
+        prefix (a/digest [parent (:high through) (:prefix through) (mapv counts (:groups sub))])
+        input {:subscription (:id sub) :parent parent :prefix prefix :through through :counts counts}
+        entry {:stream (:stream sub) :position (inc n) :id (str (inc n)) :command "counts.v1" :input input}]
+    (:position
+      (log/apply! out entry
+        (fn [prior _ _]
+          (a/check (= previous (:input (record-at prior sub n))) :diverged)
+          {:tx [] :result {:changes changes}}) token))))
+
 (defn advance!
   "Sample one private materialization. Pass the saved handoff token for
    the output log, required edit IDs, and nil for a common order. When
    order differs, via is the old source [name epoch] whose repair receipt covers the cut."
   [out token sub source view floor via]
-  (let [{:keys [position previous counts through changes]} (sample! out token sub source view floor via)
-        {:keys [stream groups]} sub
-        n position last-input previous]
-    (if (= (:through last-input) through)
-      n
-      (let [parent (get last-input :prefix (:id sub))
-            prefix (a/digest [parent (:high through) (:prefix through) (mapv counts groups)])
-            input {:subscription (:id sub) :parent parent :prefix prefix :through through :counts counts}
-            entry {:stream stream :position (inc n) :id (str (inc n)) :command "counts.v1" :input input}]
-        (:position
-          (log/apply! out entry
-            (fn [prior _ _]
-              (a/check (= last-input (:input (record-at prior sub n))) :diverged)
-              {:tx [] :result {:changes changes}}) token))))))
+  (let [{:keys [position previous counts through changes]} (sample! out token sub source view floor via)]
+    (if (= (:through previous) through) position
+      (append! out token sub position previous through counts changes))))
+
+(defn page!
+  "Read a bounded private page from a synced output log. Count vectors
+   use the plan's canonical group order. No writer token is exported."
+  [out sub after limit]
+  (check-plan sub)
+  (a/check (and (int? after) (<= 0 after) (int? limit) (<= 1 limit 64)) :invalid-request)
+  (let [stream (:stream sub) db (log/committed-db! out stream after)
+        end (min (log/position db stream) (+ after limit))
+        parent (get (:input (record-at db sub after)) :prefix (:id sub))]
+    {:subscription (:id sub) :after after :parent parent
+     :rows (mapv (fn [i]
+                   (let [{:keys [counts through prefix]} (:input (record-at db sub i))]
+                     [(:high through) (:prefix through) (mapv counts (:groups sub)) prefix]))
+                 (range (inc after) (inc end)))}))
+
+(defn- check-row [sub previous row]
+  (a/check (and (vector? row) (= 4 (count row))) :invalid-row)
+  (let [[high hash totals prefix] row
+        old (:through previous)
+        parent (get previous :prefix (:id sub))]
+    (a/check (and (int? high) (<= 0 high 100000000)
+                  (string? hash) (re-matches #"[0-9a-f]{64}" hash)
+                  (vector? totals) (= (count totals) (count (:groups sub)))
+                  (every? #(and (int? %) (<= 0 % 6400000000)) totals)
+                  ;; At most 64 links per source edit, each supporting
+                  ;; at most one selected group.
+                  (<= (reduce + 0 totals) (* 64 high))
+                  (or (pos? high) (= hash (get-in sub [:query :policy :version])))
+                  (= prefix (a/digest [parent high hash totals]))) :invalid-row)
+    (let [through {:high high :prefix hash} counts (zipmap (:groups sub) totals)]
+      (when old
+        (a/check (and (not= old through) (<= (:high old) high)
+                      (or (< (:high old) high) (= (:counts previous) counts))) :diverged))
+      {:subscription (:id sub) :parent parent :prefix prefix :through through :counts counts})))
+
+(defn accept-page!
+  "Import only from an authenticated publisher. Validate the complete
+   page first. Each committed prefix survives interruption. The caller
+   supplies the mirror's own current fence, including on retries."
+  [out token sub page]
+  (check-plan sub)
+  (let [{:keys [subscription after parent rows]} page
+        stream (:stream sub)]
+    (a/check (and (map? page) (= #{:subscription :after :parent :rows} (set (keys page)))
+                  (= (:id sub) subscription) (int? after) (<= 0 after)
+                  (vector? rows) (<= (count rows) 64)) :invalid-page)
+    (let [db (log/committed-db! out stream after)
+          fence (current/lookup-fields db [:replica/stream stream] [:replica/fence])
+          start (:input (record-at db sub after))
+          end (+ after (count rows))]
+      (a/check (and (map? token) (= token (:replica/fence fence))) :writer-fenced)
+      (a/check (= parent (get start :prefix (:id sub))) :diverged)
+      (a/check (<= (log/position db stream) end) :source-regressed)
+      (let [inputs (reduce (fn [xs row] (conj xs (check-row sub (peek xs) row))) [start] rows)]
+        (doseq [j (range (count rows))]
+          (let [previous (nth inputs j) next (nth inputs (inc j))
+                changes (difference (:groups sub) (:counts previous) (:counts next))]
+            (append! out token sub (+ after j) previous (:through next) (:counts next) changes)))
+        (let [final (log/committed-db! out stream end)
+              pin (current/lookup-fields final [:replica/stream stream] [:replica/fence])]
+          (a/check (= token (:replica/fence pin)) :writer-fenced)
+          (a/check (= end (log/position final stream)) :position-changed)
+          {:position end :prefix (get (peek inputs) :prefix (:id sub))})))))
+
+(defn- check-cursor [db sub cursor]
+  (let [n (:position cursor)]
+    (a/check (and (int? n) (<= 0 n (log/position db (:stream sub)))) :invalid-position)
+    (let [prefix (get (:input (record-at db sub n)) :prefix (:id sub))]
+      (a/check (= cursor {:position n :prefix prefix}) :diverged)
+      prefix)))
+
+(defn- next-at [db sub after end]
+  (let [prefix (if (nil? after) (:id sub) (check-cursor db sub after))
+        n (get after :position 0)]
+    (a/check (<= n end) :mirror-behind)
+    (when (< n end)
+      (let [{:keys [input changes]} (record-at db sub (inc n))]
+        (a/check (and (= prefix (:parent input)) (map? changes)) :diverged)
+        {:cursor {:position (inc n) :prefix (:prefix input)} :changes changes}))))
 
 (defn next-change!
   "Replay a signed net change. Commit its cursor with the consumer's
    answer. An empty change can still advance the verified input cut."
   [out sub after]
   (check-plan sub)
-  (let [n (if (nil? after) 0 (:position after))
-        stream (:stream sub)
-        db (log/committed-db! out stream n)
-        prefix (if (zero? n) (:id sub) (get-in (record-at db sub n) [:input :prefix]))]
-    (when (some? after)
-      (a/check (= after {:position n :prefix prefix}) :diverged))
-    (when (< n (log/position db stream))
-      (let [{:keys [input changes]} (record-at db sub (inc n))]
-        (a/check (and (= prefix (:parent input)) (map? changes)) :diverged)
-        {:cursor {:position (inc n) :prefix (:prefix input)} :changes changes}))))
+  (let [stream (:stream sub)
+        db (log/committed-db! out stream (if (nil? after) 0 (:position after)))]
+    (next-at db sub after (log/position db stream))))
+
+(defn confirmed-change!
+  "Private read up to an authenticated mirror acknowledgement. Host
+   must supply the acknowledgement from a separate durable replica.
+   A cursor binds history, not identity, authorization or leadership."
+  [out sub after ack]
+  (check-plan sub)
+  (a/check (map? ack) :unconfirmed)
+  (let [db (log/committed-db! out (:stream sub) (:position ack))]
+    (check-cursor db sub ack)
+    (next-at db sub after (:position ack))))
