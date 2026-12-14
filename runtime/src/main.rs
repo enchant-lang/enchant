@@ -9,77 +9,126 @@
 //!   4. Pre-linked demand-paged `.blimg` mmap snapshot + 64-byte Stackless Actors with Live Reload
 
 mod actor;
+#[path = "../../packages/ui/native/android_jni.rs"]
 mod android_jni;
+#[path = "../../packages/compiler/native/analysis/mod.rs"]
 mod analysis;
+#[path = "../../packages/compiler/native/anf.rs"]
 mod anf;
+#[path = "../../packages/compiler/native/arena_ec.rs"]
 mod arena_ec;
+#[path = "../../packages/datom/native/columnar_ec.rs"]
 mod columnar_ec;
+#[path = "../../packages/datom/native/query_jit_ec.rs"]
 mod query_jit_ec;
+#[path = "../../packages/datom/native/slab_ec.rs"]
 mod slab_ec;
+#[path = "../../packages/compiler/native/aot_cmp.rs"]
 mod aot_cmp;
 mod boot_rt;
+#[path = "../../packages/dev/native/cli.rs"]
 mod cli;
+#[path = "../../packages/dev/native/daemon.rs"]
 mod daemon;
 mod dispatch;
+#[path = "../../packages/dev/native/ecidx.rs"]
 mod ecidx;
+#[path = "../../packages/compiler/native/facts.rs"]
 mod facts;
+#[path = "../../packages/dev/native/frontiers.rs"]
 mod frontiers;
+#[path = "../../packages/compute/native/gpu_ptx.rs"]
 mod gpu_ptx;
+#[path = "../../packages/compute/native/npu_xdna.rs"]
 mod npu_xdna;
 #[cfg(unix)]
+#[path = "../../packages/compute/native/npu_gemm.rs"]
 mod npu_gemm;
 #[cfg(unix)]
+#[path = "../../packages/compute/native/llm_gguf.rs"]
 mod llm_gguf;
+#[path = "../../packages/dev/native/horizons.rs"]
 mod horizons;
+#[path = "../../packages/compiler/native/image.rs"]
 mod image;
+#[path = "../../packages/dev/native/install.rs"]
 mod install;
+#[path = "../../packages/compiler/native/jit_cnp.rs"]
 mod jit_cnp;
+#[path = "../../packages/compiler/native/jit_cnp_arm64.rs"]
 mod jit_cnp_arm64;
+#[path = "../../packages/compiler/native/jit_x64.rs"]
 mod jit_x64;
+#[path = "../../packages/compiler/native/literate.rs"]
 mod literate;
+#[path = "../../packages/compiler/native/lower_js.rs"]
 mod lower_js;
+#[path = "../../packages/dev/native/lsp.rs"]
 mod lsp;
 mod ed25519_ec;
 mod zlib_ec;
+#[path = "../../packages/ui/native/html_ec.rs"]
 mod html_ec;
 mod phash2_ec;
+#[path = "../../packages/ui/native/pty_vt.rs"]
 mod pty_vt;
 mod tls_ec;
 mod host_ec;
 mod os_ec;
+#[path = "../../packages/ecvm/native/kvm_ec.rs"]
 mod kvm_ec;
 mod struct_pack;
+#[path = "../../packages/ui/native/ft_font.rs"]
 mod ft_font;
+#[path = "../../packages/ui/native/wl_ec.rs"]
 mod wl_ec;
+#[path = "../../packages/ui/native/wl_font8x8.rs"]
 mod wl_font8x8;
+#[path = "../../packages/ui/native/gl_ec.rs"]
 mod gl_ec;
 mod fd_ec;
+#[path = "../../packages/ui/native/web_ec.rs"]
 mod web_ec;
+#[path = "../../apps/workbench/native/workbench.rs"]
 mod workbench;
 mod macro_eval;
 mod mem;
+#[path = "../../packages/dev/native/mem_cli.rs"]
 mod mem_cli;
+#[path = "../../packages/datom/native/native_store.rs"]
 mod native_store;
 mod digest;
+#[path = "../../packages/dev/native/smell.rs"]
 mod smell;
+#[path = "../../packages/dev/native/source_tools.rs"]
 mod source_tools;
 mod byte_buf;
 mod civil_time;
 mod numeric;
 mod reactor;
+#[path = "../../packages/datom/native/reactive/mod.rs"]
 mod reactive;
 mod runtime;
+#[path = "../../packages/compiler/native/reader.rs"]
 mod reader;
+#[path = "../../packages/dev/native/realm.rs"]
 mod realm;
+#[path = "../../packages/dev/native/repl.rs"]
 mod repl;
+#[path = "../../packages/dev/native/semantic.rs"]
 mod semantic;
+#[path = "../../packages/dev/native/tasks.rs"]
 mod tasks;
+#[path = "../../packages/dev/native/tools.rs"]
 mod tools;
+#[path = "../../packages/dev/native/track3a.rs"]
 mod track3a;
+#[path = "../../packages/dev/native/track4.rs"]
 mod track4;
 mod value;
 mod vm;
 mod ec_vm;
+#[path = "../../packages/compiler/native/ecimg.rs"]
 mod ecimg;
 
 use anf::{materialize_anf_map, AnfArena, AnfShapes, Compiler};
@@ -258,7 +307,7 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
         last_forms, last_nodes, std::mem::size_of::<anf::AnfNode>(), last_js_bytes);
     println!("Median over {} rounds: read={:.3} ms | compile+facts={:.3} ms | emit_js={:.3} ms | TOTAL={:.3} ms",
         rounds, mr, mc, me, mt);
-    println!("Speedup vs recorded baselines on runtime/bootstrap/reader.ec:");
+    println!("Speedup vs recorded baselines on packages/compiler/src/reader.ec:");
     println!("  vs Gambit (833.8 ms):     {:.1}x faster", 833.8 / mt);
     println!("  vs Warm BEAM (158.3 ms):  {:.1}x faster", 158.3 / mt);
     println!("  vs Chez tuned (125.9 ms): {:.1}x faster", 125.9 / mt);
@@ -930,7 +979,7 @@ fn cmd_run_source(
 fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
     let priv_dir = core.parent().and_then(Path::parent)
         .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
-    let script = priv_dir.join("../packages/enchant/src/enchant/broker/main.ec");
+    let script = priv_dir.join("../apps/workbench/src/workbench/commands/api.ec");
     if !script.is_file() {
         return Err(format!("api: missing broker entry point {}", script.display()));
     }
@@ -967,18 +1016,18 @@ fn cmd_bench(cli_name: &str, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     match args[0].as_str() {
-        "reader" => cmd_bench_reader(Path::new(default_or_arg(args, 1, "runtime/bootstrap/reader.ec"))),
+        "reader" => cmd_bench_reader(Path::new(default_or_arg(args, 1, "packages/compiler/src/reader.ec"))),
         "corpus" => cmd_bench_corpus(Path::new(default_or_arg(args, 1, "runtime"))),
         "kernels" => {
             let k = args.get(1).ok_or_else(|| {
-                format!("usage: {} bench kernels <kernels.bl> <runtime/bootstrap/compiler.ec>", cli_name)
+                format!("usage: {} bench kernels <kernels.bl> <packages/compiler/src/compiler.ec>", cli_name)
             })?;
             let c = args.get(2).ok_or_else(|| {
-                format!("usage: {} bench kernels <kernels.bl> <runtime/bootstrap/compiler.ec>", cli_name)
+                format!("usage: {} bench kernels <kernels.bl> <packages/compiler/src/compiler.ec>", cli_name)
             })?;
             cmd_bench_kernels(Path::new(k), Path::new(c))
         }
-        "memory" => cmd_bench_memory(Path::new(default_or_arg(args, 1, "runtime/bootstrap/reader.ec"))),
+        "memory" => cmd_bench_memory(Path::new(default_or_arg(args, 1, "packages/compiler/src/reader.ec"))),
         other => Err(format!(
             "unknown bench subcommand '{}' (available: reader, corpus, kernels, memory)\n\nRun '{} bench --help' for details.",
             other, cli_name
@@ -1796,14 +1845,14 @@ fn main() {
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases
-        "bench-reader" => cmd_bench_reader(Path::new(default_or_arg(raw_sub_args, 0, "runtime/bootstrap/reader.ec"))),
+        "bench-reader" => cmd_bench_reader(Path::new(default_or_arg(raw_sub_args, 0, "packages/compiler/src/reader.ec"))),
         "bench-corpus" => cmd_bench_corpus(Path::new(default_or_arg(raw_sub_args, 0, "runtime"))),
         "bench-kernels" => {
             let mut bargs = vec!["kernels".to_string()];
             bargs.extend_from_slice(raw_sub_args);
             cmd_bench(&cli_name, &bargs)
         }
-        "bench-memory" => cmd_bench_memory(Path::new(default_or_arg(raw_sub_args, 0, "runtime/bootstrap/reader.ec"))),
+        "bench-memory" => cmd_bench_memory(Path::new(default_or_arg(raw_sub_args, 0, "packages/compiler/src/reader.ec"))),
         "build-image" => {
             let mut dargs = vec!["build-image".to_string()];
             dargs.extend_from_slice(raw_sub_args);

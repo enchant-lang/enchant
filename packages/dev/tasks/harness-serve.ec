@@ -9,6 +9,6 @@
 ; interrupted.
 
 (ns harness.serve
-  (:require [harness.mcp :as hm]))
+  (:require [gen.harness.mcp :as hm]))
 
 (hm/run)

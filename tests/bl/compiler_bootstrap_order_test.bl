@@ -1,7 +1,7 @@
 (ns compiler-bootstrap-order-test (:require [reader-node :as rn]))
 
 (defn- selected-forms [source]
- (Enum/filter (BeamLisp.Reader/read_string source "runtime/bootstrap/compiler.ec")
+ (Enum/filter (BeamLisp.Reader/read_string source "packages/compiler/src/compiler.ec")
   (fn [form]
    (and (contains? #{"defn" "defn-"} (BeamLisp.AOT/stage-head form))
         (contains? #{"metadata-visibility" "private-var?"}
@@ -29,7 +29,7 @@
 
 (deftest actual-private-guard-can-run-as-soon-as-it-is-published-during-bootstrap
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-       source (File/read! (Path/join root "runtime/bootstrap/compiler.ec")) forms (selected-forms source)
+       source (File/read! (Path/join root "packages/compiler/src/compiler.ec")) forms (selected-forms source)
        native-before (BeamLisp.Compiler/module_info :md5)
        good (publish-and-call forms "compiler.bootstrap-order.good" "compiler.bootstrap-order.subject")
        bad (try (publish-and-call (Enum/reverse forms) "compiler.bootstrap-order.mutant" "compiler.bootstrap-order.subject")

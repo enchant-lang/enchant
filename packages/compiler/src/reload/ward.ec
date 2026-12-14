@@ -1,0 +1,992 @@
+; reload/ward.bl — a warm, isolated, coherence-guarded pure-bl test runner.
+;
+; ── The problem it dissolves ─────────────────────────────────────────────
+;
+; A shared test image is FRAGILE. When many suites run against one set of
+; global, supervised singletons (the var registry, the loader, the ref/atom
+; store) and one set of compiled `:global` modules, a single suite that stops a
+; process or purges a module corrupts every suite that runs after it — the
+; "application shutdown" contamination, where a test fails not on its own merit
+; but because a sibling tore down shared state mid-run. And a compiled test can
+; run STALE: the beam on the path lags the source, so a green run proves nothing
+; about the code you actually edited.
+;
+; ── How the reload machinery solves it, structurally ─────────────────────
+;
+; The coherent-reload building blocks are exactly what a robust runner needs:
+;
+;   1. ISOLATION.   Each file runs in `env/isolated` — its own var-registry
+;      namespace, destroyed on the way out. A file that mutates global-looking
+;      state mutates only its fork; it cannot leak into the next file. No shared
+;      singleton to tear down, so no cross-file contamination is representable.
+;
+;   2. COHERENCE-GATE.  Before a file runs, `reload/coherence` checks it
+;      STATICALLY (dangling refs, unfulfilled promises, type conflicts) — the
+;      same pass that guards a live reload. A broken file yields a clean
+;      :incoherent REPORT with every reason, instead of a crash that takes the
+;      whole runner down with it. One bad file never fails the others.
+;
+;   3. ALWAYS-LATEST.  A file's SOURCE is read fresh and evaluated into its
+;      fork; nothing consults a compiled beam. The stale-beam class — a green
+;      run of code you did not write — is structurally impossible here, because
+;      there is no beam in the loop to go stale.
+;
+;   4. WARM.  The prelude and the test library load ONCE into a warm base env;
+;      each file forks off that base, paying no re-initialisation cost. Fast and
+;      warm without sharing mutable state — the fork gives speed, the isolation
+;      gives safety, and they do not trade off.
+;
+; The result is a runner that is fast, warm, assured-latest, and immune to the
+; shutdown contamination by construction — not by careful teardown, but because
+; there is no shared mutable ground for one file to pull out from under another.
+
+(ns reload.ward
+  (:require [reload.check :as check] [reload.runtime :as runtime] [env] [typed] [proc.fence] [bl.trace :as trace]))
+
+;; ── coherence pre-check ───────────────────────────────────────────────────
+
+(defn- check-source
+  "Statically check one test file's source for coherence BEFORE running it.
+   Returns [] when clean, or the coherence errors (dangling / promise / type).
+   Runs the file's declared namespace through reload's own coherence pass, so a
+   test file that references an undefined var is reported, never crashes the run."
+  [ns src]
+  (check/coherence {ns src}))
+
+;; ── run one file in an isolated fork ──────────────────────────────────────
+
+(defn- ns-of
+  "The namespace a test file declares (its leading `(ns …)`). We read it via the
+   reader so a file with no `(ns …)` is reported cleanly rather than mis-run."
+  [src]
+  (check/declared-ns src))
+
+(defn- missing-namespace-error
+  "A missing declaration and malformed source are different failures. Parse
+   errors must keep their reason instead of being reported as missing `(ns ...)`.
+   This second parse runs only on the rejected-source path."
+  [src]
+  (try
+    (BeamLisp.Reader/read_string src)
+    {:kind :no-ns :msg "test file declares no (ns …) form"}
+    (catch e {:kind :read-error :msg (ex-message e)})))
+
+;; ── what a run is given ────────────────────────────────────────────────
+;;
+;; A run's input is one ENTRY per file. The runner was born taking a source
+;; string — what `reload` stages, and what every existing caller still
+;; passes — and an entry may ALSO be `{:path p :src s}`, which carries the
+;; file's NAME. A namespace is not a file's only identity: a file with no
+;; `(ns …)`, or one whose source cannot be read, has no namespace to report, and
+;; it used to appear in the summary as `?` — a hole with no name, which reads as
+;; a suite that ran everything it found.
+
+(defn- entry-src [e] (if (string? e) e (:src e)))
+
+(defn- entry-path [e] (if (string? e) nil (:path e)))
+
+(defn- entry-note
+  "Why an entry carries no source: the read failure its caller recorded. nil
+   for an entry that carries its source."
+  [e]
+  (if (string? e) nil (:unreadable e)))
+
+(defn- named
+  "`r` with the file it came from attached, when the caller told the runner that
+   file's path. Additive: a caller passing source strings gets exactly the map
+   it got before."
+  [r path]
+  (if (some? path) (assoc r :path path) r))
+
+;; ── Tier-B diagnosis: an SMT repair for a failing stateful process ────────
+;;
+;; When a FAILING file defines a process (a `defserver`) whose invariant the
+;; checker can repair, ward offers the synthesized missing guard — the same
+;; abduction (`repair-process`) that fixes a bad migration, turned on a red test.
+;; This is NARROW BY CONSTRUCTION and HONEST: it fires only for a process form,
+;; only when z3 is available, and `repair-process` itself returns `:checked
+;; false` for anything it cannot model. A plain unit failure gets Tier A alone.
+
+(defn- process-nodes
+  "The top-level `defserver` forms in `src` (the only shape the checker models),
+   as read nodes. Empty when the file defines no process."
+  [src]
+  (try
+    (filter (fn [f]
+              (let [nf (typed/node-form f)]
+                (and (= :list (typed/node-tag nf))
+                     (= "defserver" (typed/node-name (first (typed/node-items nf)))))))
+            (BeamLisp.Reader/read_string src))
+    (catch _ [])))
+
+(defn- diagnose-processes
+  "Best-effort Tier-B repair for a failing file: for each process it defines, run
+   `repair-process` and return the first result that actually found a repair
+   (`:checked` true with a non-empty `:repairs`). nil when the file defines no
+   process, z3 is absent, or nothing was repairable. NEVER throws — a diagnosis
+   that cannot run is simply absent, never a crash on top of a failure."
+  [src]
+  (let [procs (process-nodes src)]
+    (if (empty? procs)
+      nil
+      (try
+        (do
+          (BeamLisp.Loader/ensure_loaded "reload.ward-diagnosis")
+          ((BeamLisp.Env/fetch_exact! "reload.ward-diagnosis" "diagnose") procs))
+        (catch _ nil)))))
+(def DEFAULT-WORKER-BOUND-MS 300000)
+
+(defn worker-bound-ms
+  "How long one test file's worker may run before it is reported `:incoherent`
+   and killed. 300 s by default — a SLOW file on a contended machine, not a
+   healthy one. `BL_TEST_TIMEOUT` (seconds) moves it for one run: a consumer's
+   storyboard suite measured 4-5 min on a loaded host and could only pass with
+   `--shared`, which gives up the isolation the default exists for. The
+   self-build gate keeps its own 1800 s bound."
+  [ns]
+  (let [raw (System/get_env "BL_TEST_TIMEOUT")
+        ;; `Integer/parse` answers {n rest} or :error; only a whole positive
+        ;; number of seconds counts — anything else keeps the default
+        parsed (if (string? raw) (Integer/parse raw) :error)
+        secs (if (and (ec.core.types/tuple? parsed) (= "" (ec.core.collections.tuple/element-at-1 2 parsed))
+                      (pos? (ec.core.collections.tuple/element-at-1 1 parsed)))
+               (ec.core.collections.tuple/element-at-1 1 parsed) nil)]
+    (cond
+      (and (= ns "self-build-gate.test") (= "1" (System/get_env "BL_SELFBUILD_GATE"))) 1800000
+      (some? secs) (* 1000 secs)
+      :else DEFAULT-WORKER-BOUND-MS)))
+
+(defn failure-reports
+  "Retain complete failure/error values in their original assertion order."
+  [reports]
+  ;; Successful actuals can hold a complete source graph. Dropping them must
+  ;; not ask optional lazy memo admission to retain that graph once more.
+  (reduce (fn [out report]
+            (if (contains? #{:fail :error} (:type report)) (conj out report) out))
+          [] reports))
+
+(defn- load-frames
+  "The frames of a load crash worth showing, as rendered lines: those that name
+   a `.bl` file outside the toolchain (`runtime/bootstrap/`, `priv/host/`, the runner),
+   which are the test file's own functions and the library code it reached.
+   Innermost first, at most `n`."
+  [stack n]
+  (try
+    (vec
+      (map trace/render-frame
+           (take n (filter (fn [fm] (and (string? (:file fm)) (some? (:line fm))
+                                         (not= :nomatch (binary/match (:file fm) ".bl"))
+                                         (= :nomatch (binary/match (:file fm) "runtime/bootstrap/"))
+                                         (= :nomatch (binary/match (:file fm) "priv/host/"))
+                                         (= :nomatch (binary/match (:file fm) "reload/ward"))))
+                           (map trace/frame->bl (to-list stack))))))
+    (catch _ [])))
+
+(defn- form-line
+  "The source line the reader recorded on a top-level form, or nil."
+  [form]
+  (let [m (when (and (ec.core.types/tuple? form) (= 3 (ec.core.collections.tuple/size form))
+                     (= :meta (elem form 0)))
+            (elem form 2))]
+    (when (ec.core.types/map? m) (get m :line))))
+
+(defn- load-source!
+  "Evaluate a test file's source form by form in the current env, as
+   `env/eval` does, but under its `path` so compiled code names the file, and
+   recording the top-level form being evaluated. A raise is re-thrown as an
+   ex-info whose data is `{::load-crash {:line l :cause e :stack st}}`, so the
+   caller can say WHERE."
+  [src path]
+  ;; the same steps as `Compiler/eval_string`, which `env/eval` runs with a
+  ;; fresh env for the current namespace: read, eval each form in the namespace
+  ;; the previous one left, then settle the defs' shims once.
+  (let [env (BeamLisp.Compiler/new_env (BeamLisp.Env/current_ns))
+        forms (to-list (BeamLisp.Reader/read_string src path))
+        v (reduce (fn [_ form]
+                    (try
+                      (BeamLisp.Compiler/eval_form form (assoc env :ns (BeamLisp.Env/current_ns)))
+                      (catch e
+                        (throw (ex-info "load crash" {::load-crash {:line (form-line form) :cause e
+                                                                    :stack __STACKTRACE__}})))))
+                  nil forms)]
+    (when (ec.core.functions/exported? :Elixir.BeamLisp.Link :settle 0)
+      (BeamLisp.Link/settle))
+    v))
+
+(defn- load-crash-error
+  "The `:incoherent` error for a file that raised while loading: the message,
+   `:at` (`file:line` of the top-level form that raised), and `:frames`, the
+   `.bl` frames inside the code it called."
+  [e stack path]
+  (let [data (try (ex-data e) (catch _ nil))
+        crash (when (map? data) (get data ::load-crash))
+        cause (if crash (:cause crash) e)
+        line (when crash (:line crash))
+        frames (load-frames (if crash (:stack crash) stack) 8)]
+    (cond-> {:kind :load-crash
+             :msg (str "crashed while loading: " (ex-message cause))
+             :data (try (ex-data cause) (catch _ nil))}
+      (and (some? path) (some? line)) (assoc :at (str path ":" line))
+      (seq frames) (assoc :frames frames))))
+
+(def ^:private manager-name
+  "The node-registered name of the VM manager (`vm.manager/MANAGER`). Read here
+   as data: ward must not load the manager just to ask whether one is running."
+  :vm-manager)
+
+(defn- bind-manager-scope!
+  "Make `scope` (the file's own fork) the file's VM-manager scope. The manager is
+   one node-registered daemon whose table also holds the REAL realm this run
+   executes in; a file that calls `vm.manager/shutdown` (or lists, or drains) must
+   reach only the VMs it opened, never the realm that is running it. The row sits
+   in the fork, so it follows the fork into every process the file spawns and ends
+   with it (`vm.manager/shutdown` reads it)."
+  [scope]
+  (BeamLisp.Env/put_key (tuple :manager_scope) scope))
+
+(defn- close-manager-scope!
+  "End what a file left in the manager, once the file is over: its VMs are drained
+   exactly as `vm.manager/shutdown` does for this scope, so a file that fails
+   before its own cleanup cannot leave a realm behind for the next one. Nothing
+   happens when no manager runs — the common case pays one registry lookup."
+  []
+  (when (some? (Process/whereis manager-name))
+    (try ((BeamLisp.Env/fetch! "vm.manager" "shutdown"))
+         (catch _ nil))))
+
+(defn- evaluate-file [scope src ns path]
+  (env/with-env scope
+    (fn []
+      (runtime/with-target scope
+        (fn []
+          (bind-manager-scope! scope)
+          (try
+           (let [warns (check-source ns src)]
+            (BeamLisp.TestRT/declarations
+              (fn [] (if (some? path) (load-source! src path) (env/eval src))))
+            (let [result (BeamLisp.TestRT/run_ns ns)
+                  totals {:tests (:tests result) :pass (:pass result)
+                          :fail (:fail result) :error (:error result)}
+                  failures (failure-reports (:reports result))
+                  failed? (not (and (= 0 (:fail totals)) (= 0 (:error totals))))]
+              {:ns ns :status (if failed? :failed :passed) :totals totals
+               :reports (vec failures) :repair (when failed? (diagnose-processes src))
+               :warnings warns}))
+            (catch e
+              {:ns ns :status :incoherent :warnings []
+               :errors [(load-crash-error e __STACKTRACE__ path)]})
+            (finally (close-manager-scope!))))))))
+
+(defn run-file
+  "Run a source file in a fresh fork and an owned monitored worker with a clean
+   mailbox. Coherence findings are advisory warnings. Results are correlated by
+   exact PID; fatal exits are reported immediately, rather than waiting for the
+   timeout. The caller owns the isolated scope so even an uncatchable worker
+   death cannot leak its scope. Timeout kills and awaits that exact worker.
+   A finished file's worker exits `:shutdown` (not normally), so processes the
+   file linked are terminated with it instead of surviving into the next file.
+   Native executable ownership and explicit environment conveyance are retained.
+   `path`, when given, is the file the source came from; it locates a load
+   crash."
+  ([base src] (run-file base src nil))
+  ([base src path]
+  (let [ns (ns-of src)]
+    (if (nil? ns)
+      {:ns nil :status :incoherent :errors [(missing-namespace-error src)]}
+      (let [scope (env/fork base)
+            env-token (env/capture) me (ec.system.process/self) bound (worker-bound-ms ns)]
+        (try
+          (let [started (BeamLisp.Refs/spawn_owned
+                          (fn []
+                            (env/bind env-token)
+                            (let [result (evaluate-file scope src ns path)]
+                              (ec.system.process/send me [:ward-result (ec.system.process/self) result])
+                              ;; End the file with a NON-NORMAL exit. Anything the
+                              ;; file `start_link`ed (a defserver, a supervisor) is
+                              ;; linked to THIS worker, and the BEAM ignores a
+                              ;; normal exit signal — so a server the file started
+                              ;; outlived the file and held its realm's class code
+                              ;; forever. The next run recompiles that class and
+                              ;; publication is refused (`:native_start_class_code_held`,
+                              ;; measured in the reversed ten-file gate). `:shutdown`
+                              ;; is the reason supervisors trap and unwind on; the
+                              ;; result is already sent, and signals from this
+                              ;; process arrive in order, so the caller reads it
+                              ;; before the DOWN.
+                              (ec.system.process/exit :shutdown)))
+                          :monitor (list))
+                worker (elem started 0) monitor (elem started 1)]
+            (receive
+              [:ward-result observed r] :when (= observed worker)
+                (do (ec.system.process/unwatch monitor (list :flush)) r)
+              [:DOWN observed :process pid reason] :when (and (= observed monitor) (= pid worker))
+                {:ns ns :status :incoherent :warnings []
+                 :errors [{:kind :worker-exit
+                           :msg (str "test worker exited before reporting: " (pr-str reason))}]}
+              (after bound
+                (let [diagnostic (Process/info worker (list :current_stacktrace :current_function
+                                                     :status :reductions :memory :message_queue_len))]
+                  (ec.system.process/exit worker :kill)
+                  (receive
+                    [:DOWN observed :process pid _] :when (and (= observed monitor) (= pid worker)) :ok)
+                  ;; A result sent just before the deadline may precede DOWN.
+                  ;; Flush only this worker's result; foreign mailbox data stays.
+                  (receive [:ward-result observed _] :when (= observed worker) :ok (after 0 nil))
+                  {:ns ns :status :incoherent :warnings []
+                   :errors [{:kind :timeout :msg "test worker timed out" :diagnostic diagnostic}]}))))
+          (finally (env/destroy scope))))))))
+
+;; ── run a suite of files ──────────────────────────────────────
+
+(def ^:private core-module
+  "The compiled module a test file's assertions CALL: the `core` namespace
+   compiles to `BeamLisp.Ns.Core` (Link.module_for)."
+  (ec.data.codec/string-to-atom "Elixir.BeamLisp.Ns.Core"))
+
+(defn- assertion-runtime-loaded?
+  "Whether the assertion runtime is present in the COMPILED core module — the
+   thing a compiled test file actually calls. `is` expands into a call to
+   `is-report/4` / `is-eq-report/7` and `deftest` into `test-record/6`, and
+   those are module calls, not env lookups.
+
+   The module and core's ENV can disagree, and when they do every cheap check
+   says the library is fine while every run is broken: reloading `core` puts
+   the module back from its beam (core.bl alone — the test library is not in
+   it), while the env keeps the macro's home. `deftest` therefore still
+   resolves, the load below is skipped, and each file dies with
+   `is-report/4 is undefined or private`."
+  []
+  (and (ec.core.functions/exported? core-module :is-report 4)
+       (ec.core.functions/exported? core-module :test-record 6)))
+
+(defn- deftest-available?
+  "Whether the test library is USABLE in this image: the macro's home in core's
+   env AND the functions it expands into, in the compiled module. Both, because
+   the first is what makes `deftest` resolve at all and the second is what a
+   compiled file calls."
+  []
+  (and (not (= :error (BeamLisp.Env/fetch "core" "deftest")))
+       (assertion-runtime-loaded?)))
+
+(defn- test-lib-source
+  "The test library's SOURCE: this CHECKOUT's `packages/dev/src/test.ec` when the image
+   has a priv tree — where the file, and not the copy compiled into TestRT, is
+   the truth — else the copy TestRT carries (an escript, or a flat deployment,
+   has no priv dir to read)."
+  []
+  (try
+    (let [priv (ec.data.bytes/from-iolist (ec.core.functions/apply :code :priv_dir (list :beam_lisp)))]
+      (File/read! (str priv "/std/test.bl")))
+    (catch _ (BeamLisp.TestRT/test_lib_source))))
+
+(def ^:private loaded-lib
+  "The test-library SOURCE this VM last interned into core (`nil` before the
+   first load).
+
+   The library is loaded by EVALUATION: the module it lands in carries whatever
+   was interned and nothing more, so an edit to `packages/dev/src/test.ec` moves the
+   FILE and no module. `deftest-available?` asks whether a library is present —
+   it answers yes, and the stale one stays: a change to the assertion runtime
+   (the `is` macro's expansion, the shape of a failure report) is then invisible
+   in every run. The source IS the identity of what is loaded, so it is the
+   marker."
+  (atom nil))
+
+(defn- ensure-test-lib!
+  "Load the test library (`deftest`/`is`/`run-tests`) into core unless the image
+   already carries the CURRENT one. `bl test` pre-loads it; `bl run` and
+   `beam_lisp.ward` do not, so ward loads it itself and is self-contained in
+   every entry point.
+
+   The library is TIER code (it lives at `packages/dev/src/test.ec` and declares no
+   namespace of its own), so it is loaded into the GLOBAL env — never into the
+   env the run was invoked from. That distinction is the isolation: under
+   `bl test` the invoking env is the project's REALM, a definition there is a
+   scoped compiler generation, and `local_package_authority` then declines
+   EVERY certificate in every env that chains through it with
+   `:unsupported scoped compiler context` — measured: 462 `core` definitions
+   left in the realm, `Shared namespace admission refused` in every later file
+   and every later command. A run's own fork is no better: the file's env
+   chains THROUGH it, so the library's definitions would still be a scoped
+   compiler context for the very code being tested."
+  []
+  (let [src (test-lib-source)]
+    (when (or (not (deftest-available?)) (not= src (deref loaded-lib)))
+      ;; Establish the existing immutable SDK owner before extending Core's
+      ;; mutable shim. Otherwise its first later admission sees changed bytes
+      ;; without the native protected-route receipt. Source cannot mint this
+      ;; lifetime: ensure_sdk_runtime! still requires its prior admission.
+      (BeamLisp.Env/ensure_sdk_runtime!)
+      ;; the test lib declares no (ns …); it loads INTO core, so its macros
+      ;; resolve from every namespace via the core fallback (same as cond/when).
+      ;; GLOBAL rows are what the compiler authority admits (`:global` or a
+      ;; zero scoped generation), so this is also the only home that keeps a
+      ;; test run's own assertions certifiable.
+      (BeamLisp.Env/with_env :global
+        (fn [] (BeamLisp.Env/with_ns "core" (fn [] (env/eval src)))))
+      (swap! loaded-lib (fn [_] src)))))
+
+(defn- warm-base
+  "A warm base env: the test library loaded once (globally, see
+   `ensure-test-lib!`) and a fresh fork of the current env, so every file forks
+   off it without re-loading the prelude/test lib. The base is never mutated by
+   a run — files fork OFF it, isolating their writes; and the env the run was
+   invoked from (the project realm, under `bl test`) is not written to at all."
+  []
+  (ensure-test-lib!)
+  (let [base (env/fork)]
+    (try
+      (env/with-env base (fn [] (env/eval "(ns ward.warm (:require [core]))")))
+      base
+      (catch error (env/destroy base) (throw error)))))
+
+(defn- emit-start!
+  "Fire a `:file-start` event before a file runs — the BEAM-native progress idiom:
+   the runner reports it is about to work, so a live view shows a RUNNING tile
+   without polling or timers. `ns` is read before the fork. Guarded; nil = no-op."
+  [on-event ns]
+  (when (some? on-event)
+    (try (on-event {:phase :file-start :ns ns})
+         (catch _ nil)))
+  ns)
+
+(defn- emit!
+  "Fire the optional `on-event` callback with a per-file `:file-done` event, then
+   RETURN the result unchanged (so it threads through a `map`). nil callback ⇒
+   no-op. The event is `{:phase :file-done :ns … :status … :result r}` — the shape
+   a live dashboard renders a resolved tile from. Guarded so a throwing callback
+   never breaks the run."
+  [on-event r]
+  (when (some? on-event)
+    (try (on-event {:phase :file-done :ns (:ns r) :status (:status r) :result r})
+         (catch _ nil)))
+  r)
+
+;; ── the process environment, per file ────────────────────────────────────
+;;
+;; The env fork isolates the VAR registry. It does NOT isolate the OS
+;; environment: `System/put_env` is `os:putenv`, one table for the whole node,
+;; and the analysis store reads it (`BLANALYSIS_DIR`, `BL_CACHE_DIR`). A file
+;; that points a store at its own temp root at LOAD time (`tests/bl/code/*`,
+;; `tests/bl/datom/blanalysis-cache-test`) therefore points every LATER file's
+;; store there too — and those files fail over a resolution they never made
+;; (`bl cache prune`'s corpus tier, `bl ask`'s per-source artifacts). Green
+;; file-by-file, red in a suite: the order-dependence IS the bug. So the
+;; environment is snapshotted before a file and put back after it, exactly as
+;; the var registry is forked for it.
+;;
+;; The CONCURRENT runner (`bl test --async`) cannot do this: its files share one
+;; process, so there is no per-file environment to give them.
+
+(defn- os-env
+  "The whole process environment as {name value}, strings both. `:os.getenv/0`
+   answers \"NAME=VALUE\" per variable; a value may hold `=` itself, so only the
+   FIRST one separates name from value."
+  []
+  (reduce (fn [m kv]
+            (let [i (index-of kv "=")]
+              (assoc m (subs kv 0 i) (subs kv (inc i)))))
+          {}
+          (map (fn [kv] (ec.data.bytes/from-iolist kv))
+               (ec.core.functions/apply :os :getenv (list)))))
+
+(defn- restore-os-env!
+  "Put the process environment back the way `snap` found it: names this file
+   introduced are removed, everything else is rewritten. Additions have to be
+   named explicitly — `os:putenv` sets and unsets ONE variable, and never
+   enumerates what it added."
+  [snap]
+  (doseq [kv (map (fn [kv] (ec.data.bytes/from-iolist kv))
+                  (ec.core.functions/apply :os :getenv (list)))]
+    (let [k (subs kv 0 (index-of kv "="))]
+      (when-not (contains? snap k)
+        (ec.core.functions/apply :Elixir.System :delete_env (list k)))))
+  (doseq [k (keys snap)]
+    (ec.core.functions/apply :Elixir.System :put_env (list k (get snap k)))))
+
+(defn- run-file-eventful
+  "Run one file, firing `:file-start` (with the file's ns, read before the fork)
+   BEFORE it runs and `:file-done` after — so a live view shows the tile go from
+   running to resolved. `prep` optionally transforms the source (run-sandboxed's
+   ns-prefixing) and `fix` optionally repairs the result's :ns. An entry is a
+   source string or `{:path p :src s}`; when it carries a path, the path rides
+   into the result so a file with no namespace to report — one that declares no
+   `(ns …)`, or one that could not be read — is named by its path instead.
+
+   The file runs against the environment it FOUND: the OS environment is
+   snapshotted before the run and restored after it, so a file that points the
+   analysis store at its own temp root cannot decide where the NEXT file's store
+   lives (`os-env`)."
+  [base entry on-event prep fix]
+  (let [src (entry-src entry)
+        path (entry-path entry)
+        ns (ns-of src)
+        before (os-env)]
+    (emit-start! on-event ns)
+    (let [r0 (if (nil? src)
+               ; The caller could not read the file at all: the hole is
+               ; REPORTED, by name, rather than silently shrinking the suite.
+               {:ns nil :status :incoherent
+                :errors [{:kind :unreadable
+                          :msg (or (entry-note entry) "source could not be read")}]}
+               (try
+                 (run-file base (prep src) path)
+                 (catch e
+                  {:ns ns :status :incoherent :warnings []
+                   :errors [(load-crash-error e __STACKTRACE__ path)]})
+                 (finally (restore-os-env! before))))
+          r (named (fix r0 ns) path)]
+      (emit! on-event r))))
+
+(defn- summarize
+  "Fold per-file results into the aggregate a CI gate reads."
+  [results]
+  (let [passed (count (filter (fn [r] (= :passed (:status r))) results))
+        failed (count (filter (fn [r] (= :failed (:status r))) results))
+        incoh  (count (filter (fn [r] (= :incoherent (:status r))) results))]
+    {:files (vec results)
+     :passed passed
+     :failed failed
+     :incoherent incoh
+     :ok? (and (= 0 failed) (= 0 incoh))}))
+
+(defn run
+  "Run a suite of test files — each a source string, or an entry naming the
+   file it came from (`{:path p :src s}`) — each in its own
+   coherence-gated isolated fork off one warm base. Returns
+     {:files [result …] :passed n :failed n :incoherent n :ok? bool}
+   The aggregate a CI gate reads. No file can contaminate another: each runs in a
+   fork destroyed on exit, and a coherence failure is a report, not a crash.
+
+   NB this is the SEQUENTIAL runner. env forks isolate the var registry, but two
+    files that declare the SAME namespace both compile the same global body module
+    (`module_for` is derived from the ns string, not the env) — harmless run one
+    after another, but a hazard for CONCURRENT runners. For parallelism-safe runs
+    use `run-sandboxed`, which gives each run a unique namespace prefix so no two
+    runs ever compile the same module.
+
+    With an `on-event` callback (2-arity), each file is reported AS IT RUNS: a
+    `:file-start` event (with its ns) before it runs, then a `:file-done` event
+    (with its status and result) after. Default (1-arity) passes no callback —
+    identical behaviour, so existing callers are untouched. The two phases are how
+    a live dashboard shows a tile go from running to resolved."
+   ([sources] (run sources nil))
+   ([sources on-event] (run sources on-event {}))
+   ([sources on-event options]
+    (let [base (warm-base) continue? (:continue? options)]
+     (try
+      ;; Consume once without memoized lazy result cells retaining earlier
+      ;; source/result graphs. A host may hand over between complete files;
+      ;; it never interrupts a file or counts unrun input as success.
+      (loop [remaining sources results []]
+       (cond
+        (empty? remaining) (summarize results)
+        (and continue? (not (continue?))) (assoc (summarize results) :stopped? true)
+        :else (recur (rest remaining)
+                (conj results (run-file-eventful base (first remaining) on-event identity (fn [r _ns] r))))))
+      (finally (env/destroy base))))))
+
+;; ── concurrency-sound sandboxing ──────────────────────────────────────────
+;;
+;; The env fork isolates the var REGISTRY (per-env ETS), but a `defn` also
+;; compiles a global body module named from the namespace STRING alone
+;; (`Link.module_for` → `BeamLisp.Ns.<Ns>`). So two runs that both define
+;; namespace `foo` race to rebuild the SAME module `BeamLisp.Ns.Foo`, and a call
+;; resolving through that shim mid-race can read the other run's body. Fork
+;; isolation alone is therefore NOT sound across concurrent runners.
+;;
+;; The fix is to make the namespace itself unique per run: rewrite every file's
+;; `(ns foo)` → `(ns w<runid>.foo)` and its self-qualified `foo/bar` →
+;; `w<runid>.foo/bar`, so distinct runs compile DISTINCT modules and never share
+;; a shim. The report maps the sandboxed name back to the original.
+
+(defn- run-id
+  "A process-unique run tag — the sandbox namespace prefix. Uniqueness comes from
+   the BEAM's monotonic unique integer, so even two runs in the same millisecond
+   get different prefixes."
+  []
+  (str "w" (ec.core.functions/apply :ec.system :unique-id (list (list :positive :monotonic)))))
+
+(defn- sandbox-source
+  "Rewrite one file's SOURCE so its namespace is prefixed by `rid`: the leading
+   `(ns X)` becomes `(ns rid.X)`, and every self-qualified `X/f` becomes
+   `rid.X/f`. Cross-namespace references to OTHER test nses in the same run are
+   rewritten by the caller (which knows the whole prefix map); a lone file
+   rewrites only its own name."
+  [rid ns src]
+  (let [prefixed (str rid "." ns)]
+    ;; textual, boundary-safe: replace `(ns X)` head and `X/` qualified heads.
+    ;; `X` is a full namespace token, so a plain global substitution of the
+    ;; exact `ns` token (as `(ns X` and `X/`) is precise — test nses do not
+    ;; embed each other as substrings by construction here.
+    (let [s1 (reduce (fn [acc pair]
+                       (join (second pair) (split acc (first pair))))
+                     src
+                     (list (list (str "(ns " ns) (str "(ns " prefixed))
+                           (list (str ns "/") (str prefixed "/"))))]
+      s1)))
+
+(defn run-sandboxed
+  "Like `run`, but SOUND UNDER CONCURRENCY: each run gets a unique namespace
+   prefix, so parallel runners never compile the same body module and cannot race
+   on a shared shim. Verified collision-free at 20 parallel runs. The result's
+   per-file `:ns` is the ORIGINAL namespace (the prefix is an implementation
+   detail the caller never sees).
+
+   Takes the same optional `on-event` callback as `run` (2-arity), fired per file
+   as it finishes — so a live dashboard driven by run-sandboxed is itself
+   concurrency-sound."
+  ([sources] (run-sandboxed sources nil))
+  ([sources on-event]
+   (let [base (warm-base)
+         rid  (run-id)]
+     (try
+      (summarize
+       (map (fn [src]
+              ;; prep: prefix the file's ns per run (nil-ns file passes through);
+              ;; fix: restore the ORIGINAL ns in the reported result. Both phases
+              ;; of the event (:file-start / :file-done) fire around the run.
+              (run-file-eventful
+                base src on-event
+                (fn [s] (let [ns (ns-of s)]
+                          (if (nil? ns) s (sandbox-source rid ns s))))
+                (fn [r ns] (if (nil? ns) r (assoc r :ns ns)))))
+            sources))
+      (finally (env/destroy base))))))
+
+;; ── rendering ──────────────────────────────────────────────────────────────
+
+(defn- file-name
+  "What the report calls one file: its PATH when the runner was told one, else
+   its namespace. A file with no `(ns …)`, or one that could not be read, has no
+   namespace to report — its path is its only name, and `?` is not a name."
+  [r]
+  (or (:path r) (:ns r) "?"))
+
+(defn- file-line
+  "One file's result as a terminal line: a glyph, its ns, and a count or reason."
+  [r]
+  (let [glyph (cond (= :passed (:status r)) "✓"
+                    (= :failed (:status r)) "✗"
+                    :else                   "⊘")]
+    (cond
+      (= :incoherent (:status r))
+      (let [err (first (:errors r))]
+        (str "  " glyph " " (file-name r) "  INCOHERENT — "
+             (if (:at err) (str (:at err) ": ") "")
+             (:msg err)))
+      :else
+      (let [t (:totals r)]
+        (str "  " glyph " " (:ns r) "  "
+             (:pass t) " passed"
+             (if (> (:fail t) 0) (str ", " (:fail t) " failed") "")
+             (if (> (:error t) 0) (str ", " (:error t) " errored") ""))))))
+
+(defn- diagnostic-lines
+  "A timed-out worker's `Process/info` snapshot (`:diagnostic`, recorded just
+   before the kill) as report lines: where it was, its status and mailbox, and
+   its stack innermost first. Without these a timeout said only `timed out`,
+   and a hang in a warm VM could not be told from a slow file."
+  [err]
+  (let [d (:diagnostic err)
+        info (if (or (map? d) (sequential? d)) (into {} (map (fn [e] (if (tuple? e) [(elem e 0) (elem e 1)] e)) d)) {})
+        frame (fn [f]
+                (if (and (tuple? f) (= 4 (ec.core.collections.tuple/size f)))
+                  (let [loc (elem f 3)
+                        file (some (fn [e] (when (and (tuple? e) (= :file (elem e 0))) (str (elem e 1)))) loc)
+                        line (some (fn [e] (when (and (tuple? e) (= :line (elem e 0))) (elem e 1))) loc)]
+                    (str (elem f 0) "." (elem f 1) "/" (let [a (elem f 2)] (if (int? a) a (count a)))
+                         (if file (str "  " file (if line (str ":" line) "")) "")))
+                  (pr-str f)))]
+    (if (empty? info) []
+      (concat
+        [(str "      at " (pr-str (get info :current_function))
+              "  status " (pr-str (get info :status))
+              "  mailbox " (pr-str (get info :message_queue_len))
+              "  reductions " (pr-str (get info :reductions)))]
+        (map (fn [f] (str "        " (frame f))) (take 16 (or (get info :current_stacktrace) [])))))))
+
+(defn- eq-left
+  "The LEFT operand of an `(= a b)` assertion form, or nil for any other form.
+
+   The report's `:expected` is the operand's VALUE — recorded at assertion time,
+   the only moment it exists — so this recovers the EXPRESSION that produced it,
+   letting the report show both when they read differently while a literal,
+   where form and value read the same, stays unannotated."
+  [rep]
+  (let [f (:form rep)]
+    (if (and (ec.core.types/list? f)
+             (= "=" (BeamLisp.TestRT/sym_name (first f))))
+      (second f)
+      nil)))
+
+(defn- expected-line
+  "The expected half of a failure: the VALUE, and — when the assertion's left
+   operand reads differently from the value it produced — the form it came
+   from. A literal shows once; a var standing in for a value never hides it."
+  [rep]
+  (let [v (:expected rep)
+        f (eq-left rep)]
+    (str "        expected: " (pr-str v)
+         (if (and (some? f) (not= (pr-str f) (pr-str v)))
+           (str "   ← " (pr-str f))
+           ""))))
+
+(defn- failure-block
+  "One failing assertion rendered as an indented block: the test name, the form,
+   and expected-vs-actual — the WHY a bare red line hides. `expected` is the
+   left operand's VALUE, and the form it came from rides beside it when the two
+   read differently; `context` (a `testing` stack) is shown when present."
+  [rep]
+  (let [ctx (:context rep)
+        head (str "      ✗ " (:test rep)
+                  (if (= :error (:type rep)) "  (errored)" ""))]
+    (join "\n"
+      (filter (fn [s] (not (= s nil)))
+        (list head
+              (if (and ctx (not (= ctx ""))) (str "        ctx:      " ctx) nil)
+              (str "        form:     " (pr-str (:form rep)))
+              (expected-line rep)
+              (str "        actual:   " (pr-str (:actual rep))))))))
+
+(defn- repair-block
+  "The Tier-B repair, when the failing file is a stateful process whose invariant
+   the checker could repair: the synthesized guard that would restore it."
+  [rep]
+  (let [rs (:repairs (:repair rep))]
+    (join "\n"
+      (map (fn [g]
+             (str "      ⚡ " (name (:label g)) ": suggested guard "
+                  (if (:guard g) (str "→ " (:guard g))
+                      "— unrepairable from the candidate vocabulary")))
+           rs))))
+
+(defn report
+  "Render a `run` result for a human: one line per file, then — for a failing file
+   — a block per failing assertion with expected/actual (Tier A) and, when the
+   file is a stateful process the checker could repair, the synthesized guard
+   (Tier B). Then a summary. Returns the text; the caller prints it."
+  [result]
+  (join "\n"
+    (concat
+      ["── ward: warm isolated test run ──" ""]
+      (mapcat
+        (fn [r]
+          (concat
+            [(file-line r)]
+            ;; a load crash: the bl frames that led to it, innermost first
+            (mapcat (fn [err] (concat (map (fn [f] (str "      " f)) (or (:frames err) []))
+                                      (diagnostic-lines err)))
+                    (if (= :incoherent (:status r)) (or (:errors r) []) []))
+            ;; Tier A: per-assertion why, only for a failing file
+            (map failure-block (or (:reports r) []))
+            ;; Tier B: an SMT repair, only when one was found
+            (if (and (:repair r) (:checked (:repair r)) (seq (:repairs (:repair r))))
+              [(repair-block r)] [])))
+        (:files result))
+      [""
+       (str "  " (:passed result) " file(s) passed, "
+            (:failed result) " failed, "
+            (:incoherent result) " incoherent")
+       (if (:ok? result) "  ✓ all green" "  ✗ not green")])))
+
+;; ── example runner ─────────────────────────────────────────────────────────
+;;
+;; The examples under examples/ are executable documentation, NOT deftest
+;; suites: a bare script with side effects and often no `(ns …)` header. They
+;; still deserve the same guarantee a test file gets — run in isolation, never
+;; contaminate a sibling, never wedge the whole run — so ward runs them too,
+;; through a purpose-built entry that differs from `run-file` in three ways an
+;; example needs and a test suite does not:
+;;
+;;   1. NO ns REQUIRED. `run-file` rejects a file with no `(ns …)`; an example
+;;      is a script, so this runs it as-is (the fork is the isolation, the ns
+;;      header is not what provides it).
+;;   2. TIMED OUT. An example may spawn a worker and `receive`, or load a large
+;;      library from source; a genuine block must FAIL that one example, never
+;;      hang the runner. Each runs inside a `future` and is deref'd with a
+;;      deadline — a timeout is a result, not a wedge.
+;;   3. OPTIONAL-DEP AWARE. An example that needs a binary this host has not
+;;      fetched (the z3 solver) or an optional library (Phoenix.PubSub, Bandit)
+;;      is SKIPPED with its reason, not failed: absence of an optional
+;;      dependency is an environment fact, not a defect in the example.
+
+(def ^:private examples-needing-world
+  "Examples that CANNOT run to completion in an isolated, offline, terminating
+   test — each for a stated structural reason, not a defect. They are reported
+   as skipped (with the reason) rather than failed. Keep this list SHORT and
+   explicit; a genuine regression must never hide here."
+  {"examples/server/hearth.ec"
+     "runs a live web server that blocks forever by design (web/serve)"
+   "examples/executor/demo.ec"
+     "runs a live capped-shell SSH daemon that blocks forever by design; needs
+      ssh-keygen on PATH and a client to ssh in. Run it via
+      `bl run examples/executor/demo.ec`"
+   "examples/semantic/14-communities.ec"
+     "needs a live GOOGLE_API_KEY network call (community summaries are generated, not embedded — the gitignored .embcache that carries 12/13 offline does not cover them)"
+   "examples/semantic/15-graphrag.ec"
+     "needs a live GOOGLE_API_KEY network call (real embeddings)"
+   "examples/semantic/13-entity-graph.ec"
+     "needs a live GOOGLE_API_KEY network call: it EXTRACTS an entity graph by
+      calling gemini/generate-structured once per passage (structured output),
+      and unlike passage embeddings those extractions are not carried by the
+      gitignored .embcache — so with no key it errors at the first extraction.
+      The GraphRAG mechanism is prose in the file; run it with a key via `bl run`."
+   "examples/reload/10-ward-warm-runner.ec"
+     "runs ward INSIDE ward — the isolated runner is not reentrant on itself"
+   "examples/sandbox/05-the-confused-deputy.ec"
+     "teaches :global authority leakage; its deputy relies on global var
+      visibility across an env switch, which isolation deliberately removes"
+   "examples/desktop/hello-app.ec"
+     "opens a desktop window (webview) and blocks until the user closes it — needs a display and a human"
+   "examples/desktop/statusbar.ec"
+     "opens a desktop statusbar window and blocks — needs a display and a human"
+   "examples/wry_hello.ec"
+     "opens a wry webview window — needs a display; headless wards time out or error on the absent event loop"
+   "examples/self/compiler-as-codebase.ec"
+     "runs a transitive datalog impact query over the ENTIRE compiler source
+      graph — correct but ~27s standalone, over the 30s deadline in an
+      isolated fork with cold caches. Run it via `bl run`."
+   "examples/code-semantic/01-search-by-meaning.ec"
+     "indexes EIGHT real source files, so a fresh checkout pays the full cold
+      analysis (~79s) — over the 30s deadline. The mechanism is covered by
+      tests/bl/code/semantic_test.bl; run the demo via `mix bl run`"
+   "examples/catalog.ec"
+     "indexes and serves the whole loom showcase (~25s standalone, over the 30s
+      deadline with cold caches) and is a server meant for `bl serve`"
+   "examples/mcp-demo.ec"
+     "code/list mounts and indexes the WHOLE tree (the engine's self-index plus
+      every source under env.bl's :paths, ~340 files) so a fresh isolated fork
+      pays the full cold analysis (~35s) — over the 30s deadline. It passes end
+      to end via `bl run` (all 11 exchanges); the daemon owns a warm index so
+      the server it targets never pays this cost. Run it via `bl run`."})
+
+(def ^:private example-timeout-ms
+  "How long one example may run before it is judged hung. Generous, because an
+   example that loads a big library FROM SOURCE (the auth biscuit chain, say) is
+   slow but correct; a real deadlock still resolves well within twice this."
+  30000)
+
+(defn- optional-dep-skip
+  "If an error message names an ABSENT OPTIONAL dependency, return a short
+   human reason to SKIP the example; otherwise nil (a real failure). The set is
+   deliberately small and explicit — a bundled solver binary, a DOWNLOADED
+   model, and two optional web libraries — so a genuine error is never
+   silently swallowed as a skip. The model is on the list because it is the one
+   dependency no checkout has and no `mix compile` produces: absence is its
+   ordinary state, and `code.embed` prefixes its error (“code embeddings
+   unavailable”) so that a missing model lands HERE rather than as a failure."
+  [msg]
+  ;; NB `index-of` returns nil (NOT -1) on a miss, and `(>= nil 0)` is TRUE in
+  ;; BEAM term order — so presence MUST be tested with `some?`, never `>= 0`,
+  ;; or every message would match the first branch.
+  (cond
+    (some? (index-of msg "bundled z3 not found"))  "z3 solver not fetched"
+    (some? (index-of msg "code embeddings unavailable"))
+      "static code model not fetched (bl install embed)"
+    (some? (index-of msg "Phoenix.PubSub"))     "Phoenix.PubSub not available"
+    (some? (index-of msg "module Bandit"))      "Bandit not available"
+    :else nil))
+
+(defn- classify-example
+  "Turn one example's raw outcome into a status map. `outcome` is `:ok`, or
+   `[:err message]` from a caught error, or `:timeout` from the deadline.
+   An error naming an absent optional dep becomes `:skipped`; any other error
+   is `:failed`."
+  [path outcome]
+  (cond
+    (= outcome :ok) {:path path :status :passed}
+    (= outcome :timeout)
+      {:path path :status :failed :reason (str "timed out after " example-timeout-ms "ms")}
+    :else
+      (let [msg (second outcome)
+            skip (optional-dep-skip msg)]
+        (if (some? skip)
+          {:path path :status :skipped :reason skip}
+          {:path path :status :failed :reason msg}))))
+
+(defn- run-example-src
+  "Run one example SOURCE in a fresh isolated fork off `base`, with a deadline.
+   Returns `:ok`, `[:err message]`, or `:timeout`.
+
+   `fence-fn` owns the monitored child, deadline, cleanup, and timeout kill. The
+   child still evaluates in an isolated environment, so spawned work cannot
+   contaminate later examples."
+  [base src]
+  (let [outcome
+          (proc.fence/fence-fn
+            {:ms example-timeout-ms}
+            (fn []
+              (try
+                ; bind EMPTY argv for the example: the ward fork inherits the
+                ; test runner's System.argv otherwise, and an example that
+                ; reads *command-line-args* (edn_report) would try to open the
+                ; test path as its input file. Examples run argument-free.
+                (do (BeamLisp/with_argv (list)
+                      (fn [] (env/isolated base (fn [] (env/eval src)))))
+                    :ok)
+                (catch e [:err (ex-message e)]))))]
+    (cond
+      (contains? outcome :ok) (:ok outcome)
+      (contains? outcome :crash)
+        [:err (str "process exited: " (pr-str (:crash outcome)))]
+      :else :timeout)))
+
+(defn run-examples
+  "Run a list of example files, each in its own isolated, timed, dep-aware fork,
+   and return the aggregate a CI gate reads:
+     {:files [{:path :status :reason?} …]
+      :passed n :skipped n :failed n :ok? bool}
+   `entries` is a list of `{:path p :src s}` maps (the path is carried only so
+   the report can name the file). `:ok?` is true when NOTHING failed — a skip
+   is not a failure, because an absent optional dependency is not the example's
+   fault. No example can contaminate another (each is its own fork) or wedge the
+   run (each is deadlined)."
+  [entries]
+  (let [base (warm-base)]
+   (try
+    (let [;; entries arrive from the mix task as string-keyed maps ({"path" "src"}),
+        ;; because a map interned from Elixir keeps its string keys; read them
+        ;; with `get` rather than keyword access.
+        results (map (fn [entry]
+                       (let [path (get entry "path")
+                             world-reason (get examples-needing-world path)]
+                         ;; an example that cannot run to completion in isolation
+                         ;; (a blocking server, a live-API call, ward-in-ward) is
+                         ;; skipped up front with its reason — never run, never a
+                         ;; false timeout.
+                         (if (some? world-reason)
+                           {:path path :status :skipped :reason world-reason}
+                           (classify-example path (run-example-src base (get entry "src"))))))
+                     entries)
+        passed  (count (filter (fn [r] (= :passed  (:status r))) results))
+        skipped (count (filter (fn [r] (= :skipped (:status r))) results))
+        failed  (count (filter (fn [r] (= :failed  (:status r))) results))]
+    {:files (vec results)
+     :passed passed
+     :skipped skipped
+     :failed failed
+     :ok? (= 0 failed)})
+    (finally (env/destroy base)))))
+
+(defn report-examples
+  "Render a `run-examples` result for a human: a glyph line per example, then a
+   summary. `✓` passed, `⊛` skipped (with why), `✗` failed (with why). Returns
+   the text; the caller prints it."
+  [result]
+  (join "\n"
+    (concat
+      ["── ward: examples (isolated, timed, dep-aware) ──" ""]
+      (map (fn [r]
+             (let [glyph (cond (= :passed  (:status r)) "✓"
+                               (= :skipped (:status r)) "⊛"
+                               :else                    "✗")]
+               (str "  " glyph " " (:path r)
+                    (if (some? (:reason r)) (str "  — " (:reason r)) ""))))
+           (:files result))
+      [""
+       (str "  " (:passed result) " passed, "
+            (:skipped result) " skipped, "
+            (:failed result) " failed")
+       (if (:ok? result) "  ✓ all green (skips are not failures)" "  ✗ not green")])))
+

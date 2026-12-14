@@ -7,7 +7,7 @@
 (ns ^:native ui.render.terminal
   (:require [clojure.string :as str]
             [ec.system.memory.scope :as scope]
-            [enchant.editor.input :as ed]
+            [ui.input.text :as ed]
             [ui.render.input :as km]
             [ui.render.engine.layout :as layout]
             [ui.render.session   :as live]
@@ -615,7 +615,7 @@
           (and (= k :tab) (not ml?))
           (do (live/focus! session (layout/next-focus nodes fk 1)) :ok)
 
-          ;; Focused text input / textarea (powered by GPUI-inspired `enchant.editor.input`!)
+          ;; Focused text input / textarea (powered by GPUI-inspired `ui.input.text`!)
           in-ed?
           (let [attrs (:attrs fnd)]
             (if (and (not ml?) (= k :enter) (:on-keydown.enter attrs))

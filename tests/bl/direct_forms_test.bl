@@ -150,7 +150,7 @@ bounded|)]
     (is (= {:origin :macro} (get generated-meta :custom)))
     (is (= (list [(tuple :symbol "x")]) (get generated-meta :arglists))))
 
-  (let [source (File/read! "runtime/bootstrap/compiler.ec")]
+  (let [source (File/read! "packages/compiler/src/compiler.ec")]
     (is (not (includes? source "(a/normalise meta)")))
     (is (not (includes? source "Macro/escape")))))
 

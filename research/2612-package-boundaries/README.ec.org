@@ -1,0 +1,377 @@
+#+title: What belongs in the Enchant runtime?
+#+subtitle: Package boundaries and the source graph at 38adc3c6c
+#+date: 2026-12-14
+
+* Outcome of the next package cutover
+
+The investigation below describes the parent revision. The implemented layout
+is in [[file:../../docs/architecture/packages.ec.org][the package guide]]. The application lives in =apps/workbench= and the CLI
+assembles it with libraries from thirteen packages. The proposed umbrella
+package was removed. The local graph and evidence bundle below describe the
+earlier tree.
+
+The new standard profile has 1,860 distinct file pairs joined by a statically
+resolved require, with 44 directed relationships between different owners.
+This count includes lazy imports and omits dynamic and ambiguous references.
+All package manifests are acyclic. One group of owners still has mutual
+source dependencies. These observations concern Enchant sources, independently
+of native linking.
+
+** Follow-up roster
+- [ ] Isolate the compiler's closed-query analysis in =system/footprint.ec=
+  from Datom query parsing and planning. Review the termination dependency
+  in =system/summary.ec= alongside it.
+- [ ] Separate the reload declaration and execution contracts used in Datom
+  admission, transactions and relation code from compiler implementation.
+  Preserve transaction and reload behavior with regression examples.
+- [ ] Separate temporal proofs in =datom.time= from storage. Check the reverse
+  imports in Logic's =system/gfp.ec=, =system/step.ec= and Veritas persistence.
+- [ ] Track optional providers separately. Across the whole package source
+  tree the mutually reachable owners include apis, auth, compiler, compute,
+  datom, dev, ec, gen, logic and ui. In the harness the REPL imports session,
+  which conditionally imports REPL helpers while running a cell.
+- [ ] Make the execution kernel independently buildable. Native modules now
+  live with their owners but Cargo still compiles them into a shared product.
+  Measure linked dependencies separately from the source directory size.
+- [ ] Compare the overlapping durable and store operations and build job
+  process helpers against their error and persistence contracts before sharing
+  implementations. Keep the bootstrap usable without installing dev.
+
+* Original proposal at 38adc3c6c
+
+Keep a small execution kernel. Assemble the complete program in =packages/enchant=.
+Give each library one owner for its Enchant code, optional native implementation,
+target-specific assets and tests. Generate the installed source map from package
+manifests and explicit public roots. The checkout must use that same map.
+
+The cutover moved 561 files into four directories searched ahead of packages.
+Deleting those directories today would break working programs. Keeping them
+hides broken package contracts. The first change should be a distribution test
+and an explicit list of providers, followed by moves with migration rules.
+
+* What was measured
+
+The [[file:../../.enchant/boundaries/atlas.html][interactive file graph]] and [[file:../../.enchant/boundaries/evidence.zip][evidence bundle]] are local analysis outputs in this
+worktree. The graph is self-contained. Select a matrix cell to see the actual
+files. Search a path or namespace to inspect incoming and outgoing evidence.
+The two links require the generated outputs from this investigation.
+
+The snapshot covers 4,605 tracked paths in packages, runtime, apps, tools,
+scripts, nix, bin, tests, examples, .github and the root env.ec and flake.nix.
+Research, historical task records, documentation and external repositories are
+outside the caller census. All twelve packages and 803 runtime files are
+included. The review queue in =runtime-review.csv= is provisional routing
+by file family, not a claim of semantic equivalence.
+
+The scanner examined 3,393 Enchant and legacy source files, including Org
+code cells. It resolved require forms against non-test and non-example
+providers. It also collected dotted references, Rust module and include
+relationships, Cargo paths, JS imports, package manifests, bundle paths,
+distribution membership and literal path mentions. Each layer is selectable.
+
+- The graph has 23,854 static and packaging observations, plus 10,832
+  transitive file-open observations and one manually traced startup asset.
+  Several observations can describe one pair. They are not call counts.
+- There are 43 namespace names with multiple candidate providers. The
+  unique-target graph excludes them. The conservative reachability trial
+  includes every candidate. Reopening a namespace can be intentional.
+- There are 217 unresolved import locations under this provider policy,
+  107 each in tests and examples and three in scripts. Some refer to local
+  test helpers. No unresolved literal import in a package proves little
+  when the provider is present in the checkout but absent from an install.
+- The scanner is lexical. Quoted forms and conditional imports can count.
+  Computed imports, generated code, native dispatch and external consumers
+  need independent checks. A zero count is never a deletion criterion.
+
+* What the installed binary did
+
+Assemble each profile with =scripts/package-enchant= using the same built
+0.61.11 executable. Run cold eval from an unrelated empty directory, with
+checkout overrides unset. Require the first namespace declared in each
+package source file in a fresh process. Exclude three source bundle maps
+and six executable files (the broker main, Nix CLI, ECVM daemon, relay,
+gate and fuzz driver). Check the six job-runner sources in full.
+
+| Installed profile or trial | Library and compatibility files | Loaded | Probed |
+|----------------------------+---------------------------------+--------+--------|
+| Minimal, ec sources        |                             559 |     39 |     49 |
+| Minimal, four trees absent |                               0 |     35 |     49 |
+| Minimal, string and test   |                               2 |     39 |     49 |
+| Standard, ec sources       |                             559 |     49 |     49 |
+| Standard, all libraries    |                             559 |    450 |    452 |
+| Standard, graph selection  |                             152 |    450 |    452 |
+| Full, additional job files |                             559 |      6 |      6 |
+
+The trials changed copies of installed sources only. Bootstrap and compiled-in
+code remained. Both minimal variants with 39 successes failed on the same ten
+entries. Both standard trials failed on the same two entries. These tests
+exercise loading, not operations, browser execution, storage compatibility,
+recovery, network services or a smaller linked executable.
+
+The 152-file trial followed unique and ambiguous imports and qualified
+references from all package src trees, including full-profile roots, retaining
+available files in the standard copy. It kept 79 library, 65 support, six
+compat and two clojure-support files. The other 407 files are outside that
+selection. =gen.code= loaded in standard and disappeared in this trial.
+=examples/gen/01_spike.ec= and =examples/gen/repl.ec= use it directly.
+Explicit public roots, tools, examples and dynamic assets must supplement
+the graph. Do not publish this trial as a distribution.
+
+** File opens independently observed
+
+Linux inotify recorded successful file opens in a private standard installation
+during 452 serial loads. The union contained 83 distinct files in the four
+trees, split 37 library, 43 support, two compat and one clojure-support.
+All were present in the 152-file trial. The counts include failed probes.
+The atlas removes self-opens and the two baseline files from this evidence layer.
+The bundle preserves all 12,176 entry-to-file observations in =opens.csv=.
+
+Even an empty =eval :loaded= opened =runtime/bootstrap/core.ec= and
+=packages/ui/src/ui/render/wasm_abi.js=. The latter comes from the eager
+=live.app/client-js= definition in =runtime/bootstrap/compat/host.ec= at
+line 1799. Read that asset when activating the web renderer. Check empty
+startup again before moving the file.
+
+Among the shared dependencies, =data.provenance= appeared in 97 probes,
+=data.first-order= in 94, =reload.execution= and bootstrap ANF in 92 each,
+and =system.ir= in 90. Start with these contracts. They span many clients
+and should not be absorbed into one consuming application.
+
+* Graph cuts
+
+An arrow points from a consumer to a provider. Each number counts distinct
+source file pairs with a uniquely resolved require. Qualified references,
+runtime builtin calls, manifest entries and ambiguous providers are separate.
+
+| Package | Other package sources | Runtime source trees |
+|---------+-----------------------+----------------------|
+| ec | dev 5, compute 4, enchant 2, ui 2, apis 1, datom 1 | 4 |
+| compute | ec 4 | 0 |
+| compiler | compute 1 | 0 |
+| logic | none | 15 |
+| datom | logic 2, ec 1 | 27 |
+| auth | datom 6, apis 1 | 13 |
+| apis | datom 12, ec 1 | 9 |
+| ui | ec 18, enchant 5, datom 3, dev 2, compute 2 | 8 |
+| dev | ec 6, ui 6, enchant 3, compute 1 | 5 |
+| enchant | dev 26, ui 22, ec 13, apis 2, auth 2, datom 1, compute 1 | 11 |
+| ecvm | none | 0 |
+| job-runner | none | 0 |
+
+55 package source files account for 92 distinct direct pairs into the five
+runtime source trees including bootstrap. ECVM and job-runner both use
+qualified ec functions. The manifest declares ecvm → dev, for which I found
+no direct source import. Check its scripts and commands separately.
+
+The manifest cycle comprises dev, ui and enchant. Grouping unique require
+edges by package produces a larger strongly connected component containing
+ec, compute, datom, apis, auth, ui, dev and enchant. The same edges between
+individual package source files have no cycle. This makes moving leaf
+functions and integration modules a promising first step. It does not
+establish that every possible dynamic loading order is safe.
+
+** Core and deployment
+
+#+begin_example
+ec.system.concurrent.distribution → ec.system.cluster → dev.simulation
+ec.system.cluster.trace → dev.replay
+ec.system.cluster.recovery → dev.workspace, dev.verify.rules, compute.gpu.mirror
+ec.system.service → dev.realm.revision → dev.build.image
+ec.io.api → enchant.broker.wire
+ec.io.api.access → veritas, datom, apis.observation
+ec.io.api.calendar → credential.store, credential.flow, enchant.broker
+#+end_example
+
+The ten minimal failures are the last three API entries, cluster itself,
+cluster.gpu, cluster.recovery, cluster.routing, cluster.trace,
+concurrent.distribution and service. Six reach the simulation import.
+Move fuzzing and schedule shrinking to =dev.test.cluster=. Keep transport
+and trace data in ec. Move GPU scheduling into compute. Keep service
+callbacks explicit and move revision binding and workspace recovery into
+dev. Move Android UI glue to the platform adapter.
+
+Move the API client and wire protocol to =apis.client= and =apis.wire=.
+Keep token policy and credential implementations in auth. Move the one
+=auth.transport= dependency on =apis.transport/request!= down to a shared
+HTTP primitive before making apis depend on auth. Put routing and grants
+that combine providers in the broker. Keep the broker executable in enchant.
+This avoids creating a new auth ↔ apis cycle.
+
+** UI, developer tools and applications
+
+#+begin_example
+ui.render.{desktop,terminal,desktop.gpu,engine.layout,engine.scene}
+  → enchant.editor.input → live.edit.model, enchant.editor.org
+  → UI input, style and component facilities
+ui.internal.repl → dev.repl.remote
+ui.render.desktop → dev.repl.reload
+dev.mcp.notebook → enchant.notebook, enchant.workspace, enchant.notebook.witness
+dev.cli, dev.verify, dev.build.{tasks,watch}, dev.repl → ui.render.engine.surface.targets
+#+end_example
+
+Extract Unicode text operations and caret/selection state into =ui.input.text=.
+Give rich editors a syntax callback. Keep Org parsing, notebooks and workspace
+behavior above the renderer. Provide reload and remote evaluation through
+the host. Move the notebook MCP tool into the application that owns its
+dependencies. The CLI can then use UI rendering without a return edge.
+
+=ui.behavior.interaction.host= is explicitly JS-targeted. Its native reader
+error on the js tag calls for target-aware discovery and browser tests.
+=ui.internal.live= fails in standard due to a real missing dependency.
+
+#+begin_example
+ui.internal.live → bl.js → js.build → js.cache → vm.shared
+  → build-plan, source-graph                  [dev/bootstrap, absent]
+harness → vm.core → bl.source-imports → source-graph
+datom.store-fjall ⇢ vm.native → claim         [qualified, conditional]
+#+end_example
+
+The Fjall adapter loads, while requiring vm.native directly fails. Keep the
+adapter and the retirement backlog until data and recovery parity are tested.
+Avoid shipping the entire build bootstrap to satisfy three paths. Separate
+build-time generation from live rendering and session execution.
+
+** Generation and sessions
+
+The code currently called dev.agent performs verified source repair.
+Its child harness serves asynchronous model requests and executable turns.
+The older harness adds persistent document history, steering and REPL/MCP
+entry points. The return reference from harness to harness.repl is a
+conditional import of smells during cell evaluation.
+
+Use =dev.repair= for the verification loop, =dev.session= for interactive
+work and =dev.generate= for code generation. Share model transport through
+=compute.model.chat=. Put session history, turns and steering behind
+=dev.session=. Retain the useful public entry points in the migration table.
+The tests for repair and the native harness and the examples for generation
+are separate obligations.
+
+* Repeated implementations
+
+The native clone scan indexed 20,143 functions across packages and selected
+runtime trees and returned the requested top 100 structural matches.
+A separate lexical pass grouped 73 repeated top-level defn or defn- forms
+in plain production ec and bl files with matching token streams of at least
+100 normalized characters. It ignores whitespace and comments, retaining
+names and string literals. Matching code may close over different bindings.
+
+| Pair | Matching forms | Disposition |
+|------+----------------+-------------|
+| ec.data.store and ec.data.durable | 17 | Share framing, ordering and paging. Preserve existing open and corruption behavior. |
+| dev/bootstrap/artifact-process and job-runner/deployment_exec | 16 | Extract one execution implementation below build orchestration. |
+| live.edit.document and live.edit.model | 13 | Share text operations while preserving range checks, Unicode and newline semantics. |
+| live.edit.authority and live.edit.store | 3 | Compare ownership and persistence boundaries before extracting helpers. |
+| reload.execution and reload.generation | 2 | Review shared lease handling separately from generation planning. |
+
+Keep the Datom storage protocols and both storage policies distinguishable.
+The durable variant validates snapshot CRCs and has an index checksum.
+Exercise old snapshots, torn WAL tails, index corruption, writer exclusion
+and reopen before combining engines. Neither similarity nor a successful
+require authorizes automatic conversion of stored data.
+
+The Foundry ledger adds durable admission, target locking and worker
+recovery. Preserve those behaviors under =dev.build.jobs=. Move common
+process execution below it. The Nix coordinator still lists the old six
+Foundry bl paths. Change the coordinator, cache inputs and migration rules
+together. The six modules loading in full does not validate that coordinator.
+Keep =dev.build.nix= for the Enchant build interface. Its data parser handles
+a subset. The native codec aims at lossless syntax and trivia. Require
+round-trip tests before replacing it.
+
+* Proposed ownership
+
+This is a target dependency order. The second diagram lists direct dependencies.
+Only add a dependency where the implementation needs it.
+
+#+begin_example
+runtime/                 values, execution, scheduling, primitive ABI, minimum boot
+packages/
+  ec/                    ec.core, ec.data, ec.io, ec.system
+  compute/               compute.backend, compute.gpu, compute.model
+  compiler/              compiler.reader, compiler.ir, compiler.analysis, compiler.target
+  logic/                 logic, logic.proof, logic.system, logic.solver
+  datom/                 datom, datom.query, datom.store, datom.replica
+  auth/                  auth.identity, auth.credential, auth.policy
+  apis/                  apis.client, apis.wire, provider adapters
+  ui/                    ui, ui.components, ui.patterns, ui.input, ui.render, ui.platform
+  ecvm/                  ecvm, guest devices, snapshots, KVM adapter
+  dev/                   dev.build, dev.source, dev.test, dev.verify, dev.repl,
+                         dev.session, dev.generate, dev.repair, dev.mcp, dev.migrate
+  enchant/               executable assembly, broker, editor, notebook, workspace
+apps/                    independently launched system tools and demos
+#+end_example
+
+#+begin_example
+ec       → primitive ABI
+compute  → ec
+compiler → ec, compute where needed for tuning
+logic    → ec, compiler IR
+datom    → ec, logic
+auth     → ec, datom, logic
+apis     → ec, datom, auth
+ui       → ec, compute, datom where needed for state adapters
+ecvm     → ec
+dev      → ec, compiler, compute, logic, ui
+enchant  → selected packages and native adapters
+#+end_example
+
+Keep the minimal compatibility functions required by ec under its source
+root using their real clojure.* names. Place optional compatibility adapters
+beside the feature they implement. Select one provider for each platform
+and profile. Do not allow search order to choose accidentally between
+clojure.string, clojure.walk, clojure.edn or babashka.fs implementations.
+
+** What physically moves out of runtime
+
+- library and support mix different owners. Move first-order data,
+  provenance and process lifetime primitives into ec. Split generation
+  contracts from dev reload commands. Move typed analysis, syntax and IR
+  to compiler. Move transition semantics, proofs, SMT and solver workers
+  to logic. The 35 system files span at least these last two owners.
+- Split the live tree into shared text, UI rendering, application editing
+  and developer inspection. Route scene to UI. Separate JS lowering and
+  the browser target from web widgets. Move historical CLI, LSP and MCP
+  functions only after comparing with native providers. Test fixtures
+  stay out of installed roots.
+- Bootstrap currently includes 19 files. The Rust host directly includes
+  core and two compatibility sources. Decompose those compatibility files
+  by namespace. Put reader, expansion, lowering and optimization with the
+  compiler. Keep self-hosting work deferred under its existing roadmap.
+- Move browser-port, wasm-browser, Android, assets, init programs and
+  extension workers to the relevant target, application or package.
+  Keep formal_worker with logic and a single onnx_worker with compute.
+- The 93 runtime/src files need a second boundary inside Rust. Move command
+  assembly, CLI, workbench, indexing, LSP and migration into the host and
+  dev tools. Give UI its platform adapters, compute its GPU and model
+  backends, ECVM its KVM binding and compiler its lowering and JIT code.
+  Split macro evaluation and primitive dispatch by responsibility first.
+- Runtime Cargo currently links datom_datalog and datom_vector.
+  Runtime Rust directly includes 19 package source sites across ec, datom,
+  dev, ui and compiler. Move optional linking and embedding to executable
+  assembly. A filesystem move alone cannot shrink this dependency graph.
+  Retain pure Enchant implementations where possible.
+
+* Cutover order and acceptance
+
+1. Freeze the baseline with separate installed-profile tests. Record target,
+   public roots and allowed dependencies. Make duplicate providers explicit.
+   Test the CLI, dynamic loaders, browser assets and example entry points.
+2. Fix minimal first. Move high-level integrations up, remove the startup
+   UI read and run every remaining ec namespace in isolation. Require zero
+   undeclared package imports and no new failures in standard.
+3. Extract shared leaf contracts. Break UI and notebook back edges. Move
+   credentials after removing the auth → apis transport edge. Gate the
+   proposed graph at both manifest and actual source levels.
+4. Consolidate repeated functions one behavior at a time. Migrate the
+   Foundry coordinator and exercise worker recovery. Test the session,
+   generation, storage and target-specific paths independently.
+5. Move native assembly last. Verify the runtime crate alone builds without
+   optional package crates or package source includes. Verify the complete
+   binary still passes native, browser and installation qualification.
+6. Generate version-based Smell rules for old namespaces and split symbols.
+   Rewrite imports, qualified uses, bundles and CLI hints together. Preserve
+   aliases and Clojure path conventions. Require an idempotent second run,
+   clean rollback and an opt-in migration commit without a migration name.
+7. Retire a leftover only after identifying its replacement or recording
+   why it is obsolete. Remove the four catch-all search roots and wildcard
+   copies. Compare the shipped inventory to the manifest on every build.

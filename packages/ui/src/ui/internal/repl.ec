@@ -1,5 +1,5 @@
 (ns ^:native ui.internal.repl
-  (:require [dev.repl.remote :as remote]))
+  (:require [ec.system.realm.remote :as remote]))
 
 (defn eval!
   ([code] (eval! 7888 code))

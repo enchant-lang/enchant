@@ -18,7 +18,7 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
-            [enchant.editor.org :as org]
+            [ui.input.org :as org]
             [ui.render.input    :as km]
             [live.edit.model :as model]
             [ui.render.session      :as live]

@@ -170,7 +170,7 @@
       (assert (= (str original "; concurrent edit\n") (ec.io.files/read path))))
     (finally (ec.io.files/rm path))))
 
-(require '[dev.repl.reload :as reload])
+(require '[ec.system.realm.reload :as reload])
 (let [dir (str "/tmp/ec-reload-" (ec.core.time/mono :nanosecond))
       a (str dir "/a.ec.org") b (str dir "/b.ec")
       doc (fn [n] (str "* Résumé\n#+begin_src enchant\n(ns ^:native reload.a)\n"

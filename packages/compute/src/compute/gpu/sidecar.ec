@@ -1,7 +1,7 @@
 (ns ^:native compute.gpu.sidecar
   (:require [ec.system.concurrent.actor      :as actor]
             [compute.gpu.mirror :as gm]
-            [ec.system.cluster.routing       :as mesh]))
+            [compute.cluster.routing       :as mesh]))
 
 ;; ============================================================================
 ;; compute.gpu.sidecar — Persistent Zero-Cold-Start GPU Sidecar & Multi-Tenant MPK

@@ -8,7 +8,7 @@
 ; The WORK — read owed, apply with bounded concurrency, record target-first —
 ; does not need a process; what needs one is WHEN it runs (a tick, a watch, a
 ; button). So `drain!` is the bulk executor over a conn (one pass, bounded
-; concurrency, testable without a VM process) and `runtime/library/proc/reconcile.ec`
+; concurrency, testable without a VM process) and `packages/ec/src/proc/reconcile.ec`
 ; is the durable trigger: a `proc.queue` job per owed/stale row, retried with
 ; backoff, re-judged against the current db before it acts.
 ;

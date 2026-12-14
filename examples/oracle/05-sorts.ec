@@ -94,11 +94,11 @@
 ; the reader to this prose to find out WHICH check refused; the map says it.
 ;
 ; Where to look:
-;   runtime/support/system/core.ec      state-shape — which sort each field gets, and
+;   packages/logic/src/system/core.ec      state-shape — which sort each field gets, and
 ;                                the scalar branch that now asks the functor;
 ;                                establishment-verdict — the init check that now
 ;                                reports a `:failures` entry
-;   runtime/support/system/smt.ec       sort-of-value — :int→Int :float→Real :bool→Bool
+;   packages/logic/src/system/smt.ec       sort-of-value — :int→Int :float→Real :bool→Bool
 ;                                :string→String
 ;
 ; What is still open (FUP-059): the functor reads the INIT LITERAL. A field with

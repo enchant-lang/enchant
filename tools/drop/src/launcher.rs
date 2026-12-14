@@ -827,7 +827,7 @@ fn names_its_build(dest: &std::path::Path) -> bool {
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("beam_lisp-"))
         .any(|e| {
-            std::fs::read_to_string(e.path().join("runtime/library/vm/paths.ec"))
+            std::fs::read_to_string(e.path().join("packages/dev/src/vm/paths.ec"))
                 .is_ok_and(|t| t.contains("(defn build-id"))
         })
 }
@@ -1069,7 +1069,7 @@ mod gc_tests {
     #[test]
     fn only_a_payload_whose_vm_idles_out_can_be_started_in_the_background() {
         let with = payload_with_paths("idle-yes", "(defn build-id [] \"x\")\n");
-        std::fs::write(with.join("lib/beam_lisp-0.1.0/runtime/library/vm/idle.ec"), "(ns vm.idle)\n").unwrap();
+        std::fs::write(with.join("lib/beam_lisp-0.1.0/packages/dev/src/vm/idle.ec"), "(ns vm.idle)\n").unwrap();
         let without = payload_with_paths("idle-no", "(defn build-id [] \"x\")\n");
         assert!(supports_background_start(&with));
         assert!(!supports_background_start(&without), "no idle.bl: it would never end");
@@ -1085,7 +1085,7 @@ mod gc_tests {
             payload_default_transport(&dest, false),
             default_transport(false)
         );
-        let source = dest.join("lib/beam_lisp-0.1.0/runtime/library/vm/session.ec");
+        let source = dest.join("lib/beam_lisp-0.1.0/packages/dev/src/vm/session.ec");
         std::fs::write(&source, "(ns vm.session)").unwrap();
         assert!(!supports_command_vm(&dest));
         std::fs::write(&source, "(get opts :commands-only)").unwrap();

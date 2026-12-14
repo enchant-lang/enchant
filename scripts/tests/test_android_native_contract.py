@@ -31,7 +31,7 @@ class AndroidNativeContractTests(unittest.TestCase):
             interface_changed = CONTRACT.contract(root)
             self.assertEqual(original["source_sha256"], interface_changed["source_sha256"])
             self.assertNotEqual(original["nifs"], interface_changed["nifs"])
-            source = root / "runtime/extensions/lazy_memo/src/lib.rs"
+            source = root / "packages/ec/native/lazy_memo/src/lib.rs"
             source.write_text(source.read_text() + "\n// changed native implementation\n")
             self.assertNotEqual(original["source_sha256"], CONTRACT.contract(root)["source_sha256"])
             # Paths are relative, so store relocation never changes identity.

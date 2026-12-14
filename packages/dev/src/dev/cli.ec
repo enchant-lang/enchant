@@ -589,11 +589,11 @@
     :usage "{cli} bench <reader|corpus|kernels|memory> [ARGS...]"
     :supports-json false
     :options []
-    :subcommands [{:name "reader"  :args "[runtime/bootstrap/reader.ec]"         :summary "Matched reader + ANF + Core Erlang benchmark" :legacy-alias "bench-reader"}
+    :subcommands [{:name "reader"  :args "[packages/compiler/src/reader.ec]"         :summary "Matched reader + ANF + Core Erlang benchmark" :legacy-alias "bench-reader"}
                   {:name "corpus"  :args "[priv]"                        :summary "Compile full Enchant corpus front-to-Core" :legacy-alias "bench-corpus"}
                   {:name "kernels" :args "<kernels.ec> <compiler.ec>"    :summary "Tier-0 VM + Tier-1 x86_64 JIT kernel benchmark" :legacy-alias "bench-kernels"}
-                  {:name "memory"  :args "[runtime/bootstrap/reader.ec]"         :summary "Perceus FBIP, lazy ANF map view, and 100k actor benchmark" :legacy-alias "bench-memory"}]
-    :examples ["{cli} bench reader runtime/bootstrap/reader.ec"
+                  {:name "memory"  :args "[packages/compiler/src/reader.ec]"         :summary "Perceus FBIP, lazy ANF map view, and 100k actor benchmark" :legacy-alias "bench-memory"}]
+    :examples ["{cli} bench reader packages/compiler/src/reader.ec"
                "{cli} bench corpus priv"]
     :aliases ["bench-reader" "bench-corpus" "bench-kernels" "bench-memory"]}
 
@@ -707,6 +707,9 @@
             [(str cli " run hello.ec -- arg") "Run a file and pass arguments after --"]
             [(str cli " task list") "See what this project can run"]
             [(str cli " ask modules") "Browse project and installed namespaces"]
+            [(str cli " ask modules gen --tree") "Find model chat, code generation and interactive sessions"]
+            [(str cli " ask modules browser") "Explore page control and recording"]
+            [(str cli " ask modules scenario --tree") "Find multi-user checks and replay tools"]
             [(str cli " ask doc my.app/main") "Read a definition without loading it"]
             [(str cli " ask impact my.app/main") "See what a change could affect"]
             [(str cli " migrate") "Preview import updates. Add --apply to write"]

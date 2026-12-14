@@ -160,7 +160,7 @@ def main():
         worker('producer-change', baseline)
         receiver('producer-change', baseline)
         # This changes existing SDK Source, not a comment or selection recipe.
-        errors = engine / 'runtime/library/errors.ec'
+        errors = engine / 'packages/ec/src/errors.ec'
         definition = '(defn incremental-prototype-value [] 73)'
         if definition not in errors.read_text():
             with errors.open('a') as stream:

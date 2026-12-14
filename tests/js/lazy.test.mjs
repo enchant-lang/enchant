@@ -4,8 +4,8 @@
 // walks through its suffix. Run: node --test tests/js/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as R from "../../runtime/support/js/rt.mjs";
-import * as Z from "../../runtime/support/js/lazy.mjs";
+import * as R from "../../packages/compiler/src/js/rt.mjs";
+import * as Z from "../../packages/compiler/src/js/lazy.mjs";
 
 /** 1..n as a proper eager list. */
 const proper = (n) => R.listFromArray(Array.from({ length: n }, (_, i) => i + 1));

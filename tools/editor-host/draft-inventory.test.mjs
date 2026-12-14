@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {retainedDrafts, exportRetainedDraft, copyRetainedDraft} from '../../runtime/support/live/edit/assets/draft-inventory.mjs';
+import {retainedDrafts, exportRetainedDraft, copyRetainedDraft} from '../../apps/workbench/src/live/edit/assets/draft-inventory.mjs';
 
 const checkpoint = JSON.stringify({digest: 'sha256:original', revision: 7, document: {id: 'doc', blocks: []}});
 const recovery = {pending: [{id: 'patch', text: 'Unsaved 🌱'}], basis: 'sha256:original'};

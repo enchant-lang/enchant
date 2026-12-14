@@ -5,7 +5,7 @@
 ; an unmodified library writes it — `(.setScale x 2 RoundingMode/HALF_EVEN)`,
 ; `(BigDecimal. "1.5")`, `(catch NumberFormatException _ …)`, `Long/MAX_VALUE` —
 ; with the answer CAPTURED FROM THE JVM (`clojure -M` with the same `:import`s).
-; beam-lisp compiles the identical text through `runtime/support/java/manifest.ec` and
+; beam-lisp compiles the identical text through `packages/dev/src/java/manifest.ec` and
 ; must print the same value.
 ;
 ; Each row's answer is DATA — an Elixir string, number, or boolean — and bl's

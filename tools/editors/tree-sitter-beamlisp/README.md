@@ -2,7 +2,7 @@
 
 Tree-sitter grammar for **Beam Lisp** (`.bl`), the Clojure-reader dialect on
 the BEAM. Forked from [sogaiu/tree-sitter-clojure](https://github.com/sogaiu/tree-sitter-clojure)
-(CC0), adapted to the reader contract in `runtime/bootstrap/reader.ec`.
+(CC0), adapted to the reader contract in `packages/compiler/src/reader.ec`.
 
 ## Deltas from tree-sitter-clojure
 

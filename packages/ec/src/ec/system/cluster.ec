@@ -2,7 +2,7 @@
   (:require [ec.system.concurrent.actor :as actor]
             [ec.system.concurrent.choreography :as chor]
             [ec.data.history :as img]
-            [dev.simulation :as sim]))
+            [ec.system.concurrent.simulation :as sim]))
 
 ;; ============================================================================
 ;; ec.system.cluster — Self-Hosted Multi-Node Distributed Enchant Cluster
@@ -13,7 +13,7 @@
 ;;   - Stackless 160B M:N bitemporal `ec.data.history` replica actors
 ;;   - `ec.system.concurrent.choreography`-projected deadlock-free Two-Phase Commit (`transact-2pc!`)
 ;;     with validator veto -> atomic cluster-wide `:abort` rollback
-;;   - Built-in `dev.simulation` deterministic adversarial partition chaos verifier
+;;   - Built-in `ec.system.concurrent.simulation` deterministic adversarial partition chaos verifier
 ;; ============================================================================
 
 (defn encode-wire
@@ -180,7 +180,7 @@
 
 (defn simulate-partition
   "Deterministically fuzz `n-seeds` adversarial network-partition, packet-drop,
-   jitter, and mid-flight hot-reload schedules in `dev.simulation` verifying convergence."
+   jitter, and mid-flight hot-reload schedules in `ec.system.concurrent.simulation` verifying convergence."
   ([n-seeds] (simulate-partition n-seeds {:drop-mod 4 :max-jitter 7 :reload-at 15 :max-steps 400}))
   ([n-seeds opts]
    (sim/fuzz-seeds

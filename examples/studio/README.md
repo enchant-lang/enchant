@@ -81,7 +81,7 @@ After saving the default practice document, run `examples/studio/checkpoint`. In
 | Enchant and Omega | omega.document-source/index calls bl.doc.spans, assigns cell IDs and computes the outline. Omega's heading model interprets workflows from prose. live.edit.model retains physical endings. |
 | Enchanted Skills | dossier.registry supplies the catalogue, templates, cell enums and allowed statuses. dossier.attrs reads headers and patches answers. |
 | Team Machine Next | machine.spanned locates attributes, checkbox tokens and pipe cells in bytes. Convert at the row boundary into editor codepoints before producing a splice. |
-| Harness | harness.doc creates named cells, headings and escaped steer text. A recorded result remains visible alongside its cell. |
+| Harness | gen.harness.document creates named cells, headings and escaped steer text. A recorded result remains visible alongside its cell. |
 | Loom | Editable regions own draft and commit interactions. The command palette supplies search and selection. The split motif and one event handler serve web, GPU and terminal. |
 | Enchant Edit | dev.source.syntax and dev.source.ops handle eligible single-call rewrites. dev.source.history stores inverse splices and before/after hashes as ec.image datoms. ec.workbench journals saves. |
 

@@ -1,6 +1,6 @@
 ; fork_the_machine.bl — "Fork the machine", the ecvm showcase as a filmed, provable scenario.
 ;
-;   bl test -p ~/projects/beam-lisp/runtime/browser-port/bl -p examples/ecvm/film \
+;   bl test -p ~/projects/beam-lisp/packages/browser/src -p examples/ecvm/film \
 ;     examples/ecvm/film/fork_the_machine.ec
 ;   BL_DEMO_EXPORT=1  also render MP4 + subtitles + chapters into demos/fork-the-machine/film
 ;
@@ -32,7 +32,7 @@
 
 (def ^:private rt (str (System/get_env "HOME") "/.local/share/bl-browser/runtime-wayland/bin/"))
 (def ^:private port-bin (or (System/get_env "BL_BROWSER_PORT")
-                            (str (System/get_env "HOME") "/projects/beam-lisp/runtime/browser-port/target/release/bl-browser-port")))
+                            (str (System/get_env "HOME") "/projects/beam-lisp/packages/browser/native/target/release/bl-browser-port")))
 (defn- page-opts [w] {:executable port-bin :width w :height 900
                       :launch {"chromium" (str rt "chromium") "compositor" (str rt "sway") "vnc" (str rt "wayvnc") "width" w "height" 1000}})
 (defn- world [actors]

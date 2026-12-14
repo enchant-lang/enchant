@@ -1,5 +1,5 @@
 (ns connector.transport-test
-  (:require [apis.transport :as transport] [veritas.model :as vm]))
+  (:require [ec.io.http :as transport] [veritas.model :as vm]))
 
 (defn await-completion! [predicate]
   (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 3000)]

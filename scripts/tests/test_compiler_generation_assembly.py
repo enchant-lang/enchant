@@ -23,7 +23,7 @@ class CompilerGenerationAssemblyTests(unittest.TestCase):
             (seed / 'manifest.term').write_text('inert metadata\n')
             (seed / 'fixture.beam').write_bytes(b'preparation' if label == 'P' else b'reproduction')
             (product / 'unit-store').mkdir()
-            inputs = {'runtime/bootstrap/compiler.ec': 'a' * 64, 'priv/bootstrap/seed/fixture.beam': label * 64}
+            inputs = {'packages/compiler/src/compiler.ec': 'a' * 64, 'priv/bootstrap/seed/fixture.beam': label * 64}
             (product / 'inputs.json').write_text(json.dumps(inputs))
             stage = {'generation': label, 'produced': True, 'fresh_boot_qualified': True,
                      'files': ASSEMBLY.inventory(seed)}
@@ -63,7 +63,7 @@ class CompilerGenerationAssemblyTests(unittest.TestCase):
     def test_equal_beams_from_different_sources_are_refused(self):
         path = self.products[2] / 'inputs.json'
         inputs = json.loads(path.read_text())
-        inputs['runtime/bootstrap/compiler.ec'] = 'b' * 64
+        inputs['packages/compiler/src/compiler.ec'] = 'b' * 64
         path.write_text(json.dumps(inputs))
         with self.assertRaisesRegex(ValueError, 'source inputs changed'):
             ASSEMBLY.assemble(self.products, self.output)

@@ -595,7 +595,7 @@ self.onmessage = async (ev) => {
          base-css (build-base-css)
          app-src  (build-static-app-bundle initial)
          html-src (render-static-html "Enchant · Living Loom Mutator (100% Static WASM)" ssr-tree (:css initial))
-         wasm-bin (ec.io.files/read "runtime/assets/enchant-browser.wasm")
+         wasm-bin (ec.io.files/read "packages/ui/assets/enchant-browser.wasm")
          abi-js   (ec.io.files/read "packages/ui/src/ui/render/wasm_abi.js")
          app-path (str out-dir "/app.ec")
          wsm-path (str out-dir "/enchant-browser.wasm")]

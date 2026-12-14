@@ -10,10 +10,10 @@ z3 is a separate OS process, and this runtime reaches it through an Erlang
 `unsat`, or `unknown`, plus a model, a core, or a reason when asked).
 A small **pool** of those processes lives behind `defserver`s — one conversation
 at a time each, handed out under a lease, restarted by OTP when one dies — and
-that is `runtime/library/z3pool.ec`.
+that is `packages/logic/src/z3pool.ec`.
 The language's API is **`oracle`**: a question is a *value* (`obligation`),
 asking it (`ask`, or `scoped` inside a `session`) yields one *verdict value*
-(`:status` / `:model` / `:why` / `:tier` / `:us`), and `runtime/support/z3.ec` is the
+(`:status` / `:model` / `:why` / `:tier` / `:us`), and `packages/logic/src/z3.ec` is the
 older, port-level surface that sits beneath it.
 
 ## The layers
@@ -21,17 +21,17 @@ older, port-level surface that sits beneath it.
 | Layer | What it is | Owner |
 | --- | --- | --- |
 | L0 | The port driver: opens the pinned `priv/z3/bin/z3` (never the system PATH), writes SMT-LIB, reads one word back. | `lib/beam_lisp/z3_port.ex` |
-| L1 | The bundle: `z3-solver` defservers under a supervisor, a lease registry with a written invariant, a VM-lifetime keeper. | `runtime/library/z3pool.ec` |
-| L2 | The verdict as a value: one record `{:status :model :core :why :tier :us}`, with `proven?` / `refuted?` / `undecided?`. | `runtime/support/oracle.ec` |
-| L3 | Theory as data: SMT forms and the one printer (`emit` / `script` / `raw`); source→SMT translation and the sort functor (`sort-of-value`). | `runtime/support/smt.ec`, `runtime/support/system/smt.ec` |
-| L4 | Conversation by default: a `with-solver` lease, then `session` (declare the prelude once) + `scoped` (push / assert / check / pop per question). | `runtime/library/z3pool.ec`, `runtime/support/oracle.ec` |
-| L5 | Obligations + memo: `obligation` renders and classifies once, its text is the identity (a `phash2` key) into the `:oracle-memo` ETS table. | `runtime/support/oracle.ec` |
-| L6 | The oracle as an effect: `ask` performs it, `with-oracle` handles it (`pool-handler`, `table`, `deny`). | `runtime/support/oracle.ec` |
-| L7 | Fan-out: `ask-all` runs N obligations over the pool's N solvers, the lease registry is the backpressure. | `runtime/support/oracle.ec`, `runtime/library/z3pool.ec` |
+| L1 | The bundle: `z3-solver` defservers under a supervisor, a lease registry with a written invariant, a VM-lifetime keeper. | `packages/logic/src/z3pool.ec` |
+| L2 | The verdict as a value: one record `{:status :model :core :why :tier :us}`, with `proven?` / `refuted?` / `undecided?`. | `packages/logic/src/oracle.ec` |
+| L3 | Theory as data: SMT forms and the one printer (`emit` / `script` / `raw`); source→SMT translation and the sort functor (`sort-of-value`). | `packages/logic/src/smt.ec`, `packages/logic/src/system/smt.ec` |
+| L4 | Conversation by default: a `with-solver` lease, then `session` (declare the prelude once) + `scoped` (push / assert / check / pop per question). | `packages/logic/src/z3pool.ec`, `packages/logic/src/oracle.ec` |
+| L5 | Obligations + memo: `obligation` renders and classifies once, its text is the identity (a `phash2` key) into the `:oracle-memo` ETS table. | `packages/logic/src/oracle.ec` |
+| L6 | The oracle as an effect: `ask` performs it, `with-oracle` handles it (`pool-handler`, `table`, `deny`). | `packages/logic/src/oracle.ec` |
+| L7 | Fan-out: `ask-all` runs N obligations over the pool's N solvers, the lease registry is the backpressure. | `packages/logic/src/oracle.ec`, `packages/logic/src/z3pool.ec` |
 
-Under all of it: `runtime/support/system/ledger.ec` — the `:counters` rollup and the
+Under all of it: `packages/compiler/src/system/ledger.ec` — the `:counters` rollup and the
 process-dictionary trail that record *who answered, in which fragment, at what
-cost* — with the language's view of it in `runtime/support/system/decide.ec`.
+cost* — with the language's view of it in `packages/logic/src/system/decide.ec`.
 
 ## The examples
 

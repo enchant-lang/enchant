@@ -87,7 +87,7 @@
 
 (deftest compiler-source-keeps-anf-construction-on-native-call-sites
  (let [path (or (System/get_env "BL_COMPILER_SOURCE_UNDER_TEST")
-                (Path/join (BeamLisp/cwd) "runtime/bootstrap/compiler.ec"))
+                (Path/join (BeamLisp/cwd) "packages/compiler/src/compiler.ec"))
        forms (BeamLisp.Reader/read_string (File/read! path) path)
        header (BeamLisp.AOT/stage-requires (first forms))
        aliases (conj (set (Enum/map (Enum/filter (:aliases (:metadata header))

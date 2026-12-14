@@ -24,7 +24,7 @@ class RetainedSdkTest(unittest.TestCase):
         metadata = json.loads((cls.sdk / "artifact.json").read_text())
         cls.source = Path(metadata["source"])
         cls.image = Path(metadata["image"])
-        cls.contract = json.loads((cls.sdk / "image/runtime/android/native-contract.json").read_text())
+        cls.contract = json.loads((cls.sdk / "image/packages/ui/android/native-contract.json").read_text())
 
     def evaluate(self, source, descriptor=None, sdk_source=None):
         return subprocess.run([
@@ -66,7 +66,7 @@ class RetainedSdkTest(unittest.TestCase):
 
     def test_actual_native_source_changes_additions_and_removals_refuse(self):
         source = self.private_source()
-        member = source / "runtime/extensions/lazy_memo/src/lib.rs"
+        member = source / "packages/ec/native/lazy_memo/src/lib.rs"
         original = member.read_bytes()
         member.write_bytes(original + b"\n// changed native Source\n")
         changed = self.evaluate(source)

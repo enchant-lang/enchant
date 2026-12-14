@@ -1,8 +1,8 @@
 (ns ^:native compute.gpu.daemon
-  (:require [ec.system.cluster.gpu :as gcl]
+  (:require [compute.cluster.gpu :as gcl]
             [compute.gpu.sidecar      :as sc]))
 
-;; Backwards-compatible facade -> canonical `compute.gpu.sidecar` & `ec.system.cluster.gpu`.
+;; Backwards-compatible facade -> canonical `compute.gpu.sidecar` & `compute.cluster.gpu`.
 (def start-gpu-sidecar!         sc/start-sidecar!)
 (def sidecar-dirty!             sc/dirty!)
 (def stop-gpu-sidecar!          sc/stop-sidecar!)

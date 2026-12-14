@@ -8,4 +8,7 @@
 (let [profiles (:distributions (read-string (ec.io.files/read "env.ec")))
       profile (keyword (or (first (ec.sys/argv)) "standard"))]
   (doseq [id (dist/packages profile profiles package-data)]
-    (println id)))
+    (if (= "--sources" (second (ec.sys/argv)))
+      (doseq [path (dist/sources profile (package-data id))]
+        (println (str id " " path)))
+      (println id))))

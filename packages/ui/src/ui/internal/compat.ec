@@ -346,7 +346,7 @@
      (ui-app/mount! (merge app-spec opts))
      (do
        (when (and (not (ec.sys/loaded-ns? "live.hiccup"))
-                  (ui-app/resolve-asset "runtime/support/live/hiccup.ec"))
+                  (ui-app/resolve-asset "packages/ec/src/live/hiccup.ec"))
          (try (ec.sys/ensure-loaded "live.hiccup") (catch _ nil)))
        (when-let [theme-fn (:theme app-spec)]
          (try (theme-fn) (catch _ nil)))
@@ -362,7 +362,7 @@
              shell-fn     (:shell app-spec)
              title        (or (:title app-spec) "Enchant Live")
              devtools     (:devtools opts)
-             wasm-bytes   (ui-app/read-text-safe "runtime/assets/enchant-browser.wasm")
+             wasm-bytes   (ui-app/read-text-safe "packages/ui/assets/enchant-browser.wasm")
              abi-js       (ui-app/read-text-safe "packages/ui/src/ui/render/wasm_abi.js")
              live-bundle  (ui-app/build-browser-bundle SERVER-DIFF-CLIENT-SRC)
              core-handler

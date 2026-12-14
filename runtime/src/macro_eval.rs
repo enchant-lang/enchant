@@ -28,23 +28,24 @@ use std::time::{Duration, Instant};
 /// Source roots relative to the runtime in a checkout or distribution.
 pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/ec/src",
-    "packages/dev/src",
-    "packages/compiler/src",
     "packages/compute/src",
+    "packages/compiler/src",
+    "packages/logic/src",
     "packages/datom/src",
     "packages/auth/src",
+    "packages/apis/src",
     "packages/ui/src",
     "packages/ecvm/src",
-    "packages/logic/src",
-    "packages/apis/src",
-    "packages/enchant/src",
-    "packages/job-runner/src",
+    "packages/dev/src",
+    "packages/gen/src",
+    "packages/browser/src",
+    "packages/scenario/src",
+    "apps/workbench/src",
 ];
 
 pub fn builtin_paths(runtime: &Path, include_build: bool) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
     let root = runtime.parent().unwrap_or(runtime);
-    ["bootstrap", "library", "support", "clojure-support", "compat"].into_iter()
-        .map(|tier| runtime.join(tier))
+    std::iter::once(runtime.join("bootstrap"))
         .chain(include_build.then(|| root.join("packages/dev/bootstrap")))
         .chain(PACKAGE_ROOTS.iter().map(|path| root.join(path)))
 }

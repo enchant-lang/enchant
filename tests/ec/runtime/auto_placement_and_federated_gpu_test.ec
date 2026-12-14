@@ -1,6 +1,6 @@
 (ns test.ec.system.auto-placement-and-federated-gpu-test
-  (:require [ec.system.concurrent.distribution             :as dist]
-            [ec.system.cluster.gpu :as gcl]
+  (:require [dev.cluster             :as dist]
+            [compute.cluster.gpu :as gcl]
             [compute.gpu.place        :as place]
             [ui.render.web.reactive      :as ui-dom]
             [dev.test]))
@@ -10,7 +10,7 @@
 ;;   1. Frontier 28: `compute.gpu.place` — Proof-directed CPU Option C JIT <-> Vulkan GPU
 ;;      placement with pre-warmed reusable SSBO pool (verifying warm GPU speedup
 ;;      AND 100% bit-exact CPU == GPU parity!).
-;;   2. Frontier 29: `ec.system.cluster.gpu/train-federated-gpu!` — Privacy-preserving
+;;   2. Frontier 29: `compute.cluster.gpu/train-federated-gpu!` — Privacy-preserving
 ;;      non-IID federated GPU training across 3 live TCP `ec.system.cluster` shards with
 ;;      single-command-buffer local GPU epochs + 2PC + HLC causal DAG!
 ;; ============================================================================

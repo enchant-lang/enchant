@@ -6,8 +6,8 @@
  "examples/scene-renderer/frame_plan.py" "examples/scene-renderer/scene_demo/frame_plan.ec"
  "examples/scene-renderer/hello/flat.vert" "examples/scene-renderer/hello/base.frag"
  "examples/scene-renderer/hello/seed.vert" "examples/scene-renderer/hello/seed.frag"
- "runtime/support/scene/core.ec" "runtime/support/scene/geometry.ec" "runtime/support/scene/text.ec" "runtime/support/scene/text_worker.py"
- "runtime/support/scene/score.ec" "runtime/support/scene/camera.ec" "runtime/support/scene/choreo.ec" "runtime/support/live/hiccup.ec"])
+ "packages/ui/src/scene/core.ec" "packages/ui/src/scene/geometry.ec" "packages/ui/src/scene/text.ec" "packages/ui/src/scene/text_worker.py"
+ "packages/ui/src/scene/score.ec" "packages/ui/src/scene/camera.ec" "packages/ui/src/scene/choreo.ec" "packages/ec/src/live/hiccup.ec"])
 (let [args (clojure.io/current-command-line-args) out (Path/expand (or (first args) "/tmp/bl-hello-film"))
       selection (frame-plan/selection args 3600 [0 120 360 660 990 1260 1560 1800 1860 1980 2100 2430 2520 2610 2850 3150 3420 3599])
       captured (mapv (fn [p] [p (File/read! p)]) sources)

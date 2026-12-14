@@ -20,7 +20,7 @@ const path = require("path");
 
 const clientJs = fs.readFileSync(
   process.env.LIVE_CLIENT_SOURCE ||
-    path.join(__dirname, "../../runtime/support/live/client.js"),
+    path.join(__dirname, "../../packages/ui/src/live/client.js"),
   "utf8"
 );
 

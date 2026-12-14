@@ -3,7 +3,7 @@
 (ns ^:native ui.render.engine.layout
   (:require [clojure.string :as str]
             [ui.render.engine.surface :as surface]
-            [enchant.editor.input :as editor]
+            [ui.input.text :as editor]
             [ui.style :as look]
             [ui.behavior.state :as fact]
             [ui.style.theme :as theme]

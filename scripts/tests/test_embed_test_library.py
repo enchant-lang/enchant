@@ -19,7 +19,7 @@ class EmbeddedLibrary(unittest.TestCase):
             original = 'before\n' + EMBED.START + '"old"' + EMBED.END + '\nafter\n'
             host.write_text(original)
             library = '(ns core)\n(def text "backslash \\\\ and ☃")\n'
-            (root / 'runtime/library/test.ec').write_text(library)
+            (root / 'packages/dev/src/test.ec').write_text(library)
             self.assertFalse(EMBED.synchronize(root, check=True))
             self.assertEqual(original, host.read_text())
             self.assertTrue(EMBED.synchronize(root))

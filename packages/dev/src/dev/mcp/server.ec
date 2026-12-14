@@ -152,6 +152,7 @@
   ([root opts]
    (let [sock-path (or (:socket opts) (str root "/.enchant/realm.sock"))]
      {:root      root
+      :notebook  (:notebook opts)
       :sock-path sock-path
       :realm     (realm-host/boot-project-realm! root opts)})))
 
@@ -208,8 +209,9 @@
           {:ok false :error (str "file not found: " f)}))
 
       "enchant_notebook"
-      (do (require 'dev.mcp.notebook)
-          (dev.mcp.notebook/request (:root srv) a))
+      (if-let [request (:notebook srv)]
+        (request (:root srv) a)
+        {:error :notebook-unavailable})
 
       "enchant_edit"
       (let [f       (str (or (get a "file") ""))
@@ -271,7 +273,9 @@
               "tools/list"
               {"jsonrpc" "2.0"
                "id"      id
-               "result"  {"tools" tool-specs}}
+               "result"  {"tools" (if (:notebook srv)
+                                    tool-specs
+                                    (vec (remove #(= "enchant_notebook" (:name %)) tool-specs)))}}
 
               "tools/call"
               (let [params  (or (get req "params") {})
@@ -291,8 +295,9 @@
 (defn serve-stdio!
   "Run the pure-Enchant stateful MCP JSON-RPC 2.0 server over stdin/stdout."
   ([] (serve-stdio! "."))
-  ([root]
-   (let [srv (new-server root)]
+  ([root] (serve-stdio! root {}))
+  ([root opts]
+   (let [srv (new-server root opts)]
      (loop []
        (let [line (ec.io/read-line)]
          (when (and (string? line) (not= line :eof))

@@ -5,7 +5,7 @@
 (ns tooling.compiler-component (:require [reader-node :as rn]))
 (let [root (System/fetch_env! "BL_TEST_SOURCE_ROOT")
       out (System/fetch_env! "BL_COMPILER_COMPONENT_OUT")
-      source (File/read! (Path/join root "runtime/bootstrap/compiler.ec"))
+      source (File/read! (Path/join root "packages/compiler/src/compiler.ec"))
       characters (String/to_charlist source)
       forms (BeamLisp.Reader/read_string source "compiler.bl")
       fragments (Enum/flat_map forms

@@ -116,8 +116,8 @@
 ;     "unknown (z3 gave no reason)" rather than an invented label.
 ;
 ; Where to look:
-;   runtime/library/bl/oracle.ec.org        stats-report (the value) · render · run
-;   runtime/support/z3corpus.ec            corpus — the walk and the per-machine :why
-;   runtime/support/system/ledger.ec       the `:counters` rollup and the trail
-;   runtime/support/system/decide.ec       cost/0 · histogram/0 — the language's view
-;   runtime/library/z3pool.ec              the solvers every decision leased
+;   packages/dev/src/bl/oracle.ec.org        stats-report (the value) · render · run
+;   packages/logic/src/z3corpus.ec            corpus — the walk and the per-machine :why
+;   packages/compiler/src/system/ledger.ec       the `:counters` rollup and the trail
+;   packages/logic/src/system/decide.ec       cost/0 · histogram/0 — the language's view
+;   packages/logic/src/z3pool.ec              the solvers every decision leased

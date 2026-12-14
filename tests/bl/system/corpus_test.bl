@@ -1,6 +1,6 @@
 ; tests/bl/system/corpus_test.bl — the corpus walker, pinned by observation.
 ;
-; `runtime/support/z3corpus.ec` finds every `defserver` in a tree of `.bl` files and asks
+; `packages/logic/src/z3corpus.ec` finds every `defserver` in a tree of `.bl` files and asks
 ; `system.core/verify-process` about each. The things that can go wrong are all
 ; silent, so each is pinned by a measurement rather than a comment:
 ;

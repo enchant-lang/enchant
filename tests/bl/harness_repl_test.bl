@@ -7,9 +7,9 @@
 ; document unevaluated and runs again by name, and the document stays .bl.org.
 
 (ns harness-repl-test
-  (:require [harness :as h]
-            [harness.repl :as r]
-            [harness.model :as model]
+  (:require [gen.harness.session :as h]
+            [gen.harness.repl :as r]
+            [gen.harness.model :as model]
             [bl.doc :as bldoc]))
 
 (defn- scratch []
@@ -125,7 +125,7 @@
             (is (includes? (second @seen) "fixed-sleep · tests/page_test.bl:3") "the next step read it")))))))
 
 (deftest smells-at-the-prompt
-  (is (= [19 33 60 96] (mapv :line (r/smells "runtime/browser-port/test/recording_test.ec")))))
+  (is (= [19 33 60 96] (mapv :line (r/smells "packages/browser/test/recording_test.ec")))))
 
 (deftest a-command-kept-at-the-prompt-runs-in-the-task
   ;; the task namespace refers the prompt's read-only names, so the same text
@@ -134,5 +134,5 @@
     (fn [_root]
       (let [t (r/task "Hold a smell check." {:id "k3"})]
         (r/await t 5000)
-        (r/keep! t "sleeps" "(mapv :line (smells \"runtime/browser-port/test/recording_test.ec\"))")
+        (r/keep! t "sleeps" "(mapv :line (smells \"packages/browser/test/recording_test.ec\"))")
         (is (= "[19 33 60 96]" (:value (first (r/rerun t "sleeps")))))))))

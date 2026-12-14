@@ -5,7 +5,7 @@ let
   pkgs = import (builtins.fetchTree lock.nodes.nixpkgs.locked).outPath { system = "x86_64-linux"; };
   input = import ../../nix/project-source.nix {
     inherit source;
-    rootsJson = builtins.toJSON [ "runtime/android/kotlin/BlRuntime.kt" "tests/android/BlRuntimeTest.kt" ];
+    rootsJson = builtins.toJSON [ "packages/ui/android/kotlin/BlRuntime.kt" "tests/android/BlRuntimeTest.kt" ];
   };
   # Released test-only jars avoid compiling an unrelated Gradle/Maven graph.
   junit = pkgs.fetchurl {
@@ -22,7 +22,7 @@ in bounded (pkgs.runCommand "beam-lisp-android-installer-tests" {
   nativeBuildInputs = [ pkgs.kotlin pkgs.jdk pkgs.python3 pkgs.util-linux ];
   outputChecks.out.allowedReferences = [];
 } ''
-  cp ${input}/runtime/android/kotlin/BlRuntime.kt BlRuntime.kt
+  cp ${input}/packages/ui/android/kotlin/BlRuntime.kt BlRuntime.kt
   cp ${input}/tests/android/BlRuntimeTest.kt BlRuntimeTest.kt
   export JAVA_OPTS='-Xms64m -Xmx768m'
   kotlinc BlRuntime.kt BlRuntimeTest.kt -jvm-target 1.8 -cp ${junit}:${hamcrest} -include-runtime -d tests.jar

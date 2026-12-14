@@ -1,0 +1,15 @@
+#+title: Generation and interactive sessions
+
+Start with =ec ask modules gen --tree=. Use =gen.chat= for chat completions,
+=gen.code= for generating functions and =gen.harness= for turns and structured
+responses. A provider is needed for model calls.
+
+#+begin_src enchant
+(require '[gen.harness :as h])
+(h/parse-json-from-text "{\"ready\":true}")
+#+end_src
+
+=gen.harness.session= owns the document and keeper interface.
+=gen.harness.document= and =gen.harness.model= handle the transcript and
+model step. =gen.harness.repl= and =gen.harness.mcp= are session adapters.
+=dev.repair= separately checks proposed changes to project source.

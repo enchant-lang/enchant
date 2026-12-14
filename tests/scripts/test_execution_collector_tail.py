@@ -51,7 +51,7 @@ class CollectorTailControls(unittest.TestCase):
         self.assertEqual({"memo", "tiers", "app"}, set(hosts))
         frozen = inputs(root)
         host_hashes = {name: digest(path) for name, path in hosts.items()}
-        source = (root / "runtime/extensions/lazy_memo/src/collector.rs").read_text()
+        source = (root / "packages/ec/native/lazy_memo/src/collector.rs").read_text()
         self.assertEqual(1, source.count(ANCHOR))
         self.assertEqual(1, source.count(BEFORE))
         output = root / ".local/execution" / ("collector-tail-control-" + uuid.uuid4().hex)

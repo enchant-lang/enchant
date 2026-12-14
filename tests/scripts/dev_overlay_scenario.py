@@ -6,12 +6,12 @@ VM running (`./bin/bl realm stop` after preparing):
 
     python3 tests/scripts/dev_overlay_scenario.py
 
-It edits `runtime/support/split/wire.ec` (`wire-text-length`, which the library
+It edits `packages/ui/src/split/wire.ec` (`wire-text-length`, which the library
 namespace `split.web` calls in `decode`), runs a `bl test` that exercises the
 library-to-library call, reverts the edit and runs the SDK expectation again.
-It edits `runtime/support/data/bounded-cache.ec` while a cache owner (its
+It edits `packages/ec/src/data/bounded-cache.ec` while a cache owner (its
 `defserver owner`) runs: the unit is held whole with a once-per-digest note and
-commands keep running. Then it shows that a compiler-key source (`runtime/library/multi.ec`) is refused with
+commands keep running. Then it shows that a compiler-key source (`packages/ec/src/multi.ec`) is refused with
 a message instead of looking fresh. Every edit is reverted in `finally`.
 
 Pass: exit 0. Each step prints its wall time. It checks, for the edit:
@@ -31,9 +31,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BL = ROOT / "bin/bl"
-WIRE = ROOT / "runtime/support/split/wire.ec"
-MULTI = ROOT / "runtime/library/multi.ec"
-CACHE = ROOT / "runtime/support/data/bounded-cache.ec"
+WIRE = ROOT / "packages/ui/src/split/wire.ec"
+MULTI = ROOT / "packages/ec/src/multi.ec"
+CACHE = ROOT / "packages/ec/src/data/bounded-cache.ec"
 CACHE_PROBE = """(ns u15-probe-cache-test (:require [data.bounded-cache]))
 (deftest a-cache-owner-runs
   (is (= true (data.bounded-cache/ready! :u15_scenario_cache))))
@@ -113,7 +113,7 @@ def main():
         check(code == 0, "warm baseline")
 
         WIRE.write_bytes(original_wire.replace(NEEDLE.encode(), EDIT.encode()))
-        code, elapsed, _ = bl_test(project, "edit", "after editing runtime/support/split/wire.ec")
+        code, elapsed, _ = bl_test(project, "edit", "after editing packages/ui/src/split/wire.ec")
         check(code == 0, "split.web/decode (a library caller) runs the edited wire-text-length")
         check(elapsed < 10, f"the edit is seen in under 10 s ({elapsed:.2f} s)")
         check(checkout_vms() == vms, f"the same VM answered ({checkout_vms()} == {vms})")
@@ -136,7 +136,7 @@ def main():
         code, _, _ = bl_test(project, "cache", "start a bounded-cache owner")
         check(code == 0, "a data.bounded-cache owner runs in the warm VM")
         CACHE.write_bytes(original_cache + b"\n(defn u15-scenario-probe [] :edited)\n")
-        code, elapsed, out = bl_test(project, "cache", "after editing runtime/support/data/bounded-cache.ec")
+        code, elapsed, out = bl_test(project, "cache", "after editing packages/ec/src/data/bounded-cache.ec")
         check(code == 0, "the command still runs while the owner's unit is held")
         check("bounded-cache.bl" in out and "cannot be replaced in the warm VM" in out, "and says which unit and why")
         check("code_leased" not in out and "did not compile" not in out, "no :code_leased failure")
@@ -160,7 +160,7 @@ def main():
             print(f"== compiler-key edit, selection: exit {result.returncode} in {time.monotonic() - started:.2f} s\n"
                   + result.stderr.strip())
         check(result.returncode == 75 and result.stdout == "", "selection did not reuse the SDK for a compiler input")
-        check("runtime/library/multi.ec feeds the compiler key" in result.stderr, "and says why")
+        check("packages/ec/src/multi.ec feeds the compiler key" in result.stderr, "and says why")
     finally:
         WIRE.write_bytes(original_wire)
         MULTI.write_bytes(original_multi)

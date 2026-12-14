@@ -33,9 +33,9 @@ and only one of them is uncompromisingly native:
 
 | tier | file / ns | model | native? |
 |---|---|---|---|
-| **demand-flow** | `runtime/library/proc/flow.ec` / `proc.flow` | **PULL** — consumer signals demand, producer cannot outrun it (GenStage) | ✅ **the native tier** |
-| CSP channel engine | `runtime/library/clojure/core/async/impl.ec` / `clojure.core.async.impl` | **PUSH** — bounded buffer + rendezvous (Hoare CSP on actors) | ◐ core.async's *private engine*, filed under the compat tree (like `specter.engine`) — not native, not standalone |
-| core.async | `runtime/library/clojure/core/async.ec` / `clojure.core.async` | Clojure's CSP API | ❌ compat shim over `…async.impl` |
+| **demand-flow** | `packages/ec/src/proc/flow.ec` / `proc.flow` | **PULL** — consumer signals demand, producer cannot outrun it (GenStage) | ✅ **the native tier** |
+| CSP channel engine | `packages/ec/src/clojure/core/async/impl.ec` / `clojure.core.async.impl` | **PUSH** — bounded buffer + rendezvous (Hoare CSP on actors) | ◐ core.async's *private engine*, filed under the compat tree (like `specter.engine`) — not native, not standalone |
+| core.async | `packages/ec/src/clojure/core/async.ec` / `clojure.core.async` | Clojure's CSP API | ❌ compat shim over `…async.impl` |
 
 **Why `flow` is the native tier and `channels` is not.** The BEAM's own answer
 to backpressure is GenStage, and it is **demand-driven**: a consumer asks for
@@ -67,8 +67,8 @@ compat library and its private machinery, filed together:
 
 | file | ns | what it is | size |
 |---|---|---|---|
-| `runtime/library/clojure/core/async.ec` | `clojure.core.async` | the **compat shim** — renames only, zero engine | ~15 aliases |
-| `runtime/library/clojure/core/async/impl.ec` | `clojure.core.async.impl` | the **push-CSP engine** — the channel actor | ~9 verbs |
+| `packages/ec/src/clojure/core/async.ec` | `clojure.core.async` | the **compat shim** — renames only, zero engine | ~15 aliases |
+| `packages/ec/src/clojure/core/async/impl.ec` | `clojure.core.async.impl` | the **push-CSP engine** — the channel actor | ~9 verbs |
 
 (Paths follow the loader's ns→path rule: dots become directory separators, so
 `clojure.core.async.impl` lives at `clojure/core/async/impl.bl`. Both sit under
@@ -92,8 +92,8 @@ core.async (shim)     →  clojure.core.async.impl (engine)
   not something native code should reach for (the BEAM already covers its jobs
   via `flow`, selective `receive`, and `gen_server`).
 
-The engine (`runtime/library/clojure/core/async/impl.ec`) is ~200 lines, most of it the
-channel actor's buffering rules. The shim (`runtime/library/clojure/core/async.ec`) is ~15
+The engine (`packages/ec/src/clojure/core/async/impl.ec`) is ~200 lines, most of it the
+channel actor's buffering rules. The shim (`packages/ec/src/clojure/core/async.ec`) is ~15
 lines of aliasing over it.
 
 ## Why this file order

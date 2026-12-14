@@ -1,11 +1,11 @@
 //! Verify the installed libraries with the same reader and literate view as Smell.
 //! Quoted data, comments and strings are intentionally outside the call audit.
 #![allow(dead_code)]
-#[path = "../runtime/src/literate.rs"]
+#[path = "../packages/compiler/native/literate.rs"]
 mod literate;
-#[path = "../runtime/src/reader.rs"]
+#[path = "../packages/compiler/native/reader.rs"]
 mod reader;
-#[path = "../runtime/src/smell.rs"]
+#[path = "../packages/dev/native/smell.rs"]
 mod smell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

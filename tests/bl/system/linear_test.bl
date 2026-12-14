@@ -14,7 +14,7 @@
             [anf :as a]
             [compiler :as c]))
 
-(def compiler-src (File/read! "runtime/bootstrap/compiler.ec"))
+(def compiler-src (File/read! "packages/compiler/src/compiler.ec"))
 
 ; ── tier 3: the artefact ─────────────────────────────────────────────────
 
@@ -135,8 +135,8 @@
     ; a constructor that started splicing (×2 on every fn/loop, as
     ; self-apply did) or a macro that doubled its body would cross it on the
     ; fns paying for it, before the change is blessed into a seed.
-    (doseq [f ["runtime/bootstrap/core.ec" "runtime/bootstrap/sugar.ec" "runtime/bootstrap/anf.ec" "runtime/bootstrap/lower.ec"
-               "runtime/bootstrap/reader.ec" "packages/dev/bootstrap/build.ec" "runtime/bootstrap/compiler.ec"]]
+    (doseq [f ["runtime/bootstrap/core.ec" "packages/compiler/src/sugar.ec" "packages/compiler/src/anf.ec" "packages/compiler/src/lower.ec"
+               "packages/compiler/src/reader.ec" "packages/dev/bootstrap/build.ec" "packages/compiler/src/compiler.ec"]]
       (let [bad (lin/over-ratio (File/read! f) 4)]
         (is (empty? bad) (str f ": " (pr-str bad)))))))
 

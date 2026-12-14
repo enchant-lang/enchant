@@ -2,7 +2,7 @@
 (ns ^:native ui.render.engine.scene
   (:require [ui.render.engine.layout :as layout]
             [ui.style.theme :as theme]
-            [enchant.editor.input :as ed]
+            [ui.input.text :as ed]
             [ui.render.engine.gl :as gl]
             [ui.style.material :as material]))
 

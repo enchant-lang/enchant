@@ -1,6 +1,6 @@
 ; tests/bl/catch_exception_kind_test.bl — the RAW catch class, by name.
 ;
-; `runtime/bootstrap/compiler.ec::catch-handler-node` binds the raw Erlang catch kind —
+; `packages/compiler/src/compiler.ec::catch-handler-node` binds the raw Erlang catch kind —
 ; `:throw`, `:error` or `:exit` — into every catch handler's lexical scope as
 ; `__EXCEPTION_KIND__`, beside `__STACKTRACE__`. The FOLDED handler value `e` is
 ; unchanged: a `:throw` keeps its raw value, an `:error` is

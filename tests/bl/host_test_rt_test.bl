@@ -9,7 +9,7 @@
 ; shim reference would be `undef` here.
 ;
 ; THE OBSERVATION RUNS IN A CHILD VM, and that is not decoration. `run_suite/2`
-; compiles `runtime/library/test.ec` into a fresh image and then drives it; the library
+; compiles `packages/dev/src/test.ec` into a fresh image and then drives it; the library
 ; expands `deftest`/`is`/`are` into calls on the PRODUCTION atom
 ; `Elixir.BeamLisp.TestRT`, so a probe-atom port cannot be exercised end to end
 ; without standing in for the production module. ONE child runs the SAME
@@ -28,13 +28,13 @@
 ; FOUR THINGS THE TEST PINS BEYOND THE DIFFERENTIAL:
 ;   * the export surface is the live module's minus `__info__/1` — no `defn-`
 ;     helper leaks, because every private helper is a local closure;
-;   * the embedded `test_lib_source/0` is `runtime/library/test.ec` byte for byte (the
+;   * the embedded `test_lib_source/0` is `packages/dev/src/test.ec` byte for byte (the
 ;     drift gate `@external_resource` used to provide) and the live module's;
 ;   * the whole remote-module set of the beam, read from its disassembly;
 ;   * the CLI's exit status on a red suite, live and pinned.
 ;
 ; THE EMBEDDED LIBRARY is a GENERATED SNAPSHOT, not a second source of truth:
-; `runtime/library/test.ec` escaped (`\` then `"`) and spliced between the
+; `packages/dev/src/test.ec` escaped (`\` then `"`) and spliced between the
 ; `@@EMBED-TEST-LIB@@` markers of `priv/host/test_rt.bl`. The surface test
 ; re-derives it from both sides, so an edit to the library that is not
 ; re-spliced fails here rather than going stale silently.
@@ -49,7 +49,7 @@
   (str (System/tmp_dir!) "/bl_host_test_rt_" (ec.system/unique-id (list :positive))))
 
 (defn- trt-source [] (Path/join (BeamLisp/cwd) "priv/host/test_rt.bl"))
-(defn- test-lib-path [] (Path/join (BeamLisp/cwd) "runtime/library/test.ec"))
+(defn- test-lib-path [] (Path/join (BeamLisp/cwd) "packages/dev/src/test.ec"))
 (defn- bl-bin []
   (or (System/get_env "BL_QUALIFY_CANDIDATE")
       (when-let [sdk (System/get_env "BL_SDK_PRODUCT")] (Path/join sdk "bin/bl"))
@@ -123,13 +123,13 @@
       (is (not (ec.core.functions/exported? m :__info__ 1))
           "no synthesized `__info__/1`, exactly as a struct-less live surface")
       ; THE EMBEDDED TEST LIBRARY: the live module's byte for byte, and
-      ; `runtime/library/test.ec`'s — the drift gate `@external_resource` used to give.
+      ; `packages/dev/src/test.ec`'s — the drift gate `@external_resource` used to give.
       (is (ec.core.compare/equivalent? (ec.core.functions/apply live :test_lib_source (list))
                      (ec.core.functions/apply m :test_lib_source (list)))
           "the embedded test library is the live module's")
       (is (ec.core.compare/equivalent? (File/read! (test-lib-path))
                      (ec.core.functions/apply m :test_lib_source (list)))
-          "…and is runtime/library/test.ec itself, so an edit to the library cannot go stale silently")
+          "…and is packages/dev/src/test.ec itself, so an edit to the library cannot go stale silently")
       ; REPRODUCIBLE: a rebuild of the same source is the same bytes.
       (let [dir2 (tmp-dir)]
         (is (ec.core.compare/equivalent? (File/read! (Path/join dir "Elixir.BeamLisp.TestRTHostProbe.beam"))

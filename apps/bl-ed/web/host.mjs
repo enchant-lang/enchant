@@ -16,7 +16,7 @@
 
 // Beam Lisp itself (reader + compiler + macros, compiled to JS) for the `:`
 // command line: started before the editor module loads, so `js/eval-ed` is
-// a host fn the editor can call (runtime/support/js/repl.mjs).
+// a host fn the editor can call (packages/compiler/src/js/repl.mjs).
 const { start } = await import("./out/repl.mjs");
 const repl = await start(async (f) => (await fetch("./out/src/" + f)).text());
 globalThis.BL_HOST = Object.assign(globalThis.BL_HOST || {}, {

@@ -1,6 +1,6 @@
 (ns studio.check
- (:require [dev.source.flow :as flow] [enchant.editor.surface :as surface]
-           [studio.atlas :as atlas] [enchant.editor.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
+ (:require [dev.source.flow :as flow] [workbench.editor.surface :as surface]
+           [studio.atlas :as atlas] [workbench.editor.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
            [dev.source.history :as hist] [ec.data.history :as image] [ui.render.session :as live]
            [ui.render.terminal :as tui] [ui.render.portable :as portable] [studio.spanned :as tm]))
 (defn check [label ok]

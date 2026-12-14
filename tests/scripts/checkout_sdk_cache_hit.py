@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='bl-sdk-cache-hit-') as temporary:
         (tools / 'python3').unlink()
         settled = 'python-free'
     # Only the private fixture changes; the actual immutable SDK stays intact.
-    source = root / 'runtime/library/errors.ec'
+    source = root / 'packages/ec/src/errors.ec'
     source.write_text(source.read_text() + '\n; changed engine input\n')
     changed, directory = retain()
     assert changed != fingerprint

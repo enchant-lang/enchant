@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {waitForSettlement,recoveryMessage,settleAssignments} from '../../runtime/support/live/edit/settlement.mjs';
+import {waitForSettlement,recoveryMessage,settleAssignments} from '../../apps/workbench/src/live/edit/settlement.mjs';
 function fixture(initial={pending:1}){
  let state=initial;const listeners=new Set();
  return {read:()=>state,subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},

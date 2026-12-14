@@ -314,12 +314,12 @@
   (let [root (scratch-root "fresh")]
     (File/mkdir_p! (Path/join root "runtime/extensions/lazy_memo"))
     (File/mkdir_p! (Path/join root "priv/native"))
-    (File/write! (Path/join root "runtime/extensions/lazy_memo/Cargo.toml")
+    (File/write! (Path/join root "packages/ec/native/lazy_memo/Cargo.toml")
                  "[package]\nname = \"lazy_memo\"\n")
     (File/write! (Path/join root "priv/native/lazy_memo.so")
                  "fixture artifact; this test does not load it")
     ; the artefact is NEWER than every source, so it is current
-    (File/touch! (Path/join root "runtime/extensions/lazy_memo/Cargo.toml")
+    (File/touch! (Path/join root "packages/ec/native/lazy_memo/Cargo.toml")
                  (tuple (tuple 2000 1 1) (tuple 0 0 0)))
     (with-cargo-shim root
       (fn []
@@ -336,7 +336,7 @@
   ; explicit per-crate build still fails LOUD, naming the crate.
   (let [root (scratch-root "broken")]
     (File/mkdir_p! (Path/join root "runtime/extensions/lazy_memo"))
-    (File/write! (Path/join root "runtime/extensions/lazy_memo/Cargo.toml")
+    (File/write! (Path/join root "packages/ec/native/lazy_memo/Cargo.toml")
                  "[package]\nname = \"lazy_memo\"\n")
     (with-cargo-shim root
       (fn []
@@ -359,14 +359,14 @@
   (let [root (scratch-root "lock")]
     (File/mkdir_p! (Path/join root "runtime/extensions/lazy_memo"))
     (File/mkdir_p! (Path/join root "priv/native"))
-    (File/write! (Path/join root "runtime/extensions/lazy_memo/Cargo.toml")
+    (File/write! (Path/join root "packages/ec/native/lazy_memo/Cargo.toml")
                  "[package]\nname = \"lazy_memo\"\n")
-    (File/write! (Path/join root "runtime/extensions/lazy_memo/Cargo.lock") "changed dependency lock")
+    (File/write! (Path/join root "packages/ec/native/lazy_memo/Cargo.lock") "changed dependency lock")
     (File/write! (Path/join root "priv/native/lazy_memo.so")
                  "fixture artifact; this test does not load it")
-    (File/touch! (Path/join root "runtime/extensions/lazy_memo/Cargo.toml")
+    (File/touch! (Path/join root "packages/ec/native/lazy_memo/Cargo.toml")
                  (tuple (tuple 2000 1 1) (tuple 0 0 0)))
-    (File/touch! (Path/join root "runtime/extensions/lazy_memo/Cargo.lock")
+    (File/touch! (Path/join root "packages/ec/native/lazy_memo/Cargo.lock")
                  (tuple (tuple 2001 1 1) (tuple 0 0 0)))
     (File/touch! (Path/join root "priv/native/lazy_memo.so")
                  (tuple (tuple 1999 1 1) (tuple 0 0 0)))

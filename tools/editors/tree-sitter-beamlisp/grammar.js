@@ -1,6 +1,6 @@
 // tree-sitter grammar for Beam Lisp (.bl) — a Clojure-reader dialect on the
 // BEAM. Forked from sogaiu/tree-sitter-clojure (CC0); the reader contract is
-// runtime/bootstrap/reader.ec. Aim: parse everything the bl reader accepts, loosely
+// packages/compiler/src/reader.ec. Aim: parse everything the bl reader accepts, loosely
 // (superset tolerated) — per tree-sitter folk advice.
 //
 // Deltas vs tree-sitter-clojure:
@@ -91,7 +91,7 @@ const BOOLEAN =
                    'true'));
 
 // bl tokens are bounded ONLY by whitespace, comma, ()[]{}", and ;
-// (runtime/bootstrap/reader.ec `delimiters`). Unlike Clojure, @ ~ ^ ` # ' \ and
+// (packages/compiler/src/reader.ec `delimiters`). Unlike Clojure, @ ~ ^ ` # ' \ and
 // digits are all legal INSIDE a token — e.g. :~similar, foo@bar, don't.
 const KEYWORD_HEAD =
       regex("[^",

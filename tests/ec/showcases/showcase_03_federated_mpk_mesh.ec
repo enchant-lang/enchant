@@ -1,9 +1,9 @@
 (ns test.ec.showcases.showcase-03-federated-mpk-mesh
   (:require [ec.system.cluster       :as cl]
             [ec.system.cluster.trace :as cdbg]
-            [ec.system.concurrent.distribution          :as dist]
+            [dev.cluster          :as dist]
             [compute.gpu.sidecar   :as sc]
-            [ec.system.cluster.recovery        :as immune]
+            [dev.cluster.recovery        :as immune]
             [dev.test]))
 
 ;; ============================================================================
@@ -16,7 +16,7 @@
 ;;        weight datoms synchronize over live TCP 2PC + HLC causal DAG!
 ;;   2. Batched `io_uring` Binary GPU Sidecar RPC (`ec.rpc/*`):
 ;;        Updates 16 scattered dirty VRAM slots in 1 binary ETF RPC + 1 dispatch!
-;;   3. Live Fault Injection -> `ec.system.cluster.recovery` Self-Healing Loop:
+;;   3. Live Fault Injection -> `dev.cluster.recovery` Self-Healing Loop:
 ;;        - Stitches multi-node HLC causal DAG & shrinks 12-event noisy fault
 ;;          schedule to its minimal root-cause trace!
 ;;        - Evaluates competing repair patches inside hardware-MPK sandboxes

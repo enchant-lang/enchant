@@ -129,8 +129,8 @@
   (if (nil? (System/find_executable "node"))
     (is true "node not installed: skipped")
     (let [out (tmp-dir)
-          files ["runtime/bootstrap/compiler.ec" "runtime/bootstrap/core.ec" "runtime/bootstrap/rt.ec" "runtime/bootstrap/reader.ec"
-                 "runtime/library/bl/doc/spans.ec" "runtime/library/codebase.ec" "tests/js/diff/diff/corpus.bl"]
+          files ["packages/compiler/src/compiler.ec" "runtime/bootstrap/core.ec" "packages/compiler/src/rt.ec" "packages/compiler/src/reader.ec"
+                 "packages/compiler/src/bl/doc/spans.ec" "packages/dev/src/codebase.ec" "tests/js/diff/diff/corpus.bl"]
           _ (js/build! "reader" {:paths (list) :out out})
           beam (join "\n" (map (fn [p] (str p "\t" (reader-canon (BeamLisp.Ns.Reader/read_all (File/read! p))))) files))
           _ (File/write! (str out "/beam.out") beam)

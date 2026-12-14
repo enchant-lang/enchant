@@ -4,7 +4,7 @@ Each demo keeps its actions, assertions and client presentation together.
 Run this file with =bl test= for capture, or set =BL_DEMO_EXPORT=1= to also
 create narrated videos. =bl run= executes the same registered tests.
 
-Add =runtime/browser-port/bl= to the source path. Set =BL_BROWSER_PORT=,
+Add =packages/browser/src= to the source path. Set =BL_BROWSER_PORT=,
 =CHROMIUM=, =SWAY= and =WAYVNC= for the optional native browser runtime.
 Speech export reads =DEEPGRAM_API_KEY= from the environment or ignored =.env=.
 

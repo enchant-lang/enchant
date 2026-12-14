@@ -18,7 +18,7 @@
         "File.ln_s!(Path.join(root, \"priv/bootstrap/seed\"), Path.join(app, \"ebin\"))\n"
         "Code.prepend_path(Path.join(app, \"ebin\"))\n"
         "System.put_env(\"BL_ROOT\", root)\n"
-        "File.write!(Path.join(root, \"runtime/bootstrap/anf.ec\"), \"\\n; kernel target identity regression\\n\", [:append])\n"
+        "File.write!(Path.join(root, \"packages/compiler/src/anf.ec\"), \"\\n; kernel target identity regression\\n\", [:append])\n"
         "BeamLisp.AOTCache.reset_keys()\n"
         "kernel = BeamLisp.Bootstrap.manifest()[\"compiler_key\"]\n"
         "target = BeamLisp.AOTCache.current_compiler_key()\n"

@@ -1,10 +1,10 @@
 (ns test.ec.system.flagship-control-plane-test
-  (:require [ec.system.concurrent.distribution           :as dist]
+  (:require [dev.cluster           :as dist]
             [compute.gpu.diff       :as gdiff]
             [compute.gpu.sidecar    :as sc]
             [compute.simd           :as simd]
             [ui.render.web.gpu.dom     :as gdom]
-            [enchant.dashboard.training :as tb]
+            [workbench.dashboard.training :as tb]
             [dev.test]))
 
 ;; ============================================================================
@@ -20,9 +20,9 @@
 ;;                   RPC (`ec.rpc/serve-bin!`) updating live VRAM mirrors
 ;;     3. Pillar II  (`compute.gpu.diff` F34+F37): Real 2-layer ReLU MLP (XOR, MSE<0.01)
 ;;                   + Vulkan 1.1+ `OpGroupNonUniformFAdd` warp-shuffle regressor
-;;     4. Pillar V   (`ec.system.concurrent.distribution` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
+;;     4. Pillar V   (`dev.cluster` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
 ;;                   3-shard TCP 2PC federated GPU learning + 32-event HLC DAG
-;;     5. Pillar III (`ui.render.web.gpu.dom` + `enchant.dashboard.training` F24+F35): Live
+;;     5. Pillar III (`ui.render.web.gpu.dom` + `workbench.dashboard.training` F24+F35): Live
 ;;                   `io_uring` SSR + `OpAtomicIAdd` HTML patches + validated
 ;;                   `/putback` steering (422/200) + `/as-of/:tx` time-travel!
 ;; ============================================================================

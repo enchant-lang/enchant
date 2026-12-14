@@ -30,8 +30,9 @@ special loader behavior. The reader also accepts literate =.ec.org= files.
 The local root is relative to the declaring manifest. The loader searches
 project paths, direct dependency paths, then transitive paths. It visits each
 canonical dependency directory once. Requiring a namespace loads its source.
-Mutual package references can occur across independent modules. Avoid cycles
-between modules that initialize one another.
+The distribution resolver rejects cycles between package manifests.
+The source tree also contains optional adapters, so install and load checks
+are needed in addition to validating those manifests.
 
 * Ownership
 - =ec= provides core operations, data, I/O and host services.
@@ -43,9 +44,14 @@ between modules that initialize one another.
 - =compute= owns numerical kernels. =compute.model.onnx= runs ONNX sessions.
 - =datom= owns its storage engines. =datom.wal= has independent storage semantics.
 - =ui= exposes common controls. =ui.patterns= offers composed interactions.
-- =runtime/bootstrap= contains the native host's bootstrap inputs. Older
-  providers in =runtime/library=, =runtime/support= and the compatibility
-  roots are internal and may depend on unavailable host services.
+- =gen= owns [[file:../../packages/gen/README.ec.org][chat, code generation and the harness]].
+- =browser= owns [[file:../../packages/browser/README.ec.org][browser automation]]. The helper executable is optional.
+- =scenario= owns [[file:../../packages/scenario/README.ec.org][multi-user histories and playback]].
+- =auth= owns access control and credentials.
+- =ecvm= owns the guest and hypervisor interfaces.
+- =apps/workbench= owns editor, notebook, dashboard and workspace features.
+- =runtime/bootstrap= holds core and the two embedded compatibility sources.
+  Native modules live with their packages. The runtime crate assembles them.
 - =tools/smell/packages.ec= describes the namespace transition. The CLI
   embeds this data, so a project cannot supply executable migration rules.
 
@@ -63,12 +69,14 @@ checks package names, source roots and sibling dependency locations. Run
 =./bin/ec run scripts/distribution.ec -- standard= to see the resolved list.
 Pass the profile as the third argument to =scripts/package-enchant=.
 
-| Profile  | Source packages                                      |
-|----------+------------------------------------------------------|
-| minimal  | ec                                                   |
-| standard | Development environment, UI, Datom, ECVM and their dependencies |
-| full     | Standard plus the Foundry job runner                 |
+| Profile  | Selection |
+|----------+-----------|
+| minimal  | ec and the string and test providers used by ec |
+| standard | Public libraries, their selected providers and Workbench |
+| full     | All package source trees, including historical providers, and Workbench |
 
-Profiles control source inclusion. All three use the same executable,
-bootstrap, compatibility libraries and runtime assets. The minimal profile
-does not provide every development command that loads a source package.
+The =:install= map in each package manifest lists paths relative to =src=.
+An omitted profile copies the package source tree. All profiles use the
+same executable. Optional native workers remain separate. Full includes
+providers requiring other targets or earlier host services. It is a source
+inventory and does not guarantee that every provider can run natively.

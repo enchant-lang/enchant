@@ -1,4 +1,4 @@
-(ns connector.clock.test (:require [apis.clock :as clock]))
+(ns connector.clock.test (:require [ec.core.time.clock :as clock]))
 (deftest virtual-observation-is-owned-idempotent-and-current
  (let [c (clock/virtual 100) identity (clock/listen! c)]
   (try

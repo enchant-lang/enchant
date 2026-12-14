@@ -26,17 +26,17 @@ cargo build --release
 ./target/release/enchant-native build-image boot.ecimg
 ./target/release/enchant-native run --image boot.ecimg '(println 1)'
 
-# 3. Matched runtime/bootstrap/reader.ec (86.3 KB, 104 defs) benchmark
-./target/release/enchant-native bench-reader ../runtime/bootstrap/reader.ec
+# 3. Matched packages/compiler/src/reader.ec (86.3 KB, 104 defs) benchmark
+./target/release/enchant-native bench-reader ../packages/compiler/src/reader.ec
 
 # 4. Full Enchant corpus (priv/{boot,host,std,lib}) front-to-Core
 ./target/release/enchant-native bench-corpus ../priv
 
 # 5. Unmodified research/checked-tiles/speed/kernels.bl (Tier-0 + Tier-1 x86_64 JIT vs Bend)
-./target/release/enchant-native bench-kernels ../research/checked-tiles/speed/kernels.bl ../runtime/bootstrap/compiler.ec
+./target/release/enchant-native bench-kernels ../research/checked-tiles/speed/kernels.bl ../packages/compiler/src/compiler.ec
 
 # 6. Perceus FBIP, lazy ANF map view, and 100k stackless actors + live reload
-./target/release/enchant-native bench-memory ../runtime/bootstrap/reader.ec
+./target/release/enchant-native bench-memory ../packages/compiler/src/reader.ec
 ```
 
 ## Retirement Condition

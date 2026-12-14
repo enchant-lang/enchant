@@ -1,5 +1,5 @@
 (ns ^:native dev.realm.host
-  (:require [dev.repl.reload :as reload] [dev.repl.core :as repl] [dev.source.transaction]
+  (:require [ec.system.realm.reload :as reload] [dev.repl.core :as repl] [dev.source.transaction]
             [dev.repl.debugger :as dbg]
             [dev.repl.inspector :as insp]))
 

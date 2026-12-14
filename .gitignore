@@ -45,14 +45,14 @@ tmp/
 .local/!journal/
 
 # the harness: its session documents, its bearer token and the mcp.json that
-# carries it (see runtime/support/harness/mcp.ec). The token grants `eval` in the
+# carries it (see packages/gen/src/gen/harness/mcp.ec). The token grants `eval` in the
 # project VM, so this must never be committed.
 .local/harness/
 # examples/connectors/03-keep-folder.ec: a real account's sync store (names from Drive)
 .local/examples/
 
 # the bundled embedding weights (rebuild: mix bl.embed.fetch --bundle — same pin)
-# are ignored from INSIDE that directory (runtime/embed/.gitignore ignores all but
+# are ignored from INSIDE that directory (packages/ec/embed/.gitignore ignores all but
 # itself), so the rule travels with the data it protects.
 
 librarium-cache/

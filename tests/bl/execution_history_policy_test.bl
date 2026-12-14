@@ -57,7 +57,7 @@
 
 (deftest E57-wrapped-runtime-targets-keep-the-ordinary-native-policy
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-       source (File/read! (Path/join root "runtime/bootstrap/rt.ec"))
+       source (File/read! (Path/join root "packages/compiler/src/rt.ec"))
        before "(BeamLisp.Env/check_source_invocation! f args)"
        after "(when (erlang/is_function f) (BeamLisp.Env/check_source_invocation! f args))"
        directory (Path/join (System/tmp_dir!) (str "history-wrapped-policy-" (ec.system/unique-id (list :positive))))

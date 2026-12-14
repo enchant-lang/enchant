@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseTSV,fragmentHTML} from '../../runtime/support/live/edit/clipboard.mjs';
+import {parseTSV,fragmentHTML} from '../../apps/workbench/src/live/edit/clipboard.mjs';
 test('TSV respects spreadsheet quotes, Unicode, terminal rows and empty cells',()=>{
  assert.deepEqual(parseTSV('"a\t""b""\n🌱"\t\n\t').map(row=>row.map(cell=>cell.text)),[['a\t"b"\n🌱',''],['','']]);
  assert.deepEqual(parseTSV('a\tb\r\nc\t\r\n').map(row=>row.map(cell=>cell.text)),[['a','b'],['c','']]);

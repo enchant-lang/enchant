@@ -9,7 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 BOOT = """
 (ec.sys/add-load-path "examples")
-(require '[continuity.native :as desk] '[ec.system.service :as service] '[ec.data.history :as img])
+(require '[continuity.native :as desk] '[dev.realm.service :as service] '[ec.data.history :as img])
 (def svc (desk/boot! (ec.sys/env "CONTINUITY_ROOT")))
 (def base (:revision (:receipt (service/inspect-receipt (service/image svc) :desk "disputed"))))
 (def fix (desk/release desk/correct-price true))

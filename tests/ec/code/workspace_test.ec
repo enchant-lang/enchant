@@ -1,6 +1,6 @@
 (ns workspace-test
-  (:require [enchant.workspace :as w] [enchant.notebook :as book]
-            [dev.mcp.notebook :as harness] [enchant.notebook.witness :as wi] [dev.source.change :as delta]
+  (:require [workbench.workspace :as w] [workbench.notebook :as book]
+            [workbench.mcp.notebook :as harness] [workbench.notebook.witness :as wi] [dev.source.change :as delta]
             [dev.mcp.server :as mcp] [clojure.string :as str]))
 (defn check [label ok]
   (when-not ok (throw (str "Failed " label)))
@@ -38,7 +38,7 @@
 (check "No infinite recursion" (= :unknown (:verdict (first (wi/run (book/document
   "#+begin_src enchant :id a\n(defn f [a] (f a))\n#+end_src\n#+begin_src enchant :id b\n(= 1 (f 1))\n#+end_src"))))))
 (check "MCP stale basis" (= :stale (:error (harness/query source {"action" "trial" "basis" "old"}))))
-(let [response (mcp/handle-jsonrpc! {:root "."}
+(let [response (mcp/handle-jsonrpc! {:root "." :notebook harness/request}
                  (ec.data.json/encode {:jsonrpc "2.0" :id 1 :method "tools/call"
                     :params {:name "enchant_notebook" :arguments {:action "trial" :cell "fare"
                              :file path :operation "thread"}}}))

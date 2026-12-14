@@ -19,7 +19,7 @@ Three phases, each in VMs of their own:
    phases 1 and 2 (K1b: after the lazy app start, every other fresh VM lost
    the `vm-manager` race).
 1. Plain: 23 warm `bl run` of `(println 1)`, then `bl realm stop`.
-2. Overlay (U15): an edit to `runtime/support/data/bounded-cache.ec` is present when
+2. Overlay (U15): an edit to `packages/ec/src/data/bounded-cache.ec` is present when
    the VM starts, so the warm VM compiles it over the SDK; a few runs, then
    `bl realm stop`. The edit is reverted in `finally`.
 
@@ -42,7 +42,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BL = ROOT / "bin/bl"
-EDITED = ROOT / "runtime/support/data/bounded-cache.ec"
+EDITED = ROOT / "packages/ec/src/data/bounded-cache.ec"
 
 
 def checkout_vms():

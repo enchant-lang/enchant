@@ -4,7 +4,7 @@
   (:require [ui.patterns :as motif]
             [ui.style :as look]
             [clojure.string       :as str]
-            [enchant.editor.input         :as ed]
+            [ui.input.text         :as ed]
             [ui.render.input :as km]
             [ui.render.engine.scene :as scene]
             [ui.render.engine.shader     :as gpu-sh]

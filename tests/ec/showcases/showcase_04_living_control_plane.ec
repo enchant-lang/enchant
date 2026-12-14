@@ -1,11 +1,11 @@
 (ns test.ec.showcases.showcase-04-living-control-plane
   (:require [ec.system.cluster          :as cl]
-            [ec.system.concurrent.distribution             :as dist]
+            [dev.cluster             :as dist]
             [compute.gpu.diff         :as gdiff]
             [compute.gpu.place        :as place]
             [compute.gpu.sidecar      :as sc]
             [ec.data.history            :as img]
-            [ec.system.cluster.recovery           :as immune]
+            [dev.cluster.recovery           :as immune]
             [dev.workspace :as lw]
             [compute.simd             :as simd]
             [compute.backend.spirv.nn         :as nn]

@@ -8,7 +8,7 @@
 ; Every component in loom/ui, rendered from ONE source of truth: each demo is a
 ; defn carrying `^:catalog` metadata (group, title, doc). The body returns the
 ; live example; the metadata is the catalog entry. The catalog tool
-; (runtime/support/tooling/catalog.ec) reads THIS FILE to build itself — so a demo and its
+; (packages/dev/src/tooling/catalog.ec) reads THIS FILE to build itself — so a demo and its
 ; documentation can never drift, because they are the same form.
 ;
 ; Built entirely from loom/ui + loom/box + loom/token — the vocabulary

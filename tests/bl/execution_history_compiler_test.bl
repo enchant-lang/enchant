@@ -4,7 +4,7 @@
 
 (defn- install-walker [source namespace]
  (let [wanted #{"finite-concat" "executable-clause-children" "executable-pair-children" "executable-children"}
-       forms (Enum/filter (BeamLisp.Reader/read_string source "runtime/bootstrap/anf.ec")
+       forms (Enum/filter (BeamLisp.Reader/read_string source "packages/compiler/src/anf.ec")
                 #(and (contains? #{"defn" "defn-"} (BeamLisp.AOT/stage-head %))
                       (contains? wanted (BeamLisp.AOT/stage-symbol
                                           (second (BeamLisp.AOT/stage-items % :list))))))]

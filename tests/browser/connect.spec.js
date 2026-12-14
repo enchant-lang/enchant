@@ -1,7 +1,7 @@
 // connect.spec.js — the socket lifecycle defaults, proven in a real browser.
 //
 // client.spec.js proves the DIFFER (ops → DOM). This proves the other half of
-// runtime/support/live/client.js: connect() itself — the heartbeat that holds a quiet
+// packages/ui/src/live/client.js: connect() itself — the heartbeat that holds a quiet
 // page under the server's 120s idle timeout (web/upgrade), and the
 // auto-reconnect that brings a culled socket back. No server is started: a
 // FakeWebSocket stands in, so what is asserted is the client's behaviour given
@@ -15,7 +15,7 @@ const path = require("path");
 
 const clientJs = fs.readFileSync(
   process.env.LIVE_CLIENT_SOURCE ||
-    path.join(__dirname, "../../runtime/support/live/client.js"),
+    path.join(__dirname, "../../packages/ui/src/live/client.js"),
   "utf8"
 );
 

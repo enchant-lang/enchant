@@ -81,9 +81,9 @@ gives, because both of them are silent and both look plausible.
 
 ```
 packages/compute/native/code_embed/          the Rust NIF: a static code embedding model, resident off the BEAM heap
-runtime/support/code/embed.ec      availability, the delayed model handle, text → DVec
-runtime/support/code/semantic.ec   indexing (one embedding per function, through the project's store), search, restricted search
-runtime/library/bl/search.ec       the `bl search` command: corpus → index → question → hits
+packages/compute/src/code/embed.ec      availability, the delayed model handle, text → DVec
+packages/compute/src/code/semantic.ec   indexing (one embedding per function, through the project's store), search, restricted search
+packages/dev/src/bl/search.ec       the `bl search` command: corpus → index → question → hits
 lib/beam_lisp/model.ex      where a downloaded model lives on this machine
 lib/mix/tasks/bl.embed.fetch.ex          the pinned fetch (sha256-verified)
 docs/code-semantic-search.md            why this model, why a NIF, and what was rejected

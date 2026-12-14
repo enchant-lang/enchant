@@ -79,9 +79,9 @@ the optional `nix.native` codec for editing Nix source.
 | Test and verify changes | `dev.test`, `dev.verify` |
 | Inspect a live project and debug | `dev.realm`, `dev.repl` |
 | Build packages and run tasks | `dev.build` |
-| Integrate CLI, MCP or agent tools | `dev.cli`, `dev.mcp`, `dev.agent` |
+| Integrate CLI, MCP or agent tools | `dev.cli`, `dev.mcp`, `dev.repair` |
 | Manage processes, memory or compilation | `ec.system`, `compiler` |
-| Use accelerators, SIMD or [ONNX inference](runtime/extensions/ports/README.md) | `compute`, `compute.model.onnx` |
+| Use accelerators, SIMD or [ONNX inference](docs/architecture/native-workers.md) | `compute`, `compute.model.onnx` |
 
 Use `ec ask modules` to see package roots. Browse one level with
 `ec ask modules dev`, expand public descendants with

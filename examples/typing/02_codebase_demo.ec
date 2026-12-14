@@ -51,15 +51,15 @@
               (pr-str (codebase/find-returning-only db #{"string"}))))
 
 ; ── act 2: the checker, indexed as a codebase ─────────────────────────
-; runtime/library/typed.ec (~700 lines, the thing running right now) as facts:
+; packages/compiler/src/typed.ec (~700 lines, the thing running right now) as facts:
 ; impact analysis over ITS call graph.
 
 (def conn2 (codebase/connect-codebase))
 (codebase/transact-source! conn2 sigs "typed"
-  (second (File/read "runtime/library/typed.ec")))
+  (second (File/read "packages/compiler/src/typed.ec")))
 (def db2 (datom/db conn2))
 
-(println "── act 2: runtime/library/typed.ec as a database ──")
+(println "── act 2: packages/compiler/src/typed.ec as a database ──")
 (println (str "fns indexed: "
               (count (datom/q (quote [:find ?name :where [?d :fn/name ?name]])
                               db2))))

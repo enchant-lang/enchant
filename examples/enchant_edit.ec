@@ -19,8 +19,8 @@
   (:require [clojure.string]
             [ui.render.session :as live]
             [ui.render.portable :as portable]
-            [enchant.editor :as ed]
-            [enchant.editor.view :as view]))
+            [workbench.editor :as ed]
+            [workbench.editor.view :as view]))
 
 (def sample-path "examples/enchant_edit/pricing.ec")
 
@@ -56,7 +56,7 @@
              (not (:repl-socket opts)) (not (ec.sys/env "ENCHANT_EDIT_CLASSIC"))
              (not (ec.sys/env "ENCHANT_EDIT_LIBRARY"))
              (not (clojure.string/ends-with? path ".org")) (ec.io.files/exists? path))
-      (do (require 'enchant.editor.web) (enchant.editor.web/file! path (:port opts)))
+      (do (require 'workbench.editor.web) (workbench.editor.web/file! path (:port opts)))
       (do (reset! STATE (open-state path))
           (portable/run! (app-spec) (cond-> opts allow (assoc :allow-logins (clojure.string/split allow #","))))))))
 

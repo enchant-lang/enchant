@@ -5,7 +5,7 @@
 (BeamLisp.Env/with_ns prototype
  (fn [] (BeamLisp/eval
           (String/replace (BeamLisp.Loader/read_source
-                            (Path/join source-root "runtime/library/bl/android.ec.org"))
+                            (Path/join source-root "tests/fixtures/host/bl/android.ec.org"))
             "(ns bl.android" "(ns qualification.android-pipeline"))))
 (defn invoke [name args]
  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch_exact! prototype name) (to-list args)))

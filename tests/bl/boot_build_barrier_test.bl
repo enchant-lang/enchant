@@ -4,7 +4,7 @@
 ; reached the barrier through the Elixir build shell's var table and
 ; `BeamLisp.Tiers`. Here the barrier's own namespaces are called DIRECTLY:
 ; `packages/dev/bootstrap/build.ec`'s `partition-plan` / `continue-after-toolchain?`,
-; `packages/dev/bootstrap/source-graph.ec`'s `header`, and `packages/dev/bootstrap/seed.ec`'s floor
+; `packages/compiler/src/source_graph.ec`'s `header`, and `packages/dev/bootstrap/seed.ec`'s floor
 ; closure — no build task in the path.
 ;
 ; The barrier: codegen (`runtime/bootstrap/`) and the build driver (`packages/dev/bootstrap/`) build
@@ -138,11 +138,11 @@
    (is (not (BeamLisp.Tiers/boot_source? "packages/dev/bootstrap/build.ec")))
    (is (BeamLisp.Tiers/build_source? "packages/dev/bootstrap/build.ec"))
    (is (not (BeamLisp.Tiers/build_source? "runtime/bootstrap/core.ec")))
-   (is (not (BeamLisp.Tiers/boot_source? "runtime/library/errors.ec")))
-   (is (not (BeamLisp.Tiers/build_source? "runtime/library/errors.ec")))
-   (is (BeamLisp.Tiers/toolchain_source? "runtime/bootstrap/compiler.ec"))
-   (is (BeamLisp.Tiers/toolchain_source? "packages/dev/bootstrap/build-plan.ec"))
-   (is (not (BeamLisp.Tiers/toolchain_source? "runtime/library/errors.ec")))
+   (is (not (BeamLisp.Tiers/boot_source? "packages/ec/src/errors.ec")))
+   (is (not (BeamLisp.Tiers/build_source? "packages/ec/src/errors.ec")))
+   (is (BeamLisp.Tiers/toolchain_source? "packages/compiler/src/compiler.ec"))
+   (is (BeamLisp.Tiers/toolchain_source? "packages/compiler/src/build_plan.ec"))
+   (is (not (BeamLisp.Tiers/toolchain_source? "packages/ec/src/errors.ec")))
    (finally (File/cd! before)))))
 
 (deftest the-tiers-are-disjoint-and-the-gates-own-namespaces-are-tier-keyed

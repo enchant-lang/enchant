@@ -8,7 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
-spec = importlib.util.spec_from_file_location('text_worker', 'runtime/support/scene/text_worker.py')
+spec = importlib.util.spec_from_file_location('text_worker', 'packages/ui/src/scene/text_worker.py')
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 FONT = Path('examples/scene-renderer/assets/fonts')

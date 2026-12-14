@@ -1,7 +1,7 @@
 (ns ec.system.sim-dst-test
-  (:require [dev.simulation :as sim]))
+  (:require [ec.system.concurrent.simulation :as sim]))
 
-;; Test Deterministic Simulation Testing (dev.simulation) on a 3-actor replicated counter
+;; Test Deterministic Simulation Testing (ec.system.concurrent.simulation) on a 3-actor replicated counter
 ;; across live v1 -> v2 generation swaps, verifying 100 clean seeds + bit-exact bug replay.
 
 (defn make-handler [inject-bug?]

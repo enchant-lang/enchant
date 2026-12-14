@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeFieldReplacement} from '../../runtime/support/live/edit/geometry.mjs';
+import {nativeFieldReplacement} from '../../apps/workbench/src/live/edit/geometry.mjs';
 
 test('editing a visible Unicode title retains native metadata and absolute positions',()=>{
   const before='TODO [#A] 🌱 é title :work:';

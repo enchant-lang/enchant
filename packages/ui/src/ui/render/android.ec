@@ -30,8 +30,8 @@
   (tuple :noreply socket))
 
 (defn attach! [session]
-  (require 'ec.system.android.host)
-  (let [result (ec.system.android.host/start-root! 'ui.render.android {:id (:id session)})]
+  (require 'ui.platform.android.host)
+  (let [result (ui.platform.android.host/start-root! 'ui.render.android {:id (:id session)})]
     (when (not= result :ok) (throw (str "Android surface did not mount: " result)))
     session))
 

@@ -27,7 +27,7 @@
 ; it is parsed as DATA — the same reader every source goes through, guarded per
 ; line, so a torn last line (a crash mid-append) is dropped rather than fatal.
 ; The one thing the reader does NOT carry is a writer: `pr-str` is a VALUE
-; printer (it emits `runtime/library/errors.ec` for a string), so a log written with it
+; printer (it emits `packages/ec/src/errors.ec` for a string), so a log written with it
 ; would not read back. `quote-string` here is the little serializer the fact
 ; shapes need, and `research/selfbuild/w2_probe*.bl` is where the round-trip was
 ; checked before this module was written.

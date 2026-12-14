@@ -1,6 +1,6 @@
 ; ed/forms.bl — a LENIENT reader of beam-lisp source for structural editing.
 ;
-; The BEAM reader (runtime/bootstrap/reader.ec) is authoritative for MEANING and stops
+; The BEAM reader (packages/compiler/src/reader.ec) is authoritative for MEANING and stops
 ; at the first error. An editor reads code that is half-typed most of the
 ; time, so this reader is about SHAPE: it never fails. It returns a forest of
 ; nodes, each with its kind and its exact source span, and recovers from any

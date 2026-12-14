@@ -104,7 +104,7 @@
 ;; ── pointwise rewrites are optics: clip every span at once ──────────
 ;;
 ;; For the value-in-hand case — take a schedule and clip EVERY interval to
-;; work hours — runtime/library/optics.ec does the thing update-in cannot spell
+;; work hours — packages/ec/src/optics.ec does the thing update-in cannot spell
 ;; (examples/optics.ec): rewrite every slot in one traversal. `over` a
 ;; traversal applies the clip across the whole collection at once.
 

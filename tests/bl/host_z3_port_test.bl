@@ -22,7 +22,7 @@
 ;     pin. Real verdicts are checked against the pinned z3 binary as well.
 ;
 ; Every port here is opened BY THIS TEST and closed by it; the pool
-; (`runtime/library/z3pool.ec`) is never started, so no user solver process is touched.
+; (`packages/logic/src/z3pool.ec`) is never started, so no user solver process is touched.
 ;
 ; Run: bin/bl test tests/bl/host_z3_port_test.bl
 

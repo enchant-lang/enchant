@@ -1,8 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import * as R from "../../runtime/support/js/rt.mjs";
-import * as Z from "../../runtime/support/js/lazy.mjs";
-import {LEAVES as L} from "../../runtime/support/js/leaves.mjs";
+import * as R from "../../packages/compiler/src/js/rt.mjs";
+import * as Z from "../../packages/compiler/src/js/lazy.mjs";
+import {LEAVES as L} from "../../packages/compiler/src/js/leaves.mjs";
 
 const kw = R.kw, T = (...xs) => new R.Tup(xs), list = R.list,
   check = L["Elixir.BeamLisp.CompilerData/check_first_order!/2"],

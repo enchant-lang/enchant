@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize TestRT's embedded test library with runtime/library/test.ec."""
+"""Synchronize TestRT's embedded test library with packages/dev/src/test.ec."""
 import argparse
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ def synchronize(root, check=False):
         raise ValueError('TestRT must contain exactly one embedded-library region')
     before, rest = source.split(START)
     _, after = rest.split(END)
-    library = (root / 'runtime/library/test.ec').read_text()
+    library = (root / 'packages/dev/src/test.ec').read_text()
     updated = before + START + json.dumps(library, ensure_ascii=False) + END + after
     if source == updated:
         return True

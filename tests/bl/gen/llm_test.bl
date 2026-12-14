@@ -2,11 +2,11 @@
 ; Run: bl test tests/bl/gen/llm_test.bl
 ;
 ; Offline: `content-of` is the whole contract between a provider's JSON and
-; every caller (harness.model, gen.code, the djinn-bl arena). The live call is
+; every caller (gen.harness.model, gen.code, the djinn-bl arena). The live call is
 ; one httpc request around it.
 
 (ns gen.llm-test
-  (:require [gen.llm :as llm] [bl.json :as json]))
+  (:require [gen.chat :as llm] [bl.json :as json]))
 
 (defn- body [choice usage]
   (json/encode {"choices" [choice] "usage" usage}))
@@ -23,7 +23,7 @@
     (is (= {"completion_tokens" 2000} (:truncated (:error r))))))
 
 (deftest a-long-reply-cut-off-mid-sentence-keeps-what-it-said
-  ;; the caller still gets the text; a harness cell cut mid-way is repaired by harness.doc
+  ;; the caller still gets the text; a harness cell cut mid-way is repaired by gen.harness.document
   (is (= {:ok "Let me check"}
          (llm/content-of (body {"message" {"content" "Let me check"} "finish_reason" "length"} {})))))
 

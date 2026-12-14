@@ -20,7 +20,7 @@
 ;     what lets a dashboard survive the thing it reports on. (FUP-101)
 ;
 ; docs/the-process-pattern-language.md is the tier's document;
-; runtime/library/proc/flow.ec is the demand protocol underneath.
+; packages/ec/src/proc/flow.ec is the demand protocol underneath.
 
 (ns tooling.pipeline
   (:require [proc :as proc]

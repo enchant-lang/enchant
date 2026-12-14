@@ -26,7 +26,7 @@
 ;
 ;   (data-reader! "time" (quote datom.time/read-iso8601))
 ;
-; That registration lives in runtime/bootstrap/data-readers.ec and is seeded at boot, the
+; That registration lives in packages/compiler/src/data-readers.ec and is seeded at boot, the
 ; same central registry that owns #d — the tag→reader-fn mapping is beam-lisp
 ; source, not a hardcoded Elixir default. #d is followed by a COLLECTION
 ; (#d[…]); #time is followed by a STRING (#time"…"). The reader accepts a

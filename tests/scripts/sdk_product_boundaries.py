@@ -39,8 +39,8 @@ with tempfile.TemporaryDirectory(prefix="sdk-input-boundaries-") as tmp:
         return json.loads(subprocess.check_output(["nix-instantiate", "--read-write-mode", "--eval", "--strict", "--json",
             "--expr", expression, "--option", "experimental-features", "nix-command flakes"], text=True))
     baseline = evaluate()
-    for relative, compiler_changes in [("runtime/library/errors.ec", False),
-                                        ("runtime/extensions/bl_json/src/lib.rs", False),
+    for relative, compiler_changes in [("packages/ec/src/errors.ec", False),
+                                        ("packages/ec/native/bl_json/src/lib.rs", False),
                                         ("priv/host/record.bl", True)]:
         path = root / relative
         original = path.read_bytes()

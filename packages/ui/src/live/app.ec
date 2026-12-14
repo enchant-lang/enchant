@@ -1,0 +1,926 @@
+; live/app.bl — a live application is a VALUE.
+;
+; ── What this is ──────────────────────────────────────────────────────
+;
+; `live.socket`/`deflive` give one live PAGE: a socket per viewer, mount →
+; commit → diff → patch, events as data (:assign local · :intent write ·
+; :navigate). Beautiful, but it stops one level too low for a real app:
+;
+;   • it has no ROUTE TABLE — a view switches on a local; ten screens can't
+;     live in one socket, and "/e/:lib/:id" is not parsed to params;
+;   • its reads are UNGUARDED — the view reads a raw conn, so multi-tenant
+;     safety is left to author discipline;
+;   • the web FRAME (ws boundary + SSR + request stylesheet collection) is copy-pasted
+;     into every app (see packages/dev/src/tooling/catalog.ec — ~120 lines of plumbing).
+;
+; `live.app` lifts those three into ONE value. An app is:
+;
+;   {:home    "/app"                       ; where "/" and a bare mount land
+;    :routes  [["/app"        home]        ; path pattern → screen fn
+;              ["/lib/:lib"    library]     ; a ':seg' binds a param
+;              ["/e/:lib/:id"  entity]]
+;    :principal (fn [conn]  -> me)          ; who is this request (cookie/hdr)
+;    :worlds  (fn [me params] -> {:control db :library db-or-nil …})
+;                                           ; the NAMED, ALREADY-GUARDED worlds
+;                                           ; this principal may read for this
+;                                           ; route — nil ⇒ not permitted/absent
+;    :projections (fn [me] -> {:totals reader …}) ; optional principal-owned grants
+;    :observe (fn [me] -> [conn …])         ; conns to LISTEN to for liveness
+;    :session-for (fn [me request] -> conn) ; optional app-owned private world
+;    :intents {:ingest/confirm confirm-fn}  ; the only writes; op → performer
+;    :theme   (fn [] …)                     ; install a palette per socket (opt)
+;    :assets  (fn [conn path] -> conn|nil)  ; static asset handler (fonts…) (opt)
+;    :around  (fn [handler conn] -> conn)  ; optional app-owned request context
+;    :shell   (fn [title body style] -> html) ; the page document (opt)
+;    :tap     (data.tap/open)               ; dev: every mount/commit publishes
+;                                           ; a frame {ops tree ms basis event}
+;    :clock   (connector.clock/system)    ; optional owned temporal clock
+;    :deadline (fn [ctx] -> absolute-ms-or-nil) ; pure next visible transition
+;    :listen  {:payload :basis}             ; optional message shape; no attr filters
+;    } ; legacy :warm/:warm-me keys are accepted but no longer needed
+;
+; A SCREEN is then the whole point: a pure function of a context map
+;
+;   (defscreen entity [{:keys [me params db]}]
+;     (let [lib (db :library)]              ; ← already guarded for `me`
+;       (page (usage-history (pull lib (:id params))))))
+;
+; The four hard things — routing, guarded multi-tenancy, liveness, the web
+; frame — are the FRAME's job, provided once, so a screen cannot get them
+; wrong. A cross-tenant read is not "prevented"; it is UNREPRESENTABLE,
+; because :worlds never hands a screen a world its principal may not see.
+;
+;   (live.app/serve knowledger {:port 4040})   ; ← the whole app, one call.
+;
+; This composes live.socket + auth/guard + web verbatim; it invents no new
+; rendering, diffing, or transport. It only supplies the frame.
+
+(ns live.app
+  (:require [live.socket :as sock] [live.inspector :as inspector]
+            [live.measure :as measure]
+            [live.temporal :as temporal] [ec.core.time.clock :as clock]
+            [data.projection :as managed]
+            [live.hiccup :as h]
+            [live.diff :as diff]
+            [live.dual-view :as dual]
+            [live.wire-patch :as wire]
+            [ui.style.tokens :as t]
+            [datom]
+            [datom.db]
+            [datom.store]
+            [datom.attr-basis]
+            [datom.attr-marks]
+            [web]
+            ;; bare AND aliased: the aliased form is demand-driven, and `defserver`
+            ;; below needs proc.reg's `registry` clause registered at load time
+            [proc.reg]
+            [proc.reg :as reg]
+            [proc.server]
+            [proc.instance :as instance]
+            [proc.framework :as framework]
+            [reload.generation :as generation]
+            [interop]))
+
+;; ════════════════════════════════════════════════════════════════════
+;; 1. ROUTE MATCHING — a path pattern with ':seg' params
+;; ════════════════════════════════════════════════════════════════════
+
+(defn- segs
+  "Path → non-empty segments. \"/e/moroccan-law/DOC:1240\" → [\"e\" \"moroccan-law\" \"DOC:1240\"]."
+  [path]
+  (into [] (filter (fn [s] (not= "" s)) (String/split path "/"))))
+
+(defn- parse-qs
+  "\"basis=813&view=source\" → {:basis \"813\" :view \"source\"}. Empty → {}."
+  [qs]
+  (if (or (nil? qs) (= "" qs)) {}
+    (reduce (fn [acc pair]
+              (let [kv (String/split pair "=")]
+                (if (>= (count kv) 2)
+                  (assoc acc (keyword (first kv)) (web/url-decode (second kv)))
+                  acc)))
+            {} (String/split qs "&"))))
+
+(defn split-target
+  "Split a nav target into [path query-params]. \"/lib/x?basis=8\" →
+   [\"/lib/x\" {:basis \"8\"}]. A fragment belongs to the browser, never
+   to route/query facts. Remove it before decoding so encoded # data survives."
+  [target]
+  (let [fragment (index-of target "#")
+        request-target (if (and fragment (>= fragment 0)) (subs target 0 fragment) target)
+        ix (index-of request-target "?")]
+    (if (and ix (>= ix 0))
+      [(subs request-target 0 ix) (parse-qs (subs request-target (+ ix 1) (count request-target)))]
+      [request-target {}])))
+
+(defn match-route
+  "Match `path` against `routes` (a vector of [pattern screen] pairs) in
+   order. Returns [screen params-map] for the first match, or nil. A pattern
+   segment beginning ':' binds that segment as a param keyword; every other
+   segment must match literally, and the segment counts must be equal."
+  [routes path]
+  (let [ps (segs path)]
+    (loop [rs (seq routes)]
+      (if (empty? rs)
+        nil
+        (let [pair (first rs)
+              pat (first pair)
+              screen (second pair)
+              pss (segs pat)]
+          (if (not= (count pss) (count ps))
+            (recur (rest rs))
+            (let [params (loop [a pss b ps acc {}]
+                           (cond
+                             (empty? a) acc
+                             (String/starts_with? (first a) ":")
+                               (recur (rest a) (rest b)
+                                      (assoc acc (keyword (subs (first a) 1 (count (first a))))
+                                             (first b)))
+                             (= (first a) (first b))
+                               (recur (rest a) (rest b) acc)
+                             :else :no-match))]
+              (if (= params :no-match)
+                (recur (rest rs))
+                [screen params]))))))))
+
+;; ════════════════════════════════════════════════════════════════════
+;; 2. THE DISPATCH VIEW — one view, every screen (routing + guarded worlds)
+;; ════════════════════════════════════════════════════════════════════
+;;
+;; The socket's :view is this dispatcher. It reads the current route + the
+;; resolved principal from locals, matches a screen, resolves that route's
+;; NAMED WORLDS through the app's :worlds resolver (already guarded per
+;; principal — an absent/forbidden world is nil), and calls the screen with a
+;; context map. The screen reads `(db :library)` and cannot reach any world
+;; the resolver did not hand it — structural multi-tenancy.
+
+(defn- not-found [route]
+  [:div {:class (t/sx {:padding "48px" :font-family (t/tok :font :sans)
+                       :color (t/color :muted)})}
+   [:h1 {:class (t/sx {:color (t/color :text)})} "Not here"]
+   [:p (str "No screen for " route ".")]])
+
+(defn- route-boundary [target body]
+  ;; Different pages are different component lifetimes. A keyed child prevents
+  ;; positional reconciliation from mixing a previous page into the new route.
+  ;; Query parameters are state WITHIN a page (filter, sort, selected inspector),
+  ;; not a new lifetime. Preserve its DOM and send only the changed descendants.
+  ;; The full target remains observable so a browser can await an applied route.
+  [:div [:div {:key (str "route:" (first (split-target target)))
+               :data-live-route target} body]])
+
+(defn- projection-readers [app me]
+  ;; The resolver grants reader capabilities for this authenticated principal.
+  ;; Controllers remain in the application owner; no handle enters locals.
+  (let [readers (if-let [resolve (:projections app)] (resolve me) {})]
+    (when-not (and (map? readers) (<= (count readers) 32) (every? keyword? (keys readers)))
+      (throw (ex-info "Live projections require at most 32 named readers" {:kind :invalid-live-projections})))
+    (into {} (map (fn [[k handle]] [k (managed/reader handle)]) readers))))
+
+(defn- projection-values [readers]
+  (into {} (map (fn [[k handle]]
+    [k (try (managed/read handle) (catch _ {:status :unavailable :reason :projection-owner-unavailable}))]) readers)))
+
+(defn- demand-projections! [readers active?]
+  (doseq [[_ handle] readers]
+    (try (if active? (managed/subscribe! handle) (managed/unsubscribe! handle)) (catch _ nil))))
+
+(defn dispatch
+  "The universal view: (shared session locals) → hiccup, for ANY app. The app
+   value, the resolved principal, and the current route travel in `locals`
+   (set at mount and updated by :navigate). Everything else — matching,
+   world resolution, the screen call — happens here, once."
+  [_shared session locals]
+  (let [app (get locals :app)
+        me (get locals :me)
+        ;; install the theme for THIS render. dispatch is the view fn for both
+        ;; the SSR first paint AND every live re-projection in the socket
+        ;; process; install-theme! is process-local, so without this the socket
+        ;; re-renders with loom's DARK defaults — the class names then diverge
+        ;; from the warmed LIGHT sheet and nothing paints (mark goes purple,
+        ;; buttons go browser-default). Installing per render keeps every paint
+        ;; on-brand and the class names stable against the warmed sheet.
+        ;; the theme fn may be 0-ary (one palette for all) or 1-ary (it reads
+        ;; `locals` — :route, :me — to pick a per-route/per-role theme, e.g. a
+        ;; dark floor kiosk vs a light office). Invocable-1 wins when present.
+        _theme (when-let [th (get app :theme)]
+                 (if (BeamLisp.Ns.Rt/invocable? th 1) (th locals) (th)))
+        ;; the route may arrive as a keyword (normalize-event keywordizes a
+        ;; :navigate target) or a string; `name` coerces both to a path string.
+        raw-route (or (get locals :route) (get app :home "/"))
+        target (if (keyword? raw-route) (name raw-route) (str raw-route))
+        [path qparams] (split-target target)
+        path (if (or (= path "/") (= path "")) (get app :home "/") path)
+        m (match-route (get app :routes) path)]
+    (if (nil? m)
+      (route-boundary target (not-found path))
+      (let [screen (first m)
+            params (merge (second m) qparams)
+            worlds (measure/phase :worlds ((get app :worlds) me params))
+            ctx {:me me
+                 :params params
+                 :route path
+                 :query qparams
+                 :locals locals
+                 :session session
+                 ;; the guarded world accessor: `(db :library)` → a db VALUE
+                 ;; (or nil when the principal may not see it). The resolver
+                 ;; already applied RLS/as-of; the screen just reads.
+                 :db (fn [k] (get worlds k))
+                 :worlds worlds
+                 :projections (if (contains? locals :live/projections) (:live/projections locals)
+                                (projection-values (projection-readers app me)))}]
+        (route-boundary target (measure/phase :screen (screen ctx)))))))
+
+;; ════════════════════════════════════════════════════════════════════
+;; 3. THE SOCKET — a generic defserver (view + intents + worlds from ctx)
+;; ════════════════════════════════════════════════════════════════════
+;;
+;; `deflive` bakes :view and :intents into the macro literal, so it can serve
+;; exactly ONE page shape. An app needs the socket to carry a DIFFERENT view
+;; (the dispatcher) and a DIFFERENT intent registry per app — both must come
+;; from ctx. So this is a hand-written defserver over the SAME live.socket
+;; functions deflive wraps (mount / on-commit / handle-event): no new loop,
+;; just ctx-driven instead of macro-driven.
+;;
+;; Liveness: at init we listen to every conn the app says this principal
+;; should observe (:observe me). A commit on ANY of them re-projects this
+;; viewer — the ambient liveness that makes "the shelf grows as the agent
+;; ingests, no reload" the DEFAULT, wired by no screen.
+
+(defn- contextual-view
+  "Keep authenticated identity and app capabilities OUTSIDE editable locals.
+   Only the renderer receives this ambient context; neither :assign nor an
+   intent's :live/local expression can replace or read the captured app map."
+  [ctx]
+  (let [render (get ctx :view)
+        initial (get ctx :locals {})
+        ambient (cond-> (select-keys initial [:app :me])
+                  (contains? ctx :me) (assoc :me (get ctx :me)))]
+    (fn [shared session locals]
+      (render shared session (assoc (merge locals ambient) :live/projections
+                                   (projection-values (:projection-readers ctx)))))))
+
+;; ════════════════════════════════════════════════════════════════════
+;; 4. THE WEB FRAME — SSR first paint · ws boundary · request stylesheet collection
+;; ════════════════════════════════════════════════════════════════════
+
+(defn- default-shell
+  "The page document: the requested route's stylesheet in <head>, the SSR body in a
+   #live-root, and the client that connects the socket. An app may override
+   this via :shell to add fonts/meta/title chrome."
+  [title body-html style-html]
+  (str "<!doctype html><html lang=\"en\"><head>"
+       "<meta charset=\"utf-8\">"
+       "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+       "<title>" title "</title>"
+       style-html
+       "</head><body>"
+       "<div id=\"live-root\">" body-html "</div>"
+       "<script src=\"/client.js\"></script>"
+       "<script>Live.connect({url:(location.protocol==='https:'?'wss://':'ws://')"
+       "+location.host+'/ws'+location.pathname+location.search,"
+       "root:document.getElementById('live-root')})</script>"
+       "</body></html>"))
+
+;; ── SSR → WebSocket single-render handoff ───────────────────────────
+;;
+;; Hard page loads used to render every screen twice: once for HTTP SSR and
+;; again ~30 ms later when the browser opened `/ws/...`. Recording a short-lived,
+;; single-use handoff of the SSR tree + deduced Datom read footprint lets the
+;; connecting WebSocket adopt the SSR DOM in place (`[:hydrate]`) whenever none
+;; of the screen's read attributes moved in between — cutting initial load work
+;; in half with zero app code changes.
+
+(def ^:private SSR-HANDOFF-TABLE :live_ssr_handoff)
+(def ^:private SSR-HANDOFF-MAX 256)
+(def ^:private SSR-HANDOFF-TTL-MS 30000)
+
+(defn- ssr-t2 [a b] (ec.core.collections.tuple/from-list (to-list [a b])))
+
+(defn- ssr-table []
+  (when (= :undefined (ets/info SSR-HANDOFF-TABLE))
+    (try
+      (ets/new SSR-HANDOFF-TABLE (to-list [:set :public :named_table
+                                           (ssr-t2 :read_concurrency true)
+                                           (ssr-t2 :write_concurrency true)]))
+      (catch _ :ok)))
+  SSR-HANDOFF-TABLE)
+
+(defn- mint-ssr-id []
+  (String/downcase (Base/encode16 (ec.core.functions/apply :crypto :strong_rand_bytes (list 16)))))
+
+(defn- put-ssr-handoff! [entry]
+  (let [tbl (ssr-table)
+        id (mint-ssr-id)]
+    (when (>= (ets/info tbl :size) SSR-HANDOFF-MAX)
+      (ets/delete_all_objects tbl))
+    (ets/insert tbl (ssr-t2 id (assoc entry :expires (+ (ec.core.time/monotonic-time :millisecond) SSR-HANDOFF-TTL-MS))))
+    id))
+
+(defn- take-ssr-handoff! [id]
+  (when (and (string? id) (pos? (count id)))
+    (let [tbl (ssr-table)
+          taken (ets/take tbl id)]
+      (when (not (empty? taken))
+        (let [entry (ec.core.collections.tuple/element-at-1 2 (first (to-list taken)))]
+          (when (<= (ec.core.time/monotonic-time :millisecond) (:expires entry))
+            entry))))))
+
+(defn- normalize-ssr-route [app target]
+  (let [[path query] (split-target (str (or target "/")))
+        r0 (if (or (= path "/") (= path "")) (get app :home "/") path)]
+    (if (empty? query)
+      r0
+      (let [qs (let [i (index-of (str target) "?")]
+                 (if (some? i) (subs (str target) (+ i 1) (count (str target))) ""))]
+        (if (= "" qs) r0 (str r0 "?" qs))))))
+
+(defn- observed-conns-for [app me shared session]
+  (let [obs (or (when-let [f (get app :observe)] (f me)) [])
+        base (into (if (some? shared) [shared] []) obs)]
+    (vec (distinct (if (and (some? session) (not= session shared))
+                     (conj base session)
+                     base)))))
+
+(defn- handoff-fresh?
+  "True iff `handoff` belongs to `(me, route)` and none of the observed stores'
+   deduced read attributes have moved since SSR."
+  [handoff me route conns has-deadline?]
+  (and (some? handoff)
+       (= me (:me handoff))
+       (= route (:route handoff))
+       (let [reads (:reads handoff)
+             bases (:bases handoff)
+             any-reads? (boolean (seq reads))]
+         (every?
+           (fn [c]
+             (let [s (:store c)]
+               (if (nil? s)
+                 true
+                 (let [sid (datom.store/identity-of s)
+                       bt0 (get bases sid)]
+                   (if (nil? bt0)
+                     false
+                     (let [bt1 (try (datom.db/basis-t (datom/db c)) (catch _ -1))]
+                       (cond
+                         (= bt1 bt0) true
+                         (or has-deadline? (not any-reads?)) false
+                         :else
+                           (let [r (get reads sid)]
+                             (cond
+                               (= r :all) false
+                               (set? r)
+                                 (every? (fn [a]
+                                           (<= (datom.attr-basis/basis-t-for s a bt1) bt0))
+                                         r)
+                               :else true)))))))))
+           conns))))
+
+(defn- render-body
+  "SSR one route to a body HTML string for `me`. HTML realization collects
+   all reachable class and animation rules for render-page in this process."
+  ([app me target] (render-body app me target nil))
+  ([app me target session]
+  (let [locals {:app app :me me :route target}]
+    ;; Dispatch installs the per-route theme exactly once before the screen.
+    (let [tree (dispatch nil (when session (datom/db session)) locals)]
+      (cond
+        (dual/dual-view-result? tree)
+        (measure/phase :html (dual/render-ssr (:live/dual-view tree) (:items tree)))
+        (wire/wire-view-result? tree)
+        (measure/phase :html (wire/render-wire-mount-html (:live/wire-view tree) (:items tree) (:id-kw tree)))
+        :else
+        (measure/phase :html (h/hiccup->html tree)))))))
+
+(defn- render-page
+  "Render one requested route and its CSS in the same process. Lazy children
+   register styles during HTML realization; no sample route list is needed.
+   Records a single-use SSR handoff so the connecting WebSocket can hydrate
+   without re-rendering when no read attribute moved."
+  ([app me target] (render-page app me target nil))
+  ([app me target session]
+  (t/reset-sheet!)
+  (let [shared (if-let [f (get app :shared-for)] (f me) (get app :shared-conn))
+        conns (observed-conns-for app me shared session)
+        bases (sock/capture-bases conns)
+        locals {:app app :me me :route target}
+        tracked (datom.attr-marks/with-tracking
+                  (fn [] (dispatch nil (when session (datom/db session)) locals)))
+        raw-val (:value tracked)
+        dual? (dual/dual-view-result? raw-val)
+        wire? (wire/wire-view-result? raw-val)
+        dual-view (when dual? (:live/dual-view raw-val))
+        wire-html (when wire? (wire/render-wire-mount-html (:live/wire-view raw-val) (:items raw-val) (:id-kw raw-val)))
+        tree (cond
+               dual? (:tree (dual/update-live dual-view nil (:items raw-val)))
+               wire? [:raw wire-html]
+               :else raw-val)
+        body (cond
+               dual? (measure/phase :html (dual/render-ssr dual-view (:items raw-val)))
+               wire? (measure/phase :html wire-html)
+               :else (measure/phase :html (h/hiccup->html tree)))
+        ;; id="live-style": the client appends the rules a later mount/patch
+        ;; reaches INTO this sheet, so they keep the cascade position the
+        ;; app's :shell gave it (an app sheet placed after it still wins).
+        ;; The <meta name="live-ssr"> tag rides right after it so custom :shells
+        ;; automatically participate in single-render hydration.
+        style-tag (measure/phase :styles (h/hiccup->html [:style {:id "live-style"} (str (t/base-css) "\n" (t/sheet-css))]))
+        ssr-id (put-ssr-handoff!
+                 {:me me
+                  :route (normalize-ssr-route app target)
+                  :tree tree
+                  :reads (:reads tracked)
+                  :bases bases
+                  :shipped (set (t/sheet-classes))
+                  :base (t/base-css)
+                  :text-layout (diff/text-layout tree)})
+        meta-tag (str "<meta name=\"live-ssr\" content=\"" ssr-id "\">")
+        css (str style-tag meta-tag)
+        shell (get app :shell default-shell)
+        html (shell (get app :title "App") body css)]
+    (if (and (string? html) (not (String/contains? html "name=\"live-ssr\"")))
+      (cond
+        (String/contains? html "</head>")
+          (String/replace html "</head>" (str meta-tag "</head>"))
+        (String/contains? html "<body")
+          (String/replace html "<body" (str meta-tag "<body"))
+        :else html)
+      html))))
+
+;; ── the ws boundary: one app-socket per connection ──────────────────
+
+(defn- keywordize [m]
+  (if (map? m)
+    (reduce (fn [acc kv] (assoc acc (keyword (str (first kv))) (second kv))) {} (seq m))
+    m))
+
+;; ── the session registry: sid → socket process ──────────────────────
+;;
+;; A reconnect must find the SAME socket process (its locals, its last-seen
+;; tree, its subscriptions) instead of mounting a fresh one. The sid naming
+;; it is minted per PAGE LOAD by the client (live/client.js) and travels in
+;; the ws URL as `live-sid`; the router strips it before the route's own
+;; query is read, so no screen ever sees it.
+;;
+;; A session outlives its transport, so its registry entry must die with the
+;; PROCESS, not with a connection: that is `reg` exactly — the pid ↔ attrs
+;; relation, retracted by the VM on :DOWN, so an expired session is simply
+;; not found and there is no sweep to write.
+
+; The registry holds only session ids, native pids and monitor/index data. Its
+; instance name stays stable across releases; live sockets retain their own
+; callbacks. The first socket must not pin its generation through this index.
+(proc.server/defserver live-sessions
+  (registry (keys :sid))
+  (init [_] (framework/adopt-runtime!) (ok {})))
+
+(def ^:private SESSIONS :live-sessions)
+
+(defn- sessions
+  "The instance registry, started on first use under its stable OTP identity.
+   Releases share an application identity; unrelated applications never share
+   session IDs. Outside managed execution the ordinary legacy name is retained.
+   `start`, not
+   `start-link`: it must outlive the request that started it — and the loser
+   of a double start reuses the winner by name."
+  []
+  (or (instance/whereis SESSIONS)
+      (try (start live-sessions nil {:name (instance/name SESSIONS)})
+           (catch e (or (instance/whereis SESSIONS) (throw e))))))
+
+(defn session-of
+  "The socket process serving `sid`, or nil (unknown, expired, or never
+   registered) in this application instance. Public: that a session SURVIVES its transport is a fact
+   about this lookup, so a test asserts it here."
+  [sid]
+  (when (some? sid)
+    (when-let [registry (sessions)]
+      (reg/whereis registry {:sid sid}))))
+
+(defn- start-session
+  "Start a socket for this transport. UNLINKED on purpose — the transport's
+   death is a detach, not the session's end (live.socket/detach). Registered
+   under `sid` when the client sent one, so its reconnect finds it."
+  [ctx sid]
+  (let [registry (when (some? sid) (sessions))
+        started (start app-socket ctx)
+        pid (if (map? started) (:pid started) started)]
+    (when (and registry (some? pid))
+      (try (reg/register registry pid {:sid sid})
+           (catch e (do (stop pid) (throw e)))))
+    pid))
+
+(defn- temporal-context [state projected-at]
+  ;; Temporal callbacks receive the SAME guarded worlds/principal contract as
+  ;; a screen. Original app capabilities remain outside editable socket locals.
+  (let [app (:temporal-app state) me (:me state)
+        locals (assoc (:locals state) :app app :me me)
+        raw (or (:route locals) (:home app) "/")
+        target (if (keyword? raw) (name raw) (str raw))
+        [path query] (split-target target)
+        path (if (contains? #{"/" ""} path) (get app :home "/") path)
+        matched (match-route (:routes app) path)
+        params (when matched (merge (second matched) query))
+        worlds (when (and me matched) ((:worlds app) me params))]
+    (when (map? worlds)
+      {:me me :params params :route path :query query :locals locals
+       :session (when (:session state) (datom/db (:session state)))
+       :shared (when (:shared state) (datom/db (:shared state)))
+       :worlds worlds :db (fn [key] (get worlds key))
+       :now projected-at})))
+(defn- rearm-temporal! [state projected-at]
+  (if-let [owned (:temporal state)]
+    (let [context (when (:attached? state) (temporal-context state projected-at))
+          deadline (when context ((:deadline (:temporal-app state)) context))]
+      (assoc state :temporal (temporal/rearm! owned deadline (boolean context) projected-at))) state))
+(defn- projection-instant [state]
+  (when (:temporal state) (clock/now (get-in state [:temporal :clock]))))
+(defn- project-with-time! [state project]
+  (let [at (projection-instant state)] (rearm-temporal! (project state) at)))
+(defn- project-temporal! [state]
+  ;; A temporal wake is an ordering barrier for its current time. Do not let a
+  ;; queued Datom report suppress the ONLY clock-driven projection.
+  (project-with-time! state (fn [current] (sock/on-commit current false))))
+
+(defserver app-socket
+  (init [ctx]
+    (let [;; This SDK actor holds application callback closures even when its
+          ;; own module is outside the sealed graph. The actor owns this native
+          ;; registration until death; generation evidence prunes dead owners.
+          ;; Reconnection must not silently replace its original callbacks.
+          _ (when (generation/current) (generation/capture!))
+          _ (when (and (not= "release" (System/get_env "BEAM_LISP_IMAGE"))
+                       (not= "0" (System/get_env "BL_DEV_PIN")))
+              (try
+                (BeamLisp.Loader/ensure_loaded "live.dev-pin")
+                (when-let [dp ((BeamLisp.Env/fetch! "live.dev-pin" "effective-config"))]
+                  (when (:source-map? dp)
+                    (Process/put :live.hiccup/source-map? true)))
+                (catch _ nil)))
+          readers (projection-readers (get-in ctx [:locals :app]) (get ctx :me (get-in ctx [:locals :me])))
+          ctx (assoc ctx :projection-readers readers)
+          _ (demand-projections! readers true)
+          observe (get ctx :observe [])
+          shared (get ctx :shared) session (get ctx :session)
+          listen (sock/listen-options (or (get ctx :listen) {}))
+          all-conns (vec (distinct (let [base (into (if (some? shared) [shared] []) observe)]
+                                     (if (and session (not= session shared)) (conj base session) base))))
+          ;; The write target is necessarily observable. `:observe` only adds
+          ;; secondary worlds; omitting the shared conn cannot strand an intent.
+          _ (doseq [c (distinct (into (if (some? shared) [shared] []) observe))]
+              (datom/listen! c listen))
+          ;; App-owned private worlds also reproject without :observe wiring.
+          _ (when (and session (not= session shared))
+              (datom/listen! session (sock/listen-options {})))
+          has-deadline? (some? (get-in ctx [:locals :app :deadline]))
+          projection-at (when has-deadline?
+                          (clock/now (get-in ctx [:locals :app :clock])))
+          mount-opts {:projection-readers readers :view (contextual-view ctx)
+                      :shared (get ctx :shared)
+                      :session (get ctx :session)
+                      :sink (get ctx :sink)
+                      :locals (dissoc (get ctx :locals {}) :app :me)
+                      :me (get ctx :me)
+                      :resume-ms (get ctx :resume-ms)
+                      :auth (get ctx :auth)
+                      :intents (get ctx :intents {})
+                      :tap (get ctx :tap)
+                      :observed-conns all-conns
+                      :listen-base listen
+                      :auto-narrow? (not has-deadline?)}
+          handoff (when (= false (get ctx :mounted? true))
+                    (take-ssr-handoff! (get ctx :ssr-id)))
+          route-key (normalize-ssr-route (get-in ctx [:locals :app]) (get-in ctx [:locals :route]))
+          st (if (handoff-fresh? handoff (get ctx :me) route-key all-conns has-deadline?)
+               (sock/hydrate mount-opts handoff)
+               (sock/mount mount-opts))]
+      (if-let [deadline (get-in ctx [:locals :app :deadline])]
+        (let [app (get-in ctx [:locals :app])
+              _ (when-not (ec.core.types/fn? deadline 1)
+                  (throw (ex-info "Live deadline is a unary pure current-context function" {:code :live-deadline})))
+              owned (temporal/open! (:clock app))]
+          (try (ok (rearm-temporal! (assoc st :temporal owned :temporal-app app) projection-at))
+            (catch error (temporal/close! owned) (throw error))))
+        (ok st))))
+
+  ;; every observed commit eventually re-projects this viewer
+  (handle-info [:datom/tx _basis _datoms] [st]
+    (noreply (project-with-time! st (fn [current] (sock/on-commit current)))))
+  (handle-info [:datom/changed _basis _attrs] [st]
+    (noreply (project-with-time! st (fn [current] (sock/on-commit current)))))
+
+  (handle-info [:data.projection/changed owner token] [st]
+    (noreply (if (and (:attached? st)
+                     (some (fn [[_ h]] (and (= owner (:owner h)) (= token (:read h)))) (:projection-readers st)))
+      (project-with-time! st (fn [current] (sock/on-commit current false))) st)))
+
+  (handle-info [:connector.clock/changed identity] [st]
+    (noreply (if (:temporal st)
+      (assoc st :temporal (temporal/clock-changed! (:temporal st) identity (:attached? st))) st)))
+  (handle-info [:live/temporal-deadline ticket] [st]
+    (noreply (if (:temporal st)
+      (assoc st :temporal (temporal/deadline! (:temporal st) ticket (:attached? st))) st)))
+  (handle-info [:live/temporal-project ticket] [st]
+    (noreply (if (and (:attached? st) (temporal/project? (:temporal st) ticket))
+      (project-temporal! st) st)))
+
+  ;; a transport died, or the grace window closed with none attached
+  (handle-info [:DOWN ref :process _pid _why] [st]
+    (let [after (sock/detach st ref)]
+      (when (and (:attached? st) (not (:attached? after)))
+        (demand-projections! (:projection-readers st) false))
+      (noreply (if (and (:temporal after) (not (:attached? after)))
+        (assoc after :temporal (temporal/pause! (:temporal after))) after))))
+  (handle-info [:live/expire] [st]
+    (if (:attached? st) (noreply st) (tuple :stop :normal st)))
+
+  ;; the client could not apply a patch (see client.js applyPatch): remount it
+  (handle-cast [:live/remount] [st] (noreply (sock/remount st)))
+  (handle-cast [:live/settle id] [st]
+    (noreply (project-with-time! st (fn [current] (sock/settle current id)))))
+
+  ;; a transport for this session reconnects
+  (handle-call [:live/attach sink me] [_from st]
+    (let [_ (when (= me (:me st)) (demand-projections! (:projection-readers st) true))
+          at (projection-instant st) r (sock/attach st sink me)]
+      (reply (first r) (if (= :ok (first r)) (rearm-temporal! (second r) at) (second r)))))
+
+  (handle-call [:live/attach sink me mounted?] [_from st]
+    (let [_ (when (= me (:me st)) (demand-projections! (:projection-readers st) true))
+          r (sock/attach st sink me mounted?)]
+      (reply (first r) (second r))))
+
+  ;; a browser event (click/input/navigate). It arrives as a CAST on the wire
+  ;; (see ws-handle-in: the reply was never used, and a call made a slow render
+  ;; fatal to the transport) and as a CALL for in-process callers and tests.
+  (handle-cast [:event ev] [st] (noreply (project-with-time! st (fn [current] (sock/handle-event current ev {} true)))))
+  (handle-cast [:event ev data] [st] (noreply (project-with-time! st (fn [current] (sock/handle-event current ev data true)))))
+  ;; The fourth field is minted by the transport, never decoded from its data.
+  (handle-cast [:event ev data arrival] [st]
+    (noreply (project-with-time! st (fn [current] (measure/with-arrival-fn arrival (fn [] (sock/handle-event current ev data true)))))))
+  (handle-call [:event ev] [_from st] (reply :ok (project-with-time! st (fn [current] (sock/handle-event current ev)))))
+  (handle-call [:event ev data] [_from st] (reply :ok (project-with-time! st (fn [current] (sock/handle-event current ev data)))))
+
+  ;; introspection for tests
+  (handle-call [:state] [_from st] (reply st st))
+  (terminate [_reason st]
+    (demand-projections! (:projection-readers st) false)
+    (temporal/close! (:temporal st))))
+
+(defn- app-socket-ctx
+  "The socket context for one transport: the app's seams plus the
+   principal — `:me` is what an attach is checked against, so it is a
+   connection fact, never taken from the session."
+  [init-state me]
+  (let [app (get init-state :app)]
+    {:view dispatch
+     :shared (get init-state :shared)
+     :session (get init-state :session)
+     :sink (ec.system.process/self)
+     :observe (get init-state :observe [])
+     :intents (get app :intents {})
+     :me me
+     :resume-ms (get app :resume-ms)
+     :auth (let [a (get init-state :auth)]
+             (if (map? a)
+               (merge a {:principal me})
+               {:fn (fn [_op _p _pr] {:verdict :allow}) :principal me}))
+     ;; dev tooling: the app's tap (data.tap) receives a frame per
+     ;; mount/commit — see live.socket/tap!. nil in production.
+     :tap (get app :tap)
+     ;; the app's declared commit filter (`{:attrs #{…}}`, optional): the
+     ;; sockets subscribe with it and skip a re-projection it makes irrelevant.
+     :listen (get app :listen {})
+     :ssr-id (get init-state :ssr-id)
+     :mounted? (get init-state :mounted? true)
+     :locals {:app app :me me :route (get init-state :route)}}))
+(defn- ws-init [init-state]
+  ;; init-state carries {:app :me :route :observe :shared :sid :resume-ms}.
+  ;; Two outcomes: an existing session for this sid ADOPTS this transport (a
+  ;; reconnect: locals, tree and subscriptions survive — it ships the delta),
+  ;; or a new session is started for it. A sid whose session belongs to
+  ;; another principal is not adopted: the connection gets its own session
+  ;; instead, so a guessed sid reads nothing.
+  (let [me (get init-state :me)
+        sid (get init-state :sid)
+        existing (session-of sid)]
+    ;; the attach call waits longer than a gen_server default: the session may
+    ;; be mid-render (a real corpus renders slowly), and a reply that arrives late
+    ;; must not kill the transport that asked. A refusal or a timeout just
+    ;; means this connection gets its own session.
+    (if (and (some? existing)
+             (= :ok (call existing [:live/attach (ec.system.process/self) me (get init-state :mounted? true)] 30000)))
+      [:ok {:srv existing}]
+      [:ok {:srv (start-session (app-socket-ctx init-state me) sid)}])))
+
+(defn- ws-handle-in [frame state]
+  ;; the wire vocabulary: ["event" term data] drives the socket; ["ping"] is
+  ;; the client heartbeat — inbound traffic whose ARRIVAL (not any reply) is
+  ;; what holds a quiet page's socket under the server's idle timeout
+  ;; (web/upgrade carries 120s). Anything else is ignored.
+  (let [decoded (interop/json-> (nth frame 1))]
+    (cond
+      (and (sequential? decoded) (= "ping" (first decoded)))
+      [:ok state]
+
+      ;; Same sender and mailbox as events: every prior event is processed,
+      ;; including coalesced local assignments, before the settlement reply.
+      (and (sequential? decoded) (= 2 (count decoded)) (= "settle" (first decoded))
+           (string? (second decoded)) (<= 1 (count (second decoded)) 96))
+      (do (cast (:srv state) [:live/settle (second decoded)]) [:ok state])
+
+      ;; a patch op did not apply on the client: ask the session for a fresh
+      ;; mount (a cast, like an event — the push comes back on handle-info)
+      (and (sequential? decoded) (= "remount" (first decoded)))
+      (do (cast (:srv state) [:live/remount])
+          [:ok state])
+
+      (and (sequential? decoded) (= "event" (first decoded)))
+      (let [term (nth decoded 1)
+            data (if (> (count decoded) 2) (nth decoded 2) {})]
+        ;; a CAST, not a call. The reply was never used — a WebSocket has no
+        ;; reply channel, and the client learns outcomes from pushes ([:denied …],
+        ;; the view's own feedback) — while a call made the EVENT's latency the
+        ;; TRANSPORT's lifetime: one slow render (measured here on a real corpus)
+        ;; blew the 5s gen_server default, the WS process exited with it, and the
+        ;; connection dropped under its own click. Order is preserved either way:
+        ;; the socket processes its mailbox in order.
+        (let [ev (sock/normalize-event term)
+              arrival (when (= :navigate (first ev)) (measure/navigation-arrival))]
+          (cast (:srv state) (if arrival [:event ev (keywordize data) arrival]
+                                      [:event ev (keywordize data)])))
+        [:ok state])
+
+      :else [:ok state])))
+
+(defn- ws-handle-info [msg state]
+  ;; Linked helper exits are bookkeeping, never Live protocol frames.
+  (if (vector? msg)
+    [:push [[:text (measure/phase :serialize (interop/->json msg))]] state]
+    [:ok state]))
+
+(def ws-handlers
+  {:init ws-init
+   :handle-in ws-handle-in
+   :handle-info ws-handle-info})
+
+;; the client JS, read from beam-lisp's priv at boot
+(def client-js (web/asset "lib/live/client.js"))
+
+;; ════════════════════════════════════════════════════════════════════
+;; 5. defscreen — name a screen (a pure fn of the context map)
+;; ════════════════════════════════════════════════════════════════════
+;;
+;; A screen is just `(ctx) → hiccup`, so `defscreen` expands to `defn`. It
+;; exists to NAME the role and mark the intent, mirroring `live.socket/defview`.
+;; The ctx map carries {:me :params :query :route :db :worlds :locals :session};
+;; destructure what the screen needs: `(defscreen entity [{:keys [me params db]}] …)`.
+
+(defmacro defscreen [name params & body]
+  `(defn ~name ~params ~@body))
+
+;; ════════════════════════════════════════════════════════════════════
+;; 6. serve — the whole app, one call
+;; ════════════════════════════════════════════════════════════════════
+
+(defn- take-sid
+  "Pull transport params (`live-sid`, `live-mounted`, `live-ssr`) out of a raw
+   query string → [sid route-query mounted? ssr-id]. None of these may leak into
+   the route's query params."
+  [qs]
+  (if (or (nil? qs) (= "" qs))
+    [nil "" true nil]
+    (let [pairs (String/split qs "&")
+          sid (some (fn [p] (if (String/starts_with? p "live-sid=")
+                              (web/url-decode (subs p 9 (count p))) nil))
+                    pairs)
+          ssr-id (some (fn [p] (if (String/starts_with? p "live-ssr=")
+                                 (web/url-decode (subs p 9 (count p))) nil))
+                       pairs)
+          mounted? (not (some (fn [p] (= "live-mounted=0" p)) pairs))
+          kept (into [] (filter (fn [p] (not (or (String/starts_with? p "live-sid=")
+                                                 (String/starts_with? p "live-mounted=")
+                                                 (String/starts_with? p "live-ssr=")))) pairs))]
+      [sid (join "&" kept) mounted? ssr-id])))
+
+(defn router
+  "The HTTP router for an app: assets, client.js, the ws upgrade, and SSR
+   first paint with CSS collected from that actual request. The legacy
+   three-argument form accepts additional stylesheet HTML."
+  ([app conn] (router app "" conn))
+  ([app style-html conn]
+  (let [path (web/path conn)
+        assets (get app :assets)
+        http (get app :http)
+        me ((get app :principal) conn)
+        ;; the access log names WHO. The principal is resolved here already, so
+        ;; stash it on the conn (Plug's :private) instead of resolving twice —
+        ;; `web/serve`'s wrapper reads it. Nothing the client can see.
+        conn (web/put-private conn :me me)
+        ;; call each stateful hook AT MOST ONCE — a handler that sets a cookie
+        ;; or sends a body must not fire twice (double-send). Bind the result,
+        ;; then branch on it. (The previous code called `assets` twice: fine for
+        ;; an idempotent font read, fatal for a login POST.)
+        asset-resp (if (some? assets) (assets conn path) nil)
+        ;; :http is the app's own HTTP surface (login, callbacks, webhooks):
+        ;; (fn [conn path] -> conn|nil). nil ⇒ not mine, fall through.
+        http-resp (if (and (nil? asset-resp) (some? http)) (http conn path) nil)]
+    (cond
+      ;; static assets (fonts, images) — app-supplied, first crack
+      (some? asset-resp) asset-resp
+
+      ;; app custom HTTP endpoints (login/logout/callbacks), single-call
+      (some? http-resp) http-resp
+
+      (= path "/client.js") (web/js conn client-js)
+
+      ;; the ws endpoint is "/ws" + the connecting page's pathname, so the
+      ;; socket knows which route to first-project (e.g. "/ws/lib/x"). The
+      ;; initial route is that suffix ("/lib/x"), defaulting to home.
+      (String/starts_with? path "/ws")
+        (let [suffix (subs path 3 (count path))         ; "/ws/lib/x" → "/lib/x"
+              route0 (if (or (= suffix "") (= suffix "/")) (get app :home "/") suffix)
+              [sid q mounted? ssr-id] (take-sid (web/query conn)) ; transport params are NOT route state
+              target (if (or (nil? q) (= "" q)) route0 (str route0 "?" q))]
+          (web/upgrade conn ws-handlers
+                       {:app app :me me
+                        :route target
+                        :sid sid :mounted? mounted? :ssr-id ssr-id
+                        :observe (if-let [obs (get app :observe)] (obs me) [])
+                        :auth (if-let [ar (get app :auth-info)] (ar me) nil)
+                        :session (when-let [select (get app :session-for)] (select me conn))
+                        :shared (shared-for app me)}))
+
+      ;; SSR first paint — match a route, render its screen for this principal
+      (some? (match-route (get app :routes)
+                          (if (or (= path "/") (= path "")) (get app :home "/") path)))
+        (let [target (let [q (web/query conn)]
+                       (if (or (nil? q) (= "" q)) path (str path "?" q)))
+              page (render-page (if (= "" style-html) app
+                                  (assoc app :shell
+                                    (fn [title body css]
+                                      ((get app :shell default-shell) title body (str style-html css)))))
+                                me target (when-let [select (get app :session-for)] (select me conn)))]
+          (web/html conn page))
+
+      :else (web/text conn 404 "not found")))))
+
+;; TENANCY at the socket. An app may carry `:shared-for (fn [me] conn)`: the
+;; conn THIS principal's intents commit to and screens read — one store per
+;; workspace, chosen by the session, so two shops on one server never share a
+;; log. Absent, every socket shares `:shared-conn` (one world, the default).
+;; The intent performer receives exactly this conn (`(performer conn payload
+;; principal)`), so a screen's `:worlds` and its commits agree by construction.
+(defn shared-for
+  "The conn the socket for principal `me` commits to."
+  [app me]
+  (if-let [f (get app :shared-for)] (f me) (get app :shared-conn)))
+
+(defn serve
+  "Serve `app` on `opts[:port]` (loopback when `opts[:ip]` is an ip tuple).
+   Optional :around wraps the complete router as (fn [handler conn] …).
+   :devtools {:enabled? true :authorize developer?} injects the SDK inspector.
+   Development `bl serve` defaults to enabled when :authorize is supplied. Optional
+   :work/:projections grant existing owners to its reader.
+   Starts one Bandit listener without evaluating any sample screens.
+   Its plug routes assets/client/ws/SSR. Each SSR carries its realized CSS;
+   live mounts and patches deliver newly reached rules. Every viewer gets one live
+   app-socket; navigation is a keyed patch, not a reload; liveness is ambient
+   over `(:observe app)`."
+  [app opts]
+  (let [app (inspector/attach app (inspector/serve-options (get opts :devtools {})))
+        shared (or (get app :shared-conn) (datom/connect []))
+        app2 (assoc app :shared-conn shared)
+        owned? (nil? (get app :shared-conn))]
+    (try
+      (let [result (web/serve {:port (get opts :port 4040)
+                :ip (get opts :ip)
+                ;; the access log is ON by default, one EDN line per request on
+                ;; stderr; `:log-pretty` is the dev-server shape (a foreground
+                ;; terminal reads it, a journal does not)
+                :log (get opts :log :stderr)
+                :log-pretty (get opts :log-pretty false)
+                :plug (fn [conn]
+                        (let [handler (fn [c] (router app2 c))]
+                          (if-let [around (or (:around opts) (:around app2))] (around handler conn) (handler conn))))})]
+        (if (= :ok (elem result 0))
+          (assoc app2 :live/listener (elem result 1) :live/owns-shared-conn? owned?)
+          (throw (ex-info "listener failed to start" {:kind :listener-start :reason (elem result 1)}))))
+      (catch e
+        (inspector/close! app)
+        (when owned? (datom/close! shared))
+        (throw e)))))
+
+(defn stop!
+  "Stop a served app and release its internally created shared connection.
+   Caller-provided connections remain owned by the caller. Idempotent."
+  [app]
+  (when-let [listener (:live/listener app)]
+    (when (Process/alive? listener)
+      (try (Supervisor/stop listener :normal 30000)
+           (catch e (when (Process/alive? listener) (throw e))))))
+  (inspector/close! app)
+  ;; Never close the data owner until listener shutdown has completed.
+  (when (:live/owns-shared-conn? app) (datom/close! (:shared-conn app)))
+  nil)

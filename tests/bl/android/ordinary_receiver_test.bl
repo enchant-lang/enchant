@@ -134,7 +134,7 @@
    (BeamLisp.Env/with_ns pkg-ns
     (fn [] (BeamLisp/eval
              (String/replace (BeamLisp.Loader/read_source
-                               (Path/join source-root "runtime/support/application/package.ec"))
+                               (Path/join source-root "packages/dev/src/application/package.ec"))
                "(ns application.package" (str "(ns " pkg-ns)))))
    ;; Verify the updated host AOTCache source exports replace/4 and replace/5
    (let [cache-src (BeamLisp.Loader/read_source (Path/join source-root "priv/host/aot_cache.bl"))]

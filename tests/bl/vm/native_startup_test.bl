@@ -3,7 +3,7 @@
 ;; Exercise the actual policy with an absent/then-present producer namespace.
 ;; The producer records invocation; it never runs Cargo or publishes a NIF.
 (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-      source (File/read! (Path/join root "runtime/library/vm/native.ec"))]
+      source (File/read! (Path/join root "packages/dev/src/vm/native.ec"))]
   (BeamLisp/eval (-> source
     (String/replace "(ns vm.native\n" "(ns native-startup-policy\n")
     (String/replace "\"build\"" "\"native-startup-producer\""))))

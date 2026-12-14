@@ -3,13 +3,13 @@
 ;
 ; The keeper runs against a scratch project root and a SCRIPTED model (the
 ; keeper's `:step` seam), so every turn here is deterministic and offline. The
-; live DeepSeek path is the same loop with `harness.model/reply` in that seat.
+; live DeepSeek path is the same loop with `gen.harness.model/reply` in that seat.
 
 (ns harness-test
-  (:require [harness :as h]
-            [harness.doc :as hd]
-            [harness.model :as model]
-            [harness.mcp :as hm]
+  (:require [gen.harness.session :as h]
+            [gen.harness.document :as hd]
+            [gen.harness.model :as model]
+            [gen.harness.mcp :as hm]
             [bl.doc :as bldoc]
             [mcp.server :as server]))
 

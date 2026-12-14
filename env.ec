@@ -3,9 +3,23 @@
 
 {:name "enchant"
  :distributions {:minimal ["ec"]
-                 :standard ["ec" "compiler" "dev" "compute" "datom" "ui" "auth" "ecvm"]
-                 :full ["ec" "compiler" "dev" "compute" "datom" "ui" "auth" "ecvm" "job-runner"]}
- :paths ["packages/ec/src" "packages/dev/src" "packages/compiler/src" "packages/compute/src" "packages/datom/src" "packages/auth/src" "packages/ui/src" "packages/ecvm/src" "packages/logic/src" "packages/apis/src" "packages/enchant/src" "runtime/bootstrap" "runtime/library" "runtime/support" "runtime/clojure-support" "runtime/compat"]
+                 :standard ["dev" "apis" "ecvm" "gen" "browser" "scenario"]
+                 :full ["dev" "apis" "ecvm" "gen" "browser" "scenario"]}
+ :paths ["packages/ec/src"
+         "packages/compute/src"
+         "packages/compiler/src"
+         "packages/logic/src"
+         "packages/datom/src"
+         "packages/auth/src"
+         "packages/apis/src"
+         "packages/ui/src"
+         "packages/ecvm/src"
+         "packages/dev/src"
+         "packages/gen/src"
+         "packages/browser/src"
+         "packages/scenario/src"
+         "apps/workbench/src"
+         "runtime/bootstrap"]
  :aliases
  {:examples {:extra-paths ["examples"]}
   :compat {:extra-paths ["tests/fixtures/clojure-compat/clojure"

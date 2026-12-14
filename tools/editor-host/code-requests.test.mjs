@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {CodeRequests} from '../../runtime/support/live/edit/code-requests.mjs';
+import {CodeRequests} from '../../apps/workbench/src/live/edit/code-requests.mjs';
 globalThis.location={href:'https://example.test/document',origin:'https://example.test'};
 test('late answers cannot describe newer text and disposal aborts outstanding work',async()=>{
  let text='old',resolve,signal;

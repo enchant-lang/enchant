@@ -3,7 +3,7 @@
 ;
 ; Atoms, delays, promises, volatiles and lazy nodes are native memo cells:
 ; reference counted, so a cycle through their saved values never reached zero
-; and leaked for the VM's lifetime. `runtime/extensions/lazy_memo/src/collector.rs` finds
+; and leaked for the VM's lifetime. `packages/ec/native/lazy_memo/src/collector.rs` finds
 ; and breaks such cycles (trial deletion over a runtime-calibrated view of each
 ; resource's refcount). Promises and volatiles were worse — a process per
 ; promise and a process-dictionary key per volatile, never reclaimed — and are

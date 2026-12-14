@@ -15,8 +15,8 @@ class RuntimeReuseTests(unittest.TestCase):
         self.assertEqual([], REUSE.runtime_changes(paths))
 
     def test_every_runtime_and_unknown_input_requires_a_new_producer(self):
-        paths = ['runtime/library/test.ec', 'runtime/support/source.bl.md', 'env.bl',
-                 'runtime/extensions/lazy_memo/src/lib.rs', 'tools/drop/src/launcher.rs',
+        paths = ['packages/dev/src/test.ec', 'runtime/support/source.bl.md', 'env.bl',
+                 'packages/ec/native/lazy_memo/src/lib.rs', 'tools/drop/src/launcher.rs',
                  'scripts/embed-test-library.py', 'bin/bl', 'flake.nix', 'flake.lock', 'nix/beam.nix',
                  '.github/actions/nix-worker/action.yml', '.github/workflows/build-drop.yml', 'unknown.input']
         self.assertEqual(paths, REUSE.runtime_changes(paths))

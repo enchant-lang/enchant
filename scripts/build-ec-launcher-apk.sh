@@ -78,10 +78,10 @@ mkdir -p "$OUT_PROJ/app/src/main/assets" \
 echo "==> 2. Installing stripped libenchant_android.so ($ABI) & pure Enchant Kotlin host (0 MobBridge)..."
 cp "$SO_SRC" "$OUT_PROJ/app/src/main/jniLibs/$ABI/libenchant_android.so"
 "$NDK_BIN/llvm-strip" --strip-unneeded "$OUT_PROJ/app/src/main/jniLibs/$ABI/libenchant_android.so"
-cp "$ENCHANT_ROOT/runtime/android/kotlin/EnchantHost.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantHost.kt"
-cp "$ENCHANT_ROOT/runtime/android/kotlin/EnchantGlView.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantGlView.kt"
-cp "$ENCHANT_ROOT/runtime/android/kotlin/BlBridge.kt"    "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlBridge.kt"
-cp "$ENCHANT_ROOT/runtime/android/kotlin/BlServices.kt"  "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlServices.kt"
+cp "$ENCHANT_ROOT/packages/ui/android/kotlin/EnchantHost.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantHost.kt"
+cp "$ENCHANT_ROOT/packages/ui/android/kotlin/EnchantGlView.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantGlView.kt"
+cp "$ENCHANT_ROOT/packages/ui/android/kotlin/BlBridge.kt"    "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlBridge.kt"
+cp "$ENCHANT_ROOT/packages/ui/android/kotlin/BlServices.kt"  "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlServices.kt"
 
 cat > "$OUT_PROJ/app/src/main/java/org/enchant/launcher/MainActivity.kt" <<'KT'
 package org.enchant.launcher

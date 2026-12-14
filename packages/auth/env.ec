@@ -2,4 +2,9 @@
  :paths ["src"]
  :deps {ec {:local/root "../ec"}
         datom {:local/root "../datom"}
-        apis {:local/root "../apis"}}}
+        compiler {:local/root "../compiler"}
+        logic {:local/root "../logic"}}
+ :install {:standard ["auth"
+                      "auth.ec"
+                      "credential"
+                      "credential.ec"]}}

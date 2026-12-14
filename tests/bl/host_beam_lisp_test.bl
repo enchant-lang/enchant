@@ -55,7 +55,7 @@
     (File/rm_rf! dir)))
 
 (deftest tagged-reader-registration-is-embedded-without-a-runtime-file-read
-  (let [source (File/read! "runtime/bootstrap/data-readers.ec")
+  (let [source (File/read! "packages/compiler/src/data-readers.ec")
         host (File/read! "priv/host/beam_lisp.bl")]
     (is (String/contains? source "(data-reader! \"d\" (quote datom/read-query))"))
     (is (String/contains? source "(data-reader! \"time\" (quote datom.time/read-iso8601))"))

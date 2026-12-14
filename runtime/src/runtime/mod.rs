@@ -16,6 +16,8 @@ pub mod timing_wheel;
 pub mod worker_pool;
 pub mod fiber_sched;
 pub mod io_uring_reactor;
+#[path = "../../../packages/compute/native/tensor_simd.rs"]
 pub mod tensor_simd;
+#[path = "../../../packages/compute/native/vulkan_compute.rs"]
 pub mod vulkan_compute;
 pub mod typed_buf;

@@ -2,13 +2,13 @@
   (:require [ec.system.cluster          :as cl]
             [ec.system.cluster.trace    :as cdbg]
             [compute.gpu.mirror        :as gi]
-            [ec.system.cluster.recovery           :as imm]
+            [dev.cluster.recovery           :as imm]
             [dev.workspace :as lw]
             [dev.verify.rules     :as rules]))
 
 ;; ============================================================================
 ;; Frontier 15 Production Test (100% Pure Enchant):
-;;   `ec.system.cluster.recovery` — Closed-Loop Self-Healing Autonomous Distributed Cluster:
+;;   `dev.cluster.recovery` — Closed-Loop Self-Healing Autonomous Distributed Cluster:
 ;;     1) HLC causal DAG + deterministic schedule shrink (`diagnose-and-shrink`)
 ;;     2) Hardware-MPK sandboxed speculative repair filtering (`verify-candidates-mpk!`)
 ;;     3) Live GPU speculative policy rollout (`select-policy-on-gpu!`)

@@ -12,9 +12,9 @@ in {
       "app-resource" "substrate" "mix-shim" ]);
   compiler = source [
     "runtime/bootstrap" "priv/host" "packages/compiler/seed" "priv/bootstrap/seed" "packages/dev/bootstrap"
-    "runtime/library/multi.ec" "runtime/library/bl/env.ec.org" "runtime/library/bl/util.ec.org"
-    "runtime/library/bl/loading-policy.ec" "runtime/library/bl/native-declarations.ec"
-    "runtime/library/proc/owner-registry.ec" "runtime/library/vm/native.ec"
+    "packages/ec/src/multi.ec" "packages/compiler/src/bl/env.ec.org" "packages/compiler/src/bl/util.ec.org"
+    "packages/compiler/src/bl/loading-policy.ec" "packages/compiler/src/bl/native-declarations.ec"
+    "packages/ec/src/proc/owner-registry.ec" "packages/dev/src/vm/native.ec"
     "env.bl" "bl.lock" "bin/bl-producer" "bin/bl-stage-hosts"
     "scripts/qualify-artifact-generation" "scripts/check-source-floor"
     "scripts/assemble-compiler-generations.py" "scripts/check-produced-compiler.py"

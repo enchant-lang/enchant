@@ -167,8 +167,8 @@
        (read-text-safe "packages/ui/src/ui/render/engine/projection.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/routing.ec") "\n\n"
        "(ns interop)\n(defn ->json [value] (ec.data.json/encode value))\n"
-       (read-text-safe "runtime/support/live/hiccup.ec") "\n\n"
-       (read-text-safe "runtime/support/live/diff.ec") "\n\n"
+       (read-text-safe "packages/ec/src/live/hiccup.ec") "\n\n"
+       (read-text-safe "packages/ui/src/live/diff.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/engine/diff.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/web/dom.ec") "\n\n"
        (read-text-safe "packages/ui/src/ui/render/web/browser.ec") "\n\n"
@@ -322,7 +322,7 @@
                          (:client-src spec)
                          (build-auto-client-src spec))
         bundle         (build-browser-bundle client-src)
-        wasm-bytes     (read-text-safe "runtime/assets/enchant-browser.wasm")
+        wasm-bytes     (read-text-safe "packages/ui/assets/enchant-browser.wasm")
         abi-js         (read-text-safe "packages/ui/src/ui/render/wasm_abi.js")
         def-ts         (make-tenant-state spec base-topic "default")
         app-ref        (atom nil)

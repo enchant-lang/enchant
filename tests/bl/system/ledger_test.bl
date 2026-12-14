@@ -1,6 +1,6 @@
 ; tests/bl/system/ledger_test.bl — the ledger's contract, pinned by observation.
 ;
-; `system.ledger` (runtime/support/system/ledger.ec) is the single home for the
+; `system.ledger` (packages/compiler/src/system/ledger.ec) is the single home for the
 ; decision ladder's rollup and its per-process trail. It replaced the former
 ; Elixir ledger module; there is no dual implementation, and this test reaches
 ; the API only through the BL namespace — no host module is named here.

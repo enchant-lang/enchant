@@ -13,7 +13,7 @@
    "}\nconsole.log('JS_SOURCE_HOOKS_OK');\n")
        root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
        result (System/cmd "node" (list "--input-type=module" "-e" script
-                                   (Path/join root "runtime/support/js/leaves.mjs"))
+                                   (Path/join root "packages/compiler/src/js/leaves.mjs"))
                               (list (tuple :stderr_to_stdout true)))]
   (is (= 0 (elem result 1)) (elem result 0))
   (is (String/contains? (elem result 0) "JS_SOURCE_HOOKS_OK"))))

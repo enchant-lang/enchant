@@ -1,5 +1,5 @@
 (ns live.temporal.test
- (:require [live.temporal :as temporal] [apis.clock :as clock]))
+ (:require [live.temporal :as temporal] [ec.core.time.clock :as clock]))
 (defn- drain [] (receive _ (drain) (after 0 nil)))
 (deftest virtual-hints-coalesce-and-refuse-stale-projects
  (let [c (clock/virtual 100) opened (temporal/open! c)

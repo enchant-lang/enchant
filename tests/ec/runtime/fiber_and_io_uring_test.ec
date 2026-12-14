@@ -1,6 +1,6 @@
 (ns test.ec.system.fiber-and-io-uring-test
   (:require [ec.system.concurrent.actor :as actor]
-            [dev.replay :as replay]
+            [ec.system.concurrent.replay :as replay]
             [dev.test]))
 
 ;; ============================================================================

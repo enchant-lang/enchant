@@ -98,7 +98,7 @@
 
 (deftest empty-lazy-results-are-the-empty-seq
   ; An empty lazy seq realizes to `()` (the Clojure-model empty seq). List,
-  ; vector and lazy seq are ONE sequential family (runtime/bootstrap/rt.ec, `k-compare`):
+  ; vector and lazy seq are ONE sequential family (packages/compiler/src/rt.ec, `k-compare`):
   ; equal when their elements are equal. So the three empties are one value —
   ; Clojure's rule. Wave 3 split `[]` from `()`; the runtime cutover (PLAN-148)
   ; retired that split by decision.

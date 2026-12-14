@@ -66,7 +66,7 @@
 
 (defn eval-command
   "Evaluate the command-line text as REAL Beam Lisp — the self-hosted
-   reader, compiler and macros, running in this page (runtime/support/js/eval.ec) —
+   reader, compiler and macros, running in this page (packages/compiler/src/js/eval.ec) —
    with the `ed` namespace bound to the live editor API. Returns the editor
    with the value (or error) in the echo area.
 

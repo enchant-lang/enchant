@@ -35,7 +35,7 @@
 ;     on beam-lisp wants.
 ;
 ; A drop reads the BUNDLED copy; a source tree reads whichever exists. That
-; choice is a reader's, not a fetch's — see `runtime/support/code/embed.ec`.
+; choice is a reader's, not a fetch's — see `packages/compute/src/code/embed.ec`.
 ;
 ; The capability stays OPTIONAL either way: everything that uses it checks
 ; availability first and reads as absent when the weights are not there.
@@ -52,7 +52,7 @@
 ; `dir_env/0`, `files/0`, `fetched?/1`) is the Elixir TWIN of what this file
 ; resolves for itself, and `lib/mix/tasks/bl.embed.fetch.ex` is the twin of
 ; `fetch!`. Both should be RETIRED, and nothing here edits them: with Mix gone
-; there is one caller of each rule (`runtime/support/code/embed.ec` asks where the
+; there is one caller of each rule (`packages/compute/src/code/embed.ec` asks where the
 ; weights are, this file fetches into that directory), and two implementations
 ; of "where do the weights live / is this copy complete?" is exactly how a fetch
 ; into one root and a read from another becomes a capability that silently reads

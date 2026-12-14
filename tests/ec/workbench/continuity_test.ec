@@ -1,5 +1,5 @@
 (ns test.ec.workbench.continuity-test
-  (:require [ec.system.service :as service] [ec.data.history :as img] [ec.data.history.owner :as owner]
+  (:require [dev.realm.service :as service] [ec.data.history :as img] [ec.data.history.owner :as owner]
             [dev.realm.revision :as revision]))
 (ec.sys/add-load-path "examples")
 (require '[continuity.native :as desk])

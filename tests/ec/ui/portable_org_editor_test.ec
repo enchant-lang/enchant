@@ -13,7 +13,7 @@
             [ui.style            :as look]
             [ui.components           :as parts]
             [ui.render.engine.surface.targets   :as targets]
-            [enchant.editor.input         :as ed]
+            [ui.input.text         :as ed]
             [ui.render.desktop.gpu        :as gpu-gui]
             [ui.render.engine.shader     :as gpu-sh]
             [ui.render.desktop            :as gui]
@@ -665,7 +665,7 @@
 
 (println "=== 10. Checked source projections and owned editor regions ===")
 (let [src "* TODO  Plan 🪶  :work:\r\n  - [ ] literal - [ ] text\r\n#+begin_src ec\r\n* TODO example\r\n#+end_src\r\n"
-      state {:src src} basis (enchant.editor.org/basis src)
+      state {:src src} basis (ui.input.org/basis src)
       event [:org/replace-words 0 basis {:value "Revised"}]
       changed (org-studio/on-event state event)
       moved (str "New line\n" src)]
@@ -717,7 +717,7 @@
                 (= 6 (ed/cell-offset node ui 1 1 0 0)))))
 
 (let [state (atom {:src "* Original"})
-      basis (enchant.editor.org/basis (:src @state))
+      basis (ui.input.org/basis (:src @state))
       intervened (atom false)
       session (live/create-session
                 (assoc (org-studio/app-spec) :id :concurrent-edit :state-atom state
@@ -734,19 +734,19 @@
                                           :state-atom (atom (assoc @org-studio/STATE :src "* Short" :theme :ledger))))
       socket (elem (ui.render.android/mount {:id :phone-test} {} {}) 1)]
   (ui.render.android/handle_info (tuple :change [:editor/set] "* Long") socket)
-  (ui.render.android/handle_info (tuple :tap [:org/replace-words 0 (enchant.editor.org/basis "* Long") {:value "Saved"}]) socket)
+  (ui.render.android/handle_info (tuple :tap [:org/replace-words 0 (ui.input.org/basis "* Long") {:value "Saved"}]) socket)
   (assert! "the Android screen dispatches text and owned commits into the same live document"
            (and (= "* Saved" (:src @(:state session)))
                 (= :ledger (:loom/theme (meta (ui.render.android/render (:assigns socket)))))
                 (contains? (live/active-surfaces session) :android)))
-  (require 'ec.system.android.host)
+  (require 'ui.platform.android.host)
   (let [entry {:ns "ui.render.android" :socket socket}
         before (:root-count (ec.android/capture-state))
-        mounted (ec.system.android.host/render-and-push! entry "push")
+        mounted (ui.platform.android.host/render-and-push! entry "push")
         _ (swap! (:state session) assoc :src "* Changed after mount")
-        painted (ec.system.android.host/render-and-push! mounted "none")
+        painted (ui.platform.android.host/render-and-push! mounted "none")
         after-paint (:root-count (ec.android/capture-state))
-        _ (ec.system.android.host/render-and-push! painted "pop")
+        _ (ui.platform.android.host/render-and-push! painted "pop")
         capture (ec.android/capture-state)]
     (assert! "Android repaints an edited document in its mounted surface and delivers navigation transitions"
              (and (not= (:last-tree mounted) (:last-tree painted))
@@ -755,7 +755,7 @@
                   (= "pop" (:last-transition capture))))))
 
 (doseq [module ["shaders" "wayland" "wm" "loom" "shell" "gl_shell"]]
-  (ec.sys/load-file (str "runtime/init/ecwm/" module ".ec")))
+  (ec.sys/load-file (str "apps/system/ecwm/" module ".ec")))
 (let [st {:width 1440 :height 900 :theme :night :workspace :all :control? true :copilot? true
           :focused 7 :order [7] :windows {7 {:id 7 :title "Notes"}}}
       gl (ecwm.gl-shell/render-bar-gl! st (:width st) (:height st))
@@ -873,7 +873,7 @@
 (assert! "the document and its editable projection preserve CRLF, Unicode and trailing blank lines"
          (let [source "* TODO Old :tag:\r\nRésumé 🌿\r\n\r\n"]
            (and (= ["* TODO Old :tag:\r" "Résumé 🌿\r" "\r" ""] (live.edit.model/lines source))
-                (= "* TODO Old :tag:\r\nRenamed 🌿\r\n\r\n" (enchant.editor.org/replace-words source 1 "Renamed 🌿")))))
+                (= "* TODO Old :tag:\r\nRenamed 🌿\r\n\r\n" (ui.input.org/replace-words source 1 "Renamed 🌿")))))
 
 (let [calls (atom [])]
   (with-redefs [ui.patterns.forms.edit/editable (fn [opts] (swap! calls conj (:as opts)) [:span (:value opts)])]
@@ -883,8 +883,8 @@
 
 (assert! "pasted paragraphs use the selected row's newline convention in a mixed-ending document"
          (let [src "* One\r\nLeft\nRight\r\nEnd"]
-           (and (= "* One\r\nA\nB\nRight\r\nEnd" (enchant.editor.org/replace-words src 1 "A\r\nB"))
-                (= "* One\r\nLeft\nA\r\nB\r\nEnd" (enchant.editor.org/replace-words src 2 "A\r\nB")))))
+           (and (= "* One\r\nA\nB\nRight\r\nEnd" (ui.input.org/replace-words src 1 "A\r\nB"))
+                (= "* One\r\nLeft\nA\r\nB\r\nEnd" (ui.input.org/replace-words src 2 "A\r\nB")))))
 
 (let [words "First words, then a reallylongunbrokenword and the last words."
       tree (ui.render.engine.region/project (ui.components/heading-text 1

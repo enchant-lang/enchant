@@ -26,7 +26,7 @@
    to a system tool of the same name.
 
    This is the ONE list every consumer resolves against — `tool`, `tool-path`
-   and the child PATH built by `deployment-runtime/step-path` — so a tool that
+   and the child PATH built by `dev.build.jobs.runtime/step-path` — so a tool that
    resolves is also a tool that runs."
   []
   (let [v (or (ec.core.functions/apply :Elixir.System :get_env (list "BL_ARTIFACT_TOOL_PATH"))

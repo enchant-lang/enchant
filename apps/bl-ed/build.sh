@@ -16,4 +16,4 @@ ${RUN:-} ./bin/bl js build js.eval -p runtime/support -p apps/bl-ed \
   --host run,eval-ed,eval-cells --out "$out"
 # the language's own macros, read by the page at start (boot.mjs)
 mkdir -p "$out/src/runtime/bootstrap"
-cp runtime/bootstrap/core.ec runtime/bootstrap/sugar.ec "$out/src/runtime/bootstrap/"
+cp runtime/bootstrap/core.ec packages/compiler/src/sugar.ec "$out/src/runtime/bootstrap/"

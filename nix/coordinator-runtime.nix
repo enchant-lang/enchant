@@ -4,12 +4,12 @@
 { pkgs, compiler, dependencies, source, platform, sourceParts ? null, foundry ? import ./foundry-ledger.nix }:
 let
   ledgerFiles = [
-    "src/foundry/operations/deployment-runner.bl"
-    "src/foundry/support/deployment-exec.bl"
-    "src/foundry/support/deployment-runtime.bl"
-    "src/foundry/support/deployment-tar.bl"
-    "src/foundry/support/cli-kit.bl"
-    "src/foundry/credentials/deployment-keyring.bl"
+    "src/dev/build/jobs.ec"
+    "src/dev/build/jobs/process.ec"
+    "src/dev/build/jobs/runtime.ec"
+    "src/dev/build/jobs/archive.ec"
+    "src/dev/build/jobs/cli.ec"
+    "src/dev/build/jobs/keyring.ec"
   ];
   ledger = pkgs.lib.fileset.toSource {
     root = foundry;
@@ -39,9 +39,13 @@ in pkgs.runCommand "beam-lisp-foundry-coordinator-runtime" {} ''
     ln -s "$dependency" "$out/lib/$(basename "$dependency")"
   done
   ln -s lib/beam_lisp-0.1.0 "$out/image"
-  cp -a ${ledger}/. "$out/foundry/"
+  # The pinned bootstrap host still expects its source extension.
+  for file in ${builtins.concatStringsSep " " ledgerFiles}; do
+    install -Dm644 "${ledger}/$file" "$out/foundry/''${file%.ec}.bl"
+  done
   chmod -R u+w "$out/foundry"
   mkdir -p "$out/foundry/bin" "$out/foundry/src/build"
+  cp ${../packages/dev/bootstrap/artifact-process.ec} "$out/foundry/src/artifact-process.bl"
   cp ${../packages/dev/bootstrap/build-environment.ec} "$out/foundry/src/build-environment.bl"
   cp ${./preparation-jobs.bl} "$out/foundry/bin/jobs.bl"
   cp ${./preparation-operation.bl} "$out/foundry/bin/preparation-operation.bl"
@@ -49,7 +53,7 @@ in pkgs.runCommand "beam-lisp-foundry-coordinator-runtime" {} ''
   cp ${./artifact/preparation-progress.bl} "$out/foundry/bin/artifact/preparation-progress.bl"
   cat > "$out/foundry/env.bl" <<'PROJECT'
   {:name "foundry-artifact-coordinator"
-   :paths ["src" "src/foundry/operations" "src/foundry/support" "src/foundry/credentials"]}
+   :paths ["src"]}
   PROJECT
   cat > "$out/boot.exs" <<EOF_BOOT
   for path <- Path.wildcard("$out/lib/*/ebin"), do: Code.prepend_path(path)

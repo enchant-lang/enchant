@@ -1,9 +1,9 @@
 (ns examples.enchant-control-plane-app
   (:require [ec.system.cluster          :as cl]
             [ec.system.cluster.trace    :as cdbg]
-            [ec.system.concurrent.distribution             :as dist]
+            [dev.cluster             :as dist]
             [compute.gpu.place        :as place]
-            [ec.system.cluster.recovery           :as immune]
+            [dev.cluster.recovery           :as immune]
             [dev.workspace :as lw]
             [compute.simd             :as simd]
             [compute.backend.spirv            :as spirv]

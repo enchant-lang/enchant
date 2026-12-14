@@ -1,6 +1,6 @@
 (ns scene.atlas-test
   (:require [scene-demo.atlas :as atlas] [scene.core :as s] [scene.camera :as camera]))
-(def prepared (atlas/prepare {:font-dir "examples/scene-renderer/assets/fonts" :worker "runtime/support/scene/text_worker.py"}))
+(def prepared (atlas/prepare {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/src/scene/text_worker.py"}))
 (deftest continuous-world-and-camera-only-time
   (let [world (atlas/world prepared) before (s/svg world)
         plans (mapv atlas/frame-plan [55 0 20 7.4 38 3])]

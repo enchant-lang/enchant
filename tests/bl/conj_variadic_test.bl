@@ -5,7 +5,7 @@
 ; "a fn called with 3 arguments — a fn of 1/2 arguments", which pushed callers
 ; to `into` or nested `conj` for the ordinary Clojure spelling.
 ;
-; `conj`/`disj` are kernel primitives (runtime/bootstrap/rt.ec seed rows), so this is
+; `conj`/`disj` are kernel primitives (packages/compiler/src/rt.ec seed rows), so this is
 ; verified in an ordinary VM only after the floor is regenerated.
 ;
 ; Run: bl test tests/bl/conj_variadic_test.bl

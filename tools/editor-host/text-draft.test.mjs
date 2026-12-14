@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {TextDraft,TextDraftStore} from '../../runtime/support/live/edit/text-draft.mjs';
+import {TextDraft,TextDraftStore} from '../../apps/workbench/src/live/edit/text-draft.mjs';
 const memory=()=>{const values=new Map();return {getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};};
 const model=(confirmed='one',basis='b1')=>({confirmed,'confirmed-basis':basis,value:confirmed,basis});
 test('a recovered draft keeps its admission basis across remote writes and late echoes',()=>{

@@ -7,7 +7,7 @@
 //! which token it moves on a request:
 //!
 //! * a RELOADABLE file moves the PROJECT token (the realm retires, the VM
-//!   compiles the file over the SDK; `runtime/library/bl/dev-overlay.ec`);
+//!   compiles the file over the SDK; `packages/dev/src/bl/dev-overlay.ec`);
 //! * every other engine file moves the RUNTIME token, as before (the VM is
 //!   replaced and the cold path selects or prepares an SDK).
 //!
@@ -81,13 +81,13 @@ mod tests {
     #[test]
     fn the_checked_in_policy_reloads_library_sources_only() {
         let policy = Policy::read(&repository()).expect("nix/dev-reload.json");
-        assert!(policy.reloadable("runtime/support/split/wire.ec"));
-        assert!(policy.reloadable("runtime/library/test.ec"));
-        assert!(policy.reloadable("runtime/library/reload/runtime.ec"));
+        assert!(policy.reloadable("packages/ui/src/split/wire.ec"));
+        assert!(policy.reloadable("packages/dev/src/test.ec"));
+        assert!(policy.reloadable("packages/compiler/src/reload/runtime.ec"));
         assert!(policy.reloadable("runtime/support/code/notes.bl.md"));
-        for held in ["runtime/library/multi.ec", "runtime/library/vm/native.ec", "runtime/library/vm/session.ec",
-                     "runtime/library/bl/daemon.ec", "runtime/library/bl/env.ec.org", "priv/host/env.bl",
-                     "runtime/bootstrap/core.ec", "runtime/support/js/runtime.mjs", "runtime/support", "nix/dev-reload.json"] {
+        for held in ["packages/ec/src/multi.ec", "packages/dev/src/vm/native.ec", "packages/dev/src/vm/session.ec",
+                     "packages/dev/src/bl/daemon.ec", "packages/compiler/src/bl/env.ec.org", "priv/host/env.bl",
+                     "runtime/bootstrap/core.ec", "packages/compiler/src/js/runtime.mjs", "runtime/support", "nix/dev-reload.json"] {
             assert!(!policy.reloadable(held), "{held} must stay an engine (runtime) input");
         }
         assert!(policy.reload_directory("runtime/support/split"));
@@ -128,8 +128,8 @@ mod tests {
             "excluded":["priv/generated"],"reserved":[".git"],"targetRoots":["priv"],
             "limits":{"entries":100,"fileBytes":65536,"totalBytes":131072,"depth":10}}"#).unwrap();
         std::fs::copy(repository().join("nix/dev-reload.json"), root.join("nix/dev-reload.json")).unwrap();
-        for (name, text) in [("runtime/support/split/wire.ec", "w"), ("runtime/support/split/c.mjs", "c"),
-                             ("runtime/library/multi.ec", "m"), ("runtime/library/vm/session.ec", "s"), ("runtime/library/t.bl", "t")] {
+        for (name, text) in [("packages/ui/src/split/wire.ec", "w"), ("runtime/support/split/c.mjs", "c"),
+                             ("packages/ec/src/multi.ec", "m"), ("packages/dev/src/vm/session.ec", "s"), ("runtime/library/t.bl", "t")] {
             std::fs::write(root.join(name), text).unwrap();
         }
         let snapshot = crate::engine_inputs::Snapshot::capture(&root).unwrap();

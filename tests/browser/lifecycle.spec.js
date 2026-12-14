@@ -8,7 +8,7 @@ const { once } = require('node:events');
 const { wsServer: WebSocketServer } = require(path.join(
   path.dirname(require.resolve('playwright-core')), 'lib/utilsBundle.js'));
 const client = fs.readFileSync(process.env.LIVE_CLIENT_SOURCE ||
-  path.join(__dirname, '../../runtime/support/live/client.js'), 'utf8');
+  path.join(__dirname, '../../packages/ui/src/live/client.js'), 'utf8');
 
 test('a cached page releases its socket and resynchronizes without losing private input', async () => {
   const connections = new Set();

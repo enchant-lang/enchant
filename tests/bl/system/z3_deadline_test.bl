@@ -1,7 +1,7 @@
 ; tests/bl/system/z3_deadline_test.bl — the three bounds, and the ORDER between them.
 ;
 ; FUP-057. The bound that used to decide a z3 query was neither z3's nor the
-; pool's: it was `call`'s COMPILED-IN 5000 ms (runtime/bootstrap/compiler.ec:2597). So a
+; pool's: it was `call`'s COMPILED-IN 5000 ms (packages/compiler/src/compiler.ec:2597). So a
 ; query needing 6 s killed its caller with `{:exit, {:timeout, {:gen_server,
 ; :call, …}}}` — an EXIT no `try/catch` in this language can see, and no verdict —
 ; and with that raised, a query needing 10 s died inside

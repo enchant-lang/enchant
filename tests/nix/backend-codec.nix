@@ -11,7 +11,7 @@ let
   inputs = pkgs.lib.fileset.toSource {
     root = source;
     fileset = pkgs.lib.fileset.unions (map (name: source + "/${name}") [
-      "runtime/support/nix.ec" "runtime/support/nix/native.ec" "runtime/support/build/backend.ec"
+      "packages/dev/src/nix.ec" "packages/dev/src/nix/native.ec" "packages/dev/src/build/backend.ec"
       "tests/scripts/nix_backend_codec.exs" "tests/bl/nix_test.bl" "tests/bl/build_backend_test.bl"
       "tests/fixtures/nix/flake.nix" "tools/build-backends" "flake.nix"
     ]);
@@ -29,9 +29,9 @@ in bounded (pkgs.runCommand "beam-lisp-backend-codec-check" {} ''
   rm -rf "$image/priv/parts"
   cp -a --no-preserve=ownership ${compiler}/seed/. "$image/ebin/"
   mkdir -p "$image/runtime/support/nix" "$image/runtime/support/build"
-  cp ${inputs}/runtime/support/nix.ec "$image/runtime/support/nix.ec"
-  cp ${inputs}/runtime/support/nix/native.ec "$image/runtime/support/nix/native.ec"
-  cp ${inputs}/runtime/support/build/backend.ec "$image/runtime/support/build/backend.ec"
+  cp ${inputs}/packages/dev/src/nix.ec "$image/packages/dev/src/nix.ec"
+  cp ${inputs}/packages/dev/src/nix/native.ec "$image/packages/dev/src/nix/native.ec"
+  cp ${inputs}/packages/dev/src/build/backend.ec "$image/packages/dev/src/build/backend.ec"
   ln -sfn ${native}/bl_nix.so "$image/priv/packages/dev/native/bl_nix.so"
   cp -a --no-preserve=ownership ${inputs}/. project
   chmod -R u+w project

@@ -4,7 +4,7 @@
             [compute.simd           :as simd]
             [compute.backend.spirv.nn       :as nn]
             [ui.render         :as ui-app]
-            [enchant.dashboard.training :as tb]
+            [workbench.dashboard.training :as tb]
             [dev.test]))
 
 ;; ============================================================================
@@ -19,7 +19,7 @@
 ;;   2. Generalized arbitrary-width `compute.backend.spirv.nn/train-mlp-gpu!` (1 VkCommandBuffer):
 ;;        - `[2 -> 6 (ReLU) -> 1]` (25 weights) solving XOR to MSE < 1e-6!
 ;;        - `[3 -> 8 (ReLU) -> 1]` (41 weights) solving 3D nonlinear target to MSE < 1e-3!
-;;   3. Live Zero-JS `enchant-browser.wasm` GPU Training Lab (`enchant.dashboard.training/mount-wasm-board!`):
+;;   3. Live Zero-JS `enchant-browser.wasm` GPU Training Lab (`workbench.dashboard.training/mount-wasm-board!`):
 ;;        - Streams live ~250 us GPU checkpoint datoms over binary ETF WS
 ;;        - Browser WASM rejects `lr = 99.0` locally (`0 ms`), accepts `lr = 0.25`,
 ;;          syncs over binary WS, triggers GPU epoch burst at new LR, and scrubs
@@ -81,7 +81,7 @@
                     " us MSE=" (:mse m-2x6) " | [3->8->1] 3D (41w, 400 ep)=" (:graph-us m-3x8)
                     " us MSE=" (:mse m-3x8)))))
 
-  ;; ── 3. Zero-JS WASM Live GPU Training Lab (`enchant.dashboard.training/mount-wasm-board!`) ──
+  ;; ── 3. Zero-JS WASM Live GPU Training Lab (`workbench.dashboard.training/mount-wasm-board!`) ──
   (let [board (tb/mount-wasm-board! {:init-lr 0.15 :init-scale 0.5 :init-bias 0.0})]
     (try
       ;; Step 15 GPU epochs -> streams binary ETF checkpoint datom!

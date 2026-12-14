@@ -1,5 +1,5 @@
 (ns test.ec.system.slab-and-mpk-realm-test
-  (:require [dev.build.image :as imgb]
+  (:require [ec.system.realm.image :as imgb]
             [dev.realm.policy :as rpol]
             [dev.test]))
 
@@ -8,7 +8,7 @@
 ;;   1. Thread-local RegionArena slab bump-allocation, cap enforcement & O(1) drop
 ;;   2. Opt-in Hardware MPK isolated realm (`pkey_alloc` + `pkey_mprotect` + `wrpkru`)
 ;;   3. Zero-copy TAG_IMMORTAL world constant freezing
-;;   4. Content-addressed SHA-256 incremental `.ecimg` module planner (`dev.build.image`)
+;;   4. Content-addressed SHA-256 incremental `.ecimg` module planner (`ec.system.realm.image`)
 ;;   5. Proof-directed AARA-to-MPK tenant launcher (`dev.realm.policy`)
 ;; ============================================================================
 

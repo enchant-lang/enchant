@@ -8,7 +8,7 @@ without ever holding a GitHub token. On enchant-native, that is what
 `ec api` does.
 
 ```clojure
-(require '[ec.io.api :as api])
+(require '[apis.client :as api])
 
 (api/get :github "/user")
 ;=> {:status 200 :headers {…} :body {"login" "…"} :outcome :accepted}

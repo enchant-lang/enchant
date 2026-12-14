@@ -1,5 +1,5 @@
 (ns live.app-temporal.test
- (:require [live.app :as app] [live.temporal :as temporal] [apis.clock :as clock] [datom]))
+ (:require [live.app :as app] [live.temporal :as temporal] [ec.core.time.clock :as clock] [datom]))
 (defn- flush [] (receive _ (flush) (after 0 nil)))
 (defn- await! [f]
  (let [until (+ (ec.core.time/monotonic-time :millisecond) 2000)]

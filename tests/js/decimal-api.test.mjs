@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import * as R from '../../runtime/support/js/rt.mjs';
-import {LEAVES} from '../../runtime/support/js/leaves.mjs';
+import * as R from '../../packages/compiler/src/js/rt.mjs';
+import {LEAVES} from '../../packages/compiler/src/js/leaves.mjs';
 
 const mode = R.kw;
 const decimalError = type => error => error instanceof R.BLError && error.data?.get(R.kw('type'), null) === R.kw(type);

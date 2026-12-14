@@ -5,8 +5,8 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.resolve(here,'../..');
-const output=path.join(root,'runtime/support/live/edit/assets/runtime');await mkdir(output,{recursive:true});
-const result=await build({absWorkingDir:root,entryPoints:[path.join(root,'runtime/support/live/edit/host.mjs')],outfile:path.join(output,'host.js'),
+const output=path.join(root,'apps/workbench/src/live/edit/assets/runtime');await mkdir(output,{recursive:true});
+const result=await build({absWorkingDir:root,entryPoints:[path.join(root,'apps/workbench/src/live/edit/host.mjs')],outfile:path.join(output,'host.js'),
   nodePaths:[path.join(here,'node_modules')],bundle:true,format:'esm',target:'es2022',minify:true,
   legalComments:'linked',metafile:true,logLevel:'warning'});
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');

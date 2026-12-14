@@ -3,7 +3,7 @@
 ;
 ; A file save is many filesystem events, and the image must be updated ONCE,
 ; from settled content, after they stop. That need is `proc.tick`'s debounce
-; (runtime/library/reload.ec `watch-debounce`), and the watcher owns none of it: it
+; (packages/compiler/src/reload.ec `watch-debounce`), and the watcher owns none of it: it
 ; forwards each event and applies what it holds when the owner answers
 ; `:flush_pending`.
 ;

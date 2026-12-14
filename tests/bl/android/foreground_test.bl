@@ -5,8 +5,8 @@
 ;; extras a start sends.
 
 (def root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd)))
-(def manifest (File/read! (Path/join root "runtime/android/manifest.xml")))
-(def kotlin (File/read! (Path/join root "runtime/android/kotlin/BlForeground.kt")))
+(def manifest (File/read! (Path/join root "packages/ui/android/manifest.xml")))
+(def kotlin (File/read! (Path/join root "packages/ui/android/kotlin/BlForeground.kt")))
 
 (deftest the-template-ships-the-service
   (is (includes? manifest "android:name=\"io.beamlisp.android.BlForegroundService\""))

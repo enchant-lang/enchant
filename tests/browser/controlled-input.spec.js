@@ -1,6 +1,6 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('fs'),path=require('path');
-const client=fs.readFileSync(process.env.LIVE_CLIENT_SOURCE||path.join(__dirname,'../../runtime/support/live/client.js'),'utf8');
+const client=fs.readFileSync(process.env.LIVE_CLIENT_SOURCE||path.join(__dirname,'../../packages/ui/src/live/client.js'),'utf8');
 async function boot(page,html,features={'input-ack':true}) {
   await page.setContent('<div id="live-root"></div>');
   await page.addScriptTag({content:`window.WebSocket=function(){this.readyState=1;this.sent=[];window.sock=this;setTimeout(()=>this.onopen?.(),0)};

@@ -18,8 +18,8 @@
             ./runtime/Cargo.toml ./runtime/Cargo.lock
             ./runtime/build.rs ./runtime/src
             ./packages ./tools/smell/packages.ec ./tools/mcp/src/ec.ec
-            ./runtime/bootstrap ./runtime/library ./runtime/support ./runtime/clojure-support ./runtime/compat ./runtime/assets
-            ./env.ec ./scripts/distribution.ec ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
+            ./runtime/bootstrap ./apps/workbench
+            ./env.ec ./tests/ec/runtime/package_boundaries_test.ec ./scripts/distribution.ec ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
           ];
         };
         nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc pkgs.python3 ];

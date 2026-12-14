@@ -1,2 +1,2 @@
-# First-party durable job package; upstream provenance is recorded in the package.
-../packages/job-runner
+# The coordinator selects only the durable job modules from dev.
+../packages/dev

@@ -74,7 +74,7 @@
 
 (deftest actual-compiler-declarations-publish-only-the-checked-entry
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-       forms (BeamLisp.Reader/read_string (File/read! (Path/join root "runtime/bootstrap/compiler.ec")))
+       forms (BeamLisp.Reader/read_string (File/read! (Path/join root "packages/compiler/src/compiler.ec")))
        declarations (into {} (keep (fn [form]
                              (let [head (BeamLisp.AOT/stage-head form)
                                    items (when (contains? #{"defn" "defn-"} head)

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ENV } from "../../runtime/support/js/env.mjs";
-import { run } from "../../runtime/support/js/leaves.mjs";
+import { ENV } from "../../packages/compiler/src/js/env.mjs";
+import { run } from "../../packages/compiler/src/js/leaves.mjs";
 
 test("exact provider lookups refuse core fallback and preserve live rebinding", () => {
   ENV.intern("core", "exact-fixture-name", 42);

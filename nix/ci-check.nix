@@ -20,7 +20,7 @@ let
   # the SDK/native producer again or relying on a developer Cargo registry.
   fixtureCargoDeps = pkgs.rustPlatform.importCargoLock {
     lockFile = pkgs.writeText "native-Cargo.lock" (builtins.unsafeDiscardStringContext
-      (builtins.readFile (input + "/runtime/extensions/lazy_memo/Cargo.lock")));
+      (builtins.readFile (input + "/packages/ec/native/lazy_memo/Cargo.lock")));
   };
   # The SDK platform supplies the exact Erlang/Elixir, Nix and user-manager
   # tools. Add only the remaining declared external test tools here.

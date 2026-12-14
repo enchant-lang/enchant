@@ -1,13 +1,13 @@
 (ns test.ec.system.distributed-time-travel-test
   (:require [ec.system.cluster :as cl]
             [ec.system.cluster.trace :as cdbg]
-            [dev.simulation :as sim]))
+            [ec.system.concurrent.simulation :as sim]))
 
 ;; ============================================================================
 ;; Frontier 8 Production Test (100% Pure Enchant):
 ;;   `ec.system.cluster.trace` — HLC causal DAG stitching across 3 live TCP cluster
 ;;   nodes, root-cause ancestry walking, deterministic schedule shrinking,
-;;   `dev.simulation` replay, and simultaneous multi-node bitemporal snapshots!
+;;   `ec.system.concurrent.simulation` replay, and simultaneous multi-node bitemporal snapshots!
 ;; ============================================================================
 
 (let [coord (cl/start-node! :coord)

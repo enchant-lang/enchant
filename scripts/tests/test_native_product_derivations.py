@@ -33,7 +33,7 @@ class NativeProductIdentities(unittest.TestCase):
             (project / 'runtime/extensions/bl_json/target').mkdir()
             (project / 'runtime/extensions/bl_json/target/old.so').write_text('stale output')
             self.assertEqual(original, identities())
-            source = project / 'runtime/extensions/bl_json/src/lib.rs'
+            source = project / 'packages/ec/native/bl_json/src/lib.rs'
             source.write_text(source.read_text() + '\n// identity perturbation\n')
             changed = identities()
             self.assertEqual(['bl_json'], [name for name in sorted(NAMES) if original[name] != changed[name]])

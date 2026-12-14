@@ -33,7 +33,7 @@
 ; That approach was REVERTED in b39da4b8 ("the earlier partial BUG-093 attempt
 ; filtered `namespaces` by source header; that was wrong — data-readers HAS a
 ; header. Reverted to the original inventory; the fix belongs in the verdict,
-; not the inventory."). The real `runtime/bootstrap/data-readers.ec` DOES declare `(ns
+; not the inventory."). The real `packages/compiler/src/data-readers.ec` DOES declare `(ns
 ; data-readers)`, so a header-filter would keep it and the floor would again be
 ; permanently STALE; BUG-093's actual fix is the `:absent` verdict in
 ; `seed/check` (a namespace that emits no shim beam is reported, not blocking).

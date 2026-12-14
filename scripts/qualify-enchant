@@ -3,12 +3,15 @@
 set -euo pipefail
 prefix=$(cd "${1:?expected installed prefix}" && pwd)
 ec="$prefix/bin/ec"
+check=$(realpath "$(dirname "$0")/../tests/ec/runtime/package_boundaries_test.ec")
 unset ENCHANT_NATIVE_BIN ENCHANT_CORE_BL ENCHANT_CORE ENCHANT_COMPAT_EC ENCHANT_PRIV_DIR
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp" XDG_CACHE_HOME="$tmp/cache"
 cd "$tmp"
 "$ec" --version
+cp "$check" package-check.ec
+"$ec" run package-check.ec
 test "$("$ec" eval '(+ 40 2)')" = 42
 "$ec" help --json | python3 -c 'import json,sys; assert {"fix","migrate","ask"} <= {c["name"] for c in json.load(sys.stdin)["commands"]}'
 "$ec" eval "(do (require '[dev.migrate :as s]) (assert (= \"(if-not p a b)\" (s/fix-source \"(if (not p) a b)\"))))"

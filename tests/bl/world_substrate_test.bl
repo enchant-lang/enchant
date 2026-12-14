@@ -3,7 +3,7 @@
             [datom.domain :as dom]
             [datom.schedule :as sched]
             [auth]
-            [harness]
+            [gen.harness.session]
             [ui.patterns.activity.beat :as beat]))
 
 (def world-dom
@@ -71,22 +71,22 @@
   (let [tmp (str "/tmp/enchant-proposal-test-" (ec.system/unique-id (list :positive)))
         _ (File/mkdir_p! tmp)
         got (atom [])
-        _ (harness/stop-keeper)
-        _ (harness/start-keeper tmp nil
+        _ (gen.harness.session/stop-keeper)
+        _ (gen.harness.session/start-keeper tmp nil
             {:mode :proposal
              :on-proposal (fn [sid reply] (swap! got conj [sid (:proposals reply)]))
              :step (fn [_root _ns _doc]
                      {:ok "Here is coffee!\n#+begin_src enchant\n(throw \"MUST NEVER EVAL\")\n#+end_src"
                       :proposals [{:op :propose-scene :place "Lucas's kitchen"}]})})]
     (try
-      (let [res (harness/start-turn {:session "lucas" :code "Hey Lucas!"})]
+      (let [res (gen.harness.session/start-turn {:session "lucas" :code "Hey Lucas!"})]
         (is (= :running (:status res)))
-        (harness/await-turn "lucas" 5000)
+        (gen.harness.session/await-turn "lucas" 5000)
         (is (= [["lucas" [{:op :propose-scene :place "Lucas's kitchen"}]]] @got))
         (let [body (File/read! (:doc res))]
           (is (String/contains? body "Here is coffee!"))))
       (finally
-        (harness/stop-keeper)))))
+        (gen.harness.session/stop-keeper)))))
 
 (deftest loom-motif-beat-renders-system-beats-and-ensemble-theme
   (let [el (beat/beat {:glyph "📍" :text "At Lucas's kitchen" :tag "imagined" :tone :info

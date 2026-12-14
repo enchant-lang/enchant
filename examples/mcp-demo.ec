@@ -1,7 +1,7 @@
 ;; examples/mcp-demo.ec — the MCP 2026-07-28 surface, over real source.
 ;;
 ;; Eleven exchanges against the REAL fact database — beam-lisp indexing ITSELF
-;; (runtime/library/codebase.ec + runtime/library/typed.ec):
+;; (packages/dev/src/codebase.ec + packages/compiler/src/typed.ec):
 ;;    1 discover                    → protocol handshake
 ;;    2 tools/list                  → the seven-tool surface (cacheable)
 ;;    3 code/list                   → mounted codebases + live fn/call counts

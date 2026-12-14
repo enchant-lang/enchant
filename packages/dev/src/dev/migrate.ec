@@ -114,7 +114,7 @@
 ; --- TEXT smells: a rule over SOURCE, not over forms -----------------------
 ;
 ; A form rewrite cannot reach a string literal. The reader wraps only LIST nodes
-; with a position (runtime/bootstrap/reader.ec), so a literal has no span to slice, and
+; with a position (packages/compiler/src/reader.ec), so a literal has no span to slice, and
 ; bl's `pr-str` of a binary drops its quotes — which is why span-rewrite's
 ; `capture-ok?` refuses a capture of one. A rule that rewrites literals therefore
 ; answers in SOURCE OFFSETS instead — the {:offset :remove :insert} vocabulary
@@ -730,7 +730,7 @@
 (def ^:private tag-delims
   "Chars that END a `#`-dispatch tag run: whitespace and commas plus the
    structural delimiters — the same stop-set the reader's `take-token` uses
-   (runtime/bootstrap/reader.ec). A tag runs from `#` to the first of these, and a pipe
+   (packages/compiler/src/reader.ec). A tag runs from `#` to the first of these, and a pipe
    run directly after it opens a RAW body. Strings, not codepoints: this scanner
    walks `String/codepoints`, whose elements are one-character STRINGS — a set of
    integers would answer `contains?` false for every one of them."
@@ -742,7 +742,7 @@
    line, a `\"…\"` literal (escapes included), and a pipe-delimited RAW body
    (`#|…|`, `#tag|…|`, `#||…||`), whose parens, quotes and semicolons are all
    content until a run of EXACTLY the opener's pipe count closes it (a run of
-   another length is content too — see runtime/bootstrap/reader.ec).
+   another length is content too — see packages/compiler/src/reader.ec).
 
    Returns `{:spans [[start end) …] :strings [{:start :end :tagged} …]}`: every
    list form's span, ordered by closing paren (inner before outer, left before
@@ -765,7 +765,7 @@
 
             ; inside a raw body: its quotes, parens and semicolons are content,
             ; and only a run of EXACTLY `raw` pipes closes it (a run of another
-            ; length is content too — see runtime/bootstrap/reader.ec).
+            ; length is content too — see packages/compiler/src/reader.ec).
             (pos? raw)
               (if (= c "|")
                 (let [ridx (inc run)]

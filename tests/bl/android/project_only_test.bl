@@ -49,8 +49,8 @@
        token (str (ec.system/unique-id (list :positive)))
        cli (str "qualification.android-cli.p" token) android (str "qualification.android-project.p" token)
        previous (BeamLisp.Env/current_ns)
-       parse (BeamLisp.Reader/read_string (String/replace (File/read! (Path/join root "runtime/library/bl/cli.ec")) "(ns bl.cli" (str "(ns " cli)))
-       forms (BeamLisp.Reader/read_string (String/replace (BeamLisp.Loader/read_source (Path/join root "runtime/library/bl/android.ec.org"))
+       parse (BeamLisp.Reader/read_string (String/replace (File/read! (Path/join root "packages/dev/src/bl/cli.ec")) "(ns bl.cli" (str "(ns " cli)))
+       forms (BeamLisp.Reader/read_string (String/replace (BeamLisp.Loader/read_source (Path/join root "tests/fixtures/host/bl/android.ec.org"))
                                            "(ns bl.android" (str "(ns " android)))
        patched (mapv (fn [form] (get replacements (function-name form) form)) forms)]
   (try

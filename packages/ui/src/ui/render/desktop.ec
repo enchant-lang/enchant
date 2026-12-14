@@ -19,8 +19,8 @@
 ;;   (gui/set-view! (fn [s] ...))        ;; hot-swap root view fn live
 ;;   (gui/stats)                         ;; window size, GPU info, focus, rev
 (ns ^:native ui.render.desktop
-  (:require [dev.repl.reload :as reload] [clojure.string       :as str]
-            [enchant.editor.input         :as ed]
+  (:require [ec.system.realm.reload :as reload] [clojure.string       :as str]
+            [ui.input.text         :as ed]
             [ui.render.desktop.gpu        :as gpu-gui]
             [ui.render.input         :as km]
             [ui.render.engine.layout         :as layout]
@@ -317,11 +317,11 @@
   ["packages/ui/src/ui/components.ec"
    "packages/ui/src/ui/patterns.ec"
    "packages/ui/src/ui/style/theme.ec"
-   "packages/enchant/src/enchant/editor/org.ec"
+   "packages/ui/src/ui/input/org.ec"
    "packages/ui/src/ui/render/engine/layout.ec"
    "packages/ui/src/ui/render/engine/region.ec"
    "packages/ui/src/ui/render/engine/scene.ec"
-   "packages/enchant/src/enchant/editor/input.ec"
+   "packages/ui/src/ui/input/text.ec"
    "packages/ui/src/ui/render/input.ec"
    "packages/ui/src/ui/components/portable.ec"
    "packages/ui/src/ui/patterns/keyboard.ec"

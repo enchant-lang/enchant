@@ -2,8 +2,8 @@
   (:require [clojure.string :as str] [live.edit.model :as model]
             [omega.document-source :as doc] [omega.org-heading-model :as h]
             [dossier.registry :as kit] [dossier.attrs :as attrs]
-            [studio.spanned :as tm] [harness.doc :as harness]
-            [enchant.notebook :as book] [enchant.workspace :as work]
+            [studio.spanned :as tm] [gen.harness.document :as harness]
+            [workbench.notebook :as book] [workbench.workspace :as work]
             [dev.source.transaction] [dev.source.syntax :as sx] [dev.source.ops :as ops] [dev.source.history :as hist]))
 
 (def catalogue (kit/catalogue-entries))

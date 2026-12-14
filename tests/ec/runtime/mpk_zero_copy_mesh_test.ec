@@ -1,6 +1,6 @@
 (ns test.ec.system.mpk-zero-copy-mesh-test
   (:require [ec.system.cluster :as cl]
-            [ec.system.cluster.routing :as mesh]))
+            [compute.cluster.routing :as mesh]))
 
 ;; ============================================================================
 ;; Frontier 7 Production Test: Proof-Carrying Zero-Copy MPK Mesh

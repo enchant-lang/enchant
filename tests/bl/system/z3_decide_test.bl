@@ -65,7 +65,7 @@
 (deftest a-verify-reports-which-tier-answered
   ;; The MECHANISM a tool call reads to say what proved the answer. The one consumer
   ;; today — a wrapper on `code-verify-handler` that adds :tiers/:tier — lives in
-  ;; runtime/support/mcp/tools.ec, which another session is actively editing, so it is NOT
+  ;; packages/dev/src/mcp/tools.ec, which another session is actively editing, so it is NOT
   ;; part of this commit. Asserting it here would make a fresh checkout fail; the
   ;; wrapper's own behaviour is verified on the built drop and recorded in PLAN-106
   ;; step 4, and gets its assertion back when that file settles.

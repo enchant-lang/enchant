@@ -25,7 +25,7 @@
 (deftest the-supervisor-publishes-the-tree-builders-public-surface
   ;; `Elixir.BeamLisp.Supervisor` is the NAME the OTP application registers its
   ;; top supervisor under, and it is ALSO the module `rt.bl`'s `supervise`/
-  ;; `worker` rows bind by VALUE and `runtime/library/proc/super.ec` calls directly, so
+  ;; `worker` rows bind by VALUE and `packages/ec/src/proc/super.ec` calls directly, so
   ;; the floor must publish the tree-builder's whole public surface at that atom.
   ;; The mapping is functions-only — no `:struct-fields`, no `:behaviour`, no
   ;; `:macro-exports` — and the published beam is judged from its own export
@@ -51,7 +51,7 @@
     (File/rm_rf! hd)))
 
 (deftest the-z3-port-publishes-the-port-drivers-public-surface
-  ;; `Elixir.BeamLisp.Z3Port` is the pure-function port driver `runtime/library/z3pool.ec`
+  ;; `Elixir.BeamLisp.Z3Port` is the pure-function port driver `packages/logic/src/z3pool.ec`
   ;; owns a port and calls by name (`env_ms`, `open`, `raw_check`, `raw_command`,
   ;; `raw_scoped`, `raw_check_here3`, `alive?`), so the floor must publish the
   ;; driver's whole public surface at that atom. The mapping is functions-only —

@@ -6,10 +6,10 @@
 (def source-paths ["examples/scene-renderer/studio.ec" "examples/scene-renderer/scene_demo/postcard.ec"
                    "examples/scene-renderer/scene_demo/studio_export.ec"
                    "examples/scene-renderer/studio.html" "examples/scene-renderer/raster.py"
-                   "runtime/support/scene/core.ec" "runtime/support/scene/material.ec" "runtime/support/scene/atelier.ec"
-                   "runtime/support/scene/layout.ec" "runtime/support/scene/geometry.ec" "runtime/support/scene/text.ec"
-                   "runtime/support/scene/text_worker.py" "runtime/support/scene/styles/editorial.ec"
-                   "runtime/support/scene/motion.ec" "runtime/support/scene/inspect.ec" "runtime/support/live/hiccup.ec"])
+                   "packages/ui/src/scene/core.ec" "packages/ui/src/scene/material.ec" "packages/ui/src/scene/atelier.ec"
+                   "packages/ui/src/scene/layout.ec" "packages/ui/src/scene/geometry.ec" "packages/ui/src/scene/text.ec"
+                   "packages/ui/src/scene/text_worker.py" "packages/ui/src/scene/styles/editorial.ec"
+                   "packages/ui/src/scene/motion.ec" "packages/ui/src/scene/inspect.ec" "packages/ec/src/live/hiccup.ec"])
 (defn digest [bytes] (String/downcase (binary/encode_hex (crypto/hash :sha256 bytes))))
 (def captured (mapv (fn [p] [p (File/read! p)]) source-paths))
 (def font-bytes

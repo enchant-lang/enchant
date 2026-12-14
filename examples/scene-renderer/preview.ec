@@ -1,7 +1,7 @@
 (ns scene-demo.preview (:require [web] [interop]))
 (def out (Path/expand (or (first (clojure.io/current-command-line-args)) "/tmp/bl-scene")))
-(def sources ["examples/scene-renderer/scene_demo/film.ec" "runtime/support/scene/core.ec"
-              "runtime/support/scene/material.ec" "runtime/support/live/hiccup.ec" "examples/scene-renderer/build.ec"
+(def sources ["examples/scene-renderer/scene_demo/film.ec" "packages/ui/src/scene/core.ec"
+              "packages/ui/src/scene/material.ec" "packages/ec/src/live/hiccup.ec" "examples/scene-renderer/build.ec"
               "examples/scene-renderer/raster.py" "examples/scene-renderer/preview.html"])
 (defn signature []
   (mapv (fn [p] (try (File/read! p) (catch _ "missing"))) sources))

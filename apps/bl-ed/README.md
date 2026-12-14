@@ -4,7 +4,7 @@ bl-ed is a modal, structural editor for literate Beam Lisp documents
 (`.bl.org`). Every decision it makes is Beam Lisp: the document model, the
 selections, the modes, the key bindings, the motions, the commands, the org and
 form structure, and what each line looks like. That code is compiled to
-JavaScript by the **sync JS profile** (`runtime/support/js/`) and runs in the
+JavaScript by the **sync JS profile** (`packages/compiler/src/js/`) and runs in the
 browser. The page (`web/host.mjs`) only turns input into events, draws the view
 model BL returns and performs the effects BL asks for. A small BEAM server
 (`serve.bl`) reads and writes files and evaluates cells.
@@ -59,7 +59,7 @@ native `Ctrl+J/K/H/L`, which browsers reserve.
 ### The editor is a Lisp machine
 
 `:` evaluates real Beam Lisp IN THE PAGE — the self-hosted reader,
-compiler and macros (`runtime/support/js/eval.ec`, built into `web/out/` beside the
+compiler and macros (`packages/compiler/src/js/eval.ec`, built into `web/out/` beside the
 editor), so `defn`, `defmacro`, destructuring, `->>`, `for`, exact decimals
 and every core macro work exactly as on the BEAM (`bl test
 tests/bl/js_diff_test.bl` holds the two to the same answers). The language

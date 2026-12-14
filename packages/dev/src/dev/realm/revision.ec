@@ -1,5 +1,5 @@
 (ns ^:native dev.realm.revision
-  (:require [dev.build.image :as build]))
+  (:require [ec.system.realm.image :as build]))
 
 ;; Service callbacks use the pure first-order subset of Enchant. Resolve every
 ;; application call to a lexical binding in the artifact so an archived caller

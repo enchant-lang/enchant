@@ -2,7 +2,7 @@
 (ns auth.transport
  (:require [auth] [auth.interface :as namespace] [auth.identity :as identity]
            [auth.wire :as wire] [auth.authority :as private] [data.first-order :as data]
-           [apis.transport :as transport] [auth.revocation :as revocation] [web]))
+           [ec.io.http :as transport] [auth.revocation :as revocation] [web]))
 (def PATH "/realms/v1")
 (def KINDS
  {"auth/unauthenticated" :auth/unauthenticated "auth/denied" :auth/denied

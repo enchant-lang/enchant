@@ -3,18 +3,18 @@
   "roots": ["runtime/support", "runtime/library"],
   "extensions": [".bl", ".bl.md"],
   "compiler": [
-    "runtime/library/multi.ec",
-    "runtime/library/bl/env.ec.org",
-    "runtime/library/bl/util.ec.org",
-    "runtime/library/bl/loading-policy.ec",
-    "runtime/library/bl/native-declarations.ec",
-    "runtime/library/proc/owner-registry.ec",
-    "runtime/library/vm/native.ec"
+    "packages/ec/src/multi.ec",
+    "packages/compiler/src/bl/env.ec.org",
+    "packages/compiler/src/bl/util.ec.org",
+    "packages/compiler/src/bl/loading-policy.ec",
+    "packages/compiler/src/bl/native-declarations.ec",
+    "packages/ec/src/proc/owner-registry.ec",
+    "packages/dev/src/vm/native.ec"
   ],
   "restart": [
     "runtime/library/vm",
-    "runtime/library/bl/daemon.ec",
-    "runtime/library/bl/cli.ec",
-    "runtime/library/bl/dev-overlay.ec"
+    "packages/dev/src/bl/daemon.ec",
+    "packages/dev/src/bl/cli.ec",
+    "packages/dev/src/bl/dev-overlay.ec"
   ]
 }

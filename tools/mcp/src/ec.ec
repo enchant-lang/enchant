@@ -28,7 +28,7 @@
   "Load or live-reload an .ec / .ec.org file into the persistent REPL."
   [path]
   (if (ec.env/loaded-source (str path))
-    (do (require 'dev.repl.reload) (dev.repl.reload/reload-files! [(str path)]))
+    (do (require 'ec.system.realm.reload) (ec.system.realm.reload/reload-files! [(str path)]))
     (ec.sys/load-file (str path))))
 
 (defn ns-list
@@ -99,7 +99,7 @@
   ([port expr]
    (remote "127.0.0.1" port expr))
   ([host port expr]
-   (dev.repl.remote/value (dev.repl.remote/request (str host) port (if (string? expr) expr (pr-str expr))))))
+   (ec.system.realm.remote/value (ec.system.realm.remote/request (str host) port (if (string? expr) expr (pr-str expr))))))
 
 (defn build
   "Build :enchant, :ecvm or another project target using Nix."

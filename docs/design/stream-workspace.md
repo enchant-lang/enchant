@@ -6,7 +6,7 @@ Open a Stream from the project switcher or command palette; a file tree drawer r
 
 ## Document shape
 
-`.bl.md` is the initial format: [the harness](../../priv/lib/harness.bl) already writes prose, fenced `beam-lisp` cells and paired `bl-result` blocks, and [harness.doc](../../priv/lib/harness/doc.bl) delegates slicing to [bl.doc](../../priv/std/bl/doc.bl). A project can put a Stream at `streams/<slug>.bl.md`; a stable ID in its metadata, not the path or title, identifies it after a rename. The path is project-relative, sanitized and guarded against traversal/symlinks outside the root. The header and operator prose are editable; generated history retains the harness's sections and role semantics.
+`.bl.md` is the initial format: [the harness](../../priv/lib/harness.bl) already writes prose, fenced `beam-lisp` cells and paired `bl-result` blocks, and [gen.harness.document](../../priv/lib/harness/doc.bl) delegates slicing to [bl.doc](../../priv/std/bl/doc.bl). A project can put a Stream at `streams/<slug>.bl.md`; a stable ID in its metadata, not the path or title, identifies it after a rename. The path is project-relative, sanitized and guarded against traversal/symlinks outside the root. The header and operator prose are editable; generated history retains the harness's sections and role semantics.
 
 ````markdown
 # Stream · Invoice edge cases

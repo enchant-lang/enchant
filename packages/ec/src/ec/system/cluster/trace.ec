@@ -1,14 +1,14 @@
 (ns ^:native ec.system.cluster.trace
   (:require [ec.system.cluster :as cl]
-            [dev.replay :as replay]))
+            [ec.system.concurrent.replay :as replay]))
 
 ;; ============================================================================
 ;; ec.system.cluster.trace — Distributed Causal Time-Travel Debugger
 ;;
 ;; 100% pure Enchant (0 lines of Rust).
 ;; Pairs compact Hybrid Logical Clocks (`[pt lc node]`) + causal `parent-id`
-;; pointers with live `ec.system.cluster` TCP nodes, `dev.replay/shrink-schedule`, and
-;; `dev.simulation` deterministic replay to diagnose & shrink multi-node anomalies.
+;; pointers with live `ec.system.cluster` TCP nodes, `ec.system.concurrent.replay/shrink-schedule`, and
+;; `ec.system.concurrent.simulation` deterministic replay to diagnose & shrink multi-node anomalies.
 ;; ============================================================================
 
 (defn hlc-new

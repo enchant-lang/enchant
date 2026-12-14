@@ -168,7 +168,7 @@ def main():
         first = build('added', synchronized, 3, 42)
         (source / PROVIDER).write_text('(ns sdk.artifact.provider) (def base 50) (defmacro forty [] base)\n')
         macro = build('macro-edit', first, 2, 52)
-        with (source / 'runtime/library/errors.ec').open('a') as stream:
+        with (source / 'packages/ec/src/errors.ec').open('a') as stream:
             stream.write('\n(defn incremental-prototype-value [] 73)\n')
         real = build('real-library-edit', macro, None, 52, 73)
         (source / UNRELATED).unlink()

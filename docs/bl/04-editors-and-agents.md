@@ -301,7 +301,7 @@ endpoint, its keeper and every turn are members of the VM (`vm.owner`), cells
 evaluate in the VM's env, and every connected agent shares that one VM.
 Draining the VM takes the harness with it; after `bl realm stop`, run
 `bl harness` again. The code is `priv/lib/harness*` — `harness` (sessions and
-turns), `harness.doc` (blocks), `harness.model` (the model), `harness.mcp` (the
+turns), `gen.harness.document` (blocks), `gen.harness.model` (the model), `gen.harness.mcp` (the
 tools and the endpoint).
 
 ## `--json`, the fourth surface

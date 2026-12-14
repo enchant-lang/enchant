@@ -55,11 +55,11 @@
     (is (= [3] (lines (adv/open fb))))))
 
 (deftest the-real-recording-test
-  (let [f (adv/advise "runtime/browser-port/test/recording_test.ec")]
+  (let [f (adv/advise "packages/browser/test/recording_test.ec")]
     (is (= [19 33 60 96] (lines f)) "every fixed sleep; :19's comment is not an allowance")))
 
 (deftest the-real-browser-page-library
-  (let [path "runtime/browser-port/bl/browser/page.ec"
+  (let [path "packages/browser/src/browser/page.ec"
         source (String/split (File/read! path) "\n")
         reported (mapv (fn [f] (String/trim (nth source (dec (:line f))))) (adv/advise path))
         pacing ["(Process/sleep 120)" "(Process/sleep (quot duration-ms steps))"

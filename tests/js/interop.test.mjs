@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installNamespace } from '../../runtime/support/js/interop.mjs';
-import { ENV, reset } from '../../runtime/support/js/env.mjs';
+import { installNamespace } from '../../packages/compiler/src/js/interop.mjs';
+import { ENV, reset } from '../../packages/compiler/src/js/env.mjs';
 
 test('explicit exports resolve through aliases; signatures are snapshotted', () => {
   reset();
@@ -41,8 +41,8 @@ test('disposal preserves independently rebound and added values', () => {
   assert.throws(captured, /disposed/);
 });
 
-import * as R from '../../runtime/support/js/rt.mjs';
-import { argument, blToJS, jsToBL, convertToJS, convertToBL, registerPublic, requireNamespace } from '../../runtime/support/js/interop.mjs';
+import * as R from '../../packages/compiler/src/js/rt.mjs';
+import { argument, blToJS, jsToBL, convertToJS, convertToBL, registerPublic, requireNamespace } from '../../packages/compiler/src/js/interop.mjs';
 
 test('explicit conversion preserves exact values and rejects ambiguous data', () => {
   const input = R.hashMap(R.kw('x'), R.vec(1, R.flt(1.5), 9007199254740993n));
@@ -83,7 +83,7 @@ test('public bridge uses original names, adapts data and follows live accessors'
   assert.equal(api['add-values'](2, 3), 6);
 });
 
-import { result, propertyKey } from '../../runtime/support/js/interop.mjs';
+import { result, propertyKey } from '../../packages/compiler/src/js/interop.mjs';
 test('first-class native functions adapt BL numbers and preserve round-trip identity', () => {
   const sin = result(Math.sin);
   assert.equal(sin, result(Math.sin));
@@ -104,8 +104,8 @@ test('the shared runtime OS environment seam is explicitly unavailable in JS', (
 });
 
 test('ephemeral namespace release removes vars, aliases, metadata and live public exports', async()=>{
- const R=await import('../../runtime/support/js/rt.mjs');
- const J=await import('../../runtime/support/js/interop.mjs');
+ const R=await import('../../packages/compiler/src/js/rt.mjs');
+ const J=await import('../../packages/compiler/src/js/interop.mjs');
  reset();
  const ns='ephemeral.scope';ENV.declare_ns(ns);ENV.intern(ns,'value',4);
  ENV.intern(ns+'.other','value',9);ENV.add_alias(ns,'x','core');

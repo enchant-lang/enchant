@@ -115,9 +115,9 @@
                                                            :message (ex-message e) :data (ex-data e)})))
                                           forms)))))))
           failures (vec (mapcat census
-                                  (list "runtime/bootstrap/core.ec" "runtime/bootstrap/sugar.ec"
-                                        "runtime/bootstrap/compiler.ec" "runtime/bootstrap/reader.ec"
-                                        "runtime/library/multi.ec" "runtime/library/optics.ec")))]
+                                  (list "runtime/bootstrap/core.ec" "packages/compiler/src/sugar.ec"
+                                        "packages/compiler/src/compiler.ec" "packages/compiler/src/reader.ec"
+                                        "packages/ec/src/multi.ec" "packages/ec/src/optics.ec")))]
       (is (= 0 (count failures)) (pr-str (take 8 failures)))
       (is (= caller (BeamLisp.Env/current_ns))))))
 

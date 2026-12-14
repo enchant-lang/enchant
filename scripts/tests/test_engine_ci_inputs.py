@@ -35,8 +35,8 @@ class EngineCIInputTests(unittest.TestCase):
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('declared engine input: ' + name)
-        for name in (*CACHE.CI_ONLY_EXCLUSIONS, CACHE.DATOM_CHECK_EXCLUSION, 'bin/bl', 'runtime/bootstrap/compiler.ec',
-                     'runtime/extensions/lazy_memo/src/lib.rs', 'runtime/extensions/lazy_memo/Cargo.lock',
+        for name in (*CACHE.CI_ONLY_EXCLUSIONS, CACHE.DATOM_CHECK_EXCLUSION, 'bin/bl', 'packages/compiler/src/compiler.ec',
+                     'packages/ec/native/lazy_memo/src/lib.rs', 'packages/ec/native/lazy_memo/Cargo.lock',
                      'nix/bl-drop.nix', 'nix/compiler-product.nix', 'nix/native-compile.nix',
                      'nix/coordinator-runtime.nix'):
             path = self.root / name
@@ -45,11 +45,11 @@ class EngineCIInputTests(unittest.TestCase):
         self.write_policy(self.root, self.policy)
         self.engine = self.base / 'retained-engine'
         shutil.copytree(self.root, self.engine)
-        shutil.copytree(self.engine / 'packages/job-runner', self.engine / 'vendor/foundry-ledger')
+        shutil.copytree(self.engine / 'packages/dev/src/dev/build', self.engine / 'vendor/foundry-ledger')
         self.before_datom = dict(self.policy, excluded=[name for name in self.policy['excluded']
                                                         if name != CACHE.DATOM_CHECK_EXCLUSION])
         self.legacy_policy = dict(self.before_datom, roots=[
-            'vendor/foundry-ledger' if name == 'packages/job-runner' else name
+            'vendor/foundry-ledger' if name == 'packages/dev/src/dev/build' else name
             for name in self.policy['roots']])
         self.bytecode_previous = dict(self.legacy_policy, reserved=[name for name in self.policy['reserved']
                                                             if name != '__pycache__'])
@@ -137,8 +137,8 @@ class EngineCIInputTests(unittest.TestCase):
 
     def test_runtime_native_and_producer_changes_still_invalidate(self):
         before = CACHE.source_fingerprint(self.root)
-        for name in ('bin/bl', 'runtime/bootstrap/compiler.ec', 'runtime/extensions/lazy_memo/src/lib.rs',
-                     'runtime/extensions/lazy_memo/Cargo.lock', 'nix/bl-drop.nix', 'nix/compiler-product.nix',
+        for name in ('bin/bl', 'packages/compiler/src/compiler.ec', 'packages/ec/native/lazy_memo/src/lib.rs',
+                     'packages/ec/native/lazy_memo/Cargo.lock', 'nix/bl-drop.nix', 'nix/compiler-product.nix',
                      'nix/native-compile.nix', 'nix/coordinator-runtime.nix',
                      'nix/engine-inputs.json', 'flake.lock'):
             with self.subTest(name=name):
@@ -211,7 +211,7 @@ class EngineCIInputTests(unittest.TestCase):
             self.assertEqual(first, select())
             path.write_text('recreated CI recipe')
             self.assertEqual(first, select())
-        for count, path in enumerate((self.root / 'runtime/extensions/lazy_memo/src/lib.rs',
+        for count, path in enumerate((self.root / 'packages/ec/native/lazy_memo/src/lib.rs',
                                       self.root / 'nix/engine-inputs.json', script), start=2):
             path.write_bytes(path.read_bytes() + b'\n# changed producer input\n')
             self.assertEqual(count, len(select()))
@@ -256,7 +256,7 @@ class EngineCIInputTests(unittest.TestCase):
         self.assertNotEqual(0, select(dict(no_content, BL_CHECKOUT_DIGEST_CACHE='0')).returncode)
         # Same length, mtime put back: ctime still moves, so the bytes are read
         # again and name a new platform.
-        source = self.root / 'runtime/extensions/lazy_memo/src/lib.rs'
+        source = self.root / 'packages/ec/native/lazy_memo/src/lib.rs'
         before = source.stat()
         source.write_text(source.read_text().upper())
         os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
@@ -290,7 +290,7 @@ class EngineCIInputTests(unittest.TestCase):
             self.assertEqual(expected, CACHE.retained_source_fingerprint(self.engine))
             self.assertNotEqual(CACHE.source_fingerprint(self.root), expected)
             # Existing declared compiler bytes remain part of the old identity.
-            source = self.engine / 'runtime/bootstrap/compiler.ec'
+            source = self.engine / 'packages/compiler/src/compiler.ec'
             source.write_text(source.read_text() + '\nchanged compiler')
             self.assertNotEqual(expected, CACHE.retained_source_fingerprint(self.engine))
 

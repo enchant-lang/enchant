@@ -15,11 +15,11 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ['packages/dev/bootstrap/artifact.ec', 'packages/dev/bootstrap/artifact-process.ec',
-           'packages/dev/bootstrap/build.ec', 'runtime/library/vm/native.ec', 'nix/native-artifact.nix',
+           'packages/dev/bootstrap/build.ec', 'packages/dev/src/vm/native.ec', 'nix/native-artifact.nix',
            'nix/native-source.nix', 'flake.lock', 'tests/bl/artifact_provider_test.bl',
            'tests/scripts/artifact-provider-driver.bl', 'tests/scripts/execution-history-driver.bl',
            'scripts/check-artifact-provider', 'packages/dev/tasks/artifacts.ec',
-           'runtime/library/bl/artifacts.ec', 'runtime/library/bl/cli.ec',
+           'packages/dev/src/bl/artifacts.ec', 'packages/dev/src/bl/cli.ec',
            'tests/scripts/artifact-showcase-driver.bl', 'examples/artifacts/showcase.ec',
            'examples/artifacts/src/artifact/showcase.ec',
            'examples/artifacts/native/artifact_demo/Cargo.toml',
