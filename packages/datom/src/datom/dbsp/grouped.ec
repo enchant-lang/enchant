@@ -135,3 +135,13 @@
             changes (get-in op [:replica/result :result :changes])]
         (a/check (and (map? changes) (= start (get-in op [:replica/entry :input :after]))) :diverged)
         {:cursor {:query (:id q) :position i :through end} :changes changes}))))
+
+(defn read-after!
+  "Read on a replacement host using portable edit IDs, for example a
+   routing session's :floor. Both the host's source and its materialized
+   query must include the requested edits on the same local prefix."
+  [source destination q groups floor]
+  (let [answer (read! destination q groups 0)
+        p (:policy q)]
+    (a/check-cut! (a/snapshot! source p) p (:through answer) floor)
+    answer))

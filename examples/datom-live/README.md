@@ -17,7 +17,7 @@ fresh query. Stop with Ctrl+C. All local tabs share the same demo board.
 
 ## Follow a write all the way to an answer
 
-Run each file independently. The first four examples create temporary
+Run each file independently. The first five examples create temporary
 durable stores. The provider example uses local replies and simulated grants.
 
 ```sh
@@ -25,6 +25,7 @@ ec run examples/datom-live/attributes.ec
 ec run examples/datom-live/repair.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
+ec run examples/datom-live/query-handoff.ec
 ec run examples/datom-live/move-query.ec
 ec run examples/datom-live/authorized-work.ec
 ec run examples/datom-live/evidence.ec
@@ -36,6 +37,7 @@ ec run examples/datom-live/evidence.ec
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
 | [Rolling](rolling.ec) | Give both surviving stores the same failure domain. The write should stay pending. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
+| [Query handoff](query-handoff.ec) | Let both stores confirm a write while only one query worker catches up. See which replica can answer, then change the membership while reading. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |
 | [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |

@@ -55,6 +55,27 @@
          (store/sync! (:store c))
          db)))))
 
+(defn check-cut!
+  "Check that a local prefix includes the caller's edit IDs. A high
+   water from another replica cannot stand in for this test. The caller
+   owns the immutable, synced source snapshot."
+  [db p through floor]
+  (let [high (:high through) top (:high (head db p))]
+    (check (and (map? through) (int? high) (<= 0 high) (string? (:prefix through))
+                (vector? floor) (every? string? floor)) :bad-floor)
+    (check (<= high top) :behind)
+    (check (= (:prefix through)
+              (if (zero? high) (:version p) (:sync/prefix (entry db p high)))) :diverged)
+    (doseq [id floor]
+      (let [row (d/entity db [:sync/id id])
+            slot (:sync/slot row)]
+        (check (and (= (:version p) (get-in row [:sync/edit :version])) (string? slot)) :behind)
+        ;; The unique slot is scope/ordinal. Reconstruct the entire
+        ;; slot so a different scope or a malformed ordinal cannot pass.
+        (let [n (parse-long (subs slot (inc (count (:scope p)))))]
+          (check (and (int? n) (<= 1 n high) (= slot (str (:scope p) "/" n))) :behind))))
+    true))
+
 (defn inspect [db p subject attr]
   (head db p)
   (let [r (row db p subject attr) st (:sync/state r) kind (get (:policies p) attr)]

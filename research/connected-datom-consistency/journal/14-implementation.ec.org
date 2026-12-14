@@ -434,3 +434,29 @@ after checkpoint, lost output, role transfer and an 80-task group move
 visiting one key. The local run used TMPDIR=/dev/shm under host pressure.
 It demonstrates logical reopen and replay. Physical persistence and
 cross-kernel loss require additional tests.
+
+* Read a materialized answer across replicas
+
+Two replicas can both be at position 2 while only one knows about a
+particular edit. The same applies to a source and a query worker.
+Use =grouped/read-after!= to require a list of edit IDs on the source
+prefix covered by the query. =attributes/check-cut!= checks the digest
+at the consumed position in one immutable source snapshot and uses
+each durable edit slot to test membership in that prefix. This does
+not require scanning history. A source with the same edits but a
+different order requires its own local materialization.
+
+=routing/read-view!= tries the enrolled nodes, skips a worker missing
+confirmed edits, then rechecks the session floor and membership epoch.
+The host supplies a trusted private query reader per node. A cursor
+alone does not authorize a response to an external user. An explicit
+floor gives read-your-writes for that set of edit IDs. A caller needing
+additional dependencies must include them. This does not promise a
+globally latest or linearizable view.
+
+Run =ec run examples/datom-live/query-handoff.ec=. Both stores accepted
+a single edit. With neither projection caught up the read failed closed.
+West served after applying the edit. A membership change during the
+next read invalidated the answer. Retrying on east gave the same result.
+The local example used tmpfs under a 25% CPU quota. The grouped tests
+also rejected a cursor at the same ordinal in another order.

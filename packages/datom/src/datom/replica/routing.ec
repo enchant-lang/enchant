@@ -118,23 +118,41 @@
           {:status :pending :id (:id e) :domains domains}))
       {:status :idle})))
 
-(defn read!
-  "Serve a pinned private snapshot covering the client's confirmed writes
-   plus extra caller observations. Application authorization is still required."
-  [client extra]
+(defn- select! [client extra project]
   (a/check (and (vector? extra) (every? string? extra)) :bad-floor)
   (let [before (observe! client)
         floor (vec (distinct (into (:floor before) extra)))
         answer (some (fn [node]
                        (try
                          (when (current? client before)
-                           (let [db ((:read node) floor)]
-                             (a/head db (:plan client))
-                             (when (and db (every? #(= (get-in client [:plan :version])
-                                                       (:version (a/event db %))) floor))
-                               {:node (:id node) :db db :floor floor})))
+                           (when-let [db ((:read node) floor)]
+                             (if project
+                               (let [view (project (:id node))]
+                                 (a/check-cut! db (:plan client) (:through view) floor)
+                                 {:node (:id node) :view view :floor floor})
+                               (do
+                                 (a/head db (:plan client))
+                                 (when (every? #(= (get-in client [:plan :version])
+                                                   (:version (a/event db %))) floor)
+                                   {:node (:id node) :db db :floor floor})))))
                          (catch _ nil))) (:nodes before))
         after (observe! client)]
     (a/check (and answer (= (:pin before) (:pin after))
                   (= (:floor before) (:floor after))) :unavailable)
     answer))
+
+(defn read!
+  "Serve a pinned private snapshot covering the client's confirmed writes
+   plus extra caller observations. Application authorization is still required."
+  [client extra]
+  (select! client extra nil))
+
+(defn read-view!
+  "The trusted callback reads a private materialization by node ID and
+   returns its answer together with its local :through cursor. Skip a
+   caught-up source whose query is still behind the session's edits.
+   Recheck membership and the session before returning. The callback
+   must perform no publication or other external effects."
+  [client extra project]
+  (a/check (fn? project) :bad-projection)
+  (select! client extra project))

@@ -49,9 +49,13 @@
       (try
         (assert (= 2 (:pending (update! x view owner 1))))
         (assert (= (oracle 2 "free") (read-counts view 1)))
+        ;; Both edits are present in x, only the seed reached the query.
+        (assert (refused :behind #(g/read-after! x view q groups [(:id a1)])))
+        (assert (= (oracle 2 "free") (:counts (g/read-after! x view q groups [(:id seed)]))))
         (assert (refused :behind #(read-counts view 2)))
         (assert (= 1 (:pending (update! x view owner 1))))
         (assert (= (oracle 2 "busy") (read-counts view 2)))
+        (assert (refused :diverged #(g/read-after! y view q groups [(:id seed)])))
         (disk/checkpoint! (:store view))
         (finally (d/close! view)))
       (let [v (open "view" g/schema) new (log/handoff! v "tasks" 2 owner "worker2")]
@@ -76,7 +80,13 @@
       ;; Independent source order needs its own local cursor. Its final counts agree.
       (let [other (open "other" g/schema)]
         (try
+          (update! y other nil 2)
+          ;; Two locally consumed edits on y include a2, not a1.
+          (assert (refused :behind #(g/read-after! y other q groups [(:id a1)])))
+          (assert (= (oracle 2 "free") (:counts (g/read-after! y other q groups [(:id a2)]))))
           (update! y other nil 4)
+          (assert (= {"free" 1 "busy" 1}
+                     (:counts (g/read-after! y other q groups [(:id a1) (:id a2)]))))
           (assert (= {"free" 1 "busy" 1} (read-counts other 4) (replay other)))
           (finally (d/close! other)))))
     (finally
