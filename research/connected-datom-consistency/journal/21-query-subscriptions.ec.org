@@ -1,0 +1,153 @@
+#+title: Keeping the same count subscription when the query worker changes
+#+date: 2026-12-14
+
+* Which position matters?
+
+A task belongs to Ada. A calendar reports that Ada is busy. East saw
+both facts in one edit. West saw an unrelated assignment. Both workers
+reported output position one, yet the live REPL read busy counts one
+and zero. The existing grouped cursor correctly refused to replay east's
+offset against west's history with =:diverged=. A client still needs a
+way to continue receiving changes when the workers process different
+orders or group edits into different pages.
+
+The new [[file:../../../packages/datom/src/datom/dbsp/subscription.ec][datom.dbsp.subscription]] keeps the consumer's position in a
+dedicated durable output log. Each record binds the selected query,
+its source cut, the selected counts and the preceding output hash.
+The signed change and that record commit with the output position.
+Input writers remain independent. One fenced publisher orders one
+subscription. The trusted host preserves that log across handoffs and
+authenticates who can use it.
+
+* Coverage across different orders
+
+We require the replacement answer to include every input in the last
+delivered cut. Equal counts cannot prove inclusion. A calendar edit
+may have no visible effect today and change a join tomorrow.
+
+First verify the candidate query's prefix against its own source and
+check the caller's extra edit IDs. Reject a lower input position. For
+a common order, check the old prefix hash directly at its old position.
+The digest read projects one field. A regression test refuses a full
+event lookup on this path with an empty extra floor.
+
+With different orders the target may already have repaired from the
+previous source. Look up the authenticated endpoint's durable cursor
+entity. Two exact EAVT probes on that entity must find assertions of
+the old source position and hash in the same transaction T. The live
+REPL saw both asserted at transaction 1000001 and retracted together
+at 1000002. This makes the earlier receipt usable after the source
+cursor has advanced. A later position alone never certifies the hash.
+
+Let n be the replacement query's verified local input position. If
+n is the local tip, its source includes the receipt. Otherwise look
+up the unique local slot n+1 using AVET. Its assertion must be strictly
+later than T. A receipt written at the same time as that slot could
+depend on an event the query has not processed. Because admission
+commits each new event with its cursor and advances over duplicates
+only after confirming their presence, every old input was present
+by T. The query has therefore processed at least those inputs.
+
+This argument assumes intact append-only event and cursor histories,
+trusted authenticated repair and a private materialization maintained
+by the grouped worker. It verifies the sampled cut. It does not prove
+that it is the newest possible answer. An independently ordered
+worker can have other pending edits. A cursor jump across consecutive
+duplicates can omit the desired intermediate receipt. End a repair
+page at the intended position when preparing a move. If evidence is
+missing, switch only after establishing coverage on another copy.
+
+* Delivery and recovery
+
+For each selected group the emitted weight is new count minus previous
+count. These weights telescope to the last sampled answer when folded
+once in order from zero. Opposite changes between samples can cancel.
+A quiet page still advances the cursor when the input cut changes. An
+exact input retry returns the existing position without another page.
+The feed retains only selected group counts in its query payload.
+Input events, endpoint credentials and user records stay outside it.
+Group names, counts and even the presence of an update can be private.
+Use the application's disclosure checks before external delivery.
+
+An early implementation rejected an identical retry because it looked
+for a receipt for the new cut under the old source name. The corrected
+check recognizes the common prefix first. In the REPL east published
+busy +1. West failed with =:unverified-cut= until repaired. Its first
+output then added free +1. Retrying returned position two again.
+
+At ba6d9aec1, =ready!= samples the candidate while the active publisher
+can continue. Pass its returned output position and the old token to
+=datom.replica.apply/handoff!=. A competing publication invalidates
+the position. The output writer checks the token again when applying
+an entry. Neither the preparation nor the token licenses an external
+effect. A downstream consumer must save its cursor atomically with
+its own state. The output log itself still needs durable storage and
+retention planning. It cannot survive losing its only copy.
+
+* Repeatable evidence
+
+#+begin_src sh
+ec run examples/datom-live/subscription.ec
+ec test test/ec/datom/subscription_test.ec
+#+end_src
+
+The example at ba6d9aec1 used synthetic task and calendar facts.
+East delivered two free assignments. West was refused at equal page
+numbers, repaired and added one busy assignment. A lost reply and
+retry produced one page. Changing Ada's calendar then withdrew two
+free assignments and added two busy assignments. The final selected
+counts were zero free and three busy. The run took 1.33 s and peaked
+at 51412 KiB on work with a half-core quota and a 220 MiB cap.
+
+The focused test covers checkpoint and reopen, an extra input floor,
+wrong epochs and group selections, cursor tampering, a quiet update,
+coalescing and a worker that is ahead of the required receipt but
+behind the source tip. It also changes ownership during a read and
+advances the old publisher after preparation. Both stale operations
+were refused. The final standalone test took 2.96 s of runner time,
+3.30 s wall and 52960 KiB peak. Before adding the readiness call,
+13 related files passed in 36.02 s with 60116 KiB peak.
+
+* Qualification at ba6d9aec1
+
+The initial attempt could not reach the remote builder. After it
+reconnected the new 0.61.10 package built. The subscription, repair,
+routing and attribute sources in the package matched the checkout
+byte for byte. The live gate ran on build before the VM job. The
+remote result was hivgjsmq33sv0yznld73f8qvg49v5wmz-datom-live,
+using runtime 4p2a89ksjrczrxxzglprkj7s8yycycky-enchant-0.61.10.
+
+- 96/96 files passed in 61.43 s, peak 181.7 MB. The separate history
+  oracle checked 180 orders and 1260 restart cases. The integer oracle
+  covered 299 values. The example tour reproduced the subscription
+  output above, the four-peer merge and the shared-prefix recovery.
+- Bidirectional TLS repair, partition writes, two replacements,
+  conflict resolution, signed replay and repartition passed. The
+  same-version rolling fixture verified 24 two-copy writes, 24 reads,
+  six lost replies, six overlapping conflicts and 155 reads during
+  recovery. Foreground p99 was 66.47 ms. The maximum completion gap
+  including restart was 391.36 ms.
+- The live gate recovered at 77 crash points, handled 32 injected IO
+  failures and fenced and reopened all three layouts after sync failure.
+  The 1 GiB fixture loaded 32768 rows in 17.196 s, updated in 43 ms
+  with 8869 checkpoint bytes, and verified every row in 7.624 s.
+- In a separate half-core, 220 MiB trial on work, the 0.61.10 and
+  0.61.6 packages passed the existing rolling protocol upgrade and
+  rollback. It verified 154 reads during recovery, with 134.40 ms
+  foreground p99 and 732.84 ms maximum gap. This is not a cross-version
+  test of the new subscription or the causal policy.
+
+The two environments have different CPU and scheduling constraints.
+These timings are observations of the fixtures. Neither run proves
+uninterrupted service under arbitrary failures.
+
+The VM gate completed in 145.75 s. It rejected untrusted peers and
+wrong streams, restarted a follower mid-page, rotated trust, merged
+independent edits, transferred process ownership and finished from
+verified frames after source loss. The independent power-cut phase
+took 68.15 s. The queued request survived the first outage, both
+writers verified the merged state, and the second writer recovered
+its own confirmed ID. Output 44c6fkzdakby1l5642j1w1nv39lz4h30-vm-test-run-datom-peers
+qualifies these two guests on one physical builder. The VM fixture
+exercises replicated attributes and repair. The subscription tests
+use local stores and do not prove cross-host output-log survival.
