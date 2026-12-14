@@ -75,8 +75,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [limiting repeat writes after a checkpoint](journal/80-checkpoint-tail.ec.org),
 [resuming a query at an exact version](journal/81-pinned-catchup.ec.org),
 [recovering a query across a VM power cut](journal/82-office-recovery.ec.org),
-[measuring CPU and Vulkan placement](journal/83-placement.ec.org) and
-[editing during repair](journal/84-sustained.ec.org).
+[measuring CPU and Vulkan placement](journal/83-placement.ec.org),
+[editing during repair](journal/84-sustained.ec.org) and
+[sizing pulls from a durable peer cursor](journal/85-repair-budget.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

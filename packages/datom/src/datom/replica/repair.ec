@@ -269,17 +269,29 @@
       (finish! target p key [n chain] high resolve name epoch fetch)
       {:through n :pending (- high n) :bytes bytes :skipped (- n i)})))
 
+(defn- page-limit [limit pending]
+  (if (vector? limit)
+    (let [[base ceiling] limit]
+      (a/check (and (= 2 (count limit)) (int? base) (int? ceiling)
+                    (<= 1 base ceiling 64)) :invalid-page-limit)
+      (min ceiling (+ base pending)))
+    limit))
+
 (defn round!
   "Fetch at most one bounded page. Each new edit commits with its
    cursor. Consecutive exact receipts may share a cursor commit.
-   Resolver returns a stable endpoint until authorization changes."
+   Resolver returns a stable endpoint until authorization changes.
+   An integer limit is fixed. With [base ceiling], also request the
+   backlog seen at the last committed cursor, up to ceiling (max 64).
+   The byte budget still bounds the entire response."
   [target p resolve name epoch limit budget]
   (let [key (endpoint p name epoch)
         db (a/snapshot! target p)
         [start minimum] (position db p key)
         i (first start)
         fetch (resolve name epoch)
-        {:keys [high edits bytes prefixes]} (fetch-page p fetch key start minimum limit budget)
+        {:keys [high edits bytes prefixes]} (fetch-page p fetch key start minimum
+                                                        (page-limit limit (- minimum i)) budget)
         ;; If the two prefixes agree at the local tip, ordinary
         ;; admission already handles the expected all-new tail.
         scan? (when (> (count edits) 1)
@@ -388,7 +400,8 @@
 (defn service
   "A supervised turn per active peer. Caller owns the timer. A failed
    endpoint backs off independently. Recreating this closure resumes
-   from durable cursors. A stable peer offset staggers retries across peers."
+   from durable cursors. Pass [base ceiling] as limit for independent
+   per-peer catch-up. A stable peer offset staggers retries across peers."
   [target p discover resolve limit budget]
   (scheduler target p discover resolve limit budget nil))
 

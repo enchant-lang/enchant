@@ -5,6 +5,7 @@
 
 (def root (store/fresh-path ".sustained"))
 (def rounds (if (= "64" (ec.sys/env "DATOM_ROUNDS")) 64 4))
+(def limit (case (ec.sys/env "DATOM_REPAIR") "fixed" 3 "wide" 8 [3 8]))
 (def half (quot rounds 2))
 ;; Alternate one and three edits so the last owner changes every round.
 (defn authored [i] (- (* 2 i) (mod i 2)))
@@ -17,7 +18,7 @@
         (range (inc (authored (dec i))) (inc (authored i)))))
 
 (defn exchange [east west]
-  [(Task/async #(o/repair-page! east west)) (Task/async #(o/repair-page! west east))])
+  [(Task/async #(o/repair-page! east west limit)) (Task/async #(o/repair-page! west east limit))])
 
 (defn finish [jobs] (mapv #(Task/await % 120000) jobs))
 
@@ -87,9 +88,19 @@
     (assert (= (* 2 n) (count times)))
     (assert (= (o/recovered-ids root "east" expected (* 2 n))
                (o/recovered-ids root "west" expected (* 2 n))))
-    (println :rounds rounds :edits (count times) :write-and-retry-ms-p50-p95-p99-max (percentiles times)
+    (when (= 64 rounds)
+      ;; Compare before the next disconnection, with both authors active.
+      ;; A gap smaller than the number of new edits per author proves
+      ;; every pre-reconnect edit has arrived in both directions.
+      (let [window (mapv :lag (subvec rows half (+ half 8)))
+            added (- (authored (+ half 8)) (authored (inc half)))]
+        (println :max-missing-either-office-rounds-33-to-40 window)
+        (when (vector? limit)
+          (assert (< (apply min (rest window)) (first window)))
+          (assert (< (peek window) added)))))
+    (println :limit limit :rounds rounds :edits (count times) :write-and-retry-ms-p50-p95-p99-max (percentiles times)
              :peak-missing (transduce (map :lag) max 0 rows)
-             :live-pulls (transduce (map :pages) + 0 rows)
+             :missing-before-drain (:lag (peek rows)) :live-pulls (transduce (map :pages) + 0 rows)
              :total-ms elapsed :edits-per-second (quot (* 1000 (count times)) (max 1 elapsed))))
   (finally
     (doseq [name ["east" "west"] suffix ["" ".blobs" "-counts" "-counts.blobs"]]

@@ -169,3 +169,30 @@
       (doseq [c [x y]] (d/close! c))
       (doseq [name ["slow-source" "standby"] suffix ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root name suffix))))))
+
+;; The next request uses the last committed gap even after a restart.
+(let [x (open "adaptive-src") serve (r/serve x p "src" 1)
+      limits (atom [])
+      fetch (fn [req] (swap! limits conj (nth req 3)) (serve req))
+      resolve (fn [_ _] fetch)
+      pull (fn [c] (r/round! c p resolve "src" 1 [2 5] 16384))]
+  (try
+    (doseq [i (range 10)]
+      (a/accept! x p (a/prepare (d/db x) p (str i) [["job" :hours :add 1]])))
+    (let [y (open "adaptive")]
+      (try
+        (doseq [limit [[0 5] [3 2] [1 65] [1] [1 2 3] [1 nil]]]
+          (assert (refused? :invalid-page-limit #(r/round! y p resolve "src" 1 limit 16384))))
+        (assert (= 8 (:pending (pull y))))
+        (finally (d/close! y))))
+    (let [y (open "adaptive")
+          tick (r/service y p (fn [] [["src" 1]]) resolve [2 5] 16384)]
+      (try
+        (assert (= [7 10 10] (mapv #(:through (first (tick %))) [1 2 3])))
+        (assert (= [2 5 5 2] @limits))
+        (assert (= 10 (:value (a/inspect (d/db y) p "job" :hours))))
+        (finally (d/close! y))))
+    (finally
+      (d/close! x)
+      (doseq [name ["adaptive-src" "adaptive"] ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root name ext))))))

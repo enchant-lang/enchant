@@ -50,9 +50,11 @@
 
 ;; An extended run deliberately gives the query worker two edits per page
 ;; and the repair worker three. Both are restarted with work outstanding.
-(defn repair-page! [site peer]
-  (let [name (:name peer) serve (or (:fetch peer) (r/serve (:facts peer) policy name 1))]
-    (r/round! (:facts site) policy (fn [_ _] serve) name 1 3 65536)))
+(defn repair-page!
+  ([site peer] (repair-page! site peer 3))
+  ([site peer limit]
+   (let [name (:name peer) serve (or (:fetch peer) (r/serve (:facts peer) policy name 1))]
+     (r/round! (:facts site) policy (fn [_ _] serve) name 1 limit 65536))))
 
 (defn project-page! [site n until]
   (let [step (g/advance! (:facts site) (:view site) query 2 65536 nil until)
