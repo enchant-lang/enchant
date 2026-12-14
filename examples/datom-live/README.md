@@ -80,7 +80,7 @@ ec run examples/datom-live/evidence.ec
 | [Shared prefix](shared-prefix.ec) | Rotate the source epoch. Compare a full replay with checking one boundary, then apply only the new edit. |
 | [Restore a replica](restore.ec) | Restore an older logical copy under a new name. Edit both sides, interrupt repair and reopen after compaction. |
 | [Compact a replica](compact-copy.ec) | Copy the latest cell states and every ordered edit into a fresh store. Reopen and deliver a delayed contribution twice. |
-| [Rebuild in pages](rebuild.ec) | Restart after each page, keep the original writable and resume a saved change cursor on the replacement. |
+| [Rebuild in pages](rebuild.ec) | Restart after each page, keep the original writable and resume a saved change cursor on the replacement. Set `DATOM_LARGE_PAGES=1` to see oversized batches shrink automatically. |
 | [Retire old changes](retention.ec) | Keep edits for offline peers, resume two saved queries and recover a new reader from a missing prefix. |
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
 | [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback, a lost reply and withdrawal of every route. Recover the same request on two domains and hand reads to the replacement. |

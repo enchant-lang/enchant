@@ -306,13 +306,24 @@
                  n)))
         (completing min) high consumers))))
 
+(defn- fit-page [start end build]
+  ;; Only retry private planning. Never repeat a transaction or sync here.
+  (loop [n (- end start)]
+    (let [page (try (build (+ start n))
+                    (catch e
+                      (if (and (> n 1) (= :copy-limit (:kind (ex-data e))))
+                        nil
+                        (throw e))))]
+      (if page page (recur (quot n 2))))))
+
 (defn rebuild-page!
   "Replay up to limit slots of a trusted immutable source into a private,
    intact replacement. Start empty and dedicate the destination to this
    rebuild. Resume from its synced head, including after a lost reply.
    Authenticate cut separately. Keep the copy unpublished until :done?.
-   Limit 1..64 edits and 1 MiB each of encoded prior cells and transaction rows. Retry a
-   :copy-limit with fewer edits. A single oversized edit needs intervention.
+   Limit 1..64 edits and 1 MiB each of encoded prior cells and transaction rows.
+   On overflow halve the requested range until it fits. A single oversized
+   edit still fails with :copy-limit. Resume from :through until :done?.
    Optional consumers must contain every protected durable change cursor.
    Retire deltas through their minimum verified position. Keep this set fixed
    across restarts. Omit it to reconstruct all changes from the edit log."
@@ -332,12 +343,13 @@
        (unused! db :sync/source)
        (when (zero? n) (doseq [attr a/schema] (unused! db (:db/ident attr))))
        (let [{:keys [through tx bytes]} (if (= n end) {:through start :bytes 0}
-                                          (build-page source db p start end retire))]
-         (when (= end high) (a/check (= through cut) :history-mismatch))
+                                          (fit-page n end #(build-page source db p start % retire)))
+             reached (:high through)]
+         (when (= reached high) (a/check (= through cut) :history-mismatch))
          (conn/serialized! destination
            (fn []
              (a/check (= (d/basis-t db) (d/basis-t (d/db destination))) :destination-changed)
              (when tx (d/transact! destination tx))
              (store/sync! (:store destination))
              (a/check (= through (a/head (d/db destination) p)) :copy-mismatch)))
-         {:through through :written (- end n) :bytes bytes :done? (= end high)})))))
+         {:through through :written (- reached n) :bytes bytes :done? (= reached high)})))))

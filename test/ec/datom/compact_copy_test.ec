@@ -86,19 +86,38 @@
                          [["job" :owner :put (str i large)]])))
     (let [db (a/snapshot! src p) basis (d/basis-t (d/db dst))]
       (assert (= :copy-limit (refusal #(audit/compact-copy! db p (a/head db p) dst))))
-      (assert (= :copy-limit (refusal #(audit/rebuild-page! db p (a/head db p) dst 6))))
       (assert (= basis (d/basis-t (d/db dst))))
-      (doseq [end [2 4 6]]
-        (let [r (audit/rebuild-page! db p (a/head db p) dst 2)]
+      (loop [n 0]
+        (let [r (audit/rebuild-page! db p (a/head db p) dst 64)
+              end (+ n (:written r))]
           (assert (<= 1 (:bytes r) 1048576))
-          (assert (= end (get-in r [:through :high])))
-          (assert (= (= end 6) (:done? r)))))
+          (assert (< n end))
+          (when (zero? n) (assert (< end 6)))
+          (assert (= end (get-in r [:through :high]) (:high (a/head (d/db dst) p))))
+          (assert (= (= end 6) (:done? r)))
+          (when-not (:done? r) (recur end))))
       (assert (= (a/head db p) (a/head (d/db dst) p)))
       (assert (= (a/changes! src p nil 8 1048576) (a/changes! dst p nil 8 1048576))))))
+
+(defn oversized-edit [src dst]
+  ;; A small edit can touch more than a MiB of existing register state.
+  (let [value (reduce (fn [x _] (str x x)) "abcdefg" (range 14))
+        keys (mapv str (range 5))]
+    (doseq [k keys]
+      (a/accept! src p (a/prepare (d/db src) p k [[k :owner :put value]])))
+    (let [db (a/snapshot! src p) cut (a/head db p)]
+      (loop []
+        (when-not (:done? (audit/rebuild-page! db p cut dst 64)) (recur)))
+      (a/accept! src p (a/prepare db p "clear" (mapv (fn [k] [k :owner :put "free"]) keys)))
+      (let [later (a/snapshot! src p) basis (d/basis-t (d/db dst))]
+        (assert (= :copy-limit (refusal #(audit/rebuild-page! later p (a/head later p) dst 64))))
+        (assert (= basis (d/basis-t (d/db dst))))
+        (assert (= cut (a/head (d/db dst) p)))))))
 
 (try
   (with-store "src" r/schema (fn [src] (with-store "view" g/schema #(rehearse src %))))
   (with-store "big" a/schema (fn [src] (with-store "empty" a/schema #(check-limit src %))))
+  (with-store "wide" a/schema (fn [src] (with-store "tiny" a/schema #(oversized-edit src %))))
   (finally
-    (doseq [suffix ["src" "view" "dst" "big" "empty" "race" "paged" "paged-view"] ext ["" ".blobs"]]
+    (doseq [suffix ["wide" "tiny" "src" "view" "dst" "big" "empty" "race" "paged" "paged-view"] ext ["" ".blobs"]]
       (ec.io.fs/rm-rf (str root suffix ext)))))

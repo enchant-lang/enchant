@@ -3,17 +3,21 @@
             [datom.replica.attributes :as a] [datom.replica.audit :as audit]))
 
 (def root (store/fresh-path ".rebuild"))
-(def p (a/causal-plan "shifts" {:hours :counter}))
+(def p (a/causal-plan "shifts" {:hours :counter :note :register}))
 (defn open [suffix]
   (d/connect-with (disk/open (str root suffix) {:layout :paged-ranges}) a/schema))
+(def note (when (= "1" (ec.sys/env "DATOM_LARGE_PAGES"))
+            (reduce (fn [s _] (str s s)) "shift" (range 14))))
 (defn add! [c i]
-  (a/accept! c p (a/prepare (d/db c) p (str i) [["task" :hours :add 1]])))
+  (a/accept! c p (a/prepare (d/db c) p (str i) (cond-> [["task" :hours :add 1]]
+                                        (and note (< i 4)) (conj [(str i) :note :put note])))))
 (defn page! [source cut]
   ;; No cursor file. A replacement process discovers its progress on open.
   (let [dst (open "-new")]
     (try
       (let [r (audit/rebuild-page! source p cut dst 4)]
-        (println "Copied" (:written r) "edits. Durable through" (get-in r [:through :high]))
+        (println "Page size" (:bytes r) "bytes. Edits copied" (:written r)
+                 "Durable through" (get-in r [:through :high]))
         (:done? r))
       (finally (d/close! dst)))))
 
@@ -21,19 +25,20 @@
   (try
     (doseq [i (range 10)] (add! src i))
     (let [source (a/snapshot! src p) cut (a/head source p)
-          cursor (:through (a/changes! src p nil 3 8192))]
+          cursor (:through (a/changes! src p nil 3 1048576))]
       (assert (not (page! source cut)))
       ;; The original remains writable. Resume the old cut using a newer basis.
       (add! src 10)
       (let [later (a/snapshot! src p)]
-        (assert (not (page! later cut)))
-        (assert (page! later cut))
+        ;; Large edits can shorten any page. Only :done? marks completion.
+        (loop [] (when-not (page! later cut) (recur)))
         (assert (page! later (a/head later p)))
         (let [dst (open "-new")]
           (try
             (let [db (a/snapshot! dst p)
-                  changes (a/changes! dst p cursor 16 8192)]
-              (assert (= changes (a/changes! src p cursor 16 8192)))
+                  changes (a/changes! dst p cursor 16 1048576)]
+              (assert (= (a/head later p) (:through changes)))
+              (assert (= changes (a/changes! src p cursor 16 1048576)))
               (assert (= 11 (:value (a/inspect db p "task" :hours))))
               (println "Resumed after edit 3 and recovered" (count (:batches changes)) "changes.")
               (println "State history rows before and after"
