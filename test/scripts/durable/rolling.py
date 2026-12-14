@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+from statistics import median
 import subprocess
 import tempfile
 import time
@@ -15,16 +16,18 @@ probe = []
 extended = os.environ.get("DATOM_ROLLING") == "extended"
 turns, writes, reads = (100, 10, 9) if extended else (6, 4, 1)
 times, gaps = [], []
+by_kind = {kind: [] for kind in ('read', 'lost_reply_write', 'offline_write', 'catchup_write')}
 deadline_ms = 30000
 
 
-def completed(start):
+def completed(start, kind):
     now = time.monotonic()
     latency = (now - start) * 1000
     assert latency < deadline_ms, latency
     if times:
         gaps.append((now - times[-1][0]) * 1000)
     times.append((now, latency))
+    by_kind[kind].append(latency)
 
 
 def wait_for(node, name):
@@ -68,13 +71,28 @@ def call(node, command, lose=False):
             return response.readline().strip()
 
 
-def recover(node, lose, prior, missed, version, n):
+def restart(node, lose, prior, first, version, first_n):
     start(node, lose, prior)
     assert call(node, f"read/0/{version}") == "behind"
-    assert call(node, f"read/0/{missed[0][1]}") == str(n - writes + 1)
+    assert call(node, f"read/0/{first}") == str(first_n)
+
+
+def catch_up(node, missed, version, n):
+    # The last edit was acknowledged while this process was alive and stale.
+    assert call(node, f"read/0/{version}") == "behind"
     for command, expected in missed:
         assert call(node, command) == expected
     assert call(node, f"read/0/{version}") == str(n)
+
+
+def serve_until(recovery, left, version, n):
+    while not recovery.done():
+        begin = time.monotonic()
+        assert call(left, f"read/0/{version}") == str(n)
+        probe.append((time.monotonic() - begin) * 1000)
+        assert probe[-1] < deadline_ms
+        time.sleep(.01)
+    recovery.result()
 
 
 with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as pool:
@@ -86,8 +104,15 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
         for turn in range(turns):
             down, left, right = nodes
             missed = []
+            first_n = 1 + turn * writes
             for offset in range(writes):
-                n = 1 + turn * writes + offset
+                n = first_n + offset
+                if offset == writes - 1:
+                    # Bring the stale peer online before the final two-copy write.
+                    prior = bool(previous and turn >= turns // 2)
+                    recovery = pool.submit(restart, down, first_n + len(nodes) * writes,
+                                           prior, missed[0][1], version, first_n)
+                    serve_until(recovery, left, version, n - 1)
                 command = f"write/{n}/{version}"
                 begin = time.monotonic()
                 if offset == 0:
@@ -95,23 +120,17 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
                 version = call(left, command)
                 assert re.fullmatch("[0-9a-f]{64}", version)
                 assert call(right, command) == version
-                completed(begin)
+                kind = ("lost_reply_write" if offset == 0 else
+                        "catchup_write" if offset == writes - 1 else "offline_write")
+                completed(begin, kind)
                 for j in range(reads):
                     begin = time.monotonic()
                     assert call(right if j % 2 == 0 else left, f"read/0/{version}") == str(n)
-                    completed(begin)
+                    completed(begin, 'read')
                 missed.append((command, version))
                 left, right = right, left
-            # Replace all three, then roll back to their previous package.
-            prior = bool(previous and turn >= turns // 2)
-            recovery = pool.submit(recover, down, n + 2 * writes + 1, prior, missed, version, n)
-            while not recovery.done():
-                begin = time.monotonic()
-                assert call(left, f"read/0/{version}") == str(n)
-                probe.append((time.monotonic() - begin) * 1000)
-                assert probe[-1] < deadline_ms
-                time.sleep(.01)
-            recovery.result()
+            recovery = pool.submit(catch_up, down, missed, version, n)
+            serve_until(recovery, left, version, n)
             nodes = nodes[1:] + nodes[:1]
             if (turn + 1) % 10 == 0:
                 print("Replacements", turn + 1, "completed", len(times), flush=True)
@@ -128,3 +147,9 @@ print("p99_ms", latencies[int(.99 * (len(times) - 1))], "max_ms", max(latencies)
 assert probe
 print("During recovery", len(probe), "verified reads, maximum ms", max(probe),
       "upgrade and rollback", bool(previous))
+
+assert len(by_kind["catchup_write"]) == turns
+for kind, samples in by_kind.items():
+    ordered = sorted(samples)
+    print(kind, "count", len(samples), "median_ms", median(ordered),
+          "p99_ms", ordered[int(.99 * (len(samples) - 1))], "max_ms", ordered[-1])
