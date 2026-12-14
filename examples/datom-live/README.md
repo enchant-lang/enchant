@@ -139,7 +139,7 @@ fixtures. See the [experiment journal](../../research/connected-datom-consistenc
 
 ```sh
 ec run examples/datom-live/throughput.ec
-# Warm up with eight rows and print three-trial medians in microseconds.
+# Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
 # Require Vulkan to apply the second grouped count change.

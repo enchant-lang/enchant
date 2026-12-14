@@ -39,18 +39,20 @@
           (finally (d/close! reader))))
       (finally (clean path) (clean (str path ".blobs"))))))
 ;; Sync every transaction. Only use load-facts! with validated fresh IDs.
-(defn median-of-three [rows]
-  (mapv (fn [column] (nth (sort (mapv #(nth % column) rows)) 1)) [0 1 2]))
+(defn stage-medians [rows]
+  (let [mid (quot (count rows) 2)]
+    (mapv (fn [column] (nth (sort (mapv #(nth % column) rows)) mid)) [0 1 2])))
 (def cases [[:fresh 16] [:fresh 96] [:checked 16] [:checked 96]])
 (defn trial []
   (mapv (fn [[mode width]] (run mode 96 width)) cases))
-(if (= "3" (ec.sys/env "DATOM_TRIALS"))
+(def trials (case (ec.sys/env "DATOM_TRIALS") "3" 3 "9" 9 1))
+(if (> trials 1)
   (do
     (run :fresh 8 8)
-    (let [results [(trial) (trial) (trial)]]
+    (let [results (mapv (fn [_] (trial)) (range trials))]
       (doseq [i (range (count cases))]
         (let [[mode width] (nth cases i)
-              [write reopen reads] (median-of-three (mapv #(nth % i) results))]
+              [write reopen reads] (stage-medians (mapv #(nth % i) results))]
           (println :median mode :rows 96 :batch width :write-us write
                    :reopen-us reopen :read16-us reads)))))
   (trial))
