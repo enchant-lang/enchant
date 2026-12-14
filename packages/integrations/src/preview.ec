@@ -339,10 +339,12 @@
 (defn pending-revocations
   "Trusted host only. Enumerate unfinished owner requests by index."
   [db]
-  (mapv (fn [row]
-          (let [scope (:access/head (d/entity db (first row)))]
-            [scope (:revision (decision db {:scope scope}))]))
-        (d/datoms db :avet :access/retiring true)))
+  (vec (d/q '[:find ?scope ?revision
+              :where [?h :access/retiring true]
+                     [?h :access/head ?scope]
+                     [?h :access/decision ?e]
+                     [?e :access/revision ?revision]]
+            db)))
 
 (defn view [db plan]
   (if (:error plan) plan
