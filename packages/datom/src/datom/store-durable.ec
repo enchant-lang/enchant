@@ -24,11 +24,16 @@
 (defn open
   "Open (or create) a durable Datom store at `path`. Takes the exclusive writer
    lock on its WAL; another open handle on `path` raises
-   `{:reason :store-already-open}`."
+   `{:reason :store-already-open}`. For private replica stores only,
+   :replica-group-size 1..64 shares a seal among concurrent attribute edits.
+   Requires :wal-mode :sealed. Local IDs are provisional until sync."
   ([path] (open path {}))
   ([path opts]
-   (let [canon (ec.io.path/expand path)]
-     (->DurableDatomStore (ec.data.durable/open canon opts) canon))))
+   (let [canon (ec.io.path/expand path) n (:replica-group-size opts)]
+     (when (and (some? n) (not (and (int? n) (<= 1 n 64) (= :sealed (:wal-mode opts)))))
+       (throw (ex-info "Expected a sealed replica group size of 1..64" {:kind :invalid-replica-group})))
+     (cond-> (->DurableDatomStore (ec.data.durable/open canon opts) canon)
+       n (assoc :replica-group {:count (atom 0) :limit n})))))
 
 (defn compact-ranges! [store] (ec.data.durable/compact-ranges! (:handle store)))
 
@@ -100,6 +105,12 @@
       (throw (ex-info "Counter changed before commit" {:kind :counter-changed})))
     store))
 
+(defn- reserve? [store k]
+  (when-let [group (:replica-group store)]
+    (and (= (:count group) (ec.runtime.process/pdict-get :datom.replica/reserving))
+         (= 2 (ec.data.bytes/size k)) (zero? (ec.data.bytes/u8 k 0))
+         (contains? #{101 116} (ec.data.bytes/u8 k 1)))))
+
 (extend-protocol datom.store/PointBatch
   DurableDatomStore
   (-get-many [store ks]
@@ -148,7 +159,11 @@
     (loop []
       (let [raw (ec.data.durable/get (:handle store) k nil)
             next-v (f (decode-value raw))]
-        (if (ec.data.durable/cas! (:handle store) k raw (encode-value next-v))
+        ;; Only the replica transaction's two reservation keys may join
+        ;; its seal. The compare still runs inside the WAL append lock.
+        (if (if (reserve? store k)
+              (ec.data.durable/commit! (:handle store) [[:put k (encode-value next-v)]] false [k raw])
+              (ec.data.durable/cas! (:handle store) k raw (encode-value next-v)))
           [store next-v]
           (do (ec.runtime.system/yield) (recur))))))
 

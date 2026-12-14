@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = group-* ]]; then
+      export DATOM_GROUP_PHASE="''${PHASE#group-}" DATOM_GROUP_DIR="$RELAY_DIR/group" DATOM_GROUP_IDS="''${2:-}"
+      exec ./bin/ec run examples/datom-live/group-commit.ec
+    fi
     if [[ "$PHASE" = seal-* ]]; then
       export DATOM_SEAL_PHASE="''${PHASE#seal-}" DATOM_SEAL_DIR="$RELAY_DIR/sealed"
       exec ./bin/ec run examples/datom-live/sealed-wal.ec
@@ -61,6 +65,7 @@ let
     mkdir -p examples/datom-live
     cp ${../examples/datom-live/lost-reply.ec} examples/datom-live/lost-reply.ec
     cp ${../examples/datom-live/sealed-wal.ec} examples/datom-live/sealed-wal.ec
+    cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     cp ${../examples/datom-live/office.ec} examples/datom-live/office.ec
     cp ${../examples/datom-live/office-peer.ec} examples/datom-live/office-peer.ec
@@ -561,6 +566,11 @@ in pkgs.testers.runNixOSTest {
 
         for machine, side in ((source, "east"), (follower, "west")):
             machine.succeed(f"mkdir -m700 {edit_dir} && sync && datom-fixture edit-seed {side}")
+        follower.succeed("systemd-run --unit=group-cut $(which datom-fixture) group-cut")
+        follower.wait_for_file(f"{root}/group/receipts", timeout=edit_timeout)
+        receipt_ids = follower.succeed(f"cat {root}/group/receipts").strip()
+        assert len(receipt_ids.split(",")) == 8
+        assert all(len(x) == 64 and set(x) <= set("0123456789abcdef") for x in receipt_ids.split(","))
         edit_link(source, follower, "hold")
         follower.succeed("systemd-run --unit=seal-cut $(which datom-fixture) seal-power-cut")
         follower.wait_for_file(f"{root}/sealed/ready", timeout=edit_timeout)
@@ -568,6 +578,7 @@ in pkgs.testers.runNixOSTest {
         source.succeed("systemd-run --unit=edit-cut $(which datom-fixture) edit-cut east")
         follower.wait_for_file(f"{edit_dir}/withheld", timeout=edit_timeout)
         west_logs = edit_logs(follower)
+        follower.succeed("systemctl is-active --quiet group-cut")
         follower.crash()
         source.wait_for_file(f"{edit_dir}/uncertain", timeout=edit_timeout)
         east_logs = edit_logs(source)
@@ -579,6 +590,8 @@ in pkgs.testers.runNixOSTest {
         recovered_west = edit_logs(follower)
         recovered_east = edit_logs(source)
         assert west_logs == recovered_west and east_logs == recovered_east
+        with subtest("recover concurrent receipts in commit order and rebuild the availability join"):
+            print(follower.succeed(f"datom-fixture group-recover {receipt_ids}"))
         with subtest("drop the unpublished overwrite and resume from the sealed prefix"):
             print(follower.succeed("datom-fixture seal-recover"))
             print(follower.succeed("TMPDIR=/var/lib/relay DATOM_TIMINGS=1 datom-fixture seal-measure"))
@@ -593,5 +606,7 @@ in pkgs.testers.runNixOSTest {
             print(report)
             histories.append(report.split(":history ")[-1])
         assert len(histories[0]) == 64 and histories[0] == histories[1]
+    with subtest("compare individual and shared publication on the guest disk"):
+        print(follower.succeed("TMPDIR=/var/lib/relay DATOM_TIMINGS=1 datom-fixture group-measure"))
   '';
 }

@@ -38,6 +38,7 @@ ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/lost-reply.ec
 ec run examples/datom-live/sealed-wal.ec
+ec run examples/datom-live/group-commit.ec
 DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/sustained.ec
 DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
@@ -114,6 +115,7 @@ ec run examples/datom-live/evidence.ec
 | [Two offices](two-offices.ec) | Change task owners in East and calendars in West. Watch private counts diverge, repair while compacting and resume after restart. Set `DATOM_ROUNDS=8` for eight exchanges. |
 | [Lost and stale replies](lost-reply.ec) | Deliver two edits over loopback TLS. Drop a reply, restart the sender, stall a writer, substitute an old receipt and kill the receiver. Requires Python 3, OpenSSL and Unix sockets. |
 | [Sealed WAL](sealed-wal.ec) | Confirm three hours, lose a later unpublished group, reopen and retry. Set `DATOM_TIMINGS=1` to compare syncing each write with syncing every eight writes. |
+| [Concurrent edit receipts](group-commit.ec) | Eight callers record assignments and calendars. Reopen in commit order and calculate availability with an incremental join. Compare the number of seals for ordinary, one-edit and eight-edit publication. |
 | [Resume a lagging query](two-offices.ec) | Set `DATOM_BACKLOG=5` to stop both workers partway through different pages. After reopening, each finishes the requested version before applying newer edits. Use `32` for 64 total edits. |
 | [Edit during repair](sustained.ec) | Both offices write and retry with adaptive pulls of three to eight records. Check local counts, reopen halfway behind, drain and compare durable IDs. Compare with `DATOM_REPAIR=fixed` (three) or `DATOM_REPAIR=wide` (eight). Use `DATOM_ROUNDS=64` on the builder for 256 edits. |
 | [Measure writer waits](writer-time.ec) | Run `sustained.ec` with `DATOM_TIMINGS=1`. See first attempts and retries separately. Dispatch includes waiting and scheduling. Nested measurements overlap the phase totals. |
@@ -229,6 +231,16 @@ boundary, even a complete unpublished record. Both offices and their
 outboxes in `lost-reply.ec` use this mode. It adds a second sync per
 published group. See [the format and upgrade notes](../../research/connected-datom-consistency/journal/92-sealed-wal.ec.org)
 before enabling it on an existing store.
+
+For a private replica using this format, try `:replica-group-size 1`
+when opening the store to publish local ID reservations with the edit.
+This was fastest in the guest test. Use `:replica-group-size 8` to let
+concurrent `datom.replica.attributes/accept!` calls share publication.
+Each caller still gets an independent receipt.
+The number is an upper bound on successful new edits before a forced
+sync. A single caller never waits for a group to fill. Only use local
+IDs and change feeds externally after confirmation. See the
+[concurrency measurements and failure cases](../../research/connected-datom-consistency/journal/93-group-commit.ec.org).
 
 - [Replicated attributes](../../packages/datom/src/datom/replica/attributes.ec)
   accept a new edit with `accept!`. If a response is lost, keep the

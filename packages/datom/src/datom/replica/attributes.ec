@@ -312,17 +312,41 @@
                             :sync/slot (str (:scope p) "/" i) :sync/prefix h}) drops)]
         {:tx tx :result {:id id :position i :delta delta}}))))
 
+(defn- commit-edit! [c tx group]
+  (if-not group
+    (d/transact! c tx)
+    (let [old (ec.runtime.process/pdict-put :datom.replica/reserving (:count group))]
+      (try (d/transact! c tx)
+        (finally
+          (if (= old :undefined)
+            (ec.runtime.process/clear-local :datom.replica/reserving)
+            (ec.runtime.process/pdict-put :datom.replica/reserving old)))))))
+
+(defn- flush! [s group]
+  (store/sync! s)
+  (when group (reset! (:count group) 0))
+  :ok)
+
 (defn accept!
   "One private transaction per envelope. Exact retries return an empty delta.
-   The stream limit ensures the signed accumulator stays inside the integer domain."
+   An opted-in replica can share a durability barrier with other writer turns.
+   Never return any receipt before a successful sync covering its own turn."
   [c p e]
-  (check (store/durable? (:store c)) :invalid-envelope)
-  (conn/serialized! c
-    (fn []
-      (let [{:keys [tx result]} (acceptance (d/db c) p e)
-            reply (if (seq tx) (assoc result :report (d/transact! c tx)) result)]
-        (store/sync! (:store c))
-        reply))))
+  (let [s (:store c) group (:replica-group s)]
+    (check (store/durable? s) :invalid-envelope)
+    (let [[reply deferred?]
+          (conn/serialized! c
+            (fn []
+              (let [{:keys [tx result]} (acceptance (d/db c) p e)
+                    reply (if (seq tx) (assoc result :report (commit-edit! c tx group)) result)
+                    defer? (and group (seq tx) (< (swap! (:count group) inc) (:limit group)))]
+                (when-not defer? (flush! s group))
+                [reply defer?])))]
+      ;; Other queued writers can now append. No timer, detached worker,
+      ;; or dependence on a subsequent arrival. A nested writer re-enters
+      ;; immediately. Every caller keeps its own admission and report.
+      (when deferred? (conn/serialized! c #(flush! s group)))
+      reply)))
 
 (defn confirmed-retry
   "Return a duplicate receipt only for the complete validated edit on

@@ -1,0 +1,133 @@
+#+title: Share durability while keeping separate replica receipts
+#+date: 2026-12-14
+
+* Where the syncs went
+
+[[file:92-sealed-wal.ec.org][The sealed WAL]] uses two barriers per publication. A synthetic
+loop can group eight puts easily. Actual replication has eight
+callers with independent admission, transaction reports and errors.
+
+#+begin_src sh
+ec run examples/datom-live/group-commit.ec
+DATOM_TIMINGS=1 ec run examples/datom-live/group-commit.ec
+ec test test/ec/datom/group_commit_test.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+A live probe counted 24 publications for eight new counter edits.
+Deferring only the final sync to a second writer turn left 17.
+Each new edit reserved local entity IDs and a transaction ID with two
+durable compare-and-set operations before it committed any datoms.
+The native queue length also read zero during overlapping calls.
+Neither a queue length guess nor a fixed sleep is needed.
+
+* Two writer turns
+
+Set =:wal-mode :sealed= and =:replica-group-size= from 1 through 64
+on a private replica opened with [[file:../../../packages/datom/src/datom/store-durable.ec][datom.store-durable]]. This is a
+per-open choice. Omit the group size to retain individual reservations.
+The private log and its local counters live on the same store.
+
+1. Every caller enters the existing writer with its own execution
+   context and guard checks. It validates the envelope and causal
+   parent against the current basis, then writes one ordinary Datom
+   transaction. The report stays with this caller.
+2. Only during this transaction a process-local marker identifies
+   the participating store's group by its unique atom. Only its
+   entity and transaction reservation keys use guarded unsynced
+   commits. A lost compare retries against the new value as before.
+   The writer restores the previous marker even on error. Both
+   reservations precede the dependent datoms in the same WAL.
+3. Reaching the group limit or handling a duplicate in the writer
+   requests sync immediately. Otherwise the caller exits the first
+   turn and requests sync via the writer again. In the meantime
+   other independently admitted turns can append. Repeated sync
+   calls on an already published log reuse the existing evidence.
+   A nested writer re-enters immediately. There is no timer, separate
+   mailbox, background task or dependency on a later caller.
+4. The caller receives a result only after its own sync returns.
+   Losing a caller between turns leaves the result uncertain. Use the
+   original envelope for retries. A sealed prefix can include a
+   reservation without its subsequent data, leaving a gap. It cannot
+   include the data without the preceding reservation.
+
+Each transaction retains its own atomicity. Each edit can
+independently succeed or fail. A raw transaction listener can observe
+a provisional local ID before confirmation. Never publish that ID as
+an external identity. Replica consumers use the content digest and
+the synced snapshot or change feed. Ordinary transactions, standalone
+CAS, the default store configuration and repair remain on their
+existing paths. Multiple writable offices each run their own groups.
+
+* Regression checks
+
+The [[file:../../../test/ec/datom/group_commit_test.ec][controlled interleavings]] pause three independent callers
+between turns. An observation cannot write, a missing parent fails
+independently and no duplicate can get a confirmed receipt from an
+unpublished log. One successful seal releases three individual
+positions and reports. An injected publication failure fences the
+store and all three callers receive errors. Recovery preserves the
+previous published record. Retrying the original envelopes restores
+the exact total. A separate schedule pauses a caller, forces the
+second turn's width limit and verifies that a retry can return while
+the first caller is still paused. A nested writer completes alone.
+
+Six files covering group commit, retry, counters, IDs and edit
+delivery passed in 7.87 seconds at 57.5 MB peak on work. The small
+example measured 24, 8 and 1 seals respectively on tmpfs, taking
+399, 410 and 397 ms. These times mainly measure Enchant execution
+under a half-core quota. The mapcat transducer in the example appends
+each cohort's results directly into the receipt vector. It avoids
+an intermediate collection of cohorts. It has no role in deciding
+when an edit is durable and no separate timing result.
+
+* KVM power loss and timing
+
+All 21 subtests passed on build in 368.56 seconds.
+Result =/nix/store/jsmi989jxfv4diyklc7iqmwgpci0bi43-vm-test-run-datom-peers=.
+Eight tasks submitted distinct edits before the guest lost power.
+The controller saved the eight returned IDs in position order while
+the store was open. There were five seals. The test cut power without
+requesting another sync or closing the connection. After reboot,
+the synced change feed exactly matched the controller's ordered list.
+Replaying the join gave three assignments to available people and
+three to busy people. A second advance visited no more changes. The
+independent two-office test also recovered both edits in both offices.
+
+A separate comparison used three rotations of 32 edits per condition
+in groups of eight concurrent tasks. Each edit reserves local IDs.
+Two edits set availability and thirty link work to a person. Independent
+arrival order may change intermediate join work. Every run reopened,
+verified exact receipt order and produced 15 free and 15 busy links.
+The interval includes task launch, admission, write, publication and
+waiting for all replies. It excludes open, close and query verification.
+All three cases counted seals through the same instrumentation.
+
+| Mode              | Seals    | Trial totals (ms)            | Median (ms) |
+|-------------------+----------+------------------------------+-------------|
+| Original sealed   | 96 96 96 | 1555.718 1623.583 1552.679  |    1555.718 |
+| One seal per edit | 32 32 32 | 1123.591 1105.095 1120.868  |    1120.868 |
+| Width eight       | 15 18 17 | 1293.382 1333.985 1438.850  |    1333.985 |
+
+The one-edit configuration cut median elapsed time by 28.0%. The
+eight-edit cap cut time by 14.3% against the original but took 19.0%
+longer than one seal per edit. A second admitted writer turn costs
+time and does not guarantee a full group. Grouping reduced the
+number of syncs even when that did not minimize latency. Prefer
+width one for this workload. The eight-edit cap remains an experiment
+for workloads with more expensive syncs. No API throughput, WAN,
+Fjall or different-device speed claim follows from these results.
+
+* Broader regression gate
+
+The remote live build passed all 130 files, 180 orders and 1260
+restart cases. It recovered 32 injected I/O failures and verified
+32768 rows in 7532 ms. Output
+=/nix/store/m0dv9hacp1s5bbls2xzg393fvazzql3j-datom-live=.
+
+The eight-edit example took 320.825, 269.195 and 297.275 ms with
+24, 8 and 1 seals. The original sustained repair test, which does
+not use grouped publication, measured queued versus receipt retry
+p95 of 93.381 and 9.540 ms. Total traced time was 31342 and 31930 ms.
+The gateway response gaps were 363 and 828 ms. Continuous service
+and cross-host throughput remain unqualified.
