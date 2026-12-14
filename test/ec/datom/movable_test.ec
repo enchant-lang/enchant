@@ -42,3 +42,13 @@
   (assert (= [1024 32 992] (mapv count [(:delta hot) (:delta after) rebuilt])))
   (println "Skew, 1024 pairs / 32 removals, ms initial, delta, rebuild"
            (- init start) (- updated init) (- end updated)))
+
+;; Limit the union, including overlap and keys unique to either input.
+(let [side (fn [start n] (mapv (fn [i] [i 0 1]) (range start (+ start n))))
+      left (side 0 24) right (side 8 24)
+      result (m/advance s (m/batch s left right))]
+  (assert (= 32 (:touched result)))
+  (assert (= 16 (count (:delta result))))
+  (doseq [[l r] [[left (side 9 24)] [(side 0 33) []] [[] (side 0 33)]]]
+    (assert (= :fanout (try (m/advance s (m/batch s l r)) nil
+                            (catch e (:kind (ex-data e))))))))

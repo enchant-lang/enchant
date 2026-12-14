@@ -237,16 +237,18 @@
   [previous results]
   (let [prior (:rows previous)
         rows (into {} (map (fn [r]
-                             [(:peer r) (select-keys r [:status :through :pending :reason])]) results))
-        peers (distinct (concat (keys prior) (keys rows)))]
+                             [(:peer r) (select-keys r [:status :through :pending :reason])])) results)
+        peers (concat (keys prior) (remove #(contains? prior %) (keys rows)))]
     (a/check (= (count rows) (count results)) :duplicate-peer)
     {:rows rows
-     :delta (vec (mapcat (fn [k]
-                           (let [before (get prior k) after (get rows k)]
-                             (when-not (= before after)
-                               (cond-> []
-                                 before (conj [-1 k before])
-                                 after (conj [1 k after]))))) peers))
+     :delta (into []
+              (mapcat (fn [k]
+                        (let [before (get prior k) after (get rows k)]
+                          (when-not (= before after)
+                            (cond-> []
+                              before (conj [-1 k before])
+                              after (conj [1 k after]))))))
+              peers)
      :caught-up (and (pos? (count rows))
                      (every? #(and (= :ok (:status %)) (= 0 (:pending %))) (vals rows)))}))
 

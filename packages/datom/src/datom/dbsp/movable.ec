@@ -54,7 +54,11 @@
     (assoc s :delta {} :touched 0 :prior :duplicate)
     (do
       (a/check (and (= pos (inc (:position s))) (= prev (:receipt s))) :gap)
-      (let [x (index left) y (index right) ks (distinct (concat (keys x) (keys y)))
+      (let [x (index left) y (index right)
+            ;; Each index has unique keys. Check both sizes before
+            ;; collecting the right keys that are absent from the left.
+            _ (a/check (<= (max (count x) (count y)) 32) :fanout)
+            ks (into (vec (keys x)) (remove #(contains? x %)) (keys y))
             _ (a/check (<= (count ks) 32) :fanout)
             jobs (vals (group-by #(mod % (:workers s)) ks))
             run (fn [part] (mapv #(step s x y %) part))

@@ -80,11 +80,15 @@
             (finally (ec.compute.gpu/free-ssbo! values))))
         (finally (ec.compute.gpu/free-ssbo! ids))))))
 
-(defn- safe-sum? [totals edits]
-  (let [magnitude (fn [n] (if (neg? n) (- n) n))]
+(defn- safe-sum? [totals jobs]
+  ;; Stop between partitions once the worst interleaving can overflow.
+  ;; No device buffer or flattened edit vector is needed to decide.
+  (let [magnitude (fn [n] (if (neg? n) (- n) n))
+        cost (fn [job] (reduce + 0 (map #(magnitude (nth % 2)) (:edits job))))
+        spend (fn [room n] (if (> n room) (reduced -1) (- room n)))]
     (and (every? #(and (int? %) (<= -2147483647 % 2147483647)) totals)
-         (<= (+ (reduce max 0 (map magnitude totals))
-                (reduce + 0 (map #(magnitude (nth % 2)) edits))) 2147483647))))
+         (<= 0 (transduce (map cost) (completing spend)
+                          (- 2147483647 (reduce max 0 (map magnitude totals))) jobs)))))
 
 (defn execute
   "Explicit :gpu requires Vulkan and safe i32 accumulation. :auto is
@@ -92,21 +96,25 @@
   [plan target]
   (require! (contains? #{:cpu :gpu :auto} target))
   (let [jobs (:jobs plan) totals (get-in plan [:state :totals])
-        edits (if (= 1 (count jobs)) (:edits (first jobs)) (reduce into [] (mapv :edits jobs)))
-        ;; A plan is ordinary data. Validate every address again at dispatch,
-        ;; even if the caller edited a plan after split.
-        _ (require! (and (<= 1 (count jobs) 32) (<= 1 (count totals) 65536)
-                         (<= (count edits) 1048576)
-                         (every? (fn [[_ slot n]]
-                                   (and (int? slot) (<= 0 slot) (< slot (count totals))
-                                        (int? n) (<= -2147483647 n 2147483647))) edits)))
-        gpu? (and (or (= target :gpu) (and (= target :auto) (> (count edits) 16384)))
-                  (safe-sum? totals edits)
+        ;; Count before flattening. CPU workers consume their original
+        ;; partitions directly. Only device dispatch needs a flat vector.
+        _ (require! (and (vector? jobs) (<= 1 (count jobs) 32)
+                         (vector? totals) (<= 1 (count totals) 65536)
+                         (every? #(vector? (:edits %)) jobs)))
+        n (transduce (map #(count (:edits %))) + 0 jobs)
+        valid? (fn [[_ slot amount]]
+                 (and (int? slot) (<= 0 slot) (< slot (count totals))
+                      (int? amount) (<= -2147483647 amount 2147483647)))
+        _ (require! (and (<= n 1048576) (every? #(every? valid? (:edits %)) jobs)))
+        gpu? (and (or (= target :gpu) (and (= target :auto) (> n 16384)))
+                  (safe-sum? totals jobs)
                   (:available (ec.compute.gpu/info)))]
     (require! (or (not= target :gpu) gpu?))
     (if gpu?
-      (assoc (:state plan) :origin (:origin plan) :target :gpu :query (:query plan) :basis (:basis plan)
-             :totals (dispatch totals edits nil))
+      (let [edits (if (= 1 (count jobs)) (:edits (first jobs))
+                    (reduce into [] (mapv :edits jobs)))]
+        (assoc (:state plan) :origin (:origin plan) :target :gpu :query (:query plan) :basis (:basis plan)
+               :totals (dispatch totals edits nil)))
       (let [replies (if (= 1 (count jobs))
                       [(work (first jobs))]
                       (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
@@ -124,7 +132,7 @@
   (require! (and (map? dimension) (<= 1 (count dimension) 65536)
                  (contains? #{:gpu :cpu} target)))
   (let [keys-v (vec (keys dimension))
-        groups (vec (distinct (map #(get dimension %) keys-v)))
+        groups (into [] (distinct) (vals dimension))
         codes (zipmap groups (range (count groups)))
         mapping (mapv #(get codes (get dimension %)) keys-v)
         table (when (= target :gpu) (ec.compute.gpu/alloc-u32-ssbo mapping))
@@ -137,7 +145,7 @@
            (let [initial (mapv #(get old % 0) groups)
                  plan (split (start keys-v) {:basis 0 :added edits} 1)
                  packed (get-in plan [:jobs 0 :edits])]
-             (require! (safe-sum? initial packed))
+             (require! (safe-sum? initial (:jobs plan)))
              (zipmap groups
                (if table
                  (dispatch initial packed table)
