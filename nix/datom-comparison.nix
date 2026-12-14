@@ -30,6 +30,7 @@ let
     cp ${../bin/ec} bin/ec
     cp ${../examples/datom-live/mixed.ec} mixed.ec
     cp ${../examples/datom-live/throughput.ec} throughput.ec
+    cp ${../examples/datom-live/tracking-cost.ec} tracking-cost.ec
     cp ${adapt "mixed"} ../legacy/mixed.bl
     cp ${adapt "throughput"} ../legacy/throughput.bl
     export DATOM_TRIALS=3 DATOM_COMMITS=128 DATOM_ROWS=96 DATOM_FRESH_ONLY=0
@@ -48,6 +49,9 @@ let
         ${legacy}/bin/bl run "$name.bl"
       fi
     done
+    # Separate native-only cost of recovering a missed notification.
+    cd "$root/native"
+    DATOM_TRIALS=6 bash bin/ec run tracking-cost.ec
   '';
 in
 assert meta.kind == "sdk" && meta.target == "x86_64-linux";
@@ -67,6 +71,7 @@ pkgs.testers.runNixOSTest {
     print(results)
     assert results.count(":commits 128") == 24, results
     assert results.count(":median ") == 16, results
+    assert results.count(":tracking true ") == results.count(":tracking false ") == 6, results
     machine.copy_from_machine("/tmp/measurements")
   '';
 }
