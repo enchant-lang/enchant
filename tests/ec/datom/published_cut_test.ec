@@ -1,7 +1,8 @@
 (ns datom.published-cut-test
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.apply :as log] [datom.replica.ballot :as b]
-            [datom.change.dbsp.counts :as c] [datom.change.dbsp.publication :as pub]))
+            [datom.change.dbsp.counts :as c] [datom.change.dbsp.publication :as pub]
+            [dev.verify.model :as model]))
 
 (defn refusal [f] (try (f) (catch e (:kind (ex-data e)))))
 (def ranges (c/layout "two-desks" 1))
@@ -29,6 +30,12 @@
         dir (b/directory inputs (mapv b/local stores names))
         [a w n] (mapv b/local outputs names)
         east (b/directory board [a w]) west (b/directory board [w n])
+        check-majorities (fn [expected]
+                           (let [proof (model/forall (model/gen-elements [[a w] [w n] [a n]])
+                                         (fn [peers]
+                                           (= expected (pub/published-cut! (b/directory board peers) plan)))
+                                         {})]
+                             (assert (= [:proven-bounded 3] [(:modality proof) (:tried proof)]))))
         attach (fn [k]
                  (let [p (c/partition-plan ranges k)
                        token (log/handoff! cache (:stream p) 0 nil "host")]
@@ -54,16 +61,21 @@
         ;; can substitute for the chosen dashboard.
         (let [raw (pub/read-partitions! ranges [0 1] (constantly dir) route)]
           (assert (contains? #{0 2} (reduce + 0 (vals (:totals raw))))))
-        (assert (= one (latest)))
-        (let [advance b/advance!]
-          (with-redefs [b/advance! (fn [pool stream build]
-                                     (let [answer (advance pool stream build)]
-                                       (if (:ballot/cut pool)
-                                         (throw (ex-info "reply lost" {:kind :unknown}))
-                                         answer)))]
-            (assert (= :unknown (refusal #(publish west one 1))))))
+        (check-majorities one)
+        ;; The voter persists the decision but its accept reply is lost.
+        ;; Recovery can also accept revision one at a new ballot number.
+        (let [lost (atom [])
+              silent (assoc n :call (fn [msg]
+                                      (let [reply ((:call n) msg)]
+                                        (if (and (= :accept (:op msg)) (= 2 (:revision msg)))
+                                          (do (swap! lost conj (get-in reply [:state :value :revision])) nil)
+                                          reply))))
+              uncertain (b/directory board [w silent])]
+          (assert (= :no-quorum (refusal #(publish uncertain one 1))))
+          (assert (= [2] @lost)))
         (let [two (pub/published-cut! east plan)]
           (assert (= [2 {0 0 1 1}] [(:revision two) (:totals two)]))
+          (check-majorities two)
           (assert (= :route-changed (refusal #(publish east one 0))))
           (assert (= two (publish east two 1)))
           ;; Pause East immediately before its result vote. West stages
@@ -74,7 +86,7 @@
                                        (advance pool stream build))]
               (assert (= :route-changed (refusal #(publish east two 0)))))
             (assert (= [3 {0 0 1 0}] [(:revision @rival) (:totals @rival)]))
-            (assert (= @rival (latest))))))
+            (check-majorities @rival))))
       (finally (doseq [db (conj (into stores outputs) cache)] (d/close! db)))))
   ;; Reopen only the output quorum. No local cache or source is needed.
   (let [dbs (mapv #(open (str "view" %) b/schema) ["a" "c"])]
