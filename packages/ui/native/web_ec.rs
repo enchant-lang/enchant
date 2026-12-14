@@ -7,6 +7,7 @@
 
 use crate::host_ec::{b64_encode, json_decode, json_encode, procs, value_bytes, value_to_string_loose};
 use crate::macro_eval::EvalRuntime;
+use crate::runtime::poller::{PollEvent, Poller, READABLE};
 use crate::value::{HeapPayload, atom_name, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,13 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct WebEpollEvent {
-    events: u32,
-    u64_data: u64,
-}
-
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct WebUCred {
     pid: i32,
@@ -30,25 +25,51 @@ struct WebUCred {
 }
 
 extern "C" {
-    fn epoll_create1(flags: i32) -> i32;
-    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut WebEpollEvent) -> i32;
-    fn epoll_wait(epfd: i32, events: *mut WebEpollEvent, maxevents: i32, timeout: i32) -> i32;
-    fn close(fd: i32) -> i32;
     fn geteuid() -> u32;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn getsockopt(sockfd: i32, level: i32, optname: i32, optval: *mut std::ffi::c_void, optlen: *mut u32) -> i32;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    fn getpeereid(sockfd: i32, euid: *mut u32, egid: *mut u32) -> i32;
 }
 
 fn verify_peer_same_uid(fd: i32) -> bool {
-    let mut cred = WebUCred { pid: 0, uid: u32::MAX, gid: u32::MAX };
-    let mut len = std::mem::size_of::<WebUCred>() as u32;
-    // SOL_SOCKET = 1, SO_PEERCRED = 17 on Linux x86_64/arm64
-    let rc = unsafe {
-        getsockopt(fd, 1, 17, &mut cred as *mut WebUCred as *mut std::ffi::c_void, &mut len)
-    };
-    if rc != 0 {
-        return false;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = WebUCred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+        let mut len = std::mem::size_of::<WebUCred>() as u32;
+        // SOL_SOCKET = 1, SO_PEERCRED = 17 on Linux x86_64/arm64
+        let rc = unsafe {
+            getsockopt(fd, 1, 17, &mut cred as *mut WebUCred as *mut std::ffi::c_void, &mut len)
+        };
+        if rc != 0 {
+            return false;
+        }
+        cred.uid == unsafe { geteuid() }
     }
-    cred.uid == unsafe { geteuid() }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        let mut euid: u32 = u32::MAX;
+        let mut egid: u32 = u32::MAX;
+        let rc = unsafe { getpeereid(fd, &mut euid, &mut egid) };
+        if rc != 0 {
+            return false;
+        }
+        euid == unsafe { geteuid() }
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        let _ = fd;
+        false
+    }
 }
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -747,7 +768,7 @@ struct WsConnEntry {
 }
 
 struct WsReactor {
-    epfd: i32,
+    poller: Arc<Poller>,
     conns: Arc<Mutex<HashMap<i32, WsConnEntry>>>,
     total_upgraded: AtomicU64,
     frames_in: Arc<AtomicU64>,
@@ -755,23 +776,24 @@ struct WsReactor {
 
 impl WsReactor {
     fn new() -> Self {
-        let epfd = unsafe { epoll_create1(0x80000) }; // EPOLL_CLOEXEC
+        let poller = Arc::new(Poller::new().expect("init ws poller"));
+        let poller_bg = Arc::clone(&poller);
         let conns: Arc<Mutex<HashMap<i32, WsConnEntry>>> = Arc::new(Mutex::new(HashMap::new()));
         let frames_in = Arc::new(AtomicU64::new(0));
         let conns_bg = Arc::clone(&conns);
         let frames_bg = Arc::clone(&frames_in);
         std::thread::Builder::new()
-            .name("ec-ws-epoll".into())
+            .name("ec-ws-reactor".into())
             .spawn(move || {
-                let mut evs = [WebEpollEvent { events: 0, u64_data: 0 }; 64];
+                let mut evs = [PollEvent::default(); 64];
                 let mut tmp = [0u8; 8192];
                 loop {
-                    let n = unsafe { epoll_wait(epfd, evs.as_mut_ptr(), 64, 50) };
+                    let n = poller_bg.wait(&mut evs, 50);
                     if n <= 0 {
                         continue;
                     }
                     for ev in &evs[..(n as usize)] {
-                        let fd = ev.u64_data as i32;
+                        let fd = ev.fd;
                         let mut closed = false;
                         let mut to_send: Vec<(u64, Value)> = Vec::new();
                         {
@@ -842,9 +864,7 @@ impl WsReactor {
                                 if closed {
                                     let pid = entry.owner_pid;
                                     map.remove(&fd);
-                                    unsafe {
-                                        epoll_ctl(epfd, 2, fd, std::ptr::null_mut());
-                                    }
+                                    poller_bg.delete(fd);
                                     to_send.push((pid, Value::vec(vec![Value::keyword("ec.ws/closed")])));
                                 }
                             }
@@ -855,9 +875,9 @@ impl WsReactor {
                     }
                 }
             })
-            .expect("spawn ec-ws-epoll reactor");
+            .expect("spawn ec-ws-reactor");
         Self {
-            epfd,
+            poller,
             conns,
             total_upgraded: AtomicU64::new(0),
             frames_in,
@@ -902,10 +922,7 @@ impl WsReactor {
         self.total_upgraded.fetch_add(1, Ordering::Relaxed);
         if !closed {
             self.conns.lock().unwrap().insert(fd, WsConnEntry { stream, owner_pid, buf });
-            let mut ev = WebEpollEvent { events: 0x001, u64_data: fd as u64 };
-            unsafe {
-                epoll_ctl(self.epfd, 1, fd, &mut ev);
-            }
+            let _ = self.poller.add(fd, READABLE);
         } else {
             init_msgs.push(Value::vec(vec![Value::keyword("ec.ws/closed")]));
         }
@@ -917,9 +934,7 @@ impl WsReactor {
 
     fn unregister(&self, fd: i32) {
         if self.conns.lock().unwrap().remove(&fd).is_some() {
-            unsafe {
-                epoll_ctl(self.epfd, 2, fd, std::ptr::null_mut());
-            }
+            self.poller.delete(fd);
         }
     }
 
@@ -1127,22 +1142,19 @@ pub fn start_http_server(
         ACTIVE_REACTOR_URING.store(true, Ordering::Release);
         "io-uring"
     } else {
-        "epoll"
+        Poller::backend_name()
     };
 
     std::thread::spawn(move || {
         let lfd = listener.as_raw_fd();
-        let epfd = if uring_opt.is_none() {
-            let fd = unsafe { epoll_create1(0x80000) }; // EPOLL_CLOEXEC
-            if fd >= 0 {
-                let mut ev = WebEpollEvent { events: 0x001, u64_data: lfd as u64 }; // EPOLLIN
-                unsafe { epoll_ctl(fd, 1, lfd, &mut ev); }
-            }
-            fd
+        let poller = if uring_opt.is_none() {
+            Poller::new().ok().inspect(|p| {
+                let _ = p.add(lfd, READABLE);
+            })
         } else {
-            -1
+            None
         };
-        let mut evs = [WebEpollEvent { events: 0, u64_data: 0 }; 4];
+        let mut evs = [PollEvent::default(); 4];
         while !stop_flag.load(Ordering::Acquire) {
             let accepted_stream: std::io::Result<TcpStream> = {
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1246,18 +1258,15 @@ pub fn start_http_server(
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if epfd >= 0 {
-                        // Phase 1: Zero-sleep epoll_wait! Wakes in microseconds on incoming TCP SYN!
-                        unsafe { epoll_wait(epfd, evs.as_mut_ptr(), 4, 50); }
+                    if let Some(ref p) = poller {
+                        // Phase 1: Zero-sleep epoll/kqueue wait! Wakes in microseconds on incoming TCP SYN!
+                        p.wait(&mut evs, 50);
                     } else {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
                 Err(_) => break,
             }
-        }
-        if epfd >= 0 {
-            unsafe { close(epfd); }
         }
         web_hub().servers.write().unwrap().remove(&id);
     });

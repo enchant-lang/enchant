@@ -5,6 +5,7 @@
 //! actor (no per-connection OS thread or heap stack); `epoll_wait` wakes only the
 //! ready connection actors and drives them until `WouldBlock`.
 
+use crate::runtime::poller::{PollEvent, Poller, ERROR, HANGUP, READABLE, WRITABLE};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -13,30 +14,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
-
-const EPOLL_CLOEXEC: i32 = 0x80000;
-const EPOLL_CTL_ADD: i32 = 1;
-const EPOLL_CTL_DEL: i32 = 2;
-const EPOLL_CTL_MOD: i32 = 3;
-
-const EPOLLIN: u32 = 0x001;
-const EPOLLOUT: u32 = 0x004;
-const EPOLLERR: u32 = 0x008;
-const EPOLLHUP: u32 = 0x010;
-
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct EpollEvent {
-    events: u32,
-    u64_data: u64,
-}
-
-extern "C" {
-    fn epoll_create1(flags: i32) -> i32;
-    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
-    fn epoll_wait(epfd: i32, events: *mut EpollEvent, maxevents: i32, timeout: i32) -> i32;
-    fn close(fd: i32) -> i32;
-}
 
 /// Compact stackless connection actor state machine (zero per-actor thread stack).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,35 +126,7 @@ pub struct EpollHttpBenchResult {
     pub actor_struct_bytes: usize,
 }
 
-fn epoll_add(epfd: RawFd, fd: RawFd, events: u32) -> Result<(), String> {
-    let mut ev = EpollEvent {
-        events,
-        u64_data: fd as u64,
-    };
-    let rc = unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &mut ev) };
-    if rc < 0 {
-        return Err(format!("epoll_ctl ADD fd={} failed", fd));
-    }
-    Ok(())
-}
-
-fn epoll_mod(epfd: RawFd, fd: RawFd, events: u32) {
-    let mut ev = EpollEvent {
-        events,
-        u64_data: fd as u64,
-    };
-    unsafe {
-        epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &mut ev);
-    }
-}
-
-fn epoll_del(epfd: RawFd, fd: RawFd) {
-    unsafe {
-        epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut());
-    }
-}
-
-/// Live single-threaded Linux `epoll` Stackless Actor HTTP/1.1 benchmark over real TCP loopback.
+/// Live single-threaded `epoll`/`kqueue` Stackless Actor HTTP/1.1 benchmark over real TCP loopback.
 pub fn run_epoll_http_bench(
     total_requests: usize,
     concurrency: usize,
@@ -188,35 +137,29 @@ pub fn run_epoll_http_bench(
         .set_nonblocking(true)
         .map_err(|e| format!("set_nonblocking: {}", e))?;
 
-    let epfd = unsafe { epoll_create1(EPOLL_CLOEXEC) };
-    if epfd < 0 {
-        return Err("epoll_create1 failed".into());
-    }
+    let poller = Poller::new()?;
     let listen_fd = listener.as_raw_fd();
-    epoll_add(epfd, listen_fd, EPOLLIN)?;
+    poller.add(listen_fd, READABLE)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let served = Arc::new(AtomicUsize::new(0));
     let stop_srv = stop.clone();
     let served_srv = served.clone();
 
-    // ONE single-threaded epoll reactor drives ALL concurrent connection actors!
+    // ONE single-threaded epoll/kqueue reactor drives ALL concurrent connection actors!
     let server_handle = thread::spawn(move || {
         let mut actors: HashMap<RawFd, ConnActor> = HashMap::with_capacity(concurrency * 2);
-        let mut events = [EpollEvent {
-            events: 0,
-            u64_data: 0,
-        }; 128];
+        let mut events = [PollEvent::default(); 128];
         let mut next_id: u64 = 1;
 
         while !stop_srv.load(Ordering::Relaxed) || !actors.is_empty() {
-            let n = unsafe { epoll_wait(epfd, events.as_mut_ptr(), events.len() as i32, 10) };
+            let n = poller.wait(&mut events, 10);
             if n <= 0 {
                 continue;
             }
             for i in 0..(n as usize) {
                 let ev = events[i];
-                let fd = ev.u64_data as RawFd;
+                let fd = ev.fd;
                 let mask = ev.events;
                 if fd == listen_fd {
                     loop {
@@ -233,11 +176,11 @@ pub fn run_epoll_http_bench(
                                         served_srv.fetch_add(1, Ordering::Relaxed);
                                     }
                                     ConnPhase::Reading => {
-                                        let _ = epoll_add(epfd, cfd, EPOLLIN);
+                                        let _ = poller.add(cfd, READABLE);
                                         actors.insert(cfd, actor);
                                     }
                                     ConnPhase::Writing => {
-                                        let _ = epoll_add(epfd, cfd, EPOLLOUT);
+                                        let _ = poller.add(cfd, WRITABLE);
                                         actors.insert(cfd, actor);
                                     }
                                 }
@@ -247,25 +190,22 @@ pub fn run_epoll_http_bench(
                         }
                     }
                 } else if let Some(actor) = actors.get_mut(&fd) {
-                    if (mask & (EPOLLERR | EPOLLHUP)) != 0 {
-                        epoll_del(epfd, fd);
+                    if (mask & (ERROR | HANGUP)) != 0 {
+                        poller.delete(fd);
                         actors.remove(&fd);
                         continue;
                     }
                     match actor.step() {
                         ConnPhase::Closed => {
-                            epoll_del(epfd, fd);
+                            poller.delete(fd);
                             actors.remove(&fd);
                             served_srv.fetch_add(1, Ordering::Relaxed);
                         }
-                        ConnPhase::Reading => epoll_mod(epfd, fd, EPOLLIN),
-                        ConnPhase::Writing => epoll_mod(epfd, fd, EPOLLOUT),
+                        ConnPhase::Reading => poller.modify(fd, READABLE),
+                        ConnPhase::Writing => poller.modify(fd, WRITABLE),
                     }
                 }
             }
-        }
-        unsafe {
-            close(epfd);
         }
     });
 
