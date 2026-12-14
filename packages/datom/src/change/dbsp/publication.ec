@@ -155,17 +155,18 @@
                 (= plan (counts/plan (:stream plan) (:groups plan)))) :invalid-plan)
   (a/check (contains? #{:cpu :gpu :auto} target) :invalid-target)
   (let [stream (:stream plan)
-        live (counts/resume! out token (:groups plan) workers nil)
+        resume #(counts/resume! out token (:groups plan) workers nil)
+        live (atom (resume))
         lock (ec.system.process/lock)
-        pin! (fn []
-               (let [pin ((:pin live))]
-                 (a/check (= pin (counts/current-pin! out token plan)) :diverged)
-                 pin))
         answer (fn [pin pending]
                  {:pin pin :pending pending :groups (:groups plan)
-                  :totals (get-in ((:view live)) [:totals :totals])})
+                  :totals (get-in ((:view @live)) [:totals :totals])})
         follow (fn []
-                 (let [tip (pin!)
+                 (let [tip (counts/current-pin! out token plan)
+                       ;; A local sync can succeed without returning to the worker.
+                       _ (when-not (= tip ((:pin @live)))
+                           (reset! live (resume))
+                           (a/check (= tip ((:pin @live))) :diverged))
                        {:keys [head entries]} (ballot/history! directory stream (:position tip) 8)
                        high (batch-pin directory plan head)
                        through (if (seq entries) (batch-pin directory plan (peek entries)) high)
@@ -174,22 +175,19 @@
                      (a/check (= tip high) :diverged)
                      (let [batches (mapv (fn [s] (batch-pin directory plan s) (:batch s)) entries)]
                        (a/check (= (:receipt tip) (nth (first batches) 2)) :diverged)
-                       ((:commit-page! live) {:after tip :through through :batches batches} target)))
+                       ((:commit-page! @live) {:after tip :through through :batches batches} target)))
                    (answer through pending)))
         publish (fn [batch]
-                  (let [tip (pin!)
-                        build (fn [prior]
-                                (a/check (= tip (batch-pin directory plan prior)) :not-caught-up)
-                                (let [state {:publication :movable.v1 :group (:ballot/group directory)
-                                             :plan (:id plan) :revision (inc (:position tip)) :batch batch}]
-                                  (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode state)) 8192)
-                                           :output-too-large)
-                                  ;; Validate the transition before any voter can accept it.
-                                  (let [next (m/advance-counts ((:view live)) batch target)]
-                                    (when (> (get-in next [:join :position]) (:position tip))
-                                      (counts/ready! out token plan)
-                                      state))))
-                        [_ chosen] (ballot/advance! directory stream build)]
-                    (answer (if chosen ((:commit! live) (:batch chosen) target) tip) 0)))]
+                  (let [state {:publication :movable.v1 :group (:ballot/group directory)
+                               :plan (:id plan) :revision (second batch) :batch batch}
+                        _ (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode state)) 8192)
+                                   :output-too-large)
+                        confirm (fn [before after]
+                                  (let [build (fn [prior]
+                                                (a/check (= before (batch-pin directory plan prior)) :not-caught-up)
+                                                (when (not= before after) state))
+                                        [prior chosen] (ballot/advance! directory stream build)]
+                                    (= after (batch-pin directory plan (or chosen prior)))))]
+                    (answer ((:commit-after! @live) batch target confirm) 0)))]
     {:follow! (fn [] (ec.system.process/with-lock lock follow))
      :publish! (fn [batch] (ec.system.process/with-lock lock #(publish batch)))}))

@@ -76,9 +76,19 @@
      (cond-> {:receipt receipt}
        (zero? (mod position interval)) (assoc :snapshot (m/freeze view)))]))
 
-(defn- persist! [conn token plan before batch target]
+(defn- persist! [conn token plan before batch target confirm!]
   (let [view (m/advance-counts before batch target)
         [entry result] (record plan batch view)
+        ;; A quorum worker validates once. Check local capacity before
+        ;; proposing, then recheck under the writer turn after the vote.
+        _ (when confirm!
+            (let [stream (:stream token) pos (get-in before [:join :position])
+                  db (log/committed-db! conn stream pos)]
+              (a/check (= token (:replica/fence (d/entity db [:replica/stream stream]))) :writer-fenced)
+              (a/check (= pos (log/position db stream)) :diverged)
+              (check-window! db stream plan pos (:position entry))
+              (verify-pin db stream plan (cursor plan before))
+              (a/check (= true (confirm! (cursor plan before) (cursor plan view))) :unconfirmed)))
         ;; Compute, verify and encode before entering the writer turn.
         answer (log/apply! conn entry
                  (fn [db _ _]
@@ -122,7 +132,9 @@
    Pass a trusted prefix pin, or nil at bootstrap. Call view and pin with
    no arguments. commit! takes a batch and target, returning a synced pin.
    Only the last batch can be retried. commit-page! atomically applies a
-   trusted page at the current pin. Readers must still check authority."
+   trusted page at the current pin. commit-after! adds a synchronous
+   confirmation callback receiving the prior and proposed pins. It must
+   return true before a local write. Readers must still check authority."
   [conn token groups workers floor]
   (let [stream (:stream token) plan (plan-id stream groups)
         db (log/committed-db! conn stream (if (nil? floor) 0 (:position floor)))
@@ -133,16 +145,18 @@
         state (atom (restore db stream plan groups workers (log/position db stream)))
         lock (ec.system.process/lock)
         apply-one (fn [save!]
-                    (fn [input target]
-                      (ec.system.process/with-lock lock
-                        (fn []
-                          (let [next (save! conn token plan @state input target)]
-                            (reset! state next)
-                            (cursor plan next))))))]
+                    (ec.system.process/with-lock lock
+                      (fn []
+                        (let [next (save! @state)]
+                          (reset! state next)
+                          (cursor plan next)))))]
     {:view (fn [] @state)
      :pin (fn [] (cursor plan @state))
-     :commit! (apply-one persist!)
-     :commit-page! (apply-one install-page!)}))
+     :commit! (fn [batch target] (apply-one #(persist! conn token plan % batch target nil)))
+     :commit-after! (fn [batch target confirm!]
+                      (a/check (fn? confirm!) :unconfirmed)
+                      (apply-one #(persist! conn token plan % batch target confirm!)))
+     :commit-page! (fn [page target] (apply-one #(install-page! conn token plan % page target)))}))
 
 (defn page!
   "Trusted peers only. Read at most eight private batches from one synced

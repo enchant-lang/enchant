@@ -1,6 +1,7 @@
 (ns datom.quorum-counts-test
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.change.dbsp.publication :as pub] [datom.change.dbsp.counts :as c]
+            [datom.change.dbsp.movable :as m]
             [datom.replica.apply :as log] [datom.replica.ballot :as b]))
 
 (def root (store/fresh-path ".quorum-counts"))
@@ -40,16 +41,42 @@
         (assert (= [2] (:totals chosen)))
         (assert (= chosen ((:publish! two) first-batch)))
         (assert (= chosen ((:follow! one))))
-        (let [end (reduce (fn [before i] ((:publish! two) (next-batch before i))) chosen (range 2 11))
+        (let [advance m/advance-counts calls (atom 0)
+              end (with-redefs [m/advance-counts (fn [v batch t] (swap! calls inc) (advance v batch t))]
+                    (reduce (fn [before i] ((:publish! two) (next-batch before i))) chosen (range 2 11)))
               catch-up (:follow! (worker east lag z))]
+          (assert (= 9 @calls))
           (assert (= [20] (:totals end)))
           (assert (= :not-caught-up (refusal #(publish (next-batch chosen 99)))))
           (assert (= 2 (:pending (catch-up))))
           (assert (= end (catch-up)))
           (assert (= 1 (:pending ((:follow! one)))))
           (assert (= end ((:follow! one))))
-          (assert (= [22] (:totals (publish (next-batch end 11)))))
-          (assert (= [22] (:totals (follow)))))))
+          ;; Lose the local cache reply after the quorum and disk have both committed.
+          (let [append log/apply! edit (next-batch end 11)]
+            (with-redefs [log/apply! (fn [db entry f token]
+                                       (append db entry f token)
+                                       (throw (ex-info "lost" {:kind :lost})))]
+              (assert (= :lost (refusal #(publish edit)))))
+            (assert (= [22] (:totals ((:follow! one)))))
+            (assert (= (publish edit) (follow))))
+          ;; Both workers build on eleven. West wins after East validates
+          ;; its update but before it can get the first promise.
+          (let [prior (follow) advance b/advance! race (atom true)
+                winning (next-batch prior 12) losing (next-batch prior 99)]
+            (with-redefs [b/advance!
+                          (fn [dir stream build]
+                            (advance dir stream
+                              (fn [head]
+                                (let [proposal (build head)]
+                                  (when @race
+                                    (reset! race false)
+                                    (assert (= [24] (:totals ((:publish! two) winning)))))
+                                  proposal))))]
+              (assert (= :route-changed (refusal #(publish losing)))))
+            (assert (= 11 (log/position (d/db left) "visits")))
+            (assert (= ((:follow! one)) (follow)))
+            (assert (= :gap (refusal #(publish losing))))))))
     (finally
       (doseq [db (into voters [left right lag])] (d/close! db))
       (ec.io.files/rm-rf root))))
