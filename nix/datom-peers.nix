@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = *-counts ]]; then
+      export DATOM_QUERY_PHASE="$PHASE" DATOM_QUERY_DIR="$RELAY_DIR/counts"
+      exec ./bin/ec run examples/datom-live/recover-counts.ec
+    fi
     if [[ "$PHASE" = group-* ]]; then
       export DATOM_GROUP_PHASE="''${PHASE#group-}" DATOM_GROUP_DIR="$RELAY_DIR/group" DATOM_GROUP_IDS="''${2:-}"
       exec ./bin/ec run examples/datom-live/group-commit.ec
@@ -65,6 +69,7 @@ let
     cp ${../examples/datom-live/lost-reply.ec} examples/datom-live/lost-reply.ec
     cp ${../examples/datom-live/sealed-wal.ec} examples/datom-live/sealed-wal.ec
     cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
+    cp ${../examples/datom-live/recover-counts.ec} examples/datom-live/recover-counts.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     mkdir -p tests/browser packages/datom/src/browser
     cp ${../tests/browser/chromium.cjs} tests/browser/chromium.cjs
@@ -621,6 +626,16 @@ in pkgs.testers.runNixOSTest {
 
         for machine, side in ((source, "east"), (follower, "west")):
             machine.succeed(f"mkdir -m700 {edit_dir} && sync && datom-fixture edit-seed {side}")
+        # The driver transports synthetic pages and holds both expected pins.
+        counts_dir = f"{root}/counts"
+        source.succeed(f"mkdir -m700 {counts_dir} && datom-fixture seed-counts")
+        count_pins = source.succeed(f"base64 -w0 {counts_dir}/pins")
+        count_pages = source.succeed(f"base64 -w0 {counts_dir}/pages")
+        follower.succeed(
+            f"mkdir -m700 {counts_dir} && echo {count_pages} | base64 -d > {counts_dir}/pages && "
+            "systemd-run --unit=counts-cut $(which datom-fixture) copy-counts"
+        )
+        follower.wait_for_file(f"{counts_dir}/synced", timeout=edit_timeout)
         follower.succeed("systemd-run --unit=group-cut $(which datom-fixture) group-cut")
         follower.wait_for_file(f"{root}/group/receipts", timeout=edit_timeout)
         receipt_ids = follower.succeed(f"cat {root}/group/receipts").strip()
@@ -634,6 +649,7 @@ in pkgs.testers.runNixOSTest {
         follower.wait_for_file(f"{edit_dir}/withheld", timeout=edit_timeout)
         west_logs = edit_logs(follower)
         follower.succeed("systemctl is-active --quiet group-cut")
+        follower.succeed("systemctl is-active --quiet counts-cut")
         follower.crash()
         source.wait_for_file(f"{edit_dir}/uncertain", timeout=edit_timeout)
         east_logs = edit_logs(source)
@@ -645,6 +661,14 @@ in pkgs.testers.runNixOSTest {
         recovered_west = edit_logs(follower)
         recovered_east = edit_logs(source)
         assert west_logs == recovered_west and east_logs == recovered_east
+        with subtest("restore both count replicas after sync before acknowledgement"):
+            source.succeed(f"echo {count_pins} | base64 -d > {counts_dir}/pins && datom-fixture tail-counts")
+            count_tail = source.succeed(f"base64 -w0 {counts_dir}/tail")
+            recovered_counts = follower.succeed(
+                f"echo {count_tail} | base64 -d > {counts_dir}/tail && datom-fixture recover-counts"
+            )
+            print(recovered_counts)
+            assert "caught up to 12 tasks and 12 matches" in recovered_counts
         with subtest("recover concurrent receipts in commit order and rebuild the availability join"):
             print(follower.succeed(f"datom-fixture group-recover {receipt_ids}"))
         with subtest("drop the unpublished overwrite and resume from the sealed prefix"):

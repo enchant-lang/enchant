@@ -20,10 +20,21 @@
                                b (m/batch (:join ((:view source))) [[1 i 1]] slots)]
                            ((:commit! source) b :cpu)))
                        (range 1 13))
-            page #(counts/page! db "appointments" [1] % 8)
-            pages [(page start) (page (nth pins 7))]]
+            page #(counts/page! db "appointments" [1] %1 %2)
+            pages [(page start 8) (page (nth pins 7) 2)]]
         (ec.io.files/write (str root "/pages") (wire/encode-wire pages))
-        {:confirmed (nth pins 8) :tail (subvec (second pages) 1) :head (last pins)})
+        {:confirmed (nth pins 8) :head (last pins)})
+      (finally (d/close! db)))))
+
+;; The sender restarts too. Resume from its durable history, including
+;; the batch whose acknowledgement never arrived.
+(defn resend! [root pins]
+  (let [db (open-store root "east")]
+    (try
+      (let [token (log/handoff! db "appointments" 0 nil "east")
+            source (counts/resume! db token [1] 2 (:head pins))]
+        (assert (= (:head pins) ((:pin source))))
+        (assoc pins :tail (counts/page! db "appointments" [1] (:confirmed pins) 8)))
       (finally (d/close! db)))))
 
 (defn worker! [root]
@@ -62,13 +73,18 @@
         (println "Retried 10 once, removed one slot, caught up to 12 tasks and 12 matches."))
       (finally (d/close! db)))))
 
-(if (= "copy-counts" (ec.sys/env "DATOM_QUERY_PHASE"))
-  (worker! (ec.sys/env "DATOM_QUERY_DIR"))
+(def dir (ec.sys/env "DATOM_QUERY_DIR"))
+(case (ec.sys/env "DATOM_QUERY_PHASE")
+  "seed-counts" (ec.io.files/write (str dir "/pins") (wire/encode-wire (prepare! dir)))
+  "copy-counts" (worker! dir)
+  "tail-counts" (let [pins (wire/decode-wire (ec.io.files/read (str dir "/pins")))]
+                  (ec.io.files/write (str dir "/tail") (wire/encode-wire (resend! dir pins))))
+  "recover-counts" (recover! dir (wire/decode-wire (ec.io.files/read (str dir "/tail"))))
   (let [root (str (ec.sys/tmp-dir) "/counts-" (ec.sys/pid) "-" (ec.sys/unique-id))]
     (try
       (let [source (prepare! root)
             [output code] (ec.sys/cmd "python3" ["-B" "examples/datom-live/count_crash.py" root])]
         (println output)
         (assert (zero? code))
-        (recover! root source))
+        (recover! root (resend! root source)))
       (finally (ec.io.files/rm-rf root)))))
