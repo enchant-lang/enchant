@@ -119,7 +119,8 @@
       (edit! y "w" "extra")
       (assert (= :behind (refused #(gate/assign-through! dir "cuts" p "review" initial "west" y 1))))
       (let [start (gate/assign-through! dir "cuts" p "review" initial "east" x 7)
-            token (read-east)]
+            token (read-east)
+            arm (fn [d] (gate/standby d "cuts" p "review" start "west" y 2 nil (fn [] :unreachable) 1))]
         (assert (and (string? token) (= start (latest))))
         (doseq [i (range 34)] (edit! x (str "batch" i) (str "task" i)))
         (assert (= token (read-east) (read-east)))
@@ -131,6 +132,9 @@
           (assert (= :route-changed (refused #(gate/withdraw! dir "cuts" p "review" start))))
           (assert (= 3 (:pending (pull! y x "east" 6))))
           (assert (= :behind (refused move)))
+          ;; A stale observation must recheck the new cut at the same tenure.
+          (assert (= :behind (refused (arm dir))))
+          (assert (= :no-quorum (refused (arm (assoc dir :peers [(first (:peers dir))])))))
           (assert (zero? (:pending (pull! y x "east" 6))))
           ;; All the IDs arrived, but the receipt is for an older incarnation.
           (assert (= :unverified-cut (refused move)))
@@ -138,7 +142,7 @@
           (check-coverage dir s x y)
           (assert (= :unverified-cut (refused move)))
           (pull! y x "east" 7)
-          (let [moved (move)]
+          (let [moved ((arm dir))]
             (assert (= 36 (get-in moved [:through :high])))
             (assert (nil? (read-east)))
             (assert (string? (read-west)))
@@ -148,6 +152,9 @@
             (pull! x y "west" 2)
             (let [back (gate/assign-through! dir "cuts" p "review" moved "east" x 7)]
               (assert (not= token (read-east)))
+              ;; Same name and epoch, different tenure. Delayed failure
+              ;; evidence from the previous owner cannot evict it.
+              (assert (= :route-changed (refused (arm dir))))
               (assert (= 36 (get-in back [:through :high])))
               ;; If withdrawal wins after the authority read but before
               ;; protecting an edit, the old channel cannot return a token.
@@ -158,6 +165,7 @@
                                           (decide d stream prior proposal))]
                   (assert (= :route-changed (refused read-east)))))
               (assert (nil? (read-east)))
+              (assert (= :route-changed (refused (arm dir))))
               (assert (= :withdrawn (refused #(gate/assign-through! dir "cuts" p "review" (latest) "east" x 7)))))))))
     (finally
       (doseq [c (into voters [x y])] (d/close! c))
@@ -215,3 +223,24 @@
     (finally
       (doseq [n (conj names "tasks") ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root n ext))))))
+
+;; Fault suspicion is a trigger only. A good round resets the counter.
+(defn consecutive? [[x y z threshold]]
+  (let [dir {:ballot/group (:id group)}
+        state {:group (:id group) :scope "review" :stream "feed" :revision 2
+               :kind :gateway.v2 :policy (:version p) :owner "east" :epoch 1 :tenure 1
+               :through {:high 0 :prefix (:version p)}}
+        result (atom :alive)
+        step (gate/standby dir "feed" p "review" state "west" nil 1 nil #(deref result) threshold)
+        outcomes [x y z]
+        expected (some #(every? (fn [v] (= :unreachable v)) %) (partition threshold 1 outcomes))]
+    (with-redefs [gate/current! (fn [& _] state)
+                  gate/assign-through! (fn [& _] :chosen)]
+      (= (boolean expected)
+         (boolean (some (fn [v] (reset! result v) (= :chosen (step))) outcomes))))))
+
+(let [modes [:alive :unreachable]
+      cases (vec (for [x modes y modes z modes n [1 2 3]] [x y z n]))
+      proof (model/forall (model/gen-elements cases) consecutive? {})]
+  (assert (= :proven-bounded (:modality proof)))
+  (assert (= 24 (:tried proof))))

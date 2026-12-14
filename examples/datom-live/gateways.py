@@ -23,7 +23,8 @@ def run(root):
                 east.kill()
                 if east.wait(timeout=10) != -signal.SIGKILL:
                     raise RuntimeError("Expected SIGKILL")
-                (root / "down").touch()
+                if kill_point == "fenced":
+                    (root / "down").touch()
                 if west.wait(timeout=90) != 0:
                     raise RuntimeError("Replacement failed")
                 if reader.wait(timeout=15) != 0:

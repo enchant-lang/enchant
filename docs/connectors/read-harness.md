@@ -461,12 +461,39 @@ gateway processes first. Pass the existing decision to `assign-through!`
 to check those IDs and switch to full-history coverage. Returning to
 `assign!` on that stream is refused because it would drop the prefix.
 
-Start a fresh authenticated browser stream with a full snapshot after
-the move. Discard frames on the retired stream. For global withdrawal,
+For direct subscriptions, start a fresh authenticated browser stream
+with a full snapshot after the move. Discard frames on the retired
+stream. A `count-reader` keeps its own sequence across the change. For global withdrawal,
 commit `withdraw!` first, recover any uncertain decision with `current!`,
 then retire provider grants and browser streams. A closed directory
 stream cannot reopen. The demo uses synthetic grants, a fixed task
 population and trusted processes.
+
+## Promote a standby after lost contact
+
+On the replacement host, bind one supervised loop to the current
+ownership period. Use the existing authenticated repair route as a
+probe. Run a bounded repair round per tick. Return `:alive` on success
+and `:unreachable` for a transport failure. Propagate local store and
+invalid-page errors. Choose a cadence and miss threshold that allow
+for network delay and normal repair latency.
+
+```clojure
+(def observed (ec.io.api.gateway/current! directory stream policy scope))
+(def step! (ec.io.api.gateway/standby directory stream policy scope
+             observed "west" west-tasks 2 routing-client probe! 2))
+(step!)
+```
+
+Call serially. A nil result means keep monitoring. Stop on a decision
+or exception. After an uncertain vote recover `current!` and verify
+ownership before starting a new authorized channel. Pass nil for
+`routing-client` only on a stream without a copy requirement.
+
+A partition can produce false suspicion. The standby needs a majority
+and coverage of the latest protected input. A changed tenure, even
+with the same owner name and source epoch, invalidates the monitor.
+A live former owner still has to check authority on every delivery.
 
 ## Require a second durable copy before releasing progress
 

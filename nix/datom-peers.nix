@@ -77,7 +77,7 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 ];
   };
   nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ]; };
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 ]; };
@@ -398,15 +398,27 @@ in pkgs.testers.runNixOSTest {
             pin = witness.succeed(f"base64 -w0 {root}/node.pem")
             source.succeed("systemd-run --unit=gw-east $(which datom-fixture) gw-east")
             source.wait_for_file(f"{root}/gw-active", timeout=timedelta(seconds=45))
-            edits = source.succeed(f"base64 -w0 {root}/gw-edits")
-            follower.succeed(f"echo {edits} | base64 -d > {root}/gw-edits")
+            for machine, other in ((source, follower), (follower, source)):
+                peer_cert = other.succeed(f"base64 -w0 {root}/node.pem")
+                machine.succeed(f"echo {peer_cert} | base64 -d > {root}/gw-copy.pem")
+            repair = source.succeed(f"cat {root}/gw-source-id").strip()
+            assert len(repair) == 64 and repair.isalnum()
+            source.succeed(
+                f"systemd-run --unit=gw-repair $(which datom-relay) serve --attributes "
+                f"--stream {repair} --host 0.0.0.0 --port 4057 --socket {root}/gw-source.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
+            )
+            source.wait_for_open_port(4057)
+            follower.succeed(
+                f"systemd-run --unit=gw-pull $(which datom-relay) pull --attributes "
+                f"--stream {repair} --host source --port 4057 --socket {root}/gw-repair.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
+            )
+            follower.wait_for_file(f"{root}/gw-repair.sock", timeout=timedelta(seconds=30))
             follower.succeed("systemd-run --unit=gw-west $(which datom-fixture) gw-west")
             follower.wait_for_file(f"{root}/gw-warm", timeout=timedelta(seconds=45))
             proof = follower.succeed(f"cat {root}/gw-coverage").strip()
             assert len(proof) == 64 and proof.isalnum()
-            for machine, other in ((source, follower), (follower, source)):
-                peer_cert = other.succeed(f"base64 -w0 {root}/node.pem")
-                machine.succeed(f"echo {peer_cert} | base64 -d > {root}/gw-copy.pem")
             follower.succeed(
                 f"systemd-run --unit=copy-reply $(which datom-relay) serve --attributes "
                 f"--stream {proof} --host 0.0.0.0 --port 4056 --socket {root}/gw-receive.sock "
@@ -423,7 +435,7 @@ in pkgs.testers.runNixOSTest {
             source.wait_for_file(f"{root}/gw-queued", timeout=timedelta(seconds=45))
             source.succeed("systemctl is-active --quiet gw-east.service")
             source.crash()
-            follower.succeed(f"touch {root}/gw-queued {root}/gw-down")
+            # West must detect the lost repair source and win its own vote.
             follower.wait_for_file(f"{root}/gw-west-done", timeout=timedelta(seconds=60))
 
         with subtest("reject stale local calendar approval after reboot and majority withdrawal"):

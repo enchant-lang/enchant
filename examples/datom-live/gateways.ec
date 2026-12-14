@@ -115,25 +115,35 @@
         (assert (= :sent (exchange/serve-page! serve socket))))
       (finally (ec.io.net/close socket)))))
 
+;; Use the same authenticated repair route for catch-up and monitoring.
+;; The controller can kill the owner only after a real post-warm poll.
+(defn watch-source! [send-page listener]
+  (assert (= :sent (exchange/serve-page! send-page listener)))
+  (signal! "queued")
+  (loop [] (exchange/serve-page! send-page listener) (recur)))
+
 (defn east! [dir tasks start]
   (desk/assign! tasks "call" "call" "Ada")
   (desk/assign! tasks "visit" "visit" "Lin")
   (let [send-page (repair/serve tasks policy "east" 1)
-        key (repair/endpoint policy "east" 1)]
+        key (repair/endpoint policy "east" 1)
+        [status listener] (ec.io.net/listen-unix (path (if vm? "source.sock" "repair.sock")) :line)]
+    (assert (= :ok status))
     (gate/assign-through! dir "dispatch" policy scope nil office tasks 1)
-    (ec.io.fs/write (path "edits") (send-page [key 0 (:version policy) 8 32768]))
+    (ec.io.fs/write (path "source-id") key)
     (let [[_ queue send!] (start)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 1]])]
       (read!)
       (signal! "active")
+      (assert (= :sent (exchange/serve-page! send-page listener)))
       (loop [n 1]
         (if (ready? "warm")
           (let [_ (confirm! tasks) last-at (serve! publish! queue send! [[2 1] [1 1]]) pending (queue)]
             (ec.io.fs/write (path "last") (str last-at))
-            (if (and crash? (not vm?))
-              ;; SIGKILL after accept, while the reader awaits this ticket.
-              (publish! (fn [] (signal! "queued") (wait! "switched") (send! pending nil)))
-              (signal! "queued"))
+            (if crash?
+              ;; Monitor repair while the reader awaits a pending ticket.
+              (publish! #(watch-source! send-page listener))
+              (do (ec.io.net/close listener) (signal! "queued")))
             (wait! "switched")
             (let [late (send! pending nil)]
               (assert (= ["clear" []] [(:kind late) (:edits late)])))
@@ -145,18 +155,26 @@
 (defn west! [dir tasks ledger host start]
   (let [old (gate/current! dir "dispatch" policy scope)
         _ (desk/assign! tasks "mail" "mail" "Ada")
+        fetch (exchange/page-client (path "repair.sock"))
+        sync! #(repair/round! tasks policy (fn [_ _] fetch) "east" 1 8 32768)
+        probe (fn []
+                (try (sync!) :alive
+                  (catch e (if (= :exchange-failed (:kind (ex-data e))) :unreachable (throw e)))))
+        step! (gate/standby dir "dispatch" policy scope old office tasks 1 nil probe 2)
         move #(gate/assign-through! dir "dispatch" policy scope old office tasks 1)]
     ;; Reject the new owner until it has the assignments East served.
     (assert (= :behind (try (move) (catch e (:kind (ex-data e))))))
-    (let [fetch (fn [_] (ec.io.fs/read (path "edits")))]
-      (assert (zero? (:pending (repair/round! tasks policy (fn [_ _] fetch) "east" 1 8 32768)))))
+    (assert (zero? (:pending (sync!))))
     ;; Warm the approved private cache before requesting ownership.
     (let [graph (rel/graph host desk/people desk/stages)]
       (assert (= 2 (count (:rows (rel/run-graph! ledger host graph nil 4 {}))))))
     (confirm-west! tasks)
-    (wait! "queued")
-    (when crash? (wait! "down"))
-    (let [decision (move)
+    (let [decision (if crash?
+                     (loop []
+                       (if-let [chosen (step!)]
+                         (do (println "West promoted by quorum after missed repair rounds.") chosen)
+                         (do (ec.runtime.process/sleep 50) (recur))))
+                     (do (wait! "queued") (move)))
           [_ queue send!] (start)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
           first-response (serve! publish! queue send! [[2 1] [1 2]])]
@@ -166,8 +184,9 @@
           (assert (<= 0 gap 30000))
           (println "Handoff gap in ms" gap)))
       (signal! "switched")
-      (loop []
-        (when-not (ready? "down") (read!) (ec.runtime.process/sleep 20) (recur)))
+      (when-not crash?
+        (loop []
+          (when-not (ready? "down") (read!) (ec.runtime.process/sleep 20) (recur))))
       (desk/assign! tasks "move" "visit" "Ada")
       (serve! publish! queue send! [[2 0] [1 3]])
       (assert (= 4 @desk/calls))

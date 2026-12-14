@@ -87,6 +87,8 @@
       (assert (= :gateway.v3 (:kind s)))
       (assert (= :copies-required (refused (gate/resolver dir "feed" p "review" "x" x))))
       (assert (= :copies-required (refused #(promote s nil))))
+      (assert (= :copies-required
+                 (refused (gate/standby dir "feed" p "review" s "y" y 1 nil (fn [] :unreachable) 1))))
       (let [second-edit (put! x "two")]
         (assert (= :insufficient-copies (refused resolve)))
         (assert (= s (head)))
