@@ -183,3 +183,56 @@
               {:public-gen (model/gen-elements [:ok :wrong :cut :links :offline :missing :unknown :wide])
                :secret-gen (model/gen-elements ["A" "B"]) :system-fn workload :observe-fn identity} {})]
   (assert (= :proven-bounded (:modality proof))))
+
+;; Both upstream positions start at one. A live rejection must never
+;; be bypassed by polling a different endpoint.
+(let [base {:op "counts" :kind "snapshot" :position 1 :until 20 :edits [[1 2] [2 0]]}
+      first-reply (atom base) calls (atom 0)
+      west (assoc base :edits [[2 1] [1 2]] :private "hidden")
+      poll (public/count-reader #{1 2} [#(deref first-reply) (fn [] (swap! calls inc) west)])]
+  (with-redefs [cc/now (fn [] 12)]
+    (assert (= base (poll)))
+    (reset! first-reply :offline)
+    (assert (= (assoc (dissoc west :private) :position 2) (poll)))
+    (reset! first-reply base)
+    (assert (= (assoc (dissoc west :private) :position 3) (poll)))
+    (assert (= 2 @calls))
+    (doseq [bad [nil :error (assoc base :kind "clear") (assoc base :kind "delta")
+                 (assoc base :until 12) (assoc base :edits [[1 3] [1 4]])
+                 (assoc base :edits [[1 -1] [2 1]]) (assoc base :edits [[1 64] [2 1]])
+                 (assoc base :edits [[1 1] [3 2]]) (assoc base :edits [[1 1]])]]
+      (let [read! (public/count-reader #{1 2} [(fn [] bad) (fn [] (swap! calls inc) west)])]
+        (assert (= {:op "counts" :position 1 :until 0 :kind "clear" :edits []} (read!)))))
+    (assert (= 2 @calls))
+    (let [recover (public/count-reader #{1 2} [#(deref first-reply) (fn [] :offline)])]
+      (reset! first-reply :offline)
+      (assert (= "clear" (:kind (recover))))
+      (reset! first-reply base)
+      (assert (= (assoc base :position 2) (recover))))))
+
+;; Exhaust the two-endpoint decision table. Even when the second
+;; endpoint has a valid answer only an offline first permits a retry.
+(defn reader-law [[east west]]
+  (let [calls (atom [])
+        endpoint (fn [name mode]
+                   (fn []
+                     (swap! calls conj name)
+                     (case mode
+                       :offline :offline
+                       :error (throw (ex-info "Unavailable" {}))
+                       :missing nil
+                       {:op "counts" :position 4 :until (if (= mode :expired) 12 20)
+                        :kind (if (= mode :clear) "clear" "snapshot") :edits [[1 name]]})))
+        poll (public/count-reader #{1} [(endpoint 1 east) (endpoint 2 west)])
+        result (with-redefs [cc/now (fn [] 12)] (poll))
+        source (cond (= east :ok) 1 (and (= east :offline) (= west :ok)) 2)]
+    (and (= @calls (if (= east :offline) [1 2] [1]))
+         (= result (if source
+                     {:op "counts" :kind "snapshot" :position 1 :until 20 :edits [[1 source]]}
+                     {:op "counts" :kind "clear" :position 1 :until 0 :edits []})))))
+
+(let [modes [:ok :offline :error :missing :expired :clear]
+      cases (vec (for [east modes west modes] [east west]))
+      proof (model/forall (model/gen-elements cases) reader-law {})]
+  (assert (= :proven-bounded (:modality proof)))
+  (assert (= 36 (:tried proof))))

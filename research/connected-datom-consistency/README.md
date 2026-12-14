@@ -61,8 +61,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [coordinating gateway ownership](journal/66-gateway-ownership.ec.org),
 [power loss between gateways](journal/67-gateway-guests.ec.org),
 [protecting a full assignment history](journal/68-gateway-coverage.ec.org),
-[confirming independent assignment copies](journal/69-confirmed-copies.ec.org) and
-[bounding gateway voter state](journal/70-gateway-window.ec.org).
+[confirming independent assignment copies](journal/69-confirmed-copies.ec.org),
+[bounding gateway voter state](journal/70-gateway-window.ec.org) and
+[following a gateway change from a live reader](journal/71-count-reader.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

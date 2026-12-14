@@ -371,6 +371,28 @@ and numeric slots together. On an unavailable response clear the UI
 and request a snapshot. Reevaluate at the returned deadline, including
 offline. Clearing cannot retract information already disclosed.
 
+## Keep a counts reader across gateway changes
+
+```clojure
+(def poll! (ec.io.api.disclosure/count-reader #{1 2} [read-east! read-west!]))
+(poll!)
+```
+
+Each callback requests a full replacement (pass nil for the applied
+position). Bind every endpoint to the same reviewed client, grant
+lifetime, slot meanings and quorum-controlled stream. Use a fresh,
+authenticated request with a bounded timeout and no cached replies.
+Return `:offline` only for a confirmed transport outage. A clear, missing
+response, exception, expired snapshot, delta or malformed set of counts
+clears that poll. Never translate an authorization failure to `:offline`.
+
+Keep polling on the same reader through a handoff. It prefers the last
+successful endpoint and numbers all output, including clears, in one
+sequence. Apply each result to the same browser stream. Honor expiry
+even while waiting for a response. Start a new reader and browser stream
+on a grant change or reader restart. This is a snapshot reader for
+current totals. It does not replay every edit.
+
 ## Serve local assignments across a gateway change
 
 When many tasks share a provider path, use one reviewed root per person.

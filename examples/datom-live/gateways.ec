@@ -1,5 +1,6 @@
 (ns example.gateways
   (:require [examples.datom-live.desk :as desk] [ec.io.api.gateway :as gate]
+            [ec.io.api.disclosure :as public] [ec.runtime.cluster :as wire]
             [ec.io.api :as api] [ec.io.api.access :as access] [ec.io.api.relationship :as rel]
             [datom :as d] [datom.store-durable :as disk] [datom.dbsp.grouped :as g]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
@@ -13,6 +14,7 @@
 (def office (if (= phase "reopen") "east" phase))
 (def scope "tester.dispatch.v1")
 (def policy desk/assignments)
+(def crash? (= "1" (ec.sys/env "DATOM_GATEWAY_FAIL")))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
 (defn path [n] (str (ec.sys/env "DATOM_QUERY_DIR") (if vm? "/gw-" "/") n))
 (defn storage [n] (disk/open (path (str office "-" n)) {:layout :paged-ranges}))
@@ -34,8 +36,58 @@
     (loop [] (ballot/serve! c group office "dispatch" socket) (recur))))
 
 (defn now [] (ec.lang.time/system-time :millisecond))
-(defn serve! [queue send! expected]
-  (let [frame (send! (queue) nil)]
+;; Local rehearsal only. One fresh connection per poll. Release the
+;; result after accept so a waiting socket never stores an old grant.
+(defn publish! [release]
+  (if vm? (release)
+    (let [file (path (str office ".sock"))
+          [ok server] (ec.io.net/listen-unix file :line)]
+      (assert (= :ok ok))
+      (let [[status socket] (ec.io.net/accept server)]
+        (ec.io.net/close server)
+        (when (ec.io.fs/exists? file) (ec.io.fs/rm-rf file))
+        (assert (= :ok status))
+        (try
+          (let [frame (release)]
+            (assert (= :ok (ec.io.net/send socket (wire/encode-wire frame))))
+            frame)
+          (finally (ec.io.net/close socket)))))))
+
+(defn reader! []
+  (let [received (atom []) interrupted (atom false)
+        fetch (fn [name]
+                (let [[status socket] (ec.io.net/connect-unix (path (str name ".sock")) :line)]
+                  (if (not= :ok status) :offline
+                    (try
+                      (let [[ok raw] (ec.io.net/recv socket 0 5000)]
+                        (if (not= :ok ok)
+                          (do (assert (and crash? (= name "east") (= 1 (count @received))))
+                              (reset! interrupted true) nil)
+                          (let [frame (wire/decode-wire (if (string? raw) raw (ec.str/from-unicode raw)))]
+                            (swap! received conj [name (:kind frame)])
+                            frame)))
+                      (finally (ec.io.net/close socket))))))
+        poll (public/count-reader #{1 2} [(partial fetch "east") (partial fetch "west")])
+        expected [[[2 1] [1 1]] [[2 1] [1 2]] [[2 0] [1 3]] []]]
+    (loop [i 0 seen 0 last-at nil]
+      (let [frame (poll) n (count @received) at (now)]
+        (assert (= (inc i) (:position frame)))
+        (if (= n seen)
+          (assert (= ["clear" []] [(:kind frame) (:edits frame)]))
+          (do
+            (assert (= (nth expected seen) (:edits frame)))
+            (when (= n 2) (println "Reader resumed on West after ms" (- at last-at)))))
+        (if (= n 4)
+          (do
+            (assert (= [["east" "snapshot"] ["west" "snapshot"] ["west" "snapshot"] ["west" "clear"]]
+                       @received))
+            (assert (= crash? @interrupted))
+            (when @interrupted (println "Recovered from an interrupted East request."))
+            (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
+          (do (ec.runtime.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))
+
+(defn serve! [transport queue send! expected]
+  (let [frame (transport #(send! (queue) nil))]
     (assert (= ["snapshot" expected] [(:kind frame) (:edits frame)]))
     (now)))
 
@@ -71,14 +123,17 @@
     (gate/assign-through! dir "dispatch" policy scope nil office tasks 1)
     (ec.io.fs/write (path "edits") (send-page [key 0 (:version policy) 8 32768]))
     (let [[_ queue send!] (start)
-          read! #(serve! queue send! [[2 1] [1 1]])]
+          read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 1]])]
       (read!)
       (signal! "active")
       (loop [n 1]
         (if (ready? "warm")
-          (let [_ (confirm! tasks) last-at (read!) pending (queue)]
+          (let [_ (confirm! tasks) last-at (serve! publish! queue send! [[2 1] [1 1]]) pending (queue)]
             (ec.io.fs/write (path "last") (str last-at))
-            (signal! "queued")
+            (if (and crash? (not vm?))
+              ;; SIGKILL after accept, while the reader awaits this ticket.
+              (publish! (fn [] (signal! "queued") (wait! "switched") (send! pending nil)))
+              (signal! "queued"))
             (wait! "switched")
             (let [late (send! pending nil)]
               (assert (= ["clear" []] [(:kind late) (:edits late)])))
@@ -100,11 +155,11 @@
       (assert (= 2 (count (:rows (rel/run-graph! ledger host graph nil 4 {}))))))
     (confirm-west! tasks)
     (wait! "queued")
-    (when (= "1" (ec.sys/env "DATOM_GATEWAY_FAIL")) (wait! "down"))
+    (when crash? (wait! "down"))
     (let [decision (move)
           [_ queue send!] (start)
-          read! #(serve! queue send! [[2 1] [1 2]])
-          first-response (read!)]
+          read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
+          first-response (serve! publish! queue send! [[2 1] [1 2]])]
       ;; Only compare clocks inside a single operating system.
       (when-not vm?
         (let [gap (- first-response (parse-long (ec.io.fs/read (path "last"))))]
@@ -114,7 +169,7 @@
       (loop []
         (when-not (ready? "down") (read!) (ec.runtime.process/sleep 20) (recur)))
       (desk/assign! tasks "move" "visit" "Ada")
-      (serve! queue send! [[2 0] [1 3]])
+      (serve! publish! queue send! [[2 0] [1 3]])
       (assert (= 4 @desk/calls))
       (println "West served the offline assignment and a new write.")
       (let [pending (queue)
@@ -125,7 +180,7 @@
         (assert (= (inc (:revision decision)) (:revision protected)))
         (println "Protected all four edits without rotating the client channel.")
         (gate/withdraw! dir "dispatch" policy scope protected)
-        (assert (= "clear" (:kind (send! pending nil))))
+        (assert (= "clear" (:kind (publish! #(send! pending nil)))))
         (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke))))))))
 
 (defn gateway! []
@@ -155,6 +210,7 @@
       (finally (doseq [c [voter tasks ledger facts view]] (d/close! c))))))
 
 (cond
+  (= phase "reader") (reader!)
   (= phase "witness") (witness!)
   phase (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)})
                       api/call desk/reply] (gateway!) (when vm? (signal! (str phase "-done"))))

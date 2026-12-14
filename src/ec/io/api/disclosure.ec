@@ -187,3 +187,45 @@
   [ledger host query authority classify materialize aliases cap]
   (let [box (queued-counts ledger host query authority classify materialize aliases cap)]
     (fn [budget limits applied] ((:deliver! box) ((:stage! box) budget limits) applied))))
+
+(defn- replacement? [slots {:keys [op kind position until edits]}]
+  (and (= "counts" op) (= "snapshot" kind)
+       (int? position) (pos? position) (int? until) (< (cc/now) until) (<= until 9007199254740991)
+       (vector? edits) (= (count slots) (count edits))
+       (every? (fn [pair]
+                 (and (vector? pair) (= 2 (count pair))
+                      (int? (first pair)) (int? (second pair)) (<= 0 (second pair) 64))) edits)
+       (= slots (set (map first edits)))
+       (<= (transduce (map second) + 0 edits) 64)))
+
+(defn count-reader
+  "One serialized polling client per grant lifetime. Pin identical slot
+   meanings and authorized scope on all endpoints. Each read! requests
+   a fresh snapshot over an authenticated, ordered, uncached transport.
+   Only :offline permits trying a second endpoint. All other failures
+   clear this poll. Allocate a fresh browser stream on reader restart."
+  [slots endpoints]
+  (require! (and (set? slots) (<= 1 (count slots) 64)
+                 (every? #(and (int? %) (<= 0 % 2147483647)) slots)
+                 (vector? endpoints) (<= 1 (count endpoints) 64) (every? fn? endpoints)))
+  (let [lock (ec.runtime.process/lock) position (atom 0) preferred (atom 0)
+        n (count endpoints)]
+    (fn []
+      (ec.runtime.process/with-lock lock
+        (fn []
+          (let [pos (swap! position inc)
+                hidden {:op "counts" :position pos :until 0 :kind "clear" :edits []}]
+            (try
+              (loop [offset 0]
+                (if (= offset n)
+                  hidden
+                  (let [i (mod (+ @preferred offset) n)
+                        frame ((nth endpoints i))]
+                    (cond
+                      (= :offline frame) (recur (inc offset))
+                      (replacement? slots frame)
+                      (do (reset! preferred i)
+                          {:op "counts" :position pos :until (:until frame)
+                           :kind "snapshot" :edits (:edits frame)})
+                      :else hidden))))
+              (catch e hidden))))))))
