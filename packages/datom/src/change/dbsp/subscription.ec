@@ -12,7 +12,7 @@
   (a/check (and (a/label? stream) (vector? groups) (<= 1 (count groups) 256)
                 (every? string? groups) (= (count groups) (count (distinct groups)))
                 (<= (ec.data.bytes/size (ec.data.bytes/term-encode groups)) 65536)
-                (= q (g/plan (:policy q) (:stream q) (:link q) (:group q)))) :invalid-subscription)
+                (g/valid-plan? q)) :invalid-subscription)
   (let [keys (vec (sort groups))]
     {:query q :stream stream :groups keys
      :id (a/digest ["counts.v1" (:id q) stream keys])}))
@@ -110,6 +110,22 @@
                      [(:high through) (:prefix through) (mapv counts (:groups sub)) prefix]))
                  (range (inc after) (inc end)))}))
 
+(defn- supported? [sub high totals]
+  ;; Each edit changes at most 64 cells. With L+R <= 64h, the
+  ;; sum of same-label products is at most L*R <= (32h)^2.
+  (and (every? #(and (int? %) (<= 0 % 9223372036854775807)) totals)
+       (if (= :product (get-in sub [:query :kind]))
+         ;; The bound itself may exceed a signed long. Subtract whole
+         ;; pairs and account for odd units at the end.
+         (loop [remaining (* (* 16 high) (* 32 high)) odds 0 xs totals]
+           (cond
+             (neg? remaining) false
+             (empty? xs) (>= remaining (quot (inc odds) 2))
+             :else (recur (- remaining (quot (first xs) 2))
+                          (+ odds (mod (first xs) 2)) (rest xs))))
+         (and (every? #(<= % 6400000000) totals)
+              (<= (reduce + 0 totals) (* 64 high))))))
+
 (defn- check-row [sub previous row]
   (a/check (and (vector? row) (= 4 (count row))) :invalid-row)
   (let [[high hash totals prefix] row
@@ -118,10 +134,7 @@
     (a/check (and (int? high) (<= 0 high 100000000)
                   (string? hash) (re-matches #"[0-9a-f]{64}" hash)
                   (vector? totals) (= (count totals) (count (:groups sub)))
-                  (every? #(and (int? %) (<= 0 % 6400000000)) totals)
-                  ;; At most 64 links per source edit, each supporting
-                  ;; at most one selected group.
-                  (<= (reduce + 0 totals) (* 64 high))
+                  (supported? sub high totals)
                   (or (pos? high) (= hash (get-in sub [:query :policy :version])))
                   (= prefix (a/digest [parent high hash totals]))) :invalid-row)
     (let [through {:high high :prefix hash} counts (zipmap (:groups sub) totals)]

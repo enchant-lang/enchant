@@ -1,0 +1,73 @@
+(ns example.shared-desk
+  "Two writable copies of the same jobs and slots. Count each visible fact once."
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
+            [datom.replica.attributes :as a] [datom.replica.repair :as repair]
+            [datom.replica.apply :as log] [datom.replica.ballot :as ballot]
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.publication :as pub]))
+
+(def policy (a/causal-plan "dispatch" {:job :register :slot :register}))
+(def query (g/product-plan policy "matching" :job :slot))
+(def labels ["North" "South" "Remote"])
+(def feed (sub/plan query "availability" labels))
+(def root (store/fresh-path ".shared-desk"))
+(defn open [id schema] (d/connect-with (disk/open (str root "/" id) {:layout :paged-ranges}) schema))
+(defn edit! [db nonce ops]
+  (:id (a/accept! db policy (a/prepare (d/db db) policy nonce ops))))
+(defn pull! [target source name]
+  (let [serve (repair/serve source policy name 1)]
+    (loop []
+      (when (pos? (:pending (repair/round! target policy (fn [_ _] serve) name 1 2 32768)))
+        (recur)))))
+(defn refresh! [source view floor size]
+  (loop []
+    (if (pos? (:pending (g/advance! source view query size 32768 nil)))
+      (recur)
+      (:counts (g/read-after! source view query labels floor)))))
+
+(let [east (open "east" repair/schema) west (open "west" repair/schema)
+      x (open "x" g/schema) y (open "y" g/schema)
+      from (open "from" sub/schema) to (open "to" sub/schema)
+      blue (log/handoff! from "availability" 0 nil "east")
+      green (log/handoff! to "availability" 0 nil "west")
+      names ["a" "b" "c"] group (ballot/window-group "results" names 4)
+      voters (mapv #(open % ballot/schema) names)
+      [a1 b c] (mapv ballot/local voters names)
+      old (ballot/directory group [a1 b]) next (ballot/directory group [b c])]
+  (try
+    (doseq [i (range 3)] (ballot/enroll! (nth voters i) group (nth names i)))
+    (edit! east "start" [["j1" :job :put "North"] ["j2" :job :put "North"] ["j3" :job :put "South"]
+                         ["s1" :slot :put "North"] ["s2" :slot :put "North"] ["s3" :slot :put "South"]])
+    (pull! west east "east")
+    (let [first-view (refresh! east x [] 1)]
+      (assert (= first-view (refresh! west y [] 4) {"North" 4 "South" 1 "Remote" 0}))
+      (println "Both offices hold the same records. Four North matches and one South."))
+    ;; Independent edits to j1 are concurrent. The new slot and job are unrelated.
+    (let [left (edit! east "left" [["j1" :job :put "South"] ["s4" :slot :put "North"]])
+          right (edit! west "right" [["j1" :job :put "Remote"] ["j4" :job :put "North"]])
+          floor [left right]]
+      (refresh! east x [left] 1)
+      (pub/publish! old feed from blue east x [left] nil)
+      (pull! west east "east")
+      (pull! east west "west")
+      (let [merged (refresh! west y floor 4)]
+        (assert (= merged (refresh! east x floor 1) {"North" 6 "South" 1 "Remote" 0}))
+        (assert (= :conflict (:status (a/inspect (d/db west) policy "j1" :job))))
+        (println "Both edits reached both replicas. The disputed job contributes nowhere." merged))
+      ;; West has a different edit order. Prove coverage before taking over.
+      (pub/follow! next feed to green 4)
+      (pub/publish! next feed to green west y floor ["east" 1])
+      ;; After review, assign j1 and a slot together in one change.
+      (let [decision (edit! west "decision" [["j1" :job :put "South"] ["s2" :slot :put "South"]])
+            settled (refresh! west y [decision] 1)]
+        (pub/publish! next feed to green west y [decision] nil)
+        (pull! east west "west")
+        (assert (:duplicate (a/accept! east policy (a/event (d/db west) decision))))
+        (pub/follow! old feed from blue 4)
+        (assert (= settled (refresh! east x [decision] 1)
+                   (:counts (pub/materialize! old feed from blue nil 4 :auto))
+                   {"North" 4 "South" 4 "Remote" 0}))
+        (println "One resolution, two delivery attempts. Both offices and the chosen result agree." settled)))
+    (finally
+      (doseq [db (into voters [east west x y from to])] (d/close! db))
+      (ec.io.files/rm-rf root))))

@@ -52,19 +52,8 @@
   (second (read! directory plan out token after limit)))
 
 (defn- edits [rows]
-  ;; A count can reach 6.4 billion. Pack each signed difference into
-  ;; small lanes so the CPU can still process it when Vulkan cannot.
-  (reduce
-    (fn [acc {:keys [cursor changes]}]
-      (reduce
-        (fn [v [k amount]]
-          (a/check (and (int? amount) (<= -6400000000 amount 6400000000)) :invalid-row)
-          (loop [xs v n amount]
-            (if (zero? n) xs
-              (let [part (max -2147483647 (min 2147483647 n))]
-                (recur (conj xs [(:position cursor) k part]) (- n part))))))
-        acc changes))
-    [] rows))
+  (into [] (mapcat (fn [{:keys [cursor changes]}]
+                     (map (fn [[k n]] [(:position cursor) k n]) changes))) rows))
 
 (defn materialize!
   "Apply up to limit private changes on a trusted CPU or GPU. Pass nil
@@ -87,10 +76,15 @@
       (let [end (:cursor (peek rows))
             state (if (= (:revision head) (:position end)) head (at! directory plan (:position end)))
             expected (sub/replacement plan end (snapshot state))
-            work (totals/split initial
-                   {:query (:id plan) :view [(:ballot/group directory) (:stream plan)]
-                    :basis (:position end) :added (edits rows) :removed []} 1)
-            result (totals/execute work target)]
+            changes (edits rows)
+            result (if (or (some #(> % 2147483647) (:totals initial))
+                           (some #(not (<= -2147483647 (nth % 2) 2147483647)) changes))
+                     (totals/ordered-counts initial changes target)
+                     (totals/execute
+                       (totals/split initial
+                         {:query (:id plan) :view [(:ballot/group directory) (:stream plan)]
+                          :basis (:position end) :added changes :removed []} 1)
+                       target))]
         (a/check (= (:counts expected) (totals/values result)) :incorrect-result)
         (assoc expected :target (:target result))))))
 

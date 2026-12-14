@@ -168,6 +168,19 @@
 
 (defn values [state] (zipmap (:groups state) (:totals state)))
 
+(defn ordered-counts
+  "Replay ordered changes between nonnegative signed-long counts.
+   Bound every intermediate sum. Large deltas stay in one CPU lane."
+  [state changes target]
+  (require! (contains? #{:auto :cpu} target))
+  (let [step (fn [counts [_ group amount]]
+               (let [prior (get counts group)]
+                 (require! (and (int? prior) (<= 0 prior) (int? amount)
+                                (<= (- 0 prior) amount (- 9223372036854775807 prior))))
+                 (assoc counts group (+ prior amount))))
+        next (reduce step (values state) changes)]
+    {:groups (:groups state) :totals (mapv next (:groups state)) :target :cpu}))
+
 (defn with-lookup
   "Join a sequence of signed fact batches to one immutable dimension.
    Each [entity key signed-amount] addresses an existing dimension key.
