@@ -9,9 +9,9 @@ import time
 
 
 @contextmanager
-def worker(directory, phase):
+def worker(directory, phase, program="query-crash.ec"):
     env = dict(os.environ, DATOM_QUERY_DIR=str(directory), DATOM_QUERY_PHASE=phase)
-    with subprocess.Popen(["./bin/ec", "run", "examples/datom-live/query-crash.ec"],
+    with subprocess.Popen(["./bin/ec", "run", f"examples/datom-live/{program}"],
                           env=env) as child:
         try:
             yield child

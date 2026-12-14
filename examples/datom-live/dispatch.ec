@@ -1,5 +1,6 @@
 (ns example.dispatch
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+            [datom.replica.exchange :as exchange]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
             [datom.dbsp.grouped :as g] [ec.io.api :as api] [connector.connected :as cc]
             [ec.io.api.operation :as op] [ec.io.api.access :as access]
@@ -67,7 +68,7 @@
   (let [p (access/prepare host request)]
     (access/apply! ledger p (:expected (access/view (d/db ledger) p)) :owner action)))
 
-(defn run! [ledger east west facts view]
+(defn dashboard [ledger east facts view]
   (let [host {:mode :personal :user "tester" :app "demo" :space "local" :catalog catalog
               :accounts (into {} (map (partial account ledger)) (vals catalog))}
         graph (rel/graph host people stages)
@@ -76,8 +77,15 @@
                                     (fn [] (sample east)))
         queue (fn [] ((:stage! box) 4 {}))
         send! (:deliver! box)]
-    (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
-      (decide! ledger host (assoc (dissoc stage :from) :resource id) :allow))
+    [host queue send!]))
+
+(defn approve! [ledger host]
+  (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
+    (decide! ledger host (assoc (dissoc stage :from) :resource id) :allow)))
+
+(defn run! [ledger east west facts view]
+  (let [[host queue send!] (dashboard ledger east facts view)]
+    (approve! ledger host)
     (assign! east "call" "call" "Ada")
     (assign! east "visit" "visit" "Lin")
     (pull! west east "east")
@@ -112,14 +120,125 @@
       (assert (= 5 @calls))
       (println "Conflict withheld, cancellation applied, revoked calendar withdrawn."))))
 
-(def root (store/fresh-path ".dispatch"))
+(def phase (ec.sys/env "DATOM_QUERY_PHASE"))
+(def root (if phase (str (ec.sys/env "DATOM_QUERY_DIR") "/") (store/fresh-path ".dispatch")))
 (defn open [name schema]
   (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
-(with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call reply]
-  (let [ledger (access/open-ledger) east (open "east" repair/schema) west (open "west" repair/schema)
-        facts (open "facts" a/schema) view (open "view" g/schema)]
-    (try (run! ledger east west facts view)
-      (finally
-        (doseq [c [ledger east west facts view]] (d/close! c))
-        (doseq [s ["east" "west" "facts" "view"] ext ["" ".blobs"]]
-          (ec.io.fs/rm-rf (str root s ext)))))))
+(defn demo! []
+  (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call reply]
+    (let [ledger (access/open-ledger) east (open "east" repair/schema) west (open "west" repair/schema)
+          facts (open "facts" a/schema) view (open "view" g/schema)]
+      (try (run! ledger east west facts view)
+        (finally
+          (doseq [c [ledger east west facts view]] (d/close! c))
+          (doseq [s ["east" "west" "facts" "view"] ext ["" ".blobs"]]
+            (ec.io.fs/rm-rf (str root s ext))))))))
+
+;; Optional crash rehearsal. West never opens the private ledger.
+(defn signal! [key] (ec.io.fs/write (str root key) "ready"))
+(defn writer! []
+  (let [west (open "west" repair/schema)
+        [status listener] (ec.io.net/listen-unix (str root "source.sock") :line)]
+    (try
+      (assert (= :ok status))
+      (assign! west "call" "call" "Ada")
+      (assign! west "visit" "visit" "Lin")
+      (signal! "listening")
+      (let [serve (repair/serve west assignments "west" 1)]
+        (doseq [[key person] [["saved" "Lin"] ["revoked" "Ada"]]]
+          (assert (= :sent (exchange/serve-page! serve listener)))
+          (loop []
+            (when-not (ec.io.fs/exists? (str root "down-" key))
+              (ec.runtime.process/sleep 25)
+              (recur)))
+          (assign! west key "mail" person)
+          (assert (= person (get-in (sample west) [:links "mail"])))
+          (println "West assigned mail to" person "while East was down")
+          (signal! (str "accepted-" key)))
+        (assert (= :sent (exchange/serve-page! serve listener))))
+      (finally (ec.io.net/close listener) (d/close! west)))))
+
+(defn interrupt! []
+  (signal! phase)
+  (ec.runtime.process/sleep 180000)
+  (throw (ex-info "Expected supervisor interruption" {})))
+
+(defn restart! [ledger east facts view]
+  (let [fetch (exchange/page-client (str root "peer.sock"))
+        [host queue send!] (dashboard ledger east facts view)
+        read-view (fn [] (g/read! view query ["busy" "free"] 0))
+        high (fn [] (:high (a/head (a/snapshot! facts private-plan) private-plan)))]
+    (assert (zero? (:pending (repair/round! east assignments (fn [_ _] fetch) "west" 1 8 32768))))
+    (case phase
+      "saved"
+      (do
+        (approve! ledger host)
+        (assert (= [[2 1] [1 1]] (:edits (send! (queue) nil))))
+        (assert (= 4 @calls))
+        (assign! east "move" "visit" "Ada")
+        ;; Kill between the private fact commit and the DBSP update.
+        (with-redefs [g/advance! (fn [& _]
+                                   (assert (= 2 (high)))
+                                   (assert (= 1 (:position (read-view))))
+                                   (interrupt!))]
+          (queue))
+        (throw (ex-info "Missed fact commit" {})))
+      "revoked"
+      (do
+        (assert (= 2 (high)))
+        (assert (= 1 (get-in (read-view) [:through :high])))
+        (assert (= {"visit" "Ada" "call" "Ada" "mail" "Lin"} (:links (sample east))))
+        (let [frame (send! (queue) nil)]
+          (assert (= ["snapshot" [[2 1] [1 2]]] [(:kind frame) (:edits frame)]))
+          (assert (= 0 @calls))
+          (assert (= 3 (high) (get-in (read-view) [:through :high])))
+          (assert (= 2 (:position (read-view))))
+          (println "Fresh dashboard recovered three tasks with zero provider calls"))
+        ;; Terminate after durable revocation with an undelivered result.
+        (let [read! g/read! staged (atom nil)]
+          (with-redefs [g/read! (fn [& args]
+                                  (let [result (apply read! args)]
+                                    (reset! staged (:counts result))
+                                    result))]
+            (queue))
+          (assert (= {"free" 2 "busy" 1} @staged)))
+        (assert (= :revoked (:status (decide! ledger host calendar :revoke))))
+        (interrupt!))
+      "verify"
+      (let [decision (access/current (d/db ledger) (access/prepare host calendar))
+            frame (send! (queue) nil)]
+        (assert (= :revoked (:status decision)))
+        (assert (= {"visit" "Ada" "call" "Ada" "mail" "Ada"} (:links (sample east))))
+        (assert (= ["clear" []] [(:kind frame) (:edits frame)]))
+        (assert (= 0 @calls))
+        (assert (= 3 (high)))
+        (assert (= 2 (:position (read-view))))
+        (println "Reopened after revocation. Cached counts remained private.")
+        ;; A new approval must not inherit the old calendar observation.
+        (swap! answers assoc [:calendar "/am"] "busy")
+        (assert (= :review (:status (decide! ledger host calendar :review))))
+        (assert (= :allowed (:status (decide! ledger host calendar :allow))))
+        (let [[_ stage deliver] (dashboard ledger east facts view)
+              restored (deliver (stage) nil)]
+          (assert (= ["snapshot" [[2 3] [1 0]]] [(:kind restored) (:edits restored)]))
+          (assert (= 1 @calls))
+          (assert (= 4 (high) (get-in (read-view) [:through :high])))
+          (assert (= 3 (:position (read-view))))
+          (println "New approval refreshed only the changed calendar. All three tasks busy."))))))
+
+(defn reader! []
+  (let [ledger (access/open-ledger (disk/open (str root "ledger") {:layout :paged-ranges}))
+        east (open "east" repair/schema) facts (open "facts" a/schema) view (open "view" g/schema)]
+    (try
+      (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call reply]
+        (restart! ledger east facts view))
+      (finally (doseq [c [ledger east facts view]] (d/close! c))))))
+
+(cond
+  (= phase "writer") (writer!)
+  phase (reader!)
+  (= "1" (ec.sys/env "DATOM_DISPATCH_CRASH"))
+  (let [[output code] (ec.sys/cmd "python3" ["-B" "examples/datom-live/dispatch_crash.py"])]
+    (println output)
+    (when-not (zero? code) (throw (ex-info "Dispatch recovery failed" {:exit code}))))
+  :else (demo!))

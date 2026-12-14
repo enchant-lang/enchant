@@ -1,0 +1,60 @@
+#+title: Recovering a private dispatch dashboard across two process deaths
+#+date: 2026-12-14
+
+* What survives a missing reply?
+
+[[file:63-offline-dispatch.ec.org][Offline dispatch]] joins two independently editable task histories
+with a private People and Calendar projection. A replacement worker
+has to answer two separate questions. Which inputs reached the
+materialized view? Does the current user still have permission to see it?
+
+#+begin_src sh
+DATOM_DISPATCH_CRASH=1 ec run examples/datom-live/dispatch.ec
+#+end_src
+
+Use Python 3 on Unix. The [[file:../../../examples/datom-live/dispatch_crash.py][supervisor]] sends SIGKILL and waits for
+the process to exit before allowing the next write on West. The offices
+have separate paged stores and exchange repair pages over a Unix socket.
+West sees assignment facts only. East owns the durable access ledger,
+private facts and grouped query. Each new process binds its own mock
+sessions. There is no provider network traffic or shared process cache.
+
+* Kill after saving an assignment
+
+East starts with one busy and one free task. It moves the busy task
+to Ada. Stop after syncing private fact batch two, immediately before
+the grouped query advances from batch one. West assigns mail to Lin
+during the outage. The replacement pulls that assignment. The private
+fact log reaches three and the query consumes both pending changes in
+one update, reaching output position two. A fresh stream begins with
+one busy and two free tasks. All four provider observations were still
+fresh and authorized, so this needed zero provider calls.
+
+* Kill after revocation
+
+Stage another result, verify that the private query produced the
+expected counts, revoke the morning calendar, then stop without sending.
+West moves mail to Ada while East is down. A third process verifies
+the durable revoked decision, checks all three links now point to Ada
+and sends a clear frame with no provider calls. The private query stays
+at output position two. A missing ticket cannot become a replayed grant.
+
+In the mock, change Ada's calendar to busy before the owner reviews
+and approves access again. Open a new stream. The approval partitions
+the observation cache. Exactly one provider call refreshes that slot.
+The other three reads stay warm. All three tasks are now busy, private
+fact position four and query output position three.
+
+* Evidence and limits
+
+The extended rehearsal completed in 8.35 s. The original dispatch
+example passed in 2.38 s. [[file:59-query-crash.ec.org][The existing query crash exercise]] using
+the shared supervisor helpers passed in 4.74 s. Lint passed on dispatch
+and both Python files parsed. Work ran sequentially on tmpfs, with
+half a CPU, no swap and a 300 MiB cap for each multiprocess run.
+
+This tests process death under a running kernel. The dashboard is
+unavailable between workers. The assignment writer continues. This
+does not establish uninterrupted reads, host failure recovery, clock
+agreement or behavior of real credential renewal. The cache test
+assumes restart inside the 120 second fixture TTL.
