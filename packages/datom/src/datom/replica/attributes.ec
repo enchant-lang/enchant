@@ -40,21 +40,56 @@
 (defn valid-plan? [p]
   (= p ((if (:causal p) causal-plan plan) (:scope p) (:policies p))))
 
-(defn head [db p]
+(defn storage-version [p layout]
+  (check (contains? #{:plain :packed} layout) :invalid-layout)
+  (if (= layout :packed) (str "packed.v1/" (:version p)) (:version p)))
+
+(defn tip [db p]
   (check (valid-plan? p) :schema-mismatch)
-  (let [r (current/lookup-fields db [:sync/scope (:scope p)] [:sync/version :sync/high :sync/prefix])]
-    (when r (check (= (:version p) (:sync/version r)) :schema-mismatch))
-    {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p))}))
+  (let [r (current/lookup-fields db [:sync/scope (:scope p)] [:sync/version :sync/high :sync/prefix])
+        version (:sync/version r)
+        layout (if (or (nil? r) (= version (:version p))) :plain :packed)]
+    (when r (check (= version (storage-version p layout)) :schema-mismatch))
+    {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p)) :layout layout}))
+
+(defn head [db p] (dissoc (tip db p) :layout))
+
+(defn stored-edit [layout e]
+  ;; Only the local term changes. Hash the original vectors on decode.
+  (if (= layout :packed)
+    (tuple :edit.v1 (:version e) (:nonce e)
+           (apply tuple (mapv (fn [[s k op x seen]] (tuple s k op x (apply tuple seen))) (:ops e)))
+           (:after e))
+    e))
+
+(defn unpack-edit [raw]
+  (if-not (tuple? raw) raw
+    (let [[tag version nonce rows after] (vec raw)]
+      (check (and (= :edit.v1 tag) (= 5 (count raw)) (tuple? rows) (<= 1 (count rows) 64)
+                  (or (nil? after) (string? after))) :invalid-envelope)
+      (let [ops (mapv (fn [r]
+                        (check (and (tuple? r) (= 5 (count r)) (tuple? (elem r 4))) :invalid-envelope)
+                        (assoc (vec r) 4 (vec (elem r 4)))) rows)
+            id (digest (cond-> [version nonce ops] after (conj after)))]
+        (cond-> {:id id :version version :nonce nonce :ops ops} after (assoc :after after))))))
+
+(defn- expand [row]
+  (if (tuple? (:sync/edit row))
+    (let [edit (unpack-edit (:sync/edit row))]
+      (check (= (:sync/id row) (:id edit)) :history-mismatch)
+      (assoc row :sync/edit edit))
+    row))
+
 (defn entry [db p i]
   ;; A pinned source can serve many pages. Hydrate without retaining every
   ;; completed slot in the basis-wide entity cache.
-  (first (db/entities db [[:sync/slot (str (:scope p) "/" i)]])))
+  (expand (first (db/entities db [[:sync/slot (str (:scope p) "/" i)]]))))
 (defn prefix-at
   "Read just the digest of a slot in a validated local history."
   [db p i]
   (if (zero? i) (:version p)
     (:sync/prefix (current/lookup-fields db [:sync/slot (str (:scope p) "/" i)] [:sync/prefix]))))
-(defn event [db id] (:sync/edit (d/entity db [:sync/id id])))
+(defn event [db id] (:sync/edit (expand (d/entity db [:sync/id id]))))
 (defn- cell-id [p subject attr] (digest [(:version p) subject attr]))
 (defn- row [db p s a] (current/lookup-fields db [:sync/cell (cell-id p s a)] [:sync/state :sync/value]))
 
@@ -66,7 +101,7 @@
     (let [rows (db/entities db (mapv (fn [id] [:sync/id id]) ids))]
       (check (= (count rows) (count ids)) :behind)
       (doseq [[id row] (map vector ids rows)]
-        (let [slot (:sync/slot row) offset (inc (count (:scope p)))
+        (let [row (expand row) slot (:sync/slot row) offset (inc (count (:scope p)))
               n (when (and (string? slot) (< offset (count slot))) (parse-long (subs slot offset)))]
           (check (and (= id (:sync/id row) (get-in row [:sync/edit :id]))
                       (= (:version p) (get-in row [:sync/edit :version]))
@@ -242,7 +277,7 @@
    in that same turn. Tempid -3 is reserved for the repair cursor."
   [db p {:keys [id ops] :as e}]
   (validate! p e)
-  (let [{:keys [high prefix]} (head db p) prior (event db id)]
+  (let [{:keys [high prefix layout]} (tip db p) prior (event db id)]
     (if prior
       (do (check (= prior e) :id-conflict)
           {:tx [] :result {:id id :duplicate true :delta []}})
@@ -260,9 +295,9 @@
             drops (for [{:keys [old value eid]} cells :when (and (some? old) (nil? value))]
                     [:db/retract eid :sync/value old])
             tx (into (conj rows
-                           {:db/id -1 :sync/scope (:scope p) :sync/version (:version p)
+                           {:db/id -1 :sync/scope (:scope p) :sync/version (storage-version p layout)
                             :sync/high i :sync/prefix h}
-                           {:db/id -2 :sync/id id :sync/edit e :sync/change delta
+                           {:db/id -2 :sync/id id :sync/edit (stored-edit layout e) :sync/change delta
                             :sync/slot (str (:scope p) "/" i) :sync/prefix h}) drops)]
         {:tx tx :result {:id id :position i :delta delta}}))))
 

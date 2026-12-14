@@ -85,7 +85,7 @@ ec run examples/datom-live/evidence.ec
 | [Restore a replica](restore.ec) | Restore an older logical copy under a new name. Edit both sides, interrupt repair and reopen after compaction. |
 | [Compact a replica](compact-copy.ec) | Copy the latest cell states and every ordered edit into a fresh store. Reopen and deliver a delayed contribution twice. |
 | [Rebuild in pages](rebuild.ec) | Restart after each page, keep the original writable and resume a saved change cursor on the replacement. Set `DATOM_LARGE_PAGES=1` to shrink oversized batches and replace five 112 KiB notes in one edit. |
-| [Retire old changes](retention.ec) | Keep edits for offline peers, resume two saved queries and recover a new reader from a missing prefix. |
+| [Retire old changes](retention.ec) | Compare plain and packed checkpoints, resume two saved queries and recover a new reader by replaying offline edits. |
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
 | [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback, a lost reply and withdrawal of every route. Recover the same request on two domains and hand reads to the replacement. |
 | [Partitioned query](partitioned-query.ec) | Two offices edit assignments and a calendar offline. Restart a query, repair in different orders and move a live dashboard through conflict and resolution. |

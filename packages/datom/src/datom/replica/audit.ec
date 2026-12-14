@@ -182,7 +182,7 @@
           acc (partition-all 16 ids)))
 
 (defn- copy-rows [source p cut]
-  (let [tip {:sync/scope (:scope p) :sync/version (:version p)
+  (let [tip {:sync/scope (:scope p) :sync/version (a/storage-version p (:layout (a/tip source p)))
              :sync/high (:high cut) :sync/prefix (:prefix cut)}
         ids (db/datoms-many source :aevt [[:sync/slot] [:sync/cell]])
         by-attr (group-by d/datom-a ids)
@@ -246,8 +246,8 @@
        (reduce (fn [m [v ids]] (reduce (fn [m id] (assoc m id v)) m ids)) {} st)
        st)]))
 
-(defn- page-tx [p through out cells original]
-  (let [tip {:sync/scope (:scope p) :sync/version (:version p)
+(defn- page-tx [p through out cells original layout]
+  (let [tip {:sync/scope (:scope p) :sync/version (a/storage-version p layout)
              :sync/high (:high through) :sync/prefix (:prefix through)}]
     (reduce
       (fn [acc [[s k] tags]]
@@ -263,19 +263,22 @@
             next)))
       (append-row out tip) cells)))
 
-(defn- build-page [source db p start end retire]
+(defn- build-page [source db p start end retire layout]
   (loop [i (inc (:high start)) chain (:prefix start) edits {}
          cells {} original {} out [[] 0] loaded-bytes 0]
     (if (> i end)
       (let [through {:high end :prefix chain}
-            [tx bytes] (page-tx p through out cells original)]
+            [tx bytes] (page-tx p through out cells original layout)]
         {:through through :tx tx :bytes bytes})
       (let [row (a/entry source p i)
             e (a/validate! p (:sync/edit row))
             id (:id e) next (a/digest [chain id])
             prior (fn [hash]
                     (or (get edits hash)
-                        (:sync/edit (current/lookup-fields db [:sync/id hash] [:sync/edit]))))]
+                        (when-let [row (current/lookup-fields db [:sync/id hash] [:sync/edit])]
+                          (let [edit (a/unpack-edit (:sync/edit row))]
+                            (a/check (= hash (:id edit)) :history-mismatch)
+                            edit))))]
         (a/check (and (= id (:sync/id row)) (= (str (:scope p) "/" i) (:sync/slot row))
                       (= next (:sync/prefix row)) (nil? (prior id))) :history-mismatch)
         (when-let [parent (:after e)] (a/check (prior parent) :missing-parent))
@@ -289,7 +292,8 @@
               [updated changes] (reduce (partial step p prior id) [loaded []] (:ops e))]
           (verify-change! row changes)
           (recur (inc i) next (assoc edits id e) updated before
-                 (append-row out (assoc (select-keys row [:sync/id :sync/slot :sync/edit :sync/prefix])
+                 (append-row out (assoc (select-keys row [:sync/id :sync/slot :sync/prefix])
+                                   :sync/edit (a/stored-edit layout e)
                                    :sync/change (if (<= i retire) (change-digest next changes) changes)))
                  total))))))
 
@@ -331,24 +335,31 @@
    edit still fails with :copy-limit. Resume from :through until :done?.
    Optional consumers must contain every protected durable change cursor.
    Retire deltas through their minimum verified position. Keep this set fixed
-   across restarts. Omit it to reconstruct all changes from the edit log."
+   across restarts. Omit it to reconstruct all changes from the edit log.
+   Optional layout :packed stores lossless tuple edits on nonempty rebuilds.
+   Default :plain is compatible with older writers. Keep layout fixed on resume."
   ([source p cut destination limit]
    (rebuild-page! source p cut destination limit nil))
   ([source p cut destination limit consumers]
+   (rebuild-page! source p cut destination limit consumers :plain))
+  ([source p cut destination limit consumers layout]
+   (a/storage-version p layout)
    (a/check (and (int? limit) (<= 1 limit 64)) :invalid-page)
    (let [high (:high cut)]
      (a/check (and (int? high) (<= 0 high 100000000) (<= high (:high (a/head source p)))
                    (string? (:prefix cut)) (= (:prefix cut) (a/prefix-at source p high))) :unexpected-cut)
-     (let [db (a/snapshot! destination p) start (a/head db p)
+     (a/check (or (pos? high) (= layout :plain)) :empty-packed-history)
+     (let [db (a/snapshot! destination p) tip (a/tip db p) start (dissoc tip :layout)
            retire (retirement source p high consumers)
            n (:high start) end (min high (+ n limit))]
        (a/check (and (<= 0 n high) (= (:prefix start) (a/prefix-at source p n))) :divergent-copy)
        (when (pos? n)
+         (a/check (= layout (:layout tip)) :layout-mismatch)
          (a/check (= (min n retire) (:high (a/oldest-cursor db p))) :retention-mismatch))
        (unused! db :sync/source)
        (when (zero? n) (doseq [attr a/schema] (unused! db (:db/ident attr))))
        (let [{:keys [through tx bytes]} (if (= n end) {:through start :bytes 0}
-                                          (fit-page n end #(build-page source db p start % retire)))
+                                          (fit-page n end #(build-page source db p start % retire layout)))
              reached (:high through)]
          (when (= reached high) (a/check (= through cut) :history-mismatch))
          (conn/serialized! destination

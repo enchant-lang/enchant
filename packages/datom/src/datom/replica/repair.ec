@@ -159,7 +159,7 @@
                (current/lookup-fields db [:sync/slot (str (:scope p) "/" n)]
                                       [:sync/edit :sync/prefix]))
         add (fn [[edits prefix left] row]
-              (let [edit (:sync/edit row) next (:sync/prefix row)]
+              (let [edit (a/unpack-edit (:sync/edit row)) next (:sync/prefix row)]
                 (a/check (and edit (string? next) (= 64 (size next))) :history-mismatch)
                 (let [remaining (- left (dec (size (ec.data.bytes/term-encode edit))))]
                   (if (neg? remaining)
