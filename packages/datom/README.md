@@ -55,6 +55,41 @@ positions or edit hashes for outstanding receipts from the old history.
 See [the session journal](../../research/connected-datom-consistency/journal/17-session-chains.ec.org)
 for the protocol, tests, rollout and limits.
 
+### Continue a private count subscription after handoff
+
+Run `ec run examples/datom-live/subscription.ec`. Two workers can have
+the same page number while having seen different assignments. Keep the
+consumer's cursor on a durable output stream that survives both workers.
+
+1. Build a `datom.dbsp.grouped` query and a
+   `datom.dbsp.subscription/plan` for that query, a dedicated output
+   stream and the group names to track. The selection admits up to 256
+   unique strings with a combined encoded size of at most 64 KiB.
+2. Open the output store with `subscription/schema`. Use
+   `datom.replica.apply/handoff!` to enroll a publisher or transfer
+   ownership at an expected output position. Keep this log across moves.
+3. Call `(subscription/advance! out token plan source view floor via)`.
+   Supply the required edit IDs in `floor`. For common input order,
+   pass nil for `via`. For an independent order, repair from the old
+   source and pass its `[name epoch]`. The receiver must have recorded
+   the exact previous input cut and its grouped view must include it.
+   When planning a move, end a repair page at that cut. A single
+   transaction covering a run of duplicates can skip intermediate
+   receipts. Call `subscription/ready!` with the active token and the
+   proposed worker before moving ownership. It takes the same arguments
+   as `advance!` and returns the expected output position for `handoff!`.
+   If another publication wins, repeat the check. Without the required
+   evidence, keep the old publisher available or rebuild a shadow copy.
+4. Read `(subscription/next-change! out plan cursor)` starting at nil.
+   Apply signed counts to the selected groups starting at zero and
+   save the returned cursor in the same consumer transaction. An empty
+   change still advances the cursor. A nil result means no page is ready.
+
+The feed records the net change between sampled answers. It can
+combine several worker updates into one output. It is private state.
+Authorize disclosure separately and keep the output store durable.
+Replacing its only disk would also lose its cursor history.
+
 ### What a confirmation covers
 
 Run `ec run examples/datom-live/rolling.ec` to exercise a lost reply,

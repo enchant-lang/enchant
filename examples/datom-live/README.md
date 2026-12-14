@@ -29,6 +29,7 @@ ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/query-handoff.ec
+ec run examples/datom-live/subscription.ec
 ec run examples/datom-live/session-chain.ec
 ec run examples/datom-live/session-history.ec
 ec run examples/datom-live/move-query.ec
@@ -46,6 +47,7 @@ ec run examples/datom-live/evidence.ec
 | [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback and a lost reply. Recover the same request on two domains and hand reads to the replacement. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. See which replica can answer, then change the membership while reading. |
+| [Subscription](subscription.ec) | Switch a private calendar count between workers with different histories. Retry the handoff and see two tasks move together when the calendar changes. |
 | [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |
 | [Session history](session-history.ec) | Confirm seven increments, reopen both stores, confirm the eighth, and retry the first. Compare the serialized session record before and after. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |

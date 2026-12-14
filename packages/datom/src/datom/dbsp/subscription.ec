@@ -44,11 +44,7 @@
       (a/check (and (vector? via) (= 2 (count via))) :invalid-member)
       (repair/check-receipt! db p (first via) (second via) prior (:high through)))))
 
-(defn advance!
-  "Sample one private materialization. Pass the saved handoff token for
-   the output log, required edit IDs, and nil for a common order. When
-   order differs, via is the old source [name epoch] whose repair receipt covers the cut."
-  [out token sub source view floor via]
+(defn- sample! [out token sub source view floor via]
   (check-plan sub)
   (let [{:keys [stream groups query]} sub
         db (log/committed-db! out stream 0)
@@ -65,7 +61,24 @@
         changes (difference groups (:counts last-input) counts)]
     (when (= (:high before) (:high through))
       (a/check (empty? changes) :diverged))
-    (if (= before through)
+    {:position n :previous last-input :through through :counts counts :changes changes}))
+
+(defn ready!
+  "Check the replacement before fencing the active worker. Pass the
+   returned position and current token to log/handoff! so a newer
+   publication invalidates the preparation."
+  [out token sub source view floor via]
+  (:position (sample! out token sub source view floor via)))
+
+(defn advance!
+  "Sample one private materialization. Pass the saved handoff token for
+   the output log, required edit IDs, and nil for a common order. When
+   order differs, via is the old source [name epoch] whose repair receipt covers the cut."
+  [out token sub source view floor via]
+  (let [{:keys [position previous counts through changes]} (sample! out token sub source view floor via)
+        {:keys [stream groups]} sub
+        n position last-input previous]
+    (if (= (:through last-input) through)
       n
       (let [parent (get last-input :prefix (:id sub))
             prefix (a/digest [parent (:high through) (:prefix through) (mapv counts groups)])

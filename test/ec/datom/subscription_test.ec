@@ -39,6 +39,7 @@
               (assert (= {"busy" 1} (:changes head)))
               (assert (= :writer-fenced (refused #(switch owner))))
               ;; Same local position, entirely different contents.
+              (assert (= :unverified-cut (refused #(sub/ready! out next feed y w [] via))))
               (assert (= :unverified-cut (refused #(switch next))))
               (assert (= :diverged (refused #(sub/advance! out next feed y w [] nil))))
               (assert (= :behind (refused #(sub/advance! out next feed y w [east] via))))
@@ -50,6 +51,7 @@
               (g/advance! y w q 1 16384 nil)
               (assert (= :unverified-cut (refused #(sub/advance! out next feed y w [] ["east" 2]))))
               (assert (nil? (sub/next-change! out feed cursor)))
+              (assert (= 1 (sub/ready! out next feed y w [] via)))
               (with-redefs [a/entry (fn [& _] (throw (ex-info "Unexpected full event read" {})))]
                 (assert (= 2 (switch next))))
               (assert (= {"free" 1} (:changes (sub/next-change! out feed cursor))))
@@ -108,6 +110,13 @@
     (assert (nil? (sub/next-change! out feed nil)))
     (assert (= 1 (sub/advance! out @next feed src v [] nil)))
     (assert (= {"free" 1} (:changes (sub/next-change! out feed nil))))
+    (let [ready (sub/ready! out @next feed src v [] nil)]
+      (assert (= 1 ready))
+      (write! src "b" [["Ada" :calendar :put "busy"]])
+      (update! src v)
+      (assert (= 2 (sub/advance! out @next feed src v [] nil)))
+      (assert (= :position-changed (refused #(log/handoff! out "inbox" ready @next "late"))))
+      (assert (= 2 (sub/ready! out @next feed src v [] nil))))
     (finally
       (doseq [c [src v out]] (d/close! c))
       (doseq [name ["race-source" "race-view" "race-output"] ext ["" ".blobs"]]
