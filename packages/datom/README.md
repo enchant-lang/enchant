@@ -57,6 +57,10 @@ All voters retain private data. See [quorum recovery and storage limits](../../d
 Use `counts/layout` and `counts/partition-plan` to give each range of
 join keys its own stream and recovery boundary. A trusted coordinator
 can read selected keys together with `publication/read-partitions!`.
+Use `publication/worker-router` to place ranges across eligible sites
+and `publication/replace-partitions!` to reconcile complete inputs.
+The combined result is checked against every chosen head. Individual
+range writes can become visible separately.
 Run [partitioned dispatch](../../examples/datom-live/partitioned-desk.ec)
 with `ec run examples/datom-live/partitioned-desk.ec` to see the
 [range and disclosure contracts](../../docs/connectors/projection-relay.ec.org#partition-private-counts)

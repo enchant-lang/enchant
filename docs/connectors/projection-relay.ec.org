@@ -187,6 +187,40 @@ Catch up on =:not-caught-up=. A missing majority fails the read.
 Use a bounded retry budget under contention. A caller needing one
 range can still read it if another range is offline.
 
+For automatic placement, pass a snapshot of eligible site names to
+=worker-router=. Rebuild it when membership changes. The following
+route gives each site up to two pages of catch-up per call.
+
+#+begin_src enchant
+(def route (pub/worker-router ["east" "west"] resolve! 2))
+(pub/read-partitions! ranges [1 2 7] directory-for route)
+(pub/replace-partitions! ranges [1 2 7] directory-for route
+  {0 {:left [[1 11 1]] :right [[1 9 2]]}
+   6 {:left [] :right []}})
+#+end_src
+
+Here the width is three. The replacement clears range six, including
+unrequested keys six and eight. Always supply complete bags for every
+affected range. Missing ranges and missing sides fail before dispatch.
+The coordinator checks the pins returned by the replacements themselves.
+On conflict or an unknown outcome, obtain a fresh authorized sample
+before retrying. A stale sample could otherwise undo a newer decision.
+
+The trusted =resolve!= function takes a site name, directory and plan.
+Return a worker using that site's private cache for the stream, or nil
+if the site is unavailable. Serialize creation per cache. Seed fresh
+caches from the directory and rotate before reaching the local limit.
+Keep the same voter group through a site change. Rendezvous hashing ranks
+sites by stream, so adding a site can only move ranges to that site.
+Changing compute placement grants no exclusive write permission.
+Sites can propose concurrently against the same chosen history.
+
+The route tries another candidate only on nil or after the catch-up
+budget runs out. A lack of ready sites raises =:no-ready-worker=.
+Errors including lost quorum propagate. Set transport deadlines in the
+resolver and worker. The page limit alone gives no elapsed time bound.
+Keep the pool small. Ranking hashes each candidate once per range.
+
 Each range commits independently. A move across ranges can be partly
 visible between commits. For the [[../../examples/datom-live/partitioned-desk.ec][mock dispatch example]], the disclosure
 channel checks combined totals against the complete provider graph and
