@@ -1,5 +1,6 @@
 (ns datom.id-space-test
-  (:require [datom :as d] [datom.conn :as conn] [datom.store :as s]
+  (:require [ec.dev.check.verify.model :as model]
+            [datom :as d] [datom.conn :as conn] [datom.store :as s]
             [datom.store-durable :as disk]))
 (def path (s/fresh-path ".ids"))
 (def schema [{:db/ident :thing/key :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -77,3 +78,33 @@
       (assert (= :occupied-id (:reason (error #(d/transact! c [[:db/add -1 :db/doc "wrong"]])))))
       (assert (= "prior high" (:db/doc (d/entity (d/db c) high)))))
     (finally (d/close! c) (ec.io.fs/rm-rf p) (ec.io.fs/rm-rf (str p ".blobs")))))
+
+(defn reservation-law [st [prior n]]
+  (let [maximum 9223372036854775807
+        room-low (- (dec conn/FIRST-TX) prior)
+        room-high (- maximum prior)
+        overlap (and (>= prior conn/FIRST-TX) (< prior high))
+        expected (cond overlap :overlapping-id-space
+                       (< room-high n) :exhausted
+                       :else (let [start (if (and (< prior conn/FIRST-TX) (< room-low n))
+                                            high (inc prior))]
+                               (mapv #(+ start %) (range n))))]
+    (s/-put st conn/ENTITY-COUNTER-KEY prior)
+    (let [actual (try (conn/reserve-entity-ids st n) (catch e (:reason (ex-data e))))
+          final (s/-get st conn/ENTITY-COUNTER-KEY)]
+      (and (= expected actual)
+           (if (keyword? expected) (= prior final)
+             (and (= final (peek actual)) (= n (count (set actual)))
+                  (every? (fn [id] (and (> id prior) (or (< id conn/FIRST-TX) (>= id high)))) actual)))))))
+
+;; Exhaust the bounded domain through the durable counter callback itself.
+(let [p (s/fresh-path ".reservation") st (disk/open p)
+      bases [0 999995 999996 999997 999998 999999 conn/FIRST-TX
+             (dec high) high (inc high) 9223372036854775803 9223372036854775804
+             9223372036854775805 9223372036854775806 9223372036854775807]
+      cases (vec (for [base bases n [1 2 3 4]] [base n]))]
+  (try
+    (let [proof (model/forall (model/gen-elements cases) #(reservation-law st %) {})]
+      (assert (= :proven-bounded (:modality proof)))
+      (assert (= 60 (:tried proof))))
+    (finally (s/close st) (ec.io.fs/rm-rf p) (ec.io.fs/rm-rf (str p ".blobs")))))
