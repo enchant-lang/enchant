@@ -356,11 +356,13 @@
               edits (mapv (fn [[tag k v]] [k (if (= tag :put) v TOMB)]) (subvec ops i end))]
           (recur (batch/put-batch t edits) end))))))
 
+;; Prepend while decoding. Reverse each window exactly once before
+;; applying it, so the last write wins within and across windows.
 (defn- apply-batch [tree payload]
   (let [len (size payload) n (u32 payload 0)]
-    (loop [i 0 p 4 t tree edits (transient [])]
+    (loop [i 0 p 4 t tree edits '()]
       (if (= i n)
-        (if (= p len) (batch/put-batch t (persistent! edits)) (corrupt! :batch-trailer))
+        (if (= p len) (batch/put-batch t (reverse edits)) (corrupt! :batch-trailer))
         (let [ks (+ p 9)
               _ (when (> ks len) (corrupt! :batch-header))
               kind (u8 payload p) kl (u32 payload (+ p 1)) vl (u32 payload (+ p 5))
@@ -369,9 +371,9 @@
           (let [v (cond (= kind OP-PUT) (part payload (+ ks kl) vl)
                         (and (= kind OP-DEL) (zero? vl)) TOMB
                         :else (corrupt! :batch-op))
-                pending (conj! edits [(part payload ks kl) v])]
+                pending (conj edits [(part payload ks kl) v])]
             (if (zero? (mod (inc i) batch-window))
-              (recur (inc i) end (batch/put-batch t (persistent! pending)) (transient []))
+              (recur (inc i) end (batch/put-batch t (reverse pending)) '())
               (recur (inc i) end t pending))))))))
 
 (def ^:private MAX-FRAME 67108864)

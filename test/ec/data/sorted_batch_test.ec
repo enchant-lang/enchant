@@ -36,3 +36,22 @@
       (assert (= 128 (count (d/range h nil nil))))
       (finally (d/close h))))
   (finally (ec.io.fs/rm-rf dir)))
+
+;; The final edit before a flush and the first after it can touch the
+;; same key. Compare *all* keys with the live tree after each restart.
+(doseq [n [4095 4096 4097 8192 8193]]
+  (try
+    (let [ops (mapv (fn [i]
+                      (let [key (str (mod (quot i 3) 131))]
+                        (if (zero? (mod i 5)) [:delete key] [:put key (str i)])))
+                    (range n))
+          h (d/open dir)
+          expected (try
+                     (d/commit! h ops)
+                     (vec (d/range h nil nil))
+                     (finally (d/close h)))
+          reopened (d/open dir)]
+      (try
+        (assert (= expected (vec (d/range reopened nil nil))))
+        (finally (d/close reopened))))
+    (finally (ec.io.fs/rm-rf dir))))

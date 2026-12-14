@@ -187,6 +187,8 @@ fixtures. See the [experiment journal](../../research/connected-datom-consistenc
 ec run examples/datom-live/throughput.ec
 # Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+# Run the larger matched workload. DATOM_ROWS also accepts 1536.
+DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
 # Require Vulkan to apply the second grouped count change.
 DATOM_GROUPED_GPU=1 ec run examples/datom-live/grouped.ec
@@ -198,10 +200,11 @@ and compares the result against the durable query. The device receives
 numeric slots and weights. This tiny move tests correctness across
 targets. Automatic placement keeps it on the CPU.
 
-Throughput writes the same 96 entities in one or six durable commits,
-reopens the store and verifies the data. The fresh path assumes validated
+Throughput writes 96 entities by default in one or six durable commits,
+reopens the store and checks every field in a query outside the timers. The fresh path assumes validated
 new facts. Use the checked path for ordinary edits. Placement times the
 same signed changes on CPU and, where available, Vulkan. It prints
 microseconds and checks every answer against a separate calculation.
-See the [measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
+See the [384-row comparison](../../research/connected-datom-consistency/journal/34-wal-replay.ec.org)
+and the [measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
 for the workload, resource limits and comparison with the legacy SDK.

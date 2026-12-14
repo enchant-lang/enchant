@@ -32,7 +32,13 @@
                 after (now)]
             (doseq [[i actual] (mapv (fn [k] [(nth samples k) (nth results k)]) (range 16))]
               (assert (= (row i) (select-keys actual [:db/id :job/name :job/team :job/score]))))
-            (assert (= n (count (d/q '[:find ?e :where [?e :job/score ?v]] db))))
+            ;; Check the complete relation outside the read timer.
+            (let [actual (d/q '[:find ?e ?score ?team ?name
+                                :where [?e :job/score ?score] [?e :job/team ?team] [?e :job/name ?name]] db)
+                  expected (set (map (fn [i] [(+ 10000000 i) (mod (* 17 i) 103) (mod i 8) (str "job-" i)])
+                                     (range n)))]
+              (assert (= n (count actual)))
+              (assert (= expected (set actual))))
             (println mode :rows n :batch width :write-us ingest :reopen-us (- reopened start)
                      :read16-us (- after before))
             [ingest (- reopened start) (- after before)])
@@ -42,9 +48,11 @@
 (defn stage-medians [rows]
   (let [mid (quot (count rows) 2)]
     (mapv (fn [column] (nth (sort (mapv #(nth % column) rows)) mid)) [0 1 2])))
-(def cases [[:fresh 16] [:fresh 96] [:checked 16] [:checked 96]])
+(def size (case (ec.sys/env "DATOM_ROWS") "384" 384 "1536" 1536 96))
+(def width (quot size 6))
+(def cases [[:fresh width] [:fresh size] [:checked width] [:checked size]])
 (defn trial []
-  (mapv (fn [[mode width]] (run mode 96 width)) cases))
+  (mapv (fn [[mode width]] (run mode size width)) cases))
 (def trials (case (ec.sys/env "DATOM_TRIALS") "3" 3 "9" 9 1))
 (if (> trials 1)
   (do
@@ -53,6 +61,6 @@
       (doseq [i (range (count cases))]
         (let [[mode width] (nth cases i)
               [write reopen reads] (stage-medians (mapv #(nth % i) results))]
-          (println :median mode :rows 96 :batch width :write-us write
+          (println :median mode :rows size :batch width :write-us write
                    :reopen-us reopen :read16-us reads)))))
   (trial))
