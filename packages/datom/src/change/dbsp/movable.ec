@@ -37,39 +37,46 @@
 (defn- cell [s k]
   (get-in s [:shards (mod k (:workers s)) k] [{} {}]))
 
-(defn- step [s dl dr k]
+(defn- multiplicity [[l r]]
+  (* (reduce + 0 (vals l)) (reduce + 0 (vals r))))
+
+(defn- step [s dl dr k counts?]
   (let [[l r] (cell s k) x (get dl k {}) y (get dr k {})
         nl (integrate l x) nr (integrate r y)]
     ;; dL*R + (L+dL)*dR includes simultaneous insertion and removal.
-    [k [nl nr] (product k (product k {} x r) nl y)]))
+    [k [nl nr] (if counts?
+                 {k (- (multiplicity [nl nr]) (multiplicity [l r]))}
+                 (product k (product k {} x r) nl y))]))
 
 (defn- install [s [k pair changes]]
   (let [slot (mod k (:workers s)) part (get (:shards s) slot {})]
     (-> s (assoc-in [:shards slot] (if (= [{} {}] pair) (dissoc part k) (assoc part k pair)))
         (update :delta into changes))))
 
-(defn- apply-batch [s b stream pos prev left right]
-  (a/check (and (vector? b) (= 5 (count b)) (= stream (:stream s)) (int? pos)) :bad-batch)
-  (if (and (= pos (:position s)) (= (a/digest b) (:receipt s)))
-    (assoc s :delta {} :touched 0 :prior :duplicate)
-    (do
-      (a/check (and (= pos (inc (:position s))) (= prev (:receipt s))) :gap)
-      (let [x (index left) y (index right)
-            ;; Each index has unique keys. Check both sizes before
-            ;; collecting the right keys that are absent from the left.
-            _ (a/check (<= (max (count x) (count y)) 32) :fanout)
-            ks (into (vec (keys x)) (remove #(contains? x %)) (keys y))
-            _ (a/check (<= (count ks) 32) :fanout)
-            jobs (vals (group-by #(mod % (:workers s)) ks))
-            run (fn [part] (mapv #(step s x y %) part))
-            results (if (< (count jobs) 2) (mapv run jobs)
-                      (mapv #(Task/await % 30000) (mapv (fn [part] (Task/async (fn [] (run part)))) jobs)))]
-        (reduce install (assoc s :position pos :prior (when (pos? (:position s)) prev) :receipt (a/digest b) :delta {} :touched (count ks))
-                (mapcat identity results))))))
+(defn- apply-batch [s b counts?]
+  (let [[stream pos prev left right] b]
+    (a/check (and (vector? b) (= 5 (count b)) (= stream (:stream s)) (int? pos)) :bad-batch)
+    (if (and (= pos (:position s)) (= (a/digest b) (:receipt s)))
+      (assoc s :delta {} :touched 0 :prior :duplicate)
+      (do
+        (a/check (and (= pos (inc (:position s))) (= prev (:receipt s))) :gap)
+        (let [x (index left) y (index right)
+              ;; Each index has unique keys. Check both sizes before
+              ;; collecting the right keys that are absent from the left.
+              _ (a/check (<= (max (count x) (count y)) 32) :fanout)
+              ks (into (vec (keys x)) (remove #(contains? x %)) (keys y))
+              _ (a/check (<= (count ks) 32) :fanout)
+              jobs (vals (group-by #(mod % (:workers s)) ks))
+              run (fn [part] (mapv #(step s x y % counts?) part))
+              results (if (< (count jobs) 2) (mapv run jobs)
+                        (mapv #(Task/await % 30000) (mapv (fn [part] (Task/async (fn [] (run part)))) jobs)))]
+          (transduce (mapcat identity) (completing install)
+                     (assoc s :position pos :prior (when (pos? (:position s)) prev)
+                              :receipt (a/digest b) :delta {} :touched (count ks))
+                     results))))))
 
 (defn advance [s b]
-  (let [[stream pos prev left right] b]
-    (apply-batch s b stream pos prev left right)))
+  (apply-batch s b false))
 
 (defn cells [s] (into {} (mapcat seq (vals (:shards s)))))
 (defn rows [s]
@@ -93,12 +100,8 @@
                 (= (cells active) (cells shadow))) :divergent)
   (assoc shadow :delta {} :prior :duplicate :generation (inc (:generation active))))
 
-(defn aggregate
-  "Maintain joined multiplicity per key. An unavailable device can retry
-   the same immutable plan on the CPU before any result is exposed."
-  [totals s target]
-  (let [edits (mapv (fn [[[k l r] w]] [l k w]) (:delta s))
-        view {:view [(:stream s) :join] :query :multiplicity :added edits :removed []
+(defn- aggregate-edits [totals s target edits]
+  (let [view {:view [(:stream s) :join] :query :multiplicity :added edits :removed []
               :basis (:position s) :previous (:basis totals)}]
     (a/check (and (#{:cpu :gpu :auto} target)
                   (= (:position s) (inc (or (:basis totals) 0)))
@@ -112,6 +115,11 @@
                       (let [cpu (t/execute p :cpu)]
                         (if (= (:totals cpu) (:totals out)) out (assoc cpu :fallback true))) out)]
         (assoc checked :receipt (:receipt s))))))
+
+(defn aggregate
+  "Maintain joined multiplicity per key from a full pair delta."
+  [totals s target]
+  (aggregate-edits totals s target (mapv (fn [[[k l r] w]] [l k w]) (:delta s))))
 
 (defn- check-cut! [s totals]
   (a/check (if (zero? (:position s))
@@ -139,7 +147,7 @@
           (reduce (fn [n [slot part]]
                     (reduce (fn [seen [k [left right]]]
                               (a/check (= slot (mod k (:workers s))) :wrong-shard)
-                              (let [weight (* (reduce + 0 (vals left)) (reduce + 0 (vals right)))]
+                              (let [weight (multiplicity [left right])]
                                 (a/check (= weight (get counts k 0)) :wrong-totals)
                                 (if (pos? weight) (inc seen) seen)))
                             n part))
@@ -153,6 +161,27 @@
     (if (= (:position next) (:position join))
       {:join next :totals totals}
       {:join next :totals (aggregate totals next target)})))
+
+(defn- count-edits [[k delta]]
+  ;; A bag can weigh 256 * 10000 on each side. Keep the shared device
+  ;; protocol signed-i32. An unsafe accumulation falls back to the CPU.
+  (loop [remaining delta out []]
+    (let [n (max -2147483647 (min 2147483647 remaining))
+          edits (conj out [k k n])]
+      (if (= n remaining) edits (recur (- remaining n) edits)))))
+
+(defn advance-counts
+  "Count matches without producing pair deltas. Declare every touched
+   key in totals. Retain both bags so later batches can request pairs
+   with advance-view. Checkpoints and ownership checks are unchanged."
+  [{:keys [join totals]} b target]
+  (check-cut! join totals)
+  (let [next (apply-batch join b true)]
+    (if (= (:position next) (:position join))
+      {:join next :totals totals}
+      (let [edits (into [] (mapcat count-edits) (:delta next))]
+        {:join (assoc next :delta {} :prior :duplicate)
+         :totals (aggregate-edits totals next target edits)}))))
 
 (defn freeze [{:keys [join totals]}]
   (verify-totals! join totals)

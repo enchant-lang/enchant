@@ -9,7 +9,7 @@
 (def tail (m/batch (:join first-cut) [[1 101 -1]] [[1 8 -1] [1 10 1]]))
 (def active (m/advance-view first-cut tail :cpu))
 (def slot (atom active))
-(def shadow (m/advance-view (m/thaw (:frame saved) (:pin saved) 3) tail (if (= "1" (ec.sys/env "DATOM_MOVE_GPU")) :gpu :auto)))
+(def shadow (m/advance-counts (m/thaw (:frame saved) (:pin saved) 3) tail (if (= "1" (ec.sys/env "DATOM_MOVE_GPU")) :gpu :auto)))
 (println "Checkpoint bytes" (:bytes saved) "Before" (t/values (:totals first-cut)))
 (println "Signed tail" (:delta (:join active)))
 (when (= "1" (ec.sys/env "DATOM_MOVE_GPU"))
@@ -30,3 +30,23 @@
 (def later (m/advance-view @slot (m/batch (:join @slot) [[2 103 1]] []) :cpu))
 (assert (= {1 1 2 2} (t/values (:totals later))))
 (println "Rejected an old answer with identical counts. Next update" (t/values (:totals later)))
+
+;; For a count-only dashboard keep the two bags, skip the matching pairs.
+;; Time the same sealed input in both orders after checking exact agreement.
+(when (= "1" (ec.sys/env "DATOM_MOVE_TIMINGS"))
+  (let [side (mapv (fn [i] [1 i 1]) (range 32))
+        input (m/batch (:join initial) side side)
+        run (fn [advance]
+              (let [start (ec.core.time/monotonic-time :microsecond)
+                    view (advance initial input :cpu)
+                    elapsed (- (ec.core.time/monotonic-time :microsecond) start)]
+                (assert (= [1024 0] (get-in view [:totals :totals])))
+                [elapsed (count (get-in view [:join :delta]))]))]
+    (run m/advance-view)
+    (run m/advance-counts)
+    (doseq [i (range 6)]
+      (let [pair-first? (even? i)
+            a (run (if pair-first? m/advance-view m/advance-counts))
+            b (run (if pair-first? m/advance-counts m/advance-view))]
+        (println "Microseconds and pair rows, full then count-only"
+                 (if pair-first? [a b] [b a]))))))

@@ -72,6 +72,8 @@ DATOM_GROUPED_GPU=1 ec run examples/datom-live/publication-window.ec
 ec run examples/datom-live/session-chain.ec
 ec run examples/datom-live/session-history.ec
 ec run examples/datom-live/move-query.ec
+# Compare the same 32 by 32 join with and without individual pair output.
+DATOM_MOVE_TIMINGS=1 ec run examples/datom-live/move-query.ec
 # Requires Node and Chromium. Add DATOM_MOVE_GPU=1 for Vulkan on both sides.
 ec run examples/datom-live/browser-move.ec
 ec run examples/datom-live/dispatch.ec

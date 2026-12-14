@@ -16,7 +16,7 @@
 
 (def target (if (= "1" (ec.sys/env "DATOM_MOVE_GPU")) :gpu :cpu))
 (defn run-native [view left right]
-  (let [result (m/advance-view view (m/batch (:join view) left right) target)]
+  (let [result (m/advance-counts view (m/batch (:join view) left right) target)]
     (assert (= target (get-in result [:totals :target])))
     (println target (t/values (:totals result)))
     result))

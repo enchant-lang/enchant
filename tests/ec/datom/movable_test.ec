@@ -92,3 +92,39 @@
   (with-redefs [t/execute (fn [p target] (swap! calls conj target) (run p target))]
     (assert (= [6 0] (:totals (m/aggregate (t/start [1 2]) one :auto))))
     (assert (= [:cpu] @calls))))
+
+;; Count-only and pair-producing replicas consume identical batches.
+;; Repartition the count replica during catch-up and then exchange roles.
+(let [initial {:join (m/start "count" 1) :totals (t/start [1])}]
+  (loop [i 0 full initial compact initial left {} right {}]
+    (if (< i 16)
+      (let [l (bag i 1) r (bag (* i 3) 3)
+            batch (m/batch (:join full) (edits left l) (edits right r))
+            a (m/advance-view full batch :cpu)
+            c (m/advance-counts compact batch :auto)
+            saved (m/freeze c)]
+        (assert (= (:totals a) (:totals c)))
+        (assert (= (m/cells (:join a)) (m/cells (:join c))))
+        (assert (= (:totals c) (:totals (m/advance-counts c batch :cpu))))
+        (assert (empty? (:delta (:join c))))
+        (recur (inc i) a (m/thaw (:frame saved) (:pin saved) (inc (mod i 3))) l r))
+      (let [slot (atom full)
+            b (m/batch (:join compact) [[1 99 1]] [[1 100 1]])]
+        (m/switch! slot full compact)
+        (assert (= (:delta (:join (m/advance-view full b :cpu)))
+                   (:delta (:join (m/advance-view @slot b :cpu)))))))))
+
+(let [initial {:join (m/start "heavy" 1) :totals (t/start [1])}
+      side (fn [n] (mapv (fn [x] [1 x n]) (range 8)))
+      add (m/batch (:join initial) (side 10000) (side 10000))]
+  (with-redefs [m/product (fn [& _] (throw (ex-info "Unexpected pair expansion" {})))]
+    (let [v (m/advance-counts initial add :gpu)
+          drop (m/batch (:join v) (side -10000) [])
+          empty (m/advance-counts v drop :cpu)]
+      (assert (= [6400000000] (get-in v [:totals :totals])))
+      (assert (get-in v [:totals :fallback]))
+      (assert (= [0] (get-in empty [:totals :totals])))
+      (assert (rejects #(m/aggregate (:totals initial) (:join v) :cpu)))
+      (assert (rejects #(m/advance-counts initial drop :cpu)))
+      (assert (rejects #(m/advance-counts initial (m/batch (:join initial) [[2 0 1]] []) :cpu)))
+      (assert (rejects #(m/advance-counts v (m/batch (:join v) [[1 0 1]] []) :cpu))))))
