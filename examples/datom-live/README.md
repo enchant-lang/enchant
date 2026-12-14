@@ -17,7 +17,7 @@ fresh query. Stop with Ctrl+C. All local tabs share the same demo board.
 
 ## Follow a write all the way to an answer
 
-Run each file independently. The first six examples create temporary
+Run each file independently. The replication examples use temporary
 durable stores. The provider example uses local replies and simulated grants.
 
 ```sh
@@ -27,6 +27,8 @@ ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/query-handoff.ec
+ec run examples/datom-live/session-chain.ec
+ec run examples/datom-live/session-history.ec
 ec run examples/datom-live/move-query.ec
 ec run examples/datom-live/authorized-work.ec
 ec run examples/datom-live/evidence.ec
@@ -40,6 +42,8 @@ ec run examples/datom-live/evidence.ec
 | [Rolling](rolling.ec) | Give both surviving stores the same failure domain. The write should stay pending. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. See which replica can answer, then change the membership while reading. |
+| [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |
+| [Session history](session-history.ec) | Confirm seven increments, reopen both stores, confirm the eighth, and retry the first. Compare the serialized session record before and after. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |
 | [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |

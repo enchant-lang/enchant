@@ -19,6 +19,42 @@ Choose one API per database directory.
 For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
 See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.md) for incremental checkpoints.
 
+## Carry a session across replicas
+
+Run [the session example](../../examples/datom-live/session-chain.ec)
+with `ec run examples/datom-live/session-chain.ec`. It uses a private
+history created by `datom.replica.attributes/causal-plan`. Give each
+independent writer its own stable session name and durable outbox. Keep
+the policy, name, and copy count stable when reopening that session.
+
+- Call `datom.replica.routing/stage-next!` with a client, an immutable
+  source snapshot, a request nonce and the edits. Reuse the same nonce
+  and payload on retry. Each session has its own nonce namespace.
+- Call `deliver!` until the queue drains. When the predecessor is
+  missing, repair the replacement replica before retrying. A confirmation
+  means the configured number of distinct failure domains acknowledged
+  that edit under one membership epoch.
+- Use `read!` or `read-view!` to require the latest confirmation.
+  Pass additional observed edit IDs explicitly. A predecessor orders
+  delivery. The supplied snapshot determines which register or set
+  contributions the new edit can supersede. Refresh it when one update
+  should replace an earlier value.
+
+The confirmed dependency takes one edit ID. The pending queue remains
+limited to 4,096 entries. The request ledger and source history are
+retained for deterministic replay and grow with accepted work. Use
+`ec run examples/datom-live/session-history.ec` to inspect the current
+session record. Its byte count excludes the ledger, indexes and WAL.
+
+Ordinary `plan` and `stage!` remain available for independent edits.
+Externally prepared edits require globally unique nonces. The causal
+format has a distinct policy digest. Use a fresh history and outbox,
+or rehearse an additive copy privately with `audit/replay-copy!`
+(up to 4,096 source edits). A copy has new IDs. Never substitute its
+positions or edit hashes for outstanding receipts from the old history.
+See [the session journal](../../research/connected-datom-consistency/journal/17-session-chains.ec.org)
+for the protocol, tests, rollout and limits.
+
 ## Interrupted attribute repair
 
 Run `ec run examples/datom-live/resume.ec` to see a partial page survive
