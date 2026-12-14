@@ -48,7 +48,8 @@ def run(root):
             with gateway(root, "west") as west, gateway(root, "reader") as reader, browser(root, reader):
                 # Either stop after confirmed fencing, or kill before promotion.
                 fault = os.getenv("DATOM_GATEWAY_FAIL")
-                kill_point = "queued" if fault in ("1", "move", "revoke", "recover-grant") else "fenced"
+                reopen_during_handoff = fault in ("recover-grant", "approved")
+                kill_point = "queued" if reopen_during_handoff or fault in ("1", "move", "revoke") else "fenced"
                 if fault == "slow":
                     kill_point = "confirmed"
                 wait_for(root / kill_point, witness, east, west, reader)
@@ -59,14 +60,14 @@ def run(root):
                 # socket. Only this disposable run can see the marker.
                 if kill_point == "fenced" or (fault == "1" and os.getenv("DATOM_GATEWAY_UNCONFIRMED") != "1"):
                     (root / "down").touch()
-                if fault == "recover-grant":
-                    wait_for(root / "withheld", witness, west, reader)
+                if reopen_during_handoff:
+                    wait_for(root / "answered", witness, west, reader)
                     reopen(root)
                 if west.wait(timeout=90) != 0:
                     raise RuntimeError("Replacement failed")
                 if reader.wait(timeout=15) != 0:
                     raise RuntimeError("Reader failed")
-        if fault != "recover-grant":
+        if not reopen_during_handoff:
             reopen(root)
 
 

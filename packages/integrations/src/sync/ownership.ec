@@ -16,6 +16,8 @@
                   (= stream (:stream state)) (= scope (:scope state)) (a/label? scope)
                   (= (:version policy) (:policy state)) (a/valid-plan? policy)
                   (int? (:revision state)) (pos? (:revision state))
+                  (or (not (contains? state :approval))
+                      (and (string? (:approval state)) (re-matches #"[a-f0-9]{64}" (:approval state))))
                   (contains? state :owner)
                   (or (nil? (:owner state)) (a/label? (:owner state)))
                   (if (= :gateway.v1 (:kind state))
@@ -40,9 +42,10 @@
 
 (defn- commit! [dir stream policy scope prior owner evidence]
   (let [state (check-state dir stream policy scope
-                (assoc evidence :group (:ballot/group dir) :stream stream
-                       :policy (:version policy) :scope scope :owner owner
-                       :revision (inc (get prior :revision 0))))]
+                (cond-> (assoc evidence :group (:ballot/group dir) :stream stream
+                               :policy (:version policy) :scope scope :owner owner
+                               :revision (inc (get prior :revision 0)))
+                  (:approval prior) (assoc :approval (:approval prior))))]
     (ballot/decide! dir stream prior state)
     state))
 
@@ -162,6 +165,35 @@
   (a/check (:owner (current! dir stream policy scope)) :unassigned)
   (access/pin-reads! ledger [(:ballot/group dir) stream] [(:version policy) scope] host requests))
 
+(defn approved-directory
+  "Use on every host of a dedicated quorum-approved stream. Resolvers
+   require the approval on the same majority read as the current owner."
+  [dir]
+  (assoc dir :require-approval true))
+
+(defn approve-stream!
+  "Trusted owner enrollment on an assigned stream. Record the local
+   dependencies before voting. Retry on a lost reply with the same ledger."
+  [dir stream policy scope ledger host requests]
+  (let [state (current! dir stream policy scope)]
+    (a/check (and (:require-approval dir) (:owner state)) :unassigned)
+    (let [id (access/pin-shared! ledger [(:ballot/group dir) stream] [(:version policy) scope]
+                                 host requests (:approval state))]
+      (if (:approval state) state
+        (commit! dir stream policy scope state (:owner state) (assoc state :approval id))))))
+
+(defn revoke!
+  "Owner revocation. Resolve each private [group stream] and [version scope]
+   to [directory policy]. Close all dependent streams before acknowledging
+   locally. Retry an ambiguous failure, including after process restart."
+  [ledger plan expected route]
+  (access/revoke-through! ledger plan expected
+    (fn [key context]
+      (let [[group stream] key [version scope] context
+            [dir policy] (route key context)]
+        (a/check (and (= group (:ballot/group dir)) (= version (:version policy))) :wrong-gateway)
+        (nil? (:owner (withdraw! dir stream policy scope)))))))
+
 (defn- grant-endpoint [dir stream policy scope]
   (a/check (and (a/label? (:ballot/group dir)) (a/label? stream)
                 (a/valid-plan? policy) (a/label? scope)) :invalid-binding)
@@ -234,6 +266,7 @@
   (fn []
     (let [state (current! dir stream policy scope)]
       (when (and (= owner (:owner state))
+                 (= (true? (:require-approval dir)) (some? (:approval state)))
                  (or (nil? tenure) (= tenure (:tenure state))))
         (if (= :gateway.v3 (:kind state))
           (a/check (and (= policy (:plan client)) (int? (:copies client))

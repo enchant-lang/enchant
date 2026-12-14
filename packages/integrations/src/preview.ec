@@ -129,6 +129,7 @@
    {:db/ident :effect/status :db/valueType :db.type/keyword}
    {:db/ident :access/stream :db/valueType :db.type/term :db/unique :db.unique/identity}
    {:db/ident :access/grants :db/valueType :db.type/term}
+   {:db/ident :access/shares :db/valueType :db.type/term}
    {:db/ident :access/head :db/valueType :db.type/term :db/unique :db.unique/identity}
    {:db/ident :access/decision :db/valueType :db.type/ref}
    {:db/ident :access/approval :db/valueType :db.type/long}
@@ -184,10 +185,18 @@
     (or (:access/grants (d/entity db id))
         (throw (ex-info "Incomplete stream binding" {:kind :invalid-binding})))))
 
-(defn pin-reads!
-  "On a trusted host, durably associate a private key with the exact
-   approvals for a bounded set of reviewed reads. Rebinding is forbidden."
-  [ledger key context host requests]
+(defn- shares [db scope]
+  (when-let [id (d/lookup-ref db [:access/head scope])]
+    (:access/shares (d/entity db id))))
+
+(defn- share-link [db scope key context]
+  (let [id (d/lookup-ref db [:access/head scope])
+        links (assoc (or (shares db scope) {}) key context)]
+    (when-not (and id (<= (count links) 64))
+      (throw (ex-info "Expected indexed approval with room for a stream" {:kind :invalid-binding})))
+    {:db/id id :access/shares links}))
+
+(defn- pin! [ledger key context host requests shared? chosen]
   (when-not (and (store/durable? (:store ledger)) (some? key) (some? context)
                  (vector? requests) (<= 1 (count requests) 64))
     (throw (ex-info "Expected durable read dependencies" {:kind :invalid-binding})))
@@ -202,16 +211,33 @@
       (fn []
         (let [db (d/db ledger)
               pins (into {} (map (fn [scope] [scope (approval db scope)])) scopes)
-              value [context pins]
-              prior (stored-pins db key)]
+              prior (stored-pins db key)
+              id (when shared? (or (get prior 2)
+                                   (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 32) :lower)))
+              value (cond-> [context pins] shared? (conj id))]
           (when-not (every? pos-int? (vals pins))
             (throw (ex-info "Standing approval required" {:kind :not-approved})))
-          (when (and prior (not= value prior))
+          (when (or (and chosen (not= chosen id)) (and prior (not= value prior)))
             (throw (ex-info "Stream already bound" {:kind :binding-changed})))
           (when-not prior
-            (d/transact! ledger [{:db/id -1 :access/stream key :access/grants value}]))
+            ;; Record every reverse dependency before a majority may
+            ;; accept a grant. A crash can leave an extra veto, never a gap.
+            (let [tx [{:db/id -1 :access/stream key :access/grants value}]]
+              (d/transact! ledger
+                (if shared? (into tx (map #(share-link db % key context)) (keys pins)) tx))))
           (store/sync! (:store ledger))
-          :bound)))))
+          (or id :bound))))))
+
+(defn pin-reads!
+  "Bind a trusted host's exact read approvals. Rebinding is forbidden."
+  [ledger key context host requests]
+  (pin! ledger key context host requests false nil))
+
+(defn pin-shared!
+  "Register a dedicated stream before voting. Revocation must now
+   withdraw every registered stream, including interrupted enrollments."
+  [ledger key context host requests chosen]
+  (pin! ledger key context host requests true chosen))
 
 (defn reads-current?
   "Check one durable binding against its indexed approval heads. An app
@@ -222,6 +248,23 @@
       (throw (ex-info "Missing or mismatched stream binding" {:kind :invalid-binding})))
     (every? (fn [[scope rev]] (and (pos-int? rev) (= rev (approval db scope)))) pins)))
 
+(defn- forget-share! [ledger key]
+  ;; Only a permanently closed stream reaches here. Unlink it from all
+  ;; its scopes in one turn. Keep the immutable pin to forbid rebinding.
+  (conn/serialized! ledger
+    (fn []
+      (let [db (d/db ledger)
+            [_ pins id] (stored-pins db key)
+            unlink (fn [scope]
+                     (let [links (shares db scope)]
+                       (when (contains? links key)
+                         {:db/id (d/lookup-ref db [:access/head scope])
+                          :access/shares (dissoc links key)})))
+            tx (into [] (keep unlink) (keys pins))]
+        (when-not id (throw (ex-info "Missing stream pin" {:kind :invalid-binding})))
+        (when (seq tx) (d/transact! ledger tx))
+        (store/sync! (:store ledger))))))
+
 (defn- apply-in-turn!
   "The host supplies the role and re-resolves the plan.
    A view carries its scope and revision so stale approvals fail closed."
@@ -230,10 +273,12 @@
     (let [before (decision (d/db ledger) plan)
           after (step plan before role action)
           key (when (= action :run) (intent-key plan))
+          links (when (= action :revoke) (shares (d/db ledger) (:scope plan)))
           approval (if (= action :run) (:approval before) (:revision after))]
       (cond
         (not= expected [(:scope plan) (:revision before)]) {:error :stale-view}
         (nil? after) {:error :forbidden}
+        (seq links) {:error :withdrawal-required}
         (and key (not (store/durable? (:store ledger)))) {:error :durable-ledger-required}
         (and key (d/lookup-ref (d/db ledger) [:effect/key key])) {:error :already-attempted}
         :else
@@ -252,6 +297,25 @@
    runs after this turn has completed."
   [ledger plan expected role action]
   (dissoc (conn/serialized! ledger (fn [] (apply-in-turn! ledger plan expected role action))) :approval))
+
+(defn revoke-through!
+  "Trusted owner path. Confirm each closure outside the writer turn.
+   A concurrent enrollment or revision change requires a fresh retry."
+  [ledger plan expected close!]
+  (if (:error plan) plan
+    (let [db (d/db ledger) before (decision db plan)]
+      (cond
+        (not= expected [(:scope plan) (:revision before)]) {:error :stale-view}
+        (nil? (step plan before :owner :revoke)) {:error :forbidden}
+        :else
+        (let [links (shares db (:scope plan))
+              retire (fn [[key context]]
+                       (when (true? (close! key context))
+                         (forget-share! ledger key)
+                         true))]
+          (if (every? retire links)
+            (apply! ledger plan expected :owner :revoke)
+            {:error :withdrawal-required}))))))
 
 (defn view [db plan]
   (if (:error plan) plan

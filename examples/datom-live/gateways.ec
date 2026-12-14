@@ -17,9 +17,10 @@
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
 (def control? (= "1" (ec.sys/env "DATOM_GATEWAY_CONTROL")))
 (def recover-grant? (= "recover-grant" fault))
+(def approved? (= "approved" fault))
 (def revoke? (or recover-grant? (= "revoke" fault)))
 (def slow? (= "slow" fault))
-(def moved? (or slow? revoke? (= "move" fault)))
+(def moved? (or approved? slow? revoke? (= "move" fault)))
 (def crash? (or moved? (= "1" fault)))
 (def stalled? (= "stall" fault))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
@@ -204,6 +205,8 @@
         [status listener] (ec.io.net/listen-unix (path (if vm? "source.sock" "repair.sock")) :line)]
     (assert (= :ok status))
     (gate/assign-through! dir "dispatch" policy scope nil office tasks 1)
+    (when approved?
+      (assert (= 2 (:revision (gate/approve-stream! dir "dispatch" policy scope ledger host (desk/reads))))))
     (when recover-grant?
       (gate/bind-grants! dir "dispatch" policy scope ledger host (desk/reads))
       (let [source (gate/grant-source dir "dispatch" policy scope ledger)
@@ -254,9 +257,9 @@
 (defn clock-ms [] (ec.core.time/monotonic-time :millisecond))
 
 (defn wait-for-withdrawal! [dir decision]
-  ;; Two replies already cleared while East was unreachable. Now let
-  ;; the controller restart it and check permanent withdrawal.
-  (signal! "withheld")
+  ;; East stays offline through both replies. Its recovered ledger
+  ;; must now retire the stream while West has a prepared third ticket.
+  (signal! "answered")
   (loop [deadline (+ (clock-ms) 10000)]
     (let [state (gate/current! dir "dispatch" policy scope)]
       (if (= state decision)
@@ -362,9 +365,13 @@
         (assert (= (:tenure decision) (:tenure protected)))
         (assert (= (inc (:revision decision)) (:revision protected)))
         (assert (= 4 (get-in protected [:through :high])))
-        (if recover-grant?
+        (if (or recover-grant? approved?)
           (do (assert (= "west" (:owner protected)))
-              (println "East is down. West protected four edits and withheld both answers.")
+              (if approved?
+                (do (assert (= (:approval old) (:approval decision) (:approval protected)))
+                    (assert (string? (:approval protected)))
+                    (println "East is down. West served both answers under the original majority approval."))
+                (println "East is down. West protected four edits and withheld both answers."))
               (wait-for-withdrawal! dir protected))
           (do (println "Protected all four edits without rotating the client channel.")
               (gate/withdraw! dir "dispatch" policy scope protected)))
@@ -379,7 +386,8 @@
     (try
       (when-not (= phase "reopen") (ballot/enroll! voter group office))
       (let [witness (ballot/remote group "witness" "dispatch" (path (if vm? "peer.sock" "vote.sock")))
-            dir (ballot/directory group [(ballot/local voter office) witness])
+            dir (cond-> (ballot/directory group [(ballot/local voter office) witness])
+                  approved? gate/approved-directory)
             old (when (= office "west") (gate/current! dir "dispatch" policy scope))
             resolve (if (= office "west")
                       (gate/successor-resolver dir "dispatch" policy scope office tasks nil old)
@@ -393,18 +401,28 @@
             start #(channel false)]
         (if (= phase "reopen")
           (do
-            (let [status (:status (access/current (d/db ledger) (access/prepare host desk/calendar)))]
-              (if recover-grant?
+            (let [plan (access/prepare host desk/calendar)
+                  status (:status (access/current (d/db ledger) plan))]
+              (cond
+                approved?
+                (do (assert (= :allowed status))
+                    (assert (= :withdrawal-required (:error (desk/decide! ledger host desk/calendar :revoke))))
+                    (let [expected (:expected (access/view (d/db ledger) plan))
+                          revoked (gate/revoke! ledger plan expected (fn [_ _] [dir policy]))]
+                      (assert (= :revoked (:status revoked)))
+                      (assert (= 5 (:revision (gate/current! dir "dispatch" policy scope))))
+                      (println "East confirmed majority withdrawal before acknowledging revocation.")))
+                recover-grant?
                 (do (assert (= :revoked status))
                     (let [closed (gate/watch-grants! dir "dispatch" policy scope ledger 100)]
                       (assert (= 4 (:revision closed)))
                       (println "Reopened East recovered Calendar revocation and closed the stream.")))
-                (do (assert (= :allowed status))
+                :else (do (assert (= :allowed status))
                     (assert (= 4 (:revision (gate/current! dir "dispatch" policy scope)))))))
             (assert (nil? (resolve)))
             (assert (= :refused (try (start) :opened (catch e :refused))))
             (assert (zero? @desk/calls))
-            (when-not recover-grant? (println "Reopened East refused its stale local grant.")))
+            (when-not (or recover-grant? approved?) (println "Reopened East refused its stale local grant.")))
           (do
             (desk/approve! ledger host)
             (with-reader! (fn [publish!]
