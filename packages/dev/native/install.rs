@@ -693,50 +693,16 @@ fn install_self(cfg: &InstallArgs) -> Result<(), String> {
     let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let in_path = dir_is_in_path(&dest_dir);
 
-    if cfg.json {
-        let share_json = match &installed_share {
-            Some(p) => format!("\"{}\"", cli::json_escape(&p.display().to_string())),
-            None => "null".to_string(),
-        };
-        let man_json = match &installed_man {
-            Some(p) => format!("\"{}\"", cli::json_escape(&p.display().to_string())),
-            None => "null".to_string(),
-        };
-        println!(
-            "{{\"ok\":true,\"mode\":\"self\",\"name\":\"{}\",\"version\":\"{}\",\"bin\":\"{}\",\"share\":{},\"man\":{},\"total_bytes\":{},\"in_path\":{},\"build_ms\":{:.2}}}",
-            cli::json_escape(name),
-            cli::json_escape(cli::VERSION),
-            cli::json_escape(&dest_bin.display().to_string()),
-            share_json,
-            man_json,
-            exe_bytes.len(),
-            in_path,
-            build_ms
-        );
-    } else {
-        let mut extras = String::new();
-        if let Some(ref share_p) = installed_share {
-            extras.push_str(&format!(" | share -> {}", share_p.display()));
-        }
-        if let Some(ref man_p) = installed_man {
-            extras.push_str(&format!(" | man -> {}", man_p.display()));
-        }
-        println!(
-            "installed standalone {} {} -> {} ({:.2} MB){} | {:.2}s",
-            name,
-            cli::VERSION,
-            dest_bin.display(),
-            exe_bytes.len() as f64 / (1024.0 * 1024.0),
-            extras,
-            build_ms / 1000.0
-        );
-        if !in_path {
-            eprintln!(
-                "note: {} is not on PATH; add `export PATH=\"{}:$PATH\"` to your shell profile",
-                dest_dir.display(),
-                dest_dir.display()
-            );
-        }
+    use value::Value;
+    let optional = |p: Option<PathBuf>| p.map(|p| Value::string(&p.to_string_lossy())).unwrap_or_else(Value::nil);
+    let receipt = cli::call_cli_fn("dev.install/receipt", &[
+        Value::bool(cfg.json), Value::string(name), Value::string(cli::VERSION),
+        Value::string(&dest_bin.to_string_lossy()), optional(installed_share), optional(installed_man),
+        Value::int(exe_bytes.len() as i64), Value::bool(in_path), Value::float(build_ms),
+    ])?;
+    println!("{}", cli::val_to_string(&receipt));
+    if !cfg.json && !in_path {
+        eprintln!("note: {} is not on PATH", dest_dir.display());
     }
     Ok(())
 }

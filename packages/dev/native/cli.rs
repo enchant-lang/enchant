@@ -96,6 +96,7 @@ fn compile_cli_rt(cache_path: &Path) -> Result<EvalRuntime, String> {
         shake: true,
         roots: vec![
             "dev.install/destinations".into(),
+            "dev.install/receipt".into(),
             "dev.cli/render-root-help".into(),
             "dev.cli/print-root-help!".into(),
             "dev.cli/render-command-help".into(),

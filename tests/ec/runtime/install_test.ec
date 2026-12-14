@@ -7,3 +7,12 @@
 (assert (= "/tmp/stage/share" (:share (install/plan (assoc homes :dir "/tmp/stage/bin")))))
 (assert (nil? (:share (install/plan (assoc homes :dir "/tmp/flat-dir")))))
 (assert (= "/home/test/.local/bin" (:bin (install/plan {:home "/home/test"}))))
+(assert (= ["install" "--json" "--prefix" "/stage dir" "--self"]
+           (install/install-args {:target :self :prefix "/stage dir"})))
+(assert (= ["install" "--json" "--name" "demo" "example.ec"]
+           (install/install-args {:target "example.ec" :name "demo"})))
+(assert (= :invalid (try (install/install-args {:target "--self"}) (catch _ :invalid))))
+(let [result (ec.data.json/decode (install/receipt true "ec" "v1" "bin/ec" nil nil 100 false 12.5))]
+  (assert (= "bin/ec" (get result "bin")))
+  (assert (nil? (get result "share")))
+  (assert (= 12.5 (get result "build_ms"))))
