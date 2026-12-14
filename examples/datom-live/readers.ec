@@ -1,0 +1,115 @@
+(ns example.readers
+  (:require [examples.datom-live.desk :as desk]
+            [ec.io.api :as api] [ec.io.api.access :as access]
+            [ec.io.api.disclosure :as public] [ec.io.api.gateway :as gate]
+            [ec.io.api.relationship :as rel] [datom :as d] [datom.store :as store]
+            [datom.store-durable :as disk] [datom.dbsp.grouped :as g]
+            [datom.replica.attributes :as a] [datom.replica.ballot :as vote]
+            [datom.replica.repair :as repair]))
+
+;; Four views belonging to one dispatcher. Never share a batch across
+;; principals, scopes or grant lifetimes. Only tickets stay in the host.
+(def root (store/fresh-path ".readers"))
+(def p desk/assignments)
+(defn open [name schema]
+  (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
+
+(defn dashboard [dir name tasks facts view ledger computes]
+  (let [host (desk/bind-host ledger)
+        graph (rel/graph host desk/people desk/stages)
+        resolve (gate/resolver dir "feed" p "dispatch" name tasks)
+        project (fn [paths local]
+                  (swap! computes inc)
+                  (desk/project! facts view paths local))]
+    (desk/approve! ledger host)
+    (public/queued-workload ledger host graph resolve last project
+                            {"free" 1 "busy" 2} 60000 #(desk/sample tasks))))
+
+(defn reader []
+  (let [request (atom nil)]
+    {:next request :poll (public/count-reader #{1 2} [(fn [] (@request))])}))
+
+(defn offer! [box readers]
+  (let [tickets ((:stage-readers! box) 4 {} (count readers))]
+    (doseq [[client ticket] (map vector readers tickets)]
+      (reset! (:next client) #((:deliver! box) ticket nil)))))
+
+(defn check! [readers position expected]
+  (let [jobs (mapv (fn [client] (Task/async (:poll client))) readers)]
+    (doseq [job jobs]
+      (let [frame (Task/await job 15000)]
+        (assert (= [position (if (seq expected) "snapshot" "clear") expected]
+                   [(:position frame) (:kind frame) (:edits frame)]))))))
+
+;; Compare the same warm host and four fresh delivery checks either
+;; way. Exclude transport and keep the order of delivery fixed.
+(defn measure! [box]
+  (let [now #(ec.lang.time/monotonic-time :microsecond)
+        release (fn [ticket]
+                  (assert (= [[2 1] [1 2]] (:edits ((:deliver! box) ticket nil)))))
+        trial (fn [shared?]
+                (let [start (now)]
+                  (if shared?
+                    (doseq [t ((:stage-readers! box) 4 {} 4)] (release t))
+                    (doseq [_ (range 4)] (release ((:stage! box) 4 {}))))
+                  (- (now) start)))]
+    (doseq [first? [false true false]]
+      (let [a (trial first?) b (trial (not first?))]
+        (println "Four snapshots in us, separate then shared" (if first? [b a] [a b]))))))
+
+(defn run! [left right east west east-box west-box]
+  (let [all (mapv (fn [_] (reader)) (range 4))
+        fast (subvec all 0 3) slow [(last all)]
+        computes (atom 0)
+        bench? (= "1" (ec.sys/env "DATOM_READERS_BENCH"))]
+    (desk/assign! east "call" "call" "Ada")
+    (desk/assign! east "visit" "visit" "Lin")
+    (desk/assign! west "offline" "mail" "Ada")
+    (let [first-owner (gate/assign-through! left "feed" p "dispatch" nil "east" east 1)
+          initial (east-box computes)]
+      (offer! initial all)
+      (check! fast 1 [[2 1] [1 1]])
+      (assert (= [1 4] [@computes @desk/calls]))
+      (println "Three readers served. The fourth has not requested delivery.")
+      (desk/pull! west east "east")
+      (let [owner (gate/assign-through! right "feed" p "dispatch" first-owner "west" west 1)
+            next-box (west-box computes)]
+        (check! slow 1 [])
+        (offer! next-box all)
+        (check! all 2 [[2 1] [1 2]])
+        (println "East withheld the late answer. All four readers resumed on West.")
+        (when bench? (measure! next-box))
+        (desk/assign! west "move" "visit" "Ada")
+        (offer! next-box all)
+        (check! fast 3 [[2 0] [1 3]])
+        (let [current (gate/current! right "feed" p "dispatch")]
+          (assert (= (:tenure owner) (:tenure current)))
+          (gate/withdraw! right "feed" p "dispatch" current))
+        (check! slow 3 [])
+        (offer! next-box fast)
+        (check! fast 4 [])
+        (assert (= [(if bench? 18 3) 8] [@computes @desk/calls]))
+        (println "Withdrawal reached all readers. DBSP computations" @computes
+                 "Mock provider calls across both offices" @desk/calls)))))
+
+(let [names ["a" "b" "c"] group (vote/gateway-group "desk" names)
+      voters (mapv #(open % vote/schema) names)
+      peers (mapv vote/local voters names)
+      left (vote/directory group (subvec peers 0 2))
+      right (vote/directory group (subvec peers 1 3))
+      offices ["east" "west"]
+      tasks (mapv #(open % repair/schema) offices)
+      facts (mapv #(open (str % "-facts") a/schema) offices)
+      views (mapv #(open (str % "-view") g/schema) offices)
+      ledgers [(access/open-ledger) (access/open-ledger)]
+      box (fn [dir i] (partial dashboard dir (nth offices i) (nth tasks i)
+                              (nth facts i) (nth views i) (nth ledgers i)))]
+  (try
+    (doseq [i (range 3)] (vote/enroll! (nth voters i) group (nth names i)))
+    (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call desk/reply]
+      (run! left right (first tasks) (second tasks) (box left 0) (box right 1)))
+    (finally
+      (doseq [c (concat voters tasks facts views ledgers)] (d/close! c))
+      (doseq [name (concat names offices ["east-facts" "west-facts" "east-view" "west-view"])
+              suffix ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root name suffix))))))

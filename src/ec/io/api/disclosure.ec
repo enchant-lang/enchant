@@ -54,27 +54,35 @@
         q (rel/graph host (:roots query) (:stages query))
         pending (atom nil)
         prior (atom nil)
-        lock (ec.runtime.process/lock)]
+        lock (ec.runtime.process/lock)
+        prepare! (fn [budget limits readers]
+                   (require! (or (nil? readers) (and (int? readers) (<= 1 readers 64))))
+                   (ec.runtime.process/with-lock lock
+                     (fn []
+                       (reset! pending nil)
+                       (let [tickets (mapv (fn [_] (ec.runtime.process/make-ref)) (range (or readers 1)))
+                             result (stage ledger host q @prior budget limits authority expected project cap)]
+                         (reset! prior (:tick result))
+                         (reset! pending [(set tickets) result readers])
+                         tickets))))]
     (require! (and (string? expected) (seq expected) (= q query)
                    (int? cap) (<= 1 cap 60000)))
-    {:stage!
-     (fn [budget limits]
-       (ec.runtime.process/with-lock lock
-         (fn []
-           (reset! pending nil)
-           (let [ticket (ec.runtime.process/make-ref)
-                 result (stage ledger host q @prior budget limits authority expected project cap)]
-             (reset! prior (:tick result))
-             (reset! pending [ticket result])
-             ticket))))
+    {:stage! (fn [budget limits] (first (prepare! budget limits nil)))
+     :stage-readers! (fn [budget limits readers]
+                       (require! (some? readers))
+                       (prepare! budget limits readers))
      :deliver!
      (fn [ticket applied]
        (ec.runtime.process/with-lock lock
          (fn []
-           (when (and @pending (= ticket (first @pending)))
-             (let [result (second @pending)]
-               (reset! pending nil)
-               (emit (release ledger host q authority expected result) applied))))))}))
+           (when-let [[tickets result readers] @pending]
+             (when (contains? tickets ticket)
+               (let [left (disj tickets ticket)]
+                 (reset! pending (when (seq left) [left result readers]))
+                 ;; Sharing a computation never shares a delivery decision
+                 ;; or a delta base. Transport happens outside this lock.
+                 (emit (release ledger host q authority expected result)
+                       (when-not readers applied))))))))}))
 
 (defn queued-selection
   "Keep one private result at the host. Call :stage! with budget and limits.
@@ -91,7 +99,7 @@
                  (assoc result :position pos
                         :added (set (remove before after)) :removed (set (remove after before)))))
         box (channel ledger host query authority project cap emit)]
-    (assoc box :deliver! (fn [ticket] ((:deliver! box) ticket nil)))))
+    (assoc (dissoc box :stage-readers!) :deliver! (fn [ticket] ((:deliver! box) ticket nil)))))
 
 (defn subscribe
   "authority must read the current principal, policy revision and complete
@@ -165,7 +173,10 @@
 (defn queued-counts
   "Stage with budget and limits. Deliver once with the local ticket and
    last applied position, or nil for a replacement snapshot. Superseded
-   tickets return nil. Keep the handle and tickets inside the trusted host."
+   tickets return nil. Keep the handle and tickets inside the trusted host.
+   :stage-readers! takes budget, limits and 1..64 readers sharing this
+   exact grant. It returns single-use snapshot tickets. Recheck each
+   at send time and use a separate count-reader per client sequence."
   [ledger host query authority classify materialize aliases cap]
   (count-stream ledger host query authority classify materialize aliases cap nil))
 
@@ -174,7 +185,8 @@
    trusted sample returns {:cut immutable-version :links {task root}} from
    one basis. Refuse unresolved assignments in sample. Materialize receives
    paths and that sample. Recheck the entire sample at delivery. Keep
-   authority specific to this client, worker and authorized task scope."
+   authority specific to this principal, grant and authorized task scope.
+   :stage-readers! has the same contract as queued-counts."
   [ledger host query authority classify materialize aliases cap sample]
   (require! (fn? sample))
   (count-stream ledger host query authority classify materialize aliases cap sample))

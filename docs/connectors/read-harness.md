@@ -371,6 +371,40 @@ and numeric slots together. On an unavailable response clear the UI
 and request a snapshot. Reevaluate at the returned deadline, including
 offline. Clearing cannot retract information already disclosed.
 
+## Share a computation across views of one grant
+
+Run `ec run examples/datom-live/readers.ec` for a dispatcher with four
+views. One view falls behind during promotion, then again at withdrawal.
+
+Use `:stage-readers!` on a `queued-counts` or `queued-workload` handle.
+Batch only requests for exactly the same authenticated principal, grant,
+scope, query, label mapping and task population. If the authority is
+specific to one session or device, keep other sessions or devices on
+separate handles. The host decides membership. A client cannot present a
+ticket or select its grant.
+
+```clojure
+(def tickets ((:stage-readers! box) 4 {} 4))
+;; In one ready connection's host-side callback
+((:deliver! box) (first tickets) nil)
+```
+
+The first two arguments are the usual provider budget and limits. The
+third is the number of readers, from 1 to 64. Assign one local ticket
+to each view. Retain it until that connection is ready and deliver
+immediately before sending. Never queue a released frame for a slow
+reader. A new stage supersedes all outstanding tickets. Reused or
+superseded tickets return nil. Clear the view and request a fresh
+snapshot in that case.
+
+Keep a separate `count-reader` per view and pass its own callback to
+deliver the assigned ticket. This gives each browser its own sequence
+without exposing delivery order on the host. Batch tickets always yield
+complete replacements or clears on first use while current. The shared
+handle serializes delivery checks. It releases the lock before the
+caller sends any data. A slow authority lookup can still delay other
+checks.
+
 ## Keep a counts reader across gateway changes
 
 ```clojure

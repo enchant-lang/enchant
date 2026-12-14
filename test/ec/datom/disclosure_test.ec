@@ -236,3 +236,65 @@
       proof (model/forall (model/gen-elements cases) reader-law {})]
   (assert (= :proven-bounded (:modality proof)))
   (assert (= 36 (:tried proof))))
+
+;; A batch shares a private computation. Revalidate the delivery of each
+;; ticket independently in every ordering around a grant or data change.
+(defn batch-run [[order after fault] secret]
+  (let [authority (atom "current") clock (atom 12) sample (atom {:cut 1 :links {secret "visible"}})
+        tick {:proof {} :rows {"visible" [secret "free"]} :graph query
+              :reads 1 :basis 2 :at 10 :valid-until 30}
+        computes (atom 0)]
+    (with-redefs [rel/graph (fn [& _] query) rel/run-graph! (fn [& _] tick)
+                  d/db identity d/basis-t (fn [_] 2) cc/now (fn [] @clock)]
+      (let [box (public/queued-workload {} {:catalog {}} query #(deref authority) last
+                  (fn [_ _] (swap! computes inc) {:counts {"free" 1}})
+                  {"free" 7} 5 #(deref sample))
+            tickets ((:stage-readers! box) 1 {} 3)
+            deliver (:deliver! box)]
+        (assert (= 3 (count (set tickets))))
+        (assert (= 1 @computes))
+        (mapv (fn [i]
+                (when (= i after)
+                  (case fault
+                    :grant (reset! authority "new")
+                    :expiry (reset! clock 17)
+                    :source (swap! sample assoc :cut 2)
+                    :supersede ((:stage! box) 1 {})))
+                (let [ticket (nth tickets (nth order i))
+                      frame (deliver ticket i)]
+                  (assert (nil? (deliver ticket nil)))
+                  (assert (= (cond
+                               (< i after) {:op "counts" :position (inc i) :kind "snapshot"
+                                            :until 17 :edits [[7 1]]}
+                               (= :supersede fault) nil
+                               :else {:op "counts" :position (inc i) :kind "clear" :until 0 :edits []})
+                             frame))
+                  frame)) (range 3))))))
+
+;; gen-elements enumerates domains up to 64. Check each fault separately.
+(doseq [fault [:grant :expiry :source :supersede]]
+  (let [orders [[0 1 2] [0 2 1] [1 0 2] [1 2 0] [2 0 1] [2 1 0]]
+        cases (vec (for [order orders after (range 4)] [order after fault]))
+        ;; An exception on both runs must also refute the property.
+        proof (model/forall (model/gen-elements cases)
+                #(= (batch-run % "A") (batch-run % "B")) {})]
+    (assert (= 24 (:tried proof)))
+    (assert (= :proven-bounded (:modality proof)))))
+
+(let [tick {:proof {} :rows {"visible" ["free"]} :graph query
+            :reads 1 :basis 2 :at 10 :valid-until 30}]
+  (with-redefs [rel/graph (fn [& _] query) rel/run-graph! (fn [& _] tick)
+                d/db identity d/basis-t (fn [_] 2) cc/now (fn [] 12)]
+    (let [box (public/queued-counts {} {:catalog {}} query (fn [] "grant") last
+                (fn [_] {:counts {"free" 1}}) {"free" 7} 5)
+          stage (:stage-readers! box)
+          deliver (:deliver! box)]
+      (doseq [n [0 -1 nil 65 "2"]]
+        (assert (= :error (try (stage 1 {} n) (catch e :error)))))
+      (let [tickets (stage 1 {} 64)
+            jobs (mapv (fn [_] (Task/async #(deliver (first tickets) nil))) (range 4))
+            results (keep identity (mapv #(Task/await % 5000) jobs))]
+        (assert (= 1 (count results)))
+        (assert (= "snapshot" (:kind (first results))))
+        (assert (nil? (deliver (ec.runtime.process/make-ref) nil)))
+        (assert (= "snapshot" (:kind (deliver (last tickets) 1))))))))

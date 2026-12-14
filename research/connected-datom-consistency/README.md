@@ -66,8 +66,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [following a gateway change from a live reader](journal/71-count-reader.ec.org),
 [promoting after missed repair rounds](journal/72-standby.ec.org),
 [applying live handoffs in Chromium](journal/73-browser-handoff.ec.org),
-[measuring gateway recovery phases](journal/74-recovery-time.ec.org) and
-[draining a live owner](journal/75-live-drain.ec.org).
+[measuring gateway recovery phases](journal/74-recovery-time.ec.org),
+[draining a live owner](journal/75-live-drain.ec.org) and
+[sharing a projection across readers](journal/76-shared-readers.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

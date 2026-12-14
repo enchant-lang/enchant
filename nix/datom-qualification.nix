@@ -33,5 +33,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   SPARSE=${if sparse then "1" else "0"} MIB=1024 bash test/scripts/durable/engine.sh | tee "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
+  DATOM_GATEWAY_FAIL=stall ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
+  ./bin/ec run examples/datom-live/readers.ec | tee -a "$out/report"
   ${pkgs.lib.optionalString sparse "python3 test/scripts/durable/large_directory.py | tee -a \"$out/report\""}
 ''

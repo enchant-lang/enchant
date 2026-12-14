@@ -75,6 +75,7 @@ DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
 ec run examples/datom-live/disk-loss.ec
+ec run examples/datom-live/readers.ec
 ec run examples/datom-live/authorized-work.ec
 DATOM_COUNTS=1 ec run examples/datom-live/authorized-work.ec
 DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
@@ -122,6 +123,7 @@ ec run examples/datom-live/evidence.ec
 | [Dispatch recovery](dispatch.ec) | Set `DATOM_DISPATCH_CRASH=1` on Unix with Python 3. Stop East after a fact commit and again after revocation. West accepts assignments during both outages. Renew the approval and check the new calendar result. |
 | [Continuous dispatch reads](dispatch.ec) | Set `DATOM_DISPATCH_ROLLING=1` on Unix with Python 3. Keep one public sequence while replacing a query worker. The gateway handles new assignments and a calendar change until the replacement catches up. |
 | [Replace a gateway](gateways.ec) | Two offices use repair receipts to cover the full assignment history. A witness coordinates disclosure. Each voter reuses two decision slots and retains the latest accepted head. A separate reader polls both offices and follows the new owner automatically. Set `DATOM_GATEWAY_FAIL=1` to kill East during a pending read. Set `DATOM_GATEWAY_FAIL=stall` to leave East alive with a stalled repair route. West detects missed rounds and requests a majority decision without a controller signal. Reopen East after withdrawal and check its stale approval. Requires Python 3 on Unix. Add `DATOM_BROWSER_TEST=1` for live IndexedDB checks with Node 22 and Chromium. |
+| [Four dashboard views](readers.ec) | Share one computation within a grant and recheck every delivery. Delay one reader through a handoff and withdrawal. Use `DATOM_READERS_BENCH=1` to time separate and shared computations. |
 | [Lose a store](disk-loss.ec) | Withhold new counts until another store has the inputs. Delete the temporary source, reopen the survivor and copy its merged history to a spare before promotion. |
 | [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. Set `DATOM_COUNTS=1` to hand off a queued aggregate, fence the previous worker and revoke access before delivery. Set `DATOM_BROWSER_TEST=1` as well for Chromium. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |
