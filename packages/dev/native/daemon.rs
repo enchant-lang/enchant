@@ -29,30 +29,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use crate::runtime::poller::{
+    PollEvent, Poller, ERROR as EPOLLERR, HANGUP as EPOLLHUP, READABLE as EPOLLIN,
+    WRITABLE as EPOLLOUT,
+};
 use std::time::Instant;
-
-const EPOLL_CLOEXEC: i32 = 0x80000;
-const EPOLL_CTL_ADD: i32 = 1;
-const EPOLL_CTL_DEL: i32 = 2;
-const EPOLL_CTL_MOD: i32 = 3;
-const EPOLLIN: u32 = 0x001;
-const EPOLLOUT: u32 = 0x004;
-const EPOLLERR: u32 = 0x008;
-const EPOLLHUP: u32 = 0x010;
-
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct EpollEvent {
-    events: u32,
-    u64_data: u64,
-}
-
-extern "C" {
-    fn epoll_create1(flags: i32) -> i32;
-    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
-    fn epoll_wait(epfd: i32, events: *mut EpollEvent, maxevents: i32, timeout: i32) -> i32;
-    fn close(fd: i32) -> i32;
-}
 
 thread_local! {
     static ACTIVE_DAEMON: Cell<*const DaemonState> = const { Cell::new(std::ptr::null()) };
@@ -862,30 +843,20 @@ fn run_epoll_loop(
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let epfd = unsafe { epoll_create1(EPOLL_CLOEXEC) };
-    if epfd < 0 {
-        return Err("daemon epoll_create1 failed".into());
-    }
+    let poller = Poller::new().map_err(|e| format!("daemon {}", e))?;
     let lfd = listener.as_raw_fd();
-    let mut ev_l = EpollEvent {
-        events: EPOLLIN,
-        u64_data: lfd as u64,
-    };
-    unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, lfd, &mut ev_l) };
+    let _ = poller.add(lfd, EPOLLIN);
 
     let mut conns: HashMap<RawFd, DaemonConn> = HashMap::new();
-    let mut events = [EpollEvent {
-        events: 0,
-        u64_data: 0,
-    }; 64];
+    let mut events = [PollEvent::default(); 64];
 
     while !stop.load(Ordering::Relaxed) || !conns.is_empty() {
-        let n = unsafe { epoll_wait(epfd, events.as_mut_ptr(), events.len() as i32, 20) };
+        let n = poller.wait(&mut events, 20);
         if n <= 0 {
             continue;
         }
         for i in 0..(n as usize) {
-            let fd = events[i].u64_data as RawFd;
+            let fd = events[i].fd;
             let mask = events[i].events;
             if fd == lfd {
                 loop {
@@ -896,11 +867,7 @@ fn run_epoll_loop(
                             let cfd = stream.as_raw_fd();
                             let mut c = DaemonConn::new(stream);
                             if let Some(ev_mask) = c.step(&state) {
-                                let mut ev = EpollEvent {
-                                    events: ev_mask,
-                                    u64_data: cfd as u64,
-                                };
-                                unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, cfd, &mut ev) };
+                                let _ = poller.add(cfd, ev_mask);
                                 conns.insert(cfd, c);
                             }
                         }
@@ -910,27 +877,22 @@ fn run_epoll_loop(
                 }
             } else if let Some(c) = conns.get_mut(&fd) {
                 if (mask & (EPOLLERR | EPOLLHUP)) != 0 {
-                    unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+                    poller.delete(fd);
                     conns.remove(&fd);
                     continue;
                 }
                 match c.step(&state) {
                     Some(ev_mask) => {
-                        let mut ev = EpollEvent {
-                            events: ev_mask,
-                            u64_data: fd as u64,
-                        };
-                        unsafe { epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &mut ev) };
+                        poller.modify(fd, ev_mask);
                     }
                     None => {
-                        unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+                        poller.delete(fd);
                         conns.remove(&fd);
                     }
                 }
             }
         }
     }
-    unsafe { close(epfd) };
     Ok(())
 }
 

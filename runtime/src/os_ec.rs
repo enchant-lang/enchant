@@ -28,20 +28,42 @@ struct PollFd {
     revents: i16,
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct SockAddrUn {
     sun_family: u16,
     sun_path: [u8; 108],
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+struct SockAddrUn {
+    sun_len: u8,
+    sun_family: u8,
+    sun_path: [u8; 104],
+}
+
 fn make_un(path: &str) -> Result<(SockAddrUn, u32), String> {
     let bytes = path.as_bytes();
-    if bytes.len() >= 108 {
-        return Err("unix path too long".into());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        if bytes.len() >= 108 {
+            return Err("unix path too long".into());
+        }
+        let mut sa = SockAddrUn { sun_family: 1, sun_path: [0; 108] };
+        sa.sun_path[..bytes.len()].copy_from_slice(bytes);
+        Ok((sa, (2 + bytes.len() + 1) as u32))
     }
-    let mut sa = SockAddrUn { sun_family: 1, sun_path: [0; 108] };
-    sa.sun_path[..bytes.len()].copy_from_slice(bytes);
-    Ok((sa, (2 + bytes.len() + 1) as u32))
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        if bytes.len() >= 104 {
+            return Err("unix path too long".into());
+        }
+        let len = (2 + bytes.len() + 1) as u8;
+        let mut sa = SockAddrUn { sun_len: len, sun_family: 1, sun_path: [0; 104] };
+        sa.sun_path[..bytes.len()].copy_from_slice(bytes);
+        Ok((sa, len as u32))
+    }
 }
 
 #[repr(C)]
@@ -64,33 +86,46 @@ extern "C" {
     fn sigemptyset(set: *mut SigSet) -> c_int;
     fn sigaddset(set: *mut SigSet, sig: c_int) -> c_int;
     fn pthread_sigmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn signalfd(fd: c_int, mask: *const SigSet, flags: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn inotify_init1(flags: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn inotify_add_watch(fd: c_int, pathname: *const c_char, mask: u32) -> c_int;
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
     fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn setsid() -> c_int;
     fn setgroups(size: usize, list: *const u32) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn prctl(option: c_int, a2: c_ulong, a3: c_ulong, a4: c_ulong, a5: c_ulong) -> c_int;
     fn ioctl(fd: c_int, req: c_ulong, ...) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn getsockopt(fd: c_int, level: c_int, opt: c_int, val: *mut c_void, len: *mut u32) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn setsockopt(fd: c_int, level: c_int, opt: c_int, val: *const c_void, len: u32) -> c_int;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    fn getpeereid(fd: c_int, euid: *mut u32, egid: *mut u32) -> c_int;
     fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int;
     fn bind(fd: c_int, addr: *const c_void, len: u32) -> c_int;
     fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const SockAddrUn, alen: u32) -> isize;
     fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, addr: *mut c_void, alen: *mut u32) -> isize;
     fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn mount(src: *const c_char, tgt: *const c_char, fs: *const c_char, flags: c_ulong, data: *const c_void) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn umount2(tgt: *const c_char, flags: c_int) -> c_int;
     fn sethostname(name: *const c_char, len: usize) -> c_int;
     fn sync();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn reboot(cmd: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn syscall(num: c_long, ...) -> c_long;
 }
 
@@ -104,10 +139,24 @@ const WNOHANG: c_int = 1;
 const POLLIN: i16 = 1;
 const O_RDWR: c_int = 2;
 const O_WRONLY: c_int = 1;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: c_int = 0o4000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: c_int = 0x0004;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_CLOEXEC: c_int = 0o2000000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_CLOEXEC: c_int = 0x100_0000;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
 const PR_SET_CHILD_SUBREAPER: c_int = 36;
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TIOCSCTTY: c_ulong = 0x540E;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const TIOCSCTTY: c_ulong = 0x2000_7461;
 const SOL_SOCKET: c_int = 1;
 const SO_PEERCRED: c_int = 17;
 const SO_PASSCRED: c_int = 16;
@@ -115,6 +164,28 @@ const AF_UNIX: c_int = 1;
 const SOCK_DGRAM: c_int = 2;
 const SOCK_NONBLOCK: c_int = 0o4000;
 const SOCK_CLOEXEC: c_int = 0o2000000;
+
+unsafe fn open_dgram_socket(nonblock: bool) -> c_int {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let flags = SOCK_DGRAM | SOCK_CLOEXEC | if nonblock { SOCK_NONBLOCK } else { 0 };
+        socket(AF_UNIX, flags, 0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+        if fd >= 0 {
+            let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+            if nonblock {
+                let fl = fcntl(fd, F_GETFL);
+                if fl >= 0 {
+                    let _ = fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+                }
+            }
+        }
+        fd
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
 const SYS_PIDFD_OPEN: c_long = 434;
@@ -315,6 +386,7 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
                 }
             }
             if no_new_privs {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
             }
             Ok(())
@@ -323,7 +395,10 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
 
     let child = cmd.spawn().map_err(|e| format!("ec.os/clone-exec {}: {}", argv[0], e))?;
     let pid = child.id() as c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let pidfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_long, 0 as c_long) } as c_int;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let pidfd: c_int = -1;
     drop(child); // Do not wait or kill on drop.
 
     let mut m = Value::empty_map();
@@ -339,14 +414,26 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let v = match name {
         "ec.os/pid1?" => Value::bool(unsafe { getpid() } == 1),
         "ec.os/init-mode?" => Value::bool(init_mode()),
-        "ec.os/subreaper!" => Value::bool(unsafe { prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0),
+        "ec.os/subreaper!" => {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            { Value::bool(unsafe { prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0) }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            { Value::bool(false) }
+        }
         "ec.os/signalfd" => {
-            let s = init_sigset();
-            let fd = unsafe { signalfd(-1, &s, SFD_NONBLOCK | SFD_CLOEXEC) };
-            if fd < 0 {
-                return Err(format!("signalfd: {}", std::io::Error::last_os_error()));
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let s = init_sigset();
+                let fd = unsafe { signalfd(-1, &s, SFD_NONBLOCK | SFD_CLOEXEC) };
+                if fd < 0 {
+                    return Err(format!("signalfd: {}", std::io::Error::last_os_error()));
+                }
+                Value::int(fd as i64)
             }
-            Value::int(fd as i64)
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                return Err("signalfd is only supported on Linux".into());
+            }
         }
         "ec.os/read-signal" => {
             let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/read-signal expects fd")? as c_int;
@@ -380,9 +467,17 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             }
         }
         "ec.os/pidfd-signal" => {
-            let pfd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/pidfd-signal expects pidfd")? as c_long;
-            let sig = args.get(1).and_then(|v| v.as_int()).unwrap_or(15) as c_long;
-            Value::bool(unsafe { syscall(SYS_PIDFD_SEND_SIGNAL, pfd, sig, 0 as c_long, 0 as c_long) } == 0)
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let pfd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/pidfd-signal expects pidfd")? as c_long;
+                let sig = args.get(1).and_then(|v| v.as_int()).unwrap_or(15) as c_long;
+                Value::bool(unsafe { syscall(SYS_PIDFD_SEND_SIGNAL, pfd, sig, 0 as c_long, 0 as c_long) } == 0)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let _ = args;
+                Value::bool(false)
+            }
         }
         "ec.os/kill" => {
             let pid = args.first().and_then(|v| v.as_int()).ok_or("ec.os/kill expects pid")? as c_int;
@@ -391,29 +486,74 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
         "ec.os/peercred" => {
             let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/peercred expects fd")? as c_int;
-            let mut cred = UCred { pid: -1, uid: u32::MAX, gid: u32::MAX };
-            let mut len = std::mem::size_of::<UCred>() as u32;
-            let r = unsafe { getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &mut cred as *mut _ as *mut c_void, &mut len) };
-            if r == 0 {
-                let mut m = Value::empty_map();
-                m = m.map_assoc(Value::keyword("pid"), Value::int(cred.pid as i64));
-                m = m.map_assoc(Value::keyword("uid"), Value::int(cred.uid as i64));
-                m = m.map_assoc(Value::keyword("gid"), Value::int(cred.gid as i64));
-                m
-            } else {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let mut cred = UCred { pid: -1, uid: u32::MAX, gid: u32::MAX };
+                let mut len = std::mem::size_of::<UCred>() as u32;
+                let r = unsafe { getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &mut cred as *mut _ as *mut c_void, &mut len) };
+                if r == 0 {
+                    let mut m = Value::empty_map();
+                    m = m.map_assoc(Value::keyword("pid"), Value::int(cred.pid as i64));
+                    m = m.map_assoc(Value::keyword("uid"), Value::int(cred.uid as i64));
+                    m = m.map_assoc(Value::keyword("gid"), Value::int(cred.gid as i64));
+                    m
+                } else {
+                    Value::nil()
+                }
+            }
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+            {
+                let mut uid: u32 = u32::MAX;
+                let mut gid: u32 = u32::MAX;
+                let r = unsafe { getpeereid(fd, &mut uid, &mut gid) };
+                if r == 0 {
+                    let mut m = Value::empty_map();
+                    m = m.map_assoc(Value::keyword("pid"), Value::nil());
+                    m = m.map_assoc(Value::keyword("uid"), Value::int(uid as i64));
+                    m = m.map_assoc(Value::keyword("gid"), Value::int(gid as i64));
+                    m
+                } else {
+                    Value::nil()
+                }
+            }
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            )))]
+            {
+                let _ = fd;
                 Value::nil()
             }
         }
         "ec.os/inotify-init" => {
-            let fd = unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) };
-            if fd < 0 { Value::nil() } else { Value::int(fd as i64) }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let fd = unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) };
+                if fd < 0 { Value::nil() } else { Value::int(fd as i64) }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            { Value::nil() }
         }
         "ec.os/inotify-watch" => {
-            let ifd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/inotify-watch expects ifd")? as c_int;
-            let path = CString::new(value_to_string_loose(args.get(1).ok_or("path")?)).map_err(|_| "bad path")?;
-            let mask = args.get(2).and_then(|v| v.as_int()).map(|m| m as u32).unwrap_or(IN_MODIFY);
-            let wd = unsafe { inotify_add_watch(ifd, path.as_ptr(), mask) };
-            if wd < 0 { Value::nil() } else { Value::int(wd as i64) }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let ifd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/inotify-watch expects ifd")? as c_int;
+                let path = CString::new(value_to_string_loose(args.get(1).ok_or("path")?)).map_err(|_| "bad path")?;
+                let mask = args.get(2).and_then(|v| v.as_int()).map(|m| m as u32).unwrap_or(IN_MODIFY);
+                let wd = unsafe { inotify_add_watch(ifd, path.as_ptr(), mask) };
+                if wd < 0 { Value::nil() } else { Value::int(wd as i64) }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let _ = args;
+                Value::nil()
+            }
         }
         "ec.os/inotify-drain" => {
             let ifd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/inotify-drain expects ifd")? as c_int;
@@ -453,12 +593,15 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let (sa, alen) = make_un(&path)?;
             unsafe {
                 let _ = unlink(cpath.as_ptr());
-                let fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                let fd = open_dgram_socket(true);
                 if fd < 0 {
                     return Err(format!("dgram socket: {}", std::io::Error::last_os_error()));
                 }
-                let one: c_int = 1;
-                let _ = setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one as *const c_int as *const c_void, 4);
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                {
+                    let one: c_int = 1;
+                    let _ = setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one as *const c_int as *const c_void, 4);
+                }
                 if bind(fd, &sa as *const SockAddrUn as *const c_void, alen) != 0 {
                     let e = std::io::Error::last_os_error();
                     close(fd);
@@ -482,7 +625,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let msg = value_to_string_loose(args.get(1).ok_or("ec.os/dgram-send expects msg")?);
             let (sa, alen) = make_un(&path)?;
             unsafe {
-                let fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+                let fd = open_dgram_socket(false);
                 if fd < 0 { return Ok(Some(Value::bool(false))); }
                 let n = sendto(fd, msg.as_ptr() as *const c_void, msg.len(), 0, &sa, alen);
                 close(fd);
@@ -495,19 +638,35 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Value::bool(true)
         }
         "ec.os/mount" => {
-            let src = CString::new(value_to_string_loose(args.first().ok_or("src")?)).map_err(|_| "bad src")?;
-            let tgt = CString::new(value_to_string_loose(args.get(1).ok_or("target")?)).map_err(|_| "bad target")?;
-            let fst = CString::new(value_to_string_loose(args.get(2).ok_or("fstype")?)).map_err(|_| "bad fstype")?;
-            let flags = args.get(3).and_then(|v| v.as_int()).unwrap_or(0) as c_ulong;
-            let data_c = args.get(4).filter(|v| !v.is_nil()).and_then(|v| CString::new(value_to_string_loose(v)).ok());
-            let data_ptr = data_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr() as *const c_void);
-            let r = unsafe { mount(src.as_ptr(), tgt.as_ptr(), fst.as_ptr(), flags, data_ptr) };
-            Value::bool(r == 0)
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let src = CString::new(value_to_string_loose(args.first().ok_or("src")?)).map_err(|_| "bad src")?;
+                let tgt = CString::new(value_to_string_loose(args.get(1).ok_or("target")?)).map_err(|_| "bad target")?;
+                let fst = CString::new(value_to_string_loose(args.get(2).ok_or("fstype")?)).map_err(|_| "bad fstype")?;
+                let flags = args.get(3).and_then(|v| v.as_int()).unwrap_or(0) as c_ulong;
+                let data_c = args.get(4).filter(|v| !v.is_nil()).and_then(|v| CString::new(value_to_string_loose(v)).ok());
+                let data_ptr = data_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr() as *const c_void);
+                let r = unsafe { mount(src.as_ptr(), tgt.as_ptr(), fst.as_ptr(), flags, data_ptr) };
+                Value::bool(r == 0)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let _ = args;
+                Value::bool(false)
+            }
         }
         "ec.os/umount" => {
-            let tgt = CString::new(value_to_string_loose(args.first().ok_or("target")?)).map_err(|_| "bad target")?;
-            let flags = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as c_int;
-            Value::bool(unsafe { umount2(tgt.as_ptr(), flags) } == 0)
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let tgt = CString::new(value_to_string_loose(args.first().ok_or("target")?)).map_err(|_| "bad target")?;
+                let flags = args.get(1).and_then(|v| v.as_int()).unwrap_or(0) as c_int;
+                Value::bool(unsafe { umount2(tgt.as_ptr(), flags) } == 0)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let _ = args;
+                Value::bool(false)
+            }
         }
         "ec.os/sethostname" => {
             let h = value_to_string_loose(args.first().ok_or("hostname")?);
@@ -553,14 +712,15 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
         "ec.os/reboot" => {
             let how = args.first().map(value_to_string_loose).unwrap_or_else(|| "poweroff".into());
-            let cmd: c_uint = match how.trim_start_matches(':') {
+            let _cmd: c_uint = match how.trim_start_matches(':') {
                 "reboot" => 0x0123_4567,
                 "halt" => 0xCDEF_0123,
                 _ => 0x4321_FEDC,
             };
             unsafe { sync() };
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             if unsafe { getpid() } == 1 {
-                unsafe { reboot(cmd as c_int) };
+                unsafe { reboot(_cmd as c_int) };
                 return Err(format!("reboot: {}", std::io::Error::last_os_error()));
             }
             std::process::exit(0);
