@@ -7,6 +7,11 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = shared-* ]]; then
+      export DATOM_SHARED_PHASE="''${PHASE#shared-}"
+      mkdir -p "$RELAY_DIR/shared"
+      exec ./bin/ec run examples/datom-live/shared-peer.ec
+    fi
     if [[ "$PHASE" = shard-* ]]; then
       export DATOM_SHARD_PHASE="''${PHASE#shard-}"
       exec ./bin/ec run examples/datom-live/shard-count.ec
@@ -79,6 +84,8 @@ let
     cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
     cp ${../examples/datom-live/recover-counts.ec} examples/datom-live/recover-counts.ec
     cp ${../examples/datom-live/quorum-counts.ec} examples/datom-live/quorum-counts.ec
+    cp ${../examples/datom-live/shared-peer.ec} examples/datom-live/shared-peer.ec
+    cp ${../examples/datom-live/shared-desk.ec} examples/datom-live/shared-desk.ec
     cp ${../examples/datom-live/shard-count.ec} examples/datom-live/shard-count.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     mkdir -p tests/browser packages/datom/src/browser
@@ -117,15 +124,15 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 4061 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 4060 4061 4071 ];
   };
   nodes.witness = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 4067 4068 ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 4067 4068 4069 4070 ];
     environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
     virtualisation.memorySize = pkgs.lib.mkForce 1792;
   };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 4059 ]; };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 4059 4072 ]; };
   testScript = ''
     from datetime import timedelta
     # Stagger boot IO. All three guests run together for the quorum cases.
@@ -767,6 +774,35 @@ in pkgs.testers.runNixOSTest {
         )
         source.wait_for_file(f"{root}/window-peer.sock", timeout=edit_timeout)
         assert "East remains fenced" in source.succeed("datom-fixture window-retry")
+    with subtest("confirm shared records before losing the publisher"):
+        start_witness("shared", 4069)
+
+        def connect_records(server: QemuMachine, client: QemuMachine, host: str, tag: str, port: int) -> None:
+            server.wait_for_file(f"{root}/{tag}-id", timeout=edit_timeout)
+            key = server.succeed(f"cat {root}/{tag}-id").strip()
+            assert len(key) == 64 and key.isalnum()
+            for node, other in ((server, client), (client, server)):
+                cert = other.succeed(f"base64 -w0 {root}/node.pem")
+                node.succeed(f"echo {cert} | base64 -d > {root}/{tag}.pem")
+            for machine, mode, target, suffix in ((server, "serve", "0.0.0.0", "voter"),
+                                                   (client, "pull", host, "peer")):
+                machine.succeed(
+                    f"systemd-run --unit=shared-{tag} $(which datom-relay) {mode} --attributes "
+                    f"--stream {key} --host {target} --port {port} --socket {root}/{tag}-{suffix}.sock "
+                    f"--cert {root}/node.pem --key {root}/node.key --peer {root}/{tag}.pem"
+                )
+                if mode == "serve":
+                    server.wait_for_open_port(port)
+            client.wait_for_file(f"{root}/{tag}-peer.sock", timeout=edit_timeout)
+
+        source.succeed("systemd-run --unit=shared-seed -p RemainAfterExit=yes $(which datom-fixture) shared-seed")
+        connect_records(source, follower, "source", "facts", 4071)
+        follower.succeed("systemd-run --unit=shared-copy -p RemainAfterExit=yes $(which datom-fixture) shared-copy")
+        connect_records(follower, source, "follower", "proof", 4072)
+        source.wait_until_succeeds("test $(systemctl show shared-seed -p SubState --value) = exited", timeout=edit_timeout)
+        source.succeed("systemd-run --unit=shared-east $(which datom-fixture) shared-east")
+        source.wait_for_file(f"{root}/shared-cut", timeout=edit_timeout)
+        follower.wait_until_succeeds("test $(systemctl show shared-copy -p SubState --value) = exited", timeout=edit_timeout)
     with subtest("choose independent count factors before losing the east publisher"):
         start_witness("shard", 4067)
         follower.succeed("datom-fixture shard-west")
@@ -795,7 +831,7 @@ in pkgs.testers.runNixOSTest {
         source.succeed("systemd-run --unit=chosen-east $(which datom-fixture) chosen-east")
         source.wait_for_file(f"{root}/chosen-cut", timeout=timedelta(seconds=45))
         source.succeed("systemctl is-active --quiet chosen-east")
-        source.succeed("systemctl is-active --quiet shard-east")
+        source.succeed("systemctl is-active --quiet shard-east && systemctl is-active --quiet shared-east")
         source.crash()
         follower.succeed(f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && touch {root}/chosen-down")
         follower.wait_until_succeeds("test $(systemctl show chosen-west --property=SubState --value) = exited", timeout=edit_timeout)
@@ -806,6 +842,11 @@ in pkgs.testers.runNixOSTest {
         follower.succeed("test $(systemctl show chosen-west --property=Result --value) = success")
         assert "West restored checkpoint 1 from voters" in recovered
         assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
+    with subtest("recover shared records with a competing local edit"):
+        source_absent = f"test ! -e {root}/shared/east && test ! -e {root}/shared/from"
+        answer = follower.succeed(f"{source_absent} && datom-fixture shared-recover")
+        print(answer)
+        assert "West recovered the disputed job and resolved it once" in answer
     with subtest("resume a count product after losing a source and both query caches"):
         answer = follower.succeed(f"test ! -e {root}/shard-east && datom-fixture shard-recover")
         print(answer)

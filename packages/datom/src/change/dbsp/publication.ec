@@ -4,7 +4,8 @@
    Use a dedicated voter stream and a fenced output cache per worker."
   (:require [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.totals :as totals]
             [datom.change.dbsp.movable :as m] [datom.change.dbsp.counts :as counts]
-            [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]))
+            [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
+            [datom.replica.repair :as repair]))
 
 (defn- cursor [directory plan state]
   (if (nil? state)
@@ -106,11 +107,7 @@
     (when (= (:position end) (:position target)) (a/check (= end target) :diverged))
     {:cursor end :pending (- (:position target) (:position end))}))
 
-(defn publish!
-  "Propose the next private count output. On :not-caught-up or
-   :route-changed follow the chosen history and recompute. After any
-   unknown outcome use follow! before publishing again."
-  [directory plan out token source view floor via]
+(defn- publish-when! [directory plan out token source view floor via verify]
   (let [build (fn [prior]
                 (let [tip (cursor directory plan prior)]
                   (when-let [page (sub/proposal! out token plan tip source view floor via)]
@@ -118,11 +115,32 @@
                                  :revision (inc (:position tip)) :page page}]
                       (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode state)) 8192)
                                :output-too-large)
+                      (when verify
+                        (a/check (verify (first (:rows page))) :unconfirmed))
                       state))))
         [prior decision] (ballot/advance! directory (:stream plan) build)]
     (if decision
       (sub/accept-page! out token plan (:page decision))
       (cursor directory plan prior))))
+
+(defn publish!
+  "Propose the next private count output. On :not-caught-up or
+   :route-changed follow the chosen history and recompute. After any
+   unknown outcome use follow! before publishing again."
+  [directory plan out token source view floor via]
+  (publish-when! directory plan out token source view floor via nil))
+
+(defn publish-covered!
+  "Require a trusted replica to confirm the exact proposed input cut
+   before voting. Origin and receiver are [name epoch] pairs. Use a
+   dedicated authenticated repair/serve-coverage channel for fetch.
+   As with publish!, via identifies the previous publisher for repair.
+   All writers must use this path to guarantee a second copy."
+  [directory plan out token source view floor via origin receiver fetch]
+  (publish-when! directory plan out token source view floor via
+    (fn [[high hash]]
+      (repair/confirmed? (get-in plan [:query :policy]) origin receiver
+                         {:high high :prefix hash} fetch))))
 
 ;; Unlike subscription pages, these decisions contain private join inputs.
 ;; The ballot revision is the batch position, including across cache changes.

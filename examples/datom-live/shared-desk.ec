@@ -1,4 +1,4 @@
-(ns example.shared-desk
+(ns examples.datom-live.shared-desk
   "Two writable copies of the same jobs and slots. Count each visible fact once."
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
@@ -10,7 +10,8 @@
 (def query (g/product-plan policy "matching" :job :slot))
 (def labels ["North" "South" "Remote"])
 (def feed (sub/plan query "availability" labels))
-(def root (store/fresh-path ".shared-desk"))
+(def phase (ec.sys/env "DATOM_SHARED_PHASE"))
+(def root (if phase (str (ec.sys/env "RELAY_DIR") "/shared") (store/fresh-path ".shared-desk")))
 (defn open [id schema] (d/connect-with (disk/open (str root "/" id) {:layout :paged-ranges}) schema))
 (defn edit! [db nonce ops]
   (:id (a/accept! db policy (a/prepare (d/db db) policy nonce ops))))
@@ -25,7 +26,14 @@
       (recur)
       (:counts (g/read-after! source view query labels floor)))))
 
-(let [east (open "east" repair/schema) west (open "west" repair/schema)
+(defn start! [db] (edit! db "start" [["j1" :job :put "North"] ["j2" :job :put "North"] ["j3" :job :put "South"]
+                         ["s1" :slot :put "North"] ["s2" :slot :put "North"] ["s3" :slot :put "South"]]))
+(defn left! [db] (edit! db "left" [["j1" :job :put "South"] ["s4" :slot :put "North"]]))
+(defn right! [db] (edit! db "right" [["j1" :job :put "Remote"] ["j4" :job :put "North"]]))
+(defn decision! [db] (edit! db "decision" [["j1" :job :put "South"] ["s2" :slot :put "South"]]))
+
+(when-not phase
+ (let [east (open "east" repair/schema) west (open "west" repair/schema)
       x (open "x" g/schema) y (open "y" g/schema)
       from (open "from" sub/schema) to (open "to" sub/schema)
       blue (log/handoff! from "availability" 0 nil "east")
@@ -36,19 +44,25 @@
       old (ballot/directory group [a1 b]) next (ballot/directory group [b c])]
   (try
     (doseq [i (range 3)] (ballot/enroll! (nth voters i) group (nth names i)))
-    (edit! east "start" [["j1" :job :put "North"] ["j2" :job :put "North"] ["j3" :job :put "South"]
-                         ["s1" :slot :put "North"] ["s2" :slot :put "North"] ["s3" :slot :put "South"]])
+    (start! east)
     (pull! west east "east")
     (let [first-view (refresh! east x [] 1)]
       (assert (= first-view (refresh! west y [] 4) {"North" 4 "South" 1 "Remote" 0}))
       (println "Both offices hold the same records. Four North matches and one South."))
     ;; Independent edits to j1 are concurrent. The new slot and job are unrelated.
-    (let [left (edit! east "left" [["j1" :job :put "South"] ["s4" :slot :put "North"]])
-          right (edit! west "right" [["j1" :job :put "Remote"] ["j4" :job :put "North"]])
+    (let [left (left! east)
+          right (right! west)
           floor [left right]]
       (refresh! east x [left] 1)
-      (pub/publish! old feed from blue east x [left] nil)
-      (pull! west east "east")
+      (let [confirm (repair/serve-coverage west policy ["east" 1] ["west" 1])
+            publish (fn [fetch] (pub/publish-covered! old feed from blue east x [left] nil
+                                                       ["east" 1] ["west" 1] fetch))]
+        ;; Equal log lengths do not imply equal histories.
+        (assert (= :unverified-cut (try (publish confirm) (catch e (:kind (ex-data e))))))
+        (assert (= :unconfirmed (try (publish (fn [_] "")) (catch e (:kind (ex-data e))))))
+        (assert (nil? (ballot/latest! old (:stream feed) nil)))
+        (pull! west east "east")
+        (publish confirm))
       (pull! east west "west")
       (let [merged (refresh! west y floor 4)]
         (assert (= merged (refresh! east x floor 1) {"North" 6 "South" 1 "Remote" 0}))
@@ -58,7 +72,7 @@
       (pub/follow! next feed to green 4)
       (pub/publish! next feed to green west y floor ["east" 1])
       ;; After review, assign j1 and a slot together in one change.
-      (let [decision (edit! west "decision" [["j1" :job :put "South"] ["s2" :slot :put "South"]])
+      (let [decision (decision! west)
             settled (refresh! west y [decision] 1)]
         (pub/publish! next feed to green west y [decision] nil)
         (pull! east west "west")
@@ -70,4 +84,4 @@
         (println "One resolution, two delivery attempts. Both offices and the chosen result agree." settled)))
     (finally
       (doseq [db (into voters [east west x y from to])] (d/close! db))
-      (ec.io.files/rm-rf root))))
+      (ec.io.files/rm-rf root)))))
