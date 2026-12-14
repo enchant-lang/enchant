@@ -383,7 +383,24 @@ On the replacement host, bind one supervised loop to the current ownership perio
 
 Call serially. A nil result means keep monitoring. Stop on a decision or exception. After an uncertain vote recover =current!= and verify ownership before starting a new authorized channel. Pass nil for =routing-client= only on a stream without a copy requirement.
 
-The relay uses a 10,000 ms I/O budget by default. On the VM fixture's dedicated standby route, =datom-relay pull --attributes --exchange-ms 1000= shortens this budget. The corresponding =(exchange/page-client socket 1500)= limits how long the reader waits on a silent local relay. The default receive timeout is 15,000 ms. These settings apply to all requests on that route, including initial catch-up. Select them from measurements of healthy page transfers. A socket receive timeout is an idle limit. Name resolution, queued requests, scheduling and quorum calls can all add time to observed recovery.
+An optional final argument supplies a separate confirmation probe. With
+=probe! 2 confirm!=, one missed short poll schedules =confirm!= for the next
+tick. Success resets the count. A missed confirmation permits a proposal.
+With threshold one, every tick uses =confirm!=. Omitting the argument keeps
+the same probe for every tick. Both probes must validate the same history
+and principal through the same authenticated membership.
+
+The VM example uses two local pull relays to the same pinned source and
+stream. The short relay has =--exchange-ms 250= and a 500 ms local receive
+limit. Initial catch-up and confirmation use =--exchange-ms 1000= with a
+1,500 ms receive limit. Independent pull loops prevent an abandoned poll
+from consuming the next local request's budget. The source may still
+serialize both requests.
+
+Defaults remain 10,000 ms for relay I/O and 15,000 ms for local receive.
+Choose both budgets from healthy page transfers on your own network.
+A socket receive timeout is an idle limit. Name resolution, queued
+requests, scheduling and quorum calls can all add time to recovery.
 
 A partition can produce false suspicion. The standby needs a majority and coverage of the latest protected input. A changed tenure, even with the same owner name and source epoch, invalidates the monitor. A live former owner still has to check authority on every delivery.
 

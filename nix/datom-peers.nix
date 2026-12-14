@@ -493,12 +493,16 @@ in pkgs.testers.runNixOSTest {
             )
             source.wait_for_open_port(4057)
             print("Gateway peer addresses:", follower.succeed("getent ahosts source"))
-            follower.succeed(
-                f"systemd-run --unit=gw-pull $(which datom-relay) pull --attributes --exchange-ms 1000 "
-                f"--stream {repair} --host source --port 4057 --socket {root}/gw-repair.sock "
-                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
-            )
-            follower.wait_for_file(f"{root}/gw-repair.sock", timeout=timedelta(seconds=30))
+            # Same stream and identity. A short timeout cannot consume
+            # the confirmation or catch-up budget on the other relay.
+            for route, budget in (("repair", 1000), ("probe", 250)):
+                follower.succeed(
+                    f"systemd-run --unit=gw-pull-{route} $(which datom-relay) pull --attributes "
+                    f"--exchange-ms {budget} --stream {repair} --host source --port 4057 "
+                    f"--socket {root}/gw-{route}.sock --cert {root}/node.pem "
+                    f"--key {root}/node.key --peer {root}/gw-copy.pem"
+                )
+                follower.wait_for_file(f"{root}/gw-{route}.sock", timeout=timedelta(seconds=30))
             follower.succeed("systemd-run --unit=gw-west $(which datom-fixture) gw-west")
             follower.wait_for_file(f"{root}/gw-warm", timeout=timedelta(seconds=45))
             proof = follower.succeed(f"cat {root}/gw-coverage").strip()

@@ -17,7 +17,8 @@
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
 (def control? (= "1" (ec.sys/env "DATOM_GATEWAY_CONTROL")))
 (def revoke? (= "revoke" fault))
-(def moved? (or revoke? (= "move" fault)))
+(def slow? (= "slow" fault))
+(def moved? (or slow? revoke? (= "move" fault)))
 (def crash? (or moved? (= "1" fault)))
 (def stalled? (= "stall" fault))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
@@ -187,9 +188,12 @@
 ;; Use the same authenticated repair route for catch-up and monitoring.
 ;; The controller can kill the owner only after a real post-warm poll.
 (defn watch-source! [send-page listener]
-  (assert (= :sent (exchange/serve-page! send-page listener)))
-  (signal! "queued")
-  (loop [] (exchange/serve-page! send-page listener) (recur)))
+  (let [reply (if slow? (fn [args] (ec.system.process/sleep 330) (send-page args)) send-page)]
+    ;; The short poll may already have timed out while East was busy.
+    (loop []
+      (when-not (= :sent (exchange/serve-page! reply listener)) (recur)))
+    (signal! "queued")
+    (loop [] (exchange/serve-page! reply listener) (recur))))
 
 (defn east! [dir tasks start publish!]
   (desk/assign! tasks "call" "call" "Ada")
@@ -241,12 +245,18 @@
         fetch (exchange/page-client (path "repair.sock") (if vm? 1500 15000))
         missed-at (atom nil)
         detected-at (atom nil)
-        bounded (if stalled? (exchange/page-client (path "repair.sock") 200) fetch)
+        ;; A short miss must be followed by a full-budget repair round.
+        ;; The second relay avoids queuing behind an abandoned TLS exchange.
+        quick (cond vm? (exchange/page-client (path "probe.sock") 500)
+                    (or slow? stalled?) (exchange/page-client (path "repair.sock") 200)
+                    :else fetch)
+        full (if (or slow? stalled?) (exchange/page-client (path "repair.sock") 1000) fetch)
+        recovered (atom 0)
         sync! (fn [client] (repair/round! tasks policy (fn [_ _] client) "east" 1 8 32768))
-        probe (fn []
+        probe (fn [client]
                 (let [started (clock-ms)]
                   (try
-                    (sync! bounded)
+                    (sync! client)
                     (reset! missed-at nil)
                     :alive
                     (catch e
@@ -254,7 +264,14 @@
                       (when-not @missed-at (reset! missed-at started))
                       (reset! detected-at (clock-ms))
                       :unreachable))))
-        step! (gate/standby dir "dispatch" policy scope old office tasks 1 nil probe 2)
+        confirm (fn []
+                  (let [status (probe full)]
+                    (when (and slow? (= :alive status) (= 2 (swap! recovered inc)))
+                      (assert (= old (gate/current! dir "dispatch" policy scope)))
+                      (println "Two short timeouts confirmed healthy. East still owns the stream.")
+                      (signal! "confirmed"))
+                    status))
+        step! (gate/standby dir "dispatch" policy scope old office tasks 1 nil #(probe quick) 2 confirm)
         move #(gate/assign-through! dir "dispatch" policy scope old office tasks 1)]
     ;; Reject the new owner until it has the assignments East served.
     (assert (= :behind (try (move) (catch e (:kind (ex-data e))))))
@@ -276,6 +293,7 @@
                          (do (ec.system.process/sleep 50) (recur))))
                      (do (wait! "queued") (move)))
           voted-at (clock-ms)
+          _ (when slow? (assert (<= 2 @recovered)))
           ;; Keep the second poll outstanding beyond the shorter display deadline.
           _ (when (= "1" (ec.sys/env "DATOM_GATEWAY_EXPIRY")) (ec.system.process/sleep 1600))
           box (activate) queue #((:stage! box) 4 {}) send! (:deliver! box)

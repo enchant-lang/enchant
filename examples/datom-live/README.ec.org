@@ -90,6 +90,8 @@ DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=revoke ec run examples/datom-live/gatewa
 DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 # Three KVM guests, pinned TLS and Chromium on the remote builder
 nix build -j0 -L --no-link .#datom-peers
+# Two slow replies miss the short budget. East stays in charge until it is killed.
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=slow ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
 ec run examples/datom-live/disk-loss.ec
 ec run examples/datom-live/readers.ec
