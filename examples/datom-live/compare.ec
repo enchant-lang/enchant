@@ -22,16 +22,22 @@
   (let [ordered (vec (sort values))]
     (/ (+ (nth ordered 2) (nth ordered 3)) 2.0)))
 
+(defn order-ratio [native sdk start]
+  (let [middle (fn [xs] (nth (vec (sort (subvec xs start (+ start 3)))) 1))]
+    (/ (* 1.0 (middle sdk)) (middle native))))
+
 (defn report [raw]
   (let [[header & blocks] (str/split raw #"Measuring ")
         samples (reduce collect-block {} blocks)]
     (println header)
     (println "Median microseconds across six trials in both orders")
     (println "Mixed times include synced edits and reads. Batch times include synced writes.")
+    (println "SDK/native median ratios in first and reverse order. Above one favors native.")
     (doseq [label ["mixed field" "mixed entity" "fresh batch 16" "fresh batch 96"
                    "checked batch 16" "checked batch 96"]]
-      (println label :native (median-six (get samples ["native" label]))
-                     :sdk-fjall (median-six (get samples ["legacy" label]))))))
+      (let [native (get samples ["native" label]) sdk (get samples ["legacy" label])]
+        (println label :native (median-six native) :sdk-fjall (median-six sdk)
+                 :by-order [(order-ratio native sdk 0) (order-ratio native sdk 3)])))))
 
 ;; Nix supplies the VM. Legacy source is generated from the same two
 ;; examples in nix/datom-comparison.nix. No provider accounts are used.
@@ -45,6 +51,8 @@
     (when-not (zero? code)
       (println log)
       (throw (ex-info "Datom comparison failed" {:exit code})))
-    (let [path (first (str/split log #"\n"))]
+    ;; Build progress and dirty-tree warnings may precede the output path.
+    (let [path (first (filter #(re-matches #"/nix/store/[^/ ]+" %) (str/split log #"\n")))]
+      (when-not path (throw (ex-info "Missing comparison output path" {})))
       (println "Results in" path)
       (report (ec.io.files/read (str path "/measurements"))))))
