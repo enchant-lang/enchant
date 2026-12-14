@@ -84,6 +84,8 @@ DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 DATOM_GATEWAY_UNCONFIRMED=1 ec run examples/datom-live/gateways.ec
 # Use West's dedicated successor endpoint without a supervisor signal.
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
+# Revoke Calendar after West prepares counts. Expect one snapshot and three clears.
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=revoke ec run examples/datom-live/gateways.ec
 # Compare a one-second display deadline with the normal view while West waits.
 DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 # Three KVM guests, pinned TLS and Chromium on the remote builder

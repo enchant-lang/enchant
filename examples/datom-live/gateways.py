@@ -42,7 +42,7 @@ def run(root):
             with gateway(root, "west") as west, gateway(root, "reader") as reader, browser(root, reader):
                 # Either stop after confirmed fencing, or kill before promotion.
                 fault = os.getenv("DATOM_GATEWAY_FAIL")
-                kill_point = "queued" if fault in ("1", "move") else "fenced"
+                kill_point = "queued" if fault in ("1", "move", "revoke") else "fenced"
                 wait_for(root / kill_point, witness, east, west, reader)
                 east.kill()
                 if east.wait(timeout=10) != -signal.SIGKILL:

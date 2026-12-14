@@ -16,7 +16,8 @@
 (def policy desk/assignments)
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
 (def control? (= "1" (ec.sys/env "DATOM_GATEWAY_CONTROL")))
-(def moved? (= "move" fault))
+(def revoke? (= "revoke" fault))
+(def moved? (or revoke? (= "move" fault)))
 (def crash? (or moved? (= "1" fault)))
 (def stalled? (= "stall" fault))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
@@ -120,7 +121,9 @@
                      reply)))
         poll (public/count-reader #{1 2} (if moved? [follow]
                                            [(partial fetch "east") (partial fetch "west")]))
-        expected [[[2 1] [1 1]] [[2 1] [1 2]] [[2 0] [1 3]] []]]
+        west-kind (if revoke? "clear" "snapshot")
+        expected (if revoke? [[[2 1] [1 1]] [] [] []]
+                            [[[2 1] [1 1]] [[2 1] [1 2]] [[2 0] [1 3]] []])]
     (loop [i 0 seen 0 last-at nil]
       (let [frame (poll) n (count @received) at (now)]
         (assert (= (inc i) (:position frame)))
@@ -140,19 +143,21 @@
               (println "Reader resumed on West after ms" (- at last-at)))))
         (if (= n 4)
           (do
-            (assert (= [["east" "snapshot"] ["west" "snapshot"] ["west" "snapshot"] ["west" "clear"]]
+            (assert (= [["east" "snapshot"] ["west" west-kind] ["west" west-kind] ["west" "clear"]]
                        @received))
             (when browser (ec.io.net/close browser))
             (assert (= crash? @interrupted))
             (assert (= (if (and (= "1" fault) (= "1" (ec.sys/env "DATOM_GATEWAY_UNCONFIRMED"))) 5 4)
                        (inc i)))
             (when @interrupted (println "Recovered from an interrupted East request."))
-            (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
+            (println (if revoke? "Calendar revoked. Reader cleared and stayed empty in"
+                                  "One reader applied three snapshots and withdrawal in") (inc i) "polls."))
           (do (ec.system.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))
 
 (defn serve! [transport queue send! expected]
   (let [frame (transport #(send! (queue) nil))]
-    (assert (= ["snapshot" expected] [(:kind frame) (:edits frame)]))
+    (assert (= (if (= :clear expected) ["clear" []] ["snapshot" expected])
+               [(:kind frame) (:edits frame)]))
     (now)))
 
 ;; The gateway handoff uses a separate channel for the receiving store's
@@ -274,8 +279,13 @@
           ;; Keep the second poll outstanding beyond the shorter display deadline.
           _ (when (= "1" (ec.sys/env "DATOM_GATEWAY_EXPIRY")) (ec.system.process/sleep 1600))
           box (activate) queue #((:stage! box) 4 {}) send! (:deliver! box)
+          ;; Revoke after activation while the prepared result is still queued.
+          _ (when revoke?
+              (assert (and (:ticket box) (= 4 @desk/calls)))
+              (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke))))
+              (assert (= decision (gate/current! dir "dispatch" policy scope))))
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
-          first-response (serve! publish! (if control? queue #(:ticket box)) send! [[2 1] [1 2]])
+          first-response (serve! publish! (if control? queue #(:ticket box)) send! (if revoke? :clear [[2 1] [1 2]]))
           delivery (- (clock-ms) voted-at)]
       (println "West first delivery after vote in ms" delivery (if control? :control :prepared))
       (when (or crash? stalled?)
@@ -283,7 +293,7 @@
         ;; It need not coincide with the instant East lost power.
         (let [detection (- @detected-at @missed-at)
               promotion (- voted-at @detected-at)]
-          (println "West promoted by quorum. Detection, vote and first snapshot in ms"
+          (println "West promoted by quorum. Detection, vote and first response in ms"
                    detection promotion delivery)
           (when vm?
             (ec.io.files/write (path "recovery-ms") (str detection " " promotion " " delivery)))))
@@ -297,9 +307,10 @@
         (loop []
           (when-not (ready? "down") (read!) (ec.system.process/sleep 20) (recur))))
       (desk/assign! tasks "move" "visit" "Ada")
-      (serve! publish! queue send! [[2 0] [1 3]])
+      (serve! publish! queue send! (if revoke? :clear [[2 0] [1 3]]))
       (assert (= 4 @desk/calls))
-      (println "West served the offline assignment and a new write.")
+      (println (if revoke? "West accepted a new write without releasing counts."
+                           "West served the offline assignment and a new write."))
       (let [pending (queue)
             protected (gate/current! dir "dispatch" policy scope)]
         (assert (= 3 (get-in decision [:through :high])))
@@ -309,7 +320,8 @@
         (println "Protected all four edits without rotating the client channel.")
         (gate/withdraw! dir "dispatch" policy scope protected)
         (assert (= "clear" (:kind (publish! #(send! pending nil)))))
-        (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke))))))))
+        (when-not revoke?
+          (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke)))))))))
 
 (defn gateway! []
   (let [voter (open "vote" ballot/schema) tasks (open "tasks" repair/schema)

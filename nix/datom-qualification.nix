@@ -52,6 +52,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   DATOM_GATEWAY_FAIL=stall ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_FAIL=1 ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_FAIL=move ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
+  DATOM_GATEWAY_FAIL=revoke ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_UNCONFIRMED=1 DATOM_GATEWAY_FAIL=1 ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/readers.ec | tee -a "$out/report"
   DATOM_ROUNDS=32 ./bin/ec run examples/datom-live/maintenance.ec | tee -a "$out/report"

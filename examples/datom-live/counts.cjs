@@ -47,6 +47,7 @@ async function exercise({send, evaluate}) {
     socket.setTimeout(30000, () => socket.destroy(Error('reader timeout')));
     const input = require('node:readline').createInterface({input:socket});
     const expected = [[[2,1],[1,1]], [[2,1],[1,2]], [[2,0],[1,3]]];
+    const revoked = process.env.DATOM_GATEWAY_FAIL === 'revoke';
     const unconfirmed = process.env.DATOM_GATEWAY_FAIL === '1' &&
                         process.env.DATOM_GATEWAY_UNCONFIRMED === '1';
     let position = 0, snapshots = 0, cleared = false, first, previous, short;
@@ -94,14 +95,18 @@ async function exercise({send, evaluate}) {
           }
         } else {
           assert.equal(frame.kind, 'clear');
-          if (!done) assert.ok(unconfirmed && snapshots === 1 && !cleared);
+          if (revoked) {
+            assert.equal(snapshots, 1);
+            assert.equal((await call(first)).error, 'position-mismatch');
+            assert.equal((await call(read)).error, 'unavailable');
+          } else if (!done) assert.ok(unconfirmed && snapshots === 1 && !cleared);
           assert.equal(result.error, 'unavailable');
           if (snapshots === 1) cleared = true;
         }
         if (done) {
           assert.equal(frame.kind, 'clear');
-          assert.equal(snapshots, 3);
-          assert.equal(cleared, unconfirmed);
+          assert.equal(snapshots, revoked ? 1 : 3);
+          assert.equal(cleared, revoked || unconfirmed);
           await evaluate('replica.terminate()');
           await start();
           assert.equal((await call(read)).error, 'unavailable');
