@@ -62,6 +62,20 @@
           (a/check (and next (< tx (d/datom-tx next))) :behind)))
       true)))
 
+;; A compact copy has different local transaction IDs. Keep evidence for
+;; an observed remote cut separately from the live replication cursor.
+(defn- coverage-key [p via prior]
+  (a/check (and (vector? via) (= 2 (count via))) :invalid-member)
+  (str "coverage/" (a/digest [(endpoint p (first via) (second via))
+                              (:high prior) (:prefix prior)])))
+
+(defn- covers? [db p key prior through]
+  (when-let [row (current/lookup-fields db [:sync/source key] [:sync/through :sync/chain])]
+    (let [i (:sync/through row)]
+      (and (int? i) (<= 1 (:high prior) i (:high through))
+           (string? (:sync/chain row))
+           (= (:sync/chain row) (a/prefix-at db p i))))))
+
 (defn check-coverage!
   "Given a validated local cut through, require coverage of a previously
    observed cut. For different orders via names the previous repair
@@ -73,9 +87,31 @@
   (when (and (not= prior through)
              (not= (:prefix prior) (a/prefix-at db p (:high prior))))
     (a/check via :diverged)
-    (a/check (and (vector? via) (= 2 (count via))) :invalid-member)
-    (check-receipt! db p (first via) (second via) prior (:high through)))
+    (when-not (covers? db p (coverage-key p via prior) prior through)
+      (check-receipt! db p (first via) (second via) prior (:high through))))
   true)
+
+(defn carry-coverage!
+  "Carry one reader's prior observation across a same-order replacement.
+   Source is a trusted synced snapshot of the receiver with the receipt.
+   Through is a cut on that receiver, shared with the destination.
+   Require both histories to cover it. Never advances a peer cursor."
+  [source p through {:keys [via] prior :through} destination]
+  (a/check (store/durable? (:store destination)) :invalid-snapshot)
+  (a/check-cut! source p through [])
+  (check-coverage! source p prior through via)
+  (let [shared? (= (:prefix prior) (a/prefix-at source p (:high prior)))
+        key (when-not shared? (coverage-key p via prior))]
+    (conn/serialized! destination
+      (fn []
+        (let [db (d/db destination)]
+          (a/check-cut! db p through [])
+          (when (and key (not (covers? db p key prior through)))
+            (d/transact! destination
+              [{:db/id -1 :sync/source key :sync/through (:high through)
+                :sync/chain (:prefix through)}]))
+          (store/sync! (:store destination))
+          true)))))
 
 (defn- check-position! [db p key start high]
   (let [[current minimum] (position db p key)]

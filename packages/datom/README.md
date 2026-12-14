@@ -118,8 +118,23 @@ Keep the old generation for readers of local transaction history.
 Retain it for rollback until the replacement has caught up through
 repair, passed verification and been enrolled under a fresh identity.
 An identical copy retry verifies the destination without writing.
-Local transaction numbers, peer receipt proofs and routing state do
-not transfer. The edit log still grows with every accepted edit.
+Local transaction numbers, peer repair cursors and routing state stay
+on the old store. The edit log still grows with every accepted edit.
+
+A reader may have seen another peer's edits in a different order. While
+the repaired source is still available, carry that reader's evidence to
+the replacement. Use `repair/schema` on the destination and the same
+trusted source snapshot and cut as the copy.
+
+```clojure
+(repair/carry-coverage! source policy cut
+  (:observation (route/status reader)) replacement)
+```
+
+This verifies and syncs one proof per distinct remote cut. It leaves
+the repair cursor alone. A view on the new replica must still reach
+the certified input position. Keep the old reader path until the new
+one passes the coverage check. See [the offline handoff](../../examples/datom-live/remember.ec).
 
 ### Continue a private count subscription after handoff
 

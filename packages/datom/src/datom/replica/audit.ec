@@ -192,7 +192,10 @@
         existing (a/head before p)
         fresh? (zero? (:high existing))]
     (a/check (or fresh? (= cut existing)) :divergent-copy)
-    (a/check (empty? (d/datoms before :aevt :sync/source)) :used-destination)
+    ;; Retrying a copy after carrying a read proof is safe. A live
+    ;; repair cursor still disqualifies the destination.
+    (a/check (every? #(and (not fresh?) (re-matches #"coverage/[a-f0-9]{64}" (d/datom-v %)))
+                     (d/datoms before :aevt :sync/source)) :used-destination)
     (when fresh?
       (a/check (empty? (db/datoms-many before :aevt (mapv #(vector (:db/ident %)) a/schema)))
                :used-destination))

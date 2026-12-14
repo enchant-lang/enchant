@@ -1,0 +1,79 @@
+#+title: Keep a reader's proof when replacing a repaired replica
+#+date: 2026-12-14
+
+* A complete copy that cannot answer
+
+East accepted one hour. West accepted two hours before pulling East's
+edit. A reader saw East's first position. West can prove it has seen
+that position through a repair receipt. West's own first position
+refers to different work.
+
+On 09eb32283 the REPL probe returned [true :unverified-cut 3] for
+the original receiver's coverage check, the compact copy's check and
+the copy's visible hours. This refusal is correct in the absence of
+evidence. The ordinary copy only carries ordered edits, signed changes
+and current cells. Old transaction numbers cannot be compared with
+the new transaction numbers. If East is already offline, replaying
+its messages to recreate the receipt is no longer an option.
+
+* A bridge between orders
+
+For a previously observed East cut E and a validated West cut W,
+check West's evidence for E through W. Require the destination to have
+West's prefix exactly at W. The chain commits to edit order and each
+edit ID commits to the canonical envelope. Therefore the destination
+at W contains the edits covered by E. Any later destination prefix
+still contains those edits. A grouped answer that has only reached a
+position below W must use independent evidence or wait.
+
+repair/carry-coverage! takes a trusted synced West snapshot, policy,
+W, a tracked observation and the destination. It checks both prefixes
+and the receipt before persisting a local marker. The marker key binds
+the policy, East's name and epoch, position and digest. Its value is
+West's local position and digest. It occupies the coverage/ namespace
+in the existing unique source index. No wire change. A normal repair
+uses a different key and must still start at zero on a new copy.
+
+The destination checks its prefix in its writer turn, commits and
+syncs before replying. An exact retry rechecks and syncs without
+writing. Earlier evidence can replace later evidence only when the
+source proves the earlier cut too. A copy retry can verify a matching
+destination containing only these markers. Live repair cursors still
+disqualify the destination. Older readers ignore the new proof and
+may need to wait for direct repair.
+
+* Rehearsal
+
+#+begin_src sh
+ec run examples/datom-live/remember.ec
+ec test test/ec/datom/coverage_copy_test.ec
+#+end_src
+
+The example uses three hours in East and one in West. The reopened
+reader first rejects West, then rejects a compact replacement that
+has all four hours. Carry its observation from the repaired West
+snapshot, close both original stores and reopen the replacement and
+session. Four hours are now available.
+
+The regression checks a reordered destination, missing input,
+wrong epoch, wrong digest, loss of the sync reply, checkpoint, reopen
+and duplicate retries. The grouped view must catch up from one task
+to two before both the reader and the publisher can move. The old
+publisher is fenced. The replacement contributes exactly one extra
+task. A subsequent network repair requests position zero and emits
+one empty delta for a duplicate.
+
+Twelve focused files passed in 25.92 s, peak RSS 74428 KiB. The
+expanded test with the publisher move passed separately in 1.98 s.
+The example ran in 1.16 s. Lint reported zero findings on four files.
+The remote capacity check still failed during SSH setup.
+
+* Boundaries
+
+Only use an intact trusted source snapshot and authenticated session
+observations. This is a local proof transfer, with no network endpoint
+or grant of access. Keep the source available until relevant observations
+are covered. Each distinct carried cut costs a marker and indexes.
+Transfer selected live sessions. The method cannot recreate evidence
+from an unknown order once every witness has disappeared. Source edits
+remain retained and the compact-copy size limits are unchanged.
