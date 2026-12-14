@@ -286,6 +286,10 @@
           (cond
             (and (nil? se) (nil? dk)) nil
 
+            ;; No later snapshot key can shadow the remaining delta.
+            ;; A forward capped count can finish by walking its leaves.
+            (and (nil? se) (:count-tail st)) ((:count-tail st) d)
+
             (or (nil? dk) (and se (before? (cmp (nth se 0) dk))))
             (when (cond
                     (:locations? st) (f (first se) nil se)
@@ -749,9 +753,12 @@
   [h lo hi limit]
   (if (<= limit 0)
     {:count 0 :capped true}
-    (let [n (volatile! 0)]
-      (visit-state (assoc (live! h) :keys-only? true) (when (some? lo) [lo true]) (when (some? hi) [hi true]) false
-             (fn [_ _] (vswap! n inc) (< @n limit)))
+    (let [n (volatile! 0)
+          tail (fn [cursor]
+                 (vswap! n + (batch/count-through cursor hi (- limit @n) TOMB)))]
+      (visit-state (assoc (live! h) :keys-only? true :count-tail tail)
+                   (when (some? lo) [lo true]) (when (some? hi) [hi true]) false
+                   (fn [_ _] (vswap! n inc) (< @n limit)))
       {:count @n :capped (>= @n limit)})))
 
 (defn- excl-bound [k] (when (some? k) [k false]))

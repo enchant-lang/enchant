@@ -75,3 +75,35 @@
         (assert (= expected (vec (d/range reopened nil nil))))
         (finally (d/close reopened))))
     (finally (ec.io.fs/rm-rf dir))))
+
+;; Capped count must not advance into the next leaf at an exact limit.
+(let [tree (b/put-batch s/empty-tree (mapv (fn [i] [(key-at i) i]) (range 256)))
+      cursor (s/seek tree nil true)
+      first-size (count (:ks (peek (:ns cursor))))
+      unexpected (fn [& _] (throw (ex-info "read beyond cap" {})))]
+  (with-redefs [s/advance unexpected]
+    (assert (= first-size (b/count-through cursor nil first-size :deleted)))))
+
+;; Snapshot rows shadowed by writes and tombstones, then a long delta
+;; suffix. Check both bounds and exact limits before and after checkpoint.
+(let [path (str dir "-counts")
+      h (d/open path {:layout :paged-ranges})
+      key-of (fn [i] (str "k" (+ 1000 i)))
+      write (fn [i] [:put (key-of i) (str i)])
+      gone? (fn [i] (or (zero? (mod i 5)) (<= 64 i 140)))
+      check (fn []
+              (doseq [[lo hi] [[0 0] [0 311] [7 63] [37 285] [65 125] [141 299] [300 2] [nil nil] [24 nil]]
+                      cap [0 1 16 64 128 500]]
+                (let [n (count (remove gone? (range (or lo 0) (inc (or hi 311)))))]
+                  (assert (= {:count (min n cap) :capped (>= n cap)}
+                             (d/count-keys h (when lo (key-of lo)) (when hi (key-of hi)) cap))))))]
+  (try
+    (d/commit! h (mapv write (range 40)))
+    (d/checkpoint! h)
+    (d/commit! h (mapv (fn [i] (if (gone? i) [:delete (key-of i)] (write i))) (range 10 312)))
+    (d/delete! h (key-of 0))
+    (d/delete! h (key-of 5))
+    (check)
+    (d/checkpoint! h)
+    (check)
+    (finally (d/close h) (ec.io.fs/rm-rf path))))

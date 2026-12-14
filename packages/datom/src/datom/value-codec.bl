@@ -159,6 +159,7 @@
         (if (some? (:__ec_type v))
           {:__ec_record true :__ec_type (:__ec_type v)}
           {:__ec_record true}))
+      (plain-fields? v) v
       :else (into {} (mapv (fn [[k x]] [(<-wire k) (<-wire x)]) v)))
     (vector? v) (mapv <-wire v)
     (set? v) (into #{} (map <-wire) v)

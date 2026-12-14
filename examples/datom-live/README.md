@@ -254,7 +254,8 @@ reopens the store and checks every field in a query outside the timers. The fres
 new facts. Use the checked path for ordinary edits. Placement times the
 same signed changes on CPU and, where available, Vulkan. It prints
 microseconds and checks every answer against a separate calculation.
-See [mixed synced updates and reads](../../research/connected-datom-consistency/journal/57-durable-mixed.ec.org),
+See [the latest mixed workload against Fjall](../../research/connected-datom-consistency/journal/77-leaf-counts.ec.org),
+[mixed synced updates and reads](../../research/connected-datom-consistency/journal/57-durable-mixed.ec.org),
 [dense batch measurements](../../research/connected-datom-consistency/journal/36-dense-batches.ec.org),
 [indexed writes at two sizes](../../research/connected-datom-consistency/journal/35-indexed-writes.ec.org),
 the [384-row comparison](../../research/connected-datom-consistency/journal/34-wal-replay.ec.org)

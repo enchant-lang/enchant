@@ -1,5 +1,5 @@
 (ns ec.data.sorted.batch
-  "Bounded batch construction for ec.data.sorted trees."
+  "Bounded batch operations for ec.data.sorted trees."
   (:require [ec.data.sorted :as tree]))
 
 (def ^:private NODE-MAX 64)
@@ -69,3 +69,24 @@
     (loop [nodes (replacements tree edits)]
       (if (= 1 (count nodes)) (second (first nodes))
         (recur (parent-run nodes))))))
+
+(defn count-through
+  "Count live entries from a positioned forward cursor through hi.
+   Skip tombstones. Advance the cursor only between leaves and stop
+   before looking at any key after the limit."
+  [start hi limit tomb]
+  (loop [cursor start n 0]
+    (if-not cursor
+      n
+      (let [leaf (peek (:ns cursor)) ks (:ks leaf) vs (:vs leaf)
+            end (count ks)
+            result (loop [i (peek (:is cursor)) total n]
+                     (cond
+                       (>= total limit) total
+                       (= i end) [:more total]
+                       (and (some? hi) (pos? (tree/cmp (nth ks i) hi))) total
+                       :else (recur (inc i) (if (= tomb (nth vs i)) total (inc total)))))]
+        (if (vector? result)
+          (let [last-pos (conj (pop (:is cursor)) (dec end))]
+            (recur (tree/advance (assoc cursor :is last-pos) true) (second result)))
+          result)))))
