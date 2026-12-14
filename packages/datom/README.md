@@ -55,6 +55,28 @@ positions or edit hashes for outstanding receipts from the old history.
 See [the session journal](../../research/connected-datom-consistency/journal/17-session-chains.ec.org)
 for the protocol, tests, rollout and limits.
 
+### What a confirmation covers
+
+Run `ec run examples/datom-live/rolling.ec` to exercise a lost reply,
+a transient directory rollback and a replacement catching up.
+
+The host authenticates the directory and assigns each node a stable ID
+and failure domain. Advance the epoch whenever replacing an identity,
+even when reusing an address. A node must acknowledge the exact edit
+only after durable acceptance. Put stores sharing a disk or host in the
+same domain when protecting against loss of that disk or host.
+`routing/local` rejects duplicate underlying store paths in one
+membership. Separate paths alone cannot establish independence.
+
+A newer valid directory sample fences earlier replies even if it
+appears only once between dispatches. A rollback or a different
+directory at the same epoch raises `:membership-regression`. Keep the
+outbox intact and retry with the current directory. When membership
+advances during delivery, `:pending` carries no obsolete confirmations.
+Requests already sent may still land. Exact retries are safe.
+These checks apply per session, and require a trustworthy directory
+and a shared durable outbox for all handles of that session.
+
 ## Interrupted attribute repair
 
 Run `ec run examples/datom-live/resume.ec` to see a partial page survive

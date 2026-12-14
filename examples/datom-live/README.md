@@ -39,7 +39,7 @@ ec run examples/datom-live/evidence.ec
 | [Attributes](attributes.ec) | Deliver an edit twice. Its contribution should still count once. Use a different globally unique nonce for independent contributions. |
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
-| [Rolling](rolling.ec) | Give both surviving stores the same failure domain. The write should stay pending. |
+| [Rolling](rolling.ec) | Try two copies in one domain, a directory rollback and a lost reply. Recover the same request on two domains and hand reads to the replacement. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. See which replica can answer, then change the membership while reading. |
 | [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |
