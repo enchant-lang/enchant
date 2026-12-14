@@ -20,8 +20,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [durable publisher switches](journal/25-generation-switch.ec.org),
 [recovering decisions by majority](journal/26-directory-votes.ec.org),
 [separate publication hosts](journal/27-separate-hosts.ec.org),
-[majority publication](journal/28-majority-publication.ec.org) and
-[bounded voter storage](journal/29-voter-windows.ec.org).
+[majority publication](journal/28-majority-publication.ec.org),
+[bounded voter storage](journal/29-voter-windows.ec.org) and
+[verified device replay](journal/30-verified-replay.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

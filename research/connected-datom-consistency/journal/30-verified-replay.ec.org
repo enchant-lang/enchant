@@ -1,0 +1,93 @@
+#+title: Fewer votes on the wire and verified device replay
+#+date: 2026-12-14
+
+* Uncontested publication
+
+Previously the worker read the chosen head, built its next page,
+read the head again, inspected the next slot, requested promises and
+requested acceptances. Two peers per round meant ten calls.
+
+The new ballot/advance! supplies the chosen head to a proposal builder.
+A nil result stops there. Otherwise propose only its immediate successor.
+Begin with a prepare at number one. Every grant must be strictly above
+the previous promise, so two such grants prove neither voter has accepted
+that slot. This suffices to send the proposal to acceptors. A missing
+prepare majority falls back to inspection and ordinary higher-ballot
+recovery. A lost accept reply still leaves the result unknown. As in
+[[file:26-directory-votes.ec.org][the original protocol]], the coordinator must never replay promises.
+A different proposal chosen while building wins the slot. The caller
+then follows the committed prefix before recomputing.
+
+The operation-count test asserts two head calls, two prepares and two
+accepts. A no-op needs two heads. Dropping both first promises triggers
+two inspections, two prepares at number two and two accepts. The six
+focused files including competition and restart passed in 26.68 s.
+The bounded loopback test with a killed publisher passed in 3.08 s.
+
+* Measurement
+
+Same six input cuts as [[file:29-voter-windows.ec.org][the window experiment]]. Microseconds, half one
+CPU on work, local stores on tmpfs, one command at a time. Each
+comparison checks the reconstructed pages against the reference.
+
+| History | Local median | Majority median | Replay six |
+|---------+--------------+-----------------+------------|
+| Full    | 39091        | 110121          | 339297     |
+| Six     | 30033.5      | 57177           | 189654     |
+
+The previous majority medians were 108512 and 58824.5. The local
+controls also moved. These samples support the reduction in calls
+through instrumentation only. They do not establish a speedup.
+
+* Device boundary
+
+A dashboard may start from zero, its previous materialized state
+or a verified replacement from seed!. The caller supplies a private
+output cache and a trusted target. Validate the previous counts
+against the local snapshot at that cursor. Confirm the local tip by
+majority. Read a bounded page and fetch a separate decision for its
+last position if the page ends before the tip. Both ends must match.
+
+Pack each signed change as a numeric slot and amount. Split amounts
+larger than 2147483647 in magnitude into several signed lanes. This
+keeps the existing kernel format while allowing automatic placement
+to use the CPU for wide accumulations. Device jobs receive no API
+credentials, task identifiers or group labels. A private count still
+requires a trusted device. Verify the resulting totals against the
+complete chosen row before returning a cursor. Keep authorization and
+consumer checkpointing at the caller.
+
+#+begin_src sh
+ec test test/ec/datom/publication_test.ec test/ec/datom/totals_test.ec
+ec run examples/datom-live/publication-window.ec
+DATOM_GROUPED_GPU=1 ec run examples/datom-live/publication-window.ec
+#+end_src
+
+Both targets applied output 13 after a replacement at 12 and verified
+free 0, busy 1. Vulkan was restricted to the NVIDIA driver. The native
+runtime reported a GTX 1660 Ti among its devices. CPU command elapsed
+2.51 s with RSS 53,888 KiB. GPU command elapsed 7.75 s with process
+RSS 184,376 KiB. These times include startup, producing the stream and
+compacting the voter. No kernel throughput inference follows.
+
+Five focused files passed in 12.05 s. After adding wide input coverage,
+the two files above passed in 6.14 s. Tests substitute wrong totals,
+tamper with the saved state and exercise partial pages. Two synthetic
+valid transport rows add and subtract 6,399,999,936. Automatic CPU
+replay matches separate steps and explicit GPU accumulation refuses
+the unsafe batch before dispatch. The source did not ingest 100
+million edits. The test constructs the two boundary rows directly.
+
+* Runtime qualification
+
+The earlier remote Nix job ended with a daemon disconnect after
+roughly 31 minutes in compilation. No guest result was produced.
+The Datom worktree used native executable 4p2a89ksjrczrxxzglprkj7s8yycycky
+with current sources in the focused runs. Nix source comparison
+between 86capixgdjsvgia7zqb119mna2dlcxzw and
+0dclhm6l2pklpi6r067h2gp409di12q0 found only generation.ec,
+publication.ec, subscription.ec, transfer.ec and ballot.ec under
+packages/datom/src/datom. No Rust or embedded source changed.
+The cached executable can be repackaged for a development check
+with the current source libraries, retaining package qualification.
+The full exact-runtime release and three-guest gates remain open.

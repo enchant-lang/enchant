@@ -355,6 +355,24 @@ Reserve disk space for two generations and any readers pinning older
 ones. This limit covers voter state per stream. Budget the source
 history, views, output caches and stream count separately.
 
+### Verify a dashboard update on CPU or Vulkan
+
+Use `(pub/materialize! directory plan out token prior 16 :auto)`
+after following the feed. Pass `nil` at position zero or supply the
+previous result or `seed!` replacement. Keep the local snapshot at
+that cursor available. The call validates the starting totals,
+applies at most 16 signed changes together and verifies the result
+against the chosen final row. An empty batch returns the prior
+cursor and counts or `nil` at zero. A nonempty batch includes
+`:target`. Save counts and cursor together only on success.
+
+Choose `:cpu`, `:auto` or `:gpu` on a trusted host. Explicit GPU
+execution requires Vulkan and safe signed 32-bit arithmetic. Automatic
+placement keeps small and wide sums on the CPU. A device mismatch
+raises `:incorrect-result`. Recheck authorization before disclosure.
+To use the physical device path in the example run
+`DATOM_GROUPED_GPU=1 ec run examples/datom-live/publication-window.ec`.
+
 ### What a confirmation covers
 
 Run `ec run examples/datom-live/rolling.ec` to exercise a lost reply,
