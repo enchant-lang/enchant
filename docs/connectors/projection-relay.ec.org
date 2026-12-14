@@ -319,6 +319,26 @@ prefix using its repair receipt. A successful vote selects a private
 count vector. It conveys no permission to serve that result to an app.
 Apply the usual grant, freshness and local assignment checks.
 
+When a chosen result must survive loss of its input host, call
+=datom.change.dbsp.publication/publish-covered!= on every writer.
+After the normal =publish!= arguments, pass the current origin and
+backup as =[name epoch]= pairs and a private =exchange/page-client=
+for the backup's =repair/serve-coverage= endpoint. The earlier =via=
+argument names the previous source when histories differ.
+
+The backup must have synced the exact prefix in the proposed row.
+If confirmation fails, repair the backup and retry from the chosen
+head. If the result of a vote is unknown, use =follow!= first. A
+concurrent edit needs fresh confirmation in a later publication.
+Keep backups durable and authenticated, and change epochs after a
+rollback. This check trusts the answering replica.
+
+With only one data copy left, continue local edits and reads. To
+preserve two copies, wait for another backup before publishing. The
+[[file:../../examples/datom-live/shared-peer.ec][VM exercise]] deliberately uses =publish!= after the crash to show
+what remains available with one data copy and two voters. Losing
+that last data copy would lose edits even if the chosen counts remain.
+
 This plan keeps two counts per desk. It retains the source edit history
 and the query log needed for replay. Counts must fit signed 64-bit
 integers. Choose =:auto= to use ordered CPU replay for wide updates.
