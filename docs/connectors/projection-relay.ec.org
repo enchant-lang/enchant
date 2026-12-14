@@ -336,9 +336,11 @@ rollback. This check trusts the answering replica.
 
 When several backups are eligible, use =publish-placed!= with a
 [[file:read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][routing client]] for the same policy. The client uses a separate durable
-outbox for membership epochs. In the shared desk example West tries
-East, then the spare, stopping after two independent domains including
-West cover the proposed input. The host must verify domain placement.
+outbox for membership epochs. In the shared desk example West starts
+with East, then tries the spare. The spare copies a page. On retry
+West asks the spare first. It stops when two independent domains
+including West cover the proposed input. The host must verify domain
+placement.
 
 #+begin_src enchant
 (pub/publish-placed! directory feed out token west view floor
@@ -353,6 +355,15 @@ let repair advance and retry with backoff. On =:membership-changed=,
 recover the current trusted directory and chosen history first.
 The check records the membership epoch locally. A majority vote still
 orders each result. The ballot does not enforce the writer's copy policy.
+
+Reuse the routing client across publications. For one source and
+membership it remembers which backups confirmed the last request
+and which reported a partial repair. It tries those groups in that
+order, then the remaining eligible members. Every copy needs a fresh
+proof. A failed preferred backup cannot prevent a later member from
+answering. The next membership epoch or a new client starts with
+the directory order. Run background repair independently if extra
+copies should stay warm after the required number have answered.
 
 With one data copy left, continue local edits and reads. Hold new
 publications until the backup covers their inputs. In the

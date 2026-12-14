@@ -619,6 +619,11 @@ For a replicated stream, pass a routing client as the last argument of both =ass
 
 Here =directory= is a trusted function returning a current epoch and the vector =[home peer]= under =:nodes=. Use a higher epoch after any membership, endpoint identity or domain change. Do not silently replace a rolled-back receiver under the old repair epoch.
 
+For several eligible backups, reuse the routing client so it can
+[[file:projection-relay.ec.org#shared-desks][prefer members that recently confirmed or started repair]]. This affects
+the order of placement checks only. It cannot authorize a release or
+change where a staged edit is delivered.
+
 On the spare, bind a handler to a dedicated =exchange/serve-page!= listener. Pin both ends of the private attributes relay to the digest returned by =repair/coverage-endpoint= for the policy and the same two member pairs. Use a fresh authenticated exchange for each request. The answer is specific to the source and receiver epochs, policy, position and prefix.
 
 Use =repair/serve-coverage= when the spare already pulls edits in the background. To also catch up during a promotion attempt, use the handler from the disk-loss example.
