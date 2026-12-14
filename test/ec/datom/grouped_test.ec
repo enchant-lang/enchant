@@ -151,3 +151,23 @@
       (d/close! src) (d/close! dst)
       (doseq [name ["cancel" "cancel-view"] ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root name ext))))))
+
+
+;; A correct total can come from a different query, prefix or group set.
+(let [cut {:high 2 :prefix (a/digest ["A"])}
+      answer {:query (:id q) :through cut :position 1 :counts {"free" 1 "busy" 0}}
+      cases (vec (for [id [(:id q) (:id (g/plan p "other" :owner :status))]
+                       high [1 2 3] prefix [(:prefix cut) (a/digest ["B"])]
+                       counts [(:counts answer) {"free" 1} {"free" 1 "busy" -1}
+                               {"free" 1 "busy" 0 "other" 0}]]
+                   (assoc answer :query id :through {:high high :prefix prefix} :counts counts)))
+      result (model/forall (model/gen-elements cases)
+               (fn [row] (= (= row answer) (g/at-cut? q groups cut row))) {})]
+  (assert (= :proven-bounded (:modality result)))
+  (assert (= 48 (:tried result)))
+  (assert (g/at-cut? q groups cut (assoc answer :position 2)))
+  (assert (not (g/at-cut? q groups cut nil)))
+  ;; The broken high-only rule would admit a fork.
+  (let [fork (assoc-in answer [:through :prefix] (a/digest ["B"]))]
+    (assert (= (:high cut) (get-in fork [:through :high])))
+    (assert (not (g/at-cut? q groups cut fork)))))

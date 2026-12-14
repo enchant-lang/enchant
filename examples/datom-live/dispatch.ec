@@ -1,6 +1,6 @@
 (ns example.dispatch
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
-            [datom.replica.exchange :as exchange]
+            [datom.replica.exchange :as exchange] [ec.runtime.cluster :as wire]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
             [datom.dbsp.grouped :as g] [ec.io.api :as api] [connector.connected :as cc]
             [ec.io.api.operation :as op] [ec.io.api.access :as access]
@@ -29,7 +29,7 @@
 
 ;; Write only changed links or labels. A cleared link retracts its old
 ;; contribution. Read the maintained counts at the current private cut.
-(defn project! [facts view paths local]
+(defn update-facts! [facts paths local]
   (let [db (a/snapshot! facts private-plan)
         changed (fn [[s k x]]
                   (when (not= x (:value (a/inspect db private-plan s k))) [s k :put x]))
@@ -38,11 +38,17 @@
                         (map (fn [person] [person :status (last (get paths person))]) people)))]
     (when (seq edits)
       (a/accept! facts private-plan (a/prepare db private-plan (str "tick" (:high (a/head db private-plan))) edits)))
-    (let [cut (a/head (a/snapshot! facts private-plan) private-plan)
-          _ (g/advance! facts view query 8 32768 nil)
-          result (g/read! view query ["free" "busy"] (:high cut))]
-      (assert (= cut (:through result)))
-      result)))
+    (a/head (a/snapshot! facts private-plan) private-plan)))
+
+(def labels ["free" "busy"])
+(defn local! [facts view cut]
+  (g/advance! facts view query 8 32768 nil)
+  (let [result (g/candidate! view query labels)]
+    (a/check (g/at-cut? query labels cut result) :behind)
+    result))
+
+(defn project! [facts view paths local]
+  (local! facts view (update-facts! facts paths local)))
 
 (defn lookup [service inputs outputs]
   (op/read-spec {:id (keyword service) :provider service :revision 1
@@ -68,16 +74,19 @@
   (let [p (access/prepare host request)]
     (access/apply! ledger p (:expected (access/view (d/db ledger) p)) :owner action)))
 
-(defn dashboard [ledger east facts view]
+(defn channel [ledger east compute]
   (let [host {:mode :personal :user "tester" :app "demo" :space "local" :catalog catalog
               :accounts (into {} (map (partial account ledger)) (vals catalog))}
         graph (rel/graph host people stages)
         box (public/queued-workload ledger host graph (fn [] "dispatcher.v1") last
-                                    (partial project! facts view) {"free" 1 "busy" 2} 60000
+                                    compute {"free" 1 "busy" 2} 60000
                                     (fn [] (sample east)))
         queue (fn [] ((:stage! box) 4 {}))
         send! (:deliver! box)]
     [host queue send!]))
+
+(defn dashboard [ledger east facts view]
+  (channel ledger east (partial project! facts view)))
 
 (defn approve! [ledger host]
   (doseq [stage stages id (access/choices (:resource (get catalog (:operation stage))))]
@@ -226,18 +235,109 @@
           (assert (= 3 (:position (read-view))))
           (println "New approval refreshed only the changed calendar. All three tasks busy."))))))
 
+;; In rolling mode one gateway holds the authority and public sequence.
+;; Private immutable files carry ordinary repair pages and worker answers.
+(defn ready? [key] (ec.io.fs/exists? (str root key)))
+(defn page! [facts name start]
+  (let [serve (repair/serve facts private-plan "gateway" 1)
+        prefix (a/prefix-at (a/snapshot! facts private-plan) private-plan start)]
+    (ec.io.fs/write (str root name)
+      (serve [(repair/endpoint private-plan "gateway" 1) start prefix 8 32768]))
+    (signal! (str name "-ready"))))
+
+(defn compute! []
+  (let [facts (open (str phase "-facts") repair/schema) view (open (str phase "-view") g/schema)
+        publish (fn [page slot]
+                  (let [fetch (fn [_] (ec.io.fs/read (str root page)))]
+                    (assert (zero? (:pending (repair/round! facts private-plan
+                                               (fn [_ _] fetch) "gateway" 1 8 32768))))
+                    (let [answer (local! facts view (a/head (a/snapshot! facts private-plan) private-plan))]
+                      (ec.io.fs/write (str root slot) (wire/encode-wire answer))
+                      (signal! (str slot "-ready")))))]
+    (try
+      (if (= phase "first")
+        (do (publish "initial" "old") (ec.runtime.process/sleep 180000))
+        (do (publish "initial" "lagging")
+            (loop []
+              (when-not (ready? "tail-ready") (ec.runtime.process/sleep 20) (recur)))
+            (publish "tail" "caught-up")))
+      (finally (d/close! view) (d/close! facts)))))
+
+(defn rolling! [ledger east facts view]
+  (let [candidate (atom nil) route (atom nil)
+        compute (fn [paths local]
+                  (let [cut (update-facts! facts paths local)]
+                    (if (g/at-cut? query labels cut @candidate)
+                      (do (reset! route :worker) @candidate)
+                      (do (reset! route :local) (local! facts view cut)))))
+        [host queue send!] (channel ledger east compute)
+        pos (atom 0) clock (fn [] (ec.lang.time/monotonic-time :millisecond))
+        last-at (atom (clock)) gap (atom 0)
+        check! (fn [expected busy free]
+                 (let [frame (send! (queue) nil) now (clock)]
+                   (assert (= [expected (swap! pos inc) "snapshot" [[2 busy] [1 free]]]
+                              [@route (:position frame) (:kind frame) (:edits frame)]))
+                   (assert (< (- now @last-at) 30000))
+                   (swap! gap max (- now @last-at))
+                   (reset! last-at now)))
+        until! (fn [marker expected busy free]
+                 (loop []
+                   (check! expected busy free)
+                   (when-not (ready? marker) (ec.runtime.process/sleep 20) (recur))))
+        use! (fn [slot] (reset! candidate (wire/decode-wire (ec.io.fs/read (str root slot)))))]
+    (approve! ledger host)
+    (assign! east "call" "call" "Ada")
+    (assign! east "visit" "visit" "Lin")
+    (reset! last-at (clock))
+    (check! :local 1 1)
+    (page! facts "initial" 0)
+    (until! "old-ready" :local 1 1)
+    (use! "old")
+    (check! :worker 1 1)
+    (signal! "served")
+    (until! "down" :worker 1 1)
+    ;; Swap owners. Same totals, different input history.
+    (assign! east "visit2" "visit" "Ada")
+    (assign! east "call2" "call" "Lin")
+    (check! :local 1 1)
+    (signal! "fallback")
+    (until! "lagging-ready" :local 1 1)
+    (use! "lagging")
+    (check! :local 1 1)
+    (assign! east "new" "mail" "Ada")
+    (check! :local 1 2)
+    (assert (= 4 @calls))
+    ;; One invalidation moves both of Ada's tasks during failover.
+    (swap! answers assoc [:calendar "/am"] "busy")
+    (access/invalidate-read! ledger host calendar)
+    (check! :local 3 0)
+    (page! facts "tail" 1)
+    (until! "caught-up-ready" :local 3 0)
+    (use! "caught-up")
+    (check! :worker 3 0)
+    (assert (= 5 @calls))
+    (assert (= 4 (get-in @candidate [:through :high])))
+    (assert (= 2 (:position @candidate)))
+    (assert (= 4 (:position (g/read! view query labels 4))))
+    (println "Authorized snapshots" @pos "maximum gap in ms" @gap "provider calls" @calls)
+    (let [pending (queue)]
+      (assert (= :revoked (:status (decide! ledger host calendar :revoke))))
+      (assert (= "clear" (:kind (send! pending @pos))))
+      (println "Revocation withdrew the replacement result."))))
+
 (defn reader! []
   (let [ledger (access/open-ledger (disk/open (str root "ledger") {:layout :paged-ranges}))
         east (open "east" repair/schema) facts (open "facts" a/schema) view (open "view" g/schema)]
     (try
       (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call reply]
-        (restart! ledger east facts view))
+        ((if (= phase "gateway") rolling! restart!) ledger east facts view))
       (finally (doseq [c [ledger east facts view]] (d/close! c))))))
 
 (cond
+  (contains? #{"first" "next"} phase) (compute!)
   (= phase "writer") (writer!)
   phase (reader!)
-  (= "1" (ec.sys/env "DATOM_DISPATCH_CRASH"))
+  (or (= "1" (ec.sys/env "DATOM_DISPATCH_CRASH")) (= "1" (ec.sys/env "DATOM_DISPATCH_ROLLING")))
   (let [[output code] (ec.sys/cmd "python3" ["-B" "examples/datom-live/dispatch_crash.py"])]
     (println output)
     (when-not (zero? code) (throw (ex-info "Dispatch recovery failed" {:exit code}))))

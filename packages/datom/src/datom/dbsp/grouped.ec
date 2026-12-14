@@ -106,6 +106,25 @@
     {:position n :through through
      :counts (into {} (mapv (fn [g] [g (state db (key-for q :total g) 0)]) groups))}))
 
+(defn candidate!
+  "Tag a committed private answer with its query for another worker."
+  [destination q groups]
+  (assoc (read! destination q groups 0) :query (:id q)))
+
+(defn at-cut?
+  "Can this trusted worker answer stand in for a local read at this exact
+   source head? A worker's output position is local to its batching.
+   This checks coverage only. Verify totals and authority before disclosure."
+  [q groups cut answer]
+  (check-plan q)
+  (let [counts (:counts answer)]
+    (and (map? cut) (int? (:high cut)) (<= 0 (:high cut))
+         (string? (:prefix cut)) (= 64 (count (:prefix cut)))
+         (= (:id q) (:query answer)) (= cut (:through answer))
+         (vector? groups) (every? string? groups) (map? counts)
+         (= (set groups) (set (keys counts)))
+         (every? #(and (int? %) (<= 0 %)) (vals counts)))))
+
 (defn next-change!
   "Return one committed output or nil. Consumers save the returned
    :cursor with their own result. Repeating an offset replays the same

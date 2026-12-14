@@ -1,5 +1,6 @@
 """Supervise dispatch.ec. Only markers cross the controller boundary."""
 from pathlib import Path
+import os
 import signal
 import tempfile
 
@@ -32,6 +33,23 @@ def run(root):
     print("Both interruptions verified in fresh processes.")
 
 
+def rolling(root):
+    with dispatch(root, "gateway") as host:
+        wait_for(root / "initial-ready", host)
+        with dispatch(root, "first") as victim:
+            wait_for(root / "served", host, victim)
+            victim.kill()
+            if victim.wait(timeout=10) != -signal.SIGKILL:
+                raise RuntimeError("Expected SIGKILL")
+        (root / "down").touch()
+        wait_for(root / "fallback", host)
+        with dispatch(root, "next") as replacement:
+            for child in (host, replacement):
+                if child.wait(timeout=90) != 0:
+                    raise RuntimeError("Rolling dispatch verification failed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory).resolve())
+        scenario = rolling if os.getenv("DATOM_DISPATCH_ROLLING") == "1" else run
+        scenario(Path(directory).resolve())

@@ -69,6 +69,7 @@ ec run examples/datom-live/move-query.ec
 ec run examples/datom-live/browser-move.ec
 ec run examples/datom-live/dispatch.ec
 DATOM_DISPATCH_CRASH=1 ec run examples/datom-live/dispatch.ec
+DATOM_DISPATCH_ROLLING=1 ec run examples/datom-live/dispatch.ec
 ec run examples/datom-live/authorized-work.ec
 DATOM_COUNTS=1 ec run examples/datom-live/authorized-work.ec
 DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
@@ -114,6 +115,7 @@ ec run examples/datom-live/evidence.ec
 | [Move query](move-query.ec) | Repartition a live join, reject an old result with identical counts and apply the next edit. Set `DATOM_MOVE_GPU=1` to require Vulkan on the replacement. |
 | [Offline dispatch](dispatch.ec) | Two writable offices reconcile assignments. Join the local workload to mock People and Calendar, refresh one slot and withdraw stale or unauthorized totals. |
 | [Dispatch recovery](dispatch.ec) | Set `DATOM_DISPATCH_CRASH=1` on Unix with Python 3. Stop East after a fact commit and again after revocation. West accepts assignments during both outages. Renew the approval and check the new calendar result. |
+| [Continuous dispatch reads](dispatch.ec) | Set `DATOM_DISPATCH_ROLLING=1` on Unix with Python 3. Keep one public sequence while replacing a query worker. The gateway handles new assignments and a calendar change until the replacement catches up. |
 | [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. Set `DATOM_COUNTS=1` to hand off a queued aggregate, fence the previous worker and revoke access before delivery. Set `DATOM_BROWSER_TEST=1` as well for Chromium. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |
 
