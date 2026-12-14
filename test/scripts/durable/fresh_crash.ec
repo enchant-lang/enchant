@@ -5,6 +5,20 @@
 (def root (ec.sys/env "STORE_DIR"))
 (def s (disk/open (str root "/db") {:layout :paged-ranges}))
 (def c (d/connect-with s []))
+(defn check-and-append! [tx rows next-id value]
+  (try
+    (let [db (d/db c)]
+      (assert (= tx (store/-get s conn/TX-COUNTER-KEY)
+                 (d/basis-t db) (:db/doc (marks/committed-marks s))))
+      (doseq [[e v] rows]
+        (assert (= v (:db/doc (d/entity db e))))
+        (assert (= [v] (:values (current/projected-values db e :db/doc))))
+        (assert (= 1 (count (d/datoms db :aevt :db/doc e)))))
+      (assert (= (inc tx) (:tx (d/load-facts! c [[:db/add next-id :db/doc value]]))))
+      (store/sync! s))
+    (finally (d/close! c))))
+
+(def rows [[41 "first"] [42 "second"]])
 (case (ec.sys/env "PHASE")
   "append"
   (let [tx (:tx (d/load-facts! c [[:db/add 41 :db/doc "first"] [:db/add 42 :db/doc "second"]]))]
@@ -12,15 +26,5 @@
     (assert (= tx conn/FIRST-TX))
     (ec.io.fs/write (str root "/ack") "ok")
     (ec.runtime.process/sleep 60000))
-  "recover"
-  (try
-    (let [db (d/db c)]
-      (assert (= conn/FIRST-TX (store/-get s conn/TX-COUNTER-KEY)
-                 (d/basis-t db) (:db/doc (marks/committed-marks s))))
-      (doseq [[e v] [[41 "first"] [42 "second"]]]
-        (assert (= v (:db/doc (d/entity db e))))
-        (assert (= [v] (:values (current/projected-values db e :db/doc))))
-        (assert (= 1 (count (d/datoms db :aevt :db/doc e)))))
-      (assert (= (inc conn/FIRST-TX)
-                 (:tx (d/load-facts! c [[:db/add 43 :db/doc "third"]])))))
-    (finally (d/close! c))))
+  "recover" (check-and-append! conn/FIRST-TX rows 43 "third")
+  "resume" (check-and-append! (inc conn/FIRST-TX) (conj rows [43 "third"]) 44 "fourth"))

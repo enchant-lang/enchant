@@ -51,10 +51,37 @@ def old_checkout(root):
     path.mkdir()
     for name in ("packages", "priv", "src"):
         shutil.copytree(libraries / name, path / name)
-    for name in ("bin/ec", "env.ec", "test/scripts/durable/rolling.ec"):
+    for name in ("bin/ec", "env.ec", "test/scripts/durable/rolling.ec",
+                 "test/scripts/durable/fresh_crash.ec"):
         (path / name).parent.mkdir(exist_ok=True, parents=True)
         shutil.copy2(name, path / name)
     return path
+
+
+def fresh_recovery(old):
+    fixture = ["./bin/ec", "run", "test/scripts/durable/fresh_crash.ec"]
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, STORE_DIR=tmp)
+        ack = Path(tmp) / "ack"
+        with subprocess.Popen(fixture, env=dict(env, PHASE="append")) as writer:
+            try:
+                deadline = time.monotonic() + 20
+                while not ack.exists() or ack.read_bytes() != b"ok":
+                    if writer.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("fresh writer failed before acknowledgment")
+                    time.sleep(.01)
+            finally:
+                writer.kill()
+            if writer.wait(timeout=10) != -signal.SIGKILL:
+                raise RuntimeError("fresh writer was not killed")
+        # A rollback must read the new frame and write with the previous
+        # libraries. Then upgrade again and advance past the older write.
+        recovery = dict(env, PHASE="recover")
+        if old:
+            recovery["ENCHANT_NATIVE_BIN"] = previous_bin
+        subprocess.run(fixture, cwd=old, env=recovery, check=True, timeout=30)
+        subprocess.run(fixture, env=dict(env, PHASE="resume"), check=True, timeout=30)
+        print("fresh counter, indexes and projections survived SIGKILL after ack", flush=True)
 
 
 def start(node, lose="", prior=False):
@@ -152,6 +179,7 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
     old = old_checkout(root) if previous_bin else None
     if previous and not previous_bin:
         raise ValueError("ROLLING_PREVIOUS requires ROLLING_PREVIOUS_BIN")
+    fresh_recovery(old)
     nodes = [Path(root) / str(i) for i in range(3)]
     version = "root"
     try:
