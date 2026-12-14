@@ -56,7 +56,7 @@ in pkgs.testers.runNixOSTest {
     imports = [ node ];
     networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 ];
   };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 ]; };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
   testScript = ''
     from datetime import timedelta
     start_all()
@@ -130,24 +130,32 @@ in pkgs.testers.runNixOSTest {
         source.succeed("systemd-run --unit=counts $(which datom-fixture) mirror-source")
         source.wait_for_file(f"{root}/feed-id", timeout=timedelta(seconds=45))
         stream = source.succeed(f"cat {root}/feed-id").strip()
-        saved = source.succeed(f"cat {root}/saved-prefix").strip()
-        tip_hash = source.succeed(f"cat {root}/feed-tip").strip()
-        assert all(len(s) == 64 and s.isalnum() for s in (stream, saved, tip_hash))
-        # Persist just the consumer cursor and the controller's reference
-        # receipt. Leave all syncing of the Datom log to the store.
-        follower.succeed(f"printf %s {saved} > {root}/saved-prefix && sync {root}/saved-prefix")
-        for machine, role, host, sock in (
-            (source, "serve", "0.0.0.0", "feed.sock"),
-            (follower, "pull", "source", "feed-in.sock"),
+        ack_id = source.succeed(f"cat {root}/ack-id").strip()
+        assert len(ack_id) == 64 and ack_id.isalnum() and ack_id != stream
+        assert len(stream) == 64 and stream.isalnum()
+        for machine, role, host, sock, channel, port in (
+            (source, "serve", "0.0.0.0", "feed.sock", stream, 4046),
+            (follower, "pull", "source", "feed-in.sock", stream, 4046),
+            (follower, "serve", "0.0.0.0", "ack.sock", ack_id, 4047),
+            (source, "pull", "follower", "ack-in.sock", ack_id, 4047),
         ):
             machine.succeed(
                 f"systemd-run --unit=counts-{role} $(which datom-relay) {role} "
-                f"--stream {stream} --host {host} --port 4046 --socket {root}/{sock} "
+                f"--stream {channel} --host {host} --port {port} --socket {root}/{sock} "
                 f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
             )
         source.wait_for_open_port(4046)
         follower.wait_for_file(f"{root}/feed-in.sock", timeout=timedelta(seconds=30))
+        follower.wait_for_open_port(4047)
+        source.wait_for_file(f"{root}/ack-in.sock", timeout=timedelta(seconds=30))
         follower.succeed("datom-fixture mirror-copy")
+        source.wait_for_file(f"{root}/feed-tip", timeout=timedelta(seconds=30))
+        saved = source.succeed(f"cat {root}/saved-prefix").strip()
+        tip_hash = source.succeed(f"cat {root}/feed-tip").strip()
+        assert all(len(s) == 64 and s.isalnum() for s in (saved, tip_hash))
+        # Persist just the consumer cursor and the controller's reference
+        # receipt. Leave all syncing of the Datom log to the store.
+        follower.succeed(f"printf %s {saved} > {root}/saved-prefix && sync {root}/saved-prefix")
         assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
         follower.succeed(f"sync {root}/mirror-prefix")
     with subtest("independent edits, two-way merge and process takeover"):

@@ -28,15 +28,40 @@
       (write! "meeting" [["Ada" :status :put "busy"]])
       (finally (d/close! view) (d/close! source)))))
 
+;; Only the host selects the mirror identity, epoch and relay socket.
+;; Serve three pulls. The consumer is allowed to see the confirmed prefix.
+(defn serve! [out listener return-socket]
+  (let [send! (fn [] (assert (= :sent (transfer/serve-subscription! out feed listener))))
+        read! (fn [cursor] (transfer/confirmed-change! out feed cursor "mirror" 1 return-socket))]
+    (send!)
+    (let [first-row (read! nil) saved (:cursor first-row)]
+      (assert (= {"free" 1} (:changes first-row)))
+      (assert (nil? (read! saved)))
+      (println "Only output 1 is confirmed. Holding back outputs 2 and 3.")
+      (send!)
+      (send!)
+      (let [more (read! saved) last-row (read! (:cursor more))]
+        (assert (= {"free" 1} (:changes more)))
+        (assert (= {"free" -2 "busy" 2} (:changes last-row)))
+        [saved (:cursor last-row)]))))
+
 (defn copy! [mirror socket]
   (let [token (log/handoff! mirror "dashboard" 0 nil "mirror")
-        first-page (transfer/pull-subscription! mirror token feed socket 1)
-        tail (transfer/pull-subscription! mirror token feed socket 8)]
-    (assert (= 1 (:position first-page)))
-    (assert (= 3 (:position tail)))
-    (assert (= tail (transfer/pull-subscription! mirror token feed socket 8)))
-    (println "Mirror synced through output" (:position tail))
-    tail))
+        [status listener] (ec.io.net/listen-unix (path "ack.sock") :line)
+        reply! (fn [] (assert (= :sent (transfer/serve-ack! mirror token feed listener))))]
+    (assert (= :ok status))
+    (try
+      (assert (= 1 (:position (transfer/pull-subscription! mirror token feed socket 1))))
+      (reply!)
+      (reply!)
+      (let [tail (transfer/pull-subscription! mirror token feed socket 8)]
+        (assert (= 3 (:position tail)))
+        (assert (= tail (transfer/pull-subscription! mirror token feed socket 8)))
+        (reply!)
+        (reply!)
+        (println "Mirror synced through output" (:position tail))
+        tail)
+      (finally (ec.io.net/close listener)))))
 
 (defn recover! [cursor]
   (let [mirror (open "mirror" sub/schema)]
@@ -59,15 +84,11 @@
           (try
             (assert (= :ok status))
             (publish! out)
-            (let [server (Task/async (fn []
-                                       (doseq [_ (range 3)]
-                                         (assert (= :sent (transfer/serve-subscription! out feed listener))))
-                                       :done))
+            (let [server (Task/async (fn [] (serve! out listener (path "ack.sock"))))
                   synced (copy! mirror socket)
-                  consumer (sub/confirmed-change! out feed nil synced)]
-              (assert (= {"free" 1} (:changes consumer)))
-              (assert (= :done (Task/await server 15000)))
-              [(:cursor consumer) synced])
+                  cursors (Task/await server 15000)]
+              (assert (= synced (second cursors)))
+              cursors)
             (finally (ec.io.net/close listener) (d/close! mirror) (d/close! out)))]
       (println "Publisher closed. Reopening only the mirror.")
       (assert (= ack (recover! saved))))
@@ -78,12 +99,13 @@
   "mirror-source"
   (let [out (open "publisher" sub/schema)]
     (publish! out)
-    (let [[status listener] (ec.io.net/listen-unix (path "feed.sock") :line)
-          first-page (sub/next-change! out feed nil)]
+    (let [[status listener] (ec.io.net/listen-unix (path "feed.sock") :line)]
       (assert (= :ok status))
-      (ec.io.fs/write (path "saved-prefix") (get-in first-page [:cursor :prefix]))
-      (ec.io.fs/write (path "feed-tip") (:parent (sub/page! out feed 3 1)))
+      (ec.io.fs/write (path "ack-id") (transfer/ack-stream feed "mirror" 1))
       (ec.io.fs/write (path "feed-id") (:id feed))
+      (let [[saved tip] (serve! out listener (path "ack-in.sock"))]
+        (ec.io.fs/write (path "saved-prefix") (:prefix saved))
+        (ec.io.fs/write (path "feed-tip") (:prefix tip)))
       (loop [] (transfer/serve-subscription! out feed listener) (recur))))
   "mirror-copy"
   (let [mirror (open "mirror" sub/schema)]
