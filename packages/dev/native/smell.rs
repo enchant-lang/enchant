@@ -186,23 +186,23 @@ fn legacy_destination(ns: &str) -> Option<String> {
     let previous = previous_destination(ns);
     let current = previous.as_deref().unwrap_or(ns);
     let target = match current {
-        "ec.api" => "integrations.gateway.client",
+        "ec.api" => "gateway.client",
         "ec.api.access" => "integrations.preview",
         "ec.api.broker" => "gateway",
         "ec.api.calendar" => "gateway.enrollment.google-calendar",
-        "ec.api.catalog" => "integrations.catalog",
+        "ec.api.catalog" => "gateway.catalog",
         "ec.api.cli" => "gateway.cli",
-        "ec.api.demo" => "gateway.demo",
+        "ec.api.demo" => "workbench.settings.demo",
         "ec.api.dlp" => "gateway.dlp",
         "ec.api.events" => "gateway.audit",
         "ec.api.http" => "gateway.http",
         "ec.api.identity" => "gateway.identity",
-        "ec.api.main" => "workbench.commands.api",
+        "ec.api.main" => "gateway.main",
         "ec.api.policy" => "gateway.policy",
         "ec.api.relay" => "gateway.relay",
         "ec.api.settings" => "workbench.settings",
         "ec.api.station" => "gateway.station",
-        "ec.api.wire" => "integrations.gateway.protocol",
+        "ec.api.wire" => "gateway.protocol",
         "ec.code" => "ec.dev.source",
         "ec.code.change" => "ec.dev.source.change",
         "ec.code.deduce" => "ec.dev.source.deduce",
@@ -1053,6 +1053,7 @@ pub fn package_path(old: &str) -> Option<&'static str> {
         "packages/loom/src" => Some("packages/ui/src"),
         "packages/model/src" => Some("packages/compute/src"),
         "packages/proof/src" => Some("packages/logic/src"),
+        "apps/gateway/src" => Some("packages/gateway/src"),
         "packages/connector/src" | "packages/apis/src" => Some("packages/integrations/src"),
         _ => None,
     }
@@ -1210,7 +1211,7 @@ mod tests {
     #[test]
     fn application_and_generation_moves_are_idempotent() {
         let src = "(ns demo (:require [dev.agent.harness :as harness] [enchant.editor :as editor] [harness.doc :as doc])) (harness/chat! p m) (ec.harness/chat! p m) (gen.llm/chat ms) (dev.agent/diagnose-source f) (enchant.broker.wire/encode x)";
-        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (integrations.gateway.protocol/encode x)";
+        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (gateway.protocol/encode x)";
         assert_eq!(upgrade(src), expected);
         assert_eq!(upgrade(expected), expected);
         assert_eq!(upgrade("(ns a (:require [harness :as h])) (h/status id)"), "(ns a (:require [gen.harness.session :as h])) (h/status id)");

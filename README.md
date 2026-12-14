@@ -145,7 +145,7 @@ Smell preserves local aliases when migrating component and display imports.
 | `loom.motif.browse`, `ui.motif.entry` | `ui.patterns.navigation.browse`, `ui.patterns.input` |
 | `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ui.render`, `ui.render.session`, `ui.render.desktop` |
 | `connector`, `connector.http` | `integrations`, `integrations.providers.http` |
-| `apis`, `apis.wire`, `apis.broker` | `integrations`, `integrations.gateway.protocol`, `gateway` |
+| `apis`, `apis.wire`, `apis.broker` | `integrations`, `gateway.protocol`, `gateway` |
 | `split/defapp` | `ui/defapp` |
 | `proof.certificate`, `formal.temporal` | `logic.proof.certificate`, `logic.proof.temporal` |
 | `model.onnx`, `ec.compute.ml.onnx`, `onnx` | `compute.model.onnx` |

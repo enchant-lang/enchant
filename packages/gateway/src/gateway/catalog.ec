@@ -14,7 +14,7 @@
 ;; A spec names its upstream with :upstream (:base is accepted too).
 ;;
 ;; Users add or override services in <home>/services.edn with the same shape.
-(ns ^:native integrations.catalog)
+(ns ^:native gateway.catalog)
 
 (def builtin
   {"github"      {:upstream "https://api.github.com" :auth :bearer

@@ -13,3 +13,11 @@ responses. A provider is needed for model calls.
 =gen.harness.document= and =gen.harness.model= handle the transcript and
 model step. =gen.harness.repl= and =gen.harness.mcp= are session adapters.
 =dev.repair= separately checks proposed changes to project source.
+
+* Managed chat
+
+For a service granted through =ec api serve=, pass a provider map such as
+={:gateway :openai :model model}= to =gen.chat/chat=. The gateway handles the
+credential. Set =:path= when the service uses a different route from
+=/v1/chat/completions=. A denied request returns an error. Direct providers
+using =:base-url= retain their existing behavior.

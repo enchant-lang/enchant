@@ -1,21 +1,5 @@
-; gen/llm.bl — the LLM seam for gen. A PURE-BL orchestrator: no ReqLLM, no
-; dep store — OTP's inets/ssl, which every bl VM already carries, and bl.json.
-;
-; One function: `chat`. Messages in, text out. A provider is a small map, so
-; any OpenAI-compatible endpoint is one `assoc` away; deepseek is the first
-; impl because that is where the key is.
-;
-; Wire shape (OpenAI chat completions):
-;
-;   POST {base-url}/chat/completions
-;   authorization: Bearer {$key-env}
-;   {"model": …, "messages": [{"role": "system", "content": …}, …]}
-;
-; bl.json encodes beam-lisp data as it reads: `messages` may be a vector or a
-; list of maps, and keyword keys and values become strings.
-
 (ns gen.chat
-  (:require [bl.json :as json]))
+  (:require [bl.json :as json] [gateway.client :as gateway]))
 
 (def deepseek
   "DeepSeek's OpenAI-compatible endpoint. The first impl."
@@ -40,7 +24,7 @@
    content at all. That comes back as {:error {:truncated usage}}, so a
    caller can raise the budget instead of acting on a silent \"\"."
   [body]
-  (let [d  (json/decode body)
+  (let [d  (if (map? body) body (json/decode body))
         cs (Map/get d "choices")]
     (if (or (nil? cs) (= :null cs) (empty? cs))
       {:error {:no-choices body}}
@@ -52,34 +36,44 @@
           {:error {:truncated (Map/get d "usage")}}
           {:ok text})))))
 
-(defn chat
-  "One chat completion against an OpenAI-compatible endpoint.
+(defn- direct-chat [provider request]
+  (ensure-apps)
+  (let [key     (or (:key provider) (System/get_env (:key-env provider)))
+        payload (encode request)
+        url     (String/to_charlist (str (:base-url provider) "/chat/completions"))
+        headers (list (tuple (String/to_charlist "authorization")
+                             (String/to_charlist (str "Bearer " key))))
+        r       (httpc/request :post (tuple url headers (String/to_charlist "application/json") payload)
+                               (list (tuple :timeout (get provider :timeout-ms 180000)))
+                               (list (tuple :body_format :binary)))]
+    (if (= :ok (ec.core.collections.tuple/element-at-1 1 r))
+      (let [resp   (ec.core.collections.tuple/element-at-1 2 r)
+            status (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 1 resp))
+            body   (ec.core.collections.tuple/element-at-1 3 resp)]
+        (if (= 200 status)
+          (content-of body)
+          {:error {:status status :body body}}))
+      {:error {:transport (ec.core.collections.tuple/element-at-1 2 r)}})))
 
-   `messages` is a LIST of {:role string :content string} maps.
-   Provider maps may set :max-tokens and :timeout-ms to bound a request, and
-   :key to carry the credential itself (read from a .env, say) instead of
-   naming the process variable in :key-env, and :stop (a list of strings) to
-   end generation where one begins.
-   Returns {:ok text} | {:error {:status n :body b} | {:transport r} | {:no-choices b}}."
+(defn- managed-chat [provider request]
+  (let [reply (gateway/post (:gateway provider)
+                            (or (:path provider) "/v1/chat/completions")
+                            request (select-keys provider [:timeout-ms :account]))]
+    (cond
+      (:error reply) {:error {:transport (:error reply) :message (:message reply)}}
+      (gateway/ok? reply) (content-of (:body reply))
+      :else {:error (select-keys reply [:status :body])})))
+
+(defn chat
+  "Request an OpenAI-compatible completion. Set :gateway to the service name
+   to use ec api serve and its grants. :path defaults to /v1/chat/completions.
+   Direct providers use :base-url and :key or :key-env. Both accept :max-tokens,
+   :stop and :timeout-ms. Returns {:ok text} or {:error details}."
   ([messages] (chat deepseek messages))
   ([provider messages]
-   (ensure-apps)
-   (let [key     (or (:key provider) (System/get_env (:key-env provider)))
-         request {:model (:model provider) :messages messages}
+   (let [request {:model (:model provider) :messages messages}
          request (if (:max-tokens provider) (assoc request :max_tokens (:max-tokens provider)) request)
-         request (if (:stop provider) (assoc request :stop (to-list (:stop provider))) request)
-         payload (encode request)
-         url     (String/to_charlist (str (:base-url provider) "/chat/completions"))
-         headers (list (tuple (String/to_charlist "authorization")
-                              (String/to_charlist (str "Bearer " key))))
-         r       (httpc/request :post (tuple url headers (String/to_charlist "application/json") payload)
-                                (list (tuple :timeout (get provider :timeout-ms 180000)))
-                                (list (tuple :body_format :binary)))]
-     (if (= :ok (ec.core.collections.tuple/element-at-1 1 r))
-       (let [resp   (ec.core.collections.tuple/element-at-1 2 r)
-             status (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 1 resp))
-             body   (ec.core.collections.tuple/element-at-1 3 resp)]
-         (if (= 200 status)
-           (content-of body)
-           {:error {:status status :body body}}))
-       {:error {:transport (ec.core.collections.tuple/element-at-1 2 r)}}))))
+         request (if (:stop provider) (assoc request :stop (to-list (:stop provider))) request)]
+     (if (contains? provider :gateway)
+       (managed-chat provider request)
+       (direct-chat provider request)))))

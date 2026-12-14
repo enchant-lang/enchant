@@ -40,7 +40,7 @@ pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/gen/src",
     "packages/browser/src",
     "packages/scenario/src",
-    "apps/gateway/src",
+    "packages/gateway/src",
     "apps/workbench/src",
 ];
 

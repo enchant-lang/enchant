@@ -28,8 +28,7 @@ while read -r name path; do
 done <<< "$selected"
 cp -R runtime/bootstrap "$share/runtime/"
 if [[ "$profile" != minimal ]]; then
-  mkdir -p "$share/apps/gateway" "$share/apps/workbench"
-  cp -R apps/gateway/{src,env.ec} "$share/apps/gateway/"
+  mkdir -p "$share/apps/workbench"
   cp -R apps/workbench/{src,env.ec} "$share/apps/workbench/"
   cp -R packages/ui/assets "$share/packages/ui/"
 fi

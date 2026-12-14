@@ -20,7 +20,7 @@
 ;; only names a tenant of that process. It is as strong as the realm's own
 ;; isolation: a tenant allowed raw sockets (`:net` capability) could forge a
 ;; sibling's statement, so a realm host that runs untrusted tenants denies
-;; them `:net` and leaves them `integrations.gateway.client` as their only way out.
+;; them `:net` and leaves them `gateway.client` as their only way out.
 (ns ^:native gateway.identity
   (:require [clojure.string :as str]))
 

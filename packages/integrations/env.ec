@@ -1,6 +1,7 @@
 {:name "integrations"
  :paths ["src"]
- :deps {compiler {:local/root "../compiler"}
+ :deps {gateway {:local/root "../gateway"}
+        compiler {:local/root "../compiler"}
         ec {:local/root "../ec"}
         auth {:local/root "../auth"}
         datom {:local/root "../datom"}

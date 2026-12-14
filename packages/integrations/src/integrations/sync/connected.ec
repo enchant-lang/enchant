@@ -1,7 +1,7 @@
 (ns integrations.sync.connected
   "Broker-backed connector reads. Provider code owns result validation.
    Only projected, scoped observations cross the Datom persistence boundary."
-  (:require [integrations.gateway.client :as api] [datom :as d] [datom.store :as ds]
+  (:require [gateway.client :as api] [datom :as d] [datom.store :as ds]
             [integrations.sync.observation :as obs] [integrations.providers.google.drive :as drive] [clojure.string :as str]))
 
 (defn session [conn service location generation ttl-ms]

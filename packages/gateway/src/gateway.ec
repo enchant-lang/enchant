@@ -12,7 +12,7 @@
 ;;
 ;; One socket speaks two protocols, told apart by the first byte:
 ;;   HTTP/1.1  `METHOD /<route>/<path>` — any SDK with a base URL
-;;   EDN line  `{:op :call …}`          — integrations.gateway.client from Enchant programs
+;;   EDN line  `{:op :call …}`          — gateway.client from Enchant programs
 ;; System mode adds loopback TCP (HTTP) with the caller's uid from
 ;; /proc/net/tcp. Every connection gets its own process; identity lookup
 ;; happens there, never in the acceptor.
@@ -22,7 +22,7 @@
 ;;   <home>/master.key          32 random bytes, 0600; derives the keys below
 ;;   <home>/credentials/        sealed connections (credential.store)
 ;;   <home>/grants/<id>.edn     per-program rights, each carrying its Biscuit
-;;   <home>/services.edn        per-user routes laid over integrations.catalog
+;;   <home>/services.edn        per-user routes laid over gateway.catalog
 ;;   <home>/audit.jsonl         one JSON line per decision (gateway.audit)
 ;;
 ;; <home> is $ENCHANT_API_HOME, else $XDG_STATE_HOME/enchant/api. With a
@@ -36,10 +36,10 @@
             [auth.boundary.unix :as unix]
             [credential :as cred]
             [credential.store :as store]
-            [integrations :as conn]
+            [credential.connection :as grant]
             [ec.io.http :as transport]
             [bl.json :as json]
-            [integrations.gateway.protocol :as wire]
+            [gateway.protocol :as wire]
             [gateway.policy :as policy]
             [gateway.identity :as identity]
             [gateway.http :as http]
@@ -81,7 +81,7 @@
       (write-private! p (ec.io.crypto/b64-encode (crypto/strong_rand_bytes 32))))
     (let [k (ec.io.crypto/b64-decode (str/trim (str (ec.io.files/read p))))]
       (when-not (= 32 (ec.str/byte-size k))
-        (throw (ex-info (str "integrations.gateway.client: " p " is not a 32-byte key") {:error :apis.client/bad-master-key})))
+        (throw (ex-info (str "gateway.client: " p " is not a 32-byte key") {:error :apis.client/bad-master-key})))
       k)))
 
 (defn keys!
@@ -205,9 +205,9 @@
         (nil? g) {:error :not-connected}
         (and (:origin g) (not= (:origin g) (:upstream route))) {:error :origin-changed}
         (or (= scheme :oauth2) (:refresh g))
-        (let [c (conn/open {:service CONN} {:service CONN :account-id name :store st
-                                            :client (try (store/-get st CLIENT name) (catch e nil))})
-              r (conn/access! c)]
+        (let [c {:service CONN :account-id name :store st
+                 :client (try (store/-get st CLIENT name) (catch e nil))}
+              r (grant/access! c)]
           (if (cred/good? r)
             {:headers {"authorization" (cred/bearer (cred/ok r))} :conn c}
             {:error (or (:error r) :not-connected)}))
@@ -322,7 +322,7 @@
            vec)
       [])))
 
-;; ── the EDN protocol (integrations.gateway.client from Enchant programs) ──────────────────
+;; ── the EDN protocol (gateway.client from Enchant programs) ──────────────────
 
 (defn- decode-body [ct b]
   (let [t (when (some? b) (ec.data.bytes/utf8 b))]

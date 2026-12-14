@@ -57,6 +57,8 @@ cat >src/groups.ec <<'EC'
   (:require [workbench.editor.view :as screen]
             [workbench.editor.views :as analysis]
             [apis.wire :as wire]
+            [integrations.gateway.client :as api]
+            [integrations.catalog :as catalog]
             [split :as partition] [split.wire :as frames]
             [files :as fs] [msg :as mail]
             [connector.google.gmail :as gmail]
@@ -70,7 +72,7 @@ cat >src/groups.ec <<'EC'
 EC
 "$ec" migrate --apply src/groups.ec
 grep -Fq "[ui]" src/groups.ec
-for name in ui.internal.split.protocol integrations.domains.files integrations.domains.mail workbench.editor.screen workbench.editor.analysis integrations.gateway.protocol \
+for name in ui.internal.split.protocol integrations.domains.files integrations.domains.mail workbench.editor.screen workbench.editor.analysis gateway.protocol gateway.client gateway.catalog \
     integrations.providers.google.gmail ecvm.hypervisor.kvm datom.store.fjall \
     auth.factor.password compiler.datalog.parse; do
   grep -Fq "[$name :as " src/groups.ec

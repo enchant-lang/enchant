@@ -105,7 +105,7 @@ fn package_imports_are_acyclic() {
         &mut providers,
         &mut imports,
     );
-    for app in ["gateway", "enchantos/ecinit", "enchantos/ecwm", "enchantos/systools"] {
+    for app in ["enchantos/ecinit", "enchantos/ecwm", "enchantos/systools"] {
         visit(&root.join("apps").join(app).join("src"), root, &mut providers, &mut imports);
     }
     let (mut files, mut packages) = (Graph::new(), Graph::new());
@@ -128,6 +128,9 @@ fn package_imports_are_acyclic() {
             }
         }
     }
+    assert!(packages["integrations"].contains("gateway"));
+    assert!(!packages["gateway"].contains("integrations"));
+    assert!(packages["gen"].contains("gateway"));
     assert!(packages["gen"].contains("dev"));
     assert!(packages["workbench"].contains("ui"));
     for graph in [&files, &packages] {

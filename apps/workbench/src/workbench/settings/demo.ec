@@ -1,5 +1,5 @@
 ;; Fixture installation for the terminal and the Loom Settings app.
-(ns ^:native gateway.demo
+(ns ^:native workbench.settings.demo
   (:require [integrations.preview :as access]
             [datom :as d]
             [veritas :as v]

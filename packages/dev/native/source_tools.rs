@@ -111,17 +111,16 @@ fn module_guide(name: &str) -> &'static str {
         "ecvm.control" => "Manage VM leases, gateways and fleets",
         "ecvm.test" => "Exercise virtual devices with generated inputs",
         "gateway" => "Run the credential broker and relay approved requests",
-        "integrations.gateway.client" => "Call services through the local broker",
+        "gateway.client" => "Call services through the local broker",
         "integrations.providers" => "Adapt provider-specific HTTP APIs",
         "integrations.sync" => "Project remote observations into local Datom facts",
         "integrations.preview" => "Preview a read-only integration with fixtures",
         "integrations.domains" => "Shared schemas for files, mail and other domains",
         "integrations.provider" => "Define and validate an integration provider",
-        "integrations.gateway" => "Call the gateway without loading the server",
         "auth.access" => "Evaluate grants, group membership and resource access",
         "gateway.policy" => "Configure allowed routes and operations",
         "gateway.audit" => "Observe gateway decisions without recording credentials",
-        "integrations.catalog" => "Discover service capabilities",
+        "gateway.catalog" => "Discover service capabilities",
         "auth.boundary" => "Validate incoming requests and isolate host operations",
         "auth.factor" => "Verify passwords and time-based codes",
         "auth.policy" => "Authorize resources, delegations and record access",
@@ -211,7 +210,7 @@ fn module_guide(name: &str) -> &'static str {
 fn visibility(name: &str, file: &str) -> &'static str {
     let root = name.split('.').next().unwrap_or("");
     let path = Path::new(file);
-    if matches!(name, "workbench.commands.api" | "workbench.experiment" | "integrations.gateway.protocol")
+    if matches!(name, "workbench.commands.api" | "workbench.experiment" | "workbench.settings.demo" | "gateway.main" | "gateway.protocol")
         || name.starts_with("workbench.mcp.") || name.starts_with("workbench.editor.")
         || name.starts_with("workbench.notebook.") || name.starts_with("workbench.workspace.") {
         return "internal";

@@ -13,7 +13,7 @@
 ;;                          :dlp :redact}}}
 ;;
 ;; A route may also say how its credential rides (`:auth`, see
-;; integrations.catalog) and which extra headers it adds (`:headers`). Without a
+;; gateway.catalog) and which extra headers it adds (`:headers`). Without a
 ;; policy file (per-user mode) the routes are the built-in catalog plus the
 ;; user's services.edn, and nobody holds a uid-wide grant: every program
 ;; needs its own.
@@ -22,7 +22,7 @@
 (ns ^:native gateway.policy
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
-            [integrations.catalog :as catalog]))
+            [gateway.catalog :as catalog]))
 
 (defn- mtime [path]
   (let [r (try (ec.io.files/stat path) (catch e nil))]

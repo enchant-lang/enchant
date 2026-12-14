@@ -3,8 +3,8 @@
 
 {:name "enchant"
  :distributions {:minimal ["ec"]
-                 :standard ["dev" "integrations" "ecvm" "gen" "browser" "scenario"]
-                 :full ["dev" "integrations" "ecvm" "gen" "browser" "scenario"]}
+                 :standard ["dev" "gateway" "integrations" "ecvm" "gen" "browser" "scenario"]
+                 :full ["dev" "gateway" "integrations" "ecvm" "gen" "browser" "scenario"]}
  :paths ["packages/ec/src"
          "packages/compute/src"
          "packages/compiler/src"
@@ -18,7 +18,7 @@
          "packages/gen/src"
          "packages/browser/src"
          "packages/scenario/src"
-         "apps/gateway/src"
+         "packages/gateway/src"
          "apps/workbench/src"
          "runtime/bootstrap"]
  :aliases

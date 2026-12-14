@@ -1,5 +1,5 @@
 (ns settings
-  (:require [clojure.string] [integrations.preview :as access] [gateway.demo :as demo] [datom :as d]
+  (:require [clojure.string] [integrations.preview :as access] [workbench.settings.demo :as demo] [datom :as d]
             [workbench.connections :as cx] [ui.components :as p]))
 
 ;; One demo process. Scope every Datom query to this viewer and workspace.

@@ -1,6 +1,6 @@
 ;; ec/api.ec — call any connected API from any Enchant program.
 ;;
-;;   (require '[integrations.gateway.client :as api])
+;;   (require '[gateway.client :as api])
 ;;   (api/get :github "/user")
 ;;   ;=> {:status 200 :headers {…} :body {"login" "…" …} :outcome :accepted}
 ;;   (api/post :anthropic "/v1/messages" {:model "…" :max_tokens 64 :messages […]})
@@ -12,9 +12,9 @@
 ;; A refusal comes back as data with the exact command that fixes it:
 ;;
 ;;   {:error :not-granted :message "not granted: run  ec api grant github script:/…/app.ec"}
-(ns ^:native integrations.gateway.client
+(ns ^:native gateway.client
   (:refer-clojure :exclude [get])
-  (:require [integrations.gateway.protocol :as wire]))
+  (:require [gateway.protocol :as wire]))
 
 (defn- send-rpc [req timeout-ms]
   ;; ec.broker/rpc is native: the runtime adds which realm/program is asking.

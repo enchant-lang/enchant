@@ -3,7 +3,7 @@
   (:require [clojure.string :as str]
             [gateway :as broker]
             [gateway.identity :as identity]
-            [integrations.catalog :as catalog]
+            [gateway.catalog :as catalog]
             [credential.flow :as flow]
             [gateway.enrollment.google-calendar :as calendar]
             [gateway.station :as station]
@@ -31,7 +31,7 @@
 
 Every command takes --policy FILE (or $ENCHANT_API_POLICY) to act on a system broker's routes.
 
-From a program:  (require '[integrations.gateway.client :as api])  (api/get :github \"/user\")
+From a program:  (require '[gateway.client :as api])  (api/get :github \"/user\")
 From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, any placeholder key")
 
 (defn- flag [args k default]

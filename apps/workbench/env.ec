@@ -1,6 +1,6 @@
 {:name "workbench"
  :paths ["src"]
- :deps {gateway {:local/root "../gateway"}
+ :deps {gateway {:local/root "../../packages/gateway"}
         ec {:local/root "../../packages/ec"}
         ui {:local/root "../../packages/ui"}
         auth {:local/root "../../packages/auth"}

@@ -40,7 +40,7 @@ are needed in addition to validating those manifests.
 - =compiler= contains compiler libraries. The native implementation and the
   bootstrap remain necessary. See [[file:../../packages/compiler/ROADMAP.ec.org][the self-hosting roadmap]].
 - [[file:../../packages/integrations/README.ec.org][integrations]] owns domain contracts, provider adapters and projections.
-- [[file:../../apps/gateway/README.ec.org][apps/gateway]] brokers requests under program grants.
+- [[file:../../packages/gateway/README.ec.org][packages/gateway]] brokers requests under program grants.
 - [[file:../../apps/enchantos/README.ec.org][apps/enchantos]] owns the init system, compositor and system tools.
 - =logic= implements relational search and =logic.proof= checks evidence.
 - =compute= owns numerical kernels. =compute.model.onnx= runs ONNX sessions.
@@ -89,7 +89,7 @@ inventory and does not guarantee that every provider can run natively.
 | Implement a provider | integrations.provider | Bind a versioned domain operation to a handler |
 | Declare a distributed UI | ui/defapp | UI binds the server and client roles and derives a shared contract |
 | Connect a provider | integrations | Connections, credentials and service capabilities |
-| Request a broker operation | integrations.gateway.client | The client and server share integrations.gateway.protocol |
+| Request a broker operation | gateway.client | The client and server share gateway.protocol |
 | Synchronize data | integrations.sync | Provider observations, projection and relationships |
 | Verify credentials | auth.factor | Password and TOTP checks |
 | Start a session | auth.session | Registration and login |

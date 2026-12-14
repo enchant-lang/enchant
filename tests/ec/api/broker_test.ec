@@ -6,14 +6,14 @@
             [integrations.sync.keep :as keep]
             [integrations.sync.observation :as obs] [datom :as d] [compiler.datalog.relation :as relation]
             [datom.store.durable :as durable]
-            [integrations.gateway.client :as api]
+            [gateway.client :as api] [gen.chat :as chat]
             [gateway.policy :as routes]
             [gateway.station :as station]
             [gateway :as broker]))
 
 ;; The broker end to end: a fake upstream on loopback, a system-mode policy
 ;; in the service-gateway's format, HTTP over TCP and the Unix socket, and
-;; the EDN protocol through the native integrations.gateway.client/rpc.
+;; the EDN protocol through the native gateway.client/rpc.
 
 (def DIR (str "/tmp/ec-api-test-" (ec.sys/pid)))
 (def SECRET "sk-test-SECRET-abcdefghijkl")
@@ -79,6 +79,11 @@
   (let [{:keys [head body]} (up-read fd)
         path (second (str/split (first (str/split head #"\r\n")) #" "))]
     (cond
+      (= path "/v1/chat/completions")
+      (let [request (json/decode body)
+            raw (json/encode {"choices" [{"message" {"content" (get-in request ["messages" 0 "content"])}}]})]
+        (ec.unix/write fd (str "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+                               (ec.data.bytes/size raw) "\r\n\r\n" raw)))
       (or (str/starts-with? path "/drive/v3/") (= path "/calendar/v3/freeBusy"))
       (let [resp (if (= path "/calendar/v3/freeBusy")
                    (do (swap! calendar-calls inc)
@@ -317,15 +322,21 @@
     (broker/revoke! (:id g))
     (check "revocation closes station route" (= :not-granted (:error (call))))))
 
-;; ── the EDN protocol through native integrations.gateway.client/rpc ───────────────────────
+;; ── the EDN protocol through native gateway.client/rpc ───────────────────────
 
 (let [w (api/whoami)]
   (check "whoami names this program by its realm statement"
          (and (:ok w) (some #(and (str/starts-with? % "realm:") (str/ends-with? % "broker_test.ec")) (:ids w)))))
+(let [messages [{:role "user" :content "test"}]]
+  (check "gen.chat can use a granted service without a direct API key"
+         (= {:ok "test"} (chat/chat {:gateway :fake :model "fixture"} messages)))
+  (check "a denied chat stays denied"
+         (= :not-granted (get-in (chat/chat {:gateway :nogrant :model "fixture"} messages)
+                                  [:error :transport]))))
 (let [r (api/post :fake "/v1/echo" {"n" 1})]
-  (check "integrations.gateway.client call works with the policy's uid grant"
+  (check "gateway.client call works with the policy's uid grant"
          (and (= 200 (:status r)) (true? (get-in r [:body "key_ok"])) (= "{\"n\":1}" (get-in r [:body "body"])))))
-(check "integrations.gateway.client refuses a route the uid does not hold" (= :not-granted (:error (api/get :nogrant "/x"))))
+(check "gateway.client refuses a route the uid does not hold" (= :not-granted (:error (api/get :nogrant "/x"))))
 
 (let [me (first (filter #(str/starts-with? % "realm:") (:ids (api/whoami))))
       g (broker/grant! (broker/keys!) me "nogrant" ["get"])]
@@ -344,7 +355,7 @@
   (check "a tenant without :net cannot open a Unix socket" (denied (fn [] (ec.unix/connect SOCK))))
   (check "a tenant without :net cannot open TCP" (denied (fn [] (ec.tcp/connect "127.0.0.1" TCP))))
   (check "a tenant without :cmd cannot spawn a pty" (denied (fn [] (ec.pty/spawn "/bin/sh" []))))
-  (check "that tenant still reaches APIs through integrations.gateway.client"
+  (check "that tenant still reaches APIs through gateway.client"
          (= 200 (:status (ec.realm/run-isolated {:caps {:net false :cmd false} :env {"ENCHANT_API_SOCK" SOCK}}
                                                 (fn [] (api/get :fake "/v1/echo")))))))
 

@@ -1001,7 +1001,11 @@ fn cmd_run_source(
 fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
     let priv_dir = core.parent().and_then(Path::parent)
         .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
-    let script = priv_dir.join("../apps/workbench/src/workbench/commands/api.ec");
+    let script = if args.first().is_some_and(|cmd| cmd == "settings") {
+        priv_dir.join("../apps/workbench/src/workbench/commands/api.ec")
+    } else {
+        priv_dir.join("../packages/gateway/src/gateway/main.ec")
+    };
     if !script.is_file() {
         return Err(format!("api: missing broker entry point {}", script.display()));
     }

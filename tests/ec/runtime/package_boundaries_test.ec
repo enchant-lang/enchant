@@ -5,7 +5,7 @@
             [gen.chat :as chat] [gen.code]
             [gen.harness :as harness] [gen.harness.mcp] [gen.harness.repl]
             [dev.repair] [dev.build.jobs]
-            [ui.input.text] [workbench.editor] [integrations.gateway.protocol]))
+            [ui.input.text] [workbench.editor] [gateway.protocol]))
 
 ;; Loading the libraries must not start a browser, a provider or a session.
 (assert (= "https://example.test"

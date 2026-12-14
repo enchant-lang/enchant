@@ -1,5 +1,5 @@
 (ns ^:native gateway.station
-  (:require [bl.json :as json] [credential.flow :as flow] [gateway.enrollment.google-calendar :as calendar] [integrations.gateway.protocol :as wire]))
+  (:require [bl.json :as json] [credential.flow :as flow] [gateway.enrollment.google-calendar :as calendar] [gateway.protocol :as wire]))
 
 ;; Station identifies the caller from the Unix peer. No configurable socket
 ;; for password entry and no fallback to a device vault on failure.

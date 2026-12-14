@@ -5,7 +5,7 @@
 ;; so a value is always exactly one line. Reading uses the EDN reader — data,
 ;; never evaluation — and stops at a byte budget and a deadline, so a peer
 ;; that never finishes cannot hold a broker process forever.
-(ns ^:native integrations.gateway.protocol
+(ns ^:native gateway.protocol
   (:require [ec.io.framing.lines :as lines]))
 
 (def MAX-LINE lines/MAX-LINE)
