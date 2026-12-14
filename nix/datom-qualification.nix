@@ -2,6 +2,12 @@
 # Keep the Chromium and physical GPU probes on a device-equipped host.
 { pkgs, enchant, sparse ? true }:
 let
+  developer = pkgs.lib.fileset.toSource {
+    root = ../.;
+    fileset = pkgs.lib.fileset.unions [
+      ../env.ec ../packages ../runtime/bootstrap ../apps/editor/src
+    ];
+  };
   tests = pkgs.lib.fileset.toSource {
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
@@ -33,6 +39,10 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   ./bin/ec run examples/datom-live/lost-reply.ec | tee "$out/report"
   ./bin/ec run examples/datom-live/sealed-wal.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/group-commit.ec | tee -a "$out/report"
+  # Keep optional developer libraries out of the installed runtime checks.
+  export DATOM_CHECKOUT="$TMPDIR/developer"
+  mkdir "$DATOM_CHECKOUT"
+  ln -s ${developer}/{env.ec,packages,runtime,apps} "$PWD"/{bin,tests} "$DATOM_CHECKOUT/"
   SPARSE=${if sparse then "1" else "0"} MIB=1024 bash tests/scripts/durable/engine.sh | tee -a "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
   for control in 1 0 0 1 1 0; do

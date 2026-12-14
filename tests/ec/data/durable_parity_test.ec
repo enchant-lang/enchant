@@ -1,5 +1,5 @@
 (ns ec.data.durable-parity-test
-  (:require [ec.data.durable :as d] [ec.data.store :as old]))
+  (:require [ec.data.durable :as d] [ec.data.store :as old] [ec.data.store.format :as wal]))
 
 (defn- tmp [] (str (ec.sys/tmp-dir) "/parity-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 
@@ -115,7 +115,7 @@
                                              :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size (or v ""))
                                              :bytes k :bytes (or v "")])) ops)))]
     (assert (zero? (ec.data.bytes/compare ref (d/edit-payload (mapv d/op-form ops)))))
-    (assert (zero? (ec.data.bytes/compare ref (old/batch-payload ops))))))
+    (assert (zero? (ec.data.bytes/compare ref (wal/batch-payload ops))))))
 
 ;; The same key crosses the 4096-edit insertion window. A reader of the
 ;; old format must see the final values in the original operation order.

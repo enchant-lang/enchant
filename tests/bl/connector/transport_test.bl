@@ -24,7 +24,7 @@
 (deftest an-expired-budget-cannot-accept-an-already-queued-response
  (Application/ensure_all_started :inets)
  (let [id (ec.system.process/make-ref)
-       receive-response (BeamLisp.Env/fetch! "connector.transport" "receive-response")]
+       receive-response (BeamLisp.Env/fetch! "ec.io.http" "receive-response")]
   ;; Exercise the HTTP receive protocol directly: a queued terminal message
   ;; used to beat the timeout branch even after the absolute budget expired.
   (ec.system.process/send (ec.system.process/self) (tuple :http (tuple id :stream_end (list))))
