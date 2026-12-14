@@ -1,0 +1,77 @@
+* Restart the worker without replaying the work
+14 December 2026 · Enchant 0.69 · =fde78ad8f= and =c642966aa=
+
+When a worker dies, what information is safe to lose? The retry delay,
+open connections and current task can be rebuilt. The last committed edit
+and its cursor must agree. A request to revoke must survive a lost reply.
+That distinction let us use the existing one-for-one supervisor without
+introducing another durable job database.
+
+** Use the existing process layer
+The native implementation lives in [[file:../../../packages/ec/src/system/concurrent/actor.ec][ec.system.concurrent.actor]].
+The supervisor runs on an actor fiber. =periodic= opens a fresh tick
+function in a separate process on every start. The tick runs immediately.
+The delay begins when it returns, so a slow turn cannot create a backlog
+of scheduled turns. Blocking IO stays outside the supervisor. Bound it
+at the transport. A periodic child watches the supervisor and exits if it
+loses that parent. The host still needs an OS process manager.
+
+A stop request disables further restarts. The supervisor asks each child
+to stop and waits for monitor notifications. The owner may close its
+handles after normal completion. Timeout means the drain may still be
+in progress. A forced kill during an external side effect is ambiguous.
+An exhausted restart limit drains the other children. Use separate trees
+when exhausting one budget must not stop an unrelated service.
+
+** Recovery experiments
+#+begin_src sh
+ec run examples/datom-live/supervised.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=approved ec run examples/datom-live/gateways.ec
+ec test tests/ec/runtime/periodic_supervisor_test.ec tests/ec/api/approved_stream_test.ec
+#+end_src
+
+In [[file:../../../examples/datom-live/supervised.ec][the two-office example]], East recorded one and two hours while West
+recorded four. The worker pulling into West died just after committing
+the first page. First requests by worker incarnation started at offsets
+zero and one. The sibling PID stayed the same. Both replicas reached
+seven hours and then accepted a later three-hour addition, reaching ten.
+The cursor and its edit commit together. The replacement creates a new
+repair service with no inherited in-memory cursor.
+
+Time from the injected exception to the replacement's first request was
+17,666 µs in the live realm and 10,174 µs from the example at half a CPU.
+These observations exclude response time and further catch-up. No VM
+boot, remote peer detection, quorum vote or browser handoff is included.
+
+In [[file:../../../examples/datom-live/gateways.ec][the gateway example]], the approving host dies twice. Its first
+recovery worker also fails while resolving a route. The replacement
+finds pending intent and finishes withdrawal. A separate regression
+restores contact without another ledger write. Expected quorum loss
+costs no restarts. A checked basis suppresses idle queries only after a
+successful pass. Record the basis from before the pass so that a new
+request during network work cannot be skipped.
+
+[[file:../../../tests/ec/runtime/periodic_supervisor_test.ec][The shutdown regression]] holds a worker before a synced commit. A 30 ms
+shutdown request times out. We release the barrier and lose the worker
+after its write. The supervisor finishes without starting a replacement.
+Reopening the store recovers the committed value. Other cases exercise
+restart exhaustion, parent death during a 60 s idle interval and duplicate
+child IDs. This measures cooperative shutdown under the tested faults.
+It makes no guarantee about a child blocked on unbounded IO.
+
+The [[file:../../../docs/connectors/read-harness.ec.org#supervised-recovery][host guide]] shows repair and withdrawal under one tree. The new code
+does no collection transformation on the worker hot path. Existing
+transducers in the approval and progress paths remain unchanged.
+
+** Qualification
+On the remote builder the full suite passed 195/195 files in 52.05 s.
+The package gate, deep verification of =packages/ec/src= and both migration
+checks passed. The installed package passed 14/14 API tests in 11.68 s.
+It ran the four-reader, supervised repair and both grant handoff examples.
+The installed run preceded the extra timing print in the repair example.
+Result =jplrgin4zazjgavqra37ssadm2n6j4lj-datom-main-qualification=.
+
+A separate local Chromium run at half a CPU measured a 268 ms reader gap
+and kept the withdrawal across browser worker restart. No new VM or
+physical GPU qualification is implied. Six edited source files had zero
+lint findings. The branch check retained nine warnings and no errors.

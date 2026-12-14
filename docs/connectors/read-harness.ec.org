@@ -499,7 +499,7 @@ Retry from the original ledger. Use the same stream and requests.
 ;; Resolve [group stream] and [version scope] for each registered stream.
 (def route (fn [key context] (get routes [key context])))
 (gate/revoke! ledger plan expected route)
-;; On startup and on a supervised retry cadence
+;; For a single recovery pass
 (gate/resume-revocations! ledger route)
 #+end_src
 
@@ -516,8 +516,50 @@ a known stream via =withdraw!= while that ledger is offline.
 
 Run =DATOM_GATEWAY_FAIL=approved ec run examples/datom-live/gateways.ec=.
 West serves two updates after East dies. East loses quorum while revoking,
-dies a second time and resumes withdrawal from its durable intent. A ticket
-already prepared on West clears. Add =DATOM_BROWSER_TEST=1= for Chromium.
+dies a second time and starts a recovery worker. The first worker fails.
+Its replacement finds durable intent, closes the stream and clears a
+ticket already prepared on West. Add =DATOM_BROWSER_TEST=1= for Chromium.
+
+** Run and drain recovery workers
+:PROPERTIES:
+:CUSTOM_ID: supervised-recovery
+:END:
+Start the tree once when the trusted host opens its stores. Recreate it
+after a host restart. The following two children recover independently.
+The host supplies trusted membership, routes, bounded transports and a
+local observer for the results of nonempty withdrawal passes.
+
+#+begin_src enchant
+(require '[ec.system.concurrent.actor :as actor]
+         '[datom.replica.repair :as repair]
+         '[integrations.sync.ownership :as gate])
+(def tree
+  (actor/start-supervisor
+    [(gate/revocation-worker :withdraw ledger route 500 observe)
+     (actor/periodic :pull 1000
+       (fn [] (repair/service target policy discover resolve-peer 16 65536)))]
+    3))
+(actor/supervisor-stats tree)
+;; During handoff, before closing the ledger or target
+(actor/shutdown! tree 10000)
+#+end_src
+
+Each worker creates a fresh tick function and starts immediately. The
+interval in milliseconds starts when the previous turn finishes. Repair
+stores the cursor with each edit. The withdrawal worker skips an unchanged
+ledger only after successful recovery. It retries temporary quorum loss
+even without new writes. A thrown error restarts only that child. The
+limit of three restarts applies over this tree's lifetime. On exhaustion
+the supervisor drains the remaining workers and exits. Monitor it from
+the host. The tree does not replace the OS process manager.
+
+Normal shutdown waits for monitored exits. A timeout leaves the drain
+running. Keep the stores open until completion. Use children that honor
+=actor/stop!= and enforce transport deadlines. A forced process exit
+can leave an ambiguous external effect. Retry only from durable evidence.
+
+Run =ec run examples/datom-live/supervised.ec= to interrupt one pull after
+its first page and observe the next request resume from cursor one.
 
 ** Promote a standby after lost contact
 :PROPERTIES:

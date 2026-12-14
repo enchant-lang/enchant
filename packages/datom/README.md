@@ -9,6 +9,12 @@ outbox. Use `datom.change.dbsp.movable` for sealed integer joins and grouped
 multiplicity. The host owns membership, authentication and delivery.
 Keep grants and provider credentials out of these stores.
 
+For automatic catch-up run [supervised repair](../../examples/datom-live/supervised.ec)
+with `ec run examples/datom-live/supervised.ec`. A lost worker starts again
+from the committed cursor while the other office keeps serving. See
+[running and draining workers](../../docs/connectors/read-harness.ec.org#supervised-recovery)
+to run repair alongside grant recovery.
+
 Choose one API per database directory.
 
 | Import | Entry point | Use |
