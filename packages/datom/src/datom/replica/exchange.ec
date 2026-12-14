@@ -11,11 +11,13 @@
   (check (and (tuple? result) (= :ok (elem result 0))))
   (elem result 1))
 
-(defn- line [sock limit]
-  (let [raw (unwrap (ec.io.net/recv sock 0 15000))
+(defn- receive-line [sock limit timeout-ms]
+  (let [raw (unwrap (ec.io.net/recv sock 0 timeout-ms))
         s (if (string? raw) raw (ec.str/from-unicode raw))]
     (check (and (<= 2 (ec.data.bytes/size s) limit) (str/ends-with? s "\n")))
     s))
+
+(defn- line [sock limit] (receive-line sock limit 15000))
 
 (defn- request [key part]
   (check (and (string? key) (re-matches #"[a-zA-Z0-9_.-]{1,128}" key)
@@ -80,12 +82,15 @@
 
 (defn page-client
   "Create once per trusted membership entry. Return the same function
-   from the resolver until revocation. The relay pins the source endpoint."
-  [path]
-  (fn [args]
-    (let [query (page-request args)
-          sock (unwrap (ec.io.net/connect-unix path :line))]
-      (try
-        (check (= :ok (ec.io.net/send sock query)))
-        (line sock (nth args 4))
-        (finally (ec.io.net/close sock))))))
+   from the resolver until revocation. The relay pins the source endpoint.
+   An optional shorter receive timeout bounds idle waits on the relay."
+  ([path] (page-client path 15000))
+  ([path timeout-ms]
+   (check (and (int? timeout-ms) (<= 1 timeout-ms 15000)))
+   (fn [args]
+     (let [query (page-request args)
+           sock (unwrap (ec.io.net/connect-unix path :line))]
+       (try
+         (check (= :ok (ec.io.net/send sock query)))
+         (receive-line sock (nth args 4) timeout-ms)
+         (finally (ec.io.net/close sock)))))))

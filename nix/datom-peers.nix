@@ -410,7 +410,7 @@ in pkgs.testers.runNixOSTest {
             )
             source.wait_for_open_port(4057)
             follower.succeed(
-                f"systemd-run --unit=gw-pull $(which datom-relay) pull --attributes "
+                f"systemd-run --unit=gw-pull $(which datom-relay) pull --attributes --exchange-ms 1000 "
                 f"--stream {repair} --host source --port 4057 --socket {root}/gw-repair.sock "
                 f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
             )
@@ -437,6 +437,10 @@ in pkgs.testers.runNixOSTest {
             source.crash()
             # West must detect the lost repair source and win its own vote.
             follower.wait_for_file(f"{root}/gw-west-done", timeout=timedelta(seconds=60))
+            phases = follower.succeed(f"cat {root}/gw-recovery-ms").split()
+            detection, promotion, delivery = map(int, phases)
+            print(f"West recovery ms: detection={detection} promotion={promotion} delivery={delivery}")
+            assert 0 <= detection < 10000 and promotion >= 0 and delivery >= 0
 
         with subtest("reject stale local calendar approval after reboot and majority withdrawal"):
             source.start()

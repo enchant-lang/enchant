@@ -1,0 +1,55 @@
+#+title: Measuring gateway recovery after loss of the repair source
+#+date: 2026-12-14
+
+* Change
+
+Journal 72 recorded two relay timeouts. The generic relay's 10 s
+budget and the page client's 15 s idle receive limit were significant
+relative to the 50 ms interval between probes. Retain both defaults.
+Set --exchange-ms 1000 on the dedicated pull relay and use a 1500 ms
+local receive timeout for the VM standby. Use the same authenticated
+route and the same two consecutive failed exchanges before voting.
+The setting also applies to the initial repair on this route. Size
+it for the largest healthy page.
+
+A timeout is only suspicion. Name resolution, connection attempts,
+scheduling and earlier queued requests can extend observed I/O time.
+Indeed the last relay timeout appeared after West's first result.
+The local receive timeout let the coordinator move on. Never infer
+authority from a failed connection.
+
+* Remote measurement
+
+West times phases on its own monotonic clock. Detection runs from
+the start of the first consecutive failed round to the end of the
+second. Promotion includes reading the majority, checking local
+coverage and committing. The last phase opens an authorized channel
+and computes its first full result in the guest.
+
+| Phase | Milliseconds |
+|-------+--------------|
+| Two missed rounds and interval | 3111 |
+| Majority promotion | 128 |
+| First authorized snapshot | 384 |
+| Total | 3623 |
+
+The controller's separate wait after power loss fell from 31.78 s
+to 5.12 s. Both controller waits include a later write, withdrawal,
+shutdown and polling for the completion file. No earlier per-phase
+baseline exists. These are two individual runs under varying load.
+There is no synchronized guest-to-browser latency measurement.
+
+The remote datom-peers test passed 16 scenarios in 253.52 s. Result
+0plzgsifxpmkx6a6x3plv4pqdqhvny1y-vm-test-run-datom-peers. The three
+guests share one builder. This run precedes the local listener changes
+in journal 75.
+
+* Regression checks
+
+The repair test queues a connection without accepting it. Its 25 ms
+receive limit expires with no cursor or edit committed. The late
+reply is discarded and a new pull obtains both edits on the default
+timeout. Relay protocol tests passed and the CLI rejected negative,
+zero, noninteger and over-limit budgets. Four local repair, gateway,
+copy and disclosure files passed in 13.91 s, peak 63.1 MB. Lint found
+no issues in the three changed Enchant files.

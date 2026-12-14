@@ -171,14 +171,26 @@
             (ec.runtime.process/sleep 180000))
           (do (read!) (ec.runtime.process/sleep 20) (recur (inc n))))))))
 
+(defn clock-ms [] (ec.lang.time/monotonic-time :millisecond))
+
 (defn west! [dir tasks ledger host start]
   (let [old (gate/current! dir "dispatch" policy scope)
         _ (desk/assign! tasks "mail" "mail" "Ada")
-        fetch (exchange/page-client (path "repair.sock"))
+        fetch (exchange/page-client (path "repair.sock") (if vm? 1500 15000))
+        missed-at (atom nil)
+        detected-at (atom nil)
         sync! #(repair/round! tasks policy (fn [_ _] fetch) "east" 1 8 32768)
         probe (fn []
-                (try (sync!) :alive
-                  (catch e (if (= :exchange-failed (:kind (ex-data e))) :unreachable (throw e)))))
+                (let [started (clock-ms)]
+                  (try
+                    (sync!)
+                    (reset! missed-at nil)
+                    :alive
+                    (catch e
+                      (when-not (= :exchange-failed (:kind (ex-data e))) (throw e))
+                      (when-not @missed-at (reset! missed-at started))
+                      (reset! detected-at (clock-ms))
+                      :unreachable))))
         step! (gate/standby dir "dispatch" policy scope old office tasks 1 nil probe 2)
         move #(gate/assign-through! dir "dispatch" policy scope old office tasks 1)]
     ;; Reject the new owner until it has the assignments East served.
@@ -191,12 +203,23 @@
     (let [decision (if crash?
                      (loop []
                        (if-let [chosen (step!)]
-                         (do (println "West promoted by quorum after missed repair rounds.") chosen)
+                         chosen
                          (do (ec.runtime.process/sleep 50) (recur))))
                      (do (wait! "queued") (move)))
+          voted-at (clock-ms)
           [_ queue send!] (start)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
           first-response (serve! publish! queue send! [[2 1] [1 2]])]
+      (when crash?
+        ;; The start of the first failed round is observable on West.
+        ;; It need not coincide with the instant East lost power.
+        (let [delivery (- (clock-ms) voted-at)
+              detection (- @detected-at @missed-at)
+              promotion (- voted-at @detected-at)]
+          (println "West promoted by quorum. Detection, vote and first snapshot in ms"
+                   detection promotion delivery)
+          (when vm?
+            (ec.io.fs/write (path "recovery-ms") (str detection " " promotion " " delivery)))))
       ;; Only compare clocks inside a single operating system.
       (when-not vm?
         (let [gap (- first-response (parse-long (ec.io.fs/read (path "last"))))]

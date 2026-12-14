@@ -496,6 +496,16 @@ or exception. After an uncertain vote recover `current!` and verify
 ownership before starting a new authorized channel. Pass nil for
 `routing-client` only on a stream without a copy requirement.
 
+The relay uses a 10,000 ms I/O budget by default. On the VM fixture's
+dedicated standby route, `datom-relay pull --attributes --exchange-ms 1000`
+shortens this budget. The corresponding `(exchange/page-client socket 1500)`
+limits how long the reader waits on a silent local relay. The default
+receive timeout is 15,000 ms. These settings apply to all requests on
+that route, including initial catch-up. Select them from measurements
+of healthy page transfers. A socket receive timeout is an idle limit.
+Name resolution, queued requests, scheduling and quorum calls can all
+add time to observed recovery.
+
 A partition can produce false suspicion. The standby needs a majority
 and coverage of the latest protected input. A changed tenure, even
 with the same owner name and source epoch, invalidates the monitor.

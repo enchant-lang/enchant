@@ -1,7 +1,7 @@
 (ns datom.repair-test
   (:require [datom :as d] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]
-            [ec.runtime.cluster :as wire]))
+            [datom.replica.exchange :as exchange] [ec.runtime.cluster :as wire]))
 (def p (a/plan "desk" {:hours :counter}))
 (def root (str (ec.sys/tmp-dir) "/verify-repair-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (defn open [suffix] (d/connect-with (disk/open (str root suffix) {:layout :paged-ranges}) r/schema))
@@ -138,3 +138,34 @@
       (d/close! source) (d/close! target)
       (doseq [suffix ["race-src" "race-dst"] ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root suffix ext))))))
+
+;; A queued local connection that never answers must time out without
+;; advancing repair. Its eventual reply cannot satisfy the next pull.
+(doseq [budget [nil 0 -1 15001 "1"]]
+  (assert (refused? :exchange-failed #(exchange/page-client "unused" budget))))
+
+(let [x (open "slow-source") y (open "standby")
+      handler (r/serve x p "x" 1)
+      path (str root ".sock")
+      [status listener] (ec.io.net/listen-unix path :line)
+      pull (fn [client] (r/round! y p (fn [_ _] client) "x" 1 2 4096))]
+  (try
+    (assert (= :ok status))
+    (a/accept! x p (a/prepare (d/db x) p "one" [["x" :hours :add 1]]))
+    ;; The socket is listening, but no process accepts this first poll.
+    (assert (refused? :exchange-failed #(pull (exchange/page-client path 25))))
+    (assert (= 0 (:high (a/head (d/db y) p))))
+    (assert (nil? (d/entity (d/db y) [:sync/source (r/endpoint p "x" 1)])))
+    (exchange/serve-page! handler listener)
+    (a/accept! x p (a/prepare (d/db x) p "two" [["x" :hours :add 2]]))
+    (let [job (Task/async #(exchange/serve-page! handler listener))
+          result (pull (exchange/page-client path))]
+      (assert (= :sent (Task/await job 15000)))
+      (assert (= 2 (:through result)))
+      (assert (= (a/head (d/db x) p) (a/head (d/db y) p))))
+    (finally
+      (ec.io.net/close listener)
+      (ec.io.fs/rm-rf path)
+      (doseq [c [x y]] (d/close! c))
+      (doseq [name ["slow-source" "standby"] suffix ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root name suffix))))))

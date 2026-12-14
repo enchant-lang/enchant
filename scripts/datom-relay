@@ -100,7 +100,7 @@ def exchange(upstream, downstream, query, deadline):
 
 
 def relay(client, args):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + args.exchange_ms / 1000
     server = args.role == "serve"
     ctx, pin = credentials(args)
     if server:
@@ -146,6 +146,8 @@ def main():
     parser.add_argument("--stream", required=True, type=str.encode)
     parser.add_argument("--host", required=True, help="bind address (serve) or TLS server name (pull)")
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--exchange-ms", type=int, default=10000,
+                        help="shorten the per-exchange I/O budget on a dedicated relay (1..10000 ms)")
     for name in ("socket", "cert", "key", "peer"):
         parser.add_argument("--" + name, type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
@@ -153,6 +155,8 @@ def main():
     mode.add_argument("--concurrent", action="store_true", help="exchange concurrent facts for this key only")
     mode.add_argument("--ballots", action="store_true", help="one pinned directory voter and stream")
     args = parser.parse_args()
+    if not 1 <= args.exchange_ms <= 10000:
+        parser.error("exchange budget must be in 1..10000 ms")
     if (args.attributes or args.ballots) and not re.fullmatch(rb"[a-f0-9]{64}", args.stream):
         parser.error("expected an endpoint digest")
     args.protocol = (BALLOTS if args.ballots else ATTRIBUTES if args.attributes
