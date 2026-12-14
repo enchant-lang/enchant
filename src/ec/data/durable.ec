@@ -328,19 +328,22 @@
 (defn- put-payload [k v]
   (cat-bytes [(pack [:u32 (size k)]) k v]))
 
-;; Append the three segments directly. Flattening one sequence per operation
-;; repeatedly copies the accumulated batch on the native runtime.
+;; Let the native byte concatenation walk header/key/value segments.
+;; Bound the number of segment vectors while preserving WAL order.
+(defn- pack-row [[tag k v]]
+  (if (= tag :put)
+    [(ec.data.bytes/pack [:u8 OP-PUT :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size v)]) k v]
+    [(ec.data.bytes/pack [:u8 OP-DEL :u32 (ec.data.bytes/size k) :u32 0]) k]))
+
 (defn- batch-payload [ops]
-  (loop [i 0 parts [(pack [:u32 (count ops)])] chunks []]
-    (if (= i (count ops))
-      (if (empty? chunks) (cat-bytes parts)
-        (cat-bytes (conj chunks (cat-bytes parts))))
-      (let [op (nth ops i) put? (= :put (nth op 0))
-            k (nth op 1) v (if put? (nth op 2) "")
-            next (conj parts (pack [:u8 (if put? OP-PUT OP-DEL) :u32 (size k) :u32 (size v)]) k v)]
-        (if (>= (count next) 384)
-          (recur (inc i) [] (conj chunks (cat-bytes next)))
-          (recur (inc i) next chunks))))))
+  (let [n (count ops) head (ec.data.bytes/pack [:u32 n])]
+    (if (<= n 256)
+      (cat-bytes [head (mapv pack-row ops)])
+      (loop [i 0 chunks [head]]
+        (if (= i n) (cat-bytes chunks)
+          (let [end (min n (+ i 256))
+                rows (mapv pack-row (subvec ops i end))]
+            (recur end (conj chunks (cat-bytes rows)))))))))
 
 (def ^:private batch-window 4096)
 

@@ -154,3 +154,29 @@ and 125.60 ms. Checked 16 and 96 changed from 535.68 and 201.78 ms
 to 470.37 and 216.70 ms. A single reopen took 626 ms in the latter
 run. The workload includes synchronization on the shared filesystem.
 These numbers do not establish a durable speedup or a new Fjall result.
+
+* Bounded WAL assembly
+
+Keep the existing record layout. Construct a flat list of segments per
+operation, each holding a fixed header plus references to the existing
+key and optional value. Use =ec.data.bytes/concat= to gather at most
+256 operations per chunk. Avoid appending to a growing persistent
+vector in a loop. A transient reduce also performed badly here and
+was discarded. The encoding and WAL CRC coverage stay unchanged.
+
+An isolated 2048-operation experiment used 38-byte binary keys,
+49-byte binary values and a deletion every ninth operation. Checked
+equality against the old bytes after every sample. In six samples at
+75% CPU quota, the old loop took a median 10.27 ms and the grouped
+segments 2.93 ms. This measures construction only. CPU quota stalls
+and shared host contention were visible. Do not infer commit latency.
+
+Extended the parity fixture to cover invalid UTF-8, multibyte strings,
+empty values, deletions and both sides of 128 and 256 operations. The
+oracle uses a separate flat field pack and compares the old and new
+engines to it byte for byte.
+
+All seven storage test files passed under a 45% CPU quota and 384 MiB
+limit, with reported peak 35.6 MiB. The process took 177 seconds while
+the host was under severe IO and memory pressure. Deferred repeating
+the full comparison until those measurements are meaningful again.

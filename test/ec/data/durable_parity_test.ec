@@ -98,14 +98,21 @@
 ;; flat, independent reference including zero-length values and deletions.
 (doseq [n [0 1 127 128 129 255 256 257 513]]
   (let [ops (mapv (fn [i]
-                    (let [k (str "key-" i)]
+                    (let [k (case (mod i 4)
+                              0 (ec.data.bytes/pack [:u8 255 :i64 i])
+                              1 (str "鍵-" i)
+                              (str "key-" i))]
                       (if (zero? (mod i 3)) [:delete k nil]
-                        [:put k (if (even? i) "" (str "value-" i))]))) (range n))
+                        [:put k (case (mod i 4)
+                                  0 (ec.data.bytes/pack [:i64 (- i)])
+                                  1 (str "é" i)
+                                  2 ""
+                                  (str "value-" i))]))) (range n))
         ref (ec.data.bytes/concat
               (into [(ec.data.bytes/pack [:u32 n])]
                 (mapv (fn [[tag k v]]
                         (ec.data.bytes/pack [:u8 (if (= :put tag) 1 2)
-                                             :u32 (count k) :u32 (count (or v ""))
+                                             :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size (or v ""))
                                              :bytes k :bytes (or v "")])) ops)))]
     (assert (zero? (ec.data.bytes/compare ref (d/batch-payload ops))))
     (assert (zero? (ec.data.bytes/compare ref (old/batch-payload ops))))))
