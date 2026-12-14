@@ -116,6 +116,13 @@ stores. Put the mirror in an independent failure domain to cover host loss.
    The lower-level `subscription/confirmed-change!` accepts a trusted
    receipt directly. Never let consumers supply receipts or endpoints.
 
+For catch-up use
+`(transfer/confirmed-changes! out plan cursor owner epoch socket limit)`.
+One poll and one synced publisher snapshot return a vector of up to
+`limit` consecutive changes (1–64). At the confirmed tip the vector is
+empty. Save each cursor alongside its effect or apply the whole batch
+and its final cursor in one transaction. Recheck disclosure before release.
+
 Run `ec run examples/datom-live/takeover.ec` for a controlled transfer.
 The host requires **every** confirmation in the old term to use the
 designated mirror. Check the new worker with `subscription/ready!` on

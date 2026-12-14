@@ -114,13 +114,19 @@
         (require! (and (zero? after) (= 1 limit)) :invalid-request)
         [{:stream stream :cursor (sub/mirror-cursor! mirror token plan)} 1]))))
 
-(defn confirmed-change!
-  "Poll a pinned mirror and read at most one private change covered
+(defn confirmed-changes!
+  "Poll a pinned mirror once for 1 to 64 private changes covered
    by its reply. The host chooses the endpoint, owner and epoch. Do
    not expose those arguments to callers or fall back on local reads."
-  [out plan after owner epoch socket-path]
+  [out plan after owner epoch socket-path limit]
+  (require! (and (int? limit) (<= 1 limit 64)) :invalid-request)
   (let [stream (ack-stream plan owner epoch)
         reply (fetch! socket-path stream 0 1)]
     (require! (and (map? reply) (= #{:stream :cursor} (set (keys reply)))
                    (= stream (:stream reply))) :invalid-frame)
-    (sub/confirmed-change! out plan after (:cursor reply))))
+    (sub/confirmed-changes! out plan after (:cursor reply) limit)))
+
+(defn confirmed-change!
+  "Poll a pinned mirror for one private change, or nil at the confirmed tip."
+  [out plan after owner epoch socket-path]
+  (first (confirmed-changes! out plan after owner epoch socket-path 1)))

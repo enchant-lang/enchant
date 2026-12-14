@@ -40,7 +40,8 @@
       (println "Only output 1 is confirmed. Holding back outputs 2 and 3.")
       (send!)
       (send!)
-      (let [more (read! saved) last-row (read! (:cursor more))]
+      ;; One confirmation covers both remaining outputs.
+      (let [[more last-row] (transfer/confirmed-changes! out feed saved "mirror" 1 return-socket 8)]
         (assert (= {"free" 1} (:changes more)))
         (assert (= {"free" -2 "busy" 2} (:changes last-row)))
         [saved (:cursor last-row)]))))
@@ -58,7 +59,6 @@
         (assert (= 3 (:position tail)))
         (assert (= tail (transfer/pull-subscription! mirror token feed socket 8)))
         (reply!)
-        (reply!)
         (println "Mirror synced through output" (:position tail))
         tail)
       (finally (ec.io.net/close listener)))))
@@ -75,6 +75,37 @@
         (:cursor meeting))
       (finally (d/close! mirror)))))
 
+;; Opt in locally with DATOM_MIRROR_BENCH=1. Compare two identical
+;; replay results, alternating the order of the two strategies.
+(defn benchmark! [out mirror saved]
+  (let [socket (path "measure.sock")
+        token (log/handoff! mirror "dashboard" 0 nil "mirror")
+        now (fn [] (ec.lang.time/monotonic-time :microsecond))
+        read! (fn [cursor] (transfer/confirmed-change! out feed cursor "mirror" 1 socket))
+        singles (fn [] (let [row (read! saved)] [row (read! (:cursor row))]))
+        batch (fn [] (transfer/confirmed-changes! out feed saved "mirror" 1 socket 8))
+        row (sub/next-change! out feed saved)
+        expected [row (sub/next-change! out feed (:cursor row))]
+        measure (fn [f] (let [start (now) rows (f) us (- (now) start)]
+                          (assert (= expected rows))
+                          us))
+        [status listener] (ec.io.net/listen-unix socket :line)]
+    (assert (= :ok status))
+    (try
+      (let [trials 16
+            server (Task/async (fn []
+                                 (doseq [_ (range (* 3 (inc trials)))]
+                                   (assert (= :sent (transfer/serve-ack! mirror token feed listener))))
+                                 :done))]
+        (assert (= expected (batch) (singles)))
+        (println "Two polls and one batch, paired microseconds")
+        (doseq [i (range trials)]
+          (println (if (even? i)
+                     [(measure singles) (measure batch)]
+                     (let [b (measure batch)] [(measure singles) b]))))
+        (assert (= :done (Task/await server 15000))))
+      (finally (ec.io.net/close listener)))))
+
 (defn local! []
   (ec.io.fs/mkdir-p root)
   (try
@@ -88,6 +119,8 @@
                   synced (copy! mirror socket)
                   cursors (Task/await server 15000)]
               (assert (= synced (second cursors)))
+              (when (= "1" (ec.sys/env "DATOM_MIRROR_BENCH"))
+                (benchmark! out mirror (first cursors)))
               cursors)
             (finally (ec.io.net/close listener) (d/close! mirror) (d/close! out)))]
       (println "Publisher closed. Reopening only the mirror.")

@@ -161,14 +161,17 @@
       (a/check (= cursor {:position n :prefix prefix}) :diverged)
       prefix)))
 
-(defn- next-at [db sub after end]
-  (let [prefix (if (nil? after) (:id sub) (check-cursor db sub after))
-        n (get after :position 0)]
-    (a/check (<= n end) :mirror-behind)
-    (when (< n end)
-      (let [{:keys [input changes]} (record-at db sub (inc n))]
-        (a/check (and (= prefix (:parent input)) (map? changes)) :diverged)
-        {:cursor {:position (inc n) :prefix (:prefix input)} :changes changes}))))
+(defn- changes-at [db sub after end limit]
+  (let [start (if (nil? after) (:id sub) (check-cursor db sub after))
+        offset (get after :position 0)]
+    (a/check (<= offset end) :mirror-behind)
+    (loop [i offset parent start rows []]
+      (if (or (= i end) (= (count rows) limit))
+        rows
+        (let [{:keys [input changes]} (record-at db sub (inc i))
+              cursor {:position (inc i) :prefix (:prefix input)}]
+          (a/check (and (= parent (:parent input)) (map? changes)) :diverged)
+          (recur (inc i) (:prefix input) (conj rows {:cursor cursor :changes changes})))))))
 
 (defn next-change!
   "Replay a signed net change. Commit its cursor with the consumer's
@@ -177,18 +180,24 @@
   (check-plan sub)
   (let [stream (:stream sub)
         db (log/committed-db! out stream (if (nil? after) 0 (:position after)))]
-    (next-at db sub after (log/position db stream))))
+    (first (changes-at db sub after (log/position db stream) 1))))
 
-(defn confirmed-change!
+(defn confirmed-changes!
   "Private read up to an authenticated mirror acknowledgement. Host
    must supply the acknowledgement from a separate durable replica.
    A cursor binds history, not identity, authorization or leadership."
-  [out sub after ack]
+  [out sub after ack limit]
   (check-plan sub)
+  (a/check (and (int? limit) (<= 1 limit 64)) :invalid-request)
   (a/check (map? ack) :unconfirmed)
   (let [db (log/committed-db! out (:stream sub) (:position ack))]
     (check-cursor db sub ack)
-    (next-at db sub after (:position ack))))
+    (changes-at db sub after (:position ack) limit)))
+
+(defn confirmed-change!
+  "One private change through a trusted mirror cursor, or nil."
+  [out sub after ack]
+  (first (confirmed-changes! out sub after ack 1)))
 
 (defn mirror-cursor!
   "Return the synced tip of a private mirror still held by this importer.

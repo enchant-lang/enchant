@@ -100,6 +100,15 @@
               (let [first-ack (:cursor (first original)) tip (accept page)
                     read! (fn [cursor ack] (sub/confirmed-change! out feed cursor ack))]
                 (assert (= (first original) (read! nil first-ack)))
+                (doseq [limit [0 65 1.5]]
+                  (assert (= :invalid-request (refused #(sub/confirmed-changes! out feed nil tip limit))))
+                  (assert (= :invalid-request
+                             (refused #(transfer/confirmed-changes! out feed nil "copy" 1 "unused" limit)))))
+                (assert (= original (sub/confirmed-changes! out feed nil tip 64)))
+                (assert (= (vec (take 2 original)) (sub/confirmed-changes! out feed nil tip 2)))
+                (assert (= [(first original)] (sub/confirmed-changes! out feed nil first-ack 3)))
+                (assert (= [] (sub/confirmed-changes! out feed first-ack first-ack 3)))
+                (assert (= (vec (rest original)) (sub/confirmed-changes! out feed first-ack tip 8)))
                 (assert (nil? (read! first-ack first-ack)))
                 (assert (= (second original) (read! first-ack tip)))
                 (assert (nil? (read! tip tip)))

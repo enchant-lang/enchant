@@ -31,6 +31,8 @@ ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/query-handoff.ec
 ec run examples/datom-live/subscription.ec
 ec run examples/datom-live/mirror.ec
+# Optional 16 paired reads of the same two changes over local sockets
+DATOM_MIRROR_BENCH=1 ec run examples/datom-live/mirror.ec
 ec run examples/datom-live/takeover.ec
 ec run examples/datom-live/session-chain.ec
 ec run examples/datom-live/session-history.ec
