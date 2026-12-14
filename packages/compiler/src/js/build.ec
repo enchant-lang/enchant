@@ -1,6 +1,6 @@
 ; packages/compiler/src/js/build.ec — namespaces → ES modules, linked at build time.
 ;
-; `(build {:roots ["apps/bl-ed"] :entry "ed.main" :out "out/bl-ed"})` reads the
+; `(build {:roots ["src"] :entry "demo.main" :out "out/demo"})` reads the
 ; entry namespace, follows its `(:require …)` graph through the roots, compiles
 ; every namespace with the BEAM compiler to bl-ANF, emits each as one ES module
 ; (js.emit), and writes them under `:out/ns/` beside the runtime (rt.mjs,

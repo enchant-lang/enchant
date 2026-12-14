@@ -13,8 +13,6 @@
 ; function is :beam because of its callee (`:via`), so a refusal names the one
 ; definition to look at.
 ;
-; Callers: the split gate (research/js-actors/compiler.bl, apps) and bl-ed's
-; per-cell placement (ed: local cells evaluate in the page).
 
 (ns system.place
   (:require [system.analyze :as an]))

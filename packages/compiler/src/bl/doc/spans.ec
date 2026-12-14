@@ -2,7 +2,7 @@
 ;
 ; Portable Beam Lisp: core functions only, no host calls, so the same source
 ; compiles for the BEAM (bl.doc, the loader's twin, the HTML renderer) and for
-; JavaScript (bl-ed, through the sync profile). Every reader of a .bl.org /
+; JavaScript (through the sync profile). Every reader of a .bl.org /
 ; .bl.md file asks this namespace where its spans are; nobody re-derives them.
 ;
 ;   (spans lines fmt opts) → [span …]   in order, contiguous, TOTAL: every row

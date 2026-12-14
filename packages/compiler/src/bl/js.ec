@@ -5,8 +5,7 @@
 ;   bl js test                                             the BEAM <-> JS differential
 ;
 ; The compiler is packages/compiler/src/js (js.build / js.emit). This namespace only turns
-; argv into a build and reports it; it holds no compiler logic, so the verb, the
-; bl-ed build script and the tests all run the SAME build.
+; argv into a build and reports it. The CLI and tests share the same build.
 ;
 ; Roots: every `-p ROOT` (repeatable), else the current directory. runtime/library is
 ; always searched last, so a program can require the portable std namespaces

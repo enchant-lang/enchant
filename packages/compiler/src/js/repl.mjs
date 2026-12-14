@@ -1,6 +1,6 @@
 // packages/compiler/src/js/repl.mjs — Beam Lisp evaluation for a page, as one host fn.
 //
-// A page that embeds an editor (bl-ed) or a notebook gets real Beam Lisp —
+// A page that embeds an editor or a notebook gets real Beam Lisp —
 // the self-hosted reader, compiler and macros (js.eval + boot.mjs) — through
 // `evalWith(src, ns, bindings)`: `bindings` (name → value) are interned into
 // namespace `ns` first, so code can call `(ed/goto 5)` against the live app.
