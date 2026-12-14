@@ -223,6 +223,63 @@
             {:keys [worker pin]} (route dir plan)]
         ((:replace! worker) pin left right)))))
 
+(defn cut-plan
+  "Name a private, bounded result independently of site and key order.
+   Use one immutable scope per input authority and range layout."
+  [ranges requested]
+  (a/check (and (vector? requested) (<= 1 (count requested) 512)
+                (= (count requested) (count (set requested)))) :invalid-groups)
+  (doseq [k requested] (counts/range-start ranges k))
+  (let [ordered (vec (sort requested))]
+    {:ranges ranges :groups ordered
+     :stream (a/digest ["partition-cut.v1" (:scope ranges) (:width ranges) ordered])}))
+
+(defn- cut-result [directory plan state]
+  (when state
+    (a/check (and (= :cut.v1 (:publication state))
+                  (= (:ballot/group directory) (:group state))
+                  (= (:stream plan) (:stream state))
+                  (= (count (:groups plan)) (count (:values state)))) :wrong-subscription)
+    (assoc (select-keys state [:group :stream :revision :basis])
+           :totals (zipmap (:groups plan) (:values state)))))
+
+(defn published-cut!
+  "Read the latest complete private result from a cut-group, or nil
+   before first publication. Independent of range caches and source
+   availability. Reauthorize separately before any disclosure."
+  [directory plan]
+  (a/check (and (:ballot/cut directory)
+                (= plan (cut-plan (:ranges plan) (:groups plan)))) :invalid-plan)
+  (cut-result directory plan (ballot/latest! directory (:stream plan) nil)))
+
+(defn publish-cut!
+  "Stage complete range inputs and publish all selected counts in one
+   decision. Pass the published-cut! observed before sampling the source.
+   On contention or an unknown result reread it and refresh the source.
+   Only published-cut! readers get atomic visibility. Range writes can
+   survive a failed publication and must remain private."
+  [directory plan expected directory-for route parts]
+  (a/check (= expected (published-cut! directory plan)) :route-changed)
+  (let [{:keys [stream groups ranges]} plan
+        {:keys [pins totals]} (replace-partitions! ranges groups directory-for route parts)
+        basis (a/digest (mapv (fn [start]
+                                (let [pin (get pins start)]
+                                  [start (:plan pin) (:position pin) (:receipt pin)]))
+                              (sort (keys pins))))
+        build (fn [prior]
+                (a/check (= expected (cut-result directory plan prior)) :route-changed)
+                (when (not= basis (:basis prior))
+                  (let [proposal {:publication :cut.v1 :stream stream :group (:ballot/group directory)
+                                  :revision (inc (get prior :revision 0)) :basis basis
+                                  :values (mapv #(get totals %) groups)}]
+                    (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode proposal)) 8192)
+                             :output-too-large)
+                    proposal)))
+        [prior chosen] (ballot/advance! directory stream build)
+        result (cut-result directory plan (or chosen prior))]
+    (a/check (= totals (:totals result)) :diverged)
+    result))
+
 (defn- checked-base [directory plan state]
   (let [width (:ballot/window directory)
         required (* width (quot (dec (:revision state)) width))

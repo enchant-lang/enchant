@@ -31,6 +31,12 @@
   (let [base (window-group name members limit)]
     (assoc base :movable true :id (a/digest ["movable.window.v1" (:id base)]))))
 
+(defn cut-group
+  "Retain the latest complete private count result and one proposal."
+  [name members]
+  (let [base (group name members)]
+    (assoc base :window 1 :cut true :id (a/digest ["cut.window.v1" (:id base)]))))
+
 (defn gateway-group
   "Provision a dedicated gateway directory. Each revision carries the
    entire fence. Keep the latest decision and room for one proposal."
@@ -41,6 +47,7 @@
 (defn- check-group [g]
   (let [{:keys [name members window]} g]
     (a/check (= g (cond (:gateway g) (gateway-group name members)
+                        (:cut g) (cut-group name members)
                         (:movable g) (count-group name members window)
                         window (window-group name members window)
                         :else (group name members)))
@@ -73,6 +80,7 @@
   (let [pin (cond-> [(:id group) name]
               (:window group) (conj (:window group))
               (:gateway group) (conj :gateway)
+              (:cut group) (conj :cut)
               (:movable group) (conj :movable))]
     (synced! c
       (fn [db]
@@ -170,6 +178,11 @@
             _ (when (and limit (= op :accept))
                 (case (get pin 3)
                   :movable (a/check (count-value? stream revision limit value) :wrong-subscription)
+                  :cut (a/check (and (= :cut.v1 (:publication value)) (= stream (:stream value))
+                                     (vector? (:values value)) (<= 1 (count (:values value)) 512)
+                                     (every? #(and (int? %) (>= % 0)) (:values value))
+                                     (string? (:basis value)) (re-matches #"[a-f0-9]{64}" (:basis value)))
+                                :wrong-subscription)
                   :gateway
                   (a/check (and (contains? #{:gateway.v1 :gateway.v2 :gateway.v3} (:kind value))
                                 (= stream (:stream value)) (contains? value :owner)
@@ -236,6 +249,7 @@
                   (= (count keys) (count (distinct keys)))) :invalid-membership)
     (cond-> {:ballot/group (:id group) :peers peers}
       (:window group) (assoc :ballot/window (:window group))
+      (:cut group) (assoc :ballot/cut true)
       (:movable group) (assoc :ballot/movable true))))
 
 (defn- round! [directory message]
