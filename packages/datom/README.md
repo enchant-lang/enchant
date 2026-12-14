@@ -180,8 +180,52 @@ or switch stores. Input edits can continue independently. Exact seed
 retries return the original base even after the store has advanced.
 Use `mirror-cursor!` for the current tip. The bound applies per store to
 output positions. Budget disk space separately for overlapping stores,
-indexes, backups, WAL and source history. Routing and deletion remain
-host responsibilities.
+indexes, backups, WAL and source history. The host decides which stores
+are eligible and when it can delete a retired store.
+
+### Recover an interrupted publisher switch
+
+Run `ec run examples/datom-live/generation.ec` to lose the retirement
+reply, reopen the stores and finish the switch. Run
+`ec run examples/datom-live/switch-cost.ec` to time six switches.
+
+Use `datom.dbsp.generation` as `route`. Each directory is a dedicated
+durable Datom connection with `route/schema`. The host supplies a map
+from trusted names to open output connections. Keep the directory and
+the named stores at their original paths. Distinct paths do not establish
+independent failure domains.
+
+1. Before first use call `(route/start! directory plan name out token)`.
+   Save the returned decision in trusted storage outside the directory's
+   rollback domain when you need rollback detection.
+2. For startup and after interruption call
+   `(route/recover! directory plan stores saved-decision)`. Omit the
+   final argument if no previous decision is available. A missing or
+   mismatched saved revision yields `:directory-regressed`. A pending
+   switch requires access to both stores. A completed switch needs
+   only the active store.
+3. To switch, copy the confirmed history to an enrolled candidate and
+   keep spare output capacity. Call
+   `(route/prepare! directory plan decision stores name shadow-token source view floor via)`
+   with the destination worker's inputs, as for `subscription/ready!`.
+   The result is a durable intent. Call `recover!` with that intent.
+   Always use the returned `:active` member's `:name` and `:token`.
+   If a store advanced before fencing, the old route can win.
+   Discard that attempt's candidate and stage a fresh one.
+4. Pin a private read with
+   `(route/read! directory plan stores decision project)`. The callback
+   receives one output connection. Keep it free of side effects and
+   use confirmed reads where promised. Retry `:route-changed` with
+   a fresh decision. Recheck disclosure before releasing the result.
+
+Only this protocol should change the two fences during a switch.
+Inspect `route/status!` for pending work. A lost reply or sync error
+requires recovery. Never assume the previous owner is safe on timeout.
+The directory records one initial entry and two entries per resolved
+proposal. Protect it from rollback and gate its use with the host's
+membership authority. This is a controlled switch on a host with access
+to both stores. It cannot elect a leader across independent directories
+or repair a lost directory by itself.
 
 ### What a confirmation covers
 
