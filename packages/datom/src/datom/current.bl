@@ -64,19 +64,20 @@
 
 (declare reverse-ops)
 
+(defn- by-pair [datoms]
+  (let [pairs (group-by (fn [d] [(get d 0) (get d 1)]) datoms)]
+    [pairs (set (mapv second (keys pairs)))]))
+
 (defn- forward-ops
   "Projection and coverage evidence for the SAME atomic commit as datoms.
    An interrupted/legacy writer invalidates the attribute epoch, not history."
-  [store datoms tx before]
+  [store grouped tx before]
    ;; EAGER on purpose: this runs inside every commit over every datom. A lazy
    ;; `mapcat` here creates one lazy cell per pair, and each cell walks what its
    ;; step captured (`pairs`, `datoms`, `store`) for memo resources — measured
    ;; 0.27 ms per datom, 3 s for a 2 500-datom transaction. `reduce` builds the
    ;; same op vector with no cells.
-   (let [pairs (reduce (fn [m d]
-                         (update m [(get d 0) (get d 1)]
-                           (fn [ds] (conj (or ds []) d)))) {} datoms)
-         attrs (reduce (fn [s [pair _]] (conj s (get pair 1))) #{} pairs)
+   (let [[pairs attrs] grouped
          epochs (reduce (fn [m a] (assoc m a (or (:epoch (marker store a)) tx))) {} attrs)
          headers (reduce (fn [acc a]
                            (into acc (derived/put-ops [:datom.current/attribute a]
@@ -88,13 +89,14 @@
              headers pairs)))
 
 (defn projection-ops [store schema datoms tx before]
-  (into (forward-ops store datoms tx before)
-        (reverse-ops store schema datoms tx before)))
+  (let [grouped (by-pair datoms)]
+    (into (forward-ops store grouped tx before)
+          (reverse-ops store schema grouped tx before))))
 
 (defn transaction-ops
   ([store datoms tx] (transaction-ops store datoms tx false))
   ([store datoms tx fresh?]
-   (forward-ops store datoms tx (pair-reader store fresh?)))
+   (forward-ops store (by-pair datoms) tx (pair-reader store fresh?)))
   ([store schema datoms tx fresh?]
    (projection-ops store schema datoms tx (pair-reader store fresh?))))
 
@@ -171,10 +173,8 @@
  "Reverse values and coverage in the SAME native source commit. Old callers
   without schema remain legacy writers: their attribute marks invalidate this
   facet rather than silently certifying partial maintenance."
- [s sch datoms tx read-before]
- (let [pairs (reduce (fn [out dt] (update out [(index/-e dt) (index/-a dt)]
-                    (fn [ds] (conj (or ds []) dt)))) {} datoms)
-       attrs (reduce (fn [acc [[_ a] _]] (conj acc a)) #{} pairs)
+ [s sch grouped tx read-before]
+ (let [[pairs attrs] grouped
        ;; eager throughout: lazy keep/mapcat here cost one walked cell per pair
        headers (reduce (fn [m a]
           (if (schema/indexed? sch a)
@@ -192,7 +192,7 @@
        (reduce conj acc (row-ops (:phase header) e a before after tx)))
       acc))) head-ops pairs))))
 (defn reverse-transaction-ops [s sch datoms tx fresh?]
-  (reverse-ops s sch datoms tx (pair-reader s fresh?)))
+  (reverse-ops s sch (by-pair datoms) tx (pair-reader s fresh?)))
 
 (defn reverse-excision-ops
  "Erase every named reverse value and dirty entry in the source erasure commit.

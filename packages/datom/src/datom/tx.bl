@@ -774,17 +774,16 @@
                                   (assoc last-at k i)))))))
         datoms (get parsed 0)
         last-at (get parsed 1)]
-    ; Second pass because the survivor of a repeated fact is its LAST
-    ; occurrence, and which position that is is only known once the batch has
-    ; been read. Keeping the FIRST would be one pass and a different order in
-    ; `:tx-datoms` than the general path's.
-    (loop [i 0 out []]
-      (if (>= i n)
-        out
-        (let [d (get datoms i)
-              k (fact-key d)]
-          (recur (+ i 1)
-                 (if (= i (get last-at k)) (conj out d) out)))))))
+    ;; Distinct facts require no second pass. With duplicates, preserve
+    ;; the last occurrence and its report order exactly as net-datoms does.
+    (if (= n (count last-at)) datoms
+      (loop [i 0 out []]
+        (if (>= i n)
+          out
+          (let [d (get datoms i)
+                k (fact-key d)]
+            (recur (+ i 1)
+                   (if (= i (get last-at k)) (conj out d) out))))))))
 
 ;; ── validation ──────────────────────────────────────────────────────
 
