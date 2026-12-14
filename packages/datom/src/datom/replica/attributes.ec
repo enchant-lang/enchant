@@ -1,7 +1,7 @@
 (ns datom.replica.attributes
   "Opt-in private replicated attributes. One schema per scoped history.
    Stable subject strings travel between peers. Datom entity IDs stay local."
-  (:require [datom :as d] [datom.current :as current] [datom.conn :as conn] [datom.store :as store]))
+  (:require [datom :as d] [datom.db :as db] [datom.current :as current] [datom.conn :as conn] [datom.store :as store]))
 
 (def schema
   [{:db/ident :sync/cell :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -46,7 +46,9 @@
     (when r (check (= (:version p) (:sync/version r)) :schema-mismatch))
     {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p))}))
 (defn entry [db p i]
-  (d/entity db [:sync/slot (str (:scope p) "/" i)]))
+  ;; A pinned source can serve many pages. Hydrate without retaining every
+  ;; completed slot in the basis-wide entity cache.
+  (first (db/entities db [[:sync/slot (str (:scope p) "/" i)]])))
 (defn prefix-at
   "Read just the digest of a slot in a validated local history."
   [db p i]
@@ -56,6 +58,20 @@
 (defn- cell-id [p subject attr] (digest [(:version p) subject attr]))
 (defn- row [db p s a] (current/lookup-fields db [:sync/cell (cell-id p s a)] [:sync/state :sync/value]))
 
+(defn- check-floor! [db p high floor]
+  ;; Only hydrate a small batch at once. A dropped lookup must not shift
+  ;; the remaining evidence or turn a missing edit into a successful read.
+  (doseq [ids (partition-all 16 floor)]
+    (check (every? string? ids) :behind)
+    (let [rows (db/entities db (mapv (fn [id] [:sync/id id]) ids))]
+      (check (= (count rows) (count ids)) :behind)
+      (doseq [[id row] (map vector ids rows)]
+        (let [slot (:sync/slot row) offset (inc (count (:scope p)))
+              n (when (and (string? slot) (< offset (count slot))) (parse-long (subs slot offset)))]
+          (check (and (= id (:sync/id row) (get-in row [:sync/edit :id]))
+                      (= (:version p) (get-in row [:sync/edit :version]))
+                      (int? n) (<= 1 n high) (= slot (str (:scope p) "/" n))) :behind))))))
+
 (defn snapshot!
   "The floor is a collection of edit hashes. Pin the immutable result for a complete read."
   ([c p] (snapshot! c p []))
@@ -64,9 +80,7 @@
    (conn/serialized! c
      (fn []
        (let [db (d/db c)]
-         (head db p)
-         (doseq [id floor]
-           (check (and (string? id) (= (:version p) (:version (event db id)))) :behind))
+         (check-floor! db p (:high (head db p)) floor)
          (store/sync! (:store c))
          db)))))
 
@@ -81,14 +95,7 @@
     (check (<= high top) :behind)
     (check (= (:prefix through)
               (prefix-at db p high)) :diverged)
-    (doseq [id floor]
-      (let [row (d/entity db [:sync/id id])
-            slot (:sync/slot row)]
-        (check (and (= (:version p) (get-in row [:sync/edit :version])) (string? slot)) :behind)
-        ;; The unique slot is scope/ordinal. Reconstruct the entire
-        ;; slot so a different scope or a malformed ordinal cannot pass.
-        (let [n (parse-long (subs slot (inc (count (:scope p)))))]
-          (check (and (int? n) (<= 1 n high) (= slot (str (:scope p) "/" n))) :behind))))
+    (check-floor! db p high floor)
     true))
 
 (defn inspect [db p subject attr]
@@ -185,10 +192,29 @@
                      (some? old) (conj [-1 key old])
                      (some? value) (conj [1 key value])))) cells)))
 
+(defn oldest-cursor
+  "Earliest change cursor still readable on an intact local snapshot.
+   A lagging consumer needs its missing changes before it can move here.
+   Never install this cursor without the matching materialized state."
+  [db p]
+  ;; A rebuild can replace a contiguous prefix of deltas with digests.
+  ;; Subsequent local commits append full deltas only.
+  (loop [lo 0 hi (inc (:high (head db p)))]
+    (if (= (inc lo) hi)
+      {:high lo :prefix (prefix-at db p lo)}
+      (let [mid (quot (+ lo hi) 2)
+            slot (str (:scope p) "/" mid)
+            change (:sync/change (current/lookup-fields db [:sync/slot slot] [:sync/change]))]
+        (cond
+          (vector? change) (recur lo mid)
+          (and (ec.lang.types/binary? change) (= 32 (ec.data.bytes/size change))) (recur mid hi)
+          :else (check false :resnapshot-required))))))
+
 (defn changes!
   "Read the durable local change log on one synced basis. Pass nil at
    genesis or the head saved with a materialization. Save :through with
-   the resulting view, never ahead of it. The byte limit covers batches."
+   the resulting view, never ahead of it. The byte limit covers batches.
+   Requests before oldest-cursor fail with :resnapshot-required."
   [c p after limit budget]
   (let [db (snapshot! c p) top (head db p)
         cursor (or after {:high 0 :prefix (:version p)})

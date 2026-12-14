@@ -40,8 +40,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [recovering queued TLS writes](journal/45-causal-recovery.ec.org),
 [carrying read evidence across compaction](journal/46-carry-coverage.ec.org),
 [continuous reads during replacement](journal/47-continuous-reader.ec.org),
-[reading a frequently changed key](journal/48-hot-key.ec.org) and
-[a restartable replica rebuild](journal/49-paged-rebuild.ec.org).
+[reading a frequently changed key](journal/48-hot-key.ec.org),
+[a restartable replica rebuild](journal/49-paged-rebuild.ec.org) and
+[retiring acknowledged changes](journal/50-retire-changes.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
