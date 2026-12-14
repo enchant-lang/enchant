@@ -209,10 +209,7 @@
       (scan-product db view)
       (change (assoc view :groups {}) #{} (bindings db plan [{}])))))
 
-(defn advance
-  "Apply exactly one trusted report from the same connection. A missed
-   transaction requires catch-up against an authorized snapshot."
-  [view report]
+(defn- transition [view report entity-seeds]
   (let [{:keys [db-before db-after tx-datoms tx]} report
         plan (:plan view)]
     (check (and (= (:view view) (db/view-key db-before))
@@ -222,12 +219,36 @@
     (let [next (if (= :count-product (:strategy plan))
                  (advance-product view tx-datoms)
                  (let [patterns (concat (:patterns plan) (:excluded plan))
-                       seeds (set (for [fact tx-datoms pattern patterns
+                       seeds (into entity-seeds (for [fact tx-datoms pattern patterns
                                         :when (= (second fact) (second pattern))
                                         :let [b (engine/unify-pattern {} pattern fact)] :when (some? b)] b))]
                    (assoc (change view (bindings db-before plan seeds) (bindings db-after plan seeds))
-                          :seeds (count seeds))))]
+                          :entity-seeds (count entity-seeds) :seeds (count seeds))))]
       (assoc next :previous (:basis view) :basis tx :view (db/view-key db-after)))))
+
+(defn advance
+  "Apply exactly one trusted report from the same connection. A missed
+   transaction requires catch-up against an authorized snapshot."
+  [view report]
+  (transition view report #{}))
+
+(defn- recovery-inputs [database plan prior t]
+  ;; A changed binding must contain a touched entity in at least one
+  ;; positive or excluded pattern. Bind every role in a self-join. The
+  ;; two snapshots supply all old and new values, even after retraction.
+  (let [s (db/store-of database) sch (db/schema-of database)
+        by-attr (group-by second (concat (:patterns plan) (:excluded plan)))]
+    (reduce (fn [acc a]
+              (let [[seeds missing] acc
+                    through (basis/write-basis-t-for s a nil)
+                    roles (mapv first (get by-attr a))]
+                (if (and through (<= through prior))
+                  acc
+                  (if-let [ids (when (and through (<= through t) (every? parse/variable? roles))
+                                 (recent/entities s sch a prior through))]
+                    [(into seeds (for [role roles e ids] {role e})) missing]
+                    [seeds (conj missing a)]))))
+            [#{} []] (:attrs plan))))
 
 (defn verify!
   "Cross-check against an ordinary query on a small fixture. The reference
@@ -245,16 +266,18 @@
   (let [basis (:basis view) t (d/basis-t db) before (d/as-of db basis)]
     (check (and (<= basis t) (= (:view view) (db/view-key before))) :rebuild-required)
     (cond
-      (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0 :pages 0 :probes 0)
+      (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0
+                         :entity-seeds 0 :pages 0 :probes 0)
       (= :count-product (get-in view [:plan :strategy]))
       (do
         (check (rel/stored-attributes-stamp (get-in view [:plan :attrs])) :rebuild-required)
         (assoc (scan-product db view) :previous basis :basis t :view (db/view-key db)))
       :else
-      (let [history (d/history (d/since db basis))
+      (let [[seeds missing] (recovery-inputs db (:plan view) basis t)
+            history (d/history (d/since db basis))
             changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
-                            (get-in view [:plan :attrs]))]
-        (advance view {:db-before before :db-after db :tx t :tx-datoms changes})))))
+                            missing)]
+        (transition view {:db-before before :db-after db :tx t :tx-datoms changes} seeds)))))
 
 (defn resume-product
   "Resume from a trusted [basis left right] for this exact source

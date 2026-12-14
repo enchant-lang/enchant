@@ -42,3 +42,35 @@
                      (catch e (= :wrong-query (:reason (ex-data e)))))))
       (finally (d/close! c))))
   (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))
+
+;; Two snapshots are enough, even when the same many-valued entity is
+;; touched twice. Mix tracked changes with ordinary :color history.
+(defn tracked []
+  (d/connect-with (disk/open path {:layout :paged-ranges})
+    (mapv #(if (#{:tag :hidden} (:db/ident %)) (assoc % :live/track true) %) schema)))
+(def literal '[:find ?i :where [101 :tag ?k] [?i :tag ?k]])
+(try
+  (let [c (tracked)]
+    (try
+      (d/transact! c [{:db/id 101 :tag [1 2] :color 5 :hidden false}
+                      {:db/id 102 :tag [2 3] :color 6 :hidden false}])
+      (let [db (d/db c) vs (mapv #(l/materialize db %) (conj queries literal))]
+        (l/save! c "roles" (first vs))
+        (d/transact! c [[:db/retract 101 :tag 1] [:db/add 101 :tag 3]
+                        [:db/add 102 :hidden true] [:db/add 101 :color 7]])
+        (d/transact! c [[:db/retract 101 :tag 2] [:db/add 101 :tag 4]])
+        (let [after (d/db c) fresh (mapv #(l/catch-up % after) vs)]
+          (assert (= [3 1 0 1 0] (mapv :entity-seeds fresh)))
+          (doseq [v fresh] (assert (l/verify! v after)))
+          (d/transact! c [[:db/retract 102 :hidden true]])
+          (let [v (l/catch-up (first fresh) (d/db c))]
+            (assert (= 1 (:entity-seeds v)))
+            (assert (l/verify! v (d/db c))))))
+      (finally (d/close! c))))
+  (let [c (tracked)]
+    (try
+      (let [v (l/restore (d/db c) "roles" (first queries))]
+        (assert (= 3 (:entity-seeds v)))
+        (assert (l/verify! v (d/db c))))
+      (finally (d/close! c))))
+  (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

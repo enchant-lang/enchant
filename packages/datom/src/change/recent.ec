@@ -1,16 +1,15 @@
 (ns datom.change.recent
-  "Optional bounded hints for recovering missed changes to indexed longs.
-   Each slot identifies touched entities. Only AVET supplies signed facts."
+  "Optional bounded hints for recovering missed changes to stored attributes.
+   Each slot identifies touched entities. Only the source supplies values."
   (:require [datom.index.derived :as derived] [datom.index :as idx]
-            [datom.schema :as schema] [datom.store :as store]))
+            [datom.store :as store]))
 
 (def ^:private capacity 32)
 
 (defn- slot [a t] [:datom.recent/v1 a (mod t capacity)])
 
 (defn- tracked? [sch a]
-  (and (true? (:live/track (get sch a)))
-       (= :db.type/long (schema/value-type sch a)) (schema/indexed? sch a)))
+  (true? (:live/track (get sch a))))
 
 (defn record-ops [sch pairs marks a tx]
   ;; Allow one metadata pair. A missing link deliberately forces a scan.
@@ -37,6 +36,14 @@
             (when (and (= t tx) (int? prior) (< 0 prior t)
                        (vector? ids) (<= 1 (count ids) remaining) (every? int? ids))
               (recur prior (conj links link) (- remaining (count ids))))))))))
+
+(defn entities
+  "IDs sufficient to seed both snapshots of a stored triple query.
+   nil requires the ordinary history path. Do not infer values or signs."
+  [s sch a basis through]
+  (when (tracked? sch a)
+    (when-let [links (covered-links s a basis through)]
+      (into #{} (mapcat #(get % 2)) links))))
 
 (defn- point-keys [a v links]
   ;; Avoid encoding up to 64 unused keys when an older link has expired.
