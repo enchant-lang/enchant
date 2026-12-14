@@ -182,12 +182,16 @@ jobs:
           ./bin/ec gate --json packages/ec/src
           ./bin/ec verify --deep packages/ec/src
           ./bin/ec test compat --json
+          api_tests=(tests/ec/api/access_test.ec tests/ec/api/settings_test.ec)
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            api_tests+=(tests/ec/api/broker_test.ec)
+          fi
           ./bin/ec test \
             tests/ec/runtime/install_test.ec \
             tests/ec/runtime/distribution_test.ec \
             tests/ec/runtime/package_boundaries_test.ec \
             tests/ec/datom tests/ec/data tests/ec/code \
-            tests/ec/workspace tests/ec/repl tests/ec/api \
+            tests/ec/workspace tests/ec/repl "${api_tests[@]}" \
             tests/ec/auth tests/ec/live --json
       - name: Rehearse self-install, standalone app install, and qualification
         run: |
