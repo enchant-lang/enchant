@@ -324,9 +324,36 @@ now contain private count data. Authorize them accordingly.
    recheck disclosure before returning anything externally.
 
 This path trades extra votes for independence from the old worker.
-The encoded decision limit is 8192 bytes. Voters currently retain
-one decision per output indefinitely. Budget storage accordingly.
-Source replication remains necessary for producing future results.
+The encoded decision limit is 8192 bytes. By default voters retain
+each decision indefinitely. Source replication remains necessary
+for producing future results.
+
+### Bound the voter history for a state consumer
+
+Run `ec run examples/datom-live/publication-window.ec`. For the
+six-output comparison, repeat the cost example with `DATOM_WINDOWED=1`.
+
+When a dashboard can replace all its totals atomically, provision a
+fresh `(b/window-group "desk" ["a" "b" "c"] 64)` instead of a full
+group. The final argument is the number of recent outputs to retain.
+Every member pins that choice at enrollment. Use full history for
+generation directories and consumers that must process every event.
+Never change the window in place.
+
+If `pub/follow!` returns `:resnapshot-required`, enroll a fresh local
+cache with its own token. Call `(pub/seed! directory plan fresh token 128)`.
+Install the returned `:counts` and `:cursor` together. Resume reads at
+that cursor. The final argument limits new appends to this cache.
+Replace the cache again when it fills. Keep the original cache until
+the new one has been verified. An empty voter stream has no snapshot.
+
+Each stream uses at most the window size plus two live metadata keys
+per voter. Protect the whole store including internal metadata. An EAV
+export omits voting state. Never restore or clone a voter identity.
+The WAL and old pages still need [checkpointing and compaction](../../docs/datom-range-layouts.md#operate-the-store).
+Reserve disk space for two generations and any readers pinning older
+ones. This limit covers voter state per stream. Budget the source
+history, views, output caches and stream count separately.
 
 ### What a confirmation covers
 

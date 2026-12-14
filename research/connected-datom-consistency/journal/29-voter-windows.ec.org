@@ -1,0 +1,112 @@
+#+title: How much voting history does a dashboard need?
+#+date: 2026-12-14
+
+* Scope
+
+[[file:28-majority-publication.ec.org][Majority publication]] records each chosen vector of totals and the
+digest of the previous output. A dashboard can adopt the latest
+chosen state, atomically replacing totals and cursor. An event
+consumer that owes an action per row cannot do this safely.
+Generation routing also needs old decisions for external pins.
+Keep full history for both. Provision a new window-group only for
+state publication. The window is hashed into the group identity and
+persisted at each voter. There is no online migration.
+
+* The extra slot
+
+The successor rule requires a chosen predecessor. For a replay
+window W, index revision i at 1 + (i mod (W + 1)). Keep the full
+revision beside its promise and accepted value. A prepare for a new
+revision can displace only a revision at least W + 1 positions older.
+Its W predecessors still fit, including if the proposer crashes.
+Within a slot, the stored revision can only increase. Delayed reads,
+prepares and accepts for a displaced revision receive an explicit
+expired reply. A reader encountering that reply cannot treat it as
+an empty slot or combine a surviving minority value with it.
+
+Even a voter far behind the group can prepare a new revision. Its own
+previous head might occupy the slot needed for that prepare. Preserve
+the last accepted head independently and update it atomically with
+each acceptance at or above the local high revision. Never advance
+the head on a promise. This uses W + 2 live keys per stream plus the
+fixed enrollment and schema records. The authenticated coordinators
+must follow the contiguous successor protocol. This is a storage
+argument under the crash model of [[file:26-directory-votes.ec.org][the original ballot work]].
+
+* Implementation and discarded approach
+
+The first REPL version kept five logical facts for a two-output
+window. Changing a fact leaves historical entries in the temporal
+indexes. Reusing the fact identity alone could not bound storage.
+Bounded groups now use the Datom Store port's atomic put-all for
+the tagged slot and head in its internal zero-byte metadata namespace.
+The writer turn and sync-before-reply boundary remain. Full groups
+retain their existing representation. The enrollment fact and its
+metadata marker must agree. An EAV-only copy fails closed. The marker
+cannot detect arbitrary rollback or partial restoration. Never restore
+an older voter under its former identity.
+
+The latest chosen count page includes the canonical totals, source
+cut, parent and digest. publication/seed! converts it to the existing
+subscription snapshot format. The destination verifies it and sets
+a separate local append limit. The returned replacement includes the
+cursor from which signed changes resume. Readers outside the replay
+window get :resnapshot-required even if an older slot happens to
+survive. A later edit can still arrive during installation. Use follow!
+again and repeat on a fresh store if the window has moved too far.
+
+* Experiments
+
+#+begin_src sh
+ec test test/ec/datom/publication_window_test.ec test/ec/data/paged_ranges_test.ec
+ec run examples/datom-live/publication-window.ec
+ec run examples/datom-live/publication-cost.ec
+DATOM_WINDOWED=1 ec run examples/datom-live/publication-cost.ec
+DATOM_WINDOWED=1 ec run examples/datom-live/publication.ec
+#+end_src
+
+Six focused files passed in 26.07 s reported, peak RSS 63,664 KiB.
+After adding compaction before voter reopen, the window and paged
+range tests passed in 9.45 s. The window test replays delayed requests
+after two wraps. It checks the stale head between prepare and accept,
+three reader majorities, a changed enrollment limit and an incomplete
+store copy. Recovery installs revision seven and publishes eight.
+This is finite schedule coverage.
+
+Half a CPU, 220 MiB cap and tmpfs for serial local examples.
+With only checkpoints the two-output voter reported 9,928, 19,772,
+29,616 and 39,460 bytes after outputs 3, 6, 9 and 12. The second run
+compacted the first voter after each checkpoint. The table uses
+the store's reported byte counts. The WAL column precedes checkpoint.
+
+| Output | Total voter keys | WAL bytes | Checkpoint bytes | Compacted bytes |
+|--------+------------------+-----------+------------------+-----------------|
+| 3      | 53               | 12761     | 9928             | 9928            |
+| 6      | 53               | 4428      | 19772            | 9928            |
+| 9      | 53               | 4428      | 19772            | 9928            |
+| 12     | 53               | 4428      | 19772            | 9928            |
+
+The dashboard then replaced totals at twelve and applied only change
+thirteen. Elapsed time 2.71 s and peak RSS 52,556 KiB. Real payload
+sizes and compaction frequency matter. Keep room for old and new packs,
+the WAL and pinned readers as described in [[file:../../../docs/datom-range-layouts.md][the operator guide]].
+
+The cost example alternated local and majority appends for each cut.
+Six outputs, microseconds. Full history ran first. Both replacement
+workers recovered all six through a different voter pair.
+
+| Voter history | Local median | Majority median | Six-row replay |
+|---------------+--------------+-----------------+----------------|
+| Full          | 30644.5      | 108512          | 249338         |
+| Six           | 34522        | 58824.5         | 182043         |
+
+A loopback run with a one-row window killed the first process after
+acceptance and deleted its temporary stores. The replacement read
+through the witness over pinned TLS and published the second output.
+The relay logged two refused exchanges (FileNotFoundError and SSLError)
+after removal. The expected signed rows and idempotent retry passed.
+Elapsed 3.04 s with the whole tree capped at half a CPU and 332 MiB.
+
+None of these numbers measure persistent media, independent physical
+hosts or Fjall. The ongoing remote gate uses the preceding revision
+of the voting protocol. It cannot qualify this new storage mode.
