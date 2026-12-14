@@ -57,7 +57,35 @@
       (let [a (trial first?) b (trial (not first?))]
         (println "Four snapshots in us, separate then shared" (if first? [b a] [a b]))))))
 
-(defn run! [left right east west east-box west-box]
+(defn east-ledger []
+  (access/open-ledger (disk/open (str root "east-ledger") {:layout :paged-ranges})))
+
+(defn calendar-status [ledger]
+  (let [plan (access/prepare (desk/bind-host ledger) desk/calendar)]
+    (:status (access/current (d/db ledger) plan))))
+
+;; This stream is dedicated to this dispatcher's reviewed People and
+;; Calendar query. Only a trusted host maps a grant to a stream.
+(defn retire-from-east! [left ledgers]
+  (let [[east west] ledgers]
+    (let [decision (desk/decide! east (desk/bind-host east) desk/calendar :revoke)]
+      (a/check (= :revoked (:status decision)) :revocation-not-recorded))
+    ;; Recording a local revocation cannot acknowledge global closure.
+    (let [alone (assoc left :peers [(first (:peers left))])]
+      (assert (= :no-quorum (try (gate/withdraw! alone "feed" p "dispatch")
+                                 (catch e (:kind (ex-data e)))))))
+    (d/close! east)
+    (let [reopened (east-ledger)]
+      (try
+        (a/check (= :revoked (calendar-status reopened)) :revocation-not-recorded)
+        (let [closed (gate/withdraw! left "feed" p "dispatch")]
+          (assert (nil? (:owner closed)))
+          (assert (= closed (gate/withdraw! left "feed" p "dispatch"))))
+        (finally (d/close! reopened))))
+    (assert (= :allowed (calendar-status west)))
+    (println "East recovered its revocation. West still has a local approval.")))
+
+(defn run! [left right east west east-box west-box ledgers]
   (let [all (mapv (fn [_] (reader)) (range 4))
         fast (subvec all 0 3) slow [(last all)]
         computes (atom 0)
@@ -84,7 +112,9 @@
         (check! fast 3 [[2 0] [1 3]])
         (let [current (gate/current! right "feed" p "dispatch")]
           (assert (= (:tenure owner) (:tenure current)))
-          (gate/withdraw! right "feed" p "dispatch" current))
+          (retire-from-east! left ledgers)
+          (assert (= (assoc current :owner nil :revision (inc (:revision current)))
+                     (gate/current! right "feed" p "dispatch"))))
         (check! slow 3 [])
         (offer! next-box fast)
         (check! fast 4 [])
@@ -101,15 +131,15 @@
       tasks (mapv #(open % repair/schema) offices)
       facts (mapv #(open (str % "-facts") a/schema) offices)
       views (mapv #(open (str % "-view") g/schema) offices)
-      ledgers [(access/open-ledger) (access/open-ledger)]
+      ledgers [(east-ledger) (access/open-ledger)]
       box (fn [dir i] (partial dashboard dir (nth offices i) (nth tasks i)
                               (nth facts i) (nth views i) (nth ledgers i)))]
   (try
     (doseq [i (range 3)] (vote/enroll! (nth voters i) group (nth names i)))
     (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call desk/reply]
-      (run! left right (first tasks) (second tasks) (box left 0) (box right 1)))
+      (run! left right (first tasks) (second tasks) (box left 0) (box right 1) ledgers))
     (finally
       (doseq [c (concat voters tasks facts views ledgers)] (d/close! c))
-      (doseq [name (concat names offices ["east-facts" "west-facts" "east-view" "west-view"])
+      (doseq [name (concat names offices ["east-facts" "west-facts" "east-view" "west-view" "east-ledger"])
               suffix ["" ".blobs"]]
         (ec.io.files/rm-rf (str root name suffix))))))

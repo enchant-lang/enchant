@@ -368,6 +368,29 @@ Existing =assign!= streams use up to 32 explicit edit IDs. Upgrade all gateway p
 
 For direct subscriptions, start a fresh authenticated browser stream with a full snapshot after the move. Discard frames on the retired stream. A =count-reader= keeps its own sequence across the change. For global withdrawal, commit =withdraw!= first, recover any uncertain decision with =current!=, then retire provider grants and browser streams. A closed directory stream cannot reopen. The demo uses synthetic grants, a fixed task population and trusted processes.
 
+** Retire a dedicated stream after a handoff
+
+Keep the stream bound to one principal, one reviewed policy and the grants
+required by the query. The trusted host supplies this binding. A provider
+response must never select the stream to retire.
+
+#+begin_src enchant
+(integrations.sync.ownership/withdraw! directory stream policy scope)
+#+end_src
+
+This permanently closes the stream even if ownership has moved. A repeat
+returns the existing majority decision. An absent stream, a lost majority or
+a concurrent assignment can fail the operation. Keep the withdrawal pending
+and retry from the trusted host. When an operator intends to close only a
+specific assignment, pass that observed state as the fifth argument.
+
+The [[file:../../examples/datom-live/readers.ec][four-reader example]] records a local Calendar revocation on East,
+reopens its ledger and retries closure through a majority. West keeps
+its local approval yet clears a previously computed answer. Voters never
+receive the Calendar grant. While East lacks a majority, West may still
+serve if its own checks pass. A local denial cannot promise global
+withdrawal. Do not reuse the stream after a new grant.
+
 ** Promote a standby after lost contact
 :PROPERTIES:
 :CUSTOM_ID: promote-a-standby-after-lost-contact
