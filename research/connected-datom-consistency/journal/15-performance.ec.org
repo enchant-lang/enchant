@@ -180,3 +180,116 @@ All seven storage test files passed under a 45% CPU quota and 384 MiB
 limit, with reported peak 35.6 MiB. The process took 177 seconds while
 the host was under severe IO and memory pressure. Deferred repeating
 the full comparison until those measurements are meaningful again.
+
+* Remote checks on a03e044de and 2d1ce05a9
+
+The remote Nix builder became reachable via its daemon. Ran
+=nix build -j0 -L --no-link --print-out-paths .#datom-live .#datom-runtime .#datom-relay=.
+Outputs were 9i01pps42cm9xkrv4970gm0bahy9wn1n-datom-live,
+f9shly3vj4nbbq61qkgg6m9qzsb2c6gv-datom-runtime and
+mbylc5agdhc68dzvjf2p97a5cnqw591i-datom-relay. These predate
+the grouped query and extended VM scenario.
+
+The 80 headless and 11 runtime test files passed. The replay harness
+covered 180 orders and 1260 restart cases. Both attribute TLS scenarios
+passed. The short rolling register test confirmed 24 two-copy writes
+and 24 reads through six lost replies, plus 191 verified reads during
+recovery (maximum 1.74 ms rounded up). The maximum gap including a
+restart was 472 ms rounded up. Upgrade and rollback were disabled.
+
+The paged-range workload loaded 32768 synthetic 32 KiB values with a
+16 MiB WAL budget and a final checkpoint in 16.420 seconds. Individual
+batches used sync=false. A single subsequent synced update was followed
+by a 40 ms checkpoint writing 8869 bytes. Reopen took 1 ms, sampled
+lookups 67 ms and verifying every row took 7.671 seconds. This is a
+storage test, separate from the synced Datom and Fjall workload.
+
+The subsequent VM build with the grouped query passed the publisher
+power controls (7zjvlq2cipxiwfab0v20kslf0h1317hj-datom-publisher-power).
+The controller recorded SIGKILL of QEMU and same-disk reboot under
+writeback for spend, refresh, replica and handoff. The full disk fixture
+(1f5bx86x4qnnipqmqmmnqgk35rcwgv65-datom-full-disk) reopened both range
+layouts after ENOSPC during compaction and vacuum. The first extended
+peer run refused the initial attribute pull during TLS verification.
+The preceding scenario had replaced the certificates. The new relay
+still pointed at the original pin. Changed its peer file to allowed.pem,
+the same rotated pin used by the existing concurrent relay.
+
+* Independent recovery at 0753e738c
+
+The corrected KVM test passed. Two machines with independent disks and
+TLS identities each lost power in turn. The attribute writers repaired
+in both directions after isolation. That subtest took 66.17 seconds
+in a 147.27 second VM script. Output was
+=0d0z97b61nqxy7rqz345hnkvdrdg3fzh-vm-test-run-datom-peers=.
+The machines share a physical builder. This tests lost guests and
+partitions. It leaves physical host loss and cross-region timing open.
+Runtime passed 11/11 files and headless passed 81/81.
+
+* Key and value construction at d60869206
+
+Reran the matched workload above with runtime
+=1sshy1z8fz31ybrc0pxvbmrpid20mad2=, worktree sources at 0753e738c
+and d60869206, and the same packaged Fjall SDK. Times below are
+medians in milliseconds over three trials, on a shared host. The
+reopen and read columns are for d60869206. No data was reused.
+
+| Mode    | Batch | Before | After | Fjall | Reopen | 16 reads |
+|---------+-------+--------+-------+-------+--------+----------|
+| Fresh   |    16 | 160.54 | 106.83| 85.94 |  36.09 |     5.99 |
+| Fresh   |    96 |  82.54 |  51.43| 37.88 |  23.67 |     4.81 |
+| Checked |    16 | 205.49 | 169.35|467.69 |  30.55 |     5.87 |
+| Checked |    96 | 128.46 |  96.27|306.33 |  29.22 |     4.79 |
+
+Peak process RSS was 51588 KiB for Enchant and 542712 KiB for the
+SDK including runtime startup. At batch 96 the checked path took
+31% of the SDK time. The fresh path still needs to shed 13.55 ms to
+tie. The checked SDK batch 16 samples ranged from 414 to 1143 ms.
+The medians are useful for choosing the next experiment, insufficient
+to bound tail latency or establish sustained ingest rates.
+
+Skipped record class lookup on scalar facts, avoided lazy map traversal
+when encoding projection rows, and assembled tagged scalar keys and
+ordered index components as vectors. For 1024 pre-encoded tuples
+cycling through all four index orders, five paired runs verified all
+bytes equal. Median assembly fell from 10.56 to 2.85 ms. This excludes
+field encoding and I/O. Nested typed maps, staged file descriptors,
+signed offsets and fallback lanes have regression checks.
+
+** A test uncovered two independent file bugs
+
+The file suite lacked a test import. Running its assertions exposed
+a legacy positional read failing on a three-chunk disk blob. Use
+=ec.io.fd/pread= with at most 65536 bytes and close in finally on each
+step. Leave generation-owned readers on their existing custody path.
+Next, closure failed even with =ets/info= returning =:undefined=.
+The compatibility maps/get lookup returned nil for the table in this
+runner. Read the handle with =get= and retain the exact closure check.
+The suite now explicitly rejects a live handle before testing deletion
+and repeated close. Added the file suite to the headless gate. All
+13 focused files passed in 9.67 s, including all 21 file tests with
+their existing conditional Fjall cases.
+
+* Extended rolling benchmark at 0753e738c
+
+The remote builder returned =a8fw4yy45p3s5p3rh8z385441kj85xsy-datom-rolling=
+and =6c4263kn1zr24ql9sbib93yw3v2g1yff-datom-runtime=. These runs precede
+the file and encoding changes. Three separate processes each kept a
+private disk store. A reply was lost after sync in each of 100 turns.
+The other two stores acknowledged 1000 writes and served 9000 reads.
+Every reinstated process refused a read above its prefix and recovered
+the same version after replay. The combined foreground p99 was 426.35 ms,
+maximum 1117.96 ms. Between foreground completions, including the wait for
+a peer to restart and catch up, the maximum gap was 8580.40 ms.
+
+A separate loop served 30203 verified reads from a healthy peer during
+recovery, maximum 19.65 ms. That loop sampled reads every 10 ms plus
+request time. It gives no bound between samples, and the main driver
+waited for replay before writing again. The test used one software
+version. Cross-version upgrades and rollback remain separate checks.
+
+The same build ran the grouped and query handoff tour, recovered at
+77 crash points and reported and recovered 32 injected I/O failures.
+With the earlier 1 GiB settings the load took 15.502 seconds, the
+single update and checkpoint took 53 ms with 8869 checkpoint bytes,
+sampled reads took 77 ms and all 32768 rows verified in 7.809 seconds.
