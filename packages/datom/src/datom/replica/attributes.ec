@@ -47,6 +47,11 @@
     {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p))}))
 (defn entry [db p i]
   (d/entity db [:sync/slot (str (:scope p) "/" i)]))
+(defn prefix-at
+  "Read just the digest of a slot in a validated local history."
+  [db p i]
+  (if (zero? i) (:version p)
+    (:sync/prefix (current/lookup-fields db [:sync/slot (str (:scope p) "/" i)] [:sync/prefix]))))
 (defn event [db id] (:sync/edit (d/entity db [:sync/id id])))
 (defn- cell-id [p subject attr] (digest [(:version p) subject attr]))
 (defn- row [db p s a] (current/lookup-fields db [:sync/cell (cell-id p s a)] [:sync/state :sync/value]))
@@ -75,7 +80,7 @@
                 (vector? floor) (every? string? floor)) :bad-floor)
     (check (<= high top) :behind)
     (check (= (:prefix through)
-              (if (zero? high) (:version p) (:sync/prefix (entry db p high)))) :diverged)
+              (prefix-at db p high)) :diverged)
     (doseq [id floor]
       (let [row (d/entity db [:sync/id id])
             slot (:sync/slot row)]
@@ -191,8 +196,7 @@
     (check (and (or (nil? after) (map? after)) (string? (:prefix cursor))
                 (int? limit) (<= 1 limit 64) (int? budget) (<= 1 budget 1048576)
                 (int? start) (<= 0 start (:high top))) :invalid-page)
-    (check (= (:prefix cursor) (if (zero? start) (:version p)
-                                 (:sync/prefix (entry db p start)))) :diverged)
+    (check (= (:prefix cursor) (prefix-at db p start)) :diverged)
     (loop [through cursor batches [] bytes 0]
       (let [i (inc (:high through))
             done {:after cursor :through through :head top :batches batches :bytes bytes}]

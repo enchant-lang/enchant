@@ -22,6 +22,33 @@
         i (get row :sync/through 0)]
     [[i (get row :sync/chain (:version p))] (get row :sync/observed-high i)]))
 
+(defn- assertion-tx [db e attr value]
+  (some (fn [row] (when (d/datom-added? row) (d/datom-tx row)))
+        (d/datoms (d/history db) :eavt e attr value)))
+
+(defn check-receipt!
+  "Verify that this receiver had accepted a specific source cut by
+   local slot n. Requires a synced snapshot and an intact local log."
+  [db p name epoch cut n]
+  (let [key (endpoint p name epoch)
+        row (current/lookup-fields db [:sync/source key] [:sync/through])
+        e (:db/id row)]
+    (a/check (and e (int? (:high cut)) (<= 1 (:high cut) (:sync/through row))
+                  (string? (:prefix cut))) :unverified-cut)
+    ;; The same transaction must assert both the ordinal and chain.
+    ;; The current cursor can already have moved on.
+    (let [tx (assertion-tx db e :sync/through (:high cut))
+          top (:high (a/head db p))]
+      (a/check (and tx (= tx (assertion-tx db e :sync/chain (:prefix cut)))) :unverified-cut)
+      (a/check (and (int? n) (<= 0 n top)) :invalid-position)
+      ;; Slot n+1 is the first event omitted by the worker. A receipt
+      ;; at or after that transaction may depend on an omitted event.
+      (when (< n top)
+        (let [slot (str (:scope p) "/" (inc n))
+              next (first (d/datoms db :avet :sync/slot slot))]
+          (a/check (and next (< tx (d/datom-tx next))) :behind)))
+      true)))
+
 (defn- check-position! [db p key start high]
   (let [[current minimum] (position db p key)]
     (a/check (= start current) :cursor-changed)
