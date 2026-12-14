@@ -184,6 +184,8 @@ fixtures. See the [experiment journal](../../research/connected-datom-consistenc
 ## Measure your own machine
 
 ```sh
+# Compare individual and batched index edits in memory and verify all keys.
+ec run examples/datom-live/tree-cost.ec
 ec run examples/datom-live/throughput.ec
 # Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
@@ -207,7 +209,8 @@ reopens the store and checks every field in a query outside the timers. The fres
 new facts. Use the checked path for ordinary edits. Placement times the
 same signed changes on CPU and, where available, Vulkan. It prints
 microseconds and checks every answer against a separate calculation.
-See [indexed writes at two sizes](../../research/connected-datom-consistency/journal/35-indexed-writes.ec.org),
+See [dense batch measurements](../../research/connected-datom-consistency/journal/36-dense-batches.ec.org),
+[indexed writes at two sizes](../../research/connected-datom-consistency/journal/35-indexed-writes.ec.org),
 the [384-row comparison](../../research/connected-datom-consistency/journal/34-wal-replay.ec.org)
 and the [measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
 for the workload, resource limits and comparison with the legacy SDK.
