@@ -1,0 +1,64 @@
+#+title: Reading a frequently updated entity without decoding its history
+#+date: 2026-12-14
+
+* How to know which fields exist
+
+[[file:52-mixed.ec.org][The mixed workload]] revealed that a full entity read after every
+commit folded every past assertion. The one-view cache correctly misses
+after the write. The writer already maintains current values for covered
+pairs. A lookup for a named pair is cheap, yet a list of covered pairs
+could omit fields on a legacy store.
+
+Use the physical EAVT index for discovery. Its keys group every version
+of an attribute together. Read one datom at the start of the entity,
+check the projected pair at the requested basis, then seek beyond the
+entire attribute prefix. Even a retracted field has a physical group.
+A covered empty vector omits that field. An exhausted index with no live
+fields proves a miss. A missing projection cannot prove absence.
+
+[[file:../../../packages/datom/src/datom/current-read.ec][The shared reader]] checks the attribute mark, epoch and two bases.
+It discards partial results on any gap, a pair newer than the attribute
+marker or a marker newer than the snapshot. Seek only on current views
+without since or valid-time filters. Preserve ordered many-valued results
+by falling back to the snapshot fold. Track the whole entity as before.
+Derived storage now reads the database record's store and blob fields
+directly to avoid a dependency cycle. No new record or write is required.
+
+A capped count of 16 keys and a maximum of eight attributes limit work
+spent speculating. Both thresholds are heuristics. Small reads still pay
+a key count on eligible stores. Wide or mixed-cardinality reads may pay
+both probes and a full scan. A transducer over history would still have to
+visit every old row. The improvement here comes from skipping whole groups.
+
+* Evidence
+
+#+begin_src sh
+DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
+#+end_src
+
+Local native 4p2a89ks, half a CPU, 220 MiB cap, tmpfs. Same checks and
+sync calls as the disk experiment. Times below are microseconds for the
+entity workload, with the 4-commit warmup excluded.
+
+| Version | Loop | Read pair median | Read pair p99 | Write median |
+|---------+------+------------------+---------------+--------------|
+| bd02433e4 single run | 2137934 | 10101 | 27624 | 7876 |
+| Final 1 | 972183 | 1002 | 6326 | 6879 |
+| Final 2 | 1050325 | 1068 | 6583 | 7616 |
+| Final 3 | 938354 | 988 | 6321 | 6691 |
+
+An initial attempt compared the count result map to 16. It never took
+the new path and measured 10263 µs. The live probe showed the capped
+flag. Using it brought a single run to 1006 µs. A development series
+ranged from 1024 to 1920 µs under changing host load. The final series
+used 50460 KiB peak RSS. These small runs isolate CPU and memory costs.
+They provide no new disk comparison with Fjall or tail guarantee.
+
+[[file:../../../test/ec/datom/current_entity_test.ec][Regression coverage]] requires four one-row probes for three attributes,
+rejects a full EAVT scan for that read, and compares with batch hydration.
+It exercises a missing pair, a commit after the marker read, a fully
+retracted entity, false, tracked lookup refs, time filters and ordered
+many-valued fallback. An initial race test hit the local cache, detected
+by its unused write hook. A cold lookup ref now forces the interleaving.
+Fourteen focused files passed in 31.03 s wall time at 110720 KiB peak RSS.
+Lint found no issues across five files.

@@ -40,7 +40,7 @@
 
 (ns datom.db
   (:require [datom.index] [datom.schema] [datom.store] [datom.attr-marks :as marks]
-            [data.bounded-cache :as cache]))
+            [datom.current-read :as cr] [data.bounded-cache :as cache]))
 
 ; `blobs` is the bytes port (datom.blob) a `:db.type/file` datom resolves
 ; through. It rides on the VALUE so `file-bytes` needs no registry lookup and
@@ -504,10 +504,12 @@
             (track-components! db :eavt [e]))
           (when-not missing? hit))
         (let [eid (resolve-eid db e)
-              ds (if (nil? eid) [] (datoms db :eavt eid))
-              res (if (empty? ds)
-                    nil
-                    (let [many-set (many-attrs-for (schema-of db))]
+              projected (when (some? eid) (cr/projected-entity db eid))
+              ds (when (and (some? eid) (nil? projected)) (datoms db :eavt eid))
+              res (cond
+                    projected (do (track-components! db :eavt [eid]) (:entity projected))
+                    (empty? ds) nil
+                    :else (let [many-set (many-attrs-for (schema-of db))]
                       (reduce (fn [acc d]
                                 (let [a (get d 1)
                                       v (get d 2)]
