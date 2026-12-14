@@ -79,21 +79,24 @@
   ;; its latest visible assertion across physical page boundaries.
   (let [lo (idx/key-prefix :avet attr value) hi (idx/prefix-end lo)
         t (db/basis-t database) s (db/store-of database)
-        step (fn [[total last-fact] fact]
-               (cond
-                 (not= (idx/-e last-fact) (idx/-e fact))
-                 [(if (idx/-op last-fact) (inc total) total) fact]
-                 (or (> (idx/-tx fact) (idx/-tx last-fact))
-                     (and (= (idx/-tx fact) (idx/-tx last-fact)) (not (idx/-op fact))))
-                 [total fact]
-                 :else [total last-fact]))
-        visible (filter #(<= (idx/-tx %) t))]
+        ;; Same hot-loop field access as db/filter-datoms. The layout
+        ;; is [entity attribute value transaction asserted?].
+        step (fn [acc fact]
+               (let [[total prior] acc]
+                 (cond
+                   (> (get fact 3) t) acc
+                   (not= (get prior 0) (get fact 0))
+                   [(if (get prior 4) (inc total) total) fact]
+                   (or (> (get fact 3) (get prior 3))
+                       (and (= (get fact 3) (get prior 3)) (not (get fact 4))))
+                   [total fact]
+                   :else acc)))]
     (loop [after nil acc [0 nil] seen 0 pages 0]
       (let [page (store/ordered-page s lo after hi 128 :asc 131072)
             facts (:datoms page) cursor (:last page)]
         (check (and (not (:refused page)) (vector? facts)
                     (or (:end? page) (and (seq facts) cursor (not= after cursor)))) :incomplete-page)
-        (let [[n tail :as next] (transduce visible (completing step) acc facts)
+        (let [[n tail :as next] (reduce step acc facts)
               visited (+ seen (count facts))]
           (if (:end? page)
             [(if (idx/-op tail) (inc n) n) visited (inc pages)]
