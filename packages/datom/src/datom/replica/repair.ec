@@ -86,6 +86,56 @@
         (a/check (and (<= i high) (= hash prefix)) :diverged)
         (page db p key i hash high limit budget)))))
 
+(defn- fetch-page [p fetch key start minimum limit budget]
+  (a/check (and (fn? fetch) (int? limit) (<= 1 limit 64)
+                (int? budget) (<= 512 budget 1048576)) :unavailable)
+  (let [[i hash] start
+        frame (fetch [key i hash limit budget])]
+    (a/check (and (string? frame) (<= (size frame) budget)) :oversize)
+    (let [page (wire/decode-wire frame)
+          _ (a/check (and (vector? page) (= 6 (count page))) :bad-page)
+          [remote after from high edits through] page]
+      (a/check (and (int? high) (<= minimum high)) :source-regressed)
+      (a/check (and (= key remote) (= start [after from]) (vector? edits)
+                    (<= i high 100000000)
+                    (<= (count edits) limit) (<= (+ i (count edits)) high)
+                    (or (= high i) (seq edits))) :bad-page)
+      (let [prefixes (reduce (fn [xs e] (conj xs (a/digest [(peek xs) (:id e)]))) [hash] edits)]
+        (a/check (= through (peek prefixes)) :bad-page)
+        (doseq [e edits] (a/validate! p e))
+        {:prefixes prefixes :high high :edits edits :bytes (size frame)}))))
+
+(defn- finish! [target p key end high resolve name epoch fetch]
+  (a/check (= fetch (resolve name epoch)) :revoked)
+  ;; Even an empty response can race another worker.
+  (conn/serialized! target
+    (fn [] (check-position! (d/db target) p key end high))))
+
+(defn align!
+  "For a trusted replacement with a shared ordered prefix, check local
+   slot n against a one-edit source page and persist its source cursor.
+   No new edits are applied. For independent orders use round! instead."
+  [target p resolve name epoch n budget]
+  (let [key (endpoint p name epoch)
+        db (a/snapshot! target p)
+        [start minimum] (position db p key)
+        [i hash] start]
+    (a/check (and (int? n) (< i n) (<= n (:high (a/head db p)))) :invalid-prefix)
+    ;; A previous cursor pins this source's order even if our own log
+    ;; contains the same events in a different order.
+    (a/check-cut! db p {:high i :prefix hash} [])
+    (let [last-row (a/entry db p n)
+          previous (if (= n 1) (:version p) (:sync/prefix (a/entry db p (dec n))))
+          fetch (resolve name epoch)
+          {:keys [high edits bytes prefixes]} (fetch-page p fetch key [(dec n) previous] minimum 1 budget)
+          chain (peek prefixes)]
+      (a/check (and (= 1 (count edits)) (= chain (:sync/prefix last-row))
+                    (= (first edits) (:sync/edit last-row))) :diverged)
+      (a/check (= fetch (resolve name epoch)) :revoked)
+      (receive! target p key high start [n chain] nil)
+      (finish! target p key [n chain] high resolve name epoch fetch)
+      {:through n :pending (- high n) :bytes bytes :skipped (- n i)})))
+
 (defn round!
   "Fetch at most one bounded page. Each new edit commits with its
    cursor. Consecutive exact receipts may share a cursor commit.
@@ -94,45 +144,28 @@
   (let [key (endpoint p name epoch)
         db (a/snapshot! target p)
         [start minimum] (position db p key)
-        [i hash] start
-        fetch (resolve name epoch)]
-    (a/check (and (fn? fetch) (int? limit) (<= 1 limit 64)
-                  (int? budget) (<= 512 budget 1048576)) :unavailable)
-    (let [frame (fetch [key i hash limit budget])]
-      (a/check (and (string? frame) (<= (size frame) budget)) :oversize)
-      (let [page (wire/decode-wire frame)
-            _ (a/check (and (vector? page) (= 6 (count page))) :bad-page)
-            [remote after from high edits through] page]
-        (a/check (and (int? high) (<= minimum high)) :source-regressed)
-        (a/check (and (= key remote) (= start [after from]) (vector? edits)
-                      (int? high) (<= i high 100000000)
-                      (<= (count edits) limit) (<= (+ i (count edits)) high)
-                      (or (= high i) (seq edits))) :bad-page)
-        (let [prefixes (reduce (fn [xs e] (conj xs (a/digest [(peek xs) (:id e)]))) [hash] edits)
-              _ (a/check (= through (peek prefixes)) :bad-page)
-              _ (doseq [e edits] (a/validate! p e))
-              ;; If the two prefixes agree at the local tip, ordinary
-              ;; admission already handles the expected all-new tail.
-              scan? (when (> (count edits) 1)
-                      (let [tip (a/head db p)]
-                        (and (pos? (:high tip))
-                             (not= start [(:high tip) (:prefix tip)]))))
-              [end deltas]
-              (loop [j 0 cursor start acc []]
-                (if (= j (count edits)) [cursor acc]
-                  (let [known (if scan? (known-end db edits j) j)
-                        fresh? (= j known)
-                        k (if fresh? (inc j) known)
-                        next [(+ i k) (nth prefixes k)]
-                        _ (doseq [_ (range j k)]
-                            (a/check (= fetch (resolve name epoch)) :revoked))
-                        delta (receive! target p key high cursor next (when fresh? (nth edits j)))]
-                    (recur k next (if fresh? (conj acc delta) (into acc (repeat (- k j) [])))))))]
-          (a/check (= fetch (resolve name epoch)) :revoked)
-          ;; Even an empty response can race another worker.
-          (conn/serialized! target
-            (fn [] (check-position! (d/db target) p key end high)))
-          {:through (first end) :pending (- high (first end)) :bytes (size frame) :changes deltas})))))
+        i (first start)
+        fetch (resolve name epoch)
+        {:keys [high edits bytes prefixes]} (fetch-page p fetch key start minimum limit budget)
+        ;; If the two prefixes agree at the local tip, ordinary
+        ;; admission already handles the expected all-new tail.
+        scan? (when (> (count edits) 1)
+                (let [tip (a/head db p)]
+                  (and (pos? (:high tip))
+                       (not= start [(:high tip) (:prefix tip)]))))
+        [end deltas]
+        (loop [j 0 cursor start acc []]
+          (if (= j (count edits)) [cursor acc]
+            (let [known (if scan? (known-end db edits j) j)
+                  fresh? (= j known)
+                  k (if fresh? (inc j) known)
+                  next [(+ i k) (nth prefixes k)]
+                  _ (doseq [_ (range j k)]
+                      (a/check (= fetch (resolve name epoch)) :revoked))
+                  delta (receive! target p key high cursor next (when fresh? (nth edits j)))]
+              (recur k next (if fresh? (conj acc delta) (into acc (repeat (- k j) [])))))))]
+    (finish! target p key end high resolve name epoch fetch)
+    {:through (first end) :pending (- high (first end)) :bytes bytes :changes deltas}))
 
 (defn progress
   "Maintain one signed progress row per discovered peer. Unknown lag is
