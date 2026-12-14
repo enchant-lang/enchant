@@ -1,4 +1,4 @@
-(ns durable.fixture (:require [ec.data.durable :as d]))
+(ns durable.fixture (:require [ec.data.durable :as d] [ec.data.ranges :as ranges]))
 (let [h (d/open (ec.sys/env "STORE_DIR") (case (ec.sys/env "LAYOUT")
                                         "ranges" {:layout :ranges}
                                         "paged-ranges" {:layout :paged-ranges}
@@ -27,6 +27,20 @@
       (assert (contains? #{[nil nil] ["first" "second"]} [(d/get h "a") (d/get h "b")]))
       (assert (nil? (d/get h "later")))
       (d/put! h "recovered" "yes" true))
+    "overlap"
+    (let [stage ranges/stage!]
+      (with-redefs [ranges/stage!
+                    (fn [& args]
+                      (let [result (apply stage args)]
+                        (assert (= 3 (d/commit! h [[:delete "added"] [:put "gone" "back"]
+                                                    [:put "tail" "synced"]] true)))
+                        result))]
+        (d/compact-ranges! h)))
+    "verify-overlap"
+    (do
+      (assert (= [["gone" "back"] ["kept" "stable"] ["tail" "synced"]] (d/range h nil nil)))
+      (assert (= 3 (:entries (d/checkpoint! h))))
+      (assert (zero? (:wal-bytes (d/stats h)))))
     "vacuum" (d/compact-ranges! h)
     "compact" (d/checkpoint! h)
     "verify" (do

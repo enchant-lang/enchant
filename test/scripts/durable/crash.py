@@ -36,3 +36,14 @@ for layout, phase, renames, syncs, data_syncs, wal_only in [
                 run(root, phase, layout, f"{syscall}:signal=SIGKILL:when={occurrence}")
                 run(root, "verify", layout)
                 print("recovered", layout, "initial" if wal_only else phase, syscall, occurrence, flush=True)
+
+# Tail acknowledged during staging. Kill before root replacement, before
+# the directory sync, and at close after publication with a retained WAL.
+for layout in ("ranges", "paged-ranges"):
+    for syscall, occurrence in [("rename", 1), ("fsync", 6), ("fdatasync", 2)]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            run(root, "seed", layout)
+            run(root, "overlap", layout, f"{syscall}:signal=SIGKILL:when={occurrence}")
+            run(root, "verify-overlap", layout)
+            print("recovered", layout, "overlap", syscall, occurrence, flush=True)
