@@ -865,6 +865,10 @@ fn checkout_hash_files(root: &Path, mut files: Vec<PathBuf>, evidence: Option<&e
     Ok(format!("{:x}", hash.finalize()))
 }
 
+fn checkout_source_name(name: &str) -> bool {
+    [".ec", ".ec.org", ".bl", ".bl.md", ".bl.org"].iter().any(|ext| name.ends_with(ext))
+}
+
 /// The loose source files directly in `dir`, without descending.
 fn checkout_top_level(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -874,7 +878,7 @@ fn checkout_top_level(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<(
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if (name.ends_with(".bl") || name.ends_with(".bl.md") || name.ends_with(".bl.org"))
+        if checkout_source_name(&name)
             && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file())
         {
             files.push(entry.path());
@@ -926,9 +930,7 @@ fn checkout_sources_walk(
                 checkout_sources_walk(&path, &below, files, visited)?;
             }
         } else if (kind.is_file() || (kind.is_symlink() && path.is_file()))
-            && (name.ends_with(".bl")
-                || name.ends_with(".bl.md")
-                || name.ends_with(".bl.org")
+            && (checkout_source_name(&name)
                 || name.ends_with(".rs")
                 || name.ends_with(".so")
                 || name.ends_with(".beam")
@@ -986,9 +988,11 @@ mod checkout_tests {
     fn engine_fixture(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("checkout-engine-{name}-{}", std::process::id()));
         std::fs::create_dir_all(root.join("priv/generated")).unwrap();
-        std::fs::create_dir_all(root.join("nix")).unwrap();
+        for dir in ["nix", "runtime/support", "packages/dev/lib", "packages/ec/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
         std::fs::write(root.join("nix/engine-inputs.json"), r#"{
-            "version":1,"roots":["priv","nix"],"excluded":["priv/generated"],
+            "version":1,"roots":["priv","nix","runtime/support","packages"],"excluded":["priv/generated"],
             "reserved":[".git","__pycache__"],"targetRoots":["priv"],
             "limits":{"entries":100,"fileBytes":65536,"totalBytes":131072,"depth":10}
         }"#).unwrap();
@@ -1200,13 +1204,14 @@ mod checkout_tests {
     fn library_edits_retire_the_realm_and_keep_the_vm() {
         let root = engine_fixture("dev-reload");
         let project = root.join("project");
-        for dir in ["runtime/support/split", "runtime/library/vm", "priv/host", "nix"] {
+        for dir in ["runtime/support/split", "packages/dev/lib/vm", "priv/host"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["runtime/support","runtime/library"],
-            "extensions":[".bl",".bl.md"],"compiler":["packages/ec/lib/multi.ec"],"restart":["runtime/library/vm"]}"#).unwrap();
+        std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["runtime/support","packages/dev/lib","packages/ec/lib"],
+            "extensions":[".bl",".bl.md",".ec",".ec.org"],"compiler":["packages/ec/lib/multi.ec"],"restart":["packages/dev/lib/vm"]}"#).unwrap();
         for (name, text) in [("runtime/support/split/protocol.bl", "wire 1"), ("packages/dev/lib/test.ec", "test 1"),
+                             ("packages/dev/lib/guide.ec.org", "guide 1"),
                              ("packages/ec/lib/multi.ec", "multi 1"), ("packages/dev/lib/vm/session.ec", "session 1"),
                              ("runtime/support/split/codec.mjs", "codec 1"), ("priv/host/env.bl", "env 1")] {
             std::fs::write(root.join(name), text).unwrap();
@@ -1219,7 +1224,8 @@ mod checkout_tests {
         };
         let first = tokens();
         assert_ne!(first.0, first.1, "a reloadable source is left out of the base");
-        for (name, edited) in [("runtime/support/split/protocol.bl", "wire 2"), ("packages/dev/lib/test.ec", "test 2")] {
+        for (name, edited) in [("runtime/support/split/protocol.bl", "wire 2"), ("packages/dev/lib/test.ec", "test 2"),
+                               ("packages/dev/lib/guide.ec.org", "guide 2")] {
             let before = tokens();
             std::fs::write(root.join(name), edited).unwrap();
             let after = tokens();
