@@ -40,6 +40,17 @@ the policy, name, and copy count stable when reopening that session.
   contributions the new edit can supersede. Refresh it when one update
   should replace an earlier value.
 
+For monotonic reads, keep the last successful answer's `:through` for
+this policy scope. Pass it to `(read! client extra prior via)` or
+`(read-view! client extra project prior via)`. Use nil for `via` when
+histories have a common prefix. For independent orders, supply the old
+repair source `[name epoch]`. Its epoch can differ from the directory
+epoch. A worker must cover the entire prior input even when the user
+has made no writes. If no replica qualifies, keep the previous cut
+and retry after repair. Serialize reads within this session, including
+saving the cut across restarts. Counts can still decrease on new
+retractions. See [query handoff](../../examples/datom-live/query-handoff.ec).
+
 The confirmed dependency takes one edit ID. The pending queue remains
 limited to 4,096 entries. The request ledger and source history are
 retained for deterministic replay and grow with accepted work. Use

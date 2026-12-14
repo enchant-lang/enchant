@@ -4,7 +4,7 @@
             [datom.dbsp.grouped :as g]))
 
 ;; Two independent local replicas and two restartable query workers.
-;; All data is synthetic. The session saves only its confirmed edit IDs.
+;; All data is synthetic. Keep the last read cut as well as the session write floor.
 (def p (a/plan "schedule" {:owner :register :calendar :register}))
 (def q (g/plan p "counts" :owner :calendar))
 (def root (str (ec.sys/tmp-dir) "/query-handoff-" (ec.sys/pid) "-" (ec.sys/unique-id)))
@@ -49,7 +49,26 @@
     (let [answer (route)]
       (assert (= "east" (:node answer)))
       (assert (= {"free" 1 "busy" 0} (get-in answer [:view :counts])))
-      (println "After handoff" (:node answer) (get-in answer [:view :counts]))))
+      (println "After handoff" (:node answer) (get-in answer [:view :counts])))
+    ;; Someone else changes Ada's calendar. The session's own writes
+    ;; alone cannot tell us whether a replacement has seen that update.
+    (let [external (a/prepare (d/db east) p "calendar" [["Ada" :calendar :put "busy"]])]
+      (a/accept! east p external)
+      (catch-up! "east" east)
+      (let [observed (route)
+            prior (:through observed)
+            follow (fn [] (r/read-view! client [] read-view prior nil))]
+        (assert (= 1 (get-in observed [:view :counts "busy"])))
+        (reset! registry {:epoch 3 :nodes [(second nodes)]})
+        (assert (unavailable? follow))
+        (a/accept! west p external)
+        (assert (= prior (:through (r/read! client [] prior nil))))
+        (assert (unavailable? follow))
+        (println "West now has the calendar edit. Its old query answer is still fenced.")
+        (catch-up! "west" west)
+        (let [answer (follow)]
+          (assert (= {"busy" 1 "free" 0} (get-in answer [:view :counts])))
+          (println "Monotonic read from" (:node answer) (get-in answer [:view :counts]))))))
   (finally
     (doseq [c [east west outbox (get views "east") (get views "west")]] (d/close! c))
     (doseq [name ["east" "west" "session" "e-view" "w-view"] ext ["" ".blobs"]]

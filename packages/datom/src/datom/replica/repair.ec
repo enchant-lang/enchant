@@ -62,6 +62,21 @@
           (a/check (and next (< tx (d/datom-tx next))) :behind)))
       true)))
 
+(defn check-coverage!
+  "Given a validated local cut through, require coverage of a previously
+   observed cut. For different orders via names the previous repair
+   source [name epoch]. The epoch belongs to the source, not the directory."
+  [db p prior through via]
+  (a/check (and (map? prior) (int? (:high prior)) (<= 0 (:high prior))
+                (string? (:prefix prior)) (re-matches #"[a-f0-9]{64}" (:prefix prior))) :bad-floor)
+  (a/check (<= (:high prior) (:high through)) :behind)
+  (when (and (not= prior through)
+             (not= (:prefix prior) (a/prefix-at db p (:high prior))))
+    (a/check via :diverged)
+    (a/check (and (vector? via) (= 2 (count via))) :invalid-member)
+    (check-receipt! db p (first via) (second via) prior (:high through)))
+  true)
+
 (defn- check-position! [db p key start high]
   (let [[current minimum] (position db p key)]
     (a/check (= start current) :cursor-changed)

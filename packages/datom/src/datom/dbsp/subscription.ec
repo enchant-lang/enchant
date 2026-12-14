@@ -46,17 +46,6 @@
             (let [delta (- (get after k) (get before k 0))]
               (if (zero? delta) m (assoc m k delta)))) {} groups))
 
-(defn- check-coverage! [db p prior through via]
-  (when prior
-    (a/check (<= (:high prior) (:high through)) :behind)
-    ;; The caller has verified through already. Directly comparable
-    ;; prefixes need no transport receipt, including exact retries.
-    (when (and (not= prior through)
-               (not= (:prefix prior) (a/prefix-at db p (:high prior))))
-      (a/check via :diverged)
-      (a/check (and (vector? via) (= 2 (count via))) :invalid-member)
-      (repair/check-receipt! db p (first via) (second via) prior (:high through)))))
-
 (defn- sample! [out token sub source view floor via]
   (check-plan sub)
   (let [{:keys [stream groups query]} sub
@@ -70,7 +59,7 @@
         {:keys [counts through]} (g/read! view query groups 0)
         basis (a/snapshot! source p)
         _ (a/check-cut! basis p through floor)
-        _ (check-coverage! basis p before through via)
+        _ (when before (repair/check-coverage! basis p before through via))
         changes (difference groups (:counts last-input) counts)]
     (when (= (:high before) (:high through))
       (a/check (empty? changes) :diverged))

@@ -184,23 +184,27 @@
           {:status :pending :id (:id e) :domains valid-domains}))
       {:status :idle})))
 
-(defn- select! [client extra project]
+(defn- answer! [client node floor project prior via]
+  (when-let [db ((:read node) floor)]
+    (let [p (:plan client)
+          view (when project (project (:id node)))
+          through (if project (:through view) (a/head db p))]
+      (if project
+        (a/check-cut! db p through floor)
+        (doseq [id floor]
+          (a/check (= (:version p) (:version (a/event db id))) :behind)))
+      (when prior (repair/check-coverage! db p prior through via))
+      (assoc {:node (:id node) :floor floor :through through}
+             (if project :view :db) (if project view db)))))
+
+(defn- select! [client extra project prior via]
   (a/check (and (vector? extra) (every? string? extra)) :bad-floor)
   (let [before (observe! client)
         floor (vec (distinct (into (:floor before) extra)))
         answer (some (fn [node]
                        (if (current? client before)
                          (try
-                           (when-let [db ((:read node) floor)]
-                             (if project
-                               (let [view (project (:id node))]
-                                 (a/check-cut! db (:plan client) (:through view) floor)
-                                 {:node (:id node) :view view :floor floor})
-                               (do
-                                 (a/head db (:plan client))
-                                 (when (every? #(= (get-in client [:plan :version])
-                                                   (:version (a/event db %))) floor)
-                                   {:node (:id node) :db db :floor floor}))))
+                           (answer! client node floor project prior via)
                            (catch _ nil))
                          :changed)) (:nodes before))
         after (observe! client)]
@@ -210,16 +214,23 @@
 
 (defn read!
   "Serve a pinned private snapshot covering the client's confirmed writes
-   plus extra caller observations. Application authorization is still required."
-  [client extra]
-  (select! client extra nil))
+   and extra edit IDs. Pass the previous answer's :through and the prior
+   source [name epoch] to require monotonic reads across independent
+   orders. Use nil for via when histories share a prefix."
+  ([client extra] (select! client extra nil nil nil))
+  ([client extra prior via]
+   (a/check (map? prior) :bad-floor)
+   (select! client extra nil prior via)))
 
 (defn read-view!
-  "The trusted callback reads a private materialization by node ID and
-   returns its answer together with its local :through cursor. Skip a
-   caught-up source whose query is still behind the session's edits.
-   Recheck membership and the session before returning. The callback
-   must perform no publication or other external effects."
-  [client extra project]
-  (a/check (fn? project) :bad-projection)
-  (select! client extra project))
+  "Read a private materialization by node ID. The trusted callback returns
+   its answer and :through cursor without external effects. Require the
+   worker itself to cover any previous cut, even when its source is ahead.
+   As for read!, the application must authorize access."
+  ([client extra project]
+   (a/check (fn? project) :bad-projection)
+   (select! client extra project nil nil))
+  ([client extra project prior via]
+   (a/check (fn? project) :bad-projection)
+   (a/check (map? prior) :bad-floor)
+   (select! client extra project prior via)))
