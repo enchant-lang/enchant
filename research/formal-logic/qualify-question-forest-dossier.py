@@ -22,11 +22,11 @@ def sha(path):
 
 source = read(E / 'dossier-source-pin.json')
 pin = read(P / 'sdk-pin.json')
-assert source['sdk_pin'] == pin and source['document_sha256'] == sha(P / 'ATLAS.bl.org')
+assert source['sdk_pin'] == pin and source['document_sha256'] == sha(P / 'ATLAS.ec.org')
 for name, digest in source['source_sha256'].items():
     assert sha(R / name) == digest
     assert hashlib.sha256(subprocess.check_output(['git', 'show', source['code_commit'] + ':' + name], cwd=R)).hexdigest() == digest
-text = (P / 'ATLAS.bl.org').read_text()
+text = (P / 'ATLAS.ec.org').read_text()
 assert len(re.findall(r'^#\+begin_src beam-lisp\b', text, re.M)) == 83
 assert '83 cells, 0 cell errors' in (C / 'dossier-cells-checks.txt').read_text()
 assert '83 cells, 0 cell errors (checked, unchanged)' in (C / 'dossier-checks.txt').read_text()
@@ -37,14 +37,14 @@ assert retained['document']['cells'] == 83
 assert retained['document']['run_log_sha256'] == sha(C / 'dossier-cells-checks.txt')
 assert retained['document']['unchanged_check_log_sha256'] == sha(C / 'dossier-checks.txt')
 for name, digest in retained['source_pin']['source_sha256'].items():
-    if name != 'research/formal-logic/ATLAS.bl.org':
+    if name != 'research/formal-logic/ATLAS.ec.org':
         assert sha(R / name) == digest, 'retained executable dependency changed: ' + name
 # This update changes presentation blocks and links only. Retain the exact committed
 # checked state and compare every executable span/result rather than rerunning
 # all native examples for presentation-only content. This is an after-check committed
 # source anchor, not a claim that a launch-time snapshot existed.
 checked_commit = '7bd5a85484ff264e68416f3ab71c1ff0bff18cef'
-checked_text = subprocess.check_output(['git', 'show', checked_commit + ':research/formal-logic/ATLAS.bl.org'], cwd=R).decode()
+checked_text = subprocess.check_output(['git', 'show', checked_commit + ':research/formal-logic/ATLAS.ec.org'], cwd=R).decode()
 patterns = [r'^#\+begin_src beam-lisp\b[^\n]*\n.*?^#\+end_src[^\n]*',
             r'^#\+RESULTS:[^\n]*\n(?::[^\n]*(?:\n|$))*',
             r'^#\+name:[^\n]*\n(?:\|[^\n]*(?:\n|$))*']
@@ -65,7 +65,7 @@ for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
 full = read(E / 'full-browser/audit.json')
 full_source = read(E / 'full-browser-source-pin.json')
-assert full_source['document_sha256'] == sha(P / 'ATLAS.bl.org')
+assert full_source['document_sha256'] == sha(P / 'ATLAS.ec.org')
 assert full_source['source_sha256']['research/formal-logic/story-audit.mjs'] == sha(P / 'story-audit.mjs')
 focused = read(E / 'focused-browser/audit.json')
 for audit in (full, focused):
@@ -78,12 +78,12 @@ assert visual['status'] == 'reviewed' and visual['inspected'] == manual
 assert set(manual) == set(focused['screenshots'])
 host = read(E / 'dossier-host.json')
 assert host['same_service_as_preceding_full_audit'] and host['state']['ExecMainPID'] == baseline['host']['state']['ExecMainPID']
-assert host['document_sha256'] == sha(P / 'ATLAS.bl.org') and host['http']['status'] == 200 and host['http']['bytes'] > 1000000
+assert host['document_sha256'] == sha(P / 'ATLAS.ec.org') and host['http']['status'] == 200 and host['http']['bytes'] > 1000000
 report = {'schema': 'enchant.formal.question-forest-dossier-qualification.v1', 'status': 'passed',
           'recorded_utc': datetime.now(timezone.utc).isoformat(), 'sdk_pin': pin, 'source_pin': source,
           'implementation_qualification_sha256': sha(E / 'qualification.json'), 'host': host,
           'retained_execution_qualification_sha256': sha(C / 'dossier-qualification.json'),
-          'document': {'sha256': sha(P / 'ATLAS.bl.org'), 'cells': 83,
+          'document': {'sha256': sha(P / 'ATLAS.ec.org'), 'cells': 83,
           'cell_check_commit': checked_commit,
           'cell_check_document_sha256': hashlib.sha256(checked_text.encode()).hexdigest(),
           'cell_check_scope': 'All executable spans, stored results and named notebook input/formula tables are identical to the committed fresh 83-cell check. This update changes presentation prose, graph topics and source links only.',

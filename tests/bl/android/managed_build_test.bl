@@ -1,0 +1,57 @@
+(ns android.managed-build-test (:require [bl.android :as android]))
+
+;; This file exercises the real selected SDK's public managed producer. The
+;; prerequisite inventory keeps it on a host with its actual Nix daemon.
+(defn scratch []
+ (let [root (Path/join (System/tmp_dir!) (str "android-managed-" (ec.system/unique-id (list :positive))))]
+  (File/mkdir_p! root) root))
+(defn manifest [result namespace]
+ (File/read! (Path/join (:product result) (str "units/" namespace "/artifact-unit.term"))))
+(defn check-complete-units [result]
+ (is (seq (:artifact-units result)))
+ (doseq [directory (:artifact-units result)]
+  (let [captured (BeamLisp.AOT/verify_unit directory)]
+   (is (BeamLisp.AOTCache/prepared_replay_complete? captured))
+   (doseq [[module bytes] (:beams captured)]
+    (is (= bytes (File/read! (Path/join (:product result) (str "ebin/" (Atom/to_string module) ".beam")))))))))
+
+(deftest managed-application-retains-real-runtime-units-and-invalidates-only-affected-inputs
+ (let [root (scratch) source (Path/join root "src") output (Path/join root "ebin")
+       provider (Path/join source "android/managed/values.bl")
+       main (Path/join source "android/managed/main.bl")
+       obsolete (Path/join source "android/managed/obsolete.bl")
+       program "(ns android.managed.main (:require [android.managed.values :as v] [android.screen :refer [defscreen]])) (defscreen) (defn answer [] (v/answer))"]
+  (try
+   (File/mkdir_p! (Path/dirname provider))
+   (File/write! (Path/join root "env.bl") "{:name \"android-managed-fixture\" :paths [\"src\"]}")
+   (File/write! provider "(ns android.managed.values) (defmacro answer [] 41)")
+   (File/write! main program)
+   (File/write! obsolete "(ns android.managed.obsolete) (defn old [] :old)")
+   (let [initial (android/compile! "initial app" root [source] output)
+         unchanged (android/compile! "unchanged app" root [source] output)]
+    (is (String/starts_with? (:product initial) "/nix/store/"))
+    (is (= 3 (:compiled initial)))
+    (check-complete-units initial)
+    (is (= (:product initial) (:product unchanged)))
+    (is (= 0 (:compiled unchanged)))
+    (File/write! main (String/replace program "(v/answer)" "(erlang/+ (v/answer) 1)"))
+    (let [edited (android/compile! "edited app" root [source] output)]
+     (is (= 1 (:compiled edited)))
+     (is (= (manifest initial "android.managed.values") (manifest edited "android.managed.values")))
+     (is (= (manifest initial "android.managed.obsolete") (manifest edited "android.managed.obsolete")))
+     (is (not= (manifest initial "android.managed.main") (manifest edited "android.managed.main")))
+     (check-complete-units edited)
+     (File/write! provider "(ns android.managed.values) (defmacro answer [] 42)")
+     (let [macro-edited (android/compile! "macro input edit" root [source] output)]
+      (is (= 2 (:compiled macro-edited)))
+      (is (not= (manifest edited "android.managed.main") (manifest macro-edited "android.managed.main")))
+      (check-complete-units macro-edited)
+      (File/rm! obsolete)
+      (let [removed (android/compile! "removed namespace" root [source] output)]
+       (is (= 0 (:compiled removed)))
+       (is (= 2 (count (:artifact-units removed))))
+       (is (not (File/exists? (Path/join (:product removed) "units/android.managed.obsolete"))))
+       (is (empty? (Path/wildcard (Path/join (:product removed) "ebin/*Obsolete*"))))
+       (is (= (manifest macro-edited "android.managed.main") (manifest removed "android.managed.main")))
+       (check-complete-units removed)))))
+   (finally (File/rm_rf! root)))))

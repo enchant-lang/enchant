@@ -15,7 +15,7 @@ for stage in ['focused','word-focused','legacy','regression']:
 assert read(C/'native-comparison.json')['questions']==187 and read(C/'native-comparison.json')['differences']==[]
 assert read(C/'text-packets.json')['checks']==52 and read(C/'text-packets.json')['status']=='passed'
 assert read(C/'evidence-packets.json')['fresh-checks']==6 and read(C/'evidence-packets.json')['status']=='passed'
-doc=P/'ATLAS.bl.org';assert sha(doc)==plan['baseline_document_sha256']
+doc=P/'ATLAS.ec.org';assert sha(doc)==plan['baseline_document_sha256']
 before=doc.read_text()
 title='Qualified prototypes; runtime integration in progress' if phase=='native' else 'The runtime candidate has passed its native audit'
 pattern=r'^#\+begin_note :title "'+re.escape(title)+r'"\n.*?^#\+end_note\n'
@@ -25,7 +25,7 @@ The candidate SDK is built and has passed 11,705 assertions. All 187 paired Z3/O
 
 Twenty new word/text records and an actual durable ledger are now being captured. Two fresh durable readers and older-generation compatibility checks still have to pass before selection. The executable examples and saved comparison on this page retain the qualified word SDK checkpoint; the new runtime is not selected yet.
 
-Read [[file:evidence/scalar-integration/native-comparison.json][the actual paired audit]], [[file:evidence/scalar-integration/text-packets.json][the cold text controls]], [[file:evidence/scalar-integration/evidence-packets.json][the cold proof checks]] and [[file:VACUITY-SEMANTICS-REVIEW.md][the semantic review of conditional proof and premise feasibility]]. The pending [[file:FINITE-FEASIBILITY-PROTOTYPE.md][feasibility]] and [[file:FINITE-OBLIGATION-PROTOTYPE.md][policy composition]] experiments have not run.
+Read [[file:evidence/scalar-integration/native-comparison.json][the actual paired audit]], [[file:evidence/scalar-integration/text-packets.json][the cold text controls]], [[file:evidence/scalar-integration/evidence-packets.json][the cold proof checks]] and [[file:VACUITY-SEMANTICS-REVIEW.ec.org][the semantic review of conditional proof and premise feasibility]]. The pending [[file:FINITE-FEASIBILITY-PROTOTYPE.ec.org][feasibility]] and [[file:FINITE-OBLIGATION-PROTOTYPE.ec.org][policy composition]] experiments have not run.
 #+end_note
 '''
 if phase=='records':
@@ -39,7 +39,7 @@ The candidate SDK has passed 11,705 assertions and its full 187-question paired 
 
 Three older saved generations are now being replayed with their original producer identities. Those compatibility gates still have to pass before SDK selection. The executable examples and saved comparison on this page retain the qualified word SDK checkpoint; its recorded results have not been rewritten as candidate results.
 
-Read [[file:evidence/scalar-integration/records-qualification.json][the actual durable-reader qualification]], [[file:evidence/scalar-integration/text-packets.json][the cold text controls]], [[file:evidence/scalar-integration/evidence-packets.json][the cold proof checks]], [[file:VACUITY-SEMANTICS-REVIEW.md][the vacuity semantic review]] and [[file:STRING-REPRESENTATION-REVIEW.md][the exact native String carrier review]]. The pending [[file:FINITE-FEASIBILITY-PROTOTYPE.md][feasibility]], [[file:FINITE-OBLIGATION-PROTOTYPE.md][policy composition]] and [[file:GRAPH-INTEGER-PROTOTYPE.md][graph integer checker]] experiments have not run.
+Read [[file:evidence/scalar-integration/records-qualification.json][the actual durable-reader qualification]], [[file:evidence/scalar-integration/text-packets.json][the cold text controls]], [[file:evidence/scalar-integration/evidence-packets.json][the cold proof checks]], [[file:VACUITY-SEMANTICS-REVIEW.ec.org][the vacuity semantic review]] and [[file:STRING-REPRESENTATION-REVIEW.ec.org][the exact native String carrier review]]. The pending [[file:FINITE-FEASIBILITY-PROTOTYPE.ec.org][feasibility]], [[file:FINITE-OBLIGATION-PROTOTYPE.ec.org][policy composition]] and [[file:GRAPH-INTEGER-PROTOTYPE.ec.org][graph integer checker]] experiments have not run.
 #+end_note
 '''
 after=re.sub(pattern,lambda _:note,before,count=1,flags=re.M|re.S)

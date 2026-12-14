@@ -39,8 +39,8 @@ for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
 names = {str(path.relative_to(R)) for path in (P / 'src').rglob('*.bl')}
 names.update(str((P / name).relative_to(R)) for name in (
-    'ATLAS.bl.org', 'sdk-pin.json', 'GRAPH-OBSERVATIONS.md', 'INTEGER-PREFLIGHT.md',
-    'TERM-FOREST-RESOURCE-PLAN.md', 'run-observation-browser.py', 'observation-browser.mjs',
+    'ATLAS.ec.org', 'sdk-pin.json', 'GRAPH-OBSERVATIONS.ec.org', 'INTEGER-PREFLIGHT.ec.org',
+    'TERM-FOREST-RESOURCE-PLAN.ec.org', 'run-observation-browser.py', 'observation-browser.mjs',
     'story-audit.mjs', 'browser-driver.mjs', 'review-serve.bl', 'dossier-local.css', 'presentation.css'))
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
 sources = {}
@@ -49,7 +49,7 @@ for name in sorted(names):
     assert subprocess.check_output(['git', 'show', commit + ':' + name], cwd=R) == body
     sources[name] = hashlib.sha256(body).hexdigest()
 snapshot = {'code_commit': commit, 'source_sha256': sources, 'sdk_pin': pin,
-            'document_sha256': sha(P / 'ATLAS.bl.org'), 'kit_state_sha256': sha(E / 'kit-state.json')}
+            'document_sha256': sha(P / 'ATLAS.ec.org'), 'kit_state_sha256': sha(E / 'kit-state.json')}
 if focused_only:
     previous = read(E / 'full-browser-source-pin.json')
     assert previous['sdk_pin'] == pin and previous['document_sha256'] == snapshot['document_sha256']
@@ -77,7 +77,7 @@ with urllib.request.urlopen('http://127.0.0.1:24089/', timeout=60) as response:
 assert status == 200 and b'let-observations-demand-only-what-they-display' in body and b'cell-story-graph-observations' in body
 write(E / 'dossier-host.json', {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'state': state,
       'live_process_sdk_boot': boots[0], 'live_process_kit_root': process_kit[0], 'kit_commit': kit['commit'],
-      'document_sha256': sha(P / 'ATLAS.bl.org'), 'http': {'status': status, 'bytes': len(body),
+      'document_sha256': sha(P / 'ATLAS.ec.org'), 'http': {'status': status, 'bytes': len(body),
       'sha256': hashlib.sha256(body).hexdigest()}, 'review_url': 'https://work.tailcb5318.ts.net:18100/'})
 stages = [('focused', 'observation-browser.mjs', 300)]
 if not focused_only:

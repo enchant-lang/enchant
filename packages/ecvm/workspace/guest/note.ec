@@ -10,10 +10,10 @@
   (let [c (wl/connect! {:title "Workspace note" :app-id "ecvm.note" :width 720 :height 320})
         fb (ec.gfx/create 720 320)
         file "/work/note.txt"]
-    (loop [s (if (ec.io.fs/exists? file) (ec.io.fs/read file) "") last-frame nil]
+    (loop [s (if (ec.io.files/exists? file) (ec.io.files/read file) "") last-frame nil]
       (let [events (wl/poll-events! c)
             text (reduce edit s events)]
-        (when (not= s text) (ec.io.fs/write file text))
+        (when (not= s text) (ec.io.files/write file text))
         (when (and (:configured? @c) (or (not= text last-frame) (seq events)))
           (ec.gfx/fill-rect fb 0 0 720 320 0xff111c31)
           (ec.gfx/fill-rect fb 0 0 720 5 0xff65e7b5)

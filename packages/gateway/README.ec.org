@@ -1,0 +1,44 @@
+#+title: Gateway
+
+* What to run
+
+Use =ec api serve= to start the local credential broker. Use =ec api settings=
+for Enchant Connections. Clients import =gateway.client=.
+Loading a provider does not start a server. The gateway ships with the standard
+installation as a package. The broker process has its own lifecycle.
+
+* Choose an entry point
+
+- =gateway.client= sends requests for integrations and other callers.
+- =gateway= runs the server. =gateway.cli= implements the command line.
+- =gateway.catalog= describes upstream routes and authentication schemes.
+- =gateway.protocol= is the internal contract shared by client and server.
+- =integrations= owns domain schemas and adapters. It depends on the gateway.
+- =gen.chat= accepts a gateway service name, for example
+  =(chat/chat {:gateway :openai :model model} messages)=. A denial ends the call.
+  Providers configured with a base URL continue to use direct HTTP.
+
+* Why run the broker separately
+
+A machine may run many programs under different grants. One service can
+hold credentials, check program identity, enforce route policy, redact data
+and record decisions. A revoked grant can take effect in one place. Providers
+can evolve independently of that process. Offline adapters need no daemon.
+
+The cost is a socket round trip, a deployment to supervise and one shared
+failure mode for mediated calls. Keep the local protocol stable across
+upgrades. Report an unavailable broker to the caller and never silently
+retry a denied request with a different identity.
+
+* Ownership
+
+The client and gateway share =gateway.protocol=. Byte framing,
+timeouts and EDN decoding live in =ec.io.framing.lines=. The native broker
+call attaches caller identity. Generic =ec.io.rpc= is sufficient for local
+request and response traffic such as the init control socket.
+
+Keep domain schemas, pagination and remote formats in =integrations=.
+The gateway owns enrollment, credential storage, authorization, relay and
+audit. =dev.connections= owns the interactive settings screen. The next step for
+managed deployments is to test independent client and server upgrades and
+pin the capability and error contracts before exposing a remote transport.

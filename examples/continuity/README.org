@@ -61,7 +61,7 @@ frame can restore a materialized view but lacks its original transaction boundar
 The original host-specific demonstration remains available for its additional
 migration scenarios. From the repository root:
 #+begin_src sh
-./bin/bl run examples/continuity/main.bl
+./bin/bl run examples/continuity/main.ec
 #+end_src
 The legacy project manifest registers this entry separately.
 Open http://127.0.0.1:4048. The demo opens one loopback listener and a fresh Fjall
@@ -129,9 +129,9 @@ forward transformations, as v4 demonstrates here. Native SDK/OS replacement is
 not same-runtime source evolution. These are different acceptance gates.
 
 * Verify and capture
-Install @playwright/test in test/browser and an installed Chromium, then:
+Install @playwright/test in tests/browser and an installed Chromium, then:
 #+begin_src sh
-./bin/bl test test/bl/reload/continuity_demo_test.bl test/bl/proc/evolve_preparation_test.bl
+./bin/bl test tests/bl/reload/continuity_demo_test.bl tests/bl/proc/evolve_preparation_test.bl
 CONTINUITY_EVIDENCE="$HOME/tmp/continuity-evidence" examples/continuity/verify.sh
 #+end_src
 The verifier owns one capped native VM, three concurrent HTTP writers and one

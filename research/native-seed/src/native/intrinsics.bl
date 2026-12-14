@@ -3,7 +3,7 @@
 ; the compiler closure: native.scheme / native.eval must not require it
 ; (update-closure refuses added dependencies).
 ;
-; Contract (research/native-seed/speed/CONTRACT.md, CONTRACT2.md):
+; Contract (research/native-seed/speed/CONTRACT.ec.org, CONTRACT2.md):
 ;   (remote-template node) -> nil | (fn [operands] scheme-expression-string)
 ;     node is an ANF :remote node; operands is a vector of Scheme variable
 ;     names ALREADY bound to the evaluated arguments in source order.

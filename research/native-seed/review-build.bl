@@ -43,7 +43,7 @@
   :artifacts (mapv review-identity [index-path analysis-path "research/native-seed/inspect.bl"])
   :inputs (mapv review-identity (concat indexed-files canonical-tools))}))
 (println "NATIVE_REVIEW_SOURCE_CACHE_CHECKED 9 unchanged canonical Source inputs")
-(def document "research/native-seed/native-seed.bl.org")
+(def document "research/native-seed/native-seed.ec.org")
 (def written (doc/run-and-write! document))
 (assert (nil? (:error written)))
 (assert (empty? (:errors written)))

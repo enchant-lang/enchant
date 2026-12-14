@@ -69,7 +69,7 @@ def codegen_leaves(root):
 
 
 def host_table_leaves(root):
-    text = (root / "priv/build/seed.bl").read_text()
+    text = (root / "packages/dev/bootstrap/seed.ec").read_text()
     body = text.split("(defn host-sources", 1)[1].split("\n(defn", 1)[0]
     return set(re.findall(r'\(Path/join host-dir "([a-z_]+\.bl)"\)', body))
 
@@ -85,14 +85,14 @@ def classify(root, changed):
             if leaf in codegen:
                 refused.append(f"{path} feeds the compiler key; every SDK unit recompiles: use {RELEASE}")
             elif leaf not in table:
-                refused.append(f"{path} is not a pinned host unit (priv/build/seed.bl host-sources): use {RELEASE}")
+                refused.append(f"{path} is not a pinned host unit (packages/dev/bootstrap/seed.ec host-sources): use {RELEASE}")
             elif not (root / path).is_file():
                 refused.append(f"{path} was deleted: use {RELEASE}")
             else:
                 hosts.append(leaf)
-        elif path.startswith("priv/boot/"):
+        elif path.startswith("runtime/bootstrap/"):
             refused.append(f"{path} is the boot compiler (P/B/C generations and the library recompile): use {RELEASE}")
-        elif path.startswith(("priv/lib/", "priv/std/")):
+        elif path.startswith(("runtime/support/", "runtime/library/")):
             refused.append(f"{path} is a library source: the warm VM reloads it over the SDK (U15), "
                            f"or {RELEASE} builds it in")
         else:

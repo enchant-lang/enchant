@@ -35,7 +35,7 @@ class BuildBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             for name, jobs in [('local', 1), ('configured', None), ('nixbuild', 0), ('ssh', 0)]:
                 with self.subTest(name=name):
-                    description, config = BACKEND.load(ROOT / f'tooling/build-backends/{name}.bl')
+                    description, config = BACKEND.load(ROOT / f'tools/build-backends/{name}.bl')
                     self.assertEqual(name, description['kind'])
                     if jobs is None:
                         self.assertEqual('', config)
@@ -53,8 +53,8 @@ class BuildBackendTests(unittest.TestCase):
     def test_changed_source_refuses_a_stale_projection_before_configuration(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'local.bl'
-            shutil.copyfile(ROOT / 'tooling/build-backends/local.bl', path)
-            shutil.copyfile(ROOT / 'tooling/build-backends/local.nix', path.with_suffix('.nix'))
+            shutil.copyfile(ROOT / 'tools/build-backends/local.ec', path)
+            shutil.copyfile(ROOT / 'tools/build-backends/local.nix', path.with_suffix('.nix'))
             path.write_text(path.read_text() + '\n;; new policy requires compilation\n')
             with self.assertRaisesRegex(ValueError, 'Stale backend projection'):
                 BACKEND.load(path)
@@ -64,7 +64,7 @@ class BuildBackendTests(unittest.TestCase):
             output, config = [Path(temporary) / name for name in ('github-output', 'nix.conf')]
             result = subprocess.check_output([
                 'python3', str(ROOT / 'scripts/build-backend.py'), '--description',
-                str(ROOT / 'tooling/build-backends/nixbuild.bl'), '--config-out', str(config),
+                str(ROOT / 'tools/build-backends/nixbuild.ec'), '--config-out', str(config),
                 '--github-output', str(output)], text=True)
             self.assertEqual('nixbuild', json.loads(result)['backend'])
             self.assertEqual(0o600, config.stat().st_mode & 0o777)

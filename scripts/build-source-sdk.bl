@@ -21,7 +21,7 @@
   (when-not (:ok? floor)
    (throw (ex-info "SDK bootstrap floor differs from committed source; regenerate and commit it first"
             {:kind :sdk-bootstrap-source-drift :floor floor}))))
- (let [natives (native/build-native root println)]
+ (let [natives (runtime/extensions/build-native root println)]
   (println {:native-build natives})
   (when (seq (:errors natives))
    (throw (ex-info "Native sources did not produce a complete SDK" {:errors (:errors natives)}))))

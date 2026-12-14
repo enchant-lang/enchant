@@ -1,0 +1,68 @@
+#+title: Adding a service to Enchant
+
+* Start from the caller
+
+A file picker asks for files. It can use a local folder, Google Drive or
+Microsoft Graph. The picker sees the same keys and names regardless of
+where the files live. The account and the underlying identifier remain
+part of the key so two sources can safely return an item called "1".
+
+| Namespace | Responsibility |
+|-----------+----------------|
+| integrations | Open a connection and register it for a relation |
+| integrations.provider | Implement, discover and invoke operations |
+| integrations.domains.schema | Share entity keys and result validators |
+| integrations.domains.files | File relations and traversal |
+| integrations.domains.mail | Message relations |
+| integrations.providers.google.drive | Drive paging, normalization and role mapping |
+| integrations.providers.microsoft.graph | Graph paging, normalization and role mapping |
+| integrations.providers.google.gmail | Gmail metadata and message normalization |
+| integrations.sync | Mirror changes, permissions and projections |
+| gateway.client | Ask the local gateway to make an approved request |
+
+* Add a provider
+
+This example runs offline. It implements the same operation used by Drive
+and Graph. Keep connection settings in =:options= and remote response shapes
+inside the provider. The handler receives the connection and the call options.
+
+#+begin_src enchant
+(ns example.disk
+  (:require [integrations :as integrations]
+            [integrations.provider :as provider]
+            [integrations.domains.schema :as schema]))
+
+(defn list-files [connection opts]
+  {:ok (vec (take (or (:limit opts) 50) (:files connection)))})
+
+(def spec (provider/implement {:id :disk} schema/files list-files))
+(def file {:key [:disk "home" "1"] :name "draft" :folder? false})
+(def connection (integrations/open spec {:options {:files [file]}}))
+
+(assert (provider/supports? connection schema/files))
+(assert (= {:ok [file]} (provider/invoke connection schema/files {:limit 1})))
+#+end_src
+
+An operation key combines domain, version and verb. A provider may implement
+many operations across domains. For example, a second mail implementation
+can bind =schema/messages= without changing Gmail or the mail relation.
+A new version gets its own key and validator, so both versions can coexist.
+An unsupported key fails before any I/O. An invalid result fails as a whole.
+Return ={:ok []}= for a successful empty listing and ={:error reason}= for a
+failure. Call =provider/invoke= directly when the caller needs those errors.
+The existing computed relations omit failed sources from combined listings.
+
+For a new domain, define its operations and fixtures together. Test real
+response normalization, empty results, unsupported versions, paging limits
+and malformed rows. Keep raw permission names in provider code. Use
+=auth.access.acl= to calculate access from normalized facts. Unknown roles
+must remain unknown.
+
+* How this scales
+
+Group services by provider, adding a subtree for each substantial API.
+Split a domain's contracts into its own schema namespace as it grows.
+Keep vendor dependencies out of domain definitions and other vendors.
+Provider discovery uses the operations on a connection's spec. No global
+switch decides which vendor implements a domain. A connection can use the
+gateway when it needs shared credentials or centrally enforced policy.

@@ -29,8 +29,8 @@ gets deleted by the next person.
         │  :assign  → locals, re-render here
         │  :intent  → authorize → transact!
         ▼
-    datom conn ──▶ datom.store-fjall   (durable)
-                   datom.store-ets     (session)
+    datom conn ──▶ datom.store.fjall   (durable)
+                   datom.store.ets     (session)
         │  commit → [:datom/tx basis tx-datoms]
         ▼
     every listening socket re-projects → live.diff → patch
@@ -308,7 +308,7 @@ with a name under a supervisor.
 ```clojure
 (defserver store
   (init [path]
-    (ok {:conn (datom/connect-with (datom.store-fjall/open path) myapp.schema/all)
+    (ok {:conn (datom/connect-with (datom.store.fjall/open path) myapp.schema/all)
          :path path}))
 
   (handle-call :db   [_from state] (reply (datom/db (get state :conn)) state))
@@ -569,7 +569,7 @@ app, serve.
   (:require [live.app :as app] [datom] [web]))
 
 (def conn
-  (datom/connect-with (datom.store-fjall/open "data/myapp.fjall")
+  (datom/connect-with (datom.store.fjall/open "data/myapp.fjall")
                       myapp.schema/all))
 
 (datom/transact! conn myapp.corpus/seed)   ; idempotent: unique-identity upserts

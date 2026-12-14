@@ -19,6 +19,27 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           rustPkgs = nixpkgs-rust.legacyPackages.${system};
+          kernel = pkgs.stdenv.mkDerivation {
+            pname = "enchant-kernel";
+            version = (builtins.fromTOML (builtins.readFile ./runtime/kernel/Cargo.toml)).package.version;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./runtime/kernel/Cargo.toml ./runtime/kernel/Cargo.lock ./runtime/kernel/lib.rs
+                ./runtime/src/arithmetic.rs ./runtime/src/numeric.rs ./runtime/src/value.rs
+                ./runtime/src/value/ownership.rs ./runtime/src/vm.rs
+              ];
+            };
+            nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc ];
+            buildPhase = ''
+              export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
+              cd runtime/kernel
+              cargo build --frozen --release
+            '';
+            doCheck = true;
+            checkPhase = "cargo test --frozen --release";
+            installPhase = "install -Dm644 target/release/libenchant_kernel.rlib $out/lib/libenchant_kernel.rlib";
+          };
           enchant = import ./nix/enchant.nix {
             inherit pkgs rustPkgs;
             root = ./.;
@@ -26,7 +47,7 @@
         in
         {
           default = enchant;
-          inherit enchant;
+          inherit enchant kernel;
         }
         // pkgs.lib.optionalAttrs (release.binaries ? ${system}) {
           enchant-bin = import ./nix/enchant-bin.nix { inherit pkgs; };
@@ -64,6 +85,7 @@
         };
 
       checks = forAllSystems (system: {
+        kernel = self.packages.${system}.kernel;
         native = self.packages.${system}.enchant;
       });
 

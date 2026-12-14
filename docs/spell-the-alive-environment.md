@@ -206,7 +206,7 @@ src/…/main.bl`, ward suites via `.local/bltest`. The existing
 `undefine/spell` umbrella carries an emitter experiment — its interface↔spell
 compile-time bridge and generated view module are the encumbrance to leave
 behind. Live UI comes from `priv/lib/live` + `web.bl` (same seam catalog and
-vitals already use). Durability comes from `datom.store-fjall` (required by
+vitals already use). Durability comes from `datom.store.fjall` (required by
 `priv/std/codebase.bl`), beside the in-memory ETS, map, and overlay stores.
 
 ### R10 — The MVP cut

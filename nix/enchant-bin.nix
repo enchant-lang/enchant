@@ -3,6 +3,7 @@
   releaseFile ? ./release.json,
   release ? builtins.fromJSON (builtins.readFile releaseFile),
   qualifyScript ? ../scripts/qualify-enchant,
+  boundaries ? ../tests/ec/runtime/package_boundaries_test.ec,
 }:
 let
   system = pkgs.stdenv.hostPlatform.system;
@@ -28,11 +29,11 @@ pkgs.stdenv.mkDerivation {
 
   sourceRoot = "enchant";
 
-  nativeBuildInputs = [
+  nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [
     pkgs.autoPatchelfHook
   ];
 
-  buildInputs = [
+  buildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [
     pkgs.stdenv.cc.cc.lib
   ];
 
@@ -50,7 +51,10 @@ pkgs.stdenv.mkDerivation {
   nativeInstallCheckInputs = [ pkgs.python3 ];
   installCheckPhase = ''
     runHook preInstallCheck
-    bash ${qualifyScript} "$out"
+    mkdir -p scripts tests/ec/runtime
+    cp ${qualifyScript} scripts/qualify-enchant
+    cp ${boundaries} tests/ec/runtime/package_boundaries_test.ec
+    bash scripts/qualify-enchant "$out"
     runHook postInstallCheck
   '';
 

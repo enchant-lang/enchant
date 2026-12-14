@@ -10,7 +10,7 @@
 ;;  -p /home/othman/projects/enchanted-skills/bl-org-dossier/kit \
 ;;  -p /home/othman/projects/enchanted-skills/codebase-review/kit run \
 ;;  research/formal-logic/dossier-render.bl -- \
-;;  research/formal-logic/ATLAS.bl.org research/formal-logic/evidence/dossier/atlas.html
+;;  research/formal-logic/ATLAS.ec.org research/formal-logic/evidence/dossier/atlas.html
 ;; Optional argv 3/4 override the two kit asset directories (not library roots).
 
 (defn sha256 [text]
@@ -39,7 +39,7 @@
       "})();\n"))
 
 (let [args (vec (BeamLisp/argv))
-      source (Path/expand (or (get args 0) "research/formal-logic/ATLAS.bl.org"))
+      source (Path/expand (or (get args 0) "research/formal-logic/ATLAS.ec.org"))
       output (Path/expand (or (get args 1) "research/formal-logic/evidence/dossier/atlas.html"))
       dossier-kit (Path/expand (or (get args 2) "~/projects/enchanted-skills/bl-org-dossier/kit"))
       review-kit (Path/expand (or (get args 3) "~/projects/enchanted-skills/codebase-review/kit"))

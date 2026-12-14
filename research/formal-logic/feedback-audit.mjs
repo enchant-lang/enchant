@@ -5,7 +5,7 @@ import {resolve,join} from 'node:path';
 import {createHash} from 'node:crypto';
 const base=process.argv[2],fixture=resolve(process.argv[3]);
 if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(base)||!fixture.endsWith('/feedback-fixture.bl.org'))throw Error('Disposable loopback fixture required');
-const canonical=resolve('research/formal-logic/ATLAS.bl.org');
+const canonical=resolve('research/formal-logic/ATLAS.ec.org');
 const fingerprint=bytes=>createHash('sha256').update(bytes).digest('hex');
 const before=fingerprint(await readFile(canonical));
 const out=resolve('research/formal-logic/evidence/story/feedback-audit');await mkdir(out,{recursive:true});

@@ -33,7 +33,7 @@ assert str(Path(kit['snapshot_retention_root']).resolve(strict=True)) == kit['ro
 assert subprocess.check_output(['nix-store', '--query', '--hash', kit['root']], text=True).strip() == kit['snapshot_nar_hash']
 for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
-document = P / 'ATLAS.bl.org'
+document = P / 'ATLAS.ec.org'
 text = document.read_text()
 assert len(re.findall(r'^#\+begin_src beam-lisp\b', text, re.M)) == 94
 assert re.findall(r'^#\+begin_src beam-lisp\b[^\n]*:id ([^\s]+)[^\n]*:frozen\b', text, re.M) == ['story-float-backends']
@@ -41,7 +41,7 @@ recorded = read(O / 'recorded-float-native.json')
 assert recorded['sdk_pin'] == read(P / 'evidence/shared-primitives/baseline-sdk-pin.json')
 assert recorded['sdk_pin'] != pin and recorded['execution']['exit_code'] == 0
 assert sha(Path(recorded['sdk_pin']['sdk']) / 'artifact.json') == recorded['sdk_pin']['descriptor_sha256']
-captured = subprocess.check_output(['git', 'show', recorded['result_commit'] + ':research/formal-logic/ATLAS.bl.org'], cwd=R)
+captured = subprocess.check_output(['git', 'show', recorded['result_commit'] + ':research/formal-logic/ATLAS.ec.org'], cwd=R)
 assert hashlib.sha256(captured).hexdigest() == recorded['execution']['document_sha256']
 retained = re.search(r'^#\+begin_src beam-lisp :id story-float-backends :frozen\n(.*?)^#\+end_src\n#\+RESULTS: story-float-backends\n(:[^\n]*\n)', text, re.M | re.S)
 assert retained and retained.group(1) == recorded['source'] and retained.group(2) == recorded['result_span']
@@ -137,7 +137,7 @@ assert research['status'] == 'passed' and research['sdk_pin'] == pin
 assert research['assertions'] == 38 and research['browser_save_qualified'] is False
 for name, digest in research['source_sha256'].items():
     assert sha(R / name) == digest
-snapshot_path = P / 'elements/word-answer-evidence.bl.org'
+snapshot_path = P / 'elements/word-answer-evidence.ec.org'
 snapshot_capture = read(E / 'research/capture-exit.json')
 assert snapshot_capture['exit_code'] == 0 and snapshot_capture['runtime_retired'] and snapshot_capture['cwd_retired']
 assert snapshot_capture['snapshot_sha256'] == sha(snapshot_path) and snapshot_capture['prior_bytes_preserved']

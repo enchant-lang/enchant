@@ -1,0 +1,249 @@
+#+title: Smell review after the package cutover
+#+date: 2026-12-14
+
+* Reproduce the review
+
+Run =ec smell --all --json= at the repository root. Use =ec smell --fix=
+to preview edits. Review the diff after =ec smell --fix --apply= and keep
+the printed receipt for =ec smell --undo RECEIPT=. A second preview should
+be empty. The following inventory records the cutover, not permanent exemptions.
+
+* Similar implementations
+
+The scan fell from 39 matches to 11. Keep these boundaries until the
+following checks establish that sharing code preserves behavior.
+
+| Implementations | Check before extracting |
+|-
+| ecinit.metrics and dev.build.nix.data, to-int | Compare malformed counter and Nix inputs before moving parsing to ec.data.codec. Keep system tools independent of dev. |
+| proc.pipeline/nstr and Android ns-sym-str | Verify that the Android boot image can load the shared implementation. |
+| system.footprint/forward-kw and datom.query.pull/forward-attr | Put reverse attribute handling below both packages to avoid a compiler dependency cycle. |
+| dev.source.syntax and ui.behavior.interaction, position | Test missing values and repeated elements in both targets before exposing a sequence helper. |
+| ec.data.durable and ec.data.store, lookup, raw-get, range-entries, range-page, page, stats | Snapshot readers and live indexes differ. Run tests/ec/data/durable_parity_test.ec against both before extracting traversal. |
+| ui.components.controls/initials-of and ui.patterns.input.read/two-letters | Confirm browser compilation for a shared text helper and keep controls independent of patterns. |
+
+* Public surface
+
+These counts reflect exported names. Preserve callers while investigating
+the following changes. Run =ec smell --git BASE= against the starting
+revision after each move.
+
+| Namespace | Exports | Review |
+|-
+| editor | 46 | Separate command handlers from startup. Check dispatch tables before hiding helpers. |
+| ecinit | 73 | Separate command handlers from startup. Check dispatch tables before hiding helpers. |
+| auth | 58 | Keep the entry point. Move implementation behind existing names and verify public namespace tests. |
+| anf | 50 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| js.actor | 74 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| proc.pipeline | 42 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| rt | 321 | Keep the compatibility surface. Check downstream imports and boot requirements before making any var private. |
+| system.footprint | 44 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| typed | 52 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| compiler | 55 | Keep the entry point. Move implementation behind existing names and verify public namespace tests. |
+| compute.backend.spirv | 47 | Identify constructors used by other packages. Keep lowering or normalization helpers local where possible. |
+| proc.sched | 55 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| datom.conn | 83 | Separate read operations from mutation and admission. Exercise both storage implementations. |
+| datom | 72 | Keep the entry point. Move implementation behind existing names and verify public namespace tests. |
+| datom.query.domain | 45 | Separate read operations from mutation and admission. Exercise both storage implementations. |
+| datom.store | 53 | Separate read operations from mutation and admission. Exercise both storage implementations. |
+| datom.time | 58 | Separate read operations from mutation and admission. Exercise both storage implementations. |
+| bl.cli | 41 | Separate command handlers from startup. Check dispatch tables before hiding helpers. |
+| codebase | 68 | Trace CLI and REPL dispatch. Keep entry points stable and isolate formatting and reporting helpers. |
+| document.xberg | 50 | Trace CLI and REPL dispatch. Keep entry points stable and isolate formatting and reporting helpers. |
+| proc.queue | 70 | Separate inspection from execution. Trace compiler and scheduler entry points before changing visibility. |
+| tooling.pulse | 49 | Trace CLI and REPL dispatch. Keep entry points stable and isolate formatting and reporting helpers. |
+| dev.build.jobs | 61 | Trace CLI and REPL dispatch. Keep entry points stable and isolate formatting and reporting helpers. |
+| dev.migrate | 44 | Trace CLI and REPL dispatch. Keep entry points stable and isolate formatting and reporting helpers. |
+| clojure.math | 45 | Keep the compatibility surface. Check downstream imports and boot requirements before making any var private. |
+| clojure.test.check.generators | 51 | Keep the compatibility surface. Check downstream imports and boot requirements before making any var private. |
+| ecvm.control.fleet | 66 | Separate lifecycle operations from inspection. Verify guest startup and teardown before restricting exports. |
+| ecvm | 54 | Keep the entry point. Move implementation behind existing names and verify public namespace tests. |
+| ecvm.hypervisor.kvm | 79 | Separate lifecycle operations from inspection. Verify guest startup and teardown before restricting exports. |
+| veritas | 45 | Identify constructors used by other packages. Keep lowering or normalization helpers local where possible. |
+| logic.proof.term | 56 | Identify constructors used by other packages. Keep lowering or normalization helpers local where possible. |
+
+* Namespaces with no static incoming import
+
+Qualified references reduced the candidate list from 173 to 156. A second
+pass searched for exact namespace tokens and repository paths outside each
+defining file in apps, runtime, scripts, tests, bin, packages, examples and
+nix. It covered Enchant, Org, Rust, Nix, JS, shell, Python, TOML and
+extensionless files. Each row gives one lead. Comments and migration tables
+can match. Computed names and callers outside this checkout can be missed.
+
+** Path or native/build matches (31)
+
+Check the path or native/build reference first. Run the owning command before changing registration.
+
+| Namespace | Example match |
+|-
+| android.events | packages/ui/native/android_jni.rs:552 |
+| android.foreground | scripts/build-pocket-harness-native-apk.sh:43 |
+| android.notify | scripts/build-pocket-harness-native-apk.sh:42 |
+| application.package | nix/application-package.nix:1 |
+| bl.artifacts | scripts/check-artifact-provider:22 |
+| build.backend | tests/nix/backend-codec.nix:14 |
+| compiler.optimize | packages/compiler/native/ecimg.rs:1383 |
+| dev.build.nix.cli | apps/cli/main.rs:1728 |
+| dev.change | packages/dev/native/source_tools.rs:225 |
+| dev.connections.cli | apps/cli/main.rs:1007 |
+| dev.repl.terminal | apps/cli/main.rs:1601 |
+| dev.source | packages/dev/native/source_tools.rs:173 |
+| document.xberg-worker | packages/dev/lib/document/xberg.ec:1199 |
+| ec.io.net.ssh | packages/dev/native/smell.rs:330 |
+| java.manifest | packages/compiler/src/compiler.ec:549 |
+| js.eval | packages/compiler/lib/js/leaves.mjs:666 |
+| js.observation | tests/js/check-observations.sh:14 |
+| native.eligible | packages/compiler/native/facts.rs:3 |
+| system.execution | scripts/check-execution-component:31 |
+| ui.behavior.interaction.host | packages/dev/native/smell.rs:344 |
+| ui.components.portable | packages/dev/native/smell.rs:314 |
+| ui.edit | packages/dev/native/smell.rs:341 |
+| ui.internal.compat | packages/dev/native/smell.rs:310 |
+| ui.internal.live | packages/dev/native/smell.rs:347 |
+| ui.internal.projection | packages/dev/native/smell.rs:368 |
+| ui.patterns.activity.beat | packages/dev/native/smell.rs:352 |
+| ui.patterns.collaboration | packages/dev/native/smell.rs:367 |
+| ui.patterns.drag | packages/dev/native/smell.rs:354 |
+| ui.patterns.keyboard | packages/dev/native/smell.rs:311 |
+| ui.patterns.navigation.dock | packages/dev/native/smell.rs:358 |
+| ui.render.engine.surface.motif | packages/dev/native/smell.rs:335 |
+
+** Other textual matches (53)
+
+Inspect the reference and exercise the caller. A test or comment alone cannot establish production use.
+
+| Namespace | Example match |
+|-
+| android.loom | packages/ui/src/internal/host.ec:9 |
+| artifact.impact | packages/dev/lib/bl/artifacts.ec:55 |
+| artifact.replay-cli | packages/dev/lib/bl/artifacts.ec:14 |
+| bl.daemon | packages/compiler/lib/vm/manager.ec:260 |
+| bl.doc.html | packages/dev/lib/bl/cli.ec:763 |
+| bl.doctor | packages/compiler/lib/vm/image.ec:28 |
+| bl.examples | packages/dev/lib/bl/cli.ec:1037 |
+| bl.install | packages/dev/lib/bl/cli.ec:1040 |
+| bl.mcp | packages/dev/lib/bl/cli.ec:1038 |
+| bl.monitor | packages/dev/lib/bl/cli.ec:1036 |
+| bl.override | packages/dev/lib/bl/cli.ec:1039 |
+| bl.profile | packages/dev/bootstrap/release.ec:158 |
+| bl.realm | packages/dev/lib/bl/cli.ec:999 |
+| bl.repair | packages/dev/lib/bl/cli.ec:1028 |
+| bl.search | packages/dev/lib/bl/ask.ec.org:238 |
+| bl.sync | packages/dev/lib/bl/cli.ec:1033 |
+| bl.tools | packages/compiler/lib/bl/env.ec.org:155 |
+| bl.watch | packages/dev/lib/bl/cli.ec:1017 |
+| bl.world | packages/dev/lib/bl/cli.ec:1008 |
+| clojure.walk | examples/babashka/edn_report.ec:4 |
+| compiler.targets.android | scripts/android-target.ec:1 |
+| data.cache-ring | packages/datom/src/change/cache_validity.ec:25 |
+| datahike.query | packages/compiler/src/compiler.ec:2589 |
+| datahike.tx-preds | packages/datom/src/conn.ec:1879 |
+| datom.offline.root | packages/datom/src/offline/tool.ec:17 |
+| datom.query.magic | packages/compiler/src/datalog.ec:9 |
+| datom.query.profile | packages/datom/src/change/cache_validity.ec:20 |
+| datom.time.schedule | packages/datom/src/time/schedule.bundle.ec:3 |
+| datom.time.zone | packages/datom/src/time/zone.ec.org:1 |
+| dev.cli.entry | tests/ec/maximal_enchant_test.ec:5 |
+| document.xberg-native | packages/dev/lib/document/xberg-worker.ec:49 |
+| js.actor | scripts/sdk_sealed_profiles.py:25 |
+| js.binary | packages/compiler/lib/bl/js.ec:65 |
+| js.frame | tests/js/frame-static.mjs:6 |
+| live.dev-pin | packages/ec/lib/web.ec:706 |
+| lsp.cli | packages/dev/lib/bl/cli.ec:844 |
+| lsp.server | packages/dev/lib/bl/cli.ec:850 |
+| mcp.skill | packages/dev/lib/bl/install.ec.org:465 |
+| proc.mailbox | scripts/sdk_sealed_profiles.py:6 |
+| proc.message-domain | packages/dev/lib/proc/evolve.ec:216 |
+| proc.reconcile-runtime | packages/compiler/lib/reload/reconcile-callsite.ec:12 |
+| reload.binding | packages/compiler/lib/reload/binding-data.ec:12 |
+| reload.reconcile-values | packages/compiler/lib/reload/reconcile-compiler.ec:21 |
+| reload.source-guard | packages/compiler/lib/reload/generation.ec:1123 |
+| reload.ward-diag | packages/dev/lib/bl/cli.ec:140 |
+| reload.ward-diagnosis | packages/dev/lib/reload/ward.ec:134 |
+| system.linear | packages/compiler/lib/system/analyze.ec:150 |
+| ui.edit.internal.editor | packages/ui/src/edit/app.ec:57 |
+| ui.internal.split.web | packages/ui/src/internal/split/authority.ec:9 |
+| vm.hotpatch | packages/dev/lib/bl/test.ec.org:214 |
+| vm.http | packages/dev/lib/vm/catalog.ec:213 |
+| vm.repl.surface | packages/gen/lib/vm/repl.ec:563 |
+| vm.sched | packages/compiler/lib/vm/core.ec:106 |
+
+** No literal match (72)
+
+Check external imports and dynamic loading. Preserve public compatibility modules. Trial removals individually with the package tests and the API gate.
+
+| Namespace | Definition |
+|-
+| android.overlay | packages/ui/lib/android/overlay.ec |
+| android.reader | packages/ui/lib/android/reader.ec |
+| auth.factor.totp | packages/auth/src/factor/totp.ec |
+| auth.session.host | packages/auth/src/session/host.ec |
+| bl.auth-imports | packages/dev/lib/bl/auth-imports.ec |
+| clojure.core-test.number-range | packages/ec/lib/clojure/core_test/number_range.ec |
+| clojure.core.protocols | packages/ec/lib/clojure/core/protocols.ec |
+| clojure.data.generators | packages/ec/lib/clojure/data/generators.ec |
+| clojure.java.browse | packages/ec/lib/clojure/java/browse.ec |
+| clojure.java.io | packages/ec/lib/clojure/java/io.ec |
+| clojure.java.javadoc | packages/ec/lib/clojure/java/javadoc.ec |
+| clojure.java.shell | packages/ec/lib/clojure/java/shell.ec |
+| clojure.math | packages/ec/lib/clojure/math.ec |
+| clojure.template | packages/ec/lib/clojure/template.ec |
+| clojure.test-clojure.generators | packages/ec/lib/clojure/test_clojure/generators.ec |
+| clojure.test-helper | packages/ec/lib/clojure/test_helper.ec |
+| clojure.test.check | packages/ec/lib/clojure/test/check.ec |
+| clojure.test.check.clojure-test | packages/ec/lib/clojure/test/check/clojure_test.ec |
+| clojure.test.check.generators | packages/ec/lib/clojure/test/check/generators.ec |
+| clojure.test.check.properties | packages/ec/lib/clojure/test/check/properties.ec |
+| clojure.test.generative | packages/ec/lib/clojure/test/generative.ec |
+| clojure.xml | packages/ec/lib/clojure/xml.ec |
+| compute.backend.spirv.asm | packages/compute/src/backend/spirv/asm.ec |
+| compute.backend.spirv.compile | packages/compute/src/backend/spirv/compile.ec |
+| credential.session | packages/auth/lib/credential/session.ec |
+| data.derivation | packages/datom/lib/data/derivation.ec |
+| data.keys | packages/ec/lib/data/keys.ec |
+| datahike.core | packages/datom/lib/datahike/core.ec |
+| datahike.db.interface | packages/datom/lib/datahike/db/interface.ec |
+| datalog.parser | packages/datom/lib/datalog/parser.ec |
+| datom.db.generation.boot | packages/datom/src/db/generation/boot.ec |
+| datom.migrate.admission | packages/datom/src/migrate/admission.ec |
+| datom.query.prem | packages/datom/src/query/prem.ec |
+| datom.replica.apply | packages/datom/src/replica/apply.ec |
+| datom.time.recur | packages/datom/src/time/recur.ec |
+| diagnostics.health | packages/compiler/lib/diagnostics/health.ec |
+| ecvm.control.gate | packages/ecvm/src/control/gate.ec |
+| ecvm.network.relay | packages/ecvm/src/network/relay.ec |
+| ecvm.test.fuzz | packages/ecvm/src/test/fuzz.ec |
+| eval.closed | packages/compiler/lib/eval/closed.ec |
+| integrations.providers.microsoft.fake-graph | packages/integrations/src/providers/microsoft/fake_graph.ec |
+| js.worker | packages/compiler/lib/js/worker.ec |
+| live.dev-pin-dimension-client | packages/ui/lib/live/dev_pin_dimension_client.ec |
+| live.dimension | packages/ui/lib/live/dimension.ec |
+| live.lifecycle | packages/dev/lib/live/lifecycle.ec |
+| live.multiverse | packages/ui/lib/live/multiverse.ec |
+| logic.proof.protocol-run | packages/logic/src/proof/protocol_run.ec |
+| logic.proof.refutation | packages/logic/src/proof/refutation.ec |
+| logic.proof.request-record | packages/datom/lib/logic/proof/request_record.ec |
+| logic.proof.scalar-text | packages/logic/src/proof/scalar_text.ec |
+| proc.attempt | packages/compiler/lib/proc/attempt.ec |
+| proc.capacity | packages/dev/lib/proc/capacity.ec |
+| proc.command | packages/ec/lib/proc/command.ec |
+| proc.dispatch | packages/compiler/lib/proc/dispatch.ec |
+| proc.mutex | packages/compiler/lib/proc/mutex.ec |
+| proc.transition | packages/dev/lib/proc/transition.ec |
+| reload.registry | packages/dev/lib/reload/registry.ec |
+| reload.upgrade | packages/logic/lib/reload/upgrade.ec |
+| rpc.unix | packages/dev/lib/rpc/unix.ec |
+| scenario.android | packages/scenario/src/android.ec |
+| scene.picture | packages/ui/lib/scene/picture.ec |
+| sci.test-utils | packages/dev/lib/sci/test_utils.ec |
+| system.inputs | packages/compiler/lib/system/inputs.ec |
+| system.ir-smells | packages/dev/lib/system/ir_smells.ec |
+| system.place | packages/compiler/lib/system/place.ec |
+| system.prove | packages/logic/lib/system/prove.ec |
+| system.publication-closure | packages/compiler/lib/system/publication-closure.ec |
+| system.step | packages/logic/lib/system/step.ec |
+| ui.edit.app | packages/ui/src/edit/app.ec |
+| ui.edit.authority | packages/ui/src/edit/authority.ec |
+| ui.edit.compat.browser | packages/ui/src/edit/compat/browser.ec |
+| ui.edit.compat.store | packages/ui/src/edit/compat/store.ec |

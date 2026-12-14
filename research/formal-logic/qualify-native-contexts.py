@@ -98,7 +98,7 @@ for row in examples['rows']:
 qualified = [R / name for name in candidate['source_sha256']]
 qualified += [R / 'test/bl/system' / name for name in
               ('formal_context_owner_test.bl', 'formal_answer_test.bl', 'formal_oracle_test.bl')]
-qualified += [P / name for name in ('NATIVE-CONTEXTS.md', 'src/formal/native-context-examples.bl',
+qualified += [P / name for name in ('NATIVE-CONTEXTS.ec.org', 'src/formal/native-context-examples.bl',
                                    'native-contexts-check.bl', 'qualify-native-contexts.py')]
 report = {
     'schema': 'enchant.formal.native-context-qualification.v1', 'checkpoint': 30,

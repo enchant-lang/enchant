@@ -3,7 +3,7 @@ description: Apply a Beam Lisp backend description through its generated Nix pro
 inputs:
   description:
     description: Repository or operator .bl backend description with its checked .nix projection
-    default: tooling/build-backends/local.bl
+    default: tools/build-backends/local.ec
   nixbuild-token:
     description: nixbuild.net auth token supplied by the calling workflow secret
     default: ''

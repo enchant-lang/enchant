@@ -1,0 +1,152 @@
+; vm/wire.bl — the client↔daemon frame codec (ports Daemon.Protocol).
+;
+; ══ WHAT MOVED HERE (FUP-082 T2/D2) ═════════════════════════════════════════
+;
+; Every frame on the AF_UNIX {packet,4} stream is ONE Erlang term (ETF). The
+; codec is `term_to_binary` one way and `binary_to_term [:safe]` + a total,
+; allowlisted schema check the other. Pure — it binds no socket (that is
+; vm.net) — and lives in `vm.*` because any host speaking the protocol reuses
+; it. The wire shape is a CONTRACT with the Rust launcher (daemon.rs) and must
+; stay byte-identical — golden-tested.
+;
+; NB the old :accepted/:queue_position frame is GONE (PLAN-121/123: the daemon
+; never queues — each request runs as its own VM process).
+;
+;   (wire/exit id code)             → bytes   server→client terminal
+;   (wire/stdout id seq bytes)      → bytes
+;   (wire/ready meta)               → bytes
+;   (wire/decode bin)              → {:ok frame} | {:error reason}   client frames
+
+(ns vm.wire)
+
+(def VERSION 1)
+(def MAX-FRAME 16777216)
+(def MAX-ARGV 4096)
+(def MAX-PATH 4096)
+(def MAX-ENV 1024)
+(def MAX-ENV-VALUE 65536)
+(def REJECT-REASONS
+  #{:unauthorized :wrong_tree :protocol_mismatch :restart_required :shutting_down :malformed})
+
+(defn- encode [term] (ec.core.functions/apply :ec.data.bytes :term-encode (list term)))
+
+;; ── server → client encoders ────────────────────────────────────────────────
+
+(defn ready [meta] (encode (tuple :bl VERSION :ready meta)))
+(defn reject [reason msg meta] (encode (tuple :bl VERSION :reject reason (str msg) meta)))
+(defn stdout [id seq bytes] (encode (tuple :bl VERSION :stdout id seq bytes)))
+(defn stderr [id seq bytes] (encode (tuple :bl VERSION :stderr id seq bytes)))
+(defn stdin-req [id seq prompt] (encode (tuple :bl VERSION :stdin id seq prompt)))
+(defn watch [id seq payload] (encode (tuple :bl VERSION :watch id seq payload)))
+;; How often a VM tells a client "still here" while a request runs. This is half of
+;; a contract: the launcher's client gives up when NO frame of any kind arrives for
+;; STALL_TIMEOUT_SECS (tools/drop/src/daemon.rs), and that timeout is only sound
+;; because this beat arrives well inside it. A silent command is not a lost one —
+;; the beat is how a client tells them apart. Keep this below the Rust constant
+;; HEARTBEAT_SECS; a test pins the two together.
+(def HEARTBEAT-MS 5000)
+
+(defn heartbeat [id] (encode (tuple :bl VERSION :heartbeat id (System/monotonic_time :millisecond))))
+(defn exit [id code] (encode (tuple :bl VERSION :exit id code)))
+(defn failed [id code msg] (encode (tuple :bl VERSION :failed id code (str msg))))
+
+;; ── decode + validate (total, allowlisted) ──────────────────────────────────
+
+(defn- opt-bin? [v] (or (nil? v) (ec.core.types/binary? v)))
+
+(defn- valid-arg? [a]
+  (and (ec.core.types/binary? a) (<= (ec.str/byte-size a) MAX-PATH)))
+
+(defn- valid-env? [env]
+  (and (map? env)
+       (<= (count env) MAX-ENV)
+       (every? (fn [kv]
+                 (let [k (first kv) v (second kv)]
+                   (and (ec.core.types/binary? k) (ec.core.types/binary? v)
+                        (<= (ec.str/byte-size v) MAX-ENV-VALUE))))
+               (seq env))))
+
+(def CONTROL-OPS #{:status :stop :realms})
+
+(def REALM-OPS
+  "Control operations that name ONE realm by its root: `{op root}`. close ends it,
+   members lists what it owns, restart ends it and opens it again, show describes it."
+  #{:close :members :restart :show})
+
+(defn- control-op?
+  "Whether `op` is a control operation: a bare op from `CONTROL-OPS`, or `{op root}`
+   with `op` from `REALM-OPS` and `root` the realm's directory."
+  [op]
+  (or (contains? CONTROL-OPS op)
+      (and (ec.core.types/tuple? op) (= 2 (ec.core.collections.tuple/size op))
+           (contains? REALM-OPS (elem op 0))
+           (ec.core.types/binary? (elem op 1)) (<= (ec.str/byte-size (elem op 1)) MAX-PATH))))
+
+(defn- validate [term]
+  ;; term is an Erlang tuple {:bl, 1, tag, ...}
+  (if-not (and (ec.core.types/tuple? term) (>= (ec.core.collections.tuple/size term) 3)
+                (= :bl (elem term 0)) (= VERSION (elem term 1)))
+    {:error :unknown_frame}
+    (let [tag (elem term 2)]
+      (cond
+        ;; {:bl 1 :hello %{tree token build?}}. `build` is the build the CLIENT
+        ;; expects to reach; the server refuses a different one (vm.net).
+        (= tag :hello)
+        (let [m (elem term 3)
+              tree (get m :tree) token (get m :token)]
+          (if (and (map? m)
+                   (ec.core.types/binary? tree) (= 32 (ec.str/byte-size tree))
+                   (ec.core.types/binary? token) (= 32 (ec.str/byte-size token))
+                   (opt-bin? (get m :build))
+                   (opt-bin? (get m :checkout_generation)))
+            {:ok (tuple :hello {:tree tree :token token :build (get m :build)
+                               :checkout_generation (get m :checkout_generation)})}
+            {:error :malformed}))
+
+        ;; {:bl 1 :request id %{argv cwd …}}
+        (= tag :request)
+        (let [id (elem term 3) m (elem term 4)
+              argv (get m :argv) cwd (get m :cwd)
+              env-paths (or (get m :env_paths) (list))
+              tty (or (get m :tty) {})
+              env (or (get m :env) {})]
+          (cond
+            (not (and (ec.core.types/binary? id) (= 16 (ec.str/byte-size id))
+                      (ec.core.types/list? argv) (ec.core.types/binary? cwd))) {:error :malformed}
+            (> (count argv) MAX-ARGV) {:error :argv_too_long}
+            (not (every? valid-arg? (seq argv))) {:error :malformed}
+            (> (ec.str/byte-size cwd) MAX-PATH) {:error :malformed}
+            (not (and (ec.core.types/list? env-paths) (every? valid-arg? (seq env-paths)))) {:error :malformed}
+            (not (map? tty)) {:error :malformed}
+            (not (valid-env? env)) {:error :malformed}
+            :else {:ok (tuple :request id {:argv argv :cwd cwd :env-paths env-paths :tty tty :env env})}))
+
+        ;; {:bl 1 :stdin_reply id seq data}
+        (= tag :stdin_reply)
+        (let [id (elem term 3) seq (elem term 4) data (elem term 5)]
+          (if (and (ec.core.types/binary? id) (ec.core.types/integer? seq)
+                   (or (ec.core.types/binary? data) (= data :eof)))
+            {:ok (tuple :stdin_reply id seq data)}
+            {:error :malformed}))
+
+        ;; {:bl 1 :control id op}. `op` is :status, :stop, :realms (the roots this VM
+        ;; has open, one per line), or {:close root}: end ONE realm of a shared VM and
+        ;; leave the VM and every other realm running.
+        (= tag :control)
+        (let [id (elem term 3) op (elem term 4)]
+          (if (and (ec.core.types/binary? id) (control-op? op))
+            {:ok (tuple :control id op)}
+            {:error :malformed}))
+
+        :else {:error :unknown_frame}))))
+
+(defn decode
+  "Decode one frame payload. {:ok frame} | {:error reason}. Refuses oversized
+   frames, non-ETF bytes, unsafe terms (atoms not already in the table), and any
+   shape outside the schema."
+  [bin]
+  (if (> (ec.str/byte-size bin) MAX-FRAME)
+    {:error :frame_too_large}
+    (try
+      (validate (BeamLisp.Env/decode_data_term! bin (to-list [:safe])))
+      (catch _ {:error :malformed}))))

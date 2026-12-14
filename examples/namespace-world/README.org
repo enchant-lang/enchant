@@ -1,7 +1,7 @@
 #+title: Authenticated namespaces: five executable sets
 
 This is the language integration of the service-world prototype. All reusable
-code lives in priv/lib/auth and priv/lib/veritas/assurance.bl. Normal command
+code lives in runtime/support/auth and packages/logic/lib/veritas/assurance.ec. Normal command
 startup reads :auth/imports and :auth/realms in env.bl, checks the provider, and
 installs ordinary namespace vars before compiling application code. No generated
 namespace source or application RPC wrapper is needed.
@@ -25,7 +25,7 @@ cd examples/namespace-world
 | 5. Runtime operation | [[file:05-lifetime/retirement.bl][retirement]], [[file:05-lifetime/failures.bl][failures]] | Retained-function fencing, safe repeated cleanup, current-role revocation |
 
 The trusted example.entry host fixture supplies an already-verified person.
-It is a test fixture, not a login method. Actual host ingress uses auth.ingress
+It is a test fixture, not a login method. Actual host ingress uses auth.boundary.ingress
 and verifies the connecting gateway or a configured auth verifier. The app sees
 only world.catalog; external identities, issuer files and routing are host data.
 
@@ -37,7 +37,7 @@ The consumer's [[file:env.bl][environment]] binds a logical namespace to that re
 The protected body receives finite resource-port data, never a filesystem path,
 credential or unrestricted host callback.
 
-For remote placement, publish an interface with auth.contract/publish! and use
+For remote placement, publish an interface with auth.boundary.contract/publish! and use
 :transport :remote with :interface, :world, :url and :issuer-public. The interface
 artifact is bounded operator-supplied data with a canonical namespace/version/
 arity fingerprint; it is not an authorization receipt. Both ends compare that

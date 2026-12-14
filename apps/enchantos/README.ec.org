@@ -1,0 +1,36 @@
+#+title: EnchantOS applications
+
+* Ownership
+
+=ecinit= owns service supervision, its control protocol and the =ecctl=
+command. =systools= contains the process and system monitors. Its top view
+uses =ecinit.client= with a shorter wait budget than the interactive command.
+=ecwm= owns the compositor, window layout, input and shell rendering.
+
+* Attach a desktop provider
+
+Set =ECWM_PROVIDER_SOCKET= to a Unix socket owned by the receiving app.
+Omit it for a desktop without a sidebar. =ECWM_SIDEBAR_WIDTH= is optional.
+For an optional stage window the local launcher sets =ECWM_STAGE_APP_ID=
+and =ECWM_STAGE_ARGV=, a JSON array of command arguments. The provider
+cannot supply a shell command in its replies.
+
+Each connection carries one JSON request and one reply, each terminated by
+a newline. The compositor polls every 500 ms, discards incomplete frames
+after two seconds, and accepts replies up to 4 MiB. The protocol version is
+=ecwm.desktop/1=. A minimal exchange follows.
+
+#+begin_example
+{"protocol":"ecwm.desktop/1","op":"snapshot","rev":null}
+{"protocol":"ecwm.desktop/1","ok":true,"rev":"42","rows":[{"k":"item","title":"Draft","action":"edit"}]}
+{"protocol":"ecwm.desktop/1","op":"action","rev":"42","action":"edit"}
+{"protocol":"ecwm.desktop/1","ok":true,"rev":"43","rows":[]}
+#+end_example
+
+A matching snapshot revision permits a short reply with =same=true= and
+the revision. Providers own labels, navigation, controls, rows, status text
+and the mapping from opaque action IDs to commands. Change the revision
+whenever that mapping changes. On stale input return the current snapshot
+without applying the action. For an accepted activation set =activate=true=.
+Use =occupied= and =stage-attached= to prevent automatic stage takeover.
+The compositor neither imports the app nor interprets its command vocabulary.

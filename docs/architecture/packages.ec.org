@@ -1,0 +1,147 @@
+#+title: Packages and namespace resolution
+
+See [[file:conventions.ec.org][architecture conventions and Smell checks]] for contributor rules.
+* Start with a namespace
+Run =ec ask modules= for the public roots, =ec ask modules dev --tree= for a
+family and =ec ask doc dev.migrate/fix-source= for a definition. Group headings
+may have no definition. Use =--all --json= to include internal providers.
+
+* Resolve a file
+Under =packages/NAME/src/= the package supplies the first namespace segment.
+Keep the full name in the source declaration and in every import. For example,
+=packages/dev/src/workspace.ec= declares =(ns dev.workspace ...)=. Replace
+remaining dots with directory separators. Hyphens may use underscores.
+A file and a directory may share a name.
+A downstream package with an existing =src/NAME/= directory keeps literal
+lookup for that source root. Leave the directory out to use compact paths.
+
+| Namespace         | File                              |
+|-------------------+-----------------------------------|
+| datom             | packages/datom/src/datom.ec       |
+| datom.index       | packages/datom/src/index.ec       |
+| datom.store.fjall | packages/datom/src/store/fjall.ec |
+| dev.workspace     | packages/dev/src/workspace.ec     |
+| dev.build.nix     | packages/dev/src/build/nix.ec     |
+| ui.edit           | packages/ui/src/edit.ec           |
+| ui.edit.document  | packages/ui/src/edit/document.ec  |
+| clojure.string    | packages/ec/lib/clojure/string.ec |
+
+A package that supplies other namespace families declares =:paths ["src" "lib"]=.
+The optional =lib/= directory resolves full names just like ordinary project
+and application roots. For example, =dev.test= lives at =packages/dev/src/test.ec=
+and the separate =test= provider lives at =packages/dev/lib/test.ec=.
+Use =ec ask modules --all --json= to inspect the actual providers.
+
+An =index.ec= file defines an actual =index= namespace segment. It has no
+special loader behavior. The reader also accepts literate =.ec.org= files.
+
+* Use a local package
+#+begin_src enchant
+{:paths ["src"]
+ :deps {acme/report {:local/root "../report"}}}
+#+end_src
+
+The local root is relative to the declaring manifest. The loader searches
+project paths, direct dependency paths, then transitive paths. It visits each
+canonical dependency directory once. Requiring a namespace loads its source.
+The distribution resolver rejects cycles between package manifests.
+The source tree also contains optional adapters, so install and load checks
+are needed in addition to validating those manifests.
+
+* Ownership
+- =ec= provides core operations, data, I/O and host services.
+- =dev= provides development APIs. The CLI and MCP use these APIs.
+- =compiler= contains compiler libraries. The native implementation and the
+  bootstrap remain necessary. See [[file:../../packages/compiler/ROADMAP.ec.org][the self-hosting roadmap]].
+- [[file:../../packages/integrations/README.ec.org][integrations]] owns domain contracts, provider adapters and projections.
+- [[file:../../packages/gateway/README.ec.org][packages/gateway]] brokers requests under program grants.
+- [[file:../../apps/enchantos/README.ec.org][apps/enchantos]] owns the init system, compositor and system tools.
+- =logic= implements relational search and =logic.proof= checks evidence.
+- =compute= owns numerical kernels. =compute.model.onnx= runs ONNX sessions.
+- =datom= owns its storage engines. =datom.wal= has independent storage semantics.
+- =ui= exposes common controls. =ui.patterns= offers composed interactions.
+- =gen= owns [[file:../../packages/gen/README.ec.org][chat, code generation and the harness]].
+- =browser= owns [[file:../../packages/browser/README.ec.org][browser automation]]. The helper executable is optional.
+- =scenario= owns [[file:../../packages/scenario/README.ec.org][multi-user histories and playback]].
+- =auth= owns access control and credentials.
+- =ecvm= owns the guest and hypervisor interfaces.
+- =apps/editor= owns the Enchant Edit application and its screens.
+- =runtime/bootstrap= holds core and the two embedded compatibility sources.
+  See [[file:../../runtime/README.ec.org][the kernel guide]] for the independent VM and the full product.
+- =tools/smell/packages.ec= describes the namespace transition. The CLI
+  embeds this data, so a project cannot supply executable migration rules.
+
+* Upgrade
+Run =ec migrate= to preview changes, review the files and use the exact
+=ec migrate --commit PLAN= command printed for a clean Git checkout. The CLI
+rechecks the plan and the worktree. A successful migration makes a local
+commit. Rerun the original command after review. For an uncommitted edit use
+=ec migrate --apply= and keep the receipt for =ec migrate --undo RECEIPT=.
+
+* Assemble a distribution
+The root =env.ec= lists the starting packages for each distribution.
+=dev.build.distribution/packages= reads their local dependencies as data and
+checks package names, source roots and sibling dependency locations. Run
+=./bin/ec run scripts/distribution.ec -- standard= to see the resolved list.
+Pass the profile as the third argument to =scripts/package-enchant=.
+
+| Profile  | Selection |
+|----------+-----------|
+| minimal  | ec and the string and test providers used by ec |
+| standard | Public libraries, their selected providers and Enchant Edit |
+| full     | All package source trees, including historical providers, and Enchant Edit |
+
+The =:install= map in each package manifest lists paths relative to the package directory.
+An omitted profile copies every declared source root. All profiles use the
+same executable. Optional native workers remain separate. Full includes
+providers requiring other targets or earlier host services. It is a source
+inventory and does not guarantee that every provider can run natively.
+
+* Choose the entry point
+| Task | Start with | Details |
+|------+------------+---------|
+| Implement a provider | integrations.provider | Bind a versioned domain operation to a handler |
+| Declare a distributed UI | ui/defapp | UI binds the server and client roles and derives a shared contract |
+| Connect a provider | integrations | Connections, credentials and service capabilities |
+| Request a broker operation | gateway.client | The client and server share gateway.protocol |
+| Synchronize data | integrations.sync | Provider observations, projection and relationships |
+| Verify credentials | auth.factor | Password and TOTP checks |
+| Start a session | auth.session | Registration and login |
+| Authorize data | auth.policy | Delegation, revocation and row-level policy |
+| Query a database | datom, datom.query | The compiler owns the shared Datalog language analysis |
+| Select a backend | datom.store | Map, ETS, durable, Fjall and overlays |
+| Control a guest | ecvm.control.client | Request a lease and run commands |
+| Implement the VMM | ecvm.hypervisor | KVM, boot, isolation and snapshots |
+| Inspect live memory | ec memory | ec mem remains an alias |
+
+* Product boundaries
+[[file:../../apps/editor/README.ec.org][Enchant Edit]] is a forkable application. The CLI and REPL can load
+=dev.connections=, =dev.workspace.document= and =dev.notebook= without it.
+=dev.mcp.notebook= exposes the same read-only operations to agents.
+=dev.source.structure= defines the commands available to both notebook
+replay and interactive editing. File writes and evaluation stay outside
+that command set. =ui.edit= owns generic document operations, browser
+adapters and synchronization. The two existing wire formats retain their
+original digest prefixes.
+
+The Wayland compositor and window manager start at =apps/enchantos/ecwm/src/ecwm.ec=.
+The shared UI library and the editor can run independently of ECWM.
+
+Android ABI selection lives in =compiler.targets.android=. Packaging scripts
+run =scripts/android-target.ec= before selecting a JNI library. The UI package
+owns the host, JNI bridge and rendering, and =scenario.android= drives scenarios.
+
+* Source readers and package checks
+The native reader uses =packages/compiler/native/literate.rs= to project
+Enchant blocks in Org files onto their original line numbers. The form reader
+in =packages/compiler/native/reader.rs= consumes that projection. Smell also
+uses the projection so a rewrite keeps the prose outside the edited forms.
+
+The package graph test uses that same reader over package sources and Enchant Edit.
+It checks both files and owners, includes literal imports inside functions and
+considers all discovered providers for a name. Runtime-computed imports and
+fully qualified calls without a require are outside this particular graph.
+
+#+begin_src sh
+cargo test --manifest-path runtime/Cargo.toml --bin enchant-native package_imports -- --nocapture
+#+end_src

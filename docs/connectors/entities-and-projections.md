@@ -174,7 +174,7 @@ narrowed: it takes a projection instead of a hand-written query.
 
 ### 3.6 · Where it lives
 
-`priv/lib/datom/projection.bl` (declaration, schema, query generation — pure,
+`priv/lib/datom/change/projection.bl` (declaration, schema, query generation — pure,
 no processes) and `priv/std/proc/reconcile.bl` (the clause). The query
 generator is data→data, so it is testable without a VM process, which is how
 the prototype tests it.
@@ -195,7 +195,7 @@ empty mirror; it has no lifecycle to keep, so it needs no new primitive.
   with no duplicate target and one record.
 - G3 · a parent-only move fires the owed T2a watch through derived `:reads`.
 - G4 · cost: owed + stale over a 50 000-item mirror with a 10-deep tree, rows
-  scanned reported by `datom.explain`, `:fb` mode of `:~file/under`.
+  scanned reported by `datom.query.explain`, `:fb` mode of `:~file/under`.
 
 ## 5 · Cutover (agreed 2026-09-28)
 

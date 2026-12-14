@@ -1,0 +1,239 @@
+; Managed allocation receipts. Native admission and Conn handoff use ONE
+; registry turn. Unknown accepted opening outcomes stay held, never GC-guessed.
+(ns datom.store.opening
+ (:require [reload.execution :as execution] [proc.lifetime :as lifetime] [datom.migrate.policy :as migration-policy]))
+(defn- fail [kind] (throw (ex-info "Managed store opening refused" {:kind kind})))
+(defn- registry []
+ (let [found (ec.system.process/lookup :datom-conn-registry)]
+  (if (not= found :undefined) found
+   (let [started (Agent/start (fn [] {}) (list (tuple :name :datom-conn-registry)))]
+    (if (= :ok (elem started 0)) (elem started 1) (elem (elem started 1) 1))))))
+(defn- decide! [f]
+ ;; The registry receives a conveyed context, not the caller's execution
+ ;; custody. Prepare this fixed SDK dependency on the owned caller path.
+ (when-not (BeamLisp.Env/ns_ready_in? (list :global) "datom.migrate.policy")
+  (BeamLisp.Env/load_sdk_library! "datom.migrate.policy"))
+ (let [answer (BeamLisp.Loader.Server/worker_call
+  (fn [delegate]
+   (Agent/get_and_update (registry)
+    (delegate (fn [cells]
+     (try (let [[answer next] (f cells)] (tuple [:ok answer] next))
+      (catch error (tuple [:error error] cells))))) 30000)))]
+  (if (= :ok (first answer)) (second answer) (throw (second answer)))))
+(defn- matching-gate? [gate creator path]
+ (or (and creator (= (:application-id creator) (:application-id gate)))
+     (and path (:root gate) (migration-policy/under-root? (:root gate) path))))
+(defn admit
+ "Pure metadata decision reused inside the actual serialized native admission.
+  A returned map is data, never registration/creator authority. Native caller
+  identity and guardian liveness are checked by begin! in the same Agent turn."
+ [cells row]
+ (let [rows (get cells :datom.conn/store-openings {})]
+  (doseq [[_ root] (get cells :datom.conn/native-mutation-roots {})]
+   (let [reserved (str (:root root) "/.foundry-native-command-guard-v1") path (:path row)]
+    (when (and (string? path)
+               (or (= path reserved) (String/starts_with? path (str reserved "/"))
+                   (String/starts_with? path (str reserved ".pending-"))))
+     (fail :reserved-native-control-path))))
+  (when (or (>= (count rows) 4096) (contains? rows (:ticket row))) (fail :store-opening-capacity))
+  (when (some (fn [[_ gate]] (matching-gate? gate (:creator row) (:path row)))
+              (get cells :datom.conn/guard-admissions {}))
+   (fail :guard-store-admission-reserved))
+  (when (and (:queue-role row)
+             (not (migration-policy/queue-role-valid? cells (:queue-role row) (:creator row)
+                     (:owner row) (:path row) (:ticket row))))
+   (fail :queue-family-allocation-ticket-refused))
+  (migration-policy/check-opening cells row (:migration-permit row))
+  (assoc-in cells [:datom.conn/store-openings (:ticket row)] row)))
+(defn lose-owner
+ "Pure uncertainty decision. Death never means accepted allocation completed."
+ [cells ticket]
+ (if (get-in cells [:datom.conn/store-openings ticket])
+  (assoc-in cells [:datom.conn/store-openings ticket :phase] :uncertain) cells))
+(defn- cleanup! [ticket]
+ (decide! (fn [cells] [:held (lose-owner cells ticket)])))
+(defn queue-allocation-evidence!
+ "Fixed SDK read/consume bridge. Private selector is only a locator; actual
+  one-shot native init/member/Root/private attempt is checked by the provider.
+  Never call inside opening/Conn Agent turns or publication metadata locks."
+ ([path] (queue-allocation-evidence! path nil))
+ ([path ticket]
+  (when (Process/get :proc.queue-family/allocation)
+   (let [g (execution/current)
+         name (if ticket "consume-allocation-opening!" "allocation-evidence!")
+         arity (if ticket 3 2)
+         provider (BeamLisp.Env/sdk_callable! "proc.queue-family-storage" name arity)]
+    (if ticket (provider g path ticket) (provider g path))))))
+(defn- begin! [kind argument path]
+ (when (execution/owned?)
+  (let [owner (ec.system.process/self) ticket (ec.system.process/make-ref)
+        creator (select-keys (execution/current) [:application-id :scope :digest])
+        canonical (when (string? path) (Path/expand path))
+        migration-permit (Process/get :datom.conn/migration-connect)
+        queue-role (queue-allocation-evidence! canonical ticket)
+        guardian (lifetime/register! owner (fn [] (cleanup! ticket)))]
+   (try
+    (decide! (fn [cells]
+      (when-not (and (Process/alive? owner) (Process/alive? (:pid guardian)))
+       (fail :store-opening-capacity))
+      [ticket (admit cells {:ticket ticket :owner owner :creator creator :path canonical
+                           :producer kind :argument argument :phase :pending :guardian guardian
+                           :migration-permit migration-permit :queue-role queue-role})]))
+    {:ticket ticket :owner owner :guardian guardian}
+    (catch error
+     ;; No allocation action has run, so exact absence/removal is safe here.
+     (decide! (fn [cells]
+      (let [rows (dissoc (get cells :datom.conn/store-openings {}) ticket)]
+       [:refused (if (empty? rows) (dissoc cells :datom.conn/store-openings)
+                   (assoc cells :datom.conn/store-openings rows))])))
+     (lifetime/release! guardian) (throw error))))))
+(defn managed? []
+ (BeamLisp.Env/assert_execution_context!)
+ (some? (execution/current)))
+(defn assert-producer!
+ "Internal fixed producer entry: no callback/claimed creator grants rights.
+  Only this native self's private exact pending ticket admits managed effects."
+ [kind argument]
+ (when (managed?)
+  (when-not (execution/owned?) (fail :managed-store-execution-required))
+  (let [ticket (Process/get :datom.store-opening/producer) me (ec.system.process/self)
+        creator (select-keys (execution/current) [:application-id :scope :digest])
+        valid (decide! (fn [cells]
+          (let [row (get-in cells [:datom.conn/store-openings ticket])]
+           [(and row (= me (:owner row)) (= :pending (:phase row))
+                 (= creator (:creator row)) (= kind (:producer row))
+                 (= argument (:argument row))) cells])))]
+   (when-not valid (fail :unadmitted-store-producer)))) :admitted)
+(defn allocate!
+ "Index the exact compiler-attested ETS/Fjall native constructor before effects.
+  No callback or caller-nominated module can manufacture an opening origin.
+  Successful unconnected handles stay indexed; unknown outcomes stay held."
+ [kind argument]
+ (when-not (and (execution/owned?) (nil? (Process/get :datom.store-opening/producer))
+                (or (and (= kind :ets) (ec.core.types/atom? argument))
+                    (and (= kind :fjall) (string? argument))))
+  (fail :invalid-store-producer))
+ (let [namespace (if (= kind :ets) "datom.store.ets" "datom.store.fjall")
+       ;; Complete immutable SDK unit + exact emitted body/name/MD5. No Env var
+       ;; lookup, claimed namespace prefix or broad SDK-callable exemption.
+       producer (BeamLisp.Env/sdk_callable! namespace "__allocate-native!" 1)
+       opening (or (begin! kind argument (when (= kind :fjall) argument))
+                   (fail :managed-store-execution-required))]
+  (try
+   (Process/put :datom.store-opening/producer (:ticket opening))
+   ;; This is an internal fixed SDK target, already byte/source/MD5 checked
+   ;; above. Invoke it as native SDK code; Source cannot select this private
+   ;; callable, and assert-producer! still checks the original opening ticket.
+   (let [store (ec.core.functions/apply producer (list argument))]
+    (decide! (fn [cells]
+     (let [row (get-in cells [:datom.conn/store-openings (:ticket opening)])]
+      (when-not (and row (= :pending (:phase row))
+                     (= (:owner opening) (:owner row)) (Process/alive? (:owner opening)))
+       (fail :store-opening-uncertain))
+      [store (assoc-in cells [:datom.conn/store-openings (:ticket opening)]
+               (assoc row :phase :returned :store store))])))
+    store)
+   (catch error
+    (cleanup! (:ticket opening))
+    ;; Once native entry happened, a generic exception cannot prove no handle.
+    (lifetime/release! (:guardian opening)) (throw error))
+   (finally (Process/delete :datom.store-opening/producer)))))
+(defn- opening-view! [cells store creator]
+ (let [rows (get cells :datom.conn/store-openings {})
+       matches (filterv (fn [[_ row]] (= store (:store row))) rows)
+       origins (set (map (fn [[_ row]] (:creator row)) matches))
+       path (when (ec.core.types/map? store) (maps/get :path store nil))]
+  ;; A second handle over the same path cannot launder an earlier unknown open
+  ;; into new creator authority. Require its exact known returned raw value.
+  (when (some (fn [[_ row]]
+               (and path (= path (:path row))
+                    (or (not= :returned (:phase row)) (not= store (:store row))))) rows)
+   (fail :store-opening-uncertain))
+  (when (and creator (empty? matches) (nil? (get cells store)))
+   (fail :unclassified-store-opening))
+  (when (or (> (count origins) 1)
+            (some (fn [[_ row]] (not= :returned (:phase row))) matches))
+   (fail :ambiguous-store-opening))
+  (when (and (seq matches) (not= (:application-id creator) (:application-id (first origins))))
+   (fail :foreign-store-opening))
+  {:rows rows :matches matches :creator (if (seq matches) (first origins) creator)}))
+
+(defn returned-queue-opening
+ "PURE non-consuming preflight observation of one already-indexed returned
+  queue store. Identity, owner, original graph/path and opening ticket must
+  agree; a caller marker, path alone or copied role supplies no evidence.
+  The caller must still run the native policy validation in this same registry
+  read. This neither claims a Conn nor releases its opening guardian."
+ [cells store creator owner path]
+ (let [rows (get cells :datom.conn/store-openings {})
+       exact (filterv (fn [[_ row]] (ec.core.compare/= store (:store row))) rows)]
+  (when (some (fn [[_ row]] (some? (:queue-role row))) exact)
+   (let [view (opening-view! cells store creator) matches (:matches view)
+         entry (first exact) ticket (first entry) row (second entry) role (:queue-role row)]
+    (when (> (count matches) 1) (fail :ambiguous-queue-family-opening))
+    (when-not (and (= :returned (:phase row)) (= :fjall (:producer row))
+                   (ec.system.process/ref? ticket) (= ticket (:ticket row))
+                   (= owner (:owner row)) (= creator (:creator row))
+                   (ec.core.types/map? store) (string? path)
+                   (= path (:path row)) (= path (maps/get :path store nil))
+                   (= :native-queue-allocation (:kind role))
+                   (= ticket (:opening-ticket role)) (= owner (:owner role))
+                   (= (:application-id creator) (:application-id role))
+                   (= (:scope creator) (:scope role)) (= (:digest creator) (:generation role))
+                   (= path (:path role)))
+     (fail :queue-family-allocation-ticket-refused))
+    row))))
+
+(defn claim
+ "PURE SDK decision inside Conn's registry turn. Caller must commit returned
+  :cells only together with actual native lifetime creation/borrowing. Original
+  creator is preserved; opaque or foreign opening does not become new authority.
+  Returned guardians are released OUTSIDE that Agent after commit."
+ [cells store creator]
+ (let [view (opening-view! cells store creator) rows (:rows view) matches (:matches view)
+       remaining (apply dissoc rows (map first matches))]
+   {:creator (:creator view)
+    :queue-role (let [roles (vec (keep (fn [[_ row]] (:queue-role row)) matches))]
+                  (when (> (count roles) 1) (fail :ambiguous-queue-family-opening))
+                  (first roles))
+    :guardians (mapv (fn [[_ row]] (:guardian row)) matches)
+    :cells (if (empty? remaining) (dissoc cells :datom.conn/store-openings)
+             (assoc cells :datom.conn/store-openings remaining))}))
+(defn finish-claim! [guardians]
+ (doseq [guardian guardians] (lifetime/release! guardian)) :claimed)
+(defn check-publication!
+ "PURE SDK decision in the SAME Conn Agent turn as activation gate insertion.
+  Unconnected/pending/uncertain managed openings fail closed before activation."
+ [cells application root]
+ (doseq [[_ policy] (get cells (migration-policy/table-key) {})]
+  (when (and (or (= application (:application-id policy)) (= root (:root policy)))
+             (migration-policy/pending? policy))
+   (fail :migration-opening-pending)))
+ (doseq [[_ row] (get cells :datom.conn/store-openings {})]
+  (when (matching-gate? {:application-id application :root root} (:creator row) (:path row))
+   (fail (if (= :uncertain (:phase row)) :store-opening-uncertain :store-opening-pending))))
+ :ready)
+
+(defn confirm-ets-closed!
+ "Clear only exact returned raw ETS handles whose native table is already gone.
+  No boolean/path/owner-death claim proves closure; borrowed live tables refuse."
+ [store]
+ (let [table (when (ec.core.types/map? store) (maps/get :table store nil))]
+  (when-not (and table (= :undefined (ets/info table))) (fail :store-opening-still-live))
+  (let [guardians (decide! (fn [cells]
+    (let [rows (get cells :datom.conn/store-openings {})
+          matches (filterv (fn [[_ row]] (= store (:store row))) rows)
+          remaining (apply dissoc rows (map first matches))]
+     [(mapv (fn [[_ row]] (:guardian row)) matches)
+      (if (empty? remaining) (dissoc cells :datom.conn/store-openings)
+       (assoc cells :datom.conn/store-openings remaining))])))]
+   (finish-claim! guardians))))
+
+(defn readiness!
+ "Read-only actual selected application/root opening gate before durable intent.
+  This neither claims a raw resource nor supplies allocation/activation authority."
+ [root]
+ (when-not (and (execution/owned?) (string? root) (= root (Path/expand root)) (not= "/" root))
+  (fail :managed-store-execution-required))
+ (let [app (:application-id (execution/current))]
+  (decide! (fn [cells] [(check-publication! cells app root) cells]))))

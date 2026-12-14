@@ -1,0 +1,216 @@
+; runtime/support/env.ec — the environment API, as a namespace.
+;
+; ── Why this exists ─────────────────────────────────────────────────
+;
+; PLAN-046 made environments first-class: a test, a tenant, an agent
+; each runs in a private fork of the runtime. But reaching that API from
+; beam-lisp meant raw host interop — `(BeamLisp.Env/fork …)` — which is
+; two smells at once: it reads like Elixir leaking through, and under the
+; capability gate it would require granting the `BeamLisp.Env` MODULE to
+; every sandbox that merely wants to manage its own scope. The sandbox
+; API should not itself be a capability.
+;
+; So this namespace is the surface: `(:require [env])`, then plain
+; namespaced fns — `(env/fork)`, `(env/with-env e f)` — compiled once, at
+; `:global`, as trusted substrate (the same doctrine as `core` and
+; `interop`): the wrapper's interop is the app's deliberate grant; what a
+; sandbox can DO with the API is what caps govern.
+;
+; ── The vocabulary ──────────────────────────────────────────────────
+;
+;   (env/current)             → this process's env id (:global or {:env ref})
+;   (env/fork)                → a fresh env, parent = current
+;   (env/fork parent {:caps ["Elixir.String"]})   → a NARROWER env
+;   (env/with-env e (fn [] …))  → run a thunk with e bound
+;   (env/isolated (fn [] …))    → fork + bind + destroy around one thunk
+;   (env/capture) / (env/bind token)            → cross a process boundary
+;   (env/caps) / (env/allowed? "Elixir.File")   → what may I call?
+;   (env/eval src)              → compile+run source in the CURRENT env
+;   (env/destroy e)             → drop an env's rows
+;
+; Caps specs take module names as STRINGS ("Elixir.File", ":os" for the
+; Erlang module :os) and resolve them through the native existing-atom lookup —
+; binary_to_existing_atom, so a name no loaded module owns simply drops
+; OUT of the set (fail closed) and a hostile string never grows the atom
+; table. This is the same discipline auth.biscuit.datalog applies to
+; attacker-controlled token symbols.
+
+(ns env)
+
+(defn implicit-names
+ "Current registry names provided by the native resolver's implicit core and
+  sugar fallback namespaces. Shared by source analyses; no copied macro catalog
+  and no evaluation/materialization of application bindings."
+ [] (set (concat (BeamLisp.Env/public_names "core") (BeamLisp.Env/public_names "sugar"))))
+
+;; ── caps specs -------------------------------------------------------
+
+(defn module-atom
+  "The atom for a caps-spec module name string, or nil if no such loaded
+   module exists. Nil entries are dropped by `fork` — an ungrantable name
+   fails CLOSED (absent from the set), never open."
+  [name]
+  (try
+    (ec.data.codec/string-to-existing-atom name :utf8)
+    (catch _ nil)))
+
+(defn- op-atom
+  "An op name string as an EXISTING atom, nil for junk — the op vocabulary
+   is small and already interned; a hostile string never grows the table."
+  [s]
+  (try
+    (ec.data.codec/string-to-existing-atom s :utf8)
+    (catch _ nil)))
+
+(defn caps-entry
+  "One caps-spec entry, normalized to what `Env/fork` consumes. Accepts
+   the AUTHOR shapes — a bare module name string (every op granted) or a
+   `[module op]` pair of strings (only that op) — and is IDEMPOTENT on the
+   RESOLVED shapes it produces: an already-resolved module atom, or a
+   `{module-atom op-atom}` tuple, passes straight through. Idempotence
+   matters because `auth/caps-for` returns resolved entries and
+   `sandbox-fork` forks with them: re-normalizing must not drop them to
+   nil (that silently emptied every sandbox). Unresolvable names drop out
+   — fail closed."
+  [entry]
+  (cond
+    ;; already-resolved module atom (e.g. :Elixir.String) — pass through
+    (ec.core.types/atom? entry) entry
+    ;; already-resolved {module-atom op-atom} tuple — pass through whole
+    (ec.core.types/tuple? entry) entry
+    ;; author string: "Elixir.String" → the module atom, or nil
+    (string? entry) (module-atom entry)
+    ;; author [module op] pair of strings: resolve each half
+    :else
+      (let [m (module-atom (first entry))]
+        (if (nil? m) nil (tuple m (op-atom (second entry)))))))
+
+(defn- caps-spec
+  "Normalize a `:caps` opt (`:all` or a seq of entries — module name
+   strings, or [module op] pairs) into the shape Env/fork expects."
+  [spec]
+  (if (= spec :all)
+    :all
+    (vec (filter some? (map caps-entry spec)))))
+
+(def FORK-OPTION-KEYS
+  "The `env/fork` options and the host option each one becomes. One table, so a
+   new option is one row here rather than a clause that can be forgotten: `fork`
+   once forwarded only :caps, and a project's :max-heap-words was dropped without
+   a trace."
+  [[:caps :caps caps-spec]
+   [:max-heap-words :max_heap_words identity]])
+
+(defn- fork-opts [opts]
+  ; a keyword LIST, literally: bl vectors are structs, Keyword.get wants []
+  (to-list
+    (keep (fn [row]
+            (let [v (get opts (nth row 0))]
+              (when (some? v) (tuple (nth row 1) ((nth row 2) v)))))
+          FORK-OPTION-KEYS)))
+
+;; ── environments ------------------------------------------------------
+
+(defn current
+  "This process's env id — `:global` when unbound."
+  []
+  (BeamLisp.Env/env_id))
+
+(defn id
+  "Alias for `current` — this process's env id."
+  []
+  (BeamLisp.Env/env_id))
+
+(defn fork
+  "A fresh env whose reads fall through to `parent` (default: the current
+   env). `opts {:caps [...]}` narrows host-interop rights; the child's
+   effective caps are parent ∩ spec — narrowing only, structurally."
+  ([] (BeamLisp.Env/fork))
+  ([parent] (BeamLisp.Env/fork parent))
+  ([parent opts] (BeamLisp.Env/fork parent (fork-opts opts))))
+
+(defn with-env
+  "Run thunk `f` with env `e` bound in this process; restores the previous
+   binding afterwards. `f` is an ordinary bl fn."
+  [e f]
+  (BeamLisp.Env/source_with_env! e f))
+
+(defn isolated
+  "Fork (parent: current, or explicit), bind for `f`, destroy after."
+  ([f] (BeamLisp.Env/isolated f))
+  ([parent f] (BeamLisp.Env/isolated parent f)))
+
+(defn destroy
+  "Drop every row belonging to env `e` and forget its bookkeeping."
+  [e]
+  (BeamLisp.Env/destroy e))
+
+;; ── process boundaries -------------------------------------------------
+
+(defn capture
+  "This process's env binding as an opaque token, for `bind` in a process
+   you are about to spawn. Env bindings do NOT cross spawn/Task.async by
+   themselves — this pair is how they cross deliberately."
+  []
+  (BeamLisp.Env/source_capture_context!))
+
+(defn bind
+  "Install a `capture` token in this process. Caps are re-derived from
+   the env registry, never taken from the token: a stale (destroyed) or
+   smuggled token cannot carry rights — fail closed."
+  [token]
+  (BeamLisp.Env/source_bind_context! token))
+
+(defn convey
+  "Wrap a fn so it runs under THIS process's env no matter whose process
+   performs it. For Agent/2-style APIs whose action fn executes in the
+   agent's process: without conveyance the action resolves its vars (and
+   its interop caps) in the agent's `:global` env; with it, the action
+   resolves exactly as if the caller had run it. datom's conn registry is
+   the canonical user (FUP-009). The worker's previous registered scopes are
+   restored after the action, including when it raises. Returns a host arity-1
+   fn, the shape Agent APIs require."
+  [f]
+  (BeamLisp.Env/convey f))
+
+;; ── capabilities --------------------------------------------------------
+
+(defn caps
+  "This process's effective capability set: `:all`, or a set of module
+   atoms."
+  []
+  (BeamLisp.Env/caps))
+
+(defn allowed?
+  "Whether this process's env can touch the named module for at least one
+   op — the reflective 'is this reachable?' check. A specific CALL is gated
+   more tightly (by its op) at compile time; this answers module-level
+   reachability, so an op-scoped grant (File read-only) still reports the
+   module as reachable."
+  [name]
+  (let [m (module-atom name)]
+    (if (nil? m) false (BeamLisp.Env/reachable? m))))
+
+(defn require-cap!
+  "Check the caller's current host authority before a precompiled SDK adapter
+   performs an effect. Names are strings, operation names use existing atoms,
+   and unknown names fail closed. This supplements compile-time interop checks:
+   a borrowed function was compiled in its owner's environment, not the caller's.
+   A module grant covers every operation; operation grants remain independent."
+  [module-name operation-name]
+  (let [module (when (string? module-name) (module-atom module-name))
+        operation (when (string? operation-name) (op-atom operation-name))]
+    (if (and (some? module) (some? operation)
+             (BeamLisp.Env/caps_allowed? module operation))
+      :granted
+      (throw (ex-info "Host capability is not granted in this environment"
+               {:kind :env/capability-refused :module module-name
+                :operation operation-name})))))
+
+;; ── eval ------------------------------------------------------------------
+
+(defn eval
+  "Compile and run `src` in the CURRENT env — the way to compile new code
+   inside a fork (the capability gate applies to this compilation)."
+  [src]
+  (BeamLisp/eval src))

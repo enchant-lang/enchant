@@ -1,0 +1,201 @@
+#+title: Field Station service prototypes
+
+* Scope
+
+Executable experiments for a Datom/proc-native workstation. State is private,
+disposable, and separate from production. No production database is opened;
+there is no SQLite runtime adapter and no remote deployment.
+
+APIs here are prototype composition over existing Enchant namespaces, not new
+stdlib promises. Acceptance receipts and exact scope are recorded in =evidence/=.
+The command and RPC adapters now delegate to =proc.command= and =rpc.unix=.
+Current component APIs and qualification limits live in
+[[file:../../../docs/proc-command.bl.org][native commands]], [[file:../../../docs/unix-rpc.bl.org][owned Unix RPC]],
+[[file:../../../docs/unix-identity.bl.org][kernel identity]] and [[file:../../../docs/auth-native-data.bl.org][native authorized data]].
+Historical prototype receipts below retain their original scope.
+The native filesystem operation is descriptor-based file publication, not a
+claim that the complete POSIX ACL service has been ported. The Unix test proves
+SO_PEERCRED and framing within this OS process; it is not a cross-user isolation
+rehearsal. Authorization identities in namespace tests use explicit TEST ingress.
+
+* Run
+
+From this directory: =./run core=, =./run commands= or =./run foundry=.
+Run them sequentially. The command experiment also runs at the end of the
+connected lifecycle; its separate action keeps subprocess/stream evidence
+available even when an earlier publication gate refuses.
+The launcher caps each cold VM and preserves
+the log and JSON receipt in a private directory below =$HOME/tmp=. It stops its
+owned service on exit. It never stops unrelated VMs.
+
+* Prototype sets
+
+1. EDN export to real Fjall-backed Datom: chunk receipts, interruption, reopen,
+   exact resume, identity/content verification and changed-export refusal.
+2. Existing checked namespace grammar bound to a Datom inbox and atomic claim
+   transaction: current membership, request identity and audit in the writer.
+3. Real AF_UNIX connection with kernel SO_PEERCRED, bounded length framing and
+   a forged identity payload that cannot change the kernel principal. A trusted
+   fixture UID mapping also reaches the ordinary checked namespace through this
+   real socket. This is still a single-connection, same-OS-process experiment.
+4. Datom query watch and proc reconciliation to a native pinned directory:
+   lost-result recovery and change-driven desired-state publication.
+5. Veritas generated histories over real stores, with a durable verdict ledger
+   and explicit refusal to promote sampled evidence into proof authority.
+
+6. Pinned Foundry online lifecycle: real HTTP and WebSocket clients, shared
+   journalled store, generation-specific readiness, concurrent traffic and
+   restart selection from the durable journal despite a stale artifact pointer.
+   Drain respects the real 120-second socket reconnect grace, with a bounded
+   180-second completion budget. It never force-stops the old session for a pass.
+   The launcher then starts a second cold OS process with the preserved public
+   host contract. Only the final journal-recovery receipt marks the whole run
+   passed; the first VM's receipt says =awaiting-restart=.
+7. Existing bounded argv executor and proc demand stream turn structured command
+   observations into Datom facts, including truncation, timeout and nonzero-exit
+   checks. Capture is bounded before the demand stream begins; this does not
+   establish backpressure to the OS producer itself.
+8. NixOS module evaluation separates stable controller/host binding from candidate
+   catalogue and closure roots. Adding a candidate leaves restart triggers stable.
+
+The Foundry source is pinned to =ebd3b559551b8b5c355ebb5c189a66c099838dce=,
+including the native receive-guard corrections and host-check preparation
+and queued-timer shutdown handling discovered by this experiment.
+Source entry stays at Foundry's explicit generation execution boundaries.
+The launcher exports that commit into a retained immutable Nix store path.
+Set =STATION_PROTOTYPE_RUNTIME=/nix/store/...-beam-lisp-sdk-selection/bin/bl=
+to reuse an already built SDK. Its =artifact.json= is copied beside the receipt.
+The retained SDK used for acceptance is identified in =evidence/acceptance.ec.org=.
+
+* Native API examples
+
+The prototype deliberately composes the existing namespace wiring:
+
+| Purpose | Existing machinery exercised |
+| Durable state and atomic commands | =datom=, =datom.conn=, =datom.store-fjall=, transaction functions |
+| Reactive visibility and desired work | =datom.watch=, =datom.projection=, =datom.reconcile= |
+| Processes, retries and backpressure | =proc=, =proc.reconcile=, =proc.queue=, =proc.flow= |
+| Checked service calls | =auth.logic=, =auth.interface=, =auth.imports=, =auth.resource= |
+| Kernel/file capability experiments | AF_UNIX SO_PEERCRED, =datom.offline.fs= |
+| Code lifetime | =reload.generation=, =reload.execution=, =proc.callback= |
+| Evidence with explicit authority bounds | =veritas.model=, =veritas.ledger=, =veritas.assurance= |
+| Release ownership and recovery | Foundry definition, lifecycle, admission and journal |
+
+Consumers use an ordinary namespace import. The host links the name to a checked
+interface; identity comes from trusted ingress, not function arguments:
+
+#+begin_src clojure
+(ns station-prototype.consumer
+  (:require [field.messages :as messages]))
+(messages/inbox "ora")
+(messages/claim! "ora" "legacy-1" "claim-42")
+#+end_src
+
+The claim returns =[message-id owner until]=. Commands and their stored receipts
+use keyword attributes internally. Public functions take ordinary arguments;
+they do not expose a transport request dictionary. The existing auth wire codec
+is deliberately finite and never interns peer-supplied names. A richer remote
+record API should use a closed schema vocabulary rather than open keyword or
+class decoding.
+
+The service declares its checked surface using the existing auth grammar:
+
+#+begin_src clojure
+(ns ^{:auth {:version 1
+             :exports {inbox {:roles #{:member} :resource {:arg 0}
+                              :effects {:read #{:inbox}}}
+                       claim! {:roles #{:member} :resource {:arg 0}
+                               :effects {:send #{:claim}}}}
+             :grants {"prototype-client" #{inbox claim!}}}}
+  station-prototype.messages
+  (:require [auth.resource :as resource]))
+(defn inbox [workspace] (resource/read :inbox))
+(defn claim! [workspace message request-id]
+  (resource/perform! :claim [message request-id]))
+#+end_src
+
+The writer is authoritative: =[:db/fn claim-tx ...]= rechecks membership,
+lease and request digest at the transaction basis, and commits reply plus audit
+with the state change. Datom query subscriptions include membership facts, so
+revocation removes visible rows rather than leaving a cached inbox behind.
+
+Desired-state services compose existing projection and process facilities:
+
+#+begin_src clojure
+(projection/defprojection published-file :prototype/published-file
+  "A durable desired revision converges to one pinned native directory."
+  {:member '[[?src :desired/scope ?scope]]
+   :revision '[[?src :desired/revision ?rev]]})
+(proc/defserver publisher
+  (reconcile {:projection published-file
+              :conn-fn (fn [_] (:conn @owned)) :scope-fn scopes
+              :apply apply-file! :retire (fn [_ _] nil)
+              :level [1 :second] :watch? true}))
+#+end_src
+
+=src/station_prototype/reconciliation.bl= supplies the concrete queue policy,
+pinned directory capability and idempotent recovery after an actual lost reply.
+These are executable examples, not a second actor or database framework.
+
+The project =.foundry.bl= returns a checked definition with an online entrypoint,
+borrowed =messages= store and journal. Nix owns identity, directories, controller
+and catalogue; Foundry owns candidate admission, publication, drain and recovery.
+Both must observe the selected generation before declaring success.
+
+#+begin_src nix
+services.field-station.instances.messages = {
+  controller = stationController;
+  port = 18891;
+  bootstrapCandidate = initialReleaseId;
+  candidates = { ${initialReleaseId} = initialArtifact; };
+};
+#+end_src
+
+=nix/module.nix= is the actual evaluated module. Its controller package is an
+interface contract; the evaluation uses an inert fixture, not a packaged daemon.
+There is no booted NixOS or host activation claim.
+
+* Logic and lifetime reuse
+
+The running authorization prototype exercises =auth.logic= as a checked effect
+compiler, not a general theorem prover. Datom Datalog and transaction functions
+handle current membership, claims and request identity at the writer basis.
+Those are executable service rules; solver calls do not belong on the inbox or
+claim request path.
+
+Inspection of the other logic namespaces identifies the next validation layer:
+=formal.transition= can encode publication/writer-handover state and ask bounded
+safety or induction questions; =formal.protocol= gives closed transition and
+invariant definitions; =formal.logic= supplies native solver sessions, requests
+and independently rechecked evidence. =formal.proof= and =formal.refutation=
+keep proof/counterexample authority explicit. These are reuse targets, not
+additional executed formal checks in this prototype. The current acceptance
+runs =veritas.model= histories and records =veritas.ledger= verdicts; sampled
+histories do not become a proof merely because a deployment CLI prints green.
+=veritas.property= and =veritas.fault= provide existing property and fault
+analysis wiring for subsequent controller qualification.
+
+The process inventory also already contains =proc.lifetime= for acknowledged
+owner-bound cleanup, =proc.callback= for native graph leases, =proc.attempt=,
+=proc.admission= and =proc.capacity= for bounded admitted work, and queue-family
+ownership/fencing. Reuse these lifetimes for a future live subprocess producer
+and supervised Unix acceptor. Add a small service composition only after its
+cancellation, disposal and retry evidence is stable; another generic actor or
+resource-manager framework would duplicate existing machinery.
+
+* Important bounds
+
+The EDN snapshot is bounded to 8 MiB and 10,000 records. Import is into an
+unselected destination and does not establish whole-host writer fencing.
+Verification currently covers message identity/body/time; attachment and full
+production triage migration require additional application-specific checks.
+Inbox results are fixture-sized: production indexed pagination and query work
+budgets are not claimed by this prototype. Model checking samples sequential
+histories; independent concurrent and OS crash tests remain separate evidence.
+
+The native lifecycle fixture runs in the retained SDK and inventories its source
+artifacts. Its =runtime/bl= is an explicit, never-executed sandbox identity marker;
+this does not qualify a portable release package. Production rollout still needs
+the packaged controller, real service ports and protocols, cross-user Unix tests,
+full migration verification, interruption/rollback tests and a host boot rehearsal.
+No production service was replaced by these experiments.

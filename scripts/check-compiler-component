@@ -23,7 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-image", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path)
-    parser.add_argument("tests", nargs="*", default=["test/bl/server_return_model_test.bl"])
+    parser.add_argument("tests", nargs="*", default=["tests/bl/server_return_model_test.bl"])
     args = parser.parse_args()
     image = args.sdk_image.resolve()
     if not all((image / name).is_file() for name in

@@ -18,7 +18,7 @@
 ; / compile_descriptor / the ANF node constructors) and ``BeamLisp.Env`` (fork /
 ; with_env / put_key / lookup) — and adds only the segment fold and the
 ; per-env init. Nothing here is wired into the loader; the production diff is
-; listed in realm.md.
+; listed in realm.ec.org.
 ;
 ; ── THE CONTRACT, CLAUSE FOR CLAUSE (see realm_test.bl) ─────────────────────
 ;
@@ -33,7 +33,7 @@
 ;      a veritas witness and as a z3 model, and executably at the cache.
 ;  (e) work experiment       `count-of` / `counters-map`: compiles vs cache
 ;      loads vs inits, so the reduction is measured, not asserted.
-;  (f) scope notes           realm.md.
+;  (f) scope notes           realm.ec.org.
 ;  (g) sequential boundary   `build!` binds a namespace to ONE entry per open
 ;      generation; a changed entry REFUSES (reload unsupported, races
 ;      unsupported). A changed closure is observed after close + reopen.

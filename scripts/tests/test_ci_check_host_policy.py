@@ -15,7 +15,7 @@ class CheckHostPolicyTests(unittest.TestCase):
             source = base / 'source'
             source.mkdir()
             (source / 'test').mkdir()
-            (source / 'test/finite_test.bl').write_text('(ns finite-test)\n')
+            (source / 'tests/finite_test.bl').write_text('(ns finite-test)\n')
             subprocess.run(['git', 'init', '-q', str(source)], check=True)
             subprocess.run(['git', 'add', '.'], cwd=source, check=True)
             tools = base / 'tools'
@@ -39,7 +39,7 @@ receipt.update({name: '0' * 64 for name in ['sdk_descriptor_sha256', 'candidate_
                 with self.subTest(flags=flags):
                     out = base / str(index)
                     subprocess.run([str(ROOT / 'scripts/ci-check'), *flags, '--source', str(source),
-                                    '--out', str(out), 'test/finite_test.bl'], env=env,
+                                    '--out', str(out), 'tests/finite_test.bl'], env=env,
                                    check=True, stdout=subprocess.DEVNULL)
                     argv = json.loads(capture.read_text())
                     if expected is None:

@@ -44,7 +44,7 @@
                               {:status    200
                                :headers   {"content-type"  ctype
                                            "cache-control" cc}
-                               :resp-body (ec.io.fs/read (str dist-dir "/" fname))})))
+                               :resp-body (ec.io.files/read (str dist-dir "/" fname))})))
                    {}
                    (vec STATIC-ROUTES))
         handler  (fn [conn]
@@ -67,7 +67,7 @@
     (println (str "[enchant-living-loom] Serving 100% STATIC WASM bundle on http://" host ":" port
                   " (dir=" dist-dir " | zero backend | zero WebSocket)"))
     (loop []
-      (ec.runtime.process/sleep 1000)
+      (ec.system.process/sleep 1000)
       (recur))))
 
 (start-static-server!)

@@ -28,7 +28,7 @@ pin = read(P / 'sdk-pin.json')
 assert sha(Path(pin['sdk']) / 'artifact.json') == pin['descriptor_sha256']
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
 digests = {}
-for path in [*sorted(S.rglob('*.bl')), S / 'README.md', Path(__file__), P / 'sdk-pin.json']:
+for path in [*sorted(S.rglob('*.bl')), S / 'README.ec.org', Path(__file__), P / 'sdk-pin.json']:
     name = str(path.relative_to(R))
     assert subprocess.check_output(['git', 'show', commit + ':' + name], cwd=R) == path.read_bytes()
     digests[name] = sha(path)

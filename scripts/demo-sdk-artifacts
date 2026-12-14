@@ -70,29 +70,29 @@ def main():
         parser.error('contextual Source-free qualification requires the pinned solver prerequisite')
     output.mkdir(parents=True)
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    drivers = [root / 'test/scripts/sdk-artifact-build.bl', root / 'test/scripts/sdk-artifact-consumer.bl']
+    drivers = [root / 'tests/scripts/sdk-artifact-build.bl', root / 'tests/scripts/sdk-artifact-consumer.bl']
     if inventory_mode:
-        drivers[0] = root / 'test/scripts/sdk-artifact-all.bl'
-    boundary_driver = root / 'test/scripts/sdk-boundary-sealed.bl'
+        drivers[0] = root / 'tests/scripts/sdk-artifact-all.bl'
+    boundary_driver = root / 'tests/scripts/sdk-boundary-sealed.bl'
     if args.boundary_tests:
         drivers.append(boundary_driver)
-    contextual_driver = root / 'test/scripts/sdk-selected-consumer.bl'
-    initialization_driver = root / 'test/fixtures/sdk_sealed_loading_context_control.bl'
+    contextual_driver = root / 'tests/scripts/sdk-selected-consumer.bl'
+    initialization_driver = root / 'tests/fixtures/sdk_sealed_loading_context_control.bl'
     if args.contextual_tests:
         drivers.append(contextual_driver)
         if selected_plan['sdk-initialization']:
             drivers.append(initialization_driver)
-    fixtures = root / 'test/fixtures/sdk-artifacts'
-    trace = root / 'test/scripts/sdk-artifact-trace.exs'
+    fixtures = root / 'tests/fixtures/sdk-artifacts'
+    trace = root / 'tests/scripts/sdk-artifact-trace.exs'
     watched = sorted({Path(__file__).resolve(), *drivers, trace, root / 'scripts/demo-artifact-production',
                       root / 'scripts/check-execution-history', root / 'scripts/sdk_sealed_profiles.py',
                       root / 'scripts/test_timings.py', root / 'env.bl',
                       root / 'scripts/test-isolation.json', root / 'scripts/qualify-candidate.py',
-                      root / 'test/scripts/sdk-contextual-consumer.bl',
-                      root / 'test/support/source_fixtures.bl',
-                      root / 'test/fixtures/source_effect_observer.bl',
-                      root / 'test/fixtures/source_instance_guard.bl',
-                      root / 'test/fixtures/unit_instance_observer.bl',
+                      root / 'tests/scripts/sdk-contextual-consumer.bl',
+                      root / 'tests/support/source_fixtures.bl',
+                      root / 'tests/fixtures/source_effect_observer.bl',
+                      root / 'tests/fixtures/source_instance_guard.bl',
+                      root / 'tests/fixtures/unit_instance_observer.bl',
                       *[root / row['path'] for group in selected_plan['groups'] for row in group['tests']],
                       *(p for p in (root / 'priv').rglob('*') if p.is_file()
                         and p.name.endswith(('.bl', '.bl.md', '.bl.org', '.clj', '.cljc'))
@@ -101,7 +101,7 @@ def main():
                       # inputs even when the receiver's SDK Source is removed.
                       *(p for name in ['contextual-sdk', 'contextual-cleanup', 'contextual-mailbox',
                                       'contextual-validation']
-                        for p in (root / 'test/fixtures' / name).rglob('*') if p.is_file()),
+                        for p in (root / 'tests/fixtures' / name).rglob('*') if p.is_file()),
                       *fixtures.glob('*.bl'), *(root / 'priv/native').glob('*.so')})
     inputs = {str(p.relative_to(root)): sha(p) for p in watched}
     seed_inputs = {p.name: sha(p) for p in seed.iterdir() if p.is_file()}
@@ -129,16 +129,16 @@ def main():
         if not path.is_symlink():
             path.chmod(path.stat().st_mode | 0o200)
     (app / 'ebin').symlink_to(image / 'ebin', target_is_directory=True)
-    target = image / 'priv/std/sdk/artifact'
+    target = image / 'runtime/library/sdk/artifact'
     target.mkdir(parents=True)
     for file in fixtures.glob('*.bl'):
         shutil.copy2(file, target / file.name)
     if 'test.support.source-fixtures' in selected_plan['roots']:
         # Produce this test dependency through the real inventory writer too.
         # Loading a loose helper cannot satisfy sealed import authentication.
-        helper = image / 'priv/std/test/support/source-fixtures.bl'
+        helper = image / 'runtime/library/test/support/source-fixtures.bl'
         helper.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / 'test/support/source_fixtures.bl', helper)
+        shutil.copy2(root / 'tests/support/source_fixtures.bl', helper)
     boot = runpy.run_path(str(root / 'scripts/demo-artifact-production'))['BOOT']
     boot = boot.replace('BeamLisp.run_file(System.fetch_env!("BL_ARTIFACT_DRIVER"))',
                         'if file = System.get_env("BL_SDK_ARTIFACT_TRACE"), do: Code.require_file(file)\n'

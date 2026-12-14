@@ -3,7 +3,7 @@
 
     scripts/remote-check --out DIR                     # the whole bounded suite
     scripts/remote-check --out DIR --failed PREV_DIR   # only PREV_DIR's failures
-    scripts/remote-check --out DIR test/bl/a_test.bl test/bl/b_test.bl
+    scripts/remote-check --out DIR tests/bl/a_test.bl tests/bl/b_test.bl
 
 Each group is CI's own check (`nix/ci-check.nix`, the bounded VM, the same
 per-file receipts), built on the remote host's Nix daemon. Nothing about a test

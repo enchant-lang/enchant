@@ -12,15 +12,11 @@ PROJECT_ONLY="${2:-}"
 ENCHANT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PH_ROOT="/home/othman/projects/tiny-tools/mobile-app"
 NDK_BIN="/nix/store/09fv8qh8c4hr2wl7azlqhr6cp6dmic00-android-sdk-ndk-27.2.12479018/libexec/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-ENCHANT_BIN="$ENCHANT_ROOT/enchant-native/target/release/enchant-native"
+ENCHANT_BIN="$ENCHANT_ROOT/runtime/target/release/enchant-native"
 
-case "$ABI" in
-  x86_64)    RUST_TARGET="x86_64-linux-android" ;;
-  arm64-v8a) RUST_TARGET="aarch64-linux-android" ;;
-  *) echo "unsupported ABI: $ABI (expected x86_64 or arm64-v8a)" >&2; exit 2 ;;
-esac
+RUST_TARGET=$(cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" run scripts/android-target.ec "$ABI")
 
-SO_SRC="$ENCHANT_ROOT/enchant-native/target/$RUST_TARGET/release/libenchant_android.so"
+SO_SRC="$ENCHANT_ROOT/runtime/target/$RUST_TARGET/release/libenchant_android.so"
 BASE_PROJ="$PH_ROOT/_build/android/x86_64/android"
 OUT_PROJ="$PH_ROOT/_build/enchant-native/$ABI/android"
 
@@ -39,7 +35,7 @@ trap 'rm -f "$TMP_ENTRY"' EXIT
 cat > "$TMP_ENTRY" <<'EOF'
 (ns ph.native-entry
   (:require [ec.ssh]
-            [ec.android.host]
+            [ui.platform.android.host]
             [android.app]
             [android.events]
             [android.jvm]
@@ -63,8 +59,8 @@ rm -rf "$OUT_PROJ/app/src/main/jni" \
 mkdir -p "$OUT_PROJ/app/src/main/assets" "$OUT_PROJ/app/src/main/jniLibs/$ABI"
 
 (cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" image "$TMP_ENTRY" \
-  -I priv/std \
-  -I priv/lib \
+  -I runtime/library \
+  -I runtime/support \
   -I "$PH_ROOT/src" \
   -o "$OUT_PROJ/app/src/main/assets/app.ecimg" \
   --keep-repl --no-bytecode)
@@ -72,8 +68,8 @@ mkdir -p "$OUT_PROJ/app/src/main/assets" "$OUT_PROJ/app/src/main/jniLibs/$ABI"
 echo "==> 2. Installing stripped libenchant_android.so ($ABI) & Kotlin EnchantHost..."
 cp "$SO_SRC" "$OUT_PROJ/app/src/main/jniLibs/$ABI/libenchant_android.so"
 "$NDK_BIN/llvm-strip" --strip-unneeded "$OUT_PROJ/app/src/main/jniLibs/$ABI/libenchant_android.so"
-cp "$ENCHANT_ROOT/priv/android/kotlin/EnchantHost.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantHost.kt"
-cp "$ENCHANT_ROOT/priv/android/kotlin/BlBridge.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlBridge.kt"
+cp "$ENCHANT_ROOT/packages/ui/android/kotlin/EnchantHost.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/EnchantHost.kt"
+cp "$ENCHANT_ROOT/packages/ui/android/kotlin/BlBridge.kt" "$OUT_PROJ/app/src/main/java/io/beamlisp/android/BlBridge.kt"
 
 echo "==> 3. Rewiring build.gradle, MainActivity.kt, and MobBridge.kt to 100% EnchantHost..."
 python3 - "$OUT_PROJ" "$ABI" <<'PY'

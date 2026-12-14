@@ -5,8 +5,8 @@
     "nix",
     "priv",
     "native",
-    "tooling/drop",
-    "packages/job-runner",
+    "tools/drop",
+    "packages/dev/src/build",
     "env.bl",
     "bl.lock",
     "flake.nix",
@@ -24,8 +24,8 @@
     "scripts/demo-artifact-production",
     "scripts/check-source-floor",
     "scripts/check-execution-history",
-    "test/scripts/artifact-generation.bl",
-    "test/scripts/test_engine_snapshot.py",
+    "tests/scripts/artifact-generation.bl",
+    "tests/scripts/test_engine_snapshot.py",
     "scripts/produce-dependencies.exs",
     "scripts/restore-producer.exs",
     "scripts/retain-producer.bl"
@@ -49,7 +49,7 @@
   ],
   "targetRoots": [
     "native",
-    "tooling/drop"
+    "tools/drop"
   ],
   "limits": {
     "entries": 200000,

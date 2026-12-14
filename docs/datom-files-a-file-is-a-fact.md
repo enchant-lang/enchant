@@ -80,7 +80,7 @@ the store inspects a store's type to decide.
 | database store | bytes default to | opt-in |
 |---|---|---|
 | `store-ets`, `store-map` (memory) | `blob-ets`, in memory | `{:blobs :tmp}` — a fresh temp directory, for files too large to keep on the heap |
-| `store-fjall` (disk) | `blob-fs` at `<path>.blobs` — a sibling directory, so database and bytes are moved and backed up as one | `{:blobs (datom.blob-s3/open …)}` |
+| `store-fjall` (disk) | `blob-fs` at `<path>.blobs` — a sibling directory, so database and bytes are moved and backed up as one | `{:blobs (datom.blob.s3/open …)}` |
 | `store-hobbes` (cluster) | `blob-s3`, required — local bytes on a distributed database is a database whose files vanish on the next node | — |
 
 The choice is made once, at connect time, and belongs to the **store**: it
@@ -89,8 +89,8 @@ lives in the connection registry cell beside the writer and the basis.
 ```clojure
 (datom/connect SCHEMA)                                   ; memory → memory
 (datom/connect SCHEMA {:blobs :tmp})                     ; memory → temp dir
-(datom/connect-with (datom.store-fjall/open path) SCHEMA) ; disk → <path>.blobs
-(datom/connect-with store SCHEMA {:blobs (datom.blob-fs/open "/srv/blobs")})
+(datom/connect-with (datom.store.fjall/open path) SCHEMA) ; disk → <path>.blobs
+(datom/connect-with store SCHEMA {:blobs (datom.blob.fs/open "/srv/blobs")})
 ```
 
 A second connection over the same store inherits the blob store. A second
@@ -191,7 +191,7 @@ re-hashes, because O(bytes) work does not belong in the serializer.
 
 ## Where to look
 
-- `priv/lib/datom/file.bl` — the DFile value and its constructor
+- `priv/lib/datom/store/file.bl` — the DFile value and its constructor
 - `priv/lib/datom/blob.bl` — the port and its capabilities
 - `priv/lib/datom/blob-{ets,fs,overlay,s3}.bl` — the substrates
 - `priv/lib/datom/conn.bl` — `put-file!`, `stage-files!`, `gc-files!`, `close!`

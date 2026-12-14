@@ -29,7 +29,7 @@ assert baseline['sdk_pin'] == pin
 for name, digest in baseline['host_sources']['source_sha256'].items():
     assert sha(R / name) == digest, 'host changed: ' + name
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-names = ['ATLAS.bl.org', 'GRAPH-SELECTION-MODEL.md', 'graph-selection-browser.mjs',
+names = ['ATLAS.ec.org', 'GRAPH-SELECTION-MODEL.ec.org', 'graph-selection-browser.mjs',
          'run-graph-selection-browser.py', 'qualify-graph-selection-dossier.py', 'browser-driver.mjs']
 sources = {}
 for name in names:
@@ -38,7 +38,7 @@ for name in names:
     assert subprocess.check_output(['git', 'show', commit + ':' + relative], cwd=R) == path.read_bytes()
     sources[relative] = sha(path)
 write(E / 'dossier-source-pin.json', {'code_commit': commit, 'source_sha256': sources,
-                                    'document_sha256': sha(P / 'ATLAS.bl.org'), 'sdk_pin': pin})
+                                    'document_sha256': sha(P / 'ATLAS.ec.org'), 'sdk_pin': pin})
 raw = subprocess.check_output(['systemctl', '--user', 'show', 'work-enchant-formal-review.service',
                                '--property=ActiveState,SubState,ExecMainPID,MemoryMax'], text=True)
 state = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
@@ -50,10 +50,10 @@ with urllib.request.urlopen('http://127.0.0.1:24089/', timeout=60) as response:
     body = response.read()
     status = response.status
 assert status == 200 and b'seven general lemmas, five fixture theorems and four rejection controls' in body
-assert sha(P / 'ATLAS.bl.org') == read(E / 'dossier-source-pin.json')['document_sha256']
+assert sha(P / 'ATLAS.ec.org') == read(E / 'dossier-source-pin.json')['document_sha256']
 write(E / 'dossier-host.json', {'recorded_utc': datetime.now(timezone.utc).isoformat(),
       'state': state, 'live_process_sdk_boot': boots[0], 'same_service_as_full_audit': True,
-      'document_sha256': sha(P / 'ATLAS.bl.org'), 'http': {'status': status, 'bytes': len(body),
+      'document_sha256': sha(P / 'ATLAS.ec.org'), 'http': {'status': status, 'bytes': len(body),
       'sha256': hashlib.sha256(body).hexdigest(), 'selection_counts_present': True}})
 command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe',
            '--working-directory=' + str(R), '--property=MemoryMax=2G', '--property=MemorySwapMax=0',

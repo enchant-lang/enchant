@@ -1,5 +1,5 @@
 (ns formal.dossier-diagnose (:require [bl.doc :as doc] [bl.json :as json]))
-(let [path (Path/expand "research/formal-logic/ATLAS.bl.org")
+(let [path (Path/expand "research/formal-logic/ATLAS.ec.org")
       sliced (doc/slice-doc path)
       _ (when-not (:ok sliced) (throw (ex-info "dossier could not be sliced" sliced)))
       observed (doc/run-doc (:ok sliced))

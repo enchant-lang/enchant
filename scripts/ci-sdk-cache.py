@@ -76,9 +76,9 @@ def retained_source_fingerprint(source):
     # SDK. Keep those exact predecessors reusable under THEIR actual digest;
     # the normal producer still verifies every retained compiler/SDK unit.
     root_predecessor = prior_ci
-    if 'packages/job-runner' in prior_ci['roots']:
+    if 'packages/dev/src/build' in prior_ci['roots']:
         root_predecessor = dict(prior_ci, roots=[
-            'vendor/foundry-ledger' if name == 'packages/job-runner' else name
+            'vendor/foundry-ledger' if name == 'packages/dev/src/build' else name
             for name in prior_ci['roots']])
         allowed.append(root_predecessor)
     for additions in (
@@ -92,7 +92,7 @@ def retained_source_fingerprint(source):
                 name for name in root_predecessor['roots'] if name not in additions])
             allowed.append(root_predecessor)
     predecessor = dict(prior_ci, roots=[
-        'vendor/foundry-ledger' if name == 'packages/job-runner' else name
+        'vendor/foundry-ledger' if name == 'packages/dev/src/build' else name
         for name in prior_ci['roots']])
     if prior_ci['reserved'].count('__pycache__') == 1:
         predecessor = dict(predecessor, reserved=[name for name in prior_ci['reserved']

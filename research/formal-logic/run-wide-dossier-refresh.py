@@ -27,9 +27,9 @@ assert sha(Path(pin['sdk']) / 'artifact.json') == pin['descriptor_sha256']
 assert parent['kit_state_sha256'] == sha(H / 'kit-state.json')
 for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
-document = P / 'ATLAS.bl.org'
+document = P / 'ATLAS.ec.org'
 old_commit = read(H / 'dossier-check-source-pin.json')['code_commit']
-previous = subprocess.check_output(['git', 'show', old_commit + ':research/formal-logic/ATLAS.bl.org'], cwd=R)
+previous = subprocess.check_output(['git', 'show', old_commit + ':research/formal-logic/ATLAS.ec.org'], cwd=R)
 assert hashlib.sha256(previous).hexdigest() == parent['document_sha256']
 def cells(text):
     return re.findall(r'(?ms)^#\+begin_src beam-lisp[^\n]*\n.*?^#\+end_src\s*$', text)

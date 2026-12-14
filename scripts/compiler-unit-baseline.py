@@ -22,8 +22,8 @@ def baseline(compiler, source, current):
     proof.store_output(str(source))
     proof.verify_proof(compiler, compiler / 'seed')
     inputs = proof.read_json(compiler / 'qualification/inputs.json')
-    seed = source / 'priv/build/seed.bl'
-    if inputs.get('priv/build/seed.bl') != proof.digest(seed):
+    seed = source / 'packages/dev/bootstrap/seed.ec'
+    if inputs.get('packages/dev/bootstrap/seed.ec') != proof.digest(seed):
         raise ValueError('Prior compiler source differs from its qualified inputs')
     prefix, separator, _ = seed.read_bytes().partition(MARKER)
     if not separator:

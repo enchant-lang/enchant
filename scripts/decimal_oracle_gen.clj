@@ -1,5 +1,5 @@
 ;; decimal_oracle_gen.clj — regenerate/verify the JVM oracle corpus behind
-;; `test/bl/decimal_oracle_port_test.bl`.
+;; `tests/bl/decimal_oracle_port_test.bl`.
 ;;
 ;; That suite pins 1051 answers captured from `java.math.BigDecimal` (the
 ;; reference `BeamLisp.Decimal` models). This script is the fixture generator
@@ -21,7 +21,7 @@
             [clojure.string :as str])
   (:import [java.math BigDecimal RoundingMode]))
 
-(def suite "test/bl/decimal_oracle_port_test.bl")
+(def suite "tests/bl/decimal_oracle_port_test.bl")
 
 (defn- vector-at
   "The `[ … ]` literal beginning at or after `from`, bracket-matched with string

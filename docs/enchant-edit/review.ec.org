@@ -21,7 +21,7 @@ Every edit is a transaction in a history that survives closing the editor, and t
 * Try it
 
 #+begin_note :title "This is the real editor, on a real file"
-It edits =examples/enchant_edit/pricing.ec= in the worktree =.claude/worktrees/structural-editor=. Click inside it once so it has the keyboard. =space w= (or Ctrl-s) writes the file; =git diff= in the worktree shows exactly what you did. =u= undoes, as many times as you like. Only your Tailscale identity can open it. On this page it saves the file but does not run code (=e= and =E= are off here): run the terminal editor for that.
+It edits =apps/editor/examples/pricing.ec= in the worktree =.claude/worktrees/structural-editor=. Click inside it once so it has the keyboard. =space w= (or Ctrl-s) writes the file; =git diff= in the worktree shows exactly what you did. =u= undoes, as many times as you like. Only your Tailscale identity can open it. On this page it saves the file but does not run code (=e= and =E= are off here): run the terminal editor for that.
 #+end_note
 
 #+begin_explorer :id editor :title "Enchant Edit · pricing.ec" :src "/editor" :height "880"
@@ -36,19 +36,19 @@ It edits =examples/enchant_edit/pricing.ec= in the worktree =.claude/worktrees/s
 5. *Type.* Press =o= to start a new form after the selection and type =(println base=. The =)= is already there; typing it steps over it. =Esc= selects what you typed.
 6. *Rename.* Select =sale=, press =*= (every place it is spelled), =c=, type =order=, =Esc=. One =u= takes all of it back. Then =space h= shows every transaction; =k= steps back in time and the code shows the file as it was.
 
-Keys you will reach for: =?= every key · =space= the menu · =space space= find a command by words. In a terminal, =e= evaluates the form and =E= loads the file: =./bin/ec run examples/enchant_edit.ec -- --file examples/enchant_edit/pricing.ec=.
+Keys you will reach for: =?= every key · =space= the menu · =space space= find a command by words. In a terminal, =e= evaluates the form and =E= loads the file: =./bin/ec run apps/editor/src/editor/main.ec -- --file apps/editor/examples/pricing.ec=.
 
 * What it is made of
 
 #+begin_graph :title "Seven namespaces, one loop"
 node keys | A key | terminal, window or page | 0,1 | you
-node editor | enchant.editor | modes, commands as data | 1,1 | station
+node editor | editor | modes, commands as data | 1,1 | station
 node ops | ec.dev.source.ops | structural edits as splices | 2,0 | station
 node syntax | ec.dev.source.syntax | lossless reader, local re-read | 2,1 | station
 node history | ec.dev.source.history | ec.image transactions | 3,0 | builder
-node views | enchant.editor.views | Z-set deltas | 3,1 | builder
-node lessons | enchant.editor.lessons | what the form means | 2,2 | station
-node view | enchant.editor.view | one tree for every target | 3,2 | door
+node views | dev.source.analysis | Z-set deltas | 3,1 | builder
+node lessons | dev.source.explain | what the form means | 2,2 | station
+node view | editor.view | one tree for every target | 3,2 | door
 edge keys -> editor | :on-key | solid
 edge editor -> ops | a change | solid
 edge ops -> syntax | splices | solid
@@ -60,7 +60,7 @@ edge lessons -> view | card | solid
 #+end_graph
 
 #+begin_sequence :title "One keystroke: > (slurp) on a list"
-lanes you · keyboard | editor · enchant.editor | ops · ec.dev.source.ops | syntax · ec.dev.source.syntax | history · ec.image
+lanes you · keyboard | editor · editor | ops · ec.dev.source.ops | syntax · ec.dev.source.syntax | history · ec.image
 you -> editor : ">" over the WebSocket, or a terminal byte
 editor -> ops : slurp-forward(tree, selection)
 ops --> editor : a change: remove the closer, insert it after the next form
@@ -114,7 +114,7 @@ Org Studio | =test/ec/ui/portable_org_editor_test.ec= | 119 pass, 1 fails (FreeT
 #+begin_honest :title "Not done"
 - =.ec.org= prose is plain text to the editor: cells are structural, the Org around them is not yet.
 - Loom behaviours (folds, declared keys) still run only in the browser; the editor owns keys through a new =:on-key= part instead.
-- No =ec edit= command yet: it runs as =examples/enchant_edit.ec=.
+- No =ec edit= command yet: it runs as =apps/editor/src/editor/main.ec=.
 - No horizontal scroll: a long line ends in =›=.
 - The "used by" list is per file. Facts like /pure/ come from =ec.anf/inspect= on the one definition and can miss what other files say.
 - On this page the editor shows 40 lines at a time; the terminal and the window size to fit.
@@ -128,7 +128,7 @@ Bug | What happens | Where
 =eval-captured= of an =ns= form | switches the runtime's namespace for everything afterwards; other namespaces stop resolving | =ec.eval/eval-captured=
 =recur= with destructured params | the locals are not re-bound: loops forever | function =recur=
 Vectors and strings | =conj= copies the vector; =(vec "s")= is =[]=; =nth= on a string is O(position) | builders that grow vectors, scanning by index
-=when-let= as a value | once returned its expansion as text inside an =or= in a map literal | =enchant.editor.lessons= before the fix
+=when-let= as a value | once returned its expansion as text inside an =or= in a map literal | =dev.source.explain= before the fix
 #+end_rosetta
 
 * Decide
@@ -141,7 +141,7 @@ In a structural editor, moving by character has nothing to move over: the select
 #+end_decision
 
 #+begin_decision :id home :title "Where it lives next" :status proposed
-- [x] =ec edit FILE= in the native CLI, with =examples/enchant_edit.ec= kept as the portable app
+- [x] =ec edit FILE= in the native CLI, with =apps/editor/src/editor/main.ec= kept as the portable app
 - [ ] Stay an example until the Loom fold host exists
 - [ ] Fold it into Org Studio
 A command people can type is what makes it the default way to edit Enchant. The example stays as the proof that the same tree runs on all three targets.

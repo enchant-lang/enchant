@@ -19,14 +19,14 @@ fixture=Path(tempfile.mkdtemp(prefix='formal-research-browser-',dir=R/'.bl'));ru
 paths=['sdk-pin.json','evidence/scalar-integration/qualification.json','evidence/scalar-integration/records-qualification.json',
        'evidence/scalar-integration/native-comparison.json','evidence/scalar-integration/corpus.json','evidence/scalar-integration/reader-one.json',
        'evidence/scalar-integration/reader-two.json','dossier/formal/research-evidence.bl','dossier/formal/research-view.bl',
-       'dossier/research-evidence.js','elements/word-answer-evidence.bl.org',
+       'dossier/research-evidence.js','elements/word-answer-evidence.ec.org',
        'evidence/word-integration/qualification.json','evidence/word-integration/records-qualification.json',
        'evidence/word-integration/native-comparison.json','evidence/word-integration/corpus.json','evidence/word-integration/reader-one.json',
        'evidence/word-integration/reader-two.json','evidence/scalar-integration/word-native.json','evidence/scalar-integration/evidence-packets.json','dossier-local.css','presentation.css',
        'evidence/features.json','evidence/native.json','evidence/advanced.json']
 for relative in paths:
  dest=fixture/relative;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(P/relative,dest)
-(fixture/'ATLAS.bl.org').write_text('#+title: Controlled source-change browser check\n#+design: forest\n* Inspect the recorded evidence\n#+begin_research_element :id word-answer-evidence\nOwned fixture copied from actual qualified scalar evidence.\n#+end_research_element\n')
+(fixture/'ATLAS.ec.org').write_text('#+title: Controlled source-change browser check\n#+design: forest\n* Inspect the recorded evidence\n#+begin_research_element :id word-answer-evidence\nOwned fixture copied from actual qualified scalar evidence.\n#+end_research_element\n')
 with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
 unit='work-formal-research-browser-host-'+pin['engine_fingerprint'][:12]
 request=[pin['sdk']+'/bin/bl','--cold']

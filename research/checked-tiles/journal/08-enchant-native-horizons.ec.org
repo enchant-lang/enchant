@@ -29,7 +29,7 @@ Horizon 1 closed the biggest open question from Horizon 0: *can the flat SoA com
 - *JavaScript ES-Module Emitter (=lower_js.rs=)* in [[file:../../../enchant-native/src/lower_js.rs][lower_js.rs]]: emits clean ES modules from the exact same flat =AnfArena=.
 
 ** Verified results (live against OTP 29.0.1)
-Running [[file:../../../enchant-native/examples/macros_demo.ec][macros_demo.ec]] (which defines =unless-zero=, hygienic =square-plus-one= with =v#=, and variadic =chain-add=) and unmodified [[file:../speed/kernels.bl][kernels.bl]]:
+Running [[file:../../../runtime/examples/macros_demo.ec][macros_demo.ec]] (which defines =unless-zero=, hygienic =square-plus-one= with =v#=, and variadic =chain-add=) and unmodified [[file:../speed/kernels.bl][kernels.bl]]:
 
 #+begin_rosetta
 Artifact / Check | Result | Verification
@@ -78,7 +78,7 @@ Workload | =enchant-native= JIT | Bend CPU1 | Bend CPU4 | Speedup vs Bend CPU1
 Horizon 3 proved that Enchant can self-host cleanly in =.ec=, rebuild incrementally in sub-millisecond time, and share memory across concurrent OS processes.
 
 ** Measured results
-- *Self-hosted compiler fixpoint ([[file:../../../enchant-native/selfhost/compiler.ec][selfhost/compiler.ec]]):*
+- *Self-hosted compiler fixpoint ([[file:../../../runtime/selfhost/compiler.ec][selfhost/compiler.ec]]):*
   - Stage 1 → Stage 2: *2.73 ms*
   - Stage 2 → Stage 3: *2.66 ms*
   - *SHA-256(Stage 2) == SHA-256(Stage 3)* = =cdb0c6c78777c25c10f16c32841d3ba43f7af1b19b6a9beb05fcdfc7c1b700d0= (*byte-identical fixpoint*, vs ~200 s Gambit and ~6.4 s Chez).

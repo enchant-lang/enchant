@@ -1,20 +1,20 @@
 {
   "version": 1,
-  "roots": ["priv/lib", "priv/std"],
+  "roots": ["runtime/support", "runtime/library"],
   "extensions": [".bl", ".bl.md"],
   "compiler": [
-    "priv/std/multi.bl",
-    "priv/std/bl/env.bl.md",
-    "priv/std/bl/util.bl.md",
-    "priv/std/bl/loading-policy.bl",
-    "priv/std/bl/native-declarations.bl",
-    "priv/std/proc/owner-registry.bl",
-    "priv/std/vm/native.bl"
+    "packages/ec/lib/multi.ec",
+    "packages/compiler/lib/bl/env.ec.org",
+    "packages/compiler/lib/bl/util.ec.org",
+    "packages/compiler/lib/bl/loading-policy.ec",
+    "packages/compiler/lib/bl/native-declarations.ec",
+    "packages/ec/lib/proc/owner-registry.ec",
+    "packages/compiler/lib/vm/native.ec"
   ],
   "restart": [
-    "priv/std/vm",
-    "priv/std/bl/daemon.bl",
-    "priv/std/bl/cli.bl",
-    "priv/std/bl/dev-overlay.bl"
+    "runtime/library/vm",
+    "packages/dev/lib/bl/daemon.ec",
+    "packages/dev/lib/bl/cli.ec",
+    "packages/dev/lib/bl/dev-overlay.ec"
   ]
 }

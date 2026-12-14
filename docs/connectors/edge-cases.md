@@ -51,7 +51,7 @@ thing and false of another, and the difference matters:
   **connection**, never from the query, so connection A can never cause a request on
   connection B's token.
 - **False:** connection A's token can still be used *on behalf of* a principal who
-  should not have it. `auth.rls` narrows **rows**; a fill is an **action**, and there
+  should not have it. `auth.policy.rls` narrows **rows**; a fill is an **action**, and there
   is no row yet to narrow — the fill is what creates it.
 
 **∴ RLS gates what you READ. An authorization check gates what you DO.**
@@ -112,7 +112,7 @@ A team mailbox is authorized by several people, and each may connect it. So
 
 ### E5 · Multi-account scoping must be a join, not an equality — closed
 
-`auth.rls/attribute-filter` binds one constant. Two accounts as two injected clauses
+`auth.policy.rls/attribute-filter` binds one constant. Two accounts as two injected clauses
 would **AND** — and `[?m :conn/account-id "a"] [?m :conn/account-id "b"]` against a
 cardinality-one attribute matches *nothing*. The failure is silent: an empty result
 reads as "no mail", not as "your permission filter is unsatisfiable".
@@ -133,7 +133,7 @@ happened to write one. Two consequences, and they are not the same severity:
   intersect, and the caller gets fewer rows than their query meant, with no error.
 
 **Fix:** the filter builder parses the caller's query, collects its variable set, and
-picks names it does not use. Mechanical and testable — and it belongs in `auth.rls`,
+picks names it does not use. Mechanical and testable — and it belongs in `auth.policy.rls`,
 not in the connector, because *any* filter that binds fresh variables has this
 problem.
 
@@ -200,7 +200,7 @@ Recorded because it is evidence rather than assertion:
 
 | stressed | result |
 |---|---|
-| **`auth.rls` composes with time travel** | injected clauses *"carry no basis of their own"*, so a guarded query behaves identically against `as-of`, `since` and `valid-at` — a principal's rows are scoped in a historical view with no extra machinery |
+| **`auth.policy.rls` composes with time travel** | injected clauses *"carry no basis of their own"*, so a guarded query behaves identically against `as-of`, `since` and `valid-at` — a principal's rows are scoped in a historical view with no extra machinery |
 | **injection is monotonic** | an injected filter *"is incapable of granting access to a row the unfiltered query would not have returned"* — a buggy filter can only hide, never leak |
 | **`[?x ...]` collection binding is real** | *"takes MANY values — this is how you write `IN (...)`"*, so account sets need no query rewriting |
 | **the composite key prevents silent mailbox merging** | and it makes `:bb` fills unambiguous, since the bound key names the account *and* the service |

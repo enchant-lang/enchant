@@ -167,7 +167,7 @@ receive do
   {^tag, ^ref, :process, ^pid, :floor_child_completed} -> :ok
   after 3000 -> raise "candidate owned start lost its tagged monitor exit"
 end
-# Exercise protected operands and native/interpreted guard agreement against
+# Exercise protected operands and runtime/extensions/interpreted guard agreement against
 # the candidate itself. A recovery compiler can prepare this candidate, but
 # its precompiled host bytes are not a substitute for these fresh semantics.
 escaped = BeamLisp.eval("(try (erlang/=:= true (erlang/throw :floor_operand_probe)) " <>

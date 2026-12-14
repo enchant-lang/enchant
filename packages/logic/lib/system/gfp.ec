@@ -1,0 +1,143 @@
+; gfp.bl — the GREATEST-fixpoint driver: seed full, shrink to stable.
+;
+; datom's recursive rules compute a LEAST fixpoint: seed the base facts and ADD
+; what the rules force until nothing new appears (reachability, transitive
+; closure, connected components). A whole family of VERIFICATION problems is the
+; dual — seed EVERYTHING and REMOVE what fails until nothing else falls:
+;   · invariant discovery (Houdini): seed every candidate promise, drop each one
+;     a transition breaks; the survivors are a proven invariant.
+;   · safe-region model checking (CTL AG): seed every state, drop any that is
+;     bad or steps to a dropped one; the survivors are the invariant region.
+;   · bisimulation / state minimization: seed every state pair, drop any pair a
+;     step can tell apart; the survivors are the coarsest behavioural equivalence.
+;
+; All three are ONE move: a MONOTONE shrink to the greatest stable set. The
+; per-step DECISION (does this survive, given the current survivors?) is supplied
+; by whichever engine owns it — z3 for Houdini, a pure relation for CTL/bisim.
+; This module is the driver; the decision is the caller's.
+;
+; SOUNDNESS OBLIGATION on `survives?`: it must be MONOTONE in the survivor set —
+; growing the set can only turn a tuple from falling to surviving, never the
+; reverse. Houdini's "holds under the conjunction of survivors" and CTL's "all
+; successors survive" both satisfy this; the driver does not check it.
+
+(ns system.gfp
+  (:require [compiler.datalog.rules :as rules]))
+
+; The greatest-fixpoint DRIVER lives in the engine (compiler.datalog.rules/derive-gfp)
+; — the dual of its least-fixpoint derive-semi-naive, with the same semi-naive
+; delta. This module is the verification-facing surface: it wraps the engine
+; primitive with the model-checking decisions (safe-region, bisimulation, af)
+; that recur over a transition system. The fixpoint itself is datom's; the
+; per-step decision is the caller's. So every fixpoint in the tier — least
+; (reachability) and greatest (this) — is one engine.
+
+(defn gfp
+  "The greatest fixpoint of `survives?` below `seed`: the largest S ⊆ seed with
+   S = { t ∈ S | survives? t S }. `survives?` is (fn [t S] → bool), monotone in
+   S. Returns {:fixpoint S* :rounds N}. Delegates to the engine's derive-gfp."
+  [seed survives?]
+  (let [r (rules/derive-gfp seed survives? (fn [t fell] true))]
+    {:fixpoint (:relation r) :rounds (:rounds r)}))
+
+(defn gfp-delta
+  "gfp with the SEMI-NAIVE optimization: a tuple can NEWLY fall only if one of
+   its dependencies fell last round. `depends-on?` is (fn [t fell-set] → bool) —
+   the dual of datom's semi-naive delta. `:checks` counts survives? calls, so a
+   caller can measure that it did strictly less work than the naive scan. Same
+   fixpoint as `gfp` when `depends-on?` is a sound over-approximation of the real
+   dependency. Delegates to the engine's derive-gfp (which carries the delta)."
+  [seed survives? depends-on?]
+  (let [r (rules/derive-gfp seed survives? depends-on?)]
+    {:fixpoint (:relation r) :rounds (:rounds r) :checks (:checks r)}))
+
+(defn gfp-explained
+  "gfp with PROVENANCE: `falls-why` is (fn [t S] → nil | witness) — nil when t
+   survives, else a witness of why it fell (which transition, which successor).
+   Returns {:fixpoint S* :rounds N :log [{:tuple :round :witness} …]} — the
+   derivation an opaque loop throws away. The fixpoint equals `gfp`'s when
+   `falls-why` returns a witness exactly when `survives?` would return false."
+  [seed falls-why]
+  (loop [s seed round 0 log []]
+    (let [checked (map (fn [t] [t (falls-why t s)]) (into [] s))
+          fallen  (filter (fn [p] (some? (second p))) checked)
+          s2      (into #{} (map first (filter (fn [p] (nil? (second p))) checked)))]
+      (if (empty? fallen)
+        {:fixpoint s2 :rounds round :log log}
+        (recur s2 (+ round 1)
+               (into log (map (fn [p] {:tuple (first p) :round round :witness (second p)})
+                              fallen)))))))
+
+; ── ready-made shrinks over a finite labelled transition system ─────────────
+;
+; A transition system here is {:states [..] :edges [[from label to] ..]}. These
+; wrap gfp with the two pure-relational decisions that recur in model checking.
+
+(defn safe-region
+  "CTL AG¬bad: the largest set of states none of which is bad and all of whose
+   successors stay in the set. `succ` is (fn [state] → [states]); `bad?` is
+   (fn [state] → bool). Returns the invariant region (a set)."
+  [states succ bad?]
+  (:fixpoint
+    (gfp (into #{} states)
+         (fn [s S] (and (not (bad? s))
+                        (every? (fn [n] (contains? S n)) (into [] (succ s))))))))
+
+(defn bisimulation
+  "The coarsest bisimulation over `states`: the largest set of state PAIRS
+   [a b] that enable the same labels and whose same-label successors are again
+   related. `labels` is (fn [state] → #{label}); `step` is (fn [state label] →
+   state). Returns the set of related pairs (an equivalence, reflexive+symmetric)."
+  [states labels step]
+  (:fixpoint
+    (gfp (into #{} (mapcat (fn [a] (map (fn [b] [a b]) states)) states))
+         (fn [pr S]
+           (let [a (first pr) b (second pr)]
+             (and (= (labels a) (labels b))
+                  (every? (fn [l] (contains? S [(step a l) (step b l)]))
+                          (into [] (labels a)))))))))
+
+; ── the LEAST-fixpoint dual: liveness (◇, eventually) ──────────────────────
+;
+; safe-region is AG (always-globally, safety) — a GREATEST fixpoint. Its dual is
+; AF (always-finally, liveness): "on EVERY path, `goal` is eventually reached".
+; That is a LEAST fixpoint — seed with the goal states, then add any state ALL of
+; whose successors already eventually-reach, until stable:
+;   AF = μZ. goal ∨ (has-successors ∧ ∀ successor ∈ Z)
+; A deadlock that is not a goal, or a cycle that avoids the goal, is never added
+; — correctly, since it has a future that never reaches `goal`.
+
+(defn af
+  "The states from which `goal?` is UNAVOIDABLE — every path eventually reaches a
+   goal state. `succ` is (state → [states]); `goal?` is (state → bool). A state
+   with no successors satisfies AF only if it is itself a goal. Snapshot the
+   finite graph once; propagate reached goals through predecessor counts.
+   succ/goal? describe one fixed graph and are read once per distinct state."
+  [states succ goal?]
+  (let [states (set states)
+        graph (reduce (fn [out state] (assoc out state (set (succ state)))) {} states)
+        predecessors (reduce (fn [out [from tos]]
+                               (reduce (fn [out to] (update out to #(conj (or % #{}) from))) out tos))
+                             {} graph)
+        remaining (reduce (fn [out [state tos]] (assoc out state (count tos))) {} graph)
+        goals (set (Enum/filter states goal?))]
+   (loop [queue (vec goals) cursor 0 reached goals remaining remaining]
+    (if (= cursor (count queue)) reached
+     (let [state (nth queue cursor)
+           next (reduce
+                 (fn [acc predecessor]
+                  (if (contains? (:reached acc) predecessor) acc
+                   (let [left (dec (get (:remaining acc) predecessor))
+                         acc (assoc-in acc [:remaining predecessor] left)]
+                    (if (zero? left)
+                     (-> acc (update :reached conj predecessor) (update :queue conj predecessor)) acc))))
+                 {:queue queue :reached reached :remaining remaining}
+                 (get predecessors state #{}))]
+      (recur (:queue next) (inc cursor) (:reached next) (:remaining next)))))))
+
+(defn af-holds?
+  "Does liveness hold from `start` — is `goal?` unavoidable from it? True ⇔
+   start ∈ AF goal. A start outside AF has a path (a deadlock or a goal-avoiding
+   cycle) that never reaches the goal — a starvation counterexample."
+  [states succ goal? start]
+  (contains? (af states succ goal?) start))

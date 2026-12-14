@@ -21,7 +21,7 @@ item?" has exactly one answer.
 | =:name=               | another named shape (may recur through a list)        |
 
 #+begin_src beam-lisp :id grammar
-(ns split-doc-3 (:require [split.wire :as wire] [split.web :as web] [split]))
+(ns split-doc-3 (:require [ui.internal.split.protocol :as wire] [ui.internal.split.web :as web] [ui.internal.split]))
 
 (def types
   {:item [:record {:id [:int 1 999] :name [:text 1 12] :kids [:list 4 :item]}]})
@@ -101,7 +101,7 @@ and is refused — and stamps the person from a session cookie it signed
 itself. The authority then asks the app's own =:allow= with that person.
 
 #+begin_src beam-lisp :id actor
-(def tiny (split/app "tiny" '{:wire {:b [:record {:n [:int 0 9]}]} :server {:snapshot :b}
+(def tiny (ui.internal.split/app "tiny" '{:wire {:b [:record {:n [:int 0 9]}]} :server {:snapshot :b}
                               :intents {:bump {:params {:by [:int 1 3]}}}}
                      {:server {} :intents {}} {}))
 (def honest {"request" 1 "revision" 0 "digest" (:digest tiny) "nonce" "doctab003:1" "op" "bump" "args" {"by" 2}})

@@ -88,7 +88,7 @@ require(sum(row['questions'] for row in matrices.values()) == 187, 'all 187 pair
 worker = R / 'research/oxiz-prototype/worker/target/release/formal-worker'
 library = sdk / 'image/priv/z3/bin/libz3.so'
 qualified = [R / name for name in matched['sha256']] + [P / name for name in
-    ('SDK-INTERFACE.md', 'INTEGRATION.md', 'src/formal/api.bl', 'src/formal/contract.bl',
+    ('SDK-INTERFACE.ec.org', 'INTEGRATION.ec.org', 'src/formal/api.bl', 'src/formal/contract.bl',
      'src/formal/loop.bl', 'src/formal/translation.bl', 'src/formal/review-host.bl',
      'src/formal/review-cache.bl', 'test/review_cache_test.bl', 'review', 'qualify-sdk-interface.py')]
 qualified += [R / 'test/bl/system/formal_oracle_test.bl']

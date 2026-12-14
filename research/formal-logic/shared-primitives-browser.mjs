@@ -40,7 +40,7 @@ try{
   await evaluate("document.querySelector('#cell-story-shared-primitives').scrollIntoView({block:'center',behavior:'instant'})");
   await shot(size.name+'-shared-cell-night');await call({op:'click',selector:'#theme'});
  }
- for(const path of ['SHARED-PRIMITIVES.md','MANAGED-GRAPH-PLAN.md','src/formal/term-forest-evaluate.bl','src/formal/term-forest.bl','src/formal/integer-preflight.bl','src/formal/rational-preflight.bl','evidence/shared-primitives/sdk-traces.json','evidence/shared-primitives/qualification.json','evidence/shared-primitives/integration-qualification.json']){
+ for(const path of ['SHARED-PRIMITIVES.ec.org','MANAGED-GRAPH-PLAN.ec.org','src/formal/term-forest-evaluate.bl','src/formal/term-forest.bl','src/formal/integer-preflight.bl','src/formal/rational-preflight.bl','evidence/shared-primitives/sdk-traces.json','evidence/shared-primitives/qualification.json','evidence/shared-primitives/integration-qualification.json']){
   const r=await fetch(base+'/'+path),body=Buffer.from(await r.arrayBuffer());
   check('Exact declared source: '+path,r.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }

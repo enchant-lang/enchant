@@ -13,7 +13,7 @@ class ProjectSource(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='bl-project-source-') as temporary:
             project = Path(temporary)
             (project / 'src').mkdir()
-            (project / 'native/example').mkdir(parents=True)
+            (project / 'runtime/extensions/example').mkdir(parents=True)
             (project / 'src/main.bl').write_text('(ns example) (def value 42)\n')
             (project / 'env.bl').write_text('{:paths ["src"]}\n')
             roots = ['src', 'native', 'env.bl']
@@ -28,8 +28,8 @@ class ProjectSource(unittest.TestCase):
 
             original = snapshot()
             (project / 'runtime.env').write_text('unselected runtime input')
-            (project / 'native/example/target').mkdir()
-            (project / 'native/example/target/stale.so').write_text('generated')
+            (project / 'runtime/extensions/example/target').mkdir()
+            (project / 'runtime/extensions/example/target/stale.so').write_text('generated')
             (project / '.bl').mkdir()
             (project / '.bl/state').write_text('generated')
             self.assertEqual(original, snapshot())

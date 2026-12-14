@@ -6,7 +6,7 @@
     (throw (ex-info (str "FAIL " label ": expected " (pr-str expected) " got " (pr-str actual)) {}))))
 
 (defn assert-true [label v]
-  (when (not v)
+  (when-not v
     (throw (ex-info (str "FAIL " label ": expected truthy") {}))))
 
 ;; 1. Parse key:value output (including <think> stripping & bullets)
@@ -67,7 +67,7 @@
   (assert-eq "rejected placeholder name" (:name m/DEFAULT-RECIPE) (:name rec))
   (assert-eq "rejected placeholder headline" (:headline m/DEFAULT-RECIPE) (:headline rec)))
 
-;; 3. Compile through real ui.design.systems + ui.design.color + ui.design.styles + ui.render.oracle
+;; 3. Compile through real ui.style.systems + ui.style.color + ui.style + ui.render.oracle
 (doseq [sys-id m/SYSTEM-IDS
         mode   m/MODES]
   (let [rec (assoc m/DEFAULT-RECIPE
@@ -76,7 +76,7 @@
                    :neutral-hue (if (= mode "dark") 230.0 75.0)
                    :accent-hue (if (= sys-id "reactor") 128.0 28.0))
         out (m/compile-mutation rec {:source :test})]
-    (assert-true (str sys-id "/" mode " all 18 ui.design.color proofs hold") (get-in out [:proof :all-ok?]))
+    (assert-true (str sys-id "/" mode " all 18 ui.style.color proofs hold") (get-in out [:proof :all-ok?]))
     (assert-true (str sys-id "/" mode " min contrast >= 4.5") (>= (get-in out [:proof :min-contrast]) 4.5))
     (assert-true (str sys-id "/" mode " compact Loom var CSS generated (~4.4 KB)")
                  (and (> (count (:css out)) 2500) (< (count (:css out)) 8000)))

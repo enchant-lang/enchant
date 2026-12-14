@@ -80,7 +80,7 @@ shutil.copytree(SOURCE, sys.argv[sys.argv.index('--dir') + 1])
 '''.replace('SOURCE', repr(str(payload))))
                 unpack.chmod(0o755)
                 env['DROP_BIN'] = str(unpack)
-            return subprocess.run(['sh', str(ROOT / 'tooling/drop/glibc-floor.sh'), str(target)],
+            return subprocess.run(['sh', str(ROOT / 'tools/drop/glibc-floor.sh'), str(target)],
                                   env=env, text=True, capture_output=True)
 
     def test_requirements_only_and_spaced_names_are_measured(self):

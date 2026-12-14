@@ -1,0 +1,846 @@
+; datom/time.bl — the database remembers.
+;
+; ── The feature everything else was built for ─────────────────────────
+;
+; Nothing in this database is ever updated or deleted. Changing an
+; attribute APPENDS a retraction of the old value and an assertion of the
+; new one, both stamped with the transaction that made the change.
+;
+; So the past is not archived somewhere — it is simply still here, and
+; every datom carries the `t` at which it became true. Time travel is
+; therefore not a feature bolted on top; it is a FILTER over data that
+; never went anywhere:
+;
+;   as-of t    ignore everything after t          -> the world as it was
+;   since t    only what changed after t          -> the recent delta
+;   history    every datom, assertions AND        -> the full record of
+;              retractions alike                     what changed, when
+;
+; That is why `as-of` costs O(1) to construct and why an hour-old db
+; value still answers queries about an hour ago. A place-oriented
+; database cannot do this at any price, because it overwrote the answer.
+;
+; ── Why this file is so short ─────────────────────────────────────────
+;
+; Because wave 2 did the work. `datom.db` already filters every read by
+; basis and by retraction; these functions just hand it different
+; parameters. If this file were long, the design would be wrong.
+
+(ns datom.time
+  (:require [datom.db] [datom.index] [logic] [logic.proof.temporal :as temporal]))
+
+(defn as-of
+  "The database as it was at transaction `t`.
+
+   Every datom recorded after `t` becomes invisible \u2014 including the
+   retractions that superseded older values, which is what makes the old
+   values reappear. No copying: the value holds the same store with a
+   different basis.
+
+   `(as-of db t)` answers `what did we believe then?`, which is the
+   question audit logs exist to approximate and usually cannot."
+  [db t]
+  (assoc db :basis-t t :filter-mode :current :since-t nil))
+
+(defn since
+  "Only what changed AFTER transaction `t`.
+
+   The complement of `as-of`: rather than hiding the recent past, this
+   hides everything BUT it. Useful for `what happened while I was away?`
+   without diffing two snapshots by hand.
+
+   Note the asymmetry, which is Datomic's and worth keeping: `as-of` is
+   inclusive of `t` and `since` is exclusive, so `(as-of db t)` and
+   `(since db t)` partition the database's history with no datom in both
+   and none missing."
+  [db t]
+  (assoc db :since-t t :filter-mode :current))
+
+(defn valid-at
+  "The database as it was true IN THE WORLD at valid-time `t` (an instant, epoch
+   ms). This is the OTHER time axis: `as-of` filters by when a fact was RECORDED
+   (transaction time); `valid-at` filters by when a fact was TRUE (valid time,
+   carried on each transaction's `:db.valid/from`/`:db.valid/to`). A datom is
+   kept iff its transaction's valid window `[from, to)` contains `t`; a tx with
+   no `:db.valid/from` is always-valid (its window is unbounded).
+
+   Composes with `as-of`/`since`: `(valid-at (as-of db tx-t) vt)` is 'what did we
+   believe AT tx-t was true AT vt' — the full bitemporal read. The filter lives
+   in `db/datoms` (via `filter-datoms`), so every reader — q, pull, entity,
+   datoms, rules — sees it; a watcher on the raw commit stream does not (that is
+   a separate axis, documented on `datom.change.watch`).
+
+   DELIBERATE DIVERGENCE from datahike 0.8.1861 (user decision, PLAN-115 W4):
+   for a cardinality-one value UPDATED with a new valid window — `:amt` 100 valid
+   [Jan,Jun), then 120 valid [Jun,…) — `(valid-at db March)` here returns 100 (the
+   price WAS 100 in March), because valid-time filters BEFORE transaction-time
+   supersession. datahike returns nil there: its valid-at lets the June update's
+   implicit retraction blank out March too. The sound bitemporal answer is 100,
+   it matches kontor's real usage (entities appearing/disappearing by their tx
+   window + close-validity!, on which both engines agree), and datahike's nil
+   reads as a quirk we do not replicate."
+  [db t]
+  (assoc db :valid-at t :valid-between nil))
+
+(defn valid-between
+  "The database of every fact true in the world at ANY point in `[from, to]`
+   (instants, epoch ms) — the range counterpart of `valid-at`. A datom is kept
+   iff its transaction's valid window OVERLAPS `[from, to]`."
+  [db from to]
+  (assoc db :valid-between [from to] :valid-at nil))
+
+(defn history
+  "Every datom ever recorded, assertions and retractions alike.
+
+   The other two views answer `what is true?` at some point. This one
+   answers `what CHANGED, and when?` — a different question, and the
+   reason retraction datoms are kept rather than deleted.
+
+   PRESERVES any `as-of` or `since` bound already on `db`, so the views
+   COMPOSE: `(history (as-of db t))` is every datom recorded up to `t`,
+   and `(history (since db t))` every datom recorded after it. Those two
+   partition the log exactly — which is the property that makes `since`
+   meaningful at all. Clearing the bound here made both views return
+   everything, so the partition silently double-counted.
+
+   A history view is NOT a database state: an entity may appear to hold
+   several values for a cardinality-one attribute, because it held each
+   of them at some point. Reading it as current would be a category
+   error, so `datom.db/entity` refuses."
+  [db]
+  (assoc db :filter-mode :history))
+
+(defn current?
+  "Whether `db` is an ordinary current-state view."
+  [db]
+  (and (= (:filter-mode db) :current) (nil? (:since-t db))))
+
+(defn history?
+  [db]
+  (= (:filter-mode db) :history))
+
+;; ── reading history ─────────────────────────────────────────────────
+
+(defn changes
+  "Every datom about `[e a]` in transaction order, with its `t` and
+   whether it was an assertion.
+
+   The shape a `what happened to this field?` view wants: one row per
+   change, oldest first."
+  [db e a]
+  (let [h (history db)
+        ; Within ONE transaction a retraction always precedes the
+        ; assertion that supersedes it: that is the causal order, and it
+        ; is what a reader expects to see. Sorting by `tx` alone left
+        ; same-tx datoms in INDEX order — which is by value — so a
+        ; history could read `175 began, then 250 ended`, describing the
+        ; change backwards.
+        ;
+        ; The key is `[tx (if assertion? 1 0)]`: same transaction,
+        ; retractions first.
+        ordered (sort-by (fn [d] [(datom.index/-tx d)
+                                  (if (datom.index/assertion? d) 1 0)])
+                         (datom.db/datoms h :eavt e a))]
+    (mapv (fn [d]
+            {:t (datom.index/-tx d)
+             :value (datom.index/-v d)
+             :added (datom.index/assertion? d)})
+          ordered)))
+
+(defn value-at
+  "The value `[e a]` held at transaction `t`.
+
+   Sugar over `as-of`, for the common case of asking about one field
+   rather than a whole database."
+  [db t e a]
+  (datom.db/attr-value (as-of db t) e a))
+
+(defn tx-of
+  "The transaction that most recently asserted `value` for `[e a]`, or
+   nil.
+
+   Answers `when did this become true?` \u2014 the question that makes a
+   history view actionable rather than merely interesting."
+  [db e a value]
+  (let [matching (filterv (fn [c] (and (= (:value c) value) (:added c)))
+                          (changes db e a))]
+    (if (empty? matching) nil (:t (last matching)))))
+
+;; ═══════════════════════════════════════════════════════════════════
+;; VALID TIME — the second axis (tempo, maximalist)
+;;
+;; Everything above is TRANSACTION time: when the store learned a fact.
+;; Everything below is VALID time: when a fact is true in the world. A
+;; temporal value is a bounded half-open interval [from, to) at a
+;; resolution — one type for a year, a month, a day, an instant. See
+;; docs/tempo-maximalist.md and examples/datom/time/.
+;;
+;; from/to are integer SECONDS on one monotone proleptic scale, so
+;; ordering, Allen's algebra and set operations are integer arithmetic.
+;; The scale's zero is arbitrary (proleptic-Gregorian day 0 = 0000-03-01
+;; per the civil-day algorithm); only differences and order are used.
+;; ═══════════════════════════════════════════════════════════════════
+
+;; ── civil-day arithmetic (Howard Hinnant's algorithm) ───────────────
+;;
+;; days-from-civil maps a (y,m,d) proleptic-Gregorian date to a day
+;; number with March-based internal years, so leap days fall at the end
+;; and the formula is branch-free. Correct for the whole proleptic range,
+;; which is what lets a masked year in the 1560s and a meeting next
+;; Tuesday share one integer axis.
+
+(defn days-from-civil
+  "Proleptic-Gregorian (y,m,d) -> an integer day number."
+  [y m d]
+  (let [y2 (if (<= m 2) (- y 1) y)
+        era (quot (if (>= y2 0) y2 (- y2 399)) 400)
+        yoe (- y2 (* era 400))
+        mp (if (> m 2) (- m 3) (+ m 9))
+        doy (+ (quot (+ (* 153 mp) 2) 5) (- d 1))
+        doe (+ (- (+ (* yoe 365) (quot yoe 4)) (quot yoe 100)) doy)]
+    (+ (* era 146097) doe -719468)))
+
+(defn civil-from-days
+  "Inverse of `days-from-civil`: an integer day number -> `[y m d]`
+   (proleptic-Gregorian). Howard Hinnant's algorithm, the exact mirror of
+   `days-from-civil` — branch-free, correct across the whole proleptic range.
+   This is what lets a scale-second become a calendar date to render: without
+   it, `from`/`to` are one-way and a stored instant can only be shown as a raw
+   integer."
+  [z]
+  (let [z2 (+ z 719468)
+        era (quot (if (>= z2 0) z2 (- z2 146096)) 146097)
+        doe (- z2 (* era 146097))
+        yoe (quot (+ (- doe (quot doe 1460)) (- (quot doe 36524) (quot doe 146096))) 365)
+        y (+ yoe (* era 400))
+        doy (- doe (- (+ (* 365 yoe) (quot yoe 4)) (quot yoe 100)))
+        mp (quot (+ (* 5 doy) 2) 153)
+        d (+ (- doy (quot (+ (* 153 mp) 2) 5)) 1)
+        m (if (< mp 10) (+ mp 3) (- mp 9))]
+    [(if (<= m 2) (+ y 1) y) m d]))
+
+(defn days-in-month
+  "How many days the proleptic-Gregorian month (y,m) holds — 28, 29, 30 or
+   31. The calendar fact a monthly rule clamps a day to and a BYMONTHDAY
+   resolves a negative offset against; `interval` never needs it because a
+   month is [first-of-month, first-of-next-month) however long it is."
+  [y m]
+  (let [[ny nm] (if (= m 12) [(+ y 1) 1] [y (+ m 1)])]
+    (- (days-from-civil ny nm 1) (days-from-civil y m 1))))
+
+(def SECS-PER-DAY 86400)
+
+(defn day-of-week
+  "The weekday of a scale-second, 0 = Sunday … 6 = Saturday (the civil
+   convention). Floor division so a pre-epoch second lands on the right day."
+  [secs]
+  (let [day (let [q (quot secs SECS-PER-DAY) r (rem secs SECS-PER-DAY)]
+              (if (< r 0) (- q 1) q))]
+    ; day number 0 is 1970-01-01, a Thursday, so weekday = (day+4) mod 7 in
+    ; the Sunday=0 convention (Hinnant). rem can be negative for a pre-epoch
+    ; day, so add 7 and rem again to land in 0..6.
+    (rem (+ (rem (+ day 4) 7) 7) 7)))
+
+(defn date-parts
+  "A scale-second -> `{:year :month :day :hour :minute :second :weekday}`,
+   the calendar projection of a point on the monotone scale. `:weekday` is
+   0=Sunday..6=Saturday. This is the read side of `interval`: build with
+   `(interval :year …)`, render with `(date-parts (from iv))`."
+  [secs]
+  (let [day (let [q (quot secs SECS-PER-DAY) r (rem secs SECS-PER-DAY)]
+              (if (< r 0) (- q 1) q))
+        [y m d] (civil-from-days day)
+        within (- secs (* day SECS-PER-DAY))
+        h (quot within 3600)
+        mi (quot (rem within 3600) 60)
+        s (rem within 60)]
+    {:year y :month m :day d :hour h :minute mi :second s :weekday (day-of-week secs)}))
+
+;; ── resolutions ─────────────────────────────────────────────────────
+;;
+;; Ordered coarse->fine. The resolution of a value is its finest present
+;; component; the interval's WIDTH is one unit of that resolution.
+
+(def RESOLUTIONS [:year :month :day :hour :minute :second])
+
+(def ^:private RES-RANK
+  {:year 0 :month 1 :day 2 :hour 3 :minute 4 :second 5})
+
+(defn- finer? [a b]
+  (> (get RES-RANK a) (get RES-RANK b)))
+
+;; ── the type ────────────────────────────────────────────────────────
+;;
+;; An Interval is a map-shaped record carrying its half-open bounds (as
+;; seconds on the monotone scale) and its resolution. :from/:to are the
+;; keys schema/validate-value checks structurally — this record IS a
+;; :db.type/time value, and round-trips through the store like any value.
+
+(defrecord Interval [from to resolution calendar])
+
+(defn interval?
+  "Whether `x` is a datom.time interval value."
+  [x]
+  (and (map? x) (int? (:from x)) (int? (:to x)) (keyword? (:resolution x))))
+
+;; ── the width of one unit at a resolution, given the anchor date ────
+;;
+;; Days, hours, minutes, seconds are fixed multiples of a second. Months
+;; and years are NOT — their width depends on WHICH month/year — so the
+;; end bound is computed by advancing the calendar component, not by
+;; adding a constant. That is the half-open [from,to) done correctly:
+;; a month is [first-of-month, first-of-next-month), whatever its length.
+
+(defn- ymd->secs [y m d] (* (days-from-civil y m d) SECS-PER-DAY))
+
+(defn- year-of
+  "The proleptic-Gregorian year containing a scale second. Binary search
+   over days-from-civil, which is monotone in the year."
+  [secs]
+  ; floor division: `quot` truncates toward zero, so a pre-epoch (negative)
+  ; second would land on the wrong side of a day boundary. days-from-civil
+  ; is defined on the FLOORED day, so floor here too.
+  (let [target-day (let [q (quot secs SECS-PER-DAY) r (rem secs SECS-PER-DAY)]
+                     (if (< r 0) (- q 1) q))]
+    (loop [lo -5000 hi 5000]
+      (if (>= lo hi)
+        lo
+        (let [mid (quot (+ lo hi 1) 2)]
+          (if (<= (days-from-civil mid 1 1) target-day)
+            (recur mid hi)
+            (recur lo (- mid 1))))))))
+
+(defn- hms->secs [h mi s] (+ (* h 3600) (* mi 60) s))
+
+;; ── the constructor ─────────────────────────────────────────────────
+
+(defn interval
+  "Build a :db.type/time value from coarse->fine components, in any order.
+
+   (interval :year 2026 :month 6 :day 15) is the day
+   [2026-06-15, 2026-06-16). Missing fine components default to their
+   first value; the resolution is the finest component you supplied, and
+   the upper bound advances exactly one unit of it — so a year is a whole
+   year wide, a day a whole day, an instant one second."
+  [& kvs]
+  (let [m (apply hash-map kvs)
+        ; A COMPONENT THAT IS NOT A KEYWORD IS NOT A COMPONENT. Measured:
+        ; `(interval 1767283200 1767283600)` used to build `{:year 0, :resolution
+        ; :year}` — a silent nonsense interval, because the numbers became a hash
+        ; key and a value and every component defaulted. A caller who means two
+        ; INSTANTS wants `->Interval`, and the only way to say so is to refuse the
+        ; shape that cannot mean anything.
+        _ (doseq [k (keys m)]
+            (when-not (keyword? k)
+              (throw (ex-info
+                       (str "datom.time: interval takes keyword components — "
+                            "(interval :year 2026 :month 6 :day 15). To make one from two "
+                            "instants use the record: (->Interval from to :second :gregorian). "
+                            "Got the key " (pr-str k))
+                       {:key k :components RESOLUTIONS}))))
+        y  (get m :year 0)
+        mo (get m :month 1)
+        d  (get m :day 1)
+        h  (get m :hour 0)
+        mi (get m :minute 0)
+        s  (get m :second 0)
+        ; core/contains? explicitly: this ns defines its own `contains?` (the
+        ; Allen relation, below), which shadows the core map predicate here.
+        res (cond (core/contains? m :second) :second
+                  (core/contains? m :minute) :minute
+                  (core/contains? m :hour)   :hour
+                  (core/contains? m :day)    :day
+                  (core/contains? m :month)  :month
+                  :else                 :year)
+        from (+ (ymd->secs y mo d) (hms->secs h mi s))
+        to (cond
+             (= res :year)   (ymd->secs (+ y 1) mo d)
+             (= res :month)  (let [ny (if (= mo 12) (+ y 1) y)
+                                   nm (if (= mo 12) 1 (+ mo 1))]
+                               (ymd->secs ny nm d))
+             (= res :day)    (+ from SECS-PER-DAY)
+             (= res :hour)   (+ from 3600)
+             (= res :minute) (+ from 60)
+             :else           (+ from 1))]
+    (->Interval from to res (get m :calendar :gregorian))))
+
+;; ── accessors: the from/to "components" are projections of the value ─
+
+(defn from       "The inclusive lower bound (seconds on the scale)."       [iv] (:from iv))
+(defn to         "The exclusive upper bound (seconds on the scale)."       [iv] (:to iv))
+(defn resolution "The finest component present — the interval's width."    [iv] (:resolution iv))
+(defn width      "The span in seconds, `to - from`."                       [iv] (- (:to iv) (:from iv)))
+
+;; ── Allen's 13 interval relations ───────────────────────────────────
+;;
+;; For two intervals a,b, exactly ONE of the 13 holds. The predicate
+;; families (overlaps?/contains?/…) are named unions of these. Pure
+;; integer comparison on the two half-open bounds.
+
+(defn- inverse [rel]
+  (get {:precedes :preceded-by :meets :met-by :overlaps :overlapped-by
+        :starts :started-by :during :contains :finishes :finished-by
+        :preceded-by :precedes :met-by :meets :overlapped-by :overlaps
+        :started-by :starts :contains :during :finished-by :finishes
+        :equals :equals}
+       rel))
+
+(defn allen
+  "The single Allen relation between positive-width intervals a and b.
+   Raises for empty operands; use overlaps? for intersection with empty spans."
+  [a b]
+  (let [a0 (:from a) a1 (:to a) b0 (:from b) b1 (:to b)]
+    (when-not (and (< a0 a1) (< b0 b1))
+      (throw (ex-info "Allen relations require positive-width intervals" {:kind :allen-domain})))
+    (cond
+      (and (= a0 b0) (= a1 b1)) :equals
+      (= a0 b0) (if (< a1 b1) :starts :started-by)
+      (= a1 b1) (if (< a0 b0) :finished-by :finishes)
+      (<= a1 b0) (if (= a1 b0) :meets :precedes)
+      (<= b1 a0) (if (= b1 a0) :met-by :preceded-by)
+      (and (< a0 b0) (< b0 a1) (< a1 b1)) :overlaps
+      (and (< b0 a0) (< a0 b1) (< b1 a1)) :overlapped-by
+      (and (< b0 a0) (< a1 b1)) :during
+      (and (< a0 b0) (< b1 a1)) :contains
+      :else (inverse (allen b a)))))
+
+(defn overlaps?
+  "Whether a and b share positive width. Empty spans and adjacent intervals
+   that merely touch do not overlap."
+  [a b]
+  (and (< (:from a) (:to a)) (< (:from b) (:to b))
+       (< (:from a) (:to b)) (< (:from b) (:to a))))
+
+(defn meets?
+  "Whether a ends exactly where b begins (no gap, no overlap)."
+  [a b]
+  (= :meets (allen a b)))
+
+(defn precedes?
+  "Whether a ends before b begins (strictly, with a gap)."
+  [a b]
+  (= :precedes (allen a b)))
+
+(defn contains?
+  "Whether a covers every point of b. Every interval covers an empty span."
+  [a b]
+  (or (= (:from b) (:to b))
+      (and (<= (:from a) (:from b)) (>= (:to a) (:to b)))))
+
+(defn subset? "Whether a falls entirely within b." [a b] (contains? b a))
+
+(defn disjoint?
+  "Whether a and b share no positive width, including an empty operand."
+  [a b]
+  (not (overlaps? a b)))
+
+(defn before?
+  "Whether a lies entirely at or before b's start — a total-ish order on
+   intervals by their lower bound, for take-while bounds on lazy walks."
+  [a b]
+  (<= (:to a) (:from b)))
+
+(defn starts-before?
+  "Whether a's lower bound precedes b's — the AVET range-scan predicate."
+  [a b]
+  (< (:from a) (:from b)))
+
+;; ── set algebra over the value ──────────────────────────────────────
+;;
+;; intersect / union return an interval when the result is a single
+;; contiguous span, else nil (a gap). Multi-span results live in the
+;; store's query layer (difference = not-join) and, value-in-hand, in the
+;; IntervalSet below; these are the single-span primitives the optics
+;; traversals in 05 call.
+
+(defn intersect
+  "The overlap of a and b as an interval, or nil when they are disjoint.
+   Resolution follows the finer operand."
+  [a b]
+  (let [lo (max (:from a) (:from b))
+        hi (min (:to a) (:to b))]
+    (if (< lo hi)
+      (->Interval lo hi
+                  (if (finer? (:resolution a) (:resolution b))
+                    (:resolution a) (:resolution b))
+                  (:calendar a))
+      nil)))
+
+(defn union
+  "The union of a and b as a SINGLE interval when they overlap or meet
+   (adjacency concatenates: [a,b) ++ [b,c) == [a,c)), else nil — a
+   disjoint union is two spans, which the query layer represents. An empty
+   operand contributes no points and returns the other operand."
+  [a b]
+  (cond
+   (= (:from a) (:to a)) b
+   (= (:from b) (:to b)) a
+   (or (overlaps? a b) (meets? a b) (meets? b a))
+    (->Interval (min (:from a) (:from b)) (max (:to a) (:to b))
+                (if (finer? (:resolution a) (:resolution b))
+                  (:resolution a) (:resolution b))
+                (:calendar a))
+   :else nil))
+
+(defn subtract
+  "a minus b: the parts of a that b does not cover, as a vector of 0, 1
+   or 2 intervals. The difference operator behind free-busy — the
+   value-in-hand sibling of the store's not-join. An empty a returns []."
+  [a b]
+  (if (= (:from a) (:to a)) []
+   (let [i (intersect a b)]
+    (if (nil? i)
+      [a]
+      (let [left  (when (< (:from a) (:from i))
+                    (->Interval (:from a) (:from i) (:resolution a) (:calendar a)))
+            right (when (< (:to i) (:to a))
+                    (->Interval (:to i) (:to a) (:resolution a) (:calendar a)))]
+        (filterv some? [left right]))))))
+
+;; ═══════════════════════════════════════════════════════════════════
+;; THE SET — many intervals, coalesced (an IntervalSet)
+;;
+;; `intersect` / `union` / `subtract` above describe ONE span (or, for
+;; `subtract`, at most two). That is exactly why "every day at 06:00,
+;; except the holidays" was not an expression: a recurrence yields MANY
+;; spans and nothing could hold them. An IntervalSet IS that holder — a
+;; sorted, disjoint, maximal collection of intervals, the value Postgres
+;; calls a multirange and Tempo calls an IntervalSet.
+;;
+;; The invariant is the value: spans sorted by `from`, no two touching or
+;; overlapping (touching spans have been COALESCED), empty spans gone.
+;; `interval-set` is the only constructor and the only place the
+;; invariant is established; every other operation may therefore ASSUME
+;; it, and returns a value that re-establishes it. That is what makes the
+;; type safe to store and re-read: normalising is idempotent, so
+;; `(interval-set (set-spans s))` is `s` again.
+;;
+;; A coalesced span reports the FINER of the resolutions that made it,
+;; matching `union`. A set has no single resolution (its spans may be
+;; days and years at once), but each span must carry one for `width` and
+;; `date-parts` to read it.
+;; ═══════════════════════════════════════════════════════════════════
+
+(defrecord IntervalSet [spans])
+
+(defn interval-set?
+  "Whether `x` is a datom.time interval set."
+  [x]
+  (instance? IntervalSet x))
+
+(defn- coalesce
+  "The hull of two spans that touch or overlap. Resolution is the finer
+   of the two (matching `union`); the calendar follows the earlier span."
+  [a b]
+  (->Interval (:from a) (max (:to a) (:to b))
+              (if (finer? (:resolution a) (:resolution b))
+                (:resolution a) (:resolution b))
+              (:calendar a)))
+
+(defn interval-set
+  "An IntervalSet from any collection of intervals, NORMALISED.
+
+   Normalising is the whole contract: empty spans are dropped, the rest
+   sorted by `from`, and any two that touch or overlap COALESCED into
+   their hull — the result is sorted, disjoint and maximal. Touch
+   concatenates: [1,3) then [3,5) is the single span [1,5), because
+   [a,b) ++ [b,c) covers every instant of [a,c) with no gap.
+
+   A non-interval anywhere in the input is REFUSED, naming it, rather
+   than silently skipped: a set that quietly lost a member answers wrong
+   questions forever after."
+  [intervals]
+  (let [kept (filterv (fn [iv]
+                        (cond
+                          (not (interval? iv))
+                          (throw (ex-info (str "datom.time: interval-set holds intervals — got "
+                                               (pr-str iv) " (expected integer :from < :to)")
+                                          {:value iv}))
+                          (< (:from iv) (:to iv)) true
+                          :else false))
+                      intervals)
+        ordered (sort-by (fn [iv] (:from iv)) kept)]
+    (->IntervalSet
+      (loop [todo ordered
+             acc []
+             cur nil]
+        (cond
+          (empty? todo) (if (nil? cur) acc (conj acc cur))
+          (nil? cur) (recur (rest todo) acc (first todo))
+          (<= (:from (first todo)) (:to cur))
+          (recur (rest todo) acc (coalesce cur (first todo)))
+          :else (recur (rest todo) (conj acc cur) (first todo)))))))
+
+;; ── reading a set ───────────────────────────────────────────────────
+
+(defn set-spans
+  "The canonical spans of `s` — sorted, disjoint, maximal. The value the
+   whole type is built around; `(interval-set (set-spans s))` is `s`."
+  [s]
+  (:spans s))
+
+(defn set-count
+  "How many spans `s` holds — not how many seconds, which is `set-measure`."
+  [s]
+  (count (:spans s)))
+
+(defn set-empty?
+  "Whether `s` holds no span. The intersection of two disjoint sets is
+   EMPTY, not an error, and this is how it says so."
+  [s]
+  (empty? (:spans s)))
+
+(defn set-measure
+  "The total WIDTH of `s` in seconds: the sum of its spans, NOT the hull
+   (last `to` minus first `from`). [1,2) and [8,9) measure 2, not 8 — the
+   gap between them is time the set does not contain, and counting it
+   would overstate every free-busy answer by the coffee break."
+  [s]
+  (reduce + 0 (map width (:spans s))))
+
+(defn set-covers?
+  "Whether any span of `s` contains the instant `t` — half-open at BOTH
+   ends. `t` equal to a span's `from` is covered; equal to its `to` is
+   NOT, because `to` belongs to whatever comes next."
+  [s t]
+  (boolean (some (fn [iv] (and (<= (:from iv) t) (< t (:to iv)))) (:spans s))))
+
+(defn set-overlaps?
+  "Whether `a` and `b` share any instant. Spans that merely touch do NOT
+   overlap — [1,3) and [3,5) have no instant in common. Both sets are
+   sorted and disjoint, so one sweep answers it: advance whichever span
+   ends first, because it cannot reach past the other."
+  [a b]
+  (let [xs (:spans a) ys (:spans b)]
+    (loop [i 0 j 0]
+      (cond
+        (or (>= i (count xs)) (>= j (count ys))) false
+        (overlaps? (nth xs i) (nth ys j)) true
+        (before? (nth xs i) (nth ys j)) (recur (inc i) j)
+        :else (recur i (inc j))))))
+
+;; ── the algebra: union, intersection, difference, complement ────────
+;;
+;; Every operation routes back through `interval-set`, so the coalescing
+;; rule is written once and the result is normalised by construction — a
+;; composed expression cannot accumulate a near-normalised set.
+
+(defn set-union
+  "Every instant `a` or `b` contains. Both span lists are re-normalised
+   together, so adjacency across the two sets coalesces exactly as it
+   does within one."
+  [a b]
+  (interval-set (concat (:spans a) (:spans b))))
+
+(defn set-intersect
+  "Every instant both `a` and `b` contain. Disjoint sets intersect to the
+   EMPTY set — not an error; ask `set-empty?`."
+  [a b]
+  (let [ys (:spans b)]
+    (interval-set
+      (vec (mapcat (fn [x] (filterv some? (mapv (fn [y] (intersect x y)) ys)))
+                   (:spans a))))))
+
+(defn set-subtract
+  "The difference `a ∖ b` — the parts of `a` that `b` does not cover. This
+   is the operator that makes an exception an expression: a set of
+   occurrences minus a set of holidays. It applies the interval-level
+   `subtract` span by span, so a subtraction that SPLITS one span into
+   two ([1,10) minus [4,5) is [1,4) and [5,10)) is the same code that
+   always handled it."
+  [a b]
+  (let [ys (:spans b)]
+    (interval-set
+      (reduce (fn [spans y] (vec (mapcat (fn [s] (subtract s y)) spans)))
+              (:spans a)
+              ys))))
+
+(defn set-complement
+  "The complement of `s` within the one interval `bound` — the gaps of `s`
+   inside it, i.e. `bound ∖ s`.
+
+   A set of intervals is UNBOUNDED below: nothing fixes its start, so its
+   complement has no smallest or largest span and a bound-less call has no
+   honest answer. Rather than invent one, the one-argument arity REFUSES,
+   naming the missing bound. Pass the window you mean:
+
+     (set-complement s bound)"
+  ([s]
+   (throw (ex-info (str "datom.time: set-complement needs a bound — a set of intervals is unbounded below, "
+                        "so its complement has no span to return; call (set-complement s bound) with the interval to complement within")
+                   {:set s})))
+  ([s bound]
+   (set-subtract (interval-set [bound]) s)))
+
+;; ── the ISO 8601 reader (crisp Part-1 grammar) ──────────────────────
+;;
+;; read-iso8601 backs the #time"…" data-reader (registered at the bottom of
+;; this file). It parses the crisp ISO 8601 Part-1 shapes the demos use:
+;;
+;;   "2026"                       a year
+;;   "2026-06"                    a month
+;;   "2026-06-15"                 a day
+;;   "2026-06-15T14:30"           a minute
+;;   "2026-06-15T14:30:00"        a second
+;;   "<from>/<to>"                a closed interval spanning both
+;;
+;; EDTF masks (156X), qualifications (1984?/2004~) and IXDTF suffixes are
+;; the uncertain/zone extensions (see 07); this crisp core is what makes
+;; 01-06 run. A malformed literal raises HERE, at read time.
+
+(defn- parse-int [s] (ec.data.codec/parse-integer s))
+
+(defn- strip-suffix
+  "Drop an IXDTF suffix ([zone], [u-ca=…]) and any EDTF qualification
+   flags (? ~ %) from a point string; those refine MEANING (zone,
+   certainty — see 07) but not the crisp span this core computes."
+  [s]
+  (let [no-brackets (first (split s "["))
+        drop-flags (fn [x] (first (split (first (split (first (split x "?")) "~")) "%")))]
+    (drop-flags no-brackets)))
+
+(defn- masked-year
+  "An EDTF masked year like `156X` -> the decade interval [1560,1570),
+   or nil when `s` carries no trailing X mask. `19XX` widens to a century."
+  [s]
+  (let [xs (count (filter (fn [c] (= c 88)) (to-list (ec.data.bytes/to-list s))))]  ; 88 = \X
+    (if (and (> xs 0) (= (ec.str/byte-size s) 4))
+      (let [base (parse-int (subs s 0 (- 4 xs)))
+            scale (cond (= xs 1) 10 (= xs 2) 100 (= xs 3) 1000 :else 10000)
+            lo (* base scale)]
+        (->Interval (ymd->secs lo 1 1) (ymd->secs (+ lo scale) 1 1) :year :gregorian))
+      nil)))
+
+(defn- parse-point
+  "One ISO point string -> {:kvs [...] :res kw}: the coarse->fine
+   components present and the finest one."
+  [s0]
+  (let [    ; strip IXDTF/EDTF suffix flags, then split date and time on T
+        s (strip-suffix s0)
+        parts (split s "T")
+        date (first parts)
+        time (second parts)
+        dfields (split date "-")
+        y (parse-int (first dfields))
+        kvs (concat [:year y]
+                    (when (>= (count dfields) 2) [:month (parse-int (nth dfields 1))])
+                    (when (>= (count dfields) 3) [:day (parse-int (nth dfields 2))]))
+        tfields (if (some? time) (split time ":") [])
+        kvs (concat kvs
+                    (when (>= (count tfields) 1) [:hour (parse-int (nth tfields 0))])
+                    (when (>= (count tfields) 2) [:minute (parse-int (nth tfields 1))])
+                    (when (>= (count tfields) 3) [:second (parse-int (nth tfields 2))]))]
+    (into [] kvs)))
+
+(defn read-iso8601
+  "Parse an ISO 8601 Part-1 string into a :db.type/time interval. Backs
+   the #time\"…\" literal; raises on a malformed string, at read time."
+  [s0]
+  (let [    ; strip an IXDTF suffix FIRST — a zone like [Australia/Sydney]
+        ; carries a `/` that must not be mistaken for an interval split.
+        s (first (split s0 "["))
+        mask (masked-year s)]
+   (if (some? mask)
+    mask
+    (let [halves (split s "/")]
+     (cond
+      ; open-ended `1985/..` — from the left point onward. Represented as a
+      ; very wide interval whose upper bound is the far future sentinel.
+      (and (= (count halves) 2) (= (second halves) ".."))
+        (let [a (apply interval (parse-point (first halves)))]
+          (->Interval (:from a) (ymd->secs 9999 12 31) (:resolution a) :gregorian))
+      (= (count halves) 2)
+      ; a closed interval `A/B` is [from(A), from(B)) — the END point is
+      ; EXCLUSIVE, its START, per ISO 8601-2 / EDTF (tempo: `1984/2004`
+      ; is "[1984-01-01, 2004-01-01), 2004-01-01 exclusive"). So a day
+      ; range `2026-06-15/2026-06-16` is exactly the 15th, and an hour
+      ; range `T09/T17` is [09:00, 17:00), the 8-hour working window.
+      (let [a (apply interval (parse-point (first halves)))
+            b (apply interval (parse-point (second halves)))]
+        (->Interval (:from a) (:from b)
+                    (if (finer? (:resolution a) (:resolution b))
+                      (:resolution a) (:resolution b))
+                    :gregorian))
+      :else (apply interval (parse-point s)))))))
+
+;; #time"2026-06-15" reads as (datom.time/read-iso8601 "2026-06-15"). The
+;; reader accepts a string after a tag (like Clojure's #inst); the parse
+;; and its validation run at read time.
+;; #time"2026-06-15" reads as (datom.time/read-iso8601 "2026-06-15"). The tag
+;; is registered centrally in `priv/data-readers.bl` at boot (not here — a
+;; same-file registration loses the race to the first `#time` literal in a
+;; requiring file); `read-iso8601` (above) is the function it names.
+
+;; ═══════════════════════════════════════════════════════════════════
+;; UNCERTAINTY — masks enumerate (miniKanren), overlap proves (z3)
+;;
+;; A masked or qualified value is not a single span but a SMEAR. Two
+;; engines that already ship take the two halves (docs/tempo-maximalist
+;; §4): masks/one-of-sets enumerate through miniKanren; qualified overlap
+;; is a z3 satisfiability verdict — certain / possible / impossible.
+;; ═══════════════════════════════════════════════════════════════════
+
+(defn expand
+  "Enumerate a masked/coarse interval into its member intervals one
+   resolution finer. A decade-wide :year interval (from `#time\"156X\"`)
+   expands to its ten years; a masked-month value to its months.
+
+   The enumeration is a miniKanren run over the member offsets — a mask
+   is a relation (∃ d. member = base + d), and expansion is running it
+   forward. Kept in datom.time as the thin bridge; logic does the
+   work."
+  [iv]
+  (let [base-year (year-of (:from iv))
+        end-year  (year-of (- (:to iv) 1))
+        n (max 1 (+ 1 (- end-year base-year)))
+        ; the enumeration is a miniKanren run: the member offset is a
+        ; logic variable constrained to 0..n-1 by a disjunction of ===
+        ; goals (a mask is exactly ∃ d ∈ 0..n-1). Running it forward
+        ; yields the offsets; each maps to one year interval.
+        offsets (sort (logic/run* n
+                        (fn [q]
+                          (logic/disj*
+                            (mapv (fn [d] (logic/=== q d)) (range n))))))]
+    (mapv (fn [d] (interval :year (+ base-year d))) offsets)))
+
+(defn count-set
+  "How many member intervals a masked value denotes."
+  [iv]
+  (count (expand iv)))
+
+ ;; ── portable temporal questions ────────────────────────────────────
+
+(defn overlap-questions
+  "The complete term questions for intersection and separation. Accepts crisp
+   intervals or proof.temporal spans with symbolic integer endpoints."
+  [a b] (temporal/overlap-questions a b))
+
+(defn overlap-result
+  "Check both temporal possibilities. Options select :z3 or :oxiz; the result
+   retains both questions, answers, witnesses and unchecked certificate status."
+  [options a b] (temporal/overlap-result options a b))
+
+(defn overlap-verdict
+  "Certain, possible or impossible when both questions decide. Infeasible
+   domains, unknown/candidate answers, unsupported theories and errors retain
+   separate verdicts. Use overlap-result for the full evidence."
+  [options a b] (:verdict (overlap-result options a b)))
+
+(defn chronology-question
+  "A portable strict-before question over inclusive integer start ranges."
+  [bounds orderings] (temporal/chronology-question bounds orderings))
+
+(defn consistency-result
+  "Check a chronology. :consistent is true or false for decisive answers and
+   nil otherwise. A replayed SAT answer includes a schedule keyed by the
+   original event identities."
+  [options bounds orderings] (temporal/consistency-result options bounds orderings))
+
+(defn consistent?
+  "A strict Boolean predicate for chronology consistency. Raises on an
+   unresolved answer; use consistency-result to inspect that answer as data."
+  [options bounds orderings]
+  (let [answer (consistency-result options bounds orderings) result (:consistent answer)]
+    (if (or (= true result) (= false result)) result
+      (throw (ex-info "Temporal consistency is unresolved"
+                      {:kind :temporal-inconclusive :answer answer})))))

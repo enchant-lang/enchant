@@ -120,7 +120,7 @@ And three constraints a VCS design must respect:
 
 - **One writer per process, and no one to enforce it.** Transactions serialize
   through a single Agent per store, and `datom/db` captures the connection's own
-  basis. Measured (2026-09-12, `research/autovcs`): `datom.store-fjall/open`
+  basis. Measured (2026-09-12, `research/autovcs`): `datom.store.fjall/open`
   takes NO lock — a second process opens the same path happily, its writes are
   durable, and a fresh reader sees them; what a long-lived connection does not
   see is another writer's facts, until its own next write advances its basis.

@@ -36,13 +36,13 @@ with tempfile.TemporaryDirectory(prefix='enchant-namespace-') as temporary:
                  'interface', 'logic', 'resource', 'transport', 'wire'):
         target = bundle / 'auth' / (name + '.bl')
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT.parents[1] / 'packages/auth/src/auth' / target.name, target)
+        shutil.copyfile(ROOT.parents[1] / 'packages/auth/src' / target.name, target)
     target = bundle / 'veritas/assurance.bl'
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT.parents[1] / 'priv/lib/veritas/assurance.bl', target)
 
     def common(sdk):
-        native = (sdk / 'image/packages/auth/src/auth/imports.bl').is_file()
+        native = (sdk / 'image/packages/auth/src/imports.bl').is_file()
         return ['--cold'] if native else ['--cold', '-p', str(bundle)]
     server = None
     with (root / 'server.log').open('w+') as log:

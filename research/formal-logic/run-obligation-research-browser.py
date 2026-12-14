@@ -19,7 +19,7 @@ fixture=Path(tempfile.mkdtemp(prefix='formal-research-browser-',dir=R/'.bl'));ru
 paths=['evidence/obligation-integration/qualification.json','evidence/obligation-integration/previous-scalar-readers-qualification.json','evidence/obligation-dossier-cases/qualification.json','evidence/obligation-dossier-cases/cases.json','evidence/graph-search-prototype/qualification.json','evidence/graph-search-prototype/observations.json','evidence/graph-choice-prototype/qualification.json','evidence/graph-choice-prototype/observations.json','evidence/choice-extension-model/qualification.json','sdk-pin.json','evidence/scalar-integration/qualification.json','evidence/scalar-integration/records-qualification.json',
        'evidence/scalar-integration/native-comparison.json','evidence/scalar-integration/corpus.json','evidence/scalar-integration/reader-one.json',
        'evidence/scalar-integration/reader-two.json','dossier/formal/research-evidence.bl','dossier/formal/research-view.bl',
-       'dossier/research-evidence.js','elements/word-answer-evidence.bl.org',
+       'dossier/research-evidence.js','elements/word-answer-evidence.ec.org',
        'evidence/word-integration/qualification.json','evidence/word-integration/records-qualification.json',
        'evidence/word-integration/native-comparison.json','evidence/word-integration/corpus.json','evidence/word-integration/reader-one.json',
        'evidence/word-integration/reader-two.json','evidence/scalar-integration/word-native.json','evidence/scalar-integration/evidence-packets.json','dossier-local.css','presentation.css',
@@ -32,9 +32,9 @@ for relative in paths:
  assert sha(source)==sha(dest)
  fixture_sources[relative]={'source_sha256':sha(source),'copied_sha256':sha(dest)}
 write('fixture-source-pin.json',{'code_commit':commit,'source_root':str(P),'files':fixture_sources,
- 'production_snapshot_sha256':sha(P/'elements/word-answer-evidence.bl.org'),
+ 'production_snapshot_sha256':sha(P/'elements/word-answer-evidence.ec.org'),
  'scope':'Actual committed production records/data/styles copied byte-for-byte into the owned fixture. Only its snapshot store and owned JS basis are mutated by the browser scenario.'})
-(fixture/'ATLAS.bl.org').write_text('#+title: Controlled source-change browser check\n#+design: forest\n* Inspect the recorded evidence\n#+begin_research_element :id word-answer-evidence\nOwned fixture copied from actual qualified obligation evidence.\n#+end_research_element\n')
+(fixture/'ATLAS.ec.org').write_text('#+title: Controlled source-change browser check\n#+design: forest\n* Inspect the recorded evidence\n#+begin_research_element :id word-answer-evidence\nOwned fixture copied from actual qualified obligation evidence.\n#+end_research_element\n')
 with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
 unit='work-formal-obligation-research-browser-host-'+pin['engine_fingerprint'][:12]
 request=[pin['sdk']+'/bin/bl','--cold']

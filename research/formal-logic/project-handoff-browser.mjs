@@ -51,7 +51,7 @@ finally{
  await call({op:'stop'}).catch(()=>{});helper.stdin.end();
  if(helper.exitCode===null)await new Promise(resolve=>helper.once('exit',resolve));
  report.passed=report.checks.every(row=>row.passed);
- report.document_sha256=createHash('sha256').update(await readFile(join(project,'PROJECT.bl.org'))).digest('hex');
+ report.document_sha256=createHash('sha256').update(await readFile(join(project,'PROJECT.ec.org'))).digest('hex');
  report.html_sha256=createHash('sha256').update(await readFile(join(output,'index.html'))).digest('hex');
  await writeFile(join(output,'browser.json'),JSON.stringify(report,null,2)+'\n');
  console.log(JSON.stringify({passed:report.passed,checks:report.checks.length,frames:report.frames.length}));

@@ -1,0 +1,14 @@
+#+title: Multi-user scenarios
+
+A scenario describes actors, actions and expected observations. Run it
+against a model world or a live implementation. =scenario.certificate=
+handles evidence. =scenario.runner= contains the playback UI, and
+=scenario.film= and =scenario.demo= prepare demonstrations.
+
+#+begin_src enchant
+(require '[scenario :as s])
+(s/scenario "save" {} [(s/does :editor [:save])])
+#+end_src
+
+A model scenario can run without launching a browser. For browser automation
+see [[file:../browser/README.ec.org][browser]].

@@ -42,19 +42,19 @@ kit = read(K)
 for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-sources = [*(P / 'src').rglob('*.bl'), P / 'ATLAS.bl.org', P / 'sdk-pin.json', Path(__file__),
+sources = [*(P / 'src').rglob('*.bl'), P / 'ATLAS.ec.org', P / 'sdk-pin.json', Path(__file__),
            P / 'obligation-dossier-inputs-check.bl', P / 'obligation-browser.mjs', P / 'story-audit.mjs',
-           P / 'browser-driver.mjs', P / 'dossier-local.css', P / 'presentation.css', P / 'review-serve.bl', *(P / 'dossier').rglob('*.bl'), *(P / 'dossier').glob('*.js'), K, P / 'NUMERIC-IMPLEMENTATION.md', P / 'SEMANTICS.md', P / 'FLOOR-MODULUS-MODEL.md',
+           P / 'browser-driver.mjs', P / 'dossier-local.css', P / 'presentation.css', P / 'review-serve.bl', *(P / 'dossier').rglob('*.bl'), *(P / 'dossier').glob('*.js'), K, P / 'NUMERIC-IMPLEMENTATION.ec.org', P / 'SEMANTICS.ec.org', P / 'FLOOR-MODULUS-MODEL.ec.org',
            P / 'evidence/floor-modulus-model/qualification.json', C / 'qualification.json',
            C / 'previous-scalar-readers-qualification.json', C / 'promotion.json', I / 'qualification.json',
-           P / 'evidence/numeric-semantics/qualification.json', P / 'RETAINED-REQUEST-IMPLEMENTATION.md',
-           P / 'RETAINED-REQUEST-PLAN.md', P / 'TERM-FLOOR-MODULUS-MODEL.md', P / 'WORD-INTEGRATION.md', P / 'WORD-PROFILE-PLAN.md', P / 'SCALAR-INTEGRATION.md', P / 'SCALAR-TEXT-DOMAIN.md', P / 'POST-SCALAR-ROADMAP.md', P / 'STRING-REPRESENTATION-REVIEW.md', P / 'VACUITY-SEMANTICS-REVIEW.md',
-           P / 'FINITE-FEASIBILITY-PROTOTYPE.md', P / 'FINITE-OBLIGATION-PROTOTYPE.md', P / 'GRAPH-INTEGER-PROTOTYPE.md', P / 'evidence/string-representation-review/source-review.json',
-           P / 'evidence/word-envelope-model/qualification.json', P / 'WORD-ENVELOPE-MODEL.md',
-           P / 'elements/word-answer-evidence.bl.org', E / 'research/qualification.json', E / 'research/capture-exit.json',
+           P / 'evidence/numeric-semantics/qualification.json', P / 'RETAINED-REQUEST-IMPLEMENTATION.ec.org',
+           P / 'RETAINED-REQUEST-PLAN.ec.org', P / 'TERM-FLOOR-MODULUS-MODEL.ec.org', P / 'WORD-INTEGRATION.ec.org', P / 'WORD-PROFILE-PLAN.ec.org', P / 'SCALAR-INTEGRATION.ec.org', P / 'SCALAR-TEXT-DOMAIN.ec.org', P / 'POST-SCALAR-ROADMAP.ec.org', P / 'STRING-REPRESENTATION-REVIEW.ec.org', P / 'VACUITY-SEMANTICS-REVIEW.ec.org',
+           P / 'FINITE-FEASIBILITY-PROTOTYPE.ec.org', P / 'FINITE-OBLIGATION-PROTOTYPE.ec.org', P / 'GRAPH-INTEGER-PROTOTYPE.ec.org', P / 'evidence/string-representation-review/source-review.json',
+           P / 'evidence/word-envelope-model/qualification.json', P / 'WORD-ENVELOPE-MODEL.ec.org',
+           P / 'elements/word-answer-evidence.ec.org', E / 'research/qualification.json', E / 'research/capture-exit.json',
            *(P / 'evidence/obligation-dossier-cases').glob('*.json'),
            P / 'evidence/graph-search-prototype/qualification.json', P / 'evidence/graph-choice-prototype/qualification.json',
-           P / 'evidence/choice-extension-model/qualification.json', P / 'proposals/wide-theory-request-interface.md']
+           P / 'evidence/choice-extension-model/qualification.json', P / 'proposals/wide-theory-request-interface.ec.org']
 digests = {}
 for source in sorted(sources):
     name = str(source.relative_to(R))
@@ -62,7 +62,7 @@ for source in sorted(sources):
     assert subprocess.check_output(['git', 'show', commit + ':' + name], cwd=R) == body
     digests[name] = hashlib.sha256(body).hexdigest()
 snapshot = {'code_commit': commit, 'source_sha256': digests, 'sdk_pin': pin,
-            'kit_state_sha256': sha(K), 'document_sha256': sha(P / 'ATLAS.bl.org')}
+            'kit_state_sha256': sha(K), 'document_sha256': sha(P / 'ATLAS.ec.org')}
 
 def run(name, command, runtime=None):
     (E / (name + '-exit.json')).unlink(missing_ok=True)
@@ -77,7 +77,7 @@ def run(name, command, runtime=None):
         if runtime:
             shutil.rmtree(runtime)
     write(E / (name + '-exit.json'), {'exit_code': result, 'runtime_retired': not runtime or not runtime.exists(),
-          'elapsed_seconds': time.monotonic() - started, 'document_sha256': sha(P / 'ATLAS.bl.org')})
+          'elapsed_seconds': time.monotonic() - started, 'document_sha256': sha(P / 'ATLAS.ec.org')})
     print(json.dumps({'stage': name, 'exit_code': result}), flush=True)
     if result:
         raise SystemExit(result)
@@ -91,7 +91,7 @@ if stage in ('inputs', 'cells', 'check'):
     for path in imports:
         request += ['-p', path]
     request += (['run', str(P / 'obligation-dossier-inputs-check.bl')] if stage == 'inputs'
-                else ['doc', 'run', str(P / 'ATLAS.bl.org')])
+                else ['doc', 'run', str(P / 'ATLAS.ec.org')])
     if stage == 'check':
         request.append('--check')
     command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe', '--expand-environment=no',

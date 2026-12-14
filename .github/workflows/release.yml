@@ -76,7 +76,7 @@ jobs:
           path: dist
       - uses: ./.github/actions/nix-backend
         with:
-          description: ${{ vars.CI_BUILD_DESCRIPTION || 'tooling/build-backends/local.bl' }}
+          description: ${{ vars.CI_BUILD_DESCRIPTION || 'tools/build-backends/local.ec' }}
           nixbuild-token: ${{ secrets.NIXBUILD_TOKEN }}
       - uses: ./.github/actions/qualifier-runtime
       - name: Verify the unmodified archive under the pinned runtime

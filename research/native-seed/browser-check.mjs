@@ -89,7 +89,7 @@ try {
  for(const [name,passed] of Object.entries(checks))assert.ok(passed,name);
  await writeFile(path.join(base,'evidence/browser.json'),JSON.stringify({status:'pass',checks,errors,
   html_sha256:await sha(path.join(base,'evidence/native-seed.html')),
-  source_sha256:await sha(path.join(base,'native-seed.bl.org')),
+  source_sha256:await sha(path.join(base,'native-seed.ec.org')),
   browser_check_sha256:await sha(fileURLToPath(import.meta.url))},null,2)+'\n');
  console.log('DOSSIER_BROWSER_OK',Object.keys(checks).length,'checks');
 } finally {

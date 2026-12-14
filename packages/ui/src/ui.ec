@@ -1,9 +1,10 @@
 (ns ui
   "Compose a portable view and run it on a desktop, terminal, browser or Android."
-  (:require [ui.components :as components]
-            [ui.controls :as controls]
+  (:require [ui.internal.split]
+            [ui.components :as components]
+            [ui.components.controls :as controls]
             [ui.catalog :as catalog]
-            [ui.design.styles :as styles]))
+            [ui.style :as styles]))
 
 (styles/deflook :component "A user-defined component." :tag :div {})
 
@@ -25,8 +26,14 @@
   (apply controls/styled-button args))
 (defn field "Create a labeled input." [opts] (controls/styled-field opts))
 (defn run!
-  "Launch an application with :view, :state and :on-event. Default target is :tui."
-  ([spec] (run! spec (select-keys spec [:target :targets :theme :repl-port])))
+  "Launch an application with :view, :state and :on-event. Defaults to :tui
+   and :color-mode :system. Use :theme for a design system or its name."
+  ([spec] (run! spec (select-keys spec [:target :targets :theme :color-mode :repl-port])))
   ([spec options]
    (require 'ui.render.portable)
    (ui.render.portable/run! spec options)))
+
+(defmacro defapp
+  "Declare one UI application. UI derives the shared contract and binds both sides."
+  [app-name declaration]
+  `(ui.internal.split/defapp ~app-name ~declaration))

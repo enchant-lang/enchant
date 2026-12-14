@@ -8,7 +8,7 @@ import re
 
 
 def contract(root):
-    crate = root / "native/lazy_memo"
+    crate = root / "runtime/extensions/lazy_memo"
     files = sorted([crate / name for name in ("Cargo.toml", "Cargo.lock", "build.rs")]
                    + list((crate / "src").rglob("*.rs")))
     sources = {p.relative_to(crate).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()

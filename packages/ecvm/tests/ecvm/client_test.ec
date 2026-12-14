@@ -1,0 +1,7 @@
+(ns ecvm.client-test (:require [ecvm.control.client :as c] [ecvm.guest.profile :as p]))
+(assert (not (re-find #"[\r\n]" (c/console "printf hello\necho done"))))
+(assert (try (c/console (apply str (repeat 4000 "x"))) false (catch _ true)))
+(assert (p/attribute? "nodePackages.typescript"))
+(doseq [bad ["--impure" "../file" "x y" "x;id" nil]] (assert (not (p/attribute? bad))))
+(assert (try (c/exec! (c/machine) "exit") false (catch _ true)))
+(println "ECVM client tests passed")

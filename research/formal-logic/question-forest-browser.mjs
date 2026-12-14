@@ -43,7 +43,7 @@ try{
    await click('#theme');await center(panel);await shot('desktop-question-inventory-night');await click('#theme');
   }
  }
- for(const path of ['QUESTION-FOREST.md','QUESTION-FOREST-PLAN.md','src/formal/question-forest.bl','evidence/question-forest/qualification.json','TERM-FOREST-RESOURCE-PLAN.md']){
+ for(const path of ['QUESTION-FOREST.ec.org','QUESTION-FOREST-PLAN.ec.org','src/formal/question-forest.bl','evidence/question-forest/qualification.json','TERM-FOREST-RESOURCE-PLAN.ec.org']){
   const r=await fetch(base+'/'+path),body=Buffer.from(await r.arrayBuffer());
   check('Declared source bytes: '+path,r.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }

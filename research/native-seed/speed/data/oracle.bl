@@ -109,7 +109,7 @@
   (for [f [:map_count :map_to_list :last_entry :last_key] m (concat smaps ssets [{} nil])] (row sorted f [m]))
   (for [f [:set_count :set_to_list] s (concat ssets smaps [nil])] (row sorted f [s]))))
 
-; Num and Decimal stay residual this round (see RESULT.md); their rows are not run.
+; Num and Decimal stay residual this round (see RESULT.ec.org); their rows are not run.
 (def rows (doall (concat ex-info-rows compile-error-rows sorted-rows)))
 (File/mkdir_p! out-dir)
 (File/write! (Path/join out-dir "oracle-cases.sexp") (apply str rows))

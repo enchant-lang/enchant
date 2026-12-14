@@ -43,7 +43,7 @@ class TestRuntimePackage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             inputs = ("build/runtime.beam", "priv/native/runtime.so", "priv/z3/bin/z3",
-                      "tooling/drop/target/release/drop-launcher")
+                      "tools/drop/target/release/drop-launcher")
             for name in inputs:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)

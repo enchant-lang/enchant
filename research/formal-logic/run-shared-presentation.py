@@ -33,9 +33,9 @@ kit = read(O / 'kit-state.json')
 for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-sources = [*(P / 'src').rglob('*.bl'), P / 'ATLAS.bl.org', P / 'sdk-pin.json', Path(__file__),
+sources = [*(P / 'src').rglob('*.bl'), P / 'ATLAS.ec.org', P / 'sdk-pin.json', Path(__file__),
            P / 'dossier-inputs-check.bl', P / 'shared-primitives-browser.mjs', P / 'story-audit.mjs',
-           P / 'browser-driver.mjs', P / 'SHARED-PRIMITIVES.md', P / 'MANAGED-GRAPH-PLAN.md', E / 'qualification.json', E / 'integration-qualification.json']
+           P / 'browser-driver.mjs', P / 'SHARED-PRIMITIVES.ec.org', P / 'MANAGED-GRAPH-PLAN.ec.org', E / 'qualification.json', E / 'integration-qualification.json']
 digests = {}
 for source in sorted(sources):
     name = str(source.relative_to(R))
@@ -43,7 +43,7 @@ for source in sorted(sources):
     assert subprocess.check_output(['git', 'show', commit + ':' + name], cwd=R) == body
     digests[name] = hashlib.sha256(body).hexdigest()
 snapshot = {'code_commit': commit, 'source_sha256': digests, 'sdk_pin': pin,
-            'kit_state_sha256': sha(O / 'kit-state.json'), 'document_sha256': sha(P / 'ATLAS.bl.org')}
+            'kit_state_sha256': sha(O / 'kit-state.json'), 'document_sha256': sha(P / 'ATLAS.ec.org')}
 
 def run(name, command, runtime=None):
     (E / (name + '-exit.json')).unlink(missing_ok=True)
@@ -58,7 +58,7 @@ def run(name, command, runtime=None):
         if runtime:
             shutil.rmtree(runtime)
     write(E / (name + '-exit.json'), {'exit_code': result, 'runtime_retired': not runtime or not runtime.exists(),
-          'elapsed_seconds': time.monotonic() - started, 'document_sha256': sha(P / 'ATLAS.bl.org')})
+          'elapsed_seconds': time.monotonic() - started, 'document_sha256': sha(P / 'ATLAS.ec.org')})
     print(json.dumps({'stage': name, 'exit_code': result}), flush=True)
     if result:
         raise SystemExit(result)
@@ -71,7 +71,7 @@ if stage in ('inputs', 'cells', 'check'):
     for path in imports:
         request += ['-p', path]
     request += (['run', str(P / 'dossier-inputs-check.bl')] if stage == 'inputs'
-                else ['doc', 'run', str(P / 'ATLAS.bl.org')])
+                else ['doc', 'run', str(P / 'ATLAS.ec.org')])
     if stage == 'check':
         request.append('--check')
     command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe', '--expand-environment=no',

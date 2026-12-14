@@ -51,7 +51,7 @@
                              (= (= :beam (:expected sample))
                                 (sdk-source-selection/beam-source? (:source sample)))))
                      [:modality :engine :complete :why :witness])
-      changed ["priv/build/sdk-source-selection.bl" "priv/build/unit-store.bl" "priv/lib/java/manifest.bl"]
+      changed ["packages/dev/bootstrap/sdk-source-selection.ec" "packages/dev/bootstrap/unit-store.ec" "packages/dev/lib/java/manifest.ec"]
       analyses
       (Enum/map changed
         (fn [relative]

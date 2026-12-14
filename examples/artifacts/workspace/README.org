@@ -42,7 +42,7 @@ invocation uses a fresh NIF host process; do not infer hot replacement behavior
 from this showcase.
 
 Cargo.lock is rooted at rust/, with registry entries/checksums retained from
-native/bl_json/Cargo.lock and only the Rustler dependency closure. The workspace
+packages/ec/native/bl_json/Cargo.lock and only the Rustler dependency closure. The workspace
 package entries retain the exact selected dependency closure. Recorded component
 controls compile it with locked Cargo on the station, invoke its real BL NIF,
 and observe a changed support answer in a fresh receiver. See

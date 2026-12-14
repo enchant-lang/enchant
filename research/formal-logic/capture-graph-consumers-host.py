@@ -22,7 +22,7 @@ assert boots==[pin['sdk']+'/boot.exs']
 assert state['ActiveState']=='active' and state['SubState']=='running' and state['MemoryMax']=='2147483648'
 launcher=Path('/home/othman/.local/state/workstation/enchant-formal-review/run.sh')
 script=launcher.read_bytes();assert (pin['sdk']+'/bin/bl').encode() in script
-document=P/'ATLAS.bl.org'
+document=P/'ATLAS.ec.org'
 document_sha256=hashlib.sha256(document.read_bytes()).hexdigest()
 with urllib.request.urlopen('http://127.0.0.1:24089/',timeout=60) as response:
     body=response.read();status=response.status

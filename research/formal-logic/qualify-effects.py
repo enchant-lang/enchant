@@ -95,7 +95,7 @@ qualified = [R / name for name in candidate['source_sha256']]
 qualified += [R / 'test/bl/system' / name for name in ('effect_test.bl', 'formal_effect_test.bl',
     'formal_context_owner_test.bl', 'formal_answer_test.bl', 'formal_oracle_test.bl')]
 qualified += [R / 'test/bl/source_effect_test.bl', R / 'test/bl/proc_framework_test.bl']
-qualified += [P / name for name in ('EFFECTS.md', 'src/formal/effect-examples.bl', 'effects-check.bl', 'qualify-effects.py')]
+qualified += [P / name for name in ('EFFECTS.ec.org', 'src/formal/effect-examples.bl', 'effects-check.bl', 'qualify-effects.py')]
 report = {'schema': 'enchant.formal.effect-qualification.v1', 'checkpoint': 31, 'sdk_pin': pin,
     'sdk_source_commit': candidate['code_commit'], 'managed_build': build, 'compiler': compiler,
     'source': {'code_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip(),

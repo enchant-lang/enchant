@@ -6,7 +6,7 @@ let
   input = import ./project-source.nix {
     inherit source;
     rootsJson = builtins.toJSON [ "scripts/datom-power-cut.py" "scripts/drop-cache-crash-check.py"
-      "test/support/drop_cache_fsync.c" "flake.lock" ];
+      "tests/support/drop_cache_fsync.c" "flake.lock" ];
     excludedJson = "[]";
   };
   lock = builtins.fromJSON (builtins.readFile (input + "/flake.lock"));
@@ -22,7 +22,7 @@ let
   } ''
     mkdir -p $out
     $CC -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
-      ${input}/test/support/drop_cache_fsync.c -ldl -o $out/injector.so
+      ${input}/tests/support/drop_cache_fsync.c -ldl -o $out/injector.so
   '';
   qemu = pkgs.writeShellScript "drop-cache-power-cut-qemu" ''
     exec ${pkgs.python3}/bin/python3 ${input}/scripts/datom-power-cut.py \

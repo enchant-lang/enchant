@@ -1,0 +1,170 @@
+; concurrency_test.bl — what happens when writers overlap.
+;
+; A db value is immutable, so readers were never the risk. Writers
+; sharing one connection are, and the BEAM makes that case ORDINARY
+; rather than exotic: a process per request is the default shape of a
+; program here, so twenty concurrent transactions is not a stress test,
+; it is Tuesday.
+;
+; These tests exist because the first example that spawned writers found
+; a bug in the first ten seconds (BUG-022).
+
+(ns datom.concurrency.test
+  (:require [datom] [datom.conn] [datom.db] [datom.store.ets]))
+
+(defn- unique-conn []
+  (datom/connect
+    [{:db/ident :o/id :db/valueType :db.type/long
+      :db/unique :db.unique/identity}
+     {:db/ident :o/tag :db/valueType :db.type/string}]))
+
+(defn- await-all [tasks]
+  (to-list (map (fn [t] (Task/await t)) tasks)))
+
+(defn- concurrent-writes [conn n]
+  (await-all
+    (to-list (map (fn [i]
+                    (Task/async
+                      (fn [] (datom/transact! conn [{:db/id -1 :o/id (+ 1000 i)}]))))
+                  (range n)))))
+
+(deftest every-committed-write-is-visible
+  ; The defect this pins was not data loss — every datom was on disk the
+  ; whole time. The basis was updated with `reset!`, so a slower
+  ; transaction holding a LOWER tx id could land last and rewind the
+  ; high-water mark, filtering every datom above it out of every read.
+  ;
+  ; Twenty writes, all committed, all acknowledged, all durable, and
+  ; sixteen visible. The caller held a success report that was true, and
+  ; a subsequent read that disagreed with it.
+  (let [conn (unique-conn)
+        reports (concurrent-writes conn 20)]
+    (is (= 20 (count reports)) "every transaction returned")
+    (is (= 20 (count (into #{} (map :tx reports)))) "no two shared a tx id")
+    (is (= 20 (count (into #{} (map (fn [r] (get (:tempids r) -1)) reports))))
+        "no two shared an entity id")
+    (is (= 20 (count (datom/q '[:find ?v :where [?e :o/id ?v]] (datom/db conn))))
+        "and every one of them is VISIBLE")))
+
+(deftest the-basis-only-moves-forward
+  (let [conn (unique-conn)
+        reports (concurrent-writes conn 20)
+        highest (apply max (map :tx reports))]
+    (is (= highest (datom/basis-t (datom/db conn)))
+        "the basis is the highest committed transaction, never a lower one")))
+
+(deftest a-snapshot-is-unmoved-by-concurrent-writers
+  ; The property the whole design rests on. If this can fail, `db as a
+  ; value` is a claim rather than a guarantee.
+  (let [conn (unique-conn)
+        _ (datom/transact! conn [{:db/id -1 :o/id 1}])
+        snapshot (datom/db conn)
+        q '[:find (count ?e) :where [?e :o/id _]]
+        before (datom/q q snapshot)]
+    (concurrent-writes conn 16)
+    (is (= before (datom/q q snapshot))
+        "the value answers the same question the same way, afterwards")
+    (is (= (set [[17]]) (datom/q q (datom/db conn)))
+        "while the connection has moved on")))
+
+(deftest concurrent-readers-in-their-own-processes-agree
+  ; Each query runs in a separate BEAM process against the same value.
+  (let [conn (unique-conn)
+        _ (concurrent-writes conn 12)
+        db (datom/db conn)
+        q '[:find (count ?e) :where [?e :o/id _]]
+        results (to-list
+                  (Enum/to_list
+                    (Task/async_stream (range 8) (fn [_] (datom/q q db)))))]
+    (is (= 8 (count results)))
+    (let [answers (into #{} (map (fn [r]
+                                   (let [[_ok v] (to-list (ec.core.collections.tuple/to-list r))]
+                                     v))
+                                 results))]
+      (is (= 1 (count answers)) "eight processes, one answer")
+      ; And that answer must be the RIGHT one. Agreement alone is not
+      ; evidence: before the basis fix, eight readers agreed perfectly
+      ; on a database missing sixteen of its twenty acknowledged writes.
+      ; A unanimous wrong answer is the failure this whole file is about.
+      (is (= (set [[12]]) (first (to-list answers)))
+          "and it is the correct count, not merely a consistent one"))))
+
+(deftest a-unique-value-is-still-unique-under-concurrency
+  ; Two processes racing to claim the SAME identity. One must win and one
+  ; must upsert onto it; they must not produce two entities.
+  (let [conn (unique-conn)
+        tasks (to-list (map (fn [i]
+                              (Task/async
+                                (fn [] (try
+                                         (datom/transact! conn
+                                           [{:db/id -1 :o/id 7 :o/tag (str "w" i)}])
+                                         :ok
+                                         (catch e :rejected)))))
+                            (range 8)))
+        outcomes (await-all tasks)]
+    ; Every writer must SUCCEED, upserting onto the one entity. Checking
+    ; only the entity count let seven writers fail and still pass: one
+    ; success produces one entity, which is exactly what a total failure
+    ; of serialization would also look like.
+    (is (= 8 (count (filterv (fn [o] (= :ok o)) outcomes)))
+        "all eight upserts succeeded — none was rejected")
+    (is (= 1 (count (datom/q '[:find ?e :where [?e :o/id 7]] (datom/db conn))))
+        "one identity, one entity, however many writers raced for it")))
+
+(deftest two-connections-over-one-store-are-one-database
+  ; They were two. Each `connect-with` built a private writer and a
+  ; private basis, so a write committed through one was INVISIBLE
+  ; through the other — not stale, invisible, because the other basis
+  ; had never advanced past it. Uniqueness was enforced per writer too,
+  ; so one identity could be claimed once on each side.
+  (let [store (datom.store.ets/open)
+        defs [{:db/ident :o/id :db/valueType :db.type/long
+               :db/unique :db.unique/identity}]
+        c1 (datom/connect-with store defs)
+        c2 (datom/connect-with store defs)]
+    (datom/transact! c1 [{:db/id -1 :o/id 1}])
+    (is (= (set [[1]]) (datom/q '[:find ?v :where [?e :o/id ?v]] (datom/db c2)))
+        "a write through one connection is visible through the other")
+    (is (= (datom/basis-t (datom/db c1)) (datom/basis-t (datom/db c2)))
+        "and they share one basis")
+    (let [a (Task/async (fn [] (datom/transact! c1 [{:db/id -1 :o/id 9}])))
+          b (Task/async (fn [] (datom/transact! c2 [{:db/id -1 :o/id 9}])))]
+      (Task/await a) (Task/await b)
+      (is (= 1 (count (datom/q '[:find ?e :where [?e :o/id 9]] (datom/db c1))))
+          "one identity, one entity, across both connections"))))
+
+(deftest a-dead-writer-is-replaced
+  ; The writer holds no state, which is why it is neither linked nor
+  ; supervised. It follows that losing it must cost nothing — but the
+  ; pid lives in an immutable record field, so a replacement was started
+  ; that nothing ever called, and one `exit` permanently disabled every
+  ; future write on a connection whose data was perfectly intact.
+  (let [conn (unique-conn)]
+    (ec.system.process/exit (:writer conn) :kill)
+    (Process/sleep 50)
+    (datom/transact! conn [{:db/id -1 :o/id 3}])
+    (is (= (set [[3]]) (datom/q '[:find ?v :where [?e :o/id ?v]] (datom/db conn)))
+        "the connection recovered and the write landed")))
+
+(deftest concurrent-schema-installs-all-survive-a-reopen
+  ; Installing schema reads the schema, mutates it, scans for backfill
+  ; and commits — a read-modify-write across several keys that no store
+  ; makes atomic as a unit. Outside the writer, eighty concurrent
+  ; installs all returned successfully and all eighty were live in
+  ; memory, while reopening the store recovered seventy-four.
+  (let [store (datom.store.ets/open)
+        conn (datom/connect-with store [])
+        n 24
+        tasks (to-list (map (fn [i]
+                              (Task/async
+                                (fn [] (datom/install-schema! conn
+                                         [{:db/ident (keyword (str "gen" i))
+                                           :db/valueType :db.type/long}]))))
+                            (range n)))
+        _ (await-all tasks)
+        generated? (fn [k] (= "gen" (subs (name k) 0 (min 3 (count (name k))))))
+        live (count (filterv generated? (keys (datom/schema conn))))
+        reopened (count (filterv generated?
+                                 (keys (datom/schema (datom/connect-with store [])))))]
+    (is (= n live) "every install is live")
+    (is (= n reopened) "and every one of them survived the reopen")))

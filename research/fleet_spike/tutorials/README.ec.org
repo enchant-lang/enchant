@@ -1,0 +1,56 @@
+* Fleet tutorials --- the algorithms of many nodes, explained
+:PROPERTIES:
+:CUSTOM_ID: fleet-tutorials--the-algorithms-of-many-nodes-explained
+:END:
+Eight step-by-step explainers, one per algorithm spike in =research/fleet_spike/=. Each teaches the algorithm to a curious reader: the problem it solves, the core idea, the invariant that makes it correct, a walk of the actual bl code, where it fits the per-data-class fleet model, an honest real-vs-modelled boundary, and exercises. Read [[../README.ec.org][=../README.ec.org=]] first for the organizing idea; then read these in order for the full argument.
+
+** The organizing idea (from =../README.ec.org=)
+:PROPERTIES:
+:CUSTOM_ID: the-organizing-idea-from-readmemd
+:END:
+
+#+begin_quote
+Consistency is chosen *per data class*. There is no one distributed algorithm for a fleet, because a fleet holds data with different needs, and every consistency choice is a CAP trade. Match an algorithm to each seam.
+#+end_quote
+
+| data class                | needs                               | algorithm                             | tutorial                           |
+|---------------------------+-------------------------------------+---------------------------------------+------------------------------------|
+| *placement*               | balanced, minimal churn             | consistent hashing + rendezvous (HRW) | [[file:01-sharding.ec.org][01]]        |
+| *events*                  | append-only, never conflict         | G-Set δ-CRDT                          | [[file:02-gset-crdt.ec.org][02]]       |
+| *routes / claims*         | add + remove, coordination-free     | OR-Set CRDT                           | [[file:03-orset.ec.org][03]]           |
+| *membership / health*     | one value, converge fast            | LWW-Register                          | [[file:04-lww.ec.org][04]]             |
+| *causality*               | detect concurrency, no global clock | vector clocks                         | [[file:05-vector-clocks.ec.org][05]]   |
+| *desired state*           | ONE truth, no split-brain           | Raft (consensus)                      | [[file:06-raft.ec.org][06]]            |
+| *dissemination + failure* | spread + detect death robustly      | gossip + SWIM                         | [[file:07-gossip-swim.ec.org][07]]     |
+| the design choice itself  | ---                                 | OT vs CRDT, justified                 | [[file:08-ot-vs-crdt.ec.org][08]]      |
+| *all of them, composed*   | a full fleet day                    | the capstone integration              | [[file:09-fleet-lifecycle.ec.org][09]] |
+
+** The three threads that tie them together
+:PROPERTIES:
+:CUSTOM_ID: the-three-threads-that-tie-them-together
+:END:
+1. *Semilattices converge for free.* 02, 03, 04, 08 --- a merge that is commutative, associative, and idempotent converges from /any/ delivery order, so replicas need no coordination. That algebraic fact is the whole reason CRDTs work, and why the AP data classes use them.
+
+2. *Consensus is the deliberate exception.* 06 --- desired state is the one class that /refuses/ a CRDT, because conflict-free convergence would converge to a /wrong/ answer ("which host runs billing"). Raft trades availability for agreement: a minority *stalls* rather than forking reality. The safety core is arithmetic --- two majorities always overlap, so ≤1 leader per term.
+
+3. *Causality is the primitive underneath.* 05 --- before you can merge you must know /whether/ two updates are concurrent. Vector clocks answer that with counters and messages, no synchronized time --- the detector that tells the CRDTs when a merge is even needed.
+
+** How to run any spike
+:PROPERTIES:
+:CUSTOM_ID: how-to-run-any-spike
+:END:
+#+begin_example
+./blx run research/fleet_spike/06_raft.bl     # one spike, prints PASS/FAIL
+research/fleet_spike/run.sh                    # the whole suite
+#+end_example
+
+Cold =blx= starts cost ~10-15s each (JIT warmup), so the sweep takes a couple of minutes --- that latency is boot, not work.
+
+** A word on fidelity
+:PROPERTIES:
+:CUSTOM_ID: a-word-on-fidelity
+:END:
+Every tutorial has a "what's real vs modelled" section. In short: each spike *really implements* its algorithm in bl and *really asserts* its defining property (minimal churn, order-independent convergence, split-brain refusal, causal detection), but runs as an *in-process simulation* of nodes and message delivery --- no real sockets, because the transport is BEAM messaging in production and is not the thing under test. Two specifics worth repeating:
+
+- *02 runs on real =datom=* tx-datoms --- the "datom log is a G-Set" claim is demonstrated on the actual database, not a toy.
+- *06's production impl is Ra* (rabbitmq/ra, Jepsen-tested). The spike implements Raft's /safety core/ (terms, majority vote, commit-by-majority, split-brain refusal) as pure state functions so the mechanism is visible; you would not hand-roll Raft in production, you would use Ra.

@@ -1,0 +1,220 @@
+; reload/migrate.bl — verified in-flight message migration.
+;
+; ── The isomorphism ─────────────────────────────────────────────────────
+;
+; A message queued in a mailbox is an UNFULFILLED PROMISE: the sender promised
+; the receiver a value of a shape it handles. Change the receiver's message
+; contract and every queued message becomes a broken promise — the bundle that
+; makes the change is incoherent (reload.bl's `message` predicate) until a
+; MIGRATION is attached that fulfils those promises under the new contract.
+;
+; This is `datom/migrate` on the PROCESS plane — the same shape, retargeted from
+; datoms-at-rest to messages-in-flight:
+;
+;   :migration/modules  the code whose message-contract changed
+;   :migration/fn       old-message → new-message  (the upgrade, ↔ datom's db→tx)
+;   :migration/strategy :quiesce | :reroute
+;   :migration/checks   what the new handler must still satisfy
+;
+; This namespace previews declared message transformations and proves properties
+; of their SMT models using system.core and z3. It does not execute a mailbox
+; migration or prove that a supplied runtime :fn matches its SMT expression.
+; Runtime delivery is owned by proc.evolve; reload/activate! publishes one fresh
+; generation. Attaching a preview to ordinary reload cannot authorize delivery.
+;
+; Invariant discovery uses system.core's Houdini fixpoint. A discovered or
+; explicit invariant is checked for preservation. When discovery finds none,
+; verification requires equality of the declared original/migrated expressions.
+; Missing models and unknown solver results refuse. Equality and invariant
+; preservation are distinct proof scopes, never whole-program equivalence.
+
+(ns reload.migrate
+  (:require [system.model :as model] [system.core :as sys] [z3]
+            [logic.proof.migration :as formal]))
+
+;; ── the migration spec ──────────────────────────────────────────────────
+
+(defn migration
+  "Build a migration spec. Required: :id, :modules (nses whose contract changed),
+   :strategy (:quiesce | :reroute). For :reroute also :fn (old-msg → new-msg) and
+   the SMT wiring the verifier needs (:decls :v1 :v2 :migrate). :invariant is an
+   optional explicit relation-fn (v → SMT); omitted ⇒ DEDUCED from the new
+   handler."
+  [m]
+  (merge {:id nil :modules [] :strategy :quiesce
+          :fn nil :invariant nil :decls nil :v1 nil :v2 nil :migrate nil}
+         m))
+
+;; ── R deduction: the new handler's own discovered invariant ─────────────
+
+(defn- number-token? [t]
+  (try (let [_ (ec.data.codec/parse-integer t)] true) (catch _ false)))
+
+(defn- walk-syms
+  "The symbol NAMES inside a form, flattened (a form's own vocabulary)."
+  [t]
+  (cond (symbol? t) [(name t)]
+        (string? t) []
+        (list? t)   (mapcat walk-syms t)
+        (vector? t) (mapcat walk-syms t)
+        :else []))
+
+(defn- subst-var
+  "Re-express a FORM's predicate over another variable name: every occurrence
+   of symbol `from` becomes `to`. A legacy string substitutes by split, which
+   is only sound for the single-var vocabulary discovery produces."
+  [t from to]
+  (cond (symbol? t) (if (= t (symbol from)) (symbol to) t)
+        (string? t) (join to (split t from))
+        (list? t)   (apply list (map (fn [x] (subst-var x from to)) t))
+        :else t))
+
+(defn- invariant-var
+  "The single state variable a discovered invariant is written over — the first
+   identifier token that is not an SMT operator, boolean, or number. The
+   discovered predicate is now a FORM; a legacy string lexes by split."
+  [smt]
+  (let [ops #{"" "and" "or" "not" "=" "<" ">" "<=" ">=" "+" "-" "*" "mod"
+              "true" "false"}
+        toks (if (string? smt)
+               (let [stripped (reduce (fn [s d] (join " " (split s d))) smt
+                                      ["(" ")" "[" "]" "{" "}"])]
+                 (filter (fn [t] (and (not (contains? ops t))
+                                      (not (number-token? t))))
+                         (split stripped " ")))
+               (filter (fn [t] (not (contains? ops t))) (walk-syms smt)))]
+    (first toks)))
+
+(defn deduce-r
+  "The relation the migration must preserve, deduced from the new handler node.
+   Returns {:source :discovered|:observable-eq :inv-fn (v → SMT) :raw smt}.
+   `discover-invariant` runs the Houdini fixpoint; when it finds nothing of the
+   shape — or the shape is one the discoverer cannot translate (it may throw on
+   an untranslatable node) — we fall back to observable-equality, flagged, never
+   silently and never by crashing. Honesty over a false proof.
+
+   The discovered predicate is over the handler's state var; `inv-fn` re-expresses
+   it over any var name by substituting that state var, so `migration-preserves?`
+   can apply it to v1 and v2."
+  [port new-handler-node]
+  (let [smt (try (:discovered (sys/discover-invariant port new-handler-node))
+                 (catch _ nil))]
+    (if (nil? smt)
+      {:source :observable-eq :inv-fn nil}
+      (let [svar (invariant-var smt)]
+        (if (nil? svar)
+          {:source :observable-eq :inv-fn nil}
+          {:source :discovered
+           :raw smt
+           :inv-fn (fn [v] (subst-var smt svar v))})))))
+
+;; ── verify a :reroute migration ─────────────────────────────────────────
+
+(defn verify-migration-legacy
+  "Check the declared SMT message model against a discovered/explicit invariant,
+   or prove expression equality when no invariant exists. This does not prove
+   correspondence to the runtime :fn. Returns:
+
+     {:verified true  :r-source :discovered|:observable-eq}
+     {:verified false :r-source … :countermodel … :repair {…}}
+
+   `spec` carries the SMT wiring (:decls :v1 :v2 :migrate); `new-handler-node` is
+   the read new handler form (for R deduction and, on failure, repair)."
+  [port spec new-handler-node]
+  (let [explicit (:invariant spec)
+        r (if explicit
+            {:source :explicit :inv-fn explicit}
+            (deduce-r port new-handler-node))
+        inv-fn (:inv-fn r)]
+    (cond
+      ; No discovered invariant: prove equality of the declared expressions.
+      ; Missing/unknown models cannot authorize a migration.
+      (nil? inv-fn)
+      (if (and (:decls spec) (:v1 spec) (:migrate spec))
+        (let [r (z3/prove-equiv port
+                  {:result (:v1 spec) :raises false}
+                  {:result (:migrate spec) :raises false} (:decls spec))]
+          {:verified (= :unsat (:verdict r)) :r-source :observable-eq
+           :reason (case (:verdict r) :unsat :proved-equality :sat :changes-observation :unproven)
+           :proof-scope :declared-smt-expression})
+        {:verified false :r-source :observable-eq :reason :missing-proof-model
+         :proof-scope :declared-smt-expression})
+
+      ; the real check: does migrating v1 → v2 preserve the deduced invariant?
+      (sys/migration-preserves? port inv-fn (:decls spec) (:v1 spec) (:v2 spec) (:migrate spec))
+      {:verified true :r-source (:source r) :proof-scope :declared-invariant-preservation}
+
+      ; broken: synthesize the fix the migration (or the handler's guard) needs.
+      :else
+      (let [repair (sys/repair-process port new-handler-node)]
+        {:verified false
+         :r-source (:source r)
+         :reason :breaks-invariant
+         :proof-scope :declared-invariant-preservation
+         :countermodel {:decls (:decls spec) :migrate (:migrate spec)
+                        :invariant (:raw r)}
+         :repair repair}))))
+
+(defn verify-migration
+ "Check a closed typed migration definition, or a spec's :formal-model, with
+  common formal evidence. Native-only answers never set verified true. This
+  is a preview and grants no mailbox delivery authority. The historical
+  three-argument SMT path remains an explicitly labelled compatibility route."
+ ([options spec]
+  (formal/verify options (if (= 1 (:formal/migration spec)) spec (:formal-model spec))))
+ ([port spec new-handler-node]
+  (assoc (verify-migration-legacy port spec new-handler-node)
+    :interface :legacy-smt :certificate {:status :not-checked :kind :legacy-solver-claim}
+    :runtime-function-correspondence :not-established :compiler-proof-authority false :delivery-authority false)))
+
+;; ── the dispatch-table check: which arms the migrated message can land in ──
+
+(defn covered-labels
+  "The set of branch labels a dispatch target handles. Accepts either a single
+   node (a defserver / receive / single defmethod — lowered via `transitions`) or
+   a ready CLAUSE SET (from `transitions-for-multi`, gathering a multimethod's
+   scattered arms). A migrated message whose label is NOT in this set would land
+   on no arm — the multiple-dispatch analogue of a dangling reference."
+  [node-or-clauses]
+  (let [clauses (if (and (sequential? node-or-clauses)
+                         (seq node-or-clauses)
+                         (map? (first node-or-clauses)))
+                  node-or-clauses                         ; already a clause set
+                  (model/transitions node-or-clauses))]   ; a node → lower it
+    (set (map :label clauses))))
+
+(defn lands-on-arm?
+  "Whether a migrated message's `label` is handled by the dispatch target
+   (`node-or-clauses`, see `covered-labels`). A `false` is the multiple-dispatch
+   analogue of a dangling ref — the message would raise no-method at delivery."
+  [node-or-clauses label]
+  (contains? (covered-labels node-or-clauses) label))
+
+;; ── strategies: quiesce (drain) and reroute (transform in flight) ────────
+
+(defn calm?
+  "QUIESCE, final boss 1: is the system calm enough to swap? True when no
+   in-flight message belongs to the migrating modules. `mailbox-count` is an
+   injected fn `module → count` (the live-mailbox query in production; a map
+   lookup in tests) so calmness is a QUERYABLE predicate, not a sleep."
+  [spec mailbox-count]
+  (every? (fn [m] (= 0 (mailbox-count m))) (:modules spec)))
+
+(defn reroute-message
+  "REROUTE, final boss 2: transform one in-flight message to the new contract.
+   `(:fn spec)` is the upgrade old-msg → new-msg. A message already in the new
+   shape (or with no migration fn) passes through unchanged."
+  [spec msg]
+  (let [f (:fn spec)]
+    (if (nil? f) msg (f msg))))
+
+(defn plan
+  "Walk a set of in-flight `messages` and report what the migration will do to
+   each WITHOUT applying it — the datom/migrate `plan` shape on the process
+   plane. Returns [{:msg :migrated :changed?} …]. Commit nothing; this is the
+   speculative pass a verifier runs before a swap."
+  [spec messages]
+  (map (fn [msg]
+         (let [migrated (reroute-message spec msg)]
+           {:msg msg :migrated migrated :changed? (not (= msg migrated))}))
+       messages))

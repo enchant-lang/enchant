@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"
+export ENCHANT_CORE_BL="$PWD/runtime/bootstrap/core.ec"
 exec ./bin/ec run -p examples/api-settings examples/api-settings/run.ec -- --target web --port "${PORT:?missing PORT}"

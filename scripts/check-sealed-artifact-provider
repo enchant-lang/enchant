@@ -16,7 +16,7 @@ if os.path.lexists(out):p.error('output must be absent')
 producer=json.loads((image.parent/'result.json').read_text())
 try:
  runpy.run_path(str(root/'scripts/sdk_sealed_profiles.py'))['validate_universal'](producer)
- runpy.run_path(str(root/'scripts/test_prerequisites.py'))['require'](root,['test/scripts/artifact-provider-driver.bl'])
+ runpy.run_path(str(root/'scripts/test_prerequisites.py'))['require'](root,['tests/scripts/artifact-provider-driver.bl'])
 except (ValueError,RuntimeError) as error:p.error(str(error))
 if any(f.is_file() and f.name.endswith(('.bl','.bl.md','.bl.org','.clj','.cljc')) for f in (image/'priv').rglob('*')):p.error('SDK language Source must be absent')
 paths=[*(image/'ebin').glob('*.beam'),image/'ebin/beam_lisp.app',image/'priv/bootstrap/seed/manifest.term',image/'priv/precompiled.term',image/'priv/sdk-code.term',*(image/'priv/native').glob('*.so')]
@@ -26,7 +26,7 @@ inputs=frozen();out.mkdir(parents=True)
 command=[a.elixir,'--erl','+S 2:2 +SDcpu 1:1 +SDio 1']
 for dep in dict.fromkeys(f.resolve() for f in [*sorted((root/'deps').glob('*/ebin')),*sorted((root/'_build').glob('*/lib/*/ebin'))]):command+=['-pa',str(dep)]
 command+=['-pa',str(image/'ebin'),str(image/'boot.exs')]
-env=dict(os.environ,BL_ROOT=str(image),BL_DAEMON='off',XDG_CACHE_HOME=str(out/'empty-cache'),BL_ARTIFACT_SOURCE_ROOT=str(root),BL_ARTIFACT_OUTPUT_DIR=str(out),BL_ARTIFACT_PLATFORM=a.platform,BL_ARTIFACT_DRIVER=str(root/'test/scripts/artifact-showcase-driver.bl'))
+env=dict(os.environ,BL_ROOT=str(image),BL_DAEMON='off',XDG_CACHE_HOME=str(out/'empty-cache'),BL_ARTIFACT_SOURCE_ROOT=str(root),BL_ARTIFACT_OUTPUT_DIR=str(out),BL_ARTIFACT_PLATFORM=a.platform,BL_ARTIFACT_DRIVER=str(root/'tests/scripts/artifact-showcase-driver.bl'))
 started=time.monotonic()
 with (out/'execution.log').open('w') as log:r=subprocess.run(command,cwd=image,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=180)
 showcase=json.loads((out/'showcase.json').read_text()) if (out/'showcase.json').exists() else {}

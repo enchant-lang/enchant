@@ -1,209 +1,209 @@
 {
   "sources": [
     [
-      "priv/lib/data/provenance.bl",
+      "packages/ec/lib/data/provenance.ec",
       "data.provenance",
       "provenance"
     ],
     [
-      "priv/lib/runtime/activity.bl",
+      "packages/ec/lib/runtime/activity.ec",
       "runtime.activity",
       "activity"
     ],
     [
-      "priv/lib/data/bounded-cache.bl",
+      "packages/ec/lib/data/bounded-cache.ec",
       "data.bounded-cache",
       "cache"
     ],
     [
-      "priv/lib/data/worklist.bl",
+      "packages/ec/lib/data/worklist.ec",
       "data.worklist",
       "worklist"
     ],
     [
-      "priv/std/proc/work-budget.bl",
+      "packages/ec/lib/proc/work-budget.ec",
       "proc.work-budget",
       "budget"
     ],
     [
-      "priv/lib/data/single-flight.bl",
+      "packages/ec/lib/data/single-flight.ec",
       "data.single-flight",
       "flight"
     ],
     [
-      "priv/std/bl/dev-source.bl",
+      "packages/dev/lib/bl/dev-source.ec",
       "bl.dev-source",
       "quick"
     ],
     [
-      "priv/lib/datom/query/rank-demand.bl",
+      "runtime/support/datom/query/rank-demand.bl",
       "datom.query.rank-demand",
       "demand"
     ],
     [
-      "priv/lib/datom/cache-validity.bl",
-      "datom.cache-validity",
+      "runtime/support/datom/cache-validity.bl",
+      "datom.change.cache-validity",
       "validity"
     ],
     [
-      "priv/lib/datom/query/engine.bl",
+      "runtime/support/datom/query/engine.bl",
       "datom.query.engine",
       "engine"
     ],
     [
-      "priv/lib/datom/watch.bl",
-      "datom.watch",
+      "runtime/support/datom/change/watch.bl",
+      "datom.change.watch",
       "watch"
     ],
     [
-      "priv/lib/datom.bl",
+      "runtime/support/datom.bl",
       "datom",
       "datom"
     ],
     [
-      "priv/lib/data/projection-policy.bl",
+      "packages/ec/lib/data/projection-policy.ec",
       "data.projection-policy",
       "policy"
     ],
     [
-      "priv/lib/data/delta-aggregate.bl",
+      "packages/ec/lib/data/delta-aggregate.ec",
       "data.delta-aggregate",
       "aggregate"
     ],
     [
-      "priv/std/proc/work.bl",
+      "packages/compiler/lib/proc/work.ec",
       "proc.work",
       "work"
     ],
     [
-      "priv/lib/datom/query/work-store.bl",
+      "runtime/support/datom/query/work-store.bl",
       "datom.query.work-store",
       "store"
     ],
     [
-      "priv/lib/datom/query/read-only.bl",
+      "runtime/support/datom/query/read-only.bl",
       "datom.query.read-only",
       "reader"
     ],
     [
-      "priv/lib/data/projection.bl",
+      "packages/ec/lib/data/projection.ec",
       "data.projection",
       "projection"
     ],
     [
-      "priv/lib/live/observatory.bl",
+      "packages/ui/lib/live/observatory.ec",
       "live.observatory",
       "observatory"
     ],
     [
-      "priv/lib/live/inspector.bl",
+      "packages/ui/lib/live/inspector.ec",
       "live.inspector",
       "inspector"
     ],
     [
-      "priv/lib/live/app.bl",
+      "packages/ui/lib/live/app.ec",
       "live.app",
       "app"
     ],
     [
-      "priv/lib/system/analyze.bl",
+      "packages/compiler/lib/system/analyze.ec",
       "system.analyze",
       "analyze"
     ],
     [
-      "priv/lib/lsp.bl",
+      "packages/dev/lib/lsp.ec",
       "lsp",
       "lsp"
     ],
     [
-      "priv/lib/data/derivation.bl",
+      "packages/datom/lib/data/derivation.ec",
       "data.derivation",
       "derivation"
     ],
     [
-      "priv/std/codebase.bl",
+      "packages/dev/lib/codebase.ec",
       "codebase",
       "codebase"
     ],
     [
-      "priv/lib/code/semantic.bl",
+      "packages/compute/src/code/semantic.ec",
       "code.semantic",
       "semantic"
     ],
     [
-      "priv/lib/code/index.bl",
+      "packages/compute/src/code/index/index.ec",
       "code.index",
       "index"
     ],
     [
-      "priv/lib/system/incr.bl",
+      "packages/compiler/lib/system/incr.ec",
       "system.incr",
       "incr"
     ],
     [
-      "priv/lib/system/evidence.bl",
+      "packages/logic/lib/system/evidence.ec",
       "system.evidence",
       "evidence"
     ],
     [
-      "priv/std/deodorant.bl",
+      "runtime/library/deodorant.bl",
       "deodorant",
       "deodorant"
     ],
     [
-      "priv/std/bl/lint.bl.md",
+      "packages/dev/lib/bl/lint.ec.org",
       "bl.lint",
       "lint"
     ],
     [
-      "priv/std/bl/check.bl.md",
+      "packages/dev/lib/bl/check.ec.org",
       "bl.check",
       "check"
     ],
     [
-      "priv/std/bl/ask.bl.md",
+      "packages/dev/lib/bl/ask.ec.org",
       "bl.ask",
       "ask"
     ]
   ],
   "tests": [
-    "test/bl/data/tool_cold_start_test.bl",
-    "test/bl/data/projection_policy_test.bl",
-    "test/bl/proc/work_budget_test.bl",
-    "test/bl/data/delta_aggregate_test.bl",
-    "test/bl/data/projection_test.bl",
-    "test/bl/proc/work_completion_test.bl",
-    "test/bl/datom/work_store_test.bl",
-    "test/bl/proc/work_test.bl",
-    "test/bl/data/provenance_test.bl",
-    "test/bl/live/app_projection_test.bl",
-    "test/bl/live/app_context_test.bl",
-    "test/bl/data/downstream_reuse_test.bl",
-    "test/bl/codebase_loop_cost_test.bl",
-    "test/bl/system/check_test.bl",
-    "test/bl/datom/rank_demand_test.bl",
-    "test/bl/datom/watch_test.bl",
-    "test/bl/data/shared_efficiency_test.bl",
-    "test/bl/data/metered_join_test.bl",
-    "test/bl/data/worklist_test.bl",
-    "test/bl/system/analyze_test.bl",
-    "test/bl/system/analyze_multi_arity_test.bl",
-    "test/bl/system/analysis_coverage_test.bl",
-    "test/bl/system/incremental_test.bl",
-    "test/bl/system/incremental_evidence_test.bl",
-    "test/bl/system/evidence_test.bl",
-    "test/bl/system/analysis_alias_context_test.bl",
-    "test/bl/deodorant_test.bl",
-    "test/bl/system/lint_test.bl",
-    "test/bl/live/observatory_test.bl",
-    "test/bl/runtime/activity_test.bl",
-    "test/bl/live/inspector_test.bl",
-    "test/bl/system/serve_test.bl"
+    "tests/bl/data/tool_cold_start_test.bl",
+    "tests/bl/data/projection_policy_test.bl",
+    "tests/bl/proc/work_budget_test.bl",
+    "tests/bl/data/delta_aggregate_test.bl",
+    "tests/bl/data/projection_test.bl",
+    "tests/bl/proc/work_completion_test.bl",
+    "tests/bl/datom/work_store_test.bl",
+    "tests/bl/proc/work_test.bl",
+    "tests/bl/data/provenance_test.bl",
+    "tests/bl/live/app_projection_test.bl",
+    "tests/bl/live/app_context_test.bl",
+    "tests/bl/data/downstream_reuse_test.bl",
+    "tests/bl/codebase_loop_cost_test.bl",
+    "tests/bl/system/check_test.bl",
+    "tests/bl/datom/rank_demand_test.bl",
+    "tests/bl/datom/watch_test.bl",
+    "tests/bl/data/shared_efficiency_test.bl",
+    "tests/bl/data/metered_join_test.bl",
+    "tests/bl/data/worklist_test.bl",
+    "tests/bl/system/analyze_test.bl",
+    "tests/bl/system/analyze_multi_arity_test.bl",
+    "tests/bl/system/analysis_coverage_test.bl",
+    "tests/bl/system/incremental_test.bl",
+    "tests/bl/system/incremental_evidence_test.bl",
+    "tests/bl/system/evidence_test.bl",
+    "tests/bl/system/analysis_alias_context_test.bl",
+    "tests/bl/deodorant_test.bl",
+    "tests/bl/system/lint_test.bl",
+    "tests/bl/live/observatory_test.bl",
+    "tests/bl/runtime/activity_test.bl",
+    "tests/bl/live/inspector_test.bl",
+    "tests/bl/system/serve_test.bl"
   ],
-  "helper": "test/support/projection_candidate.bl",
+  "helper": "tests/support/projection_candidate.bl",
   "driver": "scripts/projection-preflight.bl",
   "assets": [
-    "priv/lib/live/inspector.js",
-    "priv/lib/live/inspector.css"
+    "packages/ui/lib/live/inspector.js",
+    "packages/ui/lib/live/inspector.css"
   ]
 }

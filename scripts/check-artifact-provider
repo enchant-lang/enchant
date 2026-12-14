@@ -14,19 +14,19 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ['priv/build/artifact.bl', 'priv/build/artifact-process.bl',
-           'priv/build/build.bl', 'priv/std/vm/native.bl', 'nix/native-artifact.nix',
-           'nix/native-source.nix', 'flake.lock', 'test/bl/artifact_provider_test.bl',
-           'test/scripts/artifact-provider-driver.bl', 'test/scripts/execution-history-driver.bl',
-           'scripts/check-artifact-provider', 'priv/tasks/artifacts.bl',
-           'priv/std/bl/artifacts.bl', 'priv/std/bl/cli.bl',
-           'test/scripts/artifact-showcase-driver.bl', 'examples/artifacts/showcase.bl',
-           'examples/artifacts/src/artifact/showcase.bl',
+SOURCES = ['packages/dev/bootstrap/artifact.ec', 'packages/dev/bootstrap/artifact-process.ec',
+           'packages/dev/bootstrap/build.ec', 'packages/compiler/lib/vm/native.ec', 'nix/native-artifact.nix',
+           'nix/native-source.nix', 'flake.lock', 'tests/bl/artifact_provider_test.bl',
+           'tests/scripts/artifact-provider-driver.bl', 'tests/scripts/execution-history-driver.bl',
+           'scripts/check-artifact-provider', 'packages/dev/tasks/artifacts.ec',
+           'packages/dev/lib/bl/artifacts.ec', 'packages/dev/lib/bl/cli.ec',
+           'tests/scripts/artifact-showcase-driver.bl', 'examples/artifacts/showcase.ec',
+           'examples/artifacts/src/artifact/showcase.ec',
            'examples/artifacts/native/artifact_demo/Cargo.toml',
            'examples/artifacts/native/artifact_demo/Cargo.lock',
-           'examples/artifacts/native/artifact_demo/src/lib.rs', 'priv/build/claim.bl',
+           'examples/artifacts/native/artifact_demo/src/lib.rs', 'packages/dev/bootstrap/claim.ec',
            'nix/command-executor.nix', 'nix/artifact-platform.nix', 'nix/prepare-platform.nix',
-           'scripts/test-prerequisites.json', 'scripts/test_prerequisites.py', 'nix/native-snapshot.nix']
+           'scripts/test-prerequisites.json', 'scripts/test_prerequisites.py', 'packages/dev/src/build/jobs/process.ec', 'nix/native-snapshot.nix']
 BOOT = '''
 Application.load(:beam_lisp)
 for app <- Application.spec(:beam_lisp, :applications) || [], do: {:ok, _} = Application.ensure_all_started(app)
@@ -37,7 +37,7 @@ identity = %{scope: "source-component", root: BeamLisp.Tiers.priv_root(),
              host_md5: Base.encode16(BeamLisp.LazyMemo.module_info(:md5), case: :lower)}
 File.write!(Path.join(System.fetch_env!("BL_ARTIFACT_OUTPUT_DIR"), "identity.json"), Jason.encode!(identity))
 BeamLisp.run_file(System.fetch_env!("BL_ARTIFACT_DRIVER"))
-BeamLisp.run_file(Path.join(System.fetch_env!("BL_ARTIFACT_SOURCE_ROOT"), "test/scripts/artifact-showcase-driver.bl"))
+BeamLisp.run_file(Path.join(System.fetch_env!("BL_ARTIFACT_SOURCE_ROOT"), "tests/scripts/artifact-showcase-driver.bl"))
 '''
 
 
@@ -69,7 +69,7 @@ def main():
             parser.error('artifact platform differs: ' + relative)
     import runpy
     runpy.run_path(str(ROOT / 'scripts/test_prerequisites.py'))['require'](
-        ROOT, ['test/scripts/artifact-provider-driver.bl'])
+        ROOT, ['tests/scripts/artifact-provider-driver.bl'])
     out.mkdir(parents=True)
     frozen = {relative: sha(ROOT / relative) for relative in SOURCES}
     frozen['native-output/artifact.json'] = sha(args.native_output / 'artifact.json')
@@ -81,7 +81,7 @@ def main():
     beams = {path.name: sha(path) for path in sorted((image / 'ebin').glob('*.beam'))}
     frozen['component-beams'] = beams
     (out / 'inputs.json').write_text(json.dumps(frozen, indent=2) + '\n')
-    preflight = "\nfor path <- " + json.dumps([str(ROOT / p) for p in SOURCES[:4] + ["priv/build/claim.bl"]]) + ", do: BeamLisp.Reader.read_string(File.read!(path), path)\nBeamLisp.Loader.ensure_loaded(\"vm.native\")\n"
+    preflight = "\nfor path <- " + json.dumps([str(ROOT / p) for p in SOURCES[:4] + ["packages/dev/bootstrap/claim.ec"]]) + ", do: BeamLisp.Reader.read_string(File.read!(path), path)\nBeamLisp.Loader.ensure_loaded(\"vm.native\")\n"
     boot = BOOT.replace('BeamLisp.run_file(', preflight + 'BeamLisp.run_file(')
     (out / 'boot.exs').write_text(boot)
     command = [args.elixir, '--erl', '+S 2:2 +SDcpu 1:1 +SDio 1']

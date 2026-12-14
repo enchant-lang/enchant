@@ -40,7 +40,7 @@
            headers "Connection: close\r\n\r\n"))
     (when-not (= "HEAD" (:method req)) (ec.io.net/send sock data))))
 
-(defn json [req status data] (reply req status "application/json" (ec.data.codec.json/encode data) ""))
+(defn json [req status data] (reply req status "application/json" (ec.data.json/encode data) ""))
 
 (defn upgrade [req target]
   (let [key (get-in req [:headers "sec-websocket-key"])]
@@ -68,11 +68,11 @@
 
 (defn serve [host port handler]
   (let [listener (ok (ec.io.net/listen-tcp host port {}))]
-    (ec.runtime.process/spawn
+    (ec.system.process/spawn
       (fn []
         (loop []
           (let [sock (ok (ec.io.net/accept listener))]
-            (ec.runtime.process/spawn
+            (ec.system.process/spawn
               (fn []
                 (try (handler (read-request sock))
                      (catch e (json {:sock sock} 400 {:error (str e)}))

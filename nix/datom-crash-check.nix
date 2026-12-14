@@ -4,9 +4,9 @@ let
   input = import ./project-source.nix {
     inherit source;
     rootsJson = builtins.toJSON [ "scripts/datom-crash-check.py" "scripts/datom-power-cut.py"
-      "test/support/datom_crash_fsync.c" "test/support/datom_root_crash.bl"
-      "test/fixtures/datom/legacy-control-v1.tar.gz" "test/fixtures/datom/legacy-library-v1.tar.gz"
-      "test/fixtures/datom/legacy-root-v1.json" "flake.lock" ];
+      "tests/support/datom_crash_fsync.c" "tests/support/datom_root_crash.bl"
+      "tests/fixtures/datom/legacy-control-v1.tar.gz" "tests/fixtures/datom/legacy-library-v1.tar.gz"
+      "tests/fixtures/datom/legacy-root-v1.json" "flake.lock" ];
     excludedJson = "[]";
   };
   lock = builtins.fromJSON (builtins.readFile (input + "/flake.lock"));
@@ -22,7 +22,7 @@ let
   } ''
     mkdir -p $out
     $CC -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
-      ${input}/test/support/datom_crash_fsync.c -ldl -o $out/injector.so
+      ${input}/tests/support/datom_crash_fsync.c -ldl -o $out/injector.so
   '';
   qemu = pkgs.writeShellScript "datom-power-cut-qemu" ''
     exec ${pkgs.python3}/bin/python3 ${input}/scripts/datom-power-cut.py \

@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts/test_prerequisites.py"
 REQUIRE = runpy.run_path(str(GATE))["require"]
-WATCHER = "test/bl/host_reload_watcher_test.bl"
+WATCHER = "tests/bl/host_reload_watcher_test.bl"
 RUN = subprocess.run
 
 
@@ -55,7 +55,7 @@ def load(name, path):
 
 class Prerequisites(unittest.TestCase):
     def test_ssh_executor_declares_both_real_client_tools_before_vm_start(self):
-        name = 'test/bl/executor/ssh_bl_test.bl'
+        name = 'tests/bl/executor/ssh_bl_test.bl'
         with self.assertRaisesRegex(RuntimeError, 'before VM startup.*ssh;.*ssh-keygen'):
             REQUIRE(ROOT, [name], platform='linux', path='')
         with tempfile.TemporaryDirectory() as directory:
@@ -67,8 +67,8 @@ class Prerequisites(unittest.TestCase):
                              [row['tool'] for row in REQUIRE(ROOT, [name], path=directory)])
 
     def test_external_command_consumers_require_controllers_before_vm_start(self):
-        for name in ['test/bl/native_test.bl', 'test/bl/native_runtime_custody_test.bl',
-                     'test/bl/build_custody_operations_test.bl']:
+        for name in ['tests/bl/native_test.bl', 'tests/bl/native_runtime_custody_test.bl',
+                     'tests/bl/build_custody_operations_test.bl']:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 for tool in ['cargo', 'rustc']:
                     executable = Path(directory) / tool
@@ -93,12 +93,12 @@ class Prerequisites(unittest.TestCase):
             executable = Path(directory) / "inotifywait"
             executable.write_text("#!/bin/sh\nexit 0\n")
             executable.chmod(0o755)
-            result = REQUIRE(ROOT, [WATCHER, WATCHER, "test/bl/reload/watcher_test.bl"],
+            result = REQUIRE(ROOT, [WATCHER, WATCHER, "tests/bl/reload/watcher_test.bl"],
                              platform="linux", path=directory)
             self.assertEqual([{"test": WATCHER, "tool": "inotifywait", "executable": str(executable)}], result)
         self.assertEqual([], REQUIRE(ROOT, [WATCHER], platform="darwin", path=""))
         with self.assertRaisesRegex(RuntimeError, "erl;.*erlc"):
-            REQUIRE(ROOT, ["test/bl/datom/store_lock_test.bl"], platform="darwin", path="")
+            REQUIRE(ROOT, ["tests/bl/datom/store_lock_test.bl"], platform="darwin", path="")
 
     def test_invalid_inventory_and_escaped_selection_refuse(self):
         with self.assertRaises(ValueError):
@@ -109,12 +109,12 @@ class Prerequisites(unittest.TestCase):
             manifest = root / "scripts/test-prerequisites.json"
             for data in [{"version": 2, "tests": {}},
                          {"version": 1, "tests": {"../outside": {"all": ["erl"]}}},
-                         {"version": 1, "tests": {"test/a.bl": {"all": ["../erl"]}}},
-                         {"version": 1, "tests": {"test/a.bl": {"linux": []}}}]:
+                         {"version": 1, "tests": {"tests/a.bl": {"all": ["../erl"]}}},
+                         {"version": 1, "tests": {"tests/a.bl": {"linux": []}}}]:
                 with self.subTest(data=data):
                     manifest.write_text(json.dumps(data))
                     with self.assertRaises(ValueError):
-                        REQUIRE(root, ["test/a.bl"])
+                        REQUIRE(root, ["tests/a.bl"])
 
     def test_E63_ci_refuses_before_starting_the_user_manager(self):
         module = load("prerequisite_ci_shard", ROOT / "scripts/ci-test-shard.py")

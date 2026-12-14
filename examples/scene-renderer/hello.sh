@@ -7,7 +7,7 @@ case "$hello_mode" in review|film) ;; *) echo 'Choose review or film' >&2; exit 
 scripts/bl-mem
 systemd-run --user --collect --wait --pipe --working-directory="$PWD" --setenv=PATH="$PATH" --setenv=SCENE_RSVG="$SCENE_RSVG" \
  --property=MemoryMax=4G --property=MemorySwapMax=512M --property=RuntimeMaxSec=10min \
- ./bin/bl --cold -p examples/scene-renderer run examples/scene-renderer/hello.bl -- "$hello_out" "$hello_mode"
+ ./bin/bl --cold -p examples/scene-renderer run examples/scene-renderer/hello.ec -- "$hello_out" "$hello_mode"
 hello_dir=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["directory"])' "$hello_out/manifest.json")
 hello_flags=();if [ "$hello_mode" = film ];then hello_flags+=(--film);fi
 hello_env=(--setenv=PATH="$PATH");if [ -n "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ];then hello_env+=(--setenv=__EGL_VENDOR_LIBRARY_FILENAMES="$__EGL_VENDOR_LIBRARY_FILENAMES");fi

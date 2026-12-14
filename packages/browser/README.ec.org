@@ -1,0 +1,15 @@
+#+title: Browser automation
+
+=browser.kernel= creates a hosted client. =browser.page= and =browser.port=
+control a local browser through the optional native helper. =browser.film=
+replays actions. UI rendering belongs to =ui.render.web=.
+
+#+begin_src enchant
+(require '[browser.kernel :as kernel])
+(kernel/api-base (kernel/client {:base-url "https://example.test/"}))
+#+end_src
+
+The standard install includes the Enchant clients. To use the optional
+process, build the =native/= crate with =--features native-browser= and
+set =BL_BROWSER_PORT= to the executable. Browser binaries, display servers
+and recording tools remain opt-in. See [[file:native/README.md][the helper protocol]].

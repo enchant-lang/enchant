@@ -208,7 +208,7 @@ def main():
     deps = sorted((root / "deps").glob("*/ebin"))
     deps += sorted((root / "_build").glob("*/lib/*/ebin"))
     deps = list(dict.fromkeys(p.resolve() for p in deps))
-    driver = root / "test/scripts/artifact-generation.bl"
+    driver = root / "tests/scripts/artifact-generation.bl"
     initial_seed = (args.seed or root / "priv/bootstrap/seed").resolve()
     bootstrap_choice = None
     if args.bootstrap_candidate:

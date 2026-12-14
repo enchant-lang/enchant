@@ -1,0 +1,144 @@
+(ns proc.evolve-composition-test
+ (:require [proc.server :as ps] [proc.evolve :as ev] [proc.callback :as cb] [reload.generation :as generation] [reload.state :as state] [test.support.evolve-fixtures :as f] [test.support.workflow :as workflow] [core]))
+
+(defn spec [version]
+ {:version version :digest (str "composed-" version)
+  :accept? (fn [m] (contains? #{:inc :read} m))
+  :check-state (fn [s] (and (map? s) (ec.core.types/integer? (:count s))))
+  :handler (fn [m s] (let [n (if (= :inc m) (inc (:count s)) (:count s))]
+                      {:reply n :state (assoc s :count n)}))
+  :migrate-state (fn [s] s) :upcast (fn [m] m)})
+
+(ps/defserver composed
+ (evolve {:spec (:spec start-opts) :state (:borrowed start-opts) :managed true})
+ (init [opts] (ok {:custom 10 :cleaned (:cleaned opts) :throw? (:throw? opts)}))
+ (handle-call [:custom-inc] [_ st] (reply (:custom st) (update st :custom inc)))
+ (handle-call [:custom-read] [_ st] (reply (:custom st) st))
+ (terminate [_ st]
+  (reset! (:cleaned st) (cb/invoke! (get-in st [:evolve :current :handler]) [:read (get-in st [:evolve :value])]))
+  (when (:throw? st) (throw (ex-info "custom cleanup failure" {:kind :custom-cleanup-failed})))
+  :ok))
+
+(def COMPOSED-SOURCE
+ "(ns evolution.fixture (:require [proc.server :as ps] [proc.evolve :as ev] [proc.callback :as cb]))
+  (defn accepts [message] (erlang/is_atom message))
+  (defn valid [value] (erlang/is_map value))
+  (defn unchanged [value] value)
+  (defn handler [message state]
+   (let [next (if (= :inc message) (inc (:count state)) (:count state))]
+    {:reply next :state (assoc state :count next)}))
+  (defn spec [version digest]
+   {:version version :digest digest :accept? accepts :check-state valid :handler handler
+    :migrate-state unchanged :upcast unchanged})
+  (ps/defserver owner
+   (evolve {:spec (:spec start-opts) :state (:borrowed start-opts) :managed true})
+   (init [opts] (ok {:custom 10 :cleaned (:cleaned opts)}))
+   (handle-call [:custom-inc] [_ st] (reply (:custom st) (update st :custom inc)))
+   (handle-call [:custom-read] [_ st] (reply (:custom st) st))
+   (handle-call :private-current-handler [_ st]
+    (reply (try (cb/invoke! (get-in st [:evolve :current :handler]) [:read (get-in st [:evolve :value])])
+                (catch _ :foreign-handler-refused)) st))
+   (terminate [_ st]
+    (reset! (:cleaned st) (get-in st [:evolve :value]))
+    :ok))")
+(def COMPOSED-CANDIDATE (first (String/split COMPOSED-SOURCE "  (ps/defserver owner")))
+
+(deftest explicit-evolution-composes-with-custom-owner-state-and-cleanup
+ (f/with-generations "composed-owner-cleanup" [COMPOSED-SOURCE COMPOSED-CANDIDATE]
+  (fn [[old fresh]]
+   (let [cleaned (atom nil) borrowed {:count 0 :resource :borrowed}
+         p (f/in! old #(core/start (BeamLisp.Env/fetch_exact! (get (:mapping old) "evolution.fixture") "owner")
+                                   {:spec (f/spec old 1) :borrowed borrowed :cleaned cleaned}))
+         lease (:token (ev/acquire-client! p 1))]
+    (try
+     (is (ev/owner? p))
+     (is (:managed (ev/owner-evidence p)))
+     (is (nil? (ev/owner-evidence (ec.system.process/self))))
+     (is (= 10 (GenServer/call p [:custom-inc])))
+     (is (= 1 (ev/call-client! p lease :inc)))
+     (is (= {:reply 1 :state {:count 1 :resource :borrowed}} (GenServer/call p :private-current-handler)))
+     (is (= :managed-client-required (:kind (ev/call! p 1 :inc))))
+     (workflow/status! :applied (f/in! fresh #(ev/upgrade! p 1 (f/spec fresh 2))))
+     (is (= p (:pid (ev/status p))))
+     (is (= 11 (GenServer/call p [:custom-read])))
+     (is (= 2 (ev/call-client! p lease :inc)))
+     ;; The old Source class may observe installed state. Its private access to
+     ;; a fresh implementation is not native transition execution authority.
+     (f/with-counter (:handler (f/spec fresh 2))
+      (fn [calls]
+       (is (= :foreign-handler-refused (GenServer/call p :private-current-handler)))
+       (is (= 0 (calls)))))
+     (is (= :waiting (:status (ev/retire! p 2 1))))
+     (ev/release-client! p lease)
+     (is (= :retired (:status (ev/retire! p 2 1))))
+     (let [held (get-in (ec.core.functions/apply :sys :get_state (list p)) [:evolve :current :handler])]
+      (GenServer/stop p)
+      (is (= {:count 2 :resource :borrowed} @cleaned))
+      (is (= :cancelled (cb/invoke! held [:read borrowed])))
+      (is (not (ev/owner? p))))
+     (finally (when (Process/alive? p) (GenServer/stop p))))))))
+
+(deftest framework-termination-runs-after-throwing-custom-cleanup
+ (let [before (Process/flag :trap_exit true) cleaned (atom nil)
+       p (core/start composed {:spec (spec 1) :borrowed {:count 3} :cleaned cleaned :throw? true})
+       held (get-in (ec.core.functions/apply :sys :get_state (list p)) [:evolve :current :handler])]
+  (try
+   (try (GenServer/stop p) (catch _ nil))
+   (is (= {:reply 3 :state {:count 3}} @cleaned))
+   (is (= :cancelled (cb/invoke! held [:read {:count 3}])))
+   (finally (Process/flag :trap_exit before)))))
+
+(deftest multiple-contribution-finalizers-compose-without-shadowing
+ (let [vocab {:one (fn [_ _] {:terminate ['close-one]})
+              :two (fn [_ _] {:terminate ['close-two]})}
+       p (ps/clause-plan {:name 'demo :clauses '((one) (two) (terminate [why st] (custom why st)))
+                         :vocabulary vocab :native-heads #{"terminate"}})
+       form (:terminate-clause p)]
+  (is (= 1 (count (filter #(= 'terminate (first %)) (:body p)))))
+  (is (= ['close-one 'close-two] (:terminate p)))
+  (is (= '(terminate [terminate-reason terminate-state]
+           (try (apply (fn [why st] (custom why st)) [terminate-reason terminate-state])
+            (finally (try (close-two terminate-reason terminate-state)
+                      (finally (try (close-one terminate-reason terminate-state) (finally nil))))))) form))))
+
+(def CONTEXT-SOURCE
+ "(ns evolve.context)
+  (defn accepts [_] true)
+  (defn state-valid [_] true)
+  (defn refuses [_] false)
+  (defn unchanged [value] value)
+  (defn handler [_ state]
+    {:reply (:digest (Process/get :bl_generation)) :state state})
+  (defn spec [version digest valid?]
+    {:version version :digest digest :accept? accepts
+     :check-state (if valid? state-valid refuses) :handler handler
+     :migrate-state unchanged :upcast unchanged})")
+(defn- context-graph [version]
+ (generation/prepare! {:application-id "evolve-composition-context"
+   :native-modules #{"Process"} :resources {:fixture-version version}
+   :sources {"evolve.context" CONTEXT-SOURCE}}))
+(defn- context-spec [g version valid?]
+ (generation/with! g
+  #(ev/prepare-spec (generation/invoke! g "evolve.context/spec" [version (:digest g) valid?]))))
+(deftest upgraded-callbacks-convey-candidate-generation-and-rehearsal-does-not-publish
+ (let [old (context-graph 1) fresh (context-graph 2)
+       _ (generation/with! old #(state/bind! {}))
+       _ (generation/inherit-runtime! fresh old)
+       p (generation/with! old #(ev/start! (context-spec old 1 true) {:borrowed :connection} {:managed true}))
+       candidate (context-spec fresh 2 true)]
+  (try
+   (is (= (:digest old) (ev/request! p 1 :read)))
+   (let [before (ev/status p) rehearsal (generation/with! fresh #(ev/rehearse! p 1 candidate))]
+    (is (= :valid (:status rehearsal)))
+    (is (= (:revision before) (:revision rehearsal)))
+    (is (= before (ev/status p))))
+   (is (= :applied (:status (generation/with! fresh #(ev/upgrade! p 1 candidate)))))
+   (is (= (:digest fresh) (ev/request! p 2 :read)))
+   (is (= (:digest fresh) (ev/request! p 1 :read)))
+   (is (= :valid (:status (generation/with! fresh #(ev/rehearse! p 1 candidate)))))
+   (let [bad (context-spec fresh 3 false) before (ev/status p)]
+    (is (= :refused (:status (generation/with! fresh #(ev/rehearse! p 2 bad)))))
+    (is (= before (ev/status p))))
+   (finally
+    (when (Process/alive? p) (GenServer/stop p))
+    (generation/retire! old) (generation/retire! fresh)))))

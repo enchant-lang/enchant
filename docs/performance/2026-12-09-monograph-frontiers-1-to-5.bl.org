@@ -7,7 +7,7 @@
 
 Modern software stacks — even when implemented in ahead-of-time compiled systems languages such as Rust — pay a structural tax across five architectural boundaries: =O(N)= recomputation over immutable collections, atomic reference-counting and heap fragmentation, HTML/JSON serialization over WebSockets, serialization across OS process boundaries, and a blind separation between static code analysis and the running VM.
 
-This monograph documents the design, modular 4-layer productization, and empirical verification of *Frontiers 1–5* inside =enchant-native= and the =datom.*= / =live.*= standard library. By unifying 64-bit NaN-boxed zero-RC memory (=TAG_IMMORTAL= / =TAG_ARENA=), V8-style hidden-class =ShapeMap=s, Shape-Direct =ColumnarStore= arrays, signed Z-set =datom.dbsp= deltas, Copy-and-Patch x86_64 machine-code generation, and an embedded 3 ms ANF-TriHybrid compiler inside a single minimal runtime, pure high-level Enchant achieves:
+This monograph documents the design, modular 4-layer productization, and empirical verification of *Frontiers 1–5* inside =enchant-native= and the =datom.*= / =live.*= standard library. By unifying 64-bit NaN-boxed zero-RC memory (=TAG_IMMORTAL= / =TAG_ARENA=), V8-style hidden-class =ShapeMap=s, Shape-Direct =ColumnarStore= arrays, signed Z-set =datom.change.dbsp= deltas, Copy-and-Patch x86_64 machine-code generation, and an embedded 3 ms ANF-TriHybrid compiler inside a single minimal runtime, pure high-level Enchant achieves:
 - *12-byte* live UI slot patches in *18.8 µs* with zero HTML rendering or Virtual DOM diffing (Frontier 1),
 - *20.6 µs/tx* bit-exact =O(Δ)= time-travel and *20 µs* zero-copy 50,000-entity multiverse branching (Frontier 2),
 - *0.0818 ms* 100,000-row 3-predicate scans via runtime-compiled x86_64 kernels — *1.66× faster than AOT =rustc -O= on raw typed =Vec<TaskStruct>= (0.1354 ms)* — remaining live across =O(Δ)= mutations with zero recompilation (Frontier 3),
@@ -38,10 +38,10 @@ Layer 0 — Minimal Native VM Primitives (enchant-native/src/)
   └── macro_eval.rs          : Frontier 5 ec.anf/analyze-source in-process ANF bridge
 
 Layer 1 — Data & Algebraic State Plane (priv/lib/datom/)
-  ├── datom.columnar         : Snapshot-cached SoA + compiled x86_64 query facade
-  ├── datom.slab             : Portable zero-copy mmap slab facade
-  ├── datom.dbsp             : Signed Z-set streams, relational operators, attach-conn!
-  └── datom.multiverse       : O(Δ) reversible timelines & zero-copy What-If overlays
+  ├── datom.store.columnar         : Snapshot-cached SoA + compiled x86_64 query facade
+  ├── datom.store.slab             : Portable zero-copy mmap slab facade
+  ├── datom.change.dbsp             : Signed Z-set streams, relational operators, attach-conn!
+  └── datom.db.multiverse       : O(Δ) reversible timelines & zero-copy What-If overlays
 
 Layer 2 — Reactive View, Wire & Self-Evolution Plane (priv/lib/live/)
   ├── live.frozen            : Portable TAG_IMMORTAL & request-arena facade
@@ -67,7 +67,7 @@ Layer 3 — Live Application Transport (priv/lib/live/app.bl & live/socket.bl)
 
 ** 3.2 Frontier 2: =O(Δ)= Algebraic Time-Travel & Zero-Copy Multiverse
 
-=datom.multiverse= turns immutable base snapshots and signed Z-set deltas into microsecond time-travel and speculative branching:
+=datom.db.multiverse= turns immutable base snapshots and signed Z-set deltas into microsecond time-travel and speculative branching:
 - *Zero-RC Base:* =create-world= freezes the initial entity index via =live.frozen/freeze-value= (=TAG_IMMORTAL= = =0xFFF9=, bypassed by =Clone=/=Drop= atomic RC) and builds a live =ColumnarStore=.
 - *Bit-exact inverse capture:* While pure Z-sets handle inserts (=+1=) and retractions (=-1=), attribute *updates* require knowing the previous value to rewind losslessly. =transact!= captures exact inverse deltas (=:inv=) for only the =Δ= touched =(eid, attr)= pairs in =O(Δ)= time.
 - *Rewind & Fast-Forward:* =rewind-to!= and =fast-forward-to!= replay =:inv= / =:fwd= directly into both entity state and =ec.col/apply-deltas!= (*20.6 µs/tx* rewind, *17.5 µs/tx* fast-forward on 50,000 entities). =live.multiverse/rewind-with-wire-patch!= immediately encodes the inverse deltas into Frontier 1 wire frames for 120 fps live UI scrubbing.
@@ -84,7 +84,7 @@ Layer 3 — Live Application Transport (priv/lib/live/app.bl & live/socket.bl)
 
 ** 3.4 Frontier 4: Zero-Copy Cross-Process =mmap= Columnar Slabs
 
-=enchant-native/src/slab_ec.rs= + =datom.slab= eliminate serialization between OS processes on the same host:
+=enchant-native/src/slab_ec.rs= + =datom.store.slab= eliminate serialization between OS processes on the same host:
 - *=ECSLAB01= Relocatable Binary Format:* 32-byte header (=magic=, =version=, =col_count=, =row_count=, =alive_offset=), 32-byte column directory entries (=name_hash=, =kind=, =elem_size=, =data_offset=, =byte_len=), 8-byte-aligned =alive= bitmap, and contiguous column payloads.
 - *Process-independent atom hashing:* Because =AtomId= integers are interned per-process, =ECSLAB01= stores deterministic 64-bit FNV-1a hashes of keyword names in both the column directory and =AtomHash64= columns — enabling external processes to query =:status = :open= with zero intern-table synchronization.
 - *Zero-copy, zero-alloc scans:* Process B calls =mmap(PROT_READ, MAP_SHARED)= in *0.034 ms (34 µs)* (0 bytes copied, 0 µs parsing) and executes single-pass zero-allocation filtered sums over 50,000 rows in *0.262 ms*.

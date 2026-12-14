@@ -221,7 +221,7 @@ were never seven things at all.
 
 - **Real (verified):** `system.model` extracts graphs from raw
   `receive`/`loop`/`defn` (`extract-receive`, `extract-loop-receive`);
-  `:~step`/`:~reachable` run on the shipped `datom.query.fixpoint` engine;
+  `:~step`/`:~reachable` run on the shipped `compiler.datalog.fixpoint` engine;
   `system.core` ships `find-lasso`, `simulates?`, `all-senders-guarantee?`,
   `verify-process`. The graph-is-the-source claim is grounded, not asserted.
 - **Design (not built):** `defprocess` as a single surface unifying the seven;

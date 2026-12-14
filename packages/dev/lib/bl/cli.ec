@@ -1,0 +1,1354 @@
+; bl/cli.bl — the beam-lisp CLI, written in beam-lisp. ALL of it.
+;
+; `bl` enters this namespace's AOT module (BeamLisp.Ns.Bl.Cli — real named
+; BEAM functions, per the AOT contract): the drop launcher and `mix bl` both
+; call `main/1` (or `run-argv/1` when the caller owns the VM). There is no
+; Elixir floor module: `main` shares the native launcher's application startup,
+; supervision, provisioning fallback and dispatch. Usage text, flag parsing, help,
+; dispatch and exit codes all live here — compiled by the self-hosted compiler
+; on every `mix compile` (priv/ is an AOT source dir) and shipped inside the
+; release. The Elixir-shape bridges every verb shares (keyword lists, JSON
+; lowering, path expansion) live in `bl.util`; each verb beyond the core set is
+; its own `bl.<verb>` namespace, loaded on first use.
+;
+; Exit codes: 0 ok · 1 runtime failure · 2 usage error.
+
+(ns bl.cli
+  (:require [bl.util :as u] [bl.env :as env] [bl.trace :as trace] [vm.osenv :as osenv]
+            [bl.source-imports :as source-imports]))
+
+;; ── argv parsing ──────────────────────────────────────────────────────
+;; One uniform shape: global flags may appear anywhere before `--`, the
+;; first positional is the command, the rest are its arguments. Built only
+;; from verified primitives (assoc-in/get-in/loop/recur) — no #() literals,
+;; no tuples-as-lists, no Elixir keyword literals.
+
+(defn add-arg [st a] (assoc-in st [:args] (cons a (:args st))))
+(defn dd-arg
+  "Cons a post-`--` token onto `:dd` (the program's own argv), NOT `:args`.
+  The program reads these through `BeamLisp/argv`; keeping them out of `:args`
+  is what makes `--` the boundary between the command's arguments and the
+  program's."
+  [st a] (assoc-in st [:dd] (cons a (:dd st))))
+
+(defn parse-int
+  "An integer from a flag value, or nil when the value is not one."
+  [s]
+  (let [r (Integer/parse s)]
+    (if (and (tuple? r) (= "" (ec.core.collections.tuple/element-at-1 2 r))) (ec.core.collections.tuple/element-at-1 1 r) nil)))
+
+(def VALUED-FLAGS
+  "The flags that take the NEXT token as their value. One list: the launcher keeps
+   the same one (tools/drop/src/launcher.rs `VALUED`), and a test pins them equal
+   so a flag added to one cannot silently be a verb in the other."
+  #{"-p" "--path" "--code-path" "-o" "--out" "--tier" "--jobs" "--port" "--root" "--log" "--idle" "--lines"})
+
+(defn verb-position
+  "The index of the first token of `argv` that is the VERB — not a flag and not a
+   flag's value — or nil when there is none. Stops at a literal `--`."
+  [argv]
+  (loop [i 0]
+    (cond
+      (>= i (count argv)) nil
+      (= "--" (nth argv i)) nil
+      (contains? VALUED-FLAGS (nth argv i)) (recur (+ i 2))
+      (and (starts-with? (nth argv i) "-") (not= "-" (nth argv i))) (recur (+ i 1))
+      (= "" (nth argv i)) (recur (+ i 1))
+      :else i)))
+
+(defn parse-argv [argv]
+  (loop [as argv
+         st {:cmd nil :args [] :paths [] :out nil :async false :force false :jobs nil
+             :json false :code-paths [] :tier nil :port nil :pretty_log nil
+             :k nil :ns nil :like nil
+             :max_mb nil :dry_run false :store nil :all false
+             :cold false :warm false :root nil :foreground false :open false
+             :share-vm false :own-vm false
+             :log nil :idle nil :lines nil :follow false
+             :changed false :update false :fix false :check false :remove false :native false
+             :install-hook false
+             :web false :terminal false
+             :shared false
+             :diagnose false
+             :help false :version false :dd nil}]
+    (if (empty? as)
+      (assoc-in (assoc-in st [:args] (reverse (:args st)))
+                [:dd] (reverse (or (:dd st) [])))
+      (let [a (first as)
+            more (rest as)]
+        (cond
+          ;; after `--` everything is a PROGRAM argument (goes to :dd, exposed
+          ;; as BeamLisp/argv), never the command's own positionals
+          (:dd st)         (recur more (dd-arg st a))
+          (= a "--")       (recur more (assoc-in st [:dd] []))
+          (and (= "android" (:cmd st)) (contains? #{"--standalone" "--release" "--abi" "--project-only"} a))
+          (recur more (add-arg st a))
+          (= a "-h")       (recur more (assoc-in st [:help] true))
+          (= a "--help")   (recur more (assoc-in st [:help] true))
+          (= a "--version") (recur more (assoc-in st [:version] true))
+          (= a "--json")   (recur more (assoc-in st [:json] true))
+          (= a "--commands-only") (recur more (assoc-in st [:commands-only] true))
+          (= a "--no-ui") (recur more (assoc-in st [:no-ui] true))
+          (= a "--deep")   (recur more (assoc-in st [:deep] true))
+
+          ;; flags that take a value
+          (= a "-p")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for -p")
+            (recur (rest more)
+                   (assoc-in st [:paths] (cons (first more) (:paths st)))))
+          (= a "--path")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --path")
+            (recur (rest more)
+                   (assoc-in st [:paths] (cons (first more) (:paths st)))))
+          (= a "--code-path")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --code-path")
+            (recur (rest more)
+                   (assoc-in st [:code-paths] (cons (first more) (:code-paths st)))))
+          (= a "--out")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --out")
+            (recur (rest more) (assoc-in st [:out] (first more))))
+          (= a "--scratch")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --scratch")
+            (recur (rest more) (assoc-in st [:scratch] (first more))))
+          ;; `--bin PATH` is the launcher a self-build should seal with. It
+          ;; exists so a CHECKOUT can build a drop with no drop to start from:
+          ;; there, the launcher is a stock binary built by cargo.
+          (= a "--bin")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --bin")
+            (recur (rest more) (assoc-in st [:bin] (first more))))
+          (= a "--lock")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --lock")
+            (recur (rest more) (assoc-in st [:lock] (first more))))
+          (= a "--ebin")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --ebin")
+            (recur (rest more) (assoc-in st [:ebin] (first more))))
+          (= a "--async")  (recur more (assoc-in st [:async] true))
+          ;; `bl repl` presentation: --web a browser tab, --terminal the loop.
+          ;; Default is the window when this host can show one (see bl.repl/run).
+          (= a "--web")      (recur more (assoc-in st [:web] true))
+          (= a "--terminal") (recur more (assoc-in st [:terminal] true))
+          (= a "--shared") (recur more (assoc-in st [:shared] true))
+          ;; test --diagnose: report the state a file's answer could have read
+          ;; that the file did not create (BUG-041, reload.ward-diag)
+          (= a "--diagnose") (recur more (assoc-in st [:diagnose] true))
+          (= a "--force")  (recur more (assoc-in st [:force] true))
+          (= a "--jobs")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --jobs")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "--jobs needs a number, got " (first more)))
+                (recur (rest more) (assoc-in st [:jobs] n)))))
+          (= a "--tier")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --tier")
+            (recur (rest more) (assoc-in st [:tier] (first more))))
+          (= a "--port")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --port")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "--port needs a number, got " (first more)))
+                (recur (rest more) (assoc-in st [:port] n)))))
+
+          ;; serve: the access log's shape. Absent, the program's own default
+          ;; stands (env.bl's :serve {:access-log {:pretty …}}, or the literal
+          ;; it passed) — a flag an operator types beats both.
+          (= a "--pretty-log")
+          (recur (rest more) (assoc-in st [:pretty_log] true))
+          (= a "--no-pretty-log")
+          (recur (rest more) (assoc-in st [:pretty_log] false))
+          (= a "--dev")
+          (recur more (assoc-in st [:dev] true))
+          (= a "--no-dev")
+          (recur more (assoc-in st [:dev] false))
+          (= a "--quick")
+          (recur more (assoc-in st [:quick] true))
+
+          ;; search: how many hits, and the two ways to narrow the corpus
+          (= a "-k")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for -k")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "-k needs a number, got " (first more)))
+                (recur (rest more) (assoc-in st [:k] n)))))
+          (= a "--ns")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --ns")
+            (recur (rest more) (assoc-in st [:ns] (first more))))
+          (= a "--like")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --like")
+            (recur (rest more) (assoc-in st [:like] (first more))))
+
+          ;; cache: the ceiling on the analysis store, and a look before deleting
+          (= a "--max-mb")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --max-mb")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "--max-mb needs a number, got " (first more)))
+                (recur (rest more) (assoc-in st [:max_mb] n)))))
+          (= a "--dry-run")      (recur more (assoc-in st [:dry_run] true))
+          (= a "--all")          (recur more (assoc-in st [:all] true))
+          ;; THE TRANSPORT, as arguments. A VM is warm by preference; these say
+          ;; so out loud. The launcher reads the same three before this parser
+          ;; runs (it must decide cold/warm before a VM exists) and the VM reads
+          ;; them here so `realm start --root` and a cold `--root` agree.
+          (= a "--cold")         (recur more (assoc-in st [:cold] true))
+          (= a "--warm")         (recur more (assoc-in st [:warm] true))
+          (= a "--foreground")   (recur more (assoc-in st [:foreground] true))
+          ;; which VM answers: the launcher reads these two before any VM exists;
+          ;; the parser accepts them so a command carrying one is not "unknown".
+          (= a "--share-vm")     (recur more (assoc-in st [:share-vm] true))
+          (= a "--own-vm")       (recur more (assoc-in st [:own-vm] true))
+          (= a "--open")         (recur more (assoc-in st [:open] true))
+          (= a "--follow")       (recur more (assoc-in st [:follow] true))
+          (= a "--log")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --log")
+            (recur (rest more) (assoc-in st [:log] (first more))))
+          (= a "--idle")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --idle")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "--idle needs a number of seconds, got " (first more)))
+                (recur (rest more) (assoc-in st [:idle] n)))))
+          (= a "--lines")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --lines")
+            (let [n (parse-int (first more))]
+              (if (nil? n)
+                (assoc-in st [:error] (str "--lines needs a number, got " (first more)))
+                (recur (rest more) (assoc-in st [:lines] n)))))
+          (= a "--root")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --root")
+            (recur (rest more) (assoc-in st [:root] (first more))))
+          ;; sync: which store to read
+          (= a "--store")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --store")
+            (recur (rest more) (assoc-in st [:store] (first more))))
+          (= a "--changed")      (recur more (assoc-in st [:changed] true))
+          (= a "--update")       (recur more (assoc-in st [:update] true))
+          (= a "--fix")          (recur more (assoc-in st [:fix] true))
+          (= a "--check")        (recur more (assoc-in st [:check] true))
+          (= a "--remove")       (recur more (assoc-in st [:remove] true))
+          (= a "--native")       (recur more (assoc-in st [:native] true))
+          (= a "--host")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --host")
+            (recur (rest more) (assoc-in st [:host] (first more))))
+          (= a "--stub")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --stub")
+            (recur (rest more) (assoc-in st [:stub] (first more))))
+          (= a "--with")
+          (if (empty? more)
+            (assoc-in st [:error] "missing value for --with")
+            (recur (rest more) (assoc-in st [:with] (first more))))
+          (= a "--tree-shake")   (recur more (assoc-in st [:tree-shake?] true))
+          (= a "--minimal-base") (recur more (assoc-in st [:minimal-base?] true))
+          (= a "--bundle")       (recur more (assoc-in st [:bundle?] true))
+          (= a "--install-hook") (recur more (assoc-in st [:install-hook] true))
+          (= a "--short")        (recur more (assoc-in st [:short] true))
+
+          ;; unknown dash-thing: bare "-" is a positional (stdin convention)
+          (and (starts-with? a "-") (not= a "-"))
+          (assoc-in st [:unknown] a)
+
+          ;; first positional is the command, the rest are arguments
+          (nil? (:cmd st)) (recur more (assoc-in st [:cmd] a))
+          :else            (recur more (add-arg st a)))))))
+
+;; `bl.cli/code-paths` is the public name for the `bl.util` helper, so a
+;; caller that starts from `parse-argv` (a test, the daemon) reads the code
+;; paths through the same namespace that parsed them.
+(def code-paths u/code-paths)
+
+;; ── help ──────────────────────────────────────────────────────────────
+
+(def command-help
+  {"run"     "bl run FILE|- [-- args...]               run a program (stdin when FILE is -)"
+   "world"   "bl world check|run MANIFEST.bl | emit MANIFEST.bl --out FILE.beam | pack ARTIFACT_DIR --out DIR   compile explicit worlds"
+   "eval"    "bl eval EXPR|-                           evaluate one expression, print its value"
+   "repl"    "bl repl [--web|--terminal]             interactive session: a window (default), a browser tab, or the terminal loop"
+   "test"    "bl test [PATH...] [--shared] [--json] [--diagnose]    run .bl tests, each file isolated (default tests/)"
+   "examples" "bl examples [GLOB...] [--json]          ward-isolated example runner"
+   "tasks"   "bl tasks                                 the tasks this project declares"
+   "check"   "bl check [PATH...] [--quick] [--changed] [--update] [--fix] [--json]"
+   "codebase" "bl codebase FILE [--json]                show a file's definitions and imports"
+   "lint"    "bl lint [PATH...] [--tier safe|idiomatic|every] [--json]   report smells"
+   "fix"     "bl fix [PATH...] [--tier ...]             apply safe rewrites"
+   "ask"     "bl ask QUESTION [TARGET] [PATH...] [--json]   codebase questions"
+   "search"  "bl search QUERY [-k N] [--ns NS] [--like NAME] [-p DIR]   find functions by what they MEAN"
+   "oracle"  "bl oracle stats [PATH...] [--dry-run] [--json]        what the oracle answered, and what it cost"
+   "artifacts" "bl artifacts prepare|list|compare|capsule     prepare and inspect immutable native products"
+   "build"   "bl build [PATH...] [--out DIR] [--force] [--jobs N] [--native]  AOT-compile (defaults from env.bl)"
+   "self-build" "bl self-build [--out PATH] [--bin LAUNCHER] [--scratch DIR]   rebuild with the qualified compiler floor"
+   "deps"    "bl deps lock|verify|list|fetch|compile [--lock DIR]   the library store"
+   "seed"    "bl seed [--out DIR] [--ebin DIR] [--check]   regenerate (or check) the bootstrap floor"
+   "watch"   "bl watch FILE|DIR                        live-reload on save"
+   "monitor" "bl monitor DIR                           live reload image, re-rendered per commit"
+   "serve"   "bl serve FILE [--no-dev] [--port N]        serve in the project's launch mode"
+   "vm"      "bl vm [ls|show ID|ui|start gateway|stop ID…|prune] [--all] [--force] [--dry-run] [--open]   every bl VM on this machine"
+   "realm"   "bl realm [show|open [NAME]|start [--foreground]|stop] [--root DIR] [--json]   this project, alive: its VM and its routes"
+   "doc"     "bl doc run FILE... [--check] | bl doc build TARGET... [--out DIR]   livebooks"
+   "js"      "bl js build|watch NS [-p ROOT] [--out DIR] [--host a,b] [--stub ns,…] [--with ns,…] | bl js test   Beam Lisp → ES modules"
+   "lsp"     "bl lsp check FILE [--json] | bl lsp hover|actions|complete FILE LINE COL | bl lsp symbols FILE | bl lsp serve   analyze / hover / actions / complete / outline / serve"
+   "mcp"     "bl mcp                                   stdio MCP server"
+   "install" "bl install TARGET [DIR] [--check] [--remove]   beam-lisp into your tools (doom, mcp, gateway, redirect)"
+   "android" "bl android doctor|new|build|install|push|up|eval|grant|shot|logs|stop   a phone app from this tree (mob, no Mix)"
+   "override" "bl override vendor|apply|list|diff|revert   override the .bl the compiler ships"
+   "repair"  "bl repair [PATH...]                       repair a broken build image"
+   "doctor"  "bl doctor [--deep] [--json]                environment + toolchain report"
+   "cache"   "bl cache status | prune [--max-mb N] [--dry-run]   what the analysis store holds"
+   "sync"    "bl sync status --store PATH               background sync: feeds, roots, records, events"
+   "version" "bl version [--short] [--json]            the version, and where this build came from"
+   "help"    "bl help [COMMAND]                         show help"})
+
+;; The verbs the PATH launcher answers ITSELF, before any VM exists (they are about which
+;; build runs). The launcher spells them in tools/drop/src/launcher.rs `LAUNCHER_VERBS`;
+;; tests/bl/bl_transport_test.bl pins this list equal to that one, and `usage` lists them.
+(def LAUNCHER-VERBS ["which" "self-update" "self-install" "self-gc" "hooks"])
+
+(def launcher-help
+  {"which"        "bl which                                  which build runs here, and why"
+   "self-update"  "bl self-update [SPEC]                     fetch or build a build (latest, commit:SHA, …)"
+   "self-install" "bl self-install [--source DIR]            install this launcher on PATH"
+   "self-gc"      "bl self-gc [--dry-run]                    remove builds nothing references"
+   "hooks"        "bl hooks install | status                 git hooks that keep `latest` built"})
+
+(def usage-groups
+  [["run · eval · repl · world"               ["run" "eval" "repl" "world"]]
+   ["test · examples · tasks · check · codebase · lint · fix · ask · search · oracle"
+                                              ["test" "examples" "tasks" "check" "codebase" "lint" "fix" "ask" "search" "oracle"]]
+   ["build · artifacts"                       ["build" "artifacts" "self-build" "deps" "seed"]]
+   ["watch · monitor · serve"                 ["watch" "monitor" "serve"]]
+   ["vm · realm"                              ["vm" "realm"]]
+   ["doc · js"                                ["doc" "js"]]
+   ["lsp · mcp"                               ["lsp" "mcp"]]
+   ["install · override"                     ["install" "override"]]
+   ["android"                                 ["android"]]
+   ["repair · doctor · cache · sync · version · help"   ["repair" "doctor" "cache" "sync" "version" "help"]]])
+
+(defn usage []
+  (println "bl — beam-lisp on the BEAM")
+  (println "")
+  (println "usage: bl [flags] COMMAND [args]")
+  (println "")
+  (println "commands:")
+  (u/each
+   (fn [g]
+     (println (str "  " (first g)))
+     (u/each (fn [c] (println (str "      " (get-in command-help [c])))) (second g)))
+   usage-groups)
+  (println "")
+  (println "which build runs (answered by the launcher itself, before any VM):")
+  (u/each (fn [v] (println (str "  " (get-in launcher-help [v])))) LAUNCHER-VERBS)
+  (println "")
+  (println "flags:")
+  (println "  -p, --path DIR      add a library root (repeatable; BEAM_LISP_PATH also works)")
+  (println "      --code-path DIR put a directory of AOT beams on the VM code path (repeatable)")
+  (println "      --out DIR       build/doc output directory")
+  (println "      --async         test: the concurrent runner (shared image, one env per file)")
+  (println "      --shared        test: one shared image, every file in it")
+  (println "      --diagnose      test: also report state a file's answer could have read")
+  (println "                      that the file did not create (BUG-041; implies --deep)")
+  (println "      --force         build: rebuild every source")
+  (println "      --jobs N        build: parallel width per wave (default: schedulers)")
+  (println "      --tier V        lint/fix: safe | idiomatic | every")
+  (println "      --port N        serve: TCP port")
+  (println "      --pretty-log    serve: the access log, one field per line (dev servers)")
+  (println "      --no-dev        serve: disable the development inspector")
+  (println "      --quick         check: read one file and flag repeated definitions")
+  (println "  -k N                search: how many hits to show (default 10)")
+  (println "      --ns NS         search: only functions in this namespace")
+  (println "      --like NAME     search: functions that look like this one")
+  (println "      --changed       check: only sources changed since the last run")
+  (println "      --update        check: record the new baseline")
+  (println "      --fix           check: apply the safe rewrite")
+  (println "      --check         doc/install: report drift / verify instead of writing")
+  (println "      --remove        install: undo what an install target wrote")
+  (println "      --native        build: also emit native modules")
+  (println "      --install-hook  check: install the pre-commit hook")
+  (println "      --json          machine-readable output where a command offers it")
+  (println "      --deep          doctor: the toolchain's own facts too; test --diagnose: per-key detail")
+  (println "  -h, --help          show help")
+  (println "      --version       print the version")
+  (println "  --                  everything after this goes to the program")
+  (println "")
+  (println "exit codes: 0 ok · 1 runtime failure · 2 usage error"))
+
+;; ── commands (each returns an exit code) ──────────────────────────────
+
+(defn cmd-run [args st]
+  (if (empty? args)
+    (u/usage-error "usage: bl run FILE.bl|ARTIFACT_DIR [-- args...]")
+    (do (u/register-paths st)
+        ;; parity with a plain `bl` program run: the last value prints. The
+        ;; program sees its post-`--` args via `BeamLisp/argv`; `:dd` carries
+        ;; them. `-` reads the program from standard input.
+        (BeamLisp/with_argv (u/to-list (or (:dd st) []))
+          (fn []
+            (let [target (first args)
+                  v (if (= target "-")
+                      (BeamLisp/eval (u/read-source "-"))
+                      (BeamLisp/run_file (u/resolve target)))]
+              (println (BeamLisp.Ns.Rt/print_str v)))))
+        0)))
+
+(defn cmd-eval [args st]
+  (if (empty? args)
+    (u/usage-error "usage: bl eval EXPR")
+    (do (u/register-paths st)
+        (let [src (if (and (= 1 (count args)) (= "-" (first args)))
+                    (u/read-source "-")
+                    (u/join-args args))]
+          (u/emit st (BeamLisp/eval src) (fn [v] (BeamLisp.Ns.Rt/print_str v))))
+        0)))
+
+(defn cmd-self-build
+  "`bl self-build [--out BIN]` — publish the selected SDK's verified Nix release.
+   Compiler reproduction and packaging happen in the trusted Nix recipe."
+  [_args st]
+  (u/register-paths st)
+  (BeamLisp.Loader/ensure_loaded "artifact")
+  (try
+    (when (:bin st)
+      (throw (ex-info "Custom launchers require a declared Nix production recipe" {})))
+    (let [context ((BeamLisp.Env/fetch! "artifact" "framework-context"))
+          out (u/resolve (or (:out st) "bl-self"))
+          result ((BeamLisp.Env/fetch! "artifact" "publish-release!") (:sdk context) out)]
+      (println (str "self-build: " out " <- " (:output result)))
+      0)
+    (catch error (u/io-err (str "self-build: " (ex-message error))) 1)))
+
+(defn cmd-deps
+  "`bl deps lock|verify|list|fetch|compile [--lock DIR]` — the library store.
+
+   `lock` is the one that chooses: env.bl's `:deps` (exact versions or hex
+   requirements like `~> 0.9`), resolved against hex, written as bl.lock.
+
+   `verify` is offline and is the one a build or CI runs: does the store hold
+   exactly what the lock names? `list` reports the DISK, not the lock, so the two
+   can disagree out loud. `fetch` obtains only what is missing, only for `:hex`
+   sources — a `:path` library is the tree's own and a `:payload` library is the
+   running drop's. `compile` turns the fetched sources into beams and an `.app`,
+   addressed by content beside the store, which is what makes a lock usable with
+   no Mix and no `deps/`."
+  [args st]
+  (let [sub (first args)
+        dir (u/resolve (or (:lock st) "."))]
+    (BeamLisp.Loader/ensure_loaded "deps")
+    (BeamLisp.Loader/ensure_loaded "deps-compile")
+    (cond
+      (= sub "verify")
+      (let [r (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "deps" "verify") (list dir))]
+        (if (:ok? r)
+          (do (println (str "bl deps: " (:checked r) " libraries locked, all present")) 0)
+          (do (u/io-err (str "bl deps: store does not match the lock"
+                             (if (some? (:why r)) (str " — " (:why r)) "")))
+              (u/each (fn [m] (u/io-err (str "  missing: " (:name m) " " (:vsn m) " (" (:sha m) ")")))
+                      (:missing r))
+              1)))
+
+      (= sub "lock")
+      ; The one verb that CHOOSES versions: env.bl's :deps, resolved against
+      ; hex, written to bl.lock beside the env.bl that declared them.
+      (let [p (env/project dir)
+            declared (or (:deps p) [])
+            where (or (:root p) dir)]
+        (cond
+          (nil? (:path p))
+          (do (u/io-err (str "bl deps: no env.bl at or above " dir)) 1)
+
+          (empty? declared)
+          (do (u/io-err (str "bl deps: " (:path p) " declares no :deps")) 1)
+
+          :else
+          (let [t (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "hex" "httpc-transport") (list))
+                r (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "deps" "lock!") (list where declared t))]
+            (if (:ok? r)
+              (do (u/each (fn [e] (println (str "  " (:name e) " " (:vsn e) "  " (subs (:sha e) 0 8))))
+                          (:entries r))
+                  (println (str "bl deps: " (count declared) " declared, " (count (:entries r))
+                                " locked → " (:path r)))
+                  0)
+              (do (u/io-err (str "bl deps: cannot lock — " (:why r))) 1)))))
+
+      (= sub "list")
+      (let [rows (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "deps" "installed") (list))]
+        (u/each (fn [e] (println (str "  " (:name e) " " (:vsn e) " " (:sha8 e)))) rows)
+        (println (str "bl deps: " (count rows) " in the store"))
+        0)
+
+      (= sub "fetch")
+      (let [scratch (u/resolve (or (:scratch st) (Path/join (System/tmp_dir) "bl-deps")))
+            t (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "hex" "httpc-transport") (list))
+            r (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "deps" "fetch!") (list dir scratch t))
+            ; `fetch!` answers a NAME for a library it installed and a MAP for one
+            ; it could not, so the two must not be printed the same way. The
+            ; first version labelled every entry "failed" — including all 47
+            ; names, on a run that had just installed all 47.
+            bad (vec (filter map? (:fetched r)))
+            got (vec (remove map? (:fetched r)))]
+        (println (str "bl deps: " (:wanted r) " locked, " (count got) " fetched"))
+        (u/each (fn [m] (u/io-err (str "  failed: " (:name m) " — " (:why m)))) bad)
+        (if (empty? bad) 0 1))
+
+      (= sub "compile")
+      ; The verb that makes a fetched library USABLE. `install-paths!` runs
+      ; first, so libraries compiled by an earlier run are on the code path
+      ; while this one compiles their dependents — which is why the passes
+      ; exist at all.
+      (let [wait 60000
+            _ (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "deps-compile" "install-paths!") (list))
+            r (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "deps-compile" "compile!")
+                                  (list dir wait println))
+            results (or (:results r) [])]
+        (u/each (fn [x] (println (str "  " (name (:state x)) "  " (:name x) " " (:vsn x)
+                                      (if (some? (:why x)) (str " — " (:why x)) ""))))
+                results)
+        (println (str "bl deps: " (count results) " locked, "
+                      (count (filter (fn [x] (or (= :compiled (:state x)) (= :cached (:state x)))) results))
+                      " usable, " (:passes r) " pass(es)"))
+        (if (:ok? r)
+          0
+          (do (u/io-err (str "bl deps: not every library compiled"
+                             (if (some? (:why r)) (str " — " (:why r)) "")))
+              1)))
+
+      :else
+      (u/usage-error "usage: bl deps lock|verify|list|fetch|compile [--lock DIR]"))))
+
+(defn cmd-seed
+  "`bl seed [--out DIR] [--ebin DIR]` — regenerate the bootstrap floor
+   (`priv/bootstrap/seed/`): the compiled Core-Erlang beams of the boot prelude,
+   plus the manifest recording the tier keys they were built under and a sha256
+   per beam.
+
+   This is what `mix run priv/bootstrap/gen_manifest.exs` was, and it needs no
+   Mix for the one thing that file needed it for — knowing where the compiled
+   beams are. `--ebin` says; `BL_SEED_EBIN` says; otherwise the conventional
+   layout BOTH toolchains write (`_build/<env>/lib/beam_lisp/ebin`) is read, and
+   finding no beams there is an error naming the flag rather than a silently
+   empty floor.
+
+   Nothing is written until every shim beam has been loaded and asked for its
+   provenance stamp: a floor cleared and then found foreign would be a floor
+   destroyed. `--out` defaults to the checked-in `priv/bootstrap/seed`."
+  [_args st]
+  (do (u/register-paths st)
+      (BeamLisp.Loader/ensure_loaded "seed")
+      ;; `--check` asks the SAME question the writer asks and answers it without
+      ;; writing: is the committed floor still the source on disk, and if not,
+      ;; which namespaces moved? It builds nothing — both sides of the comparison
+      ;; are already recorded (the beam's stamp, the tree's closure) — and that is
+      ;; what lets it sit in a pre-commit hook.
+      (if (:check st)
+        (let [c ((BeamLisp.Env/fetch! "seed" "check")
+                 {:root (BeamLisp/cwd)
+                  :out (if (some? (:out st)) (u/resolve (:out st)) nil)})]
+          (u/each u/io-err (:errors c))
+          (if (:ok? c)
+            (do (println (str "bl seed: the floor is current — " (:namespaces c)
+                              " namespaces, every one built from the bytes on disk"))
+                (u/each (fn [n] (println (str "  not judged: " n
+                                              " — action-only, emits no stamped shim")))
+                        (:absent c))
+                0)
+            (do (u/io-err (str "bl seed: the floor is STALE — " (count (:moved c))
+                               " of " (:namespaces c)
+                               " namespaces were built from other bytes"))
+                (u/each u/io-err ((BeamLisp.Env/fetch! "seed" "moved-lines") (:moved c)))
+                (u/each (fn [n] (u/io-err (str "  cannot judge: " n
+                                               " — its beam carries no source hash")))
+                        (:unjudged c))
+                (u/each (fn [n] (u/io-err (str "  not judged: " n
+                                               " — action-only, emits no stamped shim")))
+                        (:absent c))
+                (u/io-err "bl seed: fix with  bl build && bl seed")
+                1)))
+        (do (BeamLisp.Loader/ensure_loaded "app-resource")
+      ; `:app` is derived from the project value and written INTO the floor:
+      ; the floor has to be enough to start the application, not just to load
+      ; the compiler (see `app-resource`). The derivation happens here, in the
+      ; tier that reads env.bl, and the writer it calls is the one a package's
+      ; `.app` goes through.
+      (let [r ((BeamLisp.Env/fetch! "seed" "run")
+               {:root (BeamLisp/cwd)
+                :out (if (some? (:out st)) (u/resolve (:out st)) nil)
+                :ebin (if (some? (:ebin st)) (u/resolve (:ebin st)) nil)
+                :app (BeamLisp.Ns.Rt/invoke
+                       (BeamLisp.Env/fetch! "app-resource" "of-project")
+                       (list (project-value)))})]
+        (u/each u/io-err (:errors r))
+        (when (:ok? r)
+          (println (str "bl seed: " (:modules r) " beams → " (u/rel-path (:out r))
+                        "  (codegen=" (subs (:compiler-key r) 0 12) "… driver="
+                        (subs (:build-key r) 0 12) "…"
+                        (if (some? (:app r)) (str " app=" (:app r)) "")
+                        ")")))
+        (if (:ok? r) 0 1))))))
+
+(defn cmd-build
+  "`bl build [PATH...] [--out DIR] [--force] [--jobs N] [--native]` — the same
+   driver `mix compile` runs (`build/run`): dependency order, parallel waves,
+   interface-keyed freshness, a manifest in the output dir. Second run is a
+   no-op; a body edit rebuilds one file.
+
+   Two things this verb adds around the driver, because a VERB is where a user
+   meets the build:
+
+     the CLAIM      the output directory is claimed, and a live claim is reported
+                    by owner and pid rather than waited on. Mix held a 0-byte
+                    lock here and named nobody (measured). A stale claim is
+                    swept, so a killed build does not wedge the tree.
+     the JOURNAL    start and finish go into `reload`'s journal, so a monitor
+                    watching the image sees the build in the same stream as
+                    every other change, and `reload/journal` answers what the
+                    tree has been doing.
+
+   Called with no PATH it builds what the tree DECLARED: `:build` in env.bl
+   names the roots, the output, the width and whether the tree has natives. A
+   flag still wins, and a PATH still means exactly what it meant — the
+   declaration only fills the silence.
+
+   One declaration is NOT a default a flag may override: `:build :exclude`
+   names sources that must never compile — entry programs that run when they
+   load (FUP-015). They are filtered before the graph is read, so they never
+   evaluate and emit no beam, whether the build is forced, given a PATH, or
+   neither."
+  [args st]
+  (do (u/register-paths st)
+      ; The tree may declare what `bl build` should do by default: `:build` in
+      ; its env.bl names the roots, the output, the width and whether it has
+      ; natives. A flag still wins, and a PATH argument still means exactly what
+      ; it meant — the declaration only fills the silence.
+      (let [declared (:build (project-value))
+            world (when (and (empty? args) (:world declared)) (u/resolve (:world declared)))
+            ; `:paths` are ROOTS to search, the driver wants FILES: expand them
+            ; the same way a PATH argument is expanded, so `packages/dev/bootstrap` means the
+            ; sources under it and not the directory itself (which the driver
+            ; answered with "illegal operation on a directory", observed).
+            paths (if (empty? args)
+                    (vec (mapcat u/expand-targets (:paths declared)))
+                    (vec (mapcat u/expand-targets (map u/resolve args))))]
+    (if (and (empty? paths) (nil? world))
+      (u/usage-error "usage: bl build [PATH...] [--out DIR] [--force] [--jobs N] [--native]")
+      (do
+          (BeamLisp.Loader/ensure_loaded "build")
+          (BeamLisp.Loader/ensure_loaded "application-product")
+          (BeamLisp.Loader/ensure_loaded "claim")
+          (BeamLisp.Loader/ensure_loaded "reload.events")
+          (let [out (cond
+                      (:out st) (u/resolve (:out st))
+                      (:out declared) (u/resolve (:out declared))
+                      :else (u/resolve "build"))
+                acquired (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "claim" "acquire!") (list out "bl build"))
+                held (:held acquired)]
+            (if-not (:ok? acquired)
+              (do (u/io-err (str "bl build: " out " is already being built by pid "
+                                 (:pid held) " (since " (:at held) ") — not waiting"))
+                  1)
+              (do
+                (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "reload.events" "event!")
+                                    (list {:event :build/start :out out :sources (count paths)}))
+                (try
+                  (let [; The project value is captured BEFORE the driver runs, and that is not
+                        ; a style choice: the driver can load a new CLI generation.
+                        ; Project state now belongs to this command process;
+                        ; retaining the value also makes post-build app emission
+                        ; independent of any driver rebinding.
+                        proj (project-value)
+                        run (BeamLisp.Env/fetch! "application-product" "build!")
+                        options {:root (:root proj) :sources paths :world world :out out :force? (:force st)
+                                :jobs (or (:jobs st) (:jobs declared))
+                                :native (or (:native st) (boolean (seq (:native declared))))
+                                ; The declaration's exclusions are in force for
+                                ; EVERY build this verb runs, PATH argument or
+                                ; `--force` alike: a source the project keeps
+                                ; out of the AOT build must never evaluate.
+                                :exclude (:exclude declared)
+                                ; `:ex` is the ELIXIR SUBSTRATE stage — the
+                                ; project's own `.ex`, compiled into the same
+                                ; output by the same run. It comes from the
+                                ; declaration like the rest: a tree that says
+                                ; `:ex {:root "lib" :exclude ["mix"]}`
+                                ; gets its substrate compiled, and a tree that
+                                ; says nothing gets no stage. (Measured: this
+                                ; was declared in env.bl and read by nobody, so
+                                ; every `bl build` left lib/*.ex to Mix.)
+                                :ex (:ex declared)
+                                :log println}
+                        context ((BeamLisp.Env/fetch! "artifact" "framework-context"))
+                        r (if (and (empty? args) (= (:root proj) (:checkout context)))
+                            ((BeamLisp.Env/fetch! "application-product" "select-sdk!") (:sdk context) options)
+                            (run options))]
+                    (u/each u/io-err (:errors r))
+                    (when (and (= 0 (:built r)) (empty? (:errors r))) (println "beam-lisp AOT: up to date"))
+                    ; THE TREE'S OWN APP RESOURCE. `beam_lisp.app` is what
+                    ; `Application.ensure_all_started(:beam_lisp)` reads, and
+                    ; until now nothing but Mix could write it: a build that
+                    ; produced 109 modules and no `.app` is a build whose output
+                    ; cannot be started. Derived from the project value (env.bl
+                    ; `:app`), written through the same writer a package's `.app`
+                    ; goes through (`app-resource`), and REPORTED when the
+                    ; declaration is unusable rather than quietly skipped.
+                    (when (empty? (:errors r))
+                      (if (:app-resource r)
+                        (println (str "  app       " (:app-file r)))
+                        (u/io-err (str "bl build: no app resource — " (:app-why r)))))
+                    (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "reload.events" "event!")
+                                        (list {:event :build/done :out out :built (:built r)
+                                               :errors (count (:errors r))
+                                               :native (:built (:native r))}))
+                    (if (empty? (:errors r)) 0 1))
+                  (finally
+                    (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "claim" "release!") (list out))))))))))))
+
+(defn doc-usage []
+  (println "bl doc — livebooks: documents that ARE programs (.bl.md / .bl.org)")
+  (println "")
+  (println "usage:")
+  (println "  bl doc run FILE... [--check]       run cells, write result spans into the file")
+  (println "                                     --check: write nothing; fail when stored results are stale")
+  (println "  bl doc build TARGET... [--out DIR] render documents to static HTML (default: site)")
+  (println "")
+  (println "a document's cells evaluate in document order; exit 1 on any error"))
+
+(defn doc-run-files
+  "Run every file's cells and write its result spans. With `check?` the files
+   are left as they are and a document whose stored results differ from a
+   fresh run counts as failed. Returns the number of failed files."
+  [paths check?]
+  (loop [ps paths, fail 0]
+    (if (empty? ps)
+      fail
+      (let [path (u/resolve (first ps))
+            run! (BeamLisp.Env/fetch! "bl.doc" "run-and-write!")
+            r (run! path {:check? check?})
+            errors (get-in r [:errors])
+            drift? (and check? (get-in r [:drift]))]
+        (cond
+          (get-in r [:error])
+          (do (u/io-err (str "bl doc run: " path ": " (get-in r [:error])))
+              (recur (rest ps) (inc fail)))
+
+          drift?
+          (do (u/io-err (str "bl doc run: " (u/rel-path path) " — stored results are stale; run `bl doc run` to refresh"))
+              (recur (rest ps) (inc fail)))
+
+          :else
+          (do (println (str "bl doc run: " (u/rel-path path) " — " (get-in r [:cells]) " cells, "
+                            (count errors) " cell errors"
+                            (if check? " (checked, unchanged)" "")))
+              (recur (rest ps) (if (empty? errors) fail (inc fail)))))))))
+
+(defn doc-collect
+  "One build target (file or dir) → its documents, via bl.doc.html."
+  [target]
+  ((BeamLisp.Env/fetch! "bl.doc.html" "collect-docs") (u/resolve target)))
+
+(defn doc-build-files
+  "Render every document. Returns the number of failed documents."
+  [docs st]
+  (let [out (u/resolve (or (:out st) "site"))]
+    (loop [ds docs, built 0, fail 0]
+      (if (empty? ds)
+        (do (println (str "bl doc build: " (u/plural built "page") " → " (u/rel-path out)))
+            fail)
+        (let [path (first ds)
+              r ((BeamLisp.Env/fetch! "bl.doc.html" "build-file") path out)]
+          (if (get-in r [:error])
+            (do (u/io-err (str "bl doc build: " path ": " (get-in r [:error])))
+                (recur (rest ds) built (inc fail)))
+            (do (println (str "bl doc build: " (u/rel-path (get-in r [:source])) " → " (u/rel-path (get-in r [:path]))
+                             " (" (get-in r [:cells]) " cells)"))
+                (if (empty? (get-in r [:errors]))
+                  (recur (rest ds) (inc built) fail)
+                  (do (u/io-err (str "bl doc build: " path " cell errors: "
+                                   (join ", " (get-in r [:errors]))))
+                      (recur (rest ds) (inc built) (inc fail)))))))))))
+
+(defn cmd-doc [args st]
+  (if (empty? args)
+    (do (doc-usage) 2)
+    (do (BeamLisp.Loader/ensure_loaded "bl.doc")
+        (BeamLisp.Loader/ensure_loaded "bl.doc.html")
+        (let [sub (first args)
+              targets (rest args)]
+          (cond
+            (= sub "run")
+            (if (empty? targets)
+              (u/usage-error "usage: bl doc run FILE...")
+              (let [fail (doc-run-files targets (:check st))] (if (= fail 0) 0 1)))
+
+            (= sub "build")
+            (if (empty? targets)
+              (u/usage-error "usage: bl doc build TARGET... [--out DIR]")
+              (let [docs (loop [ts targets, acc []]
+                           (if (empty? ts)
+                             acc
+                             (recur (rest ts)
+                                    (into acc (doc-collect (first ts))))))]
+                (if (empty? docs)
+                  (u/usage-error "bl doc build: no .bl.md / .bl.org documents found")
+                  (let [fail (doc-build-files docs st)] (if (= fail 0) 0 1)))))
+
+            (= sub "help")
+            (do (doc-usage) 0)
+
+            :else
+            (do (u/io-err (str "bl doc: unknown subcommand \"" sub "\""))
+                (doc-usage)
+                2))))))
+
+(defn cmd-lsp
+  "`bl lsp check FILE` renders the language server's analysis of a file: the
+  diagnostics an editor would show, then every definition with the facts the
+  compiler PROVED about it. `bl lsp serve` runs the stdio language server.
+  `check` exits 1 if the file has diagnostics, 0 if clean."
+  [args st]
+  (u/register-paths st)
+  (let [sub (if (empty? args) "check" (first args))
+        rest-args (if (empty? args) args (rest args))]
+    (cond
+      (= sub "check")
+      (if (empty? rest-args)
+        (u/usage-error "usage: bl lsp check FILE.bl")
+        (let [path (u/resolve (first rest-args))
+              src (File/read! path)
+              ns (u/ns-of src)]
+          (BeamLisp.Loader/ensure_loaded "lsp")
+          (if (:json st)
+            ;; the same data the text report renders, as one JSON object
+            (let [diags ((BeamLisp.Env/fetch! "lsp" "diagnostics") src ns)]
+              (u/emit st {:diagnostics diags
+                          :symbols ((BeamLisp.Env/fetch! "lsp" "document-symbols") src)}
+                      nil)
+              (if (= 0 (count diags)) 0 1))
+            (do
+              (BeamLisp.Loader/ensure_loaded "lsp.cli")
+              (let [report (BeamLisp.Env/fetch! "lsp.cli" "report")
+                    n (report src ns)]
+                (if (= 0 n) 0 1))))))
+
+      (= sub "serve")
+      (do (BeamLisp.Loader/ensure_loaded "lsp.server")
+          ((BeamLisp.Env/fetch! "lsp.server" "run") rest-args st))
+      (= sub "hover")
+      ;; The same answer an editor's tooltip shows, printed — so hover is
+      ;; usable, and testable, without an editor. FILE LINE COL, 1-based.
+      (if (< (count rest-args) 3)
+        (u/usage-error "usage: bl lsp hover FILE LINE COL")
+        (let [path (u/resolve (first rest-args))
+              src (File/read! path)
+              line (String/to_integer (second rest-args))
+              col (String/to_integer (nth rest-args 2))]
+          (BeamLisp.Loader/ensure_loaded "lsp.rpc")
+          (println ((BeamLisp.Env/fetch! "lsp.rpc" "hover-markdown") src line col))
+          0))
+
+      (= sub "actions")
+      ;; textDocument/codeAction from the terminal: the quick-fixes and
+      ;; refactors the provider table offers at FILE LINE COL (1-based).
+      (if (< (count rest-args) 3)
+        (u/usage-error "usage: bl lsp actions FILE LINE COL")
+        (let [path (u/resolve (first rest-args))
+              src (File/read! path)
+              ns (u/ns-of src)
+              line (String/to_integer (second rest-args))
+              col (String/to_integer (nth rest-args 2))]
+          (BeamLisp.Loader/ensure_loaded "lsp")
+          (let [acts (into [] ((BeamLisp.Env/fetch! "lsp" "code-actions") src ns line col))]
+            (if (:json st)
+              (do (u/emit st {:actions acts} nil) 0)
+              (do (BeamLisp.Loader/ensure_loaded "lsp.cli")
+                  ((BeamLisp.Env/fetch! "lsp.cli" "actions-report") acts)
+                  0)))))
+
+      (= sub "complete")
+      ;; textDocument/completion from the terminal: the names in scope at
+      ;; FILE LINE COL, each with its proven detail.
+      (if (< (count rest-args) 3)
+        (u/usage-error "usage: bl lsp complete FILE LINE COL")
+        (let [path (u/resolve (first rest-args))
+              src (File/read! path)
+              line (String/to_integer (second rest-args))
+              col (String/to_integer (nth rest-args 2))]
+          (BeamLisp.Loader/ensure_loaded "lsp")
+          (let [cs (into [] ((BeamLisp.Env/fetch! "lsp" "completion") src line col))]
+            (if (:json st)
+              (do (u/emit st {:completions cs} nil) 0)
+              (do (BeamLisp.Loader/ensure_loaded "lsp.cli")
+                  ((BeamLisp.Env/fetch! "lsp.cli" "completions-report") cs)
+                  0)))))
+
+      (= sub "symbols")
+      ;; textDocument/documentSymbol from the terminal: the outline, with the
+      ;; proof badges the compiler computed per definition.
+      (if (empty? rest-args)
+        (u/usage-error "usage: bl lsp symbols FILE")
+        (let [path (u/resolve (first rest-args))
+              src (File/read! path)]
+          (BeamLisp.Loader/ensure_loaded "lsp")
+          (let [syms (into [] ((BeamLisp.Env/fetch! "lsp" "document-symbols") src))]
+            (if (:json st)
+              (do (u/emit st {:symbols syms} nil) 0)
+              (do (BeamLisp.Loader/ensure_loaded "lsp.cli")
+                  ((BeamLisp.Env/fetch! "lsp.cli" "symbols-report") syms)
+                  0)))))
+
+      (= sub "help")
+      (do (println "bl lsp check FILE           analyze a file: diagnostics + proven summary per definition")
+          (println "bl lsp hover FILE LINE COL  what an editor's tooltip shows at a source position")
+          (println "bl lsp actions FILE LINE COL  the quick-fixes and refactors offered at a position")
+          (println "bl lsp complete FILE LINE COL the completions offered at a position")
+          (println "bl lsp symbols FILE         the outline: every definition with its proofs")
+          (println "bl lsp serve                speak LSP on stdin/stdout")
+          0)
+      :else
+      (do (u/io-err (str "bl lsp: unknown subcommand \"" sub "\" (check|hover|actions|complete|symbols|serve)")) 2))))
+
+(defn- running-provenance []
+  (try
+    (do (BeamLisp.Loader/ensure_loaded "provenance")
+        (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "provenance" "running") (list)))
+    (catch e nil)))
+
+(defn cmd-version
+  "`bl version [--short] [--json]`: the version, and where this build came
+   from. The first line is always `beam-lisp VSN`, alone, when `--short` is
+   given (the release smoke test compares it); otherwise it continues with the
+   commit, branch, worktree, build time and build id, each left out when
+   unknown."
+  [_args st]
+  (let [vsn (u/version)]
+    (cond
+      (:json st)
+      (do (BeamLisp.Loader/ensure_loaded "bl.json")
+          (println (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "bl.json" "encode")
+                                       (list (merge {:version vsn} (or (running-provenance) {})))))
+          0)
+      (:short st)
+      (do (println (str "beam-lisp " vsn)) 0)
+      :else
+      (do (BeamLisp.Loader/ensure_loaded "provenance")
+          (println (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "provenance" "summary")
+                                       (list vsn (running-provenance))))
+          0))))
+
+(defn cmd-help [args _st]
+  (if (empty? args)
+    (do (usage) 0)
+    (if-let [line (get-in command-help [(first args)])]
+      (do (println line) 0)
+      (u/usage-error (str "bl help: unknown command \"" (first args) "\"")))))
+
+(defn lazy
+  "A verb loaded on first use: ensure its namespace is loaded, then call its
+   exported `run`. A verb that lives in its own namespace costs nothing until
+   the user asks for it."
+  [ns]
+  (fn [args st]
+    (BeamLisp.Loader/ensure_loaded ns)
+    ((BeamLisp.Env/fetch! ns "run") args st)))
+
+(defn cmd-tasks
+  "`bl tasks` — the tasks this tree declares, one line each. The listing is the
+   same value dispatch reads, so what is listed is exactly what can be run."
+  [_args _st]
+  (let [p  (project-value)
+        ts (:tasks p)]
+    (if (empty? (keys ts))
+      (println "bl tasks: this tree declares none — add a :tasks map to env.bl")
+      (u/each
+        (fn [n]
+          (let [t (get ts n)]
+            (println (str "  " n
+                          (if (empty? (str (or (:doc t) "")))
+                            ""
+                            (str "  — " (:doc t)))
+                          (if (:watch t) "  [watch]" "")
+                          "\n      " (:run t)))))
+        (sort-by identity (keys ts))))
+    0))
+
+(defn lazy-call
+  "A verb loaded on first use whose entry point is not `run`."
+  [ns entry]
+  (fn [args st]
+    (BeamLisp.Loader/ensure_loaded ns)
+    ((BeamLisp.Env/fetch! ns entry) args st)))
+
+(defn cmd-realm [args st]
+  ((lazy (if (contains? #{"start" "stop"} (first args))
+           "bl.realm-lifecycle" "bl.realm")) args st))
+
+(defn cmd-check [args st]
+  (if (:quick st)
+    ((lazy-call "bl.dev-source" "check") args st)
+    ((lazy "bl.check") args st)))
+
+(def commands
+  {"run" cmd-run
+   "world" (lazy "bl.world")
+   "eval" cmd-eval
+   "repl" (lazy "bl.repl")
+   "test"     (lazy "bl.test")
+   "build" cmd-build
+   "artifacts" (lazy "bl.artifacts")
+   "self-build" cmd-self-build
+   "deps" cmd-deps
+   "seed" cmd-seed
+   "watch"    (lazy "bl.watch")
+   "version" cmd-version
+   "doc"     cmd-doc
+   "js"      (lazy "bl.js")
+   "tasks" cmd-tasks
+   "lsp"     cmd-lsp
+   "help" cmd-help
+   "check"    cmd-check
+   "codebase" (lazy "bl.dev-source")
+   "lint"     (lazy "bl.lint")
+   "fix"      (lazy "bl.fix")
+   "repair"   (lazy "bl.repair")
+   "ask"      (lazy "bl.ask")
+   "search"   (lazy "bl.search")
+   "oracle"   (lazy "bl.oracle")
+   "cache"    (lazy "bl.cache")
+   "sync"     (lazy "bl.sync")
+   "doctor"   (lazy "bl.doctor")
+   "serve"    (lazy "bl.serve")
+   "monitor"  (lazy "bl.monitor")
+   "examples" (lazy "bl.examples")
+   "mcp"      (lazy "bl.mcp")
+   "override" (lazy "bl.override")
+   "install"  (lazy "bl.install")
+   "vm"       (lazy "bl.vm")
+   "realm"    cmd-realm
+   "android"  (lazy "bl.android")})
+
+;; ── entry ─────────────────────────────────────────────────────────────
+
+;; ── the project (env.bl) ──────────────────────────────────────────────
+;;
+;; Every command — standalone, or through the daemon — reads the tree's
+;; `env.bl` before dispatch and binds what it declares: its library roots onto
+;; the loader's search path, its `:env` into the process environment. The value
+;; is kept in `project` so dispatch can read its tasks without reading the file
+;; a second time.
+;;
+;; Shape problems go to stderr as they are found. A broken project file
+;; degrades a command — no tasks, no declared ports — and never stops one,
+;; because the tree is still a tree without its configuration.
+
+(def PROJECT-KEY :bl-cli-project)
+
+(def ^:private PROJECT-MEMO
+  "persistent_term key: {env.bl path → [bytes project]} for project files whose
+   value is a literal map. Written when a file's bytes change, read per command."
+  (tuple :bl.cli :project-memo))
+
+(def ^:private PROJECT-MEMO-LIMIT 64)
+
+(defn- read-bytes [path]
+  (let [r (ec.core.functions/apply :file :read_file (list path))]
+    (when (= :ok (elem r 0)) (elem r 1))))
+
+(defn project-of
+  "`(env/project cwd)`, remembered per env.bl by its bytes. A warm VM serves
+   every command of a tree, and each one used to re-read, parse and normalize
+   the same file: 1.7 ms of a 10 ms request at this repository's root (F3).
+   A literal project map is a function of its bytes and its path, so equal
+   bytes answer the value computed before. A computed `env.bl` (`:dynamic`)
+   runs its code each time, as it always did."
+  [cwd]
+  (let [path (env/find cwd)
+        bytes (when path (read-bytes path))]
+    (if (nil? bytes)
+      (env/project cwd)
+      (let [memo (ec.core.functions/apply :persistent_term :get (list PROJECT-MEMO {}))
+            hit (get memo path)]
+        (if (and (some? hit) (= bytes (first hit)))
+          (second hit)
+          (let [p (env/project cwd)]
+            ;; remember only a literal file, and only the bytes the value was
+            ;; read from: a write between the two reads is simply not remembered
+            (when (and (not= :dynamic (env/literal path)) (= bytes (read-bytes path)))
+              (ec.core.functions/apply :persistent_term :put
+                (list PROJECT-MEMO (assoc (if (>= (count memo) PROJECT-MEMO-LIMIT) {} memo)
+                                          path [bytes p]))))
+            p))))))
+
+(defn with-project
+  "Bind the tree's env.bl for this command. Returns the project value.
+   A tree's overrides/ directory — vendored or patched copies of shipped
+   namespaces (see bl.override) — is a library root by CONVENTION: no env.bl
+   entry, no flag, the same doctrine that makes the compiler's own .bl
+   available by default."
+  []
+  (let [p (without-shadowed-tasks (project-of (BeamLisp/cwd)))]
+    (when (seq (:source/imports p)) (source-imports/activate! p))
+    (u/each (fn [d] (BeamLisp.Env/add_search_path d)) (:paths p))
+    (let [ovr (u/resolve "overrides")]
+      (when (File/dir? ovr) (BeamLisp.Env/add_search_path ovr)))
+    ;; An empty standalone project does not create a command overlay. This
+    ;; preserves raw API behavior and lets an older floor run the seed command.
+    ;; An explicit client overlay, even empty, always remains command-scoped.
+    (when (or (not= :undefined (ec.system.process/pdict-get osenv/PDICT-KEY)) (seq (:env p)))
+      (when-not (ec.core.functions/exported? :Elixir.BeamLisp.Env :os_get_env 1)
+        (throw (ex-info "command environment host is unavailable; regenerate the seed"
+                        {:reason :command-environment-host-unavailable})))
+      (ec.system.process/pdict-put osenv/PDICT-KEY (merge (osenv/overlay) (osenv/validate (:env p)))))
+    (u/each (fn [e] (u/io-err (str "bl: " (:path p) ": " e))) (:errors p))
+    (ec.system.process/pdict-put PROJECT-KEY p)
+    (when (seq (:auth/imports p))
+      (when (seq (:errors p))
+        (throw (ex-info "Invalid authenticated namespace project" {:errors (:errors p)})))
+      (BeamLisp.Loader/ensure_loaded "auth.boundary.imports")
+      ((BeamLisp.Env/fetch! "auth.boundary.imports" "activate!") p))
+    p))
+
+(defn project-value
+  "The project value `with-project` bound, or nil before any command bound
+   one."
+  []
+  (let [p (ec.system.process/pdict-get PROJECT-KEY)] (if (= :undefined p) nil p)))
+
+;; ── tasks ─────────────────────────────────────────────────────────────
+;;
+;; A project's `env.bl` may declare tasks: `bl dev`, `bl seed`. Dispatch is a
+;; FALLTHROUGH — builtin commands first, then the project's tasks. The order is
+;; the safety property: `bl test` keeps meaning `bl test`, whatever a file
+;; declares.
+;;
+;; A task that DOES shadow a builtin is dropped and reported rather than
+;; silently losing to the builtin. A declaration that can never run is a bug in
+;; the project file, and the only place it is visible is where it was written.
+
+(defn- shadowing? [name] (not (nil? (get-in commands [name]))))
+
+(defn- without-shadowed-tasks
+  "The project with shadowing tasks removed and each removal reported."
+  [p]
+  (if (nil? p)
+    p
+    (let [bad (filter shadowing? (keys (:tasks p)))]
+      (if (empty? bad)
+        p
+        (assoc p
+               :tasks (reduce (fn [ts n] (dissoc ts n)) (:tasks p) bad)
+               :errors (concat (:errors p)
+                               (map (fn [n] (str "task \"" n
+                                                 "\" shadows a bl command; rename it"))
+                                    bad)))))))
+
+(defn- run-program
+  "Run a task's file the way `bl run FILE` runs one: the command's post-`--`
+   args are the program's argv, and the value of its last form prints. A task
+   is a saved invocation, not a second execution model."
+  [file argv]
+  (BeamLisp/with_argv (u/to-list (or argv []))
+    (fn [] (println (BeamLisp.Ns.Rt/print_str (BeamLisp/run_file (u/resolve file)))))))
+
+(defn- watch-task
+  "A task declared `:watch true` runs, then keeps running: every committed save
+   under its file's directory re-runs it against the new image. It owns its
+   process (like `bl watch`), which is why the daemon refuses it instead of
+   parking its single worker on a session with no end."
+  [name task argv]
+  (let [dir (Path/dirname (:run task))]
+    (BeamLisp.Loader/ensure_loaded "reload.events")
+    (Process/flag :trap_exit true)
+    (println (str "bl " name ": running, then watching " dir " — Ctrl+C to stop"))
+    (run-program (:run task) argv)
+    (let [[tag detail]
+          (BeamLisp.ReloadWatcher/start_link
+            (u/kw [:dirs (u/to-list [dir])]
+                  [:auto_commit true]
+                  [:on_result (fn [status]
+                                (when (:ok? status)
+                                  (println (str "bl " name ": re-running"))
+                                  (run-program (:run task) argv)))]))]
+      (if (= :ok tag)
+        (do (Process/sleep :infinity) 0)
+        (do (u/io-err (str "bl " name ": cannot start the watcher: " (pr-str detail)))
+            1)))))
+
+(defn run-task
+  "Run the task `name` declared by the project. Returns an exit code. The
+   command's own arguments become the program's argv (post-`--` ones included),
+   so `bl seed --dry` and `bl seed` are one mechanism with different arguments."
+  [name task st]
+  (u/each (fn [d] (BeamLisp.Env/add_search_path d)) (:paths task))
+  (let [argv (concat (or (:args task) []) (or (:args st) []) (or (:dd st) []))]
+    (if-not (File/regular? (:run task))
+      (do (u/io-err (str "bl " name ": no such file: " (:run task)))
+          1)
+      (if (:watch task)
+        (watch-task name task argv)
+        (do (run-program (:run task) argv) 0)))))
+
+(defn dispatch [st]
+  (let [cmd (:cmd st)]
+    (if (= cmd "ward")
+      ;; ward is not a second runner any more; it is what `bl test` DOES. The
+      ;; one-line pointer is cheaper than making a user guess, and it is the
+      ;; whole migration note.
+      (do (u/io-err "bl: ward is now `bl test` — every file in its own isolated fork is the default (--shared opts out)")
+          2)
+      (dispatch-command cmd st))))
+
+(defn dispatch-command [cmd st]
+  (let []
+    (if-let [f (get-in commands [cmd])]
+      (f (:args st) st)
+      (let [task (get-in (project-value) [:tasks cmd])]
+        (if (nil? task)
+          (do (u/io-err (str "bl: unknown command \"" cmd "\""))
+              (usage)
+              2)
+          (run-task cmd task st))))))
+
+(defn- run-argv-bound
+  "Parse argv and run the command, returning an EXIT CODE — never halting. The
+  re-entrant seam: `main` boots then calls this then halts; the daemon calls it
+  per request inside a bound env (cwd/argv/ambient-dirs already set by the
+  executor). All filesystem arguments resolve against `BeamLisp/cwd`, so a
+  daemon request finds the client's files, a standalone run finds its own."
+  [argv]
+  (try
+    ;; The library store's code path comes first, before parse and dispatch.
+    ;; Every command may call a library module — `ReqLLM` behind `bl ask`, the
+    ;; datom engines behind `bl search` — and a command that reached one before
+    ;; the store's directories were on the path died with `module … is not
+    ;; available`. (The JSON path left this list when `bl.json` took it over:
+    ;; it needs OTP's `json`, which is on the code path from boot.) Registering
+    ;; here, once and unconditionally, is what makes "this command remembered to
+    ;; register paths and that one did not" unrepresentable.
+    (u/register-store-paths!)
+    (let [st (parse-argv argv)]
+      (cond
+        (:error st)   (do (u/io-err (str "bl: " (:error st))) 2)
+        (:unknown st) (do (u/io-err (str "bl: unknown flag " (:unknown st))) 2)
+        (:help st)    (do (usage) 0)
+        (:version st) (cmd-version nil st)
+        ;; `bl` alone is a repl, like `python` alone. Both the repl and a
+        ;; command run with the tree's project bound: the same env.bl a daemon
+        ;; request reads, since warmth is an optimization and never a
+        ;; difference in meaning.
+        (nil? (:cmd st)) (do (with-project) ((get-in commands ["repl"]) nil st))
+        :else (do (with-project) (dispatch st))))
+    (catch e
+      (if (closed-output? e)
+        ;; stdout went away (`bl watch DIR | head`, `bl ask … | grep -q`): a
+        ;; real unix tool dies on SIGPIPE, and a caller that closed the pipe is
+        ;; not interested in the rest. Report nothing — the alternative is a
+        ;; stack of alarms about the pipe the CALLER closed — and answer 141,
+        ;; the shell's 128+13.
+        141
+        (if (report-failure e)
+          ;; the reporter drew the caret and the repairs; it owns the message
+          1
+          (do (u/io-err (str "error: " (ex-message e)))
+              ;; AND WHERE. The message alone names what failed; without the
+              ;; frames a reader cannot say which layer raised it, and the
+              ;; defects this language reports are routinely raised in a file
+              ;; nobody touched (a wrong value in the `core` link table
+              ;; surfaced as a crash while compiling `bl.report`). Guarded
+              ;; because `bl.cli` is loaded from SOURCE: a floor older than
+              ;; this binding answers an undefined var, and an unattributed
+              ;; message is better than a crash inside the error path.
+              (try (let [st __STACKTRACE__
+                         text (trace/format-frames st)]
+                     (if-not (empty? text)
+                       (u/io-err text)))
+                   (catch _ nil))
+              1))))))
+
+(defn- erlang-original
+  "The Erlang original behind `e` — :terminated, :epipe, … — or nil.
+
+   Read through a DYNAMIC lookup on purpose: `ex-original` is newer than some
+   installed generations, and this file is loaded from SOURCE wherever a release
+   carries no `bl.cli` beam — a direct reference would refuse to compile on the
+   very floor it exists to keep diagnosable. Absent, the caller falls back to the
+   message."
+  [e]
+  (let [f (try (BeamLisp.Env/fetch "core" "ex-original") (catch _ nil))]
+    ;; `fetch` answers a MISSING name with an error marker, not nil, so the
+    ;; question is callability — the same `RT/invocable?` a 1-ary hook is asked
+    ;; elsewhere — and never mere presence.
+    (if (BeamLisp.Ns.Rt/invocable? f 1) (try (f e) (catch _ nil)) nil)))
+
+(defn- closed-output?
+  "Whether `e` is the pipe-closed failure the BEAM raises when the reader on the
+   other end of stdout has gone — SIGPIPE's Erlang shape: an ErlangError whose
+   ORIGINAL is :terminated (or :epipe), which the runtime reports as
+   'Erlang error: :terminated'.
+
+   Asked of the SHAPE first, and of the ATOM spelling second — never of the bare
+   word. Measured: a test for the bare word also matched the READER's own
+   diagnostics ('unterminated collection, expected )', 'unterminated string'),
+   so a one-character typo in a source file — the most common mistake there is —
+   was reported as a closed pipe: exit 141, no message, and a SIGPIPE exit code
+   for a syntax error. :terminated cannot collide with prose.
+
+   Both reads are defensive: a raise that carries no shape and no message must
+   not turn this question into a second raise."
+  [e]
+  (let [orig (erlang-original e)]
+    (if (some? orig)
+      (or (= orig :terminated) (= orig :epipe))
+      (let [m (try (ex-message e) (catch _ nil))]
+        (if-not (string? m)
+          false
+          (or (includes? m ":terminated") (includes? m ":epipe")))))))
+
+(defn- report-failure
+  "Hand a failure to the tree's reporter (`bl.report/show`) and answer whether it
+   printed something. Returns false when there is no reporter or it declines, so
+   the caller prints its own message.
+
+   Looked up DYNAMICALLY, like `erlang-original`: a release that carries no
+   bl.report — an older floor loading THIS file from source — must still compile,
+   which a direct reference would refuse to do. The lookup itself is guarded, and
+   a reporter that raises must not replace the failure it was reporting, so the
+   call is too."
+  [e]
+  (let [f (try (do (BeamLisp.Loader/ensure_loaded "bl.report")
+                   (BeamLisp.Env/fetch "bl.report" "show"))
+               (catch _ nil))]
+    (if (BeamLisp.Ns.Rt/invocable? f 1)
+      (try (if (f e) true false) (catch _ false))
+      false)))
+
+(defn run-argv
+ "Command-scoped project and environment; restore both even on errors."
+ [argv]
+ (let [project (ec.system.process/pdict-get PROJECT-KEY) overlay (ec.system.process/pdict-get osenv/PDICT-KEY)]
+  (try (run-argv-bound argv)
+   (finally
+    (if (= :undefined project) (ec.system.process/clear-local PROJECT-KEY) (ec.system.process/pdict-put PROJECT-KEY project))
+    (if (= :undefined overlay) (ec.system.process/clear-local osenv/PDICT-KEY) (ec.system.process/pdict-put osenv/PDICT-KEY overlay))))))
+
+(defn main [argv]
+  ;; Compatibility entry for callers whose runtime is already started. Packaged
+  ;; eval enters the pinned HOST directly: a namespace shim can auto-boot Env
+  ;; before this body, which is too late to establish proper supervision.
+  ;; Keep startup/dispatch policy in one native implementation.
+  (BeamLisp.Launcher/start_app! argv (maps/new)))

@@ -27,7 +27,7 @@ Four questions, all of them asked of beam-lisp's own source in the runs below:
   `datom.tx/expand-store-ops`, `datom.tx/uniqueness-violation`,
   `datom.tx/map-form->ops`. Near-duplicate code scores high, which makes this an
   overlap radar before a refactor.
-* **One namespace.** `--ns datom.file "read a file from disk"` — the same
+* **One namespace.** `--ns datom.store.file "read a file from disk"` — the same
   question asked of a subsystem.
 * **Meaning AND structure in one query.** `code.semantic/search-returning`
   answers "nearest among the functions that return a string" — the candidate
@@ -127,7 +127,7 @@ model moves RSS by 83 MB (85 028–85 120 kB across three runs) and the BEAM's o
 1.5 MB for 177 embeddings — where it belongs.
 
 A batch crosses **once**, as packed little-endian f32 bytes: one binary holding
-`count × dim` floats. That is already the shape `datom.vector`'s `DVec` stores,
+`count × dim` floats. That is already the shape `datom.index.vector`'s `DVec` stores,
 so the bytes get sliced by row and become vector bodies with no decode, no
 re-encode, and no float ever boxed on the way through.
 
@@ -184,7 +184,7 @@ is nine lines, and it is not a clause.
 A function, as its qualified name followed by its source:
 
 ```
-datom.vector/search
+datom.index.vector/search
 (defn search
   "The `k` nearest of `candidates` to `query` …"
   …)

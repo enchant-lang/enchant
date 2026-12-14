@@ -32,7 +32,7 @@ history, and are invisible to ordinary Datalog. Values are capped at 1 MiB;
 split documents into passages. This adds write and storage cost.
 
 ```clojure
-(require '[datom.text :as text])
+(require '[datom.index.text :as text])
 (text/candidates database :chunk/text "liberté contractuelle"
                  {:rows 100000 :seeks 4096 :bytes 16777216})
 ```

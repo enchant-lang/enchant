@@ -10,7 +10,7 @@
 ;;   - Persistent bitemporal `ec.data.history` WAL in `localStorage` across reloads
 ;;   - Rolling 10-Design Deck (`buffer10` default) keeping 10 fresh OKLCH
 ;;     Loom designs ready at all times & auto-refilling on WebGPU
-;;   - Single-pass transducer `ui.design.color/compile-mode` running inside WASM
+;;   - Single-pass transducer `ui.style.color/compile-mode` running inside WASM
 ;;   - Memoized single-pass transducer History filmstrip + `as-of` time-travel
 ;;   - Persistent OPFS WebGPU model weight cache (zero re-downloads)
 ;; ============================================================================
@@ -504,7 +504,7 @@
          [:div
           [:span {:class "bdm-label"} "Active Loom Recipe, 18-Paint Proofs & Tokens"]
           [:pre {:class "bdm-code"}
-           (ec.data.codec.json/encode {:recipe (:recipe active) :proof (:proof active) :tokens (:tokens active) :meta (:meta active)})]]]])]))
+           (ec.data.json/encode {:recipe (:recipe active) :proof (:proof active) :tokens (:tokens active) :meta (:meta active)})]]]])]))
 
 (defn render-mutator-tree [ctx]
   (let [w        (:world ctx)
@@ -554,7 +554,7 @@
      [:div {:class "bdm-bg-pattern" :aria-hidden "true"}]
      ;; Thin WebGPU device bridge driven solely by local Enchant datoms
      [:div {:style "display:none"
-            :data-live-region (ec.data.codec.json/encode {:kind "webgpu-llm" :id "mutator" :model req})}]
+            :data-live-region (ec.data.json/encode {:kind "webgpu-llm" :id "mutator" :model req})}]
      [:div {:class "bdm-wrap"}
       ;; Masthead
       [:header {:class "bdm-masthead" :data-part "panel"}

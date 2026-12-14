@@ -4,7 +4,7 @@ set -euo pipefail
 host=${ECVM_BUILD_HOST:-beam-build-station}
 pkg=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$pkg/../.." && pwd)
-bin=${ECVM_NATIVE_BIN:-$repo/enchant-native/target/release/enchant-native}
+bin=${ECVM_NATIVE_BIN:-$repo/runtime/target/release/enchant-native}
 [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.@_-]*$ ]]
 test -x "$bin"
 if [[ $# == 0 ]]; then
@@ -15,18 +15,18 @@ else
 fi
 [[ $release =~ ^/[a-zA-Z0-9_./-]+$ ]]
 dest=$host:$release
-ssh "$host" "cd $release && mkdir -p bin init/ecvm share/enchant-native/{src,packages}"
+ssh "$host" "cd $release && mkdir -p bin init/ecvm share/enchant-native/packages"
 rsync -aL "$bin" "$dest/bin/enchant-native"
 rsync -a --chmod=Du+w --exclude .enchant-cache "$pkg/workspace" "$dest/"
-rsync -a --chmod=Du+w --exclude native/ --exclude __pycache__ "$repo/priv" "$dest/share/enchant-native/"
-rsync -a --chmod=Du+w "$repo/src/ec" "$repo/src/enchant" "$dest/share/enchant-native/src/"
-(cd "$repo"; rsync -aR --chmod=Du+w packages/{auth,datom,ui}/src "$dest/share/enchant-native/")
-rsync -a --chmod=Du+w --exclude '.local' --exclude '.enchant-cache' "$repo/enchant-native/init/" "$pkg/src/" "$dest/init/"
+(cd "$repo"; rsync -aR --chmod=Du+w runtime/bootstrap packages/{ec,auth,datom,ui,ecvm}/{src,lib} "$dest/share/enchant-native/")
+# Preserve the installed init/ecvm/... layout expected by the service.
+rsync -a --chmod=Du+w "$pkg/src/ecvm.ec" "$pkg/lib/ecvmd.ec" "$dest/init/"
+rsync -a --chmod=Du+w --exclude ecvm.ec "$pkg/src/" "$dest/init/ecvm/"
 rsync -a --chmod=Du+w "$pkg/guest" "$pkg/scripts/"{prepare-template,build-disk} "$dest/init/ecvm/"
 ssh "$host" "cd $release && bash -se" <<'BUILD'
 share=$PWD/share/enchant-native
-bin/enchant-native image build init/ecvm.ec -I init -I "$share/src" \
-    -I "$share/priv/compat" -I "$share/priv/lib" -I "$share/priv/std" \
-    --core="$share/priv/boot/core.bl" --keep-repl -o share/ecvm.ecimg >&2
+bin/enchant-native image build init/ecvm.ec -I init \
+    -I "$share/packages/ec/lib" \
+    --core="$share/runtime/bootstrap/core.ec" --keep-repl -o share/ecvm.ecimg >&2
 BUILD
 echo "$release"

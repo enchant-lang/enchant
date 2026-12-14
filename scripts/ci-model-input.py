@@ -21,7 +21,7 @@ def digest(path):
 
 
 def pins(root=ROOT):
-    source = (root / 'priv/build/embed-asset.bl').read_text()
+    source = (root / 'packages/dev/bootstrap/embed-asset.ec').read_text()
     name = re.search(r'\(def dir-name "([A-Za-z0-9_-]+)"\)', source)
     block = re.search(r'\(def files\s+(\[\[.*?\]\])\)', source, re.S)
     if not name or not block:

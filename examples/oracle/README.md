@@ -10,10 +10,10 @@ z3 is a separate OS process, and this runtime reaches it through an Erlang
 `unsat`, or `unknown`, plus a model, a core, or a reason when asked).
 A small **pool** of those processes lives behind `defserver`s — one conversation
 at a time each, handed out under a lease, restarted by OTP when one dies — and
-that is `priv/std/z3pool.bl`.
+that is `packages/logic/lib/z3pool.ec`.
 The language's API is **`oracle`**: a question is a *value* (`obligation`),
 asking it (`ask`, or `scoped` inside a `session`) yields one *verdict value*
-(`:status` / `:model` / `:why` / `:tier` / `:us`), and `priv/lib/z3.bl` is the
+(`:status` / `:model` / `:why` / `:tier` / `:us`), and `packages/logic/lib/z3.ec` is the
 older, port-level surface that sits beneath it.
 
 ## The layers
@@ -21,17 +21,17 @@ older, port-level surface that sits beneath it.
 | Layer | What it is | Owner |
 | --- | --- | --- |
 | L0 | The port driver: opens the pinned `priv/z3/bin/z3` (never the system PATH), writes SMT-LIB, reads one word back. | `lib/beam_lisp/z3_port.ex` |
-| L1 | The bundle: `z3-solver` defservers under a supervisor, a lease registry with a written invariant, a VM-lifetime keeper. | `priv/std/z3pool.bl` |
-| L2 | The verdict as a value: one record `{:status :model :core :why :tier :us}`, with `proven?` / `refuted?` / `undecided?`. | `priv/lib/oracle.bl` |
-| L3 | Theory as data: SMT forms and the one printer (`emit` / `script` / `raw`); source→SMT translation and the sort functor (`sort-of-value`). | `priv/lib/smt.bl`, `priv/lib/system/smt.bl` |
-| L4 | Conversation by default: a `with-solver` lease, then `session` (declare the prelude once) + `scoped` (push / assert / check / pop per question). | `priv/std/z3pool.bl`, `priv/lib/oracle.bl` |
-| L5 | Obligations + memo: `obligation` renders and classifies once, its text is the identity (a `phash2` key) into the `:oracle-memo` ETS table. | `priv/lib/oracle.bl` |
-| L6 | The oracle as an effect: `ask` performs it, `with-oracle` handles it (`pool-handler`, `table`, `deny`). | `priv/lib/oracle.bl` |
-| L7 | Fan-out: `ask-all` runs N obligations over the pool's N solvers, the lease registry is the backpressure. | `priv/lib/oracle.bl`, `priv/std/z3pool.bl` |
+| L1 | The bundle: `z3-solver` defservers under a supervisor, a lease registry with a written invariant, a VM-lifetime keeper. | `packages/logic/lib/z3pool.ec` |
+| L2 | The verdict as a value: one record `{:status :model :core :why :tier :us}`, with `proven?` / `refuted?` / `undecided?`. | `packages/logic/lib/oracle.ec` |
+| L3 | Theory as data: SMT forms and the one printer (`emit` / `script` / `raw`); source→SMT translation and the sort functor (`sort-of-value`). | `packages/logic/lib/smt.ec`, `packages/logic/lib/system/smt.ec` |
+| L4 | Conversation by default: a `with-solver` lease, then `session` (declare the prelude once) + `scoped` (push / assert / check / pop per question). | `packages/logic/lib/z3pool.ec`, `packages/logic/lib/oracle.ec` |
+| L5 | Obligations + memo: `obligation` renders and classifies once, its text is the identity (a `phash2` key) into the `:oracle-memo` ETS table. | `packages/logic/lib/oracle.ec` |
+| L6 | The oracle as an effect: `ask` performs it, `with-oracle` handles it (`pool-handler`, `table`, `deny`). | `packages/logic/lib/oracle.ec` |
+| L7 | Fan-out: `ask-all` runs N obligations over the pool's N solvers, the lease registry is the backpressure. | `packages/logic/lib/oracle.ec`, `packages/logic/lib/z3pool.ec` |
 
-Under all of it: `priv/lib/system/ledger.bl` — the `:counters` rollup and the
+Under all of it: `packages/compiler/lib/system/ledger.ec` — the `:counters` rollup and the
 process-dictionary trail that record *who answered, in which fragment, at what
-cost* — with the language's view of it in `priv/lib/system/decide.bl`.
+cost* — with the language's view of it in `packages/logic/lib/system/decide.ec`.
 
 ## The examples
 
@@ -48,28 +48,28 @@ cost* — with the language's view of it in `priv/lib/system/decide.bl`.
 | `09-blame.bl` | when repair cannot help, it says why | a refusal is `sat` → its hint is a MODEL; a blame is `unsat` → its hint is a CORE. Three unrepairable machines print their failure maps side by side | `drain → :next-step-breaks-it (core [g_next g_inv2]) · blocked → :guard-too-weak · impossible → :invariant-impossible (core [g_inv2])` |
 | `06-no-strings.bl` | how a predicate reaches the solver | a legacy TEXT predicate used to be pasted into the script and arrived at z3 as an INERT string literal; read once at the boundary, a form, a string and a bl source body emit BYTE-IDENTICAL scripts — and malformed text throws naming the text | `the three scripts are the same text: true` / `verdicts: [:unsat :unsat :unsat]` / `predicates: 10 \| read then emitted back identically: 10 \| mismatches: 0` |
 | `10-corpus.bl` | does the whole tree still check out | every `defserver` in `priv` + `examples`, verified machine by machine; the coverage line is an ASSERTION against an independent grep bound, so a cheerful zero fails | `machines 80 ≥ grep bound 62 → PASS` / `proved 27 \| refuted 19 \| undecided 0 \| declined 34` / the outcome column is byte-identical across runs |
-| `12-stats.bl` | what the oracle cost, in one view | the same state read two ways — through `bl oracle stats` and directly (a `:counters` histogram, `(decide/cost)`, `(ets/info :oracle-memo :size)`) — so the CLI is visibly a view over VM state, not a source of truth | `files 401 · machines 80` / `decisions 88 \| total 155559 us \| median 8242 us \| worst 60926 us` (`examples/bundles/00-all-five.bl · worker`) |
+| `12-stats.bl` | what the oracle cost, in one view | the same state read two ways — through `bl oracle stats` and directly (a `:counters` histogram, `(decide/cost)`, `(ets/info :oracle-memo :size)`) — so the CLI is visibly a view over VM state, not a source of truth | `files 401 · machines 80` / `decisions 88 \| total 155559 us \| median 8242 us \| worst 60926 us` (`examples/bundles/00-all-five.ec · worker`) |
 | `13-faults.bl` | a fault has to cross a process boundary as text | the inert-literal trap caught in the act: emitted raw, `(>= v -40)` reaches z3 as the string `"(>= v -40)"`; read once it emits as `(>= v (- 40))`. Both lanes end on the same verdict | `STRING clauses == FORM clauses byte-identical: true` / `{:clause 0 :status :sat :modality :proven :implied false :value {:v -41}}` |
 
 ## Running them
 
 ```sh
 # one example
-timeout 240 mix bl --cold run examples/oracle/01-why-unknown.bl
-timeout 240 mix bl --cold run examples/oracle/02-blame.bl
-timeout 240 mix bl --cold run examples/oracle/03-memo.bl
-timeout 240 mix bl --cold run examples/oracle/04-ceiling.bl
-timeout 240 mix bl --cold run examples/oracle/05-sorts.bl
-timeout 240 mix bl --cold run --path priv --path examples examples/oracle/07-sessions.bl
-timeout 240 mix bl --cold run --path priv --path examples examples/oracle/09-blame.bl
-timeout 240 mix bl --cold run --path priv --path examples examples/oracle/08-k-induction.bl
-timeout 240 mix bl --cold run --path priv --path examples examples/oracle/11-annotated.bl
-timeout 240 mix bl --cold run examples/oracle/06-no-strings.bl
-timeout 600 mix bl --cold run --path priv --path examples examples/oracle/10-corpus.bl
-timeout 600 mix bl --cold run --path priv --path examples examples/oracle/12-stats.bl
-timeout 240 mix bl --cold run --path priv --path examples examples/oracle/13-faults.bl
+timeout 240 mix bl --cold run examples/oracle/01-why-unknown.ec
+timeout 240 mix bl --cold run examples/oracle/02-blame.ec
+timeout 240 mix bl --cold run examples/oracle/03-memo.ec
+timeout 240 mix bl --cold run examples/oracle/04-ceiling.ec
+timeout 240 mix bl --cold run examples/oracle/05-sorts.ec
+timeout 240 mix bl --cold run --path priv --path examples examples/oracle/07-sessions.ec
+timeout 240 mix bl --cold run --path priv --path examples examples/oracle/09-blame.ec
+timeout 240 mix bl --cold run --path priv --path examples examples/oracle/08-k-induction.ec
+timeout 240 mix bl --cold run --path priv --path examples examples/oracle/11-annotated.ec
+timeout 240 mix bl --cold run examples/oracle/06-no-strings.ec
+timeout 600 mix bl --cold run --path priv --path examples examples/oracle/10-corpus.ec
+timeout 600 mix bl --cold run --path priv --path examples examples/oracle/12-stats.ec
+timeout 240 mix bl --cold run --path priv --path examples examples/oracle/13-faults.ec
 
-# the same rollup through the CLI (needs a repacked drop: priv/std is AOT'd into it)
+# the same rollup through the CLI (needs a repacked drop: runtime/library is AOT'd into it)
 ./bl oracle stats            # five sections: corpus, cost, tiers, undecided, failures
 ./bl oracle stats --dry-run  # ledger-only; skips the ~9 s walk and says which mode ran
 
@@ -77,22 +77,22 @@ timeout 240 mix bl --cold run --path priv --path examples examples/oracle/13-fau
 timeout 600 mix bl --cold examples examples/oracle/*.bl
 
 # the lane's tests
-timeout 1500 mix bl --cold test test/bl/system/oracle_test.bl
+timeout 1500 mix bl --cold test tests/bl/system/oracle_test.bl
 #   ✓ system.oracle-test  80 passed
 #   1 file(s) passed, 0 failed, 0 incoherent
 
 # per-layer measurement over 100 obligations
-timeout 300 mix bl --cold run --path priv --path examples bench/oracle_bench.bl
+timeout 300 mix bl --cold run --path priv --path examples benchmarks/oracle_bench.ec
 ```
 
 - `--cold` runs in one fresh VM — no warm VM, no warm pool — so a run is
   reproducible and its timings are comparable.
 - `--path priv --path examples` is only needed for programs that resolve
-  `require`d namespaces from those roots (`bench/oracle_bench.bl` is one).
+  `require`d namespaces from those roots (`benchmarks/oracle_bench.ec` is one).
 - **`mix bl test` exits 0 even when a file failed.** Read the summary line
   (`1 file(s) passed, 0 failed, 0 incoherent`) and the `✓` / `✗ file-name` lines;
   never the exit code.
-- One `bench/oracle_bench.bl` run here: `today z3/check … 11467 us/q`,
+- One `benchmarks/oracle_bench.ec` run here: `today z3/check … 11467 us/q`,
   `oracle/ask cold … 10347 us/q`, `memo hit … 17 us/q` (`solver calls on the warm
   pass: 0`), `oracle/session + scoped … 809 us/q`, `ask-all … 7143 us/q`
   (`pool high-water during fan-out: 4`), `with-oracle table … 11 us/q`.

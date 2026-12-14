@@ -26,6 +26,6 @@ database value tags remain intact for callers that inspect them.
 
 The two APIs have different database formats. Keep existing Datom and Fjall
 directories with their original backends. To rehearse the standalone upgrade,
-run `bash test/scripts/datom_wal_upgrade.sh OLD_PREFIX NEW_PREFIX` from the
+run `bash tests/scripts/datom_wal_upgrade.sh OLD_PREFIX NEW_PREFIX` from the
 checkout. It writes a fresh database with the old package, checks historical
 reads with both packages, and appends a transaction with the new one.

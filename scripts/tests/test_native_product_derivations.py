@@ -22,7 +22,7 @@ class NativeProductIdentities(unittest.TestCase):
 
             def identities():
                 result = subprocess.run(['nix-instantiate', '--eval', '--strict', '--json', '--read-write-mode',
-                    str(ROOT / 'test/nix/native-product-identities.nix'), '--argstr', 'root', str(project)],
+                    str(ROOT / 'tests/nix/native-product-identities.nix'), '--argstr', 'root', str(project)],
                     cwd=ROOT, text=True, capture_output=True, timeout=90)
                 self.assertEqual(0, result.returncode, result.stderr)
                 return json.loads(result.stdout)
@@ -30,14 +30,14 @@ class NativeProductIdentities(unittest.TestCase):
             original = identities()
             self.assertEqual(NAMES, set(original))
             (project / 'app.bl').write_text('(ns app) (def value 42)\n')
-            (project / 'native/bl_json/target').mkdir()
-            (project / 'native/bl_json/target/old.so').write_text('stale output')
+            (project / 'runtime/extensions/bl_json/target').mkdir()
+            (project / 'runtime/extensions/bl_json/target/old.so').write_text('stale output')
             self.assertEqual(original, identities())
-            source = project / 'native/bl_json/src/lib.rs'
+            source = project / 'packages/ec/native/bl_json/src/lib.rs'
             source.write_text(source.read_text() + '\n// identity perturbation\n')
             changed = identities()
             self.assertEqual(['bl_json'], [name for name in sorted(NAMES) if original[name] != changed[name]])
-            (project / 'native/datom_fjall/additional-build-input').write_text('supporting input\n')
+            (project / 'packages/datom/native/datom_fjall/additional-build-input').write_text('supporting input\n')
             added = identities()
             self.assertEqual(['datom_fjall'], [name for name in sorted(NAMES) if changed[name] != added[name]])
 

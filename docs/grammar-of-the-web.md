@@ -315,7 +315,7 @@ or filter them out; never leave a `(when …)` placeholder in a patched subtree.
   the code.
 - `docs/the-application-is-a-value.md` — why a closed set of event verbs makes the
   app a value you can ship, diff, and verify.
-- `packages/ui/src/ui/` — the parts themselves: the scale and style engine, the box layout
+- `packages/ui/src/` — the parts themselves: the scale and style engine, the box layout
   algebra, and the component vocabulary built on them.
 - `examples/ui/` — runnable galleries you can open in a browser, and a catalog
   that builds itself from them.

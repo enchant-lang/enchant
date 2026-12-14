@@ -12,7 +12,7 @@ const evaluate=expression=>call({op:'eval',expression});
 const report={schema:'bl.scalar-research-browser.v1',base,fixture:true,checks:[],screenshots:[],started:new Date().toISOString()};
 const check=(name,value)=>{report.checks.push({name,passed:Boolean(value)});if(!value)throw Error(name);};
 const shot=async name=>{await call({op:'screenshot',path:join(output,name+'.png')});report.screenshots.push(name+'.png');};
-const asset=join(fixture,'dossier/research-evidence.js'),store=join(fixture,'elements/word-answer-evidence.bl.org');
+const asset=join(fixture,'dossier/research-evidence.js'),store=join(fixture,'elements/word-answer-evidence.ec.org');
 const original=await readFile(asset),initial=await readFile(store);
 const initialRevision=(initial.toString().match(/#\+begin_research_element /g)||[]).length;
 if(initialRevision!==2)throw Error('Expected actual preserved and current revisions');

@@ -1,0 +1,8 @@
+; HTTP clients initialize OTP's normal trust store before selecting transport.
+; A minimal worker must provide real system roots rather than disabling TLS.
+(ns system.ca-store-test)
+
+(deftest otp-can-load-the-system-certificate-authorities
+ (let [certificates (ec.core.functions/apply :public_key :cacerts_get (list))]
+  (is (ec.core.types/list? certificates))
+  (is (pos? (ec.core.collections.seq/count certificates)))))

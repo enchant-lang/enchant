@@ -1,6 +1,6 @@
 ;; Use the product's own warm, monitored, isolated test runner. Add receipts;
 ;; retain its source checks, runtime scope, environment restoration and cleanup.
-;; The checkout's project declaration also develops its priv/lib sources.
+;; The checkout's project declaration also develops its runtime/support sources.
 ;; Candidate tests keep their examples and cwd, but resolve SDK libraries from
 ;; the selected executable. Otherwise a sealed SDK meets foreign declarations.
 (BeamLisp.Env/add_search_path (System/fetch_env! "BL_TEST_SOURCE_ROOT"))
@@ -18,7 +18,7 @@
                               (String/split (or (System/get_env "PATH") "") ":")) ":")]
  ;; Set the process baseline as well as the command overlay: executable lookup
  ;; by an external Elixir launcher happens before its child env is applied.
- (ec.lang.functions/apply :Elixir.System :put_env (list "PATH" path))
+ (ec.core.functions/apply :Elixir.System :put_env (list "PATH" path))
  (System/put_env "PATH" path))
 (doseq [name ["ERTS_BIN" "ERL_ROOTDIR"]] (System/delete_env name))
 (ns tooling.qualify-candidate
@@ -39,7 +39,7 @@
                           (map (fn [error] {"test" "suite-load-or-worker" "actual" (Kernel/inspect error)})
                                (:errors result))))}]
   (IO/puts (ec.data.bytes/from-iolist
-             (list "BL-QUALIFY " (ec.lang.functions/apply :json :encode (list row)))))))
+             (list "BL-QUALIFY " (ec.core.functions/apply :json :encode (list row)))))))
 (defn- runtime-budget []
  (budget/usage))
 (defn- handover-reason []
@@ -55,14 +55,14 @@
  (let [result (ward/run entries
                 (fn [event]
                  (if (= :file-start (:phase event))
-                  (do (reset! started (ec.lang.time/monotonic-time :millisecond))
+                  (do (reset! started (ec.core.time/monotonic-time :millisecond))
                       (println "QUALIFY START" (:ns event)))
-                  (receipt (:result event) (- (ec.lang.time/monotonic-time :millisecond) @started))))
+                  (receipt (:result event) (- (ec.core.time/monotonic-time :millisecond) @started))))
                 {:continue? continue-in-this-vm?})]
   (when (:stopped? result)
    (IO/puts (ec.data.bytes/from-iolist
      (list "BL-QUALIFY-HANDOVER "
-      (ec.lang.functions/apply :json :encode
+      (ec.core.functions/apply :json :encode
        (list {"reason" (str (handover-reason)) "completed" (count (:files result))
-              "budget" (Kernel/inspect (runtime-budget)) "memory_bytes" (ec.runtime.system/memory :total)}))))))
+              "budget" (Kernel/inspect (runtime-budget)) "memory_bytes" (ec.system/memory :total)}))))))
   (System/halt (if (:ok? result) 0 1))))
