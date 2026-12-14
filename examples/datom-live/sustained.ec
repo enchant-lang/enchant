@@ -1,6 +1,7 @@
 (ns example.sustained
   "Keep editing during repair. Check each local answer before asking for convergence."
   (:require [datom.store :as store] [datom.store-durable :as disk]
+            [examples.datom-live.writer-time :as timing]
             [datom.dbsp.grouped :as g] [examples.datom-live.office :as o]))
 
 (def root (store/fresh-path ".sustained"))
@@ -81,11 +82,13 @@
 
 (try
   (let [start (o/now)
-        rows (into (phase! 1 half) (phase! (inc half) rounds))
+        work #(into (phase! 1 half) (phase! (inc half) rounds))
+        [rows samples] (if (= "1" (ec.sys/env "DATOM_TIMINGS")) (timing/run! work) [(work) nil])
         elapsed (- (o/now) start)
         times (into [] (mapcat :times) rows)
         n (authored rounds) expected (o/counts n n)]
     (assert (= (* 2 n) (count times)))
+    (when samples (timing/report samples (* 2 n) percentiles))
     (assert (= (o/recovered-ids root "east" expected (* 2 n))
                (o/recovered-ids root "west" expected (* 2 n))))
     (when (= 64 rounds)

@@ -111,6 +111,12 @@
   (-commit-with-counter [store ops key expected next-value]
     (guarded-commit! store #(encode-ops ops) key expected next-value)))
 
+(extend-protocol datom.store/IndexedBatch
+  DurableDatomStore
+  (-commit-indexes [store build]
+    (ec.data.durable/commit! (:handle store) (build datom.value-codec/encode-slot) false nil)
+    store))
+
 (extend-protocol datom.store/IndexedCounterBatch
   DurableDatomStore
   (-commit-indexed [store build [key expected next-value]]

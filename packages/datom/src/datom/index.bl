@@ -304,13 +304,15 @@
                            (conj indexes [:put format/KEY (slot format/CURRENT)])
                            indexes)
                          extra)))
-         indexed? (and counter (satisfies? datom.store/IndexedCounterBatch store))
+         indexed? (if counter (satisfies? datom.store/IndexedCounterBatch store)
+                             (satisfies? datom.store/IndexedBatch store))
          ops (when-not indexed? (build nil))
          measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
                         (seq (Process/get :datom_rank_maintenance)))
          started (when measured? (ec.lang.time/monotonic-time :microsecond))
          result (cond
-                  indexed? (datom.store/commit-indexed! store build counter)
+                  (and indexed? counter) (datom.store/commit-indexed! store build counter)
+                  indexed? (datom.store/commit-indexes! store build)
                   counter (datom.store/commit-with-counter! store ops counter)
                   :else (datom.store/-commit store ops))]
      ;; Include all work performed inside the selected store commit.

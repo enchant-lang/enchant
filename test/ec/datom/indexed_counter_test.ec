@@ -100,3 +100,29 @@
               [:db/add 11 :single [5 6]]]
              (tx/expand sch forms)))
   (assert (= [] (tx/expand sch []))))
+
+;; Ordinary transactions use the same covering slots without allocating a
+;; counter or changing who supplies the durability barrier.
+(let [path (store/fresh-path ".ordinary")
+      expected (mapv encoded (into (conj ordered [:put format/KEY format/CURRENT]) side))
+      calls (atom []) writes (atom []) slot codec/encode-slot commit wal/commit!]
+  (try
+    (let [s (disk/open path {:layout :paged-ranges})]
+      (try
+        (with-redefs [codec/encode-slot (fn [v] (swap! calls conj v) (slot v))
+                      wal/commit! (fn [h ops sync? guard]
+                                    (swap! writes conj [ops sync? guard])
+                                    (commit h ops sync? guard))]
+          (index/write-datoms s layout facts side))
+        (assert (= [[expected false nil]] @writes))
+        (assert (= facts (filterv #(contains? (set facts) %) @calls)))
+        (assert (= (+ 2 (count facts)) (count @calls)))
+        (store/sync! s)
+        (finally (disk/close! s))))
+    (let [s (disk/open path {:layout :paged-ranges})]
+      (try
+        (doseq [[_ key d] ordered] (assert (= d (store/-get s key))))
+        (assert (= {:basis 902} (store/-get s "m")))
+        (assert (nil? (store/-get s "sequence")))
+        (finally (disk/close! s))))
+    (finally (ec.io.fs/rm-rf path))))

@@ -166,6 +166,16 @@
   (require-write-admission! store)
   (-commit-with-counter store ops key expected next-value))
 
+(defprotocol IndexedBatch
+  "Optional ordinary commit, with the same durability as -commit.
+   Pass the adapter's slot encoder to build once and commit its result."
+  (-commit-indexes [store build]))
+
+(defn commit-indexes! [store build]
+  (native-mutation-admit! store)
+  (require-write-admission! store)
+  (-commit-indexes store build))
+
 (defprotocol IndexedCounterBatch
   "The adapter passes its slot encoder to build exactly once. The result
    includes covering indexes and checked side operations in commit order."

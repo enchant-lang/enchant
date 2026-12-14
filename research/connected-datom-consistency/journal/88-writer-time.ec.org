@@ -1,0 +1,130 @@
+#+title: How long does a replica wait for the local writer?
+#+date: 2026-12-14
+
+* Reproduce
+
+#+begin_src sh
+DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-live
+#+end_src
+
+The short example runs four rounds. The builder runs 64 rounds with
+each existing page limit and repeats the adaptive workload with timing
+enabled. The two offices write independently. Each has a serialized
+local writer. An admission attempt competes with page repair for that
+writer. Each foreground edit is prepared once and submitted twice.
+The second admission must be a duplicate and create no transaction.
+
+* Where each interval starts and stops
+
+Only the example installs temporary function bindings. Each foreground
+attempt has its own process-local sample, cleared in finally. Collect
+only durations and discard the writer identity before reporting. Repair
+and query jobs do not contribute their own transaction timings to
+the foreground sample. Their contention can affect it. The ordinary
+path has no new timers. The probe assumes the native runtime's
+process-local dispatch and the same writer handle throughout an
+attempt. Missing stages or negative residuals fail the example.
+
+- Dispatch starts at the agent call for this writer and ends upon
+  entering the callback. It includes scheduling and wait time. It
+  cannot attribute a particular delay to a particular competing edit.
+- Plan measures acceptance on the writer's current database basis.
+  It includes checking the envelope and looking up a prior receipt.
+- Transaction measures transact! outside guarded storage writes.
+  It includes validation, reads, index construction and encoding.
+- Storage measures guarded writes excluding range staging. Waiting
+  on maintenance and publishing a new root can fall here.
+- Stage measures range staging while inside a foreground write.
+- Sync measures the final explicit durability barrier. Earlier writes
+  or checkpoints can themselves sync, so this is not total I/O cost.
+- Other is the remaining admission work, including checks, dispatch
+  setup and returning the receipt. The sum of all seven phases must
+  equal that attempt's total. The outer write-and-retry timer also
+  includes preparing the edit and the example's own bookkeeping.
+
+Nested samples for entity resolution, realization, projection updates
+and writing indexes help locate work in the pipeline. They overlap the
+phase totals. In particular the index call includes its storage write.
+Use the uninstrumented runs for comparisons. Sums across concurrent
+offices are accumulated caller time and can exceed wall time. The
+summary uses transducers to total observations without another timing
+vector. No speedup is attributed to that reduction.
+
+* Repeated encoding in the ordinary writer
+
+The guarded writer in [[file:35-indexed-writes.ec.org][journal 35]] already asks the adapter to encode
+a fact once for all its covering keys. A checked ordinary transaction
+instead built logical values and passed every copy to the adapter.
+In the native REPL an initial assignment of free to Ada and busy to
+Bo produced 20 transaction datoms. Instrumenting encode-slot counted
+50 calls for values equal to those datoms, 95 calls in total. With
+the optional IndexedBatch adapter the counts were 25 and 70. The
+remaining matches include separate projection operations.
+
+The ordinary adapter uses the same index builder with its own slot
+encoder and still issues a single unguarded, unsynced batch. The
+caller owns the existing sync boundary. The guarded counter path
+retains its comparison and sync. An adapter without the capability
+still receives logical values. Never unwrap a store to select it.
+
+The regression creates seven facts including retractions and
+references, constructs the individual index operations independently,
+then checks every encoded operation in order at the WAL boundary.
+The 23 covering keys need seven fact encodings. The format marker
+and side put take one more each. Reopen after explicit sync to verify
+every covering entry, side value and absence of the optional counter.
+The focused counter and transaction tests passed in 2.04 s. Lint
+found no issues in the six changed source and test files.
+
+* Two remote builds
+
+Baseline at d40bcd72e with probes 6gwljh5hyl09ydahnc8g1lsvyd7kzz49-datom-live.
+With shared slots v9g8asfqclh2ssycbw56l6fnxwbl9f8p-datom-live.
+Both passed all 126 tests, 180 orders, 1260 restart cases, bidirectional
+TLS partition and replacement in both modes, storage faults and the
+32768-row 1 GiB fixture. The second suite took 68.41 s at 181.5 MB peak.
+
+The following are uninstrumented before and after results in ms.
+Each run accepted 256 edits and retried every one. All recovered
+the correct query counts and identical sets of distinct IDs.
+
+| Pull limit | Total       | p50   | p95     | p99     | Worst   |
+|------------+-------------+-------+---------+---------+---------|
+|          3 | 33622→33544 | 71→72 | 186→194 | 324→327 | 415→357 |
+|          8 | 29915→29290 | 70→76 | 178→186 | 375→254 | 513→474 |
+|      [3 8] | 30930→32989 | 73→88 | 211→220 | 356→497 | 542→939 |
+
+In the separate maintenance test of 512 commits, median write time
+fell from 8439 to 8292 µs and p99 rose from 10749 to 13555 µs. These
+single runs do not establish an end-to-end speedup. Keep the shared
+encoding for the verified reduction in repeated work. No fresh SDK
+comparison was run while the local workstation had high I/O pressure.
+
+* Instrumented adaptive runs
+
+Accumulated seconds over 256 foreground calls of each kind, rounded.
+The uninstrumented comparison above excludes these trials.
+
+| Phase       | First before | First after | Retry before | Retry after |
+|-------------+--------------+-------------+--------------+-------------|
+| Dispatch    |        2.773 |       2.541 |        6.360 |       5.803 |
+| Plan        |        1.900 |       1.870 |        1.134 |       1.087 |
+| Transaction |        6.932 |       6.734 |            0 |           0 |
+| Storage     |        3.182 |       2.078 |            0 |           0 |
+| Stage       |        3.401 |       3.110 |            0 |           0 |
+| Sync        |        0.757 |       0.532 |        0.011 |       0.010 |
+| Other       |        0.269 |       0.260 |        0.332 |       0.309 |
+| Total       |       19.213 |      17.126 |        7.837 |       7.209 |
+
+Dispatch accounted for 81.2% and 80.5% of retry time. Its p95 was
+95.2 and 83.3 ms respectively. The corresponding first-attempt
+medians were 35 and 33 µs, yet p95 was 54.9 and 57.1 ms.
+The nested index median fell from 5303 to 4729 µs. Checkpoint
+staging occurred during 62 and 59 first attempts. Changes in storage
+timing dominate the observed difference in traced totals.
+
+The next high-value experiment is to check already-committed retries
+against a durable receipt outside the writer queue. It must still
+validate the full envelope, store ownership, policy and sync evidence.
+A pending or missing receipt cannot be acknowledged as durable.

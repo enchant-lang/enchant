@@ -38,6 +38,7 @@ ec run examples/datom-live/grouped.ec
 ec run examples/datom-live/two-offices.ec
 DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/sustained.ec
+DATOM_TIMINGS=1 ec run examples/datom-live/sustained.ec
 ec run examples/datom-live/point-reads.ec
 ec run examples/datom-live/partitioned-query.ec
 ec run examples/datom-live/query-crash.ec
@@ -110,6 +111,7 @@ ec run examples/datom-live/evidence.ec
 | [Two offices](two-offices.ec) | Change task owners in East and calendars in West. Watch private counts diverge, repair while compacting and resume after restart. Set `DATOM_ROUNDS=8` for eight exchanges. |
 | [Resume a lagging query](two-offices.ec) | Set `DATOM_BACKLOG=5` to stop both workers partway through different pages. After reopening, each finishes the requested version before applying newer edits. Use `32` for 64 total edits. |
 | [Edit during repair](sustained.ec) | Both offices write and retry with adaptive pulls of three to eight records. Check local counts, reopen halfway behind, drain and compare durable IDs. Compare with `DATOM_REPAIR=fixed` (three) or `DATOM_REPAIR=wide` (eight). Use `DATOM_ROUNDS=64` on the builder for 256 edits. |
+| [Measure writer waits](writer-time.ec) | Run `sustained.ec` with `DATOM_TIMINGS=1`. See first attempts and retries separately. Dispatch includes waiting and scheduling. Nested measurements overlap the phase totals. |
 | [Read a batch of fields](point-reads.ec) | Compare page reads for the same calendar update and retry. A reader holding the older snapshot still sees the original availability. |
 | [Remember a read](remember.ec) | Reopen a reader on a different replica. Reject a stale answer and carry proof of the prior read to a compact copy. Reopen with both old replicas offline. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. Carry a calendar update from another writer across the next move without showing the previous count. |

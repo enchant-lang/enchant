@@ -42,5 +42,6 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   DATOM_REPAIR=fixed DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
   DATOM_REPAIR=wide DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
   DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
+  DATOM_TIMINGS=1 DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
   ${pkgs.lib.optionalString sparse "python3 test/scripts/durable/large_directory.py | tee -a \"$out/report\""}
 ''
