@@ -9,7 +9,7 @@ import socket
 from statistics import median
 import subprocess
 import tempfile
-from threading import Barrier
+from threading import Barrier, Event, Lock
 import time
 
 workers = {}
@@ -117,6 +117,61 @@ def call(node, command, lose=False):
             return response.readline().strip()
 
 
+class Reader:
+    """Continuously read the latest two-copy floor, including during conflict resolution."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.done = Event()
+        self.node = None
+        self.floor = None
+        self.last = None
+        self.issued = 0
+        self.samples = []
+        self.gaps = []
+        self.conflicts = 0
+
+    def route(self, node):
+        # Drain any in-flight request before killing its process. Switching
+        # the target must not stall the reader during the subsequent restart.
+        with self.lock:
+            self.node = node
+
+    def acknowledge(self, version, n):
+        if self.floor is None:
+            self.last = time.monotonic()
+        self.floor = (version, n)
+
+    def run(self):
+        while not self.done.wait(.02):
+            with self.lock:
+                floor = self.floor
+                if floor is None:
+                    continue
+                version, minimum = floor
+                begin = time.monotonic()
+                values = call(self.node, f"sample/0/{version}").split(",")
+                end = time.monotonic()
+            numbered = [int(v) for v in values if v.isdigit()]
+            assert len(numbered) == 1 and minimum <= numbered[0] <= self.issued, (minimum, values)
+            if len(values) > 1:
+                assert len(values) == 2 and f"local-{1 + ((numbered[0] - 1) // writes) * writes}" in values
+                self.conflicts += 1
+            self.samples.append((end - begin) * 1000)
+            self.gaps.append((end - self.last) * 1000)
+            self.last = end
+
+    def finish(self, task):
+        self.done.set()
+        task.result()
+        self.gaps.append((time.monotonic() - self.last) * 1000)
+        assert self.samples and max(self.gaps) < deadline_ms and max(self.samples) < deadline_ms
+        ordered = sorted(self.samples)
+        print("Continuous reader", len(ordered), "conflicts", self.conflicts,
+              "p99_ms", ordered[int(.99 * (len(ordered) - 1))], "max_ms", ordered[-1],
+              "max_gap_ms", max(self.gaps), flush=True)
+
+
 def restart(node, lose, prior, first, version, first_n):
     start(node, lose, prior)
     assert call(node, f"read/0/{version}") == "behind"
@@ -175,7 +230,7 @@ def serve_until(recovery, left, version, n):
     return recovery.result()
 
 
-with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as pool:
+with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=2) as pool:
     old = old_checkout(root) if previous_bin else None
     if previous and not previous_bin:
         raise ValueError("ROLLING_PREVIOUS requires ROLLING_PREVIOUS_BIN")
@@ -192,11 +247,17 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
                            check=True, timeout=30)
     nodes = [Path(root) / str(i) for i in range(3)]
     version = "root"
+    accepted = set()
+    reader = Reader()
     try:
         for i, node in enumerate(nodes):
             start(node, 1 + i * writes, bool(old))
+        monitor = pool.submit(reader.run)
         for turn in range(turns):
             down, left, right = nodes
+            reader.route(left)
+            if monitor.done():
+                monitor.result()
             missed = []
             first_n = 1 + turn * writes
             for offset in range(writes):
@@ -210,6 +271,7 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
                     rendezvous = Barrier(2, timeout=20)
                     recovery = pool.submit(replay_and_fork, down, tuple(missed), first_n, rendezvous)
                     rendezvous.wait()
+                reader.issued = n
                 command = f"write/{n}/{version}"
                 begin = time.monotonic()
                 if offset == 0:
@@ -217,6 +279,8 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
                 version = call(left, command)
                 assert re.fullmatch("[0-9a-f]{64}", version)
                 assert call(right, command) == version
+                reader.acknowledge(version, n)
+                accepted.add(version)
                 kind = ("lost_reply_write" if offset == 0 else
                         "catchup_write" if offset == writes - 1 else "offline_write")
                 written = completed(begin, kind)
@@ -231,9 +295,14 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
             fork, branch, start_time, end_time = serve_until(recovery, left, version, n)
             overlap.append(max(0, min(end_time, write_end) - max(start_time, write_start)))
             version = reconcile(nodes, missed[-1], fork, branch, n, first_n)
+            reader.acknowledge(version, n)
+            accepted.update([branch, version])
             nodes = nodes[1:] + nodes[:1]
             if (turn + 1) % 10 == 0:
                 print("Replacements", turn + 1, "completed", len(times), flush=True)
+        reader.finish(monitor)
+        assert len(accepted) == turns * (writes + 2)
+        history = sorted(accepted)
         # No later turn exercises the last merge. Reopen every store after
         # SIGKILL and prove the final resolution still covers both branches.
         for node in nodes:
@@ -241,7 +310,12 @@ with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as
             start(node, prior=bool(old))
             for floor in (version, branch, missed[-1][1]):
                 assert call(node, f"read/0/{floor}") == str(n)
+            for i in range(0, len(history), 32):
+                floor = ",".join(history[i:i + 32])
+                assert call(node, f"history/0/{floor}") == str(n)
+        print("Verified", len(history), "distinct edits on each reopened store", flush=True)
     finally:
+        reader.done.set()
         for process in workers.values():
             process.kill()
             process.wait(timeout=10)

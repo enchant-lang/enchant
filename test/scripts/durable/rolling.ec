@@ -13,6 +13,12 @@
                  (assert (= :present (:status v)))
                  (first (:values v)))
                (catch e (if (= :behind (:kind (ex-data e))) "behind" (throw e))))
+      "sample" (let [v (peer/snapshot! c k [version])]
+                 (assert (contains? #{:present :conflict} (:status v)))
+                 (str/join "," (sort (:values v))))
+      "history" (let [v (peer/snapshot! c k (vec (str/split version #",")))]
+                  (assert (= :present (:status v)))
+                  (first (:values v)))
       "conflict" (let [heads (vec (str/split version #","))
                        v (peer/snapshot! c k heads)]
                    (assert (= :conflict (:status v)))
