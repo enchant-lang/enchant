@@ -397,3 +397,41 @@ passed together with raw normalization, including all seven data
 suites, binary compatibility, integer storage, grouped queries and
 the twelve interrupted histories. Peak memory was 55.1 MB for that
 gate. The six-commit fresh path still needs work.
+
+* Fencing failed sync and qualifying the latest storage changes
+
+Before 906bcb926 an injected EIO on an explicit fdatasync yielded
+failure, success, success for sync, retry and a new synced write.
+The second sync cannot certify what happened to the first write.
+The handle now raises reopen-required for subsequent operations.
+The regression injects EIO after a successful earlier write, checks
+that sync, read, write and checkpoint all refuse, then closes. A new
+process checks the first write survives, the uncertain batch is whole
+or absent, a forbidden later key is absent, and writing works again.
+Local and remote checks passed for legacy, ranges and paged-ranges.
+
+At 5c67628a4 the KVM suite passed in 145.70 s. Two-way attribute
+recovery after separate power losses took 66.65 s. Outputs were
+=gm2hamw6kncn57vn1xmwz0r7hqbr0ql2-vm-test-run-datom-peers= and
+=8700k2k8fbb6ckz72j1gdnzrxc8x1c58-datom-live=. This was the new
+repair protocol before the additional storage optimizations.
+
+At 906bcb926 the remote gate passed 83/83 files in 61.94 s and
+11/11 runtime files in 8.89 s. Outputs were
+=hpf4783yfgvk31166wd4js4i8yaj2x7d-datom-live= and
+=ck8sviiamwxwngfzk77m8jc07f9r2zvz-datom-runtime=. Verified 77 crash
+points, 32 checkpoint and vacuum faults and three explicit sync faults.
+The 1 GiB workload loaded in 16.305 s, updated and checkpointed in
+30 ms, wrote 8869 checkpoint bytes and verified every row in 7.633 s.
+The same-version test recorded six overlapping intervals and six
+reconciliations, plus 184 recovery reads with a 4.96 ms maximum.
+The subsequent shared join function has separate native and device
+test evidence in journal 14.
+
+Reran the six-turn mixed fixture locally with old package 816k5v61
+and new 0ss1ia5j (0.61.10). All six conflicts survived overlapping
+requests and reconciliation. The final forced reopen verified all
+three stores. Measured 162 recovery probes, slowest 29.54 ms rounded
+up. Foreground p99 was 134.90 ms and maximum completion gap 562.19 ms.
+These are register protocol measurements. They do not exercise every
+schema through downgrade or guarantee uninterrupted availability.
