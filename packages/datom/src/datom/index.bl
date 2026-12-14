@@ -258,7 +258,8 @@
    leaves a window in which the data is durable and the mark is not, and the
    mark is the thing a cache trusts."
   ([store schema datoms] (write-datoms store schema datoms []))
-  ([store schema datoms extra-ops]
+  ([store schema datoms extra-ops] (write-datoms store schema datoms extra-ops nil))
+  ([store schema datoms extra-ops counter]
   (let [admission (format/check! store) datoms (vec datoms) extra-ops (format/checked-extra-ops extra-ops)]
   ;; Prepend to a list so a shared accumulator never copies every prior
   ;; operation. Reverse once to preserve the published index order.
@@ -285,7 +286,8 @@
           measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
                          (seq (Process/get :datom_rank_maintenance)))
           started (when measured? (ec.lang.time/monotonic-time :microsecond))
-          result (datom.store/-commit store ops)]
+          result (if counter (datom.store/commit-with-counter! store ops counter)
+                     (datom.store/-commit store ops))]
       ;; Commit-inclusive telemetry stays process-local here; publication runs
       ;; after returning from the source writer. Guard overlays never count.
       (when measured?

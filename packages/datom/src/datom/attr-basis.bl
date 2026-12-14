@@ -183,9 +183,13 @@
    reads; the ops are what a later process reads. A caller that did only the
    first would work perfectly until a restart, and a caller that did only the
    second would rebuild on every write — so they are not two options, they are
-   one write expressed twice, and the API does not offer them separately."
+   one write expressed twice. The five-argument form passes the ops to
+   the supplied commit function before publishing and returns its result.
+   A failed conditional commit must throw to suppress cache publication."
   ([store attrs tx] (record-ops store attrs tx attrs))
   ([store attrs tx retracted-attrs]
+   (record-ops store attrs tx retracted-attrs identity))
+  ([store attrs tx retracted-attrs commit]
    (table)
    (let [key (key-of store)
          prior-marks (write-marks key)
@@ -200,18 +204,19 @@
                     ;; stay untracked (fail closed).
                     (and (nil? prior-ret) (empty? prior-marks))
                       {:tracked? true :attrs ret-set}
-                    :else nil)]
+                    :else nil)
+         ;; Reader build notes use BUILD-IDENT and cannot race this map.
+         mark-ops (datom.derived/put-ops MARK-IDENT (marks/merge-marks prior-marks incoming))
+         ops (if (and (some? next-ret) (not= next-ret prior-ret))
+               (into mark-ops (datom.derived/put-ops RETRACT-IDENT next-ret))
+               mark-ops)
+         ;; A rejected counter comparison must leave no speculative marks.
+         result (commit ops)]
      (when-let [cache-key (datom.store/cache-key key)]
        (publish! cache-key incoming)
        (when (some? next-ret)
          (ets/insert TABLE (t2 (t2 cache-key :__retractions__) next-ret))))
-     ;; Only the connection's transaction writes these records. Reader build
-     ;; notes use BUILD-IDENT and cannot race them back to an earlier map.
-     (let [mark-ops (datom.derived/put-ops MARK-IDENT
-                      (marks/merge-marks prior-marks incoming))]
-       (if (and (some? next-ret) (not= next-ret prior-ret))
-         (into mark-ops (datom.derived/put-ops RETRACT-IDENT next-ret))
-         mark-ops)))))
+     result)))
 
 (defn note!
   "Raise the mark for `attr` to at least `tx`. Called when a cache BUILDS from

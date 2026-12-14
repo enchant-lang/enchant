@@ -75,6 +75,33 @@
   (let [r (ec.data.durable/page (:handle store) start after hi limit reverse? max-bytes)]
     (assoc r :datoms (mapv (fn [e] (decode-value (nth e 1))) (:entries r)))))
 
+(defn- encode-ops [ops]
+  (mapv (fn [operation]
+          (let [op (datom.store/checked-op operation)]
+            (if (= (get op 0) :put)
+              [:put (get op 1) (encode-value (get op 2))]
+              [:delete (get op 1)])))
+        ops))
+
+(extend-protocol datom.store/CounterBatch
+  DurableDatomStore
+  (-commit-with-counter [store ops key expected next-value]
+    (when-not (and (int? next-value) (pos? next-value)
+                   (or (nil? expected) (and (int? expected) (= next-value (inc expected)))))
+      (throw (ex-info "Expected a counter increment" {:kind :invalid-counter-step})))
+    ;; Compare the exact bytes observed, even for a legacy integer lane.
+    ;; Absence and a persisted nil must never satisfy the same guard.
+    (let [h (:handle store)
+          raw (ec.data.durable/get h key nil)
+          current (decode-value raw)]
+      (when-not (and (if (nil? expected) (nil? raw)
+                       (and (int? current) (= expected current)))
+                     (ec.data.durable/commit!
+                       h (conj (encode-ops ops) [:put key (encode-value next-value)])
+                       true [key raw]))
+        (throw (ex-info "Counter changed before commit" {:kind :counter-changed})))
+      store)))
+
 (extend-type DurableDatomStore
   datom.store/Store
 
@@ -108,12 +135,7 @@
   (-commit [store ops]
     (ec.data.durable/commit!
       (:handle store)
-      (mapv (fn [operation]
-              (let [op (datom.store/checked-op operation)]
-                (if (= (get op 0) :put)
-                  [:put (get op 1) (encode-value (get op 2))]
-                  [:delete (get op 1)])))
-            ops)
+      (encode-ops ops)
       false)
     store))
 

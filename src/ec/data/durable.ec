@@ -532,7 +532,10 @@
             (checkpoint-locked! h))
         st (live! h)
         fr (frame op payload)
-        next-state (-> st (update :delta apply-fn)
+        ;; Publish this flag only with the completed append below.
+        ;; Every unsynced append invalidates the previous receipt.
+        next-state (-> st (assoc :wal-synced? (boolean sync?))
+                        (update :delta apply-fn)
                         (update :wal-records inc)
                         (update :wal-bytes + (size fr)))]
     (try
@@ -813,16 +816,20 @@
              :max-bytes max-bytes :strict-bytes? true})))
 
 (defn sync!
-  "Fsync the WAL. After an IO error the last commit is uncertain.
-   Close and recover before serving reads or accepting more writes."
+  "Ensure the current WAL prefix is synced. Under the same append lock,
+   reuse a completed sync only until the next write. Reopened files always
+   start unconfirmed. Close and recover after an IO failure."
   [h]
   (ec.runtime.process/with-lock (:lock h)
     (fn []
       (let [st (live! h)]
-        (try (ec.io.fd/sync (:wal st))
-             (catch e
-               (swap! (:state h) assoc :failed? true)
-               (throw e))))))
+        (when-not (:wal-synced? st)
+          (try
+            (ec.io.fd/sync (:wal st))
+            (swap! (:state h) assoc :wal-synced? true)
+            (catch e
+              (swap! (:state h) assoc :failed? true)
+              (throw e)))))))
   :ok)
 
 (defn checkpoint!

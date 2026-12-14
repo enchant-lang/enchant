@@ -10,6 +10,10 @@
     "sync-error"
     (do
       (d/put! h "committed" "yes" true)
+      ;; This prefix was already synced. The injection must reach the
+      ;; following unsynced batch, even after repeated durability requests.
+      (d/sync! h)
+      (d/sync! h)
       (d/commit! h [[:put "a" "first"] [:put "b" "second"]] false)
       ;; The second fdatasync reports EIO. A successful later sync on the
       ;; same descriptor would not prove the failed write made it to disk.

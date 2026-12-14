@@ -2407,7 +2407,7 @@
 (defn- run-tx-pipeline [store blobs schema db-before tx-data]
  (run-expanded-tx-pipeline store blobs schema db-before (datom.tx/expand-tx-fns db-before tx-data (native-closed-tx? (:store db-before)))))
 
-(defn- commit-datoms! [store schema db-before datoms tx before checked?]
+(defn- commit-datoms! [store schema db-before datoms tx before checked? counter]
   ;; Both writers maintain the same projections in the index commit.
   ;; Only the checked writer derives tuples and can retract old values.
   (let [grouped (datom.current/by-pair datoms)
@@ -2417,12 +2417,17 @@
                               (if (datom.index/retraction? d)
                                 (conj acc (datom.index/-a d)) acc)) #{} datoms)
                     #{})
-        ops (-> (datom.attr-basis/record-ops store (disj attrs :db/txInstant) tx retracted)
-                (into (datom.current/grouped-ops store schema grouped tx before))
-                (into (datom.text/commit-ops store schema datoms attrs tx))
-                (into (datom.index-coverage/coverage-ops store schema attrs tx checked?))
-                (into (datom.query.rank-build/transaction-ops db-before datoms tx checked?)))]
-    (datom.index/write-datoms store schema datoms ops)))
+        commit (fn [marks]
+                 (let [ops (-> marks
+                               (into (datom.current/grouped-ops store schema grouped tx before))
+                               (into (datom.text/commit-ops store schema datoms attrs tx))
+                               (into (datom.index-coverage/coverage-ops store schema attrs tx checked?))
+                               (into (datom.query.rank-build/transaction-ops db-before datoms tx checked?)))]
+                   (datom.index/write-datoms store schema datoms ops counter)))
+        changed (disj attrs :db/txInstant)]
+    (if counter
+      (datom.attr-basis/record-ops store changed tx retracted commit)
+      (commit (datom.attr-basis/record-ops store changed tx retracted)))))
 
 (defn- run-expanded-tx-pipeline
   "The pure transaction pipeline over a store: expand, resolve tempids,
@@ -2496,7 +2501,7 @@
         (datom.tx/check-identity-owners! store schema datoms)
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
-        (commit-datoms! store schema db-before datoms tx before true)
+        (commit-datoms! store schema db-before datoms tx before true nil)
         {:tx tx :tempids (get resolved 1) :tx-datoms datoms}))))
 
 (defn- transact-in-writer
@@ -2577,7 +2582,16 @@
         schema (deref (:schema conn))
         db-before (db conn)
         _ (native-schema-journal-forms! store db-before tx-data)
-        tx (next-tx-id store (datom.db/basis-t db-before))
+        ;; Fresh loads allocate no tempids, stage no blobs and run no
+        ;; transaction functions. The proposed ID never escapes before
+        ;; the counter and every fact reach the WAL together.
+        basis (datom.db/basis-t db-before)
+        batch? (datom.store/counter-batch? store)
+        prior (when batch?
+                (checked-tx-counter!
+                  (read-counter! store TX-COUNTER-KEY :transaction (dec FIRST-TX)) basis))
+        tx (if batch? (if (nil? prior) FIRST-TX (inc prior)) (next-tx-id store basis))
+        counter (when batch? [TX-COUNTER-KEY prior tx])
         instant [:db/add tx :db/txInstant (ec.lang.time/system-time :millisecond)]
         datoms (datom.tx/realize-fresh tx (conj (datom.tx/expand schema tx-data) instant))]
     ; One atomic commit for every index of every datom, exactly as the
@@ -2585,7 +2599,7 @@
     ; corrupt database, not a fast one.
     (native-schema-journal-datoms! store schema datoms)
     (migration-policy-datoms! store schema datoms)
-    (commit-datoms! store schema db-before datoms tx (fn [_ _] []) false)
+    (commit-datoms! store schema db-before datoms tx (fn [_ _] []) false counter)
     ; A HIGH-WATER MARK like `transact-in-writer`'s, and NOT a `reset!`: two
     ; writers racing can apply theirs in either order for the same result,
     ; while a rewind filters committed datoms out of every later read

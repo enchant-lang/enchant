@@ -148,6 +148,18 @@
      bare file, say) must say so loudly rather than silently degrading —
      a torn index is a corrupt database, not a slow one."))
 
+(defprotocol CounterBatch
+  "Optional direct store capability. Compare a counter, advance it and
+   sync the entire batch atomically. Never bypass a wrapper to get here."
+  (-commit-with-counter [store ops key expected next-value]))
+
+(defn counter-batch? [store] (satisfies? CounterBatch store))
+
+(defn commit-with-counter! [store ops [key expected next-value]]
+  (native-mutation-admit! store)
+  (require-write-admission! store)
+  (-commit-with-counter store ops key expected next-value))
+
 (defn checked-op
  "Validate one ordered batch operation without publishing anything. Reject
   unknown kinds and missing/extra fields; never interpret unknown input as a
