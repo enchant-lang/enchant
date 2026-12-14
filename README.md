@@ -33,7 +33,9 @@ nix-env -if default.nix -A enchant
 
 ## Start here
 
-Build the CLI once from this checkout. Run these commands from the repository root.
+Run these commands from the repository root for an explicit local build.
+The launcher can also reuse an installed `ec` or bootstrap one with Cargo or Nix.
+Set `ENCHANT_NATIVE_BIN` to pin a particular executable.
 
 ```sh
 cargo build --release --locked --manifest-path runtime/Cargo.toml --bin enchant-native
@@ -44,6 +46,21 @@ cargo build --release --locked --manifest-path runtime/Cargo.toml --bin enchant-
 
 Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
 The project manifest is `env.ec`. The standard library lives in `packages/ec`. Read the [package guide](docs/architecture/packages.ec.org) for namespace lookup, dependencies and migration.
+
+## Install locally
+
+Run `./bin/ec install --self` in the checkout. By default, the executable goes
+in `~/.local/bin`, the runtime in `~/.local/share/enchant-native`, and the
+manual in `~/.local/share/man/man1`. Override those roots with `XDG_BIN_HOME`
+and `XDG_DATA_HOME`, or use `--prefix DIR` for a self-contained installation.
+
+In the checkout REPL, inspect the destination directories before installing.
+
+```clojure
+(require '[dev.install :as install])
+(install/plan {:prefix "/tmp/enchant-demo"})
+(install/install! {:ec "./bin/ec" :target :self :prefix "/tmp/enchant-demo"})
+```
 
 ## Executable scripts
 

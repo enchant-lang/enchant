@@ -11,23 +11,13 @@ dest=$(cd "$dest" && pwd)
 install -Dm755 "$binary" "$dest/bin/enchant-native"
 ln -s enchant-native "$dest/bin/ec"
 share="$dest/share/enchant-native"
-mkdir -p "$share/runtime"
 profile=${3:-standard}
-selected=$(ENCHANT_CORE="$PWD/runtime/bootstrap/core.ec" "$binary" run scripts/distribution.ec -- "$profile" --sources)
-while read -r name path; do
-  [[ "$name" =~ ^[a-z][a-z0-9-]*$ ]]
-  package="packages/$name"
-  manifest="$package/env.ec"
-  mkdir -p "$share/$package"
-  cp "$manifest" "$share/$package/"
-  (cd "$package" && cp -R --parents "$path" "$share/$package/")
+selected=$(ENCHANT_CORE="$PWD/runtime/bootstrap/core.ec" "$binary" run scripts/distribution.ec -- "$profile" --layout)
+while IFS= read -r path; do
+  [[ "$path" =~ ^(packages|apps|runtime)/[a-zA-Z0-9_./-]+$ && "$path" != *..* ]]
+  mkdir -p "$share/$(dirname "$path")"
+  cp -R "$path" "$share/$path"
 done <<< "$selected"
-cp -R runtime/bootstrap "$share/runtime/"
-if [[ "$profile" != minimal ]]; then
-  mkdir -p "$share/apps/editor"
-  cp -R apps/editor/{src,assets,examples,env.ec} "$share/apps/editor/"
-  cp -R packages/ui/assets "$share/packages/ui/"
-fi
 install -Dm644 docs/man/man1/ec.1 "$dest/share/man/man1/ec.1"
 install -Dm644 LICENSE "$dest/share/doc/enchant/LICENSE"
 if find "$dest" -name '*.beam' -o -name '*.so' | grep -q .; then
