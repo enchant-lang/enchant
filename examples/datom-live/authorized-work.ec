@@ -3,7 +3,7 @@
             [ec.io.api.operation :as op] [ec.io.api.relationship :as rel]
             [connector.connected :as cc] [bl.json :as json]
             [datom.store :as store] [datom.store-durable :as disk]
-            [datom.replica.attributes :as a] [datom.replica.apply :as log]
+            [datom.replica.attributes :as a] [datom.replica.audit :as audit] [datom.replica.apply :as log]
             [datom.replica.ballot :as ballot] [datom.dbsp.grouped :as g]
             [datom.dbsp.subscription :as sub] [datom.dbsp.publication :as pub]))
 
@@ -44,34 +44,56 @@
         names ["a" "b" "c"] group (ballot/window-group "work" names 2)
         voters (mapv #(open % ballot/schema) names)
         dir (ballot/directory group (mapv ballot/local voters names))
-        src (open "src" a/schema) view (open "view" g/schema) out (open "out" sub/schema)]
+        src (open "src" a/schema) view (open "view" g/schema)
+        shadow (open "shadow" a/schema) index (open "index" g/schema)
+        out (open "out" sub/schema)]
     (try
       (doseq [i (range 3)] (ballot/enroll! (nth voters i) group (nth names i)))
-      (let [token (log/handoff! out "counts" 0 nil "worker")
+      (let [token (log/handoff! out "counts" 0 nil "east")
             label (fn [path] (name (last path)))
-            prior (atom nil) previous (atom nil) revoke (atom false)
-            project (fn [paths]
+            previous (atom nil)
+            channel
+            (fn [facts grouped owner]
+              (let [prior (atom nil)
+                    ;; Sample the durable worker fence at each authority check.
+                    grant (fn [] (sub/mirror-cursor! out owner feed) @policy)
+                    project
+                    (fn [paths]
                       (when (not= paths @previous)
-                        (let [edits (vec (distinct
-                                      (mapcat (fn [[job path]]
-                                                [[job :owner :put (first path)]
-                                                 [(first path) :status :put (label path)]]) paths)))]
-                          (a/accept! src plan (a/prepare (d/db src) plan (str "tick" (count @calls)) edits))
-                          (g/advance! src view query 8 16384 nil)
-                          (pub/publish! dir feed out token src view [] nil)
+                        (let [edits (into [] (comp (mapcat (fn [[job path]]
+                                                             [[job :owner :put (first path)]
+                                                              [(first path) :status :put (label path)]]))
+                                                   (distinct)) paths)]
+                          (a/accept! facts plan (a/prepare (d/db facts) plan (str "tick" (count @calls)) edits))
+                          (g/advance! facts grouped query 8 16384 nil)
+                          (pub/publish! dir feed out owner facts grouped [] nil)
                           (reset! previous paths)))
-                      (reset! prior (pub/materialize! dir feed out token @prior 2 :auto))
-                      (when @revoke (decide! ledger host calendar :revoke))
-                      @prior)
-            send! (public/count-channel ledger host q (fn [] @policy) label project
-                                        {"free" 1 "busy" 2} 60000)
-            initial (send! 4 {} nil)
+                      (reset! prior (pub/materialize! dir feed out owner @prior 2 :auto)))]
+                (public/queued-counts ledger host q grant label project {"free" 1 "busy" 2} 60000)))
+            east (channel src view token)
+            queued ((:stage! east) 4 {})
+            db (a/snapshot! src plan)
+            cut (a/head db plan)
+            _ (assert (:done? (audit/rebuild-page! db plan cut shadow 4)))
+            ready (fn [] (sub/ready! out token feed shadow index [] nil))
+            _ (assert (= :behind (try (ready) (catch e (:kind (ex-data e))))))
+            _ (g/advance! shadow index query 8 16384 nil)
+            owner (log/handoff! out "counts" (ready) token "west")
+            stale ((:deliver! east) queued nil)
+            _ (assert (= ["clear" []] [(:kind stale) (:edits stale)]))
+            _ (println "East withheld its queued counts after West took over.")
+            ;; A fresh authenticated stream begins with a complete snapshot.
+            west (channel shadow index owner)
+            stage (fn [] ((:stage! west) 4 {}))
+            send! (:deliver! west)
+            initial (send! (stage) nil)
             _ (swap! answers assoc [:calendar "/am"] :busy)
             _ (access/invalidate-read! ledger host calendar)
-            changed (send! 4 {} 1)
-            resumed (send! 4 {} nil)
-            _ (reset! revoke true)
-            withdrawn (send! 4 {} 3)]
+            changed (send! (stage) 1)
+            resumed (send! (stage) nil)
+            pending (stage)
+            _ (decide! ledger host calendar :revoke)
+            withdrawn (send! pending 3)]
         (assert (= [[2 0] [1 2]] (:edits initial)))
         (assert (= [[2 2] [1 -2]] (:edits changed)))
         (assert (= [[2 2] [1 0]] (:edits resumed)))
@@ -81,8 +103,8 @@
         (println "Dashboard frames" (mapv :edits [initial changed resumed withdrawn]))
         [initial changed resumed withdrawn])
       (finally
-        (doseq [c (into voters [src view out])] (d/close! c))
-        (doseq [n (into names ["src" "view" "out"]) ext ["" ".blobs"]]
+        (doseq [c (into voters [src view shadow index out])] (d/close! c))
+        (doseq [n (into names ["src" "view" "shadow" "index" "out"]) ext ["" ".blobs"]]
           (ec.io.fs/rm-rf (str root n ext)))))))
 
 (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)})

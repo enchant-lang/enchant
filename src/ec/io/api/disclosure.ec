@@ -17,46 +17,88 @@
             (reset! retired true))
           current)))))
 
-(defn- release [ledger host q tick authority expected project cap]
+(defn- stage [ledger host q prior budget limits authority expected project cap]
+  (let [tick (try (when (= expected (authority))
+                    (rel/run-graph! ledger host q prior budget limits))
+                  (catch _ nil))]
+    (try
+      (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))
+                     (= expected (authority))))
+      (let [rows (project (:rows tick))
+            at (cc/now)]
+        (require! (and (= expected (authority)) (<= (:at tick) at) (< at (:valid-until tick))))
+        {:tick tick :rows rows :at at :until (min (+ at cap) (:valid-until tick))})
+      (catch _ {:tick tick}))))
+
+(defn- release [ledger host q authority expected {:keys [tick rows at until]}]
   (try
-    (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))
-                   (= expected (authority))))
-    ;; Run the host projection before rechecking its entire dependency graph.
-    (let [visible (project (:rows tick))
-          limits (zipmap (map :provider (vals (:catalog host))) (repeat (count (:catalog host)) 0))
+    (require! (and until (= expected (authority)) (< (cc/now) until)))
+    ;; Recheck every dependency without dispatching a provider call.
+    ;; Waiting for transport never extends the original display deadline.
+    (let [limits (zipmap (map :provider (vals (:catalog host))) (repeat (count (:catalog host)) 0))
           fresh (rel/run-graph! ledger host q tick (:reads tick) limits)
           policy (authority)
+          basis (d/basis-t (d/db ledger))
           now (cc/now)]
       (require! (and (= policy expected) (= (:proof tick) (:proof fresh))
                      (= (:rows tick) (:rows fresh)) (= q (:graph fresh))
-                     (= (:basis fresh) (d/basis-t (d/db ledger)))
-                     (<= (:at tick) (:at fresh) now) (< now (:valid-until fresh))))
-      {:rows visible :until (min (+ now cap) (:valid-until fresh))})
+                     (= (:basis fresh) basis)
+                     (<= (:at tick) (:at fresh) now) (<= at now) (< now until) (< now (:valid-until fresh))))
+      {:rows rows :until (min until (:valid-until fresh))})
     (catch _ {:rows #{} :until 0})))
+
+(defn- channel [ledger host query resolve project cap emit]
+  (let [expected (resolve)
+        authority (pin-authority resolve expected)
+        q (rel/graph host (:roots query) (:stages query))
+        pending (atom nil)
+        prior (atom nil)
+        lock (ec.runtime.process/lock)]
+    (require! (and (string? expected) (seq expected) (= q query)
+                   (int? cap) (<= 1 cap 60000)))
+    {:stage!
+     (fn [budget limits]
+       (ec.runtime.process/with-lock lock
+         (fn []
+           (reset! pending nil)
+           (let [ticket (ec.runtime.process/make-ref)
+                 result (stage ledger host q @prior budget limits authority expected project cap)]
+             (reset! prior (:tick result))
+             (reset! pending [ticket result])
+             ticket))))
+     :deliver!
+     (fn [ticket applied]
+       (ec.runtime.process/with-lock lock
+         (fn []
+           (when (and @pending (= ticket (first @pending)))
+             (let [result (second @pending)]
+               (reset! pending nil)
+               (emit (release ledger host q authority expected result) applied))))))}))
+
+(defn queued-selection
+  "Keep one private result at the host. Call :stage! with budget and limits.
+   Call :deliver! with its local ticket immediately before sending. A reused
+   or superseded ticket returns nil. A failed recheck withdraws the selection.
+   Use a fresh authenticated stream for each worker or grant lifetime."
+  [ledger host query authority select? cap]
+  (let [state (atom {:rows #{} :position 0})
+        project (fn [rows] (set (filter #(select? (get rows %)) (:roots query))))
+        emit (fn [result _]
+               (let [s @state before (:rows s) after (:rows result)
+                     pos (inc (:position s))]
+                 (reset! state {:rows after :position pos})
+                 (assoc result :position pos
+                        :added (set (remove before after)) :removed (set (remove after before)))))
+        box (channel ledger host query authority project cap emit)]
+    (assoc box :deliver! (fn [ticket] ((:deliver! box) ticket nil)))))
 
 (defn subscribe
   "authority must read the current principal, policy revision and complete
    coverage from a trusted resolver. Return nil on gaps or uncertainty.
    Use a new channel after a policy revision. Invoke from one owner process."
   [ledger host query authority select? cap]
-  (let [expected (authority)
-        authority (pin-authority authority expected)
-        q (rel/graph host (:roots query) (:stages query))
-        state (atom {:rows #{} :position 0})]
-    (require! (and (string? expected) (seq expected) (= q query)
-                   (int? cap) (<= 1 cap 60000)))
-    (fn [budget limits]
-      (let [s @state
-            tick (try (when (= expected (authority))
-                        (rel/run-graph! ledger host q (:tick s) budget limits))
-                      (catch _ nil))
-            result (release ledger host q tick authority expected
-                            (fn [rows] (set (filter #(select? (get rows %)) (:roots q)))) cap)
-            before (:rows s) after (:rows result)
-            pos (inc (:position s))]
-        (reset! state {:tick tick :rows after :position pos})
-        (assoc result :position pos
-               :added (set (remove before after)) :removed (set (remove after before)))))))
+  (let [box (queued-selection ledger host query authority select? cap)]
+    (fn [budget limits] ((:deliver! box) ((:stage! box) budget limits)))))
 
 (defn display
   "Each response is a full replacement on a dedicated ordered channel.
@@ -84,18 +126,12 @@
        :edits (mapv (fn [root] [(get aliases root) (when (and live? (contains? rows root)) "ready")])
                     (sort (keys aliases)))})))
 
-(defn count-channel
-  "Host-owned channel for a reviewed aggregate. Classify each graph path
-   into one approved label. Materialize must return a verified private
-   count state. Send only the independently recomputed totals or deltas.
-   Pass the last applied public position, or nil for a fresh snapshot."
+(defn queued-counts
+  "Stage with budget and limits. Deliver once with the local ticket and
+   last applied position, or nil for a replacement snapshot. Superseded
+   tickets return nil. Keep the handle and tickets inside the trusted host."
   [ledger host query authority classify materialize aliases cap]
-  (let [expected (authority)
-        authority (pin-authority authority expected)
-        q (rel/graph host (:roots query) (:stages query))
-        _ (require! (and (string? expected) (seq expected) (= q query)
-                         (int? cap) (<= 1 cap 60000)))
-        _ (browser-frame {:position 1 :until 0 :rows #{}} aliases)
+  (let [_ (browser-frame {:position 1 :until 0 :rows #{}} aliases)
         labels (vec (sort (keys aliases)))
         state (atom {:position 0 :until 0})
         project (fn [paths]
@@ -103,25 +139,30 @@
                                         (let [k (classify (get paths root))]
                                           (require! (contains? aliases k))
                                           (update m k inc)))
-                                 (zipmap labels (repeat (count labels) 0)) (:roots q))
+                                 (zipmap labels (repeat (count labels) 0)) (:roots query))
                         chosen (materialize paths)]
                     (require! (= counts (:counts chosen)))
-                    counts))]
-    (fn [budget limits applied]
-      (let [s @state
-            pos (inc (:position s))
-            tick (try (when (= expected (authority))
-                        (rel/run-graph! ledger host q (:tick s) budget limits))
-                      (catch _ nil))
-            {:keys [rows until]} (release ledger host q tick authority expected project cap)
-            now (cc/now)
-            valid (and (map? rows) (< now until))
-            delta (and valid (= applied (:position s)) (< now (:until s)))
-            edits (if valid
-                    (mapv (fn [k] [(get aliases k)
-                                   (- (get rows k) (if delta (get (:rows s) k) 0))]) labels)
-                    [])]
-        (reset! state {:tick tick :position pos :rows rows :until (if valid until 0)})
-        {:op "counts" :position pos :until (if valid until 0)
-         :kind (cond (not valid) "clear" delta "delta" :else "snapshot")
-         :edits edits}))))
+                    counts))
+        emit (fn [{:keys [rows until]} applied]
+               (let [s @state pos (inc (:position s))
+                     now (cc/now)
+                     valid (and (map? rows) (< now until))
+                     delta (and valid (= applied (:position s)) (< now (:until s)))
+                     edits (if valid
+                             (mapv (fn [k] [(get aliases k)
+                                            (- (get rows k) (if delta (get (:rows s) k) 0))]) labels)
+                             [])]
+                 (reset! state {:position pos :rows rows :until (if valid until 0)})
+                 {:op "counts" :position pos :until (if valid until 0)
+                  :kind (cond (not valid) "clear" delta "delta" :else "snapshot")
+                  :edits edits}))]
+    (channel ledger host query authority project cap emit)))
+
+(defn count-channel
+  "Host-owned channel for a reviewed aggregate. Classify each graph path
+   into one approved label. Materialize must return a verified private
+   count state. Send only the independently recomputed totals or deltas.
+   Pass the last applied public position, or nil for a fresh snapshot."
+  [ledger host query authority classify materialize aliases cap]
+  (let [box (queued-counts ledger host query authority classify materialize aliases cap)]
+    (fn [budget limits applied] ((:deliver! box) ((:stage! box) budget limits) applied))))

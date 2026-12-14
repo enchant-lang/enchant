@@ -77,11 +77,11 @@
              (if revision (and (nil? retry) (= count-before @graphs))
                (some? retry)))))))
 
-(let [cases (vec (for [channel [:roots :counts] phase [1 2 3] revision [nil "two"]]
+(let [cases (vec (for [channel [:roots :counts] phase [1 2 3 4 5] revision [nil "two"]]
                    [channel phase revision]))
       proof (model/forall (model/gen-elements cases) check-revision {})]
   (assert (= :proven-bounded (:modality proof)))
-  (assert (= 12 (:tried proof))))
+  (assert (= 20 (:tried proof))))
 
 ;; Delayed serialization must withhold the rows even from the transport.
 (with-redefs [cc/now (fn [] 20)]
@@ -89,3 +89,60 @@
     (assert (= [[7 "ready"]] (:edits (frame 21))))
     (assert (= {:op "selection" :kind "snapshot" :position 3 :until 0 :edits [[7 nil]]}
                (frame 20) (frame 19)))))
+
+;; The transport receives only the latest, freshly authorized result.
+;; A late callback cannot spend provider budget or advance the sequence.
+(defn delayed [[kind fault] secret]
+  (let [scope (atom "grant") clock (atom 12) basis (atom 2) drift (atom false)
+        runs (atom []) computations (atom 0)
+        tick {:proof {:private secret} :rows {"visible" [secret "free"]}
+              :reads 1 :graph query :basis 2 :at 10 :valid-until 30}
+        host {:catalog {"calendar" {:provider "calendar"}}}]
+    (with-redefs [rel/graph (fn [& _] query)
+                  rel/run-graph! (fn [_ _ _ _ _ limits]
+                                   (swap! runs conj limits)
+                                   (if @drift (assoc tick :proof {:private "new"}) tick))
+                  d/db identity d/basis-t (fn [_] @basis) cc/now (fn [] @clock)]
+      (let [grant (fn [] (if (= :error @scope) (throw (ex-info secret {})) @scope))
+            counts? (= :counts kind)
+            queue (if counts?
+                    (public/queued-counts {} host query grant last
+                      (fn [_] (swap! computations inc) {:counts {"free" 1}}) {"free" 7} 5)
+                    (public/queued-selection {} host query grant
+                      (fn [_] (swap! computations inc) true) 5))
+            stage (fn [] ((:stage! queue) 1 {}))
+            deliver (fn [t n] (if counts? ((:deliver! queue) t n) ((:deliver! queue) t)))
+            initial (deliver (stage) nil)
+            obsolete (stage) pending (stage)
+            _ (assert (nil? (deliver obsolete 1)))
+            _ (assert (= [{} {"calendar" 0} {} {}] @runs))
+            _ (reset! clock 15)
+            _ (case fault
+                :grant (reset! scope "another")
+                :missing (reset! scope nil)
+                :error (reset! scope :error)
+                :expiry (reset! clock 17)
+                :rollback (reset! clock 11)
+                :basis (reset! basis 3)
+                :proof (reset! drift true)
+                :ok nil)
+            result (deliver pending 1)]
+        (assert (= 3 @computations))
+        (assert (= 2 (:position result)))
+        (assert (nil? (deliver pending 2)))
+        (when (> (count @runs) 4) (assert (= {"calendar" 0} (last @runs))))
+        (if (= :ok fault)
+          (do (assert (= 17 (:until result)))
+              (assert (if counts? (= [[7 0]] (:edits result)) (= #{"visible"} (:rows result)))))
+          (do (assert (zero? (:until result)))
+              (assert (if counts? (= ["clear" []] [(:kind result) (:edits result)])
+                          (= [#{} #{"visible"}] [(:rows result) (:removed result)])))))
+        [initial result]))))
+
+(let [cases (vec (for [kind [:counts :selection]
+                       fault [:ok :grant :missing :error :expiry :rollback :basis :proof]]
+                   [kind fault]))
+      proof (model/check-non-interference
+              {:public-gen (model/gen-elements cases) :secret-gen (model/gen-elements ["A" "B"])
+               :system-fn delayed :observe-fn identity} {})]
+  (assert (= :proven-bounded (:modality proof))))

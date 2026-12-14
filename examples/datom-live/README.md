@@ -103,7 +103,7 @@ ec run examples/datom-live/evidence.ec
 | [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |
 | [Session history](session-history.ec) | Confirm seven increments, reopen both stores, confirm the eighth, and retry the first. Compare the serialized session record before and after. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |
-| [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. Set `DATOM_COUNTS=1` to release only approved aggregate slots, then `DATOM_BROWSER_TEST=1` as well for Chromium. |
+| [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. Set `DATOM_COUNTS=1` to hand off a queued aggregate, fence the previous worker and revoke access before delivery. Set `DATOM_BROWSER_TEST=1` as well for Chromium. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |
 
 These examples use opt-in APIs. A successful local write, a replicated
