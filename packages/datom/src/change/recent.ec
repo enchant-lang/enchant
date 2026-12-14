@@ -24,28 +24,35 @@
   (into [] (mapcat (fn [a] (mapv #(vector :delete (derived/record-key (slot a %)))
                                   (range capacity)))) attrs))
 
-(defn- point-keys [s a v basis through]
+(defn- covered-links [s a basis through]
   ;; Follow attribute commits, never infer coverage from adjacent tx numbers.
-  (loop [t through ks []]
-    (if (<= t basis)
-      ks
+  (loop [t through links [] remaining capacity]
+    (cond
+      (<= t basis) links
+      (zero? remaining) nil
+      :else
       (let [link (derived/get-record s (slot a t))]
         (when (and (vector? link) (= 3 (count link)))
           (let [[tx prior ids] link]
             (when (and (= t tx) (int? prior) (< 0 prior t)
-                       (vector? ids) (seq ids) (every? int? ids)
-                       (<= (+ (count ks) (* 2 (count ids))) (* 2 capacity)))
-              (recur prior
-                (into ks (mapcat (fn [e] [(idx/key-for :avet [e a v t true])
-                                          (idx/key-for :avet [e a v t false])])) ids)))))))))
+                       (vector? ids) (<= 1 (count ids) remaining) (every? int? ids))
+              (recur prior (conj links link) (- remaining (count ids))))))))))
+
+(defn- point-keys [a v links]
+  ;; Avoid encoding up to 64 unused keys when an older link has expired.
+  (reduce (fn [ks [t _ ids]]
+            (into ks (mapcat (fn [e] [(idx/key-for :avet [e a v t true])
+                                      (idx/key-for :avet [e a v t false])])) ids))
+          [] links))
 
 (defn recover
   "Return [new-count matching-facts requested-keys] or nil for a full scan.
    Requires a retained history and the same source as the original count."
   [s sch a v basis through old]
   (when (tracked? sch a)
-    (when-let [ks (point-keys s a v basis through)]
-      (let [facts (or (when (satisfies? store/PointBatch s) (store/-get-many s ks))
+    (when-let [links (covered-links s a basis through)]
+      (let [ks (point-keys a v links)
+            facts (or (when (satisfies? store/PointBatch s) (store/-get-many s ks))
                       (mapv #(store/-get s %) ks))]
         (when (= (count ks) (count facts))
           (let [[n seen] (transduce (filter some?)
