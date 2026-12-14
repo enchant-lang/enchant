@@ -229,3 +229,30 @@
                 row (conj row))))
           (store/sync! (:store out))
           (if row (:head expected) (pin-at db stream plan 0)))))))
+
+(defn plan
+  "Identify an ordered count projection in a generation directory."
+  [stream groups]
+  {:kind :movable-counts :stream stream :groups groups :id (plan-id stream groups)})
+
+(defn- inspect! [out token {:keys [stream groups id] :as spec} replacement?]
+  (a/check (= spec (plan stream groups)) :invalid-plan)
+  (let [db (log/committed-db! out stream 0)
+        pos (log/position db stream)]
+    (a/check (and (map? token) (= token (:replica/fence (d/entity db [:replica/stream stream]))))
+             :writer-fenced)
+    (check-window! db stream id pos (if replacement? (inc pos) pos))
+    (let [pin (pin-at db stream id pos)]
+      (when replacement?
+        (a/check (= pin (cursor id (restore db stream id groups 1 pos))) :wrong-history))
+      pin)))
+
+(defn current-pin!
+  "Check the local writer fence and read its exact synced prefix."
+  [out token spec]
+  (inspect! out token spec false))
+
+(defn ready!
+  "Check that a replacement can rebuild and has space for another batch."
+  [out token spec]
+  (:position (inspect! out token spec true)))

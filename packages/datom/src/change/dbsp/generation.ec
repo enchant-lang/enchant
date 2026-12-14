@@ -2,6 +2,7 @@
   "Trusted host routing for private count feeds. One durable directory
    owns the switch. Source replicas continue to accept independent edits."
   (:require [datom :as d] [datom.store :as store] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.counts :as counts]
             [datom.replica.ballot :as ballot] [datom.replica.attributes :as a] [datom.replica.apply :as log]))
 
 (def schema log/schema)
@@ -70,36 +71,51 @@
     (a/check (= state (status! directory plan)) :route-changed)
     state))
 
+(defn- current-pin! [out token plan]
+  (if (= :movable-counts (:kind plan))
+    (counts/current-pin! out token plan)
+    (sub/mirror-cursor! out token plan)))
+
+(defn- ready! [out token plan source view floor via]
+  (if (= :movable-counts (:kind plan))
+    (counts/ready! out token plan)
+    (sub/ready! out token plan source view floor via)))
+
 (defn start!
   "Enroll once, before serving the feed. On restart use recover!."
   [directory plan name out token]
   (let [active (endpoint directory name out token)
-        floor (sub/mirror-cursor! out token plan)]
+        floor (current-pin! out token plan)]
     (decide! directory plan nil {:active active :floor floor})))
 
 (defn- covers! [out plan cursor]
-  (let [page (sub/page! out plan (:position cursor) 1)]
-    (a/check (= (:prefix cursor) (:parent page)) :diverged)))
+  (if (= :movable-counts (:kind plan))
+    (counts/page! out (:stream plan) (:groups plan) cursor 1)
+    (let [page (sub/page! out plan (:position cursor) 1)]
+      (a/check (= (:prefix cursor) (:parent page)) :diverged))))
 
 (defn prepare!
   "Persist a proposal only after the candidate matches the active tip
    and its worker covers the cut. The host must authorize both stores."
-  [directory plan expected stores name token source view floor via]
-  (a/check (and expected (nil? (:pending expected))
-                (= expected (status! directory plan))) :route-changed)
-  (let [active (:active expected)
-        old (resolve! stores active)
-        fresh (get stores name)
-        _ (a/check fresh :wrong-store)
-        next (endpoint directory name fresh token)
-        _ (a/check (< (:epoch (:token active)) 9223372036854775807) :epoch-exhausted)
-        _ (a/check (not= (:key active) (:key next)) :duplicate-store)
-        _ (covers! old plan (:floor expected))
-        cut (sub/mirror-cursor! old (:token active) plan)]
-    (a/check (= cut (sub/mirror-cursor! fresh token plan)) :diverged)
-    (a/check (= (:position cut) (sub/ready! fresh token plan source view floor via)) :position-changed)
-    (decide! directory plan expected
-      {:active active :floor (:floor expected) :pending {:next next :cut cut}})))
+  ([directory plan expected stores name token]
+   (a/check (= :movable-counts (:kind plan)) :invalid-plan)
+   (prepare! directory plan expected stores name token nil nil nil nil))
+  ([directory plan expected stores name token source view floor via]
+   (a/check (and expected (nil? (:pending expected))
+                 (= expected (status! directory plan))) :route-changed)
+   (let [active (:active expected)
+         old (resolve! stores active)
+         fresh (get stores name)
+         _ (a/check fresh :wrong-store)
+         next (endpoint directory name fresh token)
+         _ (a/check (< (:epoch (:token active)) 9223372036854775807) :epoch-exhausted)
+         _ (a/check (not= (:key active) (:key next)) :duplicate-store)
+         _ (covers! old plan (:floor expected))
+         cut (current-pin! old (:token active) plan)]
+     (a/check (= cut (current-pin! fresh token plan)) :diverged)
+     (a/check (= (:position cut) (ready! fresh token plan source view floor via)) :position-changed)
+     (decide! directory plan expected
+       {:active active :floor (:floor expected) :pending {:next next :cut cut}}))))
 
 (defn- pinned! [directory plan decision]
   (a/check (and decision (= decision (status! directory plan))) :route-changed))
@@ -115,7 +131,7 @@
     (a/check (= (location out) (:key active)) :wrong-store)
     (a/check (< (:epoch (:token active)) 9223372036854775807) :epoch-exhausted)
     (covers! out plan (:floor decision))
-    (let [cut (sub/mirror-cursor! out (:token active) plan)]
+    (let [cut (current-pin! out (:token active) plan)]
       (decide! directory plan decision
         {:active active :floor (:floor decision)
          :pending {:destination destination :cut cut}}))))
@@ -137,23 +153,26 @@
   "Destination host. Verify the exact history and worker, then swap the
    import fence for a reservation. Retain the original token for retries.
    A reservation is never permission to publish."
-  [directory plan offer name out importer source view floor via]
-  (let [{:keys [destination cut]} (offered! directory plan offer)
-        _ (a/check (= destination name) :wrong-store)
-        candidate (endpoint directory name out importer)
-        _ (a/check (not= (:key candidate) (get-in offer [:active :key])) :duplicate-store)
-        n (:position cut)
-        owner (a/digest ["reservation.v1" (:id plan) (:group offer) (:revision offer) name (:key candidate)])
-        reserve (fn [] (log/handoff! out (:stream plan) n importer owner))
-        ;; After a lost reply only the exact same handoff can replay.
-        token (try (sub/mirror-cursor! out importer plan) importer
-                   (catch e (if (= :writer-fenced (:kind (ex-data e))) (reserve) (throw e))))]
-    (a/check (= cut (sub/mirror-cursor! out token plan)) :diverged)
-    (a/check (= n (sub/ready! out token plan source view floor via)) :position-changed)
-    (let [reserved (assoc candidate :token (reserve))]
-      (decide! directory plan offer
-        {:active (:active offer) :floor (:floor offer)
-         :pending (assoc (:pending offer) :reserved reserved)}))))
+  ([directory plan offer name out importer]
+   (a/check (= :movable-counts (:kind plan)) :invalid-plan)
+   (reserve! directory plan offer name out importer nil nil nil nil))
+  ([directory plan offer name out importer source view floor via]
+   (let [{:keys [destination cut]} (offered! directory plan offer)
+         _ (a/check (= destination name) :wrong-store)
+         candidate (endpoint directory name out importer)
+         _ (a/check (not= (:key candidate) (get-in offer [:active :key])) :duplicate-store)
+         n (:position cut)
+         owner (a/digest ["reservation.v1" (:id plan) (:group offer) (:revision offer) name (:key candidate)])
+         reserve (fn [] (log/handoff! out (:stream plan) n importer owner))
+         ;; After a lost reply only the exact same handoff can replay.
+         token (try (current-pin! out importer plan) importer
+                    (catch e (if (= :writer-fenced (:kind (ex-data e))) (reserve) (throw e))))]
+     (a/check (= cut (current-pin! out token plan)) :diverged)
+     (a/check (= n (ready! out token plan source view floor via)) :position-changed)
+     (let [reserved (assoc candidate :token (reserve))]
+       (decide! directory plan offer
+         {:active (:active offer) :floor (:floor offer)
+          :pending (assoc (:pending offer) :reserved reserved)})))))
 
 (defn reserved-changes!
   "Private reads on the destination while retirement is pending. The
@@ -162,9 +181,10 @@
   [directory plan decision out after limit]
   (pinned! directory plan decision)
   (let [{:keys [reserved cut]} (:pending decision)]
+    (a/check (not= :movable-counts (:kind plan)) :invalid-plan)
     (a/check reserved :unconfirmed)
     (a/check (= (:key reserved) (location out)) :wrong-store)
-    (a/check (= cut (sub/mirror-cursor! out (:token reserved) plan)) :diverged)
+    (a/check (= cut (current-pin! out (:token reserved) plan)) :diverged)
     (let [rows (sub/confirmed-changes! out plan after cut limit)]
       (pinned! directory plan decision)
       rows)))
@@ -219,7 +239,7 @@
          state (if (:pending initial) (rotate! directory plan stores initial) initial)
          active (:active state) out (resolve! stores active)]
      (covers! out plan (:floor state))
-     (sub/mirror-cursor! out (:token active) plan)
+     (current-pin! out (:token active) plan)
      (a/check (= state (status! directory plan)) :route-changed)
      state)))
 
@@ -233,7 +253,7 @@
         required (or (get-in expected [:pending :cut]) (:floor expected))]
     (covers! out plan required)
     (when-not (:pending expected)
-      (sub/mirror-cursor! out (get-in expected [:active :token]) plan))
+      (current-pin! out (get-in expected [:active :token]) plan))
     (let [answer (project out)]
       (a/check (= expected (status! directory plan)) :route-changed)
       answer)))

@@ -40,6 +40,20 @@ Publishing a later prefix requires approving a new route. Stop serving the old r
 
 Run =ec run examples/datom-live/recover-counts.ec= for the private Unix socket example. The three-guest =nix build -j0 -L .#datom-peers= test runs the transfer over pinned TLS and reboots both endpoints.
 
+** Replace a count window
+:PROPERTIES:
+:CUSTOM_ID: replace-a-count-window
+:END:
+When a pull returns =:resnapshot-required= the old cursor predates the retained base. A consumer that needs each historical event must obtain the missing log elsewhere. A state consumer can use the following replacement procedure.
+
+1. Choose a confirmed position at or before the approved head. The source host calls =(counts/checkpoint! source-db groups confirmed)= on its private store. The image contains both input bags, totals and the final input batch so a lost acknowledgement can be retried. Only authorize a peer entitled to this private state.
+2. Authenticate =(:expected image)= over a trusted control channel. This descriptor includes the stream, ordered group plan, history receipt, byte count and payload digest. The history receipt alone does not authenticate a materialized state. Keep this exact image available until the transfer ends.
+3. Use another pair of default projection relays with a separate socket and =--stream= set to =(transfer/count-checkpoint-stream expected)=. Serve one piece per call to =(transfer/serve-count-checkpoint! image listener)=. Each piece carries at most 512 KiB of the ASCII payload before the outer framing. Both hosts need memory for a whole checkpoint. Protect this route separately from page replication.
+4. Open a fresh store with =counts/schema= and enroll a local writer token. Call =(transfer/pull-count-checkpoint! fresh token groups expected socket-path limit)=. The receiver checks the entire digest before decoding the checkpoint. The base receipt, cursor and limit commit together. After interruption retry the same image. The limit counts subsequent batches, so leave room for the tail and new writes.
+5. Resume at the returned pin. Pull the missing batches over the approved page route. For a publisher replacement, use =generation/prepare!= and =generation/recover!= with a shared directory, or =offer!=, =reserve!= and =retire!= for separate hosts. The directory must select the replacement before it can publish. If another write wins on the old store, keep that store active and prepare again with its new tip.
+
+The limit bounds receipts in each count store. It does not bound live join support, the generation directory, external archives or total disk space. The [[../../examples/datom-live/count-window.ec][rotation example]] removes only its disposable retired stores, after all local readers finish.
+
 ** Read a public count snapshot
 :PROPERTIES:
 :CUSTOM_ID: read-a-public-count-snapshot

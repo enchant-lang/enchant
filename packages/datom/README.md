@@ -33,6 +33,19 @@ writer token conveys no cross-host publishing rights. Run the
 [lost acknowledgement example](../../examples/datom-live/recover-counts.ec)
 with `ec run examples/datom-live/recover-counts.ec`.
 
+To bound count history per store, open a fresh directory with `counts/schema`
+and enroll its local token. Call `counts/seed!` with nil expected descriptor
+and payload to start at zero, or use an independently approved checkpoint.
+The limit counts batches after the base. Start preparing the replacement
+before the active window fills. A full window refuses the entire next page.
+Existing stores using only `log/schema` retain their original behavior.
+
+Run [count-window.ec](../../examples/datom-live/count-window.ec) with
+`ec run examples/datom-live/count-window.ec` to follow three switches.
+`counts/plan` works with the existing `datom.change.dbsp.generation`
+directory. Drain old readers and retain any required recovery copies
+before reclaiming the retired directory. See [checkpoint transfer](../../docs/connectors/projection-relay.ec.org#replace-a-count-window).
+
 For automatic catch-up run [supervised repair](../../examples/datom-live/supervised.ec)
 with `ec run examples/datom-live/supervised.ec`. A lost worker starts again
 from the committed cursor while the other office keeps serving. See
