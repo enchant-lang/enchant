@@ -1,6 +1,6 @@
 (ns datom.shared-desk-test
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
-            [datom.replica.attributes :as a] [datom.replica.apply :as log]
+            [datom.replica.attributes :as a] [datom.replica.apply :as log] [datom.replica.repair :as repair]
             [datom.replica.ballot :as b] [datom.change.dbsp.grouped :as g]
             [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.publication :as pub]
             [datom.change.dbsp.totals :as totals] [dev.verify.model :as model]))
@@ -70,6 +70,36 @@
 (try
   (let [proof (model/forall (model/gen-tuple [(model/gen-bool) (model/gen-elements [1 2 8])]) schedule {})]
     (assert (= [:proven-bounded 6] [(:modality proof) (:tried proof)])))
+  ;; A concurrent write while awaiting coverage cannot enter this vote.
+  ;; Replaying the first reply cannot authorize the next vote either.
+  (let [names ["a1" "a2" "a3"] group (b/window-group "confirmed" names 4)
+        voters (mapv #(open % b/schema) names)
+        dir (b/directory group (mapv b/local voters names))
+        out (open "covered" sub/schema) token (log/handoff! out "counts" 0 nil "host")
+        east (open "east" repair/schema) west (open "west" repair/schema)
+        view (open "view" g/schema) origin ["east" 1] receiver ["west" 1]
+        serve (repair/serve east p "east" 1)
+        copy #(repair/round! west p (fn [_ _] serve) "east" 1 1 32768)
+        confirm (repair/serve-coverage west p origin receiver)
+        publish (fn [fetch] (pub/publish-covered! dir feed out token east view [] nil origin receiver fetch))
+        stale (atom nil)]
+    (try
+      (doseq [i (range 3)] (b/enroll! (nth voters i) group (nth names i)))
+      (edit! east "one" [["job" :job :put "a"] ["slot" :slot :put "a"]])
+      (g/advance! east view q 1 32768 nil)
+      (copy)
+      (publish (fn [request]
+                 (reset! stale (confirm request))
+                 (edit! east "two" [["second" :job :put "a"]])
+                 (g/advance! east view q 1 32768 nil)
+                 @stale))
+      (assert (= [1 0] (get-in (b/latest! dir "counts" nil) [:page :rows 0 2])))
+      (assert (= :unconfirmed (refused #(publish (fn [_] @stale)))))
+      (assert (= 1 (:revision (b/latest! dir "counts" nil))))
+      (copy)
+      (publish confirm)
+      (assert (= [2 0] (get-in (b/latest! dir "counts" nil) [:page :rows 0 2])))
+      (finally (doseq [db (into voters [east west view out])] (d/close! db)))))
   ;; Sixty-four cells per edit. Split equally they support 1024 pairs.
   (let [c (open "full" a/schema) v (open "matches" g/schema)]
     (try
