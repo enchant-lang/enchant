@@ -333,11 +333,14 @@ concurrent edit needs fresh confirmation in a later publication.
 Keep backups durable and authenticated, and change epochs after a
 rollback. This check trusts the answering replica.
 
-With only one data copy left, continue local edits and reads. To
-preserve two copies, wait for another backup before publishing. The
-[[file:../../examples/datom-live/shared-peer.ec][VM exercise]] deliberately uses =publish!= after the crash to show
-what remains available with one data copy and two voters. Losing
-that last data copy would lose edits even if the chosen counts remain.
+With one data copy left, continue local edits and reads. Hold new
+publications until the backup covers their inputs. In the
+[[file:../../examples/datom-live/shared-peer.ec][VM exercise]] the replacement runs =repair/serve-restoring= on the
+[[file:read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][coverage channel]]. West keeps its page server running in a separate
+task. After a partial copy West accepts a local resolution, finishes
+publishing the earlier conflict, then publishes the resolution once
+the spare has it too. If West fails before the resolution reaches
+another durable host, that local edit can still be lost.
 
 This plan keeps two counts per desk. It retains the source edit history
 and the query log needed for replay. Counts must fit signed 64-bit

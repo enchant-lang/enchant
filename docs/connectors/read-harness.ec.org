@@ -617,6 +617,19 @@ For a replicated stream, pass a routing client as the last argument of both =ass
 
 Here =directory= is a trusted function returning a current epoch and the vector =[home peer]= under =:nodes=. Use a higher epoch after any membership, endpoint identity or domain change. Do not silently replace a rolled-back receiver under the old repair epoch.
 
-On the spare, bind =repair/serve-coverage= for =["west" 2]= and =["spare" 1]= to a dedicated =exchange/serve-page!= listener. Pin both ends of the private attributes relay to the digest returned by =repair/coverage-endpoint= for those same arguments. The spare must first pull the edits through ordinary repair. Confirmation does not copy data. Use a fresh authenticated exchange for each request. The answer is specific to the source and receiver epochs, policy, position and prefix.
+On the spare, bind a handler to a dedicated =exchange/serve-page!= listener. Pin both ends of the private attributes relay to the digest returned by =repair/coverage-endpoint= for the policy and the same two member pairs. Use a fresh authenticated exchange for each request. The answer is specific to the source and receiver epochs, policy, position and prefix.
+
+Use =repair/serve-coverage= when the spare already pulls edits in the background. To also catch up during a promotion attempt, use the handler from the disk-loss example.
+
+#+begin_src enchant
+(def pages (exchange/page-client west-page-socket 3000))
+(def handler
+  (repair/serve-restoring spare policy ["west" 2] ["spare" 1]
+                          (fn [_ _] pages) 32 65536))
+#+end_src
+
+West must keep serving the reverse page channel while awaiting confirmation. Use a separate task and an authenticated route pinned to =(repair/endpoint policy "west" 2)=. In a changing directory, resolve the current authorized client on each lookup and return nil after revocation. Keep the same client object while authorized.
+
+Each attempt pulls at most one page, here up to 32 edits and 65536 encoded bytes. A partial page advances the durable cursor and leaves promotion pending. Retry with backoff from the current majority decision. A concurrent pull can win and invalidate the captured cursor. Retry from a fresh snapshot. For a large gap, keep the background repair service running between requests. A coverage request never waits for the source to stop changing.
 
 Assignment and each new protected head require the requested number of domains. A pending copy or membership change prevents promotion or progress. After repair, reread the majority decision before retrying. An unchanged head relies on its previous confirmation, so it can remain readable during a peer outage. A withdrawal still needs the voters and does not wait for copies. The stricter mode cannot silently drop its copy requirement. Monitor replica health separately and replace lost copies promptly. The gate protects the assignment inputs. It does not back up the provider ledger or grant authority.
