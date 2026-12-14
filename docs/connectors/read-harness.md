@@ -393,6 +393,12 @@ even while waiting for a response. Start a new reader and browser stream
 on a grant change or reader restart. This is a snapshot reader for
 current totals. It does not replay every edit.
 
+For a live Chromium check use
+`DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec`.
+The reader sends each public result to the worker and waits for its
+IndexedDB transaction. The fixture replays a delayed East snapshot after
+West serves and checks that withdrawal survives a worker restart.
+
 ## Serve local assignments across a gateway change
 
 When many tasks share a provider path, use one reviewed root per person.
@@ -463,8 +469,8 @@ to check those IDs and switch to full-history coverage. Returning to
 
 For direct subscriptions, start a fresh authenticated browser stream
 with a full snapshot after the move. Discard frames on the retired
-stream. A `count-reader` keeps its own sequence across the change. For global withdrawal,
-commit `withdraw!` first, recover any uncertain decision with `current!`,
+stream. A `count-reader` keeps its own sequence across the change.
+For global withdrawal, commit `withdraw!` first, recover any uncertain decision with `current!`,
 then retire provider grants and browser streams. A closed directory
 stream cannot reopen. The demo uses synthetic grants, a fixed task
 population and trusted processes.

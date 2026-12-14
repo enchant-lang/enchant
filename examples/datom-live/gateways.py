@@ -1,7 +1,9 @@
 """Rehearse a gateway handoff using disposable, trusted Unix processes."""
-from pathlib import Path
 import os
 import signal
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
 import tempfile
 
 from query_crash import wait_for, worker
@@ -11,12 +13,33 @@ def gateway(root, role):
     return worker(root, role, "gateways.ec")
 
 
+@contextmanager
+def browser(root, reader):
+    if os.getenv("DATOM_BROWSER_TEST") != "1":
+        yield
+        return
+    path = root / "browser.sock"
+    wait_for(path, reader)
+    with subprocess.Popen(["node", "examples/datom-live/counts.cjs", "--live", str(path)]) as child:
+        try:
+            yield
+            if child.wait(timeout=15) != 0:
+                raise RuntimeError("Browser worker failed")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+
+
 def run(root):
     with gateway(root, "witness") as witness:
         wait_for(root / "ready", witness)
         with gateway(root, "east") as east:
             wait_for(root / "active", witness, east)
-            with gateway(root, "west") as west, gateway(root, "reader") as reader:
+            with gateway(root, "west") as west, gateway(root, "reader") as reader, browser(root, reader):
                 # Either stop after confirmed fencing, or kill before promotion.
                 kill_point = "queued" if os.getenv("DATOM_GATEWAY_FAIL") == "1" else "fenced"
                 wait_for(root / kill_point, witness, east, west, reader)

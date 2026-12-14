@@ -4,7 +4,7 @@ const {chromium, until} = require('../../test/browser/chromium.cjs');
 const {readFileSync} = require('node:fs');
 const {createServer} = require('node:http');
 const assert = require('node:assert/strict');
-const [initial, change, snapshot, withdrawal] = JSON.parse(process.argv[2]);
+const live = process.argv[2] === '--live';
 const worker = readFileSync('packages/datom/src/browser/projection-worker.js');
 const server = createServer((req, res) => {
   if (req.url === '/worker.js') {
@@ -31,6 +31,52 @@ async function exercise({send, evaluate}) {
   }
   const read = {op:'read'};
   await start();
+  if (live) {
+    const socket = require('node:net').connect(process.argv[3]);
+    socket.setTimeout(30000, () => socket.destroy(Error('reader timeout')));
+    const input = require('node:readline').createInterface({input:socket});
+    const expected = [[[2,1],[1,1]], [[2,1],[1,2]], [[2,0],[1,3]]];
+    let position = 0, snapshots = 0, cleared = false, first;
+    try {
+      for await (const line of input) {
+        const [frame, done] = JSON.parse(line);
+        assert.equal(frame.position, ++position);
+        const result = await call(frame);
+        if (frame.kind === 'snapshot') {
+          if (!first) first = frame;
+          assert.equal(result.position, position);
+          assert.deepEqual(result.rows, expected[snapshots++]);
+          if (snapshots === 2) {
+            // Delayed East output must leave the new West answer intact.
+            assert.equal((await call(first)).error, 'position-mismatch');
+            assert.deepEqual((await call(read)).rows, result.rows);
+          }
+        } else {
+          assert.equal(frame.kind, 'clear');
+          assert.equal(result.error, 'unavailable');
+          if (snapshots === 1) cleared = true;
+        }
+        if (done) {
+          assert.equal(frame.kind, 'clear');
+          assert.equal(snapshots, 3);
+          if (process.env.DATOM_GATEWAY_FAIL === '1') assert.ok(cleared);
+          await evaluate('replica.terminate()');
+          await start();
+          assert.equal((await call(read)).error, 'unavailable');
+          assert.equal((await call(first)).error, 'position-mismatch');
+          console.log('Chromium followed the handoff and retained withdrawal after worker restart.');
+          socket.end(position + '\n');
+          return;
+        }
+        socket.write(position + '\n');
+      }
+      throw Error('reader ended before withdrawal');
+    } finally {
+      input.close();
+      socket.destroySoon();
+    }
+  }
+  const [initial, change, snapshot, withdrawal] = JSON.parse(process.argv[2]);
   assert.deepEqual((await call(initial)).rows, [[2,0],[1,2]]);
   assert.equal((await call({op:'edit', id:1, value:'private', position:1})).error, 'read-only');
   assert.equal((await call({...change, edits:[[2,2],[1,-3]]})).error, 'invalid-row');

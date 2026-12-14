@@ -1,6 +1,6 @@
 (ns example.gateways
   (:require [examples.datom-live.desk :as desk] [ec.io.api.gateway :as gate]
-            [ec.io.api.disclosure :as public] [ec.runtime.cluster :as wire]
+            [bl.json :as json] [ec.io.api.disclosure :as public] [ec.runtime.cluster :as wire]
             [ec.io.api :as api] [ec.io.api.access :as access] [ec.io.api.relationship :as rel]
             [datom :as d] [datom.store-durable :as disk] [datom.dbsp.grouped :as g]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
@@ -53,8 +53,19 @@
             frame)
           (finally (ec.io.net/close socket)))))))
 
+(defn browser! []
+  (when (= "1" (ec.sys/env "DATOM_BROWSER_TEST"))
+    (let [[ok listener] (ec.io.net/listen-unix (path "browser.sock") :line)]
+      (assert (= :ok ok))
+      (try
+        (let [[status socket] (ec.io.net/accept listener)]
+          (assert (= :ok status))
+          socket)
+        (finally (ec.io.net/close listener))))))
+
 (defn reader! []
-  (let [received (atom []) interrupted (atom false)
+  (let [browser (browser!)
+        received (atom []) interrupted (atom false)
         fetch (fn [name]
                 (let [[status socket] (ec.io.net/connect-unix (path (str name ".sock")) :line)]
                   (if (not= :ok status) :offline
@@ -72,6 +83,13 @@
     (loop [i 0 seen 0 last-at nil]
       (let [frame (poll) n (count @received) at (now)]
         (assert (= (inc i) (:position frame)))
+        ;; Wait for the worker's IndexedDB transaction before polling again.
+        (when browser
+          (assert (= :ok (ec.io.net/send browser (str (json/encode [frame (= n 4)]) "\n"))))
+          (let [[ok raw] (ec.io.net/recv browser 0 15000)]
+            (assert (= :ok ok))
+            (assert (= (str (inc i) "\n") (if (string? raw) raw (ec.str/from-unicode raw))))))
+
         (if (= n seen)
           (assert (= ["clear" []] [(:kind frame) (:edits frame)]))
           (do
@@ -81,6 +99,7 @@
           (do
             (assert (= [["east" "snapshot"] ["west" "snapshot"] ["west" "snapshot"] ["west" "clear"]]
                        @received))
+            (when browser (ec.io.net/close browser))
             (assert (= crash? @interrupted))
             (when @interrupted (println "Recovered from an interrupted East request."))
             (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
