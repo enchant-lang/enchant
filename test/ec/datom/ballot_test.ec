@@ -79,6 +79,14 @@
             fast (b/directory group [(first peers) (second peers) slow])]
         (assert (= first-choice (b/decide! fast "fast" nil first-choice)))
         (assert (zero? @calls))
+        (let [ops (atom [])
+              counted (mapv #(wrapped % (fn [send req]
+                                          (swap! ops conj (:op req))
+                                          (send req))) peers)
+              stable (b/directory group counted)]
+          (assert (= first-choice (b/latest! stable "fast" first-choice)))
+          (assert (= [:head :head] @ops))
+          (assert (= :directory-regressed (attempt #(b/latest! stable "fast" rival)))))
         (assert (= first-choice (b/latest! (b/directory group [slow (first peers) (second peers)]) "fast" nil)))
         (assert (pos? @calls)))
       (finally (doseq [s stores] (d/close! s)))))

@@ -147,11 +147,22 @@
     (when (some? previous)
       (let [i (:revision previous)]
         (a/check (and (positive? i) (<= i high)
-                      (= previous (resolve-slot! directory stream i nil))) :directory-regressed)))
+                      (or (= i high) (= previous (resolve-slot! directory stream i nil))))
+                 :directory-regressed)))
     (when (pos? high)
-      (let [seen (:value (:state (first (filter #(= high (:revision %)) heads))))]
-        (a/check seen :invalid-ballot)
-        (resolve-slot! directory stream high seen)))))
+      ;; A matching pair of accepted heads already witnesses a choice.
+      ;; A lone high head may be tentative, so use normal slot recovery.
+      (let [best (:state (first (filter #(= high (:revision %)) heads)))
+            seen (:value best)
+            _ (a/check seen :invalid-ballot)
+            decided (if (every? #(and (= high (:revision %))
+                                      (= (:accepted best) (get-in % [:state :accepted]))
+                                      (= seen (get-in % [:state :value]))) heads)
+                      seen
+                      (resolve-slot! directory stream high seen))]
+        (when (= high (:revision previous))
+          (a/check (= previous decided) :directory-regressed))
+        decided))))
 
 (defn decide!
   "Propose the single successor of a previously chosen decision."

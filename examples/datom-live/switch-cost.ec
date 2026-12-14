@@ -2,7 +2,7 @@
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
             [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.generation :as route]))
+            [datom.dbsp.generation :as route] [datom.replica.ballot :as ballot]))
 
 ;; Six consecutive local switches with a fixed one-output history.
 ;; Exclude enrollment, catch-up and checks from the three timer intervals.
@@ -37,7 +37,19 @@
     [(- u t) (- v u) (- w v)]))
 
 (let [src (open "source" a/schema) view (open "view" g/schema)
-      directory (open "routes" route/schema)
+      quorum (= "1" (ec.sys/env "DATOM_QUORUM"))
+      members ["v1" "v2" "v3"]
+      group (ballot/group "cost" members)
+      paths (if quorum members ["routes"])
+      disks (mapv #(open % (if quorum ballot/schema route/schema)) paths)
+      by-name (zipmap paths disks)
+      directory (if quorum
+                  (ballot/directory group
+                    (mapv (fn [name]
+                            (let [c (get by-name name)]
+                              (ballot/enroll! c group name)
+                              (ballot/local c name))) members))
+                  (first disks))
       first-out (open "origin" sub/schema)
       writer (log/handoff! first-out "counts" 0 nil "old")
       names (mapv #(str "store-" %) (range 6))
@@ -50,9 +62,10 @@
           timings (mapv #(switch! src view directory stores %) (range 6))
           last-route (route/recover! directory feed {"store-5" (get stores "store-5")} start)]
       (assert (= 13 (:revision last-route)))
+      (println (if quorum "Two of three local voters." "One local directory."))
       (println "Microseconds per switch. Columns are prepare, finish and retry.")
       (doseq [row timings] (println row)))
     (finally
-      (doseq [c (into [src view directory] (vals stores))] (d/close! c))
-      (doseq [name (into names ["source" "view" "routes" "origin"]) ext ["" ".blobs"]]
+      (doseq [c (into (into [src view] disks) (vals stores))] (d/close! c))
+      (doseq [name (into (into names paths) ["source" "view" "origin"]) ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root name ext))))))
