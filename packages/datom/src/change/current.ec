@@ -4,7 +4,7 @@
 ; writer that does not maintain this projection advances the attribute marker.
 (ns datom.change.current
   (:require [datom.db :as db] [datom.change.current-read :as cr] [datom.schema.marks :as marks]
-            [datom.index :as index] [datom.index.derived :as derived]
+            [datom.index :as index] [datom.index.derived :as derived] [datom.change.recent :as recent]
             [datom.store :as store] [datom.codec :as codec] [datom.schema :as schema]))
 
 (defn apply-pending
@@ -73,7 +73,7 @@
 (defn- forward-ops
   "Projection and coverage evidence for the SAME atomic commit as datoms.
    An interrupted/legacy writer invalidates the attribute epoch, not history."
-  [store grouped tx before]
+  [store sch grouped tx before]
    ;; EAGER on purpose: this runs inside every commit over every datom. A lazy
    ;; `mapcat` here creates one lazy cell per pair, and each cell walks what its
    ;; step captured (`pairs`, `datoms`, `store`) for memo resources — measured
@@ -83,8 +83,10 @@
          marks (derived/get-record store [:datom.attr-basis])
          epochs (reduce (fn [m a] (assoc m a (or (:epoch (cr/marker store a marks)) tx))) {} attrs)
          headers (reduce (fn [acc a]
-                           (into acc (derived/put-ops [:datom.current/attribute a]
-                                       {:basis tx :epoch (get epochs a)}))) [] attrs)]
+                           (let [ops (into acc (derived/put-ops [:datom.current/attribute a]
+                                                 {:basis tx :epoch (get epochs a)}))]
+                             (if-let [links (recent/record-ops sch pairs marks a tx)]
+                               (into ops links) ops))) [] attrs)]
      (into headers
        (mapv (fn [[[e a] ds]]
                (let [prior (before e a)
@@ -96,7 +98,7 @@
              pairs))))
 
 (defn grouped-ops [store schema grouped tx before]
-  (into (forward-ops store grouped tx before)
+  (into (forward-ops store schema grouped tx before)
         (reverse-ops store schema grouped tx before)))
 
 (defn projection-ops [store schema datoms tx before]
@@ -105,15 +107,16 @@
 (defn transaction-ops
   ([store datoms tx] (transaction-ops store datoms tx false))
   ([store datoms tx fresh?]
-   (forward-ops store (by-pair datoms) tx (pair-reader store fresh?)))
+   (forward-ops store nil (by-pair datoms) tx (pair-reader store fresh?)))
   ([store schema datoms tx fresh?]
    (projection-ops store schema datoms tx (pair-reader store fresh?))))
 
 (defn excision-ops
   "Erasure removes projected values as well as their historical datoms."
   [datoms]
-  (mapv (fn [[e a]] [:delete (derived/record-key [:datom.current/pair e a])])
-    (into [] (set (mapv (fn [d] [(get d 0) (get d 1)]) datoms)))))
+  (let [[pairs attrs] (by-pair datoms)]
+    (into (recent/erase-ops attrs)
+      (mapv (fn [[e a]] [:delete (derived/record-key [:datom.current/pair e a])]) (keys pairs)))))
 
 (defn projected-values
   "Optional point-read fast path for an immutable current database view.

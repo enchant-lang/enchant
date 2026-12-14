@@ -7,14 +7,14 @@
 (def query '[:find (count ?job) :with ?slot
              :where [?job :job/desk 7] [?slot :slot/desk 7]])
 (def schema (into live/schema
-              [{:db/ident :job/desk :db/valueType :db.type/long :db/index true}
-               {:db/ident :slot/desk :db/valueType :db.type/long :db/index true}]))
+              [{:db/ident :job/desk :db/valueType :db.type/long :db/index true :live/track true}
+               {:db/ident :slot/desk :db/valueType :db.type/long :db/index true :live/track true}]))
 (def path (store/fresh-path ".hot-key"))
 (defn open [] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
 (defn timed [label f]
   (let [start (ec.core.time/monotonic-time :microsecond) view (f)
         elapsed (- (ec.core.time/monotonic-time :microsecond) start)]
-    (println label (select-keys view [:rows :factors :visited :pages]) "microseconds" elapsed)
+    (println label (select-keys view [:rows :factors :visited :pages :probes]) "microseconds" elapsed)
     view))
 
 (try
@@ -43,10 +43,10 @@
             v (timed "Reopen" recover)]
         (assert (= [1023 1023] (:factors v)))
         (assert (zero? (:pages v)))
-        ;; Miss a transaction notification. Only jobs need to be recounted.
+        ;; Miss a transaction notification. Probe just the changed job at desk seven.
         (d/transact! c [[:db/add 100 :job/desk 7]])
         (let [fresh (timed "Recover missed change" recover)]
           (assert (= [1024 1023] (:factors fresh)))
-          (assert (= 1026 (:visited fresh)))))
+          (assert (= [1 0 2] [(:visited fresh) (:pages fresh) (:probes fresh)]))))
       (finally (d/close! c))))
   (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

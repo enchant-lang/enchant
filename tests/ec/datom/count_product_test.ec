@@ -74,3 +74,49 @@
         (assert (= :reuse (:method (read! q 0)))))
       (finally (d/close! c))))
   (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))
+
+;; A tracked reader can bridge gaps after a process restart. Compare with
+;; ordinary Datalog, including two changes to one entity and a self-product.
+(defn tracked []
+  (d/connect-with (disk/open path {:layout :paged-ranges})
+    (mapv #(assoc % :live/track true) schema)))
+(try
+  (let [c (tracked)]
+    (try
+      (d/transact! c [[:db/add 10 :desk/job 7] [:db/add 20 :desk/slot 7]])
+      (live/save! c "gap" (live/materialize (d/db c) q))
+      (let [before (d/db c)
+            report (d/transact! c [[:db/add 10 :desk/job 8] [:db/add 11 :desk/job 7]
+                                   [:db/retract 20 :desk/slot 7] [:db/add 21 :desk/slot 7]
+                                   [:db/add 21 :desk/slot 8]])]
+        (proof before report))
+      (d/transact! c [[:db/add 33 :desk/plain 1]])
+      (d/transact! c [[:db/add 10 :desk/job 7]])
+      (finally (d/close! c))))
+  (let [c (tracked)]
+    (try
+      (let [v (live/restore (d/db c) "gap" q)]
+        (assert (= [[2 1] 5 10 0] [(:factors v) (:visited v) (:probes v) (:pages v)]))
+        (assert (live/verify! v (d/db c)))
+        (d/load-facts! c [[:db/add 100 :desk/job 7]])
+        (let [past (d/db c) one (live/catch-up v past)]
+          (assert (= [2 [3 1]] [(:probes one) (:factors one)]))
+          (d/transact! c [[:db/retract 100 :desk/job 7]])
+          (let [historic (live/catch-up v past)]
+            (assert (pos? (:pages historic)))
+            (assert (= (:rows one) (:rows historic))))
+          ;; Collide with the slot for the bulk write, with intervening
+          ;; transactions unrelated to either factor.
+          (doseq [i (range 30)] (d/transact! c [[:db/add 33 :desk/plain (+ 2 i)]]))
+          (d/transact! c [[:db/add 101 :desk/job 7]])
+          (let [wrapped (live/catch-up v (d/db c))]
+            (assert (pos? (:pages wrapped)))
+            (assert (live/verify! wrapped (d/db c)))
+            (d/load-facts! c (mapv #(vector :db/add % :desk/job 7) (range 200 234)))
+            (d/transact! c [[:db/add 234 :desk/job 7]])
+            (let [large (live/catch-up wrapped (d/db c))]
+              (assert (= [38 1] (:factors large)))
+              (assert (pos? (:pages large)))
+              (assert (live/verify! large (d/db c)))))))
+      (finally (d/close! c))))
+  (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

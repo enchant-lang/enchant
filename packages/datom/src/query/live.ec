@@ -3,6 +3,7 @@
    Re-evaluate only bindings reached by an edit. The caller owns the
    immutable view and can discard it at any time."
   (:require [datom :as d] [datom.db :as db] [datom.store :as store] [compiler.datalog.parse :as parse]
+            [datom.change.recent :as recent]
             [datom.index :as idx] [datom.schema :as schema] [datom.schema.basis :as basis]
             [compiler.datalog.agg :as agg] [datom.query.engine :as engine]
             [datom.query.plan :as planner] [compiler.datalog.relation :as rel]))
@@ -111,21 +112,27 @@
 
 (defn- product-view [view factors visited pages]
   (let [old (:rows view) rows (product-rows factors)]
-    (assoc view :rows rows :factors factors :visited visited :pages pages
+    (assoc view :rows rows :factors factors :visited visited :pages pages :probes 0
            :added (if (= old rows) #{} rows) :removed (if (= old rows) #{} old))))
+
+(defn- read-factor [database view pattern side]
+  (let [[_ a v] pattern s (db/store-of database)
+        old (get (:factors view) side)
+        through (when old (basis/write-basis-t-for s a nil))
+        prior (:basis view)]
+    (if (and through (<= through prior))
+      [old 0 0 0]
+      (if-let [[n seen probes] (when (and through (<= through (d/basis-t database)))
+                                 (recent/recover s (db/schema-of database) a v prior through old))]
+        [n seen 0 probes]
+        (conj (scan-factor database pattern) 0)))))
 
 (defn- scan-product [database view]
   (let [[x y] (get-in view [:plan :patterns])
-        ;; Only a committed attribute marker can certify reuse after
-        ;; missed reports. Unknown coverage forces a bounded rescan.
-        read-side (fn [pattern side]
-                    (let [through (basis/write-basis-t-for (db/store-of database) (second pattern) nil)]
-                      (if (and (:factors view) through (<= through (:basis view)))
-                        [(nth (:factors view) side) 0 0]
-                        (scan-factor database pattern))))
-        [l nl pl] (read-side x 0)
-        [r nr pr] (if (= (second x) (second y)) [l 0 0] (read-side y 1))]
-    (product-view view [l r] (+ nl nr) (+ pl pr))))
+        [l nl pl kl] (read-factor database view x 0)
+        [r nr pr kr] (if (= (second x) (second y)) [l 0 0 0] (read-factor database view y 1))]
+    (assoc (product-view view [l r] (+ nl nr) (+ pl pr))
+           :probes (+ kl kr) :seeds (+ (if (pos? kl) nl 0) (if (pos? kr) nr 0)))))
 
 (defn- advance-product [view facts]
   ;; Trusted transaction reports contain net facts. Updating both
@@ -202,7 +209,7 @@
 
 (defn advance
   "Apply exactly one trusted report from the same connection. A missed
-   transaction requires rebuilding from the latest authorized snapshot."
+   transaction requires catch-up against an authorized snapshot."
   [view report]
   (let [{:keys [db-before db-after tx-datoms tx]} report
         plan (:plan view)]
@@ -230,17 +237,17 @@
 
 (defn catch-up
   "Pull commits up to one immutable snapshot, including missed retractions.
-   Count products rescan changed sides in bounded pages. Requires retained
+   Count products probe recent edits or rescan changed sides. Requires retained
    history. For a hot stream prefer advance with the report."
   [view db]
   (let [basis (:basis view) t (d/basis-t db) before (d/as-of db basis)]
     (check (and (<= basis t) (= (:view view) (db/view-key before))) :rebuild-required)
     (cond
-      (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0 :pages 0)
+      (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0 :pages 0 :probes 0)
       (= :count-product (get-in view [:plan :strategy]))
       (do
         (check (rel/stored-attributes-stamp (get-in view [:plan :attrs])) :rebuild-required)
-        (assoc (scan-product db view) :previous basis :basis t :view (db/view-key db) :seeds 0))
+        (assoc (scan-product db view) :previous basis :basis t :view (db/view-key db)))
       :else
       (let [history (d/history (d/since db basis))
             changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
