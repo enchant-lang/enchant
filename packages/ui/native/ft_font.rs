@@ -151,6 +151,7 @@ fn open_freetype_lib() -> *mut c_void {
 
 impl FtEngine {
     fn init() -> Self {
+        #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(unused_mut))]
         let mut eng = FtEngine {
             available: false,
             lib: std::ptr::null_mut(),

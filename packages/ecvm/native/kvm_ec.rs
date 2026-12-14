@@ -14,7 +14,9 @@
 use crate::host_ec::value_to_string_loose;
 use crate::value::Value;
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::os::raw::{c_char, c_int, c_long, c_ulong, c_void};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::raw::c_uint;
 use std::sync::Mutex;
 
 extern "C" {
