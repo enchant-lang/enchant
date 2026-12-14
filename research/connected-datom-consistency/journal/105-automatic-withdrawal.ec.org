@@ -1,0 +1,61 @@
+* Recovering a revocation across a change of owner
+14 December 2026 · Enchant 0.68 · =8664d7ba2= and =7fcc835c3=
+
+Can a former owner close a stream if it dies after recording a revocation,
+before telling any peer, and the successor has independent approval?
+
+** Remember which approval justified the stream
+The trusted host lists all potential branches of the join before serving.
+[[file:../../../packages/integrations/src/preview.ec][The access ledger]] checks 1–64 reviewed reads against its own sessions,
+then records the approval revisions in one serialized turn and syncs them.
+The map transducer builds the index directly without allocating a second
+collection of pairs. This is bounded setup work. We measured no isolated
+speedup. Checking indexed heads avoids replaying the full decision history.
+
+Running an app preserves an approval. Revoking and approving again changes
+its revision. A replacement approval cannot quietly revive an old binding.
+Only the local ledger needs the dependency list.
+
+[[file:../../../packages/integrations/src/sync/ownership.ec][The ownership monitor]] subscribes before taking its first snapshot and checks
+again on timeout. A repeated basis costs no new approval lookups. It detaches
+before calling voters. It retries quorum loss and changes of route with backoff
+capped at 60 seconds. Stopping the process gives no acknowledgement of closure.
+The decision survives a restart because the approval revisions still differ.
+
+** Repeat the two cuts
+#+begin_src sh
+ec run examples/datom-live/readers.ec
+DATOM_GATEWAY_FAIL=recover-grant ec run examples/datom-live/gateways.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=recover-grant ec run examples/datom-live/gateways.ec
+#+end_src
+
+Four readers cleared after revocation and reapproval even though both ledgers
+allowed Calendar. The first witness request was dropped. Three DBSP computations
+and eight mock provider calls served this run.
+
+In the process test the controller kills East after sync. West takes ownership
+and holds one prepared answer. The controller starts East again. West waits
+for the directory to confirm withdrawal. East's recovered ledger drives that
+decision. West can still accept edit four locally. The closed stream stays
+at three. Chromium cleared the display and rejected replay after worker restart.
+
+| Run at half a CPU | Detection ms | Vote ms | Reader gap ms | Total s |
+|-------------------+--------------+---------+---------------+---------|
+| Without browser   |           57 |      42 |          1030 |    6.65 |
+| Chromium          |           56 |      36 |          1127 |    8.49 |
+
+Single observations include a deliberate hold for recovery. The move, local
+revoke, stall and slow response variants passed separately. The remote suite
+passed 192/192 in 47.99 s, including [[file:../../../tests/ec/api/grant_monitor_test.ec][the grant monitor tests]].
+All 12 API files passed against the installed package in 10.93 s.
+Migration checks found no edits. The branch has 14 similarity and export
+warnings, zero smell errors. Deep verification covered packages/ec/src.
+It gives no proof of distributed liveness.
+
+** Boundary
+A host must bind all dependencies, restart the monitor and retain the ledger.
+An external revocation must first reach that ledger. An isolated successor
+can still serve before learning of closure. The deliberate hold makes this
+race reproducible and does not eliminate it in production. For strict disclosure
+during partitions, require fresh authority at release and withhold answers
+when it cannot be obtained. Keep local work available independently.
