@@ -102,16 +102,34 @@ stores. Put the mirror in an independent failure domain to cover host loss.
 2. Pull up to 64 outputs at a time. The mirror checks the entire page,
    rebuilds the changes and syncs each output before returning its cursor.
    A retry can resume from the last synced position.
-3. Return that cursor to the publisher over a trusted channel. Use
-   `(subscription/confirmed-change! out plan cursor ack)` to deliver
-   only through the mirrored position. The host must verify the mirror's
-   identity and storage independence. Anyone with a local cursor can
-   reproduce the acknowledgement data. Never accept it from a consumer.
-4. If the publisher disappears, resume from the consumer cursor on
-   the mirror. Before publishing there, externally fence the original
-   publisher, check worker coverage and rotate the mirror's importer
-   token. Local tokens alone cannot prevent concurrent promotion across
-   hosts. The unconfirmed tail can be lost.
+3. Open a separate return channel with the relay roles reversed.
+   Pin both certificates and use `(transfer/ack-stream plan owner epoch)`
+   for its `--stream`. Use the importer name and epoch from trusted
+   enrollment. Give the mirror its own private socket and call
+   `(transfer/serve-ack! mirror token plan listener)` once per request.
+4. On the publisher, call
+   `(transfer/confirmed-change! out plan cursor owner epoch socket)`.
+   It polls the mirror, verifies its cursor against the publisher's log
+   and returns the next confirmed change. Nil means the two positions
+   coincide. Treat transport errors, lag behind the consumer and
+   mismatched history as failed reads. Retry without advancing the cursor.
+   The lower-level `subscription/confirmed-change!` accepts a trusted
+   receipt directly. Never let consumers supply receipts or endpoints.
+
+Run `ec run examples/datom-live/takeover.ec` for a controlled transfer.
+The host requires **every** confirmation in the old term to use the
+designated mirror. Check the new worker with `subscription/ready!` on
+that mirror. Rotate its importer with `log/handoff!` using the position
+just checked. If the mirror advanced, check readiness again. An old
+in-flight reply can only confirm a prefix retained by the new publisher.
+Start a fresh mirror for the new term. Repair independent input edits
+from the old writer, which may have computed a conflicting private tail.
+
+This relies on one trusted membership decision and a retained mirror.
+Fence the old publisher externally if any delivery can bypass that
+mirror. Never pick a different confirmation peer during a partition
+on the strength of a timeout alone. A lost reply is safe to retry,
+and an unconfirmed output can be lost.
 
 ### What a confirmation covers
 
