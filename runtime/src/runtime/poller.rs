@@ -27,7 +27,10 @@ mod sys {
     const EPOLL_CTL_DEL: c_int = 2;
     const EPOLL_CTL_MOD: c_int = 3;
 
-    #[repr(C, packed)]
+    // Linux UAPI `EPOLL_PACKED` is only defined on x86_64 (12 bytes); on aarch64 and
+    // other architectures `struct epoll_event` uses natural C alignment (16 bytes).
+    #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
+    #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
     #[derive(Clone, Copy)]
     struct EpollEvent {
         events: u32,
@@ -315,3 +318,40 @@ mod sys {
 }
 
 pub use sys::Poller;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" {
+        fn pipe(fds: *mut c_int) -> c_int;
+        fn write(fd: c_int, buf: *const core::ffi::c_void, count: usize) -> isize;
+        fn close(fd: c_int) -> c_int;
+    }
+
+    #[test]
+    fn poller_reports_ready_pipe_fd_and_events() {
+        let mut fds = [0 as c_int; 2];
+        assert_eq!(unsafe { pipe(fds.as_mut_ptr()) }, 0);
+        let (rfd, wfd) = (fds[0], fds[1]);
+
+        let poller = Poller::new().expect("Poller::new");
+        poller.add(rfd, READABLE).expect("Poller::add");
+
+        let byte: u8 = 0x5a;
+        assert_eq!(
+            unsafe { write(wfd, (&byte as *const u8).cast(), 1) },
+            1
+        );
+
+        let mut evs = [PollEvent::default(); 4];
+        let n = poller.wait(&mut evs, 200);
+        unsafe {
+            close(rfd);
+            close(wfd);
+        }
+        assert_eq!(n, 1, "expected 1 ready event");
+        assert_eq!(evs[0].fd, rfd, "poller event fd must match registered fd");
+        assert_ne!(evs[0].events & READABLE, 0, "expected READABLE flag");
+    }
+}

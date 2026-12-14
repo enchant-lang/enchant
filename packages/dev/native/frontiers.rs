@@ -6,9 +6,9 @@
 //! Designed as clean, self-contained, zero-regression prototypes to measure real
 //! speedups and surface architectural insights before full runtime integration.
 
-use crate::value::{
-    intern_atom, shape_slot, AtomId, HeapObj, HeapPayload, Value,
-};
+use crate::value::{intern_atom, AtomId, Value};
+#[cfg(target_arch = "x86_64")]
+use crate::value::{shape_slot, HeapObj, HeapPayload};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};

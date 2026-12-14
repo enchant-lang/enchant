@@ -95,7 +95,8 @@ impl HardwareCaps {
         // Probe driver file existence ONLY — do NOT `dlopen` libcuda.so yet (zero GPU RSS!)
         let cuda_driver_present = Path::new("/run/opengl-driver/lib/libcuda.so.1").exists()
             || Path::new("/run/opengl-driver/lib/libcuda.so").exists()
-            || Path::new("/usr/lib/x86_64-linux-gnu/libcuda.so.1").exists();
+            || Path::new("/usr/lib/x86_64-linux-gnu/libcuda.so.1").exists()
+            || Path::new("/usr/lib/aarch64-linux-gnu/libcuda.so.1").exists();
 
         let cpu_threads = std::thread::available_parallelism()
             .map(|n| n.get())
