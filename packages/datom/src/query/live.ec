@@ -106,9 +106,11 @@
 (defn product-rows
   "Datalog count rows for two independent cardinalities."
   [[l r]]
-  (check (and (int? l) (int? r) (<= 0 l) (<= 0 r)
-              (or (zero? r) (<= l (quot 9223372036854775807 r)))) :count-overflow)
-  (if (or (zero? l) (zero? r)) #{} #{[(* l r)]}))
+  (check (and (int? l) (int? r) (<= 0 l) (<= 0 r)) :count-overflow)
+  (if (and (not= r 0) (not= l 0))
+    (do (check (<= l (quot 9223372036854775807 r)) :count-overflow)
+        #{[(* l r)]})
+    #{}))
 
 (defn- product-view [view factors visited pages]
   (let [old (:rows view) rows (product-rows factors)]

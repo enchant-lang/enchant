@@ -18,6 +18,10 @@
    '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 7] [(< ?j ?s)]]
    '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/plain 7]]])
 (def path (store/fresh-path ".count-product"))
+(assert (= #{} (live/product-rows [9223372036854775807 0]) (live/product-rows [0 0])))
+(assert (= #{[9223372036854775807]} (live/product-rows [1 9223372036854775807])))
+(assert (try (live/product-rows [2 4611686018427387904]) false
+             (catch e (= :count-overflow (:reason (ex-data e))))))
 (defn open [] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
 (defn proof [before report]
   (let [after (:db-after report)
