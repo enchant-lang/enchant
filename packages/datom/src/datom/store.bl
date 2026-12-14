@@ -161,14 +161,14 @@
   (-commit-with-counter store ops key expected next-value))
 
 (defprotocol IndexedCounterBatch
-  "Direct counter stores may encode a fact once for all its indexes.
-   Side operations follow the index entries in the same guarded commit."
-  (-commit-indexed [store schema datoms extra counter]))
+  "The adapter passes its slot encoder to build exactly once. The result
+   includes covering indexes and checked side operations in commit order."
+  (-commit-indexed [store build counter]))
 
-(defn commit-indexed! [store schema datoms extra counter]
+(defn commit-indexed! [store build counter]
   (native-mutation-admit! store)
   (require-write-admission! store)
-  (-commit-indexed store schema datoms extra counter))
+  (-commit-indexed store build counter))
 
 (defn checked-op
  "Validate one ordered batch operation without publishing anything. Reject

@@ -66,7 +66,18 @@
         (assert (empty? (store/-range s nil nil)))
         (index/write-datoms s layout facts side counter)
         (assert (= [[expect true ["sequence" nil]]] @seen))
-        (assert (= :counter-changed (refusal #(index/write-datoms s layout facts side counter))))
+        ;; A later invalid side op must not publish an earlier encoded
+        ;; projection or advance the existing guarded counter.
+        (doseq [guard [nil ["sequence" 902 903]]]
+          (let [ops [[:put "m" :overwritten] (tuple :delete (ec.data.bytes/part format/KEY 0 2))]]
+            (assert (= :reserved-index-format-key
+                       (refusal #(index/write-datoms s layout facts ops guard))))))
+        (let [builds (atom 0) prepare format/checked-extra-ops]
+          (with-redefs [format/checked-extra-ops (fn [ops encode]
+                                                  (swap! builds inc)
+                                                  (prepare ops encode))]
+            (assert (= :counter-changed (refusal #(index/write-datoms s layout facts side counter))))
+            (assert (zero? @builds))))
         (assert (= 1 (count @seen))))
       (finally (disk/close! s))))
   (let [s (disk/open path {:layout :paged-ranges})]

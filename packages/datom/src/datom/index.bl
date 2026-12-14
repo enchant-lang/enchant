@@ -294,15 +294,23 @@
    (let [admission (format/check! store)
          datoms (vec datoms)
          _ (when counter (format/check-side-key! (first counter) true))
-         extra (format/checked-extra-ops extra-ops)
-         extra (if (= :empty admission) (into [[:put format/KEY format/CURRENT]] extra) extra)
+         ;; Only the adapter chooses the value representation. The
+         ;; transaction owns key admission, format metadata and ordering.
+         build (fn [encode]
+                 (let [extra (format/checked-extra-ops extra-ops encode)
+                       slot (or encode identity)
+                       indexes (index-ops schema datoms slot)]
+                   (into (if (= :empty admission)
+                           (conj indexes [:put format/KEY (slot format/CURRENT)])
+                           indexes)
+                         extra)))
          indexed? (and counter (satisfies? datom.store/IndexedCounterBatch store))
-         ops (when-not indexed? (into (index-ops schema datoms identity) extra))
+         ops (when-not indexed? (build nil))
          measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
                         (seq (Process/get :datom_rank_maintenance)))
          started (when measured? (ec.lang.time/monotonic-time :microsecond))
          result (cond
-                  indexed? (datom.store/commit-indexed! store schema datoms extra counter)
+                  indexed? (datom.store/commit-indexed! store build counter)
                   counter (datom.store/commit-with-counter! store ops counter)
                   :else (datom.store/-commit store ops))]
      ;; Include all work performed inside the selected store commit.

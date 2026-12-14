@@ -8,7 +8,6 @@
 
 (ns datom.store-durable
   (:require [ec.data.durable] [datom.store]
-            [datom.index]
             [datom.blob]
             [datom.blob-fs]
             [datom.value-codec]))
@@ -108,10 +107,8 @@
 
 (extend-protocol datom.store/IndexedCounterBatch
   DurableDatomStore
-  (-commit-indexed [store schema datoms extra [key expected next-value]]
-    (guarded-commit! store
-      #(into (datom.index/index-ops schema datoms datom.value-codec/encode-slot) (encode-ops extra))
-      key expected next-value)))
+  (-commit-indexed [store build [key expected next-value]]
+    (guarded-commit! store #(build datom.value-codec/encode-slot) key expected next-value)))
 
 (extend-type DurableDatomStore
   datom.store/Store

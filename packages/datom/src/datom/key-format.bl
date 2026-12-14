@@ -73,9 +73,12 @@
                           {:kind :reserved-counter-key})))))))
 
 (defn checked-extra-ops
-  "Validate and materialize once, including host list and tuple forms."
-  [ops]
-  (mapv (fn [operation]
-          (let [op (store/checked-op operation)]
-            (check-side-key! (get op 1) false)
-            op)) ops))
+  "Validate side keys before encoding. Retain logical values by default."
+  ([ops] (checked-extra-ops ops nil))
+  ([ops encode]
+   (mapv (fn [operation]
+           (let [op (store/checked-op operation) k (get op 1)]
+             (check-side-key! k false)
+             (if (and encode (= :put (get op 0)))
+               [:put k (encode (get op 2))]
+               op))) ops)))
