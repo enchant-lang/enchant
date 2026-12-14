@@ -86,8 +86,17 @@ Ordinary `plan` and `stage!` remain available for independent edits.
 Externally prepared edits require globally unique nonces. The causal
 format has a distinct policy digest. Use a fresh history and outbox,
 or rehearse an additive copy privately with `audit/replay-copy!`
-(up to 4,096 source edits). A copy has new IDs. Never substitute its
-positions or edit hashes for outstanding receipts from the old history.
+(up to 4,096 source edits). Changing the policy digest changes edit IDs.
+Never substitute a migrated history's positions or edit hashes for
+outstanding receipts from the old history.
+
+For a small same-policy restore, run `ec run examples/datom-live/restore.ec`.
+Keep a trusted source cut separately and check it before copying.
+Use a dedicated store for one scope and a new replica identity.
+`audit/compare-cut` checks the ordered history, per-edit signed changes,
+hidden cell state and visible results. Same-policy replay preserves edit
+IDs. It does not copy routing state, peer receipts or application outboxes.
+Compacting physical storage preserves the logical history needed for repair.
 See [the session journal](../../research/connected-datom-consistency/journal/17-session-chains.ec.org)
 for the protocol, tests, rollout and limits.
 
