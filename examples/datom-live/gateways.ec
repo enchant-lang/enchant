@@ -97,34 +97,32 @@
 (defn reader! []
   (let [browser (browser!)
         _ (when vm? (signal! "browser-ready") (wait! "go"))
-        received (atom []) interrupted (atom false)
+        received (atom []) interrupted (atom false) overlap (atom false)
         fetch (fn [name]
                 (let [[status socket] (ec.io.net/connect-unix (path (str name ".sock")) :line)]
                   (if (not= :ok status) :offline
                     (try
                       (assert (= :ok (ec.io.net/send socket (request name))))
-                      (let [[ok raw] (ec.io.net/recv socket 0 (if (or vm? recover-grant? approved?) 12000 5000))]
+                      (let [prior (count @received)
+                            [ok raw] (ec.io.net/recv socket 0 (if (or vm? recover-grant? approved?) 12000 5000))]
                         (if (not= :ok ok)
-                          (do (assert (and crash? (= name "east") (= 1 (count @received))))
+                          (do (assert (and crash? (= name "east") (= 1 prior)))
                               (reset! interrupted true)
                               (when (and (= :error ok) (= :closed raw))
-                                (cond moved? :successor
-                                      (confirmed-exit?) :offline
-                                      :else nil)))
+                                (when (or moved? (confirmed-exit?)) :offline)))
                           (let [frame (wire/decode-wire (if (string? raw) raw (ec.str/from-unicode raw)))]
+                            (when (and moved? (= name "west") (= 1 prior) (not @interrupted))
+                              (reset! overlap true))
                             (swap! received conj [name (:kind frame)])
                             (when (map? frame) frame))))
                       (finally (ec.io.net/close socket))))))
         ;; Only this dedicated West endpoint is fenced to succeed East.
-        ;; An explicit clear or malformed response never triggers a retry.
-        switched (atom false)
-        follow (fn []
-                 (let [reply (if @switched :successor (fetch "east"))]
-                   (if (= :successor reply)
-                     (do (reset! switched true) (fetch "west"))
-                     reply)))
-        poll (public/count-reader #{1 2} (if moved? [follow]
-                                           [(partial fetch "east") (partial fetch "west")]))
+        east (partial fetch "east")
+        west (partial fetch "west")
+        poll (if moved?
+               (public/successor-reader #{1 2} east
+                 (fn [] (if (empty? @received) :offline (west))) 500 12000)
+               (public/count-reader #{1 2} [east west]))
         west-kind (if revoke? "clear" "snapshot")
         expected (if revoke? [[[2 1] [1 1]] [] [] []]
                             [[[2 1] [1 1]] [[2 1] [1 2]] [[2 0] [1 3]] []])]
@@ -143,17 +141,20 @@
           (do
             (assert (= (nth expected seen) (:edits frame)))
             (when (= n 2)
-              (when vm? (ec.io.files/write (path "reader-ms") (str (- at last-at))))
+              (when vm?
+                (ec.io.files/write (path "reader-route") (if @overlap "overlap" "closed"))
+                (ec.io.files/write (path "reader-ms") (str (- at last-at))))
               (println "Reader resumed on West after ms" (- at last-at)))))
         (if (= n 4)
           (do
             (assert (= [["east" "snapshot"] ["west" west-kind] ["west" west-kind] ["west" "clear"]]
                        @received))
             (when browser (ec.io.net/close browser))
-            (assert (= crash? @interrupted))
+            (assert (= crash? (or @interrupted @overlap)))
             (assert (= (if (and (= "1" fault) (= "1" (ec.sys/env "DATOM_GATEWAY_UNCONFIRMED"))) 5 4)
                        (inc i)))
-            (when @interrupted (println "Recovered from an interrupted East request."))
+            (when @overlap (println "West answered before East closed."))
+            (when (or @interrupted @overlap) (println "Recovered from an interrupted East request."))
             (println (if revoke? "Calendar revoked. Reader cleared and stayed empty in"
                                   "One reader applied three snapshots and withdrawal in") (inc i) "polls."))
           (do (ec.system.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))

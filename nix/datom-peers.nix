@@ -567,6 +567,7 @@ in pkgs.testers.runNixOSTest {
             witness.succeed("journalctl -u gw-browser | grep 'Chromium followed the handoff'")
             witness.succeed("journalctl -u gw-browser | grep 'Short view expired during handoff'")
             reader_gap = int(witness.succeed(f"cat {root}/gw-reader-ms"))
+            print("Reader route", witness.succeed(f"cat {root}/gw-reader-route"))
             print(f"Reader gap over pinned TLS in ms: {reader_gap}")
             assert 0 < reader_gap < 30000
 

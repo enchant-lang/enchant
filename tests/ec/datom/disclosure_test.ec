@@ -212,7 +212,7 @@
 
 ;; Exhaust the two-endpoint decision table. Even when the second
 ;; endpoint has a valid answer only an offline first permits a retry.
-(defn reader-law [[east west]]
+(defn reader-law [[east west paired?]]
   (let [calls (atom [])
         endpoint (fn [name mode]
                    (fn []
@@ -223,7 +223,9 @@
                        :missing nil
                        {:op "counts" :position 4 :until (if (= mode :expired) 12 20)
                         :kind (if (= mode :clear) "clear" "snapshot") :edits [[1 name]]})))
-        poll (public/count-reader #{1} [(endpoint 1 east) (endpoint 2 west)])
+        poll (if paired?
+               (public/successor-reader #{1} (endpoint 1 east) (endpoint 2 west) 5000 10000)
+               (public/count-reader #{1} [(endpoint 1 east) (endpoint 2 west)]))
         result (with-redefs [cc/now (fn [] 12)] (poll))
         source (cond (= east :ok) 1 (and (= east :offline) (= west :ok)) 2)]
     (and (= @calls (if (= east :offline) [1 2] [1]))
@@ -231,11 +233,42 @@
                      {:op "counts" :kind "snapshot" :position 1 :until 20 :edits [[1 source]]}
                      {:op "counts" :kind "clear" :position 1 :until 0 :edits []})))))
 
-(let [modes [:ok :offline :error :missing :expired :clear]
-      cases (vec (for [east modes west modes] [east west]))
-      proof (model/forall (model/gen-elements cases) reader-law {})]
-  (assert (= :proven-bounded (:modality proof)))
-  (assert (= 36 (:tried proof))))
+(doseq [paired? [false true]]
+  (let [modes [:ok :offline :error :missing :expired :clear]
+        cases (vec (for [east modes west modes] [east west paired?]))
+        proof (model/forall (model/gen-elements cases) reader-law {})]
+    (assert (= :proven-bounded (:modality proof)))
+    (assert (= 36 (:tried proof)))))
+
+;; Force overlap without depending on the relative speeds of the two
+;; endpoints. The old answer must never enter a subsequent poll.
+(let [parent (ec.system.process/self) pending (atom nil) calls (atom [])
+      frame {:op "counts" :kind "snapshot" :position 8 :until (+ (cc/now) 60000)
+             :edits [[1 2]] :private "omit"}
+      east (fn []
+             (swap! calls conj :east)
+             (reset! pending (ec.system.process/self))
+             (receive :finish true (after 3000 nil))
+             (ec.system.process/send parent :returned)
+             (assoc frame :edits [[1 1]]))
+      west (fn [] (swap! calls conj :west) frame)
+      poll (public/successor-reader #{1} east west 30 2000)]
+  (assert (= (assoc (dissoc frame :private) :position 1) (poll)))
+  (ec.system.process/send @pending :finish)
+  (assert (receive :returned true (after 2000 false)))
+  (assert (= (assoc (dissoc frame :private) :position 2) (poll)))
+  (assert (= [:east :west :west] @calls)))
+
+;; Exhaustion clears the view. Even repeated polling cannot build up
+;; extra blocked connections to either peer.
+(let [waiting (atom [])
+      hang (fn [] (swap! waiting conj (ec.system.process/self))
+             (receive :finish :offline (after 3000 :offline)))
+      poll (public/successor-reader #{1} hang hang 10 150)]
+  (try
+    (assert (= ["clear" "clear" "clear"] (mapv (fn [_] (:kind (poll))) [1 2 3])))
+    (assert (= 2 (count @waiting)))
+    (finally (doseq [pid @waiting] (ec.system.process/send pid :finish)))))
 
 ;; A batch shares a private computation. Revalidate the delivery of each
 ;; ticket independently in every ordering around a grant or data change.

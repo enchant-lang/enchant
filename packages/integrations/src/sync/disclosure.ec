@@ -283,3 +283,67 @@
                            :kind "snapshot" :edits (:edits frame)})
                       :else hidden))))
               (catch e hidden))))))))
+
+(defn- clock-ms [] (ec.core.time/monotonic-time :millisecond))
+
+(defn- launch-read! [address side busy read!]
+  ;; count-reader serializes launches. A slow callback can outlive this
+  ;; poll, but cannot queue another request on its endpoint.
+  (when-not @busy
+    (reset! busy true)
+    (try
+      (ec.system.process/spawn
+        (fn []
+          (let [answer (try (read!) (catch _ nil) (finally (reset! busy false)))]
+            (ec.system.process/send address [address side answer]))))
+      (catch e (reset! busy false) (throw e)))))
+
+(defn- next-answer [address deadline]
+  (let [left (max 0 (- deadline (clock-ms)))]
+    (receive
+      [ticket side value] :when (= ticket address) [side value]
+      (after left nil))))
+
+(defn- follow! [current successor switched delay budget]
+  (let [address (ec.system.process/create-alias)
+        start (clock-ms) deadline (+ start budget)
+        launch (fn [side]
+                 (let [[busy read!] (if (= side :next) successor current)]
+                   (launch-read! address side busy read!)))]
+    (try
+      (let [[side value]
+            (if @switched
+              (when (launch :next) (next-answer address deadline))
+              (when (launch :current)
+                (let [early (next-answer address (+ start delay))]
+                  (cond
+                    (>= (clock-ms) deadline) nil
+                    ;; Silence permits overlap. A transport miss on one
+                    ;; side leaves the other request its remaining budget.
+                    (nil? early)
+                    (let [both? (launch :next)
+                          reply (next-answer address deadline)]
+                      (if (and both? (= :offline (second reply)))
+                        (next-answer address deadline) reply))
+                    (= :offline (second early))
+                    (when (launch :next) (next-answer address deadline))
+                    :else early))))]
+        (when (and side (< (clock-ms) deadline) (not= :offline value))
+          (when (= side :next) (reset! switched true))
+          value))
+      (finally
+        (ec.system.process/unalias address)
+        ;; A second reply may have arrived just before unalias.
+        (receive [ticket _ _] :when (= ticket address) nil (after 0 nil))))))
+
+(defn successor-reader
+  "One count reader for a single pre-authorized transition. Pin the next
+   endpoint to the exact successor tenure. It must independently check
+   ownership and grants and serve only fresh full replacements. After
+   delay-ms of silence start that request in parallel. Keep one total
+   deadline. Each callback must bound its own IO and tolerate a late reply."
+  [slots current! successor! delay-ms timeout-ms]
+  (require! (and (fn? current!) (fn? successor!) (int? delay-ms) (int? timeout-ms)
+                 (< 0 delay-ms timeout-ms) (<= timeout-ms 60000)))
+  (let [current [(atom false) current!] successor [(atom false) successor!] switched (atom false)]
+    (count-reader slots [#(follow! current successor switched delay-ms timeout-ms)])))
