@@ -11,6 +11,7 @@
 (defn check [open checkpoint]
   (let [path (str (ec.sys/tmp-dir) "/heads-" (ec.sys/pid) "-" (ec.sys/unique-id))
         old-schema (filterv #(not (contains? #{:access/head :access/decision :access/approval
+                                                :access/stream :access/grants
                                                 :observation/head :observation/latest} (:db/ident %)))
                             (into access/schema obs/schema))
         old (d/connect-with (open path) old-schema)]

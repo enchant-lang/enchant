@@ -127,6 +127,8 @@
   [{:db/ident :effect/key :db/valueType :db.type/string :db/unique :db.unique/identity}
    {:db/ident :effect/decision :db/valueType :db.type/ref}
    {:db/ident :effect/status :db/valueType :db.type/keyword}
+   {:db/ident :access/stream :db/valueType :db.type/term :db/unique :db.unique/identity}
+   {:db/ident :access/grants :db/valueType :db.type/term}
    {:db/ident :access/head :db/valueType :db.type/term :db/unique :db.unique/identity}
    {:db/ident :access/decision :db/valueType :db.type/ref}
    {:db/ident :access/approval :db/valueType :db.type/long}
@@ -172,6 +174,53 @@
 
 (defn current [db plan]
   (dissoc (decision db plan) :approval))
+
+(defn- approval [db scope]
+  (let [s (decision db {:scope scope})]
+    (when (= :allowed (:status s)) (:approval s))))
+
+(defn- stored-pins [db key]
+  (when-let [id (d/lookup-ref db [:access/stream key])]
+    (or (:access/grants (d/entity db id))
+        (throw (ex-info "Incomplete stream binding" {:kind :invalid-binding})))))
+
+(defn pin-reads!
+  "On a trusted host, durably associate a private key with the exact
+   approvals for a bounded set of reviewed reads. Rebinding is forbidden."
+  [ledger key context host requests]
+  (when-not (and (store/durable? (:store ledger)) (some? key) (some? context)
+                 (vector? requests) (<= 1 (count requests) 64))
+    (throw (ex-info "Expected durable read dependencies" {:kind :invalid-binding})))
+  (let [scopes (mapv (fn [req]
+                       (let [plan (prepare host req)
+                             session (get-in host [:accounts (:account req) :session])]
+                         (when-not (and (= :read (get-in plan [:spec :effect]))
+                                        (:wire plan) (identical? ledger (:conn session)))
+                           (throw (ex-info "Expected a reviewed read" {:kind :invalid-binding})))
+                         (:scope plan))) requests)]
+    (conn/serialized! ledger
+      (fn []
+        (let [db (d/db ledger)
+              pins (into {} (map (fn [scope] [scope (approval db scope)])) scopes)
+              value [context pins]
+              prior (stored-pins db key)]
+          (when-not (every? pos-int? (vals pins))
+            (throw (ex-info "Standing approval required" {:kind :not-approved})))
+          (when (and prior (not= value prior))
+            (throw (ex-info "Stream already bound" {:kind :binding-changed})))
+          (when-not prior
+            (d/transact! ledger [{:db/id -1 :access/stream key :access/grants value}]))
+          (store/sync! (:store ledger))
+          :bound)))))
+
+(defn reads-current?
+  "Check one durable binding against its indexed approval heads. An app
+   run preserves approval. Revocation and reapproval change it permanently."
+  [db key context]
+  (let [[expected pins] (stored-pins db key)]
+    (when-not (and (= expected context) (map? pins) (<= 1 (count pins) 64))
+      (throw (ex-info "Missing or mismatched stream binding" {:kind :invalid-binding})))
+    (every? (fn [[scope rev]] (and (pos-int? rev) (= rev (approval db scope)))) pins)))
 
 (defn- apply-in-turn!
   "The host supplies the role and re-resolves the plan.

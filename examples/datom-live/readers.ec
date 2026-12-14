@@ -22,6 +22,13 @@
                   (swap! computes inc)
                   (desk/project! facts view paths local))]
     (desk/approve! ledger host)
+    (when (= "east" name)
+      ;; Bind both possible Calendar branches, including any the join
+      ;; will need only after an assignment changes.
+      (let [reads (vec (for [stage desk/stages
+                             id (access/choices (:resource (get desk/catalog (:operation stage))))]
+                         (assoc (dissoc stage :from) :resource id)))]
+        (gate/bind-grants! dir "feed" p "dispatch" ledger host reads)))
     (public/queued-workload ledger host graph resolve last project
                             {"free" 1 "busy" 2} 60000 #(desk/sample tasks))))
 
@@ -70,20 +77,24 @@
   (let [[east west] ledgers]
     (let [decision (desk/decide! east (desk/bind-host east) desk/calendar :revoke)]
       (a/check (= :revoked (:status decision)) :revocation-not-recorded))
-    ;; Recording a local revocation cannot acknowledge global closure.
-    (let [alone (assoc left :peers [(first (:peers left))])]
-      (assert (= :no-quorum (try (gate/withdraw! alone "feed" p "dispatch")
-                                 (catch e (:kind (ex-data e)))))))
+    ;; A new approval is for a new stream. Even if both events passed
+    ;; while the monitor was down, the old stream must close on restart.
+    (doseq [action [:review :allow]]
+      (desk/decide! east (desk/bind-host east) desk/calendar action))
     (d/close! east)
     (let [reopened (east-ledger)]
       (try
-        (a/check (= :revoked (calendar-status reopened)) :revocation-not-recorded)
-        (let [closed (gate/withdraw! left "feed" p "dispatch")]
-          (assert (nil? (:owner closed)))
-          (assert (= closed (gate/withdraw! left "feed" p "dispatch"))))
+        (assert (= :allowed (calendar-status reopened)))
+        ;; Drop the first witness request. The same monitor must retry.
+        (let [calls (atom 0)
+              ask (get-in left [:peers 1 :call])
+              route (assoc-in left [:peers 1 :call]
+                      (fn [msg] (when (> (swap! calls inc) 1) (ask msg))))
+              closed (gate/watch-grants! route "feed" p "dispatch" reopened 100)]
+          (assert (and (map? closed) (nil? (:owner closed)) (> @calls 1))))
         (finally (d/close! reopened))))
     (assert (= :allowed (calendar-status west)))
-    (println "East recovered its revocation. West still has a local approval.")))
+    (println "Both ledgers allow Calendar. East retired the stream bound to the old approval.")))
 
 (defn run! [left right east west east-box west-box ledgers]
   (let [all (mapv (fn [_] (reader)) (range 4))

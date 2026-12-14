@@ -2,7 +2,8 @@
   "One reviewed disclosure stream on a trusted three-voter directory.
    This additional fence cannot grant provider access. Keep the stream
    dedicated to one principal, policy revision and set of covered tasks."
-  (:require [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
+  (:require [datom :as d] [integrations.preview :as access]
+            [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
             [datom.replica.repair :as repair] [datom.replica.routing :as route]))
 
 (defn- placement? [{:keys [copies epoch directory]}]
@@ -153,6 +154,45 @@
    (check-state dir stream policy scope prior)
    (a/check (:owner prior) :withdrawn)
    (commit! dir stream policy scope prior nil prior)))
+
+(defn bind-grants!
+  "Provision once before serving. The trusted host enumerates every read
+   this dedicated stream may use. No grant or query goes to the voters."
+  [dir stream policy scope ledger host requests]
+  (a/check (:owner (current! dir stream policy scope)) :unassigned)
+  (access/pin-reads! ledger [(:ballot/group dir) stream] [(:version policy) scope] host requests))
+
+(defn watch-grants!
+  "Run in a dedicated supervised process, including on former owners.
+   Subscribe before checking the ledger. If any approval changes, retry
+   permanent withdrawal until confirmed. Send :stop to stop without
+   acknowledging. Restart with the same directory and durable ledger."
+  [dir stream policy scope ledger wait-ms]
+  (a/check (and (int? wait-ms) (<= 10 wait-ms 60000)) :invalid-interval)
+  (let [key [(:ballot/group dir) stream] context [(:version policy) scope]
+        _ (d/listen! ledger {:payload :basis :attrs #{:access/decision}})
+        outcome (try
+                  (loop [checked nil]
+                    (let [db (d/db ledger) basis (d/basis-t db)]
+                      ;; Repeated notifications for the same snapshot and
+                      ;; idle timeouts require no approval lookups.
+                      (cond
+                        (and (not= checked basis) (not (access/reads-current? db key context))) :retire
+                        (= :stop (receive :stop :stop [:datom/changed _ _] :wake
+                                          (after wait-ms :wake))) :stopped
+                        :else (recur basis))))
+                  (finally (d/unlisten! ledger)))]
+    ;; A lost notification only delays a check. Once a grant changes,
+    ;; no later approval can cancel this work, even across a restart.
+    (if (= :stopped outcome) :stopped
+      (loop [delay wait-ms]
+        (let [closed (try (withdraw! dir stream policy scope)
+                          (catch e
+                            (when-not (contains? #{:no-quorum :route-changed} (:kind (ex-data e)))
+                              (throw e))))]
+          (cond closed closed
+                (= :stop (receive :stop :stop (after delay :retry))) :stopped
+                :else (recur (min 60000 (* 2 delay)))))))))
 
 (defn- authority [dir stream policy scope owner source client tenure]
   (a/check (a/label? owner) :invalid-assignment)

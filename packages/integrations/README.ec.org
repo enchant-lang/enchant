@@ -32,6 +32,7 @@ Start with =ec run examples/datom-live/connections.ec= and the
 | Cache a scoped observation and follow dependencies | =integrations.sync.connected= and =integrations.sync.planner= |
 | Stage cross-provider counts and recheck the grant before release | =integrations.sync.disclosure= |
 | Verify that the chosen host covers the protected inputs | =integrations.sync.ownership= |
+| Retire a stream automatically after a grant changes | [[file:../../docs/connectors/read-harness.ec.org#retire-a-dedicated-stream-after-a-handoff][bind-grants! and watch-grants!]] in =integrations.sync.ownership= |
 | Track a command whose reply may have been lost | =integrations.sync.effect= |
 
 The broker and the application each check their own permissions.
