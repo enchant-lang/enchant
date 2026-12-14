@@ -3,7 +3,7 @@
             [integrations.sync.ownership :as gate] [integrations.preview :as access]
             [gateway.client :as api] [datom :as d] [datom.store :as store]
             [datom.store.durable :as disk] [datom.replica.ballot :as vote]
-            [datom.replica.repair :as repair]))
+            [datom.replica.repair :as repair] [ec.system.concurrent.actor :as actor]))
 
 (def root (store/fresh-path ".shared"))
 (def p desk/assignments)
@@ -79,7 +79,19 @@
               (assert (= 1 @dropped))
               (assert (= :revoking (:status (access/current (d/db c) plan))))
               (assert (= 1 (count (filter nil? [((resolve left "other")) ((resolve left "feed"))])))))
-            (assert (= [:revoked] (mapv :status (gate/resume-revocations! c (fn [_ _] [right p])))))
+            ;; The worker must keep retrying without any new ledger event.
+            ;; A missing quorum is expected and consumes no restart budget.
+            (let [me (ec.system.process/self) online (atom false)
+                  route (fn [_ _] [(if @online right alone) p])
+                  observe (fn [rows] (ec.system.process/send me [:pass (first rows)]))
+                  spec (gate/revocation-worker :revoke c route 30 observe)
+                  tree (actor/start-supervisor [spec] 1)]
+              (try
+                (assert (= :no-quorum (receive [:pass r] (:error r) (after 5000 nil))))
+                (reset! online true)
+                (assert (receive [:pass r] :when (= :revoked (:status r)) true (after 5000 false)))
+                (assert (zero? (:restarts (actor/supervisor-stats tree))))
+                (finally (assert (= :normal (actor/shutdown! tree 5000))))))
             (assert (empty? (gate/resume-revocations! c (fn [_ _] [right p]))))
             (doseq [pair [[0 1] [1 2] [0 2]] stream ["feed" "other"]]
               (assert (nil? ((resolve (dir pair) stream)))))

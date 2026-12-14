@@ -5,7 +5,7 @@
             [datom :as d] [datom.store.durable :as disk] [datom.change.dbsp.grouped :as g]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
             [datom.replica.repair :as repair] [datom.replica.routing :as route]
-            [datom.replica.exchange :as exchange]))
+            [datom.replica.exchange :as exchange] [ec.system.concurrent.actor :as actor]))
 
 ;; One voter per office and one independent witness. The witness only
 ;; sees decisions and history digests. Provider grants stay local.
@@ -383,6 +383,23 @@
         (when-not revoke?
           (assert (= :revoked (:status (desk/decide! ledger host desk/calendar :revoke)))))))))
 
+(defn resume-owner! [dir ledger]
+  ;; Lose the first route on restart. The supervisor must recreate
+  ;; only this worker and find pending intent without another command.
+  (let [owner (ec.system.process/self) attempts (atom 0)
+        route (fn [_ _]
+                (when (= 1 (swap! attempts inc)) (throw (ex-info "Worker lost" {})))
+                [dir policy])
+        observe (fn [rows]
+                  (when (= [:revoked] (mapv :status rows))
+                    (ec.system.process/send owner :retired)))
+        child (gate/revocation-worker :withdraw ledger route 100 observe)
+        tree (actor/start-supervisor [child] 2)]
+    (try
+      (assert (receive :retired true (after 8000 false)))
+      (assert (= 1 (:restarts (actor/supervisor-stats tree))))
+      (finally (assert (= :normal (actor/shutdown! tree 2000)))))))
+
 (defn recover-approval! [dir ledger host plan status]
   (let [route (fn [_ _] [dir policy])
         expected (:expected (access/view (d/db ledger) plan))]
@@ -402,8 +419,9 @@
           (assert (= :revoked (:status (gate/revoke! ledger plan expected route)))))
       :else
       (do (assert (= :revoking status))
-          (assert (= [:revoked] (mapv :status (gate/resume-revocations! ledger route))))
-          (println "East recovered the pending revocation after a second process kill.")))
+          (resume-owner! dir ledger)
+          (assert (= :revoked (:status (access/current (d/db ledger) plan))))
+          (println "East recovered the pending revocation after a second process kill and a worker restart.")))
     (assert (empty? (access/pending-revocations (d/db ledger))))
     (assert (= 5 (:revision (gate/current! dir "dispatch" policy scope))))
     (println "East confirmed majority withdrawal before acknowledging revocation.")))

@@ -3,6 +3,7 @@
    This additional fence cannot grant provider access. Keep the stream
    dedicated to one principal, policy revision and set of covered tasks."
   (:require [datom :as d] [integrations.preview :as access]
+            [ec.system.concurrent.actor :as actor]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
             [datom.replica.repair :as repair] [datom.replica.routing :as route]))
 
@@ -206,6 +207,24 @@
                      {:error kind}
                      (throw e))))))
         (access/pending-revocations (d/db ledger))))
+
+(defn revocation-worker
+  "One supervisor child per trusted ledger. Retry unfinished withdrawals
+   even when no new transactions arrive. Observe nonempty passes locally.
+   The route must bound its own IO. A restart reads durable intent again."
+  [id ledger route interval-ms observe]
+  (a/check (and (fn? route) (fn? observe)) :invalid-worker)
+  (actor/periodic id interval-ms
+    (fn []
+      (let [checked (atom nil)]
+        (fn [_]
+          ;; Capture the basis before the pass. A concurrent request that
+          ;; lands while voting must wake the next turn.
+          (let [basis (d/basis-t (d/db ledger))]
+            (when (not= basis @checked)
+              (let [results (resume-revocations! ledger route)]
+                (when (seq results) (observe results))
+                (when-not (some :error results) (reset! checked basis))))))))))
 
 (defn- grant-endpoint [dir stream policy scope]
   (a/check (and (a/label? (:ballot/group dir)) (a/label? stream)
