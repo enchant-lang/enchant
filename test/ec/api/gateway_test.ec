@@ -1,6 +1,7 @@
 (ns api.gateway-test
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.ballot :as b]
+            [datom.replica.repair :as repair]
             [ec.io.api.gateway :as gate] [ec.dev.check.verify.model :as model]))
 
 (def p (a/causal-plan "office" {:owner :register}))
@@ -77,3 +78,88 @@
       proof (model/forall (model/gen-elements cases) gate-law {})]
   (assert (= :proven-bounded (:modality proof)))
   (assert (= 24 (:tried proof))))
+
+(defn pull! [target source name epoch]
+  (let [fetch (repair/serve source p name epoch)]
+    (repair/round! target p (fn [_ _] fetch) name epoch 32 65536)))
+
+(defn state-size [s] (ec.data.bytes/size (ec.data.bytes/term-encode s)))
+
+;; Receiver already has all 35 edits from epoch 6. Its current receipt
+;; from epoch 7 stops at 32. Probe admission without casting real votes.
+(defn check-coverage [dir state source receiver]
+  (let [db (a/snapshot! source p)
+        cases (vec (for [i [0 1 31 32 33 35] epoch [6 7 8] same? [true false]]
+                     [i epoch same?]))
+        law (fn [[i epoch same?]]
+              (let [cut {:high i :prefix (a/prefix-at db p i)}
+                    prior (assoc state :through cut :epoch epoch)
+                    target (if same? source receiver)
+                    expected (or same? (zero? i) (= 6 epoch) (and (= 7 epoch) (<= i 32)))
+                    result (try (gate/assign-through! dir "cuts" p "review" prior "west" target 2)
+                                (catch e nil))]
+                (= expected (some? result))))]
+    (with-redefs [b/decide! (fn [_ _ _ decision] decision)]
+      (let [proof (model/forall (model/gen-elements cases) law {})]
+        (assert (= :proven-bounded (:modality proof)))
+        (assert (= 36 (:tried proof)))))))
+
+;; One voter record can now protect a complete history, including a
+;; previous owner's requirements that arrived in a different order.
+(let [voters (mapv #(open (str % "-cut") b/schema) names)
+      dir (b/directory group (mapv b/local voters names))
+      x (open "left" repair/schema) y (open "right" repair/schema)
+      read-east (gate/resolver dir "cuts" p "review" "east" x)
+      read-west (gate/resolver dir "cuts" p "review" "west" y)
+      latest #(gate/current! dir "cuts" p "review")]
+  (try
+    (doseq [n (range 3)] (b/enroll! (nth voters n) group (nth names n)))
+    (let [e (edit! x "e" "first")
+          initial (gate/assign! dir "cuts" p "review" nil "east" x [(:id e)])]
+      (edit! y "w" "extra")
+      (assert (= :behind (refused #(gate/assign-through! dir "cuts" p "review" initial "west" y 1))))
+      (let [start (gate/assign-through! dir "cuts" p "review" initial "east" x 7)
+            token (read-east)]
+        (assert (and (string? token) (= start (latest))))
+        (doseq [i (range 34)] (edit! x (str "batch" i) (str "task" i)))
+        (assert (= token (read-east) (read-east)))
+        (let [s (latest) move #(gate/assign-through! dir "cuts" p "review" s "west" y 2)]
+          (assert (= 35 (get-in s [:through :high])))
+          (assert (= 3 (:revision s)))
+          (assert (= (state-size start) (state-size s)))
+          (assert (= :cut-required (refused #(gate/assign! dir "cuts" p "review" s "west" y []))))
+          (assert (= :route-changed (refused #(gate/withdraw! dir "cuts" p "review" start))))
+          (assert (= 3 (:pending (pull! y x "east" 6))))
+          (assert (= :behind (refused move)))
+          (assert (zero? (:pending (pull! y x "east" 6))))
+          ;; All the IDs arrived, but the receipt is for an older incarnation.
+          (assert (= :unverified-cut (refused move)))
+          (pull! y x "east" 7)
+          (check-coverage dir s x y)
+          (assert (= :unverified-cut (refused move)))
+          (pull! y x "east" 7)
+          (let [moved (move)]
+            (assert (= 36 (get-in moved [:through :high])))
+            (assert (nil? (read-east)))
+            (assert (string? (read-west)))
+            (assert (= :behind (refused (gate/resolver dir "cuts" p "review" "west" x))))
+            (pull! x y "west" 2)
+            (assert (= :diverged (refused (gate/resolver dir "cuts" p "review" "west" x))))
+            (pull! x y "west" 2)
+            (let [back (gate/assign-through! dir "cuts" p "review" moved "east" x 7)]
+              (assert (not= token (read-east)))
+              (assert (= 36 (get-in back [:through :high])))
+              ;; If withdrawal wins after the authority read but before
+              ;; protecting an edit, the old channel cannot return a token.
+              (edit! x "late" "late")
+              (let [decide b/decide!]
+                (with-redefs [b/decide! (fn [d stream prior proposal]
+                                          (decide d stream prior (assoc prior :revision (:revision proposal) :owner nil))
+                                          (decide d stream prior proposal))]
+                  (assert (= :route-changed (refused read-east)))))
+              (assert (nil? (read-east)))
+              (assert (= :withdrawn (refused #(gate/assign-through! dir "cuts" p "review" (latest) "east" x 7)))))))))
+    (finally
+      (doseq [c (into voters [x y])] (d/close! c))
+      (doseq [n ["A-cut" "B-cut" "C-cut" "left" "right"] ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root n ext))))))

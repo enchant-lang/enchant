@@ -403,9 +403,34 @@ trusted grant revision. Require both that token and the existing
 principal and policy checks. Missing evidence or quorum must deny
 disclosure. A local provider approval alone cannot authorize a move.
 
-Carry all required edit IDs into `assign!`. This bounded example
-retains at most 32 distinct requirements across the handoff chain.
-The coordinator must cover writes acknowledged since the last decision.
+The example uses `assign-through!` to protect an entire assignment
+history. Use a non-windowed three-voter group. Supply the repair
+source's actual name and epoch. The receiving replica must have the
+same ordered prefix or a durable receipt for the exact previous cut.
+An equal record count or a receipt for another epoch is insufficient.
+
+```clojure
+(def prior (ec.io.api.gateway/current! directory stream policy scope))
+(ec.io.api.gateway/assign-through! directory stream policy scope prior
+                                    "west" west-tasks 2)
+(def authority
+  (ec.io.api.gateway/resolver directory stream policy scope "west" west-tasks))
+```
+
+An authority check protects newly observed input by majority before
+returning its token. Progress within an ownership period preserves the
+token. Use `current!` immediately before a move or withdrawal. A racing
+advance can win the same revision. On `:route-changed`, recheck the
+current owner and repair requirements before retrying a decision.
+Protecting a prefix records its identity. Replicate the edits themselves
+before promising that a write can survive losing its original store.
+If no replica has the protected history, the handoff must wait.
+
+Existing `assign!` streams use up to 32 explicit edit IDs. Upgrade all
+gateway processes first. Pass the existing decision to `assign-through!`
+to check those IDs and switch to full-history coverage. Returning to
+`assign!` on that stream is refused because it would drop the prefix.
+
 Start a fresh authenticated browser stream with a full snapshot after
 the move. Discard frames on the retired stream. For global withdrawal,
 commit `withdraw!` first, recover any uncertain decision with `current!`,
