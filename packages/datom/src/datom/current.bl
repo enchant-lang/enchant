@@ -81,7 +81,7 @@
    ;; EAGER on purpose: this runs inside every commit over every datom. A lazy
    ;; `mapcat` here creates one lazy cell per pair, and each cell walks what its
    ;; step captured (`pairs`, `datoms`, `store`) for memo resources — measured
-   ;; 0.27 ms per datom, 3 s for a 2 500-datom transaction. `reduce` builds the
+   ;; 0.27 ms per datom, 3 s for a 2 500-datom transaction. `mapv` builds the
    ;; same op vector with no cells.
    (let [[pairs attrs] grouped
          marks (derived/get-record store [:datom.attr-basis])
@@ -89,11 +89,15 @@
          headers (reduce (fn [acc a]
                            (into acc (derived/put-ops [:datom.current/attribute a]
                                        {:basis tx :epoch (get epochs a)}))) [] attrs)]
-     (reduce (fn [acc [[e a] ds]]
-               (conj acc [:put (derived/record-key [:datom.current/pair e a])
-                           {:epoch (get epochs a) :basis tx
-                            :values (apply-pending (before e a) ds)}]))
-             headers pairs)))
+     (into headers
+       (mapv (fn [[[e a] ds]]
+               (let [prior (before e a)
+                     values (if (and (empty? prior) (= 1 (count ds)) (get (first ds) 4))
+                              [(get (first ds) 2)]
+                              (apply-pending prior ds))]
+                 [:put (derived/record-key [:datom.current/pair e a])
+                  {:epoch (get epochs a) :basis tx :values values}]))
+             pairs))))
 
 (defn grouped-ops [store schema grouped tx before]
   (into (forward-ops store grouped tx before)

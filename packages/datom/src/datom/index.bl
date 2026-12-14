@@ -246,6 +246,37 @@
   (let [fields (mapv datom.codec/encode-value d)]
     (mapv (fn [index] [:delete (encoded-key index fields)]) (indexes-for schema (-a d)))))
 
+(defn index-ops
+  "Build all covering keys in order. Encode each value once for all its indexes."
+  [schema datoms encode]
+  ;; EAVT and AEVT are always first. Emit both directly and only walk
+  ;; the remaining indexes for indexed attributes and references.
+  ;; Prepend to a list so a shared accumulator never copies every prior
+  ;; operation. Reverse once to preserve the published index order.
+  ;; The attribute bytes repeat across entities. A batch normally has one
+  ;; transaction and adjacent facts often share an entity. Keep only those
+  ;; two previous encodings so memory does not grow with distinct IDs.
+  (let [yes (datom.codec/encode-value true) no (datom.codec/encode-value false)
+        eavt (get index-prefixes :eavt) aevt (get index-prefixes :aevt)
+        [backwards]
+        (reduce (fn [[out by-attr last-e eb last-t tb] d]
+                  (let [[e a value t op] d cached (get by-attr a)
+                        spec (or cached [(indexes-for schema a) (datom.codec/encode-value a)])
+                        e-bytes (if (and eb (identical? e last-e)) eb (datom.codec/encode-value e))
+                        t-bytes (if (and tb (identical? t last-t)) tb (datom.codec/encode-value t))
+                        ab (second spec) vb (datom.codec/encode-value value)
+                        ob (cond (= true op) yes (= false op) no :else (datom.codec/encode-value op))
+                        slot (encode d)
+                        out (conj out [:put (ec.data.bytes/from-iolist [eavt e-bytes ab vb t-bytes ob]) slot]
+                                      [:put (ec.data.bytes/from-iolist [aevt ab e-bytes vb t-bytes ob]) slot])]
+                    [(if (= 2 (count (first spec))) out
+                       (reduce (fn [ops index]
+                                 (conj ops [:put (encoded-key index [e-bytes ab vb t-bytes ob]) slot]))
+                               out (drop 2 (first spec))))
+                     (if cached by-attr (assoc by-attr a spec)) e e-bytes t t-bytes]))
+                ['() {} nil nil nil nil] datoms)]
+    (vec (reverse backwards))))
+
 (defn write-datoms
   "Commit `datoms` to `store`, writing every index they belong in,
    atomically.
@@ -260,40 +291,25 @@
   ([store schema datoms] (write-datoms store schema datoms []))
   ([store schema datoms extra-ops] (write-datoms store schema datoms extra-ops nil))
   ([store schema datoms extra-ops counter]
-  (let [admission (format/check! store) datoms (vec datoms) extra-ops (format/checked-extra-ops extra-ops)]
-  ;; Prepend to a list so a shared accumulator never copies every prior
-  ;; operation. Reverse once to preserve the published index order.
-  ;; The attribute bytes repeat across entities. A batch normally has one
-  ;; transaction and adjacent facts often share an entity. Keep only those
-  ;; two previous encodings so memory does not grow with distinct IDs.
-  (let [yes (datom.codec/encode-value true) no (datom.codec/encode-value false)
-        [backwards]
-        (reduce (fn [[out by-attr last-e eb last-t tb] d]
-                  (let [[e a value t op] d cached (get by-attr a)
-                        spec (or cached [(indexes-for schema a) (datom.codec/encode-value a)])
-                        e-bytes (if (and eb (identical? e last-e)) eb (datom.codec/encode-value e))
-                        t-bytes (if (and tb (identical? t last-t)) tb (datom.codec/encode-value t))
-                        fields [e-bytes (second spec) (datom.codec/encode-value value) t-bytes
-                                (cond (= true op) yes (= false op) no :else (datom.codec/encode-value op))]]
-                    [(reduce (fn [ops index] (conj ops [:put (encoded-key index fields) d]))
-                             out (first spec))
-                     (if cached by-attr (assoc by-attr a spec)) e e-bytes t t-bytes]))
-                ['() {} nil nil nil nil] datoms)
-        ops (vec (reverse backwards))]
-    (let [ops (if (= :empty admission) (conj ops [:put format/KEY format/CURRENT]) ops)
-          ops (if (empty? extra-ops) ops (into ops extra-ops))
-          measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
-                         (seq (Process/get :datom_rank_maintenance)))
-          started (when measured? (ec.lang.time/monotonic-time :microsecond))
-          result (if counter (datom.store/commit-with-counter! store ops counter)
-                     (datom.store/-commit store ops))]
-      ;; Commit-inclusive telemetry stays process-local here; publication runs
-      ;; after returning from the source writer. Guard overlays never count.
-      (when measured?
-        (Process/put :datom_rank_commit_us
-          (+ (Process/get :datom_rank_commit_us 0)
-             (- (ec.lang.time/monotonic-time :microsecond) started))))
-      result)))))
+   (let [admission (format/check! store)
+         datoms (vec datoms)
+         extra (format/checked-extra-ops extra-ops)
+         extra (if (= :empty admission) (into [[:put format/KEY format/CURRENT]] extra) extra)
+         indexed? (and counter (satisfies? datom.store/IndexedCounterBatch store))
+         ops (when-not indexed? (into (index-ops schema datoms identity) extra))
+         measured? (and (identical? store (Process/get :datom_rank_maintenance_store))
+                        (seq (Process/get :datom_rank_maintenance)))
+         started (when measured? (ec.lang.time/monotonic-time :microsecond))
+         result (cond
+                  indexed? (datom.store/commit-indexed! store schema datoms extra counter)
+                  counter (datom.store/commit-with-counter! store ops counter)
+                  :else (datom.store/-commit store ops))]
+     ;; Include all work performed inside the selected store commit.
+     (when measured?
+       (Process/put :datom_rank_commit_us
+         (+ (Process/get :datom_rank_commit_us 0)
+            (- (ec.lang.time/monotonic-time :microsecond) started))))
+     result)))
 
 ;; ── reading ──────────────────────────────────────────────────────────
 

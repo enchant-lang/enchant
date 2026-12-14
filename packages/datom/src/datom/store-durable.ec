@@ -8,6 +8,7 @@
 
 (ns datom.store-durable
   (:require [ec.data.durable] [datom.store]
+            [datom.index]
             [datom.blob]
             [datom.blob-fs]
             [datom.value-codec]))
@@ -83,24 +84,34 @@
               [:delete (get op 1)])))
         ops))
 
+(defn- guarded-commit! [store build key expected next-value]
+  (when-not (and (int? next-value) (pos? next-value)
+                 (or (nil? expected) (and (int? expected) (= next-value (inc expected)))))
+    (throw (ex-info "Expected a counter increment" {:kind :invalid-counter-step})))
+  ;; Compare the exact bytes observed, even for a legacy integer lane.
+  ;; Absence and a persisted nil must never satisfy the same guard.
+  (let [h (:handle store)
+        raw (ec.data.durable/get h key nil)
+        current (decode-value raw)]
+    (when-not (and (if (nil? expected) (nil? raw)
+                     (and (int? current) (= expected current)))
+                   (ec.data.durable/commit!
+                     h (conj (build) [:put key (encode-value next-value)])
+                     true [key raw]))
+      (throw (ex-info "Counter changed before commit" {:kind :counter-changed})))
+    store))
+
 (extend-protocol datom.store/CounterBatch
   DurableDatomStore
   (-commit-with-counter [store ops key expected next-value]
-    (when-not (and (int? next-value) (pos? next-value)
-                   (or (nil? expected) (and (int? expected) (= next-value (inc expected)))))
-      (throw (ex-info "Expected a counter increment" {:kind :invalid-counter-step})))
-    ;; Compare the exact bytes observed, even for a legacy integer lane.
-    ;; Absence and a persisted nil must never satisfy the same guard.
-    (let [h (:handle store)
-          raw (ec.data.durable/get h key nil)
-          current (decode-value raw)]
-      (when-not (and (if (nil? expected) (nil? raw)
-                       (and (int? current) (= expected current)))
-                     (ec.data.durable/commit!
-                       h (conj (encode-ops ops) [:put key (encode-value next-value)])
-                       true [key raw]))
-        (throw (ex-info "Counter changed before commit" {:kind :counter-changed})))
-      store)))
+    (guarded-commit! store #(encode-ops ops) key expected next-value)))
+
+(extend-protocol datom.store/IndexedCounterBatch
+  DurableDatomStore
+  (-commit-indexed [store schema datoms extra [key expected next-value]]
+    (guarded-commit! store
+      #(into (datom.index/index-ops schema datoms datom.value-codec/encode-slot) (encode-ops extra))
+      key expected next-value)))
 
 (extend-type DurableDatomStore
   datom.store/Store

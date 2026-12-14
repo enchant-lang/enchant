@@ -47,13 +47,13 @@
 
 ;; ── expansion ───────────────────────────────────────────────────────
 
-(defn- map-form->ops
+(defn- prepend-map-ops
   "Expand `{:db/id e :attr v …}` into `[:db/add e :attr v]` operations.
 
    A cardinality-many attribute may carry a VECTOR of values, each
    becoming its own assertion — `{:person/friend [-1 -2]}` asserts two
    facts rather than one fact whose value is a vector."
-  [schema m]
+  [schema out m]
   (let [e (get m :db/id)]
     (if (nil? e)
       (throw (ex-info "a transaction map needs a :db/id" {:map m}))
@@ -62,10 +62,10 @@
                       v (val entry)]
                   (if (= a :db/id)
                     acc
-                    (if (and (datom.schema/many? schema a) (vector? v))
+                    (if (and (vector? v) (datom.schema/many? schema a))
                       (into acc (mapv (fn [each] [:db/add e a each]) v))
                       (conj acc [:db/add e a v])))))
-              []
+              out
               (seq m)))))
 
 (def TX-SELF
@@ -86,13 +86,15 @@
   "Normalize transaction data into a flat vector of `[:db/add e a v]` and
    `[:db/retract e a v]` operations."
   [schema tx-data]
-  (reduce (fn [acc form]
-            (cond
-              (map? form) (into acc (map-form->ops schema form))
-              (vector? form) (conj acc form)
-              :else (throw (ex-info "unrecognised transaction form" {:form form}))))
-          []
-          tx-data))
+  ;; Prepend into one list across forms. Restore the original assertion
+  ;; order once, including the vector members of many-valued attributes.
+  (let [ops (reduce (fn [acc form]
+                      (cond
+                        (map? form) (prepend-map-ops schema acc form)
+                        (vector? form) (conj acc form)
+                        :else (throw (ex-info "unrecognised transaction form" {:form form}))))
+                    '() tx-data)]
+    (vec (reverse ops))))
 
 ;; ── transaction functions (:db/fn) ──────────────────────────────────
 ;;
