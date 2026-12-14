@@ -1,4 +1,6 @@
-(ns datom.attr-marks-test (:require [datom.attr-marks :as marks]))
+(ns datom.attr-marks-test
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.attr-marks :as marks]))
 
 (deftest stale-and-malformed-observations-cannot-lower-evidence
   (is (= {:a 5 :b 7} (marks/merge-marks {:a 5 :b 7} {:a 2})))
@@ -15,3 +17,7 @@
       (is (= (marks/merge-marks (marks/merge-marks a b) c)
              (marks/merge-marks a (marks/merge-marks b c))))
       (is (= a (marks/merge-marks a a))))))
+
+(let [r (run-ns-report 'datom.attr-marks-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

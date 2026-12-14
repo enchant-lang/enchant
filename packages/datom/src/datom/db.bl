@@ -39,7 +39,8 @@
 ; it is the mode wave 5's `history` selects.
 
 (ns datom.db
-  (:require [datom.index] [datom.schema] [datom.store] [datom.attr-marks :as marks]))
+  (:require [datom.index] [datom.schema] [datom.store] [datom.attr-marks :as marks]
+            [data.bounded-cache :as cache]))
 
 ; `blobs` is the bytes port (datom.blob) a `:db.type/file` datom resolves
 ; through. It rides on the VALUE so `file-bytes` needs no registry lookup and
@@ -440,13 +441,29 @@
             (emit (vec (take limit closed2)) true)
             (recur nil (:last res) open2 closed2)))))))
 
-(def ^:private entity-cache (atom {:key nil :entities {}}))
+(def ^:private entity-cache (atom {:key nil :entities {} :weight 0}))
 (def ^:private schema-many-cache (atom {:schema nil :many #{}}))
 (def ^:private entity-miss :datom.db/miss)
 
 (defn- db-cache-key [db]
   (when (and (map? db) (some? (:basis-t db)))
-    [(:store db) (:basis-t db) (:filter-mode db) (:since-t db)]))
+    (view-key db)))
+
+;; A reader pinned to a single basis can visit millions of distinct IDs.
+;; Rotate the whole small map rather than retaining the entire traversal.
+(defn- remember-entity! [sk e eid stored]
+  (let [weight (cache/footprint [e eid stored])]
+    (when (and weight (<= weight 1048576))
+      (swap! entity-cache
+             (fn [cur]
+               (let [reuse? (and (= sk (:key cur))
+                                 (<= (+ (:weight cur) weight) 1048576)
+                                 (<= (count (:entities cur)) 254))
+                     entries (if reuse? (:entities cur) {})]
+                 {:key sk :weight (+ weight (if reuse? (:weight cur) 0))
+                  :entities (if (and (some? eid) (not= e eid))
+                              (assoc entries e stored eid stored)
+                              (assoc entries e stored))}))))))
 
 (defn- many-attrs-for [sch]
   (let [c @schema-many-cache]
@@ -463,8 +480,8 @@
    attribute holds its single value. `:db/id` is included so the result
    round-trips as transaction data.
 
-   Snapshot-cached per `(store, basis-t, filter-mode, since-t)` in pure Enchant:
-   immutable snapshots guarantee zero staleness and O(1) repeat reads for all apps.
+   Cached for one complete immutable view, including schema and valid
+   time. Hits record the same dependencies as the underlying lookup.
 
    REFUSES on a history view. A history db holds every value an attribute
    ever had, so folding it into a map would report an entity with three
@@ -481,7 +498,11 @@
                   (when (= (:key c) sk)
                     (get (:entities c) e))))]
       (if (some? hit)
-        (when-not (identical? hit entity-miss) hit)
+        (let [missing? (identical? hit entity-miss)]
+          (if (and missing? (vector? e))
+            (track-components! db :avet e)
+            (track-components! db :eavt [e]))
+          (when-not missing? hit))
         (let [eid (resolve-eid db e)
               ds (if (nil? eid) [] (datoms db :eavt eid))
               res (if (empty? ds)
@@ -496,13 +517,7 @@
                               {:db/id eid}
                               ds)))]
           (when sk
-            (let [stored (if (nil? res) entity-miss res)]
-              (swap! entity-cache
-                     (fn [cur]
-                       (let [base (if (= (:key cur) sk) cur {:key sk :entities {}})]
-                         (if (and (some? eid) (not= e eid))
-                           (assoc base :entities (assoc (:entities base) e stored eid stored))
-                           (assoc base :entities (assoc (:entities base) e stored))))))))
+            (remember-entity! sk e eid (if (nil? res) entity-miss res)))
           res)))))
 
 (defn entities

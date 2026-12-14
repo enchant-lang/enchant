@@ -72,6 +72,7 @@ ec run examples/datom-live/evidence.ec
 | Example | Try changing one assumption |
 |---|---|
 | [Atomic writes](atomic-write.ec) | Reject an invalid side operation, commit one valid batch and verify the counter and both indexes after reopen. |
+| [Mixed durable traffic](mixed.ec) | Sync two changes per transaction, time both reads, check a pinned view and verify every score after reopening. |
 | [Attributes](attributes.ec) | Deliver an edit twice. Its contribution should still count once. Use a different globally unique nonce for independent contributions. |
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
 | [Repair budget](repair-budget.ec) | Measure exact byte limits across uneven edits. Refuse an oversized note and resume from the same cursor. |
@@ -207,6 +208,8 @@ ec run examples/datom-live/tree-cost.ec
 # Compare flat and partitioned safety checks, then isolate transducer cost.
 ec run examples/datom-live/transducers.ec
 ec run examples/datom-live/throughput.ec
+ec run examples/datom-live/mixed.ec
+DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
 # Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 # Run the larger matched workload. DATOM_ROWS also accepts 1536.

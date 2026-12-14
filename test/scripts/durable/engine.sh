@@ -7,6 +7,7 @@ shopt -s extglob
   test/ec/compiler/pure_verify*_test.ec test/ec/api/*.ec \
   test/ec/datom/!(targets_test).ec \
   test/bl/datom/{binary_codec,counter_recovery,file,codec,value_codec,value_validator,key_format_admission,identity_v1_compatibility}_test.bl \
+  test/bl/datom/{attr_marks,auto_perf_invariants,valid_time,wrapper_capability}_test.bl \
   test/bl/datom/{concurrency,projection,projection_identity,reconcile}_test.bl \
   test/bl/datom/{current_values,current_reverse,replica_apply,schema_noop,tuple_attrs,txfn,txfn_bounds,txops,txmeta}_test.bl \
   test/ec/data/*.ec \

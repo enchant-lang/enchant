@@ -1,7 +1,8 @@
 ;; Tests for automatic read-footprint deduction, automatic datom/memo,
 ;; batched get-else/missing?, key-only count-datoms, and transparent auth caching.
 (ns datom.auto-perf-invariants-test
-  (:require [datom :as d]
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom :as d]
             [datom.db :as db]
             [datom.store :as store]
             [datom.store-ets :as ets-store]
@@ -201,3 +202,7 @@
             denied (auth/authorize-prepared prep (ctx-for "lib-1" 1000 oracle))]
         (is (= :deny (:verdict denied)))
         (is (= :revoked (:reason denied)))))))
+
+(let [r (run-ns-report 'datom.auto-perf-invariants-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))
